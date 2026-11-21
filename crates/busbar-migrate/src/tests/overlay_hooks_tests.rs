@@ -119,11 +119,14 @@ const OVERLAY_N: &str = r#"{
 const EFFECTIVE_N: &str = "\
 config_version: 1
 listen: 0.0.0.0:8080
+listen_insecure_transport:
+  accept: [plaintext]
+  reason: served without TLS by 1.5.5, carried by the 1.6.0 upgrade
 auth:
   chain: [idp1]
   role_bindings:
     idp1:
-      \"*\": {}
+      \"*\": {allowed_pools: [\"*\"]}
 models:
   sonnet:
     provider: anthropic
@@ -302,7 +305,11 @@ fn overlay_groups_and_tombstones_give_1_5_5s_set() {
     let plan = fold(&scratch, base, overlay).unwrap();
     assert_tree(
         plan.planned(),
-        "config_version: 1\ngroups:\n  base: {}\n  new:\n    enabled: false\nstore:\n  module: memory\n",
+        &format!(
+            "config_version: 1\n{}groups:\n  base: {{}}\n  new:\n    enabled: false\nstore:\n  \
+             module: memory\n",
+            crate::scratch::CARRIED_LISTEN
+        ),
     );
     let scratch = Scratch::new();
     let plan = fold(

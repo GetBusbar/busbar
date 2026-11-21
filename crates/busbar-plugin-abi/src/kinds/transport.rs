@@ -198,6 +198,11 @@ crate::kind! {
             pub path: u32,
             pub from: u32,
         }
+        /// 1.6 growth, D_SCHEME head: the scheme's default port and SCH_* flags.
+        pub struct SchemeRec {
+            pub default_port: u32,
+            pub flags: u32,
+        }
         }
         tags {
             /// 0x0100 was WRITE (a plain write with no owner): retired with transport 2.0, see `retired`.
@@ -284,6 +289,19 @@ crate::kind! {
             /// slot, uses that instance's server ALPN and retains the generation through every connection.
             /// D_PROTOCOL remains upgrade-only; neither ALPN nor image identity selects an initial supplier.
             D_LISTENER_SLOT = 0x0182;
+            /// 1.6 growth, describe: SchemeRec + TEXT scheme (`[a-z][a-z0-9+.-]{0,31}`): a URL scheme this
+            /// transport dials or serves (SCH_* flags, default port). At most 8.
+            D_SCHEME = 0x0183;
+            /// 1.6 growth, describe: TEXT, an HTTP upgrade token this transport takes a conn over for. At most 4.
+            D_UPGRADE_WORD = 0x0184;
+            /// 1.6 growth, describe, empty: the transport frames messages (MSG_*), not a byte stream.
+            D_MESSAGES = 0x0185;
+            /// 1.6 growth, describe: TEXT lowercase head field this transport owns on upgrade (core neither
+            /// forwards nor judges it). At most 16.
+            D_OWNED_HEAD = 0x0186;
+            /// 1.6 growth, describe, empty: the transport takes the idle notice, `emit(0, E_IDLE)`. Core
+            /// sends E_IDLE only to an image that states this item. At most one.
+            D_IDLE = 0x0187;
         }
         consts {
             REQUIRED: u64 = 0b1;
@@ -337,7 +355,8 @@ crate::kind! {
         /// Transport 2.0: `emit`'s `pieces` is a **set**. Either a non-empty subset of E_HEAD, E_BODY,
         /// E_TRAILERS, E_END, which the transport takes in exactly that order, with one entry of `parts` per
         /// piece present, in that order (E_END's entry is empty); or exactly one of E_RESET (no entry),
-        /// E_REFUSE (one entry: the text), E_CLOSE (no entry), E_CONSUMED (no entry). Anything else is
+        /// E_REFUSE (one entry: the text), E_CLOSE (no entry), E_CONSUMED (no entry), E_IDLE (no entry;
+        /// only to an image that stated D_IDLE). Anything else is
         /// REFUSED R_INVALID. The engine sends pieces together only when nothing is withheld (L8), so a small
         /// answer is one call where it was three. `arg` is E_BODY's MSG_* flags when E_BODY is in the set,
         /// else E_HEAD's SH_* flags; E_END in a set that has E_HEAD is what SH_END_STREAM said. For E_RESET
@@ -356,6 +375,15 @@ crate::kind! {
         /// E.9: keep, implemented by transport-http (several requests on one connection). S_MULTIPLEX and
         /// E_CONSUMED exist together or not at all.
             E_CONSUMED: u32 = 128;
+        /// 1.6 growth, the idle notice (ROLE_SERVER sessions of an image that stated D_IDLE only; an image
+        /// that did not is never sent it): core's housekeeping tick found the session with no stream open
+        /// and no byte read since the tick before. The transport lets go of the storage it keeps between
+        /// messages (its parse and write buffers), wiped, and makes it again when bytes next arrive; what
+        /// the protocol must keep across messages (HTTP/2 settings and header tables) it keeps. Stream 0,
+        /// arg 0, credit 0, no entry, alone in the set. Sent at most once per idle spell: not again until
+        /// bytes have been read. Answer: no record but METRIC (anything else is FAULT BadRecords); the
+        /// session stays open.
+            E_IDLE: u32 = 256;
         /// The pieces that may be sent together, in their fixed order.
             E_TOGETHER: u32 = 1 | 2 | 4 | 8;
             E_REFUSE_HEAD_SENT: u32 = 1 << 16;
@@ -426,6 +454,9 @@ crate::kind! {
             M_DATAGRAM: u64 = 1 << 4;
             M_EVENT: u64 = 1 << 5;
             M_OFFER: u64 = 1 << 6;
+        /// 1.6 growth, SchemeRec.flags.
+            SCH_TLS: u32 = 1;
+            SCH_DATAGRAM: u32 = 2;
         }
         retired { 0x0100, 0x010B, 0x010C, 0x0180 }
         /// A new conn or datagram session. Answer (after the shim's TOKEN): WIRE_PART* (preface), WAKE_AT?; with
@@ -551,9 +582,10 @@ crate::kind! {
             /// method takes `&mut self`, and its `Drop` is the only cancel (busbar-ffi's `Session`), so a cancel cannot
             /// race a method and two entries on one token need two `&mut` borrows, which the borrow checker refuses (I6).
             #[cfg(feature = "host")]
+            /// Field order is drop order: the session cancels while `inst` still holds its instance and slot.
             pub struct SessionHandle {
-                inst: std::sync::Arc<crate::host_side::driver::Instance>,
                 session: busbar_ffi::host::Session<Marker>,
+                inst: std::sync::Arc<crate::host_side::driver::Instance>,
             }
 
             #[cfg(feature = "host")]
@@ -584,7 +616,6 @@ crate::kind! {
                     credit: u64,
                     parts: &[crate::types::Bytes<'_>],
                 ) -> Result<crate::host_side::answer::Answer<'o>, crate::fail::CallError> {
-                    use crate::types::Bytes;
                     crate::host_side::proxy::sync(&self.inst, crate::host_side::proxy::entry(M_EMIT), buf, |lease| {
                         pack::emit(
                             crate::host_side::proxy::now(),

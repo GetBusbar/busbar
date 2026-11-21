@@ -2,8 +2,6 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 use busbar_contract::json::JsonContainerTrait as _;
-use std::collections::HashSet;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use busbar_contract::json::{self, JsonValueTrait as _};
@@ -86,10 +84,11 @@ async fn test_admin_v1_usage_meters_by_model_and_key() {
     let operator_token = directory.join("operator-token");
     std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the test signing input");
     std::fs::write(&operator_token, "admintok").expect("write the test operator input");
-    let operator = busbar_kernel::config::operator_provider();
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -98,8 +97,10 @@ async fn test_admin_v1_usage_meters_by_model_and_key() {
     document["identity-providers"][operator] = json::json!({
         "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) },
     });
-    document["rate_card"] = json::to_value(&rate_card).expect("serialize the original token rates");
-    document["per_request_fee"] = json::json!(1);
+    // ROOT-TERM-CUT: the card and the per-request fee are the LLM plane's own, in its `pools` block.
+    document["pools"]["rate_card"] =
+        json::to_value(&rate_card).expect("serialize the original token rates");
+    document["pools"]["fees"] = json::json!({"per_request": 1});
     // The shared usage fixture edits its own document type; this file's document is the JSON facade's
     // since 0327903243 (#162), so it goes through the fixture's facade entry.
     let provider_defs = super::admin_usage_history::complete_usage_fixture_facade(
@@ -107,56 +108,19 @@ async fn test_admin_v1_usage_meters_by_model_and_key() {
         &directory,
         &[("model-1", "vendor-a"), ("model-2", "acme")],
     );
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        &document,
-        &crate::root::boot::axis_test_grammar(),
+    let (app, prepared) = crate::distribution::rig::native_admin::prepare(
+        crate::distribution::rig::native_admin::AdminServing::new(
+            document,
+            crate::root::test_plugins::trusted_config(&directory),
+        )
+        .providers(provider_defs),
     )
-    .expect("the actual admin deployment parses");
-    let config = busbar_kernel::config::resolve(&deploy, &provider_defs)
-        .expect("the actual admin deployment resolves");
-    let rules = Arc::new(crate::root::door_steps::Rules::default())
-        as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-    let crate::root::min3_boot::fixture::Admitted {
-        core: anchor,
-        rules,
-    } = crate::root::min3_boot::fixture::open(&config, &plugin_config, rules.clone())
-        .await
-        .expect("the actual Store opens the configuration authority")
-        .admit()
-        .await;
-    let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(anchor.clone())
-        .expect("the actual Store supports conditional configuration records");
-    let (app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        Some(overlay),
-        HashSet::new(),
-        HashSet::new(),
-        (None, None),
-        None,
-        &rules,
-        Some(anchor),
-        true,
-    )
-    .await
-    .expect("the real root composes the configured Store and admin application");
-    limits.stage_boot();
-    let _book = crate::root::boot::book(&app, &module)
-        .await
-        .expect("the actual Store binds the process rate-card history and usage recovery");
-    limits.keep().await.expect("the actual limits commit");
-    if let Some(rotate) = rotate {
-        rotate.await;
-    }
+    .await;
     let gov = app.governance.as_ref().expect("actual governance").clone();
     let core = gov.core_store().expect("the actual Store remains admitted");
     let store = core.identity();
-    let router =
-        busbar_kernel::build_router(crate::root::real_store::hydrated(Arc::new(app)).await);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let handle = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let served = prepared.serve(app).await;
+    let (addr, handle, _book) = served.into_parts();
     let client = reqwest::Client::new();
     let now = busbar_kernel::store::now();
     let created = client
@@ -187,9 +151,12 @@ async fn test_admin_v1_usage_meters_by_model_and_key() {
         ..Default::default()
     };
 
-    gov.record_metering(&minted.id, "model-1", "vendor-a", Some(&usage), now);
-    gov.record_metering(&minted.id, "model-1", "vendor-a", Some(&usage), now);
-    gov.record_metering(&minted.id, "model-2", "acme", None, now);
+    // A priced llm unit is metered on the plane's qualified lane, and the usage read keys it there.
+    let model_1 = super::admin_usage_history::llm_lane("model-1");
+    let model_2 = super::admin_usage_history::llm_lane("model-2");
+    gov.record_metering(&minted.id, &model_1, "vendor-a", Some(&usage), now);
+    gov.record_metering(&minted.id, &model_1, "vendor-a", Some(&usage), now);
+    gov.record_metering(&minted.id, &model_2, "acme", None, now);
     gov.flush_metering().await;
 
     let body = client
@@ -217,21 +184,35 @@ async fn test_admin_v1_usage_meters_by_model_and_key() {
     assert!((start..end).contains(&now));
 
     assert_eq!(body["total"]["requests"], 3);
-    assert_eq!(body["total"]["tokens_input"], 1400);
-    assert_eq!(body["total"]["tokens_output"], 400);
-    assert_eq!(body["total"]["tokens_cache_read"], 200);
-    assert_eq!(body["total"]["tokens_cache_creation"], 0);
+    assert_eq!(body["total"]["classes"]["input"]["count"], 1400);
+    assert_eq!(body["total"]["classes"]["output"]["count"], 400);
+    assert_eq!(body["total"]["classes"]["cache_read"]["count"], 200);
+    assert_eq!(
+        body["total"]["classes"]["cache_write"]["count"].as_u64(),
+        None,
+        "a class with no count is not listed"
+    );
+    assert!(
+        body["total"]["tokens_input"].is_null(),
+        "no token field on the wire"
+    );
     assert_eq!(body["total"]["spend_micros"], 1_030_000);
 
-    let by_model = body["by_model"].as_array().unwrap();
-    assert_eq!(by_model.len(), 2, "{by_model:?}");
-    let x = by_model.iter().find(|m| m["model"] == "model-1").unwrap();
+    let by_member = body["by_member"].as_array().unwrap();
+    assert_eq!(by_member.len(), 2, "{by_member:?}");
+    let x = by_member
+        .iter()
+        .find(|m| m["member"] == model_1.as_str())
+        .unwrap();
     assert_eq!(x["provider"], "vendor-a");
     assert_eq!(x["requests"], 2);
-    assert_eq!(x["tokens_input"], 1400);
+    assert_eq!(x["classes"]["input"]["count"], 1400);
 
     assert_eq!(x["spend_micros"], 1_020_000);
-    let z = by_model.iter().find(|m| m["model"] == "model-2").unwrap();
+    let z = by_member
+        .iter()
+        .find(|m| m["member"] == model_2.as_str())
+        .unwrap();
     assert_eq!(
         z["requests"], 1,
         "a flat (zero-token) response still counts"

@@ -198,7 +198,7 @@ pub enum KernelVerb {
     GetTrust,
     TrustApprove,
     TrustRevoke,
-    AgentApprove,
+    MemberApprove,
 
     GetLedgerTotals,
     GetLedgerCheckpoints,
@@ -213,8 +213,6 @@ pub enum KernelVerb {
 
     PostAuthToken,
     GetAuthToken,
-    GetV1Models,
-    GetV1BetaModels,
     GetStats,
     GetHealthz,
     GetMetrics,
@@ -300,7 +298,7 @@ pub const TABLE: &[VerbRow] = table! {
     New GetTrust "GET" "/api/v1/admin/trust" "get_trust";
     New TrustApprove "POST" "/api/v1/admin/trust/approve" "trust_approve";
     New TrustRevoke "POST" "/api/v1/admin/trust/revoke" "trust_revoke";
-    New AgentApprove "POST" "/api/v1/admin/agents/{name}/approve" "agent_approve";
+    New MemberApprove "POST" "/api/v1/admin/{term}/{name}/approve" "member_approve";
     Ledger GetLedgerTotals "GET" "/api/v1/admin/ledger/totals" "get_ledger_totals";
     Ledger GetLedgerCheckpoints "GET" "/api/v1/admin/ledger/checkpoints" "get_ledger_checkpoints";
     Ledger GetLedgerReconciliation "GET" "/api/v1/admin/ledger/reconciliation" "get_ledger_reconciliation";
@@ -312,8 +310,6 @@ pub const TABLE: &[VerbRow] = table! {
     Audit GetRecords "GET" "/api/v1/admin/records" "get_records";
     Named PostAuthToken "POST" "/auth/token" "post_auth_token";
     Named GetAuthToken "GET" "/auth/token" "get_auth_token";
-    Named GetV1Models "GET" "/v1/models" "get_v1_models";
-    Named GetV1BetaModels "GET" "/v1beta/models" "get_v1beta_models";
     Named GetStats "GET" "/stats" "get_stats";
     Named GetHealthz "GET" "/healthz" "get_healthz";
     Named GetMetrics "GET" "/metrics" "get_metrics";
@@ -369,6 +365,26 @@ pub const NAMED_SURFACES: &[KernelVerb] = &verbs_of::<{ count(Class::Named) }>(C
 #[must_use]
 pub fn row_of(verb: KernelVerb) -> Option<&'static VerbRow> {
     TABLE.iter().find(|r| r.verb == verb)
+}
+
+/// THE MUTATION BUDGET CLASS A VERB DECLARES where its path's class is not its own
+/// (docs/admin-api.md, "Mutation rate limits"). The kernel's admin gate applies a declared class
+/// through the verb-table seam, and [`crate::verbs`] spends the same class, so both limiters charge
+/// one class. A trust approval that reaches the estate by an operator-named registration takes the
+/// config budget: it can move a registration into service (`POST /{term}/{name}/approve`). A verb
+/// listed nowhere spends its path's.
+const DECLARED_CLASS: &[(KernelVerb, busbar_kernel::ratelimit::MutationClass)] = &[(
+    KernelVerb::MemberApprove,
+    busbar_kernel::ratelimit::MutationClass::Config,
+)];
+
+/// The budget class `verb` declares ([`DECLARED_CLASS`]), if it declares one.
+#[must_use]
+pub fn declared_class(verb: KernelVerb) -> Option<busbar_kernel::ratelimit::MutationClass> {
+    DECLARED_CLASS
+        .iter()
+        .find(|(declared, _)| *declared == verb)
+        .map(|(_, class)| *class)
 }
 
 /// Operations executed by the admin codec; authorization also includes external handlers.

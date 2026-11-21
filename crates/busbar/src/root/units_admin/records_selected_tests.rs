@@ -3,7 +3,7 @@
 
 use super::*;
 use busbar_kernel_audit::{Controls, OpClassId, OutcomeFacts, UnitFacts, Usage, What};
-use busbar_kernel_ledger::cost::{Author, CardEntryDraft, History, RateCard};
+use busbar_kernel_ledger::cost::{Author, History, PriceEntryDraft, RateCard};
 
 fn line(era: signed::BillingEra) -> AuditRecord {
     let billing = signed::PartitionedBillingV1::new(signed::BillingFacts {
@@ -108,7 +108,7 @@ fn line(era: signed::BillingEra) -> AuditRecord {
 fn full_history_prices_original_fee_without_winner_or_arrival_card() {
     let mut history = History::new();
     for fee in [7, 99] {
-        history.append(CardEntryDraft {
+        history.append(PriceEntryDraft {
             effective_from: 0,
             effective_until: None,
             card: RateCard::absent(fee),
@@ -142,7 +142,7 @@ fn full_history_prices_original_fee_without_winner_or_arrival_card() {
 #[test]
 fn missing_or_conflicting_era_and_unknown_fee_never_price_as_zero() {
     let mut history = History::new();
-    history.append(CardEntryDraft {
+    history.append(PriceEntryDraft {
         effective_from: 0,
         effective_until: None,
         card: RateCard::absent(7),

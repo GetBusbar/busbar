@@ -108,6 +108,7 @@ pub type ServerBuilder = ConfigBuilder<ServerConfig, rustls::WantsVerifier>;
 pub fn client_config(
     build: impl FnOnce(ClientBuilder) -> Result<ClientConfig, rustls::Error>,
 ) -> Result<Arc<ClientConfig>, TlsError> {
+    crate::power_on::gate();
     let builder =
         ClientConfig::builder_with_provider(provider()).with_protocol_versions(b::TLS_VERSIONS)?;
     let config = build(builder)?;
@@ -119,6 +120,7 @@ pub fn client_config(
 pub fn server_config(
     build: impl FnOnce(ServerBuilder) -> Result<ServerConfig, rustls::Error>,
 ) -> Result<Arc<ServerConfig>, TlsError> {
+    crate::power_on::gate();
     let builder =
         ServerConfig::builder_with_provider(provider()).with_protocol_versions(b::TLS_VERSIONS)?;
     let config = build(builder)?;
@@ -128,6 +130,7 @@ pub fn server_config(
 
 /// The webpki server-certificate verifier for `roots`.
 pub fn server_verifier(roots: Arc<RootCertStore>) -> Result<Arc<WebPkiServerVerifier>, TlsError> {
+    crate::power_on::gate();
     WebPkiServerVerifier::builder_with_provider(roots, provider())
         .build()
         .map_err(TlsError::Verifier)
@@ -139,6 +142,7 @@ pub fn client_verifier(
     roots: Arc<RootCertStore>,
     options: impl FnOnce(ClientCertVerifierBuilder) -> ClientCertVerifierBuilder,
 ) -> Result<Arc<dyn ClientCertVerifier>, TlsError> {
+    crate::power_on::gate();
     options(WebPkiClientVerifier::builder_with_provider(
         roots,
         provider(),
@@ -150,6 +154,7 @@ pub fn client_verifier(
 /// The handshake signature algorithms, for custom verifiers.
 #[must_use]
 pub fn signature_algorithms() -> WebPkiSupportedAlgorithms {
+    crate::power_on::gate();
     provider().signature_verification_algorithms
 }
 
@@ -159,6 +164,7 @@ pub fn verify_tls12_signature(
     cert: &CertificateDer<'_>,
     dss: &DigitallySignedStruct,
 ) -> Result<HandshakeSignatureValid, rustls::Error> {
+    crate::power_on::gate();
     rustls::crypto::verify_tls12_signature(message, cert, dss, &signature_algorithms())
 }
 
@@ -168,12 +174,14 @@ pub fn verify_tls13_signature(
     cert: &CertificateDer<'_>,
     dss: &DigitallySignedStruct,
 ) -> Result<HandshakeSignatureValid, rustls::Error> {
+    crate::power_on::gate();
     rustls::crypto::verify_tls13_signature(message, cert, dss, &signature_algorithms())
 }
 
 /// The webpki certificate signature algorithms.
 #[must_use]
 pub fn webpki_algs() -> &'static [&'static dyn SignatureVerificationAlgorithm] {
+    crate::power_on::gate();
     b::webpki_algs()
 }
 
@@ -187,5 +195,91 @@ pub fn ca_used_as_end_entity(e: &rustls::Error) -> bool {
 pub fn signing_key(
     key: &rustls_pki_types::PrivateKeyDer<'_>,
 ) -> Result<Arc<dyn rustls::sign::SigningKey>, rustls::Error> {
+    crate::power_on::gate();
     provider().key_provider.load_private_key(key.clone_key())
+}
+
+/// Whether `key` is the private key of the leaf certificate `leaf`: the key, loaded through the provider, states
+/// exactly the leaf's SubjectPublicKeyInfo (rustls' `CertifiedKey::keys_match`). `Err` when the key does not load,
+/// the leaf does not parse, the provider cannot state the key's public half, or the two differ, so a client
+/// identity whose key is not its certificate's is never presented. The error carries no byte of the key.
+pub fn identity_keys_match(
+    leaf: &CertificateDer<'_>,
+    key: &rustls_pki_types::PrivateKeyDer<'_>,
+) -> Result<(), rustls::Error> {
+    crate::power_on::gate();
+    rustls::sign::CertifiedKey::new(vec![leaf.clone().into_owned()], signing_key(key)?).keys_match()
+}
+
+/// How long before its `notBefore` a trust anchor is already held in force: five minutes of clock skew, the trust
+/// store's tolerance (BUSBAR-3137: "not yet valid (more than five minutes before `notBefore`)").
+const ANCHOR_NOT_BEFORE_TOLERANCE: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+
+/// THE TRUST-ANCHOR RULE: whether the DER certificate `der`, configured by an operator as a root, can serve as one
+/// at `now`. It must be an X.509 v3 certificate in force (`notBefore`, with [`ANCHOR_NOT_BEFORE_TOLERANCE`], to
+/// `notAfter`), and either a CA (`basicConstraints CA:TRUE`, `keyCertSign` when `keyUsage` is present, taken by
+/// rustls as an anchor) or a self-signed certificate that verifies as its own root (a server's own `CA:FALSE`
+/// certificate configured as its root: the documented self-signed-upstream recipe). A leaf another CA issued can
+/// verify nothing and is refused. Err = why, in words that never repeat the certificate.
+pub fn check_trust_anchor(der: &[u8], now: std::time::SystemTime) -> Result<(), String> {
+    crate::power_on::gate();
+    use x509_cert::der::Decode as _;
+    use x509_cert::ext::pkix::{BasicConstraints, KeyUsage};
+    let cert = x509_cert::Certificate::from_der(der)
+        .map_err(|e| format!("it is not an X.509 certificate: {e}"))?;
+    let tbs = cert.tbs_certificate();
+    if tbs.version() != x509_cert::Version::V3 {
+        return Err("it is not an X.509 v3 certificate".into());
+    }
+    let secs = |t: x509_cert::time::Time| t.to_unix_duration().as_secs();
+    let not_before = secs(tbs.validity().not_before);
+    let not_after = secs(tbs.validity().not_after);
+    let at = now
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    if not_before > at.saturating_add(ANCHOR_NOT_BEFORE_TOLERANCE.as_secs()) {
+        return Err(format!("it is not valid yet (notBefore {not_before})"));
+    }
+    if at >= not_after {
+        return Err(format!("it has expired (notAfter {not_after})"));
+    }
+    let ca = tbs
+        .get_extension::<BasicConstraints>()
+        .map_err(|e| format!("its basicConstraints do not parse: {e}"))?
+        .is_some_and(|(_, bc)| bc.ca);
+    let anchor = CertificateDer::from(der);
+    let mut roots = RootCertStore::empty();
+    roots
+        .add(anchor.clone())
+        .map_err(|e| format!("rustls does not accept it as a trust anchor: {e}"))?;
+    if ca {
+        if let Some((_, ku)) = tbs
+            .get_extension::<KeyUsage>()
+            .map_err(|e| format!("its keyUsage does not parse: {e}"))?
+        {
+            if !ku.key_cert_sign() {
+                return Err("it is a CA whose keyUsage does not include keyCertSign".into());
+            }
+        }
+        return Ok(());
+    }
+    // Not a CA: only a certificate that is its own issuer verifies anything as a root. Judged in force at `now`,
+    // or at its notBefore when that is within the tolerance ahead.
+    let parsed = rustls::server::ParsedCertificate::try_from(&anchor)
+        .map_err(|e| format!("it does not parse as a certificate: {e}"))?;
+    let when = rustls_pki_types::UnixTime::since_unix_epoch(std::time::Duration::from_secs(
+        at.max(not_before),
+    ));
+    rustls::client::verify_server_cert_signed_by_trust_anchor(
+        &parsed,
+        &roots,
+        &[],
+        when,
+        webpki_algs(),
+    )
+    .map_err(|_| {
+        "it is neither a CA certificate (basicConstraints CA:TRUE) nor a self-signed certificate that \
+         verifies as its own root: list the CA that issued it"
+            .to_owned()
+    })
 }

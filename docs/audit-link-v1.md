@@ -7,7 +7,9 @@ This page is the whole contract for checking a busbar audit chain from the outsi
 line, its fingerprint, the page stamp and the break notice that vouch for lines, and the
 `notary_key` certificate line. The offline verifier, `busbar-audit-verify`
 ([audit-verify.md](audit-verify.md)), embeds this page and reads its field table; nothing else
-is needed.
+is needed. A line that carries selected billing evidence is sealed under
+`busbar.audit.link.v2` (journal tag `audit.v9`) instead; its fields are on
+[audit-link-v2.md](audit-link-v2.md), and it is vouched for by the page stamps on this page.
 
 The link line (journal tag `audit.v8`) is the audit line every unit seals. It is linked to its
 predecessor by a fingerprint and carries no signature of its own. Authorship is proven for a whole
@@ -112,6 +114,19 @@ that keeps neither has no tail; a verifier frames the tail exactly when the publ
 | 59 | `labels[].name` | text | records tail |
 | 60 | `labels[].value` | text | records tail |
 
+### The delivery tail
+
+Positions 61 to 63 follow the line's other content only when the line seals how the unit's
+answer reached its caller; a verifier frames the tail exactly when the published line carries
+`delivery_state`, whether or not it carries a records tail. A line without it has no delivery
+tail, and the link follows its other content directly.
+
+| Position | Field | Kind | Present |
+| --- | --- | --- | --- |
+| 61 | `delivery_state` | text | delivery tail |
+| 62 | `delivery_reason` | text | delivery tail |
+| 63 | `delivery_body_bytes` | number | delivery tail |
+
 ### The link
 
 The content comes first so it can be hashed before the chain is read; these three fields are
@@ -119,9 +134,9 @@ absorbed last, in chain order:
 
 | Position | Field | Kind |
 | --- | --- | --- |
-| 61 | `linked_ms` | number |
-| 62 | `seq` | number |
-| 63 | `prev_hash` | bytes32 |
+| 64 | `linked_ms` | number |
+| 65 | `seq` | number |
+| 66 | `prev_hash` | bytes32 |
 
 `prev_hash` is the predecessor's fingerprint (32 zero bytes, published as the empty text, for a
 chain's first line). `seq` counts from one and is contiguous. A verifier recomputes every line's
@@ -160,6 +175,10 @@ previous line's `hash` and each `seq` to be the previous one plus one.
 - `user` is the end user as kept (a pseudonym `u_` and 32 hex digits, or the plain value cut to
   128 bytes); `labels[]` holds at most eight allow-listed request headers, each `name` (lower case)
   and `value` (verbatim, at most 128 bytes), in the allow-list's order.
+- `delivery_state` is `whole`, `part` or `none`: whether every byte made for the answer, through
+  its end, was accepted on the caller's connection. `delivery_reason` is empty when `whole`, else
+  `caller_gone`, `deadline`, `cancelled`, `protocol`, `transport_fault` or `shutdown`.
+  `delivery_body_bytes` counts the body bytes made for the answer, HTTP framing excluded.
 
 A line whose recipe a build cannot compute is refused with `AUDIT_RECIPE_UNSUPPORTED`, never
 treated as verified.

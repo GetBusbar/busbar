@@ -10,13 +10,13 @@ use busbar_contract::export_calls::{ExportDropReason, ExportObservation};
 async fn clean_shutdown_closes_the_actual_observer_before_retirement() {
     let fixture = Fixture::new(16).await;
     let (shutdown_tx, _) = tokio::sync::broadcast::channel(1);
-    let (post, _) = fixture.post(false, None, &shutdown_tx, None);
+    let (post, seen) = fixture.post(false, None, &shutdown_tx, None);
     let observers = Arc::clone(&post.export_observers);
     assert!(
         !observers.is_settled(),
         "intake is still open while serving"
     );
-    let drain = ShutdownDrain::new(DrainClock::new(Duration::from_secs(5)));
+    let drain = seen.drain(DrainClock::new(Duration::from_secs(5)));
     super::tests::coordinate_test(&drain, &shutdown_tx);
 
     assert_eq!(finish(post, &drain).await, 0);
@@ -36,7 +36,7 @@ async fn late_observation_refuses_retirement_and_preserves_native_intake() {
         .observer("late-capture")
         .unwrap()
         .observe(ExportObservation::Held { lines: 1 });
-    let drain = ShutdownDrain::new(DrainClock::new(Duration::from_secs(5)));
+    let drain = seen.drain(DrainClock::new(Duration::from_secs(5)));
     super::tests::coordinate_test(&drain, &shutdown_tx);
 
     assert_eq!(finish(post, &drain).await, 75);
@@ -63,7 +63,7 @@ async fn observation_during_lease_release_still_refuses_writer_retirement() {
     let (post, seen) = fixture.post(false, None, &shutdown_tx, None);
     let observers = Arc::clone(&post.export_observers);
     let generation = observers.reserve(["retiring".into()]).unwrap().commit();
-    let drain = ShutdownDrain::new(DrainClock::new(Duration::from_secs(5)));
+    let drain = seen.drain(DrainClock::new(Duration::from_secs(5)));
     super::tests::coordinate_test(&drain, &shutdown_tx);
     let finished = async {
         assert_eq!(finish(post, &drain).await, 75);

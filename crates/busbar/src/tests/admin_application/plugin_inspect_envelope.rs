@@ -2,8 +2,6 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 use busbar_contract::json::JsonValueTrait as _;
-use std::collections::HashSet;
-use std::sync::Arc;
 
 use busbar_contract::json;
 
@@ -24,10 +22,11 @@ async fn inspect_plugin_still_refuses_a_bad_candidate_in_the_envelope() {
     let operator_token = directory.join("operator-token");
     std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the test signing input");
     std::fs::write(&operator_token, "admintok").expect("write the test operator input");
-    let operator = busbar_kernel::config::operator_provider();
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -36,48 +35,13 @@ async fn inspect_plugin_still_refuses_a_bad_candidate_in_the_envelope() {
     document["identity-providers"][operator] = json::json!({
         "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) },
     });
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        &document,
-        &crate::root::boot::axis_test_grammar(),
+    let (app, prepared) = crate::distribution::rig::native_admin::prepare(
+        crate::distribution::rig::native_admin::AdminServing::new(
+            document,
+            crate::root::test_plugins::trusted_config(&directory),
+        ),
     )
-    .expect("the actual admin deployment parses");
-    let config = busbar_kernel::config::resolve(&deploy, &Default::default())
-        .expect("the actual admin deployment resolves");
-    let rules = Arc::new(crate::root::door_steps::Rules::default())
-        as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-    let crate::root::min3_boot::fixture::Admitted {
-        core: anchor,
-        rules,
-    } = crate::root::min3_boot::fixture::open(&config, &plugin_config, rules.clone())
-        .await
-        .expect("the actual Store opens the configuration authority")
-        .admit()
-        .await;
-    let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(anchor.clone())
-        .expect("the actual Store supports conditional configuration records");
-    let (app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        Some(overlay),
-        HashSet::new(),
-        HashSet::new(),
-        (None, None),
-        None,
-        &rules,
-        Some(anchor),
-        true,
-    )
-    .await
-    .expect("the real root composes the configured Store and admin application");
-    limits.stage_boot();
-    let _book = crate::root::boot::book(&app, &module)
-        .await
-        .expect("the actual Store binds rate-card history and usage recovery before activation");
-    limits.keep().await.expect("the actual limits commit");
-    if let Some(rotate) = rotate {
-        rotate.await;
-    }
+    .await;
     use busbar_kernel::admission::PluginAdmission as _;
     let expected_refusal = match crate::root::admission::ADMISSION
         .inspect(b"not a tarball at all", &app.plugins_cfg)
@@ -86,10 +50,8 @@ async fn inspect_plugin_still_refuses_a_bad_candidate_in_the_envelope() {
         _ => panic!("the real root must refuse the malformed tarball"),
     };
     assert!(expected_refusal.starts_with("invalid plugin tarball:"));
-    let router = busbar_kernel::build_router(Arc::new(app));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let handle = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let served = prepared.serve(app).await;
+    let (addr, handle, _book) = served.into_parts();
     let client = reqwest::Client::new();
     use base64::Engine as _;
     let resp = client

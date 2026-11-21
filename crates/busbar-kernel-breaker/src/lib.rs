@@ -206,11 +206,7 @@ impl BreakerUnit {
     }
 
     /// [`Self::with_limits`] on a unit already in service: the next hard-down arms the new sticky
-    pub(crate) fn set_limits(
-        &self,
-        hard_down_cooldown_secs: u64,
-        max_honored_retry_after_secs: u64,
-    ) {
+    pub fn set_limits(&self, hard_down_cooldown_secs: u64, max_honored_retry_after_secs: u64) {
         self.hard_down_cooldown_secs
             .store(hard_down_cooldown_secs, Ordering::Relaxed);
         self.max_honored_retry_after_secs
@@ -224,13 +220,19 @@ impl BreakerUnit {
 
     /// Declare a destination's lifetime request budget. `max_requests < 0` means unlimited
     pub fn set_budget(&self, destination: DestinationId, max_requests: i64) {
-        let budget = LifetimeBudget::limited(max_requests);
+        self.share_budget(destination, Arc::new(LifetimeBudget::limited(max_requests)));
+    }
+
+    /// Declare `budget` as the destination's lifetime request budget, the same count every
+    /// destination handed it draws on: one model's `max_requests` is lane-global, spent and
+    /// refunded across every pool the model is a member of (docs/circuit-breaker.md).
+    pub fn share_budget(&self, destination: DestinationId, budget: Arc<LifetimeBudget>) {
         self.destinations
             .write()
             .unwrap_or_else(|e| e.into_inner())
             .entry(destination)
             .or_default()
-            .budget = Some(Arc::new(budget));
+            .budget = Some(budget);
     }
 
     /// The destination's declared budget itself, shared rather than copied: a caller that

@@ -1,0 +1,31 @@
+# 1.5.5: self-hosted models on the private network over plain http (Ollama on the host, vLLM on a
+# private address); 1.5.5 sent to them with no setting.
+config_version: 1
+listen: "127.0.0.1:8080"
+identity-providers:
+  admin-tokens: {module: admin-tokens, settings: {sha256: e128c9f699f7001271dd416294593f0d4216983db396a11a56007f658696fe8a}}
+auth:
+  chain: [keys]
+  signing_key: { file: /var/lib/busbar/signing.key }
+  admin_auth: [admin-tokens]
+providers:
+  local:
+    protocol: openai
+    base_url: 'http://127.0.0.1:11434'
+  vllm:
+    protocol: openai
+    base_url: http://10.0.0.5:8000
+    api_key: { env: VLLM_KEY }
+models:
+  llama:
+    provider: local
+    upstream_model: llama3.1:8b
+  qwen:
+    provider: vllm
+    upstream_model: Qwen/Qwen2.5-72B-Instruct
+pools:
+  local:
+    members:
+      - model: llama
+      - model: qwen
+store: { module: memory }

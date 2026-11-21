@@ -29,12 +29,6 @@ pub trait EngineTablesView {
     fn on_exhausted_fallback(&self, pool: &str) -> Option<String>;
 
     fn upstream_creds(&self) -> busbar_contract::config::UpstreamCreds;
-
-    /// Whether the deployment configures the LLM plane (any provider or model). A deployment without
-    /// it serves no lanes, so lanes do not count against its health.
-    fn llm_configured(&self) -> bool {
-        true
-    }
 }
 
 /// THE KERNEL'S OWN TABLES VIEW over the pools and lanes it resolved: the lanes in the lane table's
@@ -49,9 +43,6 @@ pub struct ConfigTables {
     pub(crate) by_model: foldhash::HashMap<String, usize>,
     pub(crate) pools: foldhash::HashMap<String, Vec<(usize, u32)>>,
     pub(crate) fallbacks: foldhash::HashMap<String, String>,
-    /// True only when the deployment configures no provider and no model. Defaults to false, so a
-    /// table built without that fact counts the LLM plane as configured (health refuses, never opens).
-    pub(crate) no_llm: bool,
     pub(crate) upstream_credentials: busbar_contract::config::UpstreamCreds,
 }
 
@@ -75,6 +66,19 @@ fn with_queued_depth(pool: &str, change: impl FnOnce(&mut u64)) {
 
 pub fn set_pool_queued_depth(pool: &str, depth: u64) {
     with_queued_depth(pool, |d| *d = depth);
+}
+
+/// Moves the node's one live queue depth of `pool` by `delta` (a waiter parked `+1`, one leaving
+/// `-1`), saturating at empty, and returns the depth after the change. Every egress generation's
+/// walk reports here, so waiters parked across an apply (an old and a new generation, each with its
+/// own copy of the pool) are counted together.
+pub fn change_pool_queued_depth(pool: &str, delta: i64) -> u64 {
+    let mut after = 0;
+    with_queued_depth(pool, |d| {
+        *d = d.saturating_add_signed(delta);
+        after = *d;
+    });
+    after
 }
 
 /// The live queue depth of `pool` (`0` before its first queued request).

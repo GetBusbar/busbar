@@ -10,8 +10,7 @@
 
 use busbar_contract::route::{method_bit, path_matches, PATH_PATTERN};
 
-use super::port::{HttpHead, HttpIn, PortSeat, ServeIn, Served};
-use super::port_auth::{Credentials, Principal, Subject};
+use super::port::PortSeat;
 use super::port_routes::Mounted;
 use super::port_session::ToClient;
 use super::HeadFields;
@@ -28,6 +27,30 @@ pub fn matching<'a>(routes: &'a [Mounted], method: &str, path: &str) -> Option<&
         .iter()
         .find(|m| m.methods & bit != 0 && path_matches(PATH_PATTERN, &m.pattern, path))
 }
+
+/// The mutation budget class the seated plane whose admin route `method` `path` names DECLARES for it
+/// ([`super::port_routes::AdminRate`], read from its fragment when the route was mounted), or `None`
+/// when no seated plane's route answers it or that route declares none for `method`. The seat is
+/// the one [`answer`] serves: the first in seat order. `path` is relative to the admin mount.
+#[must_use]
+pub fn declared_class(
+    seats: &[PortSeat],
+    method: &str,
+    path: &str,
+) -> Option<crate::ratelimit::MutationClass> {
+    let bit = method_bit(method);
+    let (routes, route) = seats.iter().find_map(|seat| {
+        let routes = seat.driver.routes();
+        matching(&routes.admin, method, path).map(|m| (routes, m.route))
+    })?;
+    routes
+        .admin_rates
+        .iter()
+        .find(|rate| rate.route == route && rate.methods & bit != 0)
+        .map(|rate| rate.class)
+}
+
+pub use crate::off_path::plane_port_admin::admin_conflict;
 
 /// Whether an installed plane declares an admin route this request names (so the caller reads the body and asks
 /// [`answer`]; any other request is the router's).
@@ -81,108 +104,12 @@ pub struct AdminRequest {
     pub now_s: u64,
 }
 
-/// The head fields under which an admin credential travels: the bearer the operator chain judges,
-/// a proxy's own credential, the browser session of an admin login, and the 1.5 carrier that 1.6
-/// no longer reads but an old client may still send its admin secret in. A plane's admin route is
-/// never handed any of them. This is the floor: [`answer`] also strips every carrier the admin
-/// gate consumed ([`AdminRequest::consumed`]) before the head is copied for the plane.
-const ADMIN_CREDENTIAL_FIELDS: [&str; 4] = [
-    "authorization",
-    "proxy-authorization",
-    "cookie",
-    "x-admin-token",
-];
-
-/// The head fields a plane's admin route is handed: everything the request carried except the
-/// admin credential, in the order it arrived. The gate has judged the credential already and the
-/// plane is told only that the caller is the operator (`Credentials::operator`) and who the gate
-/// admitted ([`AdminRequest::principal`]); the secret itself
-/// never crosses to the plane (the data path's rule is `auth::native_data::withheld_carriers`).
-pub(crate) fn plane_headers(mut headers: Vec<(String, Vec<u8>)>) -> Vec<(String, Vec<u8>)> {
-    headers.retain(|(name, _)| {
-        !ADMIN_CREDENTIAL_FIELDS
-            .iter()
-            .any(|withheld| name.eq_ignore_ascii_case(withheld))
-    });
-    headers
-}
-
 /// A plane's answer: status, head fields, body.
 pub type AdminAnswer = (u16, HeadFields, Vec<u8>);
 
-/// The answer of the installed plane whose admin route the request names, or `None` when no installed plane has
-/// one (the router answers not-found). A plane that fails the request answers 502 with nothing.
-pub async fn answer(seats: &[PortSeat], request: AdminRequest) -> Option<AdminAnswer> {
-    let (seat, route) = seats.iter().find_map(|seat| {
-        matching(&seat.driver.routes().admin, &request.method, &request.path)
-            .map(|route| (seat, route.route))
-    })?;
-    let AdminRequest {
-        request,
-        method,
-        path,
-        query,
-        mut headers,
-        consumed,
-        principal,
-        body,
-        request_id,
-        now_s,
-    } = request;
-    // Every carrier the gate consumed is withheld, then the gate's hold on the caller credential
-    // is released: neither crosses to the plane.
-    if let Some(consumed) = consumed {
-        consumed.strip(&mut headers);
-    }
-    let headers = headers
-        .iter()
-        .map(|(name, value)| (name.as_str().to_owned(), value.as_bytes().to_vec()))
-        .collect();
-    // The plane's admin route is served as the principal the admin gate admitted: the subject its
-    // identity records and every audit row it states name.
-    let principal = match principal.0 {
-        Some(admitted) => Principal::Verified(Subject::Principal(std::sync::Arc::new(admitted))),
-        None => Principal::Anonymous,
-    };
-    let input = ServeIn {
-        request,
-        admission: None,
-        invocation: None,
-        route,
-        http: HttpIn::new(
-            HttpHead::Text {
-                method,
-                path,
-                query,
-                headers: plane_headers(headers),
-            },
-            body,
-            request_id,
-        ),
-        creds: Credentials {
-            bearer: None,
-            principal,
-            operator: true,
-            signed: None,
-        },
-        audience: "",
-        now_s,
-        unit: None,
-        upstream: None,
-        client: None,
-        carrier: None,
-        intents: std::sync::Arc::clone(&seat.intents),
-        models: Vec::new(),
-    };
-    Some(match Box::pin(seat.driver.serve(input)).await {
-        Ok(Served::Refused(refused)) => joined(refused.items),
-        Ok(Served::Ran(ran)) => joined(ran.client),
-        Err(error) => {
-            tracing::warn!(instance = %seat.instance, route, ?error, "a plane admin request failed");
-            (502, Vec::new(), Vec::new())
-        }
-    })
-}
+pub use crate::off_path::plane_port_admin::answer;
+#[cfg(test)]
+use crate::off_path::plane_port_admin::plane_headers;
 
 #[cfg(test)]
 #[path = "tests/port_admin_tests.rs"]

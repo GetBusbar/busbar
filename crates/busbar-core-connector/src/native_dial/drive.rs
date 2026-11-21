@@ -50,7 +50,7 @@ use busbar_plugin_abi::records::{record_size, Fixed, Writer};
 use busbar_plugin_abi::transport as wire;
 use busbar_plugin_abi::vocab::head1::SealedPairRec;
 
-use super::{sleep_for, stage, NativeConnection, NativeFailure, NativeHead, Phase};
+use super::{stage, timer_at, NativeConnection, NativeFailure, NativeHead, Phase};
 use crate::outbound::connect::{Lane, Step as RaceStep};
 use crate::outbound::delivery::Reason;
 use crate::outbound::records::Out;
@@ -83,18 +83,14 @@ impl Tunnel {
     }
 
     /// The CONNECT names the target by name (`outbound.proxy_resolution: proxy`, the operator's
-    /// deliberate choice).
+    /// deliberate choice). The judged `authority` is moved in, not copied.
     #[must_use]
     pub fn to_name(
         hop: std::sync::Arc<crate::proxy_route::ProxyHop>,
-        authority: &str,
+        authority: String,
         trust: Option<std::sync::Arc<rustls::ClientConfig>>,
     ) -> Self {
-        Self::planned(
-            hop,
-            crate::outbound::tunnel::Target::Name(authority.to_owned()),
-            trust,
-        )
+        Self::planned(hop, crate::outbound::tunnel::Target::Name(authority), trust)
     }
 
     pub(crate) fn planned(
@@ -131,20 +127,23 @@ pub(super) fn proxy_failure(failure: ProxyFailure) -> NativeFailure {
 }
 
 /// A fault of the transport's answer, in words for the cause (no value, no length of a value).
-fn fault_text(fault: Fault) -> String {
+fn fault_text(fault: Fault) -> std::borrow::Cow<'static, str> {
+    use std::borrow::Cow;
     match fault {
-        Fault::Output(breach) => format!(
+        Fault::Output(breach) => Cow::Owned(format!(
             "the transport broke rule {} of its output and was charged",
             breach.rule()
-        ),
-        Fault::Sealed(breach) => {
-            format!("the transport broke the sealed-value grammar ({breach:?}) and was charged")
+        )),
+        Fault::Sealed(breach) => Cow::Owned(format!(
+            "the transport broke the sealed-value grammar ({breach:?}) and was charged"
+        )),
+        Fault::Window(overrun) => Cow::Owned(format!(
+            "the transport overran a window it stated ({overrun:?}) and was charged"
+        )),
+        Fault::Order(what) => {
+            Cow::Owned(format!("the transport's answer is out of order ({what})"))
         }
-        Fault::Window(overrun) => {
-            format!("the transport overran a window it stated ({overrun:?}) and was charged")
-        }
-        Fault::Order(what) => format!("the transport's answer is out of order ({what})"),
-        Fault::Queue => "the write buffer refused the transport's output".to_owned(),
+        Fault::Queue => Cow::Borrowed("the write buffer refused the transport's output"),
     }
 }
 
@@ -164,9 +163,10 @@ pub(crate) fn ended_of(failure: &NativeFailure, far_end: Option<Ended>, began: b
 }
 
 impl NativeConnection {
-    /// The race's clock: nanoseconds since the dial began. One reading per call.
-    fn race_now(&self) -> u64 {
-        u64::try_from(self.started.elapsed().as_nanos()).unwrap_or(u64::MAX)
+    /// The race's clock: nanoseconds since the dial began, on the drive's one reading.
+    fn race_now(&mut self) -> u64 {
+        let now = self.now().0;
+        u64::try_from(now.saturating_duration_since(self.started).as_nanos()).unwrap_or(u64::MAX)
     }
 
     /// Begin the connect the race asked for. A socket the system refuses at once is the race's
@@ -262,7 +262,8 @@ impl NativeConnection {
                     cx.waker().wake_by_ref();
                 }
                 RaceStep::Wait(at) => {
-                    let mut timer = sleep_for(Duration::from_nanos(at.saturating_sub(now)));
+                    // `at` is on the race's clock: that far past the dial's own reading.
+                    let mut timer = timer_at(self.started, Duration::from_nanos(at));
                     // Registers this task for the race's next wake.
                     let _ = std::future::Future::poll(timer.as_mut(), cx);
                     self.race_timer = Some(timer);
@@ -280,7 +281,7 @@ impl NativeConnection {
                     } else {
                         stage::CONNECT
                     };
-                    return Err(NativeFailure::at(stage, error.to_string()));
+                    return Err(crate::cold::conns::native_failed(stage, &error));
                 }
             }
         }
@@ -426,7 +427,7 @@ impl NativeConnection {
         };
         self.dialling
             .drain_target(tls, &mut self.out)
-            .map_err(|error| NativeFailure::at(stage::SECURITY, error.to_string()))
+            .map_err(|error| crate::cold::conns::native_failed(stage::SECURITY, &error))
     }
 
     /// CALLED in `fail`: the delivery verdict of every open request is frozen with the reason the
@@ -446,11 +447,12 @@ impl NativeConnection {
         let Some(count) = self.reader_took(stream, len) else {
             return Ok(());
         };
+        let at = self.now().0;
         let Some(session) = self.session.as_mut().filter(|session| session.is_live()) else {
             return Ok(());
         };
         session
-            .consumed(stream, count, std::time::Instant::now())
+            .consumed(stream, count, at)
             .map_err(|ended| super::session_failure(&ended))?;
         self.apply_outbound().map(|_| ())
     }
@@ -463,11 +465,12 @@ impl NativeConnection {
     /// through the outbound driver like any other.
     pub(super) fn credit_left(&mut self, left: &[(u64, u64)]) -> Result<(), NativeFailure> {
         for &(stream, count) in left {
+            let at = self.now().0;
             let Some(session) = self.session.as_mut().filter(|session| session.is_live()) else {
                 return Ok(());
             };
             session
-                .consumed(stream, count, std::time::Instant::now())
+                .consumed(stream, count, at)
                 .map_err(|ended| super::session_failure(&ended))?;
             self.apply_outbound()?;
         }
@@ -507,9 +510,7 @@ impl NativeConnection {
         handed_back: Option<Slots>,
         destination_accepts: bool,
     ) -> Result<SecureVec, NativeFailure> {
-        if self.located.carrier == busbar_plugin_abi::plane::CARRIER_WEBSOCKET {
-            crate::outbound::ws::drop_handshake_lines(&mut head.fields);
-        }
+        crate::outbound::upgraded::drop_owned_lines(&self.carrier.owned_head, &mut head.fields);
         let slots = match handed_back {
             Some(slots) => slots,
             None => Slots::take_from(&mut head.fields).map_err(NativeFailure::outbound)?,
@@ -588,14 +589,20 @@ impl NativeConnection {
         self.wire.in_use().shares()
     }
 
+    /// The upstream's transport declares that it frames messages (`D_MESSAGES`): its opening is an upgrade and
+    /// its connection is never kept.
+    pub(crate) fn frames_messages(&self) -> bool {
+        self.carrier.messages
+    }
+
     /// REPLACES `reusable()`: live, no stream open, nothing queued, and the session has said
-    /// neither `CLOSE` nor `NO_NEW_STREAMS`. A WebSocket connection is never kept.
+    /// neither `CLOSE` nor `NO_NEW_STREAMS`. A message-framing connection is never kept.
     pub(super) fn session_reusable(&self) -> bool {
         self.live()
             && self.phase == Phase::Open
             && self.out.is_empty()
             && self.wire.in_use().idle()
-            && self.located.carrier != busbar_plugin_abi::plane::CARRIER_WEBSOCKET
+            && !self.frames_messages()
     }
 
     /// REPLACES the `self.inbox_held() >= INBOX_HELD_MAX` and `self.paused` tests of
@@ -670,15 +677,20 @@ impl NativeConnection {
     /// so the connection's window is not left closed behind it. REPLACES the bookkeeping half of
     /// `finish` and `reset` (which keep their `emit(E_RESET)` and their `streams` removal).
     pub(crate) fn stream_over(&mut self, stream: u64, resend: bool) -> Option<Slots> {
+        // An operation of its own: its own drive.
+        self.drive();
+        self.over(stream, resend)
+    }
+
+    /// [`Self::stream_over`] inside a drive already under way (`reset`, `finish`).
+    pub(super) fn over(&mut self, stream: u64, resend: bool) -> Option<Slots> {
         let (slots, credit) = self.wire.over(stream, resend);
         if let Some(count) = credit {
+            let at = self.now().0;
             if let Some(session) = self.session.as_mut().filter(|session| session.is_live()) {
                 // `emit(stream, E_CONSUMED)` with `count` in the call's `credit`: nothing is
                 // written for it but what the transport answers (a window update).
-                if session
-                    .consumed(stream, count, std::time::Instant::now())
-                    .is_ok()
-                {
+                if session.consumed(stream, count, at).is_ok() {
                     let _ = self.apply_outbound();
                 }
             }
@@ -687,7 +699,7 @@ impl NativeConnection {
     }
 }
 
-/// MESSAGES ON A WEBSOCKET UPSTREAM (`native_conns/messages.rs` is the exchange's side).
+/// MESSAGES ON A MESSAGE-FRAMING UPSTREAM (`native_conns/messages.rs` is the exchange's side).
 impl NativeConnection {
     /// One piece of a message on `stream`: `emit(stream, E_BODY)` with the message's flags.
     /// Ready with the bytes taken (`0` while the stream is held or the socket queue is not
@@ -700,6 +712,7 @@ impl NativeConnection {
         bytes: &[u8],
         flags: u32,
     ) -> Poll<Result<usize, NativeFailure>> {
+        self.drive();
         if let Err(failure) = self.progress(cx) {
             return Poll::Ready(Err(failure));
         }
@@ -729,6 +742,7 @@ impl NativeConnection {
         cx: &mut Context<'_>,
         stream: u64,
     ) -> Poll<Result<(), NativeFailure>> {
+        self.drive();
         if let Err(failure) = self.progress(cx) {
             return Poll::Ready(Err(failure));
         }
@@ -752,7 +766,7 @@ mod tests {
         NativeFailure {
             cause: ConnCause {
                 stage,
-                text: String::new(),
+                text: std::borrow::Cow::Borrowed(""),
                 outbound,
             },
         }
@@ -806,6 +820,417 @@ mod tests {
         ));
         assert_eq!(failed.cause.stage, CAUSE_PROXY);
         assert!(!failed.cause.outbound);
+    }
+
+    /// THE DIAL DRIVEN TO A REAL FAR END (P095-36): a native dial of a loopback far end with a framer whose
+    /// answers the test states (`TransportConn::lean`) in place of the session `begin` makes.
+    mod far_end {
+        use std::io::{Read as _, Write as _};
+        use std::sync::Arc;
+        use std::time::Instant;
+
+        use busbar_ports::transport::{
+            ConnIn, EmitParts, TransportEvent, TransportOut, TransportPort, TransportSession,
+        };
+        use busbar_ports::PortError;
+
+        use super::super::super::{locate, NativeCarrier, NativeDial};
+        use super::super::*;
+        use crate::framed_stream::session::{Call, TransportConn};
+        use crate::outbound::records::{END_FLUSH, END_NO_BODY};
+        use crate::outbound::redial::{decide, Recorded};
+
+        /// How long any one step may take before it is a hang.
+        const HANG: Duration = Duration::from_secs(10);
+
+        /// The request head the framer writes.
+        const REQUEST: &[u8] = b"GET / HTTP/1.1\r\n\r\n";
+
+        /// A transport port no session is begun on: the test states the session itself.
+        struct Stated;
+
+        fn refused() -> PortError {
+            PortError::Refused {
+                code: 0,
+                text: Box::from("the test states the session itself"),
+                error: None,
+            }
+        }
+
+        impl TransportPort for Stated {
+            fn alpn(&self, _: u32) -> &[Box<str>] {
+                &[]
+            }
+            fn defaults(&self, _: u32) -> &[(Box<str>, Box<str>)] {
+                &[]
+            }
+            fn protocols(&self) -> &[Box<str>] {
+                &[]
+            }
+            fn listener_slots(&self) -> &[Box<str>] {
+                &[]
+            }
+            fn facts(&self) -> u64 {
+                wire::FB_CLIENT
+            }
+            fn begin(
+                &self,
+                _: &ConnIn<'_>,
+                _: &mut dyn FnMut(TransportOut<'_>),
+            ) -> Result<TransportSession, PortError> {
+                Err(refused())
+            }
+            fn ingest(
+                &self,
+                _: &mut TransportSession,
+                _: &[u8],
+                _: &mut dyn FnMut(TransportOut<'_>),
+            ) -> Result<(), PortError> {
+                Err(refused())
+            }
+            fn emit(
+                &self,
+                _: &mut TransportSession,
+                _: u64,
+                _: u32,
+                _: u32,
+                _: u64,
+                _: EmitParts<'_>,
+                _: &mut dyn FnMut(TransportOut<'_>),
+            ) -> Result<(), PortError> {
+                Err(refused())
+            }
+            fn timer(
+                &self,
+                _: &mut TransportSession,
+                _: &mut dyn FnMut(TransportOut<'_>),
+            ) -> Result<(), PortError> {
+                Err(refused())
+            }
+            fn datagram(
+                &self,
+                _: &mut TransportSession,
+                _: u32,
+                _: bool,
+                _: &[u8],
+                _: &mut dyn FnMut(TransportOut<'_>),
+            ) -> Result<(), PortError> {
+                Err(refused())
+            }
+            fn event(
+                &self,
+                _: &mut TransportSession,
+                _: TransportEvent<'_>,
+                _: &mut dyn FnMut(TransportOut<'_>),
+            ) -> Result<(), PortError> {
+                Err(refused())
+            }
+        }
+
+        /// The plain dial of the far end at `addr`.
+        pub(super) fn dial(addr: SocketAddr) -> NativeConnection {
+            use busbar_kernel::limits::process_admission::{AdmissionClass, ProcessAdmission};
+            NativeConnection::dial(
+                NativeCarrier {
+                    instance: Arc::from("stated"),
+                    port: Arc::new(Stated),
+                    carrier: busbar_plugin_abi::plane::CARRIER_HTTP,
+                    stall_ms: None,
+                    messages: false,
+                    owned_head: Arc::from([]),
+                },
+                NativeDial {
+                    located: locate(&format!("http://{addr}/")).expect("a dialled scheme"),
+                    addr,
+                    also: Vec::new(),
+                    tls: None,
+                    anchors: None,
+                    open_timeout: HANG,
+                    storage: ProcessAdmission::new(1).connection_storage(AdmissionClass::Data),
+                    tunnel: None,
+                },
+            )
+            .expect("the connect begins")
+        }
+
+        /// The head the framer opens stream 1 for.
+        fn head() -> NativeHead {
+            NativeHead {
+                method: b"GET".to_vec(),
+                target: b"/".to_vec(),
+                fields: Vec::new(),
+                body_len: None,
+                budget: None,
+                sealed_in_clear: false,
+            }
+        }
+
+        /// The framer's answers to the engine's own output: a head opens stream 1 and is written as
+        /// [`REQUEST`], the request's end is flushed.
+        fn writes_the_request(call: &Call<'_>, sink: &mut dyn FnMut(TransportOut<'_>)) {
+            match *call {
+                Call::Emit {
+                    stream: 0, piece, ..
+                } if piece & wire::E_HEAD != 0 => {
+                    sink(TransportOut::StreamOpened(1));
+                    sink(TransportOut::WirePart {
+                        stream: 1,
+                        payload: false,
+                        bytes: REQUEST,
+                    });
+                }
+                Call::Emit { stream, piece, .. } if piece & wire::E_END != 0 => {
+                    sink(TransportOut::WireEnd {
+                        stream,
+                        how: END_FLUSH,
+                        arg: END_NO_BODY,
+                    });
+                }
+                Call::Ingest(_) | Call::Emit { .. } | Call::Timer => {}
+            }
+        }
+
+        /// A framer that hands the far end's bytes up as stream 1's body.
+        pub(super) fn answering(call: Call<'_>, sink: &mut dyn FnMut(TransportOut<'_>)) {
+            match call {
+                Call::Ingest(bytes) if !bytes.is_empty() => sink(TransportOut::StreamBody {
+                    stream: 1,
+                    flags: 0,
+                    bytes,
+                }),
+                other => writes_the_request(&other, sink),
+            }
+        }
+
+        /// A framer that REJECTS the far end's bytes: its answer to their ingest breaks its grammar
+        /// (`STREAM_FULL` answers only an `emit`), so the session ends on the ingest.
+        fn rejecting(call: Call<'_>, sink: &mut dyn FnMut(TransportOut<'_>)) {
+            match call {
+                Call::Ingest(bytes) if !bytes.is_empty() => sink(TransportOut::StreamFull(1)),
+                other => writes_the_request(&other, sink),
+            }
+        }
+
+        /// `drive` polled until it is ready, within [`HANG`].
+        pub(super) async fn until<T>(drive: impl FnMut(&mut Context<'_>) -> Poll<T>) -> T {
+            tokio::time::timeout(HANG, std::future::poll_fn(drive))
+                .await
+                .expect("the connection answers, never waited on forever")
+        }
+
+        /// `conn` connected, `framer` in place of the session, and the head sent: its stream.
+        pub(super) async fn exchanging(
+            conn: &mut NativeConnection,
+            framer: fn(Call<'_>, &mut dyn FnMut(TransportOut<'_>)),
+        ) -> u64 {
+            until(|cx| conn.poll_flushed(cx))
+                .await
+                .expect("the connect lands");
+            conn.session = Some(TransportConn::lean(framer, false, Instant::now()));
+            conn.apply_last().expect("the session's statement");
+            let mut head = Some(head());
+            until(|cx| conn.poll_send_head(cx, &mut head, false))
+                .await
+                .expect("the head goes")
+        }
+
+        /// The far end's request head, read to its blank line and no further.
+        pub(super) fn read_head(from: &mut impl std::io::Read) -> Vec<u8> {
+            let mut head = Vec::new();
+            let mut byte = [0_u8; 1];
+            while !head.ends_with(b"\r\n\r\n") {
+                from.read_exact(&mut byte).expect("the request head");
+                head.push(byte[0]);
+            }
+            head
+        }
+
+        /// PROOF-093-B:10 (cut/TESTS.tsv:195): a framer that rejects the FAR END'S bytes fails the
+        /// exchange at stage FRAMER with `outbound` = false, and the attempt is read as the member's
+        /// failure (`Ended::Connection`, charged), never as the engine's own (`Ended::Local`).
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_framer_rejecting_the_far_ends_bytes_is_never_named_an_outbound_fault() {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a far end");
+            let addr = listener.local_addr().expect("its address");
+            let far = std::thread::spawn(move || {
+                let (mut tcp, _) = listener.accept().expect("the dial");
+                assert_eq!(read_head(&mut tcp), REQUEST);
+                tcp.write_all(b"\x00 not an answer the framer reads")
+                    .expect("the far end's bytes");
+                let mut rest = [0_u8; 256];
+                while matches!(tcp.read(&mut rest), Ok(1..)) {}
+            });
+            let mut conn = dial(addr);
+            let stream = exchanging(&mut conn, rejecting).await;
+            let mut buf = [0_u8; 64];
+            let failure = until(|cx| match conn.poll_read(cx, stream, &mut buf) {
+                Poll::Ready(Err(failure)) => Poll::Ready(failure),
+                Poll::Ready(Ok(piece)) => panic!("the framer handed nothing up: {piece:?}"),
+                Poll::Pending => Poll::Pending,
+            })
+            .await;
+            assert_eq!(failure.cause.stage, stage::FRAMER, "{failure}");
+            assert!(
+                !failure.cause.outbound,
+                "an ingest of the far end's bytes is never the host's outbound emit: {failure}"
+            );
+            let ended = ended_of(&failure, conn.far_end_ended(stream), conn.session_began());
+            assert_ne!(ended, Ended::Local, "never the engine's own fault");
+            assert!(
+                matches!(ended, Ended::Connection | Ended::Dial),
+                "the member's failure: {ended:?}"
+            );
+            let decision = decide(conn.sent_state(stream), ended, false, false);
+            assert!(decision.charge, "the member is charged: {decision:?}");
+            assert_ne!(decision.record, Recorded::Local);
+            drop(conn);
+            far.join().expect("the far end");
+        }
+    }
+
+    /// NO THREAD PER CONNECTION (P095-36): many native dials open, move bytes and close on the runtime's own
+    /// threads. The count is of the whole process's threads, so each test runs in a fresh process of this
+    /// test binary, where nothing else runs beside it.
+    mod threads {
+        use std::io::Write as _;
+        use std::sync::mpsc;
+
+        use super::far_end::{answering, dial, exchanging, read_head, until};
+        use super::*;
+
+        /// How many connections are open at once when the threads are counted.
+        const DIALS: usize = 64;
+
+        /// The process's threads now (Linux `/proc`).
+        fn threads() -> usize {
+            std::fs::read_dir("/proc/self/task")
+                .expect("the process's threads")
+                .count()
+        }
+
+        /// Run the calling test alone in a fresh process of this binary; `true` = this is that process.
+        fn in_own_process() -> bool {
+            const CHILD: &str = "BUSBAR_CONNECTOR_THREAD_COUNT_CHILD";
+            let name = std::thread::current()
+                .name()
+                .expect("the test's name")
+                .to_owned();
+            if std::env::var(CHILD).as_deref() == Ok(name.as_str()) {
+                return true;
+            }
+            let output =
+                std::process::Command::new(std::env::current_exe().expect("this test binary"))
+                    .args(["--exact", &name, "--nocapture"])
+                    .env(CHILD, &name)
+                    .output()
+                    .expect("run this test in its own process");
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("test result: ok. 1 passed; 0 failed"),
+                "{name} in its own process: {}\n{stdout}\n{}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr)
+            );
+            false
+        }
+
+        /// [`DIALS`] native dials to one far end, all open at once, each moving bytes both ways; with
+        /// `thread_each`, a thread is also held for each connection while it is open (the shape this count
+        /// must catch). The process's threads before the dials and while all are open.
+        fn counted(thread_each: bool) -> (usize, usize) {
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()
+                .expect("a runtime");
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a far end");
+            let addr = listener.local_addr().expect("its address");
+            // The far end is ONE thread, alive until the count is done: it takes every connection, answers
+            // each request, and keeps them all.
+            let (stop, stopped) = mpsc::channel::<()>();
+            let far = std::thread::spawn(move || {
+                let mut kept = Vec::new();
+                for _ in 0..=DIALS {
+                    let (mut tcp, _) = listener.accept().expect("a dial");
+                    read_head(&mut tcp);
+                    tcp.write_all(b"pong").expect("the answer");
+                    kept.push(tcp);
+                }
+                let _ = stopped.recv();
+                kept
+            });
+            let counts = runtime.block_on(async {
+                // One whole exchange first: whatever the runtime starts once is started before the count.
+                let mut warm = dial(addr);
+                one(&mut warm).await;
+                let before = threads();
+                let (release, released) = mpsc::channel::<()>();
+                let released = std::sync::Arc::new(std::sync::Mutex::new(released));
+                let mut conns = Vec::with_capacity(DIALS);
+                let mut held = Vec::new();
+                for _ in 0..DIALS {
+                    let mut conn = dial(addr);
+                    one(&mut conn).await;
+                    conns.push(conn);
+                    if thread_each {
+                        let released = std::sync::Arc::clone(&released);
+                        held.push(std::thread::spawn(move || {
+                            let _ = released.lock().expect("the release").recv();
+                        }));
+                    }
+                }
+                let during = threads();
+                drop(conns);
+                drop(warm);
+                drop(release);
+                for thread in held {
+                    thread.join().expect("a held thread");
+                }
+                (before, during)
+            });
+            drop(stop);
+            drop(far.join().expect("the far end"));
+            counts
+        }
+
+        /// One exchange on `conn`: the request sent and the far end's answer read.
+        async fn one(conn: &mut NativeConnection) {
+            let stream = exchanging(conn, answering).await;
+            let mut buf = [0_u8; 16];
+            let piece = until(|cx| conn.poll_read(cx, stream, &mut buf))
+                .await
+                .expect("the far end's answer");
+            assert_eq!(&buf[..piece.len], b"pong");
+        }
+
+        /// PROOF-093-B:141 (cut/TESTS.tsv:326): [`DIALS`] native dials (`NativeConnection::dial`) open, move
+        /// bytes and close with no thread per connection: the process has no more threads with all of them
+        /// open than it had before the first.
+        #[test]
+        fn no_thread_per_connection() {
+            if !in_own_process() {
+                return;
+            }
+            let (before, during) = counted(false);
+            assert!(
+                during <= before,
+                "{DIALS} open connections grew the process from {before} to {during} threads"
+            );
+        }
+
+        /// PROOF-093-B:140 (cut/TESTS.tsv:325): the red arm of that count. A thread held per connection is
+        /// seen by it: the process grows by at least one thread per connection.
+        #[test]
+        fn a_thread_per_connection_is_seen_by_the_count() {
+            if !in_own_process() {
+                return;
+            }
+            let (before, during) = counted(true);
+            assert!(
+                during >= before + DIALS,
+                "a thread per connection grew the process only from {before} to {during} threads"
+            );
+        }
     }
 
     #[test]

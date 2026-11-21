@@ -6,17 +6,17 @@
 //! The entry is core config: an operator writes it, and a 1.5.x plane's `migrate` hands its members over as
 //! CORE_CFG(UPSTREAM) fragments in the same grammar (§12.10). The `auth` and `upstream_credentials` keys are the
 //! config grammar's ([`UpstreamCfg`], W1-K7); this module types the rest and applies the rules that moved to core
-//! with the stdio command (plane-mcp tools_config.rs `validate_endpoint`/`validate_local_program`):
+//! with the stdio command (formerly a plane's own endpoint and local-program checks):
 //!
 //! ```yaml
 //! upstreams:
 //!   <name>:
-//!     url: https://agent.example/a2a          # a network upstream, or
+//!     url: https://upstream.example/api         # a network upstream, or
 //!     command:                                # a stdio upstream core spawns
-//!       argv: [/opt/mcp/server, --flag]       # argv[0] absolute, never resolved through PATH
+//!       argv: [/opt/upstream/server, --flag]  # argv[0] absolute, never resolved through PATH
 //!       env: {API_KEY: <secret ref>}          # resolved through custody at spawn
-//!       cwd: /srv/mcp                         # absolute; absent = inherit busbar's
-//!       pin: {mechanism: local_program, key: /opt/mcp/server}   # or {mechanism: unpinned}; absent = unpinned
+//!       cwd: /srv/upstream                    # absolute; absent = inherit busbar's
+//!       pin: {mechanism: local_program, key: /opt/upstream/server}   # or {mechanism: unpinned}; absent = unpinned
 //!       idle_s: 300
 //!     tls:                                    # network upstreams over https:// only
 //!       pin_spki: [sha256:<64 hex>]           # any match passes
@@ -39,6 +39,7 @@ use busbar_contract::json::{self, JsonContainerTrait as _, JsonValueTrait as _, 
 
 use super::{ProgramPin, StdioCommand, UpstreamAuth, UpstreamDef, UpstreamTls};
 use crate::config::min3::{UpstreamAuthCfg, UpstreamAuthForm, UpstreamCfg};
+use crate::config_validate::schemes::dial_scheme_of_url;
 use crate::plugin_config::TrustAnchor;
 
 /// A stdio child's idle time before core closes it, when `command.idle_s` is absent (IF §12.4 channels).
@@ -149,7 +150,12 @@ impl UpstreamDef {
                 ));
             }
         } else if let Some(url) = url.as_deref() {
-            if is_plain_http(url) {
+            // KR-B16: whether the scheme has a TLS handshake is the declaring transport's (D_SCHEME SCH_TLS),
+            // read from core's scheme table, never a literal list.
+            let plain = dial_scheme_of_url(url)
+                .ok()
+                .filter(|scheme| !scheme.secured);
+            if let Some(scheme) = plain {
                 for (key, set) in [
                     ("pin_spki", !tls.pin_spki.is_empty()),
                     ("client_identity", tls.client_identity.is_some()),
@@ -157,8 +163,9 @@ impl UpstreamDef {
                 ] {
                     if set {
                         refused.push(format!(
-                            "{at}: `tls.{key}` needs a TLS handshake, and `url:` is `http://`, which has none; \
-                             name an `https://` endpoint or drop `tls.{key}`"
+                            "{at}: `tls.{key}` needs a TLS handshake, and `url:` names the `{}` scheme, which has \
+                             none; name a secured endpoint or drop `tls.{key}`",
+                            scheme.word()
                         ));
                     }
                 }
@@ -251,19 +258,8 @@ fn url_path(url: &str) -> Box<str> {
     }
 }
 
-/// Whether `url` names an endpoint reached without TLS: `http://`, or `ws://` (a WebSocket far end, the upgrade
-/// of an `http://` connection).
-fn is_plain_http(url: &str) -> bool {
-    url.split_once("://").is_some_and(|(scheme, _)| {
-        scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("ws")
-    })
-}
-
-/// The schemes an upstream's `url:` may name: HTTP, and the WebSocket far end of an upgraded session (a
-/// Realtime provider), each plain or over TLS. Which transport carries each is core's scheme table
-/// (`native_dial::locate`), and a scheme whose carrier the deployment does not supply is refused there.
-const URL_SCHEMES: [&str; 4] = ["https", "http", "wss", "ws"];
-
+/// An upstream's `url:` names a scheme of core's scheme table: the schemes the admitted transports declare
+/// (D_SCHEME), with whether each is secured. No scheme word is core's own (KR-B16).
 fn url(at: &str, value: &Value, refused: &mut Vec<String>) -> Option<Box<str>> {
     let Some(url) = value.as_str() else {
         refused.push(format!(
@@ -284,21 +280,13 @@ fn url(at: &str, value: &Value, refused: &mut Vec<String>) -> Option<Box<str>> {
         ));
         return None;
     }
-    let Some((scheme, rest)) = url.split_once("://") else {
-        refused.push(format!(
-            "{at}: `url: {shown}` must be an `http://`, `https://`, `ws://` or `wss://` endpoint"
-        ));
-        return None;
+    let rest = match dial_scheme_of_url(url) {
+        Ok(_) => url.split_once("://").map_or("", |(_, rest)| rest),
+        Err(why) => {
+            refused.push(format!("{at}: `url: {shown}`: {why}"));
+            return None;
+        }
     };
-    if !URL_SCHEMES
-        .iter()
-        .any(|known| scheme.eq_ignore_ascii_case(known))
-    {
-        refused.push(format!(
-            "{at}: `url: {shown}` must be an `http://`, `https://`, `ws://` or `wss://` endpoint"
-        ));
-        return None;
-    }
     let authority = &rest[..rest.find(['/', '?', '#', '\\']).unwrap_or(rest.len())];
     if authority.contains('@') {
         refused.push(format!(
@@ -450,8 +438,8 @@ fn command(at: &str, value: &Value, refused: &mut Vec<String>) -> Option<StdioCo
     })
 }
 
-/// `command.pin`: absent or `unpinned` = no approval claim; `local_program` = today's plane-mcp rules, enforced by
-/// core (tools_config.rs `validate_local_program`): `key` is exactly `argv[0]` and `cwd` is explicit and absolute.
+/// `command.pin`: absent or `unpinned` = no approval claim; `local_program` = the local-program rules, enforced by
+/// core: `key` is exactly `argv[0]` and `cwd` is explicit and absolute.
 fn pin(
     at: &str,
     value: Option<&Value>,
@@ -549,8 +537,8 @@ fn tls(
                     Some(digest) if !tls.pin_spki.contains(&digest) => tls.pin_spki.push(digest),
                     Some(_) => {}
                     None => refused.push(format!(
-                        "{at}: `tls.pin_spki[{i}]` is not a SHA-256 SubjectPublicKeyInfo digest; write 64 hex \
-                         digits, optionally prefixed `sha256:`"
+                        "{at}: `tls.pin_spki[{i}]` is not a SHA-256 SubjectPublicKeyInfo digest; write `sha256/<base64>` \
+                         of the 32-byte digest, or 64 hex digits optionally prefixed `sha256:`"
                     )),
                 }
             }
@@ -586,11 +574,20 @@ fn tls(
     tls
 }
 
-/// `sha256:<64 hex>` or `<64 hex>`, either case.
+/// `sha256:<64 hex>` or `<64 hex>`, either case; or the documented key pin spelling
+/// `sha256/<base64>` and its plain base64 alias, read by the one contract reader
+/// ([`busbar_contract::transport::trust::canonical_key_pin`]).
 fn spki_digest(text: &str) -> Option<[u8; 32]> {
+    use base64::Engine as _;
     let hex = text.strip_prefix("sha256:").unwrap_or(text).as_bytes();
     if hex.len() != 64 {
-        return None;
+        let canonical = busbar_contract::transport::trust::canonical_key_pin(text).ok()?;
+        let encoded = canonical.strip_prefix(busbar_contract::transport::trust::KEY_PIN_TAG)?;
+        return base64::engine::general_purpose::STANDARD
+            .decode(encoded)
+            .ok()?
+            .try_into()
+            .ok();
     }
     let nibble = |b: u8| match b {
         b'0'..=b'9' => Some(b - b'0'),
@@ -605,7 +602,7 @@ fn spki_digest(text: &str) -> Option<[u8; 32]> {
     Some(out)
 }
 
-/// The stdio refusals (§12.18, round 21: today's plane-mcp texts, now core's): a pipe has no header block, no
+/// The stdio refusals (§12.18, round 21: core's texts): a pipe has no header block, no
 /// handshake and no network hop, so `auth`, `upstream_credentials` and `tls` have nothing to act on.
 fn stdio_refusals(
     at: &str,

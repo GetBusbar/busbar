@@ -20,8 +20,8 @@ fn plane(key: &'static str, record_kinds: &'static [&'static str]) -> PlaneDecla
         subject_noun: key,
         admin_noun: key,
         audit_kind: key,
-        card_signing_domain: None,
-        card_kid_prefix: None,
+        signing_domain: None,
+        signing_kid_prefix: None,
         owned_config_sections: &[],
         billable_classes: &[],
         class_parents: &[],
@@ -322,7 +322,7 @@ fn as_replayed(first: &AdminAnswer) -> AdminAnswer {
 #[tokio::test]
 async fn trust_digest_guard_rejects_stale_and_malformed_reviews_at_the_admin_boundary() {
     use super::{trust_decide_effect, trust_list_effect};
-    use busbar_contract::services::{Caller, HostServices, Ran};
+    use busbar_contract::services::{Caller, Ran};
     use busbar_kernel::host_services::InstanceFacts;
     use busbar_kernel::trust::book::Ruling;
     use busbar_kernel::trust::reverify::Policy;
@@ -570,7 +570,7 @@ fn trust_request(key: &str, body: &[u8]) -> crate::root::units_admin::AdminReque
 /// is refused before any claim or effect.
 #[tokio::test]
 async fn trust_approve_honours_idempotency_key() {
-    use busbar_contract::services::{Caller, HostServices};
+    use busbar_contract::services::Caller;
     use busbar_core_admin::KernelVerb;
     use busbar_kernel::host_services::InstanceFacts;
     use busbar_kernel::trust::book::Ruling;
@@ -724,7 +724,7 @@ const PIN_CANARY: &str = "pin-material-canary-5c3e";
 /// A bound-custody kernel admitting `inst/cp`, declared under a pin whose operator material is the
 /// canary and sighted at its declared fingerprint `fp`.
 async fn pinned_kernel() -> Arc<busbar_kernel::host_services::KernelServices> {
-    use busbar_contract::services::{Caller, HostServices};
+    use busbar_contract::services::Caller;
     use busbar_kernel::host_services::InstanceFacts;
     use busbar_kernel::trust::reverify::Policy;
     use busbar_kernel::trust::section::{DeclaredPin, TrustEntry};
@@ -806,10 +806,10 @@ async fn stale_review_refuses_without_mutation_and_names_the_key() {
     );
     assert!(
         busbar_kernel::trust::TrustReadout::over(Arc::clone(&kernel))
-            .kept_decisions()
+            .kept_rulings()
             .await
             .expect("custody is bound")
-            .decisions
+            .rulings
             .is_empty(),
         "nothing was kept"
     );
@@ -839,13 +839,13 @@ async fn decision_row_echoes_the_operation_id() {
         String::from_utf8_lossy(&answer.body)
     );
     let kept = busbar_kernel::trust::TrustReadout::over(Arc::clone(&kernel))
-        .kept_decisions()
+        .kept_rulings()
         .await
         .expect("custody is bound");
-    assert_eq!(kept.decisions.len(), 1);
-    assert_eq!(kept.decisions[0].operation.as_deref(), Some("op-123"));
+    assert_eq!(kept.rulings.len(), 1);
+    assert_eq!(kept.rulings[0].operation.as_deref(), Some("op-123"));
     assert_eq!(
-        kept.decisions[0].decided_by,
+        kept.rulings[0].decided_by,
         Some(DecidedBy::Principal { id: "op".into() })
     );
 }
@@ -872,7 +872,7 @@ async fn no_pin_material_anywhere() {
     .await;
     let listed = super::trust_list_effect(Some(&kernel)).expect("listed");
     let kept = busbar_kernel::trust::TrustReadout::over(Arc::clone(&kernel))
-        .kept_decisions()
+        .kept_rulings()
         .await
         .expect("custody is bound");
     for (carrier, bytes) in [
@@ -893,7 +893,7 @@ async fn no_pin_material_anywhere() {
 async fn backend_kernel(
     backend: &Arc<busbar_kernel::persistence::test_backend::Backend>,
 ) -> Arc<busbar_kernel::host_services::KernelServices> {
-    use busbar_contract::services::{Caller, HostServices};
+    use busbar_contract::services::Caller;
     use busbar_kernel::host_services::{BlockingPool, InstanceFacts, KernelServices};
     use busbar_kernel::trust::reverify::Policy;
     use busbar_kernel::trust::section::TrustEntry;
@@ -1093,4 +1093,87 @@ async fn unknown_trust_write_without_proof_stays_503() {
     assert_eq!(error_of(&replayed)["reason"], "service_unavailable");
     assert_eq!(approved_at(&restarted), None);
     assert_eq!(ran.load(Ordering::SeqCst), 1, "nothing is decided again");
+}
+
+/// Issue #469 F1 (DES-345 §1): an Idempotency-Key's held answer expires on the store's clock, the
+/// one every node shares, never on the clock of the node a request lands on. A node whose clock runs
+/// past the replay window (`IDEMPOTENCY_TTL_SECS`) against the store still replays the held answer;
+/// were it to judge on its own clock it would run the unit adjust again: a second ledger effect.
+#[tokio::test]
+async fn a_node_clock_ahead_replays_a_held_answer_and_never_adjusts_again() {
+    use crate::root::units_admin::{AdminRequest, TestAdminRequest};
+    use busbar_core_admin::idempotency::{durable, IDEMPOTENCY_TTL_SECS};
+    use busbar_core_admin::KernelVerb;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    const STORE_S: u64 = 1_000_000_000;
+    let backend = Arc::new(busbar_kernel::persistence::test_backend::Backend::default());
+    backend.now.store(STORE_S, Ordering::SeqCst);
+    let core =
+        Arc::new(busbar_kernel::persistence::test_backend::attach(Arc::clone(&backend)).await);
+    let store = Arc::new(durable::scoped_store(core).unwrap());
+    let replay_store: super::ReplayStore = Arc::new(move || Some(Arc::clone(&store)));
+    let ran = AtomicUsize::new(0);
+    let request = |at: u64| {
+        AdminRequest::test_fixture(TestAdminRequest {
+            method: "POST".into(),
+            path: "/api/v1/admin/units/adjust".into(),
+            credential: None,
+            headers: vec![("idempotency-key".into(), "adjust-once".into())],
+            body: br#"{"subject":"team-a","units":5}"#.to_vec(),
+            at,
+            unit: 1,
+        })
+    };
+    let ask = async |cache: &super::ReplayCache, request: &AdminRequest| {
+        super::replayable(
+            cache,
+            Some(&replay_store),
+            super::ReplayScope {
+                verb: KernelVerb::Adjust,
+                actor: "op",
+            },
+            request,
+            request.body(),
+            None,
+            super::ReplayContext::None,
+            || async {
+                ran.fetch_add(1, Ordering::SeqCst);
+                Ok(super::EffectAnswer::applied(AdminAnswer {
+                    status: 200,
+                    headers: Vec::new(),
+                    body: br#"{"adjusted":5}"#.to_vec(),
+                }))
+            },
+        )
+        .await
+        .expect("the adjust answers")
+    };
+
+    // The first node is in step with the store.
+    let first = ask(&super::ReplayCache::new(), &request(STORE_S)).await;
+    assert_eq!(first.status, 200);
+    assert_eq!(ran.load(Ordering::SeqCst), 1);
+
+    // A second node (its own cache) whose clock runs a whole replay window ahead of the store.
+    let skewed = request(STORE_S + IDEMPOTENCY_TTL_SECS + 100);
+    let again = ask(&super::ReplayCache::new(), &skewed).await;
+    assert_eq!(
+        ran.load(Ordering::SeqCst),
+        1,
+        "the held answer is live on the store's clock: the adjust must not run twice"
+    );
+    assert_eq!(again, as_replayed(&first));
+
+    // Past the window on the store's clock the key is free again.
+    backend
+        .now
+        .store(STORE_S + IDEMPOTENCY_TTL_SECS + 1, Ordering::SeqCst);
+    let later = ask(&super::ReplayCache::new(), &request(STORE_S)).await;
+    assert_eq!(later.status, 200);
+    assert_eq!(
+        ran.load(Ordering::SeqCst),
+        2,
+        "the window is the store's: a node behind it does not hold the key past it"
+    );
 }

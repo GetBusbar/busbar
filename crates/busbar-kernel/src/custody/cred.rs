@@ -21,6 +21,7 @@ use foldhash::HashMap;
 use tokio::sync::watch;
 
 use super::{CredKey, CredPolicy};
+use crate::auth_bindings::native::NativeReport;
 use crate::retry::Retry;
 
 /// What `get` answers. `Ready` costs no box, no copy and no lock beyond the shard read (the hit path); `Wait` is a miss,
@@ -49,8 +50,7 @@ pub enum CredGet<'a> {
 ///    cell keeps its `AbortHandle`; no request owns it, so dropping the trigger does not cancel it). Success
 ///    publishes (rule 7); failure keeps the old value served and opens the window (rule 4). A caller that
 ///    arrives after `expires` while that mint is in flight joins it under rule 3. `evict_instance` aborts the
-///    instance's detached mints. This is today's auth-oauth background refresh (mint/mod.rs:40-42,
-///    REFRESH_SKEW_SECS ahead), now core's, started on demand rather than by a per-key scheduler.
+///    instance's detached mints. Refresh-ahead is core's, started on demand rather than by a per-key scheduler.
 /// 3. **Miss or expired** (no value, or now ≥ `expires`; an expired value is never served; the only rule that
 ///    answers `Wait`; rule 5 answers `Direct`): every caller gets `Wait` on the one in-flight mint, started now (after waiting out what remains of `min_mint_interval_s`,
 ///    at most that long). The leader's mint is `mint()` under its own deadline `mint_deadline_s`; if the leading
@@ -58,17 +58,21 @@ pub enum CredGet<'a> {
 /// 4. **Failure window**: a mint that ends `PortError::Failed` or `Call(Deadline)` opens the window: `streak`
 ///    += 1, `failed_until` = now + d where `RetryPolicy::next(RetrySite::AuthOutbound, streak, &err)` (K3) is
 ///    `After(d)` (its schedule, §12.3: 30 s × 2^(streak − 1), max 300 s, never shorter than the error's
-///    `retry_after_s` clamped to 300 s; today's EXCHANGE_BACKOFF_SECS/MAX_BACKOFF_SECS) and `Stop` = 300 s. Inside
+///    `retry_after_s` clamped to 300 s) and `Stop` = 300 s. Inside
 ///    the window a still-valid value is served (rule 2, no mint) and a caller with none gets `Ready(Err(the
 ///    stored Failed, retry_after_s = the window's remaining seconds))` without calling the plugin; core audits
 ///    `outbound_credential_backoff` once per window (core text, attributed by §12.20). A successful mint
 ///    resets `streak`. `Refused` is a verdict: never windowed, never cached, returned to the leader and its
-///    waiters only (R_CONNECT_REQUIRED then deletes the grant, §12.12). The owner-signed revocation rule
+///    waiters only (R_CONNECT_REQUIRED then deletes the grant, §12.12), except `R_NOT_FOUND`/`R_DENIED` for a
+///    key no mint ever resolved: it opens the window as a failure does (one source read per window, BUSBAR-8026
+///    naming the member; the same answer again, [`CONFIRM_AFTER`] or more later, is BUSBAR-8027 revoked-at-source,
+///    reported once; inside the window every caller gets the stored refusal in core's text, never the source's).
+///    The owner-signed revocation rule
 ///    (2026-11-12): an `R_NOT_FOUND`/`R_DENIED` answer about a value still held keeps it until a read at least
 ///    [`CONFIRM_AFTER`] later; the same answer then drops it at once (BUSBAR-8027 revoked-at-source). A held
 ///    value that expires after failed or definitive reads with no success since lapses (BUSBAR-8027
 ///    lease-expired, from a timer, with or without a request); each failed read is BUSBAR-8026
-///    ([`CredOutcome`], reported by the binding's [`CredObserver`]).
+///    ([`CredOutcome`], reported by the binding's [`NativeReport`]).
 /// 5. **Per-request credentials** (round 24: a declared style property, never inferred from one answer): for a
 ///    binding with `UpstreamAuth.per_request` (its style declared STYLE_PER_REQUEST, §8.3) every call is
 ///    `Direct(mint())` (round 26: the port's future itself, never re-boxed or `Arc`-wrapped), unshared, with no cell, no entry and no window, and the answer's `cache_s` is ignored (a
@@ -78,12 +82,11 @@ pub enum CredGet<'a> {
 ///    a rule-3 miss that waits out `min_mint_interval_s` (the rate floor) and joins one mint; a failed mint opens
 ///    the window (rule 4). Core audits `outbound_credential_no_lifetime` (core text, §12.20) once per key per
 ///    process. So such an issuer costs at most one token-endpoint FETCH per `min_mint_interval_s` per key, and
-///    a down endpoint at most one per window, never one per request (today's MIN_SLEEP_SECS/MIN_MINT_INTERVAL_SECS
-///    behaviour, mint/mod.rs:67-71, :259-272, now core's).
+///    a down endpoint at most one per window, never one per request.
 /// 6. **Cap**: at `max_keys_per_instance` keys for the instance, inserting a key drops expired entries, then the
 ///    least recently used entry with no mint in flight; if every entry is minting, the call is `Ready(Err(
 ///    PortError::Failed { code: F_BUSY, text: core's "outbound credential cache full for this binding", .. }))`
-///    (today's SCOPES_BUSY, now core's).
+///    (core's alone).
 /// 7. A published value is replaced only by a successful mint (compare-and-replace under the shard lock, as
 ///    custody step 5); its `grant_update`, if any, is stored by K10 before the value is published (§12.12).
 pub trait CredentialCache: Send + Sync + 'static {
@@ -119,10 +122,11 @@ pub enum CredEvent {
 }
 
 /// What one settled mint, or a lapse, did to a key's held value (BUSBAR-8026/8027, P093F-3). The cache decides it;
-/// the binding's [`CredObserver`] names the member and reports it.
+/// the binding's [`NativeReport`] names the member and reports it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CredOutcome {
-    /// An outage (`PortError::Failed`, or the mint's deadline): the held value, if any, is kept until it expires.
+    /// An outage (`PortError::Failed`, or the mint's deadline), or the first `R_NOT_FOUND`/`R_DENIED` of a key no
+    /// mint ever resolved: the held value, if any, is kept until it expires.
     Failed {
         streak: u32,
         code: u32,
@@ -132,7 +136,8 @@ pub enum CredOutcome {
     /// The source answered definitively (`R_NOT_FOUND` or `R_DENIED`) while a value is held: it is kept until a
     /// read at least [`CONFIRM_AFTER`] later answers the same.
     Confirming { code: u32 },
-    /// The same definitive answer, [`CONFIRM_AFTER`] or more apart: the held value is dropped at once.
+    /// The same definitive answer, [`CONFIRM_AFTER`] or more apart: the held value is dropped at once (for a key no
+    /// mint ever resolved: nothing is presented and the window stays, reported once per run).
     Revoked { code: u32 },
     /// The held value expired after failed or definitive reads, with no successful mint since.
     Lapsed,
@@ -145,19 +150,17 @@ pub const CONFIRM_AFTER: Duration = Duration::from_secs(1);
 /// At most one report a minute per source (BUSBAR-8026); the rest are counted in the next one.
 pub const REPORT_WINDOW: Duration = Duration::from_secs(60);
 
-/// Where a key's outcomes go: registered per `(auth_instance, upstream)` by the binding that owns those keys.
-pub trait CredObserver: Send + Sync {
-    /// `now` is the settling clock reading; `gate` is the cache's per-source report throttle.
-    fn observe(&self, outcome: CredOutcome, now: Instant, gate: &crate::refresh::Throttle);
-}
-
-type Observers = RwLock<HashMap<(u64, u64), Weak<dyn CredObserver>>>;
+/// Where a key's outcomes go: the report of the binding that owns those keys, registered per
+/// `(auth_instance, upstream)`.
+type Observers = RwLock<HashMap<(u64, u64), Weak<NativeReport>>>;
 
 const SHARDS: usize = 16;
 /// Rule 4: a `Stop` from the retry policy is a 300 s window.
 const STOP_WINDOW: Duration = Duration::from_secs(300);
 const BUSY: &str = "outbound credential cache full for this binding";
 const MINT_TIMED_OUT: &str = "outbound credential mint timed out";
+/// A never-resolved key's definitive refusal, as every caller sees it (the source's own text stays in the plugin).
+const UNAVAILABLE: &str = "outbound credential unavailable: its source refused it";
 
 type Shared = Result<Arc<OutboundAnswer>, PortError>;
 type Window = dyn Fn(u32, &PortError) -> Retry + Send + Sync;
@@ -200,6 +203,10 @@ struct Entry {
     degraded: bool,
     /// The held value's lapse timer, started by its first failed or definitive read.
     lapse: Option<tokio::task::AbortHandle>,
+    /// A mint of this key has succeeded (a never-resolved key's definitive answers are windowed, rule 4).
+    resolved: bool,
+    /// A never-resolved key's run of definitive answers reached the 8027 state and was reported.
+    revoked: bool,
 }
 
 struct Held {
@@ -261,7 +268,7 @@ impl CredCache {
     }
 
     /// Report the outcomes of `(auth_instance, upstream)`'s keys to `observer` (the binding that owns them).
-    pub fn observe(&self, auth_instance: u64, upstream: u64, observer: Weak<dyn CredObserver>) {
+    pub(crate) fn observe(&self, auth_instance: u64, upstream: u64, observer: Weak<NativeReport>) {
         self.inner
             .observers
             .write()
@@ -478,9 +485,11 @@ impl Inner {
         answer: Result<OutboundAnswer, PortError>,
     ) -> Shared {
         let now = clock();
-        let shared = answer.map(Arc::new);
+        let mut shared = answer.map(Arc::new);
         let mut told = None;
         let mut outcome = None;
+        // A first mint's definitive answer, in core's words, for the leader and its waiters too.
+        let mut refused = None;
         {
             let mut map = self.write(key.auth_instance);
             if let Some(entry) = map.get_mut(&key).filter(|entry| entry.minting(flight)) {
@@ -491,6 +500,8 @@ impl Inner {
                             outcome = Some(CredOutcome::Recovered);
                         }
                         entry.pending = None;
+                        entry.revoked = false;
+                        entry.resolved = true;
                         entry.stop_lapse();
                         entry.streak = 0;
                         entry.failed_until = None;
@@ -521,6 +532,10 @@ impl Inner {
                         entry.failure = Some(error.clone());
                         told = Some(CredEvent::Backoff);
                         entry.degraded = true;
+                        // Never resolved: an outage breaks a run of definitive answers (it confirms nothing).
+                        if !entry.resolved {
+                            entry.pending = None;
+                        }
                         let code = match error {
                             PortError::Failed { code, .. } => *code,
                             _ => F_TIMEOUT,
@@ -560,9 +575,57 @@ impl Inner {
                             }
                         }
                     }
+                    // A definitive answer (`R_NOT_FOUND`/`R_DENIED`) to a key no mint ever resolved: nothing is
+                    // presented and the window opens (rule 4), so the source is read once per window, never once
+                    // per request. The first answer is BUSBAR-8026 naming the member; the same answer on a read
+                    // at least CONFIRM_AFTER later is the revocation rule's 8027 state, reported once; an outage
+                    // or a different answer between starts the run afresh. The caller gets core's text, never
+                    // the source's.
+                    Err(PortError::Refused { code, error, .. })
+                        if (*code == R_NOT_FOUND || *code == R_DENIED) && !entry.resolved =>
+                    {
+                        let unavailable = PortError::Refused {
+                            code: *code,
+                            text: Box::from(UNAVAILABLE),
+                            error: *error,
+                        };
+                        entry.streak = entry.streak.saturating_add(1);
+                        let window = match (self.window)(entry.streak, &unavailable) {
+                            Retry::After(window) => window,
+                            Retry::Stop => STOP_WINDOW,
+                        };
+                        entry.failed_until = Some(now + window);
+                        entry.failure = Some(unavailable.clone());
+                        told = Some(CredEvent::Backoff);
+                        entry.degraded = true;
+                        outcome = match entry.pending {
+                            Some((pending, since))
+                                if pending == *code && now >= since + CONFIRM_AFTER =>
+                            {
+                                (!std::mem::replace(&mut entry.revoked, true))
+                                    .then_some(CredOutcome::Revoked { code: *code })
+                            }
+                            run => {
+                                if run.is_none_or(|(seen, _)| seen != *code) {
+                                    entry.pending = Some((*code, now));
+                                    entry.revoked = false;
+                                }
+                                Some(CredOutcome::Failed {
+                                    streak: entry.streak,
+                                    code: *code,
+                                    retry_in: window,
+                                    expires_in: None,
+                                })
+                            }
+                        };
+                        refused = Some(unavailable);
+                    }
                     Err(_) => {}
                 }
             }
+        }
+        if let Some(refused) = refused {
+            shared = Err(refused);
         }
         if let Some(event) = told {
             (self.audit)(key, event);
@@ -649,6 +712,8 @@ impl Entry {
             pending: None,
             degraded: false,
             lapse: None,
+            resolved: false,
+            revoked: false,
         }
     }
 
@@ -773,6 +838,12 @@ fn windowed(failure: Option<&PortError>, left: Duration) -> PortError {
             text: text.clone(),
             retry_after_s: Some(left_s),
             backend_status: *backend_status,
+            error: *error,
+        },
+        // A windowed not-found answers as the source did (a verdict carries no Retry-After).
+        Some(PortError::Refused { code, text, error }) => PortError::Refused {
+            code: *code,
+            text: text.clone(),
             error: *error,
         },
         _ => PortError::Failed {

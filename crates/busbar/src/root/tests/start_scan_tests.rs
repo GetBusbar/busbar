@@ -31,7 +31,7 @@ fn deployment(tag: &str, body: &str) -> (PathBuf, PathBuf) {
     std::fs::write(
         &config,
         format!(
-            "providers: {{}}\nmodels: {{}}\nlisten: 127.0.0.1:0\nadmin_listen: 127.0.0.1:0\n\
+            "providers: {{}}\nlisten: 127.0.0.1:0\nadmin_listen: 127.0.0.1:0\n\
              plugins:\n  enabled: true\n  dir: {plugins:?}\n{body}"
         ),
     )
@@ -289,7 +289,7 @@ fn historical_plugins_block_still_boots() {
     std::fs::write(
         &config,
         format!(
-            "providers: {{}}\nmodels: {{}}\nplugins:\n  enabled: true\n  dir: {:?}\n  fetch:\n    \
+            "providers: {{}}\nplugins:\n  enabled: true\n  dir: {:?}\n  fetch:\n    \
              - {{ github: Acme/busbar-stub@v1.0.0, sha256: {} }}\n",
             dir.join("plugins"),
             "a".repeat(64)
@@ -440,10 +440,7 @@ fn a_plane_with_a_manifest_alias_parses_under_the_alias_at_start_and_at_reload()
         )
     };
     let parse = |grammar: &Grammar, key: &str| {
-        deploy_from_yaml_str(
-            &format!("{key}:\n  a: 1\nproviders: {{}}\nmodels: {{}}\npools: {{}}\n"),
-            grammar,
-        )
+        deploy_from_yaml_str(&format!("{key}:\n  a: 1\nproviders: {{}}\n"), grammar)
     };
 
     let at_start = read(&start, true);

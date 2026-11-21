@@ -13,8 +13,8 @@ use std::task::{Context, Poll, Waker};
 
 use busbar_plugin_abi::plane::{
     ATT_RETRY, CARRIER_WEBSOCKET, FC_SERVER, FROM_CLIENT, FROM_CORE, FROM_UPSTREAM, MSG_BINARY,
-    MSG_FIN, MSG_TEXT, P_BINARY, P_CLIENT_GONE, P_END, P_ERROR, P_FIN, P_HEAD, P_TEXT, P_TIMER,
-    SRC_REPORTED,
+    MSG_FIN, MSG_TEXT, P_BINARY, P_BODY, P_CLIENT_GONE, P_END, P_ERROR, P_FIN, P_HEAD, P_TEXT,
+    P_TIMER, SRC_REPORTED,
 };
 use busbar_ports::plane::{PlaneIn, PlaneOut, TargetIn};
 use busbar_ports::PortError;
@@ -38,6 +38,8 @@ enum It {
     Respond(u16),
     Header(&'static str, &'static [u8]),
     Msg(u32, &'static [u8]),
+    /// A body piece of a reply that is not a message session.
+    Body(&'static [u8]),
     End,
     Finish,
     Forward,
@@ -60,6 +62,7 @@ fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
                 flags: *flags,
                 bytes,
             },
+            It::Body(bytes) => PlaneOut::Body(bytes),
             It::End => PlaneOut::End,
             It::Finish => PlaneOut::Finish,
             It::Forward => PlaneOut::Forward { stream: true },
@@ -119,6 +122,19 @@ fn failed() -> PortError {
 
 impl Calls for Plane {
     type Session = ();
+
+    /// The usage classes this plane declared at describe: the only ones a session keeps.
+    fn usage_metadata(&self) -> crate::plane_driver::port_session::UsageMetadata {
+        let classes: Vec<busbar_ports::plane::UsageClass> = ["requests", "text_tokens_in"]
+            .into_iter()
+            .map(|class| busbar_ports::plane::UsageClass {
+                class: class.into(),
+                unit: 0,
+                expected_units: None,
+            })
+            .collect();
+        (0, classes.into(), Arc::default())
+    }
 
     fn request(
         &self,
@@ -370,6 +386,10 @@ struct Wire {
     takes: Option<usize>,
     /// The code the far end closed with, where its failure is its own close with a code.
     close_code: Option<u32>,
+    /// The body pieces of a reply that is not a message session, in order (none = it ends at its head).
+    chunks: Mutex<VecDeque<Vec<u8>>>,
+    /// How many times the engine asked the far end for the next piece of its reply.
+    reads: AtomicUsize,
 }
 
 impl Wire {
@@ -387,7 +407,14 @@ struct Rest {
 
 impl UpChunks for Rest {
     async fn next(&mut self) -> Result<Option<Chunk>, SendFailed> {
-        Ok(None)
+        self.wire.reads.fetch_add(1, Ordering::SeqCst);
+        Ok(self
+            .wire
+            .chunks
+            .lock()
+            .unwrap()
+            .pop_front()
+            .map(Chunk::Body))
     }
 
     async fn next_message(&mut self) -> Result<Option<UpMessage>, SendFailed> {
@@ -985,6 +1012,101 @@ fn a_message_for_the_far_end_in_pieces_is_written_whole() {
     .run();
     assert!(ran.result.is_ok(), "{:?}", ran.result);
     assert_eq!(ran.wire.written(), [(TEXT, b"abcd".to_vec())]);
+}
+
+/// PROOF-093-D:50 (cut/TESTS.tsv:607, owed by P095): a plane's empty far-bound message (UP_MSG with no
+/// bytes, a whole message of each kind) is a message: it is written to the far end, in the plane's
+/// order, and never dropped for being empty.
+#[test]
+fn a_dialed_session_writes_an_empty_frame_that_states_no_route() {
+    let ran = Session::new(
+        vec![says(TEXT, b"ping"), Step::Caller(ClientEvent::Closed)],
+        vec![
+            [commit(), vec![It::UpMsg(TEXT, b"")]].concat(),
+            vec![
+                It::UpMsg(BINARY, b""),
+                It::UpMsg(TEXT, b"ping"),
+                It::UpMsg(TEXT, b""),
+            ],
+            over(),
+        ],
+    )
+    .run();
+    assert!(ran.result.is_ok(), "{:?}", ran.result);
+    assert_eq!(
+        ran.wire.written(),
+        [
+            (TEXT, Vec::new()),
+            (BINARY, Vec::new()),
+            (TEXT, b"ping".to_vec()),
+            (TEXT, Vec::new()),
+        ],
+        "every empty message the plane wrote for the far end is written to it, as its kind, in order"
+    );
+}
+
+/// PROOF-093-F:124 (cut-root/TESTS.tsv:393, owed by P095): a reply whose taker is bounded (a nested
+/// child's reply, `NEST_REPLY_MAX`: `root/native_nests.rs` `Reply` takes nothing past its bound,
+/// proven by root `tests/native_nests.rs` `reply_bound_covers_headers_and_body_and_cannot_recover_after_overflow`)
+/// stops its producer at that bound: once the taker refuses a piece, the engine asks the far end for
+/// nothing more and feeds the plane nothing more, so the rest of the reply is never read, let alone
+/// collected whole.
+#[test]
+fn a_nested_declared_length_reply_stops_its_producer_at_the_existing_bound() {
+    let ran = Session::new(
+        Vec::new(),
+        vec![
+            vec![It::Respond(200), It::Header("content-length", b"5")],
+            vec![It::Body(b"1")],
+            vec![It::Body(b"2")],
+            vec![It::Body(b"3")],
+            vec![It::Body(b"4")],
+            vec![It::Body(b"5")],
+            vec![It::End],
+        ],
+    )
+    .run_with(
+        // A reply taker that holds the head and one piece (its bound), and refuses the next.
+        |side| {
+            side.upgrade = false;
+            side.takes = Some(2);
+        },
+        |wire| {
+            *wire.chunks.lock().unwrap() = (1..=5_u8).map(|n| vec![b'0' + n]).collect();
+        },
+    );
+    assert!(ran.result.is_ok(), "{:?}", ran.result);
+    assert_eq!(
+        ran.wire.reads.load(Ordering::SeqCst),
+        2,
+        "the far end is asked for the piece that met the bound and for nothing after it"
+    );
+    assert_eq!(
+        ran.wire.chunks.lock().unwrap().len(),
+        3,
+        "the rest of the declared reply is never read"
+    );
+    assert_eq!(
+        ran.plane
+            .handed()
+            .iter()
+            .filter(|piece| piece.0 == FROM_UPSTREAM)
+            .map(|piece| piece.2)
+            .collect::<Vec<_>>(),
+        [P_HEAD, P_BODY, P_BODY],
+        "the plane (the producer) is fed nothing past the piece its taker refused"
+    );
+    assert_eq!(
+        ran.side_items,
+        [
+            ToClient::Head {
+                status: 200,
+                fields: vec![(b"content-length".to_vec(), b"5".to_vec())],
+            },
+            ToClient::Body(b"1".to_vec()),
+        ],
+        "the taker holds only what fit its bound"
+    );
 }
 
 #[test]

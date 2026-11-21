@@ -13,17 +13,19 @@ pub fn envelope_dialect(ingress: Ingress) -> &'static str {
         .unwrap_or("")
 }
 
+/// A refusal core writes itself, on a path a plane mounts as on a fallback path: core's neutral envelope
+/// (`protocols::ErrorEnvelope`). Core speaks no plane's wire; a plane renders its own protocol's refusals on its
+/// routes (`render(RENDER_REFUSAL)`, D_REFUSAL_ENVELOPE). The envelope is the same whichever path it answers, so
+/// no plane is asked anything to write it.
 pub(crate) fn native_error(
-    ingress: Ingress,
+    _ingress: Ingress,
     status: StatusCode,
     kind: &str,
     message: &str,
 ) -> Response {
-    match ingress {
-        Ingress::Mounted(_) => crate::ingress::jsonrpc::transport_refusal(status, message),
-
-        Ingress::Fallback(_) => {
-            crate::ingress::ingress_error(envelope_dialect(ingress), status, kind, message)
-        }
-    }
+    crate::ingress::ingress_error("", status, kind, message)
 }
+
+#[cfg(test)]
+#[path = "tests/neutral_envelope_tests.rs"]
+mod neutral_envelope_tests;

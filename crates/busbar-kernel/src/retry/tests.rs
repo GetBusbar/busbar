@@ -189,14 +189,48 @@ fn store_secret_and_admin_calls_get_three_attempts() {
     }
 }
 
+/// The site (docs/a2a.mdx, push delivery): "at most three attempts in all, 250 ms then 500 ms apart with up to
+/// 20% jitter", and only a failure the receiver might not repeat is retried.
+#[test]
+fn a_push_gets_three_attempts_250_then_500_ms_apart_with_up_to_20_percent_jitter() {
+    let e = failed_with(F_UNAVAILABLE, None);
+    let ms = Duration::from_millis;
+    assert_eq!(
+        low().next(RetrySite::PlanePush, 1, &e),
+        Retry::After(ms(250))
+    );
+    assert_eq!(
+        low().next(RetrySite::PlanePush, 2, &e),
+        Retry::After(ms(500))
+    );
+    assert_eq!(
+        high().next(RetrySite::PlanePush, 1, &e),
+        Retry::After(ms(300))
+    );
+    assert_eq!(
+        high().next(RetrySite::PlanePush, 2, &e),
+        Retry::After(ms(600))
+    );
+    assert_eq!(
+        low().next(RetrySite::PlanePush, 3, &e),
+        Retry::Stop,
+        "the third failed attempt is the last"
+    );
+    assert_eq!(
+        low().next(RetrySite::PlanePush, 1, &refused()),
+        Retry::Stop,
+        "a refused delivery (a 4xx, a refused destination) is never retried"
+    );
+}
+
 #[test]
 fn push_is_bounded_and_a_probe_keeps_trying() {
     let e = failed_with(F_UNAVAILABLE, None);
     assert!(matches!(
-        low().next(RetrySite::PlanePush, 7, &e),
+        low().next(RetrySite::PlanePush, 2, &e),
         Retry::After(_)
     ));
-    assert_eq!(low().next(RetrySite::PlanePush, 8, &e), Retry::Stop);
+    assert_eq!(low().next(RetrySite::PlanePush, 3, &e), Retry::Stop);
     assert!(matches!(
         low().next(RetrySite::PlaneProbe, 1_000, &e),
         Retry::After(_)

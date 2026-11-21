@@ -6,7 +6,7 @@
 //! async.
 
 use busbar_plugin_abi::fail::{CallError, FaultReason};
-use busbar_plugin_abi::host_side::answer::Answer;
+use busbar_plugin_abi::host_side::answer::{Answer, OwnedAnswer};
 use busbar_plugin_abi::host_side::driver::Driver;
 use busbar_plugin_abi::host_side::entry::Pure;
 use busbar_plugin_abi::host_side::needs::Needs;
@@ -16,7 +16,6 @@ use busbar_plugin_abi::records::RecErr;
 use busbar_plugin_abi::types::{Bytes, Str};
 use zerocopy::{Immutable, IntoBytes};
 
-use super::Chained;
 use crate::call::frame::pairs;
 use crate::call::{self, Frame, Mono, Sess};
 
@@ -230,7 +229,7 @@ impl Proxy {
         at: Mono,
         arg: PooledOut,
         op: u32,
-    ) -> impl Chained<'a> {
+    ) -> impl std::future::Future<Output = Result<OwnedAnswer, CallError>> + Send + 'a {
         call::chain(&self.to, drv, ADMIN, at, AdminHead { op }, arg, true)
     }
 
@@ -256,14 +255,23 @@ impl Proxy {
         body: &[u8],
     ) -> Result<Answer<'o>, CallError> {
         let frame = select_frame(mode, req, body);
-        call::plain(
+        // Resource selection is pure: no host service authority, and a plugin that asks for one is
+        // faulted even if it ignores the denial and answers.
+        let pure = Pure::enter();
+        let answer = call::plain(
             &self.to,
             SELECT_RESOURCES,
             at,
             &frame,
             req.headers.get(),
             buf,
-        )
+        )?;
+        if pure.violated() {
+            return Err(self
+                .instance()
+                .charge(FaultReason::BadRecords(RecErr::Reserved)));
+        }
+        Ok(answer)
     }
 
     /// texts: key. blobs: message.
@@ -285,138 +293,102 @@ impl Proxy {
     }
 }
 
-/// The calls on a live plane session. A trait so the session type can live wherever the ports name it.
-pub trait OnSession: Sized {
-    fn upstream<'o>(
-        &mut self,
-        buf: &'o mut PooledOut,
-        at: Mono,
-        target: &Target<'_>,
-    ) -> Result<Answer<'o>, CallError>;
-    fn channel<'o>(
-        &mut self,
-        buf: &'o mut PooledOut,
-        at: Mono,
-        target: &Target<'_>,
-    ) -> Result<Answer<'o>, CallError>;
-    fn piece<'o>(
-        &mut self,
-        buf: &'o mut PooledOut,
-        at: Mono,
-        from: u32,
-        exchange: u32,
-        flags: u32,
-        bytes: &[u8],
-    ) -> Result<Answer<'o>, CallError>;
-    fn piece_fixed<'o>(
-        &mut self,
-        buf: &'o mut [u8],
-        at: Mono,
-        from: u32,
-        exchange: u32,
-        flags: u32,
-        bytes: &[u8],
-    ) -> Result<(Answer<'o>, usize), CallError>;
-    fn end<'o>(self, buf: &'o mut PooledOut, at: Mono) -> Result<Answer<'o>, CallError>;
-    fn rewrite<'o>(
-        &mut self,
-        buf: &'o mut PooledOut,
-        at: Mono,
-        conversation: &[u8],
-    ) -> Result<Answer<'o>, CallError>;
+// The calls on a live plane session. Free functions: the session type is the ports crate's, so this
+// crate cannot add methods to it.
+
+pub fn upstream<'o>(
+    s: &mut SessionHandle,
+    buf: &'o mut PooledOut,
+    at: Mono,
+    target: &Target<'_>,
+) -> Result<Answer<'o>, CallError> {
+    let frame = target_frame(target);
+    call::on(s, UPSTREAM, at, &frame, target.params.get(), buf)
 }
 
-impl OnSession for SessionHandle {
-    fn upstream<'o>(
-        &mut self,
-        buf: &'o mut PooledOut,
-        at: Mono,
-        target: &Target<'_>,
-    ) -> Result<Answer<'o>, CallError> {
-        let frame = target_frame(target);
-        call::on(self, UPSTREAM, at, &frame, target.params.get(), buf)
+pub fn channel<'o>(
+    s: &mut SessionHandle,
+    buf: &'o mut PooledOut,
+    at: Mono,
+    target: &Target<'_>,
+) -> Result<Answer<'o>, CallError> {
+    let frame = target_frame(target);
+    // Selected-channel preparation is pure: no host service authority, and a plugin that asks for
+    // one is faulted even if it ignores the denial and answers.
+    let pure = Pure::enter();
+    let answer = call::on(s, CHANNEL, at, &frame, target.params.get(), buf)?;
+    if pure.violated() {
+        return Err(s.inst.charge(FaultReason::BadRecords(RecErr::Reserved)));
     }
+    Ok(answer)
+}
 
-    fn channel<'o>(
-        &mut self,
-        buf: &'o mut PooledOut,
-        at: Mono,
-        target: &Target<'_>,
-    ) -> Result<Answer<'o>, CallError> {
-        let frame = target_frame(target);
-        // Selected-channel preparation is pure: no host service authority, and a plugin that asks for
-        // one is faulted even if it ignores the denial and answers.
-        let pure = Pure::enter();
-        let answer = call::on(self, CHANNEL, at, &frame, target.params.get(), buf)?;
-        if pure.violated() {
-            return Err(self.inst.charge(FaultReason::BadRecords(RecErr::Reserved)));
-        }
-        Ok(answer)
-    }
+/// `blobs[0]` = `bytes`.
+pub fn piece<'o>(
+    s: &mut SessionHandle,
+    buf: &'o mut PooledOut,
+    at: Mono,
+    from: u32,
+    exchange: u32,
+    flags: u32,
+    bytes: &[u8],
+) -> Result<Answer<'o>, CallError> {
+    let frame = Frame::new(
+        PieceHead {
+            from,
+            exchange,
+            flags,
+        },
+        [],
+        [bytes],
+    );
+    call::on(s, PIECE, at, &frame, &[], buf)
+}
 
-    /// `blobs[0]` = `bytes`.
-    fn piece<'o>(
-        &mut self,
-        buf: &'o mut PooledOut,
-        at: Mono,
-        from: u32,
-        exchange: u32,
-        flags: u32,
-        bytes: &[u8],
-    ) -> Result<Answer<'o>, CallError> {
-        let frame = Frame::new(
-            PieceHead {
-                from,
-                exchange,
-                flags,
-            },
-            [],
-            [bytes],
-        );
-        call::on(self, PIECE, at, &frame, &[], buf)
-    }
+/// `piece` on caller-owned fixed storage: one call, no pool, no growth.
+pub fn piece_fixed<'o>(
+    s: &mut SessionHandle,
+    buf: &'o mut [u8],
+    at: Mono,
+    from: u32,
+    exchange: u32,
+    flags: u32,
+    bytes: &[u8],
+) -> Result<(Answer<'o>, usize), CallError> {
+    let frame = Frame::new(
+        PieceHead {
+            from,
+            exchange,
+            flags,
+        },
+        [],
+        [bytes],
+    );
+    call::on_fixed(s, PIECE, at, &frame, &[], buf)
+}
 
-    /// `piece` on caller-owned fixed storage: one call, no pool, no growth.
-    fn piece_fixed<'o>(
-        &mut self,
-        buf: &'o mut [u8],
-        at: Mono,
-        from: u32,
-        exchange: u32,
-        flags: u32,
-        bytes: &[u8],
-    ) -> Result<(Answer<'o>, usize), CallError> {
-        let frame = Frame::new(
-            PieceHead {
-                from,
-                exchange,
-                flags,
-            },
-            [],
-            [bytes],
-        );
-        call::on_fixed(self, PIECE, at, &frame, &[], buf)
-    }
+/// Ends the session. The handle is spent whatever the answer.
+pub fn end<'o>(
+    s: SessionHandle,
+    buf: &'o mut PooledOut,
+    at: Mono,
+) -> Result<Answer<'o>, CallError> {
+    call::ends(s, END, at, &Frame::new((), [], []), buf)
+}
 
-    /// Ends the session. The handle is spent whatever the answer.
-    fn end<'o>(self, buf: &'o mut PooledOut, at: Mono) -> Result<Answer<'o>, CallError> {
-        call::ends(self, END, at, &Frame::new((), [], []), buf)
-    }
-
-    /// `blobs[0]` = `conversation`.
-    fn rewrite<'o>(
-        &mut self,
-        buf: &'o mut PooledOut,
-        at: Mono,
-        conversation: &[u8],
-    ) -> Result<Answer<'o>, CallError> {
-        call::on(
-            self,
-            REWRITE,
-            at,
-            &Frame::new((), [], [conversation]),
-            &[],
-            buf,
-        )
-    }
+/// `blobs[0]` = `conversation`.
+pub fn rewrite<'o>(
+    s: &mut SessionHandle,
+    buf: &'o mut PooledOut,
+    at: Mono,
+    conversation: &[u8],
+) -> Result<Answer<'o>, CallError> {
+    call::on(
+        s,
+        REWRITE,
+        at,
+        &Frame::new((), [], [conversation]),
+        &[],
+        buf,
+    )
 }

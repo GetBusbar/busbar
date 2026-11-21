@@ -53,6 +53,18 @@ RUST_MIN_STACK = "8388608"
 # build-time `malloc_conf` (tikv-jemalloc-sys `--with-malloc-conf`), so the binary calls no `mallctl`
 # at run time (UNSAFE-MIN QJ (a)).
 JEMALLOC_SYS_WITH_MALLOC_CONF = { value = "background_thread:true", force = true }
+# Linux adds `thp:never` (SPEED-BOOT): every mapping the allocator makes is marked MADV_NOHUGEPAGE.
+# Each core's thread allocates at start, so each per-core arena holds a few partly used extents and
+# metadata blocks; on a host whose transparent huge pages are `always`, the kernel backed every
+# touched 2 MiB-aligned region of them with a whole huge page (a 32-core boot held about 270 MiB,
+# 215 MiB of it huge pages; with `thp:never` about 98 MiB). On a `madvise` host jemalloc asks for
+# none anyway. Only Linux targets carry it: jemalloc has no THP control elsewhere and would print a
+# configuration error at every start. tikv-jemalloc-sys reads `<TARGET>_JEMALLOC_SYS_WITH_MALLOC_CONF`
+# before the plain name. Proof: busbar main.rs allocator_tests.
+X86_64_UNKNOWN_LINUX_GNU_JEMALLOC_SYS_WITH_MALLOC_CONF = { value = "background_thread:true,thp:never", force = true }
+AARCH64_UNKNOWN_LINUX_GNU_JEMALLOC_SYS_WITH_MALLOC_CONF = { value = "background_thread:true,thp:never", force = true }
+X86_64_UNKNOWN_LINUX_MUSL_JEMALLOC_SYS_WITH_MALLOC_CONF = { value = "background_thread:true,thp:never", force = true }
+AARCH64_UNKNOWN_LINUX_MUSL_JEMALLOC_SYS_WITH_MALLOC_CONF = { value = "background_thread:true,thp:never", force = true }
 
 # Q24 wipe proofs (busbar-plugin-test `canary_scan`) read freed memory back, so the test processes keep
 # freed pages mapped: jemalloc's decay is off (UNSAFE-MIN §4.4). Not forced; a test run only.

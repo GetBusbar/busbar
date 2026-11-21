@@ -88,3 +88,48 @@ fn an_unreadable_default_catalog_is_refused_not_read_as_absent() {
     assert!(refusal.contains("providers.yaml"), "{refusal}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+fn shipped_catalog_text() -> String {
+    std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../providers.yaml"))
+        .expect("the shipped providers.yaml")
+}
+
+#[test]
+fn the_shipped_catalog_parses_and_every_entry_states_protocol_and_base_url() {
+    let text = shipped_catalog_text();
+    let catalog = catalog_from_str(&text, &crate::config::Grammar::empty())
+        .expect("the shipped catalog parses");
+    assert!(!catalog.is_empty());
+    for (name, entry) in &catalog {
+        assert!(!entry.protocol.is_empty(), "{name}: protocol");
+        assert!(!entry.base_url.is_empty(), "{name}: base_url");
+    }
+    for name in [
+        "typesafe",
+        "openai-decisions",
+        "liquid-decisions",
+        "upstage-decisions",
+        "openrouter-decisions",
+        "ollama-cloud-decisions",
+    ] {
+        assert!(catalog.contains_key(name), "{name} is shipped");
+    }
+}
+
+#[test]
+fn no_shipped_catalog_entry_names_a_type_plane_or_kind_key() {
+    let text = shipped_catalog_text();
+    let raw: std::collections::HashMap<
+        String,
+        std::collections::HashMap<String, busbar_contract::json::Value>,
+    > = busbar_contract::yaml::with_deserializer(&text, |d| {
+        <_ as serde::Deserialize>::deserialize(d)
+    })
+    .expect("the shipped catalog reads as plain maps");
+    assert!(!raw.is_empty());
+    for (name, entry) in &raw {
+        for key in ["type", "plane", "kind"] {
+            assert!(!entry.contains_key(key), "{name} has a `{key}` key");
+        }
+    }
+}

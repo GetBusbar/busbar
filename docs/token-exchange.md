@@ -138,7 +138,9 @@ only ever mint their own key.
 1. Install an auth plugin that declares the login capability (see [plugins.md](plugins.md#auth-plugins-kind-auth)).
 2. Set **`public_url`** to the base developers' browsers actually reach.
 3. Declare the provider under **`identity-providers:`** with a `browser_login:` block. A client id/secret
-   belongs to ONE IdP registration, so it belongs on that provider.
+   belongs to ONE IdP registration, so it belongs in that provider's own `settings:` (the plugin declares
+   `client_secret` a secret; busbar resolves the reference and lends it). `browser_login:` holds no
+   credential: writing `client_id`/`client_secret` there is refused, and the upgrade from 1.5.5 moves them.
 
 ```yaml
 public_url: "https://busbar.example.com"     # busbar builds /auth/token against this
@@ -148,8 +150,9 @@ identity-providers:
     settings:                                # the plugin's own settings
       issuer:   "https://login.example.com/<tenant>/v2.0"
       audience: "<client-id>"
-    browser_login:                           # presence turns on the hosted sign-in button;
-      client_secret: { env: SSO_CLIENT_SECRET }   # omit the block for headless-only
+      client_secret: { env: SSO_CLIENT_SECRET }   # the IdP app's secret, a reference
+    browser_login: {}                        # presence turns on the hosted sign-in button;
+                                             # omit the block for headless-only
 auth:
   key_ttl: 90d                               # issued-key lifetime (admin-set; default 90d)
   chain: [keys, corp-sso]                        # reference the provider BY BARE NAME

@@ -57,8 +57,9 @@ fn request() -> Vec<u8> {
     request
 }
 
+/// A caller's credential is in no block the HTTP image gives back.
 #[test]
-fn a_callers_credential_is_in_no_block_the_http_image_gives_back() {
+fn freed_memory_holds_no_credential() {
     let harness = Harness::admit_linked(&busbar_transport_http::PLUGIN, FakeNeeds::new())
         .expect("the linked http image admits");
     let port = harness
@@ -113,19 +114,17 @@ fn a_callers_credential_is_in_no_block_the_http_image_gives_back() {
     );
 }
 
-// THE FORK CHANGE THIS TEST ASKS FOR (our hyper fork; text for a human to write up, the forks
-// line owns the change):
+// THE FORK CHANGE THIS TEST PROVES (MattJackson/hyper, branch house/p108-wipe-request-copy,
+// `src/proto/h1/wipe.rs`):
 //
-// 1. `src/proto/h1/io.rs`, `Buffered`: the read buffer (`read_buf: BytesMut`) is wiped over what
-//    was filled before it is released or grown: on `Drop`, in `into_inner`, and where
-//    `read_buf.reserve` moves the block (reserve into a fresh block, copy, wipe the old one). The
-//    slices a parsed head hands out (`Bytes` split off the buffer) share that block, so the wipe
-//    is done when the last of them is dropped: a `Bytes` made with `Bytes::from_owner` over a
-//    block whose owner wipes on drop gives exactly that.
-// 2. `src/proto/h1/role.rs`, `Server::parse`: header values are taken as slices of that same
-//    wiping block (they already are slices of the read buffer); no value is copied into a fresh
-//    `HeaderValue` allocation. Where a copy is unavoidable (a folded or re-cased line), the copy
-//    is made in a wiping block too.
-// 3. `h2` fork, `src/hpack/decoder.rs`: decoded literal values (Huffman output and the dynamic
-//    table's entries) are held in wiping blocks; an entry evicted from the dynamic table is wiped.
+// 1. `src/proto/h1/io.rs`, `Buffered`: the read buffer is a `WipingBuf`: its filled bytes are
+//    wiped on drop, it grows only through a reserve that copies into a fresh block and wipes the
+//    old one, and `into_inner` hands the leftover over in a wiping block. Body chunks
+//    (`read_mem`) are taken the same way.
+// 2. `src/proto/h1/role.rs`, `Server::parse` and `Client::parse`: the head is copied once into a
+//    block whose owner wipes on drop (`Bytes::from_owner`) and wiped in the read buffer; header
+//    values and the URI are slices of that block, so it is wiped when the last of them is dropped.
+//    The obs-fold copy is made in one block and wiped.
+// 3. The `h2` fork's HPACK decoder (decoded literal values, the dynamic table) is the same change
+//    for HTTP/2; this file drives HTTP/1.1 only.
 // 4. Nothing else changes: the same bytes are read and parsed in the same order.

@@ -26,8 +26,13 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 mod absent_store;
+mod admin_token;
+pub use admin_token::Operator;
 mod attempt;
+mod body_cap;
 mod catalog;
+mod change;
+pub use change::{Action, Change, Owner};
 #[cfg(any(test, feature = "counted"))]
 pub mod counted;
 mod files;
@@ -38,7 +43,12 @@ mod legacy_markers;
 mod listen;
 mod lock;
 mod migrate_1_6;
+mod moves;
+pub use moves::{Adopted, GroupPaths, KeysCarriers, LegacyPlane, Moves};
+#[cfg(test)]
+mod ops;
 mod outbound_1_6;
+pub use outbound_1_6::{carried_provider_audit, CARRIED_PROVIDER_REASON};
 mod overlay;
 mod overlay_hooks;
 pub mod patch;
@@ -46,9 +56,14 @@ pub mod records;
 mod retired_carriers;
 mod secret_instances;
 mod settle;
+mod signed_routes;
+pub use signed_routes::SignedRoute;
 mod steps;
 mod styles;
 mod templates;
+mod upstream_auth_1_5;
+mod version;
+pub use version::Grammar;
 
 pub use attempt::{attempt_file, write_with_attempt, ATTEMPT_SUFFIX};
 pub use overlay::{Selected, SelectedBy};
@@ -67,7 +82,8 @@ macro_rules! entered {
 
 pub use busbar_contract::upgrade::{CONFIG_FORMAT, MIGRATED_ENV, STAMP_KEY, UPGRADE_FIRST};
 
-/// The backup beside config.yaml: the 1.5.5 bytes, byte-identical, for a rollback.
+/// The backup beside config.yaml of an unstamped (1.5.5) start: its bytes, byte-identical, for a
+/// rollback. A stamped start is kept as `.v<N>` ([`Plan::backup_path`]).
 pub const BACKUP_SUFFIX: &str = ".1.5.5";
 /// The most config.yaml bytes the migration reads.
 pub const MAX_CONFIG_BYTES: u64 = 16 * 1024 * 1024;
@@ -81,6 +97,12 @@ pub const PROVIDERS_TEXT: &str = "this config predates 1.6.0; the one-time upgra
      providers catalog 1.5.5 read (BUSBAR_PROVIDERS, else `providers_file`, else providers.yaml \
      beside config.yaml); 1.5.5 had no --providers flag: boot once without it";
 
+/// The upgrade report's one line on logging: 1.6.0 does not read `RUST_LOG`; the console filter
+/// is `log:` in config.yaml (reloadable) or `--log <filter>` for one run.
+pub const LOG_SURFACE_LINE: &str =
+    "log filter: RUST_LOG is no longer read; set `log: <filter>` in \
+     config.yaml (reloadable, default info) or pass `--log <filter>` for one run";
+
 /// Why the migration refused. Every text starts with its word; nothing was written.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refusal {
@@ -90,7 +112,9 @@ pub enum Refusal {
     Verify,
     /// The patch writer could not keep the operator's text at a path (a proof failed); VERIFY.
     Authored(String),
-    /// A shape no release this busbar upgrades from wrote.
+    /// A shape no release this busbar upgrades from wrote: one older than 1.5.5 inside format 0
+    /// ([`UPGRADE_FIRST`]), or a format below the window's floor
+    /// (`busbar_contract::upgrade::OLDEST_FORMAT`), with the route `upgrade::window` computes.
     Unsupported(String),
     /// The config, its directory or the environment must change first.
     Config(String),
@@ -121,7 +145,9 @@ impl fmt::Display for Refusal {
                 f,
                 "NEWER: config.yaml has `{STAMP_KEY}: {found}`, written by a newer busbar; this \
                  busbar reads `{STAMP_KEY}: {CONFIG_FORMAT}`. Boot the newer busbar, or restore the \
-                 config.yaml this one wrote"
+                 config.yaml this one wrote, which the newer busbar kept beside it as \
+                 config.yaml{}",
+                busbar_contract::upgrade::backup_suffix(CONFIG_FORMAT)
             ),
             Self::Verify => write!(
                 f,
@@ -159,11 +185,17 @@ pub fn read_config(path: &Path) -> Result<String, Refusal> {
     files::read_bounded(path)
 }
 
-/// The backup path beside `config`: `config.yaml.1.5.5`.
+/// The backup path beside `config` for an unstamped start: `config.yaml.1.5.5`.
 #[must_use]
 pub fn backup_path(config: &Path) -> PathBuf {
     entered!(other);
     files::sibling(config, BACKUP_SUFFIX)
+}
+
+/// The copy of `config` an upgrade from format `start` keeps, named for its start
+/// (`busbar_contract::upgrade::backup_suffix`): `.1.5.5` unstamped, `.v<N>` stamped.
+fn backup_of(config: &Path, start: u64) -> PathBuf {
+    files::sibling(config, &busbar_contract::upgrade::backup_suffix(start))
 }
 
 /// The digest [`write_back`] compares: SHA-256 of config.yaml's bytes as step 1 read them.
@@ -214,6 +246,12 @@ pub struct Facts {
     /// fact (IF §12.10 item 1): `Some` and the document names no store module, exactly one is named, zero or several
     /// refuse CONFIG. `None` on today's ABI, where the 1.5.5-shape constant stands (1d).
     pub ephemeral_stores: Option<Vec<String>>,
+    /// What the installed plugins declare about the 1.5.5 shapes they take over (ARCH-PLAN E16): the
+    /// boundary moves ([`Moves`]). [`Moves::default`] moves nothing.
+    pub moves: Moves,
+    /// The operator credential: which `identity-providers` definitions are the admitted operator
+    /// row's, and core's resolution of a 1.5.5 `token:` to its digest (ADMIN-TOKEN-MIGRATE).
+    pub operator: Operator,
 }
 
 impl Facts {
@@ -229,6 +267,8 @@ impl Facts {
             env,
             cwd: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
             ephemeral_stores: None,
+            moves: Moves::default(),
+            operator: Operator::of_process(),
         }
     }
 }
@@ -240,6 +280,7 @@ impl fmt::Debug for Facts {
             .field("catalog_keys", &self.catalog_keys)
             .field("cwd", &self.cwd)
             .field("ephemeral_stores", &self.ephemeral_stores)
+            .field("moves", &self.moves)
             .finish_non_exhaustive()
     }
 }
@@ -263,13 +304,13 @@ pub struct Inputs<'a> {
     pub env: OsEnv<'a>,
     /// v1.5.5's interpolation of config.yaml.
     pub interpolate: Interpolate<'a>,
-    /// `--ignore-overlay` (1.5.5's `--safe-mode`): a pending 1.5.5 overlay then refuses.
+    /// `--config-only` (1.5.5's `--safe-mode`): a pending 1.5.5 overlay then refuses.
     pub ignore_overlay: bool,
 }
 
 impl<'a> Inputs<'a> {
     /// `path`, `facts` and `check`, with an empty overlay environment, the text taken as already
-    /// resolved, and `--ignore-overlay` unset.
+    /// resolved, and `--config-only` unset.
     #[must_use]
     pub fn new(path: &'a Path, facts: &'a Facts, check: Check<'a>) -> Self {
         Self {
@@ -309,9 +350,24 @@ pub struct Plan {
     styles: Vec<(String, Vec<String>)>,
     /// The 1.5.5 credential slots core marks at the migrating bind (LEGACY-KEYFILE-MARKER r2 §3).
     marks: Vec<Mark>,
+    /// Every change the chain made, typed (M2.8).
+    changes: Vec<Change>,
 }
 
 impl Plan {
+    /// Every change the chain made, typed, in the order the steps made them (never a value).
+    #[must_use]
+    pub fn changes(&self) -> &[Change] {
+        &self.changes
+    }
+
+    /// The copy of config.yaml [`write`] keeps beside it, named for the start: `config.yaml.1.5.5`
+    /// for an unstamped start, `config.yaml.v<N>` for a stamped one.
+    #[must_use]
+    pub fn backup_path(&self) -> PathBuf {
+        backup_of(&self.path, self.from)
+    }
+
     /// The 1.5.5 credential slots core marks at the migrating bind: `(instance path, pointer)`,
     /// never a value (LEGACY-KEYFILE-MARKER r2 §3). The written text never carries the marker.
     #[must_use]
@@ -362,8 +418,8 @@ impl Plan {
         then(&view)
     }
 
-    /// The lines the boot logs at WARN (an overlay that is not folded, each dropped plugin pin, each root
-    /// listener left without TLS and its remedy, #359 SEC-L1).
+    /// The lines the boot logs at WARN (an overlay that is not folded, each dropped plugin pin). A root
+    /// listener acceptance the upgrade wrote is a BUSBAR-3172 line of [`Plan::report`] (UD-22).
     #[must_use]
     pub fn warnings(&self) -> &[String] {
         &self.warnings
@@ -403,6 +459,22 @@ impl Plan {
         self.digest
     }
 
+    /// The planned config.yaml with step 5's admin token digest applied (ADMIN-TOKEN-MIGRATE): each
+    /// operator definition's 1.5.5 `token:` resolved through [`Operator::digest`] and replaced by
+    /// `settings: {sha256}`, exactly as [`write_settled`] writes it. `None` when the plan carries no
+    /// such definition. For `busbar --validate`, which judges the document boot writes and writes
+    /// nothing; call it once the secret instances are open. The digest is never reported.
+    ///
+    /// # Errors
+    /// As step 5: CONFIG naming the definition, never a value, when the reference does not resolve;
+    /// VERIFY when the writer cannot keep the operator's text.
+    #[cold]
+    #[inline(never)]
+    pub fn planned_with_operator_digest(&self) -> Result<Option<String>, Refusal> {
+        let digested = admin_token::digest_operator_tokens(&self.planned, &self.facts)?;
+        Ok((digested != self.planned).then_some(digested))
+    }
+
     /// The text the boot reads in place of the file at `path` (§3 step 2): the planned config.yaml
     /// for config.yaml's own path, the planned providers catalog (§3 1k,
     /// `providers.busbar-1.6.yaml`) for its path, `None` for every other file.
@@ -433,8 +505,12 @@ pub fn plan(inputs: &Inputs<'_>) -> Result<Plan, Refusal> {
     entered!(plan);
     let source = files::read_bounded(inputs.path)?;
     let from = read_version(&source)?;
-    if from > CONFIG_FORMAT {
-        return Err(Refusal::Newer { found: from });
+    match busbar_contract::upgrade::window(from) {
+        busbar_contract::upgrade::Window::Newer => return Err(Refusal::Newer { found: from }),
+        busbar_contract::upgrade::Window::Unsupported(text) => {
+            return Err(Refusal::Unsupported(text))
+        }
+        busbar_contract::upgrade::Window::Current | busbar_contract::upgrade::Window::Upgrade => {}
     }
     if from == CONFIG_FORMAT {
         return Err(Refusal::Config(format!(
@@ -457,10 +533,7 @@ pub fn plan(inputs: &Inputs<'_>) -> Result<Plan, Refusal> {
     };
     // Refuse existing conflicts before boot opens or converts the store. Step 5 repeats
     // these checks under its lock because another writer can change the files meanwhile.
-    files::backup_absent_or_equal(
-        &files::sibling(inputs.path, BACKUP_SUFFIX),
-        source.as_bytes(),
-    )?;
+    files::backup_absent_or_equal(&backup_of(inputs.path, from), source.as_bytes())?;
     if let Some(read) = &read {
         overlay::backup_absent_or_equal(read)?;
     }
@@ -472,7 +545,13 @@ pub fn plan(inputs: &Inputs<'_>) -> Result<Plan, Refusal> {
         None if from == 0 => report.push(overlay::LOCKED_LINE.to_owned()),
         None => {}
     }
-    let chained = chain(
+    // Nothing in a 1.5.5 file names a log filter, so nothing is rewritten; the upgrade says once
+    // where the filter now lives.
+    if from == 0 {
+        report.push(LOG_SURFACE_LINE.to_owned());
+    }
+    let mut chained = chain(
+        steps::SHIPPED,
         inputs.path,
         &source,
         from,
@@ -480,8 +559,22 @@ pub fn plan(inputs: &Inputs<'_>) -> Result<Plan, Refusal> {
         read.as_ref(),
         &mut report,
     )?;
-    judge(&chained, inputs.facts, inputs.check)?;
-    warnings.extend(plaintext_listener_lines(&chained.text));
+    // A 1.5.5 root nothing reads any more is kept and named with its remedy, here and in the strict
+    // parse's refusal of it (a refusal discards the report).
+    let unadopted = if from == 0 {
+        unadopted_roots(&chained.text, inputs.facts)
+    } else {
+        Vec::new()
+    };
+    let named: Vec<String> = unadopted.iter().map(Change::line).collect();
+    judge(&chained, inputs.facts, inputs.check).map_err(|refusal| match refusal {
+        Refusal::Config(text) if !named.is_empty() => {
+            Refusal::Config(format!("{text}\n{}", named.join("\n")))
+        }
+        other => other,
+    })?;
+    warnings.extend(named);
+    chained.changes.extend(unadopted);
     // The outbound conversion (one logic for every install): what the 1.6.0 standard asks of this
     // deployment that a settings file cannot give, read from the planned document. Only an
     // upgrade from 1.5.5 is told: a 1.6.0 file was written to the standard.
@@ -504,7 +597,51 @@ pub fn plan(inputs: &Inputs<'_>) -> Result<Plan, Refusal> {
         ignore_overlay: inputs.ignore_overlay,
         styles: Vec::new(),
         marks: chained.marks,
+        changes: chained.changes,
     })
+}
+
+/// The roots of a document upgraded from 1.5.5 that this busbar's core does not read and that no
+/// installed plugin takes (none declares it as its root term; one that adopts it has moved it):
+/// a 1.5.5 section whose owner is now a plugin that is not installed. Each is kept as written,
+/// never dropped, and named with its remedy. Core holds no table of which plugin that is. Nothing
+/// is named when the boot cannot list its plugins ([`Moves::modules`] is `None`), as
+/// `former_builtins` does.
+fn unadopted_roots(planned: &str, facts: &Facts) -> Vec<Change> {
+    use busbar_contract::yaml::{Value, ValueExt as _};
+    if facts.moves.modules.is_none() {
+        return Vec::new();
+    }
+    let Ok(document) = busbar_contract::yaml::from_str::<Value>(planned) else {
+        return Vec::new();
+    };
+    let Some(roots) = document.as_mapping() else {
+        return Vec::new();
+    };
+    let core = busbar_kernel::config::document_keys();
+    roots
+        .iter()
+        .filter_map(|(key, _)| key.as_str())
+        .filter(|key| {
+            !core.contains(key) && !facts.moves.terms.iter().any(|term| term.as_str() == *key)
+        })
+        .map(|key| {
+            let shown = migrate_1_6::escape_control(key);
+            Change {
+                step: Grammar::Format(0),
+                path: vec![key.to_owned()],
+                action: Action::Report,
+                to: None,
+                owner: Owner::Core,
+                note: format!(
+                    "a 1.5.5 section this busbar's core does not read, and no installed plugin \
+                     takes it (none declares it as its root term or adopts it). It is kept as \
+                     written, never dropped: install the plugin that adopts `{shown}`, then boot \
+                     again; until then the boot refuses the section as unknown"
+                ),
+            }
+        })
+        .collect()
 }
 
 /// [`Plan::digest`]: the source's length and bytes, then the folded overlay's bytes or none.
@@ -607,6 +744,7 @@ fn rerun(plan: &Plan, settled: &[Settled], check: Check<'_>) -> Result<Rerun, Re
         )));
     }
     let mut again = chain(
+        steps::SHIPPED,
         &plan.path,
         &now,
         plan.from,
@@ -633,6 +771,9 @@ fn rerun(plan: &Plan, settled: &[Settled], check: Check<'_>) -> Result<Rerun, Re
     }
     let applied = apply_settled(&again.text, &plan.path, settled, false, plan.facts.env)?;
     applied.text().clone_into(&mut again.text);
+    // ADMIN-TOKEN-MIGRATE: the 1.5.5 operator token resolves only now that the secret instances
+    // are open; the written document carries its digest, never the reference.
+    again.text = admin_token::digest_operator_tokens(&again.text, &plan.facts)?;
     judge(&again, &plan.facts, check)?;
     Ok(Rerun::Ready(Box::new(Ready {
         now,
@@ -682,7 +823,7 @@ pub(crate) fn write_attempted(
         Rerun::StampedByPeer => return Ok(Written::StampedByPeer),
         Rerun::Ready(ready) => *ready,
     };
-    let backup = files::sibling(&plan.path, BACKUP_SUFFIX);
+    let backup = plan.backup_path();
     files::backup_absent_or_equal(&backup, now.as_bytes())?;
     if let Some(read) = &read {
         overlay::backup_absent_or_equal(read)?;
@@ -773,10 +914,20 @@ struct Chained {
     text: String,
     catalog: Option<catalog::Planned>,
     marks: Vec<Mark>,
+    changes: Vec<Change>,
 }
 
-/// `STEPS[from..CONFIG_FORMAT]` over the source text, then the stamp.
+/// The steps of `ladder` from the source's grammar ([`version::detect`], the one place a version is
+/// detected) up to its target, each step from the grammar the one before it wrote, over the source
+/// text in memory, then one stamp of the target (replacing a stamped start's). The shipped ladder
+/// is [`steps::SHIPPED`]; a test runs a longer one.
+///
+/// # Errors
+/// A step's refusal; UNSUPPORTED in the shape's words when no step reads the source's older shape
+/// (a 1.x config today); VERIFY when the ladder holds no step from a format on the way, or its
+/// steps do not reach the target.
 fn chain(
+    ladder: steps::Ladder<'_>,
     path: &Path,
     source: &str,
     from: u64,
@@ -784,7 +935,8 @@ fn chain(
     overlay: Option<&overlay::Read>,
     report: &mut Vec<String>,
 ) -> Result<Chained, Refusal> {
-    let first = usize::try_from(from).unwrap_or(usize::MAX);
+    let detected = version::detect(source, from, facts.env)?;
+    let start = detected.grammar;
     let mut work = steps::Work {
         path,
         facts,
@@ -792,15 +944,34 @@ fn chain(
         report,
         catalog: None,
         marks: Vec::new(),
+        step: start,
+        changes: Vec::new(),
+        typed: Vec::new(),
     };
     let mut text = source.to_owned();
-    for step in steps::STEPS.iter().skip(first) {
-        text = step(&text, &mut work)?;
+    let steps::Ladder { steps, target } = ladder;
+    let goal = Grammar::Format(target);
+    let mut at = start;
+    let mut taken = 0;
+    while at != goal {
+        let step = steps
+            .iter()
+            .find(|step| step.from == at)
+            .ok_or_else(|| detected.no_step(at))?;
+        taken += 1;
+        if taken > steps.len() {
+            return Err(Refusal::Authored(format!(
+                "this busbar's upgrade steps do not reach {goal} from {start}; nothing was written"
+            )));
+        }
+        text = step.apply(&text, &mut work)?;
+        at = step.to;
     }
     Ok(Chained {
-        text: patch::stamp(&text, CONFIG_FORMAT)?,
+        text: patch::stamp(&text, target)?,
         catalog: work.catalog,
         marks: work.marks,
+        changes: work.changes,
     })
 }
 
@@ -829,9 +1000,9 @@ fn where_plans_differ(
 }
 
 /// The outbound settings conversion's lines for an install upgraded from 1.5.5
-/// ([`outbound_1_6::TABLE`]): the name look-up behind a proxy, and each provider reached in
-/// plaintext. Read from the planned document as written (a templated `base_url` is judged by the
-/// boot, which sees its value); writes nothing.
+/// ([`outbound_1_6::TABLE`]): the name look-up behind a proxy (each provider reached in plaintext is
+/// carried, or reported, by the 1.5.5 step itself). Read from the planned document as written;
+/// writes nothing.
 fn outbound_lines(planned: &str, facts: &Facts) -> Vec<String> {
     let Ok(doc) = busbar_contract::yaml::from_str::<busbar_contract::yaml::Value>(planned) else {
         return Vec::new();
@@ -841,28 +1012,103 @@ fn outbound_lines(planned: &str, facts: &Facts) -> Vec<String> {
     lines
 }
 
-/// #359 SEC-L1 (owner ruling L1): the upgrade writes no plaintext acceptance. For each root listener the
-/// planned document leaves with neither TLS nor its acceptance, the plan warns with the one-line remedy (a
-/// change the chain did not make); the stamped boot then refuses it with BUSBAR-3172. The planned text
-/// is the post-fold document, so a 1.5.5 overlay `tls` the upgrade folded counts.
-fn plaintext_listener_lines(planned: &str) -> Vec<String> {
-    use busbar_contract::yaml::ValueExt as _;
-    let Ok(doc) = busbar_contract::yaml::from_str::<busbar_contract::yaml::Value>(planned) else {
-        return Vec::new();
-    };
-    let written = |key: &str| doc.get(key).is_some_and(|value| !value.is_null());
+/// The reason the upgrade writes in each listener acceptance it carries from 1.5.5 (UD-22): one printable
+/// line, well under the acceptance's 256 characters, that says who wrote it and why. Short enough that the
+/// writer emits it as one plain line under `reason:`.
+pub const CARRIED_LISTENER_REASON: &str =
+    "served without TLS by 1.5.5, carried by the 1.6.0 upgrade";
+
+/// The audit action of a listener acceptance the upgrade wrote, shaped as the other insecure-transport
+/// actions (`config.insecure_transport_accepted`, `egress.insecure_transport_refused`); its resource is the
+/// boot's own row's, `listener:<setting>:accept=plaintext`.
+pub const LISTENER_ACCEPTED_ACTION: &str = "migrate.insecure_transport_accepted";
+
+/// The report line of a carried acceptance starts `BUSBAR-3172: <key>` followed by this.
+const CARRIED_LISTENER_MARK: &str = " was written by the migration";
+
+/// UD-22 (owner, 19 Nov 17:09), 1d: 1.5.5 served a root listener without TLS in plaintext, silently. 1.6.0
+/// refuses a listener that is not bound only to loopback without TLS or an acceptance (BUSBAR-3172), so for
+/// each listener 1.5.5 served to the network in the clear the 1.5.5 -> 1 step WRITES its acceptance, with
+/// [`CARRIED_LISTENER_REASON`], and reports one BUSBAR-3172 warning naming it; the boot that completes the
+/// write records one [`LISTENER_ACCEPTED_ACTION`] row per listener ([`carried_listener_audit`]). Judged on the
+/// resolved, post-fold document, so a 1.5.5 overlay `tls` the upgrade folded counts. Nothing is written for a
+/// listener with TLS, one whose acceptance the operator wrote, one bound only to loopback (it boots with its
+/// warning), or an address 1.5.5 could not have bound (no `host:port`: the boot's own bind reports it).
+pub(crate) fn carry_plaintext_listeners(
+    root: &mut busbar_contract::yaml::Pairs,
+    resolved: &busbar_contract::yaml::Value,
+    report: &mut Vec<String>,
+) {
+    use busbar_contract::yaml::{Value, ValueExt as _};
+    use busbar_kernel::config::listener_acceptance::{binds_loopback_only, ROOT_LISTENERS};
+    let written = |key: &str| resolved.get(key).is_some_and(|value| !value.is_null());
+    for listener in ROOT_LISTENERS {
+        if written(listener.tls) || written(listener.acceptance) {
+            continue;
+        }
+        let address = match resolved.get(listener.setting) {
+            None => listener.default_address(),
+            Some(value) => match value.as_str() {
+                Some(address) => address,
+                // Not an address 1.5.5 bound; the strict parse refuses it in its own words.
+                None => continue,
+            },
+        };
+        if binds_loopback_only(address) || !bindable(address) {
+            continue;
+        }
+        patch::schema_insert(
+            root,
+            listener.acceptance,
+            Value::Map(vec![
+                (
+                    Value::from("accept"),
+                    Value::Array(vec![Value::from("plaintext")]),
+                ),
+                (Value::from("reason"), Value::from(CARRIED_LISTENER_REASON)),
+            ]),
+        );
+        report.push(
+            busbar_kernel::diagnostics::coded::config_plaintext_listener(format!(
+                "{key}{CARRIED_LISTENER_MARK}: `{setting}` {address} has no TLS and 1.5.5 served it in \
+                 plaintext to the network, which 1.6.0 refuses without an acceptance, so the upgrade wrote \
+                 `{key}: {{ accept: [plaintext], reason: \"{CARRIED_LISTENER_REASON}\" }}` to keep it \
+                 serving. Anything sent to it, credentials included, can be read and altered on the network \
+                 path: add `{tls}:` (cert and key) and remove `{key}`, or bind it to a loopback address",
+                key = listener.acceptance,
+                setting = listener.setting,
+                tls = listener.tls,
+            ))
+            .into(),
+        );
+    }
+}
+
+/// Whether 1.5.5 could have bound `address`: a literal socket address, or `host:port` with a port.
+fn bindable(address: &str) -> bool {
+    address.parse::<std::net::SocketAddr>().is_ok()
+        || address.rsplit_once(':').is_some_and(|(host, port)| {
+            !host.is_empty() && !host.contains(':') && port.parse::<u16>().is_ok()
+        })
+}
+
+/// The audit row a completed write owes for one report line of [`carry_plaintext_listeners`]: the action
+/// [`LISTENER_ACCEPTED_ACTION`] and the listener's resource; `None` for any other line. The row names the
+/// listener, never the address or the reason.
+#[must_use]
+pub fn carried_listener_audit(line: &str) -> Option<(&'static str, String)> {
+    let (key, _) = line
+        .strip_prefix("BUSBAR-3172: ")?
+        .split_once(CARRIED_LISTENER_MARK)?;
     busbar_kernel::config::listener_acceptance::ROOT_LISTENERS
         .iter()
-        .filter(|listener| !written(listener.tls) && !written(listener.acceptance))
+        .find(|listener| listener.acceptance == key)
         .map(|listener| {
-            format!(
-                "`{setting}` has no TLS and the upgrade writes no plaintext acceptance, so the boot refuses it \
-                 (BUSBAR-3172): {remedy}",
-                setting = listener.setting,
-                remedy = listener.remedy(),
+            (
+                LISTENER_ACCEPTED_ACTION,
+                busbar_kernel::config::listener_acceptance::audit_resource(listener),
             )
         })
-        .collect()
 }
 
 /// Proof three (§A7 "Authored text"): the planned document and catalog, interpolated as every later
@@ -898,3 +1144,7 @@ mod tests;
 #[cfg(test)]
 #[path = "tests/former_builtins_tests.rs"]
 mod former_builtins_tests;
+
+#[cfg(test)]
+#[path = "tests/chain_tests.rs"]
+mod chain_tests;

@@ -64,7 +64,7 @@ pub fn validator(schema: &Value) -> Result<Validator, ValidationError<'_>> {
                 _ => {
                     return Err(ValidationError::schema(
                         "x-busbar-integer-token requires integer or integer/null type",
-                    ))
+                    ));
                 }
             };
             let signed = match value.as_str() {

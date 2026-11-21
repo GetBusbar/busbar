@@ -114,12 +114,14 @@ fn usage_series_equals_daily_sum() {
         .unwrap();
         requests += day.total.requests;
         spend += day.total.spend_micros;
-        tokens = tokens.checked_add(day.total.tokens_input).unwrap();
+        tokens = tokens
+            .checked_add(day.total.classes["input"].count)
+            .unwrap();
     }
     let item = &all.items[0].usage;
     assert_eq!(item.requests, requests);
     assert_eq!(item.spend_micros, Some(spend));
-    assert_eq!(item.tokens_input, tokens);
+    assert_eq!(item.classes["input"].count, tokens);
     assert!(item.priced);
 }
 
@@ -136,13 +138,13 @@ fn usage_group_by_each_dim() {
     let by = |dim| series(rows.clone(), &spec(D1, D1, &[dim])).unwrap().items;
     assert_eq!(by(UsageDim::Key).len(), 2);
     assert_eq!(by(UsageDim::Group).len(), 2);
-    assert_eq!(by(UsageDim::Model).len(), 2);
+    assert_eq!(by(UsageDim::Member).len(), 2);
     assert_eq!(by(UsageDim::Provider).len(), 2);
     let bucket = by(UsageDim::Bucket);
     assert_eq!((bucket.len(), bucket[0].bucket_start), (1, Some(D1)));
     let keys = by(UsageDim::Key);
     assert_eq!(keys[0].key.as_deref(), Some("ka"));
-    assert!(keys[0].model.is_none() && keys[0].group.is_none());
+    assert!(keys[0].member.is_none() && keys[0].group.is_none());
     let instance = by(UsageDim::Instance);
     assert_eq!(instance.len(), 1);
     assert!(instance[0]
@@ -198,19 +200,19 @@ fn usage_range_unpriced_row_not_409() {
             row("ka", "g", "m-unpriced-lane", PROVIDER, 1, 10),
         ],
     )];
-    let items = series(rows, &spec(D1, D1, &[UsageDim::Model]))
+    let items = series(rows, &spec(D1, D1, &[UsageDim::Member]))
         .expect("a range read never refuses on an unpriced class")
         .items;
     let unpriced = items
         .iter()
-        .find(|i| i.model.as_deref() == Some("m-unpriced-lane"));
+        .find(|i| i.member.as_deref() == Some("m-unpriced-lane"));
     let unpriced = unpriced.expect("the unpriced model still has its row");
     assert!(!unpriced.usage.priced);
     assert_eq!(unpriced.usage.spend_micros, None);
     assert_eq!(unpriced.usage.requests, 1);
     let priced = items
         .iter()
-        .find(|i| i.model.as_deref() == Some(LANE))
+        .find(|i| i.member.as_deref() == Some(LANE))
         .unwrap();
     assert!(priced.usage.priced && priced.usage.spend_micros.is_some());
 }
@@ -245,8 +247,8 @@ static SERIES_PLANE: busbar_kernel::plane_driver::registry::PlaneDecl =
             subject_noun: "series",
             admin_noun: "series",
             audit_kind: "series",
-            card_signing_domain: None,
-            card_kid_prefix: None,
+            signing_domain: None,
+            signing_kid_prefix: None,
             owned_config_sections: &[],
             billable_classes: &[],
             class_parents: &[],
@@ -280,6 +282,5 @@ static SERIES_PLANE: busbar_kernel::plane_driver::registry::PlaneDecl =
         viewer: None,
         retain_verify_gates: None,
         default_section: None,
-        resolve_provider: None,
         door: None,
     };

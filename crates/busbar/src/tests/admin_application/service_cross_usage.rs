@@ -4,10 +4,9 @@
 use crate::root::test_plugins as plugins;
 use busbar_contract::json::{self, JsonValueTrait};
 use busbar_kernel::cost::{
-    self as ledger_cost, Author, CardEntryDraft, History, LedgerEntry, RateCard, TierRates,
+    self as ledger_cost, Author, History, LedgerEntry, PriceEntryDraft, RateCard,
 };
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
 const LANE: &str = "m-priced-chat";
 const PROVIDER: &str = "priced-chat";
@@ -25,10 +24,11 @@ fn card(micro_per_token: f64) -> RateCard {
     RateCard::from_config(
         Some([(
             LANE,
-            TierRates {
+            busbar_contract::billing::RawTierRates {
                 input: Some((micro_per_token * 1000.0).round() as u64),
                 ..Default::default()
-            },
+            }
+            .units(),
         )]),
         0,
     )
@@ -57,7 +57,7 @@ fn current_cost() -> busbar_kernel::cost::CostModel {
 
 fn history(edit_ms: u64) -> History {
     let mut history = History::opening(card(RATE_EARNED), 0);
-    history.append(CardEntryDraft {
+    history.append(PriceEntryDraft {
         effective_from: edit_ms,
         effective_until: None,
         card: card(RATE_CURRENT),
@@ -136,13 +136,14 @@ async fn one_recorded_usage_is_one_number_on_every_surface() {
     let signing_key = directory.join("signing-key");
     std::fs::write(&operator_token, "admintok").unwrap();
     std::fs::write(&signing_key, hex::encode([9u8; 32])).unwrap();
-    let operator = busbar_kernel::config::operator_provider();
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
     let mut document = serde_json::json!({
         "providers": {},
-        "models": {},
-        "rate_card": BTreeMap::from([(LANE, busbar_kernel::config::RateEntryCfg {
+        "pools": {"rate_card": BTreeMap::from([(LANE, busbar_kernel::config::RateEntryCfg {
             input_utok: RATE_EARNED, output_utok: 0.0, ..Default::default()
-        })]),
+        })])},
         "groups": enforcement_groups(),
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": {"file": signing_key} },
         "identity-providers": {},
@@ -155,40 +156,19 @@ async fn one_recorded_usage_is_one_number_on_every_surface() {
         &directory,
         &[(LANE, PROVIDER)],
     );
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        document.clone(),
-        &crate::root::boot::axis_test_grammar(),
+    let (mut app, prepared) = crate::distribution::rig::native_admin::prepare(
+        crate::distribution::rig::native_admin::AdminServing::new(
+            document.clone(),
+            crate::root::test_plugins::trusted_config(&directory),
+        )
+        .without_overlay()
+        .providers(provider_defs.clone()),
     )
-    .expect("the product deployment parses");
-    let config = busbar_kernel::config::resolve(&deploy, &provider_defs)
-        .expect("the product deployment resolves");
+    .await;
+    // The current configuration rebuilds against the same Store under the booted App's rules.
     let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-    let rules = Arc::new(crate::root::door_steps::Rules::default())
-        as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let (mut app, rotate, limits) = crate::root::real_store::build_app(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config.clone(),
-        None,
-        Default::default(),
-        Default::default(),
-        (None, None),
-        None,
-        &rules,
-    )
-    .await
-    .expect("the actual product builds the swap deployment");
-    limits.stage_boot();
-    let _book = crate::root::boot::book(&app, &module)
-        .await
-        .expect("the actual Store binds the node book and rate history");
-    limits
-        .keep()
-        .await
-        .expect("the actual boot card commits after the book opens");
-    if let Some(rotate) = rotate {
-        rotate.await;
-    }
-    document["rate_card"] = serde_json::to_value(BTreeMap::from([(
+    let rules = app.root_rules.clone();
+    document["pools"]["rate_card"] = serde_json::to_value(BTreeMap::from([(
         LANE,
         busbar_kernel::config::RateEntryCfg {
             input_utok: RATE_CURRENT,
@@ -228,14 +208,18 @@ async fn one_recorded_usage_is_one_number_on_every_surface() {
         rotate.await;
     }
     app = next;
+    // ROOT-TERM-CUT: the card is the LLM plane's own, so the amendment states the plane's card.
     let historical = busbar_kernel::config::card::CardFields {
-        rate_card: Some(BTreeMap::from([(
-            LANE.to_string(),
-            busbar_kernel::config::RateEntryCfg {
-                input_utok: RATE_CURRENT,
-                ..Default::default()
-            },
-        )])),
+        plane_rate_cards: BTreeMap::from([(
+            super::admin_usage_history::LLM.to_string(),
+            BTreeMap::from([(
+                LANE.to_string(),
+                super::admin_usage_history::plane_entry(busbar_kernel::config::RateEntryCfg {
+                    input_utok: RATE_CURRENT,
+                    ..Default::default()
+                }),
+            )]),
+        )]),
         ..Default::default()
     };
     crate::root::kernel::ROOT_CARD
@@ -270,7 +254,7 @@ async fn one_recorded_usage_is_one_number_on_every_surface() {
                 usage_units: Default::default(),
                 key_id: KEY.into(),
                 bucket,
-                model: LANE.into(),
+                model: super::admin_usage_history::llm_lane(LANE),
                 provider: PROVIDER.into(),
                 tokens_input: i128::from(TOKENS),
                 tokens_output: 0,
@@ -323,11 +307,8 @@ async fn one_recorded_usage_is_one_number_on_every_surface() {
             Some(i128::from(TOKENS) * 2 * 10_i128.pow(busbar_contract::count::COUNT_SCALE))
         );
     }
-    let router =
-        busbar_kernel::build_router(crate::root::real_store::hydrated(Arc::new(app)).await);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let served = prepared.serve(app).await;
+    let (addr, server, _book) = served.into_parts();
     let response = reqwest::Client::new()
         .get(format!("http://{addr}/api/v1/admin/usage?window={bucket}"))
         .header("authorization", "Bearer admintok")

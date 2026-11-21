@@ -3,12 +3,12 @@
 
 # The busbar audit chain, `busbar.audit.digest.v7`
 
-V7 is the recipe every new record is sealed under (ADMIN-API-1.6 section 3.2). It
-keeps V6's fields, names and order, and frames EVERY quantity as V6's canonical
+V7 is verify-only: 1.6.0 seals every new line as a [link line](audit-link-v1.md),
+whose content is V7's fields. V7 keeps V6's fields, names and order, and frames EVERY quantity as V6's canonical
 decimal text, whole or fractional, so a seal no longer chooses between two
 recipes. After V6's last field it appends the per-unit facts the admin API's
-`/records` read serves from sealed bytes only. V2, V4, V5 and V6 records remain
-verify-only: each verifies by its own recipe page, and a mixed chain dispatches
+`/records` read serves from sealed bytes only. V2, V4, V5 and V6 records are
+verify-only too: each verifies by its own recipe page, and a mixed chain dispatches
 each record by its explicit recipe and journal tag (`audit.v7` for this format).
 
 The appended facts:
@@ -120,6 +120,23 @@ empty tail is never framed, so each record has one framing.
 | 61 | `labels[].name` | text | records tail |
 | 62 | `labels[].value` | text | records tail |
 
+### The delivery tail
+
+Positions 63 to 65 follow the unit's other facts ONLY when the record seals how
+the unit's answer reached its caller. A record without it has no delivery tail;
+a verifier frames it exactly when the published record carries
+`delivery_state`, whether or not it carries a records tail.
+`delivery_state` is `whole`, `part` or `none`; `delivery_reason` is empty when
+`whole`, else `caller_gone`, `deadline`, `cancelled`, `protocol`,
+`transport_fault` or `shutdown`; `delivery_body_bytes` counts the body bytes
+made for the answer, HTTP framing excluded.
+
+| Position | Field | Kind | Present |
+| --- | --- | --- | --- |
+| 63 | `delivery_state` | text | delivery tail |
+| 64 | `delivery_reason` | text | delivery tail |
+| 65 | `delivery_body_bytes` | number | delivery tail |
+
 ## Key representation and validation
 
 The rate-card key is represented and validated exactly as in V5 and V6:
@@ -138,7 +155,12 @@ each attempt's `outcome`, `target` and `reason` (u32-length-prefixed UTF-8) and
 `us` (u64), then `attempts_total` (u64). When the record keeps a records tail,
 the body goes on with `user` (u64 0 for none, or u64 1 and u32-length-prefixed
 UTF-8), the label count (u64, at most 8) and each label's `name` and `value`
-(u32-length-prefixed UTF-8); a body without it ends at `attempts_total`. A
-reader rejects an unknown outcome, more than four attempts, a nonce of another
-length, more than eight labels, an empty records tail, truncation, trailing
-bytes or a mismatched tag/recipe. V5 and V6 records keep their original journal bytes.
+(u32-length-prefixed UTF-8); a body without it ends at `attempts_total`. When
+the record seals a delivery tail, the records tail is written first (empty if
+the record keeps neither user nor label), then `delivery_state` and
+`delivery_reason` (u32-length-prefixed UTF-8, the reason empty when `whole`)
+and `delivery_body_bytes` (u64). A reader rejects an unknown outcome, more than
+four attempts, a nonce of another length, more than eight labels, an empty
+records tail not followed by a delivery tail, an unknown delivery state or
+reason, a reason that disagrees with the state, truncation, trailing bytes or a
+mismatched tag/recipe. V5 and V6 records keep their original journal bytes.

@@ -379,8 +379,8 @@ fn a_plane_settles_its_whole_top_level_bag_and_lifts_only_admitted_slots() {
 }
 
 /// A plane section as an operator writes it: the plane's own keys beside core's words in that
-/// section (its transport acceptance, its card and fees, its routes, its audience).
-const PLANE_WITH_CORE_WORDS: &str = "plane:\n  old: true\n  insecure_transport: { accept: plaintext, reason: \"loopback upstream\" }\n  rate_card: { m: { input_utok: 1 } }\n  fees: { per_request: 1 }\n  routes: { r1: { auth_instances: [a] } }\n  canonical_uri: \"https://gateway.example/mcp\"\nstore: {module: m}\n";
+/// section (its transport acceptance, its card and fees, its routes with a route's audience).
+const PLANE_WITH_CORE_WORDS: &str = "plane:\n  old: true\n  insecure_transport: { accept: plaintext, reason: \"loopback upstream\" }\n  rate_card: { m: { input_utok: 1 } }\n  fees: { per_request: 1 }\n  routes: { 1: { auth_instances: [a], audience: \"https://gateway.example/mcp\" } }\nstore: {module: m}\n";
 
 fn plane_block(settings: &str) -> Settled {
     let mut answer = store(2, Some(settings), Vec::new());
@@ -408,13 +408,7 @@ fn a_settled_plane_block_keeps_cores_own_words_in_its_section() {
         "the plane's bag is replaced"
     );
     assert_eq!(doc.at("plane").get("format"), Some(&json("2")));
-    for key in [
-        "insecure_transport",
-        "rate_card",
-        "fees",
-        "routes",
-        "canonical_uri",
-    ] {
+    for key in ["insecure_transport", "rate_card", "fees", "routes"] {
         assert_eq!(
             doc.at("plane").get(key),
             written.at("plane").get(key),
@@ -432,7 +426,8 @@ fn a_settled_plane_bag_that_rewrites_a_core_word_is_refused() {
     for bag in [
         r#"{"format":2,"insecure_transport":{"accept":["plaintext","unverified_tls"],"reason":"plane"}}"#,
         r#"{"format":2,"rate_card":{"m":{"input_utok":0}}}"#,
-        r#"{"format":2,"canonical_uri":"https://elsewhere.example/mcp"}"#,
+        r#"{"format":2,"routes":{"1":{"audience":"https://elsewhere.example/mcp"}}}"#,
+        r#"{"format":2,"routes":{"1":{"auth_instances":["b"]}}}"#,
     ] {
         let refused = apply(PLANE_WITH_CORE_WORDS, &[plane_block(bag)], false)
             .expect_err("a plane never writes core's words");
@@ -448,10 +443,10 @@ fn a_settled_plane_bag_that_rewrites_a_core_word_is_refused() {
     assert_eq!(refused.word(), "CONFIG");
 }
 
-/// The settled LIMITS, TRUST_APPROVAL and ROUTE_MEDIA answers are never filed into config.yaml: the grammar has no
-/// `limits`, `trust` or `routes` key, so writing one would break the next boot. The document comes out as it went in.
+/// The settled LIMITS and ROUTE_MEDIA answers are never filed into config.yaml: the grammar has no `limits` or
+/// `routes` key, so writing one would break the next boot. The document comes out as it went in.
 #[test]
-fn settled_limits_trust_and_route_media_are_not_written_to_the_config() {
+fn settled_limits_and_route_media_are_not_written_to_the_config() {
     let text = "config_version: 1\nstore: {module: m, settings: {url: old}}\n";
     let frags = vec![
         cfg(
@@ -459,7 +454,6 @@ fn settled_limits_trust_and_route_media_are_not_written_to_the_config() {
             "",
             r#"{"timeout_ms": 3000, "max_inflight": 8}"#,
         ),
-        cfg(section::TRUST_APPROVAL, "up1", r#"{"root": "r"}"#),
         cfg(section::ROUTE_MEDIA, "12", r#"{"inline": true}"#),
     ];
     let applied = apply(text, &[store(0, None, frags)], false).unwrap();
@@ -468,6 +462,180 @@ fn settled_limits_trust_and_route_media_are_not_written_to_the_config() {
         assert!(!written.contains(key), "`{key}` was filed:\n{written}");
     }
     assert_eq!(written, text, "nothing else moved");
+}
+
+/// An Ed25519 SubjectPublicKeyInfo in standard base64: public material, the approval's out-of-band root.
+const ROOT_KEY: &str = "MCowBQYDK2VwAyEAGb9ECWmEzf6FQbrBZ9w7lshQhqowtrbLDFw4rXAxZuE=";
+
+fn approval(key: &str) -> String {
+    format!(
+        r#"{{"root": {{"mechanism": "jws_issuer_key", "key": "{key}"}}, "fingerprint": "sha256:{}"}}"#,
+        "ab".repeat(32)
+    )
+}
+
+fn plane_approving(frags: Vec<CoreCfg>) -> Settled {
+    let mut answer = plane_block(r#"{"format":2}"#);
+    answer.core_cfg = frags;
+    answer
+}
+
+/// A plane's settled TRUST_APPROVAL (IF §12.10, §12.14) lands at core's `trust.<plane instance>.<upstream>`,
+/// verbatim, the operator's other sections untouched; the report names where, never the key.
+#[test]
+fn a_settled_trust_approval_is_filed_at_trust_instance_upstream() {
+    let text = "plane:\n  old: true\nstore: {module: m}\n";
+    let value = approval(ROOT_KEY);
+    let applied = apply(
+        text,
+        &[plane_approving(vec![cfg(
+            section::TRUST_APPROVAL,
+            "billing",
+            &value,
+        )])],
+        false,
+    )
+    .unwrap();
+    let doc = tree(&applied);
+    assert!(
+        yaml::same_tree(doc.at("trust").at("plane").at("billing"), &json(&value)),
+        "the approval is filed verbatim:\n{}",
+        applied.text()
+    );
+    assert_eq!(doc.at("store").at("module").as_str(), Some("m"));
+    assert!(applied
+        .report()
+        .iter()
+        .any(|line| line.contains("trust.plane.billing")));
+    assert!(
+        applied.report().iter().all(|line| !line.contains(ROOT_KEY)),
+        "the report never carries the approval"
+    );
+}
+
+/// A stamped document whose plane section is still the older shape that held the operator's root inline is
+/// migrated, never refused (RULES A6): the plane converts its section and hands the root back, and core files it
+/// at `trust.<section>.<upstream>` beside the converted section, the stamp kept.
+#[test]
+fn a_stamped_trust_approval_beside_its_sections_conversion_is_filed() {
+    let text = "config_version: 1\nplane:\n  old: true\nstore: {module: m}\n";
+    let value = approval(ROOT_KEY);
+    let applied = apply(
+        text,
+        &[plane_approving(vec![cfg(
+            section::TRUST_APPROVAL,
+            "billing",
+            &value,
+        )])],
+        true,
+    )
+    .unwrap();
+    let doc = tree(&applied);
+    assert!(
+        yaml::same_tree(doc.at("trust").at("plane").at("billing"), &json(&value)),
+        "the approval is filed verbatim:\n{}",
+        applied.text()
+    );
+    assert_eq!(doc.at("plane").at("format").as_u64(), Some(2));
+    assert!(doc.at("plane").get("old").is_none(), "{}", applied.text());
+    assert!(applied.text().starts_with("config_version: 1\n"));
+}
+
+/// On a stamped document an approval never stands alone: a plane whose section is already canonical (its answer
+/// converts nothing) and still hands back an approval is refused, nothing written; any other section stays refused
+/// beside a conversion.
+#[test]
+fn a_stamped_trust_approval_without_a_conversion_or_beside_another_section_is_refused() {
+    let canonical = "config_version: 1\nplane:\n  format: 2\nstore: {module: m}\n";
+    let refused = apply(
+        canonical,
+        &[plane_approving(vec![cfg(
+            section::TRUST_APPROVAL,
+            "billing",
+            &approval(ROOT_KEY),
+        )])],
+        true,
+    )
+    .expect_err("a canonical section hands back no approval");
+    assert_eq!(refused.word(), "CONFIG");
+    assert!(refused.to_string().contains("instance 2"), "{refused}");
+    let older = "config_version: 1\nplane:\n  old: true\nstore: {module: m}\n";
+    let refused = apply(
+        older,
+        &[plane_approving(vec![
+            cfg(section::TRUST_APPROVAL, "billing", &approval(ROOT_KEY)),
+            cfg(section::LIMITS, "", r#"{"timeout_ms": 1}"#),
+        ])],
+        true,
+    )
+    .expect_err("a current config moves nothing but the approval");
+    assert_eq!(refused.word(), "CONFIG");
+}
+
+/// An approval the operator already holds is never overwritten by a settled one that differs: refused, nothing
+/// written. The same approval again moves nothing.
+#[test]
+fn a_settled_trust_approval_never_overwrites_the_operators() {
+    let held = format!(
+        "plane:\n  old: true\nstore: {{module: m}}\ntrust:\n  plane:\n    billing: {}\n",
+        approval(ROOT_KEY)
+    );
+    let other = approval("MCowBQYDK2VwAyEAiojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w=");
+    let refused = apply(
+        &held,
+        &[plane_approving(vec![cfg(
+            section::TRUST_APPROVAL,
+            "billing",
+            &other,
+        )])],
+        false,
+    )
+    .expect_err("another approval for the same upstream is refused");
+    assert_eq!(refused.word(), "CONFIG");
+    let same = apply(
+        &held,
+        &[plane_approving(vec![cfg(
+            section::TRUST_APPROVAL,
+            "billing",
+            &approval(ROOT_KEY),
+        )])],
+        false,
+    )
+    .unwrap();
+    let doc = tree(&same);
+    assert!(yaml::same_tree(
+        doc.at("trust").at("plane").at("billing"),
+        &json(&approval(ROOT_KEY))
+    ));
+}
+
+/// Only a plane instance has counterparties: a TRUST_APPROVAL from any other instance, or one naming no upstream,
+/// refuses CONFIG and nothing is written.
+#[test]
+fn a_trust_approval_from_a_non_plane_or_naming_no_upstream_is_refused() {
+    let text = "config_version: 1\nstore: {module: m, settings: {url: old}}\n";
+    let refused = apply(
+        text,
+        &[store(
+            0,
+            None,
+            vec![cfg(section::TRUST_APPROVAL, "up1", &approval(ROOT_KEY))],
+        )],
+        false,
+    )
+    .expect_err("a store has no counterparties");
+    assert_eq!(refused.word(), "CONFIG");
+    let refused = apply(
+        "plane:\n  old: true\nstore: {module: m}\n",
+        &[plane_approving(vec![cfg(
+            section::TRUST_APPROVAL,
+            " ",
+            &approval(ROOT_KEY),
+        )])],
+        false,
+    )
+    .expect_err("an approval names its upstream");
+    assert_eq!(refused.word(), "CONFIG");
 }
 
 fn ldap(settings: &str, lifts: &[&str], known: &[&str]) -> Settled {
@@ -564,4 +732,69 @@ fn short_and_generic_known_values_pass() {
         );
         assert!(apply(STAMPED, &[settled], false).is_ok(), "{known}");
     }
+}
+
+fn provider_credential(settings: &str) -> Settled {
+    Settled {
+        index: 3,
+        path: vec!["providers".to_owned(), "vertex".to_owned()],
+        settings: Some(busbar_contract::secure::SecureString::from(settings)),
+        core_cfg: Vec::new(),
+        placement: crate::settle::BagPlacement::ProviderCredential,
+        allowed_lifts: Default::default(),
+        known_secrets: Vec::new(),
+    }
+}
+
+const PROVIDER: &str = "config_version: 1\nproviders:\n  vertex:\n    auth: jwt-bearer\n    api_key: {env: SA}\n    scope: s\n";
+
+/// P095-16: a provider's implicit binding settles its credential into the documented 1.6 shape,
+/// `providers.<p>.api_key`; the provider's other keys and its style stay as written, and no
+/// `auth.<p>-outbound` block appears.
+#[test]
+fn a_provider_bindings_settled_credential_becomes_the_providers_api_key() {
+    let applied = apply(
+        PROVIDER,
+        &[provider_credential(
+            r#"{"style": "jwt-bearer", "credential": {"file": "/keys/sa.json"}, "settings": {"scope": "s"}}"#,
+        )],
+        false,
+    )
+    .unwrap();
+    let after = tree(&applied);
+    let vertex = after
+        .get("providers")
+        .and_then(|p| p.get("vertex"))
+        .unwrap();
+    assert_eq!(
+        vertex
+            .get("api_key")
+            .and_then(|k| k.get("file"))
+            .and_then(Value::as_text),
+        Some("/keys/sa.json")
+    );
+    assert_eq!(
+        vertex.get("auth").and_then(Value::as_text),
+        Some("jwt-bearer")
+    );
+    assert_eq!(vertex.get("scope").and_then(Value::as_text), Some("s"));
+    assert!(vertex.get("settings").is_none() && vertex.get("config").is_none());
+    assert!(after.get("auth").is_none());
+}
+
+/// A settled credential that is not a secret reference (a literal) is refused: nothing is written.
+#[test]
+fn a_provider_bindings_literal_credential_is_refused() {
+    let refused = apply(
+        PROVIDER,
+        &[provider_credential(
+            r#"{"style": "jwt-bearer", "credential": "-----BEGIN PRIVATE KEY-----", "settings": {}}"#,
+        )],
+        false,
+    )
+    .err()
+    .expect("a literal credential is refused");
+    let text = refused.to_string();
+    assert!(text.contains("is not a secret reference"), "{text}");
+    assert!(!text.contains("BEGIN"), "{text}");
 }

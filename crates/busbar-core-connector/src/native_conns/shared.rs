@@ -214,17 +214,6 @@ impl Shared {
             waker.wake();
         }
     }
-
-    /// The connection alone again (the last reference): back to its owner, to be kept idle or
-    /// closed. `Err` while another exchange still holds it.
-    pub(crate) fn into_alone(self: Arc<Self>) -> Result<NativeConnection, Arc<Self>> {
-        Arc::try_unwrap(self).map(|shared| {
-            shared
-                .conn
-                .into_inner()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-        })
-    }
 }
 
 /// Run `with` on the exchange's connection, owned alone or shared. `None` = it has none (still
@@ -337,10 +326,10 @@ impl Riding<'_> {
 impl Exchange {
     /// CALLED by the connector's native wrappers after a poll (`read_native`, `landed_native`): an
     /// exchange that owns a connection whose session multiplexes shares it from now on, so later
-    /// opens to the same key on this core ride it instead of dialling. A WebSocket connection, a
+    /// opens to the same key on this core ride it instead of dialling. A message-framing connection, a
     /// connection that is never kept (no key) and one with no stream yet are not shared.
     pub(super) fn share(&mut self, set: &mut InUse<PoolKey, Arc<Shared>>) {
-        let shares = self.ws.is_none()
+        let shares = self.upgraded.is_none()
             && self.key.is_some()
             && self.stream.is_some()
             && matches!(&self.state, State::Dialled(conn) if conn.multiplexes());
@@ -463,6 +452,7 @@ impl<K: Eq + Hash + Clone, C: Clone> InUse<K, C> {
 
     /// A dial to `key` began; `conn` is its connection, joinable once the key is known to
     /// multiplex.
+    #[cfg(test)]
     pub(crate) fn dial_began(&mut self, key: &K, conn: &C) {
         let keyed = self.keys.entry(key.clone()).or_default();
         keyed.entry.dial_began();
@@ -473,6 +463,7 @@ impl<K: Eq + Hash + Clone, C: Clone> InUse<K, C> {
     }
 
     /// The dial's session began and stated `session`.
+    #[cfg(test)]
     pub(crate) fn dial_opened(&mut self, key: &K, session: &Session) {
         if let Some(keyed) = self.keys.get_mut(key) {
             // `dial_opened` counts the connection; `dial_began` already holds its handle.
@@ -509,17 +500,10 @@ impl<K: Eq + Hash + Clone, C: Clone> InUse<K, C> {
         }
     }
 
-    /// A kept idle connection was taken into use for `key`.
-    pub(crate) fn taken_into_use(&mut self, key: &K, conn: &C, session: &Session) {
-        let keyed = self.keys.entry(key.clone()).or_default();
-        keyed.entry.dial_began();
-        keyed.entry.dial_opened(session);
-        keyed.conns.push(conn.clone());
-    }
-
     /// A connection of `key` left use (failed, closed, or went idle); `same` tells its handle
     /// from the others. `dialling` = it never opened a session. The key's entry is removed with
     /// its last connection, and with it what was known of the key.
+    #[cfg(test)]
     pub(crate) fn left(&mut self, key: &K, same: impl Fn(&C) -> bool, dialling: bool) {
         let Some(keyed) = self.keys.get_mut(key) else {
             return;
@@ -556,6 +540,7 @@ impl<K: Eq + Hash + Clone, C: Clone> InUse<K, C> {
     }
 
     /// Keys with something in use.
+    #[cfg(test)]
     pub(crate) fn keys(&self) -> usize {
         self.keys.len()
     }

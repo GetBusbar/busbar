@@ -29,6 +29,8 @@ pub(crate) struct Lifted {
     plane_fees: super::PlaneFeesMap,
     plane_insecure_transport: super::PlaneInsecureTransport,
     plane_routes: super::PlaneRoutes,
+    /// Each registration's own `hooks:`, taken off at the registration pointers its plane declares.
+    plane_registration_hooks: super::PlaneRegistrationHooks,
     /// Each recognized plane section, by instance name, minus the core words lifted off it.
     instance_sections: std::collections::BTreeMap<&'static str, busbar_contract::yaml::Value>,
     /// The plane sections the document wrote, in document order: what the read used (§3.8).
@@ -42,12 +44,18 @@ impl Lifted {
         deploy.plane_fees = self.plane_fees;
         deploy.plane_insecure_transport = self.plane_insecure_transport;
         deploy.plane_routes = self.plane_routes;
+        deploy.plane_registration_hooks = self.plane_registration_hooks;
         deploy.instance_sections = self.instance_sections;
     }
 }
 
 struct LiftedSeed<'a> {
+    /// The written key (the plane's root term): what a refusal names.
     key: &'static str,
+    /// The instance the section belongs to: what everything lifted is keyed by.
+    instance: &'static str,
+    /// The read's recognizer: where the instance's registrations sit, and every plane instance.
+    names: &'a SectionNames,
     lifted: &'a mut Lifted,
 }
 
@@ -55,10 +63,26 @@ impl<'de> DeserializeSeed<'de> for LiftedSeed<'_> {
     type Value = ();
 
     fn deserialize<D: Deserializer<'de>>(self, de: D) -> Result<Self::Value, D::Error> {
-        let (key, lifted) = (self.key, self.lifted);
-        // The instance name labels the section; the legacy plane registry is not consulted.
-        let section = plane_remainder_in(key, key, "entry", de, lifted)?;
-        lifted.instance_sections.insert(key, section);
+        let (key, instance, lifted) = (self.key, self.instance, self.lifted);
+        // The legacy plane registry is not consulted.
+        let mut section = plane_remainder_in(key, instance, "entry", de, lifted)?;
+        // A registration's own `hooks:` is core's (DESIGN-REVIEW M4): taken off at the pointers the
+        // plane declares, so the plane never reads the word; `resolve` judges each reference.
+        let paths = self.names.registration_paths(instance);
+        if !paths.is_empty() {
+            let pointers: Vec<&str> = paths.iter().map(String::as_str).collect();
+            let attached = super::min3::lift_registration_hooks(
+                key,
+                &mut section,
+                &pointers,
+                &self.names.instances(),
+            )
+            .map_err(|refused| D::Error::custom(refused.join("; ")))?;
+            if !attached.is_empty() {
+                lifted.plane_registration_hooks.insert(instance, attached);
+            }
+        }
+        lifted.instance_sections.insert(instance, section);
         Ok(())
     }
 }
@@ -70,24 +94,42 @@ pub(crate) const PLANE_CARD_KEYS: [&str; 2] = ["rate_card", "fees"];
 /// judged by [`super::min3::parse_min3`] with every other kind's, and never part of the plane's bag.
 pub(crate) const PLANE_INSECURE_TRANSPORT_KEY: &str = "insecure_transport";
 
-/// A plane section's core-owned per-route keys (IF §12.11 `routes.<id>.auth_instances`): lifted raw
-/// here, judged by [`super::min3::parse_min3`], never part of the plane's bag.
-pub(crate) const PLANE_ROUTES_KEY: &str = "routes";
+/// A plane section's core-owned per-route keys (IF §12.11 `routes.<id>.auth_instances`, D6
+/// `routes.<id>.audience`): lifted raw here, judged by [`super::min3::parse_min3`], never part of
+/// the plane's bag.
+pub const PLANE_ROUTES_KEY: &str = "routes";
 
-/// A plane section's audience (RFC 8707 `canonical_uri`): core's word, read off the section by
-/// [`super::recognizer::plane_audiences`] and taken off the plane's bag before it opens.
-pub const PLANE_AUDIENCE_KEY: &str = "canonical_uri";
+/// A route's audience (D6 `<term>.routes.<id>.audience`, RFC 8707): the only place core reads an
+/// audience from. Core knows no plane's own audience word; a plane's migrate states an older one
+/// here (DESIGN-REFINE §17).
+pub const PLANE_ROUTE_AUDIENCE_KEY: &str = "audience";
 
-/// Every word core owns in a plane section: its card and fees, its transport acceptance, its
-/// routes and its audience. None reaches the plane's bag, so a plane's settled bag never states
-/// one; the migrator's write-back of a settled plane block keeps them as the operator wrote them.
-pub const PLANE_CORE_KEYS: [&str; 5] = [
+/// Every word core owns in a plane section: its card and fees, its transport acceptance and its
+/// routes (each route's `auth_instances` and `audience`). None reaches the plane's bag, so a
+/// plane's settled bag states none but a route audience its migrate adds; the migrator's
+/// write-back of a settled plane block keeps them as the operator wrote them.
+pub const PLANE_CORE_KEYS: [&str; 4] = [
     PLANE_CARD_KEYS[0],
     PLANE_CARD_KEYS[1],
     PLANE_INSECURE_TRANSPORT_KEY,
     PLANE_ROUTES_KEY,
-    PLANE_AUDIENCE_KEY,
 ];
+
+/// RFC 8707 §2: a resource indicator (a route audience) is an absolute URI without a fragment; an
+/// http(s) one names an authority. Anything else is an audience no token can name.
+#[must_use]
+pub fn is_resource_indicator(uri: &str) -> bool {
+    let Some(rest) = uri
+        .strip_prefix("https://")
+        .or_else(|| uri.strip_prefix("http://"))
+    else {
+        return false;
+    };
+    let authority = rest.split(['/', '?']).next().unwrap_or_default();
+    !authority.is_empty()
+        && !uri.contains('#')
+        && !uri.chars().any(|c| c.is_whitespace() || c.is_control())
+}
 
 fn plane_remainder_in<'de, D: Deserializer<'de>>(
     section_key: &'static str,
@@ -140,7 +182,8 @@ struct KeySeed<'a, S> {
     inner: S,
     names: &'a SectionNames,
     listen_explicit: &'a mut bool,
-    lifted: &'a mut Option<&'static str>,
+    /// The recognized `(key, instance)`.
+    lifted: &'a mut Option<(&'static str, &'static str)>,
 }
 
 impl<'de, S: DeserializeSeed<'de>> DeserializeSeed<'de> for KeySeed<'_, S> {
@@ -162,8 +205,8 @@ impl<'de, S: DeserializeSeed<'de>> Visitor<'de> for KeySeed<'_, S> {
         if v == "upstreams" {
             return Err(E::custom("unknown field `upstreams`: move each entry's dial settings into the registration that uses it, under that plane's declared registration path"));
         }
-        if let Some(key) = self.names.recognize(v) {
-            *self.lifted = Some(key);
+        if let Some(entry) = self.names.entry(v) {
+            *self.lifted = Some(entry);
             return Ok(KeyOutcome::Lift(self.inner));
         }
         if v == "listen" {
@@ -228,14 +271,16 @@ impl<'de, M: MapAccess<'de>> MapAccess<'de> for LiftingMap<'_, M> {
                 None => return Ok(None),
                 Some(KeyOutcome::Forward(v)) => return Ok(Some(v)),
                 Some(KeyOutcome::Lift(returned)) => {
-                    let key = lifted.expect("a lifted key always names itself");
-                    if self.seen_lifted.contains(&key) {
+                    let (key, instance) = lifted.expect("a lifted key always names itself");
+                    if self.seen_lifted.contains(&instance) {
                         return Err(Self::Error::duplicate_field(key));
                     }
-                    self.seen_lifted.push(key);
-                    self.lifted.sections.push(key);
+                    self.seen_lifted.push(instance);
+                    self.lifted.sections.push(instance);
                     self.inner.next_value_seed(LiftedSeed {
                         key,
+                        instance,
+                        names: self.names,
                         lifted: &mut *self.lifted,
                     })?;
                     seed = returned;
@@ -329,10 +374,17 @@ pub(crate) struct ReservedKey {
     pub(crate) reason: &'static str,
 }
 
-pub(crate) const RESERVED_KEYS: &[ReservedKey] = &[ReservedKey {
-    path: &["plugins", "trust", "operator"],
-    reason: "reserved; 1.6.0 operator plugins must be first-party signed (Q13)",
-}];
+pub(crate) const RESERVED_KEYS: &[ReservedKey] = &[
+    ReservedKey {
+        path: &["plugins", "trust", "operator"],
+        reason: "reserved; 1.6.0 operator plugins must be first-party signed (Q13)",
+    },
+    ReservedKey {
+        path: &["auth", "tickets"],
+        reason: "not a setting; the bounds on unused one-time tokens are \
+                 auth.one_time_tokens.max_unused_per_key and auth.one_time_tokens.max_unused_per_node",
+    },
+];
 
 /// The coded refusal for the first reserved key `document` writes, if any.
 pub(crate) fn reserved_key_refusal(document: &busbar_contract::yaml::Value) -> Option<String> {
@@ -367,10 +419,7 @@ pub fn deploy_from_yaml_str(
     if let Ok(document) = busbar_contract::yaml::from_str::<busbar_contract::yaml::Value>(text) {
         reserved_key_error(&document)?;
     }
-    let mut deploy =
-        busbar_contract::yaml::with_deserializer(text, |d| deploy_from_deserializer(d, grammar))?;
-    deploy.authored_routing = super::authored_routing::capture(text, &deploy.pools);
-    Ok(deploy)
+    busbar_contract::yaml::with_deserializer(text, |d| deploy_from_deserializer(d, grammar))
 }
 
 /// THE ONE DOCUMENT READER: the deployment document under `grammar`, which the result carries, so
@@ -408,12 +457,16 @@ pub fn deploy_from_deserializer<'de, D: Deserializer<'de>>(
         bound = grammar
             .bind_secret_instances(&secrets)
             .map_err(D::Error::custom)?;
+        // The typed pass over the read tree tracks its own path, so a refusal names its node as
+        // the read of the text does (`identity-providers.<name>: ...`).
         let parsed = super::recognizer::scoped(SectionNames::of(&bound), || {
-            busbar_contract::secret_ref::context::deserialize_recording::<SplitDocument, _>(
-                busbar_contract::yaml::deserializer(document),
-                &bound.sugars,
-                &words,
-            )
+            busbar_contract::yaml::with_value_deserializer(document, |de| {
+                busbar_contract::secret_ref::context::deserialize_recording::<SplitDocument, _>(
+                    de,
+                    &bound.sugars,
+                    &words,
+                )
+            })
         })
         .map_err(D::Error::custom)?;
         (parsed, &bound)
@@ -459,3 +512,7 @@ mod source_declarations_tests;
 #[cfg(test)]
 #[path = "tests/reserved_key_tests.rs"]
 mod reserved_key_tests;
+
+#[cfg(test)]
+#[path = "tests/registration_hooks_read.rs"]
+mod registration_hooks_read;

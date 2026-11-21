@@ -176,7 +176,8 @@ pub enum Standing {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Item {
     pub kind: ItemKind,
-    /// The section key, or the style word.
+    /// The plane instance name (its section's key is [`Grammar::section_key_of`]), or the style
+    /// word.
     pub name: String,
     /// The module that declares it.
     pub module: String,
@@ -243,6 +244,14 @@ pub struct Grammar {
     /// The recognized plane instances whose admitted images serve HTTP routes on the data listener
     /// (the loader's route records): what oauth_as's protected resources are drawn from.
     http_instances: std::collections::BTreeSet<String>,
+    /// Each plane section's top-level key, with the instance name it is the section of
+    /// (DESIGN-REFINE G2: a plane's key is its root term). A Section item no entry names answers
+    /// to its instance name.
+    section_keys: BTreeMap<String, String>,
+    /// Each plane instance's registration pointers, as its admitted describe states them
+    /// (`D_UPSTREAM_PATH` of a plane that states no dialect, RFC 6901, last token `*`): where the
+    /// read finds the registrations whose core-owned words it takes off the block.
+    registration_paths: BTreeMap<String, Vec<String>>,
 }
 
 impl Grammar {
@@ -318,6 +327,8 @@ impl Grammar {
             items: Vec::new(),
             report: Vec::new(),
             http_instances: Default::default(),
+            section_keys: BTreeMap::new(),
+            registration_paths: BTreeMap::new(),
         }
     }
 
@@ -332,6 +343,8 @@ impl Grammar {
             items: Vec::new(),
             report,
             http_instances: Default::default(),
+            section_keys: BTreeMap::new(),
+            registration_paths: BTreeMap::new(),
         }
     }
 
@@ -353,6 +366,41 @@ impl Grammar {
     pub fn with_items(mut self, items: Vec<Item>) -> Self {
         self.items = items;
         self
+    }
+
+    /// This grammar with its plane sections' top-level keys: `(key, instance name)` pairs.
+    #[must_use]
+    pub fn with_section_keys(mut self, keys: impl IntoIterator<Item = (String, String)>) -> Self {
+        self.section_keys = keys.into_iter().collect();
+        self
+    }
+
+    /// This grammar with each plane instance's registration pointers: `(instance name, pointers)`.
+    #[must_use]
+    pub fn with_registration_paths(
+        mut self,
+        paths: impl IntoIterator<Item = (String, Vec<String>)>,
+    ) -> Self {
+        self.registration_paths = paths.into_iter().collect();
+        self
+    }
+
+    /// The registration pointers plane instance `instance` declares; none when it declares none.
+    #[must_use]
+    pub fn registration_paths_of(&self, instance: &str) -> &[String] {
+        self.registration_paths
+            .get(instance)
+            .map_or(&[], Vec::as_slice)
+    }
+
+    /// The top-level key of plane instance `instance`'s section: its recorded key, else the
+    /// instance name.
+    #[must_use]
+    pub fn section_key_of<'a>(&'a self, instance: &'a str) -> &'a str {
+        self.section_keys
+            .iter()
+            .find(|(_, owner)| owner.as_str() == instance)
+            .map_or(instance, |(key, _)| key.as_str())
     }
 
     /// One line per secret, plane or auth file the read's scan did not admit, capped.
@@ -395,10 +443,14 @@ impl Grammar {
     /// process did not register at start (restart), or a registered one the read no longer admits.
     #[must_use]
     pub fn item_refusal(&self, kind: ItemKind, name: &str) -> Option<String> {
-        let item = self
-            .items
-            .iter()
-            .find(|item| item.kind == kind && item.name == name)?;
+        // A section is written under its key; the item names its instance.
+        let item = self.items.iter().find(|item| {
+            item.kind == kind
+                && match kind {
+                    ItemKind::Section => self.section_key_of(&item.name) == name,
+                    ItemKind::Style => item.name == name,
+                }
+        })?;
         let (what, first, remove) = match kind {
             ItemKind::Section => (
                 format!("`{name}:` is the section of `{}`", item.module),
@@ -525,7 +577,7 @@ impl Pin {
                 "is read from config.yaml's plugins: block as",
                 "but the Store's plugin pins and document patch give",
                 "make config.yaml's plugins: block admit the same module; or write the canonical \
-                 `{ module: …, settings: … }` form; or start once with --ignore-overlay to boot \
+                 `{ module: …, settings: … }` form; or start once with --config-only to boot \
                  without the Store's pins and patches, then remove the pin with plugins/rollback.",
             ),
             Pin::NextBoot => (
@@ -595,7 +647,7 @@ pub fn pin(read: &Grammar, now: &Grammar, used: &Used, pin: Pin) -> Result<(), S
                     )
                 };
                 let what = match kind {
-                    ItemKind::Section => format!("`{name}:`"),
+                    ItemKind::Section => format!("`{}:`", read.section_key_of(name)),
                     ItemKind::Style => format!("auth style `{name}`"),
                 };
                 return Err(changed(what, shown(before), shown(after)));

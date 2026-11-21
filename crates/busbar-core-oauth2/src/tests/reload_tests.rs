@@ -1,39 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-use std::any::Any;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
+use busbar_kernel::issuer::seam::{IssuerBuild, IssuerHandle};
 use oauth_as::store::Storage as _;
 
-use crate::plane::AsPlane;
-
-async fn generation(
-    prior: Option<&Arc<dyn Any + Send + Sync>>,
-) -> (Arc<dyn Any + Send + Sync>, Arc<AsPlane>) {
-    let config = crate::config::OauthAsCfg {
-        issuer: "https://as.example.com".into(),
-        ..Default::default()
-    };
-    let block = busbar_contract::yaml::to_value(
-        config.authoring(&busbar_kernel::test_hooks::tokens::seal()),
-    )
-    .expect("the owner config serializes");
-    let carried = crate::plane::seam_build::<crate::NoConnections>(
-        block,
-        Vec::new(),
-        Vec::new(),
+async fn generation(prior: Option<&IssuerHandle>) -> IssuerHandle {
+    crate::testkit::generation(crate::testkit::awake(
+        Some(&crate::config::OauthAsCfg::default()),
+        vec![crate::testkit::RESOURCE.to_string()],
         prior.cloned(),
         crate::testkit::memory_store().await,
-        crate::testkit::ADMIN_ORIGIN.to_string(),
-    )
+    ))
     .await
-    .expect("the owner's real generation builds");
-    let plane = Arc::clone(&carried)
-        .downcast::<AsPlane>()
-        .unwrap_or_else(|_| panic!("the owner seam returns its AsPlane"));
-    (carried, plane)
 }
 
 fn client(id: &str) -> oauth_as::client::Client {
@@ -54,7 +35,8 @@ async fn a_reload_carries_the_servers_records_sessions_and_key() {
     busbar_kernel::snapshot::init_for_test(std::time::Duration::from_secs(3600));
     let until = SystemTime::now() + Duration::from_secs(300);
 
-    let (boot, first) = generation(None).await;
+    let boot = generation(None).await;
+    let first = crate::testkit::serving_of(&boot);
     {
         assert!(matches!(
             first.server().store().claim_replay_id("jti-1", until).await,
@@ -72,15 +54,16 @@ async fn a_reload_carries_the_servers_records_sessions_and_key() {
         .await
         .expect("the store keeps the session");
     first
-        .stake(&session, "request-1".to_string(), true)
+        .stake(&session, crate::consent::Key::of("request-1"), true)
         .await
         .expect("the store keeps the answer");
     let key = first.server().jwks();
     assert!(key.is_some(), "the server publishes its key");
 
-    let (_reload, second) = generation(Some(&boot)).await;
+    let reload = generation(Some(&boot)).await;
+    let second = crate::testkit::serving_of(&reload);
     assert!(
-        !Arc::ptr_eq(&first, &second),
+        !std::ptr::eq(first, second),
         "the reload built a new generation"
     );
     {
@@ -108,44 +91,160 @@ async fn a_reload_carries_the_servers_records_sessions_and_key() {
         );
     }
     assert!(
-        second.is_staked(&session, "request-1").await,
+        second
+            .is_staked(&session, &crate::consent::Key::of("request-1"))
+            .await,
         "the operator's consent session and its staked answer survive the reload"
     );
     assert_eq!(
         second.server().jwks(),
         key,
-        "the ephemeral key the issued tokens verify against survives the reload"
+        "the generated key the issued tokens verify against survives the reload"
     );
 }
 
+/// A reload that goes dormant (here: `public_url` removed) and a later one that wakes hand the
+/// server's state on: the registration budget and records are the same ones.
+#[tokio::test]
+async fn a_dormant_generation_carries_the_state_to_the_next_that_wakes() {
+    busbar_kernel::snapshot::init_for_test(std::time::Duration::from_secs(3600));
+    let boot = generation(None).await;
+    let key = crate::testkit::serving_of(&boot).server().jwks();
+    crate::testkit::serving_of(&boot)
+        .server()
+        .store()
+        .put_client(client("registered-1"))
+        .await
+        .expect("the client is stored");
+
+    let dormant = crate::testkit::generation(IssuerBuild {
+        public_url: None,
+        ..crate::testkit::awake(
+            None,
+            vec![crate::testkit::RESOURCE.to_string()],
+            Some(Arc::clone(&boot)),
+            crate::testkit::memory_store().await,
+        )
+    })
+    .await;
+    assert!(crate::issuer::serving(&dormant).is_none());
+
+    let woken = generation(Some(&dormant)).await;
+    let woken = crate::testkit::serving_of(&woken);
+    assert!(matches!(
+        woken
+            .server()
+            .store()
+            .get_client(&oauth_as::client::ClientId::new("registered-1"))
+            .await,
+        Ok(Some(_))
+    ));
+    assert_eq!(woken.server().jwks(), key);
+}
+
 /// #140: the admin listener is bound once at boot and the approval pages are published at its
-/// address, so an apply that moves it (a changed `admin_listen` or `admin_tls`) is refused: restart.
+/// address, so an apply that names another one (a changed `admin_listen` or `admin_tls`) is
+/// refused while the issuer publishes them: the refusal names the keys and the address bound at
+/// boot, and a restart moves it. A deployment that issues nothing published no page, so its
+/// change waits for a restart as any bound listener's does.
 #[tokio::test]
 async fn a_reload_that_moves_the_admin_listener_is_refused() {
     busbar_kernel::snapshot::init_for_test(std::time::Duration::from_secs(3600));
-    let (boot, _first) = generation(None).await;
-    let config = crate::config::OauthAsCfg {
-        issuer: "https://as.example.com".into(),
-        ..Default::default()
+    let moved = |block: Option<&crate::config::OauthAsCfg>, prior: &IssuerHandle, store| {
+        crate::testkit::built(IssuerBuild {
+            admin_origin: Ok("https://127.0.0.1:8081".to_string()),
+            ..crate::testkit::awake(
+                block,
+                vec![crate::testkit::RESOURCE.to_string()],
+                Some(Arc::clone(prior)),
+                store,
+            )
+        })
     };
-    let block = busbar_contract::yaml::to_value(
-        config.authoring(&busbar_kernel::test_hooks::tokens::seal()),
-    )
-    .expect("the owner config serializes");
-    let Err(refused) = crate::plane::seam_build::<crate::NoConnections>(
-        block,
-        Vec::new(),
-        Vec::new(),
-        Some(boot),
+    let refused_with = |refused: &str| {
+        assert!(
+            refused.contains("Restart busbar")
+                && refused.contains("admin_listen")
+                && refused.contains(crate::testkit::ADMIN_ORIGIN),
+            "{refused}"
+        );
+    };
+
+    // A written block, serving.
+    let boot = generation(None).await;
+    let Err(refused) = moved(
+        Some(&crate::config::OauthAsCfg::default()),
+        &boot,
         crate::testkit::memory_store().await,
-        "https://127.0.0.1:8081".to_string(),
     )
     .await
     else {
         panic!("a generation that moves the admin origin must not build");
     };
+    refused_with(&refused);
+
+    // No block, serving under public_url: its pages are published the same.
+    let unwritten = crate::testkit::generation(crate::testkit::awake(
+        None,
+        vec![crate::testkit::RESOURCE.to_string()],
+        None,
+        crate::testkit::memory_store().await,
+    ))
+    .await;
+    let Err(refused) = moved(None, &unwritten, crate::testkit::memory_store().await).await else {
+        panic!("a serving issuer's admin origin does not move on a reload");
+    };
+    refused_with(&refused);
+
+    // Nor does a reload publish approval pages a non-loopback boot could not publish.
+    let unknown = crate::testkit::generation(IssuerBuild {
+        admin_origin: Err("not loopback".to_string()),
+        ..crate::testkit::awake(
+            None,
+            vec![crate::testkit::RESOURCE.to_string()],
+            None,
+            crate::testkit::memory_store().await,
+        )
+    })
+    .await;
+    assert_eq!(crate::testkit::serving_of(&unknown).admin_origin(), None);
+    let Err(refused) = crate::testkit::built(crate::testkit::awake(
+        Some(&crate::config::OauthAsCfg::default()),
+        vec![crate::testkit::RESOURCE.to_string()],
+        Some(Arc::clone(&unknown)),
+        crate::testkit::memory_store().await,
+    ))
+    .await
+    else {
+        panic!("a reload does not publish an admin origin the boot could not");
+    };
     assert!(
-        refused.contains("Restart busbar") && refused.contains(crate::testkit::ADMIN_ORIGIN),
+        refused.contains("Restart busbar") && refused.contains("admin_listen"),
         "{refused}"
     );
+
+    // A deployment that issues nothing: the change builds, dormant, keeping the boot address.
+    let dormant = crate::testkit::generation(IssuerBuild {
+        public_url: None,
+        ..crate::testkit::awake(
+            None,
+            vec![crate::testkit::RESOURCE.to_string()],
+            None,
+            crate::testkit::memory_store().await,
+        )
+    })
+    .await;
+    let still = crate::testkit::built(IssuerBuild {
+        public_url: None,
+        admin_origin: Ok("https://127.0.0.1:8081".to_string()),
+        ..crate::testkit::awake(
+            None,
+            vec![crate::testkit::RESOURCE.to_string()],
+            Some(Arc::clone(&dormant)),
+            crate::testkit::memory_store().await,
+        )
+    })
+    .await
+    .expect("a deployment that issues nothing is not refused for its admin listener");
+    assert!(crate::issuer::serving(&still).is_none());
 }

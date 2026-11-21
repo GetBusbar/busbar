@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! DTLS (WebRTC) through the linked backend: dimpl's crypto provider and the per-session
+//! DTLS (the secure datagram path) through the linked backend: dimpl's crypto provider and the per-session
 //! self-signed certificate. Like TLS, the provider is never installed as a process default; every
 //! association is built with [`dtls_provider`].
 
@@ -12,6 +12,7 @@ use crate::{map, Error};
 /// The dimpl crypto provider to build a DTLS association with. A backend may refuse DTLS
 /// (`supports(alg::DTLS_SRTP)` says so).
 pub fn dtls_provider() -> Result<dimpl::crypto::CryptoProvider, Error> {
+    crate::power_on::gate();
     b::dtls_provider().map_err(map)
 }
 
@@ -37,5 +38,6 @@ impl DtlsCert {
 
 /// Mint a fresh per-session self-signed certificate.
 pub fn dtls_self_signed() -> Result<DtlsCert, Error> {
+    crate::power_on::gate();
     b::dtls_self_signed().map(DtlsCert).map_err(map)
 }

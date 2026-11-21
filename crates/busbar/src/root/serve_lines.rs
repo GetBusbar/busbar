@@ -7,14 +7,15 @@ use busbar_kernel::channels::frame::{stays_one_message, Framing};
 use busbar_kernel::limits::process_admission::{
     AdmissionClass, OwnedInput, ProcessAdmission, RequestLease,
 };
-use busbar_kernel::plane_driver::{CallerEnd, HeadFields};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{mpsc, Mutex as AsyncMutex};
 
+#[cfg(test)]
 pub(crate) use crate::root::off_path::serve_lines::env_credential;
 #[cfg(test)]
 use crate::root::off_path::serve_lines::one_line_plane;
 pub(crate) use crate::root::off_path::serve_lines::serve_lines;
+#[cfg(test)]
 pub(crate) use crate::root::off_path::serve_lines::session;
 
 /// The label a MIN-3 line session is bound and logged under: the process's own stdin/stdout (IF §12.23).
@@ -69,15 +70,17 @@ impl IoFailure {
     }
 }
 
-impl<R: AsyncRead + Unpin + Send> CallerEnd for LineCaller<R> {
-    fn head(&self, _status: u32, _fields: HeadFields) {}
-
-    async fn write(&self, bytes: &[u8]) -> bool {
-        one_line(bytes) && self.out.send(output_line(bytes)).await.is_ok()
-    }
-}
-
 impl<R> LineCaller<R> {
+    /// A plane's answer `line`, judged [`one_line`], moved to the writer as one output line; waits
+    /// while the writer's queue is full. `false` = refused (not one line) or the writer is gone.
+    async fn write(&self, mut line: Vec<u8>) -> bool {
+        if !one_line(&line) {
+            return false;
+        }
+        terminate(&mut line);
+        self.out.send(line).await.is_ok()
+    }
+
     /// A refused line (not one line) is not written and does not end the session.
     fn emit(&self, bytes: &[u8]) -> bool {
         if !one_line(bytes) {
@@ -164,32 +167,18 @@ where
     W: AsyncWrite + Unpin + Send + 'static,
     S: std::future::Future<Output = ()>,
 {
-    let instance = seat.instance.as_str();
-    // The session's credential, moved at once into its wiping holder and on into the admission,
-    // which wipes it when the session is admitted or refused.
-    let credential = std::env::var(env_credential(instance, PORT_LINE_CARRIER))
-        .ok()
-        .filter(|c| !c.is_empty())
-        .map(busbar_contract::secure::SecureString::from);
-    let gov = match session(
-        app.load(),
-        instance,
-        PORT_LINE_CARRIER,
+    // The session opens once, off the request path: its credential, admission and line caller.
+    let line_caller = match crate::root::off_path::serve_lines::open_port_line_session(
+        &app,
+        seat.instance.as_str(),
         seat.audience.as_deref(),
-        credential,
+        &admission,
     )
     .await
     {
-        Ok(gov) => gov,
-        Err(sentence) => {
-            eprintln!("busbar: {instance} {PORT_LINE_CARRIER} serve refused to start: {sentence}");
-            return 1;
-        }
+        Ok(line_caller) => line_caller,
+        Err(code) => return code,
     };
-    tracing::info!(
-        governed = gov.is_governed(),
-        "{PORT_LINE_CARRIER} serve: session bound; serving on stdin/stdout"
-    );
     let driver = Arc::clone(&seat.driver);
     let opened: Arc<std::sync::OnceLock<std::num::NonZeroU64>> = Arc::default();
     let opened_here = Arc::clone(&opened);
@@ -202,11 +191,6 @@ where
         admission,
         stop,
         move |caller| {
-            let principal = crate::root::off_path::serve_lines::session_principal(&gov);
-            let line_caller = busbar_kernel::plane_driver::port::LineCaller {
-                principal: Arc::from(principal.as_str()),
-                authenticated: gov.key().is_some(),
-            };
             let sink = Arc::clone(&caller);
             // The carrier session shares the line caller's one principal name.
             let carrier = open_driver.open_carrier(
@@ -225,11 +209,8 @@ where
                         .answer_line(carrier, request_id, line.into_session_input(), &line_caller)
                         .await
                     {
-                        Ok(mut body) if !body.is_empty() => {
-                            if one_line(&body) {
-                                terminate(&mut body);
-                                let _ = caller.out.send(body).await;
-                            }
+                        Ok(body) if !body.is_empty() => {
+                            let _ = caller.write(body).await;
                         }
                         Ok(_) => {}
                         Err(refused) => {

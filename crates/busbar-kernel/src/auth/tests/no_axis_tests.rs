@@ -59,12 +59,10 @@ fn registry() -> Arc<dyn busbar_contract::plugin_rows::PluginRows> {
 
 /// Settings holding a secret reference at a path the plugin does not declare: resolution refuses.
 fn refused_settings() -> busbar_contract::plugin_settings::Settings {
-    let mut map = serde_json::Map::new();
-    map.insert(
-        "token".into(),
-        serde_json::json!({"$secret": {"module": "env", "settings": {"name": "IDP_TOKEN"}}}),
-    );
-    map.into()
+    busbar_contract::json::parse_str(
+        r#"{"token": {"$secret": {"module": "env", "settings": {"name": "IDP_TOKEN"}}}}"#,
+    )
+    .expect("settings holding an undeclared secret reference")
 }
 
 fn entry(settings: Option<busbar_contract::plugin_settings::Settings>) -> AuthChainEntry {
@@ -95,7 +93,7 @@ fn method_of(settings: Option<busbar_contract::plugin_settings::Settings>) -> Au
         AuthMethodCfg {
             module: MODULE.into(),
             browser_login: None,
-            settings: settings.unwrap_or_else(|| serde_json::Map::new().into()),
+            settings: settings.unwrap_or_default(),
         },
     );
     cfg
@@ -148,7 +146,7 @@ fn a_keys_chain_has_no_readers_carriers_or_issued_credential() {
     assert!(mw.readers.is_empty());
     assert!(mw.reader_by_carrier.is_empty());
     assert!(mw.carriers.is_empty());
-    assert!(mw.issued.is_none());
+    assert!(mw.issued.kinds().next().is_none());
 }
 
 /// INB-009: `anonymous` is the chain's built-in member; it opens no plugin, reads no credential and
@@ -167,7 +165,7 @@ fn an_anonymous_chain_builds_with_no_reader_and_no_keys() {
     assert!(mw.chain.is_empty());
     assert!(mw.readers.is_empty());
     assert!(mw.carriers.is_empty());
-    assert!(mw.issued.is_none());
+    assert!(mw.issued.kinds().next().is_none());
 }
 
 /// INB-009: the admin API never admits a caller that presents no credential: `anonymous` is no
@@ -188,7 +186,7 @@ fn an_empty_chain_has_no_carriers_or_issued_credential() {
     assert!(!mw.keys_in_chain);
     assert!(mw.readers.is_empty());
     assert!(mw.carriers.is_empty());
-    assert!(mw.issued.is_none());
+    assert!(mw.issued.kinds().next().is_none());
 }
 
 #[test]
@@ -236,8 +234,70 @@ fn an_admin_module_a_native_image_answers_opens_no_door_instance() {
     let mut entry = AuthChainEntry::bare("native-op");
     entry.name = "native-op".into();
     if let Err(refusal) = AdminAuthChain::build(&admin_of(entry), &registry(), &secrets()) {
-        panic!("a natively answered admin module opens no door instance, yet the build refused: {refusal}");
+        panic!(
+            "a natively answered admin module opens no door instance, yet the build refused: {refusal}"
+        );
     }
+}
+
+/// NATIVE-AUTH-BOOT: an `auth.chain` module a native (MIN-3) auth image answers (a SigV4 verifier,
+/// say) opens nothing in the door chain: the root builds the native data chain over the image's
+/// opened instance (`root::min3_auth`), so the kernel's build does not refuse it.
+#[test]
+fn a_chain_module_a_native_image_answers_opens_no_door_instance() {
+    crate::preflight::publish_root_rows(crate::preflight::RootInstall {
+        native_auth: Some(|module| module == "native-op"),
+        ..Default::default()
+    });
+    let mut entry = AuthChainEntry::bare("native-op");
+    entry.name = "aws".into();
+    let chain = match AuthMiddleware::new(&chain_of(vec![entry]), &registry(), &secrets()) {
+        Ok(chain) => chain,
+        Err(refusal) => panic!(
+            "a natively answered chain module opens no door instance, yet the build refused: \
+             {refusal}"
+        ),
+    };
+    assert!(chain.chain.is_empty());
+}
+
+/// SIGV4-ISSUE-SHAPES: the data chain carries the issued shapes the admitted auth images declare
+/// (the root's `native_issued`), whatever the chain names: a mint naming the kind mints with the
+/// declared shape, and a kind no image declares stays unissued.
+#[test]
+fn the_chain_carries_the_issued_shapes_the_admitted_images_declare() {
+    fn declared() -> crate::issued::IssuedShapes {
+        crate::issued::IssuedShapes::new(vec![(
+            "sigv4",
+            crate::issued::IssuedShape {
+                id_prefix: "AKIA".into(),
+                id_len: 20,
+                id_alphabet: "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".into(),
+                secret_len: 40,
+                secret_alphabet: "abc+/".into(),
+            },
+        )])
+    }
+    crate::preflight::publish_root_rows(crate::preflight::RootInstall {
+        native_issued: Some(declared),
+        ..Default::default()
+    });
+    let mw = AuthMiddleware::new(
+        &chain_of(vec![AuthChainEntry::bare(
+            crate::auth::native_chain::ANONYMOUS,
+        )]),
+        &registry(),
+        &secrets(),
+    )
+    .expect("an anonymous chain builds");
+    assert_eq!(mw.issued_shapes(), &declared());
+    assert_eq!(
+        mw.issued_shapes()
+            .for_issuing("sigv4")
+            .map(|shape| shape.id_len),
+        Ok(20)
+    );
+    assert!(mw.issued_shapes().for_issuing("other").is_err());
 }
 
 #[test]
@@ -268,4 +328,60 @@ fn a_login_method_settings_refusal_wins_over_the_missing_axis() {
 fn no_login_methods_build_empty() {
     let methods = login(&AuthCfg::default_none()).expect("no methods build");
     assert!(methods.methods.is_empty());
+}
+
+/// NATIVE-AUTH-BOOT: a provider whose module a native (MIN-3) auth image answers, with no
+/// `browser_login` block (a route verifier such as a webhook signer bound by
+/// `<plane>.routes.<r>.auth_instances`), asks for no hosted login: it is no login method, so the
+/// build does not refuse it; its instance is the root's native chain's.
+#[test]
+fn a_native_provider_without_browser_login_is_no_login_method() {
+    crate::preflight::publish_root_rows(crate::preflight::RootInstall {
+        native_auth: Some(|module| module == "native-op"),
+        ..Default::default()
+    });
+    let mut cfg = AuthCfg::default_none();
+    cfg.methods.insert(
+        "signer".into(),
+        AuthMethodCfg {
+            module: "native-op".into(),
+            browser_login: None,
+            settings: Default::default(),
+        },
+    );
+    let methods = match login(&cfg) {
+        Ok(methods) => methods,
+        Err(refusal) => panic!("a native verifier-only provider refused boot: {refusal}"),
+    };
+    assert!(methods.methods.is_empty());
+}
+
+/// NATIVE-AUTH-BOOT: a native image's provider that asks for hosted login (`browser_login`) is
+/// still refused: no hosted login is served for it, and the ask is never dropped silently.
+#[test]
+fn a_native_provider_asking_for_hosted_login_is_refused() {
+    crate::preflight::publish_root_rows(crate::preflight::RootInstall {
+        native_auth: Some(|module| module == "native-op"),
+        ..Default::default()
+    });
+    let mut cfg = AuthCfg::default_none();
+    cfg.methods.insert(
+        "corp-sso".into(),
+        AuthMethodCfg {
+            module: "native-op".into(),
+            browser_login: Some(crate::config::BrowserLoginCfg {
+                max_failures: None,
+                failure_window: None,
+            }),
+            settings: Default::default(),
+        },
+    );
+    let Err(refusal) = login(&cfg) else {
+        panic!("a native provider's hosted-login ask built with no hosted login served");
+    };
+    assert_eq!(
+        refusal,
+        "identity-providers.corp-sso.browser_login: hosted login is not served for the native \
+         `kind: auth` image 'native-op'; remove `browser_login` to use 'corp-sso' as a verifier only"
+    );
 }

@@ -51,7 +51,7 @@ pub(crate) fn state_limit_blocked(
     group: &str,
     metric: &'static str,
     window: Option<&'static str>,
-    pool: Option<&ScopeRef>,
+    scope: Option<&ScopeRef>,
     downgrade_to: Option<&ScopeRef>,
     retry_after: Option<u64>,
 ) -> LimitBlocked {
@@ -59,7 +59,7 @@ pub(crate) fn state_limit_blocked(
         group: group.to_owned(),
         metric,
         window,
-        pool: pool.map(|s| s.value.clone()),
+        scope: scope.map(|s| s.value.clone()),
         downgrade_to: downgrade_to.map(|s| s.value.clone()),
         retry_after,
     }

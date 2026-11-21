@@ -2,15 +2,15 @@
 
 Busbar exposes separate liveness and readiness probes, per-lane topology, and Prometheus metrics. This page documents each, plus the signals worth alerting on.
 
-Cross-references: [Circuit breaker](/docs/circuit-breaker/) · [In-flight failover](/docs/failover/) · [Configuration](/docs/configuration/#export) · [MCP](/docs/mcp/) and [A2A](/docs/a2a/) (what each of the other two planes emits).
+Cross-references: [Circuit breaker](/docs/circuit-breaker/) · [In-flight failover](/docs/failover/) · [Configuration](/docs/configuration/#export) · [MCP](https://github.com/GetBusbar/busbar-plane-mcp/blob/main/docs/mcp.md) and [A2A](https://github.com/GetBusbar/busbar-plane-a2a/blob/main/docs/a2a.md) (what each of the other two planes emits).
 
 ## /livez and /readyz
 
 Use `GET /livez` for Kubernetes liveness and startup probes, and `GET /readyz` for readiness and load-balancer checks. Both are available without HTTP credentials on the root data and administration listeners; listener TLS/mTLS requirements still apply. GET returns `text/plain; charset=utf-8`; HEAD returns the same status with no body.
 
-`/livez` returns `200 ok` whenever the process dispatches the request, regardless of upstream outages, spent budgets, store pressure or draining. An irreversible plugin-dispatch halt returns `503 plugin dispatch halted; restart required`.
+`/livez` returns `200 ok` whenever the process dispatches the request, regardless of upstream outages, spent budgets, store pressure or draining.
 
-`/readyz` returns `200 ok` only when the process is not stopping, every configured plane has opened, and at least one lane is usable when lanes exist. Configured governance must admit new work: its admission gate is open and its terminal custody backlog is below the cap. A configured native journal must also accept staging, with available store slots and journal custody capacity. Failure returns `503 not ready`. The checks read admission state without acquiring a grant or a half-open breaker probe. They report observed availability, not an instantaneous remote-store reachability guarantee. An engine with neither governance nor a native journal has no durability condition to satisfy.
+`/readyz` returns `200 ok` only when the process is not stopping, every configured plane has opened, and at least one lane is usable when lanes exist. Configured governance must admit new work: a native journal is configured, its admission gate is open and its terminal custody backlog is below the cap. A configured native journal must also accept staging, with available store slots and journal custody capacity. Failure returns `503 not ready`. The checks read admission state without acquiring a grant or a half-open breaker probe. They report observed availability, not an instantaneous remote-store reachability guarantee. An engine with neither governance nor a native journal has no durability condition to satisfy.
 
 ## /healthz
 
@@ -18,11 +18,11 @@ Use `GET /livez` for Kubernetes liveness and startup probes, and `GET /readyz` f
 GET /healthz
 ```
 
-No auth required. Returns `200 OK` (body: `ok`) if any lane is usable: meaning at least one lane across all configured pools has a Closed or HalfOpen breaker in any of its cells, and is not permanently dead. Returns `503 Service Unavailable` (body: `no usable lanes`) if every lane is unusable. A deployment that configures no provider and no model (an admin-only engine) has no lanes to count: it returns `200 OK` while every other configured plane is open, and `503` (body: `plane '<key>' configured but not open`) naming the first configured plane that is not.
+No auth required. Judged from every plane's live routing seats alike (LLM pools, MCP tool servers, A2A agents). Returns `200 OK` (body: `ok`) if any member of any seat is one its breaker does not suppress. Returns `503 Service Unavailable` (body: `no usable lanes`) if every member is suppressed. A deployment where no seat walks a member (an admin-only engine) has nothing to count: it returns `200 OK` while every configured plane is open, and `503` (body: `plane '<key>' configured but not open`) naming the first configured plane that is not.
 
 This compatibility endpoint retains its existing status and explanatory bodies. Use `/livez` and `/readyz` for probes. Never use `/healthz` as a restart-triggering liveness check: downstream failure does not mean the process needs restarting. The check is side-effect-free: it never steals a HalfOpen recovery probe slot.
 
-A `503` from `/healthz` means all lanes are either tripped/cooling, hard-down, budget-exhausted, or permanently dead. Check `/stats` for details. If instead `/healthz` answers `503` with body `plugin dispatch halted; restart required`, the engine has latched a plugin-dispatch halt and only a restart clears it; that check runs before the lane check.
+A `503 no usable lanes` from `/healthz` means every member is tripped/cooling, hard-down, or budget-exhausted. Check `/stats` for details.
 
 ## /stats
 
@@ -68,11 +68,11 @@ GET /metrics
 Authorization: Bearer <client-token-or-virtual-key>
 ```
 
-This section covers the **data-listener** `/metrics`, served by a `kind: export` module that serves Prometheus exposition (the admin-listener route is described next). Prometheus text exposition (`text/plain; version=0.0.4`). Goes through the same auth check as other routes, it is treated as an information-disclosure surface (it reveals pool structure, lane names, and failure rates). With no auth chain (`auth.chain: []`), the check admits unconditionally, so `/metrics` is effectively open. Restrict it at the network layer if that matters for your threat model.
+This section covers the **data-listener** `/metrics`, served by a `kind: export` module that serves Prometheus exposition (the admin-listener route is described next). Prometheus text exposition (`text/plain; version=0.0.4`). It goes through the same auth chain as other data routes, because it is an information-disclosure surface (it reveals pool structure, lane names, and failure rates). An empty `auth.chain: []` is refused at boot; under the explicit open posture (`auth: { chain: [anonymous] }`) a caller with no credential reaches `/metrics`, so restrict it at the network layer if that matters for your threat model.
 
 ### The admin-listener `/metrics`
 
-The admin listener serves its own `GET /metrics` and `GET /metrics/hooks`, encoded by core rather than by an export instance (`/metrics/hooks` carries the hook-reported families). They authenticate with the **admin** credential (the `admin_auth:` chain; read-only scope is enough), not a client token or virtual key. The representation follows `Accept`: Prometheus text by default (also `text/plain`), `application/openmetrics-text` for OpenMetrics, or `application/json` for the same families as JSON. Responses carry `Cache-Control: no-store`.
+The admin listener serves its own `GET /metrics` and `GET /metrics/hooks` (`/metrics/hooks` carries the hook-reported families). Core encodes them, except that an export instance which declares an admin-listener scrape route answers the text forms there; the JSON form is always core's. They authenticate with the **admin** credential (the `admin_auth:` chain; read-only scope is enough), not a client token or virtual key. The representation follows `Accept`: Prometheus text by default (also `text/plain`), `application/openmetrics-text` for OpenMetrics, or `application/json` for the same families as JSON. Responses carry `Cache-Control: no-store`.
 
 This route is governed by the in-process registry, `telemetry.enabled` (default `true`, independent of any `export:` instance), not by an export instance. With `telemetry.enabled: false` it answers `503 unavailable` with reason `telemetry_disabled`; before the recorder is installed it answers `503 unavailable`.
 
@@ -144,7 +144,7 @@ deliberate, and it is the signal an operator most often has nothing else to see.
 | `busbar_lane_available` | gauge | `pool`, `lane` | Unified availability from the shared `classify` taxonomy (the same one routing dispatches on): `1` = the lane would admit a request right now, `0` = unavailable for ANY reason (breaker Open, at-capacity, dead, budget, probe-in-flight). Pair with `busbar_lane_state` (breaker) and `busbar_lane_available_permits` (capacity) to see which axis is the cause. Replaces the former `busbar_lane_at_capacity`. Side-effect-free. |
 | `busbar_lane_recovery_hint_ms` | gauge | `pool`, `lane` | Honest lower bound (ms) on when an unavailable lane could next serve, from the same `recovery_hint_ms` that feeds `Retry-After`: breaker `until` for an Open lane, the at-capacity floor (2000ms) for a saturated one. `0` when available or the reason has no self-recovery (dead/budget). Side-effect-free. |
 | `busbar_lane_available_permits` | gauge | `pool`, `lane` | Free concurrency permits for a bounded lane (`0` = saturated), the independent capacity axis. Unbounded lanes emit no sample. Side-effect-free. |
-| `busbar_pool_queued` | gauge | `pool` | Requests currently parked in the `on_exhausted: queue` bounded wait, per pool. Reads `0` until the queue policy is wired. Side-effect-free. |
+| `busbar_pool_queued` | gauge | `pool` | Requests currently parked in the `on_exhausted: queue` bounded wait, per pool. Side-effect-free. |
 | `busbar_unit_checkpoints_terminal` | gauge | none | Finished governed requests whose spend still awaits settlement in the store (the admission gate's terminal backlog). New governed admission is refused with `503 durability_unavailable` while it is at its fixed cap of 20,000. A value that keeps rising means the store is not keeping up. Side-effect-free. |
 | `busbar_governed_admissions_live` | gauge | none | Governed admissions alive: each is released only after its unit's terminal checkpoint is staged, so a shutdown drain waits for this to reach `0`. Side-effect-free. |
 | `busbar_route_policy_selections_total` | counter | `pool`, `policy` | Requests where a routing policy produced a usable ranked order. Only incremented on a successful `Order` outcome; abstains and on-error fallbacks are not counted. |
@@ -160,17 +160,19 @@ deliberate, and it is the signal an operator most often has nothing else to see.
 | `busbar_tap_notifications_dropped_total` | counter | none | A fire-and-forget tap notification dropped because the in-flight cap was reached (slow or unreachable tap endpoint). Global backpressure, not per-request. Alert on a non-zero rate. |
 | `busbar_hook_project_over_cap_total` | counter | `part` | A plane asked the host for more room to project a hooked request than the request it was given can need, so the host refused the projection instead of growing its buffers: `part` is `arena` (more than 8 times the body and rewrite, plus the configured arena), `messages` (more turns than the input can spell out) or `signals` (more signal entries than the catalog has ids). The request is refused (`400`, or the shared `500` when it carried a rewrite) and a warning names the sizes. Any non-zero value means a plane is misreporting what it needs. |
 | `busbar_audit_stage_failures_total` | counter | none | Terminal audit originals refused before native confirmation. The request fails or its stream terminates with an error; an upstream side effect may already have occurred. See BUSBAR-2051. |
-| `busbar_journal_quarantined_total` | counter | none | Journal segments whose damaged remainder boot recovery moved into a quarantine file because a record failed its checksum with valid records after it. Incremented once per quarantine, at boot. Any non-zero value is an incident: acknowledged postings and holds are off the book, so this node's figures read lower than what it served. See [Journal corruption at boot](operations.md#journal-corruption-at-boot). A torn tail after a crash is not counted. |
+| `busbar_journal_quarantined_total` | counter | none | Journal segments whose damaged remainder boot recovery moved into a quarantine file because a record failed its checksum with valid records after it. Incremented once per quarantine, at boot. Any non-zero value is an incident: acknowledged postings and holds are off the book, so this node's figures read lower than what it served. A torn tail after a crash is not counted. |
 | `busbar_webhook_logs_dropped_total` | counter | none | A request-log webhook delivery shed because the bounded delivery pool was saturated (the endpoint is slow or unreachable). Global backpressure. A non-zero rate means logs are being dropped silently. |
 | `busbar_file_logs_dropped_total` | counter | none | A request-log FILE append shed because that sink's bounded in-flight append pool was saturated (a slow or stalled filesystem: full disk, hung mount). The file-sink counterpart of the webhook counter above. A non-zero rate means request-log lines are being dropped. |
 
 **Mint labels.** Key labels attached at mint (`labels: {"team": "growth"}`) are echoed verbatim onto that key's gauge series, so Grafana can `sum by (team)` and Alertmanager can fire per team without Busbar knowing what a team is. Label keys are operator-chosen at mint (admin-plane bounded), never request bytes.
 
-**Spend is derived, and the hard cap is per node.** Every spend gauge above is recomputed at scrape time from the ledger, each request priced at the card in force when it was served; nothing dollar-shaped is stored, so a rate correction re-prices what you see on the next scrape. When N Busbar nodes share a durable store, each node scrapes its own in-memory window counters and enforces the budget hard cap per node (fleet-wide the effective ceiling is up to ~N times a configured cap between flushes; see [operations.md](operations.md)).
+**Spend is derived, and the hard cap is per node.** Every spend gauge above is recomputed on each scrape from ledger quantities and dated rates ([how spend is derived](admin-api.md#keys)), so a rate correction shows on the next scrape. When N Busbar nodes share a durable store, each node scrapes its own in-memory window counters and enforces the budget hard cap per node (fleet-wide the effective ceiling is up to ~N times a configured cap between flushes; see [operations.md](operations.md)).
 
 The `pool` label is always a configured pool name or the sentinel `unresolved` (for routes that did not resolve to a pool). It is never a raw client-supplied model string, which would create unbounded label cardinality.
 
-Deeper observability rides the single `export:` surface: a `kind: export` module for traces and another for per-request logs, each an instance under `export:`. All export destinations are governed by the one destination guard: private-address targets are refused by default <!-- docs-truth: depends on !2676 (unmerged): advanced.block_private_addresses is deleted and the guard is fixed on --> and a cloud-metadata target is always refused. A registration that must reach a private address opts in per registration with `allow_private` <!-- docs-truth: depends on #302 (unmerged): per-registration allow_private returns, advanced.allow_destinations is deleted -->; there is no global allow list. A module may also permit plaintext `http://` to loopback for a local collector; see the plugin's own documentation. Because `export:` is a NAMED map, several instances of one module are allowed: for example two log-delivery instances, one to your log store and one to a SIEM. See [configuration.md](configuration.md#export).
+Deeper observability rides the single `export:` surface: a `kind: export` module for traces and another for per-request logs, each an instance under `export:`. All export destinations are governed by the one destination guard: private-address targets are refused by default (`outbound.block_private_addresses: true`) and a cloud-metadata target is always refused. A registration that must reach a private address opts in per registration with `allow_private`; there is no global allow list (the old `advanced.allow_destinations` is ignored). A module may also permit plaintext `http://` to loopback for a local collector; see the plugin's own documentation. Because `export:` is a NAMED map, several instances of one module are allowed: for example two log-delivery instances, one to your log store and one to a SIEM. See [configuration.md](configuration.md#export).
+
+**The per-request log record.** An instance that takes `logs` receives one record per served request as its answer ends: `correlation_id` (the unit id, the answer's `X-Request-Id`), `ts`, `pool` (the member group the request walked, where it walked one), `outcome`, `latency_ms`, and one `attr.<name>` member per label fact the plane stated: a fact key the plane declares with `FK_LABEL` (`D_FACT_KEY`), under the name it declares (the model plane states `ingress` and `op`). The kernel copies a label as it is and reads no word of it. An instance with an explicit `fields:` list receives only the fields it names, so it takes no label member.
 
 ### Metric reference
 
@@ -203,8 +205,8 @@ operator-chosen and not listed.
 | `busbar_hook_project_over_cap_total` | counter | `part` | none | Hooked-request projections the host refused because a plane asked for more room than the request can need, by part (arena, messages, signals) |
 | `busbar_insecure_transport_admitted_total` | counter | `kind`, `instance`, `accept` | none | Needs (OPEN, STARTTLS, FETCH) admitted under an instance's insecure_transport acceptance, by kind, instance and accept; pooled reuse included, not TCP dials |
 | `busbar_journal_quarantined_total` | counter | none | none | Journal segments whose damaged remainder boot recovery moved into a quarantine file |
-| `busbar_key_spend_cents` | gauge | `key` | count | Per-virtual-key accumulated spend in cents for the current budget window, plus the key's mint labels (scrape-time) |
-| `busbar_key_tokens_total` | gauge | `key` | count | Per-virtual-key accumulated tokens consumed in the current budget window, plus the key's mint labels (scrape-time) |
+| `busbar_key_spend_cents` | gauge | `key` | count | Per-virtual-key accumulated all-time spend in cents (all-time attribution bucket), plus the key's mint labels (scrape-time) |
+| `busbar_key_tokens_total` | gauge | `key` | count | Per-virtual-key accumulated all-time tokens consumed (all-time attribution bucket), plus the key's mint labels (scrape-time) |
 | `busbar_lane_available` | gauge | `pool`, `lane` | count | Per-(pool,lane) availability from the shared classify taxonomy: 1 = would admit, 0 = unavailable for any reason (breaker/capacity/dead/budget) (scrape-time) |
 | `busbar_lane_available_permits` | gauge | `pool`, `lane` | count | Per-(pool,lane) available concurrency permits for a BOUNDED lane (scrape-time; unbounded lanes emit no sample) |
 | `busbar_lane_inflight` | gauge | `pool`, `lane` | count | Per-(pool,lane) in-flight requests (held concurrency permits) (scrape-time) |
@@ -254,23 +256,25 @@ operator-chosen and not listed.
 
 ## Response headers
 
-Every response header Busbar injects that reveals the gateway (as opposed to a header it relays or translates from an upstream, or one the protocol requires) is an **opt-in toggle under `advanced.response_headers`, default OFF**. Each one is, in some form, an in-band tell that the request went through Busbar rather than talking to the backend directly, so none of them ship enabled out of the box, and an operator opts in per-header only when the tradeoff (a useful diagnostic vs. a fingerprintable observable) is one they've chosen to accept. The toggle is **restart-to-apply**: it is baked into router middleware composition at boot, so a live `PUT /config/settings` stores the new value durably but it only takes effect after a restart (`POST /restart` or a supervisor restart). `reload_to_apply` flags `advanced.response_headers` when you change it live.
+Every response header Busbar injects that reveals the gateway (as opposed to a header it relays or translates from an upstream, or one the protocol requires) is an **opt-in toggle under `telemetry.response_headers`, default OFF**. Each one is, in some form, an in-band tell that the request went through Busbar rather than talking to the backend directly, so none of them ship enabled out of the box, and an operator opts in per-header only when the tradeoff (a useful diagnostic vs. a fingerprintable observable) is one they've chosen to accept. The toggle is **restart-to-apply**: it is baked into router middleware composition at boot, so a live `PUT /api/v1/admin/config/settings` stores the new value durably but it only takes effect after a restart (`POST /api/v1/admin/restart` or a supervisor restart). `reload_to_apply` flags the change when you make it live (the settings patch still carries it under its `advanced.response_headers` name).
 
 ```yaml
-advanced:
+telemetry:
   response_headers:
     server_timing: false   # default
+    route_policy: false    # default
 ```
 
 | Header | Toggle | Carries | Fires | Default |
 |---|---|---|---|---|
 | `Server-Timing: busbar;dur=<ms>` | `telemetry.response_headers.server_timing` | Busbar's OWN added latency (total request wall-clock minus the upstream round-trip), at millisecond precision per the W3C `Server-Timing` spec. | On every response, once enabled, including admin/health/early-error responses that never dispatched upstream (in which case the full request time is reported). | `false` |
+| `x-busbar-route-policy: <route id>` and `x-busbar-route-target: <member>` | `telemetry.response_headers.route_policy` (the 1.5.5 `advanced.response_headers.route_policy`, carried by the upgrade) | The id of the route that served the answer, and the name of the member core routed it to as you wrote it (the provider-library entry or the registration). Never a URL, host, address, credential, key id or upstream header. | On every data-plane answer core routed, once enabled. An answer that reached no member (every member failed or none was left) carries `x-busbar-route-policy` only; a request refused before routing (authentication, a key not granted the model) carries neither. | `false` |
 
-This is the only fingerprinting header. 1.6.0 removed the 1.5.5 `x-busbar-route-policy` / `x-busbar-route-target` headers and their `route_policy` toggle: the deciding policy and the answering member are on the unit record (`GET /api/v1/admin/records`, `hooks` and the attempt's member) and in the request log's `route_policy` field. Headers that are part of an endpoint's own contract are not toggles: admin responses always carry `X-Request-Id` (it matches `error.request_id`) and `Cache-Control: no-store`, a `429` carries `Retry-After`, and a `401` carries `WWW-Authenticate: Bearer`.
+These are the only fingerprinting headers. The deciding policy and the answering member are also on the unit record (`GET /api/v1/admin/records`, `hooks` and the attempt's member) and in the request log's `route_policy` field, whether or not the headers are on. Headers that are part of an endpoint's own contract are not toggles: admin responses always carry `X-Request-Id` (it matches `error.request_id`) and `Cache-Control: no-store`, a `429` carries `Retry-After`, and a `401` carries `WWW-Authenticate: Bearer`.
 
 **Why default off.** `Server-Timing` is useful: it is a standard latency probe DevTools and APM tooling already understand. But Busbar is deliberately anti-fingerprinting: an unauthenticated client should not be able to tell it's talking to a gateway rather than the backend directly from response shape alone. `Server-Timing: busbar;dur=…` is an in-band Busbar tell observable on every response, so it stays invisible until an operator explicitly accepts that tradeoff.
 
-**The composition gate (not a runtime check).** Enabling `server_timing` installs an ADDITIONAL middleware layer on the router at boot (mirroring how `limits.max_inbound_concurrent: 0` removes the inbound-concurrency layer entirely rather than checking a flag inside it); when disabled, the layer performing the actual timing (a per-request allocation, a monotonic clock read, and a task-local scope) is never installed at all, so the default-off posture costs nothing per request, not even the allocation the earlier gate used to pay even while suppressing the header. A model, MCP or A2A request is served by the data listener straight to its plane rather than through that router; there the same boot-time setting decides per request whether a measurement is started at all, so off still means no allocation, no clock read and no task-local scope. The upstream round trip is recorded by the plane driver's attempt loop, from each attempt's send to the upstream's latest piece before the response head goes out; on failover the answering attempt's round trip is the one subtracted.
+**The composition gate (not a runtime check).** Enabling `server_timing` installs an ADDITIONAL middleware layer on the router at boot (mirroring how `limits.max_inbound_concurrent: 0` removes the inbound-concurrency layer entirely rather than checking a flag inside it); when disabled, the layer performing the actual timing (a per-request allocation, a monotonic clock read, and a task-local scope) is never installed at all, so the default-off posture costs nothing per request. A model, MCP or A2A request is served by the data listener straight to its plane rather than through that router; there the same boot-time setting decides per request whether a measurement is started at all, so off still means no allocation, no clock read and no task-local scope. The upstream round trip is recorded by the plane driver's attempt loop, from each attempt's send to the upstream's latest piece before the response head goes out; on failover the answering attempt's round trip is the one subtracted.
 
 ## Tracing (the hot-path level policy)
 
@@ -294,8 +298,8 @@ a per-call-site literal. The request path's spans, with their names and fields:
 
 | Span | Fields | Opened by |
 |---|---|---|
-| `named` | `pool` | an arrival on `/{pool}/v1/messages` |
-| `adhoc` | `provider`, `model` | an arrival on `/{provider}/{model}/v1/messages` |
+| `named` | none | an arrival on `/{pool}/v1/messages` |
+| `adhoc` | none | an arrival on `/{provider}/{model}/v1/messages` |
 | `gemini_ingress` | none | an arrival read as Gemini: an `x-goog-api-key` field, a Gemini action verb in the path (`:generateContent` and the rest), or a path under `/v1/models/` or `/v1beta/models/` |
 | `bedrock_converse`, `bedrock_converse_stream` | none | an arrival read as Bedrock (a SigV4 `authorization` field, or a `/converse` path) whose path ends in `/converse` or `/converse-stream` |
 | `forward` | `pool`, `ingress`, `op`, `request_id` | every dispatched unit, once it is admitted, beneath its entry span where it has one |
@@ -303,39 +307,59 @@ a per-call-site literal. The request path's spans, with their names and fields:
 
 The entry is chosen by head fields first (`authorization` with SigV4, then
 `anthropic-version`, `anthropic-beta`, `x-goog-api-key`, `x-api-key`), then the path. A request read
-as Anthropic opens no entry span. The kernel names no dialect: each entry span's name and the
-request shape that opens it are data the plane states as entry-fact claims (`CLAIM_ENTRY`, with
-`PlaneSnapshot::arrival_spans`). The kernel builds one callsite per name when it binds the routes
+as Anthropic opens no entry span. An arrival whose credential is refused (`401`/`403`)
+opens no entry span either: as in 1.5.5, where the entry span was the handler's and
+authentication ran before it. The kernel names no dialect: each entry span's name and the
+request shape that opens it are data the plane states as `D_ROUTE_SPAN`: one name per route, the
+route's pattern the shape. An entry span carries no field: a route's `{placeholder}` names are not the
+span's (a plane-stated field list is a later interface addition). The kernel builds one callsite per name when it binds the routes
 and opens the span around the arrival. `forward` and `forward_once` are the kernel's own. A field
 keeps the type tracing-opentelemetry 0.33 gave it: an `i64`, `bool` or `f64` field is typed, and a
 `u64` field (`lane`, `request_id`) is its text.
 
 `HOTPATH_LEVEL` is `DEBUG`, not the `tracing::Level::TRACE` variant, because it pairs with the
-OTHER half of the one-spot policy: `observability::log_levels()`, which builds the stderr and OTLP
-filters. Logs are always written to stderr, never stdout, so stdout stays free for a
-plane serving its protocol there (the core `--stdio` flag, which serves the one configured plane line route; see [mcp.md](mcp.md)). Stderr takes `RUST_LOG` (default `info`, so hot-path spans are off). OTLP floors at
+OTHER half of the one-spot policy: the console filter (`observability::console_filter`) and the
+OTLP floor taken from it when the subscriber is installed. Logs are always written to stderr, never
+stdout, so stdout stays free for a plane serving its protocol there (the core `--stdio` flag, which serves the one configured plane line route; see [mcp.md](https://github.com/GetBusbar/busbar-plane-mcp/blob/main/docs/mcp.md)). Stderr takes the log filter (default `info`, so hot-path spans are off). OTLP floors at
 `DEBUG` unconditionally, specifically so pointing an OTLP-exporting `kind: export` instance at a collector gets
-the request-path spans without ALSO having to set `RUST_LOG=debug` and flood stderr with every debug
-line in the process. Both stay off at the default `RUST_LOG=info` filter either way. Set
-`RUST_LOG=debug` (or `RUST_LOG=busbar=debug`) to see hot-path spans on the console, or configure an OTLP-exporting export instance
+the request-path spans without ALSO having to set `log: debug` and flood stderr with every debug
+line in the process. Both stay off at the default `info` filter either way. Set
+`log: debug` (or `log: busbar=debug`) to see hot-path spans on the console, or configure an OTLP-exporting export instance
 to get them exported without touching the console at all.
 
-**`RUST_LOG` grammar.** `observability::console_filter` reads it, once, at boot:
+**The log filter: `log:` and `--log`.** Busbar has one logging surface, in its own terms:
 
-| `RUST_LOG` | Console filter |
+- `log: <filter>`, a top-level key of config.yaml, is the source of truth. It is reloadable: an
+  admin apply or `POST /config/reload` that changes it takes effect at once, without a restart.
+  Absent means `info`.
+- `--log <filter>` on the command line overrides `log:` for that one run; a reload does not
+  replace it.
+- `RUST_LOG` is not read. When it is set, the start says so once (`RUST_LOG is set and is ignored`,
+  naming `log:` and `--log`); its value is never read or printed.
+
+The console starts at `--log` (or `info`) and takes `log:` as soon as the configuration is read, so
+the first few boot lines before that use `--log` or `info`. The admin configuration read
+(`GET /api/v1/admin/config`) carries a `log` section: `configured` (the `log:` value as written),
+`in_force` (the filter the console uses now), `source` (`default`, `config` or `flag`) and
+`flag_overrides`.
+
+| Filter | Console filter |
 |---|---|
-| unset, empty or blank | `info` for every target (unchanged) |
+| absent, empty or blank | `info` for every target |
 | one level word: `error`, `warn`, `info`, `debug`, `trace` (any case), or `1`..`5` | that level for every target |
 | `off` or `0` | nothing on the console |
 | comma-separated `target=level` directives, optionally with one bare level | per-target levels by target prefix; the bare level (default `info`) covers every target no directive names, e.g. `busbar=debug,hyper=warn`, `warn,busbar::request=debug` |
 
-Anything else stops boot with `[error] BUSBAR-9007: RUST_LOG="…" is not a log filter: …` and exit
-status 1; it is never replaced by a default. A bare word that is not a level (`RUST_LOG=busbar`) is refused
-rather than read as "this target at trace", because a misspelt level would otherwise switch every
-other target off. Span and field directives (`[forward]=debug`) are refused: the filter is a static
-per-target table, so every callsite's interest is decided once and cached. The filter stays on the
-console layer, never the registry, so the OTLP floor above still holds; OTLP's level is the
-console's most verbose level, floored at `DEBUG`.
+Anything else is one warning that names where the value came from (`log:` or `--log`), the value,
+why it does not read and the accepted grammar, and is never fatal: at boot the filter in force is
+`info`; on a reload the filter already in force stays. A bare word that is not a level (`busbar`)
+is not read as "this target at trace", because a misspelt level would otherwise switch every
+other target off. Span and field directives (`[forward]=debug`) are not supported: the filter is a
+static per-target table, so every callsite's interest is decided once and cached until the filter
+is replaced. The filter stays on the console layer, never the registry, so the OTLP floor above
+still holds; OTLP's level is the boot filter's most verbose level, floored at `DEBUG`. Error-level
+security notices (the open-relay banner, the inert-keys banner) are written at ERROR and
+unconditionally on stderr, so no filter masks them.
 
 **The per-request summary: `busbar::request`.** At `DEBUG`, every unit a plane drives emits one
 `request finished` event as it ends (health probes excepted): `request_id` (the `forward` span's),
@@ -346,13 +370,13 @@ budget downgrade), `key_id`, `governance` (`admitted`, `downgraded`, `no_key`, `
 `walk` and `walk_detail` (how the walk ended), `outcome`, `step` and `reason` (a refusal's or
 failure's reason code), `status`, `streamed`, `cut`, `latency_ms`, `latency_us`. Fields are native
 values; unknown facts are omitted. It never carries a body, a header, a credential or a hook's
-message text. `RUST_LOG=info,busbar::request=debug` turns on the summary alone.
+message text. `log: info,busbar::request=debug` turns on the summary alone.
 
 Its cost is gated once per unit: below `DEBUG` the unit asks `observability::request::enabled()`
 (the `tracing` max-level comparison every disabled `debug!` makes) and carries `None`; nothing is
-allocated, timed or formatted. The same release stopped the request path computing disabled span
+allocated, timed or formatted. The request path also skips computing disabled span
 fields: the `forward` span's pool (a lock and an allocation), the `forward_once` span's lane (a
-lock), and each attempt's clock reads now run only when those spans are enabled.
+lock) and each attempt's clock reads run only when those spans are enabled.
 **Event macros (`info!`/`warn!`/`error!`) are a documented convention, not lint-enforced.** In the
 hot modules (proxy/auth/governance/ingress) every `info!`/`warn!` fires only on an error, rejection,
 degraded, or boot/config condition, never on the per-request happy path. The convention: a `debug!`/`trace!`

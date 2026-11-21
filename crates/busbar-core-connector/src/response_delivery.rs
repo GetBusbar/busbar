@@ -28,7 +28,7 @@
 //! NO ANSWER BYTE IS HELD HERE (OPEN-3 16, money): the session already holds each answer's bytes in
 //! its own output buffer, charged to the connection's storage account. The ledger checks the answer
 //! and places its run ([`Wire::check`]) without copying a byte; the connection is given
-//! [`DeliveryLedger::give`] straight from the session's buffer, which is cleared only after the write.
+//! [`DeliveryLedger::give_runs`] straight from the session's buffer, which is cleared only after the write.
 
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -304,6 +304,10 @@ pub struct DeliveryLedger {
     last_stream: u64,
     identity: Option<(u64, u64, u64)>,
     retired: bool,
+    /// ONE TURN, ONE WRITE: `written` when the turn's first answer was placed ([`Self::answer`]).
+    /// Further answers of the same turn are placed after it ([`Self::answer_next`]) only while the
+    /// connection has taken nothing since, so every run of the turn is given in order, in one write.
+    turn: Option<u64>,
 }
 
 impl fmt::Debug for DeliveryLedger {
@@ -331,6 +335,7 @@ impl Default for DeliveryLedger {
             last_stream: 0,
             identity: None,
             retired: false,
+            turn: None,
         }
     }
 }
@@ -503,6 +508,24 @@ impl DeliveryLedger {
         self.answers.iter().any(|answer| answer.cell.is_some())
     }
 
+    /// Whether the connection carries nothing: no stream the transport announced (admitted or not)
+    /// is waiting for its verdict and no credit is owed.
+    pub(crate) fn is_quiet(&self) -> bool {
+        self.answers.is_empty() && self.owed.is_empty()
+    }
+
+    /// IDLE RELEASE (owner's ruling: keep while active, release when idle): on a quiet connection
+    /// ([`Self::is_quiet`]) the emptied arrays go, the driver's with them; the next stream makes
+    /// them again. A connection that still carries anything keeps all of it.
+    pub(crate) fn release_idle(&mut self) {
+        if !self.is_quiet() {
+            return;
+        }
+        self.answers = Vec::new();
+        self.owed = Vec::new();
+        self.wire.release_idle();
+    }
+
     /// Whether the engine may still emit a piece on `stream`: the transport announced (or opened) it,
     /// has not ended it, and the engine has not reset it.
     pub(crate) fn takes_pieces(&self, stream: u64) -> bool {
@@ -586,7 +609,7 @@ impl DeliveryLedger {
     /// ONE ANSWER of the transport, as the driver reads it: checked whole, then its parts placed for
     /// the connection as one run, after every run before it. `tail(i)` = the bytes of the
     /// `WIRE_PART` at index `i`, where the session holds them. Nothing is copied: the caller gives
-    /// the connection [`Self::give`] of the returned [`Checked`] from those same bytes, in order,
+    /// the connection [`Self::give_runs`] of the returned [`Checked`] from those same bytes, in order,
     /// before it answers again, and keeps them (charged) until the connection took them.
     ///
     /// # Errors
@@ -602,6 +625,37 @@ impl DeliveryLedger {
         if self.retired || self.lost || self.written != self.queued {
             return Err(Fault::Queue);
         }
+        self.turn = None;
+        let checked = self.place(items, tail)?;
+        self.turn = Some(self.written);
+        Ok(checked)
+    }
+
+    /// ONE TURN, ONE WRITE: the next answer of the turn [`Self::answer`] began, checked whole on its
+    /// own, exactly as that one was (the engine's emit it answers is the last the driver was told
+    /// of), and placed after the turn's runs, which the connection has not been given yet. The caller
+    /// gives the connection every run of the turn, in order, in one write ([`Self::give_runs`]).
+    ///
+    /// # Errors
+    /// As [`Self::answer`]; [`Fault::Queue`] also when no turn is open, or when the connection has
+    /// taken a byte since it began (a run placed now would no longer be given in the same write).
+    pub(crate) fn answer_next<'a>(
+        &mut self,
+        items: &[Out],
+        tail: impl Fn(usize) -> &'a [u8],
+    ) -> Result<Checked, Fault> {
+        if self.retired || self.lost || self.turn != Some(self.written) {
+            return Err(Fault::Queue);
+        }
+        self.place(items, tail)
+    }
+
+    /// The answer checked whole and its run placed after everything placed before it.
+    fn place<'a>(
+        &mut self,
+        items: &[Out],
+        tail: impl Fn(usize) -> &'a [u8],
+    ) -> Result<Checked, Fault> {
         let mut checked = self.wire.check(items, tail, self.queued)?;
         self.queued += checked.bytes();
         let outcome = &mut checked.outcome;
@@ -638,17 +692,23 @@ impl DeliveryLedger {
         Ok(checked)
     }
 
-    /// The bytes of a [`Checked`] answer to give the connection, in order, read where the session
-    /// holds them (`tail`, the same as given to [`Self::answer`]): no byte is copied. The writer
-    /// counts each write the connection took into the returned [`Giving`] as it goes, so the count
-    /// stands however the write ends.
-    pub(crate) fn give<'s, 'a: 's>(
+    /// The bytes of one turn's [`Checked`] answers ([`Self::answer`], then [`Self::answer_next`])
+    /// to give the connection in one write, in the order they were placed, read where the session
+    /// holds them (`tail(run, i)` = the bytes of the `WIRE_PART` at index `i` of that run's answer,
+    /// as given when it was checked): no byte is copied. The writer counts each write the
+    /// connection took into the returned [`Giving`] as it goes, so the count stands however the
+    /// write ends.
+    pub(crate) fn give_runs<'s, 'a: 's>(
         &'s mut self,
-        checked: &Checked,
-        tail: impl Fn(usize) -> &'a [u8],
+        runs: &[&Checked],
+        tail: impl Fn(usize, usize) -> &'a [u8],
     ) -> Giving<'s> {
+        let mut pieces = smallvec::SmallVec::new();
+        for (run, checked) in runs.iter().enumerate() {
+            pieces.extend(self.wire.written(checked, |index| tail(run, index)));
+        }
         Giving {
-            pieces: self.wire.written(checked, tail),
+            pieces,
             written: &mut self.written,
             queued: self.queued,
         }
@@ -711,14 +771,15 @@ impl DeliveryLedger {
         self.wire.reads_socket()
     }
 
+    /// How much of `stream`'s answer the operating system accepted, as it stands.
+    #[cfg(test)]
+    pub(crate) fn state_of(&self, stream: u64) -> Sent {
+        self.wire.state_of(stream)
+    }
+
     /// Credit owed for a stream that is over, to give the transport: (stream, bytes).
     pub(crate) fn take_owed(&mut self) -> Option<(u64, u64)> {
         self.owed.pop()
-    }
-
-    /// How much of `stream`'s answer the operating system accepted, as it stands.
-    pub(crate) fn state_of(&self, stream: u64) -> Sent {
-        self.wire.state_of(stream)
     }
 
     /// The connection is gone (failed, closed, dropped): every answer still open has its verdict
@@ -791,7 +852,7 @@ impl DeliveryLedger {
     }
 }
 
-/// One checked answer being given to the connection ([`DeliveryLedger::give`]): its pieces, borrowed
+/// One checked answer being given to the connection ([`DeliveryLedger::give_runs`]): its pieces, borrowed
 /// from the session's charged buffer (and a sealed value's slot), and the ledger's count of what the
 /// connection took, kept as each write returns.
 pub(crate) struct Giving<'s> {

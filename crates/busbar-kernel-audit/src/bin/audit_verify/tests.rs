@@ -607,6 +607,7 @@ fn v7_records_verify_against_the_published_page() {
                 ],
                 attempts_total: 2,
                 records: RecordFacts::default(),
+                delivery: None,
             },
             linked_ms: 1_700_000_000_000 + seq,
             seq,
@@ -616,6 +617,12 @@ fn v7_records_verify_against_the_published_page() {
             signature: None,
             key_id: None,
         };
+        // The first record seals its delivery with no records tail: the delivery tail alone.
+        if seq == 1 {
+            record.unit.delivery =
+                busbar_kernel_audit::DeliveryFacts::new("part", Some("caller_gone"), 42);
+            assert!(record.unit.delivery.is_some());
+        }
         // The second record keeps `records.user` and `records.labels`: the optional tail.
         if seq == 2 {
             record.unit.records = RecordFacts {
@@ -691,6 +698,35 @@ fn v7_records_verify_against_the_published_page() {
     assert!(
         verify(&keys(), &stripped, None).is_err(),
         "the records tail cannot be dropped"
+    );
+
+    assert_eq!(range["records"][0]["delivery_state"], "part");
+    assert_eq!(range["records"][0]["delivery_reason"], "caller_gone");
+    assert_eq!(range["records"][0]["delivery_body_bytes"], "42");
+    assert!(
+        range["records"][1].get("delivery_state").is_none(),
+        "a record that seals no delivery frames no delivery tail"
+    );
+    let mut tampered = range.clone();
+    tampered["records"][0]["delivery_body_bytes"] = json::json!("43");
+    assert!(
+        verify(&keys(), &tampered, None).is_err(),
+        "the delivered body bytes are digested"
+    );
+    let mut tampered = range.clone();
+    tampered["records"][0]["delivery_state"] = json::json!("whole");
+    assert!(
+        verify(&keys(), &tampered, None).is_err(),
+        "the delivery state is digested"
+    );
+    let mut stripped = range.clone();
+    let first = stripped["records"][0].as_object_mut().unwrap();
+    for member in ["delivery_state", "delivery_reason", "delivery_body_bytes"] {
+        first.remove(&member);
+    }
+    assert!(
+        verify(&keys(), &stripped, None).is_err(),
+        "the delivery tail cannot be dropped"
     );
 
     let mut tampered = range.clone();

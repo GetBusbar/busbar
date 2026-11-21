@@ -17,7 +17,6 @@
 //! verifier did not admit is answered by core under `refuse_signed` and serves nothing.
 
 use std::sync::{Arc, PoisonError};
-use std::time::Instant;
 
 use busbar_plugin_abi::plane::{AUTH_OPTIONAL, AUTH_PUBLIC, AUTH_SIGNED_INGRESS};
 
@@ -133,7 +132,9 @@ impl CompletingPhysicalRequest {
         {
             return Err(ArrivalRefusal::Cancelled);
         }
-        if self.binding.deadline.is_some_and(|at| Instant::now() >= at) {
+        if self.binding.deadline.is_some_and(|at| {
+            busbar_contract::mono_instant::instant_at(crate::store::monotonic_ns()) >= at
+        }) {
             return Err(ArrivalRefusal::Deadline);
         }
         *phase = Phase::Executing {
@@ -159,29 +160,8 @@ impl CompletingPhysicalRequest {
             return Err(ArrivalRefusal::Class);
         }
         self.enter_unbilled(PreparationState::Authorized)?;
-        self.binding.watch_revocation(&authorization.key().id);
-        self.cancel_on_drop = false;
-        Ok(PhysicalUnbilledExecution {
-            binding: self.binding.clone(),
-            proof: UnbilledProof::Verified {
-                _authorization: authorization,
-            },
-        })
-    }
-
-    /// Answer a refusal decided after this route's authorization on a route that moves money,
-    /// before any unit exists (the key is disabled, the caller is shared on a route that keeps
-    /// state per caller). The authorization is consumed: nothing can be served from it.
-    pub fn refuse_authorized(
-        mut self,
-        authorization: DataAuthorization,
-    ) -> Result<PhysicalUnbilledExecution, ArrivalRefusal> {
-        if !Arc::ptr_eq(&self.binding, authorization.binding())
-            || !Arc::ptr_eq(&self.binding, authorization.preparation().binding())
-        {
-            return Err(ArrivalRefusal::ForeignInput);
-        }
-        self.enter_unbilled(PreparationState::Authorized)?;
+        self.binding
+            .watch_revocation(authorization.key(), authorization.standing_until());
         self.cancel_on_drop = false;
         Ok(PhysicalUnbilledExecution {
             binding: self.binding.clone(),
@@ -303,7 +283,9 @@ impl CompletingPhysicalRequest {
             {
                 return Err(ArrivalRefusal::Cancelled);
             }
-            if self.binding.deadline.is_some_and(|at| Instant::now() >= at) {
+            if self.binding.deadline.is_some_and(|at| {
+                busbar_contract::mono_instant::instant_at(crate::store::monotonic_ns()) >= at
+            }) {
                 return Err(ArrivalRefusal::Deadline);
             }
             *phase = Phase::Refusing;
@@ -320,6 +302,8 @@ impl CompletingPhysicalRequest {
 pub struct CoreKeyAuthorization {
     binding: Arc<RequestBinding>,
     key: Arc<busbar_contract::records::VirtualKey>,
+    /// When the admitted standing ends (Unix seconds; `None` = no expiry).
+    until: Option<u64>,
     _lease: AdmissionLease,
 }
 
@@ -329,11 +313,13 @@ impl CoreKeyAuthorization {
     pub(crate) fn new(
         binding: Arc<RequestBinding>,
         key: Arc<busbar_contract::records::VirtualKey>,
+        until: Option<u64>,
         lease: AdmissionLease,
     ) -> Self {
         Self {
             binding,
             key,
+            until,
             _lease: lease,
         }
     }
@@ -366,10 +352,8 @@ impl PhysicalKeyExecution {
         request.extensions_mut().insert(crate::governance::GovCtx {
             key: Some(Arc::clone(&self.authorization.key)),
         });
-        let prepared = &binding.prepared;
-        let router =
-            (prepared.dispatch_layer)(prepared.router.clone()).with_state(binding.handle.clone());
-        Ok(router
+        Ok(binding
+            .prepared_router()
             .oneshot(request)
             .await
             .unwrap_or_else(|never| match never {}))
@@ -422,7 +406,8 @@ impl CompletingPhysicalRequest {
             return Err(ArrivalRefusal::ForeignInput);
         }
         self.enter_unbilled(PreparationState::Unused)?;
-        self.binding.watch_revocation(&authorization.key.id);
+        self.binding
+            .watch_revocation(&authorization.key, authorization.until);
         self.cancel_on_drop = false;
         Ok(PhysicalKeyExecution { authorization })
     }
@@ -446,7 +431,9 @@ impl CompletingPhysicalRequest {
             if *phase != Phase::Completing {
                 return Err(ArrivalRefusal::Cancelled);
             }
-            if self.binding.deadline.is_some_and(|at| Instant::now() >= at) {
+            if self.binding.deadline.is_some_and(|at| {
+                busbar_contract::mono_instant::instant_at(crate::store::monotonic_ns()) >= at
+            }) {
                 return Err(ArrivalRefusal::Deadline);
             }
             *phase = Phase::Refusing;

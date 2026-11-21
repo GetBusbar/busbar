@@ -142,7 +142,7 @@ pub(crate) fn app() -> Arc<App> {
             crate::auth::AdminAuthChain::build(&cfg, &registry, &resolver).unwrap(),
         ),
         public_url: None,
-        oauth_as: None,
+        issuer: None,
         demotion_record: Default::default(),
         amendments: Default::default(),
         planes: Default::default(),
@@ -178,23 +178,31 @@ fn prepared_with_auth(
     path: &str,
     auth: RouteAuth,
 ) -> Arc<PreparedListener> {
+    Arc::new(prepared_listener(app, slot, port, path, auth))
+}
+
+fn prepared_listener(
+    app: &App,
+    slot: &str,
+    port: Arc<dyn TransportPort>,
+    path: &str,
+    auth: RouteAuth,
+) -> PreparedListener {
     let line = line(path);
     let guests = GuestList::seal(vec![line.clone()]).unwrap();
     let routes = vec![RouteBinding::core(line, auth).unwrap()];
     let plan = PhysicalPlan::new(slot.into(), port, guests, routes).unwrap();
-    Arc::new(
-        PreparedListener::new(
-            app,
-            &crate::plugin_routes::PluginRouteTable::empty(),
-            Vec::new(),
-            Vec::new(),
-            None,
-            false,
-        )
-        .unwrap()
-        .with_physical(plan)
-        .unwrap(),
+    PreparedListener::new(
+        app,
+        &crate::plugin_routes::PluginRouteTable::empty(),
+        Vec::new(),
+        Vec::new(),
+        None,
+        false,
     )
+    .unwrap()
+    .with_physical(plan)
+    .unwrap()
 }
 
 struct Fixture {
@@ -840,6 +848,97 @@ async fn native_physical_public_owner_retains_admitted_generation_and_cancels_on
     assert!(binding.check_executing().is_ok());
     drop(execution);
     assert_eq!(binding.check_executing(), Err(ArrivalRefusal::Cancelled));
+}
+
+/// Every binding of a prepared router to its handle runs the prepared dispatch layer once: this
+/// layer counts the bindings. Only the test below installs it.
+static PUBLIC_BINDS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+fn counted_dispatch_layer(router: axum::Router<Arc<AppHandle>>) -> axum::Router<Arc<AppHandle>> {
+    PUBLIC_BINDS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    router
+}
+
+async fn execute_public(
+    conn: &PhysicalConnection,
+    budget: &Arc<crate::limits::process_admission::ProcessAdmission>,
+    stream: u64,
+) -> axum::http::StatusCode {
+    let (request, _owner) = conn
+        .head(
+            stream,
+            head("/one"),
+            budget.try_enter(AdmissionClass::Data).unwrap(),
+            None,
+        )
+        .unwrap();
+    let execution = complete_input(request).complete_public().unwrap();
+    execution.http_response().await.unwrap().status()
+}
+
+#[tokio::test]
+async fn native_physical_public_execution_binds_its_prepared_router_once_per_generation() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let app = app();
+    let port: Arc<dyn TransportPort> = Arc::new(Transport);
+    let generation = |port: &Arc<dyn TransportPort>| {
+        Arc::new(
+            prepared_listener(&app, "listen", port.clone(), "/one", RouteAuth::None)
+                .with_dispatch_layer(counted_dispatch_layer),
+        )
+    };
+    let current = Arc::new(Mutex::new(generation(&port)));
+    let selected = current.clone();
+    let listener = PhysicalListener::new(
+        Arc::new(AppHandle::new(app.clone())),
+        "listen".into(),
+        port.clone(),
+        AdmissionClass::Data,
+        Arc::new(move |_, slot| (slot == "listen").then(|| selected.lock().unwrap().clone())),
+    )
+    .unwrap();
+    let budget = crate::limits::process_admission::ProcessAdmission::with_limits(3, 1024, 128);
+    let (one, two) = (listener.connect(accepted()), listener.connect(accepted()));
+
+    // Kept-alive requests on two connections of one prepared generation: one binding, shared.
+    let first = execute_public(&one, &budget, 1).await;
+    for stream in 2..=5 {
+        assert_eq!(execute_public(&one, &budget, stream).await, first);
+        assert_eq!(execute_public(&two, &budget, stream).await, first);
+    }
+    assert_eq!(
+        PUBLIC_BINDS.load(SeqCst),
+        1,
+        "nine public requests of one prepared generation bind its router once, not per request"
+    );
+
+    // A request admitted on the first generation keeps it after the listener moves on.
+    let (held, _held_owner) = one
+        .head(
+            9,
+            head("/one"),
+            budget.try_enter(AdmissionClass::Data).unwrap(),
+            None,
+        )
+        .unwrap();
+    let held = complete_input(held).complete_public().unwrap();
+    let next = generation(&port);
+    *current.lock().unwrap() = next.clone();
+    for stream in 10..=12 {
+        assert_eq!(execute_public(&two, &budget, stream).await, first);
+    }
+    assert_eq!(
+        PUBLIC_BINDS.load(SeqCst),
+        2,
+        "the next prepared generation is bound once for all of its requests"
+    );
+    assert!(!Arc::ptr_eq(held.binding().prepared(), &next));
+    assert_eq!(held.http_response().await.unwrap().status(), first);
+    assert_eq!(
+        PUBLIC_BINDS.load(SeqCst),
+        3,
+        "a request of the earlier generation executes against its own prepared router, never \
+         the one bound for the generation the listener moved on to"
+    );
 }
 
 #[test]

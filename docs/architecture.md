@@ -28,13 +28,13 @@ Busbar runs between applications and their configured upstream services. It auth
 
 ## Follow one request
 
-1. **Accept the protocol.** A listener and transport deliver the request to the matching plane: models, MCP tools, A2A agents, decisions, or streaming.
+1. **Accept the protocol.** A listener and transport deliver the request to the matching plane (the table below lists the planes this distribution ships).
 2. **Establish authority.** Authentication identifies the caller. Core applies the caller's grants, allowed destinations, and budget or rate limits.
 3. **Apply policy.** Configured hooks receive only their permitted view. Gates can refuse, restrict, order, or rewrite within their contract. Required gates can fail closed.
 4. **Choose and dispatch.** The plane supplies its eligible destinations. Routing and failure handling respect that plane's execution boundaries; accepted tool or agent work is not blindly replayed as though it were a model read.
 5. **Return and record.** The client receives its protocol's response. Reported usage enters the ledger, and configured exporters receive their allowed telemetry.
 
-See the [protocol reference](protocols.md), [hooks](hooks.md) (which also owns routing strategies), and [failover boundaries](failover.md) for each stage's detailed behavior.
+See the [protocol reference](https://github.com/GetBusbar/busbar-plane-llm/blob/main/docs/protocols.md), [hooks](hooks.md) (which also owns routing strategies), and [failover boundaries](failover.md) for each stage's detailed behavior.
 
 ## Planes and transports
 
@@ -42,13 +42,13 @@ A **plane** gives traffic its meaning. Core's **carriers** move the bytes: TCP a
 
 | Plane | Reference |
 |---|---|
-| Models | [Native model protocols and translation](protocols.md) |
-| Tools | [MCP calls and approvals](mcp.md) |
-| Agents | [A2A delegation](a2a.md) |
-| Decisions | [Decision models and services](decisions.md) |
-| Streaming | [Voice and realtime sessions](voice.md) |
+| Models | [Native model protocols and translation](https://github.com/GetBusbar/busbar-plane-llm/blob/main/docs/protocols.md) |
+| Tools | [MCP calls and approvals](https://github.com/GetBusbar/busbar-plane-mcp/blob/main/docs/mcp.md) |
+| Agents | [A2A delegation](https://github.com/GetBusbar/busbar-plane-a2a/blob/main/docs/a2a.md) |
+| Decisions | [Decision models and services](https://github.com/GetBusbar/busbar-plane-decisions/blob/main/docs/decisions.md) |
+| Streaming | [Voice and realtime sessions](https://github.com/GetBusbar/busbar-plane-streaming/blob/main/docs/voice.md) |
 
-For models, supported cross-protocol requests pass through a shared intermediate representation. Same-protocol and cross-protocol routes have different fidelity guarantees; the [protocol reference](protocols.md) names those boundaries.
+For models, supported cross-protocol requests pass through a shared intermediate representation. Same-protocol and cross-protocol routes have different fidelity guarantees; the [protocol reference](https://github.com/GetBusbar/busbar-plane-llm/blob/main/docs/protocols.md) names those boundaries.
 
 ## State and credentials
 

@@ -410,7 +410,8 @@ async fn selected_session_reports_keep_source_precedence_and_reject_attempt_clas
             ExhaustionMode::FinishUnit,
         )
         .unwrap();
-    let mut usage = SessionUsage::new();
+    // The plane described both; the request declaration refuses `tokens.custom` (an attempt class).
+    let mut usage = SessionUsage::declaring(&["calls.custom", "tokens.custom"]);
     for (amount, source) in [(20, SRC_ESTIMATED), (16, SRC_FLOOR), (8, SRC_REPORTED)] {
         usage
             .answer(
@@ -609,7 +610,7 @@ async fn selected_startup_rollback_preserves_original_fee_marker_after_initial_a
         .unwrap();
     let guard = money.admission_rollback(selected.request()).unwrap();
     let mut terminal = selected.terminal_receipt().unwrap();
-    let mut usage = SessionUsage::new();
+    let mut usage = SessionUsage::declaring(&["calls.custom"]);
     usage
         .answer(
             "calls.custom",

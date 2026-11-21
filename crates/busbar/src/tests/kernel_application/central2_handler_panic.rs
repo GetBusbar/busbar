@@ -41,7 +41,6 @@ async fn a_panicking_handler_fails_only_its_own_request() {
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         serde_json::json!({
             "providers": {},
-            "models": {},
             "auth": { "chain": [] },
             "store": { "module": module.clone(), "settings": settings },
             "advanced": {  },

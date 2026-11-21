@@ -8,11 +8,188 @@
 //! (`busbar-migrate`), which writes the stamp. [`UPGRADE_FIRST`] is appended to a refusal of an
 //! unstamped config, by the migration and by the loader's unknown-module refusal alike; this is its
 //! only copy.
+//!
+//! The release table (MIGRATION FRAMEWORK M2.1, M7): [`RELEASES`] maps each release that first
+//! wrote a format onto its formats, and [`OLDEST_FORMAT`] is the floor of this busbar's window. A
+//! format is a number, never a release: the table serves texts, the backup name, the corpus
+//! directories and the window ([`window`]), and no behaviour branches on a release name.
 
 use crate::yaml::{self, ValueExt};
 
 /// The config format this busbar reads and writes.
+///
+/// THE FORMAT RULE: bump it when a document the previous format accepted would be refused or would
+/// mean something else: a rename, a move, a removal, a type change, a changed default (config is
+/// literal: the step writes the old value where the operator relied on it, or reports it). A new
+/// optional key does not bump it. A bump adds the step from the previous format
+/// (`busbar-migrate`'s `STEPS`), the row of the release that first writes it to [`RELEASES`], and
+/// its pinned grammar `crates/busbar-migrate/formats/<N>/`; the `release_table` test is red on any
+/// difference between the live grammar and the pin of this format. A release with no shape change
+/// keeps the format, so it needs no step.
 pub const CONFIG_FORMAT: u64 = 1;
+
+/// The oldest config format this busbar upgrades from: the floor of its window (M7). Only the
+/// owner raises it, at a minor release, by decision; until then every format since 1.5.5 upgrades.
+/// A start below it is refused UNSUPPORTED with the route [`window`] computes from [`RELEASES`].
+pub const OLDEST_FORMAT: u64 = 0;
+
+/// One row of the release table: a release that first wrote a format.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Release {
+    /// The release's name: for texts, the backup name and the corpus directories only.
+    pub release: &'static str,
+    /// The config format it first wrote (`config_version`; 0 = unstamped).
+    pub config: u64,
+    /// The record format it writes (the kernel manifest's format; 0 = the 1.5.x records).
+    pub records: u64,
+    /// The oldest config format it upgrades from (its own floor), so a route names only a release
+    /// that really reads where the route stands.
+    pub oldest: u64,
+}
+
+/// Every release that first wrote a format, in format order: each format once, the last row this
+/// busbar's [`CONFIG_FORMAT`].
+pub const RELEASES: &[Release] = &[
+    Release {
+        release: "1.5.5",
+        config: 0,
+        records: 0,
+        oldest: 0,
+    },
+    Release {
+        release: "1.6.0",
+        config: 1,
+        records: 1,
+        oldest: 0,
+    },
+];
+
+/// A release table and its window: the shipped one is [`TABLE`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Table {
+    /// Its rows, as [`RELEASES`].
+    pub releases: &'static [Release],
+    /// Its floor, as [`OLDEST_FORMAT`].
+    pub oldest: u64,
+    /// The format it writes, as [`CONFIG_FORMAT`].
+    pub current: u64,
+}
+
+/// This busbar's release table.
+pub const TABLE: Table = Table {
+    releases: RELEASES,
+    oldest: OLDEST_FORMAT,
+    current: CONFIG_FORMAT,
+};
+
+/// Where a start format stands against a window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Window {
+    /// The format this busbar writes: nothing to upgrade.
+    Current,
+    /// Inside the window: the chain runs from it.
+    Upgrade,
+    /// Below the floor: the text of the UNSUPPORTED refusal, with the route.
+    Unsupported(String),
+    /// Above the format this busbar writes: NEWER.
+    Newer,
+}
+
+impl Table {
+    /// The row of the release that first wrote `format`.
+    #[must_use]
+    pub fn first_written(&self, format: u64) -> Option<&'static Release> {
+        self.releases.iter().find(|row| row.config == format)
+    }
+
+    /// Where `found` stands.
+    #[must_use]
+    pub fn window(&self, found: u64) -> Window {
+        if found > self.current {
+            Window::Newer
+        } else if found == self.current {
+            Window::Current
+        } else if found >= self.oldest {
+            Window::Upgrade
+        } else {
+            Window::Unsupported(self.unsupported(found))
+        }
+    }
+
+    /// The releases that carry `found` into the window, in the order to install them: at each
+    /// stage the newest release that still reads it. `None` when no release in the table does;
+    /// empty when `found` is already inside.
+    #[must_use]
+    pub fn route(&self, found: u64) -> Option<Vec<&'static Release>> {
+        let mut route = Vec::new();
+        let mut at = found;
+        while at < self.oldest {
+            let bridge = self
+                .releases
+                .iter()
+                .rev()
+                .find(|row| row.oldest <= at && row.config > at)?;
+            route.push(bridge);
+            at = bridge.config;
+        }
+        Some(route)
+    }
+
+    /// The UNSUPPORTED text for `found` below the floor (M7): the formats by the release that
+    /// introduced each, the route, and that nothing was written.
+    fn unsupported(&self, found: u64) -> String {
+        let named = |format: u64| match self.first_written(format) {
+            Some(row) => format!("format {format} (Busbar {})", row.release),
+            None => format!("format {format}"),
+        };
+        let mut text = format!(
+            "this config is {}. This Busbar upgrades from {} or later. ",
+            named(found),
+            named(self.oldest)
+        );
+        match self.route(found) {
+            Some(route) => {
+                let mut install = "Install";
+                for bridge in route {
+                    text.push_str(install);
+                    text.push_str(" Busbar ");
+                    text.push_str(bridge.release);
+                    text.push_str(", start it once so it upgrades the config and the store, then ");
+                    install = "install";
+                }
+                text.push_str(install);
+                text.push_str(" this release. Nothing was written.");
+            }
+            None => text.push_str(
+                "No release in this Busbar's release table reads it. Nothing was written.",
+            ),
+        }
+        text
+    }
+}
+
+/// The row of the release that first wrote `format`, in this busbar's table.
+#[must_use]
+pub fn first_written(format: u64) -> Option<&'static Release> {
+    TABLE.first_written(format)
+}
+
+/// Where a config of format `found` stands against this busbar's window.
+#[must_use]
+pub fn window(found: u64) -> Window {
+    TABLE.window(found)
+}
+
+/// The suffix of the copy of config.yaml an upgrade keeps beside it, named for its start: the
+/// unstamped start by the release that first wrote format 0 (`.1.5.5`); a stamped start `.v<N>`,
+/// since any release of that format may have written it, so a release name would be a guess.
+#[must_use]
+pub fn backup_suffix(start: u64) -> String {
+    match first_written(start) {
+        Some(row) if start == 0 => format!(".{}", row.release),
+        _ => format!(".v{start}"),
+    }
+}
 /// The stamp: config.yaml's first key.
 pub const STAMP_KEY: &str = "config_version";
 /// Set on the image the gateway re-executes after the upgrade wrote the stamp; that image must
@@ -20,6 +197,10 @@ pub const STAMP_KEY: &str = "config_version";
 pub const MIGRATED_ENV: &str = "BUSBAR_MIGRATED";
 
 /// What an operator does with a config older than the one release 1.6.0 upgrades from.
+///
+/// The window rule's first instance (M7): within format 0 only the shape the table's first release
+/// ([`RELEASES`]`[0]`) ran is upgraded, and an older one is refused with the route to that release.
+/// Its words are kept as 1.5.5-era operators know them.
 pub const UPGRADE_FIRST: &str =
     "this config predates 1.6.0; if it is older than 1.5.5, upgrade to \
      1.5.5 first, and back up every store before you do: 1.5.5 deletes some pre-1.5.0 store data \

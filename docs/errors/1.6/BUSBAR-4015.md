@@ -1,18 +1,20 @@
 ---
-title: "BUSBAR-4015: OAuth token endpoint returned a 200 with an empty access_token"
+title: "BUSBAR-4015: Credential source returned a 200 with an empty credential — RETIRED"
 description: "What Busbar error BUSBAR-4015 means, why it happens, and how to fix it."
 slug: docs/1.6/errors/BUSBAR-4015
 ---
 
 **Area:** Auth & identity (4xxx) · **Severity:** actionable · **Since:** 1.6.0
 
+> **Retired.** Busbar no longer reports this code. The page stays so an old log line still resolves; the code is never reused.
+
 ## What it means
 
-The upstream OAuth token endpoint answered 200 but with an EMPTY access_token. busbar treats it as a (retryable) mint failure rather than storing it, because an empty token collides with the pre-first-mint sentinel and would wedge the lane permanently. It retries on the refresh cadence.
+RETIRED. Nothing emits this code: a minted egress credential comes from the OAuth auth plugin, which reports a token endpoint answering 200 with an empty `access_token` under its own `BUSBAR-<plugin>-NNNN` code.
 
 ## How to fix it
 
-Investigate the OAuth token endpoint / client-credentials configuration — a 200 with no token usually means a misconfigured client, scope, or audience. Egress to that upstream 401s until a non-empty token is minted.
+Nothing emits this code. Look up the plugin code in the log line on the plugin's own diagnostics page.
 
 ---
 

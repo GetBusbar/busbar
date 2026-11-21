@@ -1,0 +1,254 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+use std::any::Any;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Arc, OnceLock};
+
+use busbar_contract::secure::SecureString;
+use busbar_contract::SecretRef;
+
+use crate::auth::native_data::DataRefused;
+use crate::core_routes::CoreRouter;
+
+/// The owner's state, opaque to core: core carries it and hands it back, and never looks inside.
+pub type IssuerHandle = Arc<dyn Any + Send + Sync>;
+
+/// Everything the owner is built from on a boot or a reload. Building never fails for a missing
+/// precondition: the owner answers with a handle that serves nothing until its preconditions hold.
+/// It fails for what the operator wrote and the owner cannot serve (a settings block that cannot be
+/// built, a reload it cannot apply): the refusal names the key, and boot or the apply is refused.
+pub struct IssuerBuild {
+    /// The optional settings block, exactly as the operator wrote it. Core reads no key in it;
+    /// it was accepted by [`IssuerSeam::check`] before it got here.
+    pub block: Option<busbar_contract::yaml::Value>,
+    /// The secret references [`IssuerSeam::check`] listed, resolved: `(reference, value)`.
+    pub secrets: Vec<(String, SecureString)>,
+    /// The deployment's own public origin (`public_url`), the owner's only identity. Absent: no
+    /// identity, so nothing is issued.
+    pub public_url: Option<String>,
+    /// The audiences core configured on routes: the only resources a grant may name.
+    pub resources: Vec<String>,
+    /// The handle of the previous generation, for the owner to carry its state over a reload.
+    pub prior: Option<IssuerHandle>,
+    /// The core store, when one is open.
+    pub store: Option<Arc<crate::persistence::facade::CoreStore>>,
+    /// The admin listener's origin ([`admin_origin`]), or why core cannot know it. The owner decides
+    /// what an unknown origin means for the flows that need an approval page.
+    pub admin_origin: Result<String, String>,
+    /// Core's at-rest keys, when it holds them (derived from `auth.signing_key`): the owner seals
+    /// any key it generates under them before it keeps it. Absent: nothing generated is kept.
+    pub custody: Option<Arc<crate::governance::at_rest::AtRestKeys>>,
+}
+
+type IssuerBuildFn =
+    fn(IssuerBuild) -> Pin<Box<dyn Future<Output = Result<IssuerHandle, String>> + Send>>;
+
+type IssuerCheckFn = fn(&busbar_contract::yaml::Value) -> Result<Vec<(String, SecretRef)>, String>;
+
+/// One credential presentation, lent for the length of its judgement: the request's method, the
+/// URL it was received at (public origin and path as received, no query, no fragment) and the
+/// credential-bearing header fields as presented (lowercase name, value), all borrowed from the
+/// request. No copy of a credential is made to judge it.
+#[derive(Clone, Copy)]
+pub struct Presentation<'a> {
+    pub method: &'a str,
+    pub url: &'a str,
+    pub fields: &'a [(&'a str, &'a str)],
+}
+
+/// The facts the owner asserts about a credential it issued and still holds live.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Issued {
+    /// Who the grant was issued to.
+    pub subject: String,
+    /// The client that obtained the grant (an opaque reference).
+    pub client: String,
+    /// The scopes the grant carries; core maps them through role bindings like any asserted role.
+    pub scopes: Vec<String>,
+    /// The audience the grant names. Core admits it only where it equals the route's audience.
+    pub audience: String,
+    /// The grant is sender-constrained and the presentation proved possession of its key.
+    pub bound: bool,
+    /// When the grant stops being live, in Unix seconds.
+    pub live_until_s: u64,
+}
+
+/// The owner's one answer about a [`Presentation`]. Only `Live` is ever an admission.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum IssuerVerdict {
+    /// Not a credential this deployment issued: it goes on down the chain as any other.
+    NotMine,
+    /// Issued here, held, unexpired, and every constraint it carries was met by this presentation.
+    Live(Issued),
+    /// Issued here and not admissible: revoked, expired, never held, or a constraint it carries was
+    /// not met (a sender-constrained grant presented without its proof is dead).
+    Dead,
+    /// The owner's store could not answer. Never an admission.
+    Unavailable,
+}
+
+type IssuerJudgeFn = for<'a> fn(
+    &'a IssuerHandle,
+    Presentation<'a>,
+) -> Pin<Box<dyn Future<Output = IssuerVerdict> + Send + 'a>>;
+
+/// What the owner of core-issued credentials gives core, once, at the composition root.
+pub struct IssuerSeam {
+    /// The owner's raw user-input schema for its optional settings block.
+    pub input_schema: fn() -> busbar_contract::json::Value,
+
+    /// Accept or refuse the optional settings block, listing the secret references it holds.
+    pub check: IssuerCheckFn,
+
+    /// Build one generation ([`IssuerBuild`]): a handle, or why what was written cannot be served,
+    /// naming the key. A refusal refuses boot or the apply; it is never a dormant handle.
+    pub build: IssuerBuildFn,
+
+    /// The owner's public routes on the data listener. Mounted at fixed paths on every boot; each
+    /// handler reads the current generation's handle and answers as no route while it serves nothing.
+    pub mount: fn(CoreRouter) -> CoreRouter,
+
+    /// The operator approval pages, mounted on the ADMIN listener at fixed paths on every boot;
+    /// each handler reads the current generation's handle.
+    pub mount_operator: fn(CoreRouter) -> CoreRouter,
+
+    /// The one question core asks: whose is this credential, and is it live ([`IssuerVerdict`]).
+    pub judge: IssuerJudgeFn,
+
+    /// The `WWW-Authenticate` text of a 401 on a route bound to `audience` (the route's resource)
+    /// whose chain admits core-issued credentials: it tells a client where it learns how to obtain
+    /// a credential for that resource. `None`: the owner names nothing for it.
+    pub challenge: fn(&str) -> Option<String>,
+}
+
+static SEAM: OnceLock<IssuerSeam> = OnceLock::new();
+
+pub fn install(seam: IssuerSeam) {
+    assert!(
+        SEAM.set(seam).is_ok(),
+        "issuer::seam::install called twice: there is one composition root, and it registers once"
+    );
+}
+
+pub fn seam() -> Option<&'static IssuerSeam> {
+    SEAM.get()
+}
+
+/// The installed owner's raw user-input grammar, absent when this build links no owner.
+pub fn input_schema() -> Option<busbar_contract::json::Value> {
+    SEAM.get().map(|owner| (owner.input_schema)())
+}
+
+/// Mount the owner's public routes on a data router, when this build links an owner.
+pub fn mount(router: CoreRouter) -> CoreRouter {
+    match SEAM.get() {
+        Some(seam) => (seam.mount)(router),
+        None => router,
+    }
+}
+
+/// The exact paths the installed owner's public routes take on the data listener, read from what
+/// [`IssuerSeam::mount`] actually mounts (so the reservation can never disagree with the mount).
+/// Every one is core's on every boot, dormant or serving: a plane route on one of them is refused
+/// (`plane_driver::port_routes::plan`), whatever its method. Empty when this build links no owner.
+pub fn public_paths() -> Vec<String> {
+    let Some(seam) = SEAM.get() else {
+        return Vec::new();
+    };
+    let (_, table) = (seam.mount)(CoreRouter::new()).into_parts();
+    let mut paths: Vec<String> = table
+        .routes()
+        .iter()
+        .map(|route| route.path.clone())
+        .collect();
+    paths.sort();
+    paths.dedup();
+    paths
+}
+
+/// Mount the operator approval pages on an ADMIN router, when this build links an owner.
+pub fn mount_operator(router: CoreRouter) -> CoreRouter {
+    match SEAM.get() {
+        Some(seam) => (seam.mount_operator)(router),
+        None => router,
+    }
+}
+
+/// Ask the owner about one presentation. A build that links no owner issued nothing, so every
+/// credential is `NotMine`.
+pub async fn judge(handle: &IssuerHandle, presentation: Presentation<'_>) -> IssuerVerdict {
+    match SEAM.get() {
+        Some(seam) => (seam.judge)(handle, presentation).await,
+        None => IssuerVerdict::NotMine,
+    }
+}
+
+/// The challenge of a 401 on a route bound to `audience` whose chain admits core-issued
+/// credentials, as the owner renders it ([`IssuerSeam::challenge`]). `None` where nothing is
+/// issued for the route: this build links no owner, the deployment has no `public_url` (no
+/// identity), or the route is bound to no audience (every credential core issues names one). A
+/// text that is not a header value is never written: the route keeps its other challenge.
+pub fn challenge(public_url: Option<&str>, audience: Option<&str>) -> Option<Box<str>> {
+    let owner = SEAM.get()?;
+    public_url?;
+    let text = (owner.challenge)(audience?)?;
+    (!text.is_empty()
+        && text
+            .bytes()
+            .all(|b| b == b' ' || b == b'\t' || b.is_ascii_graphic()))
+    .then(|| text.into_boxed_str())
+}
+
+/// What a verdict means to admission: `Ok(Some(..))` a live credential this deployment issued;
+/// `Ok(None)` not this deployment's (the chain judges it as any other); a dead one is the one 401;
+/// an owner that cannot answer is 503, never an admission.
+pub fn admission_of(verdict: IssuerVerdict) -> Result<Option<Issued>, DataRefused> {
+    match verdict {
+        IssuerVerdict::NotMine => Ok(None),
+        IssuerVerdict::Live(issued) => Ok(Some(issued)),
+        IssuerVerdict::Dead => Err(DataRefused::Credential),
+        IssuerVerdict::Unavailable => Err(DataRefused::Unavailable),
+    }
+}
+
+/// The admin listener's origin, as the operator's browser reaches it: `http(s)://{admin_listen}`,
+/// `https` exactly when `admin_tls` is set. The operator approval pages live there.
+///
+/// Derived ONLY from a literal loopback `admin_listen` with a port (`127.0.0.1:8081`, `[::1]:8081`;
+/// a name, `localhost` too, is resolved at bind time, so it is not one): that address is reached on the host, over `ssh -L` or over `kubectl port-forward`,
+/// all of which keep host and port, so the derived origin is exactly what the browser uses. Any other
+/// bind (a wildcard, a LAN address, a name behind NAT, an ingress or a mesh) gives no address busbar
+/// can know, so it is an error rather than a guess. The error goes to the owner, which decides what
+/// it means; it is not a configuration error.
+pub fn admin_origin(admin_listen: &str, admin_tls: bool) -> Result<String, String> {
+    let refuse = || {
+        format!(
+            "admin_listen `{admin_listen}` is not a loopback address with a port. The issuer of \
+             core credentials serves its operator approval pages on the admin listener and \
+             publishes its address; busbar can only know that address when admin_listen is \
+             loopback. Bind admin_listen to 127.0.0.1 with a port (for example `127.0.0.1:8081`) \
+             and reach it with ssh -L or kubectl port-forward."
+        )
+    };
+    let (host, port) = admin_listen.rsplit_once(':').ok_or_else(refuse)?;
+    let port = port
+        .parse::<u16>()
+        .ok()
+        .filter(|port| *port != 0)
+        .ok_or_else(refuse)?;
+    let loopback = match host.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
+        Some(v6) => v6
+            .parse::<std::net::Ipv6Addr>()
+            .is_ok_and(|ip| ip.is_loopback()),
+        None => host
+            .parse::<std::net::Ipv4Addr>()
+            .is_ok_and(|ip| ip.is_loopback()),
+    };
+    if !loopback || !crate::config::bind_is_loopback(admin_listen) {
+        return Err(refuse());
+    }
+    let scheme = if admin_tls { "https" } else { "http" };
+    Ok(format!("{scheme}://{host}:{port}"))
+}

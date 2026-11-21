@@ -12,7 +12,6 @@ use crate::trust::{
     reverify::Policy,
     section::{DeclaredPin, TrustEntry},
 };
-use busbar_contract::services::HostServices;
 use busbar_contract::{
     persistence::*,
     services::{Caller, Later, Ran, Stored},
@@ -250,7 +249,7 @@ impl Rig {
     }
     pub async fn kept(&self, item: Option<&str>) -> RulingRow {
         self.record
-            .decisions()
+            .rulings()
             .await
             .unwrap()
             .into_iter()

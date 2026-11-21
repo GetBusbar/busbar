@@ -117,6 +117,8 @@ fn carrier(carrier: u32) -> NativeCarrier {
         port: Arc::new(Unbegun),
         carrier,
         stall_ms: None,
+        messages: false,
+        owned_head: Arc::from([]),
     }
 }
 
@@ -401,6 +403,721 @@ fn an_idle_set_with_nothing_kept_made_nothing() {
     assert!(idle.cores.get().is_none());
 }
 
+/// POOL POSTURE, RETIREMENT AND OPENS BESIDE A DIAL IN FLIGHT (P095-35): what an instance's retirement and a
+/// recovered pool posture let go of and keep, the pool key's one hashing, and that an open never waits on another
+/// open's dial. Each connection-table test runs on one thread, so every open and close is on one core's set.
+mod pool_posture_and_joins {
+    use std::io::Read as _;
+    use std::net::TcpStream;
+    use std::sync::Mutex;
+    use std::task::{Poll, Waker};
+
+    use busbar_contract::conn::{ConnId, NO_TICKET};
+
+    use super::*;
+
+    const NEIGHBOUR: InstanceId = InstanceId(8);
+
+    /// A connector keeping lines under `posture`, judging loopback literals, carrying `http`, with `NEED`
+    /// declared for each of `owners`.
+    fn pooled(posture: PoolPosture, owners: &[InstanceId]) -> Connector {
+        let c = connector().pooling(posture);
+        c.carry_natively(vec![carrier(CARRIER_HTTP)], storage())
+            .expect("the carriers");
+        for owner in owners {
+            DeclaredConns::declare(&c, *owner, NEED, &need(), None, None).expect("declared");
+        }
+        c
+    }
+
+    /// Drive `owner`'s `conn` until its dial has landed (dialled, nothing queued) or failed.
+    async fn land(c: &Connector, owner: InstanceId, conn: ConnId) -> Result<(), ConnError> {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            match DeclaredConns::landed(c, owner, conn, NO_TICKET) {
+                Err(ConnError::Pending) if Instant::now() < deadline => {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                landed => return landed,
+            }
+        }
+    }
+
+    /// `owner`'s open of `NEED` at `addr`, landed.
+    async fn open_landed(c: &Connector, owner: InstanceId, addr: SocketAddr) -> ConnId {
+        let target = format!("http://{addr}/v1");
+        let conn = c.open(owner, NEED, &desc(&target)).expect("opens");
+        land(c, owner, conn).await.expect("the dial lands");
+        conn
+    }
+
+    /// Whether `owner`'s `conn` rides a kept line (lent from the idle set), not one dialled for it.
+    fn lent(c: &Connector, owner: InstanceId, conn: ConnId) -> bool {
+        let (_, held) = c.slab.get(owner, conn).expect("held");
+        let native = held.native.as_ref().expect("a native entry");
+        let exchange = native.begin(Waker::noop()).expect("the exchange is in");
+        let kept = exchange.kept;
+        native.end(exchange);
+        kept
+    }
+
+    /// `owner`'s `conn` answered whole (what the http session states at its end), then the connection table's
+    /// close, which keeps the line for the next exchange to its key where the posture keeps lines.
+    fn answered_and_closed(c: &Connector, owner: InstanceId, conn: ConnId) {
+        {
+            let (_, held) = c.slab.get(owner, conn).expect("held");
+            let native = held.native.as_ref().expect("a native entry");
+            let mut exchange = native.begin(Waker::noop()).expect("the exchange is in");
+            exchange.ended = true;
+            native.end(exchange);
+        }
+        c.close(owner, conn).expect("closed");
+    }
+
+    /// How many idle lines `owner` has kept, over every core.
+    fn kept_for(c: &Connector, owner: InstanceId) -> usize {
+        c.native_idle.cores.get().map_or(0, |cores| {
+            cores
+                .iter()
+                .map(|core| {
+                    core.map
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .filter(|(key, _)| key.owner == owner)
+                        .map(|(_, list)| list.len())
+                        .sum::<usize>()
+                })
+                .sum()
+        })
+    }
+
+    /// Whether the far end `far` sees its connection closed by core within `wait` (core sends nothing on
+    /// these lines: no session is begun on them).
+    fn closed_by_core(far: &mut TcpStream, wait: Duration) -> bool {
+        far.set_read_timeout(Some(wait)).unwrap();
+        let mut byte = [0_u8; 1];
+        match far.read(&mut byte) {
+            Ok(0) => true,
+            Ok(_) => false,
+            Err(error) => !matches!(
+                error.kind(),
+                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+            ),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_forgotten_instances_pooled_line_goes_and_a_neighbours_line_is_kept() {
+        let mine = TcpListener::bind("127.0.0.1:0").unwrap();
+        let theirs = TcpListener::bind("127.0.0.1:0").unwrap();
+        let (at_mine, at_theirs) = (mine.local_addr().unwrap(), theirs.local_addr().unwrap());
+        let c = pooled(POSTURE, &[OWNER, NEIGHBOUR]);
+        let conn = open_landed(&c, OWNER, at_mine).await;
+        let (mut my_far, _) = mine.accept().unwrap();
+        answered_and_closed(&c, OWNER, conn);
+        let conn = open_landed(&c, NEIGHBOUR, at_theirs).await;
+        let (mut their_far, _) = theirs.accept().unwrap();
+        answered_and_closed(&c, NEIGHBOUR, conn);
+        assert_eq!(
+            (kept_for(&c, OWNER), kept_for(&c, NEIGHBOUR)),
+            (1, 1),
+            "each instance's completed line is kept idle"
+        );
+
+        DeclaredConns::forget(&c, OWNER);
+        assert_eq!(
+            kept_for(&c, OWNER),
+            0,
+            "the forgotten instance keeps no idle line"
+        );
+        assert!(
+            closed_by_core(&mut my_far, Duration::from_secs(5)),
+            "its idle line is closed, not left open"
+        );
+        assert_eq!(
+            kept_for(&c, NEIGHBOUR),
+            1,
+            "the neighbour's line stays kept"
+        );
+        assert!(
+            !closed_by_core(&mut their_far, Duration::from_millis(200)),
+            "the neighbour's idle line is not closed"
+        );
+        let again = open_landed(&c, NEIGHBOUR, at_theirs).await;
+        assert!(
+            lent(&c, NEIGHBOUR, again),
+            "the neighbour's next open is lent its kept line"
+        );
+        assert_eq!(
+            accepted(&theirs, Duration::from_millis(200)),
+            0,
+            "nothing new was dialled for the neighbour"
+        );
+        c.close(NEIGHBOUR, again).unwrap();
+    }
+
+    /// A hasher that keeps each write it is handed.
+    #[derive(Default)]
+    struct Handed(Vec<Vec<u8>>);
+
+    impl std::hash::Hasher for Handed {
+        fn finish(&self) -> u64 {
+            0
+        }
+        fn write(&mut self, bytes: &[u8]) {
+            self.0.push(bytes.to_vec());
+        }
+    }
+
+    /// What hashing `key` hands a map's hasher.
+    fn handed(key: &PoolKey) -> Vec<Vec<u8>> {
+        let mut handed = Handed::default();
+        std::hash::Hash::hash(key, &mut handed);
+        handed.0
+    }
+
+    #[test]
+    fn pool_key_hashed_once() {
+        let pools = crate::pool::Pools::new(PoolPosture::NONE);
+        let key = pools.keyed(unsealed());
+        assert_eq!(
+            handed(&key),
+            vec![key.hash.to_ne_bytes().to_vec()],
+            "a lookup hashes the sealed u64 alone: one write, nothing of the fields"
+        );
+        // The seal is the fields' hash, made once by `keyed`: the same fields seal alike, whatever the key held.
+        assert_eq!(
+            pools
+                .keyed(PoolKey {
+                    hash: 0x5eed,
+                    ..unsealed()
+                })
+                .hash,
+            key.hash,
+            "the seal is of the fields, never of an earlier seal"
+        );
+        // A field that differs after the seal never reaches the map's hash (only `keyed` hashes fields); `Eq`
+        // still tells the two keys apart.
+        let moved = PoolKey {
+            authority: "127.0.0.1:2".into(),
+            ..key.clone()
+        };
+        assert_eq!(handed(&moved), handed(&key));
+        assert_ne!(moved, key);
+        // Every field is in the seal.
+        let trust = || {
+            Some(crate::pool::Same::of(Arc::new(
+                crate::tls::client::build_client_config(
+                    &busbar_contract::transport::trust::EgressTrust::default(),
+                )
+                .expect("a client config"),
+            )))
+        };
+        let sealed = Some(crate::pool::Same::of(Arc::new(
+            crate::tls::client::Sealed::default(),
+        )));
+        let others = [
+            (
+                "owner",
+                PoolKey {
+                    owner: NEIGHBOUR,
+                    ..unsealed()
+                },
+            ),
+            (
+                "need",
+                PoolKey {
+                    need: NeedId(4),
+                    ..unsealed()
+                },
+            ),
+            (
+                "door",
+                PoolKey {
+                    door: 2,
+                    ..unsealed()
+                },
+            ),
+            (
+                "authority",
+                PoolKey {
+                    authority: "127.0.0.1:2".into(),
+                    ..unsealed()
+                },
+            ),
+            (
+                "secure",
+                PoolKey {
+                    secure: true,
+                    ..unsealed()
+                },
+            ),
+            (
+                "name",
+                PoolKey {
+                    name: Some("api.example".into()),
+                    ..unsealed()
+                },
+            ),
+            (
+                "class",
+                PoolKey {
+                    class: (1, 0),
+                    ..unsealed()
+                },
+            ),
+            (
+                "reach",
+                PoolKey {
+                    reach: true,
+                    ..unsealed()
+                },
+            ),
+            (
+                "anchored_as",
+                PoolKey {
+                    anchored_as: Some("member".into()),
+                    ..unsealed()
+                },
+            ),
+            (
+                "trust",
+                PoolKey {
+                    trust: trust(),
+                    ..unsealed()
+                },
+            ),
+            (
+                "sealed",
+                PoolKey {
+                    sealed,
+                    ..unsealed()
+                },
+            ),
+        ];
+        for (field, other) in others {
+            assert_ne!(
+                pools.keyed(other).hash,
+                key.hash,
+                "the {field} is hashed into the seal"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn recovered_pooling_can_enable_reuse_after_bootstrap_disabled_it() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let c = pooled(PoolPosture::NONE, &[OWNER]);
+        let conn = open_landed(&c, OWNER, addr).await;
+        let (mut bootstrap_far, _) = listener.accept().unwrap();
+        answered_and_closed(&c, OWNER, conn);
+        assert_eq!(
+            kept_for(&c, OWNER),
+            0,
+            "the bootstrap posture keeps no line"
+        );
+        assert!(
+            closed_by_core(&mut bootstrap_far, Duration::from_secs(5)),
+            "with pooling off, a completed exchange's line is closed"
+        );
+
+        c.finalize_boot_metadata(&[], POSTURE);
+        let conn = open_landed(&c, OWNER, addr).await;
+        assert!(!lent(&c, OWNER, conn), "nothing was kept to lend");
+        let (mut far, _) = listener.accept().unwrap();
+        answered_and_closed(&c, OWNER, conn);
+        assert_eq!(
+            kept_for(&c, OWNER),
+            1,
+            "the recovered posture keeps the next completed exchange's line"
+        );
+        assert!(!closed_by_core(&mut far, Duration::from_millis(200)));
+        let again = open_landed(&c, OWNER, addr).await;
+        assert!(lent(&c, OWNER, again), "and lends it to the next open");
+        assert_eq!(
+            accepted(&listener, Duration::from_millis(200)),
+            0,
+            "nothing new was dialled"
+        );
+        c.close(OWNER, again).unwrap();
+    }
+
+    #[tokio::test]
+    async fn recovered_pooling_retires_idle_cache_without_closing_an_active_anchor() {
+        let in_flight = TcpListener::bind("127.0.0.1:0").unwrap();
+        let idling = TcpListener::bind("127.0.0.1:0").unwrap();
+        let (at_flight, at_idle) = (
+            in_flight.local_addr().unwrap(),
+            idling.local_addr().unwrap(),
+        );
+        let c = pooled(POSTURE, &[OWNER]);
+        let active = open_landed(&c, OWNER, at_flight).await;
+        let (mut active_far, _) = in_flight.accept().unwrap();
+        let idle = open_landed(&c, OWNER, at_idle).await;
+        let (mut idle_far, _) = idling.accept().unwrap();
+        answered_and_closed(&c, OWNER, idle);
+        assert_eq!(kept_for(&c, OWNER), 1);
+
+        let recovered = PoolPosture {
+            max_idle_per_host: 4,
+            idle_timeout: Duration::from_secs(30),
+        };
+        c.finalize_boot_metadata(&[], recovered);
+        assert_eq!(
+            kept_for(&c, OWNER),
+            0,
+            "the posture change lets go of every idle line"
+        );
+        assert!(
+            closed_by_core(&mut idle_far, Duration::from_secs(5)),
+            "and closes it"
+        );
+        assert!(
+            !closed_by_core(&mut active_far, Duration::from_millis(200)),
+            "the exchange in flight keeps its connection open"
+        );
+        assert_eq!(
+            DeclaredConns::landed(&c, OWNER, active, NO_TICKET),
+            Ok(()),
+            "and its connection is still landed and live"
+        );
+        answered_and_closed(&c, OWNER, active);
+        assert_eq!(
+            kept_for(&c, OWNER),
+            1,
+            "completed after the change, its line is kept under the recovered posture"
+        );
+        let again = open_landed(&c, OWNER, at_flight).await;
+        assert!(lent(&c, OWNER, again));
+        assert_eq!(accepted(&in_flight, Duration::from_millis(200)), 0);
+        c.close(OWNER, again).unwrap();
+    }
+
+    #[tokio::test]
+    async fn recovered_idle_timeout_applies_to_newly_completed_exchanges() {
+        let brief = PoolPosture {
+            max_idle_per_host: POSTURE.max_idle_per_host,
+            idle_timeout: Duration::from_millis(300),
+        };
+        let past_brief = Duration::from_millis(600);
+
+        // A long bootstrap timeout recovered to a brief one: a line kept after the change lapses on the brief one.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let c = pooled(POSTURE, &[OWNER]);
+        c.finalize_boot_metadata(&[], brief);
+        let conn = open_landed(&c, OWNER, addr).await;
+        let (mut far, _) = listener.accept().unwrap();
+        answered_and_closed(&c, OWNER, conn);
+        assert_eq!(kept_for(&c, OWNER), 1);
+        tokio::time::sleep(past_brief).await;
+        let next = open_landed(&c, OWNER, addr).await;
+        assert!(
+            !lent(&c, OWNER, next),
+            "a line idle past the recovered timeout is not lent"
+        );
+        assert!(
+            closed_by_core(&mut far, Duration::from_secs(5)),
+            "it is closed"
+        );
+        assert_eq!(
+            accepted(&listener, Duration::from_secs(5)),
+            1,
+            "the open dialled anew"
+        );
+        c.close(OWNER, next).unwrap();
+
+        // A brief bootstrap timeout recovered to a long one: a line kept after the change outlives the brief one.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let c = pooled(brief, &[OWNER]);
+        c.finalize_boot_metadata(&[], POSTURE);
+        let conn = open_landed(&c, OWNER, addr).await;
+        let (_far, _) = listener.accept().unwrap();
+        answered_and_closed(&c, OWNER, conn);
+        tokio::time::sleep(past_brief).await;
+        let next = open_landed(&c, OWNER, addr).await;
+        assert!(
+            lent(&c, OWNER, next),
+            "a line kept under the recovered timeout outlives the bootstrap one"
+        );
+        assert_eq!(accepted(&listener, Duration::from_millis(200)), 0);
+        c.close(OWNER, next).unwrap();
+    }
+
+    /// A transport port no session is begun on that, as the last connection holding it lets go of it, notes
+    /// whether every pool lock of its connector was free at that moment.
+    struct Observing {
+        inner: Unbegun,
+        connector: std::sync::Weak<Connector>,
+        free: Arc<Mutex<Vec<bool>>>,
+    }
+
+    impl Drop for Observing {
+        fn drop(&mut self) {
+            let Some(c) = self.connector.upgrade() else {
+                return;
+            };
+            let cores_free = c.native_idle.cores.get().is_none_or(|cores| {
+                cores
+                    .iter()
+                    .all(|core| core.map.try_lock().is_ok() && core.in_use.try_lock().is_ok())
+            });
+            let posture_free = c.pools.posture.try_write().is_ok();
+            self.free.lock().unwrap().push(cores_free && posture_free);
+        }
+    }
+
+    impl TransportPort for Observing {
+        fn alpn(&self, role: u32) -> &[Box<str>] {
+            self.inner.alpn(role)
+        }
+        fn defaults(&self, role: u32) -> &[(Box<str>, Box<str>)] {
+            self.inner.defaults(role)
+        }
+        fn protocols(&self) -> &[Box<str>] {
+            self.inner.protocols()
+        }
+        fn listener_slots(&self) -> &[Box<str>] {
+            self.inner.listener_slots()
+        }
+        fn facts(&self) -> u64 {
+            self.inner.facts()
+        }
+        fn begin(
+            &self,
+            conn: &ConnIn<'_>,
+            out: &mut dyn FnMut(TransportOut<'_>),
+        ) -> Result<TransportSession, PortError> {
+            self.inner.begin(conn, out)
+        }
+        fn ingest(
+            &self,
+            session: &mut TransportSession,
+            bytes: &[u8],
+            out: &mut dyn FnMut(TransportOut<'_>),
+        ) -> Result<(), PortError> {
+            self.inner.ingest(session, bytes, out)
+        }
+        fn emit(
+            &self,
+            session: &mut TransportSession,
+            stream: u64,
+            kind: u32,
+            flags: u32,
+            credit: u64,
+            parts: EmitParts<'_>,
+            out: &mut dyn FnMut(TransportOut<'_>),
+        ) -> Result<(), PortError> {
+            self.inner
+                .emit(session, stream, kind, flags, credit, parts, out)
+        }
+        fn timer(
+            &self,
+            session: &mut TransportSession,
+            out: &mut dyn FnMut(TransportOut<'_>),
+        ) -> Result<(), PortError> {
+            self.inner.timer(session, out)
+        }
+        fn datagram(
+            &self,
+            session: &mut TransportSession,
+            stream: u32,
+            end: bool,
+            bytes: &[u8],
+            out: &mut dyn FnMut(TransportOut<'_>),
+        ) -> Result<(), PortError> {
+            self.inner.datagram(session, stream, end, bytes, out)
+        }
+        fn event(
+            &self,
+            session: &mut TransportSession,
+            event: TransportEvent<'_>,
+            out: &mut dyn FnMut(TransportOut<'_>),
+        ) -> Result<(), PortError> {
+            self.inner.event(session, event, out)
+        }
+    }
+
+    #[tokio::test]
+    async fn retiring_the_bootstrap_pool_closes_connections_outside_every_pool_lock() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let c = Arc::new(pooled(POSTURE, &[OWNER]));
+        let free = Arc::new(Mutex::new(Vec::new()));
+        // The line alone holds its port: the port goes as the line is closed.
+        let observed = NativeCarrier {
+            instance: Arc::from("observing"),
+            port: Arc::new(Observing {
+                inner: Unbegun,
+                connector: Arc::downgrade(&c),
+                free: Arc::clone(&free),
+            }),
+            carrier: CARRIER_HTTP,
+            stall_ms: None,
+            messages: false,
+            owned_head: Arc::from([]),
+        };
+        let mut conn = NativeConnection::dial(
+            observed,
+            NativeDial {
+                located: locate(&format!("http://{addr}/")).unwrap(),
+                addr,
+                also: Vec::new(),
+                tls: None,
+                anchors: None,
+                open_timeout: Duration::from_secs(5),
+                storage: storage(),
+                tunnel: None,
+            },
+        )
+        .expect("the connect begins");
+        std::future::poll_fn(|cx| conn.poll_flushed(cx))
+            .await
+            .expect("the connect lands");
+        let (_far, _) = listener.accept().unwrap();
+        // Kept as the connection table's close keeps a completed exchange's line: on the open's core, under the
+        // connector's posture.
+        c.native_idle.put(
+            c.pools.shard(),
+            c.pools.keyed(unsealed()),
+            conn,
+            Instant::now(),
+            c.pools.posture(),
+        );
+        assert_eq!(kept_for(&c, OWNER), 1);
+        assert!(free.lock().unwrap().is_empty(), "nothing is closed yet");
+
+        c.finalize_boot_metadata(&[], PoolPosture::NONE);
+        assert_eq!(
+            kept_for(&c, OWNER),
+            0,
+            "the posture change lets the line go"
+        );
+        assert_eq!(
+            *free.lock().unwrap(),
+            vec![true],
+            "the idle line was closed once, with every pool lock free"
+        );
+    }
+
+    #[tokio::test]
+    async fn leader_refused_followers_bounded() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let judge = Arc::new(PendingJudge::default());
+        let c = pooling_with(&judge);
+        let name = format!("joined.test:{}", addr.port());
+        let target = format!("http://{name}/v1");
+        // Two opens to one key, the second while the first's dial waits on its judgement.
+        let leader = c
+            .open(OWNER, NEED, &desc(&target))
+            .expect("the judgement pends");
+        let follower = c
+            .open(OWNER, NEED, &desc(&target))
+            .expect("the judgement pends");
+        assert_eq!(
+            judge.asked().iter().filter(|asked| **asked == name).count(),
+            2,
+            "each open is judged for itself: none joins another's dial"
+        );
+        judge.answer(
+            &name,
+            Err(busbar_contract::abi::host::service::DEST_METADATA),
+        );
+        assert_eq!(
+            read_now(&c, leader).map(|read| read.map(drop)),
+            Poll::Ready(Err(ConnError::Refused)),
+            "the leader's dial is refused"
+        );
+        assert!(
+            read_now(&c, follower).is_pending(),
+            "the follower is not answered by the leader's refusal"
+        );
+        judge.answer(&name, Ok(addr));
+        assert_eq!(
+            land(&c, OWNER, follower).await,
+            Ok(()),
+            "the follower lands on its own dial, within its own bound"
+        );
+        assert_eq!(accepted(&listener, Duration::from_secs(5)), 1);
+        c.close(OWNER, follower).unwrap();
+        c.close(OWNER, leader).unwrap();
+    }
+
+    #[tokio::test]
+    async fn follower_survives_stalled_leader() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let judge = Arc::new(PendingJudge::default());
+        let c = pooling_with(&judge);
+        let target = format!("http://{addr}/v1");
+        // The leader's dial begins at its open (a loopback literal is judged at once) and is never polled again.
+        let leader = c.open(OWNER, NEED, &desc(&target)).expect("dialled");
+        let follower = c.open(OWNER, NEED, &desc(&target)).expect("opens");
+        assert!(
+            !lent(&c, OWNER, follower),
+            "a dial in flight is never lent to another open"
+        );
+        assert_eq!(
+            land(&c, OWNER, follower).await,
+            Ok(()),
+            "the follower lands while the leader is never driven"
+        );
+        assert_eq!(
+            accepted(&listener, Duration::from_secs(5)),
+            2,
+            "two dials: the follower never rode the leader's"
+        );
+        c.close(OWNER, follower).unwrap();
+        c.close(OWNER, leader).unwrap();
+    }
+
+    #[tokio::test]
+    async fn hung_leader_short_timeout_follower() {
+        let judge = Arc::new(PendingJudge::default());
+        let c = pooling_with(&judge);
+        let target = "http://hung.test:9/v1";
+        // The leader's judgement never answers, inside its long bound; the follower's bound is short.
+        let leader = c
+            .open(
+                OWNER,
+                NEED,
+                &OpenDesc {
+                    timeout_ms: 30_000,
+                    ..desc(target)
+                },
+            )
+            .expect("the judgement pends");
+        let follower = c
+            .open(
+                OWNER,
+                NEED,
+                &OpenDesc {
+                    timeout_ms: 300,
+                    ..desc(target)
+                },
+            )
+            .expect("the judgement pends");
+        let mut buf = [0_u8; 64];
+        let read = tokio::time::timeout(
+            Duration::from_secs(5),
+            std::future::poll_fn(|cx| c.poll_read(OWNER, follower, cx, &mut buf)),
+        )
+        .await
+        .expect("the follower's read is answered at its own bound, not the leader's");
+        assert_eq!(read.map(drop), Err(ConnError::Timeout));
+        assert!(
+            read_now(&c, leader).is_pending(),
+            "the leader still waits, inside its own bound"
+        );
+        c.close(OWNER, follower).unwrap();
+        c.close(OWNER, leader).unwrap();
+    }
+}
+
 /// A need whose declaration is refused is not served: a re-declaration refused (here: a target carrying a userinfo)
 /// leaves no earlier native record behind, so an open of that need is refused and nothing is dialled.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -601,10 +1318,20 @@ mod declare_open_refusals {
         let target = format!("http://{addr}/v1");
 
         assert_eq!(
-            DeclaredConns::open_request(&connector, OWNER, NEED, &desc(&target), true, 5_000)
-                .map(drop),
+            DeclaredConns::open_request(
+                &connector,
+                OWNER,
+                NEED,
+                &OpenDesc {
+                    plaintext_accepted: false,
+                    ..desc(&target)
+                },
+                true,
+                5_000
+            )
+            .map(drop),
             Err(ConnError::AuthRefused),
-            "an auth that must be delivered secured is refused a plaintext target"
+            "an auth that must be delivered secured is refused a plaintext target without the opener's acceptance"
         );
         assert_eq!(
             open(&connector, OWNER, NeedId(9), &desc(&target)),
@@ -642,6 +1369,41 @@ mod declare_open_refusals {
         );
         assert!(dialled(&listener, LANDS), "and is dialled");
         connector.close(OWNER, conn).unwrap();
+
+        // Accepted, but the located address is not loopback (a public address the guard admits): the credential
+        // is refused at the judged address, before anything is dialled or audited as admitted.
+        let public = "93.184.216.34:8080";
+        let public_target = format!("http://{public}/v1");
+        assert_eq!(
+            DeclaredConns::open_request(
+                &connector,
+                OWNER,
+                NEED,
+                &desc(&public_target),
+                true,
+                5_000
+            )
+            .map(drop),
+            Err(ConnError::AuthRefused),
+            "a credential in clear to an address that is not loopback is refused whatever was accepted"
+        );
+        assert_eq!(
+            connector.refusal(OWNER, NEED),
+            Some(NeedRefusal::Policy(refusal_text::PLAINTEXT))
+        );
+        assert_eq!(
+            judge.asked(),
+            vec![
+                (addr.to_string(), EGRESS_DEFAULT),
+                (public.to_owned(), EGRESS_DEFAULT)
+            ],
+            "judged on its located address, once"
+        );
+        assert!(
+            crate::conns::native_conns::audited::naming(public).is_empty(),
+            "nothing dialled: no credential admitted in clear"
+        );
+        assert!(!dialled(&listener, SETTLE), "no refusal dialled");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1542,9 +2304,6 @@ impl busbar_contract::auth_calls::Fielding for Unanswered {
 }
 
 impl busbar_contract::auth_calls::OutboundAuth for Unasked {
-    fn open_outbound(&self, _: &str, _: &[u8], _: &serde_json::Value) -> Result<u64, String> {
-        Err("never opened in these tests".to_owned())
-    }
     fn fields_now(
         &self,
         _: u64,
@@ -2962,4 +3721,1343 @@ mod anchor_seals {
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert_eq!(far.accepted.load(Ordering::SeqCst), 2);
     }
+}
+
+/// LEDGER S-R16 (`dest_judge_asks_the_deployments_one_guard`, on the native open): a native open is judged by the
+/// deployment's one guard exactly as the boot composes it (`process::dest_judge` over the deployment's
+/// `Destinations`, joined to the dial by `process::judge`). The operator's own `security.blocked_metadata_hosts`
+/// addition is refused as metadata, by its name and before any resolution, and an egress class the guard does not
+/// know is refused as no host, whatever the target: each at the open, naming why, with nothing dialled. The same
+/// connector dials a target its rules admit (the control), so each refusal is the guard's rule and no other's.
+mod the_deployments_one_guard {
+    use super::*;
+
+    use busbar_contract::abi::host::conn::connector::EGRESS_LOOPBACK_ALLOWED;
+    use busbar_contract::services::codes::{DEST_METADATA, DEST_NO_HOST};
+    use busbar_kernel::config::Destinations;
+
+    /// The operator's own addition to the metadata denylist (the deleted root test's host).
+    const BLOCKED: &str = "metadata.corp.example";
+
+    /// An egress class no ABI revision defines (the deleted root test's class).
+    const UNKNOWN_CLASS: u32 = 9;
+
+    /// A connector whose dials are judged by the deployment's one guard: private addresses blocked, `BLOCKED`
+    /// added to the denylist, no listener of its own; its `http` carrier handed over, no idle connection kept,
+    /// and its owner accepting plaintext (the far end is plaintext loopback).
+    fn guarded() -> Connector {
+        let dest = crate::process::dest_judge(&Destinations {
+            block_private_addresses: true,
+            blocked: vec![BLOCKED.to_owned()],
+            ..Destinations::default()
+        })
+        .expect("the deployment's guard builds");
+        let connector =
+            Connector::serving(crate::process::judge(dest, &[]), None, Arc::new(|_, _| {}))
+                .pooling(PoolPosture::NONE);
+        connector
+            .carry_natively(vec![carrier(CARRIER_HTTP)], storage())
+            .expect("the hand-over");
+        DeclaredConns::accept_plaintext(&connector, OWNER);
+        connector
+    }
+
+    /// Whether `listener` is handed a connection within `wait`.
+    fn dialled(listener: &TcpListener, wait: Duration) -> bool {
+        let until = Instant::now() + wait;
+        loop {
+            if listener.accept().is_ok() {
+                return true;
+            }
+            if Instant::now() >= until {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_native_open_asks_the_deployments_one_guard() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a far end");
+        listener.set_nonblocking(true).expect("non-blocking");
+        let far = format!("http://{}/v1", listener.local_addr().expect("its address"));
+        let connector = guarded();
+        let unknown = NeedId(5);
+        let loopback = NeedId(6);
+        DeclaredConns::declare(&connector, OWNER, NEED, &need(), None, None)
+            .expect("a default-class need");
+        let in_unknown_class = ReadNeed {
+            egress_class: UNKNOWN_CLASS,
+            ..need()
+        };
+        DeclaredConns::declare(&connector, OWNER, unknown, &in_unknown_class, None, None)
+            .expect("the class is judged at the open, not at the declaration");
+        let loopback_allowed = ReadNeed {
+            egress_class: EGRESS_LOOPBACK_ALLOWED,
+            ..need()
+        };
+        DeclaredConns::declare(&connector, OWNER, loopback, &loopback_allowed, None, None)
+            .expect("a loopback-allowed need");
+
+        for target in [
+            format!("http://{BLOCKED}/latest/meta-data/"),
+            format!("http://{}:8080/v1", BLOCKED.to_ascii_uppercase()),
+        ] {
+            assert_eq!(
+                connector.open(OWNER, NEED, &desc(&target)).map(drop),
+                Err(ConnError::Refused),
+                "the operator's own denylist addition is refused at the open: {target}"
+            );
+            assert_eq!(
+                connector.refusal(OWNER, NEED),
+                Some(crate::cold::conns::verdict_reason(DEST_METADATA, false)),
+                "refused as metadata, by its name, before any resolution: {target}"
+            );
+        }
+
+        assert_eq!(
+            connector.open(OWNER, unknown, &desc(&far)).map(drop),
+            Err(ConnError::Refused),
+            "a class the guard does not know dials nothing"
+        );
+        assert_eq!(
+            connector.refusal(OWNER, unknown),
+            Some(crate::cold::conns::verdict_reason(DEST_NO_HOST, false))
+        );
+        assert!(
+            !dialled(&listener, Duration::from_millis(200)),
+            "the open in an unknown class dialled nothing"
+        );
+
+        let conn = connector
+            .open(OWNER, loopback, &desc(&far))
+            .expect("the control: the same far end in a class whose rule admits it");
+        assert!(
+            dialled(&listener, Duration::from_secs(10)),
+            "and it is dialled"
+        );
+        connector.close(OWNER, conn).unwrap();
+    }
+}
+
+/// THE NATIVE EXCHANGE (P095-32): a per-member need's declaration, a write pending on a judging dial, a request
+/// bound no instant can hold, and an instance forgotten across reloads. The answer-side rows (an empty head, a
+/// bound spent once the answer begins, the largest bound read whole) need an answering session and are proved
+/// through the linked http image (`dist/default/tests/native_dial_answers.rs`); the empty messages of a message
+/// upstream at the native stream (`native_dial/tests.rs`).
+mod native_exchange {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Mutex;
+
+    use busbar_contract::abi::host::conn::connector::EGRESS_OPERATOR_INFRASTRUCTURE;
+    use busbar_contract::conn::{ConnId, Ticket};
+    use busbar_contract::crypto::testing::rcgen;
+    use busbar_contract::crypto::testing::rcgen::PublicKeyData as _;
+    use busbar_contract::transport::trust::{Anchors, EgressTrust};
+
+    use super::*;
+    use crate::conns::{due_at, Held};
+
+    /// A need whose target each registration names (`settings.*.<key>`) is declared with no target of its own:
+    /// nothing is resolved, judged or pinned at declare, and each open names its member's target. The control: a
+    /// need whose target is ONE setting is refused while that setting resolved to nothing.
+    #[test]
+    fn actual_member_targets_declare_without_one_resolved_target() {
+        let judged = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::clone(&judged);
+        let connector = Connector::serving(
+            Arc::new(
+                move |_: &str, _: u32, _: Judged| -> Option<Result<SocketAddr, Verdict>> {
+                    seen.fetch_add(1, Ordering::SeqCst);
+                    Some(Err(busbar_contract::abi::host::service::DEST_UNRESOLVABLE))
+                },
+            ),
+            None,
+            Arc::new(|_, _| {}),
+        );
+        connector
+            .carry_natively(vec![carrier(CARRIER_HTTP)], storage())
+            .unwrap();
+        let per_member = [
+            ("settings.*.url", "settings.*.client_identity"),
+            ("settings.*.url", ""),
+            ("settings.*.endpoint.base", "owned.push.ca"),
+        ];
+        for (at, (target_from, trust_from)) in (10_u32..).zip(per_member) {
+            let spec = ReadNeed {
+                target_from: target_from.into(),
+                trust_from: trust_from.into(),
+                ..need()
+            };
+            let id = NeedId(at);
+            assert_eq!(
+                DeclaredConns::declare(&connector, OWNER, id, &spec, None, None),
+                Ok(()),
+                "{target_from} / {trust_from}"
+            );
+            assert_eq!(DeclaredConns::declared(&connector, OWNER, id), Some(Ok(())));
+            assert_eq!(connector.refusal(OWNER, id), None);
+            let native = connector
+                .native_need(OWNER, id)
+                .expect("the per-member need is served natively");
+            assert!(
+                native.declared_target.is_none(),
+                "{target_from}: no one target is resolved for every member"
+            );
+        }
+        let one = ReadNeed {
+            target_from: "settings.url".into(),
+            ..need()
+        };
+        assert_eq!(
+            DeclaredConns::declare(&connector, OWNER, NeedId(7), &one, None, None),
+            Err(ConnError::Refused),
+            "a need whose target is one setting is refused while it resolved to nothing"
+        );
+        assert_eq!(
+            DeclaredConns::declared(&connector, OWNER, NeedId(7)),
+            Some(Err(ConnError::Refused))
+        );
+        assert_eq!(
+            connector.refusal(OWNER, NeedId(7)),
+            Some(NeedRefusal::Policy(crate::conns::refusal_text::UNRESOLVED))
+        );
+        assert!(connector.native_need(OWNER, NeedId(7)).is_none());
+        assert_eq!(
+            judged.load(Ordering::SeqCst),
+            0,
+            "a declaration judges no member's destination"
+        );
+    }
+
+    /// A write pending on a dial whose judgement has not answered parks its caller on its ticket; the judgement's
+    /// refusal wakes that ticket, the write is then answered `Refused`, and the connection closes.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_pending_empty_write_wakes_on_refusal_and_closes() {
+        let pended: Arc<Mutex<Option<Judged>>> = Arc::default();
+        let pending = Arc::clone(&pended);
+        let wakes: Arc<Mutex<Vec<(InstanceId, Ticket)>>> = Arc::default();
+        let waking = Arc::clone(&wakes);
+        let connector = Connector::serving(
+            Arc::new(
+                move |_: &str, _: u32, done: Judged| -> Option<Result<SocketAddr, Verdict>> {
+                    *pending.lock().unwrap() = Some(done);
+                    None
+                },
+            ),
+            None,
+            Arc::new(move |owner, ticket| waking.lock().unwrap().push((owner, ticket))),
+        );
+        connector
+            .carry_natively(vec![carrier(CARRIER_HTTP)], storage())
+            .unwrap();
+        DeclaredConns::declare(&connector, OWNER, NEED, &need(), None, None).unwrap();
+        let conn = connector
+            .open(OWNER, NEED, &desc("http://upstream.test:80/v1"))
+            .expect("the open is taken while its judgement pends");
+        assert_eq!(
+            connector.write(OWNER, conn, b"", true, true),
+            Err(ConnError::Pending),
+            "an empty write pends on the judging dial"
+        );
+        let mut buf = [0_u8; 64];
+        assert_eq!(
+            connector.read(OWNER, conn, 42, &mut buf).map(drop),
+            Err(ConnError::Pending),
+            "the caller parks on its ticket"
+        );
+        assert!(wakes.lock().unwrap().is_empty(), "nothing woke it yet");
+        let refuse = pended.lock().unwrap().take().expect("the judgement pended");
+        refuse(Err(busbar_contract::abi::host::service::DEST_METADATA));
+        assert_eq!(
+            *wakes.lock().unwrap(),
+            vec![(OWNER, 42)],
+            "the refusal wakes the parked caller's ticket"
+        );
+        assert_eq!(
+            connector.wait(OWNER, &[conn], 42),
+            Ok(0),
+            "the woken connection is ready"
+        );
+        assert_eq!(
+            connector.write(OWNER, conn, b"", false, false),
+            Err(ConnError::Refused),
+            "the pending write is answered the refusal"
+        );
+        assert_eq!(
+            connector.read(OWNER, conn, 42, &mut buf).map(drop),
+            Err(ConnError::Refused)
+        );
+        connector
+            .close(OWNER, conn)
+            .expect("the refused connection closes");
+        assert!(
+            connector.write(OWNER, conn, b"", false, false).is_err(),
+            "a closed connection takes no write"
+        );
+        assert!(connector.read(OWNER, conn, 42, &mut buf).is_err());
+    }
+
+    /// The last instant past `now` the platform's clock can hold, to the second.
+    fn last_instant(now: Instant) -> Instant {
+        let (mut lo, mut hi) = (0_u64, u64::MAX);
+        while lo < hi {
+            let mid = lo + (hi - lo).div_ceil(2);
+            if now.checked_add(Duration::from_secs(mid)).is_some() {
+                lo = mid;
+            } else {
+                hi = mid - 1;
+            }
+        }
+        now + Duration::from_secs(lo)
+    }
+
+    /// A plugin's `timeout_ms` is its own number, any `u64`: one past what the clock can hold is no bound of its
+    /// own (never a panic, never a bound already passed), and an open carrying one, or one near the largest, opens
+    /// and is never timed out at once.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_request_bound_past_the_clock_is_no_bound_of_its_own() {
+        let now = Instant::now();
+        assert_eq!(due_at(now, 0), None, "0 is no bound of its own");
+        assert_eq!(due_at(now, 300), Some(now + Duration::from_millis(300)));
+        let last = last_instant(now);
+        assert_eq!(due_at(last, u64::MAX), None, "past the clock: no bound");
+        assert_eq!(due_at(last, 1_000), None);
+        let near_the_largest = [u64::MAX, u64::MAX - 1, 1 << 63];
+        for ms in near_the_largest {
+            let held = Held::new().bounded(last, ms);
+            assert!(
+                held.due.lock().unwrap().is_none(),
+                "{ms}: a bound past the clock is none"
+            );
+            assert_eq!(held.within_due(), Ok(()));
+            let held = Held::new().bounded(Instant::now(), ms);
+            assert!(
+                held.due
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .is_none_or(|due| due.at > now),
+                "{ms}: a bound the clock holds is in the future"
+            );
+            assert_eq!(held.within_due(), Ok(()), "{ms}: never passed at once");
+        }
+        // Through the connection table: the judgement pends, so only the bound could answer the read.
+        let judge = Arc::new(PendingJudge::default());
+        let connector = pooling_with(&judge);
+        for ms in near_the_largest {
+            let conn = connector
+                .open(
+                    OWNER,
+                    NEED,
+                    &OpenDesc {
+                        timeout_ms: ms,
+                        ..desc("http://far.test:80/v1")
+                    },
+                )
+                .unwrap_or_else(|error| panic!("{ms}: the open is taken, not {error:?}"));
+            assert!(
+                read_now(&connector, conn).is_pending(),
+                "{ms}: never timed out at once"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            assert!(
+                read_now(&connector, conn).is_pending(),
+                "{ms}: and no bound passes later"
+            );
+            connector.close(OWNER, conn).unwrap();
+        }
+    }
+
+    /// The secure need a destination and a registration are sealed on.
+    const SEALED: NeedId = NeedId(5);
+    /// A need declared in a retired shape (untargeted operator infrastructure): refused, and flagged once.
+    const RETIRED: NeedId = NeedId(6);
+    const SEALED_AT: &str = "https://localhost:8443/v1";
+
+    /// Every per-instance record `c` holds for `owner`, by name; `conn` is the connection `owner` opened.
+    fn records_of(c: &Connector, (owner, conn): (InstanceId, ConnId)) -> Vec<&'static str> {
+        let mut held = Vec::new();
+        if c.slab.get(owner, conn).is_ok() {
+            held.push("open connections");
+        }
+        if c.declared.lock().unwrap().keys().any(|(o, _)| *o == owner) {
+            held.push("declarations");
+        }
+        if c.native_needs
+            .lock()
+            .unwrap()
+            .keys()
+            .any(|(o, _)| *o == owner)
+        {
+            held.push("native needs");
+        }
+        if c.slab.check_need(owner, NEED).is_ok() {
+            held.push("table needs");
+        }
+        if c.anchored
+            .lock()
+            .unwrap()
+            .keys()
+            .any(|(o, _, _)| *o == owner)
+        {
+            held.push("sealed destinations");
+        }
+        if c.member_anchored.lock().unwrap().0.contains_key(&owner) {
+            held.push("sealed registrations");
+        }
+        if c.registered
+            .lock()
+            .unwrap()
+            .keys()
+            .any(|(o, _, _)| *o == owner)
+        {
+            held.push("registrations at a destination");
+        }
+        if c.reaching.lock().unwrap().0.contains_key(&owner) {
+            held.push("private reaches");
+        }
+        if c.auths.lock().unwrap().contains_key(&owner) {
+            held.push("auth bindings");
+        }
+        if c.authority_held.lock().unwrap().contains(&owner) {
+            held.push("held authority");
+        }
+        if c.plaintext_owners.lock().unwrap().contains(&owner) {
+            held.push("plaintext acceptance");
+        }
+        if c.flagged.lock().unwrap().iter().any(|(o, _)| *o == owner) {
+            held.push("flagged shapes");
+        }
+        held
+    }
+
+    const EVERY: [&str; 12] = [
+        "open connections",
+        "declarations",
+        "native needs",
+        "table needs",
+        "sealed destinations",
+        "sealed registrations",
+        "registrations at a destination",
+        "private reaches",
+        "auth bindings",
+        "held authority",
+        "plaintext acceptance",
+        "flagged shapes",
+    ];
+
+    /// What an instance holds once it is loaded: its needs (one in a retired shape), its authority and plaintext
+    /// grants, a sealed destination, a sealed registration with its private reach and auth binding, and an open
+    /// connection to `far` (returned).
+    fn hold(c: &Connector, owner: InstanceId, far: &str, pin: &Anchors) -> (InstanceId, ConnId) {
+        DeclaredConns::declare(c, owner, NEED, &need(), None, None).expect("the plain need");
+        let secure = ReadNeed {
+            transport: "https".into(),
+            ..need()
+        };
+        DeclaredConns::declare(c, owner, SEALED, &secure, None, None).expect("the secure need");
+        let retired = ReadNeed {
+            egress_class: EGRESS_OPERATOR_INFRASTRUCTURE,
+            ..need()
+        };
+        assert_eq!(
+            DeclaredConns::declare(c, owner, RETIRED, &retired, None, None),
+            Err(ConnError::Refused)
+        );
+        DeclaredConns::hold_authority(c, owner);
+        DeclaredConns::accept_plaintext(c, owner);
+        PollConns::anchor(c, owner, SEALED, "", SEALED_AT, pin).expect("the destination sealed");
+        PollConns::anchor(c, owner, SEALED, "planner", SEALED_AT, pin)
+            .expect("the registration sealed");
+        PollConns::seal_reach(c, owner, SEALED, "planner", SEALED_AT, true)
+            .expect("the reach sealed");
+        DeclaredConns::bind_auth(
+            c,
+            owner,
+            SEALED,
+            "planner",
+            "https://vendor.example",
+            binding(1),
+        );
+        let conn = c
+            .open(owner, NEED, &desc(far))
+            .expect("the instance opens a connection");
+        (owner, conn)
+    }
+
+    /// A reload replaces an instance with one under a new id and the gone one is forgotten. Over many reloads every
+    /// record a forgotten instance held is gone (its connections, declarations, native needs, table needs, seals,
+    /// registrations, reaches, auth bindings, grants and flags), the instance that replaced it holds its own, a
+    /// neighbour's are untouched, and a forgotten id declared again holds its records afresh.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_forgotten_instance_leaves_no_record_however_many_reloads() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let far = format!("http://{}/v1", listener.local_addr().unwrap());
+        let config = crate::tls::client::build_client_config(&EgressTrust::default())
+            .expect("a client config");
+        let c = Connector::serving(
+            Arc::new(loopback),
+            Some(Arc::new(config)),
+            Arc::new(|_, _| {}),
+        );
+        c.carry_natively(vec![carrier(CARRIER_HTTP)], storage())
+            .unwrap();
+        let key = rcgen::KeyPair::generate().expect("a key");
+        let pin = Anchors {
+            key_pin: Some(busbar_contract::transport::trust::key_pin(
+                &key.subject_public_key_info(),
+            )),
+            ..Anchors::default()
+        };
+
+        let neighbour = hold(&c, OWNER, &far, &pin);
+        let mut live = hold(&c, InstanceId(10), &far, &pin);
+        assert_eq!(
+            records_of(&c, live),
+            EVERY,
+            "a live instance holds its records"
+        );
+        let mut gone = Vec::new();
+        for cycle in 11..16 {
+            let next = hold(&c, InstanceId(cycle), &far, &pin);
+            DeclaredConns::forget(&c, live.0);
+            gone.push(live);
+            live = next;
+            for forgotten in &gone {
+                assert_eq!(
+                    records_of(&c, *forgotten),
+                    Vec::<&str>::new(),
+                    "a forgotten instance holds no record (reload {cycle})"
+                );
+            }
+            assert_eq!(
+                records_of(&c, live),
+                EVERY,
+                "the instance that replaced it holds its own (reload {cycle})"
+            );
+        }
+        assert_eq!(
+            records_of(&c, neighbour),
+            EVERY,
+            "a neighbour's records are untouched"
+        );
+        let again = hold(&c, gone[0].0, &far, &pin);
+        assert_eq!(
+            records_of(&c, again),
+            EVERY,
+            "a forgotten id declared again holds its records afresh"
+        );
+        assert_eq!(
+            records_of(&c, gone[0]),
+            EVERY[1..],
+            "and the connection it held before it was forgotten stays gone"
+        );
+    }
+}
+
+/// THE DIAL'S BOUND AND THE REQUEST'S BOUND (P095-33). An open fixes two bounds. The DIAL'S (`PendingDial::open_timeout`)
+/// is the per-open dial timeout, else the need's declared `timeout_ms`, else [`super::DEFAULT_OPEN_TIMEOUT`]; it is
+/// one bound over the pended judgement, the connect and the TLS handshake, never renewed at a stage, and landing
+/// spends it. The REQUEST'S (`OpenDesc::timeout_ms`, the entry's `due`) runs from the open until its answer begins;
+/// it never feeds the dial's.
+mod dial_and_request_bounds {
+    use std::io::Read as _;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Mutex;
+    use std::task::Waker;
+
+    use busbar_contract::conn::{ConnId, NO_TICKET};
+    use busbar_contract::transport::trust::EgressTrust;
+
+    use super::*;
+    use crate::conns::native_conns::State;
+
+    /// A far end on loopback that takes every connection and never answers on it (no TLS, no byte): how many it
+    /// was handed, and the first byte each one sent.
+    struct Silent {
+        addr: SocketAddr,
+        accepted: Arc<AtomicUsize>,
+        first: Arc<Mutex<Vec<u8>>>,
+    }
+
+    impl Silent {
+        fn new() -> Self {
+            let listener = TcpListener::bind("127.0.0.1:0").expect("a far end");
+            let addr = listener.local_addr().expect("its address");
+            let (accepted, first) = (Arc::new(AtomicUsize::new(0)), Arc::default());
+            let (taken, firsts) = (Arc::clone(&accepted), Arc::clone(&first));
+            std::thread::spawn(move || {
+                for tcp in listener.incoming() {
+                    let Ok(mut tcp) = tcp else { return };
+                    taken.fetch_add(1, Ordering::SeqCst);
+                    let firsts: Arc<Mutex<Vec<u8>>> = Arc::clone(&firsts);
+                    std::thread::spawn(move || {
+                        let mut byte = [0_u8; 1];
+                        if let Ok(1) = tcp.read(&mut byte) {
+                            firsts.lock().expect("first bytes").push(byte[0]);
+                        }
+                        // Held, never answered, until the client lets go.
+                        let mut rest = [0_u8; 512];
+                        while let Ok(1..) = tcp.read(&mut rest) {}
+                    });
+                }
+            });
+            Self {
+                addr,
+                accepted,
+                first,
+            }
+        }
+
+        /// The connections it was handed, once `settle` has passed.
+        async fn accepted_after(&self, settle: Duration) -> usize {
+            tokio::time::sleep(settle).await;
+            self.accepted.load(Ordering::SeqCst)
+        }
+
+        /// The first byte of its first connection, once one arrived (or five seconds passed).
+        async fn first_byte(&self) -> Option<u8> {
+            let until = Instant::now() + Duration::from_secs(5);
+            loop {
+                if let Some(byte) = self.first.lock().expect("first bytes").first() {
+                    return Some(*byte);
+                }
+                if Instant::now() >= until {
+                    return None;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
+    }
+
+    /// The TLS handshake's record type: the first byte a client's hello puts on the wire.
+    const HANDSHAKE_RECORD: u8 = 22;
+
+    /// A connector judging through `judge` (a loopback literal at once, a name pended until the test answers it),
+    /// keeping no idle connection, with `tls` its client config and its `http` carrier handed over.
+    fn bounded_by(judge: &Arc<PendingJudge>, tls: Option<Arc<rustls::ClientConfig>>) -> Connector {
+        let judge = Arc::clone(judge);
+        let connector = Connector::serving(
+            Arc::new(
+                move |dest: &str, _: u32, done: Judged| -> Option<Result<SocketAddr, Verdict>> {
+                    judge.asked.lock().unwrap().push(dest.to_owned());
+                    match dest.parse::<SocketAddr>() {
+                        Ok(addr) if addr.ip().is_loopback() => Some(Ok(addr)),
+                        _ => {
+                            judge.pended.lock().unwrap().push((dest.to_owned(), done));
+                            None
+                        }
+                    }
+                },
+            ),
+            tls,
+            Arc::new(|_, _| {}),
+        )
+        .pooling(PoolPosture::NONE);
+        connector
+            .carry_natively(vec![carrier(CARRIER_HTTP)], storage())
+            .expect("the hand-over");
+        connector
+    }
+
+    /// The connector's client config over the public roots.
+    fn client_config() -> Arc<rustls::ClientConfig> {
+        Arc::new(
+            crate::tls::client::build_client_config(&EgressTrust::default())
+                .expect("a usable client config"),
+        )
+    }
+
+    /// `OWNER`'s `NEED` declared (again) over `transport` with `timeout_ms`, its target named by the opener.
+    fn declare(connector: &Connector, transport: &str, timeout_ms: u64) {
+        DeclaredConns::declare(
+            connector,
+            OWNER,
+            NEED,
+            &ReadNeed {
+                transport: transport.into(),
+                timeout_ms,
+                ..need()
+            },
+            None,
+            None,
+        )
+        .expect("declared");
+    }
+
+    /// An open of `target` stating `request` as the request's whole bound.
+    fn asking(target: &str, request: u64) -> OpenDesc<'_> {
+        OpenDesc {
+            timeout_ms: request,
+            ..desc(target)
+        }
+    }
+
+    /// The dial's whole bound `conn`'s open fixed (its judgement pends) and the instant its request's bound
+    /// passes (`None` = the request states none).
+    fn bounds(connector: &Connector, conn: ConnId) -> (Duration, Option<Instant>) {
+        let (_, held) = connector.slab.get(OWNER, conn).expect("the entry");
+        let request = held.due.lock().unwrap().as_ref().map(|due| due.at);
+        let native = held.native.as_ref().expect("a native entry");
+        let exchange = native.begin(Waker::noop()).expect("the exchange is in");
+        let dial = match &exchange.state {
+            State::Judging { dial, .. } => Some(dial.open_timeout),
+            _ => None,
+        };
+        native.end(exchange);
+        (dial.expect("the judgement pends"), request)
+    }
+
+    /// The stage `conn` failed at.
+    fn stage_of(connector: &Connector, conn: ConnId) -> Option<u64> {
+        connector
+            .failure_cause(OWNER, conn)
+            .map(|cause| cause.stage)
+    }
+
+    /// `conn` read by a reader that parks until it is woken (at most `wait`): what it was answered.
+    async fn parked_read(
+        connector: &Connector,
+        conn: ConnId,
+        wait: Duration,
+    ) -> Result<busbar_contract::conn::Piece, ConnError> {
+        let mut buf = [0_u8; 64];
+        tokio::time::timeout(
+            wait,
+            std::future::poll_fn(|cx| connector.poll_read(OWNER, conn, cx, &mut buf)),
+        )
+        .await
+        .expect("the parked reader is woken with an answer")
+    }
+
+    /// `conn`'s dial driven until it has landed (dialled, secured, nothing queued) or failed.
+    async fn landing(connector: &Connector, conn: ConnId) -> Result<(), ConnError> {
+        let until = Instant::now() + Duration::from_secs(10);
+        loop {
+            match DeclaredConns::landed(connector, OWNER, conn, NO_TICKET) {
+                Err(ConnError::Pending) if Instant::now() < until => {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                landed => return landed,
+            }
+        }
+    }
+
+    const NAMED: &str = "http://pending.test/v1";
+
+    /// TESTS.tsv:196. The dial's bound is the per-open dial timeout, else the declared one, else the default; the
+    /// request's bound is the opener's own and never feeds the dial's. A read that pends keeps both as fixed.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn declared_dial_inheritance_and_explicit_request_bounds_stay_independent() {
+        for (declared, dial, request, expected) in [
+            (7_000, 0, 0, Duration::from_millis(7_000)),
+            (7_000, 0, 9_000, Duration::from_millis(7_000)),
+            (7_000, 1_230, 9_000, Duration::from_millis(1_230)),
+            (0, 1_230, 0, Duration::from_millis(1_230)),
+            (0, 0, 9_000, crate::conns::DEFAULT_OPEN_TIMEOUT),
+            (0, 0, 0, crate::conns::DEFAULT_OPEN_TIMEOUT),
+        ] {
+            let judge = Arc::new(PendingJudge::default());
+            let connector = bounded_by(&judge, None);
+            declare(&connector, "http", declared);
+            let before = Instant::now();
+            let conn = connector
+                .open_request(OWNER, NEED, &asking(NAMED, request), false, dial)
+                .expect("the judgement pends");
+            let after = Instant::now();
+            let case = (declared, dial, request);
+            let (bound, due) = bounds(&connector, conn);
+            assert_eq!(bound, expected, "the dial's bound of {case:?}");
+            match request {
+                0 => assert_eq!(due, None, "no request bound stated: {case:?}"),
+                ms => {
+                    let due = due.expect("the request's own bound");
+                    assert!(
+                        due >= before + Duration::from_millis(ms)
+                            && due <= after + Duration::from_millis(ms),
+                        "the request's bound is its own {ms} ms from the open: {case:?}"
+                    );
+                }
+            }
+            for _ in 0..2 {
+                assert!(read_now(&connector, conn).is_pending());
+            }
+            assert_eq!(
+                bounds(&connector, conn),
+                (bound, due),
+                "a read that pends keeps both bounds as the open fixed them: {case:?}"
+            );
+            connector.close(OWNER, conn).unwrap();
+        }
+    }
+
+    /// TESTS.tsv:199. An open stating its own bound (the plugin's `open`, no dial timeout of its own) dials within
+    /// it, not within the declared one; and the same bound is its request's.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_legacy_explicit_open_bound_overrides_the_declared_dial_default() {
+        let judge = Arc::new(PendingJudge::default());
+        let connector = bounded_by(&judge, None);
+        declare(&connector, "http", 7_000);
+        let before = Instant::now();
+        let conn = connector
+            .open(OWNER, NEED, &asking(NAMED, 1_230))
+            .expect("the judgement pends");
+        let after = Instant::now();
+        let (bound, due) = bounds(&connector, conn);
+        assert_eq!(bound, Duration::from_millis(1_230));
+        let due = due.expect("the request's bound");
+        assert!(
+            due >= before + Duration::from_millis(1_230)
+                && due <= after + Duration::from_millis(1_230)
+        );
+        // The control: the same open stating none dials within the declared bound.
+        let unstated = connector
+            .open(OWNER, NEED, &asking(NAMED, 0))
+            .expect("the judgement pends");
+        assert_eq!(
+            bounds(&connector, unstated),
+            (Duration::from_millis(7_000), None)
+        );
+        connector.close(OWNER, conn).unwrap();
+        connector.close(OWNER, unstated).unwrap();
+    }
+
+    /// TESTS.tsv:198. A re-declaration with another `timeout_ms` bounds only the opens made after it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn re_declaration_changes_only_the_next_opens_inherited_bound() {
+        let judge = Arc::new(PendingJudge::default());
+        let connector = bounded_by(&judge, None);
+        declare(&connector, "http", 7_000);
+        let first = connector
+            .open_request(OWNER, NEED, &asking(NAMED, 0), false, 0)
+            .expect("the judgement pends");
+        assert_eq!(bounds(&connector, first).0, Duration::from_millis(7_000));
+        declare(&connector, "http", 12_000);
+        let second = connector
+            .open_request(OWNER, NEED, &asking(NAMED, 0), false, 0)
+            .expect("the judgement pends");
+        assert_eq!(bounds(&connector, second).0, Duration::from_millis(12_000));
+        assert_eq!(
+            bounds(&connector, first).0,
+            Duration::from_millis(7_000),
+            "the open made before the re-declaration keeps its bound"
+        );
+        connector.close(OWNER, first).unwrap();
+        connector.close(OWNER, second).unwrap();
+    }
+
+    /// TESTS.tsv:249. An open keeps the declaration it started with across a re-declaration (its target and its
+    /// bound) and dials there; the next open dials the new declaration's.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn redeclare_during_open_keeps_snapshot() {
+        let (first_end, second_end) = (Silent::new(), Silent::new());
+        let judge = Arc::new(PendingJudge::default());
+        let connector = bounded_by(&judge, None);
+        let declare_to = |end: &Silent, timeout_ms: u64| {
+            DeclaredConns::declare(
+                &connector,
+                OWNER,
+                NEED,
+                &ReadNeed {
+                    target_from: "settings.url".into(),
+                    timeout_ms,
+                    ..need()
+                },
+                Some(&format!("http://end.test:{}/v1", end.addr.port())),
+                None,
+            )
+            .expect("declared");
+        };
+        let named = |end: &Silent| format!("end.test:{}", end.addr.port());
+        declare_to(&first_end, 7_000);
+        let first = connector
+            .open(OWNER, NEED, &asking("", 0))
+            .expect("the judgement pends");
+        declare_to(&second_end, 12_000);
+        assert_eq!(
+            bounds(&connector, first).0,
+            Duration::from_millis(7_000),
+            "the open keeps the bound it started with"
+        );
+        judge.answer(&named(&first_end), Ok(first_end.addr));
+        assert_eq!(landing(&connector, first).await, Ok(()));
+        assert_eq!(
+            (
+                first_end.accepted_after(Duration::from_millis(200)).await,
+                second_end.accepted.load(Ordering::SeqCst)
+            ),
+            (1, 0),
+            "the open dialled the target it started with"
+        );
+
+        let next = connector
+            .open(OWNER, NEED, &asking("", 0))
+            .expect("the judgement pends");
+        assert_eq!(bounds(&connector, next).0, Duration::from_millis(12_000));
+        judge.answer(&named(&second_end), Ok(second_end.addr));
+        assert_eq!(landing(&connector, next).await, Ok(()));
+        assert_eq!(
+            second_end.accepted_after(Duration::from_millis(200)).await,
+            1,
+            "the next open dials the new declaration's target"
+        );
+        assert_eq!(first_end.accepted.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            judge.asked(),
+            vec![named(&first_end), named(&second_end)],
+            "each open was judged once, at its own declaration's target"
+        );
+        connector.close(OWNER, first).unwrap();
+        connector.close(OWNER, next).unwrap();
+    }
+
+    /// TESTS.tsv:197. The dial's one bound covers the pended judgement: a judgement that answers after it has passed
+    /// starts no dial, and the open is answered `Timeout` at stage DEADLINE, read after read, the judgement never
+    /// asked again.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_declared_dial_timeout_covers_the_pended_judgement_without_replay() {
+        let far = Silent::new();
+        let judge = Arc::new(PendingJudge::default());
+        let connector = bounded_by(&judge, None);
+        declare(&connector, "http", 400);
+        let target = format!("http://slow.test:{}/v1", far.addr.port());
+        let conn = connector
+            .open_request(OWNER, NEED, &asking(&target, 0), false, 0)
+            .expect("the judgement pends");
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        judge.answer(&format!("slow.test:{}", far.addr.port()), Ok(far.addr));
+        for _ in 0..3 {
+            assert!(
+                matches!(
+                    read_now(&connector, conn),
+                    std::task::Poll::Ready(Err(ConnError::Timeout))
+                ),
+                "a judgement answered past the dial's bound is answered Timeout"
+            );
+            assert_eq!(
+                connector.wait(OWNER, &[conn], NO_TICKET),
+                Ok(0),
+                "a wait names it"
+            );
+        }
+        assert_eq!(
+            stage_of(&connector, conn),
+            Some(super::super::native_dial::stage::DEADLINE)
+        );
+        assert_eq!(
+            far.accepted_after(Duration::from_millis(300)).await,
+            0,
+            "nothing is dialled past the bound"
+        );
+        assert_eq!(judge.asked().len(), 1, "the judgement is never replayed");
+        connector.close(OWNER, conn).unwrap();
+        assert!(matches!(
+            read_now(&connector, conn),
+            std::task::Poll::Ready(Err(ConnError::Closed))
+        ));
+    }
+
+    /// TESTS.tsv:200. A reader parked on a judgement that never answers is woken when the dial's bound passes,
+    /// with the deadline's answer (no request bound is stated to wake it instead); a late answer dials nothing.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_pending_dial_deadline_wakes_the_actual_connector_reader() {
+        let far = Silent::new();
+        let judge = Arc::new(PendingJudge::default());
+        let connector = bounded_by(&judge, None);
+        declare(&connector, "http", 300);
+        let target = format!("http://never.test:{}/v1", far.addr.port());
+        let opened = Instant::now();
+        let conn = connector
+            .open_request(OWNER, NEED, &asking(&target, 0), false, 0)
+            .expect("the judgement pends");
+        assert_eq!(bounds(&connector, conn).1, None, "no request bound");
+        let read = parked_read(&connector, conn, Duration::from_secs(5)).await;
+        assert_eq!(read.map(|_| ()), Err(ConnError::Timeout));
+        assert!(
+            opened.elapsed() >= Duration::from_millis(300),
+            "not before the bound"
+        );
+        assert_eq!(
+            stage_of(&connector, conn),
+            Some(super::super::native_dial::stage::DEADLINE)
+        );
+        judge.answer(&format!("never.test:{}", far.addr.port()), Ok(far.addr));
+        assert!(matches!(
+            read_now(&connector, conn),
+            std::task::Poll::Ready(Err(ConnError::Timeout))
+        ));
+        assert_eq!(
+            far.accepted_after(Duration::from_millis(300)).await,
+            0,
+            "a late judgement dials nothing"
+        );
+        connector.close(OWNER, conn).unwrap();
+    }
+
+    /// TESTS.tsv:202. What the judgement's wait spent of the dial's bound is not given back to the TLS stage: the
+    /// dial lands with what is left, its handshake begins, and the open is answered DEADLINE at the original bound.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_pended_dns_dial_carries_its_expired_original_bound_into_the_tls_stage() {
+        let far = Silent::new();
+        let judge = Arc::new(PendingJudge::default());
+        let connector = bounded_by(&judge, Some(client_config()));
+        declare(&connector, "https", 2_000);
+        let target = format!("https://tls.test:{}/v1", far.addr.port());
+        let opened = Instant::now();
+        let conn = connector
+            .open_request(OWNER, NEED, &asking(&target, 90_000), false, 0)
+            .expect("the judgement pends");
+        tokio::time::sleep(Duration::from_millis(1_600)).await;
+        judge.answer(&format!("tls.test:{}", far.addr.port()), Ok(far.addr));
+        let read = parked_read(&connector, conn, Duration::from_secs(10)).await;
+        let took = opened.elapsed();
+        assert_eq!(read.map(|_| ()), Err(ConnError::Timeout));
+        assert_eq!(
+            stage_of(&connector, conn),
+            Some(super::super::native_dial::stage::DEADLINE)
+        );
+        assert!(
+            took >= Duration::from_millis(2_000),
+            "not before the bound: {took:?}"
+        );
+        assert!(
+            took < Duration::from_millis(3_200),
+            "the TLS stage had only what the judgement left of the bound, not a new one: {took:?}"
+        );
+        assert_eq!(far.accepted.load(Ordering::SeqCst), 1, "the dial landed");
+        assert_eq!(
+            far.first_byte().await,
+            Some(HANDSHAKE_RECORD),
+            "its TLS handshake began"
+        );
+        connector.close(OWNER, conn).unwrap();
+    }
+
+    /// TESTS.tsv:372. One open bound over the connect and the TLS handshake: the connect lands with most of it spent
+    /// and the handshake that follows is not given a new one.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_overall_open_deadline_survives_connect_and_the_tls_transition() {
+        let far = Silent::new();
+        let dialled = Instant::now();
+        let mut conn = NativeConnection::dial(
+            carrier(CARRIER_HTTP),
+            NativeDial {
+                located: locate(&format!("https://localhost:{}/", far.addr.port())).unwrap(),
+                addr: far.addr,
+                also: Vec::new(),
+                tls: Some(client_config()),
+                anchors: None,
+                open_timeout: Duration::from_millis(1_000),
+                storage: storage(),
+                tunnel: None,
+            },
+        )
+        .expect("the connect begins");
+        // Unpolled, the connect lands in the kernel; the first poll moves the dial to its handshake with 800 ms of
+        // its bound spent.
+        tokio::time::sleep(Duration::from_millis(800)).await;
+        let flushed = tokio::time::timeout(
+            Duration::from_secs(5),
+            std::future::poll_fn(|cx| conn.poll_flushed(cx)),
+        )
+        .await
+        .expect("the bound answers the dial");
+        let took = dialled.elapsed();
+        let Err(failure) = flushed else {
+            panic!("a far end that never answers its handshake never opens");
+        };
+        assert_eq!(
+            failure.cause.stage,
+            super::super::native_dial::stage::DEADLINE
+        );
+        assert!(
+            took >= Duration::from_millis(1_000),
+            "not before the bound: {took:?}"
+        );
+        assert!(
+            took < Duration::from_millis(1_500),
+            "the handshake was not given a new bound at the transition: {took:?}"
+        );
+        assert_eq!(far.accepted.load(Ordering::SeqCst), 1, "the connect landed");
+        assert_eq!(
+            far.first_byte().await,
+            Some(HANDSHAKE_RECORD),
+            "the handshake began"
+        );
+    }
+
+    /// TESTS.tsv:201. Landing spends the dial's bound: a landed connection outlives it. The request's bound runs on
+    /// past the landing until its answer begins: unanswered, the open is answered `Timeout` once it passes; the
+    /// first piece of an answer (what the read hands up, `read_waking`) spends it, and it never fires after.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn landing_spends_only_the_dial_bound_and_the_first_reply_spends_the_request_bound() {
+        let far = Silent::new();
+        let judge = Arc::new(PendingJudge::default());
+        let connector = bounded_by(&judge, None);
+        declare(&connector, "http", 300);
+        let target = format!("http://{}/v1", far.addr);
+        let opened = Instant::now();
+        let conn = connector
+            .open_request(OWNER, NEED, &asking(&target, 1_500), false, 0)
+            .expect("a loopback literal dials at once");
+        assert_eq!(landing(&connector, conn).await, Ok(()));
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        assert_eq!(
+            landing(&connector, conn).await,
+            Ok(()),
+            "past the dial's bound, the landed connection stands"
+        );
+        assert_eq!(stage_of(&connector, conn), None);
+        {
+            let (_, held) = connector.slab.get(OWNER, conn).expect("the entry");
+            assert!(
+                held.due.lock().unwrap().is_some(),
+                "the request's bound runs on past the landing"
+            );
+        }
+        let rest = Duration::from_millis(1_700).saturating_sub(opened.elapsed());
+        tokio::time::sleep(rest).await;
+        assert_eq!(connector.wait(OWNER, &[conn], NO_TICKET), Ok(0));
+        assert!(matches!(
+            read_now(&connector, conn),
+            std::task::Poll::Ready(Err(ConnError::Timeout))
+        ));
+        connector.close(OWNER, conn).unwrap();
+
+        // The first piece of an answer: the read path spends the request's bound on it (`Held::answered`).
+        let now = Instant::now();
+        let replied = crate::conns::Held::new().bounded(now, 100);
+        let unanswered = crate::conns::Held::new().bounded(now, 100);
+        replied.answered();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(unanswered.within_due(), Err(ConnError::Timeout));
+        assert_eq!(
+            replied.within_due(),
+            Ok(()),
+            "a begun answer is never timed out by it"
+        );
+        assert!(replied.due.lock().unwrap().is_none());
+    }
+}
+
+// RESOLUTION FAULTS AND PROXY VERDICTS (P095-36): who failed, as the open answers it and as its reason
+// names it. A name that does not resolve is the path's failure (`Fault`, `Unreached`), never busbar's policy;
+// a guard refusal is a refusal (`Refused`, `Policy`); and on the operator's proxy each keeps its own kind.
+
+/// The answer the next read of `conn` gives, the judgement having answered: ready, the error alone.
+fn answered(connector: &Connector, conn: busbar_contract::conn::ConnId) -> Result<(), ConnError> {
+    match read_now(connector, conn) {
+        std::task::Poll::Ready(read) => read.map(|_| ()),
+        std::task::Poll::Pending => panic!("the open answers once its judgement has"),
+    }
+}
+
+/// A connector judging through `judge`, carrying `http`, with `NEED` declared.
+fn declared_through(judge: &Arc<PendingJudge>, proxy: Option<(&str, u16)>) -> Connector {
+    let connector = judged_by(judge)
+        .proxying(proxy.map(|(host, port)| crate::proxy::test_config(host, port, None, "")));
+    connector
+        .carry_natively(vec![carrier(CARRIER_HTTP)], storage())
+        .unwrap();
+    DeclaredConns::declare(&connector, OWNER, NEED, &need(), None, None).unwrap();
+    connector
+}
+
+/// PROOF-093-B:118 (cut/TESTS.tsv:303): an open whose name pends answers, once its judgement does, `Fault` for
+/// a name that did not resolve or resolved to no addresses (`DEST_UNRESOLVABLE` / `DEST_NO_ADDRESSES`) and
+/// `Refused` for a guard refusal, each with the reason of its kind (`conns::pended_verdict`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pended_judgement_keeps_resolution_faults_distinct_from_refusals() {
+    use busbar_contract::abi::host::service::{
+        DEST_INTERNAL, DEST_METADATA, DEST_NO_ADDRESSES, DEST_UNRESOLVABLE,
+    };
+    let judge = Arc::new(PendingJudge::default());
+    let connector = declared_through(&judge, None);
+    for (host, verdict, answer) in [
+        ("unresolvable.test", DEST_UNRESOLVABLE, ConnError::Fault),
+        ("empty.test", DEST_NO_ADDRESSES, ConnError::Fault),
+        ("internal.test", DEST_INTERNAL, ConnError::Refused),
+        ("metadata.test", DEST_METADATA, ConnError::Refused),
+    ] {
+        let conn = connector
+            .open(OWNER, NEED, &desc(&format!("http://{host}/v1")))
+            .expect("the name's judgement pends");
+        assert!(read_now(&connector, conn).is_pending(), "{host}");
+        judge.answer(&format!("{host}:80"), Err(verdict));
+        assert_eq!(answered(&connector, conn), Err(answer), "{host}");
+        let reason = DeclaredConns::conn_refusal(&connector, OWNER, conn);
+        let text = super::verdict_text(verdict);
+        if answer == ConnError::Fault {
+            assert_eq!(
+                reason,
+                Some(NeedRefusal::Unreached(text.to_owned())),
+                "{host}"
+            );
+        } else {
+            assert_eq!(reason, Some(NeedRefusal::Policy(text)), "{host}");
+        }
+        connector.close(OWNER, conn).unwrap();
+    }
+}
+
+/// PROOF-093-B:147 (cut/TESTS.tsv:332): the connection table answers a pended name that does not resolve as the
+/// exchange's failure: the read is `Fault`, the reason is the path's (`Unreached`), and nothing about it is a
+/// refusal of busbar's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_name_that_does_not_resolve_fails_the_exchange_and_is_never_a_refusal() {
+    use busbar_contract::abi::host::service::DEST_UNRESOLVABLE;
+    let judge = Arc::new(PendingJudge::default());
+    let connector = declared_through(&judge, None);
+    let conn = connector
+        .open(OWNER, NEED, &desc("http://nowhere.test/v1"))
+        .expect("the name's judgement pends");
+    assert!(read_now(&connector, conn).is_pending());
+    judge.answer("nowhere.test:80", Err(DEST_UNRESOLVABLE));
+    let failed = answered(&connector, conn);
+    assert_eq!(failed, Err(ConnError::Fault), "the exchange failed");
+    assert_ne!(failed, Err(ConnError::Refused), "never a refusal");
+    match DeclaredConns::conn_refusal(&connector, OWNER, conn) {
+        Some(NeedRefusal::Unreached(text)) => {
+            assert_eq!(text, super::verdict_text(DEST_UNRESOLVABLE));
+        }
+        other => panic!("the path failed, not busbar's policy: {other:?}"),
+    }
+    assert_eq!(
+        answered(&connector, conn),
+        Err(ConnError::Fault),
+        "and answers it again"
+    );
+    connector.close(OWNER, conn).unwrap();
+}
+
+/// PROOF-093-B:24 (cut/TESTS.tsv:209): a refusal names the hop that failed. (a) A target the guard refuses
+/// is busbar's policy on the target. (b) Through the operator's proxy, a proxy whose own host the guard refuses
+/// is the proxy's refusal (`ProxyPolicy`, `Refused`), never folded into "the proxy could not be reached".
+/// (c) With no proxy, a target name that does not resolve is the path's failure (`Unreached`), never busbar's
+/// policy: pended (the read is `Fault`) and answered at once alike.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refusal_names_the_hop_that_failed() {
+    use busbar_contract::abi::host::service::{DEST_INTERNAL, DEST_METADATA, DEST_UNRESOLVABLE};
+    let far = TcpListener::bind("127.0.0.1:0").unwrap();
+    let target = format!("http://{}/v1", far.local_addr().unwrap());
+
+    // (a) The target refused: the target's policy.
+    let judge = Arc::new(PendingJudge::default());
+    let direct = declared_through(&judge, None);
+    let conn = direct
+        .open(OWNER, NEED, &desc("http://internal.test/v1"))
+        .expect("the name's judgement pends");
+    judge.answer("internal.test:80", Err(DEST_INTERNAL));
+    assert_eq!(answered(&direct, conn), Err(ConnError::Refused));
+    assert_eq!(
+        DeclaredConns::conn_refusal(&direct, OWNER, conn),
+        Some(NeedRefusal::Policy(super::verdict_text(DEST_INTERNAL)))
+    );
+    direct.close(OWNER, conn).unwrap();
+
+    // (b) The proxy's own host refused (the stand-in guard refuses a non-loopback literal as a metadata host).
+    let proxied = declared_through(&judge, Some(("10.0.0.9", 3128)));
+    let conn = proxied
+        .open(OWNER, NEED, &desc(&target))
+        .expect("the open waits on the proxy's judgement");
+    assert_eq!(answered(&proxied, conn), Err(ConnError::Refused));
+    assert_eq!(
+        DeclaredConns::conn_refusal(&proxied, OWNER, conn),
+        Some(NeedRefusal::ProxyPolicy(super::verdict_text(DEST_METADATA))),
+        "the proxy's refusal, naming the proxy"
+    );
+    assert_eq!(
+        accepted(&far, Duration::from_millis(200)),
+        0,
+        "the target is never dialled around a refused proxy"
+    );
+    proxied.close(OWNER, conn).unwrap();
+
+    // (c) No proxy, a name that does not resolve: pended, then at once (the loopback stand-in answers every
+    // name it cannot read as a loopback literal `DEST_UNRESOLVABLE` without pending).
+    let conn = direct
+        .open(OWNER, NEED, &desc("http://nowhere.test/v1"))
+        .expect("the name's judgement pends");
+    judge.answer("nowhere.test:80", Err(DEST_UNRESOLVABLE));
+    assert_eq!(answered(&direct, conn), Err(ConnError::Fault));
+    assert_eq!(
+        DeclaredConns::conn_refusal(&direct, OWNER, conn),
+        Some(NeedRefusal::Unreached(
+            super::verdict_text(DEST_UNRESOLVABLE).to_owned()
+        ))
+    );
+    direct.close(OWNER, conn).unwrap();
+    let at_once = connector();
+    at_once
+        .carry_natively(vec![carrier(CARRIER_HTTP)], storage())
+        .unwrap();
+    DeclaredConns::declare(&at_once, OWNER, NEED, &need(), None, None).unwrap();
+    assert!(at_once
+        .open(OWNER, NEED, &desc("http://nowhere.test/v1"))
+        .is_err());
+    assert_eq!(
+        at_once.refusal(OWNER, NEED),
+        Some(NeedRefusal::Unreached(
+            super::verdict_text(DEST_UNRESOLVABLE).to_owned()
+        )),
+        "the path's failure, never busbar's policy"
+    );
+}
+
+/// PROOF-093-B:121 (cut/TESTS.tsv:306): the judgement of the operator's proxy keeps its typed answer. A proxy
+/// host the guard refuses answers `Refused` with `ProxyPolicy` and the guard's own words; a proxy host whose name
+/// does not resolve answers `Fault` with `ProxyUnreached`. Neither is ever the target's, and neither reaches the
+/// target. The cause is the proxy's stage either way, so no provider is charged.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_proxy_judgement_refusal_keeps_its_typed_answer() {
+    use busbar_contract::abi::host::service::{DEST_METADATA, DEST_UNRESOLVABLE};
+    let far = TcpListener::bind("127.0.0.1:0").unwrap();
+    let target = format!("http://{}/v1", far.local_addr().unwrap());
+    let judge = Arc::new(PendingJudge::default());
+
+    // Refused at once by the guard.
+    let refused = declared_through(&judge, Some(("10.0.0.9", 3128)));
+    let conn = refused
+        .open(OWNER, NEED, &desc(&target))
+        .expect("the open waits on the proxy's judgement");
+    assert_eq!(answered(&refused, conn), Err(ConnError::Refused));
+    assert_eq!(
+        DeclaredConns::conn_refusal(&refused, OWNER, conn),
+        Some(NeedRefusal::ProxyPolicy(super::verdict_text(DEST_METADATA)))
+    );
+    assert_eq!(
+        refused.failure_cause(OWNER, conn).map(|cause| cause.stage),
+        Some(super::native_dial::stage::PROXY),
+        "the proxy's stage"
+    );
+    refused.close(OWNER, conn).unwrap();
+
+    // A proxy name whose judgement pends and does not resolve.
+    let unreached = declared_through(&judge, Some(("proxy.test", 3128)));
+    let conn = unreached
+        .open(OWNER, NEED, &desc(&target))
+        .expect("the open waits on the proxy's judgement");
+    assert!(read_now(&unreached, conn).is_pending());
+    judge.answer("proxy.test:3128", Err(DEST_UNRESOLVABLE));
+    assert_eq!(answered(&unreached, conn), Err(ConnError::Fault));
+    assert_eq!(
+        DeclaredConns::conn_refusal(&unreached, OWNER, conn),
+        Some(NeedRefusal::ProxyUnreached(
+            super::verdict_text(DEST_UNRESOLVABLE).to_owned()
+        ))
+    );
+    assert_eq!(
+        unreached
+            .failure_cause(OWNER, conn)
+            .map(|cause| cause.stage),
+        Some(super::native_dial::stage::PROXY),
+        "the proxy's stage"
+    );
+    unreached.close(OWNER, conn).unwrap();
+    assert_eq!(
+        accepted(&far, Duration::from_millis(200)),
+        0,
+        "the target is never dialled around a proxy that failed"
+    );
 }

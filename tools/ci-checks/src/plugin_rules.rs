@@ -27,7 +27,7 @@ use syn::Item;
 
 use super::{host_link, is_test, item_attrs, rel, supply, Outcome};
 
-const KINDS: [&str; 7] = [
+pub(crate) const KINDS: [&str; 7] = [
     "auth",
     "export",
     "hook",
@@ -216,11 +216,8 @@ pub(crate) fn production_tokens(source: &str) -> Vec<Tok> {
     out
 }
 
-/// Rule 9. `allowed` is true in store-sqlite and secret-file (the I1 list).
-pub(crate) fn fs_findings(source: &str, file: &str, allowed: bool) -> Vec<String> {
-    if allowed {
-        return Vec::new();
-    }
+/// The lines of a source file's production code that touch the file system (rule 9's sites).
+pub(crate) fn fs_lines(source: &str) -> BTreeSet<usize> {
     let toks = production_tokens(source);
     let mut lines = BTreeSet::new();
     for (index, tok) in toks.iter().enumerate() {
@@ -240,6 +237,14 @@ pub(crate) fn fs_findings(source: &str, file: &str, allowed: bool) -> Vec<String
         }
     }
     lines
+}
+
+/// Rule 9. `allowed` is true in store-sqlite and secret-file (the I1 list).
+pub(crate) fn fs_findings(source: &str, file: &str, allowed: bool) -> Vec<String> {
+    if allowed {
+        return Vec::new();
+    }
+    fs_lines(source)
         .into_iter()
         .map(|line| {
             format!("{file}:{line}: file access outside store-sqlite and secret-file (§15 rule 9)")

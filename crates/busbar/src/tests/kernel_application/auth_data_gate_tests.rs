@@ -26,7 +26,7 @@ async fn test_audience_bound_token_is_rejected_on_the_data_plane() {
         settings.is_object(),
         "the actual store settings are an object"
     );
-    let operator = busbar_kernel::config::operator_provider();
+    let operator = crate::root::test_plugins::bind_operator();
     let operator_secret = directory.join("operator-token");
     std::fs::write(&operator_secret, "admintok").expect("normal configured operator secret");
     let signing = directory.join("signing-key");
@@ -34,7 +34,6 @@ async fn test_audience_bound_token_is_rejected_on_the_data_plane() {
         .expect("write the actual configured signing key");
     let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
         "providers": {},
-        "models": {},
         "identity-providers": {
             (operator): { "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_secret) } }
         },
@@ -85,7 +84,8 @@ async fn test_audience_bound_token_is_rejected_on_the_data_plane() {
     if let Some(rotate) = rotate {
         rotate.await;
     }
-    let app = Arc::new(app);
+    // A data request is admitted by the deployment's native data chain (BA-F-9), as root installs it.
+    let app = super::auth_admit_tests::with_data_chain(app, &["keys"]).await;
     let gov = app
         .governance
         .as_ref()
@@ -120,11 +120,14 @@ async fn test_audience_bound_token_is_rejected_on_the_data_plane() {
         now + 3600,
         generation.as_deref(),
         "https://busbar.example.com/rpc",
-        Some("client-1"),
+        Some(busbar_kernel::governance::signing::MintedViaRef {
+            issuer: "issuer-a",
+            client: "client-1",
+        }),
     );
     let bound_header = format!("Bearer {bound}");
     let plain_header = format!("Bearer {}", secret.expose(&busbar_kernel::seal::lend()));
-    let router = busbar_kernel::build_router(app);
+    let router = busbar_kernel::build_router(Arc::clone(&app));
     let mut statuses = Vec::new();
     for (method, uri, carrier) in [
         (
@@ -136,11 +139,6 @@ async fn test_audience_bound_token_is_rejected_on_the_data_plane() {
             "GET",
             "/stats",
             Some(("authorization", bound_header.as_str())),
-        ),
-        (
-            "GET",
-            "/stats",
-            Some(("authorization", plain_header.as_str())),
         ),
     ] {
         let mut request = axum::http::Request::builder().method(method).uri(uri);
@@ -168,7 +166,35 @@ async fn test_audience_bound_token_is_rejected_on_the_data_plane() {
         statuses[1], 401,
         "audience-bound token refused on chain-only /stats"
     );
-    assert_ne!(statuses[2], 401, "plain data-plane sibling still admitted");
+    let session = |token: String| {
+        tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            busbar_kernel::auth::admit::admit_session(
+                Arc::clone(&app),
+                super::auth_admit_tests::lease(),
+                Some(busbar_contract::secure::SecureString::from(token.as_str())),
+                None,
+            ),
+        )
+    };
+    assert!(
+        session(bound)
+            .await
+            .expect("the actual session admission is bounded")
+            .is_err(),
+        "audience-bound token refused by the native data chain"
+    );
+    let plain = plain_header
+        .strip_prefix("Bearer ")
+        .expect("the plain header is a bearer")
+        .to_owned();
+    assert!(
+        session(plain)
+            .await
+            .expect("the actual session admission is bounded")
+            .is_ok(),
+        "plain data-plane sibling still admitted by the native data chain"
+    );
 }
 
 #[tokio::test]
@@ -192,7 +218,7 @@ async fn test_governance_rejects_empty_token_even_if_empty_secret_key_exists() {
         settings.is_object(),
         "the actual store settings are an object"
     );
-    let operator = busbar_kernel::config::operator_provider();
+    let operator = crate::root::test_plugins::bind_operator();
     let operator_secret = directory.join("operator-token");
     std::fs::write(&operator_secret, "admintok").expect("normal configured operator secret");
     let signing = directory.join("signing-key");
@@ -200,7 +226,6 @@ async fn test_governance_rejects_empty_token_even_if_empty_secret_key_exists() {
         .expect("write the actual configured signing key");
     let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
         "providers": {},
-        "models": {},
         "identity-providers": {
             (operator): { "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_secret) } }
         },
@@ -317,7 +342,7 @@ async fn test_governance_active_with_admin_token_rejects_missing_vkey() {
         settings.is_object(),
         "the actual store settings are an object"
     );
-    let operator = busbar_kernel::config::operator_provider();
+    let operator = crate::root::test_plugins::bind_operator();
     let operator_secret = directory.join("operator-token");
     std::fs::write(&operator_secret, "admintok").expect("normal configured operator secret");
     let signing = directory.join("signing-key");
@@ -325,7 +350,6 @@ async fn test_governance_active_with_admin_token_rejects_missing_vkey() {
         .expect("write the actual configured signing key");
     let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
         "providers": {},
-        "models": {},
         "identity-providers": {
             (operator): { "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_secret) } }
         },
@@ -423,7 +447,7 @@ async fn test_1_5_2_keys_chain_disabled_vkey_rejected() {
         settings.is_object(),
         "the actual store settings are an object"
     );
-    let operator = busbar_kernel::config::operator_provider();
+    let operator = crate::root::test_plugins::bind_operator();
     let operator_secret = directory.join("operator-token");
     std::fs::write(&operator_secret, "admintok").expect("normal configured operator secret");
     let signing = directory.join("signing-key");
@@ -431,7 +455,6 @@ async fn test_1_5_2_keys_chain_disabled_vkey_rejected() {
         .expect("write the actual configured signing key");
     let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
         "providers": {},
-        "models": {},
         "identity-providers": {
             (operator): { "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_secret) } }
         },
@@ -554,7 +577,7 @@ async fn test_admin_prefix_is_boundary_safe() {
         settings.is_object(),
         "the actual store settings are an object"
     );
-    let operator = busbar_kernel::config::operator_provider();
+    let operator = crate::root::test_plugins::bind_operator();
     let operator_secret = directory.join("operator-token");
     std::fs::write(&operator_secret, "admintok").expect("normal configured operator secret");
     let signing = directory.join("signing-key");
@@ -562,7 +585,6 @@ async fn test_admin_prefix_is_boundary_safe() {
         .expect("write the actual configured signing key");
     let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
         "providers": {},
-        "models": {},
         "identity-providers": {
             (operator): { "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_secret) } }
         },
@@ -682,7 +704,7 @@ async fn test_unauthorized_body_carries_no_busbar_vocabulary_on_the_live_stack()
         settings.is_object(),
         "the actual store settings are an object"
     );
-    let operator = busbar_kernel::config::operator_provider();
+    let operator = crate::root::test_plugins::bind_operator();
     let operator_secret = directory.join("operator-token");
     std::fs::write(&operator_secret, "admintok").expect("normal configured operator secret");
     let signing = directory.join("signing-key");
@@ -690,7 +712,6 @@ async fn test_unauthorized_body_carries_no_busbar_vocabulary_on_the_live_stack()
         .expect("write the actual configured signing key");
     let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
         "providers": {},
-        "models": {},
         "identity-providers": {
             (operator): { "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_secret) } }
         },

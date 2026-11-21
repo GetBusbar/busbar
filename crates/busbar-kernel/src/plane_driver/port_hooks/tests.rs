@@ -184,6 +184,7 @@ pub(crate) fn configured(
         on_empty: PolicyOnError::Reject,
         fallbacks: Vec::new(),
         strategy: None,
+        child_dispatch: None,
     })
 }
 fn projection() -> Projection {
@@ -192,7 +193,9 @@ fn projection() -> Projection {
             busbar_plugin_abi::fail::fact::PJ_END_USER,
             FactVal::Text("private-user".into()),
         )],
+        fields: Vec::new(),
         conversation: Some(Arc::new(b"generic-conversation".to_vec().into())),
+        content_type: None,
         expects: Vec::new(),
     }
 }
@@ -396,6 +399,45 @@ fn rewrites_drop_stale_shape_and_overlay_only_actual_plane_facts() {
     projected.shape();
     assert!(projected.conversation.is_none());
     assert!(!projected.facts.iter().any(|(key, _)| *key == PJ_END_USER));
+}
+
+/// E01 phase 2 item 5 (ARCH-E13): the plane's PROJECT_FIELDs are kept by the names it declared (a
+/// later statement of a name replaces the earlier one) and its CONTENT with its declared type; the
+/// shaped projection keeps neither the content nor the plane's `end_user`.
+#[test]
+fn a_plane_stated_projection_is_kept_by_name_and_type_and_shaped_off_with_the_end_user() {
+    let mut answer = Answer::default();
+    answer.fields = vec![
+        ("turns".into(), "1".into()),
+        (FIELD_END_USER.into(), "someone".into()),
+    ];
+    answer.content = Some(("chat1".into(), b"doc".to_vec().into()));
+    let mut projected = Projection::default();
+    projected.absorb(&answer);
+    let mut again = Answer::default();
+    again.fields = vec![("turns".into(), "2".into())];
+    projected.absorb(&again);
+    assert_eq!(
+        projected.fields,
+        vec![
+            (
+                Box::<str>::from(FIELD_END_USER),
+                Box::<str>::from("someone")
+            ),
+            (Box::<str>::from("turns"), Box::<str>::from("2")),
+        ]
+    );
+    assert_eq!(projected.content_type.as_deref(), Some("chat1"));
+    assert_eq!(
+        projected.conversation.as_deref().map(|bytes| &**bytes),
+        Some(&b"doc"[..])
+    );
+    projected.shape();
+    assert!(!projected
+        .fields
+        .iter()
+        .any(|(name, _)| &**name == FIELD_END_USER));
+    assert!(projected.conversation.is_none() && projected.content_type.is_none());
 }
 
 #[test]
@@ -681,6 +723,14 @@ impl HookPort for RecSpy {
 /// The candidate records one route call shows a hook that requested `signals`, over one member
 /// with a sample of every opt-in signal: error rate 25%, breaker open, p95 120 ms.
 async fn recs_shown(signals: &[busbar_contract::signal::Signal]) -> Vec<abi::CandidateRec> {
+    recs_shown_with(signals, Some(0.25)).await
+}
+
+/// [`recs_shown`] over a member whose breaker holds `error_rate` (`None`: no outcome yet).
+async fn recs_shown_with(
+    signals: &[busbar_contract::signal::Signal],
+    error_rate: Option<f64>,
+) -> Vec<abi::CandidateRec> {
     let fixture = Fixture::new();
     let spy = Arc::new(RecSpy(Mutex::default()));
     let mut call = configured(spy.clone(), PromptAccess::No, UserAccess::No);
@@ -691,7 +741,7 @@ async fn recs_shown(signals: &[busbar_contract::signal::Signal]) -> Vec<abi::Can
         facts: CandidateFacts {
             idx: 0,
             model: "m".into(),
-            error_rate: Some(0.25),
+            error_rate,
             breaker_state: Some("open"),
             latency_p95_ms: Some(120),
             ..Default::default()
@@ -714,26 +764,119 @@ async fn a_non_requesting_hook_sees_no_error_rate_breaker_or_p95() {
     assert_eq!(recs.len(), 1);
     let rec = recs[0];
     assert_eq!(
-        rec.flags & RETIRED_C_HAS_ERROR_RATE,
+        rec.flags & C_HAS_ERROR_RATE,
         0,
-        "the error rate is shown to no hook"
+        "the error rate is shown only to a hook that asked for it"
     );
     assert_eq!(rec.error_rate_ppm, 0);
     assert_eq!(rec.breaker, 0);
 }
 
-/// Presence bit 32 of `CandidateRec.flags`, `C_HAS_ERROR_RATE` until hook 3.0 retired it.
-const RETIRED_C_HAS_ERROR_RATE: u32 = 32;
+/// Presence bit 32 of `CandidateRec.flags`: `error_rate_ppm` holds a breaker sample (the wire
+/// number hook 3.0 had retired; the owner's UD-07 restored the signal under the same number).
+const C_HAS_ERROR_RATE: u32 = 32;
 
-/// Hook 3.0 retired the error rate (no shipped hook read it; v1.5.5 never sent it). A hook
-/// whose configuration still asks for `candidate_error_rate` is shown what every other hook is:
-/// the bit clear and the field 0, and no other presence bit moved by the request.
+/// RED before UD-07 (the owner: "restore core hook signal candidate_error_rate (plane-neutral)";
+/// 1.6.0 had retired it, so a 1.5.5 hook that ranked on it silently lost it): a hook that asks
+/// for `candidate_error_rate` is shown, per candidate, the error rate core's breaker holds for
+/// that member (25% here, as 250_000 ppm, with its presence bit). A member the breaker holds no
+/// outcome for yields 0 with the bit clear: no sample, never a made-up rate.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_hook_that_asks_for_the_retired_error_rate_is_shown_none() {
+async fn a_hook_that_asks_for_candidate_error_rate_is_shown_the_breakers_rate() {
+    let asked = recs_shown(&[busbar_contract::signal::Signal::CandidateErrorRate]).await;
+    assert_eq!(asked.len(), 1);
+    assert_eq!(
+        asked[0].flags & C_HAS_ERROR_RATE,
+        C_HAS_ERROR_RATE,
+        "the breaker's rate is a sample"
+    );
+    assert_eq!(asked[0].error_rate_ppm, 250_000);
+
+    let fresh = recs_shown_with(&[busbar_contract::signal::Signal::CandidateErrorRate], None).await;
+    assert_eq!(fresh.len(), 1);
+    assert_eq!(
+        fresh[0].flags & C_HAS_ERROR_RATE,
+        0,
+        "no history, no sample"
+    );
+    assert_eq!(fresh[0].error_rate_ppm, 0);
+}
+
+/// Rewritten by UD-07 (it asserted the retirement: the bit clear and the field 0 for a hook that
+/// asked). Asking for `candidate_error_rate` now moves its own presence bit and no other one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hook_that_asks_for_candidate_error_rate_moves_no_other_presence_bit() {
     let plain = recs_shown(&[]).await;
     let asked = recs_shown(&[busbar_contract::signal::Signal::CandidateErrorRate]).await;
     assert_eq!(asked.len(), 1);
-    assert_eq!(asked[0].flags & RETIRED_C_HAS_ERROR_RATE, 0);
-    assert_eq!(asked[0].error_rate_ppm, 0);
-    assert_eq!(asked[0].flags, plain[0].flags);
+    assert_eq!(asked[0].flags, plain[0].flags | C_HAS_ERROR_RATE);
+    assert_eq!(asked[0].breaker, plain[0].breaker);
+}
+
+/// What a hook's CHILD step finds bound to its call: the hook's name, its grant and the parent
+/// unit, or nothing.
+type Bound = Option<(Arc<str>, Option<crate::hook_child::Grant>, u64)>;
+
+/// A hook whose call is out (`HookCall::Io`) while it looks for the parent its CHILD step would ask
+/// under ([`crate::hook_child::parent`]).
+struct SeesParent(Mutex<Vec<Bound>>);
+impl HookPort for SeesParent {
+    fn points(&self) -> u32 {
+        1 << abi::POINT_ROUTE
+    }
+    fn facts(&self) -> u64 {
+        0
+    }
+    fn on<'a>(&'a self, _: CallCx, _: u32, _: &'a HookView<'a>) -> HookCall<'a> {
+        HookCall::Io(Box::pin(async move {
+            let bound = crate::hook_child::parent().map(|parent| {
+                (
+                    Arc::clone(&parent.hook),
+                    parent.grant.as_deref().cloned(),
+                    parent.unit,
+                )
+            });
+            self.0.lock().unwrap().push(bound);
+            Ok(abstain())
+        }))
+    }
+}
+
+/// DESIGN-REFINE section 23: a hook holding a `child_dispatch` grant is, while its call is out,
+/// bound to the unit the call was made for, under the hook's own name and grant, so its CHILD step
+/// asks as that unit's child. A hook holding no grant is bound to nothing (its CHILD step is
+/// DENIED). RED before the binding: no hook call was bound, so every CHILD step was DENIED, a
+/// granted one included.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_call_holding_a_child_grant_is_bound_to_its_unit_as_the_childs_parent() {
+    let grant = crate::hook_child::Grant {
+        revision: 1,
+        plane: "pools".into(),
+        operation: "POST".into(),
+        target: "/v1/classify".into(),
+        target_binding: "m1".into(),
+        max_input_bytes: 1024,
+        max_output_bytes: 1024,
+        max_children: 1,
+        timeout_ms: 1_000,
+        max_budget_micros: 1,
+    };
+    let fixture = Fixture::new();
+    let seen = Arc::new(SeesParent(Mutex::default()));
+    let mut granted = configured(seen.clone(), PromptAccess::No, UserAccess::No);
+    Arc::get_mut(&mut granted)
+        .expect("the call is not shared yet")
+        .child_dispatch = Some(Arc::new(grant.clone()));
+    let ungranted = configured(seen.clone(), PromptAccess::No, UserAccess::No);
+    assert!(fixture.invoke(&granted, &projection()).await.is_ok());
+    assert!(fixture.invoke(&ungranted, &projection()).await.is_ok());
+    assert!(fixture.invoke(&granted, &projection()).await.is_ok());
+    let seen = seen.0.lock().unwrap();
+    let parent: Bound = Some((Arc::from("configured-name"), Some(grant), 7));
+    assert_eq!(
+        seen.as_slice(),
+        &[parent.clone(), None, parent],
+        "a granted call is bound to unit 7, under its own name and grant, every time it is made; \
+         an ungranted one to nothing"
+    );
 }

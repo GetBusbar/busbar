@@ -1,155 +1,104 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! What the authorization server answers a protected resource of this same deployment about an
-//! access token: live only while its own store holds it, for the resource it was granted for.
-
-use std::sync::Arc;
+//! What the issuer answers core about a bearer token presented at a route of this same deployment
+//! (the seam's `judge`): live only while its own store holds it, with the token's own facts, and
+//! the audience it was granted for, which core compares with the route's for equality.
 
 use base64::Engine as _;
-use busbar_kernel::oauth_as::seam::AccessStanding;
-use oauth_as::client::{Client, ClientAuth, ClientId};
-use oauth_as::grant::GrantType;
-use oauth_as::scope::ScopeSet;
+use busbar_kernel::issuer::seam::IssuerVerdict;
 use oauth_as::store::Storage as _;
 
 use crate::config::OauthAsCfg;
+use crate::testkit::{code_token, register_client, Serving, CLIENT_ID, PUBLIC_URL, RESOURCE};
 
-const ISSUER: &str = "https://as.example.com";
-const RESOURCE: &str = "https://gw.example.com/mcp";
-const OTHER_RESOURCE: &str = "https://gw.example.com/mcp-staging";
-const REDIRECT_URI: &str = "http://127.0.0.1:9999/cb";
-const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
-const CHALLENGE: &str = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
-const CLIENT_ID: &str = "standing-test-client";
+const OTHER_RESOURCE: &str = "https://gw.example.com/resource/b";
 
-async fn plane() -> Arc<crate::plane::AsPlane> {
+async fn issuer() -> Serving {
     let config = OauthAsCfg {
-        issuer: ISSUER.into(),
         default_grant: vec!["read".into()],
         ..Default::default()
     };
-    let block = busbar_contract::yaml::to_value(
-        config.authoring(&busbar_kernel::test_hooks::tokens::seal()),
-    )
-    .expect("owner config serializes");
-    let plane = crate::plane::seam_build::<crate::NoConnections>(
-        block,
-        Vec::new(),
-        vec![RESOURCE.to_string(), OTHER_RESOURCE.to_string()],
-        None,
+    let issuer = Serving::naming(
+        Some(&config),
+        &[RESOURCE, OTHER_RESOURCE],
         crate::testkit::memory_store().await,
-        crate::testkit::ADMIN_ORIGIN.to_string(),
     )
-    .await
-    .expect("the owner seam builds over the store")
-    .downcast::<crate::plane::AsPlane>()
-    .unwrap_or_else(|_| panic!("the owner seam returns its plane"));
-    let scope = ScopeSet::parse("read").expect("scope");
-    plane
-        .server()
-        .register_client(Client {
-            client_id: ClientId::new(CLIENT_ID),
-            auth: ClientAuth::Public,
-            grant_types: vec![GrantType::AuthorizationCode, GrantType::RefreshToken],
-            redirect_uris: vec![REDIRECT_URI.into()],
-            allowed_scopes: scope.clone(),
-            default_scopes: scope,
-            name: None,
-            registration: None,
-        })
-        .await
-        .expect("the store registers the client");
-    plane
+    .await;
+    register_client(&issuer).await;
+    issuer
 }
 
-/// An access token granted for `resource` (RFC 8707), or for none.
-async fn token(plane: &crate::plane::AsPlane, resource: Option<&str>) -> String {
-    let mut pairs = vec![
-        ("response_type", "code"),
-        ("client_id", CLIENT_ID),
-        ("redirect_uri", REDIRECT_URI),
-        ("code_challenge", CHALLENGE),
-        ("code_challenge_method", "S256"),
-    ];
-    if let Some(resource) = resource {
-        pairs.push(("resource", resource));
-    }
-    let request = oauth_as::authorization::AuthorizationRequest::from_pairs(pairs);
-    let validated = plane
-        .server()
-        .validate_authorization_request(&request)
+async fn bearer_at(issuer: &Serving, token: &str, url: &str) -> IssuerVerdict {
+    let bearer = format!("Bearer {token}");
+    issuer
+        .judge("POST", url, &[("authorization", bearer.as_str())])
         .await
-        .expect("request validates");
-    let code = plane
-        .server()
-        .issue_authorization_code(oauth_as::server::UserApproval::granted(
-            &validated,
-            "busbar-operator",
-        ))
-        .await
-        .expect("the approved request mints a code");
-    plane
-        .server()
-        .token(oauth_as::server::TokenRequest::AuthorizationCode {
-            client_id: ClientId::new(CLIENT_ID),
-            client_secret: None,
-            code: code.code,
-            redirect_uri: Some(REDIRECT_URI.into()),
-            code_verifier: Some(VERIFIER.into()),
-        })
-        .await
-        .expect("the approved code exchanges")
-        .access_token
 }
 
 #[tokio::test]
-async fn a_token_is_live_only_on_the_resource_it_was_granted_for() {
-    let plane = plane().await;
-    let access = token(&plane, Some(RESOURCE)).await;
-    assert_eq!(
-        plane.access_standing(&access, RESOURCE).await,
-        AccessStanding::Live
-    );
-    assert_eq!(
-        plane.access_standing(&access, OTHER_RESOURCE).await,
-        AccessStanding::Dead,
-        "a token for one protected resource is dead on another of the same deployment"
-    );
-    assert_eq!(
-        plane
-            .access_standing(&access, "https://gw.example.com/mcp/")
-            .await,
-        AccessStanding::Dead,
-        "a resource indicator is compared for equality"
-    );
+async fn a_live_token_carries_its_own_facts() {
+    let issuer = issuer().await;
+    let access = code_token(&issuer, Some(RESOURCE), None).await;
+    let IssuerVerdict::Live(issued) = bearer_at(&issuer, &access, RESOURCE).await else {
+        panic!("a held, unexpired token this issuer minted is live");
+    };
+    assert_eq!(issued.subject, "busbar-operator");
+    assert_eq!(issued.client, CLIENT_ID);
+    assert_eq!(issued.scopes, ["read"]);
+    assert_eq!(issued.audience, RESOURCE);
+    assert!(!issued.bound, "a bearer token proves no key");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock after the epoch")
+        .as_secs();
+    assert!(issued.live_until_s > now, "live until its expiry");
+}
+
+#[tokio::test]
+async fn a_token_names_only_the_resource_it_was_granted_for() {
+    let issuer = issuer().await;
+    let access = code_token(&issuer, Some(RESOURCE), None).await;
+    for url in [
+        RESOURCE,
+        OTHER_RESOURCE,
+        "https://gw.example.com/resource/a/",
+    ] {
+        let IssuerVerdict::Live(issued) = bearer_at(&issuer, &access, url).await else {
+            panic!("a held, unexpired token is live");
+        };
+        assert_eq!(
+            issued.audience, RESOURCE,
+            "at {url}: a resource indicator is never widened or rewritten"
+        );
+    }
 }
 
 #[tokio::test]
 async fn a_revoked_token_is_dead_at_once() {
-    let plane = plane().await;
-    let access = token(&plane, Some(RESOURCE)).await;
-    assert_eq!(
-        plane.access_standing(&access, RESOURCE).await,
-        AccessStanding::Live
-    );
-    plane
+    let issuer = issuer().await;
+    let access = code_token(&issuer, Some(RESOURCE), None).await;
+    assert!(matches!(
+        bearer_at(&issuer, &access, RESOURCE).await,
+        IssuerVerdict::Live(_)
+    ));
+    issuer
         .server()
         .store()
         .delete_token(&access)
         .await
         .expect("revocation removes the record");
     assert_eq!(
-        plane.access_standing(&access, RESOURCE).await,
-        AccessStanding::Dead,
+        bearer_at(&issuer, &access, RESOURCE).await,
+        IssuerVerdict::Dead,
         "its signature and expiry are unchanged; its issuer no longer holds it"
     );
 }
 
 #[tokio::test]
 async fn a_token_that_names_this_issuer_and_was_never_issued_is_dead() {
-    let plane = plane().await;
-    let access = token(&plane, Some(RESOURCE)).await;
+    let issuer = issuer().await;
+    let access = code_token(&issuer, Some(RESOURCE), None).await;
     // The issued token with one byte of its signature changed: it still names this issuer. The
     // first character of the signature is changed, not the last: the last base64url character of
     // a 64-byte signature carries padding bits, and a non-canonical one is not a JWS at all.
@@ -158,14 +107,14 @@ async fn a_token_that_names_this_issuer_and_was_never_issued_is_dead() {
     let mut forged = access.clone();
     forged.replace_range(at..=at, if first == b'A' { "B" } else { "A" });
     assert_eq!(
-        plane.access_standing(&forged, RESOURCE).await,
-        AccessStanding::Dead
+        bearer_at(&issuer, &forged, RESOURCE).await,
+        IssuerVerdict::Dead
     );
 }
 
 #[tokio::test]
-async fn a_token_of_another_issuer_is_not_this_servers_to_judge() {
-    let plane = plane().await;
+async fn a_token_of_another_issuer_is_not_this_issuers_to_judge() {
+    let issuer = issuer().await;
     let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
     let foreign = format!(
         "{}.{}.{}",
@@ -177,26 +126,38 @@ async fn a_token_of_another_issuer_is_not_this_servers_to_judge() {
         b64.encode(b"signature"),
     );
     assert_eq!(
-        plane.access_standing(&foreign, RESOURCE).await,
-        AccessStanding::NotMine
+        bearer_at(&issuer, &foreign, RESOURCE).await,
+        IssuerVerdict::NotMine
     );
     assert_eq!(
-        plane
-            .access_standing("opaque-reference-token", RESOURCE)
+        bearer_at(&issuer, "opaque-reference-token", RESOURCE).await,
+        IssuerVerdict::NotMine,
+        "not a JWT: this issuer mints only JWTs"
+    );
+    let access = code_token(&issuer, Some(RESOURCE), None).await;
+    assert_eq!(
+        issuer.judge("POST", RESOURCE, &[]).await,
+        IssuerVerdict::NotMine,
+        "no credential is no one's"
+    );
+    let basic = format!("Basic {access}");
+    assert_eq!(
+        issuer
+            .judge("POST", RESOURCE, &[("authorization", basic.as_str())])
             .await,
-        AccessStanding::NotMine,
-        "not a JWT: this server mints only JWTs, and the audience check refuses it elsewhere"
+        IssuerVerdict::NotMine,
+        "a scheme this issuer never issues under"
     );
 }
 
 #[tokio::test]
-async fn a_grant_that_named_no_resource_stands_on_the_signed_audience_alone() {
-    let plane = plane().await;
-    let access = token(&plane, None).await;
-    // Its signed `aud` is the deployment's standing audience, judged for equality by the
-    // resource before this is asked; the record narrows nothing.
-    assert_eq!(
-        plane.access_standing(&access, RESOURCE).await,
-        AccessStanding::Live
-    );
+async fn a_grant_that_named_no_resource_stands_on_the_issuer_as_its_audience() {
+    let issuer = issuer().await;
+    let access = code_token(&issuer, None, None).await;
+    // Two resources and none named: its signed `aud` is the issuer itself, which no
+    // audience-bound route admits.
+    let IssuerVerdict::Live(issued) = bearer_at(&issuer, &access, RESOURCE).await else {
+        panic!("a held, unexpired token is live");
+    };
+    assert_eq!(issued.audience, PUBLIC_URL);
 }

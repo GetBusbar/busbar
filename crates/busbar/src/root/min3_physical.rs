@@ -19,6 +19,7 @@ use busbar_kernel::inbound::native::{PhysicalPlan, RequestBinding, RouteBinding,
 use busbar_kernel::plane_driver::port::{PortDriver, PortSeat};
 use busbar_kernel::plane_driver::port_egress::Targets;
 use busbar_kernel::plane_driver::port_routes::Mounted;
+use busbar_kernel::plugin_routes::{PluginRouteTable, RouteDescriptor, RouteKind};
 use busbar_kernel::resource_admission::ResourceInventory;
 use busbar_kernel::router::PreparedListener;
 use busbar_kernel::state::App;
@@ -359,6 +360,72 @@ fn declared_core_auth(
     }
 }
 
+/// Whether an export route is public: one its instance's scrape sink declares as a well-known
+/// exposition path. Every other export route is confined to its declarer's own namespace
+/// (`/exports/<owner>/*`, refused at table build otherwise), so a route outside that namespace was
+/// declared public; a route inside it is the instance's own and is never public (fail closed).
+pub(crate) fn is_public_export(route: &RouteDescriptor<'_>) -> bool {
+    let own = format!("/exports/{}", route.owner);
+    route.kind == RouteKind::Export
+        && route.path != own
+        && !route
+            .path
+            .strip_prefix(own.as_str())
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// The export kind's routes the data listener serves: every public route an export instance
+/// declares that is not an operator route.
+fn data_exports(app: &App) -> Vec<RouteDescriptor<'_>> {
+    app.plugin_routes
+        .descriptors()
+        .into_iter()
+        .filter(|route| route.auth != RouteAuth::Admin && is_public_export(route))
+        .collect()
+}
+
+/// [`data_exports`] as core lines. Core authenticates first: whatever the route declared, on the
+/// data listener it is a keyed core route, so the configured data chain verifies its caller before
+/// the sink is called (`listener_native_corekey`), and its handler resolves the sink from the route
+/// table of the App the request arrived under.
+pub(crate) fn data_export_lines(app: &App) -> Vec<(String, RouteMethod, RouteAuth)> {
+    data_exports(app)
+        .into_iter()
+        .map(|route| (route.path.to_owned(), route.method, RouteAuth::Key))
+        .collect()
+}
+
+/// The plugin route table the data slot mounts: exactly [`data_exports`], selected from the
+/// candidate's table as a listener's routes are selected (`for_listener`: each route as the need
+/// of its declaring instance), so no other plugin route is mounted on the data router.
+fn data_export_table(app: &App) -> Result<PluginRouteTable, String> {
+    let lines = data_exports(app)
+        .into_iter()
+        .zip(0u32..)
+        .map(|(route, rung)| Line {
+            route: busbar_kernel::guest::Route {
+                methods: method_bit(route.method.as_str()),
+                path_form: if route.path.contains('{') {
+                    PATH_PATTERN
+                } else {
+                    PATH_EXACT
+                },
+                path: route.path.to_owned(),
+                fields: Vec::new(),
+                rung,
+            },
+            claimant: Claimant::Need(route.source_instance.to_owned(), rung),
+            dialect: 0,
+            auth: LineAuth::None,
+            upgrade: None,
+            offered: busbar_contract::route::AuthPoints::EMPTY,
+        })
+        .collect();
+    let needs = GuestList::seal(lines)
+        .map_err(|_| "native export routes cannot share the data listener".to_string())?;
+    Ok(app.plugin_routes.for_listener(&needs))
+}
+
 fn core_method_mask(method: RouteMethod) -> u32 {
     // CoreRouter and axum resolve HEAD onto GET. Keep that actual public/admin behavior.
     method_bit(method.as_str())
@@ -387,7 +454,7 @@ pub(crate) fn assemble_slot(
         refuse_by_path,
         chains,
     } = mounts;
-    let plugins = app.plugin_routes.for_listener(&guests);
+    let plugins = data_export_table(app)?;
     let prepared = PreparedListener::new(
         app,
         &plugins,
@@ -401,17 +468,27 @@ pub(crate) fn assemble_slot(
     let prepared = if slot == "listen" {
         match dispatch.served.native.as_ref() {
             Some(native) => prepared.with_core_routes(|routes| {
-                super::provisioning::mount_routes(routes, &native.provisioning)
+                super::connect_mount::mount_routes(
+                    super::provisioning::mount_routes(routes, &native.provisioning),
+                    &native.connects,
+                )
             }),
             None => prepared,
         }
     } else {
         prepared
     };
-    let actual_core: Vec<_> = prepared
+    let mut actual_core: Vec<_> = prepared
         .core_lines()
         .map(|(path, method, auth)| (path.to_owned(), method, auth))
         .collect();
+    // The export routes the prepared router mounted are keyed core lines ([`data_export_lines`]).
+    actual_core.extend(
+        plugins
+            .descriptors()
+            .into_iter()
+            .map(|route| (route.path.to_owned(), route.method, RouteAuth::Key)),
+    );
     let seats = &dispatch.served.ports;
     let mut bindings = Vec::with_capacity(guests.lines().len());
     for line in guests.lines() {
@@ -461,7 +538,7 @@ pub(crate) fn assemble_slot(
                 RouteBinding::core(line.clone(), actual)
             }
             Claimant::Need(_, _) => {
-                return Err("native inbound Need route has no complete physical producer".into())
+                return Err("native inbound Need route has no complete physical producer".into());
             }
         }
         .map_err(|_| "native physical line does not match its actual route owner".to_string())?;
@@ -603,11 +680,10 @@ pub(crate) fn assemble_admin_slot(
     if app.native_admin.is_none() {
         return Err("operator slot has no actual native admin authority".into());
     }
-    if app
-        .plugin_routes
-        .descriptors()
+    let declared = app.plugin_routes.descriptors();
+    if declared
         .iter()
-        .any(|route| route.auth == RouteAuth::Admin)
+        .any(|route| route.auth == RouteAuth::Admin && route.kind != RouteKind::Export)
     {
         return Err("native plugin admin Need routes have no complete physical producer".into());
     }
@@ -615,14 +691,33 @@ pub(crate) fn assemble_admin_slot(
         .with_dispatch_layer(super::listener::deferred_dispatch_layer);
     let core: Vec<_> = prepared
         .core_lines()
-        .map(|(path, method, auth)| (path.to_owned(), method, auth))
+        .map(|(path, method, auth)| (path.to_owned(), method, auth, "core/admin".to_owned()))
         .collect();
-    if !core.iter().any(|(_, _, auth)| *auth == RouteAuth::Admin) {
+    if !core.iter().any(|(_, _, auth, _)| *auth == RouteAuth::Admin) {
         return Err("operator slot has no actual mounted admin handlers".into());
     }
-    let mut lines = Vec::with_capacity(core.len());
-    let mut bindings = Vec::with_capacity(core.len());
-    for (at, (path, method, auth)) in core.into_iter().enumerate() {
+    // An export instance's operator routes, as the prepared router mounted them: an operator core
+    // route each, claimed by its instance and judged by the admin chain. A path core serves itself
+    // on this listener (`/metrics`, `/metrics/hooks`) stays core's: the plugin route is not mounted.
+    let exports: Vec<_> = declared
+        .iter()
+        .filter(|route| {
+            route.kind == RouteKind::Export
+                && route.auth == RouteAuth::Admin
+                && !core.iter().any(|(path, _, _, _)| path == route.path)
+        })
+        .map(|route| {
+            (
+                route.path.to_owned(),
+                route.method,
+                RouteAuth::Admin,
+                format!("export/{}", route.source_instance),
+            )
+        })
+        .collect();
+    let mut lines = Vec::with_capacity(core.len() + exports.len());
+    let mut bindings = Vec::with_capacity(core.len() + exports.len());
+    for (at, (path, method, auth, claimant)) in core.into_iter().chain(exports).enumerate() {
         if auth == RouteAuth::Key {
             return Err("operator core key route has no completed native class producer".into());
         }
@@ -638,7 +733,7 @@ pub(crate) fn assemble_admin_slot(
                 fields: Vec::new(),
                 rung: u32::try_from(at).map_err(|_| "too many operator routes")?,
             },
-            claimant: Claimant::Clean("core/admin".into()),
+            claimant: Claimant::Clean(claimant),
             dialect: 0,
             auth: LineAuth::None,
             upgrade: None,
@@ -652,8 +747,14 @@ pub(crate) fn assemble_admin_slot(
     }
     let guests = GuestList::seal(lines)
         .map_err(|_| "actual operator routes cannot share one physical slot")?;
+    // A head no operator line matches is answered, never by closing the connection (the caller
+    // read `IncompleteMessage`, with nothing written): the operator slot has no data chain, so it is
+    // the one unverified answer, as on the data listener for a caller nobody verified. The admin
+    // chain is never run for it here: an admin credential is judged only at the admin door, under
+    // its failure budget, so no path off the operator table is an oracle for one.
     let plan = PhysicalPlan::new(slot.into(), transport, guests, bindings)
-        .map_err(|_| "operator physical plan does not cover its complete declaration table")?;
+        .map_err(|_| "operator physical plan does not cover its complete declaration table")?
+        .with_unrouted();
     let prepared = prepared
         .with_physical(plan)
         .map_err(|_| "operator physical plan was already attached")?;
@@ -672,3 +773,7 @@ pub(crate) fn assemble_admin_slot(
 #[cfg(test)]
 #[path = "tests/min3_physical.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "tests/min3_export_routes.rs"]
+mod min3_export_routes;

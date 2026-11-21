@@ -14,11 +14,30 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 const BASE_FEE: i64 = 0;
 const CANDIDATE_BODY_CAP: usize = 5_000_123;
+/// The LLM plane's instance name: what its card and fees are keyed by.
+const LLM: &str = "llm";
 use crate::root::test_plugins as plugins;
+/// A price and a non-price change in one settings PUT. ROOT-TERM-CUT: the per-request fee is the
+/// LLM plane's own (`pools.fees.per_request`), so it changes only through a document edit of the
+/// plane block; root settings carry no fee.
+fn price_edit(fee: i64) -> json::Value {
+    json::json!({"document_patch": {"set": {
+        "/pools/fees/per_request": fee,
+        "/limits/request_body_max_bytes": CANDIDATE_BODY_CAP,
+    }}})
+}
 async fn put(addr: std::net::SocketAddr, fee: i64) -> reqwest::Response {
-    crate::root::test_plugins::operator_client().put(format!("http://{addr}/api/v1/admin/config/settings"))
-        .json(&json::json!({"per_request_fee": fee, "limits": {"request_body_max_bytes": CANDIDATE_BODY_CAP}}))
-        .send().await.unwrap()
+    crate::root::test_plugins::operator_client()
+        .put(format!("http://{addr}/api/v1/admin/config/settings"))
+        .json(&price_edit(fee))
+        .send()
+        .await
+        .unwrap()
+}
+/// The per-request fee a card charges for the LLM plane; a card that states no plane fees charges
+/// none.
+fn llm_fee(card: &busbar_kernel::config::card::CardFields) -> i64 {
+    card.plane_fees.get(LLM).map_or(0, |fees| fees.per_request)
 }
 async fn reload(addr: std::net::SocketAddr) -> reqwest::Response {
     crate::root::test_plugins::operator_client()
@@ -27,13 +46,21 @@ async fn reload(addr: std::net::SocketAddr) -> reqwest::Response {
         .await
         .unwrap()
 }
-async fn stored_fee(backend: &OverlayStore) -> Option<i64> {
-    backend
+/// The LLM plane's per-request fee the stored document edit writes over the operator file at
+/// `base`: the durable desired fee, read the way a boot composes it.
+async fn stored_fee(backend: &OverlayStore, base: &std::path::Path) -> Option<i64> {
+    let patch = backend
         .read_required_async()
         .await
         .unwrap()
-        .and_then(|doc| doc.root)
-        .and_then(|root| root.per_request_fee)
+        .and_then(|doc| doc.document_patch)?;
+    let text = patch
+        .patched_text(&std::fs::read_to_string(base).unwrap(), |_| Ok(()))
+        .expect("the stored document edit composes onto the operator file");
+    let deploy =
+        busbar_kernel::config::deploy_from_yaml_str(&text, &crate::root::boot::axis_test_grammar())
+            .expect("the composed document parses as boot reads it");
+    deploy.plane_fees.get(LLM).map(|fees| fees.per_request)
 }
 #[tokio::test]
 async fn an_absent_card_and_unchanged_prices_allow_a_successful_settings_handler() {
@@ -58,42 +85,28 @@ async fn an_absent_card_and_unchanged_prices_allow_a_successful_settings_handler
         settings.is_object(),
         "the actual store settings are an object"
     );
-    let operator = crate::root::test_plugins::bind_operator();
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
         "auth": { "chain": [], "admin_auth": [operator] },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
     });
     document["plugins"] = plugins::config_document(&plugins::trusted_config(&directory));
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        &document,
-        &crate::root::boot::axis_test_grammar(),
+    // The test binds the rate-card history itself (its own Store calls), so the served boot
+    // binds no book; its limits are confirmed once that history is bound.
+    let (mut app, prepared) = crate::distribution::rig::native_admin::prepare(
+        crate::distribution::rig::native_admin::AdminServing::new(
+            document.clone(),
+            crate::root::test_plugins::trusted_config(&directory),
+        )
+        .without_overlay()
+        .without_book(),
     )
-    .expect("the product deployment parses");
-    let config = busbar_kernel::config::resolve(&deploy, &Default::default())
-        .expect("the product deployment resolves");
-    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-    let rules = Arc::new(crate::root::door_steps::Rules::default())
-        as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let (mut app, rotate, limits) = crate::root::real_store::build_app(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        None,
-        Default::default(),
-        Default::default(),
-        (None, None),
-        None,
-        &rules,
-    )
-    .await
-    .expect("the actual product builds the swap deployment");
-    limits.stage_boot();
-    if let Some(rotate) = rotate {
-        rotate.await;
-    }
+    .await;
     let dir = directory.clone();
     let config_path = dir.join("config.yaml");
     let providers_path = dir.join("providers.yaml");
@@ -105,6 +118,13 @@ async fn an_absent_card_and_unchanged_prices_allow_a_successful_settings_handler
     std::fs::write(&providers_path, "{}\n").unwrap();
     app.config_path = Some(config_path.clone());
     app.providers_path = Some(providers_path);
+    // A document edit binds to the operator sources the installed generation was read from.
+    app.document_source_fingerprints = Some(
+        busbar_kernel::config::document_patch::SourceFingerprints::from_sources(
+            &busbar_contract::yaml::to_string(&document).unwrap(),
+            "{}\n",
+        ),
+    );
     let calls = app
         .governance
         .as_ref()
@@ -118,26 +138,16 @@ async fn an_absent_card_and_unchanged_prices_allow_a_successful_settings_handler
         .boot_in_store(None)
         .await
         .expect("actual rate history boots");
-    limits
-        .keep()
-        .await
-        .expect("the booted actual rates and limits commit");
     let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(calls)
         .expect("actual Store overlay");
     app.overlay_path = Some(overlay.clone());
-    let (_data, admin, handle) = busbar_kernel::build_split_routers_with_limits(
-        crate::root::real_store::hydrated(Arc::new(app)).await,
-        1 << 20,
-        0,
-        false,
-    );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, admin).await });
+    let served = prepared.serve(app).await;
+    let handle = Arc::clone(served.handle());
+    let (addr, server, _served) = served.into_parts();
     let before = handle.load();
     assert_eq!(put(addr, BASE_FEE).await.status(), StatusCode::OK);
     assert!(!Arc::ptr_eq(&handle.load(), &before));
-    assert_eq!(stored_fee(&overlay).await, Some(BASE_FEE));
+    assert_eq!(stored_fee(&overlay, &config_path).await, Some(BASE_FEE));
     assert_eq!(
         busbar_kernel::config::limits::installed().map(|limits| limits.request_body_max_bytes),
         Some(CANDIDATE_BODY_CAP)
@@ -147,6 +157,192 @@ async fn an_absent_card_and_unchanged_prices_allow_a_successful_settings_handler
     assert!(!Arc::ptr_eq(&handle.load(), &next));
     server.abort();
     println!("{WITNESS}");
+}
+
+/// E:87 (MONEY). A root `rate_card` `cache_write_utok: 0` that arrives after startup (an edited
+/// config.yaml reloaded, or an environment value interpolated at boot) is the 1.5.5 spelling of "no
+/// separate write tariff": it is refused, audited and named with its remedy, and the running card is
+/// unchanged; it never makes cache writes free.
+#[tokio::test]
+async fn reload_refuses_a_root_yaml_zero_cache_write() {
+    const CHILD: &str = "BUSBAR_ZERO_CACHE_WRITE_RELOAD_CHILD";
+    const WITNESS: &str = "actual root zero cache write refusals completed";
+    const REFUSAL: &str = "rate_card.test-model.cache_write_utok: 0 is refused";
+    const REMEDY: &str = "Remove the key (writes price at input_utok)";
+    const ZERO_WRITE_VAR: &str = "BUSBAR_T_ZERO_WRITE";
+    isolated!(CHILD, WITNESS, witness = "zero cache write");
+    crate::dist_root_install::install();
+    let library_path = crate::root::test_plugins::application_store_library();
+    let module = crate::root::test_plugins::native_image(&library_path).name;
+    let manifest = crate::root::test_plugins::native_manifest(
+        "store",
+        &library_path,
+        crate::root::test_plugins::FIXTURE_PUBLISHER,
+    );
+    let library = std::fs::read(library_path).expect("the actual store library reads");
+    let directory = plugins::scratch("admin-zero-cache-write");
+    let archive = plugins::signed(&crate::dist_root_install::release_key(), manifest, &library);
+    std::fs::write(directory.join("store.tar.gz"), archive)
+        .expect("stage the actual store archive");
+    let settings = crate::root::test_plugins::application_store_settings(&directory);
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
+    let mut document = json::json!({
+        "providers": {},
+        "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
+        "auth": { "chain": [], "admin_auth": [operator] },
+        "store": { "module": module, "settings": settings },
+        "advanced": {  },
+    });
+    document["plugins"] = plugins::config_document(&plugins::trusted_config(&directory));
+    // The test binds the rate-card history itself (its own Store calls), so the served boot
+    // binds no book; its limits are confirmed once that history is bound.
+    let (mut app, prepared) = crate::distribution::rig::native_admin::prepare(
+        crate::distribution::rig::native_admin::AdminServing::new(
+            document.clone(),
+            crate::root::test_plugins::trusted_config(&directory),
+        )
+        .without_overlay()
+        .without_book(),
+    )
+    .await;
+    let config_path = directory.join("config.yaml");
+    let providers_path = directory.join("providers.yaml");
+    std::fs::write(
+        &config_path,
+        busbar_contract::yaml::to_string(&document).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(&providers_path, "{}\n").unwrap();
+    app.config_path = Some(config_path.clone());
+    app.providers_path = Some(providers_path.clone());
+    let calls = app
+        .governance
+        .as_ref()
+        .unwrap()
+        .core_store_handle()
+        .expect("actual Store calls");
+    crate::root::kernel::ROOT_CARD
+        .keep_in_store(calls.clone(), 103)
+        .expect("actual rate history binds once");
+    crate::root::kernel::ROOT_CARD
+        .boot_in_store(None)
+        .await
+        .expect("actual rate history boots");
+    app.overlay_path = Some(
+        busbar_kernel::config::overlay::OverlayStore::from_core(calls)
+            .expect("actual Store overlay"),
+    );
+    // The running card: writes priced at input_utok (no separate write tariff).
+    let running = std::collections::BTreeMap::from([(
+        "test-model".to_string(),
+        busbar_kernel::config::RateEntryCfg {
+            input_utok: 2.5,
+            output_utok: 10.0,
+            ..Default::default()
+        },
+    )]);
+    app.cost = Arc::new(busbar_kernel::cost::CostModel::resolve_parts(
+        Some(&running),
+        0,
+        &Default::default(),
+    ));
+    let served = prepared.serve(app).await;
+    let handle = Arc::clone(served.handle());
+    let (addr, server, _served) = served.into_parts();
+    let before = handle.load();
+    assert_eq!(
+        before.cost.routing_price("test-model", "cache_write"),
+        Some(2.5),
+        "the running card prices a write at input_utok"
+    );
+
+    // A root `rate_card:` is the 1.5.5 shape this refusal exists for (a plane block's card is not a
+    // 1.5.5 shape): a runtime edit that pastes one back is refused by name, never made free.
+    let mut edited = document.clone();
+    edited["rate_card"] = json::json!({
+        "test-model": {"input_utok": 2.5, "output_utok": 10, "cache_write_utok": 0}
+    });
+    std::fs::write(
+        &config_path,
+        busbar_contract::yaml::to_string(&edited).unwrap(),
+    )
+    .unwrap();
+    let rejected_before = rejected_reloads();
+    let refused = reload(addr).await;
+    let status = refused.status();
+    let body = refused.text().await.unwrap();
+    assert!(
+        status.is_client_error() && body.contains(REFUSAL) && body.contains(REMEDY),
+        "the reload refuses with the key and the remedy: {status} {body}"
+    );
+    assert_eq!(
+        rejected_reloads(),
+        rejected_before + 1,
+        "the refused reload is audited as rejected, once"
+    );
+    let after = handle.load();
+    assert!(Arc::ptr_eq(&after, &before), "the running App is unchanged");
+    assert_eq!(after.config_version, before.config_version);
+    assert_eq!(
+        after.cost.routing_price("test-model", "cache_write"),
+        Some(2.5),
+        "the running card still prices a write at input_utok, never 0"
+    );
+    server.abort();
+
+    // At boot, a root write rate that interpolates to 0 from the environment is refused by the same
+    // reader, before anything is built (this child process is this test's alone).
+    std::env::set_var(ZERO_WRITE_VAR, "0");
+    std::fs::write(
+        &config_path,
+        format!(
+            "{}\nrate_card:\n  test-model:\n    input_utok: 2.5\n    output_utok: 10\n    \
+             cache_write_utok: ${{{ZERO_WRITE_VAR}}}\n",
+            busbar_contract::yaml::to_string(&document).unwrap()
+        ),
+    )
+    .unwrap();
+    let rules = Arc::new(crate::root::door_steps::Rules::default())
+        as Arc<dyn busbar_kernel::appbuild::RootRules>;
+    let refused = match busbar_kernel::appbuild::read_config_documents(
+        &config_path,
+        Some(&providers_path),
+        false,
+        busbar_kernel::config::EnvSubst::Strict,
+        &*rules,
+        busbar_kernel::appbuild::DocumentPatchLoad {
+            patch: None,
+            providers_patch: None,
+            admission: None,
+        },
+    ) {
+        Ok(_) => panic!("a root write rate interpolated to 0 refuses boot"),
+        Err(refused) => refused,
+    };
+    assert!(
+        refused.contains(REFUSAL) && refused.contains(REMEDY),
+        "the boot refusal names the key and the remedy: {refused}"
+    );
+    println!("{WITNESS}");
+}
+
+/// How many `config.reload` rows the audit holds as rejected.
+fn rejected_reloads() -> usize {
+    busbar_kernel::audit::auditlog::AUDIT_LOG
+        .list_filtered(
+            0,
+            busbar_kernel::audit_ring::MAX_AUDIT_ENTRIES,
+            Some("config.reload"),
+            None,
+        )
+        .iter()
+        .filter(|row| {
+            row.resource == "config:disk"
+                && row.outcome == busbar_kernel::audit_ring::OUTCOME_REJECTED
+        })
+        .count()
 }
 
 const REFUSED_CANDIDATE_FEE: i64 = 71_001;
@@ -253,42 +449,28 @@ async fn settings_refuses_unconfirmed_prices_then_reload_confirms_the_exact_cand
             settings.is_object(),
             "the actual store settings are an object"
         );
-        let operator = crate::root::test_plugins::bind_operator();
+        let operator = crate::distribution::rig::native_admin::bind_operator(
+            &crate::root::test_plugins::trusted_config(&directory),
+        );
         let mut document = json::json!({
             "providers": {},
-            "models": {},
             "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
             "auth": { "chain": [], "admin_auth": [operator] },
             "store": { "module": module, "settings": settings },
             "advanced": {  },
         });
         document["plugins"] = plugins::config_document(&plugins::trusted_config(&directory));
-        let deploy = busbar_kernel::config::deploy_from_deserializer(
-            &document,
-            &crate::root::boot::axis_test_grammar(),
+        // The test binds the rate-card history itself (its own Store calls), so the served boot
+        // binds no book; its limits are confirmed once that history is bound.
+        let (mut app, prepared) = crate::distribution::rig::native_admin::prepare(
+            crate::distribution::rig::native_admin::AdminServing::new(
+                document.clone(),
+                crate::root::test_plugins::trusted_config(&directory),
+            )
+            .without_overlay()
+            .without_book(),
         )
-        .expect("the product deployment parses");
-        let config = busbar_kernel::config::resolve(&deploy, &Default::default())
-            .expect("the product deployment resolves");
-        let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-        let rules = Arc::new(crate::root::door_steps::Rules::default())
-            as Arc<dyn busbar_kernel::appbuild::RootRules>;
-        let (mut app, rotate, limits) = crate::root::real_store::build_app(
-            crate::root::test_plugins::plaintext_listeners(config),
-            plugin_config,
-            None,
-            Default::default(),
-            Default::default(),
-            (None, None),
-            None,
-            &rules,
-        )
-        .await
-        .expect("the actual product builds the swap deployment");
-        limits.stage_boot();
-        if let Some(rotate) = rotate {
-            rotate.await;
-        }
+        .await;
         let dir = directory.clone();
         let config_path = dir.join("config.yaml");
         let providers_path = dir.join("providers.yaml");
@@ -300,6 +482,13 @@ async fn settings_refuses_unconfirmed_prices_then_reload_confirms_the_exact_cand
         std::fs::write(&providers_path, "{}\n").unwrap();
         app.config_path = Some(config_path.clone());
         app.providers_path = Some(providers_path);
+        // A document edit binds to the operator sources the installed generation was read from.
+        app.document_source_fingerprints = Some(
+            busbar_kernel::config::document_patch::SourceFingerprints::from_sources(
+                &busbar_contract::yaml::to_string(&document).unwrap(),
+                "{}\n",
+            ),
+        );
 
         let price_faults = PriceStoreFaults::new(false).await;
         crate::root::kernel::ROOT_CARD
@@ -309,10 +498,6 @@ async fn settings_refuses_unconfirmed_prices_then_reload_confirms_the_exact_cand
             .boot_in_store(None)
             .await
             .expect("actual rate history boots");
-        limits
-            .keep()
-            .await
-            .expect("the booted actual rates and limits commit");
         let book = crate::root::kernel::ROOT_CARD
             .card_store()
             .expect("actual loaded card history")
@@ -320,7 +505,7 @@ async fn settings_refuses_unconfirmed_prices_then_reload_confirms_the_exact_cand
         let _opening = book
             .entries()
             .into_iter()
-            .find(|entry| entry.card.per_request_fee == BASE_FEE)
+            .find(|entry| llm_fee(&entry.card) == BASE_FEE)
             .expect("actual opening card");
         let candidate_tag = b'E';
         let activation_tag = b'S';
@@ -330,15 +515,9 @@ async fn settings_refuses_unconfirmed_prices_then_reload_confirms_the_exact_cand
             busbar_kernel::config::overlay::OverlayStore::from_core(overlay_faults.core())
                 .expect("actual Store overlay");
         app.overlay_path = Some(overlay.clone());
-        let (_data, admin, handle) = busbar_kernel::build_split_routers_with_limits(
-            crate::root::real_store::hydrated(Arc::new(app)).await,
-            1 << 20,
-            0,
-            false,
-        );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move { axum::serve(listener, admin).await });
+        let served = prepared.serve(app).await;
+        let handle = Arc::clone(served.handle());
+        let (addr, server, _served) = served.into_parts();
 
         let before = handle.load();
         let before_limits = busbar_kernel::config::limits::installed();
@@ -364,7 +543,7 @@ async fn settings_refuses_unconfirmed_prices_then_reload_confirms_the_exact_cand
                 .map(|limits| limits.request_body_max_bytes)
         );
         assert_eq!(
-            stored_fee(&overlay).await,
+            stored_fee(&overlay, &config_path).await,
             Some(fee),
             "config and prices can use different Stores"
         );
@@ -491,7 +670,7 @@ async fn settings_refuses_unconfirmed_prices_then_reload_confirms_the_exact_cand
         let entries = book.entries();
         let confirmed_entry = entries
             .iter()
-            .find(|entry| entry.card.per_request_fee == fee)
+            .find(|entry| llm_fee(&entry.card) == fee)
             .expect("actual candidate published");
         assert_eq!(
             confirmed_entry.key, candidate,
@@ -500,14 +679,14 @@ async fn settings_refuses_unconfirmed_prices_then_reload_confirms_the_exact_cand
         assert_eq!(
             entries
                 .iter()
-                .filter(|entry| entry.card.per_request_fee == fee)
+                .filter(|entry| llm_fee(&entry.card) == fee)
                 .count(),
             1
         );
         assert_eq!(
             confirmed_entry.actor,
             format!(
-                "config/settings by {}",
+                "config/settings document patch by {}",
                 busbar_kernel::auth::AuthPrincipal(None).actor_id()
             )
         );
@@ -620,42 +799,28 @@ async fn config_refusal_or_unknown_reply_never_attempts_price_activation() {
             settings.is_object(),
             "the actual store settings are an object"
         );
-        let operator = crate::root::test_plugins::bind_operator();
+        let operator = crate::distribution::rig::native_admin::bind_operator(
+            &crate::root::test_plugins::trusted_config(&directory),
+        );
         let mut document = json::json!({
             "providers": {},
-            "models": {},
             "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
             "auth": { "chain": [], "admin_auth": [operator] },
             "store": { "module": module, "settings": settings },
             "advanced": {  },
         });
         document["plugins"] = plugins::config_document(&plugins::trusted_config(&directory));
-        let deploy = busbar_kernel::config::deploy_from_deserializer(
-            &document,
-            &crate::root::boot::axis_test_grammar(),
+        // The test binds the rate-card history itself (its own Store calls), so the served boot
+        // binds no book; its limits are confirmed once that history is bound.
+        let (mut app, prepared) = crate::distribution::rig::native_admin::prepare(
+            crate::distribution::rig::native_admin::AdminServing::new(
+                document.clone(),
+                crate::root::test_plugins::trusted_config(&directory),
+            )
+            .without_overlay()
+            .without_book(),
         )
-        .expect("the product deployment parses");
-        let config = busbar_kernel::config::resolve(&deploy, &Default::default())
-            .expect("the product deployment resolves");
-        let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-        let rules = Arc::new(crate::root::door_steps::Rules::default())
-            as Arc<dyn busbar_kernel::appbuild::RootRules>;
-        let (mut app, rotate, limits) = crate::root::real_store::build_app(
-            crate::root::test_plugins::plaintext_listeners(config),
-            plugin_config,
-            None,
-            Default::default(),
-            Default::default(),
-            (None, None),
-            None,
-            &rules,
-        )
-        .await
-        .expect("the actual product builds the swap deployment");
-        limits.stage_boot();
-        if let Some(rotate) = rotate {
-            rotate.await;
-        }
+        .await;
         let dir = directory.clone();
         let config_path = dir.join("config.yaml");
         let providers_path = dir.join("providers.yaml");
@@ -667,6 +832,13 @@ async fn config_refusal_or_unknown_reply_never_attempts_price_activation() {
         std::fs::write(&providers_path, "{}\n").unwrap();
         app.config_path = Some(config_path.clone());
         app.providers_path = Some(providers_path);
+        // A document edit binds to the operator sources the installed generation was read from.
+        app.document_source_fingerprints = Some(
+            busbar_kernel::config::document_patch::SourceFingerprints::from_sources(
+                &busbar_contract::yaml::to_string(&document).unwrap(),
+                "{}\n",
+            ),
+        );
 
         let price_faults = PriceStoreFaults::new(false).await;
         crate::root::kernel::ROOT_CARD
@@ -676,10 +848,6 @@ async fn config_refusal_or_unknown_reply_never_attempts_price_activation() {
             .boot_in_store(None)
             .await
             .expect("actual rate history boots");
-        limits
-            .keep()
-            .await
-            .expect("the booted actual rates and limits commit");
         let book = crate::root::kernel::ROOT_CARD
             .card_store()
             .expect("actual loaded card history")
@@ -687,7 +855,7 @@ async fn config_refusal_or_unknown_reply_never_attempts_price_activation() {
         let _opening = book
             .entries()
             .into_iter()
-            .find(|entry| entry.card.per_request_fee == BASE_FEE)
+            .find(|entry| llm_fee(&entry.card) == BASE_FEE)
             .expect("actual opening card");
         let candidate_tag = b'E';
         let activation_tag = b'S';
@@ -697,15 +865,9 @@ async fn config_refusal_or_unknown_reply_never_attempts_price_activation() {
             busbar_kernel::config::overlay::OverlayStore::from_core(overlay_faults.core())
                 .expect("actual Store overlay");
         app.overlay_path = Some(overlay.clone());
-        let (_data, admin, handle) = busbar_kernel::build_split_routers_with_limits(
-            crate::root::real_store::hydrated(Arc::new(app)).await,
-            1 << 20,
-            0,
-            false,
-        );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move { axum::serve(listener, admin).await });
+        let served = prepared.serve(app).await;
+        let handle = Arc::clone(served.handle());
+        let (addr, server, _served) = served.into_parts();
         let before = handle.load();
         overlay_faults
             .mode
@@ -804,42 +966,28 @@ async fn pending_activation_and_canceled_handler_keep_the_old_generation_until_c
         settings.is_object(),
         "the actual store settings are an object"
     );
-    let operator = crate::root::test_plugins::bind_operator();
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
         "auth": { "chain": [], "admin_auth": [operator] },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
     });
     document["plugins"] = plugins::config_document(&plugins::trusted_config(&directory));
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        &document,
-        &crate::root::boot::axis_test_grammar(),
+    // The test binds the rate-card history itself (its own Store calls), so the served boot
+    // binds no book; its limits are confirmed once that history is bound.
+    let (mut app, prepared) = crate::distribution::rig::native_admin::prepare(
+        crate::distribution::rig::native_admin::AdminServing::new(
+            document.clone(),
+            crate::root::test_plugins::trusted_config(&directory),
+        )
+        .without_overlay()
+        .without_book(),
     )
-    .expect("the product deployment parses");
-    let config = busbar_kernel::config::resolve(&deploy, &Default::default())
-        .expect("the product deployment resolves");
-    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-    let rules = Arc::new(crate::root::door_steps::Rules::default())
-        as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let (mut app, rotate, limits) = crate::root::real_store::build_app(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        None,
-        Default::default(),
-        Default::default(),
-        (None, None),
-        None,
-        &rules,
-    )
-    .await
-    .expect("the actual product builds the swap deployment");
-    limits.stage_boot();
-    if let Some(rotate) = rotate {
-        rotate.await;
-    }
+    .await;
     let dir = directory.clone();
     let config_path = dir.join("config.yaml");
     let providers_path = dir.join("providers.yaml");
@@ -851,6 +999,13 @@ async fn pending_activation_and_canceled_handler_keep_the_old_generation_until_c
     std::fs::write(&providers_path, "{}\n").unwrap();
     app.config_path = Some(config_path.clone());
     app.providers_path = Some(providers_path);
+    // A document edit binds to the operator sources the installed generation was read from.
+    app.document_source_fingerprints = Some(
+        busbar_kernel::config::document_patch::SourceFingerprints::from_sources(
+            &busbar_contract::yaml::to_string(&document).unwrap(),
+            "{}\n",
+        ),
+    );
 
     let price_faults = PriceStoreFaults::new(false).await;
     crate::root::kernel::ROOT_CARD
@@ -860,10 +1015,6 @@ async fn pending_activation_and_canceled_handler_keep_the_old_generation_until_c
         .boot_in_store(None)
         .await
         .expect("actual rate history boots");
-    limits
-        .keep()
-        .await
-        .expect("the booted actual rates and limits commit");
     let book = crate::root::kernel::ROOT_CARD
         .card_store()
         .expect("actual loaded card history")
@@ -871,7 +1022,7 @@ async fn pending_activation_and_canceled_handler_keep_the_old_generation_until_c
     let _opening = book
         .entries()
         .into_iter()
-        .find(|entry| entry.card.per_request_fee == BASE_FEE)
+        .find(|entry| llm_fee(&entry.card) == BASE_FEE)
         .expect("actual opening card");
     let _candidate_tag = b'E';
     let activation_tag = b'S';
@@ -880,35 +1031,24 @@ async fn pending_activation_and_canceled_handler_keep_the_old_generation_until_c
     let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(overlay_faults.core())
         .expect("actual Store overlay");
     app.overlay_path = Some(overlay.clone());
-    let (_data, admin, handle) = busbar_kernel::build_split_routers_with_limits(
-        crate::root::real_store::hydrated(Arc::new(app)).await,
-        1 << 20,
-        0,
-        false,
-    );
-    let pending_router = admin.clone();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let _addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, admin).await });
+    let served = prepared.serve(app).await;
+    let handle = Arc::clone(served.handle());
+    let (addr, server, _served) = served.into_parts();
     let before = handle.load();
     let before_limits = busbar_kernel::config::limits::installed();
     price_faults.tag.store(activation_tag, Ordering::SeqCst);
     price_faults.mode.store(3, Ordering::SeqCst);
     let pause = price_faults.pause.clone();
+    // The admin request arrives through the native admin listener; aborting its caller drops
+    // the connection mid-activation.
     let request = tokio::spawn(async move {
-        use tower::ServiceExt as _;
-        let request = axum::http::Request::builder()
-            .method("PUT")
-            .uri("/api/v1/admin/config/settings")
+        reqwest::Client::new()
+            .put(format!("http://{addr}/api/v1/admin/config/settings"))
             .header("authorization", "Bearer admintok")
             .header("content-type", "application/json")
-            .body(axum::body::Body::from(
-                json::json!({"per_request_fee": PENDING_ACTIVATION_FEE,
-                "limits": {"request_body_max_bytes": CANDIDATE_BODY_CAP}})
-                .to_string(),
-            ))
-            .unwrap();
-        pending_router.oneshot(request).await
+            .body(price_edit(PENDING_ACTIVATION_FEE).to_string())
+            .send()
+            .await
     });
     tokio::time::timeout(COMPLETION_TIMEOUT, async {
         while !pause.entered() {
@@ -1024,7 +1164,7 @@ async fn pending_activation_and_canceled_handler_keep_the_old_generation_until_c
     assert_eq!(
         book.entries()
             .iter()
-            .filter(|entry| entry.card.per_request_fee == PENDING_ACTIVATION_FEE)
+            .filter(|entry| llm_fee(&entry.card) == PENDING_ACTIVATION_FEE)
             .count(),
         1,
         "physical replay publishes one logical activation"
@@ -1111,42 +1251,28 @@ async fn callback_panics_preserve_one_coherent_published_price_generation() {
         settings.is_object(),
         "the actual store settings are an object"
     );
-    let operator = crate::root::test_plugins::bind_operator();
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
         "auth": { "chain": [], "admin_auth": [operator] },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
     });
     document["plugins"] = plugins::config_document(&plugins::trusted_config(&directory));
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        &document,
-        &crate::root::boot::axis_test_grammar(),
+    // The test binds the rate-card history itself (its own Store calls), so the served boot
+    // binds no book; its limits are confirmed once that history is bound.
+    let (mut app, prepared) = crate::distribution::rig::native_admin::prepare(
+        crate::distribution::rig::native_admin::AdminServing::new(
+            document.clone(),
+            crate::root::test_plugins::trusted_config(&directory),
+        )
+        .without_overlay()
+        .without_book(),
     )
-    .expect("the product deployment parses");
-    let config = busbar_kernel::config::resolve(&deploy, &Default::default())
-        .expect("the product deployment resolves");
-    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-    let rules = Arc::new(crate::root::door_steps::Rules::default())
-        as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let (mut app, rotate, limits) = crate::root::real_store::build_app(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        None,
-        Default::default(),
-        Default::default(),
-        (None, None),
-        None,
-        &rules,
-    )
-    .await
-    .expect("the actual product builds the swap deployment");
-    limits.stage_boot();
-    if let Some(rotate) = rotate {
-        rotate.await;
-    }
+    .await;
     let dir = directory.clone();
     let config_path = dir.join("config.yaml");
     let providers_path = dir.join("providers.yaml");
@@ -1158,6 +1284,13 @@ async fn callback_panics_preserve_one_coherent_published_price_generation() {
     std::fs::write(&providers_path, "{}\n").unwrap();
     app.config_path = Some(config_path.clone());
     app.providers_path = Some(providers_path);
+    // A document edit binds to the operator sources the installed generation was read from.
+    app.document_source_fingerprints = Some(
+        busbar_kernel::config::document_patch::SourceFingerprints::from_sources(
+            &busbar_contract::yaml::to_string(&document).unwrap(),
+            "{}\n",
+        ),
+    );
 
     let price_faults = PriceStoreFaults::new(false).await;
     crate::root::kernel::ROOT_CARD
@@ -1167,10 +1300,6 @@ async fn callback_panics_preserve_one_coherent_published_price_generation() {
         .boot_in_store(None)
         .await
         .expect("actual rate history boots");
-    limits
-        .keep()
-        .await
-        .expect("the booted actual rates and limits commit");
     let book = crate::root::kernel::ROOT_CARD
         .card_store()
         .expect("actual loaded card history")
@@ -1178,7 +1307,7 @@ async fn callback_panics_preserve_one_coherent_published_price_generation() {
     let _opening = book
         .entries()
         .into_iter()
-        .find(|entry| entry.card.per_request_fee == BASE_FEE)
+        .find(|entry| llm_fee(&entry.card) == BASE_FEE)
         .expect("actual opening card");
     let candidate_tag = b'E';
     let _activation_tag = b'S';
@@ -1187,15 +1316,9 @@ async fn callback_panics_preserve_one_coherent_published_price_generation() {
     let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(overlay_faults.core())
         .expect("actual Store overlay");
     app.overlay_path = Some(overlay.clone());
-    let (_data, admin, handle) = busbar_kernel::build_split_routers_with_limits(
-        crate::root::real_store::hydrated(Arc::new(app)).await,
-        1 << 20,
-        0,
-        false,
-    );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, admin).await });
+    let served = prepared.serve(app).await;
+    let handle = Arc::clone(served.handle());
+    let (addr, server, _served) = served.into_parts();
 
     if selected_case == "before" {
         let before = handle.load();
@@ -1267,7 +1390,10 @@ async fn callback_panics_preserve_one_coherent_published_price_generation() {
                 epoch: 1
             }
         );
-        assert_eq!(stored_fee(&overlay).await, Some(POST_PUBLICATION_PANIC_FEE));
+        assert_eq!(
+            stored_fee(&overlay, &config_path).await,
+            Some(POST_PUBLICATION_PANIC_FEE)
+        );
         assert_eq!(
             put(addr, POST_PUBLICATION_PANIC_FEE).await.status(),
             StatusCode::OK
@@ -1289,9 +1415,9 @@ fn status_phase(bytes: &[u8]) -> String {
         .expect("native price status phase")
         .to_owned()
 }
-fn live_price(book: &crate::root::card_history::CardStore) -> LivePrice {
+fn live_price(book: &crate::root::card_history::PriceTableStore) -> LivePrice {
     LivePrice {
-        fee: book.in_force().expect("actual active card").per_request_fee,
+        fee: llm_fee(&book.in_force().expect("actual active card")),
         epoch: book
             .node_history()
             .expect("actual published node history")

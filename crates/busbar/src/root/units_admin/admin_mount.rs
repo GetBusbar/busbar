@@ -258,7 +258,14 @@ impl AdminNode {
         let mut walk = AdminWalk::new(request);
         walk.admission = admission;
         walk.physical_pending = physical;
-        let ended = decide(&self.units, &mut walk).await;
+        // The retired 1.5 header never reaches the admin chain, whatever chain is configured: a
+        // request carrying it and no Authorization credential is refused here, before any verdict.
+        let ended =
+            if presents_retired_header_only(walk.request.headers()) && decode(&mut walk).is_ok() {
+                refuse_retired_header(&mut walk)
+            } else {
+                decide(&self.units, &mut walk).await
+            };
         let facts = audit(&walk, &ended);
         let answer = walk
             .answer
@@ -424,6 +431,9 @@ impl Drop for ExitPath {
 
 pub(crate) fn refused_answer(ended: Outcome, request: &AdminRequest) -> AdminAnswer {
     if is_credential_refusal(ended) {
+        if presents_retired_header_only(request.headers()) {
+            return retired_header_answer();
+        }
         return door_answer();
     }
     if is_scope_refusal(ended) {
@@ -504,6 +514,150 @@ pub(crate) fn door_answer() -> AdminAnswer {
         .headers
         .push(("www-authenticate".to_string(), "Bearer".to_string()));
     answer
+}
+
+/// The 1.5 admin credential header 1.6.0 retired (UD-17): never an admin carrier, and still withheld
+/// from every forwarded request (`plane_driver::port`), since an old client may send its secret in it.
+pub(crate) const RETIRED_ADMIN_HEADER: &str = "x-admin-token";
+
+/// The one sentence a request presenting only [`RETIRED_ADMIN_HEADER`] is answered with.
+pub(crate) const RETIRED_HEADER_MESSAGE: &str =
+    "the x-admin-token header is no longer accepted, send the token as `Authorization: Bearer <token>`";
+
+/// Whether a request head carries [`RETIRED_ADMIN_HEADER`] and no Authorization credential (a
+/// non-empty `Authorization` value, the bearer token once its scheme is taken off). A request
+/// carrying both is judged on Authorization alone.
+pub(crate) fn presents_retired_header_only<'h>(
+    headers: impl IntoIterator<Item = (&'h str, &'h [u8])>,
+) -> bool {
+    let (mut retired, mut credential) = (false, false);
+    for (name, value) in headers {
+        if name.eq_ignore_ascii_case(RETIRED_ADMIN_HEADER) {
+            retired = true;
+        } else if name.eq_ignore_ascii_case("authorization") {
+            credential |= std::str::from_utf8(value).is_ok_and(|value| {
+                let trimmed = value.trim_start();
+                let token = match trimmed.split_once(' ') {
+                    Some((scheme, rest)) if scheme.eq_ignore_ascii_case("bearer") => {
+                        rest.trim_start()
+                    }
+                    _ => trimmed,
+                };
+                !token.is_empty()
+            });
+        }
+    }
+    retired && !credential
+}
+
+/// The 401 for a request presenting only the retired header: the admin envelope's `unauthorized`,
+/// the `Bearer` challenge, and [`RETIRED_HEADER_MESSAGE`]. The header's value is never echoed.
+pub(crate) fn retired_header_answer() -> AdminAnswer {
+    let mut answer = error_answer_with_message(DOOR_STATUS, DOOR_CODE, RETIRED_HEADER_MESSAGE);
+    answer
+        .headers
+        .push(("www-authenticate".to_string(), "Bearer".to_string()));
+    answer
+}
+
+/// Say, in the log and in the admin audit log (stamped `at_ms`, the request's own wall reading), that
+/// the retired header was presented on `path`: its name only, never its value.
+fn note_retired_header(path: &str, at_ms: u64) {
+    use busbar_contract::json;
+    let path = path.split('?').next().unwrap_or("");
+    tracing::warn!(
+        path,
+        header = RETIRED_ADMIN_HEADER,
+        "an admin request presented the retired x-admin-token header and no Authorization \
+         credential; refused 401 (send the token as Authorization: Bearer)"
+    );
+    let data = json::json!({ "header": RETIRED_ADMIN_HEADER });
+    busbar_kernel::audit_ring::AUDIT.record_row_at(
+        busbar_kernel::audit::auditlog::AuditRowInput {
+            action: RETIRED_HEADER_ACTION.to_string(),
+            resource: path.to_string(),
+            outcome: busbar_kernel::audit_ring::OUTCOME_REJECTED.to_string(),
+            principal: RETIRED_HEADER_PRINCIPAL.to_string(),
+            severity: "warning".to_string(),
+            message: RETIRED_HEADER_MESSAGE.to_string(),
+            data: json::to_string(&data)
+                .ok()
+                .and_then(|text| busbar_kernel::audit_ring::AuditData::from_json(&text).ok())
+                .unwrap_or_default(),
+            ..Default::default()
+        },
+        at_ms,
+    );
+}
+
+/// The admin audit action of a refused request that presented only the retired header.
+pub(crate) const RETIRED_HEADER_ACTION: &str = "admin.retired_header";
+
+/// Its principal: the request was identified by no one.
+pub(crate) const RETIRED_HEADER_PRINCIPAL: &str = "anonymous";
+
+/// Refuse a decoded request that presents only the retired header, at Authenticate, before any
+/// verdict is asked for: the refusal this unit expects, answered by [`refused_answer`].
+fn refuse_retired_header(walk: &mut AdminWalk) -> Outcome {
+    let refused = Outcome::Refused(
+        busbar_contract::caps::StepName::Authenticate,
+        ReasonCode::Unauthenticated,
+    );
+    note_retired_header(walk.request.path(), walk.request.at().saturating_mul(1_000));
+    walk.expected_refusal = Some(refused);
+    refused
+}
+
+/// An admin route the kernel's router serves, asked with only the retired header: refused 401 here,
+/// never handed to the kernel's admin chain. A native request's refusal is recorded as its own unit
+/// first, as [`through_inner`] records a refusal of the middleware's.
+async fn refuse_retired_route(
+    node: &Arc<AdminNode>,
+    req: axum::http::Request<axum::body::Body>,
+) -> axum::response::Response {
+    let (mut parts, _) = req.into_parts();
+    let at_ms = parts
+        .extensions
+        .get::<Arc<busbar_kernel::inbound::request_snapshot::ChargedRequestSnapshot>>()
+        .map_or_else(busbar_kernel::store::now_ms, |snapshot| {
+            snapshot.now_s().saturating_mul(1_000)
+        });
+    note_retired_header(parts.uri.path(), at_ms);
+    let Some(carrier) = parts
+        .extensions
+        .remove::<busbar_kernel::inbound::native::AdminPhysicalRequest>()
+    else {
+        return http_response(retired_header_answer());
+    };
+    let pending = match carrier.take() {
+        Ok(pending) => pending,
+        Err(why) => {
+            tracing::warn!(
+                ?why,
+                "a native admin request's pending owner was already taken; its answer has no \
+                 output authority and will not be delivered"
+            );
+            return http_response(door_answer());
+        }
+    };
+    let ended = Outcome::Refused(
+        busbar_contract::caps::StepName::Authenticate,
+        ReasonCode::Unauthenticated,
+    );
+    let node = Arc::clone(node);
+    let recorded =
+        tokio::spawn(async move { node.record_denial(ended, pending, carrier).await }).await;
+    match recorded {
+        Ok(Some(carrier)) => {
+            let mut response = http_response(retired_header_answer());
+            response.extensions_mut().insert(carrier);
+            response
+        }
+        _ => {
+            tracing::error!("a native admin refusal was not recorded; it is not delivered");
+            http_response(unavailable_answer())
+        }
+    }
 }
 
 pub(crate) fn authentication_unavailable_answer() -> AdminAnswer {
@@ -948,6 +1102,15 @@ pub(crate) fn mount(
                     busbar_core_admin::admin_codec::verbs::resolve(req.method().as_str(), path)
                         .is_some_and(|resolved| served_here(&resolved));
                 if !claimed || !declared {
+                    if claimed
+                        && presents_retired_header_only(
+                            req.headers()
+                                .iter()
+                                .map(|(name, value)| (name.as_str(), value.as_bytes())),
+                        )
+                    {
+                        return refuse_retired_route(&node, req).await;
+                    }
                     return through_inner(&node, inner, req).await;
                 }
 

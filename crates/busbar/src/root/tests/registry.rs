@@ -422,5 +422,103 @@ fn two_planes_declaring_one_key_are_refused_at_boot() {
 #[test]
 fn a_transport_and_a_plane_may_share_a_key() {
     let rows = [plane_row(|| Arc::new(Plane("shared")))];
-    check(&rows, &|scheme| scheme == "shared").expect("a plane may share a transport's key");
+    // The transport keyed "shared" is served, and so are the transports core's own admin claims name
+    // (every check holds them); the plane's key equal to the transport's key is no duplicate.
+    let served = |scheme: &str| {
+        scheme == "shared" || core_claims().any(|core| core.claim.transport == scheme)
+    };
+    check(&rows, &served).expect("a plane may share a transport's key");
+}
+
+/// What the boot's own check reads as served (`check_or_exit`): a claim's transport word is served when the
+/// build's carrier table assigns a MIN-3 transport image the carrier that word means.
+fn served_by_the_build() -> impl Fn(&str) -> bool {
+    let carriers = crate::root::min3_framers::assigned(crate::LINKED_CARRIERS)
+        .expect("the build's carrier table admits");
+    move |word| carriers.serves_claim(word)
+}
+
+/// Whether this build ships a composition (assigns any carrier). Core alone assigns none: every claim it
+/// holds (the admin surface's own) names a transport no image of this build serves, and the boot refuses
+/// it with the coded line naming the plane and the transport.
+fn ships_carriers() -> bool {
+    !crate::LINKED_CARRIERS.is_empty()
+}
+
+/// The first claim the build serves no transport for, in the order `check` walks them.
+fn first_unserved(served: &dyn Fn(&str) -> bool) -> Option<PlaneClaim> {
+    linked_claims()
+        .into_iter()
+        .find(|claim| !served(claim.claim.transport))
+}
+
+#[test]
+fn every_linked_plane_is_one_key_and_every_claim_is_served() {
+    let served = served_by_the_build();
+    let mut keys = linked_keys();
+    let count = keys.len();
+    keys.sort_unstable();
+    keys.dedup();
+    assert_eq!(keys.len(), count, "two linked planes share a key: {keys:?}");
+    if ships_carriers() {
+        check(crate::LINKED.claims, &served).unwrap_or_else(|refusal| {
+            panic!("the shipped composition does not pass the boot's own check: {refusal}")
+        });
+        assert!(
+            first_unserved(&served).is_none(),
+            "check passed over a claim on a transport no image serves"
+        );
+    } else {
+        let unserved = first_unserved(&served).expect("core alone serves no claimed transport");
+        let refused = check(crate::LINKED.claims, &served)
+            .expect_err("core alone serves no transport: the boot refuses its claims");
+        assert!(
+            matches!(
+                refused,
+                BootRefusal::UnregisteredClaimTransport { plane, transport }
+                    if plane == unserved.plane && transport == unserved.claim.transport
+            ),
+            "{refused}"
+        );
+    }
+}
+
+#[test]
+fn the_check_answers_now_that_every_claim_names_a_served_transport() {
+    let served = served_by_the_build();
+    let claims = linked_claims();
+    let sealed = seal_claims(&claims);
+    assert!(
+        sealed.refused.is_empty(),
+        "the declared claims do not seal: {:?}",
+        sealed.refused
+    );
+    assert_eq!(sealed.order.len(), claims.len(), "every claim is ordered");
+    let answered = check(crate::LINKED.claims, &served);
+    assert_eq!(
+        answered.is_ok(),
+        ships_carriers(),
+        "the check answers exactly when the build serves every claimed transport: {answered:?}"
+    );
+}
+
+#[test]
+fn every_planes_claims_name_a_served_transport() {
+    let served = served_by_the_build();
+    let claims = linked_claims();
+    assert!(!claims.is_empty(), "the build claims bytes");
+    for claim in &claims {
+        assert_eq!(
+            served(claim.claim.transport),
+            ships_carriers(),
+            "claim of plane `{}` names transport `{}`, which this build {} serve",
+            claim.plane,
+            claim.claim.transport,
+            if ships_carriers() {
+                "does not"
+            } else {
+                "should not"
+            }
+        );
+    }
 }

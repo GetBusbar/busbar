@@ -31,37 +31,25 @@ async fn hook_register_and_replace_refuse_oversized_timeouts_without_swapping() 
         settings.is_object(),
         "the actual store settings are an object"
     );
-    let operator = crate::root::test_plugins::bind_operator();
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        serde_json::json!({
-            "providers": {},
-            "models": {},
-            "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
-            "auth": { "chain": [], "admin_auth": [operator] },
-            "store": { "module": module, "settings": settings },
-            "advanced": {  },
-        }),
-        &crate::root::boot::axis_test_grammar(),
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
+    let document = serde_json::json!({
+        "providers": {},
+        "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
+        "auth": { "chain": [], "admin_auth": [operator] },
+        "store": { "module": module, "settings": settings },
+        "advanced": {  },
+    });
+    let (mut app, prepared) = crate::distribution::rig::native_admin::prepare(
+        crate::distribution::rig::native_admin::AdminServing::new(
+            document,
+            crate::root::test_plugins::trusted_config(&directory),
+        )
+        .without_overlay()
+        .without_book(),
     )
-    .expect("the product deployment parses");
-    let config = busbar_kernel::config::resolve(&deploy, &Default::default())
-        .expect("the product deployment resolves");
-    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-    let rules = Arc::new(crate::root::door_steps::Rules::default())
-        as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let (mut app, rotate, limits) = crate::root::real_store::build_app(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        None,
-        Default::default(),
-        Default::default(),
-        (None, None),
-        None,
-        &rules,
-    )
-    .await
-    .expect("the actual product builds the swap deployment");
-    limits.stage_boot();
+    .await;
     let boot_calls = app
         .governance
         .as_ref()
@@ -75,13 +63,6 @@ async fn hook_register_and_replace_refuse_oversized_timeouts_without_swapping() 
         .boot_in_store(None)
         .await
         .expect("the actual rate history boots before rates are committed");
-    limits
-        .keep()
-        .await
-        .expect("the booted actual rates and limits commit");
-    if let Some(rotate) = rotate {
-        rotate.await;
-    }
     let hook = json::from_value(&json::json!({"kind": "gate", "module": "test-hook"})).unwrap();
 
     app.hook_registry.insert("existing".into(), hook);
@@ -94,17 +75,14 @@ async fn hook_register_and_replace_refuse_oversized_timeouts_without_swapping() 
     )
     .expect("the actual Store supports overlay transactions");
     app.overlay_path = Some(overlay.clone());
-    let (_data, admin, handle) = busbar_kernel::build_split_routers_with_limits(
-        crate::root::real_store::hydrated(Arc::new(app)).await,
-        1 << 20,
-        0,
-        false,
-    );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("admin listener");
-    let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, admin).await });
+    let served = prepared.serve(app).await;
+    let overlay = served
+        .current()
+        .overlay_path
+        .clone()
+        .expect("the served App writes through its Store overlay");
+    let handle = std::sync::Arc::clone(served.handle());
+    let (addr, server, _book) = served.into_parts();
     let client = crate::root::test_plugins::operator_client();
     let before = handle.load();
     let cfg = json::json!({"kind": "gate", "module": "test-hook", "timeout_ms": u64::MAX});
@@ -160,37 +138,22 @@ async fn reload_refuses_env_policy_injection_without_publishing() {
         "the actual store settings are an object"
     );
     let operator = crate::root::test_plugins::bind_operator();
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        serde_json::json!({
-            "providers": {},
-            "models": {},
-            "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
-            "auth": { "chain": [], "admin_auth": [operator] },
-            "store": { "module": module, "settings": settings },
-            "advanced": {  },
-        }),
-        &crate::root::boot::axis_test_grammar(),
+    let document = serde_json::json!({
+        "providers": {},
+        "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
+        "auth": { "chain": [], "admin_auth": [operator] },
+        "store": { "module": module, "settings": settings },
+        "advanced": {  },
+    });
+    let (mut app, prepared) = crate::distribution::rig::native_admin::prepare(
+        crate::distribution::rig::native_admin::AdminServing::new(
+            document,
+            crate::root::test_plugins::trusted_config(&directory),
+        )
+        .without_overlay()
+        .without_book(),
     )
-    .expect("the product deployment parses");
-    let config = busbar_kernel::config::resolve(&deploy, &Default::default())
-        .expect("the product deployment resolves");
-    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-    let rules = Arc::new(crate::root::door_steps::Rules::hearing(
-        crate::root::connector::dest_judge(&config),
-    )) as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let (mut app, rotate, limits) = crate::root::real_store::build_app(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        None,
-        Default::default(),
-        Default::default(),
-        (None, None),
-        None,
-        &rules,
-    )
-    .await
-    .expect("the actual product builds the swap deployment");
-    limits.stage_boot();
+    .await;
     let boot_calls = app
         .governance
         .as_ref()
@@ -204,20 +167,13 @@ async fn reload_refuses_env_policy_injection_without_publishing() {
         .boot_in_store(None)
         .await
         .expect("the actual rate history boots before rates are committed");
-    limits
-        .keep()
-        .await
-        .expect("the booted actual rates and limits commit");
-    if let Some(rotate) = rotate {
-        rotate.await;
-    }
     const VAR: &str = "BUSBAR_TEST_KC_ADMIN_POLICY_TTL";
     std::env::set_var(VAR, r#"90d"}, policy: {self_mint: true, max_ttl: "90d"#);
     let dir = plugins::scratch("admin-env-policy-source");
     let config_path = dir.join("config.yaml");
     let providers_path = dir.join("providers.yaml");
     std::fs::write(&providers_path, "{}\n").unwrap();
-    std::fs::write(&config_path, r#"{providers: {}, models: {}, store: {module: memory}, auth: {policy: {self_mint: false, max_ttl: "${BUSBAR_TEST_KC_ADMIN_POLICY_TTL}"}}}"#).unwrap();
+    std::fs::write(&config_path, r#"{providers: {}, store: {module: memory}, auth: {policy: {self_mint: false, max_ttl: "${BUSBAR_TEST_KC_ADMIN_POLICY_TTL}"}}}"#).unwrap();
     app.config_path = Some(config_path);
     app.providers_path = Some(providers_path);
     let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(
@@ -229,17 +185,9 @@ async fn reload_refuses_env_policy_injection_without_publishing() {
     )
     .expect("the actual Store supports overlay transactions");
     app.overlay_path = Some(overlay.clone());
-    let (_data, admin, handle) = busbar_kernel::build_split_routers_with_limits(
-        crate::root::real_store::hydrated(Arc::new(app)).await,
-        1 << 20,
-        0,
-        false,
-    );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("admin listener");
-    let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, admin).await });
+    let served = prepared.serve(app).await;
+    let handle = std::sync::Arc::clone(served.handle());
+    let (addr, server, _book) = served.into_parts();
     let client = crate::root::test_plugins::operator_client();
     let before = handle.load();
     let response = client

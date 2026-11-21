@@ -42,7 +42,7 @@
 //!    cannot hold refuses, never pins. See [`Money::of_nanos`], [`Money::micros_i64`] and
 //!    [`Money::minor_i64`]. The divisor is [`NANOS_PER_CENT`] — THE ONE SCALE, and the only one there
 //!    is.
-//! 4. **Append-only.** A card is never replaced. A price change APPENDS a [`CardEntry`], and a
+//! 4. **Append-only.** A card is never replaced. A price change APPENDS a [`PriceEntry`], and a
 //!    posting prices at whatever [`HistoryView::card_at`] resolves for its own instant, so an edit
 //!    prices what happens after it rather than what happened before it. See [`History::append`].
 //! 5. **Tier.** One multiplier per chain, in basis points, applied once over the summed pre-tier
@@ -82,8 +82,8 @@ mod view;
 /// The exact count type the one function prices — re-exported so a caller driving a
 pub use busbar_contract::count::Count;
 pub use history::{
-    price_era, Author, CardEntry, CardEntryDraft, EntryId, EntryKey, History, HistorySeq,
-    HistoryView, RawRateEra, ENTRY_ID_LEN, ENTRY_KEY_LEN,
+    price_era, Author, EntryId, EntryKey, History, HistorySeq, HistoryView, PriceEntry,
+    PriceEntryDraft, RawRateEra, ENTRY_ID_LEN, ENTRY_KEY_LEN,
 };
 pub use posting::{
     checked_apply_tier, price, price_at_card, price_fail_closed, Posting, Priced, PricedLine,
@@ -93,15 +93,14 @@ pub use project::MeteredRow;
 pub use rate::{
     compose_plane_cards, fee_lane_of, flat_card_present, measurement_lane, nano_rate,
     plane_fee_lane, representable_nano_rate, split_measurement_lane, split_plane_lane, CellPrices,
-    ClassPrice, LaneClass, LanePricing, LaneRates, PlaneFees, RateCard, TierRates,
-    CLASS_CACHE_READ, CLASS_CACHE_WRITE, CLASS_INPUT, CLASS_OUTPUT, MEASUREMENT_LANE_PREFIX,
-    PER_REQUEST, PER_SESSION,
+    ClassPrice, FeeRefused, FeeTarget, LaneClass, LanePricing, LaneRates, PlaneFees, RateCard,
+    MEASUREMENT_LANE_PREFIX, PER_REQUEST, PER_SESSION,
 };
 pub use rollup::budget_remaining;
 pub use unit_rate::UnitRate;
 pub use view::{
     nanos_of_exact, price as price_ledger, price_exact, price_in_view, whole, LedgerEntry, Money,
-    MoneyError, Tally, MONEY_SCALE, PLANE_LANE_SEP,
+    MoneyError, Tally, EXACT_SCALE, MONEY_SCALE, PLANE_LANE_SEP,
 };
 
 /// **THE ONE SCALE.** Nano-units in one minor unit: ten million.

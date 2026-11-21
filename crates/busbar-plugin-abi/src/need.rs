@@ -77,6 +77,17 @@ pub mod op {
     pub const RECORD: u32 = 8;
     /// Round 29 (auth v4 provisioning, §8.3 `serve`): one kernel directory operation (`dir::*`).
     pub const DIRECTORY: u32 = 9;
+    /// 1.6 growth: append bytes to a file destination granted to this instance (`{"$dest": n}` in its config).
+    /// Core owns the path, rotation and pruning by its own policy; the plugin never sees the path or a handle.
+    pub const APPEND: u32 = 10;
+    /// DESIGN-REFINE section 23: run the one child request this instance's configuration grants (a generic core
+    /// service). `flags` = 0, `a` = `b` = `secret` = `trust` = 0, arg0 = the payload, args 1..=3 empty: the
+    /// plugin names no plane, route, member, credential or URL, and payload bytes change none of them. Answer:
+    /// `a` = the child route's status, data0 = the answer body. DENIED: no grant on this instance, asked
+    /// outside an invocation bound to a parent unit, the parent has no principal, or the child was refused at
+    /// approval; LIMIT: payload or answer over the grant's bytes, or the spend cap; TIMEOUT; UNAVAILABLE. A
+    /// second CHILD in the same parent unit answers the first one's result; the child never runs twice.
+    pub const CHILD: u32 = 11;
 }
 /// Round 29: the DIRECTORY Need (dev's seven `directory.*` host services, busbar-contract abi/host/directory.rs at
 /// f6e2cf05d7, same numbers and caps, as one Need). NeedRec.flags = `op | kind << KIND_SHIFT | apply << APPLY_SHIFT
@@ -174,6 +185,7 @@ pub mod need_flag {
 /// under `guard::judged_class(stated, configured)` (§12.1); the plugin never learns the verdict's reason.
 pub mod egress {
     pub const DEFAULT: u32 = 0;
+    /// A dial to an entry of the core providers library (a named upstream data source, any kind).
     pub const PROVIDER: u32 = 1;
     pub const OPERATOR_INFRASTRUCTURE: u32 = 2;
     pub const OPEN_WEB: u32 = 3;
@@ -232,7 +244,13 @@ impl TrustHandle {
     pub const NONE: TrustHandle = TrustHandle(0);
 }
 
-pub mod need {
+#[doc(inline)]
+pub use self::api as need;
+
+/// The plugin-side Need API. It is reached as `need::need` (the path plugins import); it is declared under
+/// another name only so that the module does not share its parent's name.
+#[doc(hidden)]
+pub mod api {
     use core::pin::Pin;
     use core::task::{Context, Poll};
 
@@ -290,6 +308,11 @@ pub mod need {
         pub tls_done: bool,
         pub pooled: u64,
         pub alpn: Option<String>,
+    }
+    /// What `starttls_bound` answers: the far end's channel binding (RFC 5929 section 4.1
+    /// `tls-server-end-point`, the leaf certificate hashed with its signature hash).
+    pub struct Upgraded {
+        pub channel_binding: Vec<u8>,
     }
     pub struct Fetch<'a> {
         pub method: &'a str,
@@ -601,6 +624,19 @@ pub mod need {
         NeedFut::new(Req::Directory(op), directory_answer)
     }
 
+    /// What a CHILD answers (§6.1 `op::CHILD`): the child route's status and its answer body.
+    pub struct ChildAnswer {
+        pub status: u16,
+        pub body: SecureVec,
+    }
+    /// DESIGN-REFINE section 23: the one child request this instance's configuration grants, with `payload` as
+    /// its body. Core chooses the plane, route, member and credential from the grant alone, bills the caller and
+    /// runs it at most once per parent unit. NeedErr::Denied: no grant, no parent unit or principal, or refused
+    /// at approval; Limit: payload or answer over the grant, or the spend cap; Timeout; Unavailable.
+    pub fn child(payload: &[u8]) -> NeedFut<'_, ChildAnswer> {
+        NeedFut::new(Req::Child(payload), child_answer)
+    }
+
     /// Pipelining: several Needs in one step (one resume). Results come back in push order.
     #[derive(Default)]
     pub struct Batch<'a> {
@@ -700,6 +736,8 @@ pub mod need {
         Secret(SecretHandle),
         Record(Record<'a>),
         Directory(Dir<'a>),
+        /// The CHILD payload.
+        Child(&'a [u8]),
         /// `sent` = how many leading items went out (the rest stopped at a conn of another chain).
         Batch {
             items: Vec<Req<'a>>,
@@ -731,6 +769,7 @@ pub mod need {
                 Req::Secret(_) => op::SECRET,
                 Req::Record(_) => op::RECORD,
                 Req::Directory(_) => op::DIRECTORY,
+                Req::Child(_) => op::CHILD,
                 Req::Batch { .. } => 0,
             }
         }
@@ -854,7 +893,7 @@ pub mod need {
             Req::Batch { items, sent } => {
                 *sent = 0;
                 for item in items.iter() {
-                    let Wire::Need(rec, args) = wire(item, serial) else {
+                    let Ok((rec, args)) = wire(item, serial) else {
                         break;
                     };
                     if put_need(&mut mail.needs, rec, args).is_err() {
@@ -869,14 +908,14 @@ pub mod need {
                 *sent
             }
             single => match wire(single, serial) {
-                Wire::Need(rec, args) => {
+                Ok((rec, args)) => {
                     if put_need(&mut mail.needs, rec, args).is_err() {
                         mail.needs.truncate(start);
                         return Wrote::Local(NeedErr::Limit);
                     }
                     1
                 }
-                Wire::Local(err) => return Wrote::Local(err),
+                Err(err) => return Wrote::Local(err),
             },
         };
         mail.count = first.saturating_add(u32::try_from(sent).unwrap_or(u32::MAX));
@@ -1090,9 +1129,10 @@ pub mod need {
     }
 
     /// A request on the wire, or its local answer.
-    enum Wire<'x> {
-        Need(NeedRec, [Arg<'x>; 4]),
-        Local(NeedErr),
+    type Wire<'x> = Result<(NeedRec, [Arg<'x>; 4]), NeedErr>;
+
+    const fn pending<'x>(rec: NeedRec, args: [Arg<'x>; 4]) -> Wire<'x> {
+        Ok((rec, args))
     }
 
     const fn need(op: u32, flags: u32, a: u64, b: u64, secret: u32, trust: u32) -> NeedRec {
@@ -1167,12 +1207,12 @@ pub mod need {
     /// The NEED for `req` (§6.1 table), or its local answer.
     fn wire<'x>(req: &'x Req<'_>, serial: u64) -> Wire<'x> {
         if req.chain().is_some_and(|chain| chain != serial) {
-            return Wire::Local(NeedErr::Invalid);
+            return Err(NeedErr::Invalid);
         }
         match req {
             Req::Open { dest, tls, egress } => {
                 let t = tls_parts(*tls);
-                Wire::Need(
+                pending(
                     need(
                         op::OPEN,
                         t.mode | egress_bits(*egress),
@@ -1191,14 +1231,14 @@ pub mod need {
             }
             Req::StartTls { conn, tls, .. } => {
                 let mode = match tls {
-                    Tls::None => return Wire::Local(NeedErr::Invalid),
+                    Tls::None => return Err(NeedErr::Invalid),
                     Tls::Required { .. } | Tls::Inband { cert: None, .. } => {
                         need_flag::TLS_REQUIRED
                     }
                     Tls::Mutual { .. } | Tls::Inband { cert: Some(_), .. } => need_flag::TLS_MUTUAL,
                 };
                 let t = tls_parts(*tls);
-                Wire::Need(
+                pending(
                     need(op::STARTTLS, mode, *conn, 0, t.cert, t.trust),
                     [
                         Arg::Bytes(t.sni.as_bytes()),
@@ -1208,16 +1248,16 @@ pub mod need {
                     ],
                 )
             }
-            Req::Write { conn, bytes, .. } => Wire::Need(
+            Req::Write { conn, bytes, .. } => pending(
                 need(op::WRITE, 0, *conn, 0, 0, 0),
                 [Arg::Bytes(bytes), EMPTY, EMPTY, EMPTY],
             ),
             Req::Read { conn, max, .. } | Req::ReadInto { conn, max, .. } => {
-                Wire::Need(need(op::READ, 0, *conn, u64::from(*max), 0, 0), [EMPTY; 4])
+                pending(need(op::READ, 0, *conn, u64::from(*max), 0, 0), [EMPTY; 4])
             }
             Req::Close { conn, reusable, .. } => {
                 let flags = if *reusable { need_flag::REUSABLE } else { 0 };
-                Wire::Need(need(op::CLOSE, flags, *conn, 0, 0, 0), [EMPTY; 4])
+                pending(need(op::CLOSE, flags, *conn, 0, 0, 0), [EMPTY; 4])
             }
             Req::Fetch(fetch, status_only) => {
                 let mode = if fetch.cert.is_some() {
@@ -1230,7 +1270,7 @@ pub mod need {
                 } else {
                     0
                 };
-                Wire::Need(
+                pending(
                     need(
                         op::FETCH,
                         mode | egress_bits(fetch.egress) | status,
@@ -1247,37 +1287,41 @@ pub mod need {
                     ],
                 )
             }
-            Req::Secret(handle) => Wire::Need(need(op::SECRET, 0, 0, 0, handle.0, 0), [EMPTY; 4]),
+            Req::Secret(handle) => pending(need(op::SECRET, 0, 0, 0, handle.0, 0), [EMPTY; 4]),
             Req::Record(record) => record_wire(*record),
             Req::Directory(op) => directory_wire(*op),
-            Req::Batch { .. } => Wire::Local(NeedErr::Invalid),
+            Req::Child(payload) => pending(
+                need(op::CHILD, 0, 0, 0, 0, 0),
+                [Arg::Bytes(payload), EMPTY, EMPTY, EMPTY],
+            ),
+            Req::Batch { .. } => Err(NeedErr::Invalid),
         }
     }
 
     fn record_wire(record: Record<'_>) -> Wire<'_> {
         let rec = |flags: u32, a: u64, b: u64| need(op::RECORD, flags, a, b, 0, 0);
         match record {
-            Record::Get { key } => Wire::Need(
+            Record::Get { key } => pending(
                 rec(need_flag::REC_GET, 0, 0),
                 [Arg::Bytes(key), EMPTY, EMPTY, EMPTY],
             ),
-            Record::Put { key, value, ttl_s } => Wire::Need(
+            Record::Put { key, value, ttl_s } => pending(
                 rec(need_flag::REC_PUT, ttl_s, 0),
                 [Arg::Bytes(key), Arg::Bytes(value), EMPTY, EMPTY],
             ),
-            Record::Claim { key, value, ttl_s } => Wire::Need(
+            Record::Claim { key, value, ttl_s } => pending(
                 rec(need_flag::REC_CLAIM, ttl_s, 0),
                 [Arg::Bytes(key), Arg::Bytes(value), EMPTY, EMPTY],
             ),
-            Record::Del { key } => Wire::Need(
+            Record::Del { key } => pending(
                 rec(need_flag::REC_DEL, 0, 0),
                 [Arg::Bytes(key), EMPTY, EMPTY, EMPTY],
             ),
-            Record::List { prefix, limit } => Wire::Need(
+            Record::List { prefix, limit } => pending(
                 rec(need_flag::REC_LIST, 0, u64::from(limit)),
                 [Arg::Bytes(prefix), EMPTY, EMPTY, EMPTY],
             ),
-            Record::Commit(c) => Wire::Need(
+            Record::Commit(c) => pending(
                 rec(need_flag::REC_COMMIT, 0, 0),
                 [Arg::Commit(c), EMPTY, EMPTY, EMPTY],
             ),
@@ -1296,11 +1340,11 @@ pub mod need {
             )
         };
         match op {
-            Dir::Get { kind, id } => Wire::Need(
+            Dir::Get { kind, id } => pending(
                 rec(dir::GET, kind, 0, 0),
                 [Arg::Bytes(id.as_bytes()), EMPTY, EMPTY, EMPTY],
             ),
-            Dir::Lookup { kind, index, value } => Wire::Need(
+            Dir::Lookup { kind, index, value } => pending(
                 rec(dir::LOOKUP, kind, 0, 0),
                 [
                     Arg::Bytes(index.as_bytes()),
@@ -1314,7 +1358,7 @@ pub mod need {
                 scope,
                 after,
                 limit,
-            } => Wire::Need(
+            } => pending(
                 rec(dir::SCAN, kind, 0, u64::from(limit)),
                 [
                     Arg::Bytes(scope.as_bytes()),
@@ -1323,7 +1367,7 @@ pub mod need {
                     EMPTY,
                 ],
             ),
-            Dir::Count { kind, scope } => Wire::Need(
+            Dir::Count { kind, scope } => pending(
                 rec(dir::COUNT, kind, 0, 0),
                 [Arg::Bytes(scope.as_bytes()), EMPTY, EMPTY, EMPTY],
             ),
@@ -1335,7 +1379,7 @@ pub mod need {
                 indexes,
             } => {
                 let pulled = if pull { dir::PULL } else { 0 };
-                Wire::Need(
+                pending(
                     rec(dir::CREATE, kind, (state << dir::STATE_SHIFT) | pulled, 0),
                     [EMPTY, Arg::Bytes(document), Arg::Pairs(indexes), EMPTY],
                 )
@@ -1351,7 +1395,7 @@ pub mod need {
                 add,
                 remove,
                 replace,
-            } => Wire::Need(
+            } => pending(
                 rec(
                     dir::APPLY,
                     kind,
@@ -1373,7 +1417,7 @@ pub mod need {
                 kind,
                 id,
                 expected_version,
-            } => Wire::Need(
+            } => pending(
                 rec(dir::DELETE, kind, 0, expected_version),
                 [Arg::Bytes(id.as_bytes()), EMPTY, EMPTY, EMPTY],
             ),
@@ -1500,6 +1544,17 @@ pub mod need {
 
     fn unit(req: &mut Req<'_>, results: &mut Results<'_>) -> Result<(), NeedErr> {
         results.next(req.op()).map(drop)
+    }
+
+    #[cfg(test)]
+    fn upgraded(req: &mut Req<'_>, results: &mut Results<'_>) -> Result<Upgraded, NeedErr> {
+        let res = results.next(req.op())?;
+        if !matches!(res.data1.len(), 32 | 48 | 64) {
+            bad()
+        }
+        Ok(Upgraded {
+            channel_binding: res.data1.to_vec(),
+        })
     }
 
     fn opened(req: &mut Req<'_>, results: &mut Results<'_>) -> Result<Opened, NeedErr> {
@@ -1649,6 +1704,20 @@ pub mod need {
         Ok(out)
     }
 
+    fn child_answer(req: &mut Req<'_>, results: &mut Results<'_>) -> Result<ChildAnswer, NeedErr> {
+        let res = results.next(req.op())?;
+        let Ok(status) = u16::try_from(res.a) else {
+            bad()
+        };
+        if !res.data1.is_empty() {
+            bad()
+        }
+        Ok(ChildAnswer {
+            status,
+            body: SecureVec::from(res.data0),
+        })
+    }
+
     fn batch_item(req: &mut Req<'_>, results: &mut Results<'_>) -> Result<Done, NeedErr> {
         match req {
             Req::Write { .. } => results.next(op::WRITE).map(|_| Done::Unit),
@@ -1714,7 +1783,7 @@ pub mod need {
         }
 
         fn written(req: &Req<'_>) -> (NeedRec, Vec<Vec<u8>>) {
-            let Wire::Need(rec, args) = wire(req, 9) else {
+            let Ok((rec, args)) = wire(req, 9) else {
                 panic!("local")
             };
             let mut w = Reply::new();
@@ -1795,7 +1864,7 @@ pub mod need {
                 tls: Tls::None,
                 egress: 2,
             };
-            let Wire::Need(rec, args) = wire(&request, 9) else {
+            let Ok((rec, args)) = wire(&request, 9) else {
                 panic!("wire")
             };
             let mut out = Reply::new();
@@ -1984,13 +2053,13 @@ pub mod need {
                 chain: 8,
                 bytes: b"x",
             };
-            assert!(matches!(wire(&foreign, 9), Wire::Local(NeedErr::Invalid)));
+            assert!(matches!(wire(&foreign, 9), Err(NeedErr::Invalid)));
             let plain = Req::StartTls {
                 conn: 1,
                 chain: 9,
                 tls: Tls::None,
             };
-            assert!(matches!(wire(&plain, 9), Wire::Local(NeedErr::Invalid)));
+            assert!(matches!(wire(&plain, 9), Err(NeedErr::Invalid)));
         }
 
         fn result(w: &mut Reply, op: u32, status: u32, a: u64, b: u64, d0: &[u8], d1: &[u8]) {
@@ -2005,6 +2074,33 @@ pub mod need {
             let mut tail = d0.to_vec();
             tail.extend_from_slice(d1);
             assert!(w.put_pod_tail(tag::NEED_RES, &head, &tail).is_ok());
+        }
+
+        /// STARTTLS data1 is the far end's channel binding; `starttls_bound` reads it as written.
+        #[test]
+        fn a_starttls_answer_carries_the_channel_binding() {
+            let binding = [7_u8; 48];
+            let mut w = Reply::new();
+            result(&mut w, op::STARTTLS, 0, 0, 0, b"h2", &binding);
+            result(&mut w, op::STARTTLS, need_status::TLS, 0, 0, b"", b"");
+            let bytes = w.as_bytes();
+            let mut req = Req::StartTls {
+                conn: 3,
+                chain: 9,
+                tls: Tls::Required {
+                    sni: "db.test",
+                    alpn: &[],
+                    trust: TrustHandle(0),
+                },
+            };
+            let Ok(up) = upgraded(&mut req, &mut Results::at(bytes, 0, 9)) else {
+                panic!("upgraded")
+            };
+            assert_eq!(up.channel_binding, binding);
+            assert!(matches!(
+                upgraded(&mut req, &mut Results::at(bytes, 1, 9)),
+                Err(NeedErr::Tls)
+            ));
         }
 
         /// The §6.1 table, answer side, and a batch's per-item answers.
@@ -2064,6 +2160,47 @@ pub mod need {
             assert!(matches!(answers[0], Ok(Done::Unit)));
             assert!(matches!(answers[1], Err(NeedErr::Invalid)));
             assert!(matches!(answers[2], Err(NeedErr::Skipped)));
+        }
+
+        /// DESIGN-REFINE section 23: CHILD carries the payload alone (every other field 0, args 1..=3 empty) and
+        /// answers the child route's status and body, or the step's status as its error.
+        #[test]
+        fn need_child_goes_on_the_wire_alone_and_answers_status_and_body() {
+            let (rec, args) = written(&Req::Child(b"classify"));
+            assert_eq!(
+                (rec.op, rec.flags, rec.a, rec.b, rec.secret, rec.trust),
+                (op::CHILD, 0, 0, 0, 0, 0)
+            );
+            assert_eq!(args, [b"classify".to_vec(), vec![], vec![], vec![]]);
+
+            let mut w = Reply::new();
+            result(&mut w, op::CHILD, 0, 200, 0, b"{\"label\":\"easy\"}", b"");
+            result(&mut w, op::CHILD, need_status::LIMIT, 0, 0, b"", b"");
+            result(&mut w, op::CHILD, need_status::DENIED, 0, 0, b"", b"");
+            let bytes = w.as_bytes();
+            let mut req = Req::Child(b"classify");
+            let Ok(answer) = child_answer(&mut req, &mut Results::at(bytes, 0, 9)) else {
+                panic!("child answer")
+            };
+            assert_eq!(answer.status, 200);
+            assert_eq!(answer.body.as_slice(), b"{\"label\":\"easy\"}");
+            assert!(matches!(
+                child_answer(&mut req, &mut Results::at(bytes, 1, 9)),
+                Err(NeedErr::Limit)
+            ));
+            assert!(matches!(
+                child_answer(&mut req, &mut Results::at(bytes, 2, 9)),
+                Err(NeedErr::Denied)
+            ));
+
+            let mut w = Reply::new();
+            result(&mut w, op::CHILD, 0, 1 << 16, 0, b"", b"");
+            let over = w.as_bytes().to_vec();
+            let status_past_u16 = std::panic::catch_unwind(move || {
+                let mut req = Req::Child(b"classify");
+                let _ = child_answer(&mut req, &mut Results::at(&over, 0, 9));
+            });
+            assert!(status_past_u16.is_err(), "a status past u16 is BadRecords");
         }
 
         #[test]

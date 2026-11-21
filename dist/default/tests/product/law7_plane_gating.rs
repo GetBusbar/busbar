@@ -43,8 +43,8 @@ static PROBE: PlaneDecl = PlaneDecl {
         subject_noun: "probe",
         admin_noun: "probe",
         audit_kind: "law7probe",
-        card_signing_domain: None,
-        card_kid_prefix: None,
+        signing_domain: None,
+        signing_kid_prefix: None,
         owned_config_sections: &[],
         billable_classes: &[],
         class_parents: &[],
@@ -87,7 +87,6 @@ static PROBE: PlaneDecl = PlaneDecl {
     viewer: None,
     retain_verify_gates: None,
     default_section: None,
-    resolve_provider: None,
     door: None,
 };
 
@@ -122,7 +121,7 @@ async fn boot_hooks_run(sections: &[&'static str]) -> (usize, usize) {
     );
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         serde_json::json!({
-            "providers": {}, "models": {},
+            "providers": {},
             "auth": {"chain": []},
             "store": {"module": module, "settings": settings},
             "advanced": {}
@@ -292,7 +291,7 @@ async fn only_a_configured_plane_builds_its_slot() {
         );
         let deploy = busbar_kernel::config::deploy_from_deserializer(
             serde_json::json!({
-                "providers": {}, "models": {},
+                "providers": {},
                 "auth": {"chain": []},
                 "store": {"module": module, "settings": settings},
                 "advanced": {}

@@ -12,9 +12,17 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use serde_json::{Value, json};
+use busbar_contract::json::{json, JsonContainerTrait as _, JsonValueTrait as _, Value};
 
 use crate::common;
+
+/// The cross-dialect translation matrix (DESIGN-REFINE §24.3): the far ends, the runner and the six
+/// checks every plane's table is held to (`tests/e2e_xdialect.rs`).
+pub mod xdialect;
+
+/// The MCP plane's cross-revision table (card XD-6-RUN): four caller revisions by five upstream
+/// forms by five operations, and the refused rows (`tests/e2e_xdialect.rs`, `e2e_xdialect_mcp`).
+pub mod xdialect_mcp;
 
 /// The operator's token on every node these tests boot.
 pub const ADMIN_TOKEN: &str = "e2e-listener-admin";
@@ -144,7 +152,7 @@ impl Reply {
     }
 
     pub fn json(&self) -> Value {
-        serde_json::from_slice(&self.body)
+        busbar_contract::json::parse_value(&self.body)
             .unwrap_or_else(|_| panic!("the answer is JSON: {} {}", self.status, self.text()))
     }
 
@@ -292,10 +300,20 @@ pub struct Deployment {
     providers: Vec<(String, String, String)>,
     /// Providers that take no credential (`api_key: none`), by name.
     keyless: Vec<String>,
+    /// Providers reached only by a non-llm plane (decisions): `error_map` is the llm plane's key,
+    /// and no reached image owns it for these, so it is not written.
+    non_llm: Vec<String>,
     identities: String,
     sections: String,
     env: Vec<(String, String)>,
     staged: bool,
+    /// The data chain's members as flow YAML (`[keys]` unless a test names another).
+    chain: String,
+    /// The admin chain's members as flow YAML (`[admin-tokens]` unless a test names another).
+    admin_auth: String,
+    /// The `public_url` written instead of the loopback `http://` default (an `https` origin a
+    /// plane publishes callbacks under, while the listener itself stays plaintext loopback).
+    public_url_override: Option<String>,
 }
 
 impl Deployment {
@@ -316,16 +334,28 @@ impl Deployment {
             admin: common::boot::free_port(),
             providers: Vec::new(),
             keyless: Vec::new(),
+            non_llm: Vec::new(),
             identities: String::new(),
             sections: String::new(),
             env: Vec::new(),
             staged: false,
+            chain: "[keys]".to_owned(),
+            admin_auth: "[admin-tokens]".to_owned(),
+            public_url_override: None,
         }
     }
 
     /// The address callers reach the data listener at, as the deployment publishes it.
     pub fn public_url(&self) -> String {
-        format!("http://127.0.0.1:{}", self.data)
+        self.public_url_override
+            .clone()
+            .unwrap_or_else(|| format!("http://127.0.0.1:{}", self.data))
+    }
+
+    /// Publish this `public_url` (a bare origin) instead of the loopback `http://` default.
+    pub fn public_url_override(mut self, url: &str) -> Deployment {
+        self.public_url_override = Some(url.to_owned());
+        self
     }
 
     /// A provider of this protocol at this base URL, keyed by the `MOCK_KEY` secret.
@@ -333,6 +363,20 @@ impl Deployment {
         self.providers
             .push((name.to_owned(), protocol.to_owned(), base_url.to_owned()));
         self
+    }
+
+    /// A provider of this protocol at this base URL that only the decisions plane reaches: the
+    /// catalog entry carries no llm-plane `error_map`.
+    pub fn decisions_provider(self, name: &str, protocol: &str, base_url: &str) -> Deployment {
+        self.non_llm_provider(name, protocol, base_url)
+    }
+
+    /// A provider of this protocol at this base URL that only a plane other than llm reaches (its
+    /// members are that plane's own): the catalog entry carries no llm-plane `error_map`, which no
+    /// image reaching it owns.
+    pub fn non_llm_provider(mut self, name: &str, protocol: &str, base_url: &str) -> Deployment {
+        self.non_llm.push(name.to_owned());
+        self.provider(name, protocol, base_url)
     }
 
     /// A provider of this protocol at this base URL that takes no credential (`api_key: none`):
@@ -347,6 +391,18 @@ impl Deployment {
     pub fn identity(mut self, name: &str, definition: &str) -> Deployment {
         self.identities
             .push_str(&format!("  {name}: {definition}\n"));
+        self
+    }
+
+    /// The data chain's members, as flow YAML (`[anonymous]`, `[keys, anonymous]`, ...).
+    pub fn chain(mut self, members: &str) -> Deployment {
+        self.chain = members.to_owned();
+        self
+    }
+
+    /// The admin chain's members, as flow YAML (`[admin-tokens, keys]`, ...).
+    pub fn admin_auth(mut self, members: &str) -> Deployment {
+        self.admin_auth = members.to_owned();
         self
     }
 
@@ -371,7 +427,19 @@ impl Deployment {
     /// The image `variable` names, dropped in as a signed archive under the fixture publisher.
     /// With the variable unset the distribution is taken to link the image: a node that neither
     /// links it nor is given it refuses to boot, and the test fails there.
-    pub fn plugin(mut self, kind: &str, variable: &str) -> Deployment {
+    pub fn staged_image(self, kind: &str, variable: &str) -> Deployment {
+        self.staged_under(kind, variable, false)
+    }
+
+    /// The image `variable` names, dropped in as the release's own: published by Busbar under a
+    /// real release seal rooted at the key this harness node takes as its first-party release
+    /// key (a bare manifest signature is refused for a first-party artifact). What only a
+    /// first-party image is granted (the host recorder of `/metrics`) is then granted to it.
+    pub fn staged_release_image(self, kind: &str, variable: &str) -> Deployment {
+        self.staged_under(kind, variable, true)
+    }
+
+    fn staged_under(mut self, kind: &str, variable: &str, release: bool) -> Deployment {
         let Some(path) = std::env::var_os(variable) else {
             return self;
         };
@@ -383,15 +451,23 @@ impl Deployment {
         );
         let plugins = self.dir.join("plugins");
         std::fs::create_dir_all(&plugins).expect("the plugins directory");
-        let manifest =
-            common::plugins::native_manifest(kind, &library, common::plugins::FIXTURE_PUBLISHER);
+        let publisher = if release {
+            busbar_plugin_loader::sign::FIRST_PARTY_PUBLISHER
+        } else {
+            common::plugins::FIXTURE_PUBLISHER
+        };
+        let manifest = common::plugins::native_manifest(kind, &library, publisher);
         let name = manifest.name.clone();
         let image = std::fs::read(&library).expect("the image reads");
-        let archive = common::plugins::signed(
-            &common::credentials::harness_release_key(),
-            manifest,
-            &image,
-        );
+        let key = common::credentials::harness_release_key();
+        let archive = if release {
+            common::plugins::package(
+                &busbar_plugin_loader::sign::seal_test_artifact(&key, manifest, &image),
+                &image,
+            )
+        } else {
+            common::plugins::signed(&key, manifest, &image)
+        };
         std::fs::write(plugins.join(format!("{name}.tar.gz")), archive)
             .expect("stage the signed archive");
         self.staged = true;
@@ -404,15 +480,30 @@ impl Deployment {
         let mut catalog = String::new();
         let mut keyed = String::new();
         for (name, protocol, base_url) in &self.providers {
-            // `error_map` is required on a resolved entry (the llm plane's D_PROVIDER_SCHEMA); the
-            // shipped catalog supplies it for its own providers, a written entry states it.
+            // `error_map` is required on a resolved llm-plane entry (the llm plane's
+            // D_PROVIDER_SCHEMA); the shipped catalog supplies it for its own providers, a written
+            // entry states it. A provider only a non-llm plane reaches has no image owning it.
+            let error_map = if self.non_llm.contains(name) {
+                ""
+            } else {
+                "  error_map: {}\n"
+            };
             catalog.push_str(&format!(
-                "{name}:\n  protocol: {protocol}\n  base_url: \"{base_url}\"\n  error_map: {{}}\n"
+                "{name}:\n  protocol: {protocol}\n  base_url: \"{base_url}\"\n{error_map}"
             ));
             if self.keyless.contains(name) {
                 keyed.push_str(&format!("  {name}:\n    api_key: none\n"));
             } else {
-                keyed.push_str(&format!("  {name}:\n    api_key: {{ env: MOCK_KEY }}\n"));
+                // The decisions plane declares no default egress style: a keyed provider it alone
+                // reaches states one.
+                let auth = if self.non_llm.contains(name) {
+                    "    auth: bearer\n"
+                } else {
+                    ""
+                };
+                keyed.push_str(&format!(
+                    "  {name}:\n    api_key: {{ env: MOCK_KEY }}\n{auth}"
+                ));
             }
         }
         if catalog.is_empty() {
@@ -443,7 +534,7 @@ listen_insecure_transport: {{ accept: [plaintext], reason: "loopback test node" 
 admin_listen_insecure_transport: {{ accept: [plaintext], reason: "loopback test node" }}
 admin_require_mtls: false
 store: {{module: memory}}
-public_url: "http://127.0.0.1:{data}"
+public_url: "{public_url}"
 limits:
   request_body_max_bytes: {BODY_CAP}
 {plugins}identity-providers:
@@ -451,15 +542,18 @@ limits:
     module: admin-tokens
     settings: {{ sha256: "{ADMIN_TOKEN_SHA256}" }}
 {identities}auth:
-  chain: [keys]
+  chain: {chain}
   signing_key: {{ file: "{signing}" }}
-  admin_auth: [admin-tokens]
+  admin_auth: {admin_auth}
 {providers}{sections}"#,
                 data = self.data,
                 admin = self.admin,
+                public_url = self.public_url(),
                 identities = self.identities,
                 signing = signing.display(),
                 sections = self.sections,
+                chain = self.chain,
+                admin_auth = self.admin_auth,
             ),
         )
         .expect("write config.yaml");
@@ -594,7 +688,9 @@ impl Node {
         reply.json()["items"]
             .as_array()
             .unwrap_or_else(|| panic!("a records page has items: {}", reply.text()))
-            .clone()
+            .iter()
+            .cloned()
+            .collect()
     }
 
     /// The key's records once it has at least `count` of them: a unit's record is sealed after
@@ -652,17 +748,30 @@ pub fn delivery(record: &Value) -> (String, Option<String>, u64) {
 /// `test-model`, the pool `e2e` over it, and (with `gate`) one gate hook on every pool whose
 /// decisions the far end at `gate` makes.
 pub fn llm(tag: &str, upstream: &Scripted, gate: Option<&Scripted>) -> Deployment {
-    let deployment = Deployment::new(tag)
-        .provider("mock", "openai", &upstream.url(""))
-        .section("models:\n  test-model:\n    provider: mock\n");
+    llm_with(tag, upstream, gate, "")
+}
+
+/// [`llm`] with `block` (more keys of the llm plane's `pools:` block, indented two spaces) written
+/// inside that one block.
+pub fn llm_with(
+    tag: &str,
+    upstream: &Scripted,
+    gate: Option<&Scripted>,
+    block: &str,
+) -> Deployment {
+    let deployment = Deployment::new(tag).provider("mock", "openai", &upstream.url(""));
+    let models = "pools:\n  models:\n    test-model:\n      provider: mock\n";
     match gate {
-        None => deployment.section("pools:\n  e2e:\n    members:\n      - { model: test-model }\n"),
+        None => deployment.section(&format!(
+            "{models}  e2e:\n    members:\n      - {{ model: test-model }}\n{block}"
+        )),
         Some(gate) => deployment
-            .plugin("hook", WEBREQUEST_HOOK_IMAGE)
+            .staged_image("hook", WEBREQUEST_HOOK_IMAGE)
             .section(&gate_hook(gate))
-            .section(
-                "pools:\n  hooks: [gate]\n  e2e:\n    members:\n      - { model: test-model }\n",
-            ),
+            .section(&format!(
+                "{models}  hooks: [gate]\n  e2e:\n    members:\n      - {{ model: test-model }}\n\
+                 {block}"
+            )),
     }
 }
 
@@ -671,7 +780,8 @@ pub fn llm(tag: &str, upstream: &Scripted, gate: Option<&Scripted>) -> Deploymen
 pub fn gate_hook(target: &Scripted) -> String {
     format!(
         "hooks:\n  gate:\n    module: webrequest\n    kind: gate\n    prompt: ro\n    \
-         timeout_ms: 2000\n    on_error: reject\n    settings: {{ url: \"{}\" }}\n",
+         timeout_ms: 2000\n    on_error: reject\n    settings: {{ url: \"{}\" }}\n    \
+         insecure_transport: {{ accept: plaintext, reason: \"loopback test gate\" }}\n",
         target.url("/decide")
     )
 }
@@ -686,21 +796,322 @@ pub fn reject(status: u16, message: &str) -> Value {
     json!({ "reject": { "status": status, "message": message } })
 }
 
-/// The streaming plane over one OpenAI Realtime provider at `base_url`, with the model
-/// `test-model` its sessions dial.
+/// The streaming plane's one OpenAI Realtime provider `rt` at `base_url`, which only that plane
+/// reaches: the model `test-model` its sessions dial is the plane's own member, written in its
+/// section by [`realtime_section`].
 pub fn realtime(deployment: Deployment, base_url: &str) -> Deployment {
-    deployment
-        .provider("rt", "openai", base_url)
-        .section("models:\n  test-model:\n    provider: rt\n")
+    deployment.non_llm_provider("rt", "openai", base_url)
 }
 
-/// The streaming plane's section the realtime tests share; `extra` is appended inside it. A 1.6
-/// plane section is keyed by the admitted plane instance's name (`streaming`), not by the 1.5
-/// `streams:` key the plane's own bag still reads (the config recognizer, WP1-GAP-plane-sections).
+/// The streaming plane's section the realtime tests share; `extra` is appended inside it. A plane
+/// section is written under the plane's root term (`streams`, its D_ROOT_TERM; the config
+/// recognizer keys a section by the term the plane states). The section holds no member: a node
+/// written with it has a streaming plane whose sessions reach no model (see [`realtime_section`]).
 /// No `media:`: the browser media listener is core route config in 1.6 (`routes.<id>.media`); in
 /// the plane section it is the 1.5 shape the plane converts on open, which a 1.6 document refuses.
 pub fn streams_section(extra: &str) -> String {
+    format!("streams:\n  session:\n    model: test-model\n  context_window_tokens: 16384\n{extra}")
+}
+
+/// [`streams_section`] with the plane's one member, `test-model` on the provider `rt` of
+/// [`realtime`]: a plane's members are the entries at its declared member path (plane-streaming
+/// states `/models/*`), read by core with its member grammar and served on that plane alone
+/// (ROOT-TERM-CUT G4), so a session dials only a model its own section names.
+pub fn realtime_section(extra: &str) -> String {
     format!(
-        "streaming:\n  session:\n    model: test-model\n  context_window_tokens: 16384\n{extra}"
+        "streams:\n  models:\n    test-model:\n      provider: rt\n  session:\n    model: \
+         test-model\n  context_window_tokens: 16384\n{extra}"
     )
+}
+
+// ---------------------------------------------------------------------------------------------
+// The callers the cross-dialect runner lends from the single-pair tests: the WebSocket caller of
+// `e2e_realtime_session.rs`, the gRPC caller of `e2e_a2a_grpc_trailers.rs` and the SigV4 signer
+// of `sigv4_both_ways.rs`, each taking what those tests fix as arguments.
+// ---------------------------------------------------------------------------------------------
+
+/// A caller's WebSocket session on the data listener.
+pub type WsSession = tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>;
+
+/// Open a WebSocket on the node's data listener at `target` with these headers. `Err(status)` is
+/// the HTTP answer given instead of a 101; `Err(0)` an upgrade answered by neither within [`WAIT`].
+pub async fn ws_open(
+    port: u16,
+    target: &str,
+    headers: &[(String, String)],
+) -> Result<WsSession, u16> {
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
+    use tokio_tungstenite::tungstenite::http::{HeaderName, HeaderValue};
+    let Ok(tcp) = tokio::net::TcpStream::connect(("127.0.0.1", port)).await else {
+        return Err(0);
+    };
+    let Ok(mut request) = format!("ws://127.0.0.1:{port}{target}").into_client_request() else {
+        return Err(0);
+    };
+    for (name, value) in headers {
+        if let (Ok(name), Ok(value)) = (
+            HeaderName::from_bytes(name.as_bytes()),
+            HeaderValue::from_str(value),
+        ) {
+            request.headers_mut().insert(name, value);
+        }
+    }
+    match tokio::time::timeout(WAIT, tokio_tungstenite::client_async(request, tcp)).await {
+        Ok(Ok((session, _))) => Ok(session),
+        Ok(Err(tokio_tungstenite::tungstenite::Error::Http(answer))) => {
+            Err(answer.status().as_u16())
+        }
+        Ok(Err(_)) | Err(_) => Err(0),
+    }
+}
+
+/// What a gRPC call came back as.
+#[derive(Debug, Clone, Default)]
+pub struct GrpcAnswer {
+    pub http_status: u16,
+    pub content_type: Option<String>,
+    /// `grpc-status` from the head (a trailers-only answer) or the closing trailers.
+    pub grpc_status: Option<String>,
+    /// The answer's DATA bytes, length-prefixed messages as sent.
+    pub body: Vec<u8>,
+    /// Whether the answer closed in trailers (or was trailers-only).
+    pub trailers: bool,
+}
+
+/// One gRPC call on the data listener: `path` (`/<service>/<method>`), these headers, then each
+/// of `messages` (already length-prefixed) as DATA, the request ending with its last frame.
+pub async fn grpc_call(
+    port: u16,
+    path: &str,
+    headers: &[(String, String)],
+    messages: &[Vec<u8>],
+) -> Result<GrpcAnswer, String> {
+    let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .map_err(|error| format!("connect: {error}"))?;
+    let (client, connection) = h2::client::handshake(tcp)
+        .await
+        .map_err(|error| format!("the HTTP/2 handshake: {error}"))?;
+    tokio::spawn(async move {
+        let _ = connection.await;
+    });
+    let mut client = client.ready().await.map_err(|error| error.to_string())?;
+    let mut request = http::Request::builder()
+        .method("POST")
+        .uri(format!("http://127.0.0.1:{port}{path}"))
+        .header("content-type", "application/grpc")
+        .header("te", "trailers");
+    for (name, value) in headers {
+        request = request.header(name.as_str(), value.as_str());
+    }
+    let request = request
+        .body(())
+        .map_err(|error| format!("the request head: {error}"))?;
+    let (response, mut stream) = client
+        .send_request(request, messages.is_empty())
+        .map_err(|error| format!("open the call: {error}"))?;
+    for (at, message) in messages.iter().enumerate() {
+        stream
+            .send_data(
+                bytes::Bytes::from(message.clone()),
+                at + 1 == messages.len(),
+            )
+            .map_err(|error| format!("send message {at}: {error}"))?;
+    }
+    let response = tokio::time::timeout(WAIT, response)
+        .await
+        .map_err(|_| format!("no answer within {WAIT:?}"))?
+        .map_err(|error| format!("the connection was cut before an answer: {error}"))?;
+    let header = |map: &http::HeaderMap, name: &str| {
+        map.get(name)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned)
+    };
+    let mut answer = GrpcAnswer {
+        http_status: response.status().as_u16(),
+        content_type: header(response.headers(), "content-type"),
+        grpc_status: header(response.headers(), "grpc-status"),
+        body: Vec::new(),
+        trailers: false,
+    };
+    answer.trailers = answer.grpc_status.is_some();
+    let mut body = response.into_body();
+    while let Some(data) = tokio::time::timeout(WAIT, body.data())
+        .await
+        .map_err(|_| format!("the answer's body stopped within {WAIT:?}"))?
+    {
+        let data = data.map_err(|error| format!("the answer's body was cut: {error}"))?;
+        answer.body.extend_from_slice(&data);
+        body.flow_control()
+            .release_capacity(data.len())
+            .map_err(|error| format!("release the answer's window: {error}"))?;
+    }
+    let trailers = tokio::time::timeout(WAIT, body.trailers())
+        .await
+        .map_err(|_| format!("the answer's trailers stopped within {WAIT:?}"))?
+        .map_err(|error| format!("the answer's trailers were cut: {error}"))?;
+    if let Some(trailers) = trailers {
+        answer.trailers = true;
+        if let Some(status) = header(&trailers, "grpc-status") {
+            answer.grpc_status = Some(status);
+        }
+    }
+    Ok(answer)
+}
+
+/// Who signs a SigV4 request, and for which region and service.
+#[derive(Debug, Clone)]
+pub struct SigV4 {
+    pub akid: String,
+    pub secret: String,
+    pub region: String,
+    pub service: String,
+}
+
+/// The headers of a SigV4-signed request (AWS Signature Version 4; `x-amz-content-sha256` signed):
+/// `authorization`, `x-amz-date` and `x-amz-content-sha256`, for `method host path?query body`
+/// signed at `epoch` seconds.
+pub fn sigv4_headers(
+    signer: &SigV4,
+    method: &str,
+    host: &str,
+    path: &str,
+    query: &str,
+    body: &[u8],
+    epoch: u64,
+) -> Vec<(String, String)> {
+    let SigV4 {
+        akid,
+        secret,
+        region,
+        service,
+    } = signer;
+    let (amzdate, datestamp) = amz_time(epoch);
+    let payload_hash = hex::encode(busbar_contract::crypto::sha256(body));
+    let signed_headers = "host;x-amz-content-sha256;x-amz-date";
+    let mut pairs: Vec<(String, String)> = query
+        .split('&')
+        .filter(|pair| !pair.is_empty())
+        .map(|pair| {
+            let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+            (aws_encode(name, false), aws_encode(value, false))
+        })
+        .collect();
+    pairs.sort();
+    let canonical_query = pairs
+        .iter()
+        .map(|(name, value)| format!("{name}={value}"))
+        .collect::<Vec<_>>()
+        .join("&");
+    let canonical_request = format!(
+        "{method}\n{}\n{canonical_query}\nhost:{host}\nx-amz-content-sha256:{payload_hash}\n\
+         x-amz-date:{amzdate}\n\n{signed_headers}\n{payload_hash}",
+        aws_encode(path, true)
+    );
+    let scope = format!("{datestamp}/{region}/{service}/aws4_request");
+    let string_to_sign = format!(
+        "AWS4-HMAC-SHA256\n{amzdate}\n{scope}\n{}",
+        hex::encode(busbar_contract::crypto::sha256(
+            canonical_request.as_bytes()
+        ))
+    );
+    let hmac = |key: &[u8], msg: &[u8]| {
+        busbar_contract::crypto::hmac_sha256(key, msg)
+            .expect("HMAC-SHA256")
+            .to_vec()
+    };
+    let k_date = hmac(format!("AWS4{secret}").as_bytes(), datestamp.as_bytes());
+    let k_region = hmac(&k_date, region.as_bytes());
+    let k_service = hmac(&k_region, service.as_bytes());
+    let k_signing = hmac(&k_service, b"aws4_request");
+    let signature = hex::encode(hmac(&k_signing, string_to_sign.as_bytes()));
+    vec![
+        (
+            "authorization".to_owned(),
+            format!(
+                "AWS4-HMAC-SHA256 Credential={akid}/{scope}, SignedHeaders={signed_headers}, \
+                 Signature={signature}"
+            ),
+        ),
+        ("x-amz-date".to_owned(), amzdate),
+        ("x-amz-content-sha256".to_owned(), payload_hash),
+    ]
+}
+
+/// SigV4's URI encoding: every byte but the unreserved set, and `/` in a path.
+fn aws_encode(text: &str, path: bool) -> String {
+    let mut out = String::with_capacity(text.len());
+    for &b in text.as_bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char)
+            }
+            b'/' if path => out.push('/'),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+/// `(YYYYMMDDTHHMMSSZ, YYYYMMDD)` of an epoch second (the civil-from-days algorithm).
+fn amz_time(epoch: u64) -> (String, String) {
+    let days = (epoch / 86_400) as i64;
+    let sod = epoch % 86_400;
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    let date = format!("{y:04}{m:02}{d:02}");
+    let stamp = format!(
+        "{date}T{:02}{:02}{:02}Z",
+        sod / 3600,
+        (sod % 3600) / 60,
+        sod % 60
+    );
+    (stamp, date)
+}
+
+/// Mint a key that also carries a SigV4 credential (`issue: ["sigv4"]`): the key, then its
+/// access key id and secret access key.
+pub fn mint_aws(node: &Node, name: &str) -> Result<(Key, String, String), String> {
+    let reply = node.operator(
+        "POST",
+        "/api/v1/admin/keys",
+        Some(&json!({ "name": name, "issue": ["sigv4"] })),
+    );
+    if reply.status >= 300 {
+        return Err(format!("the operator mints an AWS key: {}", reply.status));
+    }
+    let minted = busbar_contract::json::parse_value(&reply.body)
+        .map_err(|_| "the mint answered non-JSON".to_owned())?;
+    let field = |name: &str| {
+        minted[name]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| format!("the mint states no `{name}`"))
+    };
+    // The credential a mint naming `issue` answers: `issued: [{kind, public_id, secret}]`, once.
+    let issued = |name: &str| {
+        let entry = &minted["issued"][0];
+        if entry["kind"] != "sigv4" {
+            return Err(format!("the mint issues no sigv4 credential: {minted}"));
+        }
+        entry[name]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| format!("the issued credential states no `{name}`"))
+    };
+    Ok((
+        Key {
+            id: field("id")?,
+            token: field("token")?,
+        },
+        issued("public_id")?,
+        issued("secret")?,
+    ))
 }

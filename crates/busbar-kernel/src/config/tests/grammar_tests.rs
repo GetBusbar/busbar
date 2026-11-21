@@ -115,7 +115,7 @@ fn a_used_word_whose_declaration_changed_refuses_naming_both_files() {
 fn a_bag_word_only_admission_declares_refuses() {
     let read = Grammar::empty();
     let deploy = crate::config::deploy_from_yaml_str(
-        "providers: {}\nmodels: {}\nstore:\n  module: fixture-store\n  settings:\n    path: \
+        "providers: {}\nstore:\n  module: fixture-store\n  settings:\n    path: \
          {fixture-word: db}\n    other: 1\n",
         &read,
     )
@@ -139,7 +139,9 @@ fn the_boot_pin_names_the_offline_recovery() {
     let pinned = Grammar::new(declaring("var"), owned("1.6.0"), Vec::new());
     let refused = pin(&start, &pinned, &using(WORD), Pin::Store).expect_err("the pin changes it");
     assert!(
-        refused.contains("--ignore-overlay") && refused.contains("plugins/rollback"),
+        refused.contains("--config-only")
+            && !refused.contains("--ignore-overlay")
+            && refused.contains("plugins/rollback"),
         "{refused}"
     );
     let refused =

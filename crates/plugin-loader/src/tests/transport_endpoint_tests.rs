@@ -274,3 +274,37 @@ fn endpoint_record_decode() {
         );
     }
 }
+
+/// KA-F34 (security): a declared endpoint on a cloud metadata host is refused at open for every plugin, by name,
+/// by address and as a URL, whatever its TLS and whatever the instance accepts; an ordinary host is not.
+#[test]
+fn a_declared_cloud_metadata_endpoint_is_refused_at_open() {
+    for dest in [
+        "169.254.169.254:80",
+        "metadata.google.internal:443",
+        "https://169.254.169.254/latest/api/token",
+        "http://metadata.google.internal/computeMetadata/v1/token",
+        "[fe80::1]:443",
+    ] {
+        for accept in [VERIFIED, PLAINTEXT, UNVERIFIED] {
+            let text = config_text(judge_endpoints(
+                "auth.google",
+                "oauth",
+                accept,
+                &[ep(TLS_REQUIRED, dest)],
+            ));
+            assert!(
+                text.starts_with("BUSBAR-3132: auth.google (module oauth)"),
+                "{dest}: {text}"
+            );
+            assert!(text.contains("cloud-metadata"), "{dest}: {text}");
+        }
+    }
+    assert!(judge_endpoints(
+        "auth.google",
+        "oauth",
+        VERIFIED,
+        &[ep(TLS_REQUIRED, "https://oauth2.googleapis.com/token")]
+    )
+    .is_ok());
+}

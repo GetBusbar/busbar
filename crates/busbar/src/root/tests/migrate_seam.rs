@@ -961,3 +961,33 @@ fn an_ungoverned_binding_grant_warns_and_is_audited_by_path() {
         )]
     );
 }
+
+/// UD-22 and UD-60 (owner YES 19 Nov 20:09): each plaintext acceptance the migration wrote (a
+/// listener 1.5.5 served in the clear; a provider 1.5.5 sent to in the clear) is a warning, and the
+/// completed step-5 write owes one `migrate.insecure_transport_accepted` row per line, naming the
+/// listener, or the plane and the provider, never an address or a reason.
+#[test]
+fn a_carried_plaintext_acceptance_warns_and_is_audited() {
+    let listener = "BUSBAR-3172: listen_insecure_transport was written by the migration: `listen` \
+                    0.0.0.0:8080 has no TLS"
+        .to_owned();
+    let provider = format!(
+        "{}: xyz.insecure_transport was written by the migration for `providers.ollama`: its \
+         base_url is plaintext (http://127.0.0.1:11434)",
+        busbar_kernel::diagnostics::CONFIG_INSECURE_TRANSPORT_ACCEPTED.banner()
+    );
+    assert!(warns(&listener) && warns(&provider));
+    assert_eq!(
+        audit_rows(&[listener, provider]),
+        [
+            (
+                busbar_migrate::LISTENER_ACCEPTED_ACTION,
+                "listener:listen:accept=plaintext".to_owned()
+            ),
+            (
+                busbar_migrate::LISTENER_ACCEPTED_ACTION,
+                "plane:xyz:provider:ollama:accept=plaintext".to_owned()
+            ),
+        ]
+    );
+}

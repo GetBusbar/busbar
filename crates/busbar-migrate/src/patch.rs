@@ -19,8 +19,13 @@
 //!   planned tree puts before it (so a top-level key a pass adds lands at the schema's position,
 //!   [`schema_insert`]);
 //! - an entry whose value changes kind: the entry re-emitted in place;
-//! - any edit inside a flow collection: that collection re-emitted in flow style, every unchanged
-//!   scalar and key copied from its source slice.
+//! - a key renamed in place (the planned mapping holds a new key at its position, with the same
+//!   value, or the key is a block sequence item's first key): the key's span replaced, so a block
+//!   sequence item's first key (`- model: x`) keeps its line; any other removed key beside a new
+//!   one at its position is a removal and an addition;
+//! - any edit inside a flow collection, including a flow item of a block sequence
+//!   (`- {model: x}`): that collection re-emitted in flow style, every unchanged scalar and key
+//!   copied from its source slice.
 //!
 //! Everything else is copied. An edit the writer cannot place refuses VERIFY naming the path.
 
@@ -32,12 +37,28 @@ use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 
 use crate::{Refusal, STAMP_KEY};
 
-/// Insert `config_version: <format>` as the document's first key: after a leading block of blank
-/// lines, comments, directives and the `---` marker, before the first key. Nothing else changes.
+/// Stamp the document `config_version: <format>`. A document that carries the key (a stamped start)
+/// has its value replaced where it is written, by the patch writer, comments and all; else the key
+/// is inserted as the document's first key: after a leading block of blank lines, comments,
+/// directives and the `---` marker, before the first key. Nothing else changes.
 ///
 /// # Errors
-/// CONFIG when the document's root is not a block mapping the line can open (proof one fails).
+/// CONFIG when the document's root is not a block mapping the line can open (proof one fails);
+/// VERIFY when a written stamp's text cannot be kept.
 pub fn stamp(text: &str, format: u64) -> Result<String, Refusal> {
+    if let Ok(before @ Value::Map(_)) = yaml::from_str::<Value>(text) {
+        if before.get(STAMP_KEY).is_some() {
+            let mut after = before.clone();
+            if let (Value::Map(pairs), Ok(number)) =
+                (&mut after, yaml::from_str::<Value>(&format.to_string()))
+            {
+                if let Some(slot) = pairs.get_key_mut(STAMP_KEY) {
+                    *slot = number;
+                }
+            }
+            return rewrite(text, &before, &after, "config.yaml");
+        }
+    }
     let at = first_key_offset(text);
     let mut line = String::new();
     if at == text.len() && !text.is_empty() && !text.ends_with('\n') {
@@ -138,6 +159,22 @@ pub fn rewrite(
     after: &Value,
     shown: &str,
 ) -> Result<String, Refusal> {
+    rewrite_claimed(source, before, after, shown, &|_: &[String]| true)
+}
+
+/// [`rewrite`] under proof four (MIGRATION FRAMEWORK M2.8): every edit's path must be claimed by a
+/// change of the step that makes it (`claimed`), so nothing disappears, moves or changes without a
+/// report line.
+///
+/// # Errors
+/// As [`rewrite`]; VERIFY naming the first edited path no change claims; nothing is written.
+pub fn rewrite_claimed(
+    source: &str,
+    before: &Value,
+    after: &Value,
+    shown: &str,
+    claimed: Claimed<'_>,
+) -> Result<String, Refusal> {
     if yaml::same_tree(before, after) {
         return Ok(source.to_owned());
     }
@@ -145,6 +182,8 @@ pub fn rewrite(
         text: source,
         shown,
         edits: Vec::new(),
+        claimed,
+        unclaimed: None,
     };
     let out = writer.write(before, after)?;
     let reread: Value =
@@ -170,6 +209,14 @@ fn writer_refusal(shown: &str, at: &str) -> Refusal {
     Refusal::Authored(format!(
         "the upgrade could not keep {shown}'s authored text at `{at}`; nothing was written. Make \
          that part of the file plain block YAML (one `key: value` per line), then boot again"
+    ))
+}
+
+/// Proof four failed: the step edited `at` and no change of it names that path.
+fn unclaimed_refusal(shown: &str, at: &str) -> Refusal {
+    Refusal::Authored(format!(
+        "the upgrade edited {shown} at `{at}`, and no change of its step names that path, so it \
+         would change without a report line; nothing was written"
     ))
 }
 
@@ -301,7 +348,14 @@ struct Writer<'s> {
     text: &'s str,
     shown: &'s str,
     edits: Vec<Edit>,
+    /// Whether a change of the step claims an edit at a path (proof four).
+    claimed: Claimed<'s>,
+    /// The first edit's path no change claims.
+    unclaimed: Option<String>,
 }
+
+/// Proof four's question: does a change of the step that edits claim this path?
+pub type Claimed<'a> = &'a dyn Fn(&[String]) -> bool;
 
 impl Writer<'_> {
     fn write(mut self, before: &Value, after: &Value) -> Result<String, Refusal> {
@@ -314,6 +368,13 @@ impl Writer<'_> {
                         out.push('\n');
                     }
                     for (key, value) in now {
+                        let path = [key.as_str().map_or_else(|| "?".to_owned(), str::to_owned)];
+                        if !(self.claimed)(&path) {
+                            return Err(unclaimed_refusal(
+                                self.shown,
+                                &crate::change::shown(&path),
+                            ));
+                        }
                         out.push_str(&self.block_entry(key, value, 0, "(the document)")?);
                     }
                     return Ok(out);
@@ -427,19 +488,28 @@ impl Writer<'_> {
         Ok(out)
     }
 
-    fn push(&mut self, at: Range<usize>, with: String) {
+    /// One edit at `path`. Proof four: the first edit whose path no change claims is kept, and
+    /// [`Writer::apply`] refuses it.
+    fn push(&mut self, path: &[String], at: Range<usize>, with: String) {
+        if self.unclaimed.is_none() && !(self.claimed)(path) {
+            self.unclaimed = Some(if path.is_empty() {
+                "(the document)".to_owned()
+            } else {
+                crate::change::shown(path)
+            });
+        }
         self.edits.push(Edit { at, with });
     }
 
     /// Insert `with` at `at`, after a newline if `at` is not at a line's start.
-    fn insert(&mut self, at: usize, with: String) {
+    fn insert(&mut self, path: &[String], at: usize, with: String) {
         let needs_newline = at > 0 && self.text.as_bytes().get(at - 1) != Some(&b'\n');
         let with = if needs_newline {
             format!("\n{with}")
         } else {
             with
         };
-        self.push(at..at, with);
+        self.push(path, at..at, with);
     }
 
     /// One node: `before` (whose text `node` indexes) becomes `after`. `region` bounds the node's
@@ -461,7 +531,7 @@ impl Writer<'_> {
         if let Some(start) = start.filter(|at| !is_scalar(before) && self.is_flow(*at)) {
             let end = flow_end(self.text, start).ok_or_else(|| self.fail(path))?;
             let with = self.flow(path, after, Some((before, node)))?;
-            self.push(start..end, with);
+            self.push(path, start..end, with);
             return Ok(());
         }
         match (&node.value, before, after) {
@@ -480,7 +550,7 @@ impl Writer<'_> {
                     return Err(self.fail(path));
                 }
                 let with = self.scalar_text(now, path)?;
-                self.push(start..end, with);
+                self.push(path, start..end, with);
                 Ok(())
             }
             _ => Err(self.fail(path)),
@@ -512,15 +582,47 @@ impl Writer<'_> {
                 self.line_start(starts[i])..end
             })
             .collect();
-        for (i, ((_, value_node), (key, value))) in entries.iter().zip(was).enumerate() {
+        // The planned entries a key renamed in place already writes (not added again below).
+        let mut renamed = vec![false; now.len()];
+        for (i, ((key_node, value_node), (key, value))) in entries.iter().zip(was).enumerate() {
             path.push(key.as_str().map_or_else(|| "?".to_owned(), str::to_owned));
             match now.get_key(key) {
+                // A key renamed in place (the planned tree holds a new key at its position): the
+                // key's text is replaced where it is written, so a renamed first key of a block
+                // sequence item (`- model: x`) keeps its line, and its value is edited as kept.
+                // Only a key that keeps its value, or one that starts no line of its own (a block
+                // sequence item's first key, which cannot be removed alone), is renamed: a key the
+                // chain removes while it adds another with a different value at the same position
+                // (root `models:` moved into a plane block, `tools.authorization_servers` moved
+                // under `tools.resource`) is a removal and an addition, each placed on its lines.
+                None if now.get(i).is_some_and(|(new, new_value)| {
+                    !was.contains_key(new)
+                        && (yaml::same_tree(value, new_value) || !self.line_leading(starts[i]))
+                }) =>
+                {
+                    let (new_key, new_value) = &now[i];
+                    let start = offset(key_node).ok_or_else(|| self.fail(path))?;
+                    let old = self.slice(key_node).ok_or_else(|| self.fail(path))?;
+                    if old.contains('\n') {
+                        return Err(self.fail(path));
+                    }
+                    let end = start + old.len();
+                    let with = self.scalar_text(new_key, path)?;
+                    self.push(path, start..end, with);
+                    if !yaml::same_tree(value, new_value) {
+                        if !(same_kind(value, new_value) && !value.is_null()) {
+                            return Err(self.fail(path));
+                        }
+                        self.node(path, value, new_value, value_node, regions[i].clone())?;
+                    }
+                    renamed[i] = true;
+                }
                 None => {
                     if !self.line_leading(starts[i]) {
                         return Err(self.fail(path));
                     }
                     let end = self.content_end(&regions[i]);
-                    self.push(regions[i].start..end, String::new());
+                    self.push(path, regions[i].start..end, String::new());
                 }
                 Some(kept) if yaml::same_tree(value, kept) => {}
                 Some(kept) if same_kind(value, kept) && !value.is_null() => {
@@ -534,13 +636,13 @@ impl Writer<'_> {
                     }
                     let end = self.content_end(&regions[i]);
                     let with = self.block_entry(key, kept, indent, &path.join("."))?;
-                    self.push(regions[i].start..end, with);
+                    self.push(path, regions[i].start..end, with);
                 }
             }
             path.pop();
         }
         for (j, (key, value)) in now.iter().enumerate() {
-            if was.contains_key(key) {
+            if was.contains_key(key) || renamed[j] {
                 continue;
             }
             path.push(key.as_str().map_or_else(|| "?".to_owned(), str::to_owned));
@@ -550,10 +652,13 @@ impl Writer<'_> {
                 .find_map(|(k, _)| was.iter().position(|(w, _)| yaml::same_tree(w, k)));
             let at = match anchor {
                 Some(i) => self.content_end(&regions[i]),
-                None => regions[0].start,
+                // Before the first entry: only where that entry starts its own line (never
+                // between a block sequence item's `- ` and its first key).
+                None if self.line_leading(starts[0]) => regions[0].start,
+                None => return Err(self.fail(path)),
             };
             let with = self.block_entry(key, value, indent, &path.join("."))?;
-            self.insert(at, with);
+            self.insert(path, at, with);
             path.pop();
         }
         Ok(())
@@ -588,10 +693,23 @@ impl Writer<'_> {
                     continue;
                 }
                 path.push(i.to_string());
-                if !(is_scalar(value) && is_scalar(kept)) {
+                // A scalar item is edited at its span; a flow item (`- {model: x}`) is re-emitted
+                // in flow style at its own offset; a block mapping item (`- model: x`) is edited
+                // by its entries, its first key's line kept (block_map refuses an edit that would
+                // remove or re-emit that line). A block sequence item is not placed.
+                let flow_item = !is_scalar(value) && self.is_flow(starts[i]);
+                let block_map_item = matches!((value, kept), (Value::Map(_), Value::Map(_)));
+                if !(flow_item || block_map_item || (is_scalar(value) && is_scalar(kept))) {
                     return Err(self.fail(path));
                 }
-                self.node(path, value, kept, item, regions[i].clone())?;
+                let depth = path.len();
+                let placed = self.node(path, value, kept, item, regions[i].clone());
+                if placed.is_err() && block_map_item && !flow_item {
+                    // Named at the item: its text is what the operator rewrites in block style.
+                    path.truncate(depth);
+                    return Err(self.fail(path));
+                }
+                placed?;
                 path.pop();
             }
             return Ok(());
@@ -616,7 +734,7 @@ impl Writer<'_> {
                 return Err(self.fail(path));
             }
             let end = self.content_end(&regions[i]);
-            self.push(regions[i].start..end, String::new());
+            self.push(path, regions[i].start..end, String::new());
         }
         Ok(())
     }
@@ -697,6 +815,9 @@ impl Writer<'_> {
     /// The edits applied in source order: the text between them copied, each replaced range
     /// written once. An insertion at a replaced range's start follows that replacement.
     fn apply(mut self) -> Result<String, Refusal> {
+        if let Some(path) = &self.unclaimed {
+            return Err(unclaimed_refusal(self.shown, path));
+        }
         self.edits.sort_by_key(|edit| edit.at.start);
         let mut out = String::with_capacity(self.text.len() + 256);
         let mut pos = 0;

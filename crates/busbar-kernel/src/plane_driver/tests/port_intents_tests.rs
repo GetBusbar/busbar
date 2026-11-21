@@ -12,15 +12,16 @@ use busbar_plugin_abi::fail::failed::F_UNAVAILABLE;
 use busbar_plugin_abi::fail::refused::{R_DENIED, R_INVALID, R_NOT_FOUND, R_UNSUPPORTED};
 use busbar_plugin_abi::host_side::caller::{BoxFut, Caller};
 use busbar_plugin_abi::plane::{
-    CommittedRec, ConnectAns, LookupHit, MintedRec, ObsReceipt, ObsScopeAns, RefusalRec, SignedRec,
-    TrustAns, TrustItemState, UsageRec, WorkAns, CONNECT_BEGIN, CONNECT_STATUS, CONN_READY,
-    CONN_REFUSED, DEST_ALLOWED, DEST_INTERNAL, DISTRUST_CHANGED, DISTRUST_NONE,
-    DISTRUST_NOT_APPROVED, DISTRUST_UNSIGHTED, FROM_CORE, JUDGE_REFUSE_PRIVATE, JUDGE_RESOLVE,
-    LK_CALLER, LK_PREFIX, MINT_ONCE, OBS_ATTACH, OBS_CREATE, OBS_FINAL, OBS_READY, OBS_REFUSED,
-    P_COMMITTED, P_CONNECT, P_ENTITLE, P_JUDGED, P_LOOKUP, P_MINTED, P_OBSERVED, P_RENDEZVOUS,
-    P_RV_FAILED, P_SIGNED, P_STORE_FAILED, P_TRUST, P_WORK, RV_ACCEPT, RV_REMOTE, SIGNED_ALGORITHM,
-    SIGNED_VERIFIED, SIGN_JWS_COMPACT, SIGN_JWS_DETACHED, TRUST_SERVES, TRUST_STATE, TS_APPROVED,
-    TS_SIGHTED, WORK_FIND, WORK_LIVE, WORK_OPEN, WORK_SETTLE, WORK_SETTLED,
+    CommittedRec, ConnectAns, IssuedRec, LookupHit, MintedRec, ObsReceipt, ObsScopeAns, RefusalRec,
+    SignedRec, TrustAns, TrustItemState, UsageRec, WorkAns, CONNECT_BEGIN, CONNECT_STATUS,
+    CONN_READY, CONN_REFUSED, DEST_ALLOWED, DEST_INTERNAL, DISTRUST_CHANGED, DISTRUST_NONE,
+    DISTRUST_NOT_APPROVED, DISTRUST_UNSIGHTED, FROM_CORE, ISSUE_ONCE, JUDGE_REFUSE_PRIVATE,
+    JUDGE_RESOLVE, LK_CALLER, LK_PREFIX, MINT_ONCE, OBS_ATTACH, OBS_CREATE, OBS_FINAL, OBS_READY,
+    OBS_REFUSED, P_COMMITTED, P_CONNECT, P_ENTITLE, P_ISSUED, P_JUDGED, P_LOOKUP, P_MINTED,
+    P_OBSERVED, P_RENDEZVOUS, P_RV_FAILED, P_SIGNED, P_STORE_FAILED, P_TRUST, P_WORK, RV_ACCEPT,
+    RV_REMOTE, SIGNED_ALGORITHM, SIGNED_VERIFIED, SIGN_JWS_COMPACT, SIGN_JWS_DETACHED,
+    TRUST_SERVES, TRUST_STATE, TS_APPROVED, TS_SIGHTED, WORK_FIND, WORK_LIVE, WORK_OPEN,
+    WORK_SETTLE, WORK_SETTLED,
 };
 use busbar_plugin_abi::records::{commit, tag as g, RecPredRec, RecPutRec, Records, Reply, Writer};
 use busbar_ports::plane::{PlaneIn, PlaneOut, TargetIn};
@@ -61,8 +62,8 @@ impl Held for Bridge {
             None => Ok(()),
         }))
     }
-    fn refusal(&self) -> Option<String> {
-        self.mirrored.map(str::to_owned)
+    fn refusal(&self) -> Option<&str> {
+        self.mirrored
     }
 }
 
@@ -136,6 +137,11 @@ enum It {
     },
     Sign {
         flags: u32,
+    },
+    /// I_ISSUE_FOR_RESOURCE for `resource`, single use.
+    Issue {
+        resource: &'static str,
+        record: Option<&'static [u8]>,
     },
     Connect {
         op: u32,
@@ -288,6 +294,13 @@ fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
                 check: 6,
                 flags: *flags,
                 payload: b"card",
+            }),
+            It::Issue { resource, record } => sink(PlaneOut::IssueForResource {
+                check: 9,
+                flags: ISSUE_ONCE,
+                ttl_s: 600,
+                resource,
+                record: *record,
             }),
             It::Connect { op, return_to } => sink(PlaneOut::Connect {
                 check: 7,
@@ -1183,6 +1196,55 @@ fn a_hook_prerequisite_never_reads_before_its_held_mutation() {
     );
 }
 
+/// The one path's Verify step precedes Admit: a request answer that asks its grant (ENTITLE), the
+/// operator's approval of its destination (TRUST, TRUST_VERIFY) and a record (LOOKUP) is answered
+/// whole by the pending admission's screen, before any unit is opened. A TRUST read is no write
+/// the screen holds: held, it left the request un-admittable and every such call failed.
+#[test]
+fn the_admission_screen_answers_a_destination_verification_beside_the_grant() {
+    let script = Script {
+        request: vec![
+            It::Entitle("mcp_tool:search"),
+            It::TrustServes {
+                item: Some(("search", None)),
+            },
+            It::TrustState,
+            It::TrustVerify,
+            lookup(b"k"),
+        ],
+        ..Script::default()
+    };
+    let host = Host {
+        distrust: DISTRUST_NONE,
+        ..Host::default()
+    };
+    let (mut task, first) = Task::begin(&script, &req(), b"", &Quiet).unwrap();
+    let resolver = Resolver::new(&host, None).with_principal("alice", b"ID");
+    let screened = finish(task.resolve_before_hooks(first, &resolver, &Quiet));
+    assert!(screened.is_ok(), "{screened:?}");
+    let seen = host.seen();
+    for read in [
+        "entitle",
+        "trust_serves github",
+        "trust_state github",
+        "lookup k",
+    ] {
+        assert!(
+            seen.iter().any(|call| call.starts_with(read)),
+            "{read} is asked at the screen: {seen:?}"
+        );
+    }
+    assert!(
+        seen.iter().any(|call| call.starts_with("trust_verify")),
+        "the signature check is asked at the screen: {seen:?}"
+    );
+    let kinds: Vec<u32> = script.got().iter().map(|piece| piece.1).collect();
+    assert!(
+        kinds.contains(&P_TRUST),
+        "TRUST_ANS reached the plane: {kinds:?}"
+    );
+}
+
 #[test]
 fn a_commit_answers_applied_conflict_or_a_refusal_in_committed() {
     let mut ops = Reply::new();
@@ -1686,6 +1748,108 @@ fn a_mint_the_host_refuses_answers_its_generic_code_and_no_ticket() {
     let rec = Records::new(&bytes).next().unwrap().unwrap();
     let (ans, text) = rec.pod_tail::<MintedRec>().unwrap();
     assert_eq!((ans.status, text.len()), (R_UNSUPPORTED, 0));
+}
+
+/// The resource the issue intents of these tests name: a member of a plane-declared kind.
+const RESOURCE: &str = "streams:test-model";
+
+fn issue(record: Option<&'static [u8]>) -> Script {
+    Script {
+        request: vec![It::Issue {
+            resource: RESOURCE,
+            record,
+        }],
+        ..Script::default()
+    }
+}
+
+/// The one I_ISSUED of the one P_ISSUED piece: (check, status, expires_at_s, credential text).
+fn issued(script: &Script) -> (u32, u32, u64, Vec<u8>) {
+    let bytes = only_piece(script, P_ISSUED);
+    let mut records = Records::new(&bytes);
+    let rec = records.next().unwrap().unwrap();
+    assert!(records.next().is_none(), "one I_ISSUED per intent");
+    assert_eq!(rec.tag, busbar_plugin_abi::plane::tag::I_ISSUED);
+    let (ans, text) = rec.pod_tail::<IssuedRec>().unwrap();
+    (ans.check, ans.status, ans.expires_at_s, text.to_vec())
+}
+
+#[test]
+fn a_caller_granted_the_resource_is_issued_a_single_use_credential_scoped_to_it() {
+    let script = issue(Some(b"rec"));
+    let host = Host {
+        granted: vec![RESOURCE],
+        ..Host::default()
+    };
+    run_as(&script, &host, b"ID").unwrap();
+    assert_eq!(
+        host.seen(),
+        [
+            "entitle streams:test-model identity=ID",
+            "mint subject=alice scope=streams:test-model aud=ticket ttl=600 once=true prefix= record=3"
+        ],
+        "core judges the grant of the very resource, then seals the credential to the caller and it"
+    );
+    assert_eq!(issued(&script), (9, 0, 1234, b"bbt1.xyz".to_vec()));
+}
+
+#[test]
+fn a_caller_not_granted_the_resource_is_denied_and_nothing_is_issued() {
+    let script = issue(Some(b"rec"));
+    let host = Host {
+        granted: vec!["streams:other-model"],
+        ..Host::default()
+    };
+    run_as(&script, &host, b"ID").unwrap();
+    assert_eq!(
+        host.seen(),
+        ["entitle streams:test-model identity=ID"],
+        "the ticket store is never asked for a resource the caller is not granted"
+    );
+    assert_eq!(issued(&script), (9, R_DENIED, 0, Vec::new()));
+}
+
+#[test]
+fn an_issue_with_no_verified_caller_is_denied_and_the_host_is_never_asked() {
+    let script = issue(None);
+    let host = Host {
+        granted: vec![RESOURCE],
+        ..Host::default()
+    };
+    run(&script, &host, None).unwrap();
+    assert!(host.seen().is_empty());
+    assert_eq!(issued(&script), (9, R_DENIED, 0, Vec::new()));
+}
+
+#[test]
+fn the_anonymous_principal_is_never_issued_a_credential() {
+    let script = issue(None);
+    let host = Host {
+        granted: vec![RESOURCE],
+        ..Host::default()
+    };
+    let (mut task, first) = Task::begin(&script, &req(), b"", &Quiet).unwrap();
+    let resolver =
+        Resolver::new(&host, None).with_principal(crate::auth::native_chain::ANONYMOUS, b"ID");
+    finish(task.resolve(first, &resolver, &Quiet)).unwrap();
+    assert!(
+        host.seen().iter().all(|call| !call.starts_with("mint")),
+        "no credential is minted for the shared anonymous principal: {:?}",
+        host.seen()
+    );
+    assert_eq!(issued(&script), (9, R_DENIED, 0, Vec::new()));
+}
+
+#[test]
+fn an_issue_the_ticket_store_refuses_answers_its_generic_code_and_no_credential() {
+    let script = issue(None);
+    let host = Host {
+        granted: vec![RESOURCE],
+        refuse: Some(R_UNSUPPORTED),
+        ..Host::default()
+    };
+    run_as(&script, &host, b"ID").unwrap();
+    assert_eq!(issued(&script), (9, R_UNSUPPORTED, 0, Vec::new()));
 }
 
 #[test]
@@ -2562,5 +2726,223 @@ mod trust_relay {
             ],
             "every forged op is refused as does-not-serve, in intent order"
         );
+    }
+
+    /// LEDGER S-C6 (cut/TESTS.tsv:500; the old `serve_tests.rs` case drove the deleted admin serve table): a
+    /// route the admin gate lent no trust authority cannot decide trust. Natively no route can (the S-C4 case
+    /// above is an admitted operator on an admin route); these are the other routes a forged decision could
+    /// ride: an admin route with no admitted principal, a data route under a verified principal and an
+    /// anonymous data route. On each, core asks the host only the genuine read and answers every forged op
+    /// DISTRUST_UNKNOWN.
+    #[test]
+    fn plane_route_without_trust_verbs_cannot_decide() {
+        let forged = [service_op::TRUST_DECIDE, 0, u32::MAX];
+        type Case<'a> = (Option<u32>, Option<(&'a str, &'a [u8])>, &'a str);
+        let cases: [Case<'_>; 3] = [
+            (
+                Some(7),
+                None,
+                "an admin route the gate admitted no principal on",
+            ),
+            (
+                None,
+                Some(("member-bob", &b"ID-MEMBER"[..])),
+                "a data route under a verified principal",
+            ),
+            (None, None, "an anonymous data route"),
+        ];
+        for (route, principal, case) in cases {
+            let mut request: Vec<It> = forged.iter().map(|&op| It::TrustOp { op }).collect();
+            request.push(It::TrustServes {
+                item: Some(("tool", Some([4; 32]))),
+            });
+            let script = Script {
+                request,
+                ..Script::default()
+            };
+            let host = Host {
+                distrust: DISTRUST_NOT_APPROVED,
+                ..Host::default()
+            };
+            let (mut task, first) = Task::begin(&script, &req(), b"", &Quiet).unwrap();
+            let mut resolver = Resolver::new(&host, None);
+            if let Some(route) = route {
+                resolver = resolver.with_route(route);
+            }
+            if let Some((subject, identity)) = principal {
+                resolver = resolver.with_principal(subject, identity);
+            }
+            finish(task.resolve(first, &resolver, &Quiet)).unwrap();
+
+            assert_eq!(
+                host.seen(),
+                ["trust_serves github item=Some((\"tool\", true))"],
+                "{case}: no decision reaches the host, only the genuine read"
+            );
+            assert_eq!(
+                trust_answers(&only_piece(&script, P_TRUST)),
+                [
+                    (service_op::TRUST_DECIDE, DISTRUST_UNKNOWN, vec![]),
+                    (0, DISTRUST_UNKNOWN, vec![]),
+                    (u32::MAX, DISTRUST_UNKNOWN, vec![]),
+                    (8, DISTRUST_NOT_APPROVED, vec![]),
+                ],
+                "{case}: every forged op is refused as does-not-serve"
+            );
+        }
+    }
+}
+
+/// A caller-scoped redeem: the record must be present, and is deleted (CF8-MCP-HOOKPREREQ).
+fn redeem_ops() -> Vec<u8> {
+    use busbar_plugin_abi::records::RecDelRec;
+    let mut ops = Reply::new();
+    ops.put_pod_tail(
+        g::REC_PRED,
+        &RecPredRec {
+            flags: commit::PRED_PRESENT | commit::REC_CALLER,
+            key_len: 1,
+        },
+        b"k",
+    )
+    .unwrap();
+    ops.put_pod_tail(
+        g::REC_DEL,
+        &RecDelRec {
+            flags: commit::REC_CALLER,
+            _r: 0,
+        },
+        b"k",
+    )
+    .unwrap();
+    ops.as_bytes().to_vec()
+}
+
+/// CF8-MCP-HOOKPREREQ: a route whose hooks are shown the request keeps its whole screen: a write
+/// the plane awaits with nothing else stated is still refused there (a hook would be shown
+/// nothing), and nothing is written. The same answer on a route that binds no hook is held to the
+/// admission, still unwritten, and handed back once.
+#[test]
+fn only_a_hook_bound_screen_refuses_a_write_awaited_with_nothing_stated() {
+    let script = || Script {
+        request: vec![It::Commit { ops: redeem_ops() }],
+        ..Script::default()
+    };
+    let host = Host::default();
+    let hooked = script();
+    let (mut task, first) = Task::begin(&hooked, &req(), b"", &Quiet).unwrap();
+    let screened = finish(task.resolve_before_hooks(first, &Resolver::new(&host, None), &Quiet));
+    assert!(
+        matches!(screened, Err(SessionError::HookPrerequisite)),
+        "{screened:?}"
+    );
+    assert!(host.seen().is_empty(), "nothing is written before the hook");
+
+    let unhooked = script();
+    let (mut task, first) = Task::begin(&unhooked, &req(), b"", &Quiet).unwrap();
+    let held =
+        finish(task.resolve_before_admission(first, &Resolver::new(&host, None), &Quiet)).unwrap();
+    assert!(
+        host.seen().is_empty(),
+        "nothing is written before the unit is open"
+    );
+    assert_eq!(held[0].intents.len(), 1, "the held write is released once");
+}
+
+/// Both screens keep every read ahead of a held write: a read after it is refused, and neither the
+/// write nor the read escapes.
+#[test]
+fn no_screen_reads_after_its_held_write() {
+    let script = || Script {
+        request: vec![It::Commit { ops: redeem_ops() }, lookup(b"k")],
+        ..Script::default()
+    };
+    let host = Host::default();
+    let hooked = script();
+    let (mut task, first) = Task::begin(&hooked, &req(), b"", &Quiet).unwrap();
+    assert!(finish(task.resolve_before_hooks(first, &Resolver::new(&host, None), &Quiet)).is_err());
+    let unhooked = script();
+    let (mut task, first) = Task::begin(&unhooked, &req(), b"", &Quiet).unwrap();
+    assert!(
+        finish(task.resolve_before_admission(first, &Resolver::new(&host, None), &Quiet)).is_err()
+    );
+    assert!(host.seen().is_empty());
+}
+
+/// MCP-SESSION-SCREEN: a request in an MCP session renews its session record (a STORE) in the same
+/// answer that asks its grant (ENTITLE) and reads other records (LOOKUP). On a route that binds no
+/// hook, the pending admission's screen answers the reads now and holds the write to the open unit:
+/// no read can see what the held write changes, so answering it first is what the plane would see
+/// had the write gone first. Refused, every such request answered 502 (XD-6-RUN, job 73361).
+#[test]
+fn the_admission_screen_answers_reads_beside_a_held_write_they_cannot_see() {
+    let script = Script {
+        request: vec![
+            It::Store {
+                flags: 0,
+                ttl_s: 30,
+                key: b"ses/1".to_vec(),
+                value: b"renewed".to_vec(),
+            },
+            It::Entitle("mcp_tool:search"),
+            lookup(b"roots_epoch"),
+        ],
+        ..Script::default()
+    };
+    let host = Host::default();
+    let (mut task, first) = Task::begin(&script, &req(), b"", &Quiet).unwrap();
+    let resolver = Resolver::new(&host, None).with_principal("alice", b"ID");
+    let held = finish(task.resolve_before_admission(first, &resolver, &Quiet));
+    let held = match held {
+        Ok(held) => held,
+        Err(error) => panic!("the session request is screened, not refused: {error:?}"),
+    };
+    let seen = host.seen();
+    for read in ["entitle mcp_tool:search", "lookup roots_epoch"] {
+        assert!(
+            seen.iter().any(|call| call.starts_with(read)),
+            "{read} is asked at the screen: {seen:?}"
+        );
+    }
+    assert!(
+        !seen.iter().any(|call| call.starts_with("store")),
+        "the write waits for the open unit: {seen:?}"
+    );
+    assert_eq!(
+        held[0].intents.len(),
+        1,
+        "the held answer keeps its one write, released once"
+    );
+}
+
+/// A read that could see a held write is still refused at either screen, and nothing escapes: the
+/// held write's own key, a prefix over it, and a write held by an earlier answer alike.
+#[test]
+fn no_screen_answers_a_read_that_could_see_its_held_write() {
+    let store = || It::Store {
+        flags: 0,
+        ttl_s: 30,
+        key: b"ses/1".to_vec(),
+        value: b"renewed".to_vec(),
+    };
+    let prefix = It::Lookup {
+        flags: LK_PREFIX,
+        limit: 4,
+        key: b"ses/".to_vec(),
+    };
+    for read in [lookup(b"ses/1"), prefix] {
+        let script = Script {
+            request: vec![store(), It::Entitle("mcp_tool:search"), read],
+            ..Script::default()
+        };
+        let host = Host::default();
+        let (mut task, first) = Task::begin(&script, &req(), b"", &Quiet).unwrap();
+        let resolver = Resolver::new(&host, None).with_principal("alice", b"ID");
+        let screened = finish(task.resolve_before_admission(first, &resolver, &Quiet));
+        assert!(
+            matches!(screened, Err(SessionError::HookPrerequisite)),
+            "{screened:?}"
+        );
+        assert!(host.seen().is_empty(), "{:?}", host.seen());
     }
 }

@@ -6,7 +6,9 @@
 //! the host's `records.secret`) and SIGNS the outbound one (the same plugin, bound to the bedrock
 //! lane's `ACCESS:SECRET` credential).
 //!
-//! One node: `auth.chain: [keys]`, an admin token, one `bedrock` provider whose `base_url` is a
+//! One node: `auth.chain: [keys, aws]` (`aws`: the `sigv4` module as an inbound verifier, granted
+//! the `sigv4` issued kind it reads, `issued_kinds: [sigv4]`; on the open-relay node it is defined
+//! and opened but not in the chain), an admin token, one `bedrock` provider whose `base_url` is a
 //! capturing upstream on loopback. A virtual key with an AWS credential is minted through the admin
 //! API, exactly as an operator would, and then:
 //!
@@ -24,10 +26,13 @@
 //!    (413), before any verdict, and nothing reaches the upstream: the body the kernel holds for the
 //!    `HeadBody` verify is bounded by the cap.
 //!
-//! And a second node whose `auth.chain` does NOT name `keys` (`chain: []`, admin on its token):
-//! `POST /keys {"issue_aws_credential": true}` still answers 1.5.5's 201 with the AccessKeyId and
-//! the secret access key beside the token. 1.5.5 minted the credential whatever
-//! the chain (v1.5.5 `crates/busbar/src/admin/mod.rs:919`, `:997-1000`, `:1103-1108`, `:1118`).
+//! And a second node whose `auth.chain` does NOT name `keys` (`chain: [anonymous]`, the 1.6 open
+//! relay; an empty chain is refused at load), admin on its token:
+//! `POST /keys {"issue": ["sigv4"]}` (1.6's kind-generic mint, docs/admin-api.md `POST /keys`; it
+//! replaces 1.5.5's `issue_aws_credential`) still answers 201 with the AccessKeyId and the secret
+//! access key beside the token, as `issued: [{kind: "sigv4", public_id, secret}]`. 1.5.5 minted the
+//! credential whatever the chain (v1.5.5 `crates/busbar/src/admin/mod.rs:919`, `:997-1000`,
+//! `:1103-1108`, `:1118`).
 #![cfg(unix)]
 #![cfg(linked_section_pools)]
 
@@ -61,7 +66,7 @@ fn sigv4_is_verified_inbound_and_signed_outbound() {
     let upstream = Upstream::spawn();
     let data_port = common::boot::free_port();
     let admin_port = common::boot::free_port();
-    write_configs(&dir, data_port, admin_port, upstream.port, "[keys]");
+    write_configs(&dir, data_port, admin_port, upstream.port, "[keys, aws]");
 
     let log_path = dir.join("out.log");
     let log = std::fs::File::create(&log_path).unwrap();
@@ -87,14 +92,7 @@ fn sigv4_is_verified_inbound_and_signed_outbound() {
     node.wait_listening(data_port, admin_port);
 
     let minted = node.mint_aws_key(admin_port);
-    let vk_akid = minted["aws_access_key_id"]
-        .as_str()
-        .unwrap_or_else(|| node.fail(&format!("the mint carried no AccessKeyId: {minted}")))
-        .to_string();
-    let vk_secret = minted["aws_secret_access_key"]
-        .as_str()
-        .unwrap_or_else(|| node.fail(&format!("the mint carried no AWS secret: {minted}")))
-        .to_string();
+    let (vk_akid, vk_secret) = node.issued_sigv4(&minted);
 
     if !(vk_akid.len() == 20
         && vk_akid.starts_with("AKIA")
@@ -273,7 +271,7 @@ fn the_aws_credential_mints_when_the_chain_does_not_name_keys() {
     let upstream = Upstream::spawn();
     let data_port = common::boot::free_port();
     let admin_port = common::boot::free_port();
-    write_configs(&dir, data_port, admin_port, upstream.port, "[]");
+    write_configs(&dir, data_port, admin_port, upstream.port, "[anonymous]");
 
     let log_path = dir.join("out.log");
     let log = std::fs::File::create(&log_path).unwrap();
@@ -300,7 +298,7 @@ fn the_aws_credential_mints_when_the_chain_does_not_name_keys() {
 
     let minted = node.mint(
         admin_port,
-        br#"{"name":"no-keys-in-chain","issue_aws_credential":true}"#,
+        br#"{"name":"no-keys-in-chain","issue":["sigv4"]}"#,
     );
     if minted.status != 201 {
         node.fail(&format!(
@@ -314,7 +312,8 @@ fn the_aws_credential_mints_when_the_chain_does_not_name_keys() {
             minted.text
         ))
     });
-    let akid = body["aws_access_key_id"].as_str().unwrap_or_default();
+    let (akid, secret) = node.issued_sigv4(&body);
+    let (akid, secret) = (akid.as_str(), secret.as_str());
     if !(akid.len() == 20
         && akid.starts_with("AKIA")
         && akid[4..]
@@ -323,7 +322,6 @@ fn the_aws_credential_mints_when_the_chain_does_not_name_keys() {
     {
         node.fail(&format!("the AccessKeyId is not 1.5.5's shape: {body}"));
     }
-    let secret = body["aws_secret_access_key"].as_str().unwrap_or_default();
     if !(secret.len() == 40
         && secret
             .bytes()
@@ -367,9 +365,12 @@ fn the_aws_credential_mints_when_the_chain_does_not_name_keys() {
             "the bearer-only mint did not return a created key: {plain}"
         ));
     }
-    if !(plain["aws_access_key_id"].is_null() && plain["aws_secret_access_key"].is_null()) {
+    if !(plain["issued"].is_null()
+        && plain["aws_access_key_id"].is_null()
+        && plain["aws_secret_access_key"].is_null())
+    {
         node.fail(&format!(
-            "a bearer-only key must not carry AWS fields: {plain}"
+            "a bearer-only key must not carry an issued credential: {plain}"
         ));
     }
 
@@ -686,29 +687,43 @@ impl Node {
         }
     }
 
+    /// One AWS-credential mint. A mint is an admin mutation and every answered one is charged to
+    /// the operator's per-minute mutation budget, so only an unanswered request (the admin listener
+    /// not yet accepting) is retried: the first answer is the verdict, never a 429 earned by
+    /// re-asking.
     fn mint_aws_key(&self, admin_port: u16) -> json::Value {
-        let host = format!("127.0.0.1:{admin_port}");
-        let body = br#"{"name":"sigv4-both-ways","issue_aws_credential":true}"#;
-        let headers = vec![
-            ("authorization".to_string(), format!("Bearer {ADMIN_TOKEN}")),
-            ("content-type".to_string(), "application/json".to_string()),
-        ];
-        let deadline = Instant::now() + IO_TIMEOUT;
-        loop {
-            let r = send(admin_port, &host, "/api/v1/admin/keys", &headers, body);
-            if r.status == 201 || r.status == 200 {
-                return json::parse_value(&r.body).unwrap_or_else(|e| {
-                    self.fail(&format!("the mint answered non-JSON ({e}): {}", r.text))
-                });
-            }
-            if Instant::now() >= deadline {
-                self.fail(&format!(
-                    "the admin API did not mint an AWS key within {IO_TIMEOUT:?}; last answer {}:\n{}",
-                    r.status, r.text
-                ));
-            }
-            std::thread::sleep(Duration::from_millis(200));
+        let r = self.mint(
+            admin_port,
+            br#"{"name":"sigv4-both-ways","issue":["sigv4"]}"#,
+        );
+        if r.status != 201 {
+            self.fail(&format!(
+                "the admin API must mint an AWS key (201), got {}:\n{}",
+                r.status, r.text
+            ));
         }
+        json::parse_value(&r.body)
+            .unwrap_or_else(|e| self.fail(&format!("the mint answered non-JSON ({e}): {}", r.text)))
+    }
+
+    /// The one `sigv4` credential a mint naming `issue: ["sigv4"]` answers, shown once: its
+    /// AccessKeyId (`public_id`) and secret access key.
+    fn issued_sigv4(&self, minted: &json::Value) -> (String, String) {
+        let issued = &minted["issued"];
+        if !(issued.is_array() && issued[1].is_null() && issued[0]["kind"] == "sigv4") {
+            self.fail(&format!(
+                "the mint must issue exactly the one sigv4 credential: {minted}"
+            ));
+        }
+        let text = |field: &str| {
+            issued[0][field]
+                .as_str()
+                .unwrap_or_else(|| {
+                    self.fail(&format!("the issued credential has no {field}: {minted}"))
+                })
+                .to_string()
+        };
+        (text("public_id"), text("secret"))
     }
 }
 
@@ -736,7 +751,7 @@ fn write_configs(dir: &Path, data_port: u16, admin_port: u16, upstream_port: u16
     std::fs::write(
         dir.join("providers.yaml"),
         format!(
-            "bedrock-lane:\n  protocol: bedrock\n  base_url: \"http://127.0.0.1:{upstream_port}\"\n"
+            "bedrock-lane:\n  protocol: bedrock\n  base_url: \"http://127.0.0.1:{upstream_port}\"\n  error_map: {{}}\n"
         ),
     )
     .unwrap();
@@ -760,6 +775,9 @@ identity-providers:
   admin-tokens:
     module: admin-tokens
     token: {{ env: BUSBAR_ADMIN_TOKEN }}
+  aws:
+    module: sigv4
+    issued_kinds: [sigv4]
 auth:
   chain: {chain}
   signing_key: {{ file: "{signing}" }}

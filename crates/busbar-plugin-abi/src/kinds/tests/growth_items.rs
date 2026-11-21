@@ -1,0 +1,353 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! The 1.6 boundary growth (ARCH E01, frozen in `E01-NAMES`): every new item has its frozen number and lies in
+//! its kind's range, and every item the growth replaces is on its kind's retired list. The second half stays red
+//! until the retire phase removes the old items from their blocks.
+
+use crate::{auth, export, hook, plane, store, transport};
+
+/// Call records: 0x0100..=0x017F and 0x0200..=0x3FFF (interface revision D.2).
+fn is_call(tag: u16) -> bool {
+    (0x0100..=0x017F).contains(&tag) || (0x0200..=0x3FFF).contains(&tag)
+}
+
+/// Describe items: 0x0180..=0x01FF and 0x4000..=0x4FFF (interface revision D.2).
+fn is_describe(tag: u16) -> bool {
+    (0x0180..=0x01FF).contains(&tag) || (0x4000..=0x4FFF).contains(&tag)
+}
+
+fn check(
+    kind: &str,
+    list: &[u16],
+    retired: &[u16],
+    call: &[(&str, u16, u16)],
+    describe: &[(&str, u16, u16)],
+) {
+    for &(name, got, frozen) in call {
+        assert_eq!(got, frozen, "{kind}::{name} has its frozen number");
+        assert!(
+            is_call(got),
+            "{kind}::{name} {got:#06x} lies in the call-record range"
+        );
+        assert!(list.contains(&got), "{kind}::{name} is a declared tag");
+        assert!(!retired.contains(&got), "{kind}::{name} is not retired");
+    }
+    for &(name, got, frozen) in describe {
+        assert_eq!(got, frozen, "{kind}::{name} has its frozen number");
+        assert!(
+            is_describe(got),
+            "{kind}::{name} {got:#06x} lies in the describe range"
+        );
+        assert!(list.contains(&got), "{kind}::{name} is a declared tag");
+        assert!(!retired.contains(&got), "{kind}::{name} is not retired");
+    }
+}
+
+#[test]
+fn every_growth_item_has_its_frozen_number_in_its_kind_range() {
+    use plane::tag as p;
+    check(
+        "plane",
+        p::LIST,
+        plane::RETIRED_TAGS,
+        &[
+            ("I_ISSUE_FOR_RESOURCE", p::I_ISSUE_FOR_RESOURCE, 0x0154),
+            ("I_ISSUED", p::I_ISSUED, 0x0155),
+            ("IR_RESOURCE", p::IR_RESOURCE, 0x0156),
+            ("IR_RECORD", p::IR_RECORD, 0x0157),
+            ("CAT_MEMBER", p::CAT_MEMBER, 0x0158),
+            ("T_PROTOCOL", p::T_PROTOCOL, 0x0159),
+            ("RF_CONNECT_URL", p::RF_CONNECT_URL, 0x015A),
+            ("PROJECT_FIELD", p::PROJECT_FIELD, 0x015B),
+            ("CONTENT", p::CONTENT, 0x015C),
+        ],
+        &[
+            ("D_ROOT_TERM", p::D_ROOT_TERM, 0x019E),
+            ("D_ADOPTS_ROOT", p::D_ADOPTS_ROOT, 0x019F),
+            ("AR_FROM", p::AR_FROM, 0x01A0),
+            ("AR_INTO", p::AR_INTO, 0x01A1),
+            ("D_ROUTE_CALLER", p::D_ROUTE_CALLER, 0x01A2),
+            ("D_WANT_KEY", p::D_WANT_KEY, 0x01A3),
+            ("D_FACT_KEY", p::D_FACT_KEY, 0x01A4),
+            ("D_REFUSAL_ENVELOPE", p::D_REFUSAL_ENVELOPE, 0x01A5),
+            ("D_PROJECT_KEY", p::D_PROJECT_KEY, 0x01A6),
+            ("D_CONTENT_TYPE", p::D_CONTENT_TYPE, 0x01A7),
+        ],
+    );
+    assert_eq!(
+        (
+            plane::CALLER_HOLDER,
+            plane::CALLER_ANYONE,
+            plane::CALLER_SIGNED
+        ),
+        (1, 2, 3)
+    );
+    assert_eq!(
+        (plane::ISSUE_ONCE, plane::MAX_ISSUED_RECORD, plane::P_ISSUED),
+        (1, 65_536, 0x400_0000)
+    );
+    assert_eq!((plane::FK_TEXT, plane::FK_LABEL), (1, 2));
+    assert_eq!(
+        (plane::FACT_KEY_FIRST, plane::FACT_KEY_LAST),
+        (0x300, 0x3FF)
+    );
+    assert_eq!(
+        (plane::W_MEMBER, plane::W_NEEDS, plane::W_STICKY),
+        (0x106, 0x107, 0x108)
+    );
+    assert_eq!((plane::FC_RETRY_ELSEWHERE, plane::FC_MEMBER_DOWN), (11, 12));
+    // P_ISSUED is a new FROM_CORE bit: it shares none with the bits before it.
+    for bit in [
+        plane::P_LOOKUP,
+        plane::P_STORE_FAILED,
+        plane::P_TIMER,
+        plane::P_ENTITLE,
+        plane::P_RENDEZVOUS,
+        plane::P_RV_FAILED,
+        plane::P_MINTED,
+        plane::P_SIGNED,
+        plane::P_CONNECT,
+        plane::P_SIGNAL,
+        plane::P_CLIENT_GONE,
+        plane::P_COMMITTED,
+        plane::P_TRUST,
+        plane::P_CHANNEL,
+        plane::P_OBSERVED,
+        plane::P_EXHAUSTED,
+        plane::P_WORK,
+        plane::P_JUDGED,
+    ] {
+        assert_eq!(bit & plane::P_ISSUED, 0, "P_ISSUED is a bit of its own");
+    }
+
+    use auth::tag as a;
+    check(
+        "auth",
+        a::LIST,
+        auth::RETIRED_TAGS,
+        &[
+            ("V_METHOD", a::V_METHOD, 0x0119),
+            ("V_URL", a::V_URL, 0x011A),
+            ("V_FIELD", a::V_FIELD, 0x011B),
+        ],
+        &[
+            ("D_CHALLENGE", a::D_CHALLENGE, 0x0186),
+            ("D_CARRIER", a::D_CARRIER, 0x0187),
+            ("DC_FIELD", a::DC_FIELD, 0x0188),
+            ("DC_SCHEME", a::DC_SCHEME, 0x0189),
+            ("D_SERVE_PUBLIC", a::D_SERVE_PUBLIC, 0x018A),
+            ("D_STYLE_SCHEMA", a::D_STYLE_SCHEMA, 0x018B),
+            ("D_JUDGE_CREDENTIAL", a::D_JUDGE_CREDENTIAL, 0x018C),
+        ],
+    );
+    assert_eq!(
+        (auth::VF_AUDIENCE, auth::VF_BOUND, auth::VF_LIVE_UNTIL),
+        (0x105, 0x106, 0x107)
+    );
+    for fact in [
+        auth::F_CACHE_S,
+        auth::F_EXPIRES_AT_S,
+        auth::F_NEXT_REFRESH_S,
+        auth::F_NOW_S,
+        auth::F_MIN_VALID_S,
+    ] {
+        assert!(![auth::VF_AUDIENCE, auth::VF_BOUND, auth::VF_LIVE_UNTIL].contains(&fact));
+    }
+    assert_eq!(
+        (
+            auth::CF_HEADER,
+            auth::CF_QUERY,
+            auth::CF_COOKIE,
+            auth::CF_PROOF
+        ),
+        (1, 2, 3, 1)
+    );
+    assert_eq!(auth::SP_WELL_KNOWN, 1);
+
+    use hook::tag as h;
+    check(
+        "hook",
+        h::LIST,
+        hook::RETIRED_TAGS,
+        &[
+            ("C_MEMBER", h::C_MEMBER, 0x010C),
+            ("C_TAG_PAIR", h::C_TAG_PAIR, 0x010D),
+            ("P_FIELD", h::P_FIELD, 0x0115),
+            ("CONTENT", h::CONTENT, 0x0116),
+        ],
+        &[],
+    );
+    assert_eq!(
+        (hook::S_CONTENT_TYPE, hook::S_STAGE_MEMBER, hook::S_GROUP),
+        (0x116, 0x117, 0x118)
+    );
+
+    use transport::tag as t;
+    check(
+        "transport",
+        t::LIST,
+        transport::RETIRED_TAGS,
+        &[],
+        &[
+            ("D_SCHEME", t::D_SCHEME, 0x0183),
+            ("D_UPGRADE_WORD", t::D_UPGRADE_WORD, 0x0184),
+            ("D_MESSAGES", t::D_MESSAGES, 0x0185),
+            ("D_OWNED_HEAD", t::D_OWNED_HEAD, 0x0186),
+            ("D_IDLE", t::D_IDLE, 0x0187),
+        ],
+    );
+    assert_eq!((transport::SCH_TLS, transport::SCH_DATAGRAM), (1, 2));
+    // The idle notice is a piece of its own, outside every other piece and flag.
+    assert_eq!(transport::E_IDLE, 256);
+    assert_eq!(
+        transport::E_IDLE
+            & (transport::E_TOGETHER
+                | transport::E_RESET
+                | transport::E_REFUSE
+                | transport::E_CLOSE
+                | transport::E_CONSUMED
+                | transport::E_REFUSE_HEAD_SENT),
+        0
+    );
+
+    assert_eq!(store::R0_ROW, 8);
+    assert_eq!(crate::need::op::APPEND, 10);
+    let _ = export::KIND;
+}
+
+/// DESIGN-REVIEW E01-C4: the legacy-class map migrate reads, in the plane's describe range.
+#[test]
+fn legacy_class() {
+    use plane::tag as p;
+    for (name, got, frozen) in [
+        ("D_LEGACY_CLASS", p::D_LEGACY_CLASS, 0x01A8),
+        ("LG_FROM", p::LG_FROM, 0x01A9),
+        ("LG_CLASS", p::LG_CLASS, 0x01AA),
+    ] {
+        assert_eq!(got, frozen, "plane::{name}");
+        assert!(is_describe(got) && p::LIST.contains(&got), "plane::{name}");
+    }
+}
+
+/// DESIGN-REFINE section 14: a route's entry-span name, the next free number after LG_CLASS.
+#[test]
+fn plane_route_span() {
+    use plane::tag as p;
+    assert_eq!(p::D_ROUTE_SPAN, 0x01AB);
+    assert!(is_describe(p::D_ROUTE_SPAN) && p::LIST.contains(&p::D_ROUTE_SPAN));
+    assert!(!plane::RETIRED_TAGS.contains(&p::D_ROUTE_SPAN));
+    assert_ne!(p::D_ROUTE_SPAN, p::LG_CLASS);
+}
+
+/// PS-8 (DECISIONS-LOG 20 Nov 08:40): the retention bound a plane states for its LK_RETAIN records, the next
+/// free number after D_ROUTE_SPAN; LK_RETAIN is the next free LK_* bit.
+#[test]
+fn plane_retain_max() {
+    use plane::tag as p;
+    assert_eq!(p::D_RETAIN_MAX, 0x01AC);
+    assert!(is_describe(p::D_RETAIN_MAX) && p::LIST.contains(&p::D_RETAIN_MAX));
+    assert!(!plane::RETIRED_TAGS.contains(&p::D_RETAIN_MAX));
+    assert_eq!(plane::LK_RETAIN, 8);
+    assert_eq!(
+        plane::LK_RETAIN & (plane::LK_PREFIX | plane::LK_CALLER | plane::LK_CHAIN),
+        0
+    );
+}
+
+/// DESIGN-REVIEW E01-C11: the member-group position, beside D_UPSTREAM_PATH in the wide describe range.
+#[test]
+fn group_path() {
+    use plane::tag as p;
+    assert_eq!(p::D_GROUP_PATH, 0x4003);
+    assert!(is_describe(p::D_GROUP_PATH) && p::LIST.contains(&p::D_GROUP_PATH));
+    assert_eq!(
+        plane::CARRIER_DATAGRAM,
+        4,
+        "a rename moves no number (E01-C12)"
+    );
+}
+
+/// DESIGN-REVIEW E01-C7: the hook view names no plane; 0x119 is reserved, never reused.
+#[test]
+fn hook_view_names_no_plane() {
+    assert!(hook::RETIRED_VALUES.contains(&("S_PLANE", 0x119)));
+    for key in [
+        hook::S_CONTENT_TYPE,
+        hook::S_STAGE_MEMBER,
+        hook::S_GROUP,
+        hook::S_ROUTING_POLICY,
+    ] {
+        assert!(hook::RETIRED_VALUES.iter().all(|(_, v)| *v != key));
+    }
+}
+
+/// DESIGN-REVIEW E01-C9: a challenge may hold only `{public_url}` and `{mount}`.
+#[test]
+fn challenge_placeholders() {
+    for ok in [
+        "Scheme realm=\"x\"",
+        "Scheme realm=\"{public_url}\"",
+        "Scheme doc=\"{public_url}/x{mount}\"",
+    ] {
+        assert!(auth::challenge_ok(ok), "{ok}");
+    }
+    for bad in [
+        "",
+        "Scheme aud=\"{audience}\"",
+        "Scheme x=\"{mount\"",
+        "Scheme x=\"}\"",
+        "Scheme x=\"{{mount}}\"",
+    ] {
+        assert!(!auth::challenge_ok(bad), "{bad}");
+    }
+    assert!(!auth::challenge_ok(&"a".repeat(257)));
+}
+
+/// DESIGN-REFINE R1: the legacy table head, a tag of its own beside every R0 tag.
+#[test]
+fn store_legacy_head() {
+    assert_eq!(store::R0_HEAD, 9);
+    for tag in [
+        store::R0_SUMMARY,
+        store::R0_KEY,
+        store::R0_CREDENTIAL,
+        store::R0_REVISION,
+        store::R0_DENY,
+        store::R0_USAGE,
+        store::R0_METERING,
+        store::R0_AUDIT,
+        store::R0_ROW,
+    ] {
+        assert_ne!(tag, store::R0_HEAD);
+    }
+}
+
+/// DESIGN-REFINE section 13: Target.flags TGT_CALLER_OWNED, distinct from TGT_SIGHT.
+#[test]
+fn target_caller_owned() {
+    assert_eq!(plane::TGT_CALLER_OWNED, 2);
+    assert_ne!(plane::TGT_CALLER_OWNED, plane::TGT_SIGHT);
+}
+
+/// DESIGN-REFINE section 23: `need::op::CHILD` (the one child request an instance's configuration grants) has
+/// its frozen number, distinct from every other op.
+#[test]
+fn need_child() {
+    use crate::need::op;
+    assert_eq!(op::CHILD, 11);
+    for other in [
+        op::OPEN,
+        op::STARTTLS,
+        op::WRITE,
+        op::READ,
+        op::CLOSE,
+        op::FETCH,
+        op::SECRET,
+        op::RECORD,
+        op::DIRECTORY,
+        op::APPEND,
+    ] {
+        assert_ne!(other, op::CHILD, "op {other} is not CHILD");
+    }
+}

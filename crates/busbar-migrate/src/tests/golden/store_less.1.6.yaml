@@ -1,7 +1,13 @@
 # busbar 1.5.5, the default install: no store block, so 1.5.5 ran it on its built-in store.
 config_version: 1
 listen: "0.0.0.0:8080"
+listen_insecure_transport:
+  accept:
+  - plaintext
+  reason: served without TLS by 1.5.5, carried by the 1.6.0 upgrade
 admin_listen: 127.0.0.1:8081
+store:
+  module: memory
 
 models:
   claude:
@@ -11,5 +17,3 @@ pools:
   fast:
     members:
       - model: claude
-store:
-  module: memory

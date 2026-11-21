@@ -30,6 +30,93 @@ static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 static GLOBAL: stats_alloc::StatsAlloc<tikv_jemallocator::Jemalloc> =
     stats_alloc::StatsAlloc::new(tikv_jemallocator::Jemalloc);
 
+/// The allocator's build-time `malloc_conf` (`.cargo/config.toml` `JEMALLOC_SYS_WITH_MALLOC_CONF`)
+/// is the binary's, and the test build links the same jemalloc: what holds here holds in `busbar`.
+#[cfg(all(test, target_os = "linux", not(target_env = "msvc")))]
+mod allocator_tests {
+    /// One mapping of `/proc/self/smaps`: its range, its `VmFlags`, and its `AnonHugePages` (KiB).
+    struct Mapping {
+        start: usize,
+        end: usize,
+        flags: Vec<String>,
+        anon_huge_kib: u64,
+    }
+
+    fn mappings() -> Vec<Mapping> {
+        let smaps = std::fs::read_to_string("/proc/self/smaps").expect("read /proc/self/smaps");
+        let mut out: Vec<Mapping> = Vec::new();
+        for line in smaps.lines() {
+            let head = line.split_whitespace().next().unwrap_or("");
+            if let Some((start, end)) = head.split_once('-') {
+                if let (Ok(start), Ok(end)) = (
+                    usize::from_str_radix(start, 16),
+                    usize::from_str_radix(end, 16),
+                ) {
+                    out.push(Mapping {
+                        start,
+                        end,
+                        flags: Vec::new(),
+                        anon_huge_kib: 0,
+                    });
+                    continue;
+                }
+            }
+            let Some(mapping) = out.last_mut() else {
+                continue;
+            };
+            if let Some(flags) = line.strip_prefix("VmFlags:") {
+                mapping.flags = flags.split_whitespace().map(str::to_owned).collect();
+            } else if let Some(kib) = line.strip_prefix("AnonHugePages:") {
+                mapping.anon_huge_kib = kib
+                    .trim()
+                    .trim_end_matches("kB")
+                    .trim()
+                    .parse()
+                    .expect("AnonHugePages is a count of kB");
+            }
+        }
+        out
+    }
+
+    /// Boot RSS (SPEED-BOOT): every core's thread allocates at start, so each of the per-core
+    /// arenas holds a few partly used extents and metadata blocks. On a host whose transparent
+    /// huge pages are `always`, the kernel backs each touched 2 MiB-aligned region of them with a
+    /// whole huge page, which made a 32-core boot hold about 270 MiB, 215 MiB of it huge pages.
+    /// The allocator therefore marks every mapping it makes `MADV_NOHUGEPAGE` (`thp:never`): a
+    /// mapping it hands out carries the `nh` flag, and holds no huge page however much of it is
+    /// written. A host whose THP is `never` (or absent) backs nothing with huge pages at all.
+    #[test]
+    fn jemalloc_memory_is_never_backed_by_transparent_huge_pages() {
+        // Larger than a huge page and written end to end, so a THP-eligible mapping would hold one.
+        let block = vec![0x5a_u8; 8 * 2 * 1024 * 1024];
+        let at = block.as_ptr() as usize;
+        let system = std::fs::read_to_string("/sys/kernel/mm/transparent_hugepage/enabled")
+            .unwrap_or_default();
+        let maps = mappings();
+        let mapping = maps
+            .iter()
+            .find(|m| m.start <= at && at < m.end)
+            .expect("the block lies in a mapping of /proc/self/smaps");
+        assert_eq!(
+            mapping.anon_huge_kib, 0,
+            "the allocator's mapping {:#x}-{:#x} holds {} KiB of transparent huge pages",
+            mapping.start, mapping.end, mapping.anon_huge_kib
+        );
+        if system.contains("[always]") || system.contains("[madvise]") {
+            assert!(
+                mapping.flags.iter().any(|flag| flag == "nh"),
+                "the allocator's mapping {:#x}-{:#x} is eligible for transparent huge pages \
+                 (VmFlags {:?}; host THP {:?}): the allocator must mark its memory MADV_NOHUGEPAGE",
+                mapping.start,
+                mapping.end,
+                mapping.flags,
+                system.trim()
+            );
+        }
+        drop(block);
+    }
+}
+
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -76,6 +163,19 @@ fn die(msg: impl std::fmt::Display) -> ! {
     root::exit::exit(1);
 }
 
+/// A failed power-on self-test, wherever a crypto call first meets it: the boot is refused, as
+/// the synchronous self-test refused it (#172).
+fn self_test_failed(e: busbar_contract::crypto::Error) -> ! {
+    die(e)
+}
+
+/// The boot's join of the power-on self-test: a failure refuses the boot (#172).
+fn self_test_passed() {
+    if let Err(e) = busbar_contract::crypto::power_on::passed() {
+        die(e);
+    }
+}
+
 /// [`die`] over a list: the coded head line, then one `  - <item>` line per error, each item
 /// carrying its own code and link.
 fn die_list<T: std::fmt::Display>(head: &str, items: impl IntoIterator<Item = T>) -> ! {
@@ -87,10 +187,10 @@ fn die_list<T: std::fmt::Display>(head: &str, items: impl IntoIterator<Item = T>
     root::exit::exit(1);
 }
 
-const OPTION_IGNORE_OVERLAY: &str = "--ignore-overlay";
+const OPTION_CONFIG_ONLY: &str = "--config-only";
 
-fn ignore_overlay_requested(mut args: impl Iterator<Item = String>) -> bool {
-    args.any(|a| a == OPTION_IGNORE_OVERLAY)
+fn config_only_requested(mut args: impl Iterator<Item = String>) -> bool {
+    args.any(|a| a == OPTION_CONFIG_ONLY)
 }
 
 /// A store refusal preserves ordinary boot detail and redacts principal transitions.
@@ -197,16 +297,18 @@ fn register_root() {
 
     // WP3 step 2: the native image prepare (verify, manifest read, describe; no instance opens) runs before
     // the start scan, so --validate, --list-plugins and the start grammar read the native secret words.
-    if let Err(refusal) = root::boot::images::publish_start() {
-        eprintln!("busbar: {refusal}");
-        root::exit::exit(2);
-    }
+    // Its refusal (an invalid trust policy or archive in plugins.dir) is the start refusal, as the scan's is:
+    // boot refuses with it, --validate reports it and exits 1, --list-plugins still inventories the
+    // manifests (docs/operations.md "Validating configuration"; docs/plugins.md "Inspecting and validating").
+    let published = root::boot::images::publish_start();
     let scan = root::boot::start_scan();
-    let dropped = root::boot::install_start(scan);
+    let dropped = root::boot::install_start(scan, published.err());
     busbar_kernel::preflight::install_operator(root::auth_bindings::operator_binding());
     root::linked::register_dropped(dropped);
 
     root::settings_public::install();
+    // A present rate card is judged against what the admitted plane images declared they bill.
+    busbar_kernel::config_validate::install_declared_units(root::migrate::declared_units);
     root::boot::bind_start_grammar();
 
     busbar_core_oauth2::install::<root::connector::AuthServerConns>();
@@ -220,30 +322,31 @@ fn register_diagnostics() {
     root::linked::register_diagnostics(&LINKED);
 }
 
-/// The data-plane worker count, read once from what the operating system allows this process
-/// ([`config::sections::data_workers`]), so the bootstrap dispatcher, the control runtime and
-/// the data runtime agree on one number.
+/// The cores this process may use, read once from the operating system
+/// ([`config::sections::data_workers`]): the non-Unix control runtime's size, and the data-plane
+/// worker count when no launch variable and no `advanced.worker_threads` chooses one
+/// ([`config::sections::resolve_data_workers`]).
 static WORKERS: std::sync::LazyLock<usize> =
     std::sync::LazyLock::new(config::sections::data_workers);
 
 fn main() {
     // First, before anything touches crypto: the backend's power-on self-test gates boot (#172).
-    if let Err(e) = busbar_contract::crypto::self_test() {
-        die(e);
-    }
+    // It runs on its own thread while the start reads and parses (option A, SPEED-BOOT): every
+    // crypto call waits for its pass, a failure seen there refuses the boot with `die`, and the
+    // boot joins it (`self_test_passed`) before every exit below and before the serving path's
+    // first crypto use.
+    busbar_contract::crypto::power_on::start(self_test_failed);
     if let Err(e) = busbar_kernel::observability::init_log_bridge() {
         eprintln!("busbar: the `log` bridge is not installed: {e}");
     }
     // The exiting arms that need no plugin state run before anything is scanned, read or
     // registered (WP1-GAP r3 §1.2, B2): only the crypto self-test above precedes them.
     if let Some(code) = root::cli::early_cli_flags() {
+        self_test_passed();
         root::exit::exit(code);
     }
 
     root::boot::install_native_load_guard().unwrap_or_else(|error| die(error));
-
-    // Force this boot's node now, so its one OS draw never lands on a request worker.
-    let _ = busbar_kernel::door::node();
 
     register_protocols();
 
@@ -252,22 +355,30 @@ fn main() {
     register_diagnostics();
 
     match root::cli::handle_cli_flags() {
-        root::cli::Parsed::Exit(code) => root::exit::exit(code),
+        root::cli::Parsed::Exit(code) => {
+            self_test_passed();
+            root::exit::exit(code)
+        }
+        root::cli::Parsed::Validate => {
+            self_test_passed();
+            root::exit::exit(validate_command())
+        }
         root::cli::Parsed::Serve => {}
     }
 
     // The one subscriber, installed before any work so admission's diagnostics (the first-start
     // wait line, a takeover, an exit-time hand-over) reach stderr (FIRST-START-TAKEOVER §2.8).
-    // A RUST_LOG the console filter cannot read stops boot here: it is never silently replaced
-    // by the default level.
-    let trace_publisher = match busbar_kernel::observability::init_logging() {
-        Ok(publisher) => Some(publisher),
-        Err(busbar_kernel::observability::LoggingError::RustLog(e)) => die(e),
-        Err(e @ busbar_kernel::observability::LoggingError::AlreadyInitialized(_)) => {
-            eprintln!("busbar: {e}");
-            None
-        }
-    };
+    // The filter is `--log` for this run when given, else `info` until the configuration's `log:`
+    // is applied with the first generation. RUST_LOG is not read; a filter that does not read
+    // warns and falls back to info, and never stops the boot.
+    let trace_publisher =
+        match busbar_kernel::observability::init_logging(root::cli::argv().log.as_deref()) {
+            Ok(publisher) => Some(publisher),
+            Err(e) => {
+                eprintln!("busbar: {e}");
+                None
+            }
+        };
 
     // Retired launch inputs, before migration or any configuration is read: each one set is said
     // once and converted (read as 1.5.5 read it, or ignored); none refuses the start.
@@ -280,7 +391,7 @@ fn main() {
         let argv = root::cli::argv();
         let config =
             std::path::PathBuf::from(root::cli::resolve_config_path(argv.config.as_deref()));
-        root::migrate::run(&config, argv.providers.is_some(), argv.ignore_overlay)
+        root::migrate::run(&config, argv.providers_flag_given(), argv.ignore_overlay)
             .unwrap_or_else(|error| die(error));
     }
     #[cfg(not(unix))]
@@ -310,6 +421,25 @@ fn main() {
     // Every return from `run` (a one-shot command, a serve-and-shutdown) leaves here, so an
     // unpublished first start is handed over on a normal return too (FIRST-START-TAKEOVER §2.7).
     root::exit::exit(0);
+}
+
+/// `--validate` (LEDGER S-R38, P077): the offline judgement is one async command on its own runtime, whose one
+/// worker drives the linked secret and auth opens and every synchronous secret read `config_validate::check`
+/// dispatches onto it; the opened instances close before the runtime does.
+fn validate_command() -> i32 {
+    match busbar_kernel::rt::multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime.block_on(root::cli::validate_config_command()),
+        Err(error) => {
+            let refusal =
+                root::cli::ValidateRefusal::Load(format!("the validation runtime: {error}"));
+            eprintln!("{}", refusal.render());
+            1
+        }
+    }
 }
 
 /// The control listener, line carrier and callbacks use the same detached custody as data workers.
@@ -480,7 +610,7 @@ async fn run(
     let providers_override = argv.providers.as_deref().map(std::path::PathBuf::from);
     let config_path =
         std::path::PathBuf::from(root::cli::resolve_config_path(argv.config.as_deref()));
-    let ignore_overlay = ignore_overlay_requested(std::env::args());
+    let ignore_overlay = config_only_requested(std::env::args());
     if ignore_overlay {
         busbar_kernel::appbuild::IGNORE_OVERLAY_FLAG
             .store(true, std::sync::atomic::Ordering::Relaxed);
@@ -541,7 +671,9 @@ async fn run(
         ))
     });
     let file_plugins = raw.plugins_block().unwrap_or_else(|error| die(error));
-    let file_images = root::boot::images::prepare(
+    // The start stage already prepared these images when both reads hold the same `plugins:` block and
+    // scan no directory (the linked images alone): they are taken, not verified and described again.
+    let file_images = root::boot::images::prepare_boot(
         &plugin_process,
         &config::grammar::PhaseOneIn::of(&file_plugins),
     )
@@ -552,8 +684,14 @@ async fn run(
     file_images.publish_hooks();
     // ... and the scope kinds their plane routes state are what role bindings are judged against.
     file_images.publish_scope_kinds();
+    // The boot's document is typed under the read that holds these images, as every later read is
+    // (`ConfigRules`): a module word of any kind is then judged from the same admitted images, linked
+    // or dropped in alike (the export lookup among them).
+    let file_read = file_images
+        .prepared_read(&config::grammar::PhaseOneIn::of(&file_plugins))
+        .unwrap_or_else(|error| die(error.0));
     let loaded = raw
-        .typed(&file_images.grammar)
+        .typed_prepared(std::sync::Arc::new(file_read))
         .unwrap_or_else(|error| die(error));
     let LoadedConfig {
         deploy,
@@ -602,7 +740,13 @@ async fn run(
             .protect(&base_cfg)
             .unwrap_or_else(|error| die(error)),
         instances: Arc::clone(&boot_instances),
+        booted: Default::default(),
     };
+    // The power-on self-test's verdict before the serving path's first crypto use (#172): the trust
+    // store, the Store's opening and every listener come after it.
+    self_test_passed();
+    // Force this boot's node now, so its one OS draw never lands on a request worker.
+    let _ = busbar_kernel::door::node();
     let guard_judge = root::connector::dest_judge(&base_cfg);
     let boot_guard = guard_judge.guard().clone();
     let dest = BootstrapDestJudge::new(guard_judge);
@@ -623,9 +767,25 @@ async fn run(
         ).await.unwrap_or_else(|error| die(store_boot_refusal(principal_transition.is_some(), error)))
             .unwrap_or_else(|| die("the configured Store has no admitted MIN-3 instance"));
         if bootstrap_ready.converting() {
+            // The converting boot opens the deployment's own instances under its full resolved
+            // configuration and provider catalogs, so every authored and implicit (provider) auth
+            // binding opens and settles its converting CONFIG (a 1.5.5 key file among them). No
+            // listener opens: converting mode leaves transports and plane declarations closed.
+            // The restarted boot that serves says this resolution's warnings; they are not said
+            // here as well.
+            let provider_planes = root::min3_provider_plan::descriptors(&conversion_images)
+                .unwrap_or_else(|error| die(error));
+            let converting = tracing::subscriber::with_default(
+                tracing::subscriber::NoSubscriber::default(),
+                || config::resolve_with_provider_planes(&deploy, &defs, &provider_planes),
+            )
+            .unwrap_or_else(|errs| die_list("config errors", errs));
+            boot_instances
+                .check(&converting.config)
+                .unwrap_or_else(|error| die(error));
             let conversion = root::min3_boot::prepare_serving(
-                bootstrap_ready, &plugin_process, conversion_images, &base_cfg,
-                &Default::default(), boot_guard,
+                bootstrap_ready, &plugin_process, conversion_images, &converting.config,
+                &converting.catalogs, boot_guard,
             ).await.unwrap_or_else(|error| die(error));
             let observation_reservation = export_observers.reserve(conversion.export_names())
                 .unwrap_or_else(|error| die(error));
@@ -654,7 +814,7 @@ async fn run(
         let mut deploy = deploy;
         let mut defs = defs;
         let mut providers_path = providers_path;
-        // Even --ignore-overlay must observe a pending transition in the anchor namespace before
+        // Even --config-only must observe a pending transition in the anchor namespace before
         // overlay recovery or application construction can open another effective Store.
         if principal_transition.is_none() {
             busbar_kernel::governance::principal_transition::pending_guard_native(anchor_store.clone())
@@ -802,6 +962,9 @@ async fn run(
             );
             fresh_record_bootstrap = result.record_bootstrap;
             if !command.continues_serving() {
+                // Hand the first start over while the Store is still open: past this return
+                // the Store and its native instance close before `main` exits.
+                root::exit::hand_over_before_return();
                 return None;
             }
             // The explicit fresh-instance action resumes every ordinary admission below. The same
@@ -855,7 +1018,17 @@ async fn run(
 
     // Data workers are created after Store recovery, on their own runtimes. The
     // control runtime and bootstrap plugin dispatcher already exist and keep their own budgets.
-    let data_workers = *WORKERS;
+    // The count is read once, here, in 1.5.5's order: BUSBAR_WORKER_THREADS, then
+    // `advanced.worker_threads`, then TOKIO_WORKER_THREADS, then the cores this process may use.
+    let workers = config::sections::resolve_data_workers(
+        deploy.advanced.worker_threads,
+        |name| std::env::var_os(name),
+        *WORKERS,
+    );
+    for note in &workers.notes {
+        tracing::warn!("{note}");
+    }
+    let data_workers = workers.count;
     busbar_kernel::topology::set_data_workers(data_workers);
 
     let deregister_delay = deploy.shutdown.delay();
@@ -876,6 +1049,7 @@ async fn run(
     let audit_seal_every = deploy.audit.seal_every;
 
     busbar_kernel::router::configure_server_timing(response_headers_cfg.server_timing);
+    root::port_mount::configure_route_headers(response_headers_cfg.route_policy);
 
     let resolved_export = config::resolve_export_in(
         &deploy.export,
@@ -910,8 +1084,8 @@ async fn run(
     if ignore_overlay {
         tracing::warn!(
             diag = %diagnostics::OVERLAY_IGNORED.banner(),
-            "IGNORE OVERLAY: config overlay NOT merged — running on base config.yaml/providers.yaml alone \
-             (the Store overlay is untouched; boot without --ignore-overlay to re-apply it)"
+            "CONFIG ONLY: config overlay NOT merged — running on base config.yaml/providers.yaml alone \
+             (the Store overlay is untouched; boot without --config-only to re-apply it)"
         );
     }
 
@@ -919,6 +1093,8 @@ async fn run(
         version = env!("CARGO_PKG_VERSION"),
         crypto_backend = busbar_contract::crypto::BACKEND,
         crypto_module = busbar_contract::crypto::module_version(),
+        data_workers,
+        data_workers_from = %workers.from,
         "busbar starting"
     );
 
@@ -946,6 +1122,8 @@ async fn run(
     let resolved = config::resolve_with_provider_planes(&deploy, &defs, &provider_planes)
         .unwrap_or_else(|errs| die_list("config errors", errs));
     let mut cfg = resolved.config;
+    // The effective configuration's `log:` is the console filter from here (unless `--log`).
+    busbar_kernel::observability::apply_configured_log(cfg.log.as_deref());
     let provider_catalogs = resolved.catalogs;
     boot_instances
         .check(&cfg)
@@ -1165,7 +1343,8 @@ async fn run(
             die("fresh record bootstrap and a cold receipt file are mutually exclusive");
         }
         let fingerprint =
-            busbar_kernel::host_record_bootstrap::store_fingerprint(&record_bootstrap_store);
+            busbar_kernel::host_record_bootstrap::store_fingerprint(&record_bootstrap_store)
+                .unwrap_or_else(|error| die(format!("effective Store fingerprint: {error}")));
         let kernel = services
             .kernel()
             .unwrap_or_else(|| die("record bootstrap has no installed kernel"));
@@ -1181,7 +1360,8 @@ async fn run(
     // Consumption is durable in the attached store and must finish before any plane admission.
     if let Some(path) = std::env::var_os(busbar_kernel::host_record_bootstrap::RECEIPT_ENV) {
         let fingerprint =
-            busbar_kernel::host_record_bootstrap::store_fingerprint(&record_bootstrap_store);
+            busbar_kernel::host_record_bootstrap::store_fingerprint(&record_bootstrap_store)
+                .unwrap_or_else(|error| die(format!("effective Store fingerprint: {error}")));
         let kernel = services
             .kernel()
             .unwrap_or_else(|| die("record bootstrap has no installed kernel"));
@@ -1285,7 +1465,7 @@ async fn run(
         core: root::min3_listener_plan::core_lines(&app, &served).into(),
     };
     // THE ADMIN PLANE'S ORDER (deletion plan E5): the auth instances opened in `min3_boot::finish`
-    // (admin-tokens among them), the admin chain installed above (`min3_admin_auth::install`), and
+    // (the operator auth instances among them), the admin chain installed above (`min3_admin_auth::install`), and
     // only now the listener slots assembled over that chain. Nothing binds until the end of `run`.
     let slots = listener_plan
         .assemble(&app, &served, &owners)
@@ -1311,6 +1491,11 @@ async fn run(
     let (admin_trust_decide, admin_trust_read) = root::serve::admin_trust(&services);
     let app_handle =
         Arc::new(busbar_kernel::state::AppHandle::new(app).with_trust(admin_trust_read));
+    // Every later publication (an admin apply, a reload) carries its generation's `log:` to the
+    // console filter without a restart.
+    app_handle.on_apply(Box::new(|next| {
+        busbar_kernel::observability::apply_generation_log(next);
+    }));
     // Publication owns every reserved observer through producer shutdown. Failed construction
     // above drops the uncommitted reservation and returns its unused capacity.
     let _export_generation = observation_reservation.commit();
@@ -1320,6 +1505,11 @@ async fn run(
     let probes = Arc::new(busbar_kernel::endpoints::ProbeState::new(
         book.as_ref().map(|book| book.runtime_journal.clone()),
     ));
+    // Every listener's `/readyz` (the data listener's per-generation router included) reads
+    // these, not only the admin router's extension.
+    if app_handle.set_probes(Arc::clone(&probes)).is_err() {
+        die("readiness probes bound twice");
+    }
     let admin_router = busbar_kernel::router::build_admin_router_on_with_dispatch_layer(
         &app_handle,
         req_body_max,
@@ -2032,6 +2222,32 @@ mod distribution;
 #[cfg(all(test, distribution_root, unix))]
 #[path = "tests/native_listener_fixture.rs"]
 pub(crate) mod native_listener_fixture;
+
+/// MONEY, LEDGER M-7 (PROOF-084): every native unit seals exactly one record, on the fixture.
+#[cfg(all(test, distribution_root, unix))]
+#[path = "tests/native_unit_records.rs"]
+mod native_unit_records;
+
+/// MONEY, LEDGER M-3 (PROOF-082): an uncounted native local answer is charged nothing, on the fixture.
+#[cfg(all(test, distribution_root, unix))]
+#[path = "tests/native_local_money.rs"]
+mod native_local_money;
+
+/// MONEY, LEDGER M-1, M-2 and the ungrouped key (PROOF-081): what opens no money, on the fixture.
+#[cfg(all(test, distribution_root, unix))]
+#[path = "tests/native_opens_no_money.rs"]
+mod native_opens_no_money;
+
+/// MONEY, LEDGER F-8 (PROOF-107): a full journal is answered durability unavailable, never a
+/// silent close of the caller's connection, on the fixture.
+#[cfg(all(test, distribution_root, unix))]
+#[path = "tests/native_full_journal.rs"]
+mod native_full_journal;
+
+/// A kept-alive connection's stalled request is ended at its own deadline, on the fixture.
+#[cfg(all(test, distribution_root, unix))]
+#[path = "tests/native_connection_clocks.rs"]
+mod native_connection_clocks;
 
 #[cfg(all(test, unix))]
 #[test]

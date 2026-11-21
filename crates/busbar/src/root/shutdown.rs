@@ -288,6 +288,8 @@ struct ProgressSources {
 /// The drain's shared counts: the bounded waits write them, the progress line reads them.
 struct Progress {
     clock: Arc<DrainClock>,
+    /// The node whose cores and native seams this drain closes.
+    node: Arc<super::plane_node::Node>,
     phase: AtomicU8,
     detached: AtomicU64,
     /// Request joins detached at C1 that have not finished yet.
@@ -312,7 +314,7 @@ impl Progress {
         let kernel = sources.and_then(|s| s.late.kernel());
         let records = kernel.as_ref().map_or(0, |k| k.pending().queued());
         // The kernel's door-era open units are deleted (cut); the native seams are the only producer.
-        let open_units = super::plane_node::node().native_open_unit_count();
+        let open_units = self.node.native_open_unit_count();
         let journal = sources
             .and_then(|s| s.journal.as_ref())
             .map_or(0, |j| j.pending_records());
@@ -366,12 +368,19 @@ pub(crate) struct ShutdownDrain {
 }
 
 impl ShutdownDrain {
+    /// The process's drain: it closes the process node, the one every serving generation binds.
     pub(crate) fn new(clock: Arc<DrainClock>) -> Self {
+        Self::on_node(clock, super::plane_node::node())
+    }
+
+    /// A drain of `node`'s cores and native seams; production passes the process node.
+    pub(crate) fn on_node(clock: Arc<DrainClock>, node: Arc<super::plane_node::Node>) -> Self {
         Self {
             request: Default::default(),
             coordinating: AtomicBool::new(false),
             progress: Arc::new(Progress {
                 clock: Arc::clone(&clock),
+                node,
                 phase: AtomicU8::new(0),
                 detached: AtomicU64::new(0),
                 open_joins: AtomicU64::new(0),
@@ -384,6 +393,10 @@ impl ShutdownDrain {
 
     pub(crate) fn clock(&self) -> &Arc<DrainClock> {
         &self.clock
+    }
+
+    fn node(&self) -> &Arc<super::plane_node::Node> {
+        &self.progress.node
     }
 
     pub(crate) fn detached(&self) -> u64 {
@@ -712,7 +725,11 @@ pub(crate) async fn finish(post: PostServe<'_>, drain: &ShutdownDrain) -> i32 {
         )
         .await;
     let settled = matches!(settle, Outcome::Done(()));
-    capture_quiescent &= settled;
+    // Capture producers are request work: a live admission or a running request join. Money still
+    // unsettled at C2 is the money driver's and is classified at exit; it never keeps the journal
+    // from its final flush.
+    capture_quiescent &= gov.is_none_or(|g| g.admissions().live() == 0)
+        && detached_joins.iter().all(DrainHandle::is_finished);
     if !settled {
         failures.push("requests or governed units still running at the settle cut".into());
     }
@@ -751,7 +768,7 @@ pub(crate) async fn finish(post: PostServe<'_>, drain: &ShutdownDrain) -> i32 {
     match drain
         .bounded(
             Phase::Audit,
-            DrainHandle::spawn(drain_native_custody()),
+            DrainHandle::spawn(drain_native_custody(Arc::clone(drain.node()))),
             Cut::Seal,
         )
         .await
@@ -761,7 +778,7 @@ pub(crate) async fn finish(post: PostServe<'_>, drain: &ShutdownDrain) -> i32 {
             failures.push(format!("native DATA custody driver failed: {error}"))
         }
         Joined::Detached(_) => {
-            let node = super::plane_node::node();
+            let node = drain.node();
             failures.push(format!(
                 "native DATA custody unresolved at the cut: {} native of {} retained terminal entries",
                 node.native_pending(),
@@ -841,9 +858,6 @@ pub(crate) async fn finish(post: PostServe<'_>, drain: &ShutdownDrain) -> i32 {
                 // retirement with `PendingWork` (exit 75); an Ephemeral store loses nothing.
                 if let Some(cut) = end.journal_cut.label() {
                     eprintln!("busbar: shutdown journal_cut={cut}");
-                }
-                if end.final_staged == Some(false) {
-                    eprintln!("busbar: shutdown audit_final=signer_failed");
                 }
             }
             // Lines are durable and linked; the next process on the host seals the tail.
@@ -989,7 +1003,7 @@ pub(crate) async fn finish(post: PostServe<'_>, drain: &ShutdownDrain) -> i32 {
     if let Some(runtime) = &runtime {
         // The cores' last lines are staged while staging is still open: a line handed over just
         // before shutdown is committed by the flush below, not left in its core.
-        let node = crate::root::plane_node::node();
+        let node = Arc::clone(drain.node());
         match drain
             .bounded(
                 Phase::Journal,
@@ -1190,7 +1204,7 @@ fn incomplete(
             "completed spend is not in durable custody; listed on stderr as evidence"
         );
     }
-    for line in open_at_exit_lines(gov, late, &super::plane_node::node()) {
+    for line in open_at_exit_lines(gov, late, drain.node()) {
         eprintln!("busbar: shutdown {line}");
     }
     print_exit_snapshot();
@@ -1375,8 +1389,7 @@ async fn settle_export_observations(
 
 /// Drive the process Node's installed native DATA entries until none remains. A pass that
 /// retires nothing waits one idle interval; the caller's cut bounds the whole drain.
-async fn drain_native_custody() {
-    let node = super::plane_node::node();
+async fn drain_native_custody(node: Arc<super::plane_node::Node>) {
     let mut cursor = None;
     while node.native_pending() != 0 {
         let retired = node.drive_native(&mut cursor).await;
@@ -1449,6 +1462,16 @@ async fn retire_storage(
     }
     if !drained.export_observers.is_settled() {
         return Err("export producer callback arrived before writer retirement".into());
+    }
+    // Refuse before `begin_retirement` stops Store admission: a refused retirement keeps the
+    // writer admitted so a detached owner can still reconcile its retained attempt exactly.
+    let pending = core
+        .pending_operations()
+        .map_err(|error| format!("Store writer retirement refused: {error:?}"))?;
+    if pending != 0 {
+        return Err(format!(
+            "Store writer retirement refused: PendingWork ({pending} retained operations)"
+        ));
     }
     startup
         .begin_retirement()

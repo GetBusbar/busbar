@@ -293,6 +293,77 @@ pub mod route1 {
         Ok(())
     }
 
+    /// The old route mask a plane caller class stands for while core still reads the mask (the 1.6
+    /// growth, phase 1): HOLDER is a principal (an operator on a ROUTE_ADMIN route); ANYONE is optional;
+    /// SIGNED is a principal too, yielded by the route's bound auth instances. The loader and the writer
+    /// below use this one function.
+    pub const fn caller_mask(class: u32, flags: u32) -> u32 {
+        if class == crate::plane::CALLER_ANYONE {
+            WHO_OPTIONAL
+        } else if flags & ROUTE_ADMIN != 0 {
+            WHO_OPERATOR
+        } else {
+            WHO_PRINCIPAL
+        }
+    }
+
+    /// Why [`write_route`] wrote nothing.
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    pub enum WriteFault {
+        /// The route breaks a load rule: the loader would refuse it.
+        Rule(RouteFault),
+        /// The caller class is not CALLER_HOLDER, CALLER_ANYONE or CALLER_SIGNED.
+        Caller,
+        /// The describe answer has no room.
+        Full,
+    }
+
+    /// Writes one plane route in the one legal shape: D_ROUTE (the record with `auth` 0, then `path`),
+    /// D_ROUTE_ADMISSION (`admission`, then `walk_kind`) and D_ROUTE_CALLER (`caller_class`). The route is
+    /// judged by [`check`] first, under the mask its class stands for, so a plane cannot write a route the
+    /// loader refuses; on a rule or caller fault nothing is written.
+    pub fn write_route<W: crate::records::Writer>(
+        out: &mut W,
+        route: &RouteRec,
+        path: &str,
+        admission: &RouteAdmissionRec,
+        walk_kind: &str,
+        caller_class: u32,
+        has: Has,
+    ) -> Result<(), WriteFault> {
+        use crate::plane::{CALLER_HOLDER, CALLER_SIGNED, RouteCallerRec, tag};
+        if !(CALLER_HOLDER..=CALLER_SIGNED).contains(&caller_class) {
+            return Err(WriteFault::Caller);
+        }
+        let judged = RouteRec {
+            auth: caller_mask(caller_class, route.flags),
+            ..*route
+        };
+        check(
+            &judged,
+            Some(admission),
+            Has {
+                walk_kind: !walk_kind.is_empty(),
+                ..has
+            },
+        )
+        .map_err(WriteFault::Rule)?;
+        if path.is_empty() {
+            return Err(WriteFault::Rule(RouteFault::Field("path")));
+        }
+        let declared = RouteRec { auth: 0, ..*route };
+        let caller = RouteCallerRec {
+            route: route.route,
+            class: caller_class,
+        };
+        let full = |_| WriteFault::Full;
+        out.put_pod_tail(tag::D_ROUTE, &declared, path.as_bytes())
+            .map_err(full)?;
+        out.put_pod_tail(tag::D_ROUTE_ADMISSION, admission, walk_kind.as_bytes())
+            .map_err(full)?;
+        out.put_pod(tag::D_ROUTE_CALLER, &caller).map_err(full)
+    }
+
     #[cfg(test)]
     mod tests {
         use super::*;

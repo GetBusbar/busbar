@@ -30,6 +30,9 @@ pub(super) struct NativeUnit {
     terminal: Option<NativeAuditTerminal>,
     // Physical retirement proof: the delivered terminal snapshot, or W04's carrier receipt.
     delivered: bool,
+    // The answer's final delivery verdict, sealed with the unit's line (OPEN-3 18). None when the
+    // answer never registered (a carrier receipt is not a verdict).
+    delivery: Option<busbar_kernel_audit::DeliveryFacts>,
     frozen: Option<crate::root::durability::FrozenNativeAudit>,
     journal_confirmed: bool,
     stream: Arc<StreamOwner>,
@@ -122,35 +125,6 @@ impl Node {
             held.push(Arc::downgrade(money));
         }
     }
-
-    /// The bound seams that are still alive, read outside every money lock.
-    fn native_money_live(&self) -> Vec<Arc<busbar_kernel::plane_driver::PlaneMoney>> {
-        self.native_money
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .iter()
-            .filter_map(Weak::upgrade)
-            .collect()
-    }
-
-    /// SHUTDOWN-HANG F4 on the native path: every unit still open in a native serving
-    /// generation's money seam, read once at exit, off the request path. Each seam is walked
-    /// once; the evidence shares the unit's money facts and holds a clone of its grant.
-    pub(crate) fn native_open_units(&self) -> Vec<busbar_kernel::plane_driver::OpenUnitEvidence> {
-        let mut out = Vec::new();
-        for money in self.native_money_live() {
-            busbar_kernel::plane_driver::MoneySeam::open_units(money.as_ref(), &mut out);
-        }
-        out
-    }
-
-    /// How many native units are open, for the drain's progress line: a count, no evidence.
-    pub(crate) fn native_open_unit_count(&self) -> usize {
-        self.native_money_live()
-            .iter()
-            .map(|money| money.open_units())
-            .sum()
-    }
 }
 
 impl Node {
@@ -236,6 +210,7 @@ impl Node {
                     owner: Some(owner),
                     terminal: None,
                     delivered: false,
+                    delivery: None,
                     frozen: None,
                     journal_confirmed: false,
                     stream,
@@ -270,15 +245,11 @@ impl Node {
             .context()
             .principal()
             .ok_or_else(|| held(InputError::Invalid))?;
-        native.post.open(
+        self.open_native(
+            &native.post,
             key,
             busbar_contract::caps::PrincipalId::new(&principal.id),
             arrived,
-            None,
-        );
-        native.post.checkpoint_identity(
-            key,
-            busbar_contract::caps::OpClassId::new("data"),
             owner.context().origin,
         );
         Ok((handle, unit, ordinary))
@@ -458,9 +429,15 @@ pub(crate) const NATIVE_PULSE_CANDIDATES: usize = 64;
 impl NativeNodeHandle {
     /// Registered output: its genuine terminal reader snapshot is the physical retirement proof.
     /// A successfully delivered stream retires at delivery and receives no carrier notice.
+    /// `delivery` is the same final verdict's record, which the unit's line seals; `answered` is
+    /// what the caller was answered (its status and timing) and `attempts` the dials its walk
+    /// made, sealed on the same line.
     pub(crate) fn delivered(
         &self,
         snapshot: &DeliverySnapshot,
+        delivery: Option<busbar_kernel_audit::DeliveryFacts>,
+        answered: super::Measured,
+        attempts: u32,
         work_ran: bool,
         work_failed: bool,
     ) -> Result<(), InputError> {
@@ -473,11 +450,88 @@ impl NativeNodeHandle {
                 reason: ReasonCode::ClientGone,
             }),
         };
+        self.retire_delivered(
+            outcome,
+            snapshot.first_payload_written,
+            delivery,
+            answered,
+            attempts,
+        )
+    }
+
+    /// A REFUSAL DECIDED BEFORE MONEY, ANSWERED (its walk named nothing served, the key holds no
+    /// grant of it, a hook vetoed it, or money refused it): no unit was admitted, so nothing is
+    /// billed, and the unit's one line seals `outcome`, the refusal the caller was answered. Its
+    /// registered delivery (`unit`, the key it registered under, and its terminal snapshot) is
+    /// the physical retirement proof, as a served answer's is. A delivery that failed still seals
+    /// the refusal: the decision was made; the line's delivery verdict says how it went.
+    pub(crate) fn refused(
+        &self,
+        unit: Option<UnitKey>,
+        snapshot: &DeliverySnapshot,
+        delivery: Option<busbar_kernel_audit::DeliveryFacts>,
+        answered: super::Measured,
+        outcome: Outcome,
+    ) -> Result<(), InputError> {
+        if unit != Some(self.key)
+            || snapshot.terminal.is_none()
+            || !matches!(outcome, Outcome::Refused(..) | Outcome::Failed(..))
+        {
+            return Err(InputError::Invalid);
+        }
+        // A refusal's body is the refusal, never a partial answer: the line finishes as an error.
+        self.retire_delivered(outcome, false, delivery, answered, 0)
+    }
+
+    /// Freeze the elected terminal and record the one answer the caller was given.
+    fn retire_delivered(
+        &self,
+        outcome: Outcome,
+        first_payload: bool,
+        delivery: Option<busbar_kernel_audit::DeliveryFacts>,
+        answered: super::Measured,
+        attempts: u32,
+    ) -> Result<(), InputError> {
         self.with_native(|native| {
-            native.freeze_terminal(outcome, snapshot.first_payload_written)?;
+            native.freeze_terminal(outcome, first_payload)?;
+            // One answer, measured once: the first delivery's readings stay. Lock order Node
+            // entry -> post, as the seal takes them.
+            if !native.delivered {
+                native.post.answered(self.key, answered, attempts);
+            }
             native.delivered = true;
+            // The first verdict stays: one answer has one delivery.
+            if native.delivery.is_none() {
+                native.delivery = delivery;
+            }
             Ok(())
         })
+    }
+
+    /// THE ELECTED END, SEALED NOW (MONEY-CKPT-SEAL): the step the Node's pulse would take on its
+    /// next tick, taken by the unit's end itself. Its money transfers and its one audit line is
+    /// staged under the entry lock, so the checkpoint the transfer makes terminal is never judged
+    /// before its line exists. `false` when the entry is not reachable (the Node is gone, the
+    /// entry is another's, or its terminal is not elected): the caller then transfers the money
+    /// alone, as before.
+    pub(crate) fn seal_ended(&self) -> bool {
+        let Some(node) = self.node.upgrade() else {
+            return false;
+        };
+        let Some(durability) = node.book.get().cloned() else {
+            return false;
+        };
+        let mut guard = node
+            .lost
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(native) = native_mut(&mut guard, self.class, self.key, self.call)
+            .filter(|native| native.terminal.is_some())
+        else {
+            return false;
+        };
+        node.stage_terminal(&durability, native, self.key);
+        true
     }
 
     /// Output that never registered: W04's opaque carrier receipt (`carrier_retired`) plus the
@@ -608,6 +662,75 @@ impl Node {
         retired
     }
 
+    /// THE UNIT'S END, UNDER ITS ENTRY LOCK: the elected terminal's money transfer, then the
+    /// unit's one audit line frozen and staged, and the line's evidence noted on the unit's
+    /// checkpoint (SHUTDOWN-HANG F1a). The transfer makes the checkpoint terminal; the line is
+    /// staged in the same synchronous step, so it exists before the checkpoint is judged. `true`
+    /// once the line is staged. Every failure leaves the entry's exact custody for the next pulse.
+    fn stage_terminal(
+        &self,
+        durability: &Arc<std::sync::Mutex<crate::root::durability::Durability>>,
+        native: &mut NativeUnit,
+        key: UnitKey,
+    ) -> bool {
+        let Some(terminal) = native.terminal.as_ref() else {
+            return false;
+        };
+        let admitted = terminal.admission().is_some();
+        if admitted {
+            // Lock order Node entry -> slot -> money -> checkpoint. Failure retains intent.
+            let _ = native.billing.drive_ordinary_terminal(&native.ordinary);
+        }
+        if native.frozen.is_none() && native.staged.is_none() {
+            let report = if admitted {
+                let Some(report) = native.ordinary_report() else {
+                    return false;
+                };
+                Some(report)
+            } else {
+                None
+            };
+            let delivery = native.delivery;
+            let facts = native.post.lock(key);
+            let Some(open) = facts.get(&key) else {
+                return false;
+            };
+            match crate::root::durability::FrozenNativeAudit::prepare(
+                (),
+                durability,
+                terminal.pass(),
+                |_| self.freeze_native_inputs(terminal, open, report.as_ref(), delivery),
+            ) {
+                Ok((frozen, ())) => native.frozen = Some(frozen),
+                Err(refused) => {
+                    tracing::error!(unit = key.get(), why = ?refused.why,
+                        "native audit input refused; original custody retained");
+                    return false;
+                }
+            }
+        }
+        if native.staged.is_none() {
+            let Some(frozen) = native.frozen.as_ref() else {
+                return false;
+            };
+            if crate::root::durability::Durability::stage_native(
+                durability,
+                frozen,
+                terminal.pass(),
+                &self.durability_token,
+                &mut native.staged,
+            )
+            .is_err()
+            {
+                return false;
+            }
+            if let Some(staged) = native.staged.as_ref() {
+                staged.note_on_checkpoint(durability, key);
+            }
+        }
+        true
+    }
+
     /// Advance one original entry. Every failure leaves it installed with its exact custody;
     /// it is rejoined by class, key and original call after each unlocked step.
     async fn advance_native(
@@ -626,56 +749,8 @@ impl Node {
             let Some(native) = native_mut(&mut guard, class, key, call) else {
                 return false;
             };
-            let Some(terminal) = native.terminal.as_ref() else {
+            if !self.stage_terminal(durability, native, key) {
                 return false;
-            };
-            let admitted = terminal.admission().is_some();
-            if admitted {
-                // Lock order Node entry -> slot -> money -> checkpoint. Failure retains intent.
-                let _ = native.billing.drive_ordinary_terminal(&native.ordinary);
-            }
-            if native.frozen.is_none() && native.staged.is_none() {
-                let report = if admitted {
-                    let Some(report) = native.ordinary_report() else {
-                        return false;
-                    };
-                    Some(report)
-                } else {
-                    None
-                };
-                let facts = native.post.lock(key);
-                let Some(open) = facts.get(&key) else {
-                    return false;
-                };
-                match crate::root::durability::FrozenNativeAudit::prepare(
-                    (),
-                    durability,
-                    terminal.pass(),
-                    |_| self.freeze_native_inputs(terminal, open, report.as_ref()),
-                ) {
-                    Ok((frozen, ())) => native.frozen = Some(frozen),
-                    Err(refused) => {
-                        tracing::error!(unit = key.get(), why = ?refused.why,
-                            "native audit input refused; original custody retained");
-                        return false;
-                    }
-                }
-            }
-            if native.staged.is_none() {
-                let Some(frozen) = native.frozen.as_ref() else {
-                    return false;
-                };
-                if crate::root::durability::Durability::stage_native(
-                    durability,
-                    frozen,
-                    terminal.pass(),
-                    &self.durability_token,
-                    &mut native.staged,
-                )
-                .is_err()
-                {
-                    return false;
-                }
             }
             if native.journal_confirmed {
                 None

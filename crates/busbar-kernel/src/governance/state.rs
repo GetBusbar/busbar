@@ -29,7 +29,7 @@ mod self_serve;
 pub use self_serve::self_subject_id;
 
 #[path = "ledger_adjust.rs"]
-pub(super) mod ledger_adjust;
+pub(crate) mod ledger_adjust;
 pub use ledger_adjust::{
     metering_lane, AdjustRefused, Adjustment, PricedBucket, UsageAdjustment, ADJUST_DOWN_BUCKET,
     ADJUST_UP_BUCKET,
@@ -69,13 +69,17 @@ impl std::fmt::Display for KeyMutationError {
                 f,
                 "{operation} applied to key '{key_id}'; cache reconciliation incomplete"
             ),
-            Self::Revoked { key_id } => f.write_str(&crate::diagnostics::coded(
-                &crate::diagnostics::REVOKED_KEY_REENABLE_REFUSED,
-                format_args!(
-                    "key '{key_id}' is revoked, and a revoked key is never re-enabled; delete it \
-                     instead, and a self-serve subject's next sign-in issues a new key"
-                ),
-            )),
+            // The coded form (`crate::diagnostics::coded`), written straight into the formatter.
+            Self::Revoked { key_id } => {
+                let banner = crate::diagnostics::REVOKED_KEY_REENABLE_REFUSED.banner();
+                write!(
+                    f,
+                    "{banner}: key '{key_id}' is revoked, and a revoked key is never re-enabled; \
+                     delete it instead, and a self-serve subject's next sign-in issues a new key. \
+                     See {}{banner}",
+                    crate::diagnostics::ERROR_DOCS_BASE
+                )
+            }
         }
     }
 }
@@ -153,41 +157,6 @@ impl From<MintError> for RecordStoreError {
             applied => rendered_error(<Self as From<String>>::from, applied),
         }
     }
-}
-
-fn signed_binding(spec: NewKeySpec, now: u64) -> RecordStoreResult<(VirtualKey, String)> {
-    let mut raw = [0u8; 16];
-    let drawn = busbar_contract::crypto::fill(&mut raw);
-    drawn.map_err(|e| {
-        rendered_error(
-            RecordStoreError::from,
-            format_args!("CSPRNG unavailable: {e}"),
-        )
-    })?;
-    let id = crate::off_path::governance::state::state_vk_id(VK_ID_PREFIX, &raw);
-    let generation = generate_binding_generation().store()?;
-    let generation_hash = binding_marker(&id, &generation);
-    let binding = VirtualKey {
-        id,
-
-        generation_hash,
-        name: spec.name,
-
-        allowed_scopes: crate::governance::grant_scopes(spec.allowed_pools, spec.plane_scopes),
-        enabled: true,
-        created_at: now,
-        group: spec.group,
-        labels: spec.labels,
-        expires_at: None,
-        deleted_at: None,
-        revision: 0,
-
-        minted_by: spec.minted_by,
-        binding_mode: spec.binding_mode,
-        admin: spec.admin,
-        ..Default::default()
-    };
-    Ok((binding, generation))
 }
 
 impl GovState {
@@ -394,15 +363,18 @@ impl GovState {
         self.denylist.contains(sub)
     }
 
-    /// Have `cut` fired when `sub` is revoked (at once, if it already is), for as long as the
-    /// returned watch is held: how a live connection learns that a credential or grant one of its
-    /// requests was admitted on was revoked, here or on a peer (read by the revocation re-sync).
+    /// Have `cut` fired when `key` is revoked, when its row is published disabled, rotated or
+    /// deleted, or when `until` (the admitted standing's expiry, Unix seconds) passes (at once, if
+    /// any already has), for as long as the returned watch is held: how a live connection learns
+    /// that a key one of its requests was admitted on no longer stands, here or on a peer (read
+    /// by the revocation re-sync).
     pub fn watch_revocation(
         &self,
-        sub: &str,
+        key: &Arc<VirtualKey>,
+        until: Option<u64>,
         cut: &Arc<super::revocation::RevocationCut>,
     ) -> super::revocation::RevocationWatch {
-        self.denylist.watch(sub, cut)
+        self.denylist.watch(&key.id, Some(key), until, cut)
     }
 
     #[must_use]
@@ -433,18 +405,6 @@ impl GovState {
         *self.caller_refs.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(key));
     }
 
-    pub fn card_issuer(&self) -> Option<crate::plane_driver::registry::CardIssuer> {
-        let decl = crate::plane_driver::registry::plane_decl_for_config_section("agents")?;
-        let domain = decl.card_signing_domain?;
-        let prefix = decl.card_kid_prefix?;
-        let m = self.signing_material()?;
-        let kid = crate::off_path::governance::state::state_card_kid(prefix, m.signer.kid());
-        Some(crate::plane_driver::registry::CardIssuer {
-            kid,
-            issuer_spki_base64: m.signer.subkey_key_info_base64(domain),
-        })
-    }
-
     /// Signs `input` with the subkey of `domain`: appends the signature, then the signing key's
     /// id, to `out` (the caller's own buffer) and answers the signature's length. `None` = no
     /// key, and `out` is left as it was. The key id is written from the key itself, never copied
@@ -455,6 +415,15 @@ impl GovState {
         out.extend_from_slice(&signature);
         out.extend_from_slice(m.signer.kid().as_bytes());
         Some(signature.len())
+    }
+
+    /// Signs `statement` with the engine identity key derived from the configured signing key
+    /// (ENGINE-IDENTITY-PROOF): the key's raw public half and the signature, from one read of the
+    /// signing material, so a concurrent rotation never pairs one key with another's signature.
+    /// `None` = no `auth.signing_key`, and the engine states no identity it can prove.
+    pub fn sign_engine_identity(&self, statement: &[u8]) -> Option<([u8; 32], [u8; 64])> {
+        let m = self.signing_material()?;
+        Some(m.signer.sign_engine_identity(statement))
     }
 
     pub fn record_counts_served_in_era(
@@ -585,7 +554,7 @@ impl GovState {
         Ok(())
     }
 
-    pub(super) fn record_lane_metering_attributed(
+    pub(crate) fn record_lane_metering_attributed(
         &self,
         key_id: &str,
         key_group_at_use: &str,
@@ -754,55 +723,6 @@ impl GovState {
         self.pending_metering.totals()
     }
 
-    /// Inspect retained domain custody after request admission has stopped and
-    /// the final drivers have returned. This is an owner-state observation, not
-    /// a claim that a backend transaction or another process has quiesced.
-    pub fn has_unsettled_persistence(&self) -> bool {
-        if self.budget_flush_runner.is_running()
-            || !self
-                .budget_flushes
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .is_empty()
-            || !self
-                .deleting_budget_buckets
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .is_empty()
-        {
-            return true;
-        }
-        for index in 0..GOV_SHARDS {
-            let map = self.budget.shard_at(index).read();
-            if map.values().any(|cell| {
-                cell.dirty
-                    || cell.flushing != 0
-                    || cell.correction.is_some()
-                    || !cell.rolled.is_empty()
-                    || !cell.rolled_eras.is_empty()
-            }) {
-                return true;
-            }
-        }
-        let metering = &self.pending_metering;
-        if metering.flush_runner.is_running()
-            || !metering
-                .flight
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .is_empty()
-            || crate::off_path::governance::state::state_metering_nonzero(&metering.shards[..])
-        {
-            return true;
-        }
-        crate::off_path::governance::state::state_any_unsettled(
-            &self.corrections,
-            ledger_adjust::PendingCorrection::has_unsettled_persistence,
-        ) || self.has_unsettled_recovery()
-            || self.has_unsettled_unit_checkpoints()
-            || self.has_unsettled_ticket_operations()
-    }
-
     pub async fn flush_metering(&self) -> usize {
         self.flush_metering_deduped(false).await
     }
@@ -870,11 +790,11 @@ impl GovState {
         headroom
     }
 
-    fn caches_read(&self) -> std::sync::RwLockReadGuard<'_, GovCaches> {
+    pub(crate) fn caches_read(&self) -> std::sync::RwLockReadGuard<'_, GovCaches> {
         self.caches.read().unwrap_or_else(|p| p.into_inner())
     }
 
-    fn caches_write(&self) -> std::sync::RwLockWriteGuard<'_, GovCaches> {
+    pub(crate) fn caches_write(&self) -> std::sync::RwLockWriteGuard<'_, GovCaches> {
         self.caches.write().unwrap_or_else(|p| p.into_inner())
     }
 
@@ -906,7 +826,9 @@ impl GovState {
         self.at_rest_keys().is_some()
     }
 
-    fn at_rest_keys(&self) -> Option<Arc<super::at_rest::AtRestKeys>> {
+    /// Core's at-rest keys, when a signing key is configured: the issuer of core credentials seals
+    /// what it generates under them.
+    pub(crate) fn at_rest_keys(&self) -> Option<Arc<super::at_rest::AtRestKeys>> {
         self.at_rest
             .read()
             .unwrap_or_else(|e| e.into_inner())
@@ -928,7 +850,7 @@ impl GovState {
             .map(|m| crate::auth::login_limits::key::StateKey::derive(&m.signer.secret_bytes()))
     }
 
-    pub(super) fn signing_material(&self) -> Option<Arc<SigningMaterial>> {
+    pub(crate) fn signing_material(&self) -> Option<Arc<SigningMaterial>> {
         self.signing
             .read()
             .unwrap_or_else(|e| e.into_inner())
@@ -992,7 +914,7 @@ impl GovState {
         self.money_view.pricings()
     }
 
-    fn price_cell(
+    pub(crate) fn price_cell(
         &self,
         cost: &crate::cost::CostModel,
         include_request_fee: bool,
@@ -1025,7 +947,7 @@ impl GovState {
 
     /// [`Self::check_observation_admission`] over the budget chain the unit resolved once for
     /// its admission ([`crate::cost::CostModel::plan_chain`]), where it resolved one.
-    pub async fn check_observation_admission_on(
+    async fn check_observation_admission_on(
         &self,
         cost: &crate::cost::CostModel,
         key: &VirtualKey,
@@ -1456,7 +1378,7 @@ impl GovState {
                     group: groups[gi].name.clone(),
                     metric: "concurrent",
                     window: None,
-                    pool: None,
+                    scope: None,
                     downgrade_to: None,
                     retry_after: None,
                 });
@@ -1506,57 +1428,9 @@ impl GovState {
             let window = budget_window(bucket.window, now);
             let map = guards[gi].as_deref().expect("guard held");
 
-            let (requests, tokens, derived) = match map.get(bucket.bucket_id) {
-                Some(cell) if cell.window_start >= window => (
-                    cell.correction.as_ref().map_or(cell.requests, |branch| {
-                        cell.requests.max(branch.accepted.requests)
-                    }),
-                    bucket.tokens_cap.map_or(Count::ZERO, |_| {
-                        cell.correction.as_ref().map_or_else(
-                            || cell.total_tokens(),
-                            |branch| cell.total_tokens().max(branch.accepted.total_tokens()),
-                        )
-                    }),
-                    bucket.budget_cap.map_or(Ok(0), |_| {
-                        let before = cell.spend(cost, true).and_then(Money::minor_i64)?;
-                        match &cell.correction {
-                            Some(branch) => branch
-                                .accepted
-                                .spend(cost, true)
-                                .and_then(Money::minor_i64)
-                                .map(|after| before.max(after)),
-                            None => Ok(before),
-                        }
-                    }),
-                ),
-
-                _ => (0, Count::ZERO, Ok(0)),
-            };
-
-            let (derived, refused) = match derived {
-                Ok(d) => (d, false),
-                Err(_) => (0, true),
-            };
-
-            let blocked_metric = if bucket
-                .requests_cap
-                .is_some_and(|cap| requests.saturating_add(1) > cap)
+            if let Some((metric, refused)) =
+                bucket_blocked(bucket, map.get(bucket.bucket_id), window, cost, fee)
             {
-                Some("requests")
-            } else if bucket
-                .tokens_cap
-                .is_some_and(|cap| tokens >= whole_count(cap))
-            {
-                Some("tokens")
-            } else if bucket
-                .budget_cap
-                .is_some_and(|cap| refused || derived >= cap || derived.saturating_add(fee) > cap)
-            {
-                Some("budget")
-            } else {
-                None
-            };
-            if let Some(metric) = blocked_metric {
                 drop(guards);
                 drop(grant);
                 return Err(crate::cold::governance::state::state_limit_blocked(
@@ -1635,6 +1509,46 @@ impl GovState {
             grant.charge.cells.push(reached);
         }
         Ok(grant)
+    }
+
+    /// THE DOWNGRADE READ (`on_exhaust: downgrade`, docs/configuration.md "Budgets that teach").
+    /// The pool a unit routed over `pool` (qualified `"<plane>\u{1f}<pool>"` as at admission)
+    /// would be re-admitted through: `Some(downgrade_to)` exactly when admission on `pool` would
+    /// refuse it on a budget limit that declared a downgrade, judged by admission's own rule
+    /// ([`bucket_blocked`], the first blocking bucket in chain order, fee included) in the window
+    /// `now` names. It changes nothing: the unit's walk is resolved on the answer before its
+    /// hooks and its money, and its one admission (on the pool chosen) still judges every limit.
+    /// A block on any other metric, a spend that cannot be derived, a missing group, or no block
+    /// at all is `None`: the unit stays on its pool and admission answers it.
+    pub fn budget_downgrade(
+        &self,
+        cost: &crate::cost::CostModel,
+        key: &VirtualKey,
+        pool: &str,
+        now: u64,
+    ) -> Option<String> {
+        let (plane, pool) = split_plane_lane(pool);
+        let chain = cost.chain_carried(key, None).ok()?;
+        let fee = cost.request_fee_on(plane);
+        for bucket in chain.iter().filter(|b| b.applies_to_pool(pool)) {
+            if bucket.requests_cap.is_none()
+                && bucket.tokens_cap.is_none()
+                && bucket.budget_cap.is_none()
+            {
+                continue;
+            }
+            let window = budget_window(bucket.window, now);
+            let cells = self.budget.read(bucket.bucket_id);
+            if let Some((metric, refused)) =
+                bucket_blocked(bucket, cells.get(bucket.bucket_id), window, cost, fee)
+            {
+                return bucket
+                    .downgrade_to
+                    .filter(|_| metric == "budget" && !refused)
+                    .map(|to| to.value.clone());
+            }
+        }
+        None
     }
 
     /// THE CHILD'S BUDGET READ. A native child shares its parent's admission: it counts no
@@ -2195,6 +2109,71 @@ impl GovState {
     }
 }
 
+/// Admission's rule for one bucket: the metric that refuses one more request on it (`cell` is the
+/// bucket's cell, read in `window`; a cell of an older window counts nothing), and whether its
+/// spend could not be derived (`true` refuses on budget and never downgrades). Read under the
+/// write guards by [`GovState::admit_checked`] and under a read guard by
+/// [`GovState::budget_downgrade`], so both judge a bucket alike.
+fn bucket_blocked(
+    bucket: &crate::cost::ChainBucket<'_>,
+    cell: Option<&BudgetCell>,
+    window: u64,
+    cost: &crate::cost::CostModel,
+    fee: i64,
+) -> Option<(&'static str, bool)> {
+    let (requests, tokens, derived) = match cell {
+        Some(cell) if cell.window_start >= window => (
+            cell.correction.as_ref().map_or(cell.requests, |branch| {
+                cell.requests.max(branch.accepted.requests)
+            }),
+            bucket.tokens_cap.map_or(Count::ZERO, |_| {
+                cell.correction.as_ref().map_or_else(
+                    || cell.total_tokens(),
+                    |branch| cell.total_tokens().max(branch.accepted.total_tokens()),
+                )
+            }),
+            bucket.budget_cap.map_or(Ok(0), |_| {
+                let before = cell.spend(cost, true).and_then(Money::minor_i64)?;
+                match &cell.correction {
+                    Some(branch) => branch
+                        .accepted
+                        .spend(cost, true)
+                        .and_then(Money::minor_i64)
+                        .map(|after| before.max(after)),
+                    None => Ok(before),
+                }
+            }),
+        ),
+
+        _ => (0, Count::ZERO, Ok(0)),
+    };
+
+    let (derived, refused) = match derived {
+        Ok(d) => (d, false),
+        Err(_) => (0, true),
+    };
+
+    let metric = if bucket
+        .requests_cap
+        .is_some_and(|cap| requests.saturating_add(1) > cap)
+    {
+        "requests"
+    } else if bucket
+        .tokens_cap
+        .is_some_and(|cap| tokens >= whole_count(cap))
+    {
+        "tokens"
+    } else if bucket
+        .budget_cap
+        .is_some_and(|cap| refused || derived >= cap || derived.saturating_add(fee) > cap)
+    {
+        "budget"
+    } else {
+        return None;
+    };
+    Some((metric, refused))
+}
+
 fn refund_in_place(cell: &mut BudgetCell, lane: Option<(&str, &str)>, era: RawRateEra) {
     cell.mutate(|cell| {
         match lane {
@@ -2228,7 +2207,10 @@ fn take_one(counts: &mut BTreeMap<String, Count>, unit: &str) {
     }
 }
 
-fn money_refusal(bucket_id: &str, e: &busbar_kernel_ledger::cost::MoneyError) -> RecordStoreError {
+pub(crate) fn money_refusal(
+    bucket_id: &str,
+    e: &busbar_kernel_ledger::cost::MoneyError,
+) -> RecordStoreError {
     rendered_error(
         RecordStoreError::from,
         format_args!("the spend of bucket `{bucket_id}` cannot be priced: {e}"),
@@ -2237,7 +2219,7 @@ fn money_refusal(bucket_id: &str, e: &busbar_kernel_ledger::cost::MoneyError) ->
 
 /// A bucket's cell rebuilt from its durable rows (hydration, recovery, corrections and usage
 /// views); the rebuild itself is off-path code.
-pub(super) fn durable_cell(
+pub(crate) fn durable_cell(
     bucket_id: &str,
     row: busbar_contract::records::UsageLedger,
     eras: busbar_contract::records::UsageLedger,
@@ -2247,7 +2229,7 @@ pub(super) fn durable_cell(
 }
 
 #[path = "money_view.rs"]
-pub(super) mod money_view;
+pub(crate) mod money_view;
 
 /// Whether `key`'s stored `expires_at` has passed as of `now` (owner-signed 2026-10-30, SEC-VKEY):
 /// `expires_at == now` is already expired, as a token's `exp == now` is.

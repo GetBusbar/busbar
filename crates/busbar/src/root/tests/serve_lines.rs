@@ -163,7 +163,7 @@ async fn a_line_session_returns_every_line_buffer_when_it_ends() {
                     move |line: OwnedInput| {
                         let caller = Arc::clone(&caller);
                         async move {
-                            assert!(caller.write(line.as_ref()).await);
+                            assert!(caller.write(line.as_ref().to_vec()).await);
                         }
                     },
                     || {},
@@ -367,7 +367,7 @@ async fn queued_lines_and_a_units_answer_drain_whole_and_in_order() {
                 move |line: OwnedInput| {
                     let caller = Arc::clone(&caller);
                     async move {
-                        assert!(caller.write(line.as_ref()).await);
+                        assert!(caller.write(line.as_ref().to_vec()).await);
                     }
                 },
                 || {},
@@ -406,10 +406,13 @@ async fn an_output_line_holding_a_line_break_is_refused_and_the_next_goes_out_al
                             b"a return\r",
                             b"a return\r\n",
                         ] {
-                            assert!(!caller.write(refused).await, "{refused:?} is not one line");
+                            assert!(
+                                !caller.write(refused.to_vec()).await,
+                                "{refused:?} is not one line"
+                            );
                             assert!(!caller.emit(refused), "{refused:?} is not one line");
                         }
-                        assert!(caller.write(b"{\"id\":1}").await);
+                        assert!(caller.write(b"{\"id\":1}".to_vec()).await);
                         assert!(caller.emit(b"ends\n"));
                     }
                 },
@@ -442,7 +445,7 @@ async fn units_and_output_share_one_shutdown_deadline() {
                     let flag = Arc::clone(&flag);
                     async move {
                         tokio::time::sleep(busbar_kernel::detached::DETACHED_DRAIN_GRACE / 2).await;
-                        assert!(caller.write(line.as_ref()).await);
+                        assert!(caller.write(line.as_ref().to_vec()).await);
                         flag.store(true, std::sync::atomic::Ordering::SeqCst);
                     }
                 },
@@ -598,7 +601,7 @@ async fn a_blocked_output_backpressures_answer_futures() {
                         let caller = Arc::clone(&caller);
                         let completed = completed.clone();
                         async move {
-                            if caller.write(line.as_ref()).await {
+                            if caller.write(line.as_ref().to_vec()).await {
                                 let _ = completed.send(()).await;
                             }
                         }
@@ -763,8 +766,8 @@ async fn closing_output_wakes_an_async_sender_blocked_on_capacity() {
     let mut caller = caller_over(&b""[..]);
     let (out, receiver) = mpsc::channel(1);
     caller.out = out;
-    assert!(caller.write(b"first").await);
-    let pending = caller.write(b"second");
+    assert!(caller.write(b"first".to_vec()).await);
+    let pending = caller.write(b"second".to_vec());
     tokio::pin!(pending);
     assert!(
         std::future::poll_fn(|cx| std::task::Poll::Ready(std::future::Future::poll(

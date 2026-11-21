@@ -256,7 +256,7 @@ async fn proxy_local_dns_pins_the_target_and_checks_proxy_own_node() {
 /// address.
 fn own_doors_deployment(block_private: bool) -> busbar_kernel::config::RootCfg {
     let deploy: busbar_kernel::config::DeployCfg = busbar_contract::yaml::from_str(&format!(
-        "providers: {{}}\nmodels: {{}}\nlisten: \"0.0.0.0:18080\"\n\
+        "providers: {{}}\nlisten: \"0.0.0.0:18080\"\n\
          admin_listen: \"10.20.30.40:18081\"\nadmin_require_mtls: false\n\
          advanced: {{block_private_addresses: {block_private}}}\n"
     ))

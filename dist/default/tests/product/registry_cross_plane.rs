@@ -70,8 +70,8 @@ static WIDGET_PLANE: PlaneDecl = PlaneDecl {
         subject_noun: "fronted widget",
         admin_noun: "fronted-widget",
         audit_kind: "widget_thing",
-        card_signing_domain: None,
-        card_kid_prefix: None,
+        signing_domain: None,
+        signing_kid_prefix: None,
         owned_config_sections: &[],
         billable_classes: &[],
         class_parents: &[],
@@ -105,7 +105,6 @@ static WIDGET_PLANE: PlaneDecl = PlaneDecl {
     viewer: None,
     retain_verify_gates: None,
     default_section: None,
-    resolve_provider: None,
     door: None,
 };
 
@@ -352,7 +351,6 @@ static ALPHA_CLAIMS_FOO: PlaneDecl = PlaneDecl {
         fee_units: &[],
         ..WIDGET_PLANE.declaration
     },
-    resolve_provider: None,
     ..WIDGET_PLANE
 };
 
@@ -363,18 +361,16 @@ static BETA_CLAIMS_FOO: PlaneDecl = PlaneDecl {
         fee_units: &[],
         ..WIDGET_PLANE.declaration
     },
-    resolve_provider: None,
     ..WIDGET_PLANE
 };
 
-static GAMMA_CLAIMS_RATE_CARD: PlaneDecl = PlaneDecl {
+static GAMMA_CLAIMS_LIMITS: PlaneDecl = PlaneDecl {
     declaration: PlaneDeclaration {
         key: "gamma",
-        owned_config_sections: &["rate_card"],
+        owned_config_sections: &["limits"],
         fee_units: &[],
         ..WIDGET_PLANE.declaration
     },
-    resolve_provider: None,
     ..WIDGET_PLANE
 };
 
@@ -394,14 +390,14 @@ fn dup_claim_guard_fires_when_two_planes_claim_the_same_section() {
 
 #[test]
 fn dup_claim_guard_fires_when_a_plane_claims_a_core_owned_section() {
-    let decls: Vec<&PlaneDeclaration> = vec![&GAMMA_CLAIMS_RATE_CARD];
+    let decls: Vec<&PlaneDeclaration> = vec![&GAMMA_CLAIMS_LIMITS];
     let err = busbar_kernel::plane_driver::registry::check_owned_config_claims(
         &decls,
         busbar_kernel::plane_driver::registry::CORE_OWNED_CONCRETE_SECTIONS,
     )
-    .expect_err("claiming `rate_card` while core still owns it concretely MUST be refused — the grammar would be declared twice");
+    .expect_err("claiming `limits` while core owns it MUST be refused — the grammar would be declared twice");
     assert!(
-        err.contains("rate_card") && err.contains("gamma"),
+        err.contains("limits") && err.contains("gamma"),
         "the refusal must name the core-owned section and the claimant, got: {err}"
     );
 }
@@ -413,7 +409,6 @@ static ONE_CLAIMS_GIZMOS: PlaneDecl = PlaneDecl {
         fee_units: &[],
         ..WIDGET_PLANE.declaration
     },
-    resolve_provider: None,
     ..WIDGET_PLANE
 };
 
@@ -424,7 +419,6 @@ static TWO_CLAIMS_GIZMOS: PlaneDecl = PlaneDecl {
         fee_units: &[],
         ..WIDGET_PLANE.declaration
     },
-    resolve_provider: None,
     ..WIDGET_PLANE
 };
 
@@ -484,7 +478,7 @@ fn receiving_cfg() -> RootCfg {
 
     let key = owner.key;
     resolved(&format!(
-        "providers: {{}}\nmodels: {{}}\npublic_url: \"https://busbar.example\"\n\
+        "providers: {{}}\npublic_url: \"https://busbar.example\"\n\
          {door}:\n  canonical_uri: \"https://gw.example.com/{key}\"\n  \
          authorization_servers: [\"https://login.example.com\"]\n\
          agents:\n  planner:\n    url: \"https://agent.example/planner\"\n    \
@@ -574,8 +568,8 @@ fn r2_a_mounted_plane_with_no_admission_refuses_boot() {
             subject_noun: "fronted widget",
             admin_noun: "fronted-widget",
             audit_kind: "widget_thing",
-            card_signing_domain: None,
-            card_kid_prefix: None,
+            signing_domain: None,
+            signing_kid_prefix: None,
             owned_config_sections: &[],
             billable_classes: &[],
             class_parents: &[],
@@ -610,7 +604,6 @@ fn r2_a_mounted_plane_with_no_admission_refuses_boot() {
         viewer: None,
         retain_verify_gates: None,
         default_section: None,
-        resolve_provider: None,
         door: None,
     };
     let unit = ();
@@ -642,8 +635,8 @@ fn r2_a_mounted_plane_with_no_admission_refuses_boot() {
             subject_noun: "fronted widget",
             admin_noun: "fronted-widget",
             audit_kind: "widget_thing",
-            card_signing_domain: None,
-            card_kid_prefix: None,
+            signing_domain: None,
+            signing_kid_prefix: None,
             owned_config_sections: &[],
             billable_classes: &[],
             class_parents: &[],
@@ -677,7 +670,6 @@ fn r2_a_mounted_plane_with_no_admission_refuses_boot() {
         viewer: None,
         retain_verify_gates: None,
         default_section: None,
-        resolve_provider: None,
         door: None,
     };
     let dispatch = build_dispatch(&[&MOUNTS_NOTHING], &slots, false)
@@ -700,8 +692,8 @@ async fn r2_boot_a_plane_whose_start_errs_refuses_boot() {
             subject_noun: "refuser",
             admin_noun: "refuser",
             audit_kind: "refuser",
-            card_signing_domain: None,
-            card_kid_prefix: None,
+            signing_domain: None,
+            signing_kid_prefix: None,
             owned_config_sections: &[],
             billable_classes: &[],
             class_parents: &[],
@@ -735,7 +727,6 @@ async fn r2_boot_a_plane_whose_start_errs_refuses_boot() {
         viewer: None,
         retain_verify_gates: None,
         default_section: None,
-        resolve_provider: None,
         door: None,
     };
     register_planes();
@@ -743,7 +734,6 @@ async fn r2_boot_a_plane_whose_start_errs_refuses_boot() {
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         serde_json::json!({
             "providers": {},
-            "models": {},
             "store": { "module": store },
             "auth": { "chain": [] },
         }),
@@ -780,7 +770,10 @@ async fn r2_boot_a_plane_whose_start_errs_refuses_boot() {
     );
     let app = Arc::new(app);
     let handle = Arc::new(busbar_kernel::state::AppHandle::new(app));
-    let ctx = busbar_kernel::plane_driver::registry::BootCtx::for_start(&handle, None);
+    let ctx = busbar_kernel::plane_driver::registry::BootCtx::for_start(
+        &handle,
+        std::collections::BTreeMap::new(),
+    );
 
     let err = busbar_kernel::boot::run_start_hooks(&[&REFUSES_START], &ctx)
         .expect_err("a plane whose start returns Err must refuse boot, not continue");
@@ -798,8 +791,8 @@ async fn r2_boot_a_plane_whose_start_errs_refuses_boot() {
             subject_noun: "clean",
             admin_noun: "clean",
             audit_kind: "clean",
-            card_signing_domain: None,
-            card_kid_prefix: None,
+            signing_domain: None,
+            signing_kid_prefix: None,
             owned_config_sections: &[],
             billable_classes: &[],
             class_parents: &[],
@@ -833,7 +826,6 @@ async fn r2_boot_a_plane_whose_start_errs_refuses_boot() {
         viewer: None,
         retain_verify_gates: None,
         default_section: None,
-        resolve_provider: None,
         door: None,
     };
     busbar_kernel::boot::run_start_hooks(&[&STARTS_CLEAN, &WIDGET_PLANE], &ctx)
@@ -851,8 +843,8 @@ async fn r2_boot_a_plane_whose_hydrate_errs_refuses_boot() {
             subject_noun: "refuser",
             admin_noun: "refuser",
             audit_kind: "refuser",
-            card_signing_domain: None,
-            card_kid_prefix: None,
+            signing_domain: None,
+            signing_kid_prefix: None,
             owned_config_sections: &[],
             billable_classes: &[],
             class_parents: &[],
@@ -886,7 +878,6 @@ async fn r2_boot_a_plane_whose_hydrate_errs_refuses_boot() {
         viewer: None,
         retain_verify_gates: None,
         default_section: None,
-        resolve_provider: None,
         door: None,
     };
     register_planes();
@@ -894,7 +885,6 @@ async fn r2_boot_a_plane_whose_hydrate_errs_refuses_boot() {
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         serde_json::json!({
             "providers": {},
-            "models": {},
             "store": { "module": store },
             "auth": { "chain": [] },
         }),
@@ -1018,7 +1008,7 @@ fn build_dispatch_matches_the_hand_mounted_table() {
 #[test]
 fn a_delegation_only_multi_binding_plane_mounts_nothing() {
     let cfg = resolved(
-        "providers: {}\nmodels: {}\n\
+        "providers: {}\n\
          agents:\n  planner:\n    url: \"https://agent.example/planner\"\n    \
          pin: { mechanism: unpinned }\n",
     );

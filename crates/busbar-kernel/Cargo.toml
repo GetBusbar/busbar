@@ -17,7 +17,8 @@ foldhash = { workspace = true }
 # The channel respawn schedule (IF §12.19: 100 ms doubling from `backon::ExponentialBuilder`).
 backon = { workspace = true }
 # `schema`: the binder compiles each secret instance's D_REF_SCHEMA once (IF §12.7, plugin_config).
-busbar-contract = { path = "../busbar-contract", features = ["schema"] }
+# `tls`: the binder judges each trust anchor by the crypto facade's rule (`crypto::tls::check_trust_anchor`).
+busbar-contract = { path = "../busbar-contract", features = ["schema", "tls"] }
 # The capability mint (`seal`, `persistence::slot_seal`). Only this crate and busbar-contract may list it
 # (deny.toml, tools/ci-checks).
 busbar-seal = { path = "../busbar-seal" }

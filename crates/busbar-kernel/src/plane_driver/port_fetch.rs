@@ -25,6 +25,11 @@ pub struct PlaneFetchRequest<'a> {
     pub max_body: u64,
     /// The stated egress class; the connector remains the policy authority.
     pub egress: u32,
+    /// The operator CA this fetch is pinned to (a push's `PUSH_TRUST`, resolved when it was queued): when set,
+    /// the destination's certificate must chain to these roots and to nothing else. The public roots are never
+    /// trusted beside them (owner ruling, PUSH-CORE). `None`: the class's own roots. The destination guard judges
+    /// the URL the same either way.
+    pub pinned_roots: Option<&'a busbar_ports::binder::TrustAnchor>,
 }
 
 /// One bounded response. Custody applies to response headers as well as its body.
@@ -38,10 +43,38 @@ pub struct PlaneFetchReply {
 /// registration authority, enforce its deadline and limits, judge every new connection, and follow no
 /// redirects. A sighting decides each permitted same-origin hop itself; push never follows redirects.
 /// No implementation may manufacture a caller, bypass the guard, or expose a raw connector to a plugin.
-pub trait PlaneFetch: Send + Sync + 'static {
-    fn fetch<'a>(
+pub struct PlaneFetch {
+    run: Box<
+        dyn for<'a> Fn(
+                &'a Caller<'_>,
+                PlaneFetchRequest<'a>,
+            ) -> BoxFut<'a, Result<PlaneFetchReply, PortError>>
+            + Send
+            + Sync,
+    >,
+}
+
+impl PlaneFetch {
+    /// The fetch the root builds over its connector (or a test over its scripted network): `run` is the one
+    /// attempt.
+    pub fn new<F>(run: F) -> Self
+    where
+        F: for<'a> Fn(
+                &'a Caller<'_>,
+                PlaneFetchRequest<'a>,
+            ) -> BoxFut<'a, Result<PlaneFetchReply, PortError>>
+            + Send
+            + Sync
+            + 'static,
+    {
+        Self { run: Box::new(run) }
+    }
+
+    pub fn fetch<'a>(
         &'a self,
         who: &'a Caller<'_>,
         request: PlaneFetchRequest<'a>,
-    ) -> BoxFut<'a, Result<PlaneFetchReply, PortError>>;
+    ) -> BoxFut<'a, Result<PlaneFetchReply, PortError>> {
+        (self.run)(who, request)
+    }
 }

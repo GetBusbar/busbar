@@ -38,7 +38,7 @@ pub fn install() {
         crate::register_protocols();
         crate::register_diagnostics();
         let deploy = busbar_kernel::config::deploy_from_yaml_str(
-            "providers: {}\nmodels: {}\n",
+            "providers: {}\n",
             &crate::root::boot::axis_test_grammar(),
         )
         .expect("the loopback IdP deployment");
@@ -64,4 +64,41 @@ pub fn install() {
             &[],
         );
     });
+}
+
+/// The provider dialects the distribution's plane images declare, read as boot reads them: the start
+/// stage's prepare of the linked images (no `plugins:` block, as `main`'s `register_root` runs it), then
+/// each admitted plane image that states a provider schema contributes its `D_DIALECT` words
+/// (`root::min3_provider_plan::descriptors`, the same list every configuration read binds). Each word
+/// once, in image order. The kernel's old-interface row list is not consulted: no plane registers there.
+pub fn provider_dialects() -> Vec<&'static str> {
+    static DIALECTS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    DIALECTS
+        .get_or_init(|| {
+            install();
+            let process =
+                crate::root::boot::images::process().expect("the process plugin resources");
+            let plugins = busbar_kernel::config::PluginsCfg {
+                enabled: false,
+                ..Default::default()
+            };
+            let files = crate::root::boot::images::prepare(
+                &process,
+                &busbar_kernel::config::grammar::PhaseOneIn::of(&plugins),
+            )
+            .map_err(|refusal| refusal.0)
+            .expect("the linked images prepare as the start stage prepares them");
+            let planes = crate::root::min3_provider_plan::descriptors(&files)
+                .expect("the linked plane images describe their provider planes");
+            let mut out: Vec<String> = Vec::new();
+            for dialect in planes.into_iter().flat_map(|plane| plane.dialects) {
+                if !out.contains(&dialect) {
+                    out.push(dialect);
+                }
+            }
+            out
+        })
+        .iter()
+        .map(String::as_str)
+        .collect()
 }

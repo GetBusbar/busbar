@@ -418,7 +418,7 @@ impl Drop for DecisionPermit {
     }
 }
 
-pub(crate) struct DecisionSnapshot(HashMap<Arc<str>, BTreeMap<String, Arc<()>>>);
+pub(crate) struct RulingSnapshot(HashMap<Arc<str>, BTreeMap<String, Arc<()>>>);
 
 impl Book {
     fn subject(&self, name: &str) -> Option<(&TrustEntry, Cow<'_, Subject>)> {
@@ -534,8 +534,8 @@ impl TrustBook {
         })
     }
 
-    pub(crate) fn decision_snapshot(&self) -> DecisionSnapshot {
-        DecisionSnapshot(
+    pub(crate) fn ruling_snapshot(&self) -> RulingSnapshot {
+        RulingSnapshot(
             self.lock()
                 .iter()
                 .map(|(instance, book)| {
@@ -551,7 +551,7 @@ impl TrustBook {
         )
     }
 
-    pub(crate) fn resync_decided(&self, snapshot: &DecisionSnapshot, rows: &[RulingRow]) {
+    pub(crate) fn resync_decided(&self, snapshot: &RulingSnapshot, rows: &[RulingRow]) {
         let mut map = self.lock();
         for row in rows {
             let Some(book) = map.get_mut(row.instance.as_str()) else {
@@ -577,10 +577,10 @@ impl TrustBook {
         entries: impl IntoIterator<Item = (String, TrustEntry)>,
         demoted: impl IntoIterator<Item = (&'a str, u64)>,
     ) {
-        self.admit_with_decisions(instance, entries, demoted, &[]);
+        self.admit_with_rulings(instance, entries, demoted, &[]);
     }
 
-    pub(crate) fn admit_with_decisions<'a>(
+    pub(crate) fn admit_with_rulings<'a>(
         &self,
         instance: &Arc<str>,
         entries: impl IntoIterator<Item = (String, TrustEntry)>,
@@ -590,7 +590,7 @@ impl TrustBook {
         self.admit_read_since(instance, entries, demoted, decided, None);
     }
 
-    /// [`Self::admit_with_decisions`] for rows `decided` read after `read_at` was taken. A
+    /// [`Self::admit_with_rulings`] for rows `decided` read after `read_at` was taken. A
     /// counterparty decided in this process since `read_at` (its decision epoch moved) replays none
     /// of them: its live state holds a decision newer than every row read before it, and replaying
     /// one would undo it (a revocation made while a reload read its rows would come back approved).
@@ -601,7 +601,7 @@ impl TrustBook {
         entries: impl IntoIterator<Item = (String, TrustEntry)>,
         demoted: impl IntoIterator<Item = (&'a str, u64)>,
         decided: &[RulingRow],
-        read_at: Option<&DecisionSnapshot>,
+        read_at: Option<&RulingSnapshot>,
     ) {
         let entries: BTreeMap<String, TrustEntry> = entries.into_iter().collect();
         let mut map = self.lock();
@@ -1041,6 +1041,37 @@ impl TrustBook {
             Some(_) if offered.is_none() => Err(Distrust::Unsighted),
             Some(at) if Some(at) == offered => Ok(()),
             Some(_) => Err(Distrust::Changed),
+        }
+    }
+
+    /// THE DESTINATION AS A WHOLE, as core's Verify step reads it (ONE-PATH step 2,
+    /// `plane_driver::verify_step`): whether the operator approved routing to `counterparty` of
+    /// `instance` at all. [`Distrust::Unknown`] when the instance declares no such counterparty
+    /// (the record is not this book's). A quarantined, revoked or pending counterparty is refused.
+    /// An approved catalogue serves; so does a counterparty with an item approval (written in
+    /// config or decided by the operator), whose items the plane's own Approve judges one by one.
+    /// Anything else was never approved: [`Distrust::Unsighted`] before its first sighting,
+    /// [`Distrust::NotApproved`] after it.
+    pub fn verify_destination(&self, instance: &str, counterparty: &str) -> Result<(), Distrust> {
+        let map = self.lock();
+        let book = map.get(instance).ok_or(Distrust::Unknown)?;
+        let (entry, s) = book.subject(counterparty).ok_or(Distrust::Unknown)?;
+        if s.quarantined {
+            return Err(Distrust::Quarantined);
+        }
+        if s.revoked || s.pending {
+            return Err(Distrust::NotApproved);
+        }
+        let item_approved = s.granted.values().any(Option::is_some)
+            || entry
+                .approved
+                .keys()
+                .any(|item| !matches!(s.granted.get(item), Some(None)));
+        match (&s.pinned, &s.last_seen) {
+            (Some(_), _) => Ok(()),
+            _ if item_approved => Ok(()),
+            (None, None) => Err(Distrust::Unsighted),
+            (None, Some(_)) => Err(Distrust::NotApproved),
         }
     }
 

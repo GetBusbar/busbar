@@ -192,17 +192,48 @@ pub(crate) async fn provision_fresh_application_store_with_backend(
     })
 }
 
-/// Provision and initialize a genuinely new SQLite fixture before normal app startup.
-/// Call only for the first open in a new scratch directory; retained fixtures reopen normally.
+/// Provision and initialize a genuinely new SQLite fixture before normal app startup, for a
+/// deployment that admits no marked auth image (no `x-busbar-principal-format`, whatever the
+/// image's arrival). Call only for the first open in a new scratch directory; retained fixtures
+/// reopen normally. A deployment that admits a marked image uses `initialize_principal_format`.
 pub(crate) async fn bootstrap_fresh_application_store(
     cfg: &busbar_kernel::config::RootCfg,
     plugins: &busbar_kernel::config::PluginsCfg,
     directory: &Path,
 ) -> Result<crate::root::min3_boot::fixture::Admitted, String> {
-    provision_fresh_application_store(cfg, plugins, directory)
-        .await?
-        .initialize_principal_format(cfg, plugins)
-        .await
+    bootstrap_fresh_unmarked(cfg, plugins, directory).await
+}
+
+/// DESIGN-REFINE R17 (option b): the new namespace of a deployment whose admitted auth images
+/// declare no principal format. It writes the creation witness only, and asserts that no
+/// requirement names a format: a marked image here would need the continuity receipt the marked
+/// initializer writes, never this one.
+pub(crate) async fn bootstrap_fresh_unmarked(
+    cfg: &busbar_kernel::config::RootCfg,
+    plugins: &busbar_kernel::config::PluginsCfg,
+    directory: &Path,
+) -> Result<crate::root::min3_boot::fixture::Admitted, String> {
+    use busbar_kernel::governance::principal_transition as transition;
+    let fresh = provision_fresh_application_store(cfg, plugins, directory).await?;
+    let registry = busbar_kernel::plugins_preflight(
+        cfg.store.as_ref(),
+        cfg.auth.as_ref(),
+        &cfg.identity_providers,
+        &cfg.hooks,
+        plugins,
+        &cfg.export,
+    )?;
+    let requirements = transition::requirements(cfg, registry.as_ref())?;
+    assert!(
+        requirements.iter().all(|r| r.format.is_empty()),
+        "this deployment admits a marked auth image: initialize it with its continuity receipt \
+         (`initialize_principal_format`)"
+    );
+    fresh.commit_creation_witness().await?;
+    Ok(crate::root::min3_boot::fixture::Admitted {
+        core: fresh.opened,
+        rules: fresh.rules,
+    })
 }
 
 /// The identity of the store this build links: a MIN-3 image on `LINKED.images` (WP3: the door `stores` axis is
@@ -246,6 +277,9 @@ pub(crate) fn publish_linked_start() {
         prepared.publish_secrets();
         prepared.publish_hooks();
         prepared.publish_scope_kinds();
+        prepared
+            .publish_planes()
+            .expect("the linked plane images publish one plane list");
         prepared.publish_operator();
     });
 }
@@ -255,6 +289,33 @@ pub(crate) fn publish_linked_start() {
 /// publication runs first, as it does in `main`.
 pub fn bind_operator() -> &'static str {
     publish_linked_start();
+    busbar_kernel::preflight::install_operator(crate::root::auth_bindings::operator_binding());
+    busbar_kernel::config::operator_provider()
+}
+
+/// The start stage over this process's `plugins:` block, as `boot::images::publish_start` runs it
+/// in `main` before any configuration is read: the linked AND dropped-in images' secret words, hook
+/// facts, scope kinds, operator claims and native auth images are published (so a dropped-in MIN-3
+/// auth image answers its module word), then the operator binds from them. Once per process: call
+/// it inside an isolated child, instead of `bind_operator`. Returns the operator's provider key.
+pub fn bind_operator_with_plugins(plugins: &busbar_kernel::config::PluginsCfg) -> &'static str {
+    let process = crate::root::boot::images::process().expect("the process plugin resources");
+    let prepared = crate::root::boot::images::prepare(
+        &process,
+        &busbar_kernel::config::grammar::PhaseOneIn::of(plugins),
+    )
+    .map_err(|refusal| refusal.0)
+    .expect("the configured images prepare as the start stage prepares them");
+    prepared.publish_secrets();
+    prepared.publish_hooks();
+    prepared.publish_scope_kinds();
+    prepared
+        .publish_planes()
+        .expect("the configured plane images publish one plane list");
+    prepared.publish_operator();
+    prepared
+        .publish_native_auth()
+        .expect("the start stage installs the native auth images once");
     busbar_kernel::preflight::install_operator(crate::root::auth_bindings::operator_binding());
     busbar_kernel::config::operator_provider()
 }

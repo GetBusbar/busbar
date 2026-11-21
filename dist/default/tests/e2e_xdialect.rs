@@ -1,0 +1,442 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! `e2e_xdialect`: the cross-dialect translation matrix on the real binary (DESIGN-REFINE §24.3,
+//! card XD-1). OUR OWN TEST, never called conformance.
+//!
+//! One test per linked plane runs that plane's table (`<plane>-plugin/tests/vendor_spec/xdialect/`
+//! at the revision the engine is pinned to) through `e2e_support::xdialect`; each is gated on the
+//! linked plane as `inbound_table.rs` is. A plane whose pinned checkout has no table fails with
+//! `no translation table at the pinned revision`: the red-first record, turned green by its plane
+//! card (XD-2 llm, XD-3 decisions, XD-4 streaming, XD-5 a2a, XD-6 mcp).
+//!
+//! The self-test holds the harness itself: the checks are pure functions over what was captured,
+//! so it plants a silent drop, an invented member, a bill that differs between two pairs and an
+//! answer the caller's document refuses, and sees each one reported (and a clean exchange pass).
+
+#![cfg(unix)]
+
+mod common;
+mod e2e_support;
+
+use std::collections::BTreeMap;
+
+use busbar_contract::json::{self, Value};
+use busbar_plugin_test::spec::{self, Cell, Expect, MessageKind, Mode, Shapes};
+use e2e_support::xdialect::{
+    self, answer_valid, bill_holds, billing_identity, caller_request_valid, cell_line, crc32,
+    ends_failed, ends_whole, semantics, stream_holds, AnswerExpect, Answered, Cut, Exchange, Fault,
+    Framing, Messages, Rule, StreamEvent, StreamExpect,
+};
+
+#[cfg(linked_section_pools)]
+#[test]
+fn e2e_xdialect_llm() {
+    xdialect::run("llm");
+}
+
+#[cfg(linked_section_decisions)]
+#[test]
+fn e2e_xdialect_decisions() {
+    xdialect::run("decisions");
+}
+
+#[cfg(linked_section_streams)]
+#[test]
+fn e2e_xdialect_streaming() {
+    xdialect::run("streaming");
+}
+
+#[cfg(linked_section_agents)]
+#[test]
+fn e2e_xdialect_a2a() {
+    xdialect::run("a2a");
+}
+
+/// MCP's table is caller revision x upstream form x operation (XD-6), so it runs through its own
+/// runner (`e2e_support::xdialect_mcp`): sessions, the HTTP+SSE stream and a stdio child are no
+/// single request and answer.
+#[cfg(linked_section_tools)]
+#[test]
+fn e2e_xdialect_mcp() {
+    e2e_support::xdialect_mcp::run();
+}
+
+// ---------------------------------------------------------------------------------------------
+// The self-test
+// ---------------------------------------------------------------------------------------------
+
+/// The self-test's own two dialects, `alpha` (the caller) and `beta` (the upstream), defined in one
+/// JSON Schema document of its own (never a vendor's).
+const SHAPES_DOC: &str = r##"{"$schema":"https://json-schema.org/draft/2020-12/schema","$defs":{
+"AlphaRequest":{"type":"object","required":["prompt"],"additionalProperties":false,
+  "properties":{"prompt":{"type":"string"},"temperature":{"type":"number"}}},
+"AlphaAnswer":{"type":"object","required":["text"],"additionalProperties":false,
+  "properties":{"text":{"type":"string"}}},
+"BetaRequest":{"type":"object","required":["input"],"additionalProperties":false,
+  "properties":{"input":{"type":"string"},"model":{"type":"string"},"seed":{"type":"integer"}}},
+"BetaAnswer":{"type":"object","required":["output"],"additionalProperties":false,
+  "properties":{"output":{"type":"string"}}}}}"##;
+
+/// A case whose `temperature` has no place in beta and is named nowhere: what a silent drop is.
+const PLANTED: &str = r#"{"id":"planted","op":"chat",
+ "caller":{"alpha":{"whole":{"path":"/alpha","body":{"prompt":"hi","temperature":0.5}}}},
+ "upstream":{"beta":{"whole":{"route":"POST /beta","answer":{"body":{"output":"ok"}}}}},
+ "facts":[
+   {"id":"prompt","on":"request","at":{"alpha":"/body/prompt","beta":"/body/input"}},
+   {"id":"temperature","on":"request","at":{"alpha":"/body/temperature"}},
+   {"id":"text","on":"answer","at":{"alpha":"/body/text","beta":"/body/output"}}],
+ "set":{"beta":[{"at":"/body/model","value":"m-beta","why":"the deployment maps the model"}]},
+ "units":{"input":2,"output":1},
+ "units_by_upstream":{"beta":{"request_bytes":40},"gamma":{"request_bytes":52}}}"#;
+
+/// The same case with the drop documented and audited.
+const DOCUMENTED: &str = r#"{"id":"documented","op":"chat",
+ "caller":{"alpha":{"whole":{"path":"/alpha","body":{"prompt":"hi","temperature":0.5}}}},
+ "upstream":{"beta":{"whole":{"route":"POST /beta","answer":{"body":{"output":"ok"}}}}},
+ "facts":[
+   {"id":"prompt","on":"request","at":{"alpha":"/body/prompt","beta":"/body/input"}},
+   {"id":"temperature","on":"request","at":{"alpha":"/body/temperature"}},
+   {"id":"text","on":"answer","at":{"alpha":"/body/text","beta":"/body/output"}}],
+ "set":{"beta":[{"at":"/body/model","value":"m-beta","why":"the deployment maps the model"}]},
+ "dropped":[{"fact":"temperature","caller":"alpha","upstream":"beta","doc":"docs/protocols.md",
+   "says":"beta has no temperature","audit":"egress.control_unrepresentable"}],
+ "units":{"input":2,"output":1}}"#;
+
+const UNIT: &str = "node_0000000000000001.00000000000000000000000000000001.1";
+
+fn tree(text: &str) -> Value {
+    json::parse_value(text.as_bytes()).expect("self-test JSON")
+}
+
+fn selftest_cell(caller: &str) -> Cell {
+    Cell {
+        line: 1,
+        caller: caller.to_owned(),
+        upstream: "beta".to_owned(),
+        op: "chat".to_owned(),
+        mode: Mode::Whole,
+        case: "planted".to_owned(),
+        expect: Expect::Served,
+    }
+}
+
+/// The self-test's shapes, read through the same loader (and digest check) a plane's table is.
+fn shapes() -> Shapes {
+    let dir = std::env::temp_dir().join(format!("busbar-xdialect-selftest-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("the self-test's directory");
+    std::fs::write(dir.join("selftest.json"), SHAPES_DOC).expect("write the self-test's document");
+    let digest = busbar_contract::sha256_hex(SHAPES_DOC.as_bytes());
+    let mut rows = String::from("dialect\top\tkind\tdocument\tsha256\treader\tpointer\n");
+    for (dialect, kind, def) in [
+        ("alpha", "request", "AlphaRequest"),
+        ("alpha", "answer", "AlphaAnswer"),
+        ("beta", "request", "BetaRequest"),
+        ("beta", "answer", "BetaAnswer"),
+    ] {
+        rows.push_str(&format!(
+            "{dialect}\tchat\t{kind}\tselftest.json\t{digest}\tschema\t#/$defs/{def}\n"
+        ));
+    }
+    let shapes = Shapes::load(
+        &dir,
+        &spec::shape_rows(&rows).expect("the self-test's rows"),
+    )
+    .expect("the self-test's shapes");
+    // A document that is not the pinned one is refused before any shape is read from it.
+    std::fs::write(dir.join("selftest.json"), format!("{SHAPES_DOC} ")).expect("rewrite it");
+    let refused = Shapes::load(&dir, &spec::shape_rows(&rows).expect("the rows"))
+        .expect_err("a document whose digest changed");
+    assert!(
+        refused.why().contains("is not the pinned document"),
+        "{refused}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    shapes
+}
+
+/// Each planted fault is reported, in the run's own line, for the reason planted.
+fn reported(cell: &Cell, faults: &[Fault], check: u8, words: &[&str]) {
+    let line = cell_line("selftest", cell, faults);
+    println!("{line}");
+    assert!(
+        faults
+            .iter()
+            .any(|f| f.check == check && !f.bad_case && words.iter().all(|w| f.why.contains(w))),
+        "check {check} reports {words:?}: {line}"
+    );
+}
+
+#[test]
+fn e2e_xdialect_selftest_reports_every_planted_fault() {
+    let shapes = shapes();
+    let planted = xdialect::case_of("planted", PLANTED);
+    let documented = xdialect::case_of("documented", DOCUMENTED);
+    let cell = selftest_cell("alpha");
+    let caller_env = tree(r#"{"body":{"prompt":"hi","temperature":0.5}}"#);
+    let scripted_env = tree(r#"{"body":{"output":"ok"}}"#);
+    let answer_env = tree(r#"{"body":{"text":"ok"}}"#);
+    let carried = tree(r#"{"body":{"input":"hi","model":"m-beta"}}"#);
+    let audit = vec![tree(&format!(
+        r#"{{"action":"egress.control_unrepresentable","request_id":"{UNIT}"}}"#
+    ))];
+    let exchange = |upstream: &Value, audit: &[Value]| -> Vec<Fault> {
+        semantics(
+            &cell,
+            &documented,
+            &Exchange {
+                caller_env: &caller_env,
+                upstream_env: Some(upstream),
+                scripted_env: &scripted_env,
+                answer_env: Some(&answer_env),
+                audit,
+                unit: Some(UNIT),
+            },
+        )
+    };
+
+    // The clean exchange passes every check the self-test holds it to.
+    let body = tree(r#"{"prompt":"hi","temperature":0.5}"#);
+    assert!(caller_request_valid(&shapes, &cell, std::slice::from_ref(&body)).is_empty());
+    let clean = exchange(&carried, &audit);
+    println!("{}", cell_line("selftest", &cell, &clean));
+    assert!(clean.is_empty(), "the clean exchange: {clean:?}");
+
+    // 1. A silent drop: `temperature` has no place in beta and the case names it nowhere.
+    let silent = semantics(
+        &cell,
+        &planted,
+        &Exchange {
+            caller_env: &caller_env,
+            upstream_env: Some(&carried),
+            scripted_env: &scripted_env,
+            answer_env: Some(&answer_env),
+            audit: &audit,
+            unit: Some(UNIT),
+        },
+    );
+    reported(&cell, &silent, 4, &["temperature", "silent drop"]);
+    // A documented drop the unit did not audit is a fault too.
+    reported(
+        &cell,
+        &exchange(&carried, &[]),
+        4,
+        &["temperature", "audit row"],
+    );
+
+    // 2. An invented member: beta was sent a `seed` nothing in the caller's request or the
+    //    configuration explains.
+    let invented = exchange(
+        &tree(r#"{"body":{"input":"hi","model":"m-beta","seed":7}}"#),
+        &audit,
+    );
+    reported(&cell, &invented, 4, &["/body/seed", "invented"]);
+
+    // 3. A bill that differs between two pairs of one case (a byte class may differ by upstream,
+    //    and only by upstream).
+    let bill = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
+        pairs
+            .iter()
+            .map(|(c, n)| ((*c).to_owned(), (*n).to_owned()))
+            .collect()
+    };
+    let gamma = selftest_cell("gamma");
+    let bills = vec![
+        (
+            cell.label(),
+            "beta".to_owned(),
+            bill(&[("input", "2"), ("output", "1"), ("request_bytes", "40")]),
+        ),
+        (
+            gamma.label(),
+            "beta".to_owned(),
+            bill(&[("input", "2"), ("output", "3"), ("request_bytes", "40")]),
+        ),
+    ];
+    let differs = billing_identity(&planted, &bills);
+    println!("XDIALECT selftest billing {differs:?}");
+    assert_eq!(differs.len(), 1, "one bill differs: {differs:?}");
+    assert_eq!(differs[0].0, gamma.label(), "{differs:?}");
+    assert!(differs[0].1.contains("output"), "{differs:?}");
+    let by_upstream = vec![
+        (
+            cell.label(),
+            "beta".to_owned(),
+            bill(&[("input", "2"), ("output", "1"), ("request_bytes", "40")]),
+        ),
+        (
+            gamma.label(),
+            "gamma".to_owned(),
+            bill(&[("input", "2"), ("output", "1"), ("request_bytes", "52")]),
+        ),
+    ];
+    assert!(
+        billing_identity(&planted, &by_upstream).is_empty(),
+        "a byte class differs by upstream"
+    );
+    let sealed = tree(
+        r#"{"usage":{"classes":{"input":"2","output":"3","request_bytes":"40"},"fee_count":0}}"#,
+    );
+    reported(
+        &gamma,
+        &bill_holds(&cell, &planted, std::slice::from_ref(&sealed)),
+        6,
+        &["output"],
+    );
+    let right = tree(
+        r#"{"usage":{"classes":{"input":"2","output":"1","request_bytes":"40"},"fee_count":0}}"#,
+    );
+    assert!(bill_holds(&cell, &planted, std::slice::from_ref(&right)).is_empty());
+
+    // 4. An answer the caller's document refuses: alpha's `text` is a string.
+    let read = Answered {
+        status: 200,
+        headers: vec![("content-type".to_owned(), "application/json".to_owned())],
+        body: br#"{"text":5}"#.to_vec(),
+        complete: true,
+        ..Answered::default()
+    };
+    let expect = AnswerExpect {
+        status: 200,
+        content_type: Some("application/json".to_owned()),
+    };
+    let scripted = [tree(r#"{"output":"ok"}"#)];
+    let check = |caller_read: &[Value]| {
+        answer_valid(
+            &shapes,
+            &cell,
+            Messages {
+                items: &scripted,
+                kind: MessageKind::Answer,
+            },
+            &read,
+            &expect,
+            Messages {
+                items: caller_read,
+                kind: MessageKind::Answer,
+            },
+        )
+    };
+    reported(
+        &cell,
+        &check(&[tree(r#"{"text":5}"#)]),
+        3,
+        &["alpha's documented answer"],
+    );
+    assert!(check(&[tree(r#"{"text":"ok"}"#)]).is_empty());
+
+    // And a far end failing mid-stream whose caller's stream reads as a whole one.
+    let sse = StreamExpect {
+        framing: Framing::Sse,
+        end: Rule::Data("[DONE]".to_owned()),
+        failed: Rule::Cut,
+        content: "/t".to_owned(),
+    };
+    let whole: Vec<u8> = Framing::Sse
+        .encode(&[
+            StreamEvent {
+                name: None,
+                data: br#"{"t":"o"}"#.to_vec(),
+            },
+            StreamEvent {
+                name: None,
+                data: br#"{"t":"k"}"#.to_vec(),
+            },
+            StreamEvent {
+                name: None,
+                data: b"[DONE]".to_vec(),
+            },
+        ])
+        .concat();
+    let streamed = Answered {
+        status: 200,
+        body: whole,
+        complete: true,
+        ..Answered::default()
+    };
+    assert!(stream_holds(false, &sse, &streamed, "ok", Some("ok")).is_empty());
+    reported(
+        &cell,
+        &stream_holds(true, &sse, &streamed, "ok", None),
+        5,
+        &["whole stream"],
+    );
+    reported(
+        &cell,
+        &stream_holds(false, &sse, &streamed, "ok", Some("okay")),
+        5,
+        &["whole row"],
+    );
+}
+
+#[test]
+fn e2e_xdialect_selftest_framings_round_trip_and_see_a_cut() {
+    // The CRC catalogue's check value of CRC-32/ISO-HDLC.
+    assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
+    let named = |name: Option<&str>, data: &[u8]| StreamEvent {
+        name: name.map(str::to_owned),
+        data: data.to_vec(),
+    };
+    for framing in [
+        Framing::Sse,
+        Framing::JsonArray,
+        Framing::AwsEventStream,
+        Framing::Grpc,
+        Framing::Lines,
+    ] {
+        let names = matches!(framing, Framing::Sse | Framing::AwsEventStream);
+        let frames = vec![
+            named(names.then_some("first"), br#"{"t":"o"}"#),
+            named(names.then_some("second"), br#"{"t":"k"}"#),
+        ];
+        let pieces = framing.encode(&frames);
+        let bytes: Vec<u8> = pieces.concat();
+        let decoded = framing.decode(&bytes);
+        assert_eq!(decoded.frames, frames, "{} round-trips", framing.word());
+        assert_eq!(decoded.cut, None, "{} whole", framing.word());
+        for cut in Cut::ALL {
+            assert_eq!(
+                cut.writes(&pieces).concat(),
+                bytes,
+                "{}: {}",
+                framing.word(),
+                cut.word()
+            );
+        }
+        let short = framing.decode(&bytes[..bytes.len() - 1]);
+        assert!(
+            short.cut.is_some(),
+            "{} sees a stream cut one byte short",
+            framing.word()
+        );
+        assert!(
+            !ends_whole(&Rule::Close, true, &short),
+            "{}: a cut stream never ends whole",
+            framing.word()
+        );
+        assert!(ends_failed(&Rule::Cut, true, &short), "{}", framing.word());
+    }
+    let mut corrupt = Framing::AwsEventStream
+        .encode(&[named(Some("chunk"), b"{}")])
+        .concat();
+    let last = corrupt.len() - 1;
+    corrupt[last] ^= 1;
+    let refused = Framing::AwsEventStream.decode(&corrupt);
+    assert!(
+        refused
+            .cut
+            .as_deref()
+            .is_some_and(|why| why.contains("CRC")),
+        "a message whose CRC is wrong is no event: {refused:?}"
+    );
+    let done = Framing::Sse.decode(
+        &Framing::Sse
+            .encode(&[named(None, br#"{"t":"o"}"#), named(None, b"[DONE]")])
+            .concat(),
+    );
+    assert!(ends_whole(&Rule::Data("[DONE]".to_owned()), true, &done));
+    assert!(
+        !ends_whole(&Rule::Data("[DONE]".to_owned()), false, &done),
+        "an unterminated answer"
+    );
+}

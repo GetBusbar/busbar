@@ -100,13 +100,26 @@ pub type PluginsFetch = fn(
     &[String],
 ) -> Result<Vec<Fetched>, Vec<String>>;
 
-/// One compiled-in MIN-3 image: its verified identity, the alias it is linked under and its kind word
-/// (`store`, `plane`, ...).
+/// One compiled-in MIN-3 image: its verified identity, the alias it is linked under, its kind word
+/// (`store`, `plane`, ...) and the `former_names` its header states.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LinkedImage {
     pub identity: String,
     pub alias: String,
     pub kind: &'static str,
+    pub former_names: Vec<String>,
+}
+
+impl LinkedImage {
+    /// Whether this image answers `module`: its identity, its linked alias or one of its former names (the words
+    /// the loader's generic `module:` match resolves an admitted image by).
+    #[must_use]
+    pub fn answers(&self, module: &str) -> bool {
+        !module.is_empty()
+            && (self.identity == module
+                || self.alias == module
+                || self.former_names.iter().any(|name| name == module))
+    }
 }
 
 /// WHAT THE COMPOSITION ROOT INSTALLS into the kernel, by name: its linked entries and its registry
@@ -162,6 +175,10 @@ pub struct RootInstall {
     /// module's chains are built natively by the root (its admin chains in `root::min3_admin_auth`), never opened through
     /// the door auth axis. `None` = no native auth image is admitted.
     pub native_auth: Option<fn(&str) -> bool>,
+    /// The shapes core mints issued credentials with (IF §12.8): per issued kind an admitted native auth image
+    /// declares (`D_ISSUED_KIND`), the shape its `D_ISSUED_SHAPE` states, as the root's image prepare decoded them
+    /// at admission. `None` = no admitted image declares an issued kind, and every mint naming one is refused.
+    pub native_issued: Option<fn() -> crate::issued::IssuedShapes>,
     /// What the root keeps of each resolved configuration beside the generation built from it
     /// ([`crate::appbuild::ConfigProjection`]), taken by every build. `None` = a generation keeps
     /// no projection.
@@ -371,9 +388,22 @@ pub(crate) fn builtin_ranking_known(name: &str) -> bool {
     hook_facts().is_some_and(|facts| facts.declares_word(name))
 }
 
-/// Every pool ranking strategy is a D_WORD of an admitted native hook image.
+/// Every pool ranking strategy is a D_WORD of an admitted native hook image: each named pool of
+/// every plane's provider catalog (the plane's own pools, ROOT-TERM-CUT G4).
 pub(crate) fn validate_pool_strategies(cfg: &config::RootCfg) -> Result<(), String> {
-    for (pool_name, pool) in &cfg.pools {
+    let named = cfg
+        .grammar
+        .provider_catalogs()
+        .into_iter()
+        .flat_map(|catalogs| catalogs.values())
+        .flat_map(|plan| plan.pools().values())
+        .filter_map(|pool| match &pool.kind {
+            crate::plane_driver::provider_catalog::RouteKind::NamedPool(name) => {
+                Some((name, &pool.config))
+            }
+            crate::plane_driver::provider_catalog::RouteKind::DirectModel(_) => None,
+        });
+    for (pool_name, pool) in named {
         if let Some(name) = pool.policy.native_name() {
             if !builtin_ranking_known(name) {
                 return Err(format!(
@@ -390,13 +420,13 @@ pub(crate) fn linked_hook_answers(module: &str) -> bool {
     hook_facts().is_some_and(|facts| facts.linked(module))
 }
 
-/// Whether a linked native (MIN-3) image of `kind` (its kind word) answers `module`: its identity or its linked alias.
+/// Whether a linked native (MIN-3) image of `kind` (its kind word) answers `module` ([`LinkedImage::answers`]).
 /// A linked image needs no plugins directory: it is compiled in and admitted at process start.
 fn linked_image_answers(kind: &str, module: &str) -> bool {
     root_rows()
         .linked_images
         .iter()
-        .any(|image| image.kind == kind && (image.identity == module || image.alias == module))
+        .any(|image| image.kind == kind && image.answers(module))
 }
 
 /// Whether an admitted native (MIN-3) auth image answers `module` ([`RootInstall::native_auth`]).
@@ -404,6 +434,15 @@ pub fn native_auth_answers(module: &str) -> bool {
     root_rows()
         .native_auth
         .is_some_and(|answers| answers(module))
+}
+
+/// The issued shapes the admitted native auth images declare ([`RootInstall::native_issued`]); empty when the root
+/// installs none.
+#[must_use]
+pub fn native_issued_shapes() -> crate::issued::IssuedShapes {
+    root_rows()
+        .native_issued
+        .map_or_else(crate::issued::IssuedShapes::default, |shapes| shapes())
 }
 
 /// Operator remedy shared by the store refusals.
@@ -489,6 +528,25 @@ pub fn linked() -> Result<Arc<dyn PluginRows>, String> {
     )
 }
 
+/// The refusal for identity providers whose `module:` is not a built-in while `plugins.enabled` is
+/// false (BOOT-133). `refs` are `(provider name, module)`; `dir` is `plugins.dir`. The one text,
+/// shared by the preflight and by the boot's auth image check.
+#[must_use]
+pub fn identity_providers_need_plugins(refs: &[(&str, &str)], dir: &str) -> String {
+    let human = refs
+        .iter()
+        .map(|(n, m)| format!("identity-providers.{n} (module '{m}')"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "{human} require(s) the plugin subsystem, but plugins.enabled is false (the default). With \
+         plugins off, a provider's `module:` must be one of the built-ins: {}. Set \
+         plugins.enabled: true and place the signed `kind: auth` plugin tarball(s) in the \
+         plugins directory ('{dir}'), or name a built-in.",
+        config::builtin_identity_providers().join(" | "),
+    )
+}
+
 /// Build a complete `App` from a RESOLVED config — the ONE construction path shared by boot
 /// (`prior = None`) and the config plane's apply/reload (`prior = Some(current)`). On apply,
 /// process-lifetime state is REUSED from the prior snapshot (HTTP client pool, governance key DB,
@@ -545,12 +603,6 @@ pub fn plugins_preflight(
         .map(|(name, def)| (name.as_str(), def.module.trim()))
         .filter(|(_, m)| !m.is_empty() && is_real_identity_provider_plugin_ref(m, in_process))
         .collect();
-    let idp_refs_human = |refs: &[(&str, &str)]| {
-        refs.iter()
-            .map(|(n, m)| format!("identity-providers.{n} (module '{m}')"))
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
 
     let hook_plugin_refs: Vec<String> = {
         let mut v: Vec<String> = hooks_cfg
@@ -589,14 +641,9 @@ pub fn plugins_preflight(
     }
 
     if !idp_plugin_refs.is_empty() && !plugins_cfg.enabled {
-        return Err(format!(
-            "{} require(s) the plugin subsystem, but plugins.enabled is false (the default). With \
-             plugins off, a provider's `module:` must be one of the built-ins: {}. Set \
-             plugins.enabled: true and place the signed `kind: auth` plugin tarball(s) in the \
-             plugins directory ('{}'), or name a built-in.",
-            idp_refs_human(&idp_plugin_refs),
-            config::builtin_identity_providers().join(" | "),
-            plugins_cfg.dir
+        return Err(identity_providers_need_plugins(
+            &idp_plugin_refs,
+            &plugins_cfg.dir,
         ));
     }
 
@@ -856,13 +903,21 @@ pub(crate) fn resolve_signing_key(
     Ok(Some(TokenSigner::from_secret_bytes(&secret, DEFAULT_KID)))
 }
 
+/// Whether an `auth.chain` module names a plugin the plugins directory must supply. `keys` and `anonymous` are the
+/// chain's built-in members, and a linked auth image is present (compiled in, admitted at process start): neither
+/// names a plugin. Any other module does, whatever a linked image of another kind answers to.
 pub(crate) fn is_real_auth_plugin_ref(m: &str, in_process: fn(&str) -> bool) -> bool {
-    // `keys` and `anonymous` are the chain's built-in members: neither names a plugin.
-    !crate::auth::native_chain::BuiltIn::is(m) && !in_process(m)
+    !crate::auth::native_chain::BuiltIn::is(m)
+        && !in_process(m)
+        && !linked_image_answers(busbar_contract::kinds::codes::AUTH, m)
 }
 
+/// Whether an `identity-providers` module names a plugin the plugins directory must supply: not a built-in, and
+/// not a linked auth image (present, as for [`is_real_auth_plugin_ref`]).
 pub(crate) fn is_real_identity_provider_plugin_ref(m: &str, in_process: fn(&str) -> bool) -> bool {
-    !config::is_builtin_identity_module(m) && !in_process(m)
+    !config::is_builtin_identity_module(m)
+        && !in_process(m)
+        && !linked_image_answers(busbar_contract::kinds::codes::AUTH, m)
 }
 
 pub(crate) fn valid_identity_provider_modules(registry: &dyn PluginRows) -> String {
@@ -954,6 +1009,10 @@ mod central2_boot_log_tests;
 #[cfg(test)]
 #[path = "tests/central2_missing_plugin_tests.rs"]
 mod central2_missing_plugin_tests;
+
+#[cfg(test)]
+#[path = "tests/linked_auth_preflight_tests.rs"]
+mod linked_auth_preflight_tests;
 
 impl std::fmt::Debug for Fetched {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

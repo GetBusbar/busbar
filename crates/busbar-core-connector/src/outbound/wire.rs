@@ -151,6 +151,15 @@ impl Wire {
         self.streams.iter().position(|one| one.id == stream)
     }
 
+    /// IDLE RELEASE (owner's ruling: keep while active, release when idle): with no stream left,
+    /// the emptied stream array and the ledger's entry array go; the next stream makes them again.
+    pub(crate) fn release_idle(&mut self) {
+        if self.streams.is_empty() {
+            self.streams = Vec::new();
+        }
+        self.ledger.release_idle();
+    }
+
     /// The head about to be emitted (`emit(0, HEAD)`) seals these values. The caller has applied
     /// [`Slots::admit`]. They are bound to the stream the transport opens.
     pub(crate) fn offer(&mut self, slots: Slots) {
@@ -501,6 +510,8 @@ impl Wire {
     /// Returns the sealed values, rewound, when the request is to be sent again (`resend`), and
     /// the credit to give the transport for what the stream still owed.
     pub(crate) fn over(&mut self, stream: u64, resend: bool) -> (Option<Slots>, Option<u64>) {
+        // Nobody reads the stream's delivery verdict after this: its entry goes once it is final.
+        self.ledger.leave(stream);
         let Some(at) = self.at(stream) else {
             return (None, None);
         };
@@ -1159,6 +1170,41 @@ mod tests {
                 .unwrap_err(),
             Fault::Output(crate::outbound::delivery::Breach::L4)
         );
+    }
+
+    /// A kept connection carries request after request: the delivery entry of each one goes when
+    /// the engine is done with its stream and its verdict is final, so the ledger holds only what
+    /// is in flight (no growth per request, no longer search per request).
+    #[test]
+    fn a_kept_connection_holds_no_delivery_entry_for_a_finished_request() {
+        let mut conn = Conn::new();
+        conn.answer(&begin(false)).unwrap();
+        for stream in 1..=64 {
+            conn.wire.offer(Slots::default());
+            conn.answer(&head(stream, 0)).unwrap();
+            conn.wire.emitting_end(stream);
+            conn.answer(&end(stream)).unwrap();
+            let queued = conn.out.len();
+            let _ = conn.socket_takes(queued);
+            assert_eq!(conn.wire.state_of(stream), State::Whole);
+            let _ = conn.wire.over(stream, false);
+            assert_eq!(conn.wire.ledger.open_streams(), 0, "request {stream}");
+        }
+    }
+
+    /// A stream the engine left before its verdict was final keeps its entry (a late part of it is
+    /// still judged) until the verdict freezes; then it goes.
+    #[test]
+    fn a_left_streams_entry_goes_once_its_verdict_is_final() {
+        let mut conn = Conn::new();
+        conn.answer(&begin(true)).unwrap();
+        conn.wire.offer(Slots::default());
+        conn.answer(&head(1, 0)).unwrap();
+        conn.wire.stopping(1, Reason::Cancelled);
+        let _ = conn.wire.over(1, false);
+        assert_eq!(conn.wire.ledger.open_streams(), 1, "not final yet");
+        conn.wire.failed(Reason::CallerGone);
+        assert_eq!(conn.wire.ledger.open_streams(), 0, "final: released");
     }
 
     // ---- hand-over on UPGRADE: the adopting session's SESSION -----------------------------------

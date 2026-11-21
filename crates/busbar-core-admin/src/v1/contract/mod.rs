@@ -90,6 +90,12 @@ pub enum AdminError {
         plugin_diag: Option<String>,
         condition: Option<String>,
     },
+    /// The configuration candidate a write builds was refused, never by the edited instance's own
+    /// open (that is `hook_no_ack`): `cause` is `instance_open_failed` (another instance did not
+    /// open; `detail` names it) or `candidate_invalid` (the candidate failed its build or
+    /// validation). Nothing is committed (`config_candidate_refused`, DES-NATIVE-HOOKS-PARITY r3
+    /// B.2(2)). `code = invalid_request`; core's own words, scrubbed, ride in `details.detail`.
+    CandidateRefused { cause: &'static str, detail: String },
 }
 
 use busbar_kernel::admin::gate::ApiError;
@@ -139,6 +145,7 @@ impl AdminError {
             AdminError::RetryLater { .. } => ApiError::Unavailable(String::new()).code(),
             AdminError::UnpricedClass { .. } => "unpriced_class",
             AdminError::PluginText { .. } => "invalid_request",
+            AdminError::CandidateRefused { .. } => "invalid_request",
         }
     }
 
@@ -157,6 +164,7 @@ impl AdminError {
             AdminError::RetryLater { .. } => ApiError::Unavailable(String::new()).http_status(),
             AdminError::UnpricedClass { .. } => 409,
             AdminError::PluginText { .. } => 400,
+            AdminError::CandidateRefused { .. } => 400,
         }
     }
 
@@ -187,6 +195,18 @@ impl AdminError {
                     "the hook did not acknowledge the settings push".into()
                 }
                 _ => "the plugin refused the request".into(),
+            },
+            // Core's own words only: an instance's open failure may carry plugin text, which
+            // stays in `details.detail`.
+            AdminError::CandidateRefused { cause, detail } => match *cause {
+                "instance_open_failed" => {
+                    "the configuration candidate was refused: another instance did not open; \
+                     nothing committed"
+                        .into()
+                }
+                _ => {
+                    format!("the configuration candidate was refused; nothing committed: {detail}")
+                }
             },
             AdminError::UnpricedClass { lane, class } => match class {
                 Some(class) => format!(
@@ -227,7 +247,7 @@ impl From<busbar_kernel::config::transaction::TxnError> for AdminError {
 /// at revision N reads `api_revision >= N`, and an engine that reports no `api_revision` predates
 /// revision 1. Prose changes (descriptions, summaries, examples, titles) do not move it. The test
 /// `api_revision_moves_with_the_document_shape` pins it to a digest of the document's structure.
-pub const ADMIN_API_REVISION: u32 = 3;
+pub const ADMIN_API_REVISION: u32 = 12;
 
 /// `GET /api/v1/admin/info`: this node's identity (ADMIN-API-1.6-ONE-MODEL §10.1), the admin API
 /// revision it serves and the compiled-in build proof. Every admin credential reads it, so it names
@@ -287,10 +307,71 @@ pub struct InfoView {
     /// Whether this binary runs a validated crypto module, and the linked backend's validation
     /// statement (E-17). The backend's name and module version are `core/process` `state.crypto`.
     pub crypto: InfoCrypto,
+    /// Proof of the identity this engine holds across restarts (ENGINE-IDENTITY-PROOF), signed on
+    /// this read. `deployment_id` is a Store row: a memory Store draws a new one on every restart
+    /// and any engine may state any value, so a client pins `engine_identity.identity` and accepts
+    /// a changed `deployment_id` as the same engine only under the same proven identity. Absent
+    /// when no `auth.signing_key` is configured (the engine has no identity to prove) or when
+    /// `incarnation` is null (nothing binds the proof to this process).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub engine_identity: Option<EngineIdentityProof>,
+}
+
+/// `InfoView.engine_identity`: an Ed25519 proof under the engine identity key, derived from the
+/// configured `auth.signing_key` alone (seed = SHA-256 of `busbar/engine-identity/v1` followed by
+/// the 32-byte secret), so it is the same for every restart, every node sharing the key and a
+/// wiped Store, and rotating `auth.signing_key` changes it. A client verifies `signature` with
+/// `public_key` over the statement, checks `identity` is the SHA-256 of `public_key`, and that the
+/// statement's values are the ones this `/info` read carries.
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "openapi-schema", derive(schemars::JsonSchema))]
+pub struct EngineIdentityProof {
+    /// The identity a client pins: lowercase hex SHA-256 of the raw 32-byte `public_key`.
+    #[cfg_attr(
+        feature = "openapi-schema",
+        schemars(regex(pattern = "^[0-9a-f]{64}$"))
+    )]
+    pub identity: String,
+    /// The engine identity key's raw 32-byte Ed25519 public key, lowercase hex.
+    #[cfg_attr(
+        feature = "openapi-schema",
+        schemars(regex(pattern = "^[0-9a-f]{64}$"))
+    )]
+    pub public_key: String,
+    /// Epoch milliseconds at which this proof was signed: one clock reading for this `/info` read.
+    /// A client refuses a proof not newer than the last one it accepted.
+    pub observed_at_ms: u64,
+    /// The 64-byte Ed25519 signature, lowercase hex, over the UTF-8 statement
+    /// `busbar-engine-identity/v1\n{deployment_id}\n{node_id}\n{incarnation}\n{observed_at_ms}`:
+    /// the values of this `/info` read, an absent `deployment_id` or `node_id` written empty,
+    /// `observed_at_ms` in decimal, no trailing newline.
+    #[cfg_attr(
+        feature = "openapi-schema",
+        schemars(regex(pattern = "^[0-9a-f]{128}$"))
+    )]
+    pub signature: String,
+}
+
+/// The first line of the statement an [`EngineIdentityProof`] signs.
+pub const ENGINE_IDENTITY_STATEMENT_TAG: &str = "busbar-engine-identity/v1";
+
+/// The statement an [`EngineIdentityProof`] signs (see [`EngineIdentityProof::signature`]).
+#[must_use]
+pub fn engine_identity_statement(
+    deployment_id: Option<&str>,
+    node_id: Option<&str>,
+    incarnation: &str,
+    observed_at_ms: u64,
+) -> String {
+    format!(
+        "{ENGINE_IDENTITY_STATEMENT_TAG}\n{}\n{}\n{incarnation}\n{observed_at_ms}",
+        deployment_id.unwrap_or_default(),
+        node_id.unwrap_or_default(),
+    )
 }
 
 /// The compiled-in feature proof (`InfoView.build`): what this binary links, read from the binary,
-/// never from configuration, so a smaller build provably shows a smaller surface. No LLM content.
+/// never from configuration, so a smaller build provably shows a smaller surface. No request content.
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(feature = "openapi-schema", derive(schemars::JsonSchema))]
 pub struct BuildInfo {
@@ -322,7 +403,7 @@ pub struct InfoCrypto {
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(feature = "openapi-schema", derive(schemars::JsonSchema))]
 pub struct InfoWarning {
-    /// What the warning is, an extensible set: `overlay_ignored` (booted with `--ignore-overlay`:
+    /// What the warning is, an extensible set: `overlay_ignored` (booted with `--config-only`:
     /// the persisted config overlay was not merged; a later reload or apply re-merges it).
     pub code: &'static str,
     /// Core-written English for an operator; never parsed.
@@ -353,7 +434,7 @@ pub struct PoolMemberView {
 /// The LIVE per-pool detail (the `core/routing` view `pools`), the reliability/capacity dashboard
 /// data: each member's breaker state, concurrency headroom, in-flight
 /// count, latency EWMA, and success/error tallies, read from the SAME store signals the routing seam
-/// ranks on. No LLM content, no credentials.
+/// ranks on. No request content, no credentials.
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(feature = "openapi-schema", derive(schemars::JsonSchema))]
 pub struct PoolDetailView {
@@ -695,7 +776,7 @@ pub struct HookTransportView {
 /// whether the hook resolves to a LOADED `kind: hook` plugin in the process's plugin registry;
 /// this is a plugin-LOAD status check, not a network reachability probe: it never opens a
 /// connection, and it cannot tell you whether a `kind: hook` plugin's own configured external
-/// endpoint (e.g. `busbar-webrequest-hook`'s `settings.url`) is actually reachable, only that the
+/// endpoint (a URL in the plugin's settings) is actually reachable, only that the
 /// plugin itself is loaded. Never fires the hook. Additive-only.
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(feature = "openapi-schema", derive(schemars::JsonSchema))]
@@ -750,8 +831,8 @@ impl PluginTrustView {
 /// plugin ABI; this covers `auth`, `hooks`, and `store` plugin kinds alike as of 1.5.0; the
 /// retired 1.4.x socket/webhook "external" transport is gone). `active` is `Some(true/false)`
 /// where activation is tracked (auth modules: in the chain?; hook plugins: configured = true;
-/// dynamic store: the configured `store.module`) and `None` where it is a per-pool concern not
-/// summarized here (compiled-in ranking policies). Additive-only.
+/// dynamic store: the configured `store.module`) and `None` where it is a per-member-group concern not
+/// summarized here (compiled-in routing policies). Additive-only.
 #[derive(Clone, Serialize)]
 #[cfg_attr(feature = "openapi-schema", derive(schemars::JsonSchema))]
 pub struct PluginView {
@@ -1026,13 +1107,14 @@ pub struct UsageView {
     )]
     pub rate_card_version: Option<String>,
     pub total: UsageBreakdown,
-    /// Per-(model, provider) aggregation: cost attribution by model (the FinOps unit).
-    pub by_model: Vec<ModelUsageView>,
-    /// Per-key aggregation (same raw-split shape). CAPPED at the top 1000 rows by spend (the
+    /// Per-(member, provider) aggregation: cost attribution by the member of the plane's walk
+    /// kind that served (the FinOps unit).
+    pub by_member: Vec<MemberUsageView>,
+    /// Per-key aggregation (same class shape). CAPPED at the top 1000 rows by spend (the
     /// FinOps-relevant ordering); `by_key_truncated` says the cap fired, never a silent cut.
     pub by_key: Vec<KeyUsageView>,
     /// True when `by_key` was truncated to the cap (a deployment with more active keys than the
-    /// cap). `by_model` is never capped (bounded by the configured model fleet).
+    /// cap). `by_member` is never capped (bounded by the configured members).
     pub by_key_truncated: bool,
     /// The summed remainder BEYOND the `by_key` cap, present exactly when `by_key_truncated`, so
     /// every unit of consumption is attributable at least to "others" (FinOps completeness:
@@ -1077,7 +1159,7 @@ pub struct UsageWindow {
 /// One plane-declared class's consumption on a usage row: its raw count and its cost.
 ///
 /// NEW IN 1.6.0 (1.5.5's usage rows carried the token split alone, and 1.5.5 served no plane that
-/// declares a class of its own): ledgered by the FLIP-A2A ruling. `cost` is in the same MICRO-units
+/// declares a class of its own): carried on every row that ledgers one. `cost` is in the same MICRO-units
 /// as [`UsageBreakdown::spend_micros`], priced by the same card in force at the row's instant, and is
 /// part of that row's `spend_micros`, never added to it a second time.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
@@ -1095,52 +1177,49 @@ pub struct ClassUsage {
 }
 
 /// The raw consumption counts + the derived spend estimate: the one shape shared by `total`,
-/// `by_model` rows, and `by_key` rows, so a consumer writes ONE aggregation reader.
+/// `by_member` rows, and `by_key` rows, so a consumer writes ONE aggregation reader.
+///
+/// The four `tokens_*` members are read-path accounting only (the legacy ledger columns the
+/// pricing reads, and their derived totals); they are never served. Every counted class,
+/// those four included under their unit words, is served in `classes` (D3, D4b).
 #[derive(Debug, Clone, Default, Serialize)]
 #[cfg_attr(feature = "openapi-schema", derive(schemars::JsonSchema))]
 pub struct UsageBreakdown {
-    /// Uncached input tokens (normalized additive-cache convention).
-    #[cfg_attr(
-        feature = "openapi-schema",
-        schemars(with = "f64", extend("x-busbar-count-scale" = 6))
-    )]
+    #[serde(skip)]
+    #[cfg_attr(feature = "openapi-schema", schemars(skip))]
     pub tokens_input: busbar_contract::count::Count,
-    #[cfg_attr(
-        feature = "openapi-schema",
-        schemars(with = "f64", extend("x-busbar-count-scale" = 6))
-    )]
+    #[serde(skip)]
+    #[cfg_attr(feature = "openapi-schema", schemars(skip))]
     pub tokens_output: busbar_contract::count::Count,
-    #[cfg_attr(
-        feature = "openapi-schema",
-        schemars(with = "f64", extend("x-busbar-count-scale" = 6))
-    )]
+    #[serde(skip)]
+    #[cfg_attr(feature = "openapi-schema", schemars(skip))]
     pub tokens_cache_read: busbar_contract::count::Count,
-    #[cfg_attr(
-        feature = "openapi-schema",
-        schemars(with = "f64", extend("x-busbar-count-scale" = 6))
-    )]
+    #[serde(skip)]
+    #[cfg_attr(feature = "openapi-schema", schemars(skip))]
     pub tokens_cache_creation: busbar_contract::count::Count,
     pub requests: u64,
     /// Busbar's derived cost estimate in MICRO-units of the ABSTRACT cost unit (1e-6 unit -
     /// integer math, sub-cent precise, no float drift), recomputed at read time from the counts x
     /// the dated rate-card history (each row priced at the card in force at its own instant, plus
     /// the flat per-request fee). A JSON integer, truncated toward zero from the exact sum of the
-    /// rows this object covers (so the figures of `total`, `by_model[]` and `by_key[]` are each
+    /// rows this object covers (so the figures of `total`, `by_member[]` and `by_key[]` are each
     /// truncated apart). Busbar attaches no currency - the rate card's numbers are whatever unit
     /// the operator priced in; display/denomination is entirely the consumer's concern. A consumer
-    /// with its own per-model catalog recomputes from the raw token split instead.
+    /// with its own price catalog recomputes from the raw class counts instead.
     pub spend_micros: i64,
-    /// Every ledgered class outside the reserved token split, keyed by class name ([`ClassUsage`]).
-    /// Includes open classes from every provider and plane. Absent when the row carries none.
+    /// Every ledgered raw class, keyed by the class name the plane declared ([`ClassUsage`]), with
+    /// its count and its cost. Classes are disjoint; a plane's declared parent totals are not
+    /// repeated here. Absent when the row carries none.
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub classes: std::collections::BTreeMap<String, ClassUsage>,
 }
 
-/// One (model, provider) row of the per-model aggregation.
+/// One (member, provider) row of the per-member aggregation.
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(feature = "openapi-schema", derive(schemars::JsonSchema))]
-pub struct ModelUsageView {
-    pub model: String,
+pub struct MemberUsageView {
+    /// The member of the plane's walk kind the row was ledgered under.
+    pub member: String,
 
     #[serde(rename = "provider")]
     pub upstream: String,
@@ -1189,7 +1268,7 @@ pub struct UsageSeriesRow {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub group: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub model: Option<String>,
+    pub member: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
     /// The engine kind id of the row's instance.
@@ -1209,14 +1288,6 @@ pub struct UsageSeriesRow {
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(feature = "openapi-schema", derive(schemars::JsonSchema))]
 pub struct SeriesUsage {
-    #[cfg_attr(feature = "openapi-schema", schemars(with = "f64", extend("x-busbar-count-scale" = 6)))]
-    pub tokens_input: busbar_contract::count::Count,
-    #[cfg_attr(feature = "openapi-schema", schemars(with = "f64", extend("x-busbar-count-scale" = 6)))]
-    pub tokens_output: busbar_contract::count::Count,
-    #[cfg_attr(feature = "openapi-schema", schemars(with = "f64", extend("x-busbar-count-scale" = 6)))]
-    pub tokens_cache_read: busbar_contract::count::Count,
-    #[cfg_attr(feature = "openapi-schema", schemars(with = "f64", extend("x-busbar-count-scale" = 6)))]
-    pub tokens_cache_creation: busbar_contract::count::Count,
     pub requests: u64,
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub classes: std::collections::BTreeMap<String, ClassUsage>,
@@ -1227,10 +1298,6 @@ pub struct SeriesUsage {
 impl SeriesUsage {
     pub fn of(b: UsageBreakdown, priced: bool) -> Self {
         Self {
-            tokens_input: b.tokens_input,
-            tokens_output: b.tokens_output,
-            tokens_cache_read: b.tokens_cache_read,
-            tokens_cache_creation: b.tokens_cache_creation,
             requests: b.requests,
             classes: b.classes,
             spend_micros: priced.then_some(b.spend_micros),

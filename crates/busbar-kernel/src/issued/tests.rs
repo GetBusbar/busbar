@@ -78,28 +78,74 @@ fn a_declared_kind_answers_its_shape_and_an_undeclared_one_refuses_with_core_tex
     );
 }
 
-/// Guards the carrier order and the bearer reading of `authorization` (C-KEY-CARRIERS' core arm).
+/// Guards the carrier order and the bearer reading of `authorization` (C-KEY-CARRIERS' core arm),
+/// over the carriers a migrated 1.5.5 deployment configures on its `keys` instance.
 #[test]
 fn a_key_is_read_from_the_first_carrier_in_order() {
+    let carriers =
+        KeyCarriers::configured(&["authorization", "x-api-key", "x-goog-api-key"]).unwrap();
     let only =
         |name: &'static str, value: &'static str| move |h: &str| (h == name).then_some(value);
     assert_eq!(
-        carried_key(only("authorization", "Bearer k")),
+        carriers.carried_key(only("authorization", "Bearer k")),
         Some((0, "k"))
     );
     assert_eq!(
-        carried_key(only("authorization", "bearer  k ")),
+        carriers.carried_key(only("authorization", "bearer  k ")),
         Some((0, "k"))
     );
-    assert_eq!(carried_key(only("x-api-key", "k")), Some((1, "k")));
-    assert_eq!(carried_key(only("x-goog-api-key", "k")), Some((2, "k")));
-    assert_eq!(carried_key(only("authorization", "Basic k")), None);
-    assert_eq!(carried_key(only("x-api-key", "")), None);
-    assert_eq!(carried_key(only("x-other", "k")), None);
+    assert_eq!(carriers.carried_key(only("x-api-key", "k")), Some((1, "k")));
+    assert_eq!(
+        carriers.carried_key(only("x-goog-api-key", "k")),
+        Some((2, "k"))
+    );
+    assert_eq!(carriers.carried_key(only("authorization", "Basic k")), None);
+    assert_eq!(carriers.carried_key(only("x-api-key", "")), None);
+    assert_eq!(carriers.carried_key(only("x-other", "k")), None);
     let both = |h: &str| match h {
         "authorization" => Some("Basic zz"),
         "x-api-key" => Some("k"),
         _ => None,
     };
-    assert_eq!(carried_key(both), Some((1, "k")));
+    assert_eq!(carriers.carried_key(both), Some((1, "k")));
+}
+
+/// With no `carriers` setting the `keys` reader reads `authorization: Bearer` and nothing else:
+/// core keeps no list of client header names.
+#[test]
+fn the_default_key_carrier_is_authorization_alone() {
+    let carriers = KeyCarriers::default();
+    assert_eq!(carriers.names().collect::<Vec<_>>(), ["authorization"]);
+    let only =
+        |name: &'static str, value: &'static str| move |h: &str| (h == name).then_some(value);
+    assert_eq!(
+        carriers.carried_key(only("authorization", "Bearer k")),
+        Some((0, "k"))
+    );
+    assert_eq!(carriers.carried_key(only("x-api-key", "k")), None);
+    assert!(carriers.reads("Authorization"));
+    assert!(!carriers.reads("x-api-key"));
+}
+
+/// An operator's carrier list is refused when it is empty, too long, names a field twice or names
+/// something that is not a lowercase field name.
+#[test]
+fn a_configured_carrier_list_is_judged_whole() {
+    assert!(KeyCarriers::configured::<&str>(&[]).is_err());
+    assert!(KeyCarriers::configured(&["authorization", "authorization"]).is_err());
+    assert!(KeyCarriers::configured(&["Authorization"]).is_err());
+    assert!(KeyCarriers::configured(&["x api key"]).is_err());
+    assert!(KeyCarriers::configured(&[""]).is_err());
+    let long = "a".repeat(129);
+    assert!(KeyCarriers::configured(&[long.as_str()]).is_err());
+    let many: Vec<String> = (0..=MAX_KEY_CARRIERS).map(|i| format!("k{i}")).collect();
+    assert!(KeyCarriers::configured(&many).is_err());
+    assert!(KeyCarriers::configured(&many[..MAX_KEY_CARRIERS]).is_ok());
+    assert_eq!(
+        KeyCarriers::configured(&["x-key", "authorization"])
+            .unwrap()
+            .names()
+            .collect::<Vec<_>>(),
+        ["x-key", "authorization"]
+    );
 }

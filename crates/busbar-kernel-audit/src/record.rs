@@ -315,6 +315,72 @@ pub struct UnitFacts {
     /// What `records.user` and `records.labels` keep (§3.5): empty unless the operator switched
     /// them on, and then sealed as the optional records tail after `attempts_total`.
     pub records: RecordFacts,
+    /// How the unit's answer reached its caller, sealed with the unit's end once the verdict is
+    /// final (the optional delivery tail). `None` on every record sealed before it, and on a line
+    /// that is not a delivered answer's.
+    pub delivery: Option<DeliveryFacts>,
+}
+
+/// The delivery states a record frames, in tag order.
+const DELIVERY_STATES: [&str; 3] = ["whole", "part", "none"];
+
+/// The reasons a delivery that is not `whole` frames, in tag order.
+const DELIVERY_REASONS: [&str; 6] = [
+    "caller_gone",
+    "deadline",
+    "cancelled",
+    "protocol",
+    "transport_fault",
+    "shutdown",
+];
+
+/// THE DELIVERY GROUP OF A UNIT'S RECORD: `whole`, `part` or `none`; the reason when not `whole`;
+/// the body bytes the transport made for the answer (HTTP framing excluded). Copies only: the
+/// texts are the frozen tags above.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeliveryFacts {
+    state: &'static str,
+    reason: Option<&'static str>,
+    body_bytes: u64,
+}
+
+impl DeliveryFacts {
+    /// The group for `state`, `reason` and `body_bytes`, or `None` when the words are not the
+    /// frozen tags or disagree: a `whole` delivery has no reason, and any other has one.
+    #[must_use]
+    pub fn new(state: &str, reason: Option<&str>, body_bytes: u64) -> Option<Self> {
+        let state = DELIVERY_STATES.into_iter().find(|tag| *tag == state)?;
+        let reason = match reason {
+            None => None,
+            Some(reason) => Some(DELIVERY_REASONS.into_iter().find(|tag| *tag == reason)?),
+        };
+        if (state == "whole") != reason.is_none() {
+            return None;
+        }
+        Some(DeliveryFacts {
+            state,
+            reason,
+            body_bytes,
+        })
+    }
+
+    /// `whole`, `part` or `none`.
+    #[must_use]
+    pub fn state(&self) -> &'static str {
+        self.state
+    }
+
+    /// Why it is not `whole`; `None` when it is.
+    #[must_use]
+    pub fn reason(&self) -> Option<&'static str> {
+        self.reason
+    }
+
+    /// The body bytes made for the answer.
+    #[must_use]
+    pub fn body_bytes(&self) -> u64 {
+        self.body_bytes
+    }
 }
 
 /// How many request labels a record keeps at most (`records.labels`, ADMIN-API-1.6 §3.5).

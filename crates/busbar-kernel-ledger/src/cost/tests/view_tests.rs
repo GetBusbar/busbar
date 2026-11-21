@@ -6,8 +6,8 @@
 use busbar_contract::count::Count;
 
 use crate::cost::{
-    price_exact, price_in_view, price_ledger, Author, CardEntryDraft, History, LaneClass,
-    LedgerEntry, Money, MoneyError, RateCard,
+    price_exact, price_in_view, price_ledger, Author, History, LaneClass, LedgerEntry, Money,
+    MoneyError, PriceEntryDraft, RateCard,
 };
 
 use super::{CACHE_READ, INPUT, OUTPUT};
@@ -40,7 +40,7 @@ fn card_b() -> RateCard {
 /// **THE KNOWN CARD HISTORY**: card A from zero, card B appended from instant 1,000,000.
 fn known_history() -> History {
     let mut history = History::opening(card_a(), 0);
-    history.append(CardEntryDraft {
+    history.append(PriceEntryDraft {
         effective_from: 1_000_000,
         effective_until: None,
         card: card_b(),
@@ -145,7 +145,7 @@ fn pricing_flat_at_the_newest_card_is_a_different_and_wrong_figure() {
 fn a_back_dated_correction_reprices_exactly_its_window_and_nothing_outside_it() {
     let mut history = known_history();
 
-    history.append(CardEntryDraft {
+    history.append(PriceEntryDraft {
         effective_from: 400_000,
         effective_until: Some(600_000),
         card: RateCard::from_micro_rates(
@@ -226,7 +226,7 @@ fn no_card_at_all_is_billing_off_and_the_flat_fee_still_posts() {
 #[test]
 fn a_hole_in_the_history_refuses_rather_than_costing_nothing() {
     let mut history = History::new();
-    history.append(CardEntryDraft {
+    history.append(PriceEntryDraft {
         effective_from: 1_000,
         effective_until: None,
         card: card_a(),
@@ -382,19 +382,13 @@ fn per_plane_card(flat: bool, plane: bool) -> RateCard {
 
 /// [`per_plane_card`] with the flat card's `per_request_fee:` configured at `fee` — the card is
 fn per_plane_card_with_fee(flat: bool, plane: bool, fee: i64) -> RateCard {
-    use crate::cost::{compose_plane_cards, TierRates};
+    use crate::cost::compose_plane_cards;
     use std::collections::BTreeMap;
     let flat_card = BTreeMap::from([(
         LANE.to_string(),
-        (
-            TierRates {
-                input: Some(3_000),
-                ..TierRates::default()
-            },
-            None,
-        ),
+        (super::units4(Some(3_000), Some(0), Some(0), Some(0)), None),
     )]);
-    let plane_card = BTreeMap::from([(LANE.to_string(), (TierRates::default(), Some(7_000)))]);
+    let plane_card = BTreeMap::from([(LANE.to_string(), (super::zero4(), Some(7_000)))]);
     let planes = if plane {
         BTreeMap::from([("p".to_string(), plane_card)])
     } else {
@@ -402,8 +396,10 @@ fn per_plane_card_with_fee(flat: bool, plane: bool, fee: i64) -> RateCard {
     };
     let map = compose_plane_cards(flat.then_some(&flat_card), &planes);
     let card = RateCard::from_config(
-        map.as_ref()
-            .map(|m| m.iter().map(|(lane, (tiers, _))| (lane.as_str(), *tiers))),
+        map.as_ref().map(|m| {
+            m.iter()
+                .map(|(lane, (tiers, _))| (lane.as_str(), tiers.clone()))
+        }),
         fee,
     );
     card.with_unit_rates(map.iter().flatten().filter_map(|(lane, (_, calls))| {
@@ -468,9 +464,10 @@ fn each_plane_card_is_its_own_switch() {
         &std::collections::BTreeMap::from([("p".to_string(), Default::default())]),
     );
     let card = RateCard::from_config(
-        empty
-            .as_ref()
-            .map(|m| m.iter().map(|(lane, (tiers, _))| (lane.as_str(), *tiers))),
+        empty.as_ref().map(|m| {
+            m.iter()
+                .map(|(lane, (tiers, _))| (lane.as_str(), tiers.clone()))
+        }),
         0,
     );
     assert!(matches!(
@@ -479,7 +476,7 @@ fn each_plane_card_is_its_own_switch() {
     ));
 }
 
-type TierPair = (crate::cost::TierRates, Option<u64>);
+type TierPair = (Vec<(&'static str, Option<u64>)>, Option<u64>);
 
 /// With no plane card the composed map IS the flat map, byte-identical (1.5.5 `rate_card:` loads as
 #[test]
@@ -495,10 +492,7 @@ fn a_flat_card_alone_composes_to_itself() {
     let card = RateCard::from_config(
         crate::cost::compose_plane_cards(Some(&empty), &none)
             .as_ref()
-            .map(|m| {
-                m.keys()
-                    .map(|k| (k.as_str(), crate::cost::TierRates::default()))
-            }),
+            .map(|m| m.keys().map(|k| (k.as_str(), super::zero4()))),
         0,
     );
     assert!(

@@ -107,7 +107,6 @@ async fn application(core: Arc<CoreStore>) -> Arc<busbar_kernel::state::App> {
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         &json::json!({
             "providers": {},
-            "models": {},
             "auth": { "chain": [] },
             "store": { "module": module, "settings": settings },
             "advanced": {  },

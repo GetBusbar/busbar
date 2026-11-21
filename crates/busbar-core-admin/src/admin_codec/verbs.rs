@@ -138,6 +138,15 @@ pub fn named_rung(name: &str) -> Option<busbar_contract::authz::Scope> {
         })
 }
 
+/// The mutation budget class the operation NAMED `name` declares ([`crate::verb::declared_class`]),
+/// or `None` when it declares none or the closed table names no such operation.
+#[must_use]
+pub fn named_class(name: &str) -> Option<busbar_kernel::ratelimit::MutationClass> {
+    admin_grant_rows()
+        .find(|entry| entry.name == name)
+        .and_then(|entry| crate::verb::declared_class(entry.verb))
+}
+
 /// The operation name checked by an admin allow-list, including externally mounted handlers.
 #[must_use]
 pub fn name_at(method: &str, path: &str) -> Option<&'static str> {

@@ -11,7 +11,7 @@ use busbar_plugin_abi::host_side::caller::BoxFut;
 use busbar_plugin_abi::records::{tag, Records, Reply, Writer};
 use futures::executor::block_on;
 
-use super::{resolve, Carried, DialOpening, Lines, Media, MediaCarrier, MediaLeg, MediaRendezvous};
+use super::{resolve, Carried, DatagramCarrier, DatagramLeg, DialOpening, Lines, Rendezvous};
 use crate::plugin_records::RecordsDenied;
 
 fn lines(media: &[&str], channels: &[&str]) -> Lines {
@@ -37,7 +37,7 @@ struct Leg {
     closed: Arc<AtomicBool>,
 }
 
-impl MediaLeg for Leg {
+impl DatagramLeg for Leg {
     fn settled(&self) -> BoxFut<'_, Result<Lines, RecordsDenied>> {
         let got = self.caller.clone().ok_or(RecordsDenied::Unavailable);
         Box::pin(async move { got })
@@ -61,7 +61,7 @@ struct Carrier {
 }
 
 impl Carrier {
-    fn leg(&self) -> Box<dyn MediaLeg> {
+    fn leg(&self) -> Box<dyn DatagramLeg> {
         Box::new(Leg {
             caller: self.caller.clone(),
             answered: self.answered.clone(),
@@ -70,7 +70,7 @@ impl Carrier {
     }
 }
 
-impl MediaCarrier for Carrier {
+impl DatagramCarrier for Carrier {
     fn accept<'a>(
         &'a self,
         _route: u32,
@@ -91,8 +91,8 @@ impl MediaCarrier for Carrier {
     }
 }
 
-fn media(carrier: Carrier) -> Media<Carrier> {
-    Media::new(carrier)
+fn media(carrier: Carrier) -> Rendezvous<Carrier> {
+    Rendezvous::new(carrier)
 }
 
 /// C-WEBRTC-DIAL (a), core part: the accepted caller leg (one audio line, channel `oai-events`) gives exactly
@@ -232,7 +232,7 @@ fn a_dial_with_an_opening_it_cannot_state_is_never_dialled() {
     );
 }
 
-/// The UP_NEW(CARRIER_RTC) PAIR* resolution K8 runs (§12.13): one decimal `mirror` alone, or valid lines;
+/// The datagram UP_NEW PAIR* resolution K8 runs (§12.13): one decimal `mirror` alone, or valid lines;
 /// anything else is the FAULT.
 #[test]
 fn up_new_pairs_resolve_to_one_mirror_or_valid_lines() {

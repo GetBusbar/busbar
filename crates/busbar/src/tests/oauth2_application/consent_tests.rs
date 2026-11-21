@@ -34,12 +34,12 @@ pub(super) async fn serve_at(
     let (admin_listener, admin_listen) = super::bind_admin().await;
     let origin = format!("http://{}", listener.local_addr().expect("address"));
     let oauth = OauthAsCfg {
-        issuer: origin.clone(),
         default_grant: scopes.iter().map(|scope| (*scope).into()).collect(),
         ..Default::default()
     };
     let mut document = serde_json::json!({
-        "providers": {}, "models": {},
+        "providers": {},
+        "public_url": origin,
         "oauth_as": oauth.authoring(&busbar_kernel::seal::acquire()),
         "auth": {"chain":[],"admin_auth":[]},
         "admin_listen": admin_listen,
@@ -54,7 +54,7 @@ pub(super) async fn serve_at(
         let credential = directory.join("operator-token");
         std::fs::write(&credential, "oauth-consent-route-operator")
             .expect("write test operator input");
-        let operator = busbar_kernel::config::operator_provider();
+        let operator = crate::root::test_plugins::bind_operator();
         document["auth"]["admin_auth"] = serde_json::json!([operator]);
         document["identity-providers"] = serde_json::json!({});
         document["identity-providers"][operator] = serde_json::json!({

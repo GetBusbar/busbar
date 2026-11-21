@@ -35,11 +35,11 @@ pub(crate) use derived::Derived;
 use handin::handin_state_matches;
 use tables::{Adoptions, ByFraming, Units};
 
-pub const NO_LIST: &str = "the kernel holds no guest list for this listener at this generation";
+const NO_LIST: &str = "the kernel holds no guest list for this listener at this generation";
 
 pub(crate) const NO_LINE: &str = "the handle names no line of this listener's list";
 
-pub const LINE_OPEN: &str = "the line's auth is none: it has no auth to call";
+const LINE_OPEN: &str = "the line's auth is none: it has no auth to call";
 
 pub(crate) const POINT_UNNEEDED: &str = "the line's auth needs no call at this point";
 
@@ -50,7 +50,7 @@ pub const PEER_CONNECTIONS_MAX: usize = 65_536;
 pub const PEER_TABLE_FULL: &str =
     "the kernel holds the most connection verdicts it may; this connection's peer call is refused";
 
-pub const OVER_GATE: &str = "the body passes the line's size gate";
+const OVER_GATE: &str = "the body passes the line's size gate";
 
 pub const UNIT_FOREIGN: &str = "the unit is not one the kernel minted for this request";
 
@@ -524,7 +524,7 @@ enum Fixed {
 }
 
 /// THE IDENTITY a unit was admitted under, first-hand: the provider (the line's auth name) and
-/// who it identified, without its credential (held apart, [`Inbound::with_credential`]).
+/// who it identified, without its credential (held apart).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Admitted {
     /// The provider name.
@@ -636,10 +636,6 @@ impl RequestAdmission {
                 std::sync::atomic::Ordering::Acquire,
             )
             .is_ok()
-    }
-
-    pub(crate) fn principal(&self, principal: &str) {
-        self.inner.pending.set_principal(principal);
     }
 
     /// Finish a host refusal before the teller has taken ownership.
@@ -1223,7 +1219,7 @@ fn deadline_passed(deadline: Option<std::time::Instant>) -> bool {
     let Some(deadline) = deadline else {
         return false;
     };
-    let now = std::time::Instant::now();
+    let now = busbar_contract::mono_instant::instant_at(crate::store::monotonic_ns());
     now >= deadline
 }
 
@@ -1425,13 +1421,6 @@ impl AsRef<[u8]> for FieldBytes {
     fn as_ref(&self) -> &[u8] {
         self.0.as_slice()
     }
-}
-
-/// The served (stripped) head converted back to HTTP for the operator adapter: a different input
-/// from the unit's original, so it is not the unit's [`Derived`] map.
-pub(crate) fn served_header_map(head: &Head) -> axum::http::HeaderMap {
-    busbar_contract::stage_probe::tick(busbar_contract::stage_probe::Derive::ServedHeaderMap);
-    build_header_map(head)
 }
 
 fn build_header_map(head: &Head) -> axum::http::HeaderMap {
@@ -2024,15 +2013,6 @@ impl Inbound {
         };
         unit.claimed = true;
         Ok(admission)
-    }
-
-    /// The unit's credential while it waits for its claim. The claim moves it into the claimed
-    /// request (SP-AU6), so a claimed unit lends nothing here.
-    pub fn with_credential<R>(&self, unit: u64, f: impl FnOnce(&Secret<String>) -> R) -> Option<R> {
-        self.units()
-            .get(&unit)
-            .and_then(|u| u.credential.as_ref())
-            .map(f)
     }
 
     pub fn exit(&self, unit: u64) {
@@ -2799,7 +2779,7 @@ impl Inbound {
         self.hand_in_with_deadline(h, None)
     }
 
-    pub fn hand_in_with_deadline(
+    fn hand_in_with_deadline(
         &self,
         h: HandIn,
         deadline: Option<std::time::Instant>,
@@ -3054,15 +3034,10 @@ impl Inbound {
                         selected_line: line,
                     },
                 );
-                let rendered =
-                    challenge
-                        .or(produced)
-                        .unwrap_or_else(|| crate::plane_driver::Rendered {
-                            status: u32::from(status),
-                            fields: Vec::new(),
-                            body: Vec::new(),
-                        });
-                let refusal = crate::cold::host::inbound_unit_refusal(rendered)?;
+                let refusal = crate::cold::host::inbound_unit_refusal(
+                    challenge.or(produced),
+                    u32::from(status),
+                )?;
                 self.finish_refusal(
                     unit,
                     r.owner,

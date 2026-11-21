@@ -293,7 +293,7 @@ async fn serve(fapi2: bool) -> Subject {
         jwks: StaticClientJwks { keys: vec![jwk] },
     };
     let cfg = OauthAsCfg {
-        issuer: origin.clone(),
+        issuer: None,
         signing_key: None,
         key_id: None,
         default_grant: vec![SCOPE.to_string()],
@@ -307,7 +307,11 @@ async fn serve(fapi2: bool) -> Subject {
         ],
     };
 
-    let app = application_with_resource_auth_at(Some(&cfg), true, &admin_listen).await;
+    let deployment = super::AsDeployment {
+        public_url: &origin,
+        block: &cfg,
+    };
+    let app = application_with_resource_auth_at(Some(deployment), true, &admin_listen).await;
     super::serve_split(Arc::clone(&app), listener, admin_listener, true);
     Subject {
         app,

@@ -32,12 +32,15 @@ fn refused() -> PortError {
     }
 }
 
+/// What the admission held at the crossing: bytes, (in use, count), and whether another request is refused.
+type Entered = (Vec<u8>, (usize, usize), bool);
+
 /// A plane that notes, from inside its `request` crossing, what the request's admission holds then: the bytes and
 /// count in use, and whether another request is refused.
 struct CustodyPlane {
     routes: [RouteInfo; 1],
     budget: Arc<ProcessAdmission>,
-    entered: Mutex<Option<(Vec<u8>, (usize, usize), bool)>>,
+    entered: Mutex<Option<Entered>>,
 }
 
 impl PlanePort for CustodyPlane {
@@ -241,6 +244,7 @@ fn custody(
         carrier: None,
         intents: Arc::new(NoIntents),
         models: Vec::new(),
+        deadline: None,
     };
     (budget, port, driver, input)
 }

@@ -2,8 +2,8 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 use crate::cost::{
-    measurement_lane, split_measurement_lane, Author, CardEntryDraft, ClassPrice, History,
-    LaneClass, RateCard, TierRates,
+    measurement_lane, split_measurement_lane, Author, ClassPrice, History, LaneClass,
+    PriceEntryDraft, RateCard,
 };
 
 #[test]
@@ -60,7 +60,7 @@ fn measurement_missing_rates_stay_unpriced_with_legacy_pricing_off() {
 #[test]
 fn measurement_composition_does_not_install_legacy_zero_tiers() {
     let lane = measurement_lane("hook", "gate");
-    let card = RateCard::from_config(Some([(lane.as_str(), TierRates::default())]), 0)
+    let card = RateCard::from_config(Some([(lane.as_str(), super::zero4())]), 0)
         .with_unit_rates([(LaneClass::new(&lane, "input"), 123)]);
     assert!(!card.pricing_enabled());
     assert_eq!(
@@ -72,10 +72,7 @@ fn measurement_composition_does_not_install_legacy_zero_tiers() {
         ClassPrice::Unpriced
     );
     let present = RateCard::from_config(
-        Some([
-            (lane.as_str(), TierRates::default()),
-            ("\u{1f}", TierRates::default()),
-        ]),
+        Some([(lane.as_str(), super::zero4()), ("\u{1f}", super::zero4())]),
         0,
     );
     assert!(present.pricing_enabled());
@@ -98,7 +95,7 @@ fn measurement_changes_preserve_stale_history_and_corrections() {
         .unwrap();
     assert_ne!(old.digest(), new.digest());
     let mut history = History::opening(old, 0);
-    history.append(CardEntryDraft {
+    history.append(PriceEntryDraft {
         effective_from: 10,
         effective_until: None,
         card: new,

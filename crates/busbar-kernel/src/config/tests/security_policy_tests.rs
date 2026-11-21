@@ -40,7 +40,7 @@ fn typed_builder_refusal_survives_an_async_cleanup_without_lending_thread_author
 #[test]
 fn a_plugins_fetch_change_is_security_relevant() {
     let deploy: super::super::DeployCfg =
-        serde_json::from_value(serde_json::json!({"providers": {}, "models": {}}))
+        serde_json::from_value(serde_json::json!({"providers": {}}))
             .expect("a minimal document reads");
     let cfg = super::super::resolve(&deploy, &std::collections::HashMap::new())
         .expect("a minimal document resolves");
@@ -81,7 +81,6 @@ fn no_shorthand() -> super::super::Grammar {
 fn a_candidate_digests_its_security_fields_as_its_build_does() {
     let document = serde_json::json!({
         "providers": {},
-        "models": {},
         "security": { "blocked_metadata_hosts": ["169.254.169.254"] },
         "plugins": {
             "enabled": true,
@@ -135,7 +134,6 @@ fn a_candidate_digests_its_security_fields_as_its_build_does() {
 fn a_candidate_unreadable_under_the_running_grammar_counts_as_changed() {
     let document = serde_json::json!({
         "providers": {},
-        "models": {},
         "auth": { "signing_key": { "fixture-word": "slot" } },
         "plugins": { "enabled": true, "dir": "/srv/busbar/plugins" },
     });
@@ -151,7 +149,7 @@ fn a_candidate_unreadable_under_the_running_grammar_counts_as_changed() {
 #[test]
 fn publisher_scope_key_rotation_and_revocation_change_security_policy() {
     let deploy: super::super::DeployCfg =
-        busbar_contract::yaml::from_str("providers: {}\nmodels: {}\n").unwrap();
+        busbar_contract::yaml::from_str("providers: {}\n").unwrap();
     let cfg = super::super::resolve(&deploy, &std::collections::HashMap::new()).unwrap();
     let policy = |scope: &str, key: &str, revoked: bool| -> super::super::PluginsCfg {
         busbar_contract::yaml::from_str(&format!("trust: {{publishers: [{{name: vendor, plugins: [{scope}], keys: [{{public_key: '{key}', revoked: {revoked}}}]}}]}}")).unwrap()

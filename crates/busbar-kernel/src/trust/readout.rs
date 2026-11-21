@@ -49,7 +49,7 @@ impl PinFacts {
 
 /// One kept durable decision, redacted (r3 §2.1): pin material never leaves the kernel.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct KeptDecision {
+pub struct KeptRuling {
     pub instance: String,
     pub counterparty: String,
     pub item: Option<String>,
@@ -61,10 +61,10 @@ pub struct KeptDecision {
     pub operation: Option<String>,
 }
 
-/// Every kept trust row the `decisions` view lists.
+/// Every kept trust row the `rulings` view lists.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Kept {
-    pub decisions: Vec<KeptDecision>,
+    pub rulings: Vec<KeptRuling>,
     pub quarantines: Vec<DemotionRow>,
 }
 
@@ -151,16 +151,16 @@ impl TrustReadout {
     }
 
     /// Every kept decision and quarantine, read without settling pending writes (r3 §3.5).
-    pub async fn kept_decisions(&self) -> Result<Kept, Unavailable> {
+    pub async fn kept_rulings(&self) -> Result<Kept, Unavailable> {
         let record = self.kernel.trust_decision_record().ok_or_else(|| {
-            Unavailable("trust decisions cannot be kept: no bound decision record".into())
+            Unavailable("trust rulings cannot be kept: no bound ruling record".into())
         })?;
         let snapshot = record.kept().await.map_err(Unavailable)?;
         Ok(Kept {
-            decisions: snapshot
-                .decisions
+            rulings: snapshot
+                .rulings
                 .into_iter()
-                .map(|row| KeptDecision {
+                .map(|row| KeptRuling {
                     pin: row.declared.as_ref().map(PinFacts::of),
                     instance: row.instance,
                     counterparty: row.counterparty,

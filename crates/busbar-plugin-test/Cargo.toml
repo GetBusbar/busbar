@@ -23,6 +23,29 @@ name = "native_pack_fixture"
 path = "tests/fixtures/native_pack_fixture.rs"
 crate-type = ["cdylib"]
 
+# The reference plane image (DESIGN-REFINE §18) as a dropped-in cdylib: `scripts/test-libs.sh` builds it and signs it
+# with the test key for a transport's conformance. Never a row of dist/default; never in a release build.
+[[example]]
+name = "ref_plane"
+path = "tests/fixtures/ref_plane.rs"
+crate-type = ["cdylib"]
+
+# The recording plane image (OWED-095 F:154) as a dropped-in cdylib: it writes down the settings core hands each
+# open. `scripts/test-libs.sh` builds it for dist/default's tests (BUSBAR_TEST_PLANE_RECORDING_CDYLIB). Never a row
+# of dist/default; never in a release build.
+[[example]]
+name = "recording_plane"
+path = "tests/fixtures/recording_plane.rs"
+crate-type = ["cdylib"]
+
+# The issuer-squat plane image (ISSUER-PATH-RESERVE, OAUTH-CORE S12) as a dropped-in cdylib: its one route claims the
+# issuer's `POST /token`. `scripts/test-libs.sh` builds it for dist/default's tests
+# (BUSBAR_TEST_PLANE_ISSUER_SQUAT_CDYLIB). Never a row of dist/default; never in a release build.
+[[example]]
+name = "issuer_squat_plane"
+path = "tests/fixtures/issuer_squat_plane.rs"
+crate-type = ["cdylib"]
+
 [[test]]
 name = "canary_scan"
 path = "tests/canary_scan.rs"
@@ -59,6 +82,11 @@ path = "tests/auth_record_host.rs"
 name = "store_no_growth_case"
 path = "tests/store_no_growth_case.rs"
 
+# LEDGER S-R39 / F-4: the secret-crossing canary on the process's one crossing recorder, so its own binary.
+[[test]]
+name = "crossing"
+path = "tests/crossing.rs"
+
 # The IF §14 conformance cases (W1-T1; WBS rule 10): one module per case file, each arm a test named for its
 # owner while ignored.
 [[test]]
@@ -70,11 +98,22 @@ path = "tests/cases.rs"
 name = "c_alloc"
 path = "tests/c_alloc.rs"
 
+# C-ZEROIZE-GROW's arena arm reads the crypto arena's block as it is freed at thread exit, through the allocation
+# watch as its global allocator, so it is its own binary (the cases keep theirs).
+[[test]]
+name = "c_zeroize_grow_arena"
+path = "tests/c_zeroize_grow_arena.rs"
+
+# C-RENDEZVOUS drives the reference plane image, whose one exported symbol (`busbar_plugin`) is this binary's own.
+[[test]]
+name = "c_rendezvous"
+path = "tests/c_rendezvous.rs"
+
 [features]
 # Host targets, off by default and never in a release build: a plugin repository enables one in its
 # [dev-dependencies]. Every crate here is already in core's lock.
 target-native-stream = ["dep:httparse"]
-target-sockets = ["tokio/net", "tokio/io-util", "tokio/macros", "busbar-contract/tls", "dep:rustls", "dep:tokio-rustls"]
+target-sockets = ["tokio/net", "tokio/io-util", "tokio/macros", "busbar-contract/tls", "dep:rustls", "dep:tokio-rustls", "dep:busbar-core-connector"]
 # STH-ROWS D-7: the contract's caller seal for a plugin repository's test host, a loud dev-only opt-in on
 # its `busbar-plugin-test` DEV edge (the guard `test_seal_is_dev_only` allows this forward, never a normal edge).
 test-seal = ["busbar-contract/test-seal"]
@@ -85,7 +124,11 @@ busbar-ports = { path = "../busbar-ports" }
 zeroize = { workspace = true }
 rustls = { workspace = true, optional = true }
 tokio-rustls = { workspace = true, optional = true }
-busbar-contract = { path = "../busbar-contract", features = ["test-support"] }
+# The socket target answers STARTTLS with the one channel-binding function the real host uses (never a copy).
+busbar-core-connector = { path = "../busbar-core-connector", optional = true }
+# `schema`: the cross-dialect readers (`spec`) check messages against pinned JSON Schema and OpenAPI
+# documents through the contract's one offline validator (`json::SchemaCheck`); tests only.
+busbar-contract = { path = "../busbar-contract", features = ["test-support", "schema"] }
 busbar-plugin-loader = { path = "../plugin-loader", features = ["test-support"] }
 # The MIN-3 interface the conformance harness drives (IF §14): `FakeNeeds` implements its host-side `Needs`.
 busbar-plugin-abi = { path = "../busbar-plugin-abi", features = ["host"] }
@@ -111,6 +154,9 @@ busbar-contract = { path = "../busbar-contract", features = ["test-seal"] }
 # W1-K2: the custody arms of C-SCRUB and C-SCRUB-HIT drive the kernel's custody, with its `conformance` miss-path
 # probe (IF §14 round 19). A dev edge only: a plugin repository resolving this facade never sees it.
 busbar-kernel = { path = "../busbar-kernel", features = ["conformance"] }
+# W1-H1: C-DEPLOYMENT-ID (c) arms host_vt's panic injection inside a real entry (busbar-plugin-abi's dev-only
+# `conformance`). A dev edge only, like the kernel's above.
+busbar-plugin-abi = { path = "../busbar-plugin-abi", features = ["host", "conformance"] }
 # W2-K8P: C-PROVISION drives the provisioning mount and the guard admin (busbar-core-admin `provision`) over
 # axum requests. Dev edges only.
 busbar-core-admin = { path = "../busbar-core-admin" }

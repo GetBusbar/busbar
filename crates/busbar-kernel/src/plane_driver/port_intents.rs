@@ -30,18 +30,20 @@ use busbar_plugin_abi::fail::refused::{R_DENIED, R_INVALID, R_RATE_LIMITED, R_UN
 use busbar_plugin_abi::host_side::caller::{BoxFut, CallStack, Caller, InstanceLimits};
 use busbar_plugin_abi::plane::{
     CONNECT_BEGIN, CONNECT_REVOKE, CONNECT_STATUS, CONN_NONE, CONN_PENDING, CONN_REFUSED,
-    DEST_INTERNAL, DISTRUST_UNKNOWN, FROM_CORE, LK_CALLER, LK_CHAIN, LK_PREFIX, MINT_ONCE,
-    OBS_REFUSED, P_CHANNEL, P_COMMITTED, P_CONNECT, P_ENTITLE, P_ERROR, P_JUDGED, P_LOOKUP,
-    P_MINTED, P_OBSERVED, P_RENDEZVOUS, P_RV_FAILED, P_SIGNAL, P_SIGNED, P_STORE_FAILED, P_TRUST,
-    P_WORK, RV_ACCEPT, RV_REMOTE, SIGNED_MALFORMED_ROOT, SIGN_JWS_DETACHED, TRUST_SERVES,
-    TRUST_STATE, WORK_FIND, WORK_LIVE, WORK_OPEN, WORK_SETTLE, WORK_SETTLED,
+    DEST_INTERNAL, DISTRUST_UNKNOWN, FROM_CORE, ISSUE_ONCE, LK_CALLER, LK_CHAIN, LK_PREFIX,
+    LK_RETAIN, MINT_ONCE, OBS_REFUSED, P_CHANNEL, P_COMMITTED, P_CONNECT, P_ENTITLE, P_ERROR,
+    P_ISSUED, P_JUDGED, P_LOOKUP, P_MINTED, P_OBSERVED, P_RENDEZVOUS, P_RV_FAILED, P_SIGNAL,
+    P_SIGNED, P_STORE_FAILED, P_TRUST, P_WORK, RV_ACCEPT, RV_REMOTE, SIGNED_MALFORMED_ROOT,
+    SIGN_JWS_DETACHED, TRUST_SERVES, TRUST_STATE, WORK_FIND, WORK_LIVE, WORK_OPEN, WORK_SETTLE,
+    WORK_SETTLED,
 };
 use busbar_plugin_abi::records::{commit, tag, RecDelRec, RecPredRec, RecPutRec, Records, Reply};
 use busbar_plugin_abi::types::KindCode;
 use busbar_ports::codec::plane::{
     encode_chain_state, encode_chan_attach, encode_committed, encode_connect_answers,
-    encode_entitle_answers, encode_judged, encode_lookup_hits, encode_minted, encode_observed,
-    encode_refusal, encode_signed, encode_trust_answers, encode_work_answers, SignedAnswer,
+    encode_entitle_answers, encode_issued, encode_judged, encode_lookup_hits, encode_minted,
+    encode_observed, encode_refusal, encode_signed, encode_trust_answers, encode_work_answers,
+    SignedAnswer,
 };
 use busbar_ports::plane::{ObservedAnswer, TrustAnswer, TrustItem, WorkAnswer};
 
@@ -198,6 +200,15 @@ pub enum Intent {
         scope: Option<Span>,
         audience: Option<Span>,
         prefix: Option<Span>,
+        record: Option<Span>,
+    },
+    /// I_ISSUE_FOR_RESOURCE: issue a credential for the verified caller, good only for `resource`
+    /// (`<kind>:<value>`); `flags` = ISSUE_ONCE?, `record` = IR_RECORD. Answered by I_ISSUED (P_ISSUED).
+    Issue {
+        check: u32,
+        flags: u32,
+        ttl_s: u64,
+        resource: Span,
         record: Option<Span>,
     },
     /// SIGN: sign `payload` with the host's key (§12.11); `flags` = SIGN_JWS_COMPACT or SIGN_JWS_DETACHED.
@@ -447,6 +458,9 @@ impl WorkOutcome<'_> {
     }
 }
 
+/// A rendezvous accept answer: the local session description and the bridge the session holds.
+pub type RendezvousAnswer = (Box<str>, Box<dyn Held>);
+
 /// What resolving an intent needs from core. A call that reaches the store, the push queue or a kernel service is
 /// awaited on the session's task (`BoxFut`: the host is a trait object the seat holds, so its future is boxed, one
 /// allocation per intent the plane states; a session that states none pays none). The pure reads stay synchronous.
@@ -510,6 +524,18 @@ pub trait IntentHost: Send + Sync {
     fn entitle(&self, _identity: &[u8], _grant: &str) -> bool {
         false
     }
+    /// ENTITLE for a principal request admission admitted as the governed key `admitted` (a role-bound principal's
+    /// synthesized key, a registry key, a ticket's issuer key); `None`: the request was not admitted as a key. The
+    /// default asks [`IntentHost::entitle`] alone, so it never answers yes where `entitle` says no.
+    fn entitle_admitted(
+        &self,
+        identity: &[u8],
+        admitted: Option<&Arc<busbar_contract::records::VirtualKey>>,
+        grant: &str,
+    ) -> bool {
+        let _ = admitted;
+        self.entitle(identity, grant)
+    }
     /// JUDGE: the `DEST_*` verdict for `dest` (the answer the plane renders in its own protocol). The default is
     /// the fail-closed `DEST_INTERNAL`.
     fn judge<'a>(&'a self, _dest: &'a str, _class: u32, _flags: u32) -> BoxFut<'a, u32> {
@@ -566,7 +592,7 @@ pub trait IntentHost: Send + Sync {
         &'a self,
         _route: u32,
         _offer: &'a str,
-    ) -> BoxFut<'a, Result<(Box<str>, Box<dyn Held>), RecordsDenied>> {
+    ) -> BoxFut<'a, Result<RendezvousAnswer, RecordsDenied>> {
         Box::pin(std::future::ready(Err(RecordsDenied::Unavailable)))
     }
     /// OBS_SCOPE as the principal whose identity records are `identity`: (OBS_READY | OBS_CLOSED | OBS_PENDING |
@@ -675,6 +701,9 @@ pub struct Resolver<'h> {
     subject: Option<[u8; 32]>,
     channels: Option<&'h dyn ChannelHost>,
     principal: Option<Principal<'h>>,
+    /// The governed key request admission admitted the principal as, when it was admitted as one: what ENTITLE
+    /// judges a role-bound principal (which holds no registry key) by.
+    admitted: Option<&'h Arc<busbar_contract::records::VirtualKey>>,
     route: u32,
     pending: Option<&'h super::port_admission::Pending>,
     deadline: Option<Instant>,
@@ -724,6 +753,7 @@ impl<'h> Resolver<'h> {
             subject,
             channels: None,
             principal: None,
+            admitted: None,
             route: 0,
             pending: None,
             deadline: None,
@@ -815,6 +845,17 @@ impl<'h> Resolver<'h> {
     #[must_use]
     pub fn with_deadline(mut self, deadline: Option<Instant>) -> Self {
         self.deadline = deadline;
+        self
+    }
+
+    /// The governed key request admission admitted the request's principal as (`None`: not admitted as a key).
+    /// ENTITLE answers from it as it stands now ([`IntentHost::entitle_admitted`]).
+    #[must_use]
+    pub fn with_admitted_key(
+        mut self,
+        admitted: Option<&'h Arc<busbar_contract::records::VirtualKey>>,
+    ) -> Self {
+        self.admitted = admitted;
         self
     }
 
@@ -945,7 +986,12 @@ impl<'h> Resolver<'h> {
                 Intent::ChReady { exchange, tail } => {
                     if let Some(channel) = held.get_mut(exchange) {
                         if let Err(denied) = channel.ready(lent.bytes(*tail)) {
-                            tracing::warn!(?denied, "a channel ready tail was not kept");
+                            // The tail was not kept, so no later attacher of this generation would ever see
+                            // one: answer the exchange with the refusal and drop the channel, which detaches
+                            // it and hands the greet to the next attacher (IF §8.6).
+                            tracing::warn!(?denied, exchange, "a channel ready tail was not kept");
+                            held.remove(exchange);
+                            channel_pieces.push(channel_ready_refused(*exchange, &denied));
                         }
                     }
                 }
@@ -979,6 +1025,7 @@ impl<'h> Resolver<'h> {
                 | Intent::Entitle { .. }
                 | Intent::Judge { .. }
                 | Intent::Mint { .. }
+                | Intent::Issue { .. }
                 | Intent::Sign { .. }
                 | Intent::Connect { .. }
                 | Intent::Handle { .. } => {}
@@ -999,6 +1046,7 @@ impl<'h> Resolver<'h> {
                 self.trusts(intents, lent, &mut reads.trust_items, &mut reads.named),
             ),
             records_piece(P_MINTED, self.mints(intents, lent).await),
+            records_piece(P_ISSUED, self.issues(intents, lent).await),
             records_piece(P_SIGNED, self.signs(intents, lent).await),
             records_piece(P_CONNECT, self.connects(intents, lent).await),
         ];
@@ -1167,9 +1215,10 @@ impl<'h> Resolver<'h> {
             let Intent::Entitle { check, grant } = intent else {
                 continue;
             };
-            let granted = self
-                .principal
-                .is_some_and(|p| self.host.entitle(p.identity, lent.text(*grant)));
+            let granted = self.principal.is_some_and(|p| {
+                self.host
+                    .entitle_admitted(p.identity, self.admitted, lent.text(*grant))
+            });
             let put =
                 encode_entitle_answers(reply.get_or_insert_with(Reply::new), &[(*check, granted)]);
             debug_assert!(put.is_ok(), "ENTITLE_ANS records fit a Reply");
@@ -1221,7 +1270,7 @@ impl<'h> Resolver<'h> {
             RV_REMOTE => match held.get_mut(&exchange) {
                 Some(bridge) => match bridge.remote(description).await {
                     Ok(()) => None,
-                    Err(denied) => Some(rv_failed(exchange, &denied, bridge.refusal().as_deref())),
+                    Err(denied) => Some(rv_failed(exchange, &denied, bridge.refusal())),
                 },
                 None => Some(rv_failed(exchange, &RecordsDenied::Invalid, None)),
             },
@@ -1418,6 +1467,84 @@ impl<'h> Resolver<'h> {
         reply
     }
 
+    /// The I_ISSUED of every I_ISSUE_FOR_RESOURCE of the answer, in intent order; `None` when it has none.
+    ///
+    /// Core issues only to a verified caller that is not the anonymous principal and that holds the grant of the
+    /// very resource the credential is good for: the ENTITLE judgement, asked here by core whatever the plane
+    /// asked before, so a plane can never obtain a credential for a resource its caller is not granted. Anything
+    /// else is `R_DENIED` and the ticket store is never asked (deny by default). The credential is sealed to the
+    /// caller as its subject and the resource as its scope, for the ticket door; it is handed to the plane in
+    /// I_ISSUED and nowhere else: the audit line names the route, the resource and the outcome, never the text.
+    async fn issues(&self, intents: &[Intent], lent: &Lent) -> Option<Reply> {
+        let mut reply: Option<Reply> = None;
+        for intent in intents {
+            let Intent::Issue {
+                check,
+                flags,
+                ttl_s,
+                resource,
+                record,
+            } = intent
+            else {
+                continue;
+            };
+            let resource = lent.text(*resource);
+            let granted = match self.principal {
+                Some(p)
+                    if !self.anonymous
+                        && self
+                            .host
+                            .entitle_admitted(p.identity, self.admitted, resource) =>
+                {
+                    Some(p)
+                }
+                _ => None,
+            };
+            let issued = match granted {
+                None => Err(R_DENIED),
+                Some(p) => {
+                    self.host
+                        .mint(TicketMint {
+                            subject: p.subject,
+                            scope: resource,
+                            audience: crate::auth::native_ticket::TICKET_DOOR,
+                            ttl_s: *ttl_s,
+                            once: flags & ISSUE_ONCE != 0,
+                            prefix: "",
+                            record: record.map_or(&[][..], |r| lent.bytes(r)),
+                        })
+                        .await
+                }
+            };
+            match &issued {
+                Ok((_, expires_at_s)) => tracing::info!(
+                    audit = "credential_issued",
+                    route = self.route,
+                    resource,
+                    expires_at_s,
+                    "a credential was issued for a resource the caller is granted"
+                ),
+                Err(status) => tracing::warn!(
+                    audit = "credential_refused",
+                    route = self.route,
+                    resource,
+                    status,
+                    granted = granted.is_some(),
+                    "a credential was not issued"
+                ),
+            }
+            let reply = reply.get_or_insert_with(Reply::new);
+            let put = match &issued {
+                Ok((credential, expires_at_s)) => {
+                    encode_issued(reply, &[(*check, 0, *expires_at_s, &**credential)])
+                }
+                Err(status) => encode_issued(reply, &[(*check, *status, 0, "")]),
+            };
+            debug_assert!(put.is_ok(), "I_ISSUED records fit a Reply");
+        }
+        reply
+    }
+
     /// The SIGNED of every SIGN of the answer, in intent order; `None` when it has none.
     async fn signs(&self, intents: &[Intent], lent: &Lent) -> Option<Reply> {
         let mut reply: Option<Reply> = None;
@@ -1555,6 +1682,30 @@ fn store_failed(key: &[u8]) -> Piece<'_> {
     }
 }
 
+/// The P_ERROR a refused CH_READY tail ends its exchange with: Invalid/TooLarge (over `frame::MAX_MESSAGE`) is a
+/// 400, Quota 429, Unavailable (beyond the unit storage budget) 502.
+fn channel_ready_refused<'i>(exchange: u32, denied: &RecordsDenied) -> Piece<'i> {
+    let (status, code, text) = match denied {
+        RecordsDenied::Invalid | RecordsDenied::TooLarge => {
+            (400, R_INVALID, "the channel ready tail was refused")
+        }
+        RecordsDenied::Quota => (
+            429,
+            R_RATE_LIMITED,
+            "the channel ready tail limit is reached",
+        ),
+        RecordsDenied::Unavailable => (502, F_UNAVAILABLE, "the channel ready tail was not kept"),
+    };
+    let mut reply = Reply::new();
+    let put = encode_refusal(&mut reply, status, code, text);
+    debug_assert!(put.is_ok(), "a REFUSAL fits a Reply");
+    Piece {
+        exchange,
+        flags: P_ERROR,
+        bytes: PieceBytes::Records(reply),
+    }
+}
+
 /// P_RV_FAILED's bytes: one REFUSAL in core's own fixed text for the cause (§12.15), or `mirrored`'s text when the
 /// media bridge says why the far end's answer was refused.
 fn rv_failed<'i>(exchange: u32, denied: &RecordsDenied, text: Option<&str>) -> Piece<'i> {
@@ -1592,7 +1743,26 @@ impl<K: Calls + ?Sized> Task<'_, K> {
         resolver: &Resolver<'_>,
         effects: &dyn Effects,
     ) -> Result<Vec<Answer>, SessionError> {
-        self.resolve_stage(first, resolver, effects, true).await
+        self.resolve_stage(first, resolver, effects, Screen::Hooks)
+            .await
+    }
+
+    /// The pending admission's screen on a route that binds no hook: the reads are answered and
+    /// every write is held until the unit is open, as for [`Self::resolve_before_hooks`]; a held
+    /// write the plane awaits before it says anything more (a record it redeems, then answers) is
+    /// held too, since no hook waits between the walk and the money to be shown the request. A read
+    /// beside a held write is answered ahead of it only when it cannot see it ([`HeldWrites`]): an
+    /// MCP session request renews its session record beside the grants and records it reads. The
+    /// walk is then resolved from what the plane stated: no FORWARD is a local admission, and a
+    /// local admission never acquires a route later.
+    pub async fn resolve_before_admission(
+        &mut self,
+        first: Answer,
+        resolver: &Resolver<'_>,
+        effects: &dyn Effects,
+    ) -> Result<Vec<Answer>, SessionError> {
+        self.resolve_stage(first, resolver, effects, Screen::Admission)
+            .await
     }
 
     /// Resolves the intents of `first` and of every answer their results provoke. Answers come back in delivery
@@ -1604,7 +1774,8 @@ impl<K: Calls + ?Sized> Task<'_, K> {
         resolver: &Resolver<'_>,
         effects: &dyn Effects,
     ) -> Result<Vec<Answer>, SessionError> {
-        self.resolve_stage(first, resolver, effects, false).await
+        self.resolve_stage(first, resolver, effects, Screen::Off)
+            .await
     }
 
     async fn resolve_stage(
@@ -1612,15 +1783,16 @@ impl<K: Calls + ?Sized> Task<'_, K> {
         first: Answer,
         resolver: &Resolver<'_>,
         effects: &dyn Effects,
-        screening: bool,
+        screen: Screen,
     ) -> Result<Vec<Answer>, SessionError> {
+        let screening = screen != Screen::Off;
         let mut out = Vec::new();
         // The task's queue, lent to this stage; an error ends the session, so only a stage that finishes hands it back.
         let mut queue = std::mem::take(&mut self.queue);
         queue.clear();
         queue.push_back(first);
         let mut rounds = 0u32;
-        let mut held_effects = false;
+        let mut held_writes = HeldWrites::default();
         while let Some(mut answer) = queue.pop_front() {
             if !screening
                 && self.is_command()
@@ -1635,16 +1807,59 @@ impl<K: Calls + ?Sized> Task<'_, K> {
             let intents = std::mem::take(&mut answer.intents);
             let lent = std::mem::take(&mut answer.lent);
             if screening && !intents.is_empty() {
+                // A HANDLE is neither: it names the scope the answer's own intents run in, so it
+                // is asked with the answer's reads and held with its writes.
                 let reads = intents.iter().any(prerequisite);
-                let writes = intents.iter().any(|intent| !prerequisite(intent));
-                if (reads && (writes || held_effects))
-                    || (writes && answer.forward.is_none() && answer.client.is_empty())
+                let writes = intents
+                    .iter()
+                    .any(|intent| !prerequisite(intent) && !scopes(intent));
+                if screen == Screen::Hooks
+                    && writes
+                    && answer.forward.is_none()
+                    && answer.client.is_empty()
                 {
                     return Err(SessionError::HookPrerequisite);
                 }
+                // This answer's writes are held with every earlier one before its reads are
+                // weighed: the resolver applies an answer's writes before its reads, so a read
+                // here that could see a held write would read what the plane did not mean.
                 if writes {
-                    held_effects = true;
-                    answer.intents = intents;
+                    held_writes.hold(&intents, &lent);
+                }
+                if reads && !held_writes.unseen_by(&intents, &lent) {
+                    return Err(SessionError::HookPrerequisite);
+                }
+                if writes {
+                    if reads {
+                        // The reads are answered now, ahead of the writes they cannot see; the
+                        // answer is handed back holding its writes (and the HANDLE they run in).
+                        let now: Vec<Intent> = intents
+                            .iter()
+                            .filter(|intent| prerequisite(intent) || scopes(intent))
+                            .cloned()
+                            .collect();
+                        rounds += 1;
+                        if rounds > MAX_ROUNDS {
+                            return Err(SessionError::Violation(Violation::IntentStorm));
+                        }
+                        let pieces = resolver
+                            .resolve(&now, &lent, &mut self.held, &mut self.reads)
+                            .await;
+                        for piece in pieces {
+                            let next = self.piece(
+                                FROM_CORE,
+                                piece.exchange,
+                                piece.flags,
+                                piece.bytes.as_bytes(),
+                                effects,
+                            )?;
+                            queue.push_back(next);
+                        }
+                    }
+                    answer.intents = intents
+                        .into_iter()
+                        .filter(|intent| !prerequisite(intent))
+                        .collect();
                     answer.lent = lent;
                     out.push(answer);
                     continue;
@@ -1708,6 +1923,67 @@ pub(crate) fn caller_scoped_write(intent: &Intent, lent: &Lent) -> Option<bool> 
     }
 }
 
+/// Which screen a stage of a session's intents runs under.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Screen {
+    /// None: every intent is resolved as the plane states it.
+    Off,
+    /// A pending admission on a route that binds no hook: reads answered, writes held, and a read
+    /// that could see a held write refused.
+    Admission,
+    /// A route whose hooks are shown the request: as `Admission`, and a write the
+    /// plane awaits with nothing else stated is refused (the hooks would be shown nothing).
+    Hooks,
+}
+
+/// The writes a screen holds until the unit is open, as far as a read answered ahead of them could
+/// see them: the record keys a STORE or DELETE names, or (`opaque`) a write whose reach is not one
+/// key (a COMMIT, a chain append, any other effect), which every read is taken to see.
+#[derive(Default)]
+struct HeldWrites {
+    opaque: bool,
+    keys: Vec<Box<[u8]>>,
+}
+
+impl HeldWrites {
+    /// Holds the writes of one answer's `intents`.
+    fn hold(&mut self, intents: &[Intent], lent: &Lent) {
+        for intent in intents {
+            match intent {
+                Intent::Store { flags, key, .. } if flags & LK_CHAIN == 0 => {
+                    self.keys.push(lent.bytes(*key).into());
+                }
+                Intent::Delete { key, .. } => self.keys.push(lent.bytes(*key).into()),
+                intent if prerequisite(intent) || scopes(intent) => {}
+                _ => self.opaque = true,
+            }
+        }
+    }
+
+    /// Whether no read of `intents` can see a held write. Beside an opaque write, none is taken to
+    /// be unseen (a SIGHT changes what a TRUST reads). Beside held keys alone: an ENTITLE, JUDGE or
+    /// TRUST reads no record; a LOOKUP sees a held key when either is a prefix of the other (an exact
+    /// read, a prefix read over it); a chain read or a WORK find is taken to see them.
+    fn unseen_by(&self, intents: &[Intent], lent: &Lent) -> bool {
+        if self.opaque {
+            return false;
+        }
+        intents.iter().all(|intent| match intent {
+            Intent::Lookup { flags, key, .. } => {
+                let read = lent.bytes(*key);
+                self.keys.is_empty()
+                    || (flags & LK_CHAIN == 0
+                        && self
+                            .keys
+                            .iter()
+                            .all(|held| !held.starts_with(read) && !read.starts_with(held)))
+            }
+            Intent::Work { op, .. } => self.keys.is_empty() || *op != WORK_FIND,
+            _ => true,
+        })
+    }
+}
+
 /// These operations can discover a deferred route without opening a wire or changing state.
 fn prerequisite(intent: &Intent) -> bool {
     matches!(
@@ -1716,8 +1992,21 @@ fn prerequisite(intent: &Intent) -> bool {
             | Intent::Entitle { .. }
             | Intent::Judge { .. }
             | Intent::Work { op: WORK_FIND, .. }
-            | Intent::Handle { .. }
-    )
+    ) || verifies_destination(intent)
+}
+
+/// HANDLE: the scope the anonymous caller's intents in the same answer run in. It reads nothing
+/// and writes nothing; it goes where the answer's other intents go.
+fn scopes(intent: &Intent) -> bool {
+    matches!(intent, Intent::Handle { .. })
+}
+
+/// The one path's Verify step: a read of the operator's approval of a destination (TRUST, whatever
+/// its op, and TRUST_VERIFY against the root core holds). It changes no state and opens no wire, so
+/// it is asked before the request is admitted, beside the grant (ENTITLE) it precedes, for every
+/// plane alike.
+pub(crate) fn verifies_destination(intent: &Intent) -> bool {
+    matches!(intent, Intent::Trust { .. } | Intent::TrustVerify { .. })
 }
 
 /// Who a plane instance is to the store: its record namespace (IF §12.5).
@@ -1735,6 +2024,7 @@ pub struct Namespace {
 impl Namespace {
     #[must_use]
     pub fn caller(&self) -> Caller<'_> {
+        let mono_ns = crate::store::monotonic_ns();
         Caller {
             plugin: &self.plugin,
             kind: KindCode::Plane,
@@ -1743,10 +2033,10 @@ impl Namespace {
             slot: self.slot,
             chain: 1,
             // The node's monotonic clock service, read once for this call.
-            deadline: busbar_contract::mono_instant::instant_at(crate::store::monotonic_ns())
-                + Duration::from_secs(30),
+            deadline: busbar_contract::mono_instant::instant_at(mono_ns) + Duration::from_secs(30),
             stack: CallStack::default(),
             out_of_process: false,
+            mono_ns,
             limits: InstanceLimits::default(),
         }
     }
@@ -1771,6 +2061,8 @@ pub struct KernelIntents<R: PluginRecords> {
     work: Arc<dyn WorkDecider>,
     services: Services,
     who: Namespace,
+    /// D_RETAIN_MAX: how many LK_RETAIN records this instance keeps; 0 = the plane states none.
+    retain_max: u64,
 }
 
 /// Decides WORK intents (§12.24).
@@ -1929,6 +2221,7 @@ impl<R: PluginRecords> KernelIntents<R> {
             work: Arc::new(NoWork),
             services: Services::default(),
             who,
+            retain_max: 0,
         }
     }
 
@@ -1943,6 +2236,14 @@ impl<R: PluginRecords> KernelIntents<R> {
     #[must_use]
     pub fn with_services(mut self, services: Services) -> Self {
         self.services = services;
+        self
+    }
+
+    /// The plane's D_RETAIN_MAX: an LK_RETAIN STORE keeps at most `max` such records for this instance, across
+    /// every caller scope, the oldest-written out first. 0 (the default) = the plane states none: the STORE fails.
+    #[must_use]
+    pub fn with_retain_max(mut self, max: u64) -> Self {
+        self.retain_max = max;
         self
     }
 }
@@ -2051,6 +2352,15 @@ impl<R: PluginRecords> IntentHost for KernelIntents<R> {
                     .await
                     .map(|_| ());
             }
+            if flags & LK_RETAIN != 0 {
+                if self.retain_max == 0 {
+                    return Err(RecordsDenied::Invalid);
+                }
+                return self
+                    .records
+                    .put_retained(&who, scope, key, value, ttl_s, self.retain_max)
+                    .await;
+            }
             self.records.put(&who, scope, key, value, ttl_s).await
         })
     }
@@ -2099,6 +2409,18 @@ impl<R: PluginRecords> IntentHost for KernelIntents<R> {
             .entitlements
             .as_ref()
             .is_some_and(|e| e.check(&self.who.caller(), identity, grant))
+    }
+
+    fn entitle_admitted(
+        &self,
+        identity: &[u8],
+        admitted: Option<&Arc<busbar_contract::records::VirtualKey>>,
+        grant: &str,
+    ) -> bool {
+        self.services
+            .entitlements
+            .as_ref()
+            .is_some_and(|e| e.check_admitted(&self.who.caller(), identity, admitted, grant))
     }
 
     fn judge<'a>(&'a self, dest: &'a str, class: u32, flags: u32) -> BoxFut<'a, u32> {
@@ -2183,7 +2505,7 @@ impl<R: PluginRecords> IntentHost for KernelIntents<R> {
         &'a self,
         route: u32,
         offer: &'a str,
-    ) -> BoxFut<'a, Result<(Box<str>, Box<dyn Held>), RecordsDenied>> {
+    ) -> BoxFut<'a, Result<RendezvousAnswer, RecordsDenied>> {
         Box::pin(async move {
             let media = self
                 .services

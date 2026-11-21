@@ -45,19 +45,18 @@ pub fn routes() -> Vec<ReferenceRoute> {
     let mut distinct = record(
         RouteClass::Data,
         Who::PRINCIPAL,
-        Scope::walk_and_selected("ref_server", &["ref_tool"]),
+        Scope::walk_and_selected("ref_group", &["ref_item"]),
         Money::Unit,
     );
     distinct.caller_state = CallerState::Distinct;
-    distinct.challenge =
-        Some("Bearer resource_metadata=\"{public_url}/.well-known/reference\"".into());
+    distinct.challenge = Some("Reference realm=\"{public_url}/.well-known/reference\"".into());
     let mut signed = record(
         RouteClass::Data,
         Who::SIGNED_INGRESS,
         Scope::none(),
         Money::None,
     );
-    signed.cred_header = Some("webhook-signature".into());
+    signed.cred_header = Some("ref-signature".into());
     vec![
         ReferenceRoute {
             route: 1,
@@ -67,7 +66,7 @@ pub fn routes() -> Vec<ReferenceRoute> {
             record: record(
                 RouteClass::Data,
                 Who::PRINCIPAL,
-                Scope::walk("pool"),
+                Scope::walk("ref_walk"),
                 Money::Unit,
             ),
         },
@@ -100,7 +99,7 @@ pub fn routes() -> Vec<ReferenceRoute> {
             record: record(
                 RouteClass::Catalog,
                 Who::PRINCIPAL,
-                Scope::walk("pool"),
+                Scope::walk("ref_walk"),
                 Money::None,
             ),
         },
@@ -145,7 +144,7 @@ pub fn routes() -> Vec<ReferenceRoute> {
             record: record(
                 RouteClass::Upgrade,
                 Who::PRINCIPAL,
-                Scope::walk("pool"),
+                Scope::walk("ref_walk"),
                 Money::Unit,
             ),
         },

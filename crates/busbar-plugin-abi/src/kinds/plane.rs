@@ -159,15 +159,19 @@ crate::kind! {
         /// next entry of the host chain named by `key`; core assigns the sequence (1, 2, ...), frames it
         /// length-prefixed, links it into the chain's hash under the instance's namespace and scope, and
         /// seals it, exactly as kernel host_chains.rs does today; ttl_s must be 0 (else P_STORE_FAILED). Not
-        /// allowed inside COMMIT. A DELETE of a key drops its plain record and its chain.
+        /// allowed inside COMMIT. A DELETE of a key drops its plain record and its chain. 1.6 growth, LK_RETAIN
+        /// (never with LK_CHAIN): the record is one of the instance's retained records (a finished one); core
+        /// keeps at most the plane's D_RETAIN_MAX of them across every caller scope, and a retained STORE past
+        /// the bound deletes the oldest-written one's plain record in the same commit. A plane that states no
+        /// D_RETAIN_MAX gets P_STORE_FAILED for it.
         pub struct StoreRec {
             pub flags: u32,
             pub key_len: u32,
             pub ttl_s: u64,
         }
-        /// Tail = nested: H_METHOD, PUSH_URL, PAIR*, BODY. Core delivers it (egress, retry, backoff,
-        /// durable queue) until `ttl_s` passes; the plane never learns the outcome except via LOOKUP of its
-        /// own records.
+        /// Tail = nested: H_METHOD, PUSH_URL, PUSH_TRUST?, PUSH_REF?, PAIR*, BODY. Core delivers it (egress, retry,
+        /// backoff, durable queue) until `ttl_s` passes, audits its outcome, and hands the outcome back with
+        /// admin(ADMIN_PUSH_OUTCOME) when the push stated PUSH_REF.
         pub struct PushRec {
             pub ttl_s: u64,
         }
@@ -524,6 +528,29 @@ crate::kind! {
             pub check: u32,
             pub verdict: u32,
         }
+        /// 1.6 growth, D_ROUTE_CALLER: the D_ROUTE id and its caller class (CALLER_*).
+        pub struct RouteCallerRec {
+            pub route: u32,
+            pub class: u32,
+        }
+        /// 1.6 growth, D_FACT_KEY head: the fact key (FACT_KEY_FIRST..=FACT_KEY_LAST) and FK_* flags.
+        pub struct KeyDeclRec {
+            pub key: u32,
+            pub flags: u32,
+        }
+        /// 1.6 growth, I_ISSUE_FOR_RESOURCE head. flags = ISSUE_ONCE?; ttl_s is clamped by core.
+        pub struct IssueRec {
+            pub check: u32,
+            pub flags: u32,
+            pub ttl_s: u64,
+        }
+        /// 1.6 growth, core-built I_ISSUED head. status 0 = issued (tail = the credential text, opaque to the
+        /// plane), else a generic REFUSED code.
+        pub struct IssuedRec {
+            pub check: u32,
+            pub status: u32,
+            pub expires_at_s: u64,
+        }
         }
         tags {
             /// to client: RESPOND (head; followed by PAIR* headers), BODY* (byte stream) or MSG* (framed), END.
@@ -557,6 +584,15 @@ crate::kind! {
             /// plane-originated delivery (A2A push notifications). PUSH_URL is text, nested in PUSH only.
             PUSH = 0x0111;
             PUSH_URL = 0x0112;
+            /// PUSH-CORE, additive: nested in PUSH only, at most once, after PUSH_URL. U32Rec: the `$trust` handle
+            /// of an operator CA in this instance's bound settings (a D_TRUST_PATH position). Core resolves it when
+            /// the push is queued, and the delivery then trusts ONLY that CA's roots, never the public roots beside
+            /// it. Absent = the public roots. A handle the instance's settings do not hold queues nothing.
+            PUSH_TRUST = 0x0166;
+            /// PUSH-CORE, additive: nested in PUSH only, at most once. TEXT, 1..=128 bytes: the plane's own reference
+            /// for this delivery (A2A: busbar's task id). Core audits the delivery's outcome under it and hands the
+            /// outcome back with admin(ADMIN_PUSH_OUTCOME). Absent = the plane is told nothing.
+            PUSH_REF = 0x0167;
             /// per-session timer (keepalives, protocol timeouts).
             WAKE_AT = 0x0113;
             /// `render` inputs: REFUSAL (RefusalRec + text) and CAT_MODEL* (text, model names core shows).
@@ -760,7 +796,7 @@ crate::kind! {
             /// D_UPSTREAM_PATH: RFC 6901 pointer to this plane's registrations; the final decoded token is
             /// `*` (object members), with no earlier wildcard; at most four; duplicates and ancestor overlap
             /// refuse describe. Core consumes url, command, tls, auth, upstream_credentials and allow_private
-            /// at each member before schema, `check` and `open`.
+            /// at each member, and its `hooks`, before schema, `check` and `open`.
             D_PUBLIC_URL_PATH = 0x4000;
             D_CALLER_UPSTREAMS_PATH = 0x4001;
             D_UPSTREAM_PATH = 0x4002;
@@ -776,6 +812,83 @@ crate::kind! {
             RESOURCE_ECHO = 0x0171;
             RESOURCE_POOL = 0x0172;
             RESOURCE_MEMBER = 0x0173;
+            /// 1.6 growth (E01), describe: the one root config key this plane owns (TEXT,
+            /// `[a-z][a-z0-9_]{0,31}`; at most one). Core hands the whole block under that key to the plane,
+            /// opaque, and reads none of it beyond its own reserved keys.
+            D_ROOT_TERM = 0x019E;
+            /// 1.6 growth, describe: a legacy root key migrate moves into this plane's block. Nested, in order:
+            /// AR_FROM (TEXT ≤ 128: the legacy dotted path) and AR_INTO (TEXT ≤ 128: the dotted path inside the
+            /// block). At most 32.
+            D_ADOPTS_ROOT = 0x019F;
+            AR_FROM = 0x01A0;
+            AR_INTO = 0x01A1;
+            /// 1.6 growth, describe: RouteCallerRec, the caller class of one D_ROUTE id (CALLER_*), at most one
+            /// per route. Absent: core derives it from the route record's mask until that mask is retired.
+            D_ROUTE_CALLER = 0x01A2;
+            /// 1.6 growth, describe: a capacity name this plane may state in W_NEEDS (TEXT,
+            /// `[a-z][a-z0-9_.]{0,63}`; at most 32). Core compares it with the member's `capacity.<name>` tag.
+            D_WANT_KEY = 0x01A3;
+            /// 1.6 growth, describe: KeyDeclRec + TEXT name (`[a-z][a-z0-9_.]{0,63}`): a fact key in
+            /// FACT_KEY_FIRST..=FACT_KEY_LAST and its name; flags FK_*. At most 64.
+            D_FACT_KEY = 0x01A4;
+            /// 1.6 growth, describe: RouteHeaderRec (route, 0), no tail: core renders every refusal on that route,
+            /// those decided before the plane is called included, through `render(RENDER_REFUSAL)`. Absent: core's
+            /// neutral envelope. At most one per route.
+            D_REFUSAL_ENVELOPE = 0x01A5;
+            /// 1.6 growth, describe: a projection key this plane may state as PROJECT_FIELD (TEXT,
+            /// `[a-z][a-z0-9_.]{0,63}`; at most 64).
+            D_PROJECT_KEY = 0x01A6;
+            /// 1.6 growth, describe: the name of the content document this plane states as CONTENT and accepts
+            /// in `rewrite` (TEXT, `[a-z0-9][a-z0-9.+-]{0,63}`; at most one).
+            D_CONTENT_TYPE = 0x01A7;
+            /// 1.6 growth, intent: IssueRec + nested IR_RESOURCE, IR_RECORD?. Core issues, seals and stores a
+            /// credential for the verified caller, good only for the named resource (ISSUE_ONCE: single use,
+            /// consumed on every replica). Answered by I_ISSUED (P_ISSUED).
+            I_ISSUE_FOR_RESOURCE = 0x0154;
+            /// Core-built: IssuedRec + the credential text (status 0), else a generic REFUSED code.
+            I_ISSUED = 0x0155;
+            /// Nested in I_ISSUE_FOR_RESOURCE: TEXT `<kind>:<value>` (≤ 256 bytes), a resource of a kind this
+            /// plane declared.
+            IR_RESOURCE = 0x0156;
+            /// Nested in I_ISSUE_FOR_RESOURCE: bytes (≤ MAX_ISSUED_RECORD) core keeps with the credential and
+            /// hands back once with the request that presents it.
+            IR_RECORD = 0x0157;
+            /// 1.6 growth, `render(RENDER_CATALOG)` input: one granted member of the route's walk kind (TEXT).
+            CAT_MEMBER = 0x0158;
+            /// 1.6 growth: TEXT protocol word, after UP_CARRIER or nested in UP_NEW; core picks the client
+            /// transport whose D_PROTOCOL equals it (the carrier is then CARRIER_DEFAULT).
+            T_PROTOCOL = 0x0159;
+            /// 1.6 growth: TEXT absolute URL (≤ 2,048 bytes) after a REFUSAL whose code is R_CONNECT_REQUIRED:
+            /// the opaque core address where the caller consents to the upstream connection. The plane renders it.
+            RF_CONNECT_URL = 0x015A;
+            /// 1.6 growth, `request` answer under RQ_PROJECT: pair shape, a D_PROJECT_KEY name → TEXT value
+            /// (≤ 1,024 bytes).
+            PROJECT_FIELD = 0x015B;
+            /// 1.6 growth, `request` answer under RQ_PROJECT: the content document (≤ 4 MiB) of D_CONTENT_TYPE.
+            CONTENT = 0x015C;
+            /// 1.6 growth, describe: a legacy name of one of this plane's classes, for migrate. Nested, in order:
+            /// LG_FROM (TEXT ≤ 64: a 1.5.5 column, rate-card field or API member name) and LG_CLASS (TEXT: one of
+            /// this plane's D_USAGE_CLASS names). At most 64. An unqualified 1.5.5 lane belongs to the one plane
+            /// that declares any; two such planes are refused at registry add.
+            D_LEGACY_CLASS = 0x01A8;
+            LG_FROM = 0x01A9;
+            LG_CLASS = 0x01AA;
+            /// 1.6 growth (DESIGN-REFINE section 14), describe: RouteHeaderRec (route, 0) + TEXT name
+            /// `[a-z][a-z0-9_]{0,31}`: the entry span core opens around an arrival on that route. Core builds
+            /// one callsite per stated name when it binds the routes, with no field (the route pattern's
+            /// placeholders are not the span's); it reads no word of the name. At most one per route; the route must be a declared
+            /// D_ROUTE; `forward` and `forward_once` are core's own spans and are DescribeInvalid. Absent: the
+            /// route opens no entry span (core's `forward` alone). A describe written without it still loads.
+            D_ROUTE_SPAN = 0x01AB;
+            /// 1.6 growth, describe: U64Rec, at most once, 1..=u64::MAX: how many records stored with LK_RETAIN
+            /// core keeps for one instance of this plane, across every caller scope, the oldest-written out
+            /// first (the number the plane's own documentation states). Absent: an LK_RETAIN STORE fails. A
+            /// describe written without it still loads.
+            D_RETAIN_MAX = 0x01AC;
+            /// 1.6 growth, describe: RFC 6901 pointer (same grammar and rules as D_UPSTREAM_PATH) to this plane's
+            /// member groups. Core applies its group settings (breaker, on_exhausted, affinity, gates, tier) there
+            /// and names no group key of its own. At most four.
+            D_GROUP_PATH = 0x4003;
         }
         consts {
             REQUIRED: u64 = 0b1111;
@@ -829,6 +942,9 @@ crate::kind! {
         /// Target.flags: TGT_SIGHT = a sighting probe (the trust book says this upstream is due): `probe`
         /// encodes the listing call, and `end` answers SIGHT.
             TGT_SIGHT: u32 = 1;
+        /// Target.flags: TGT_CALLER_OWNED = core set it because this attempt presents the caller's own
+        /// credential (upstream credentials in passthrough, or an outbound binding in caller mode).
+            TGT_CALLER_OWNED: u32 = 2;
             FWD_STREAM: u32 = 1;
         /// PlaneReq.flags: RQ_PROJECT = add PJ_* facts and one CONVERSATION to the request answer (core sets
         /// it only when a hook on this route needs them). Round 10: RQ_RECOVERY = core originated this request
@@ -882,6 +998,8 @@ crate::kind! {
             CARRIER_GRPC: u32 = 2;
             CARRIER_WEBSOCKET: u32 = 3;
             CARRIER_RTC: u32 = 4;
+        /// 1.6 growth: the core datagram carrier (D8), the number CARRIER_RTC names until its name retires.
+            CARRIER_DATAGRAM: u32 = 4;
         /// a child process core runs from the upstream's configured command (CHANNEL only).
             CARRIER_STDIO: u32 = 5;
             CH_PER_CALLER: u32 = 1;
@@ -939,6 +1057,7 @@ crate::kind! {
             LK_PREFIX: u32 = 1;
             LK_CALLER: u32 = 2;
             LK_CHAIN: u32 = 4;
+            LK_RETAIN: u32 = 8;
             RENDER_REFUSAL: u32 = 1;
             RENDER_CATALOG: u32 = 2;
             RV_ACCEPT: u32 = 1;
@@ -1067,6 +1186,17 @@ crate::kind! {
             ADMIN_HYDRATE: u32 = 2;
             ADMIN_TICK: u32 = 3;
             ADMIN_CARRIER_END: u32 = 4;
+            /// PUSH-CORE: a queued PUSH that stated PUSH_REF has left core's queue. Arg: U32Rec(one PUSH_DELIVERED..PUSH_EXPIRED), then
+            /// TEXT(the PUSH_REF). The plane answers nothing; a plane that does not take it is never asked again for
+            /// that delivery (the outcome is audited by core either way).
+            ADMIN_PUSH_OUTCOME: u32 = 5;
+            /// ADMIN_PUSH_OUTCOME outcomes. DELIVERED: a 2xx. REFUSED: the receiver answered a non-retryable status
+            /// or the destination was refused; never retried. FAILED: the last allowed attempt failed. EXPIRED: the
+            /// push's ttl passed before it was delivered. A future outcome is a new number, never a reuse.
+            PUSH_DELIVERED: u32 = 1;
+            PUSH_REFUSED: u32 = 2;
+            PUSH_FAILED: u32 = 3;
+            PUSH_EXPIRED: u32 = 4;
             M_REQUEST: u64 = 1 << 0;
             M_UPSTREAM: u64 = 1 << 1;
             M_PIECE: u64 = 1 << 2;
@@ -1078,7 +1208,39 @@ crate::kind! {
             M_DEMUX: u64 = 1 << 8;
             M_SELECT_RESOURCES: u64 = 1 << 9;
             M_CHANNEL: u64 = 1 << 10;
+        /// 1.6 growth, RouteCallerRec.class (D6): HOLDER = a verified credential holder (core-issued
+        /// credentials included); ANYONE = verified when a credential is presented, else the anonymous
+        /// principal; SIGNED = a signed sender, served only once core config binds the route to auth
+        /// instances, and verified by core before the plane sees a byte.
+            CALLER_HOLDER: u32 = 1;
+            CALLER_ANYONE: u32 = 2;
+            CALLER_SIGNED: u32 = 3;
+        /// 1.6 growth, IssueRec.flags, the record bound and the FROM_CORE flag carrying I_ISSUED*.
+            ISSUE_ONCE: u32 = 1;
+            MAX_ISSUED_RECORD: u64 = 65_536;
+            P_ISSUED: u32 = 0x400_0000;
+        /// 1.6 growth, KeyDeclRec.flags: FK_TEXT = the value is FACT_TEXT (else FACT); FK_LABEL = core may
+        /// copy the fact, opaque, into audit, usage and export attributes under its declared name.
+            FK_TEXT: u32 = 1;
+            FK_LABEL: u32 = 2;
+            FACT_KEY_FIRST: u32 = 0x300;
+            FACT_KEY_LAST: u32 = 0x3FF;
+        /// 1.6 growth, wants. W_MEMBER (FACT_TEXT): the member of the route's walk kind the request names.
+        /// W_NEEDS (FACT_TEXT `<want-key>=<decimal u64>`, repeatable): the member must carry the tag
+        /// `capacity.<want-key>` at or above the value; with FORWARD the first need, with an ATTEMPT of
+        /// FC_RETRY_ELSEWHERE the raised need for later members. W_STICKY (FACT_TEXT ≤ 256 bytes): the
+        /// sticky-routing key, stated only with RQ_AFFINITY.
+            W_MEMBER: u32 = 0x106;
+            W_NEEDS: u32 = 0x107;
+            W_STICKY: u32 = 0x108;
+        /// 1.6 growth, failure classes: RETRY_ELSEWHERE = this member cannot serve this request and another
+        /// may (with W_NEEDS when the plane knows what it needs); MEMBER_DOWN = the member is unusable for every
+        /// request until its breaker recovers.
+            FC_RETRY_ELSEWHERE: u32 = 11;
+            FC_MEMBER_DOWN: u32 = 12;
         }
+        // UP_* 0x0107..=0x0109 were round 1's upstream head records: retired, never reused.
+        retired { 0x0107, 0x0108, 0x0109 }
         /// Start one request. Answer (after the shim's TOKEN) is one of: RESPOND+PAIR*+(BODY*|MSG*)+(TRAILERS+PAIR*)?+END
         /// (answered locally); FORWARD + wants (core picks candidates, then calls `upstream`); intents alone
         /// (LOOKUP*, ENTITLE*, JUDGE*, MINT*, SIGN*, CONNECT*, COMMIT*, TRUST*, WORK*, CHANNEL*, RENDEZVOUS: core resolves them and calls `piece(FROM_CORE)`
@@ -1330,9 +1492,10 @@ crate::kind! {
             /// method takes `&mut self`, and its `Drop` is the only cancel (busbar-ffi's `Session`), so a cancel cannot
             /// race a method and two entries on one token need two `&mut` borrows, which the borrow checker refuses (I6).
             #[cfg(feature = "host")]
+            /// Field order is drop order: the session cancels while `inst` still holds its instance and slot.
             pub struct SessionHandle {
-                inst: std::sync::Arc<crate::host_side::driver::Instance>,
                 session: busbar_ffi::host::Session<Marker>,
+                inst: std::sync::Arc<crate::host_side::driver::Instance>,
             }
 
             #[cfg(feature = "host")]

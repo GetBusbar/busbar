@@ -22,6 +22,42 @@ const API_REVISION_DIGESTS: &[(u32, &str)] = &[
         3,
         "e7f2a92b5204a3d6c3b939e48360e5b472b428ea863ae0d6b851d9660309cdc6",
     ),
+    (
+        4,
+        "16ec517e2e4da3818d653cd6a2cc9e808c3cf58a8d849afcf3f87fca5da5c87e",
+    ),
+    (
+        5,
+        "1f1ad6db7ea7620430363f0f47f2c007c825015297c4c7263700c89503452a24",
+    ),
+    (
+        6,
+        "8101d0794e1915f5a348ac3d1b4e5075fa8aede3748e73af4cbe36e005853c67",
+    ),
+    (
+        7,
+        "6eedd67293cb53e3b7a0347dadaf21dbafc8db840aea30f9ed6e14004ca743c4",
+    ),
+    (
+        8,
+        "2794b7639115089a62f25c7a3780ac9f02db01838ab50f0574046b55055c5846",
+    ),
+    (
+        9,
+        "5bc2e6e5b95671a1673418f85f41250c345734ab60c4b7f425a001932fb03372",
+    ),
+    (
+        10,
+        "51a868ff59c8de7e4ad98f575f128cda07aa15c2f5021d03fb31f28b2dd0a52b",
+    ),
+    (
+        11,
+        "4527854605a60948d457e02d89acb9f9eba59b4f9eb0062b3536966993def0a6",
+    ),
+    (
+        12,
+        "91ff28b6d18141c19bce3ed64755af6552a8df50936241bc69cb529c4d3011f3",
+    ),
 ];
 
 const COMMITTED_OPENAPI: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/v1/json/openapi.json");

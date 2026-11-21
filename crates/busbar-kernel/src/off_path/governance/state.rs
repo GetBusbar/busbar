@@ -17,11 +17,6 @@ use crate::governance::{
     BudgetCell, MeterCounts, ModelCell, RecordStoreError, RecordStoreResult, UsageDelta, VirtualKey,
 };
 
-/// `mod`: a binding marker, minted once per key mint, rotation or revocation (control plane).
-pub(crate) fn mod_binding_marker(prefix: &str, id: &str, generation: &str) -> String {
-    format!("{prefix}{id}:{generation}")
-}
-
 /// `mod`: a ledger row's stored name, rendered once per durable row write, read or correction.
 pub(crate) fn mod_era_text(name: &dyn std::fmt::Display) -> String {
     name.to_string()
@@ -91,16 +86,6 @@ pub(crate) fn mod_token_series(
     series
 }
 
-/// `mod`: a legacy whole-unit count map converted to exact counts (the whole-unit test and
-/// embedder entry points; the served path carries exact counts).
-#[cfg(any(test, feature = "test-support"))]
-pub(crate) fn mod_whole_counts(units: &BTreeMap<String, u64>) -> BTreeMap<String, Count> {
-    units
-        .iter()
-        .map(|(k, v)| (k.clone(), crate::governance::whole_count(*v)))
-        .collect()
-}
-
 /// `mod`: a key's grant list, built once per key mint or binding load (control plane).
 pub(crate) fn mod_grant_scopes(
     pools: Option<Vec<String>>,
@@ -114,9 +99,11 @@ pub(crate) fn mod_grant_scopes(
     Some(list)
 }
 
-/// `mod`: a self-serve key's pool grant, built once per mint (control plane).
-pub(crate) fn mod_pool_scopes(list: Vec<String>) -> Vec<ScopeRef> {
-    list.into_iter().map(ScopeRef::pool).collect()
+/// `mod`: a self-serve key's pool grant, built once per self-serve mint or refresh (control
+/// plane: its only callers are in `crate::off_path::governance::self_serve`).
+pub(crate) fn pool_scopes(allowed_pools: Option<Vec<String>>) -> Option<Vec<ScopeRef>> {
+    let list = allowed_pools?;
+    Some(list.into_iter().map(ScopeRef::pool).collect())
 }
 
 /// `mod`: `n` symbols drawn uniformly-by-byte from `alphabet`, once per credential mint.
@@ -155,14 +142,90 @@ pub(crate) fn mod_prune_dead_models(cell: &mut BudgetCell) {
     });
 }
 
-/// `state`: a new virtual key id, rendered once per key mint.
-pub(crate) fn state_vk_id(prefix: &str, raw: &[u8]) -> String {
-    format!("{prefix}{}", hex::encode(raw))
+/// `state`: a key's next binding generation, drawn from the OS CSPRNG, and its binding marker
+/// (the row's `generation_hash`, `binding:<id>:<generation>`). Off the request path: drawn once
+/// per key mint, rotation or revocation (control plane).
+pub(crate) fn state_fresh_generation(id: &str) -> RecordStoreResult<(String, String)> {
+    let mut raw = [0u8; 16];
+    busbar_contract::crypto::fill(&mut raw).map_err(|e| {
+        crate::governance::rendered_error(
+            RecordStoreError::from,
+            format_args!("OS CSPRNG unavailable: {e}"),
+        )
+    })?;
+    let generation = hex::encode(raw);
+    let marker = format!(
+        "{}{id}:{generation}",
+        crate::governance::BINDING_MARKER_PREFIX
+    );
+    Ok((generation, marker))
 }
 
-/// `state`: the agent-card issuer's key id, resolved once when the planes start.
-pub(crate) fn state_card_kid(prefix: &str, kid: &str) -> String {
-    format!("{prefix}{kid}")
+/// `state`: a new signed-token key's row and its binding generation. Off the request path: its
+/// only callers are the signed-token key mints (`GovState::mint_signed*`, control plane).
+pub(crate) fn state_signed_binding(
+    spec: crate::governance::NewKeySpec,
+    now: u64,
+) -> RecordStoreResult<(crate::governance::VirtualKey, String)> {
+    let mut raw = [0u8; 16];
+    let drawn = busbar_contract::crypto::fill(&mut raw);
+    drawn.map_err(|e| {
+        crate::governance::rendered_error(
+            RecordStoreError::from,
+            format_args!("CSPRNG unavailable: {e}"),
+        )
+    })?;
+    let id = format!("{}{}", crate::governance::VK_ID_PREFIX, hex::encode(raw));
+    let (generation, generation_hash) = state_fresh_generation(&id)?;
+    let binding = crate::governance::VirtualKey {
+        id,
+
+        generation_hash,
+        name: spec.name,
+
+        allowed_scopes: crate::governance::grant_scopes(spec.allowed_pools, spec.plane_scopes),
+        enabled: true,
+        created_at: now,
+        group: spec.group,
+        labels: spec.labels,
+        expires_at: None,
+        deleted_at: None,
+        revision: 0,
+
+        minted_by: spec.minted_by,
+        binding_mode: spec.binding_mode,
+        admin: spec.admin,
+        ..Default::default()
+    };
+    Ok((binding, generation))
+}
+
+/// A key's binding marker, `binding:<id>:<generation>` (the row's `generation_hash`). Rendered
+/// only off the request path: by the control-plane key mutations' fixtures and checks.
+pub fn binding_marker(id: &str, generation: &str) -> String {
+    format!(
+        "{}{id}:{generation}",
+        crate::governance::BINDING_MARKER_PREFIX
+    )
+}
+
+impl crate::governance::GovState {
+    /// The PUBLIC half of this deployment's subkey for `domain`, stamped with `kid_prefix`; `None`
+    /// when no signing key is configured. Never the signer or its seed. Off the request path:
+    /// resolved once when the planes start (`crate::boot`); its kid is the declared prefix + the
+    /// deployment key id.
+    pub fn published_key(
+        &self,
+        domain: &str,
+        kid_prefix: &str,
+    ) -> Option<crate::plane_driver::registry::PublishedKey> {
+        let m = self.signing_material()?;
+        let kid = format!("{kid_prefix}{}", m.signer.kid());
+        Some(crate::plane_driver::registry::PublishedKey {
+            kid,
+            spki_base64: m.signer.subkey_key_info_base64(domain),
+        })
+    }
 }
 
 /// `state`: an operator's group delete reclaims the clean cells only that group owned.
@@ -254,19 +317,66 @@ pub(crate) fn state_metering_nonzero<K>(
     })
 }
 
-/// `state`: shutdown custody inspection: whether any retained entry is unsettled, judged on a
-/// copy taken under the lock so the judgement runs without it.
-pub(crate) fn state_any_unsettled<V: Clone>(
-    retained: &Mutex<foldhash::HashMap<String, V>>,
-    unsettled: impl Fn(&V) -> bool,
-) -> bool {
-    let copies: Vec<V> = retained
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .values()
-        .cloned()
-        .collect();
-    copies.iter().any(unsettled)
+impl crate::governance::GovState {
+    /// Inspect retained domain custody after request admission has stopped and
+    /// the final drivers have returned. This is an owner-state observation, not
+    /// a claim that a backend transaction or another process has quiesced.
+    /// Off the request path: its callers are the shutdown drain and exit checks
+    /// (`root::shutdown`), the upgrade candidate at boot (`root::boot_app`) and tests.
+    pub fn has_unsettled_persistence(&self) -> bool {
+        if self.budget_flush_runner.is_running()
+            || !self
+                .budget_flushes
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .is_empty()
+            || !self
+                .deleting_budget_buckets
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .is_empty()
+        {
+            return true;
+        }
+        for index in 0..crate::governance::GOV_SHARDS {
+            let map = self.budget.shard_at(index).read();
+            if map.values().any(|cell| {
+                cell.dirty
+                    || cell.flushing != 0
+                    || cell.correction.is_some()
+                    || !cell.rolled.is_empty()
+                    || !cell.rolled_eras.is_empty()
+            }) {
+                return true;
+            }
+        }
+        let metering = &self.pending_metering;
+        if metering.flush_runner.is_running()
+            || !metering
+                .flight
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .is_empty()
+            || state_metering_nonzero(&metering.shards[..])
+        {
+            return true;
+        }
+        // Each retained correction is judged on a copy taken under the lock, so the judgement
+        // (which takes the correction's own locks) runs without it.
+        let corrections: Vec<_> = self
+            .corrections
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .values()
+            .cloned()
+            .collect();
+        corrections
+            .iter()
+            .any(|correction| correction.has_unsettled_persistence())
+            || self.has_unsettled_recovery()
+            || self.has_unsettled_unit_checkpoints()
+            || self.has_unsettled_ticket_operations()
+    }
 }
 
 /// `state`: the budget flush's second walk over the selected shards. `visit` captures one dirty
@@ -450,14 +560,24 @@ pub(crate) fn sharded_take_flags<'a>(flags: impl Iterator<Item = &'a AtomicBool>
     })
 }
 
-/// `metering_flush`: the keys of the operations the flight still retains, once per flush tick.
-pub(crate) fn metering_flush_key_set<'a, K>(
-    keys: impl Iterator<Item = &'a K>,
-) -> foldhash::HashSet<K>
+/// `metering_flush`: open one flush tick: the keys of the writes the flight still retains from an
+/// earlier tick, and whether the flight was empty, in which case `capture` fills it now (`true`).
+/// Off the request path: once per background metering flush tick (and the final flush).
+pub(crate) fn metering_flush_open<K, T>(
+    flight: &Mutex<VecDeque<T>>,
+    key: impl Fn(&T) -> &K,
+    capture: impl FnOnce(&mut VecDeque<T>),
+) -> (foldhash::HashSet<K>, bool)
 where
-    K: Clone + Eq + std::hash::Hash + 'a,
+    K: Clone + Eq + std::hash::Hash,
 {
-    keys.cloned().collect()
+    let mut flight = flight.lock().unwrap_or_else(|p| p.into_inner());
+    let retained: foldhash::HashSet<K> = flight.iter().map(key).cloned().collect();
+    let captured = flight.is_empty();
+    if captured {
+        capture(&mut flight);
+    }
+    (retained, captured)
 }
 
 /// `metering_flush`: the flush tick moves every pending cell whose key the flight does not retain
@@ -489,39 +609,122 @@ pub(crate) fn metering_flush_fresh_cells<K, V>(shards: &[Mutex<foldhash::HashMap
         .sum()
 }
 
-/// `revocation`: a revocation recorded once, when a key or subject is revoked (control plane).
-pub(crate) fn revocation_insert(set: &mut foldhash::HashSet<String>, sub: &str) {
-    set.insert(sub.to_owned());
+/// `identity_runtime`: re-read the identity snapshot and swap it into the key caches in ticket
+/// order, then cut every live connection admitted on a row a peer disabled, rotated or deleted.
+/// Off the request path: the boot and admin refresh (`GovState::refresh_async`) and the
+/// revocation list's background re-sync.
+pub(crate) async fn reload_native(
+    core: &crate::persistence::facade::CoreStore,
+    caches: &std::sync::RwLock<crate::governance::GovCaches>,
+    order: &crate::governance::CacheOrder,
+    denylist: &crate::governance::revocation::RevocationSync,
+) -> RecordStoreResult<()> {
+    loop {
+        let ticket = order.ticket();
+        let mut snapshot = core.identity().snapshot_for_refresh().await?;
+        let denied = std::mem::take(&mut snapshot.denied);
+        // Each attempt reads after its own snapshot: a later attempt sees a later time.
+        let mut fresh = crate::governance::cache_snapshot(snapshot, crate::store::now());
+        match order.turn(ticket) {
+            crate::governance::CacheTurn::Swap(_turn) => {
+                let mut current = caches.write().unwrap_or_else(|p| p.into_inner());
+                if fresh.revision < current.revision {
+                    return Ok(());
+                }
+                for (id, revision) in &current.key_revisions {
+                    fresh
+                        .key_revisions
+                        .entry(id.clone())
+                        .and_modify(|held| *held = (*held).max(*revision))
+                        .or_insert(*revision);
+                }
+                for (id, revision) in &current.credential_revisions {
+                    fresh
+                        .credential_revisions
+                        .entry(id.clone())
+                        .and_modify(|held| *held = (*held).max(*revision))
+                        .or_insert(*revision);
+                }
+                for subject in denied {
+                    denylist.insert(&subject);
+                }
+                *current = fresh;
+                drop(current);
+                // The store's rows are in the cache and it is released: a live connection
+                // admitted on a row a peer disabled, rotated or deleted is cut.
+                denylist.cut_all_lapsed();
+                return Ok(());
+            }
+            crate::governance::CacheTurn::Stale => return Ok(()),
+            crate::governance::CacheTurn::Reload => continue,
+        }
+    }
 }
 
-/// `money_view`: the period a usage view's memo entry is priced for.
-pub(crate) fn money_view_period(period: &str) -> String {
-    period.to_owned()
+impl crate::governance::revocation::RevocationSync {
+    /// Every revocation this node learns enters here: its own revoke or delete, and a peer's,
+    /// read by the re-sync. The set is written first and released; then every live connection
+    /// watching `sub` is cut. The work is the subject's own watchers, nothing else. Off the
+    /// request path: an operator revoke or delete, a self-serve hold seen at login, an identity
+    /// publication, and the background re-sync.
+    pub(crate) fn insert(&self, sub: &str) {
+        self.set
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(sub.to_owned());
+        let watching = self
+            .watchers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(sub);
+        for (cut, _) in watching.into_iter().flat_map(|listed| listed.into_values()) {
+            if let Some(cut) = cut.upgrade() {
+                cut.fire(sub, crate::governance::revocation::CutReason::Revoked);
+            }
+        }
+    }
+
+    /// `RevocationSync::cut_lapsed` for every subject a live request watches: after the re-sync
+    /// swapped in the store's rows, any of which a peer may have disabled, rotated or deleted.
+    /// Off the request path: its one caller is `reload_native`.
+    pub(crate) fn cut_all_lapsed(&self) {
+        let watched: Vec<Box<str>> = self
+            .watchers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .keys()
+            .cloned()
+            .collect();
+        for sub in &watched {
+            self.cut_lapsed(sub);
+        }
+    }
 }
 
-/// `money_view`: the model facts a usage view's memo entry is priced from.
-pub(crate) fn money_view_models(
-    cell: &BudgetCell,
-) -> Vec<(Arc<str>, RawRateEra, BTreeMap<String, Count>)> {
-    (cell.models.iter())
-        .map(|m| (m.model.clone(), m.era, m.cur.clone()))
-        .collect()
-}
-
-/// `money_view`: a bucket's first memo entry, keyed once.
-pub(crate) fn money_view_keep_first<V>(
-    memo: &mut foldhash::HashMap<String, V>,
-    bucket_id: &str,
-    entry: V,
-) {
-    memo.insert(bucket_id.to_owned(), entry);
-}
-
-/// `tickets`: maintenance's snapshot of the retained ticket operations, taken under the lock.
-pub(crate) fn tickets_pending_snapshot<K: Copy, T>(
-    pending: &BTreeMap<K, Arc<T>>,
-) -> Vec<(K, Arc<T>)> {
-    pending.iter().map(|(key, op)| (*key, op.clone())).collect()
+/// `tickets`: one maintenance pass over the retained ticket operations: a snapshot taken under the
+/// lock, then `settle` driven on each in key order; answers how many it settled. Off the request
+/// path: root maintenance, drain and shutdown (`GovState::settle_ticket_operations`).
+pub(crate) async fn tickets_settle<K, T, Fut>(
+    pending: &Mutex<BTreeMap<K, Arc<T>>>,
+    mut settle: impl FnMut(Arc<T>) -> Fut,
+) -> usize
+where
+    K: Copy,
+    Fut: std::future::Future<Output = bool>,
+{
+    let snapshot: Vec<(K, Arc<T>)> = pending
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .iter()
+        .map(|(key, op)| (*key, Arc::clone(op)))
+        .collect();
+    let mut settled = 0;
+    for (_, operation) in snapshot {
+        if settle(operation).await {
+            settled += 1;
+        }
+    }
+    settled
 }
 
 /// `tickets`: shutdown custody inspection: whether any retained ticket operation is unsettled.
@@ -530,4 +733,80 @@ pub(crate) fn tickets_any_unsettled<K, T>(
     unsettled: impl Fn(&T) -> bool,
 ) -> bool {
     pending.values().any(|operation| unsettled(operation))
+}
+
+/// The scope kinds a plane grant field grants: `allowed_<root term>` of a loaded plane grants every
+/// kind that plane declares ([`crate::plane_grants::grant::grant_kinds`]). `allowed_pools` is the
+/// named pool grant, never a plane grant here; any other spelling grants nothing (`None`). Off the
+/// request path: read by configuration parse and validation (`crate::config::auth`,
+/// `crate::config_validate`) and the admin key mint.
+pub fn plane_grant_kinds(field: &str) -> Option<Vec<String>> {
+    let kinds: Vec<String> = crate::plane_grants::grant::grant_kinds(field)?
+        .iter()
+        .filter(|kind| **kind != "pool")
+        .map(|kind| (*kind).to_string())
+        .collect();
+    (!kinds.is_empty()).then_some(kinds)
+}
+
+/// `tickets`: a 1.5.5 ticket's expiry marker at its migrated address. Off the request path: read
+/// only by the migration import (`crate::persistence::import_target::records`) and
+/// [`legacy_ticket_authorizes`].
+pub(crate) fn legacy_ticket_expiry(
+    id: &str,
+    expires_at: u64,
+) -> Result<
+    (
+        busbar_contract::persistence::Address,
+        busbar_contract::redacted::Secret<Vec<u8>>,
+    ),
+    crate::governance::tickets::LegacyTicketError,
+> {
+    if !crate::governance::tickets::valid_ticket_id(id) {
+        return Err(crate::governance::tickets::LegacyTicketError);
+    }
+    Ok((
+        crate::persistence::scoped::migration_address(
+            true,
+            crate::governance::tickets::OWNER,
+            crate::governance::tickets::EXPIRY_SCHEMA,
+            &crate::governance::tickets::expiry_key(id, expires_at),
+        )
+        .map_err(|_| crate::governance::tickets::LegacyTicketError)?,
+        busbar_contract::redacted::Secret::new(vec![1]),
+    ))
+}
+/// `tickets`: whether a migrated address is one a 1.5.5 ticket owns. Off the request path: read
+/// only by the migration import (`crate::persistence::import_target::records`).
+pub(crate) fn legacy_ticket_authorizes(address: &busbar_contract::persistence::Address) -> bool {
+    let Some(id) = address
+        .key
+        .get(address.key.len().saturating_sub(32)..)
+        .and_then(|id| std::str::from_utf8(id).ok())
+        .filter(|id| crate::governance::tickets::valid_ticket_id(id))
+    else {
+        return false;
+    };
+    if let Some(suffix) = address.key.get(address.key.len().saturating_sub(40)..) {
+        if suffix.len() == 40 && suffix[8..] == *id.as_bytes() {
+            let expiry = u64::from_be_bytes(suffix[..8].try_into().expect("eight byte expiry"));
+            if legacy_ticket_expiry(id, expiry).is_ok_and(|(expected, _)| expected == *address) {
+                return true;
+            }
+        }
+    }
+    [
+        crate::governance::tickets::TICKET_RECORD_KIND,
+        crate::governance::tickets::TICKET_SPENT_KIND,
+    ]
+    .iter()
+    .any(|schema| {
+        crate::persistence::scoped::migration_address(
+            true,
+            crate::governance::tickets::OWNER,
+            schema,
+            id.as_bytes(),
+        )
+        .is_ok_and(|expected| expected == *address)
+    })
 }

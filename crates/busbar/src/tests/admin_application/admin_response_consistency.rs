@@ -3,7 +3,6 @@
 
 use busbar_contract::json::JsonContainerTrait as _;
 use busbar_contract::json::{self, JsonValueTrait as _};
-use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -24,10 +23,11 @@ async fn admin_responses_are_private_and_snapshot_consistent() {
     let operator_token = directory.join("operator-token");
     std::fs::write(&signing_key, hex::encode([7u8; 32])).expect("write the test signing input");
     std::fs::write(&operator_token, "admintok").expect("write the test operator input");
-    let operator = busbar_kernel::config::operator_provider();
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -38,7 +38,7 @@ async fn admin_responses_are_private_and_snapshot_consistent() {
     });
     let upstream_key = directory.join("provider-key");
     std::fs::write(&upstream_key, "unused-upstream-credential").expect("write provider input");
-    let protocol = busbar_kernel::plane_driver::dispatch::provider_dialects()
+    let protocol = crate::dist_root_install::provider_dialects()
         .into_iter()
         .find(|protocol| *protocol == "openai")
         .expect("the actual distribution declares its linked OpenAI provider dialect");
@@ -53,65 +53,32 @@ async fn admin_responses_are_private_and_snapshot_consistent() {
     document["providers"] = json::json!({
         "test-provider": { "api_key": { "file": upstream_key } },
     });
-    document["models"] = json::json!({ "test-model": { "provider": "test-provider" } });
-    document["pools"] = json::json!({ "pa": { "members": [{ "model": "test-model" }] } });
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        &document,
-        &crate::root::boot::axis_test_grammar(),
+    document["pools"] = json::json!({"models": { "test-model": { "provider": "test-provider" } }, "pa": { "members": [{ "model": "test-model" }] }});
+    // The deployment's own request-body limit (the typed body-limit contract below).
+    document["limits"] = json::json!({ "request_body_max_bytes": 2048 });
+    let (app, prepared) = crate::distribution::rig::native_admin::prepare(
+        crate::distribution::rig::native_admin::AdminServing::new(
+            document,
+            crate::root::test_plugins::trusted_config(&directory),
+        )
+        .providers(definitions),
     )
-    .expect("the actual admin deployment parses");
-    let config = busbar_kernel::config::resolve(&deploy, &definitions)
-        .expect("the actual admin deployment resolves");
-    let rules = Arc::new(crate::root::door_steps::Rules::default())
-        as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-    let crate::root::min3_boot::fixture::Admitted {
-        core: anchor,
-        rules,
-    } = crate::root::min3_boot::fixture::open(&config, &plugin_config, rules.clone())
-        .await
-        .expect("the actual Store opens the configuration authority")
-        .admit()
-        .await;
-    let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(anchor.clone())
-        .expect("the actual Store supports conditional configuration records");
-    let (app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        Some(overlay),
-        HashSet::new(),
-        HashSet::new(),
-        (None, None),
-        None,
-        &rules,
-        Some(anchor),
-        true,
-    )
-    .await
-    .expect("the real root composes the configured Store and admin application");
-    limits.stage_boot();
-    let _book = crate::root::boot::book(&app, &module)
-        .await
-        .expect("the actual Store binds rate-card history and usage recovery before activation");
-    limits.keep().await.expect("the actual limits commit");
-    if let Some(rotate) = rotate {
-        rotate.await;
-    }
-    let handle = Arc::new(busbar_kernel::state::AppHandle::new(
-        crate::root::real_store::hydrated(Arc::new(app)).await,
-    ));
+    .await;
+    // The served App handle, published once the deployment serves: the observer swaps it.
+    let published: Arc<std::sync::OnceLock<Arc<busbar_kernel::state::AppHandle>>> = Arc::default();
     let swap_on_capture = Arc::new(AtomicBool::new(false));
     let replace_pending = Arc::new(AtomicBool::new(false));
     let observer: Arc<dyn Fn() -> busbar_kernel::state::ApplyFuture + Send + Sync> = {
-        let handle = handle.clone();
+        let published = published.clone();
         let swap_on_capture = swap_on_capture.clone();
         let replace_pending = replace_pending.clone();
         Arc::new(move || {
-            let handle = handle.clone();
+            let published = published.clone();
             let swap_on_capture = swap_on_capture.clone();
             let replace_pending = replace_pending.clone();
             Box::pin(async move {
                 if swap_on_capture.swap(false, Ordering::SeqCst) {
+                    let handle = published.get().expect("the served App handle").clone();
                     let mut later = (*handle.load()).clone();
                     later.config_version += 1;
                     if replace_pending.swap(false, Ordering::SeqCst) {
@@ -132,21 +99,29 @@ async fn admin_responses_are_private_and_snapshot_consistent() {
             })
         })
     };
-    let router = busbar_kernel::router::build_admin_router_on(&handle, 2048, false).layer(
-        axum::middleware::from_fn(move |request, next: axum::middleware::Next| {
-            let observer = observer.clone();
-            async move {
-                busbar_core_admin::v1::json::with_response_snapshot_observer(
-                    observer,
-                    next.run(request),
-                )
-                .await
-            }
-        }),
+    let served = prepared
+        .wrap_admin(move |router| {
+            router.layer(axum::middleware::from_fn(
+                move |request, next: axum::middleware::Next| {
+                    let observer = observer.clone();
+                    async move {
+                        busbar_core_admin::v1::json::with_response_snapshot_observer(
+                            observer,
+                            next.run(request),
+                        )
+                        .await
+                    }
+                },
+            ))
+        })
+        .serve(app)
+        .await;
+    let handle = Arc::clone(served.handle());
+    assert!(
+        published.set(Arc::clone(&handle)).is_ok(),
+        "the served App handle is published once"
     );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let (address, server, _served) = served.into_parts();
     let client = reqwest::Client::new();
     let root = format!("http://{address}/api/v1/admin");
 

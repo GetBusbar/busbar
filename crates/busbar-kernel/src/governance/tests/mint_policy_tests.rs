@@ -8,18 +8,16 @@ const DAY: u64 = 86_400;
 
 fn req<'a>(
     roles: &'a [String],
-    pools: Option<&'a [ScopeRef]>,
+    scopes: Option<&'a [ScopeRef]>,
     ttl: u64,
     explicit: bool,
 ) -> MintRequest<'a> {
-    MintRequest {
-        roles,
-        requested_pools: pools,
-        grants_other_kinds: false,
-        requested_ttl_secs: ttl,
-        explicit_ttl: explicit,
-        requested_mode: None,
-    }
+    MintRequest::new(roles, scopes, ttl, explicit, None)
+}
+
+/// A ceiling's grant fields: `list` under the grant field of the one grant every build reads.
+fn carried(list: Vec<String>) -> std::collections::BTreeMap<String, Vec<String>> {
+    std::collections::BTreeMap::from([(crate::plane_grants::grant::carried_grant_field(), list)])
 }
 
 fn role_policy(role: &str, ceiling: RoleCeiling, block_max_ttl: Option<u64>) -> MintPolicy {
@@ -38,31 +36,181 @@ fn mint_ceiling_of_named_pools_refuses_a_grant_of_another_kind() {
     let policy = role_policy(
         "app-admin",
         RoleCeiling {
-            allowed_pools: Some(vec!["fast".to_string()]),
+            grants: carried(vec!["fast".to_string()]),
             ..Default::default()
         },
         None,
     );
     let roles = vec!["app-admin".to_string()];
     let pools = vec![ScopeRef::pool("fast")];
-    let other = MintRequest {
-        grants_other_kinds: true,
-        ..req(&roles, Some(&pools), DAY, true)
-    };
+    let with_other = vec![
+        ScopeRef::pool("fast"),
+        ScopeRef {
+            kind: "mcp_server".to_string(),
+            value: "fast".to_string(),
+        },
+    ];
     let err = policy
-        .check_mint(&other)
+        .check_mint(&req(&roles, Some(&with_other), DAY, true))
         .expect_err("another kind under a pool ceiling must be refused");
     assert!(err.contains("auth.policy.mint_ceilings"), "got: {err}");
+    assert!(
+        err.contains("'mcp_server'"),
+        "the refused kind is named: {err}"
+    );
     assert!(policy
         .check_mint(&req(&roles, Some(&pools), DAY, true))
         .is_ok());
     let unceilinged = vec!["someone-else".to_string()];
     assert!(policy
-        .check_mint(&MintRequest {
-            grants_other_kinds: true,
-            ..req(&unceilinged, Some(&pools), DAY, true)
-        })
+        .check_mint(&req(&unceilinged, Some(&with_other), DAY, true))
         .is_ok());
+}
+
+/// One grant grammar: the ceiling judges every scope by its own kind, so a value of another kind
+/// that happens to share a capped value's text is still refused, and the old side flag is not what
+/// refuses it (a request built without it is judged the same).
+#[test]
+fn mint_ceiling_judges_every_scope_by_its_kind() {
+    let policy = role_policy(
+        "app-admin",
+        RoleCeiling {
+            grants: carried(vec!["fast".to_string()]),
+            ..Default::default()
+        },
+        None,
+    );
+    let roles = vec!["app-admin".to_string()];
+    let agent = vec![ScopeRef {
+        kind: "agent".to_string(),
+        value: "fast".to_string(),
+    }];
+    let err = policy
+        .check_mint(&MintRequest::new(&roles, Some(&agent), DAY, true, None))
+        .expect_err("a kind the ceiling does not name is refused, whatever its value");
+    assert!(err.contains("'agent'"), "got: {err}");
+    assert!(
+        err.contains("pool [fast]"),
+        "the ceiling's caps are listed by kind: {err}"
+    );
+
+    let err = policy
+        .check_mint(&MintRequest::new(&roles, None, DAY, true, None))
+        .expect_err("every grant under a capped ceiling is an over-ask");
+    assert!(err.contains("allowed_<root term>"), "got: {err}");
+
+    let bad = vec![ScopeRef::pool("slow")];
+    let err = policy
+        .check_mint(&MintRequest::new(&roles, Some(&bad), DAY, true, None))
+        .expect_err("a value outside the kind's cap is refused");
+    assert!(
+        err.contains("pool 'slow'"),
+        "the kind and value are named: {err}"
+    );
+}
+
+/// GRANT-SCOPE rule (b): `["*"]` alone is every item of the kind; `*` inside any other list matches
+/// nothing, and a requested `*` (every item) passes only under the wildcard.
+#[test]
+fn mint_ceiling_wildcard_is_only_the_sole_member() {
+    let roles = vec!["app-admin".to_string()];
+    let any = vec![ScopeRef::pool("anything"), ScopeRef::pool("*")];
+    let wildcard = role_policy(
+        "app-admin",
+        RoleCeiling {
+            grants: carried(vec!["*".to_string()]),
+            ..Default::default()
+        },
+        None,
+    );
+    assert!(wildcard
+        .check_mint(&MintRequest::new(&roles, Some(&any), DAY, true, None))
+        .is_ok());
+    let other_kind = vec![ScopeRef {
+        kind: "zed".to_string(),
+        value: "z".to_string(),
+    }];
+    assert!(
+        wildcard
+            .check_mint(&MintRequest::new(
+                &roles,
+                Some(&other_kind),
+                DAY,
+                true,
+                None
+            ))
+            .is_err(),
+        "a wildcard of one kind is not a grant of another: an unstated kind is none"
+    );
+
+    let mixed = role_policy(
+        "app-admin",
+        RoleCeiling {
+            grants: carried(vec!["*".to_string(), "a".to_string()]),
+            ..Default::default()
+        },
+        None,
+    );
+    let star = vec![ScopeRef::pool("*")];
+    assert!(
+        mixed
+            .check_mint(&MintRequest::new(&roles, Some(&star), DAY, true, None))
+            .is_err(),
+        "a mixed list never widens to every item"
+    );
+    let b = vec![ScopeRef::pool("b")];
+    assert!(mixed
+        .check_mint(&MintRequest::new(&roles, Some(&b), DAY, true, None))
+        .is_err());
+    let a = vec![ScopeRef::pool("a")];
+    assert!(mixed
+        .check_mint(&MintRequest::new(&roles, Some(&a), DAY, true, None))
+        .is_ok());
+}
+
+/// One grant grammar in the mint ceiling (KR-I8): a ceiling caps a plane's kinds under that plane's
+/// own grant field `allowed_<root term>`, as a role binding grants them, not only under
+/// `allowed_pools`. The field grants every kind the plane declares; a kind it does not grant (the
+/// pool kind here) is refused; an unknown ceiling key still fails the parse.
+#[test]
+fn mint_ceiling_caps_a_plane_grant_written_under_its_own_field() {
+    crate::plane_grants::grant::declare_root_term("e05tools", ["e05_server", "e05_tool"]);
+    let parsed: crate::config::AuthPolicyCfg = busbar_contract::yaml::from_str(
+        "mint_ceilings:\n  app-admin:\n    allowed_e05tools: [docs]\n",
+    )
+    .expect("a mint ceiling takes a plane grant `allowed_<root term>`");
+    let mut auth = crate::config::AuthCfg::default_none();
+    auth.policy = parsed;
+    let policy = MintPolicy::from_auth(Some(&auth));
+    let roles = vec!["app-admin".to_string()];
+    let scope = |kind: &str, value: &str| ScopeRef {
+        kind: kind.to_string(),
+        value: value.to_string(),
+    };
+
+    let granted = vec![scope("e05_server", "docs"), scope("e05_tool", "docs")];
+    assert!(
+        policy
+            .check_mint(&req(&roles, Some(&granted), DAY, true))
+            .is_ok(),
+        "every kind the plane declares is capped by its one list"
+    );
+    let outside = vec![scope("e05_server", "billing")];
+    let err = policy
+        .check_mint(&req(&roles, Some(&outside), DAY, true))
+        .expect_err("a value outside the plane grant's list is refused");
+    assert!(err.contains("e05_server 'billing'"), "got: {err}");
+    let pools = vec![ScopeRef::pool("fast")];
+    let err = policy
+        .check_mint(&req(&roles, Some(&pools), DAY, true))
+        .expect_err("a kind the ceiling does not grant is refused");
+    assert!(err.contains("'pool'"), "got: {err}");
+
+    let typo = busbar_contract::yaml::from_str::<crate::config::AuthPolicyCfg>(
+        "mint_ceilings:\n  app-admin:\n    max_tll: 7d\n",
+    )
+    .expect_err("an unknown ceiling key still fails the parse");
+    assert!(typo.to_string().contains("max_tll"), "got: {typo}");
 }
 
 #[test]
@@ -107,7 +255,7 @@ fn mint_ceiling_role_pool_subset_is_enforced() {
     let policy = role_policy(
         "app-admin",
         RoleCeiling {
-            allowed_pools: Some(vec!["growth".to_string(), "ops".to_string()]),
+            grants: carried(vec!["growth".to_string(), "ops".to_string()]),
             ..Default::default()
         },
         None,

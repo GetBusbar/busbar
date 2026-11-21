@@ -2,39 +2,78 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! THE SHARED NATIVE-LISTENER FIXTURE: the real native data listener served over the application
-//! Store and its money book, built in-process the way `tests/native_listener.rs` builds its
-//! listener (`min3_admin_auth::install`, `min3_physical::SlotOwners`, `min3_listener_plan`), with
-//! every input staged by the fixture itself:
+//! Store and its money book, composed in-process in the production boot's own order (`main.rs`):
+//! `min3_boot::prepare_bootstrap` (S5/S6: the Store), `min3_boot::prepare_serving`, the boot App
+//! (`appbuild::build_boot_app`) and its money book, `min3_boot::finish` (every configured plane,
+//! auth, secret and transport instance opened through the admitted registry), the export routes,
+//! the native admin authority (`min3_admin_auth::install`), the served seats and their billing,
+//! and the listener slots (`min3_listener_plan`, `min3_physical::SlotOwners`).
 //!
 //! - the application Store: the separately built Store image (`BUSBAR_TEST_SQLITE_CDYLIB`), signed
 //!   and admitted through ordinary configured-publisher trust, as the distribution rig stages it;
-//! - the transport: the image this build assigns the `http` carrier (`LINKED_CARRIERS`), opened
-//!   through the fixture's admitted registry; the source names no plugin;
+//! - the planes: every plane section the deployment states is opened from its admitted image (the
+//!   linked plane images of this build, or a dropped-in one) and served through its seat, so a
+//!   data request reaches `Node::install_native` exactly as at boot; nothing configured is omitted;
+//! - the transport: the carrier the build assigns (`LINKED_CARRIERS`), opened by `finish` through
+//!   the admitted registry; the source names no plugin;
 //! - the money book: the `NodeBook` the Store binds (rate-card history, usage recovery, journal,
-//!   response intents), bound to the `Node` the listener posts to;
-//! - the auth: the data chain is empty (the built-in `keys` arm needs a signing key and an admin
-//!   minter, which a consumer states in its own extension); the admin chain is the native admin
-//!   authority installed over Store-backed credential owners.
+//!   response intents), bound to the process `Node` (`plane_node::node`), which every unit posts
+//!   to, the served seats bill through and the GovState hands its fee captures to; each fixture
+//!   test runs alone in its own process, as a deployment boots once per process;
+//! - the auth: the deployment's own `auth:` chain, opened by `finish`; the admin chain is the
+//!   native admin authority over Store-backed credential owners.
 //!
-//! MONEY: the fixture states no price. A test states its [`RateCard`] (the deployment's
-//! `rate_card:` and `per_request_fee:`) and the fixture writes it verbatim; the resolved card is
-//! handed back so a test compares against what it stated, never against a number the fixture
-//! chose. The fixture serves no plane and opens no configured auth or provisioning instance: a
-//! deployment that would configure one is refused, never silently omitted.
+//! MONEY: the fixture states no price. A test states its [`RateCard`] (the llm plane's own
+//! `rate_card:` and `fees: { per_request }`, inside its `pools:` block) and the fixture writes it
+//! verbatim into that block; the resolved card is handed back so a test compares against what it
+//! stated, never against a number the fixture chose.
 //!
-//! Entry point: [`with_native_fixture`]. Serve with [`NativeFixture::spawn`].
+//! Entry point: [`with_native_fixture`] over a [`Deployment`]. Serve with [`NativeFixture::spawn`].
 
 use super::*;
 
 use busbar_kernel::limits::process_admission::{AdmissionClass, ProcessAdmission};
 
-/// The prices a test states, written verbatim into the fixture's deployment.
+/// The llm plane's instance name: its card and fees are keyed by it, and its lanes are qualified
+/// by it.
+const LLM_INSTANCE: &str = "llm";
+/// The llm plane's root term: the top-level key its block is written under.
+const LLM_TERM: &str = busbar_contract::section::RESERVED_POOLS_KEY;
+
+/// The prices a test states, written verbatim into the llm plane's block of the fixture's
+/// deployment.
 pub(crate) struct RateCard {
-    /// The `rate_card:` map, as the document writes it: lane -> entry (`input_utok`,
-    /// `output_utok`, `cache_read_utok`, `cache_write_utok`, `units`).
-    pub(crate) lanes: serde_json::Value,
-    /// The `per_request_fee:` (flat cents per request).
+    /// The plane's `rate_card:` map, as the document writes it: model -> entry (`units:
+    /// { input, output, cache_read, cache_write, .. }`).
+    pub(crate) lanes: busbar_contract::json::Value,
+    /// The plane's `fees: { per_request }` (flat cents per request).
     pub(crate) per_request_fee: i64,
+}
+
+/// What a test deploys on the fixture beyond its Store and plugin policy, which the fixture
+/// stages itself.
+pub(crate) struct Deployment {
+    /// The test's prices.
+    pub(crate) card: RateCard,
+    /// Every other top-level section, as the operator writes `config.yaml` (YAML): `auth:`,
+    /// `providers:`, plane blocks (the llm plane's `pools:` with its `models:` and groups ...),
+    /// `identity-providers:`.
+    pub(crate) sections: String,
+    /// The provider catalog (`providers.yaml`) the deployment resolves against.
+    pub(crate) catalog: String,
+}
+
+impl Deployment {
+    /// A deployment that configures no plane and no provider, and whose data chain admits only
+    /// the anonymous caller with no grant (an empty chain is refused: nobody could be admitted):
+    /// the listener serves core's own public routes only.
+    pub(crate) fn bare(card: RateCard) -> Self {
+        Self {
+            card,
+            sections: "providers: {}\nauth: { chain: [anonymous] }\n".into(),
+            catalog: "{}\n".into(),
+        }
+    }
 }
 
 /// One real native data listener over the application Store, its money book and its App. Every
@@ -50,9 +89,12 @@ pub(crate) struct NativeFixture {
     pub(crate) book: root::durability::NodeBook,
     /// The published App the listener serves (its governance mints and resolves keys).
     pub(crate) app: Arc<busbar_kernel::state::AppHandle>,
-    /// The resolved `rate_card:`: exactly the test's [`RateCard::lanes`].
+    /// What the served seats bill through and post to (the fixture node's end post).
+    pub(crate) served: root::serve::Served,
+    /// The llm plane's lanes of the resolved card, by model: exactly the test's
+    /// [`RateCard::lanes`].
     pub(crate) rate_card: Option<std::collections::BTreeMap<String, config::RateEntryCfg>>,
-    /// The resolved `per_request_fee:`: exactly the test's [`RateCard::per_request_fee`].
+    /// The llm plane's resolved per-request fee: exactly the test's [`RateCard::per_request_fee`].
     pub(crate) per_request_fee: i64,
 }
 
@@ -79,20 +121,182 @@ impl NativeFixture {
         ));
         (addr, serving)
     }
+
+    /// A bearer for a fresh virtual data key named `name`, granted exactly the pools `pools`
+    /// (`allowed_pools`; a key that states no grant reaches nothing, the deny-by-default grant
+    /// rule), minted by the App's governance as the admin API mints one, valid for the mint
+    /// policy's default key lifetime. The data chain's `keys` arm verifies it.
+    pub(crate) async fn mint(&self, name: &str, pools: &[&str]) -> String {
+        self.mint_key(name, pools).await.1
+    }
+
+    /// [`NativeFixture::mint`], with the key record the governance stored for it: a test that
+    /// reads the key's own usage or its group names it by this record.
+    pub(crate) async fn mint_key(
+        &self,
+        name: &str,
+        pools: &[&str],
+    ) -> (busbar_contract::records::VirtualKey, String) {
+        let app = self.app.load();
+        let governance = app
+            .governance
+            .as_ref()
+            .expect("the App governs keys on the application Store");
+        let now = busbar_kernel::store::now();
+        let (key, secret) = governance
+            .mint_signed_async(
+                busbar_kernel::governance::NewKeySpec {
+                    name: name.to_owned(),
+                    allowed_pools: Some(pools.iter().map(|pool| (*pool).to_owned()).collect()),
+                    ..Default::default()
+                },
+                now + busbar_kernel::governance::mint_policy::DEFAULT_KEY_TTL_SECS,
+                now,
+            )
+            .await
+            .expect("mint a data key");
+        let bearer = secret
+            .expose(&busbar_kernel::seal::lend())
+            .as_str()
+            .to_owned();
+        (key, bearer)
+    }
 }
 
-/// Stage the application Store, build the App, its money book and the native data listener for
-/// the test's `card`, hand them to `exercise`, then join the transport workers and remove the
-/// staged directory.
-pub(crate) async fn with_native_fixture<F, Fut>(card: RateCard, exercise: F)
+/// The served seats of `native`, their billing and the node's posting site, composed over the
+/// process `node` as a serving generation composes them (`min3_candidate::native_served`;
+/// the initial boot's `serve::compose_native` is the same over the process node).
+fn served_over(
+    native: &Arc<root::min3_boot::Booted>,
+    app: &busbar_kernel::state::App,
+    node: &Arc<root::plane_node::Node>,
+) -> root::serve::Served {
+    let governance = app
+        .governance
+        .as_ref()
+        .expect("the App governs its money on the application Store");
+    let post = Arc::new(root::plane_node::NodeEndPost::new(Arc::clone(node)));
+    let money = Arc::new(busbar_kernel::plane_driver::PlaneMoney::new(
+        Arc::clone(governance),
+        Arc::clone(&post) as Arc<dyn busbar_kernel::plane_driver::EndPost>,
+    ));
+    node.bind_native_money(&money);
+    root::serve::Served {
+        ports: native.seats.clone(),
+        native: Some(Arc::clone(native)),
+        billing: Some(
+            busbar_kernel::plane_driver::port_billing::PortBilling::new(
+                money,
+                Arc::clone(governance),
+                node.kernel_and_keys().1,
+                Arc::new(busbar_kernel::plane_driver::CoreAudit),
+            )
+            .with_journal(Arc::clone(&post) as Arc<dyn busbar_kernel::plane_driver::HookJournal>),
+        ),
+        post: Some(post),
+    }
+}
+
+/// Set in the child process a fixture test re-executes itself in ([`in_own_process`]).
+const CHILD: &str = "BUSBAR_NATIVE_LISTENER_FIXTURE_CHILD";
+/// What the child prints once its exercise returned: a child that ran no test never prints it.
+const WITNESS: &str = "native-listener-fixture: exercised";
+/// How long one fixture child may run, boot included.
+const CHILD_TIMEOUT: Duration = Duration::from_secs(120);
+/// How long one fixture step (an answer, a join at teardown) may take, the bound this file's
+/// waits already use: well inside [`CHILD_TIMEOUT`], so a stuck step is named by its own
+/// refusal instead of timing the whole child out.
+const STEP: Duration = Duration::from_secs(10);
+
+/// A fixture boots one whole deployment, and a process boots once: its process-wide rows (the
+/// deployment id the host vtable keeps once, the connector's carrier hand-over) belong to that
+/// one boot. So the calling test re-executes itself, alone, in a child process (`--exact` on the
+/// test thread's name, [`CHILD`] set), and here judges the child: it must exit successfully
+/// within [`CHILD_TIMEOUT`] and print [`WITNESS`]. Returns `true` in the child, which runs the
+/// fixture.
+///
+/// The child's output is read while it runs, on its own thread: a child whose log outgrows the
+/// pipe would otherwise block on its next write and be judged timed out, and a child that does
+/// time out is judged with everything it printed, so the step it stopped at is named.
+fn in_own_process() -> bool {
+    if std::env::var_os(CHILD).is_some() {
+        return true;
+    }
+    struct Child(std::process::Child);
+    impl Drop for Child {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let name = std::thread::current()
+        .name()
+        .expect("the test runner names the fixture test's thread")
+        .to_owned();
+    let mut child = Child(
+        std::process::Command::new(std::env::current_exe().expect("the test binary's path"))
+            .args(["--exact", &name, "--nocapture"])
+            .env(CHILD, "1")
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("start the fixture test in its own process"),
+    );
+    let mut stdout = child.0.stdout.take().expect("the fixture child's output");
+    // Ends when the child's end of the pipe closes: at its exit, or once it is killed.
+    let reader = std::thread::spawn(move || {
+        use std::io::Read;
+        let mut output = Vec::new();
+        stdout
+            .read_to_end(&mut output)
+            .expect("read the fixture child's output");
+        String::from_utf8_lossy(&output).into_owned()
+    });
+    let until = std::time::Instant::now() + CHILD_TIMEOUT;
+    let status = loop {
+        if let Some(status) = child.0.try_wait().expect("poll the fixture child") {
+            break Some(status);
+        }
+        if std::time::Instant::now() >= until {
+            child.0.kill().expect("stop the timed-out fixture child");
+            child.0.wait().expect("reap the timed-out fixture child");
+            break None;
+        }
+        std::thread::park_timeout(Duration::from_millis(5));
+    };
+    let output = reader.join().expect("the fixture child's output reader");
+    let status = status
+        .unwrap_or_else(|| panic!("the fixture child timed out after {CHILD_TIMEOUT:?}: {output}"));
+    assert!(
+        status.success(),
+        "the fixture child failed: {status}: {output}"
+    );
+    assert!(
+        output.contains(WITNESS),
+        "the fixture child did not complete its exercise: {output}"
+    );
+    false
+}
+
+/// Stage the application Store, boot the deployment in the production order, bind its money
+/// book to the fixture node and serve the native data listener; hand them to `exercise`, then
+/// join the generation workers and remove the staged directory. The calling test runs in its own
+/// process ([`in_own_process`]).
+pub(crate) async fn with_native_fixture<F, Fut>(deployment: Deployment, exercise: F)
 where
     F: FnOnce(NativeFixture) -> Fut,
     Fut: std::future::Future<Output = ()>,
 {
+    if !in_own_process() {
+        return;
+    }
     crate::dist_root_install::install();
     busbar_core_admin::install();
     // The operator credential's binding, installed as the production boot installs it.
     busbar_kernel::preflight::install_operator(root::auth_bindings::operator_binding());
+    // A present rate card is judged against what the admitted plane images declared they bill,
+    // as `main`'s `register_root` installs it: a card production refuses as incomplete never
+    // boots here.
+    busbar_kernel::config_validate::install_declared_units(root::migrate::declared_units);
     root::connector::install_io_reactor();
 
     let library = root::test_plugins::application_store_library();
@@ -112,77 +316,111 @@ where
         ),
     )
     .expect("stage the signed application Store");
-    // The document names no secret reference: a test that needs a pinned signing key states its
-    // secret source as a `secrets:` instance in its own extension of this fixture.
-    let document = serde_json::json!({
-        "providers": {},
-        "models": {},
-        "auth": { "chain": [] },
-        "store": {
-            "module": module,
-            "settings": root::test_plugins::application_store_settings(&directory),
-        },
-        "rate_card": card.lanes,
-        "per_request_fee": card.per_request_fee,
-        // The document states the very plugin policy the Store is admitted under, so the grammar
-        // admission gives at open is the one the document was read under (BUSBAR-3170).
-        "plugins": root::test_plugins::trusted_config_document(&directory),
-    });
     let plugins = root::test_plugins::trusted_config(&directory);
-    let grammar = root::min3_boot::fixture::grammar(&plugins)
-        .expect("the fixture's admitted images supply its grammar");
-    let deploy = config::deploy_from_deserializer(&document, &grammar)
-        .expect("the fixture deployment parses");
-    // RootCfg is not Clone (3e5b860ca5): each owner takes its own resolution of the one document.
-    let resolve = || {
-        root::test_plugins::plaintext_listeners(
-            config::resolve(&deploy, &Default::default()).expect("the fixture deployment resolves"),
+    // JSON is YAML: the staged Store settings and plugin policy are written as flow values. The
+    // document states the very plugin policy the Store is admitted under, so the grammar
+    // admission gives at open is the one the document was read under (BUSBAR-3170).
+    let document = format!(
+        "store: {{ module: {module:?}, settings: {settings} }}\nplugins: {policy}\n{sections}",
+        settings = busbar_contract::json::to_string(
+            &root::test_plugins::application_store_settings(&directory)
         )
-    };
-    let cfg = resolve();
-    assert!(
-        cfg.plane_sections.is_empty()
-            && cfg.min3.provisioning.is_empty()
-            && cfg.identity_providers.is_empty(),
-        "the native-listener fixture serves no plane and opens no configured auth or provisioning \
-         instance: it must not silently omit one"
+        .expect("the Store settings serialize"),
+        policy = busbar_contract::json::to_string(&root::test_plugins::trusted_config_document(
+            &directory
+        ))
+        .expect("the plugin policy serializes"),
+        sections = priced_sections(&deployment.card, &deployment.sections),
     );
 
-    let rules =
-        Arc::new(root::door_steps::Rules::default()) as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let (admitted, serving) = root::min3_boot::fixture::open(&cfg, &plugins, rules)
-        .await
-        .expect("admit the signed application Store")
-        .admit_serving()
-        .await;
-    let core = Arc::clone(&admitted.core);
-    let (mut app, rotation, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-        resolve(),
-        plugins,
-        None,
-        Default::default(),
-        Default::default(),
-        (None, None),
-        None,
-        &admitted.rules,
-        Some(Arc::clone(&core)),
+    // The start stage's images: every linked image of this build and the staged Store.
+    let process = root::min3_boot::fixture::resources().expect("the test process's resources");
+    let images = root::boot::images::fixture(process, &plugins)
+        .expect("the fixture's admitted images supply its grammar");
+    let deploy = config::deploy_from_yaml_str(&document, &images.grammar)
+        .expect("the fixture deployment parses");
+    let defs = config::providers::catalog_from_str(&deployment.catalog, &images.grammar)
+        .expect("the fixture's provider catalog parses");
+    let provider_planes = root::min3_provider_plan::descriptors(&images)
+        .expect("the admitted planes describe their providers");
+    // RootCfg is not Clone (3e5b860ca5): each owner takes its own resolution of the one document.
+    let resolve = || {
+        let resolved = config::resolve_with_provider_planes(&deploy, &defs, &provider_planes)
+            .expect("the fixture deployment resolves");
+        (
+            root::test_plugins::plaintext_listeners(resolved.config),
+            resolved.catalogs,
+        )
+    };
+    let (cfg, catalogs) = resolve();
+    let guard = root::connector::dest_judge(&cfg).guard().clone();
+    // The boot's one request admission (`limits.max_inbound_concurrent`): the process node's
+    // terminal book is funded from it before any plane, book or listener exists, and the
+    // listener admits under it, as at boot. The node is the process's own (`plane_node::node`):
+    // every GovState the root builds hands its fee captures to it (`fee_debt_owner`), and the
+    // native dial charges its account; this process boots this one deployment ([`in_own_process`]).
+    let budget = ProcessAdmission::new(cfg.limits.max_inbound_concurrent);
+    let node = root::plane_node::node();
+    node.rebind_terminal_storage(&budget);
+
+    let (bootstrap, startup) = root::min3_boot::prepare_bootstrap(
+        tokio::runtime::Handle::current(),
+        process,
+        images.clone(),
+        &cfg,
+        guard.clone(),
         false,
     )
     .await
-    .expect("build the App over the application Store");
+    .expect("admit the signed application Store")
+    .expect("the configured Store is an admitted MIN-3 image");
+    let serving =
+        root::min3_boot::prepare_serving(bootstrap, process, images, &cfg, &catalogs, guard)
+            .await
+            .expect("prepare every configured instance of the fixture deployment");
+    let core = startup.store().expect("S6 retained the admitted Store");
+
+    let rules =
+        Arc::new(root::door_steps::Rules::default()) as Arc<dyn busbar_kernel::appbuild::RootRules>;
+    let (app, rotation, limits) =
+        busbar_kernel::appbuild::build_boot_app(busbar_kernel::appbuild::BootBuild {
+            cfg: resolve().0,
+            judged: None,
+            plugins_cfg: plugins,
+            overlay_path: None,
+            base_hook_names: Default::default(),
+            base_group_names: Default::default(),
+            config_paths: (None, None),
+            rules: &rules,
+            boot_store: Arc::clone(&core),
+            secret_resolver: serving.resolver(),
+        })
+        .await
+        .expect("build the boot App over the application Store");
+    assert!(
+        rotation.is_none(),
+        "an initial boot prepares no credential rotation"
+    );
+    // The boot App's own preparation, in `boot_app::prepare`'s order: the money book, then the
+    // App's hydration (the native audit owner over the Store, the planes' hydrate hooks), then
+    // the rate activation.
     limits.stage_boot();
+    let app = Arc::new(app);
     let book = root::boot::book(&app, &module)
         .await
         .expect("the application Store binds the money book before activation");
-    limits.keep().await.expect("confirm the fixture's limits");
-    if let Some(rotation) = rotation {
-        rotation.await;
-    }
-    // The boot's one request admission (`limits.max_inbound_concurrent`): the node's terminal book
-    // is funded from it before anything enters, and the listener admits under it, as at boot.
-    let budget = ProcessAdmission::new(cfg.limits.max_inbound_concurrent);
-    let node = Arc::new(root::plane_node::Node::new());
-    node.rebind_terminal_storage(&budget);
+    busbar_kernel::admin::seam::record_boot(&app);
+    busbar_kernel::boot::hydrate_all(&app)
+        .await
+        .expect("hydrate the boot App");
+    let limits = limits
+        .prepare_rates()
+        .await
+        .expect("prepare the fixture's rates")
+        .confirm_activation()
+        .await
+        .expect("confirm the fixture's limits");
+
     node.bind_book(Arc::clone(&book.durability));
     // The node receives the original signed pages before any native admission, as at boot.
     node.bind_native_notary()
@@ -195,49 +433,57 @@ where
             .clone(),
     )
     .expect("bind the same Store, journal and incarnation");
+    let flusher = tokio::spawn(Arc::clone(&node).run_core_flusher());
+    // The same durably confirmed generation becomes live before any producer starts.
+    limits.keep().notify();
 
-    let identity = root::min3_framers::assigned(crate::LINKED_CARRIERS)
-        .expect("the build's carrier assignment admits")
-        .get(busbar_plugin_abi::plane::CARRIER_HTTP)
-        .ok()
-        .cloned()
-        .expect("the build assigns the http carrier to a linked transport image");
-    let mut transport = serving
-        .transport(&cfg, &identity)
-        .await
-        .expect("open the http carrier's transport through the admitted registry");
-    let owners = root::min3_admin_auth::owners(
+    let services = root::serve::compose(
+        root::connector::dest_judge(&cfg) as Arc<dyn busbar_kernel::host_services::DestJudge>,
         &app,
-        &cfg.min3,
-        &[],
-        Arc::new(busbar_kernel::plugin_records::StoreRecords::new(
-            Arc::clone(&core),
-        )),
-    )
-    .expect("build the Store-backed credential and replay owners");
-    let auth = Arc::new(
-        root::min3_auth::AuthSet::new(
-            Vec::new(),
-            &transport.holds,
-            owners,
-            Duration::from_secs(cfg.min3.unknown_key_refresh_s),
-        )
-        .expect("the fixture has no configured auth instances"),
+        Arc::clone(&core),
     );
+    let observers = root::export_observer::ExportObservers::new();
+    let reservation = observers
+        .reserve(serving.export_names())
+        .expect("reserve the fixture's export observers");
+    let (startup, mut workers, exports, native, selected) = root::min3_boot::finish(
+        serving,
+        startup,
+        services.kernel(),
+        busbar_kernel::plane_driver::port_work::governed_binder(
+            app.governance.clone(),
+            app.role_bindings.clone(),
+        ),
+        Some(root::min3_boot::ServingEnvironment::new(&app)),
+        &reservation,
+    )
+    .await
+    .expect("open every configured plane, auth and transport instance");
+    let export_registry = busbar_kernel::export::plugin::open_prepared(
+        &cfg.export,
+        &exports.calls(),
+        Arc::clone(&app.amendments),
+    )
+    .expect("compose the fixture's export projections");
+    let mut app = Arc::unwrap_or_clone(app);
+    selected
+        .install_initial(&mut app)
+        .expect("install the selected policy");
+    app.secret_resolver = Arc::clone(&native.resolver);
     let epoch = app
         .config_generation
         .load(std::sync::atomic::Ordering::Acquire);
-    root::min3_admin_auth::install(&mut app, Arc::clone(&auth), epoch)
+    root::min3_admin_auth::install(&mut app, Arc::clone(&native.auth), epoch)
         .expect("install the native admin authority");
-    let served = root::serve::Served::default();
-    let owners = root::min3_physical::SlotOwners {
-        auth,
-        epoch,
-        inventories: Arc::default(),
-        keys: node.kernel_and_keys().1,
-        core: root::min3_listener_plan::core_lines(&app, &served).into(),
-    };
-    let port = Arc::clone(&transport.port);
+    let mut app = busbar_kernel::export::plugin::assemble_routes(
+        app,
+        &cfg.export,
+        native.seats.clone(),
+        export_registry,
+    )
+    .expect("assemble the fixture's routes");
+
+    let served = served_over(&native, &app, &node);
     let plan = root::min3_listener_plan::NativeListenerPlan::new(
         root::boot::ListenerNeeds {
             root_required: true,
@@ -251,21 +497,31 @@ where
                 max_conns: ROOT_BIND_LIMITS.max_conns as u64,
             }],
         },
-        &root::min3_framers::NativeFramers::new(vec![
-            root::min3_boot::transports::ServedTransport {
-                instance: Arc::clone(&identity),
-                port: Arc::clone(&port),
-            },
-        ]),
+        &native.framers,
     )
     .expect("plan the fixture's one data listener");
+    let owners = root::min3_physical::SlotOwners {
+        auth: Arc::clone(&native.auth),
+        epoch,
+        inventories: Arc::clone(&native.inventories),
+        keys: node.kernel_and_keys().1,
+        core: root::min3_listener_plan::core_lines(&app, &served).into(),
+    };
     let slots = plan
         .assemble(&app, &served, &owners)
         .expect("assemble every canonical public route before publishing the App");
     root::serve::install_native_slots(&mut app, slots).expect("install the listener slots");
+    root::min3_candidate::install_initial(&mut app, Arc::clone(&native), Arc::clone(&services))
+        .expect("retain the native generation's owners on the App");
+    let port = Arc::clone(
+        &plan
+            .supplier("listen")
+            .expect("the build assigns the data listener a transport")
+            .port,
+    );
     let resolver = Arc::clone(&app.secret_resolver);
     let handle = Arc::new(busbar_kernel::state::AppHandle::new(Arc::new(app)));
-    let native = Arc::new(
+    let native_listener = Arc::new(
         root::listener_native::NativeListener::new(
             Arc::clone(&handle),
             "listen".into(),
@@ -288,13 +544,43 @@ where
         )
         .expect("validate the native socket factory"),
     );
-    let workers = std::mem::replace(
-        &mut transport.workers,
-        root::boot::workers::PreparedWorkers::new(),
-    )
-    .start();
+    // After `Ready`, as at boot: the budget flusher (it confirms each unit's money checkpoint and
+    // enters the fee-debt association), the planes, and the audit notary over the money book.
+    let drain_clock = busbar_kernel::governance::drain::DrainClock::new(
+        busbar_kernel::governance::drain::DRAIN_TIMEOUT,
+    );
+    let governance = handle.load().governance.clone();
+    let (flusher_stop, _) = tokio::sync::broadcast::channel::<()>(1);
+    let budget_flusher = governance.clone().map(|gov| {
+        tokio::spawn(busbar_kernel::governance::run_budget_flusher(
+            gov,
+            flusher_stop.subscribe(),
+            Some(Arc::clone(&handle)),
+            Some(Arc::clone(&drain_clock)),
+            None,
+        ))
+    });
+    busbar_kernel::boot::start_planes(&handle).expect("start the fixture's planes");
+    if let Some(audit) = &book.audit {
+        let floor = governance.as_ref().map(|gov| {
+            let gov = Arc::downgrade(gov);
+            Arc::new(move || gov.upgrade().and_then(|gov| gov.oldest_unit_audit_seq()))
+                as root::durability::notary::FloorHints
+        });
+        audit.start_notary(
+            deploy.audit.seal_every,
+            Arc::clone(&drain_clock),
+            floor,
+            Arc::clone(&book.durability),
+        );
+    }
+    services.prepare_workers(&mut workers);
+    let workers = workers.start();
+    // The node's process pulse, as at boot: journal custody retries, the audit queue, the store
+    // settle and the drive that advances and retires every installed native unit.
+    served.spawn_ticks();
     exercise(NativeFixture {
-        native,
+        native: native_listener,
         alpn: port
             .alpn(busbar_plugin_abi::transport::ROLE_SERVER)
             .to_vec(),
@@ -302,19 +588,113 @@ where
         node,
         book,
         app: handle,
-        rate_card: cfg.rate_card.clone(),
-        per_request_fee: cfg.per_request_fee,
+        served,
+        rate_card: llm_lanes(cfg.rate_card.as_ref()),
+        per_request_fee: cfg
+            .plane_fees
+            .get(LLM_INSTANCE)
+            .map_or(0, |fees| fees.per_request),
     })
     .await;
-    workers
-        .stop()
+    tracing::info!("native listener fixture: the exercise returned; tearing the deployment down");
+    tokio::time::timeout(STEP, workers.stop())
         .await
-        .expect("join the fixture's transport workers");
-    drop(transport);
-    drop(serving);
-    drop(admitted);
+        .expect("the fixture's generation workers join within a step")
+        .expect("join the fixture's generation workers");
+    flusher.abort();
+    if let Some(budget_flusher) = budget_flusher {
+        // The shutdown drain's money order (`root::shutdown`): the stop broadcast starts the money
+        // driver's drain passes; once the requests are done it is told to stop (`money_stop`),
+        // runs the final budget and metering flushes and returns. Without the stop it would pass
+        // until the drain clock's budget expired.
+        let _ = flusher_stop.send(());
+        drain_clock.set_requests_done();
+        drain_clock.stop_money();
+        tokio::time::timeout(STEP, budget_flusher)
+            .await
+            .expect("the budget flusher joins within a step")
+            .expect("the budget flusher joins after its final flush");
+    }
+    drop(exports);
+    drop(native);
+    drop(startup);
     drop(core);
     std::fs::remove_dir_all(&directory).expect("remove the fixture's staged directory");
+    println!("{WITNESS}");
+}
+
+/// The deployment's `sections` with the test's `card` written into the llm plane's block (its
+/// `rate_card:` and `fees: { per_request }`), exactly as stated. A deployment that writes no llm
+/// block and prices nothing is handed back unchanged: a card alone never configures the plane.
+fn priced_sections(card: &RateCard, sections: &str) -> String {
+    use busbar_contract::json::JsonContainerTrait as _;
+    use busbar_contract::yaml::{MappingExt as _, Pairs, Value};
+    let priced =
+        card.lanes.as_object().is_none_or(|lanes| !lanes.is_empty()) || card.per_request_fee != 0;
+    let mut document = match busbar_contract::yaml::from_str::<Value>(sections)
+        .expect("the deployment's sections are YAML")
+    {
+        Value::Map(document) => document,
+        Value::Null => Pairs::new(),
+        other => panic!("the deployment's sections are a mapping: {other:?}"),
+    };
+    if document.get_key(LLM_TERM).is_none() && !priced {
+        return sections.to_owned();
+    }
+    // JSON is YAML: the stated card is read as the document would read it, figure for figure.
+    let lanes: Value = busbar_contract::yaml::from_str(&card.lanes.to_string())
+        .expect("the stated rate card is YAML");
+    let mut fees = Pairs::new();
+    fees.insert_key(
+        Value::from("per_request"),
+        Value::from(card.per_request_fee),
+    );
+    if document.get_key(LLM_TERM).is_none() {
+        document.insert_key(Value::from(LLM_TERM), Value::Map(Pairs::new()));
+    }
+    let block = document
+        .get_key_mut(LLM_TERM)
+        .expect("the llm block is written");
+    if matches!(block, Value::Null) {
+        *block = Value::Map(Pairs::new());
+    }
+    let Value::Map(block) = block else {
+        panic!("the llm plane's `{LLM_TERM}:` block is a mapping: {block:?}");
+    };
+    assert!(
+        block.get_key("rate_card").is_none() && block.get_key("fees").is_none(),
+        "a test states its card through its RateCard, never in its sections"
+    );
+    block.insert_key(Value::from("rate_card"), lanes);
+    block.insert_key(Value::from("fees"), Value::Map(fees));
+    busbar_contract::yaml::to_string(&Value::Map(document)).expect("the priced sections write")
+}
+
+/// The llm plane's lanes of the resolved (composed) card, by model: each lane the card keys
+/// `llm<SEP>model`, the plane's own card as the document stated it.
+fn llm_lanes(
+    card: Option<&std::collections::BTreeMap<String, config::RateEntryCfg>>,
+) -> Option<std::collections::BTreeMap<String, config::RateEntryCfg>> {
+    let prefix = format!(
+        "{LLM_INSTANCE}{}",
+        busbar_kernel::governance::PLANE_LANE_SEP
+    );
+    card.map(|card| {
+        card.iter()
+            .filter_map(|(lane, entry)| {
+                lane.strip_prefix(prefix.as_str())
+                    .filter(|model| !model.is_empty())
+                    .map(|model| (model.to_owned(), entry.clone()))
+            })
+            .collect()
+    })
+}
+
+/// The rate card a test states, parsed as the document reads it.
+fn stated(
+    lanes: &busbar_contract::json::Value,
+) -> std::collections::BTreeMap<String, config::RateEntryCfg> {
+    serde::Deserialize::deserialize(lanes).expect("the stated rate card is a card")
 }
 
 /// The fixture serves: its public liveness route answers over a real socket, the resolved rate
@@ -326,14 +706,13 @@ async fn native_listener_fixture() {
     // The prices this test states: the fixture configures no model, so its card prices no lane
     // (a rate entry is keyed by a configured model) and no request carries a flat fee.
     const PER_REQUEST_FEE: i64 = 0;
-    let lanes = serde_json::json!({});
-    let stated: std::collections::BTreeMap<String, config::RateEntryCfg> =
-        serde_json::from_value(lanes.clone()).expect("the stated rate card is a card");
+    let lanes = busbar_contract::json::json!({});
+    let stated = stated(&lanes);
     with_native_fixture(
-        RateCard {
+        Deployment::bare(RateCard {
             lanes,
             per_request_fee: PER_REQUEST_FEE,
-        },
+        }),
         |fixture| async move {
             // An absent card and an empty one price the same: nothing.
             assert_eq!(
@@ -353,13 +732,19 @@ async fn native_listener_fixture() {
 
             let (shutdown_tx, shutdown_rx) = tokio::sync::broadcast::channel::<()>(1);
             let (addr, serving) = fixture.spawn(recv_shutdown(shutdown_rx));
-            let resp = reqwest::Client::new()
+            let probe = reqwest::Client::new()
                 .get(format!("http://{addr}{}", busbar_kernel::auth::LIVEZ_PATH))
-                .send()
+                .send();
+            let resp = tokio::time::timeout(STEP, probe)
                 .await
+                .expect("the native listener answers its liveness probe within a step")
                 .expect("the native listener answers a real HTTP request");
             assert_eq!(resp.status(), 200);
-            assert_eq!(resp.text().await.expect("the liveness body reads"), "ok");
+            let body = tokio::time::timeout(STEP, resp.text())
+                .await
+                .expect("the liveness body arrives within a step")
+                .expect("the liveness body reads");
+            assert_eq!(body, "ok");
             assert_eq!(
                 fixture.node.native_pending(),
                 0,
@@ -378,5 +763,436 @@ async fn native_listener_fixture() {
                 .expect("the listener task joins");
         },
     )
+    .await;
+}
+
+/// A loopback upstream that answers every request with one OpenAI chat answer and counts the
+/// POSTs it was sent.
+pub(crate) struct ScriptedUpstream {
+    pub(crate) port: u16,
+    pub(crate) posts: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl ScriptedUpstream {
+    pub(crate) fn start(answer: String) -> Self {
+        let listener =
+            std::net::TcpListener::bind("127.0.0.1:0").expect("bind the scripted upstream");
+        let port = listener.local_addr().expect("its address").port();
+        let posts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = Arc::clone(&posts);
+        std::thread::spawn(move || {
+            for mut conn in listener.incoming().flatten() {
+                let counted = Arc::clone(&counted);
+                let answer = answer.clone();
+                std::thread::spawn(move || {
+                    let Some((head, _)) = crate::test_common::upstream::read_request(&mut conn)
+                    else {
+                        return;
+                    };
+                    if head.starts_with("POST ") {
+                        counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    }
+                    crate::test_common::upstream::respond(&mut conn, 200, &answer);
+                });
+            }
+        });
+        Self { port, posts }
+    }
+}
+
+/// The plane deployment's one model, the only lane its card prices.
+pub(crate) const MODEL: &str = "fixture-model";
+/// The plane deployment's one pool, the anonymous caller's whole grant.
+pub(crate) const POOL: &str = "fixture";
+/// The serving fixture's one pool ([`with_native_fixture_serving`]): a request names it.
+pub(crate) const SERVING_POOL: &str = "served";
+
+/// A test's card entry `units` (class -> rate) completed with every other open class the linked
+/// llm plane image declares (`D_USAGE_CLASS`), each at an explicit 0. A present card prices every
+/// class its plane declares or is refused at boot (fail closed, #42), so a test that bills only
+/// its own classes states the rest free through this call. The classes are read from the image,
+/// never listed here; a class the test priced keeps its rate.
+pub(crate) fn the_rest_free(
+    mut units: busbar_contract::json::Value,
+) -> busbar_contract::json::Value {
+    use busbar_contract::json::{JsonContainerTrait as _, JsonValueMutTrait as _};
+    let planes = root::migrate::declared_units(None)
+        .expect("the linked plane images describe the classes they bill");
+    let llm = planes
+        .iter()
+        .find(|plane| plane.instance == LLM_INSTANCE)
+        .expect("the llm plane image is linked");
+    let entry = units
+        .as_object_mut()
+        .expect("a card entry's units are a mapping");
+    for class in llm.open_classes() {
+        if !entry.contains_key(&class) {
+            entry.insert(&class, busbar_contract::json::json!(0));
+        }
+    }
+    units
+}
+
+/// The card the plane deployment states: [`MODEL`] per token, every other declared class
+/// explicitly free ([`the_rest_free`]), no flat fee.
+pub(crate) fn plane_card() -> RateCard {
+    RateCard {
+        lanes: busbar_contract::json::json!({ MODEL: {
+            "units": the_rest_free(busbar_contract::json::json!({
+                "input": 2000, "output": 8000, "cache_read": 0, "cache_write": 2000
+            })),
+        } }),
+        per_request_fee: 0,
+    }
+}
+
+/// One whole `units:` entry of an llm lane, as production accepts it: the four token classes at
+/// the stated prices and every other class the plane declares stated explicitly free (0).
+pub(crate) fn llm_lane_units(
+    input: i64,
+    output: i64,
+    cache_read: i64,
+    cache_write: i64,
+) -> busbar_contract::json::Value {
+    the_rest_free(busbar_contract::json::json!({
+        "input": input, "output": output, "cache_read": cache_read, "cache_write": cache_write
+    }))
+}
+
+/// One configured instance of the linked LLM plane (OpenAI dialect), its block under its root term
+/// [`LLM_TERM`]: the provider `upstream` at the loopback `base_url` (plaintext, under the plane's
+/// own audited acceptance) and `model` on it, with the deployment's `auth` section and any further
+/// `groups` of the block (written at the block's indentation).
+fn llm_deployment(
+    card: RateCard,
+    model: &str,
+    base_url: &str,
+    auth: &str,
+    groups: &str,
+) -> Deployment {
+    Deployment {
+        card,
+        sections: format!(
+            "{auth}providers:\n  upstream:\n    api_key: none\n{LLM_TERM}:\n  models:\n    \
+             {model}:\n      provider: upstream\n  insecure_transport: {{ accept: plaintext, \
+             reason: \"loopback scripted upstream\" }}\n{groups}"
+        ),
+        catalog: format!(
+            "upstream:\n  protocol: openai\n  base_url: {base_url:?}\n  error_map: {{}}\n"
+        ),
+    }
+}
+
+/// The plane deployment of this file's own tests: [`MODEL`] on the loopback `upstream`, the
+/// pool [`POOL`], and the anonymous caller granted exactly that pool.
+pub(crate) fn plane_deployment(upstream: &ScriptedUpstream) -> Deployment {
+    llm_deployment(
+        plane_card(),
+        MODEL,
+        &format!("http://127.0.0.1:{}", upstream.port),
+        &format!(
+            "auth:\n  chain: [anonymous]\n  role_bindings:\n    anonymous:\n      \"*\": {{ \
+             allowed_pools: [{POOL}] }}\n"
+        ),
+        &format!("  {POOL}:\n    members:\n      - {{ model: {MODEL} }}\n"),
+    )
+}
+
+/// The fixture serving one configured instance of the linked LLM plane (OpenAI dialect): the
+/// provider at the loopback `upstream` URL and `model` on it, priced by `card`, with the `keys`
+/// data chain over a configured signing key (`auth.signing_key: { file: .. }`, the documented
+/// reference) so [`NativeFixture::mint`] keys are verified, and one pool [`SERVING_POOL`] over
+/// `model`: a request names the pool, as callers address the gateway. Served and billed as
+/// production composes it ([`served_over`]).
+pub(crate) async fn with_native_fixture_serving<F, Fut>(
+    card: RateCard,
+    model: &str,
+    upstream: &str,
+    exercise: F,
+) where
+    F: FnOnce(NativeFixture) -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    if !in_own_process() {
+        return;
+    }
+    let keys = root::test_plugins::scratch("native-listener-fixture-signing-key");
+    let signing_key = keys.join("signing-key");
+    // A 32-byte key, hex, the form `--generate-signing-key` writes (the test key the SECREF-BOOT
+    // fixture uses).
+    std::fs::write(&signing_key, hex::encode([0x5a_u8; 32])).expect("write the signing key");
+    let deployment = llm_deployment(
+        card,
+        model,
+        upstream,
+        // `keys` on the data chain needs an admin credential that can mint (BUSBAR-3115): the
+        // first-party operator credential, named in `auth.admin_auth` with its 1.6 settings.
+        &format!(
+            "identity-providers:\n  {operator}: {{ module: {operator}, settings: {{ sha256: \
+             {digest:?} }} }}\nauth:\n  chain: [keys]\n  admin_auth: [{operator}]\n  \
+             signing_key: {{ file: {key:?} }}\n",
+            operator = busbar_kernel::test_hooks::operator::PROVIDER,
+            digest = busbar_kernel::test_hooks::operator::SETTINGS_SHA256,
+            key = signing_key.display().to_string()
+        ),
+        &format!("  {SERVING_POOL}:\n    members:\n      - {{ model: {model} }}\n"),
+    );
+    with_native_fixture(deployment, exercise).await;
+    std::fs::remove_dir_all(&keys).expect("remove the signing key's directory");
+}
+
+/// The chat answer the scripted upstream gives every call.
+pub(crate) const CHAT_ANSWER: &str = r#"{"id":"chatcmpl-fixture","object":"chat.completion","created":1,"model":"fixture-model","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":7,"completion_tokens":3,"total_tokens":10}}"#;
+
+/// One anonymous OpenAI chat call naming `model`, over a real socket: its status and body.
+async fn chat(addr: std::net::SocketAddr, model: &str) -> (u16, String) {
+    let resp = reqwest::Client::new()
+        .post(format!("http://{addr}/v1/chat/completions"))
+        .header("content-type", "application/json")
+        .body(format!(
+            r#"{{"model":"{model}","messages":[{{"role":"user","content":"ping"}}]}}"#
+        ))
+        .send()
+        .await
+        .expect("the native listener answers the chat call");
+    let status = resp.status().as_u16();
+    (status, resp.text().await.expect("the chat answer reads"))
+}
+
+/// Wait until no native unit is installed on the node and its terminal book is empty.
+pub(crate) async fn retired(node: &root::plane_node::Node) {
+    let gone = tokio::time::timeout(Duration::from_secs(10), async {
+        while node.native_pending() != 0 || node.terminal_pending() != 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    assert!(
+        gone.is_ok(),
+        "the unit retires: {} installed, {} in the terminal book, {} money units open",
+        node.native_pending(),
+        node.terminal_pending(),
+        node.native_open_unit_count()
+    );
+}
+
+/// The sealed audit records the money book holds.
+fn sealed(fixture: &NativeFixture) -> Vec<busbar_contract::caps::Outcome> {
+    fixture
+        .book
+        .durability
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .audit_records()
+        .iter()
+        .map(|record| record.outcome.unit_end.clone())
+        .collect()
+}
+
+/// Wait until the money book holds more than `before` sealed records; then exactly the ones
+/// sealed since.
+async fn sealed_since(
+    fixture: &NativeFixture,
+    before: usize,
+) -> Vec<busbar_contract::caps::Outcome> {
+    let _ = tokio::time::timeout(Duration::from_secs(10), async {
+        while sealed(fixture).len() <= before {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    // Anything still in flight is sealed by now, so a second record cannot hide behind the first.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    sealed(fixture).split_off(before)
+}
+
+/// The fixture serves a configured plane: an anonymous OpenAI chat call on the deployment's one
+/// pool is admitted through the native data listener, installed on the fixture node
+/// (`Node::install_native`), served by the linked LLM plane image from the loopback upstream
+/// exactly once, sealed once as completed, and retired: nothing stays installed, open or in the
+/// terminal book.
+#[tokio::test]
+async fn native_listener_fixture_serves_a_configured_plane() {
+    let _ = tracing_subscriber::fmt().with_test_writer().try_init();
+    let upstream = ScriptedUpstream::start(CHAT_ANSWER.to_owned());
+    let posts = Arc::clone(&upstream.posts);
+    with_native_fixture(plane_deployment(&upstream), |fixture| async move {
+        assert_eq!(
+            fixture.rate_card.clone().unwrap_or_default(),
+            stated(&plane_card().lanes),
+            "the resolved rate card is exactly the stated one"
+        );
+        assert_eq!(fixture.per_request_fee, plane_card().per_request_fee);
+        assert!(
+            !fixture.served.ports.is_empty(),
+            "the configured plane is served through its seat"
+        );
+        assert!(
+            fixture.served.billing.is_some(),
+            "the served seats bill through the money book"
+        );
+
+        let (shutdown_tx, shutdown_rx) = tokio::sync::broadcast::channel::<()>(1);
+        let (addr, serving) = fixture.spawn(recv_shutdown(shutdown_rx));
+        let before = sealed(&fixture).len();
+        let (status, body) = chat(addr, POOL).await;
+        assert_eq!(status, 200, "the configured plane serves the call: {body}");
+        assert_eq!(
+            posts.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "the call reached the upstream exactly once"
+        );
+        retired(&fixture.node).await;
+        let records = sealed_since(&fixture, before).await;
+        assert!(
+            matches!(
+                records.as_slice(),
+                [busbar_contract::caps::Outcome::Completed]
+            ),
+            "the served unit seals exactly one completed record: {records:?}"
+        );
+        assert_eq!(fixture.node.native_open_unit_count(), 0, "its money closed");
+
+        shutdown_tx.send(()).expect("signal the listener to stop");
+        tokio::time::timeout(Duration::from_secs(2), serving)
+            .await
+            .expect("the listener stops once shutdown fires")
+            .expect("the listener task joins");
+    })
+    .await;
+}
+
+/// CONSUMER ROW, LEDGER M-1 (OWED-095 F:107, PROOF-093-F:107; the cut
+/// `an_unknown_route_is_refused_before_admission_and_opens_no_hold`), end to end through the
+/// fixture: a chat call naming a model no route serves is refused not-found, reaches no upstream,
+/// leaves no native unit installed, no money open and no node hold, and is sealed exactly once as
+/// a refusal with no destination.
+#[tokio::test]
+async fn native_listener_fixture_refuses_an_unknown_route_before_admission_and_opens_no_hold() {
+    let _ = tracing_subscriber::fmt().with_test_writer().try_init();
+    let upstream = ScriptedUpstream::start(CHAT_ANSWER.to_owned());
+    let posts = Arc::clone(&upstream.posts);
+    with_native_fixture(plane_deployment(&upstream), |fixture| async move {
+        let (shutdown_tx, shutdown_rx) = tokio::sync::broadcast::channel::<()>(1);
+        let (addr, serving) = fixture.spawn(recv_shutdown(shutdown_rx));
+        let before = sealed(&fixture).len();
+        let (status, body) = chat(addr, "nowhere").await;
+        assert_eq!(
+            posts.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "no upstream is dialled"
+        );
+        retired(&fixture.node).await;
+        assert_eq!(
+            fixture.node.native_open_unit_count(),
+            0,
+            "its money facts closed at its end"
+        );
+        assert_eq!(
+            fixture
+                .served
+                .post
+                .as_ref()
+                .expect("the fixture's end post")
+                .open_units(),
+            0,
+            "no node hold remains"
+        );
+        let records = sealed_since(&fixture, before).await;
+        assert!(
+            matches!(
+                records.as_slice(),
+                [busbar_contract::caps::Outcome::Refused(
+                    _,
+                    busbar_contract::caps::ReasonCode::NoDestination
+                )]
+            ),
+            "the refusal is sealed once, with no destination: {records:?}"
+        );
+        // The caller is told no route serves the model (404 no_destination), never that an
+        // upstream failed (502): nothing was dialled.
+        assert_eq!(status, 404, "no route serves the model: {body}");
+
+        shutdown_tx.send(()).expect("signal the listener to stop");
+        tokio::time::timeout(Duration::from_secs(2), serving)
+            .await
+            .expect("the listener stops once shutdown fires")
+            .expect("the listener task joins");
+    })
+    .await;
+}
+
+/// A pool the plane deployment serves ([`MODEL`] is its member) and grants nobody.
+const UNGRANTED_POOL: &str = "ungranted";
+
+/// The 403 twin of the unknown-route refusal: a chat call naming a pool the deployment serves
+/// but the anonymous caller holds no grant of is refused not-granted (403 scope_denied) before
+/// any money, reaches no upstream, leaves no native unit installed, no money open and no node
+/// hold, and is sealed exactly once as a scope refusal.
+#[tokio::test]
+async fn native_listener_fixture_refuses_an_ungranted_pool_before_admission_and_opens_no_hold() {
+    let _ = tracing_subscriber::fmt().with_test_writer().try_init();
+    let upstream = ScriptedUpstream::start(CHAT_ANSWER.to_owned());
+    let posts = Arc::clone(&upstream.posts);
+    let deployment = llm_deployment(
+        plane_card(),
+        MODEL,
+        &format!("http://127.0.0.1:{}", upstream.port),
+        &format!(
+            "auth:\n  chain: [anonymous]\n  role_bindings:\n    anonymous:\n      \"*\": {{ \
+             allowed_pools: [{POOL}] }}\n"
+        ),
+        &format!(
+            "  {POOL}:\n    members:\n      - {{ model: {MODEL} }}\n  \
+             {UNGRANTED_POOL}:\n    members:\n      - {{ model: {MODEL} }}\n"
+        ),
+    );
+    with_native_fixture(deployment, |fixture| async move {
+        let (shutdown_tx, shutdown_rx) = tokio::sync::broadcast::channel::<()>(1);
+        let (addr, serving) = fixture.spawn(recv_shutdown(shutdown_rx));
+        let before = sealed(&fixture).len();
+        let (status, body) = chat(addr, UNGRANTED_POOL).await;
+        assert_eq!(
+            posts.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "no upstream is dialled"
+        );
+        retired(&fixture.node).await;
+        assert_eq!(
+            fixture.node.native_open_unit_count(),
+            0,
+            "its money facts closed at its end"
+        );
+        assert_eq!(
+            fixture
+                .served
+                .post
+                .as_ref()
+                .expect("the fixture's end post")
+                .open_units(),
+            0,
+            "no node hold remains"
+        );
+        let records = sealed_since(&fixture, before).await;
+        assert!(
+            matches!(
+                records.as_slice(),
+                [busbar_contract::caps::Outcome::Refused(
+                    _,
+                    busbar_contract::caps::ReasonCode::ScopeDenied
+                )]
+            ),
+            "the refusal is sealed once, as not granted: {records:?}"
+        );
+        // The caller is told its key may not use the pool (403), never that it does not exist
+        // (it does) nor that an upstream failed (nothing was dialled).
+        assert_eq!(status, 403, "the pool is not granted: {body}");
+
+        shutdown_tx.send(()).expect("signal the listener to stop");
+        tokio::time::timeout(Duration::from_secs(2), serving)
+            .await
+            .expect("the listener stops once shutdown fires")
+            .expect("the listener task joins");
+    })
     .await;
 }

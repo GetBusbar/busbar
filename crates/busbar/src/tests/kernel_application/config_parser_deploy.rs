@@ -11,13 +11,13 @@ pub(crate) fn base_deploy() -> DeployCfg {
         config_version: None,
         listen: DEFAULT_LISTEN_ADDR.into(),
         listen_explicit: false,
-        authored_routing: None,
         document_source_fingerprints: None,
         operator_overlay_names: Vec::new(),
         grammar: busbar_kernel::config::GrammarField::bound(busbar_kernel::config::Grammar::empty()),
 
         oauth_as: None,
         public_url: None,
+        log: None,
         tls: None,
         admin_listen: DEFAULT_ADMIN_LISTEN_ADDR.into(),
         admin_tls: None,
@@ -30,16 +30,13 @@ pub(crate) fn base_deploy() -> DeployCfg {
         auth: None,
         identity_providers: Default::default(),
         providers: HashMap::new(),
-        models: HashMap::new(),
-        pools: Default::default(),
         hooks: Default::default(),
         groups: Default::default(),
-        rate_card: None,
-        per_request_fee: 0,
         plane_rate_cards: Default::default(),
         plane_fees: Default::default(),
         plane_insecure_transport: Default::default(),
         plane_routes: Default::default(),
+        plane_registration_hooks: Default::default(),
         instance_sections: Default::default(),
         store: None,
         secrets: Default::default(),
@@ -57,22 +54,21 @@ pub(crate) fn base_deploy() -> DeployCfg {
         telemetry: Default::default(),
         records: Default::default(),
         audit: Default::default(),
+        trust: Default::default(),
     }
 }
 
 #[test]
 fn admin_require_mtls_defaults_on_and_the_retired_key_loud_fails() {
     crate::dist_root_install::install();
-    let deploy: DeployCfg =
-        yaml::from_str("providers: {}\nmodels: {}\npools: {}\n").expect("parses");
+    let deploy: DeployCfg = yaml::from_str("providers: {}\n").expect("parses");
     assert!(
         deploy.admin_require_mtls,
         "an OMITTED admin_require_mtls must default to the SAFE posture (guard ON)"
     );
 
-    let err =
-        yaml::from_str::<DeployCfg>("admin_insecure: true\nproviders: {}\nmodels: {}\npools: {}\n")
-            .expect_err("the retired admin_insecure key must be rejected at parse");
+    let err = yaml::from_str::<DeployCfg>("admin_insecure: true\nproviders: {}\n")
+        .expect_err("the retired admin_insecure key must be rejected at parse");
     let current = err.to_string();
     assert_eq!(
         busbar_kernel::config::augment_config_error(&current),
@@ -94,7 +90,7 @@ fn test_identity_provider_definition_is_referenced_by_name_from_both_planes() {
            corp-ad: {{ module: ad, max_admin_scope: full, settings: {{ server: \"ldaps://corp\" }} }}\n  \
            {op}: {{ module: {op}, token: {{ env: BUSBAR_T_AD_TOKEN }} }}\n\
          auth:\n  chain: [keys, corp-ad]\n  admin_auth: [{op}, corp-ad]\n\
-         providers: {{}}\nmodels: {{}}\npools: {{}}\n",
+         providers: {{}}\n",
     ))
     .expect("the 1.5.3 identity-providers grammar parses");
 
@@ -138,7 +134,7 @@ fn test_max_admin_scope_default_is_most_restrictive_except_the_operator_credenti
     let deploy: DeployCfg = yaml::from_str(&format!(
         "identity-providers:\n  corp-ad: {{ module: ad }}\n  {op}: {{ module: {op} }}\n\
          auth:\n  chain: [corp-ad]\n  admin_auth: [{op}, corp-ad]\n\
-         providers: {{}}\nmodels: {{}}\npools: {{}}\n",
+         providers: {{}}\n",
     ))
     .expect("parses");
     let mut errors = Vec::new();
@@ -163,8 +159,7 @@ fn test_max_admin_scope_default_is_most_restrictive_except_the_operator_credenti
 fn test_dangling_identity_provider_reference_is_an_error() {
     crate::dist_root_install::install();
     let deploy: DeployCfg =
-        yaml::from_str("auth: { chain: [keys, ghost] }\nproviders: {}\nmodels: {}\npools: {}\n")
-            .expect("parses");
+        yaml::from_str("auth: { chain: [keys, ghost] }\nproviders: {}\n").expect("parses");
     let mut errors = Vec::new();
     let _ = busbar_kernel::config::resolve_auth(
         deploy.auth.as_ref().expect("auth block"),
@@ -184,7 +179,7 @@ fn test_token_on_a_non_operator_provider_is_an_error() {
     crate::dist_root_install::install();
     let deploy: DeployCfg = yaml::from_str(
         "identity-providers:\n  corp-ad: { module: ad, token: { env: X } }\n\
-         auth: { chain: [corp-ad] }\nproviders: {}\nmodels: {}\npools: {}\n",
+         auth: { chain: [corp-ad] }\nproviders: {}\n",
     )
     .expect("parses");
     let mut errors = Vec::new();
@@ -201,46 +196,92 @@ fn test_token_on_a_non_operator_provider_is_an_error() {
     );
 }
 
+/// `text` read as the boot reads config.yaml and resolved against the linked provider planes (the
+/// llm plane holds `pools:`, ROOT-TERM-CUT): every refusal of the read or the resolve.
+fn read_and_resolve(text: &str) -> Result<busbar_kernel::config::ResolvedConfig, Vec<String>> {
+    let deploy = parse_deploy_text(text).map_err(|e| vec![e])?;
+    busbar_kernel::config::resolve_with_provider_planes(
+        &deploy,
+        &HashMap::new(),
+        &crate::distribution::config_validation_application::linked_provider_planes(),
+    )
+}
+
+/// The refusal of `text`, every line of it.
+fn refusal_of(text: &str) -> String {
+    match read_and_resolve(text) {
+        Ok(_) => panic!("`{text}` must be refused"),
+        Err(errors) => errors.join("\n"),
+    }
+}
+
+/// Each plane block's section `hooks:` list as the configuration carries it to the plane (the list
+/// the plane's seat attaches to its every walk), in instance order.
+fn section_hooks(cfg: &busbar_kernel::config::RootCfg) -> Vec<Vec<String>> {
+    cfg.instance_sections()
+        .values()
+        .filter_map(|block| busbar_contract::yaml::ValueExt::get(block, "hooks").cloned())
+        .map(|listed| yaml::from_value(listed).expect("a list of hook names"))
+        .collect()
+}
+
+/// The pool `name` of the llm plane's block as the provider catalog holds it (core's group grammar).
+fn catalog_pool(resolved: &busbar_kernel::config::ResolvedConfig, name: &str) -> PoolCfg {
+    resolved
+        .catalogs
+        .values()
+        .find_map(|plan| plan.select(name).and_then(|key| plan.pools().get(key)))
+        .map(|pool| pool.config.clone())
+        .unwrap_or_else(|| panic!("the catalog holds pool `{name}`"))
+}
+
 #[test]
 fn test_pools_reserved_hooks_key() {
     crate::dist_root_install::install();
 
-    let pools: busbar_kernel::config::PoolsCfg =
-        yaml::from_str("hooks: [pii]\nfast:\n  members: []\n  hooks: [cheapest, pii]\n")
-            .expect("pools with reserved hooks key parses");
-    assert_eq!(pools.all_pool_hooks, ["pii"]);
-    assert!(pools.pools.contains_key("fast"));
-    assert!(!pools.pools.contains_key("hooks"));
-    assert_eq!(pools.pools["fast"].gates, ["pii".to_string()]);
+    let doc = crate::distribution::config_validation_application::Doc::new()
+        .block("hooks", serde_json::json!(["pii"]))
+        .pool(
+            "fast",
+            serde_json::json!({ "members": [], "hooks": ["cheapest", "pii"] }),
+        );
+    let groups = doc.groups();
+    assert!(groups.contains_key("fast"));
+    assert!(!groups.contains_key("hooks"));
+    assert_eq!(groups["fast"].gates, ["pii".to_string()]);
+    // ROOT-TERM-CUT: the block's `hooks:` is the llm plane's section hooks (attached to every
+    // walk of that plane), kept exactly as written; core's every-walk attach is the admin
+    // overlay's alone.
+    let cfg = doc.cfg();
+    assert_eq!(
+        section_hooks(&cfg),
+        [vec!["pii".to_string()]],
+        "the block's `hooks:` attaches to every pool"
+    );
+    assert!(cfg.global_hooks.is_empty(), "{:?}", cfg.global_hooks);
 
-    let e = yaml::from_str::<busbar_kernel::config::PoolsCfg>("hooks:\n  members: []\n")
-        .expect_err("a pool named `hooks` must be rejected");
+    let e = refusal_of("providers: {}\npools:\n  hooks:\n    members: []\n");
+    assert!(e.contains("reserved") || e.contains("all-pools"), "{e}");
+}
+
+#[test]
+fn test_pools_reserved_name_refusal_is_the_coded_sentence() {
+    let e = refusal_of("providers: {}\npools:\n  hooks:\n    members: []\n");
     assert!(
-        e.to_string().contains("reserved") || e.to_string().contains("all-pools"),
+        e.contains(&busbar_contract::section::reserved_name("pool", "hooks", "pools").to_string()),
         "{e}"
     );
 }
 
 #[test]
-fn test_pools_reserved_name_refusal_is_the_coded_sentence() {
-    crate::dist_root_install::install();
-    let e = yaml::from_str::<busbar_kernel::config::PoolsCfg>("hooks:\n  members: []\n")
-        .expect_err("a pool named `hooks` must be rejected");
-    assert_eq!(
-        e.to_string(),
-        busbar_contract::section::reserved_name("pool", "hooks", "pools").to_string()
-    );
-}
-
-#[test]
 fn test_pools_credential_mode_refusal_is_byte_identical_to_1_5_5() {
-    crate::dist_root_install::install();
-    let e = yaml::from_str::<busbar_kernel::config::PoolsCfg>("upstream_credentials: borrowed\n")
-        .expect_err("an unknown all-pools credential mode must be rejected");
-    assert_eq!(
-        e.to_string(),
-        "the reserved `pools.upstream_credentials:` all-pools default must be `own` or \
-         `passthrough`: unknown variant `borrowed`, expected `own` or `passthrough`"
+    let e = refusal_of("providers: {}\npools:\n  upstream_credentials: borrowed\n");
+    assert!(
+        e.contains(
+            "the reserved `pools.upstream_credentials:` all-pools default must be `own` or \
+             `passthrough`: unknown variant `borrowed`, expected `own` or `passthrough`"
+        ),
+        "{e}"
     );
 }
 
@@ -269,28 +310,28 @@ fn additive_hook_lists_dedupe_at_first_position() {
         busbar_kernel::config::combine_hook_refs(&section, &entity)
     );
 
-    let deploy: DeployCfg = yaml::from_str(
+    let resolved = read_and_resolve(
         "hooks:\n  audit: { module: h, kind: gate }\n\
          pools:\n  hooks: [audit]\n  fast:\n    members: []\n    hooks: [cheapest, audit]\n\
-         providers: {}\nmodels: {}\n",
+         providers: {}\n",
     )
-    .expect("parses");
-    let cfg = resolve(&deploy, &HashMap::new()).expect("resolves");
-    assert_eq!(cfg.global_hooks, ["audit"]);
+    .expect("resolves");
+    assert_eq!(section_hooks(&resolved.config), [vec!["audit".to_string()]]);
+    assert!(resolved.config.global_hooks.is_empty());
+    let fast = catalog_pool(&resolved, "fast");
     assert!(
-        cfg.pools["fast"].gates.is_empty(),
+        fast.gates.is_empty(),
         "the pool's duplicate reference is deduped away, so `audit` fires exactly once: {:?}",
-        cfg.pools["fast"].gates
+        fast.gates
     );
 
-    let deploy: DeployCfg = yaml::from_str(
+    let resolved = read_and_resolve(
         "hooks:\n  audit: { module: h, kind: gate }\n  pii: { module: h, kind: gate }\n\
          pools:\n  hooks: [audit]\n  fast:\n    members: []\n    hooks: [pii]\n\
-         providers: {}\nmodels: {}\n",
+         providers: {}\n",
     )
-    .expect("parses");
-    let cfg = resolve(&deploy, &HashMap::new()).expect("resolves");
-    assert_eq!(cfg.pools["fast"].gates, ["pii"]);
+    .expect("resolves");
+    assert_eq!(catalog_pool(&resolved, "fast").gates, ["pii"]);
 }
 
 #[test]
@@ -305,11 +346,9 @@ fn pools_reserved_section_keys_are_frozen() {
     );
 
     for reserved in busbar_contract::section::RESERVED_SECTION_KEYS {
-        let err = yaml::from_str::<busbar_kernel::config::PoolsCfg>(&format!(
-            "{reserved}:\n  members: [ {{ model: a }} ]\n"
-        ))
-        .expect_err("a pool named with a reserved section key must be rejected");
-        let msg = err.to_string();
+        let msg = refusal_of(&format!(
+            "providers: {{}}\npools:\n  {reserved}:\n    members: [ {{ model: a }} ]\n"
+        ));
         assert!(
             msg.contains(reserved) && msg.contains("RESERVED"),
             "the error must name the reserved word and say it is reserved; got: {msg}"
@@ -320,41 +359,49 @@ fn pools_reserved_section_keys_are_frozen() {
 #[test]
 fn pools_upstream_credentials_is_a_scalar_override() {
     crate::dist_root_install::install();
-    let deploy: DeployCfg = yaml::from_str(
+    let resolved = read_and_resolve(
         "pools:\n  upstream_credentials: own\n\
          \x20 fast:\n    members: []\n    upstream_credentials: passthrough\n\
          \x20 cold:\n    members: []\n\
-         providers: {}\nmodels: {}\n",
+         providers: {}\n",
     )
-    .expect("parses");
-    let cfg = resolve(&deploy, &HashMap::new()).expect("resolves");
+    .expect("resolves");
+    // ROOT-TERM-CUT: the all-pools default is a word of the llm plane's block, read by the catalog
+    // for each member it serves; no core field holds it.
+    let block_default: Vec<busbar_kernel::auth::UpstreamCreds> = resolved
+        .config
+        .instance_sections()
+        .values()
+        .filter_map(|block| {
+            busbar_contract::yaml::ValueExt::get(block, "upstream_credentials").cloned()
+        })
+        .map(|written| yaml::from_value(written).expect("a credential mode"))
+        .collect();
+    assert_eq!(block_default, [busbar_kernel::auth::UpstreamCreds::Own]);
     assert_eq!(
-        cfg.upstream_credentials,
-        busbar_kernel::auth::UpstreamCreds::Own
-    );
-    assert_eq!(
-        cfg.pools["fast"].upstream_credentials,
+        catalog_pool(&resolved, "fast").upstream_credentials,
         Some(busbar_kernel::auth::UpstreamCreds::Passthrough),
         "a pool's own value REPLACES the all-pools default"
     );
     assert_eq!(
-        cfg.pools["cold"].upstream_credentials, None,
+        catalog_pool(&resolved, "cold").upstream_credentials,
+        None,
         "a pool that sets nothing INHERITS (None = defer to the section default)"
     );
 
-    let cfg = resolve(&base_deploy(), &HashMap::new()).expect("resolves");
+    // Nothing written: a member's credential mode is the built-in default, `own`.
+    assert!(resolve(&base_deploy(), &HashMap::new()).is_ok());
     assert_eq!(
-        cfg.upstream_credentials,
+        busbar_kernel::auth::UpstreamCreds::default(),
         busbar_kernel::auth::UpstreamCreds::Own
     );
 }
-
 #[test]
 fn secrets_block_stays_module_keyed_by_design() {
     crate::dist_root_install::install();
     let deploy: DeployCfg = yaml::from_str(
         "secrets:\n  vault:\n    settings: { address: \"https://vault.internal\" }\n\
-         providers: {}\nmodels: {}\npools: {}\n",
+         providers: {}\n",
     )
     .expect("the module-keyed `secrets:` block parses");
     let vault = deploy
@@ -371,7 +418,7 @@ fn secrets_block_stays_module_keyed_by_design() {
 
     let err = yaml::from_str::<DeployCfg>(
         "secrets:\n  my-vault:\n    module: vault\n    settings: {}\n\
-         providers: {}\nmodels: {}\npools: {}\n",
+         providers: {}\n",
     )
     .expect_err("`secrets:` entries take no `module:` — the key IS the module");
     assert!(err.to_string().contains("unknown field"), "{err}");
@@ -394,7 +441,7 @@ fn test_auth_policy_block_parses_and_resolves() {
                  max_ttl: \"7d\"\n        \
                  allowed_pools: [growth, ops]\n        \
                  binding_modes: [time-bound]\n\
-         providers: {}\nmodels: {}\npools: {}\n",
+         providers: {}\n",
         &crate::root::boot::axis_test_grammar(),
     )
     .expect("the 1.6.0 auth.policy grammar parses");
@@ -440,9 +487,8 @@ fn test_auth_policy_block_parses_and_resolves() {
 #[test]
 fn test_auth_policy_absent_is_default() {
     crate::dist_root_install::install();
-    let deploy: DeployCfg =
-        yaml::from_str("auth:\n  chain: [keys]\nproviders: {}\nmodels: {}\npools: {}\n")
-            .expect("an auth block with no policy parses");
+    let deploy: DeployCfg = yaml::from_str("auth:\n  chain: [keys]\nproviders: {}\n")
+        .expect("an auth block with no policy parses");
     let mut errors = Vec::new();
     let auth = busbar_kernel::config::resolve_auth(
         deploy.auth.as_ref().expect("auth block"),
@@ -468,7 +514,7 @@ fn test_auth_policy_ceiling_allowed_pools_three_state() {
                all-pools: { max_ttl: \"1h\" }\n      \
                no-pools: { allowed_pools: [] }\n      \
                some-pools: { allowed_pools: [a, b] }\n\
-         providers: {}\nmodels: {}\npools: {}\n",
+         providers: {}\n",
         &crate::root::boot::axis_test_grammar(),
     )
     .expect("three-state allowed_pools parses");
@@ -525,24 +571,37 @@ fn test_otlp_folds_into_an_export_instance() {
     );
 }
 
+/// A 1.5.5 pool named `tier`, `work` or `breaker` (words core reserves inside a pool, never at the
+/// top of the block in 1.5.5) is still a pool of the llm plane's block: plane-llm reads every key
+/// but `models`, `limits` and core's section words as a pool, and core's group walk must find it
+/// too, or a pool 1.5.5 served stops routing. Core's three section words stay refused by name.
 #[test]
 fn root_pools_named_after_a_reserved_sub_key_load_as_in_1_5_5() {
     crate::dist_root_install::install();
-    let pools: busbar_kernel::config::PoolsCfg = yaml::from_str(
-        "tier:\n  members: [{model: m}]\nwork:\n  members: [{model: m}]\n\
-         breaker:\n  members: [{model: m}]\n",
-    )
-    .expect("a pool named `tier`, `work` or `breaker` is a pool, as in 1.5.5");
-    let mut names: Vec<&String> = pools.pools.keys().collect();
-    names.sort();
-    assert_eq!(names, ["breaker", "tier", "work"]);
+    let doc = crate::distribution::config_validation_application::Doc::new()
+        .model("m", serde_json::json!({ "provider": "p" }))
+        .pool("tier", serde_json::json!({ "members": [{ "model": "m" }] }))
+        .pool("work", serde_json::json!({ "members": [{ "model": "m" }] }))
+        .pool(
+            "breaker",
+            serde_json::json!({ "members": [{ "model": "m" }] }),
+        );
+    let groups = doc.groups();
+    let names: Vec<&String> = groups.keys().collect();
+    assert_eq!(
+        names,
+        ["breaker", "tier", "work"],
+        "a pool named `tier`, `work` or `breaker` is a pool, as in 1.5.5"
+    );
     for word in busbar_contract::section::RESERVED_SECTION_KEYS {
-        let e =
-            yaml::from_str::<busbar_kernel::config::PoolsCfg>(&format!("{word}:\n  members: []\n"))
-                .expect_err(word);
-        assert_eq!(
-            e.to_string(),
-            busbar_contract::section::reserved_name_refusal("pools", "pool", word)
+        let e = refusal_of(&format!(
+            "providers: {{}}\npools:\n  {word}:\n    members: []\n"
+        ));
+        assert!(
+            e.contains(&busbar_contract::section::reserved_name_refusal(
+                "pools", "pool", word
+            )),
+            "{word}: {e}"
         );
     }
 }
@@ -558,7 +617,7 @@ fn parse_deploy_text(text: &str) -> Result<DeployCfg, String> {
 fn config_refuses_the_removed_plugin_rate_cards_key() {
     let err = parse_deploy_text(
         "plugin_rate_cards:\n  store:\n    primary:\n      input: 1\n\
-         providers: {}\nmodels: {}\npools: {}\n",
+         providers: {}\n",
     )
     .expect_err("`plugin_rate_cards` is no longer a config key");
     assert!(err.contains("plugin_rate_cards"), "{err}");
@@ -568,7 +627,7 @@ fn config_refuses_the_removed_plugin_rate_cards_key() {
 fn config_refuses_the_removed_auth_policy_default_ttl_key() {
     let err = parse_deploy_text(
         "auth:\n  chain: [keys]\n  policy:\n    default_ttl: \"1h\"\n\
-         providers: {}\nmodels: {}\npools: {}\n",
+         providers: {}\n",
     )
     .expect_err("`auth.policy.default_ttl` is no longer a config key");
     assert!(err.contains("default_ttl"), "{err}");
@@ -578,7 +637,7 @@ fn config_refuses_the_removed_auth_policy_default_ttl_key() {
 fn config_refuses_the_removed_auth_policy_max_outstanding_tickets_key() {
     let err = parse_deploy_text(
         "auth:\n  chain: [keys]\n  policy:\n    max_outstanding_tickets_per_key: 8\n\
-         providers: {}\nmodels: {}\npools: {}\n",
+         providers: {}\n",
     )
     .expect_err("`auth.policy.max_outstanding_tickets_per_key` is no longer a config key");
     assert!(err.contains("max_outstanding_tickets_per_key"), "{err}");
@@ -597,7 +656,7 @@ fn settings_body_refuses_the_removed_plugin_rate_cards_key() {
 fn a_1_5_5_shaped_config_with_key_ttl_still_parses() {
     let deploy = parse_deploy_text(
         "auth:\n  chain: [keys]\n  key_ttl: \"30d\"\n\
-         providers: {}\nmodels: {}\npools: {}\n",
+         providers: {}\n",
     )
     .expect("a 1.5.5-shaped config parses");
     assert_eq!(

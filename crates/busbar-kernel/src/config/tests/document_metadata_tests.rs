@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 use super::*;
-use crate::config::{resolve, ModelCfg, ProviderDeploy};
+use crate::config::{resolve, ProviderDeploy};
 use std::collections::HashMap;
 
 const RAW_SECTION: &str = "raw_section";
@@ -27,17 +27,22 @@ fn names_of(instances: &[&str]) -> SectionNames {
 }
 
 fn read_with<'de, D: Deserializer<'de>>(de: D, instances: &[&str]) -> Result<DeployCfg, D::Error> {
+    read_named(de, names_of(instances))
+}
+
+/// ROOT-TERM-CUT: `models:` and `pools:` are no core catalog sections; the llm plane's `pools:`
+/// block is a plane section like any other.
+fn read_named<'de, D: Deserializer<'de>>(
+    de: D,
+    names: SectionNames,
+) -> Result<DeployCfg, D::Error> {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Catalog {
         #[serde(default)]
         providers: HashMap<String, ProviderDeploy>,
         #[serde(default)]
-        models: HashMap<String, ModelCfg>,
-        #[serde(default)]
         listen: Option<String>,
-        #[serde(default, rename = "pools")]
-        _pools: Option<busbar_contract::yaml::Value>,
     }
     struct Document {
         names: SectionNames,
@@ -51,7 +56,6 @@ fn read_with<'de, D: Deserializer<'de>>(de: D, instances: &[&str]) -> Result<Dep
             let (catalog, lifted) = read_document::<_, Catalog>(map, &self.names)?;
             let mut deploy = crate::config::tests::base_deploy();
             deploy.providers = catalog.providers;
-            deploy.models = catalog.models;
             if let Some(listen) = catalog.listen {
                 deploy.listen = listen;
             }
@@ -59,9 +63,7 @@ fn read_with<'de, D: Deserializer<'de>>(de: D, instances: &[&str]) -> Result<Dep
             Ok(deploy)
         }
     }
-    de.deserialize_map(Document {
-        names: names_of(instances),
-    })
+    de.deserialize_map(Document { names })
 }
 
 #[test]
@@ -72,7 +74,7 @@ fn a_recognized_section_is_lifted_raw_for_its_plane() {
 
     let deploy: DeployCfg = read(&format!(
         "{RAW_SECTION}:\n  greeting: hi\n  fees: {{ per_request: 3 }}\n\
-         providers: {{}}\nmodels: {{}}\npools: {{}}\n",
+         providers: {{}}\n",
     ))
     .expect("a section an admitted plane is named by must parse");
     let remainder: busbar_contract::yaml::Value =
@@ -100,10 +102,7 @@ fn a_recognized_section_is_lifted_raw_for_its_plane() {
     );
     assert_eq!(root.instance_sections().get(RAW_SECTION), Some(&remainder));
 
-    let bare = read(&format!(
-        "{RAW_SECTION}: ~\nproviders: {{}}\nmodels: {{}}\npools: {{}}\n"
-    ))
-    .expect("parses");
+    let bare = read(&format!("{RAW_SECTION}: ~\nproviders: {{}}\n")).expect("parses");
     let root = crate::config::resolve(&bare, &Default::default()).expect("resolves");
     assert!(!root.plane_sections.contains(RAW_SECTION));
     assert!(root.endpoint_resource(RAW_SECTION).is_none());
@@ -117,7 +116,7 @@ fn a_decisions_section_with_no_owning_plane_is_refused_as_an_unknown_key() {
         "decisions:\n  \
            models:\n    \
              verdict: { provider: typesafe }\n\
-         providers: {}\nmodels: {}\npools: {}\n",
+         providers: {}\n",
     )
     .expect_err("a `decisions:` block no admitted plane is named by must be refused")
     .to_string();
@@ -126,8 +125,8 @@ fn a_decisions_section_with_no_owning_plane_is_refused_as_an_unknown_key() {
         "the refusal must be serde's unknown-field refusal NAMING the key the operator wrote; got: {err}"
     );
 
-    let bare: DeployCfg = read("providers: {}\nmodels: {}\npools: {}\n")
-        .expect("a document with no `decisions:` section still parses");
+    let bare: DeployCfg =
+        read("providers: {}\n").expect("a document with no `decisions:` section still parses");
     let bare_errors = resolve(&bare, &HashMap::new()).err().unwrap_or_default();
     assert!(
         !bare_errors.iter().any(|e| e.contains("unknown field")),
@@ -138,27 +137,47 @@ fn a_decisions_section_with_no_owning_plane_is_refused_as_an_unknown_key() {
 #[test]
 fn no_section_is_required_and_an_omitted_one_reads_empty() {
     let read = |text: &str| busbar_contract::yaml::with_deserializer(text, |d| read_with(d, &[]));
-    const NO_CATALOG: &str = "listen: \"127.0.0.1:0\"\npools: {}\n";
+    const NO_CATALOG: &str = "listen: \"127.0.0.1:0\"\n";
 
     let deploy = read(NO_CATALOG).expect("no plane requires a catalog section (r3 section 2.5)");
     assert!(deploy.providers.is_empty(), "{:?}", deploy.providers.keys());
-    assert!(deploy.models.is_empty(), "{:?}", deploy.models.keys());
+    assert!(
+        deploy.instance_sections.is_empty(),
+        "{:?}",
+        deploy.instance_sections.keys()
+    );
     let value: busbar_contract::yaml::Value = busbar_contract::yaml::from_str(NO_CATALOG).unwrap();
     read_with(busbar_contract::yaml::deserializer(value), &[]).expect("the in-memory path agrees");
 
-    let carried = read("models:\n  m1: { provider: p1 }\nlisten: \"127.0.0.1:0\"\n")
-        .expect("a carried section parses as written");
+    // ROOT-TERM-CUT: the members the llm plane carries are in its `pools:` block.
+    let carried = busbar_contract::yaml::with_deserializer(
+        "pools:\n  models:\n    m1: { provider: p1 }\nlisten: \"127.0.0.1:0\"\n",
+        |d| {
+            read_named(
+                d,
+                SectionNames::of(&crate::tests::pools_grammar(crate::tests::LLM)),
+            )
+        },
+    )
+    .expect("a carried section parses as written");
+    let block = crate::tests::pools_block(&carried);
     assert_eq!(
-        carried.models.keys().collect::<Vec<_>>(),
-        vec!["m1"],
+        busbar_contract::yaml::ValueExt::get(&block, "models")
+            .and_then(busbar_contract::yaml::ValueExt::as_mapping)
+            .map(|models| models
+                .iter()
+                .map(|(name, _)| name.clone())
+                .collect::<Vec<_>>()),
+        Some(vec![busbar_contract::yaml::Value::from("m1")]),
         "the document's own section is kept, not replaced by the supplied empty one"
     );
     assert!(carried.providers.is_empty());
 
     let err = read("listen: \"x\"\nno_such_key: 1\n").expect_err("unknown key");
     assert!(
-        err.to_string()
-            .starts_with("no_such_key: unknown field `no_such_key`, expected one of"),
+        err.to_string().starts_with(
+            "no_such_key: unknown field `no_such_key`, expected `providers` or `listen`"
+        ),
         "{err}"
     );
 }
@@ -173,7 +192,7 @@ fn two_recognized_sections_each_reach_the_door_beside_their_own_pricing() {
 
     let deploy: DeployCfg = read(
         "beside_declaring:\n  a: 1\n  fees: { per_request: 3 }\nbeside_owned:\n  receiver: true\n\
-         providers: {}\nmodels: {}\npools: {}\n",
+         providers: {}\n",
     )
     .expect("two sections admitted planes are named by must parse");
     let written: busbar_contract::yaml::Value =
@@ -181,7 +200,7 @@ fn two_recognized_sections_each_reach_the_door_beside_their_own_pricing() {
     assert_eq!(deploy.instance_sections.get("beside_owned"), Some(&written));
     assert_eq!(deploy.door_sections().get("beside_owned"), Some(&written));
     assert!(deploy.plane_fees.contains_key("beside_declaring"));
-    let bare: DeployCfg = read("beside_declaring:\n  a: 1\nproviders: {}\nmodels: {}\npools: {}\n")
+    let bare: DeployCfg = read("beside_declaring:\n  a: 1\nproviders: {}\n")
         .expect("the plane's own section alone parses");
     assert!(!bare.instance_sections.contains_key("beside_owned"));
 }
@@ -190,15 +209,15 @@ fn two_recognized_sections_each_reach_the_door_beside_their_own_pricing() {
 fn data_listener_provenance_distinguishes_omitted_explicit_default_and_empty() {
     let read =
         |text: &str| busbar_contract::yaml::with_deserializer(text, |d| read_with(d, &[])).unwrap();
-    let omitted = read("providers: {}\nmodels: {}\n");
+    let omitted = read("providers: {}\n");
     assert!(!omitted.listen_explicit);
     let explicit = read(&format!(
-        "providers: {{}}\nmodels: {{}}\nlisten: '{}'\n",
+        "providers: {{}}\nlisten: '{}'\n",
         crate::config::DEFAULT_LISTEN_ADDR,
     ));
     assert!(explicit.listen_explicit);
     assert_eq!(omitted.listen, explicit.listen);
-    let empty = read("providers: {}\nmodels: {}\nlisten: ''\n");
+    let empty = read("providers: {}\nlisten: ''\n");
     assert!(empty.listen_explicit);
     assert!(empty.listen.is_empty());
 }

@@ -79,7 +79,7 @@ pub struct BeginLogin {
     pub state: String,
     /// CORE-generated PKCE `code_challenge` (S256 of the core-held verifier).
     pub code_challenge: String,
-    /// CORE-generated OIDC `nonce`, if wanted on the authorize URL.
+    /// CORE-generated `nonce`, if wanted on the authorize URL.
     pub nonce: Option<String>,
     /// Operator-requested extra scopes (the module adds its own, e.g. `openid`).
     pub scopes: Vec<String>,
@@ -87,8 +87,8 @@ pub struct BeginLogin {
 
 /// How a login METHOD starts — a pure, declarative classification the chooser reads BEFORE the user
 /// picks (so it never has to call `begin_login`, which mints PKCE state/nonce — side
-/// effects). `Redirect` = OAuth-family (send the browser to an external authorize URL); `Credential` =
-/// collect fields directly from the user and let the plugin verify them (LDAP/AD-bind, …).
+/// effects). `Redirect` = redirect-family (send the browser to an external authorize URL); `Credential` =
+/// collect fields directly from the user and let the plugin verify them (a directory bind, …).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LoginKind {
     Redirect,
@@ -119,7 +119,7 @@ pub struct LoginField {
 
 /// A declarative form spec a `Credential`-kind method returns from `begin_login`. The
 /// core renders WHATEVER fields the plugin declares (username+password, or +totp, …) — generic, not
-/// LDAP-shaped. The submitted values come back keyed by [`LoginField::name`].
+/// directory-shaped. The submitted values come back keyed by [`LoginField::name`].
 ///
 /// THE ACCOUNT IDENTIFIER IS THE FIRST [`FieldKind::Text`] FIELD. The host's login attempt limiter
 /// keys each attempt on that field's value alone (normalised), across every credential method, so a
@@ -130,7 +130,7 @@ pub struct LoginForm {
     pub fields: Vec<LoginField>,
 }
 
-/// `complete_login` input — an OAuth authorization-code shape OR the generic submitted
+/// `complete_login` input — an authorization-code shape OR the generic submitted
 /// credential map, plus the response of a prior core-executed [`LoginHop`] fed back for verification.
 ///
 /// Its `Debug` withholds the code, the PKCE verifier and every token response: each is a credential.

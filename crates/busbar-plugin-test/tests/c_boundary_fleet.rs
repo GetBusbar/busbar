@@ -211,9 +211,11 @@ fn settle(h: &Harness, call: HookCall<'_>) -> Result<HookAnswer, PortError> {
 fn view<'a>(signals: &'a [(u32, FactRef<'a>)], candidates: &'a [CandidateIn<'a>]) -> HookView<'a> {
     HookView {
         signals,
+        fields: &[],
         candidates,
         budgets: &[],
         conversation: None,
+        content_type: None,
         body: None,
         identity: None,
     }

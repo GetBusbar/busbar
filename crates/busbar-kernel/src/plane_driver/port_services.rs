@@ -14,7 +14,7 @@ use busbar_plugin_abi::host_side::caller::{BoxFut, Caller};
 use super::plane_judge::PlaneJudge;
 use super::port_channels::Held;
 use crate::channels::ChannelMsg;
-use crate::media::{MediaBridge, MediaRendezvous};
+use crate::media::{DatagramCarrier, MediaBridge, Rendezvous};
 use crate::plane_grants::{Entitlements, HostSigner, Tickets};
 use crate::plugin_records::RecordsDenied;
 
@@ -31,12 +31,11 @@ pub struct Services {
     pub signer: Option<Arc<dyn HostSigner>>,
     /// CONNECT (§12.12).
     pub connections:
-        Option<Arc<crate::connections::StoreConnections<crate::plugin_records::StoreRecords>>>,
+        Option<Arc<crate::connections::StoreConnections<Arc<crate::plugin_records::StoreRecords>>>>,
     /// SIGHT and TRUST (§12.14).
-    pub trust:
-        Option<Arc<crate::trust::plane_book::CoreTrustBook<crate::plugin_records::StoreRecords>>>,
+    pub trust: Option<Arc<crate::trust::plane_book::CoreTrustBook>>,
     /// RENDEZVOUS (§12.13).
-    pub media: Option<Arc<dyn MediaRendezvous>>,
+    pub media: Option<Arc<Rendezvous<dyn DatagramCarrier>>>,
     /// OBS_SCOPE and OBSERVE (§12.4).
     pub observations: Option<Arc<dyn UsageObservations>>,
 }
@@ -110,8 +109,8 @@ impl Held for MediaHeld {
         Box::pin(self.bridge.remote(description))
     }
 
-    fn refusal(&self) -> Option<String> {
-        self.bridge.refusal().map(str::to_owned)
+    fn refusal(&self) -> Option<&str> {
+        self.bridge.refusal()
     }
 
     fn recv(&mut self) -> BoxFut<'_, Option<ChannelMsg>> {

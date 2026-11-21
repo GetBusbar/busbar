@@ -15,7 +15,7 @@ path = "src/lib.rs"
 
 [dependencies]
 # The one crypto and TLS provider (decision 229).
-# MD5 only (Postgres md5 authentication), pure Rust; `zeroize` wipes the hasher state on drop (UNSAFE-MIN Q9a).
+# MD5 only (legacy protocol use: challenge-response password authentication), pure Rust; `zeroize` wipes the hasher state on drop (UNSAFE-MIN Q9a).
 md-5 = { version = "0.11.0", default-features = false, features = ["zeroize"] }
 aws-lc-rs = { version = "=1.19.0", default-features = false, features = ["aws-lc-sys"] }
 # Point decompression only, for `ed25519::validate_public_key` (QE-BOOT-KEYCHECK): input validation of
@@ -39,10 +39,3 @@ test-support = ["tls"]
 unsafe_op_in_unsafe_fn = "deny"
 missing_docs = "deny"
 missing_debug_implementations = "deny"
-
-# Effective only when this crate is its own lock root (its committed Cargo.lock): the same pinned forks
-# the core roots patch, so this lock resolves the same AWS-LC sources.
-[patch.crates-io]
-aws-lc-sys = { git = "https://github.com/MattJackson/aws-lc-sys", rev = "3469edb189e0cc2fab40e88f551713a828a5d867" }
-jobserver = { git = "https://github.com/MattJackson/jobserver-rs", rev = "fbe3efc1acc11add04854cc093f97876e439e129" }
-dunce = { git = "https://github.com/MattJackson/dunce", rev = "bb4757b8dffd9bdc619ce1fda1a147bd53e7b29d" }

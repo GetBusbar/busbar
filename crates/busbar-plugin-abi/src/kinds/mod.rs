@@ -10,3 +10,6 @@ pub mod plane;
 pub mod secret;
 pub mod store;
 pub mod transport;
+
+#[cfg(test)]
+mod tests;

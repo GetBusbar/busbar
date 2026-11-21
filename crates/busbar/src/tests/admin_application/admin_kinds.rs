@@ -5,9 +5,6 @@
 //! kind's instances, describe, views), the `/kinds` ETag, and the removal of the 1.5.5
 //! per-kind paths and `/plane-facts` (section 0.2, CON-6).
 
-use std::collections::HashSet;
-use std::sync::Arc;
-
 use busbar_contract::json::{json, JsonContainerTrait, JsonValueMutTrait, JsonValueTrait, Value};
 
 const CHILD: &str = "BUSBAR_ADMIN_KINDS_CHILD";
@@ -21,6 +18,8 @@ const SIGNING_KEY: &[u8; 32] = b"kinds-canary-signing-key-1c8f3e0";
 struct Served {
     addr: std::net::SocketAddr,
     handle: tokio::task::JoinHandle<()>,
+    /// The served deployment's owners, kept for as long as it serves.
+    _kept: crate::distribution::rig::native_admin::Kept,
     dir: std::path::PathBuf,
     client: reqwest::Client,
     /// The store module the operator configured.
@@ -92,7 +91,10 @@ async fn serve(name: &str) -> Served {
     let operator_token = directory.join("operator-token");
     std::fs::write(&signing_key, hex::encode(SIGNING_KEY)).unwrap();
     std::fs::write(&operator_token, ADMIN_TOKEN).unwrap();
-    let operator = busbar_kernel::config::operator_provider().to_string();
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    )
+    .to_string();
     let mut document = json!({
         "providers": {}, "models": {},
         "auth": { "chain": [], "admin_auth": [operator.as_str()],
@@ -111,50 +113,21 @@ async fn serve(name: &str) -> Served {
     let text = busbar_contract::json::to_string(&document).unwrap();
     std::fs::write(&config_path, &text).unwrap();
     std::fs::write(&providers_path, b"{}").unwrap();
-    let deploy =
-        busbar_kernel::config::deploy_from_yaml_str(&text, &crate::root::boot::axis_test_grammar())
-            .expect("the operator file parses as boot reads it");
-    let config = busbar_kernel::config::resolve(&deploy, &Default::default()).unwrap();
-    let rules = Arc::new(crate::root::door_steps::Rules::default())
-        as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-    let crate::root::min3_boot::fixture::Admitted {
-        core: anchor,
-        rules,
-    } = crate::root::min3_boot::fixture::open(&config, &plugin_config, rules.clone())
-        .await
-        .unwrap()
-        .admit()
-        .await;
-    let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(anchor.clone()).unwrap();
-    let (app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        Some(overlay),
-        HashSet::new(),
-        HashSet::new(),
-        (Some(config_path), Some(providers_path)),
-        None,
-        &rules,
-        Some(anchor),
-        true,
+    let (app, prepared) = crate::distribution::rig::native_admin::prepare(
+        crate::distribution::rig::native_admin::AdminServing::new(
+            busbar_contract::yaml::from_str::<busbar_contract::json::Value>(&text)
+                .expect("the operator file reads"),
+            crate::root::test_plugins::trusted_config(&directory),
+        )
+        .config_paths(Some(config_path), Some(providers_path)),
     )
-    .await
-    .unwrap();
-    limits.stage_boot();
-    let _book = crate::root::boot::book(&app, &module).await.unwrap();
-    limits.keep().await.unwrap();
-    if let Some(rotate) = rotate {
-        rotate.await;
-    }
-    let router =
-        busbar_kernel::build_router(crate::root::real_store::hydrated(Arc::new(app)).await);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let handle = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    .await;
+    let served = prepared.serve(app).await;
+    let (addr, handle, kept) = served.into_parts();
     Served {
         addr,
         handle,
+        _kept: kept,
         dir: directory,
         client: reqwest::Client::new(),
         store_module: module,
@@ -367,10 +340,16 @@ async fn describe_is_closed() {
         "a core instance's facts are its state"
     );
     assert!(routing.body["plugin"].is_null());
-    for section in ["models", "providers", "pools"] {
+    assert!(
+        routing.body["config"].get("providers").is_some(),
+        "core/routing holds `providers`, where GET /providers moved: {}",
+        routing.text
+    );
+    // ROOT-TERM-CUT: models and pools are the llm plane's own block, never core configuration.
+    for section in ["models", "pools"] {
         assert!(
-            routing.body["config"].get(section).is_some(),
-            "core/routing holds `{section}`, where GET /{section} moved: {}",
+            routing.body["config"].get(section).is_none(),
+            "core/routing names no plane key `{section}`: {}",
             routing.text
         );
     }
@@ -426,6 +405,10 @@ async fn kinds_revision_moves_on_instance_change() {
         etag_of(&limits_before, "limits"),
         etag_of(&limits_after, "limits"),
         "the reconfigured instance's ETag moves"
+    );
+    assert!(
+        etag_of(&limits_before, "ledger").is_some(),
+        "the untouched instance is listed with its ETag"
     );
     assert_eq!(
         etag_of(&limits_before, "ledger"),
