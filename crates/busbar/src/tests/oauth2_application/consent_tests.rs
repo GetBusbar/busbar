@@ -43,7 +43,10 @@ pub(super) async fn serve_at(
         "oauth_as": oauth.authoring(&busbar_kernel::seal::acquire()),
         // No `admin_auth`: the closed default chain over the fixture's operator credential
         // (`admin_auth: []`, the open admin posture, is refused in 1.6.0).
-        "auth": {"chain":[]},
+        // The deliberate public posture the boot asks for: the anonymous caller with no grant
+        // (as the native admin rig writes it). It admits nothing privileged; an unknown path
+        // reaches the data listener's own 404 instead of the closed chain's refusal.
+        "auth": {"chain":["anonymous"]},
         "admin_listen": admin_listen,
         "advanced": {},
     });
