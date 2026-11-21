@@ -320,12 +320,18 @@ async fn app() -> (
     let mut plugin_config = busbar_kernel::config::PluginsCfg {
         enabled: true,
         dir: directory.to_string_lossy().into_owned(),
-        fetch: vec![busbar_kernel::config::PluginFetch::Url(
-            busbar_kernel::config::UrlFetch {
+        fetch: vec![
+            busbar_kernel::config::PluginFetch::Url(busbar_kernel::config::UrlFetch {
                 url: "http://127.0.0.1:9/store.tar.gz".into(),
                 sha256: Some(archive_sha256),
-            },
-        )],
+            }),
+            busbar_kernel::config::PluginFetch::Url(busbar_kernel::config::UrlFetch {
+                url: format!("http://127.0.0.1:9/{oidc_module}.tar.gz"),
+                sha256: Some(busbar_plugin_loader::sign::sha256_hex(
+                    &std::fs::read(directory.join(format!("{oidc_module}.tar.gz"))).unwrap(),
+                )),
+            }),
+        ],
         ..Default::default()
     };
     plugin_config
@@ -333,14 +339,18 @@ async fn app() -> (
         .publishers
         .push(busbar_kernel::config::PluginPublisher {
             name: "third-party".into(),
-            // The publisher signs both staged archives (the Store and the token verifier), so its
-            // scope names both; the trust policy still refuses anything else it might sign.
+            // The key signs both dropped-in images (install_auth_plugin, third party), so the
+            // operator authorizes this publisher for each by name.
             plugins: vec![module.clone(), oidc_module.clone()],
             keys: vec![busbar_kernel::config::PluginPublisherKey {
                 public_key: hex::encode(plugins::key(0x33).verifying_key().as_bytes()),
                 revoked: false,
             }],
         });
+    // The start stage over this plugins: block, as main runs it before any configuration is
+    // read: the dropped-in OIDC image is published as a native auth image (its module word
+    // answers, and the principal baseline reads its marked format).
+    crate::root::test_plugins::bind_operator_with_plugins(&plugin_config);
     let mut observed = None;
     let fresh = crate::root::test_plugins::provision_fresh_application_store_with_backend(
         &config,
@@ -358,9 +368,9 @@ async fn app() -> (
         core: anchor,
         rules,
     } = fresh
-        .initialize_unmarked(&config, &plugin_config)
+        .initialize_principal_format(&config, &plugin_config)
         .await
-        .expect("the new custody namespace receives its creation witness before serving");
+        .expect("the new custody namespace receives its principal baseline before serving");
     let store = observed.expect("the primitive custody fault wrapper was installed");
     store.core.set(anchor.clone()).ok().unwrap();
     let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(anchor.clone()).unwrap();
