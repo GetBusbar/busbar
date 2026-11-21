@@ -634,16 +634,80 @@ fn instance_name(image: &PlaneImage) -> &str {
     }
 }
 
-/// The one plane instance `--stdio` binds: the single admitted plane declaring a ROUTE_LINE route,
-/// read off its describe before any instance opens (WP1-GAP r3 §1.3, A-C4). None or several refuse
-/// the boot (exit 1), naming the instances.
+/// The admitted plane images whose section the document writes: the ones [`plane_instances`] opens (LAW 7). An
+/// image the document does not write is not a plane the boot serves, so no judgement over "the configured planes"
+/// (`--stdio`'s) counts it.
+pub(super) fn written_planes<'a>(
+    planes: &'a [PlaneImage],
+    sections: &std::collections::BTreeMap<&'static str, busbar_contract::yaml::Value>,
+) -> Vec<&'a PlaneImage> {
+    planes
+        .iter()
+        .filter(|image| sections.contains_key(instance_name(image)))
+        .collect()
+}
+
+/// A top-level key of the document: its text and where it sits (1-based line and column).
+struct TopKeys(Vec<(String, (u64, u64))>);
+
+impl<'de> serde::Deserialize<'de> for TopKeys {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Keys;
+        impl<'de> serde::de::Visitor<'de> for Keys {
+            type Value = TopKeys;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a YAML mapping")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<TopKeys, A::Error> {
+                let mut keys = Vec::new();
+                while let Some((key, _)) = map
+                    .next_entry::<busbar_contract::yaml::Spanned<String>, serde::de::IgnoredAny>()?
+                {
+                    keys.push((key.value, (key.referenced.line(), key.referenced.column())));
+                }
+                Ok(TopKeys(keys))
+            }
+        }
+        deserializer.deserialize_map(Keys)
+    }
+}
+
+/// G:18 (DESIGN-REFINE section 16): a plane refusing its section is reported with 1.5.5's text and the position of
+/// the section key itself in `text` (config.yaml): `config.yaml: invalid YAML: <key>: <why> at line L column C`.
+/// A document that cannot be read again, or does not write `key` at its top, gives the text with no position.
+pub(super) fn section_refusal(text: &str, key: &str, why: &str) -> String {
+    let at = busbar_contract::yaml::from_str::<TopKeys>(text)
+        .ok()
+        .and_then(|keys| keys.0.into_iter().find(|(one, _)| one == key))
+        .map(|(_, at)| at);
+    match at {
+        Some((line, column)) => {
+            format!("config.yaml: invalid YAML: {key}: {why} at line {line} column {column}")
+        }
+        None => format!("config.yaml: invalid YAML: {key}: {why}"),
+    }
+}
+
+/// The one plane instance `--stdio` binds: the single CONFIGURED plane instance (LAW 7: an admitted
+/// image whose section the document does not write makes no instance, [`plane_instances`]) whose
+/// image declares a ROUTE_LINE route, read off its describe before any instance opens (WP1-GAP r3
+/// §1.3, A-C4). The serve step chooses over the opened instances alike
+/// (`off_path::serve_lines::one_line_plane`), so an admitted but unconfigured line plane never
+/// passes boot only to be refused at serve. None or several refuse the boot (exit 1), naming the
+/// instances.
 pub(crate) fn stdio_line_plane(
     images: &busbar_plugin_loader::instance::Images,
     planes: &[PlaneImage],
+    sections: &std::collections::BTreeMap<&'static str, busbar_contract::yaml::Value>,
 ) -> Result<String, String> {
     busbar_plugin_loader::instance::plane_sections::stdio_instance(
-        planes
-            .iter()
+        written_planes(planes, sections)
+            .into_iter()
             .map(|image| (instance_name(image), images.serves_lines(&image.identity))),
     )
     .map(str::to_owned)
@@ -755,10 +819,12 @@ fn configured_after_store(
 /// The boot's configured upstreams (IF §12.1): one table, shared by every plane seat's egress walk and carrier,
 /// typed over the config's `upstreams:` section and each entry's parsed binding (`cfg.min3`, W1-K7). The load
 /// already typed the same section once (`config::resolve`), so a refusal here means the config changed shape
-/// between load and boot; a binding naming an upstream with no entry still refuses the boot.
+/// between load and boot; a binding naming an upstream with no entry still refuses the boot. A registration naming a
+/// `providers:` entry (`provider: <name>`) takes its connection from `library` ([`RegistrationLibrary`]).
 pub(crate) fn declared_planes(
     registry: &MinRegistry,
     instances: &mut [Configured],
+    library: &RegistrationLibrary,
 ) -> Result<std::collections::BTreeMap<String, busbar_kernel::upstreams::Declared>, String> {
     let mut declarations = std::collections::BTreeMap::new();
     for instance in instances
@@ -771,13 +837,14 @@ pub(crate) fn declared_planes(
         let pointers: Vec<_> = described.registration_paths().collect();
         let authored = busbar_contract::json::parse_value(&instance.config)
             .map_err(|e| format!("{}: its authored config is invalid: {e}", instance.name))?;
-        let declared = busbar_kernel::upstreams::declared(
-            &instance.name,
-            &authored,
-            &pointers,
-            &busbar_kernel::plugin_config::upstream_anchor,
-        )
-        .map_err(|errors| errors.join("; "))?;
+        let declared = library
+            .declared(
+                &instance.name,
+                &section_key(&described, &instance.name),
+                &authored,
+                &pointers,
+            )
+            .map_err(|errors| errors.join("; "))?;
         instance.config = busbar_contract::json::to_vec(&declared.visible_bag).map_err(|e| {
             format!(
                 "{}: its visible config cannot be encoded: {e}",
@@ -787,6 +854,168 @@ pub(crate) fn declared_planes(
         declarations.insert(instance.name.clone(), declared);
     }
     Ok(declarations)
+}
+
+/// The `providers:` connection library a plane registration resolves against (ARCH-PLAN D2a): every entry the
+/// operator's document states, laid over its catalog definition as the load resolved it, and every admitted plane
+/// with the config block it is written in and the dialect words it declares (D_DIALECT). A registration writing
+/// `provider: <name>` takes its connection from the entry; the entry belongs to the plane declaring its
+/// `protocol`, so a reference to a name the operator's document does not state, or to an entry another plane (or
+/// no plane) speaks, is refused as the library refuses it (`config::providers::resolve_connection`).
+pub(crate) struct RegistrationLibrary {
+    /// The operator's entries, each already laid over its catalog definition, in the library's one grammar.
+    deployed: busbar_contract::json::Map,
+    /// Every admitted plane instance: (its config block, its D_DIALECT words).
+    planes: Vec<(String, Vec<String>)>,
+}
+
+impl RegistrationLibrary {
+    /// The library over the load's resolved providers and the admitted plane `instances` of `registry`.
+    pub(crate) fn of(
+        registry: &MinRegistry,
+        instances: &[Configured],
+        providers: &busbar_kernel::config::ResolvedProviders,
+    ) -> Result<Self, String> {
+        let planes = instances
+            .iter()
+            .filter(|one| matches!(one.kind, KindCode::Plane))
+            .map(|instance| {
+                let described = registry.described(&instance.identity).ok_or_else(|| {
+                    format!("{}: the plane image has not been admitted", instance.name)
+                })?;
+                Ok((
+                    section_key(&described, &instance.name),
+                    plane_dialects(&described),
+                ))
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        Self::new(providers, planes)
+    }
+
+    /// The library over `providers` (the operator's entries merged with the catalog's) and `planes` (each admitted
+    /// plane's block and dialect words). The entry is written in the library's grammar: `url` (the resolved
+    /// `base_url`), the credential reference only when the operator wrote one (`api_key: none` states none), the
+    /// auth style word, and every other key the entry carries, opaque, for the owning plane to judge.
+    pub(crate) fn new(
+        providers: &busbar_kernel::config::ResolvedProviders,
+        planes: Vec<(String, Vec<String>)>,
+    ) -> Result<Self, String> {
+        use busbar_contract::json::{to_value, Map, Value};
+        let seal = busbar_kernel::seal::acquire();
+        let mut names: Vec<&String> = providers.keys().collect();
+        names.sort_unstable();
+        let mut deployed = Map::new();
+        for name in names {
+            let provider = &providers[name];
+            let encode = |key: &str, value: Result<Value, busbar_contract::json::Error>| {
+                value.map_err(|_| format!("providers.{name}.{key}: cannot be read as a connection"))
+            };
+            let mut entry = Map::new();
+            for (key, value) in &provider.table {
+                if !value.is_null() {
+                    entry.insert(key, encode(key, to_value(value))?);
+                }
+            }
+            if !provider.base_url.is_empty() {
+                entry.insert(&"url", Value::from(provider.base_url.as_str()));
+            }
+            if !matches!(provider.api_key, SecretRef::None) {
+                entry.insert(
+                    &"api_key",
+                    encode("api_key", to_value(&provider.api_key.authoring(&seal)))?,
+                );
+            }
+            if let Some(auth) = &provider.auth {
+                entry.insert(&"auth", Value::from(auth.as_str()));
+            }
+            if let Some(health) = &provider.health {
+                entry.insert(&"health", encode("health", to_value(health))?);
+            }
+            for (key, value) in [
+                ("path", &provider.path),
+                ("path_base", &provider.path_base),
+                ("token_url", &provider.token_url),
+                ("scope", &provider.scope),
+                ("subject", &provider.subject),
+            ] {
+                if let Some(value) = value {
+                    entry.insert(&key, Value::from(value.as_str()));
+                }
+            }
+            if !provider.allow_metadata_hosts.is_empty() {
+                entry.insert(
+                    &"allow_metadata_hosts",
+                    encode(
+                        "allow_metadata_hosts",
+                        to_value(&provider.allow_metadata_hosts),
+                    )?,
+                );
+            }
+            deployed.insert(name, Value::from(entry));
+        }
+        Ok(Self { deployed, planes })
+    }
+
+    /// Plane instance `instance`'s registrations at `pointers` in its `authored` block (written under `block`),
+    /// each `provider: <name>` resolved against this library with the plane of `block` as the referrer. A plane
+    /// declaring no dialect word owns no library entry (an entry belongs to the plane declaring its protocol), so
+    /// its registrations are read as before the library: inline connections only, and every `provider:`
+    /// reference refused as naming nothing configured.
+    pub(crate) fn declared(
+        &self,
+        instance: &str,
+        block: &str,
+        authored: &busbar_contract::json::Value,
+        pointers: &[&str],
+    ) -> Result<busbar_kernel::upstreams::Declared, Vec<String>> {
+        use busbar_kernel::config::providers::{Library, LibraryPlane, Referrer};
+        let words: Vec<Vec<&str>> = self
+            .planes
+            .iter()
+            .map(|(_, dialects)| dialects.iter().map(String::as_str).collect())
+            .collect();
+        let admitted: Vec<LibraryPlane<'_>> = self
+            .planes
+            .iter()
+            .zip(&words)
+            .map(|((plane_block, _), dialects)| LibraryPlane {
+                block: plane_block.as_str(),
+                dialects: dialects.as_slice(),
+                schema: None,
+            })
+            .collect();
+        let anchor = &busbar_kernel::plugin_config::upstream_anchor;
+        let Some(plane) = admitted
+            .iter()
+            .find(|one| one.block == block && !one.dialects.is_empty())
+            .copied()
+        else {
+            return busbar_kernel::upstreams::declared(instance, authored, pointers, anchor);
+        };
+        let shipped = busbar_contract::json::Map::new();
+        busbar_kernel::upstreams::declared_with_library(
+            instance,
+            authored,
+            pointers,
+            &Library {
+                shipped: &shipped,
+                deployed: &self.deployed,
+            },
+            Some(&Referrer {
+                plane,
+                admitted: &admitted,
+            }),
+            anchor,
+        )
+    }
+}
+
+/// The upstream dialect words plane image `described` declares (D_DIALECT), in describe order.
+fn plane_dialects(described: &busbar_plugin_loader::instance::Described) -> Vec<String> {
+    described
+        .paths(busbar_plugin_abi::plane::tag::D_DIALECT)
+        .map(str::to_owned)
+        .collect()
 }
 
 /// Every plane instance's registration `auth:` bindings resolved against the admitted auth images
@@ -1952,6 +2181,8 @@ pub(crate) struct ServingReady {
     request_body_cap: usize,
     built: Built,
     instances: Vec<Configured>,
+    /// The `providers:` library the registrations resolved against; the settled document is judged against it.
+    library: RegistrationLibrary,
     declared: std::collections::BTreeMap<String, busbar_kernel::upstreams::Declared>,
     /// Each registration's selected auth rows ([`super::plane_seats::registration_rows`]), sealed with
     /// the catalogs' rows once this generation's auth set is open.
@@ -2033,7 +2264,7 @@ pub(crate) async fn prepare_bootstrap(
     // WP1-GAP r3 §1.3, A-C4, B1: `--stdio` is judged over the admitted planes' describe here, before
     // `build` and the boot plan open any instance, so a refusal leaves the Store untouched.
     if stdio {
-        stdio_line_plane(&images, &planes)?;
+        stdio_line_plane(&images, &planes, &cfg.instance_sections())?;
     }
     let built = build(process, guard, cfg, images)?;
     let store_module = cfg
@@ -2236,10 +2467,11 @@ fn prepare_serving_owned(
     if !converting {
         instances.extend(transports::configured(cfg, &registry, &transports)?);
     }
+    let library = RegistrationLibrary::of(&registry, &instances, &cfg.providers)?;
     let mut declared = if converting {
         Default::default()
     } else {
-        declared_planes(&registry, &mut instances)?
+        declared_planes(&registry, &mut instances, &library)?
     };
     // Each registration's `auth:` is bound before any seat composes over its table, and the
     // implicit instance its form needs is opened with the operator's: its credential stays a
@@ -2467,6 +2699,7 @@ fn prepare_serving_owned(
             .collect(),
         instances,
         declared,
+        library,
         registration_rows,
         leases,
         reserved,
@@ -2591,6 +2824,7 @@ pub(super) async fn finish_with_store(
         built,
         instances,
         declared,
+        library,
         registration_rows,
         shorthand_only,
         leases,
@@ -2774,12 +3008,19 @@ pub(super) async fn finish_with_store(
                 steps
                     .open_reserved(index, prepared)
                     .await
-                    .map_err(|error| {
-                        busbar_kernel::config::open_refusal::line(
+                    .map_err(|error| match (&plane, &error) {
+                        // G:18: a plane refusing its section is reported at the section key's own
+                        // position in config.yaml, in 1.5.5's words.
+                        (Some(who), OpenError::Config { text, .. }) => section_refusal(
+                            &super::migrate::config_text().unwrap_or_default(),
+                            images.grammar.section_key_of(&who.name),
+                            text,
+                        ),
+                        _ => busbar_kernel::config::open_refusal::line(
                             kind.word(),
                             &who.name,
                             format_args!("serving open {index}: {error:?}"),
-                        )
+                        ),
                     })?
             };
             if let (Some(who), Some(OpenedPort::Plane(port))) = (plane, &port) {
@@ -2902,7 +3143,7 @@ pub(super) async fn finish_with_store(
             Arc::clone(&core),
             keys,
             settled,
-            Arc::new(move |text| settlement::candidate(text, &plane_checks)),
+            Arc::new(move |text| settlement::candidate(text, &plane_checks, &library)),
         )
         .await?
         .ok_or("CONFIG: conversion lost its pending source plan")?;
@@ -3052,7 +3293,7 @@ pub(super) async fn finish_with_store(
     super::migrate::normalize_settled(
         normalization_source,
         normalized,
-        Arc::new(move |text| settlement::candidate(text, &plane_checks)),
+        Arc::new(move |text| settlement::candidate(text, &plane_checks, &library)),
     )
     .await?;
     for (section, approvals) in settled_approvals {
@@ -3539,7 +3780,11 @@ impl ValidateOpened {
             Ok(instances) => instances,
             Err(refused) => return vec![refused],
         };
-        let declared = match declared_planes(registry, &mut instances) {
+        let library = match RegistrationLibrary::of(registry, &instances, &cfg.providers) {
+            Ok(library) => library,
+            Err(refused) => return vec![refused],
+        };
+        let declared = match declared_planes(registry, &mut instances, &library) {
             Ok(declared) => declared,
             Err(refused) => return vec![refused],
         };
@@ -3558,6 +3803,15 @@ impl ValidateOpened {
             {
                 refusals.push(refused);
             }
+        }
+        // The registrations' secret references, from the same parse boot opens them from: an unset `env:`, a
+        // missing `file:` or an undeclared secret instance refuses here as it refuses the boot.
+        for split in declared.values() {
+            let owned = split.secret_refs();
+            refusals.extend(busbar_kernel::config_validate::unresolved_refs(
+                owned.iter().map(|(what, r)| (what.clone(), r)),
+                &super::native_secrets::NATIVE,
+            ));
         }
         for one in &instances {
             let spec = InstanceSpec {

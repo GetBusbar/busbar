@@ -102,3 +102,44 @@ fn two_images_on_one_name_are_refused_with_no_section_written() {
         "{refusal}"
     );
 }
+
+/// G:18 (DESIGN-REFINE section 16): a plane refusing its section is reported with 1.5.5's text
+/// and the position of the section's own key in the file, the key written at the document's top.
+#[test]
+fn a_refused_section_is_reported_at_its_key() {
+    let text = "providers: {}\nstore:\n  module: x\nmcp:\n  tools: 3\n";
+    assert_eq!(
+        super::section_refusal(text, "mcp", "tools: expected a map"),
+        "config.yaml: invalid YAML: mcp: tools: expected a map at line 4 column 1"
+    );
+    let indented = "'pools':\n  a: 1\n";
+    assert_eq!(
+        super::section_refusal(indented, "pools", "why"),
+        "config.yaml: invalid YAML: pools: why at line 1 column 1"
+    );
+    assert_eq!(
+        super::section_refusal("a: 1\n", "mcp", "why"),
+        "config.yaml: invalid YAML: mcp: why",
+        "a key the file does not write is named without a position"
+    );
+}
+
+/// `--stdio` picks its plane only among the planes that open: an image whose section the
+/// document does not write is not one of them, however it is linked.
+#[test]
+fn stdio_picks_only_among_the_planes_that_open() {
+    let sections = BTreeMap::from([("mcp", section("{}\n"))]);
+    let planes = [
+        image("busbar-plane-mcp", "mcp"),
+        image("busbar-plane-a2a", "a2a"),
+        image("busbar-plane-x", ""),
+    ];
+    assert_eq!(
+        super::written_planes(&planes, &sections)
+            .iter()
+            .map(|plane| plane.identity.as_str())
+            .collect::<Vec<_>>(),
+        ["busbar-plane-mcp"]
+    );
+    assert!(super::written_planes(&planes, &BTreeMap::new()).is_empty());
+}
