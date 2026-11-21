@@ -1572,6 +1572,14 @@ impl DataAuthorization {
     pub fn is_shared(&self) -> bool {
         self.prepared.is_anonymous()
     }
+
+    /// Who minted the credential this request was admitted on, when core's issuer did: its
+    /// reserved provider name and the client the grant was issued to. `None` otherwise.
+    pub fn minted_via(&self) -> Option<(&'static str, &str)> {
+        self.prepared
+            .issued()
+            .map(|issued| (super::native_chain::ISSUED, issued.client.as_str()))
+    }
 }
 
 /// Who presented a request on a core route or on no route: the engine's own credentials judged by
@@ -1820,6 +1828,13 @@ impl NativeDataAllocation {
 
     pub fn request(&self) -> &crate::limits::process_admission::RequestLease {
         self.authorization.binding.request()
+    }
+
+    /// Who minted the credential this request was admitted on, when core's issuer did (OAUTH-CORE
+    /// S14): the issuing provider's reserved name and the client the grant was issued to, as the
+    /// issuer asserts it. `None` for every other credential. What the unit's record seals.
+    pub fn minted_via(&self) -> Option<(&'static str, &str)> {
+        self.authorization.minted_via()
     }
 
     /// Honour `on_exhaust: downgrade` on this unit's walk, judged by the governance book that
