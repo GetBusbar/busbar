@@ -171,7 +171,7 @@ fn an_apply_serves_the_new_providers_and_pools_not_the_boot_ones() {
     let (status, minted) = http(
         &admin,
         "/api/v1/admin/keys",
-        Some(r#"{"name":"apply"}"#),
+        Some(r#"{"name":"apply","allowed_pools":["*"]}"#),
         ADMIN_TOKEN,
     );
     assert_eq!(
