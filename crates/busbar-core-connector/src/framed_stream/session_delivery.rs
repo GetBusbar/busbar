@@ -208,18 +208,20 @@ impl<S: AsyncWrite + Unpin> DeliveryIo<S> {
         let Self { io, delivery } = self;
         let io = io.as_mut().expect("live writer");
         let ledger = &mut delivery.as_mut().expect("live delivery owner").ledger;
-        let runs: smallvec::SmallVec<[&Checked; 4]> =
-            answered.iter().map(|answer| &answer.checked).collect();
+        let mut runs: smallvec::SmallVec<[&Checked; 4]> = smallvec::SmallVec::new();
+        runs.extend(answered.iter().map(|answer| &answer.checked));
         let written = {
             let mut giving = ledger.give_runs(&runs, |run, index| {
                 answered[run].spans[index].map_or(&[][..], |span| acts.bytes(span))
             });
             let pieces = std::mem::take(&mut giving.pieces);
-            let mut slices: smallvec::SmallVec<[io::IoSlice<'_>; 16]> = pieces
-                .iter()
-                .filter(|piece| !piece.is_empty())
-                .map(|piece| io::IoSlice::new(piece))
-                .collect();
+            let mut slices: smallvec::SmallVec<[io::IoSlice<'_>; 16]> = smallvec::SmallVec::new();
+            slices.extend(
+                pieces
+                    .iter()
+                    .filter(|piece| !piece.is_empty())
+                    .map(|piece| io::IoSlice::new(piece)),
+            );
             tokio::time::timeout_at(deadline, async {
                 let mut rest = &mut slices[..];
                 while !rest.is_empty() {
