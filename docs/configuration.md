@@ -545,8 +545,9 @@ the shared principal: a session or task is reached only by presenting its id, a 
 and nothing lists state across anonymous callers.
 
 **Bedrock ingress.** Native Bedrock SDK clients authenticate with AWS SigV4. Mint a key with
-`"issue": ["sigv4"]`; the response's `issued` carries `{kind: "sigv4", public_id, secret}`, the
-access key id and secret access key (shown once). Busbar verifies the inbound SigV4 signature natively
+`"issue": ["sigv4"]`; the response includes
+`"issued": [{"kind": "sigv4", "public_id": ..., "secret": ...}]`, the access key id and secret
+access key (the secret shown once). Busbar verifies the inbound SigV4 signature natively
 (including body-hash integrity), then applies the key's group limits and pool ACL.
 
 #### `auth.role_bindings`: provider-scoped role policy
@@ -1296,8 +1297,9 @@ unlimited (access only).
 - `allowed_pools` absent or `[]` = NO pools, `["*"]` = ALL pools (an empty list is the
   empty set). The intent is stored exactly as given.
 - `expires_in` / `expires_at` are mutually exclusive; the default lifetime is 90 days.
-- `"issue": ["sigv4"]` additionally returns, under `issued`, an AWS access key id (`public_id`) and
-  secret access key (`secret`) for Bedrock-SDK (SigV4) clients: shown once. (The 1.5.5
+- `"issue": ["sigv4"]` additionally returns `"issued": [{"kind": "sigv4", "public_id", "secret"}]`
+  (the access key id and secret access key) for Bedrock-SDK (SigV4) clients, shown once. `issue`
+  names at most one kind, and an admitted auth plugin must declare it as its issued kind. (The 1.5.5
   `issue_aws_credential` field is refused as unknown.)
 - The signed token is returned ONCE and never stored (the store holds the binding, ledger, and
   denylist, not the token).
@@ -1316,7 +1318,7 @@ group exists, and boot re-checks every stored key.
 
 | Route | Method | Description |
 |---|---|---|
-| `/api/v1/admin/keys` | `POST` | Mint a key. Returns the signed token once (`"issue": ["sigv4"]` adds the AWS pair under `issued`, also shown once). |
+| `/api/v1/admin/keys` | `POST` | Mint a key. Returns the signed token once (`"issue": ["sigv4"]` adds the `issued` SigV4 pair, also shown once). |
 | `/api/v1/admin/keys` | `GET` | List key metadata: `{id, name, allowed_pools, group, enabled, created_at, labels}` (never a secret). |
 | `/api/v1/admin/keys/{id}` | `PATCH` | `{enabled?, group??}`: freeze/unfreeze the binding, or rebind/unbind the group (three-state: absent = unchanged, `null` = unbind, value = rebind to an existing group). `enabled: true` on a revoked key is refused `409` with `BUSBAR-4044`: revoked is permanent. |
 | `/api/v1/admin/keys/{id}/usage` | `GET` | The key's all-time attribution counters (derived spend, tokens, requests) plus chain-derived `rate_headroom`. |
