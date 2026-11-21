@@ -149,3 +149,15 @@ async fn lost_native_publication_replays_its_exact_candidate_before_new_edits() 
         .await
         .unwrap();
 }
+
+#[test]
+fn an_unreadable_or_newer_overlay_refusal_names_config_only_not_the_removed_flag() {
+    let unreadable = NativeOverlay::decode(Some(b"{not json".to_vec())).unwrap_err();
+    let newer = NativeOverlay::decode(Some(br#"{"version":4294967295}"#.to_vec())).unwrap_err();
+    for text in [unreadable, newer] {
+        assert!(
+            text.contains("--config-only") && !text.contains("--ignore-overlay"),
+            "{text}"
+        );
+    }
+}
