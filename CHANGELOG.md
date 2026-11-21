@@ -7,6 +7,9 @@ All notable changes to Busbar are documented here. The format is based on
 
 ## [1.6.0], unreleased
 
+- **busbar-crypto-backend API 4 also lets a backend own one root config section (CONFIG_SECTION, accept_section).**
+  1.6.0 Changed: a backend crate swapped in for `busbar-crypto-backend` states `CONFIG_SECTION` (`None`, or the one top-level key it owns) and `accept_section`, which judges that block before any listener binds, on `--validate` and on reload; a refusal is `Error::SelfTest(code)`, shown verbatim. The software backend owns no section, so the default build's config schema is unchanged and an unknown top-level key is refused as before. The unreleased `backend 4` line of `ci/crypto-api.pin` is re-pinned.
+
 - **A credential without the grant is told `insufficient_scope`, in the spec's words (admin API revision 13).**
   1.6.0 Changed: an admin call whose credential authenticated but lacks the scope is `403 forbidden` with reason `insufficient_scope` (was `scope_insufficient`), `details.required_scope` and `details.required_verb` (were `needed_scope` and `needed_verb`), and `WWW-Authenticate: Bearer error="insufficient_scope", scope="<required_scope>"` (RFC 6750 §3.1). A data-plane key without the grant for what it names (and a verified identity whose roles earn no key) is `403` with `error="insufficient_scope"` in the Bearer challenge (the route's declared parameters, such as MCP's `resource_metadata`, kept) and `insufficient_scope` as core's body code (was `permission_denied`). A guarded config write without the `If-Match` that `auth.require_if_match: true` requires is `428 precondition_required` (RFC 6585 §3; was `invalid_request`). Refusals are unchanged: only their codes, header and body shape.
 
@@ -78,6 +81,11 @@ All notable changes to Busbar are documented here. The format is based on
   prompt, a request stage reuses at most two arenas whatever its rewrite count, and a plane that
   asks for more projection room than its input can need is refused and counted by
   `busbar_hook_project_over_cap_total{part}`.
+- Every hook call is counted and timed: `busbar_hook_calls_total{hook,point}`,
+  `busbar_hook_call_failures_total{hook,point,reason}` and
+  `busbar_hook_call_duration_seconds{hook,point}`, by the hook's configured name and its call point
+  (route, rewrite or notify). Each series is resolved once per hook and point, so a call adds no
+  allocation.
 - Cross-dialect Bedrock document requests use a neutral attachment label when the source filename is not a valid native document name.
 - Cross-dialect Anthropic answers omit unrepresentable citations with a named warning and audit record instead of inventing source indices.
 - Cross-dialect Bedrock citations use source web locations without reinterpreting answer offsets as source-document coordinates.

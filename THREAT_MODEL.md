@@ -71,9 +71,9 @@ audit history with the process; a successful write does not make it crash-durabl
   (`crates/busbar-kernel/src/governance/signing.rs`); whoever holds this key can mint them.
 - **The deployment keyset**, used for audit page stamps and checkpoint signatures. The production
   binding obtains it through the configured Store's identity owner and confirms its Bootstrap
-  record (`crates/busbar/src/root/keyset.rs`, `bind_key`, `bind_split`). The current production
-  path chooses `LiveSigner::SameAsBootstrap`; a delegated signer type alone does not establish
-  a node-bound certificate or remote key custody. The durability builder does not open the legacy
+  record (`crates/busbar/src/root/keyset.rs`, `bind_key`, `bind_split`). The production path
+  chooses `LiveSigner::Delegated`: a fresh per-boot key that the deployment key certifies with a
+  node-bound `audit.notary_key.v2` line (see T12); there is no remote key custody. The durability builder does not open the legacy
   `data_dir` (`crates/busbar/src/root/durability/mod.rs`). Protect key custody separately from
   audit storage; control of both permits history to be re-signed.
 - **Admin credentials** (admin tokens, the admin-plane mTLS client certificates).
@@ -361,9 +361,9 @@ approved delegated audit certificate v2 binds the containing node, chain sequenc
 verifiers must derive those values from the containing record, not a caller-supplied claim. Its
 signature domain is `busbar.audit.notary_key.v2`, record digest domain
 `busbar.audit.notary_key.record.v2`, and journal tag `audit.notary_key.v2`; existing `audit.v8`
-unit bytes stay unchanged. At this document's source baseline, production still selects the
-Bootstrap signer and does not activate that certificate path. Do not treat delegated signer
-types, draft code or a configured Store as proof of this gate. The certificate authorizes audit
+unit bytes stay unchanged. Production seals live and final pages under a per-boot key that this
+certificate binds (`crates/busbar/src/root/keyset.rs`); the deployment key signs only Bootstrap
+work. Do not treat a configured Store as proof of this gate. The certificate authorizes audit
 sealing only; it grants neither plugin admission nor TLS identity.
 
 ### T13: Transport downgrade or false TLS assurance (boundaries 1–4, 6)
