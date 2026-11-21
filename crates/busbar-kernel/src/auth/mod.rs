@@ -95,6 +95,11 @@ pub enum ChainVerdict {
 pub struct AuthMiddleware {
     pub keys_in_chain: bool,
 
+    /// The data chain names a position a native (MIN-3) auth image answers. Only the native data
+    /// chain (`App.native_data`) judges it; this chain holds no verifier for it, so it is never
+    /// open and admits nothing on its own.
+    pub(crate) native: bool,
+
     pub(crate) chain: Vec<ChainEntry>,
 
     pub(crate) readers: Vec<CredentialReader>,
@@ -222,9 +227,11 @@ pub(crate) async fn replay_claimed(
     else {
         return false;
     };
+    // A spend of the same key binds this request when it fell inside the window before `now`, so
+    // after a detected Store restore a request whose window reaches back before it is refused.
     if !matches!(
         crate::persistence::claims::Claims::authorized(core, AUTH_REPLAY_OWNER, AUTH_REPLAY)
-            .redeem(token, expires_at)
+            .redeem_since(token, now.saturating_sub(replay.ttl_secs), expires_at)
             .await,
         Ok(crate::persistence::claims::Outcome::Claimed)
     ) {
@@ -610,7 +617,7 @@ impl AuthMiddleware {
     }
 
     pub fn is_open(&self) -> bool {
-        self.chain.is_empty() && !self.keys_in_chain
+        self.chain.is_empty() && !self.keys_in_chain && !self.native
     }
 
     pub fn constant_time_eq(a: &str, b: &str) -> bool {
@@ -2502,11 +2509,7 @@ async fn auth_middleware_held(
         }
 
         let method = req.method();
-        let is_mutation = method == axum::http::Method::POST
-            || method == axum::http::Method::PUT
-            || method == axum::http::Method::PATCH
-            || method == axum::http::Method::DELETE;
-        if is_mutation {
+        if crate::ratelimit::admin_request_spends_budget(&app.port_seats, method.as_str(), path) {
             let class =
                 crate::ratelimit::classify_admin_mutation(&app.port_seats, method.as_str(), path);
             let actor = principal.id.as_str();
@@ -2803,6 +2806,7 @@ impl AuthMiddleware {
         let carrier = HeaderName::from_static(carrier);
         Self {
             keys_in_chain: true,
+            native: false,
             chain: Vec::new(),
             readers: vec![CredentialReader {
                 name: "reader".into(),
