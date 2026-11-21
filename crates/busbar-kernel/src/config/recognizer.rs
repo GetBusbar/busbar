@@ -43,11 +43,14 @@ pub fn section_key<'a>(root_term: Option<&'a str>, instance: &'a str) -> &'a str
 }
 
 /// The admitted plane sections one read recognizes: each top-level key, with the instance it is
-/// the section of; and each instance's declared registration pointers ([`Grammar::registration_paths_of`]).
+/// the section of; each instance's declared registration pointers ([`Grammar::registration_paths_of`]);
+/// and the top-level sections the admitted planes require ([`Grammar::required_sections_of`]), each
+/// once, in instance order.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct SectionNames(
     BTreeMap<&'static str, &'static str>,
     BTreeMap<&'static str, Vec<String>>,
+    Vec<&'static str>,
 );
 
 impl SectionNames {
@@ -67,13 +70,28 @@ impl SectionNames {
                 })
                 .collect(),
             sections
+                .clone()
                 .map(|item| {
                     let paths = grammar.registration_paths_of(&item.name).to_vec();
                     (intern(&item.name), paths)
                 })
                 .filter(|(_, paths)| !paths.is_empty())
                 .collect(),
+            sections
+                .flat_map(|item| grammar.required_sections_of(&item.name))
+                .fold(Vec::new(), |mut required, section| {
+                    let section = intern(section);
+                    if !required.contains(&section) {
+                        required.push(section);
+                    }
+                    required
+                }),
         )
+    }
+
+    /// The top-level sections the admitted planes require a document to carry, each once.
+    pub(crate) fn required_sections(&self) -> &[&'static str] {
+        &self.2
     }
 
     /// The registration pointers plane instance `instance` declares; none when it declares none.
