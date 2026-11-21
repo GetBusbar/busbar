@@ -132,6 +132,7 @@ pub(crate) async fn open(
         secrets: Mutex::new(Arc::clone(&built.secrets)),
         built: &built,
         at_rest: cfg.auth.as_ref().and_then(|auth| auth.signing_key.clone()),
+        storeless: None,
     };
     for (index, phase) in &plan.steps {
         if *phase == busbar_plugin_loader::instance::BootPhase::StoreSecrets {
@@ -355,7 +356,8 @@ async fn admitted_initial_store_build_retains_its_resolver_and_runtime_requires_
     busbar_kernel::preflight::install_operator(crate::root::auth_bindings::operator_binding());
     let plugins = crate::root::test_plugins::trusted_config(&directory);
     let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
-        "providers": {}, "auth": {"chain": []},
+        "providers": {}, "auth": crate::root::test_plugins::operator_auth(), "identity-providers": crate::root::test_plugins::operator_identity_providers(),
+        "listen_insecure_transport": {"accept": ["plaintext"], "reason": "test fixture data listener"},
         "store": {"module": module, "settings": crate::root::test_plugins::application_store_settings(&directory)},
     }), &crate::root::boot::axis_test_grammar()).expect("actual Store deployment parses");
     let cfg = busbar_kernel::config::resolve(&deploy, &Default::default())

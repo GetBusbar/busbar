@@ -371,18 +371,6 @@ pub trait AuthCalls: Send + Sync {
         false
     }
 
-    /// RE-LEND: take `settings` (this instance's settings re-resolved from what it was opened
-    /// over) and, when the secret material lent from them changed, hand it to the plugin's
-    /// `refresh`. `NotRefreshed` asks the caller to open a new instance and swap it in. A refusal
-    /// leaves the instance as it was.
-    fn relend(
-        &self,
-        settings: &crate::plugin_settings::ResolvedSettings,
-    ) -> Result<crate::secret::AuthRelent, String> {
-        let _ = settings;
-        Ok(crate::secret::AuthRelent::Unchanged)
-    }
-
     /// Validated presentation from the current successful lifecycle generation.
     /// Absence uses the configured instance name and the host's generic icon.
     fn login_presentation(&self) -> Option<LoginPresentation> {
@@ -616,14 +604,6 @@ pub trait PerRequestHandle: Send + Sync {
 
 /// ONE AUTH INSTANCE'S OUTBOUND CALLS, as the kernel's egress walk makes them.
 pub trait OutboundAuth: Send + Sync {
-    /// Bind `style` to its resolved `credential` (secret; empty for a passthrough-only binding)
-    fn open_outbound(
-        &self,
-        style: &str,
-        credential: &[u8],
-        settings: &serde_json::Value,
-    ) -> Result<u64, String>;
-
     /// `fields` ON THE SPOT: one ticket-less crossing on the caller's thread. `Some` only for a
     fn fields_now(&self, handle: u64, request: &FieldsRequest) -> Option<Fields>;
 
@@ -656,7 +636,7 @@ pub fn prepare_references(
         sources,
         owner,
         &|reference| resolver.resolve_at_config(reference, scope),
-        crate::plugin_settings::ReferenceDelivery::Strip(field_base),
+        field_base,
     )
 }
 

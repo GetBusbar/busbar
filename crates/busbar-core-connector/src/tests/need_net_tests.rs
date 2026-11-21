@@ -321,6 +321,40 @@ async fn only_a_held_accept_waives_verification() {
 }
 
 #[tokio::test]
+async fn a_peer_that_hangs_up_mid_handshake_is_closed_not_a_tls_failure() {
+    let (l, addr) = listener().await;
+    tokio::spawn(async move {
+        let (mut s, _) = l.accept().await.unwrap();
+        let mut hello = [0u8; 64];
+        let _ = s.read(&mut hello).await;
+        drop(s);
+    });
+    let io = test_io();
+    let addrs = [addr];
+    let got = io
+        .dial(Dial {
+            instance: 7,
+            dest: "upstream.test:443",
+            route: super::super::judge::Route {
+                addrs: addrs.to_vec(),
+                tunnel: None,
+            },
+            unix: None,
+            tls: Some(plan("upstream.test", None, false)),
+            timeout: BUDGET,
+        })
+        .await;
+    assert_eq!(got.err(), Some(NeedErr::Closed));
+    let observed = io.state.observations.drain();
+    assert!(
+        !observed
+            .facts
+            .iter()
+            .any(|fact| fact.outcome == super::super::observations::Outcome::Tls),
+        "a hang-up during the handshake is no TLS-failure observation"
+    );
+}
+#[tokio::test]
 async fn a_peer_that_does_not_speak_tls_is_a_tls_failure() {
     let (l, addr) = listener().await;
     tokio::spawn(async move {
@@ -684,7 +718,10 @@ fn tls_server_signed_with(
 }
 
 /// STARTTLS over a plain conn, then the upgraded conn's channel binding.
-async fn upgraded_binding(ca: Vec<u8>, acceptor: TlsAcceptor) -> Box<[u8]> {
+async fn upgraded_binding(
+    ca: Vec<u8>,
+    acceptor: TlsAcceptor,
+) -> crate::tls::client::EndPointBinding {
     let (l, addr) = listener().await;
     serve_tls_echo(l, acceptor);
     let io = test_io();

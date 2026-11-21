@@ -146,7 +146,7 @@ fn a_keys_chain_has_no_readers_carriers_or_issued_credential() {
     assert!(mw.readers.is_empty());
     assert!(mw.reader_by_carrier.is_empty());
     assert!(mw.carriers.is_empty());
-    assert!(mw.issued.is_none());
+    assert!(mw.issued.kinds().next().is_none());
 }
 
 /// INB-009: `anonymous` is the chain's built-in member; it opens no plugin, reads no credential and
@@ -165,7 +165,7 @@ fn an_anonymous_chain_builds_with_no_reader_and_no_keys() {
     assert!(mw.chain.is_empty());
     assert!(mw.readers.is_empty());
     assert!(mw.carriers.is_empty());
-    assert!(mw.issued.is_none());
+    assert!(mw.issued.kinds().next().is_none());
 }
 
 /// INB-009: the admin API never admits a caller that presents no credential: `anonymous` is no
@@ -186,7 +186,7 @@ fn an_empty_chain_has_no_carriers_or_issued_credential() {
     assert!(!mw.keys_in_chain);
     assert!(mw.readers.is_empty());
     assert!(mw.carriers.is_empty());
-    assert!(mw.issued.is_none());
+    assert!(mw.issued.kinds().next().is_none());
 }
 
 #[test]
@@ -238,6 +238,85 @@ fn an_admin_module_a_native_image_answers_opens_no_door_instance() {
             "a natively answered admin module opens no door instance, yet the build refused: {refusal}"
         );
     }
+}
+
+/// NATIVE-AUTH-BOOT: an `auth.chain` module a native (MIN-3) auth image answers (a SigV4 verifier,
+/// say) opens nothing in the door chain: the root builds the native data chain over the image's
+/// opened instance (`root::min3_auth`), so the kernel's build does not refuse it.
+#[test]
+fn a_chain_module_a_native_image_answers_opens_no_door_instance() {
+    crate::preflight::publish_root_rows(crate::preflight::RootInstall {
+        native_auth: Some(|module| module == "native-op"),
+        ..Default::default()
+    });
+    let mut entry = AuthChainEntry::bare("native-op");
+    entry.name = "aws".into();
+    let chain = match AuthMiddleware::new(&chain_of(vec![entry]), &registry(), &secrets()) {
+        Ok(chain) => chain,
+        Err(refusal) => panic!(
+            "a natively answered chain module opens no door instance, yet the build refused: \
+             {refusal}"
+        ),
+    };
+    assert!(chain.chain.is_empty());
+}
+
+/// A data chain that names only a native auth image's position holds no verifier of its own, so
+/// it is never an open relay: only the native data chain admits a credential for that position
+/// (BA-F-9: one walk; a request with no native admission is refused, `one_authn_tests.rs`).
+#[test]
+fn a_chain_naming_only_a_native_image_is_never_open() {
+    crate::preflight::publish_root_rows(crate::preflight::RootInstall {
+        native_auth: Some(|module| module == "native-op"),
+        ..Default::default()
+    });
+    let mut entry = AuthChainEntry::bare("native-op");
+    entry.name = "aws".into();
+    let chain = AuthMiddleware::new(&chain_of(vec![entry]), &registry(), &secrets())
+        .expect("a natively answered chain module builds");
+    assert!(
+        !chain.is_open(),
+        "a chain naming a native verifier is not an open relay"
+    );
+}
+
+/// SIGV4-ISSUE-SHAPES: the data chain carries the issued shapes the admitted auth images declare
+/// (the root's `native_issued`), whatever the chain names: a mint naming the kind mints with the
+/// declared shape, and a kind no image declares stays unissued.
+#[test]
+fn the_chain_carries_the_issued_shapes_the_admitted_images_declare() {
+    fn declared() -> crate::issued::IssuedShapes {
+        crate::issued::IssuedShapes::new(vec![(
+            "sigv4",
+            crate::issued::IssuedShape {
+                id_prefix: "AKIA".into(),
+                id_len: 20,
+                id_alphabet: "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".into(),
+                secret_len: 40,
+                secret_alphabet: "abc+/".into(),
+            },
+        )])
+    }
+    crate::preflight::publish_root_rows(crate::preflight::RootInstall {
+        native_issued: Some(declared),
+        ..Default::default()
+    });
+    let mw = AuthMiddleware::new(
+        &chain_of(vec![AuthChainEntry::bare(
+            crate::auth::native_chain::ANONYMOUS,
+        )]),
+        &registry(),
+        &secrets(),
+    )
+    .expect("an anonymous chain builds");
+    assert_eq!(mw.issued_shapes(), &declared());
+    assert_eq!(
+        mw.issued_shapes()
+            .for_issuing("sigv4")
+            .map(|shape| shape.id_len),
+        Ok(20)
+    );
+    assert!(mw.issued_shapes().for_issuing("other").is_err());
 }
 
 #[test]

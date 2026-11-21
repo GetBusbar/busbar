@@ -104,7 +104,7 @@ impl SelectedHandoff {
             Err(SelectedRateRejected::Policy { prepared, reason }) => {
                 return Err(retire_prepared(
                     money,
-                    prepared,
+                    *prepared,
                     SelectedFailure::Policy(reason),
                 ));
             }
@@ -186,13 +186,13 @@ impl SelectedHandoff {
                 Err(SelectedCommitRejected::Policy { prepared, reason }) => {
                     self.failure = Some(retire_prepared(
                         money,
-                        prepared,
+                        *prepared,
                         SelectedFailure::Policy(reason),
                     ));
                     return false;
                 }
                 Err(SelectedCommitRejected::Rate(rejected)) => rejected,
-                Err(SelectedCommitRejected::Money(NativeCommitError::Rate(rejected))) => *rejected,
+                Err(SelectedCommitRejected::Money(NativeCommitError::Rate(rejected))) => rejected,
                 Err(SelectedCommitRejected::Money(NativeCommitError::Before {
                     reservation,
                     ..
@@ -211,7 +211,7 @@ impl SelectedHandoff {
         }
     }
 
-    fn retry_expired(&mut self, money: &NativeRequestMoney, rejected: RateRejected) -> bool {
+    fn retry_expired(&mut self, money: &NativeRequestMoney, rejected: Box<RateRejected>) -> bool {
         if rejected.reason.kind != RateRefusalKind::ExpiredReservation || !money.request().is_live()
         {
             self.failure = Some(retire_prepared(
@@ -237,7 +237,7 @@ impl SelectedHandoff {
             Err(SelectedRateRejected::Policy { prepared, reason }) => {
                 self.failure = Some(retire_prepared(
                     money,
-                    prepared,
+                    *prepared,
                     SelectedFailure::Policy(reason),
                 ));
                 false
