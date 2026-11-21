@@ -96,9 +96,17 @@ pub enum SwapRefused {
 static DELIVERY: OnceLock<AtomicU64> = OnceLock::new();
 
 /// The next core-minted delivery id: never 0, never time-derived (§8.5 round 33).
-pub fn mint_delivery() -> u64 {
-    let next = DELIVERY.get_or_init(|| {
-        let seed = busbar_contract::crypto::u64().unwrap_or_else(|_| {
+pub fn mint_delivery() -> Result<u64, busbar_contract::crypto::RngError> {
+    mint_delivery_with(&DELIVERY, busbar_contract::crypto::u64)
+}
+
+/// [`mint_delivery`] over an injected counter cell and seed source, so a test can fail the RNG.
+fn mint_delivery_with(
+    counter: &OnceLock<AtomicU64>,
+    seed: impl FnOnce() -> Result<u64, busbar_contract::crypto::RngError>,
+) -> Result<u64, busbar_contract::crypto::RngError> {
+    let next = counter.get_or_init(|| {
+        let seed = seed().unwrap_or_else(|_| {
             tracing::error!(
                 "the random number generator failed; export delivery ids start from 1 this run"
             );
@@ -109,7 +117,7 @@ pub fn mint_delivery() -> u64 {
     loop {
         let id = next.fetch_add(1, Ordering::Relaxed);
         if id != 0 {
-            return id;
+            return Ok(id);
         }
     }
 }
@@ -364,10 +372,20 @@ impl Shared {
 
     /// Delivers one line set until every line is accepted, refused or out of attempts.
     fn deliver_set(&self, stream: u8, lines: &[Line]) {
+        self.deliver_set_with(stream, lines, mint_delivery);
+    }
+
+    /// [`Self::deliver_set`] over an injected delivery-id source, so a test can fail the RNG.
+    fn deliver_set_with(
+        &self,
+        stream: u8,
+        lines: &[Line],
+        mut mint: impl FnMut() -> Result<u64, busbar_contract::crypto::RngError>,
+    ) {
         // The set's views, made once: each attempt lends the tail not yet accepted. Released with the set.
         let mut views: Vec<&[u8]> = Vec::with_capacity(lines.len());
         views.extend(lines.iter().map(|l| l.bytes.as_slice()));
-        let mut delivery = mint_delivery();
+        let mut delivery = mint().unwrap_or(1);
         let mut attempt = 1u32;
         let mut start = 0usize;
         while start < lines.len() {
@@ -412,7 +430,7 @@ impl Shared {
                     self.delivered.fetch_add(n as u64, Ordering::Relaxed);
                     start += n;
                     if start < lines.len() {
-                        delivery = mint_delivery();
+                        delivery = mint().unwrap_or(1);
                         resend(&mut attempt, None);
                     }
                 }
@@ -436,7 +454,7 @@ impl Shared {
                             self.delivered.fetch_add(n as u64, Ordering::Relaxed);
                             start += n;
                             if start < lines.len() {
-                                delivery = mint_delivery();
+                                delivery = mint().unwrap_or(1);
                                 resend(&mut attempt, None);
                             }
                         }
