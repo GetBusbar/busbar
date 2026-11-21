@@ -19,20 +19,45 @@ fn pass() -> Pass<Audit> {
     Pass::<Audit>::mint(&crate::seal::acquire())
 }
 
-/// The content fields a hook is handed, in order: the content, then the caller's identity when the
-/// hook is granted it.
+/// The fields a hook can be handed, in order: the content, then the caller's identity.
 const HOOK_FIELDS: [&str; 2] = ["content", "identity"];
 
-/// Record that every hook in `names` is handed the unit's content: one amendment per hook, staged
-/// and confirmed together (one durable commit for the whole set).
+/// What one hook call is actually handed: the conversation (`prompt` grant and the image's
+/// demand) and the caller (`user` grant), each on its own. The record names exactly these.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HookAccess {
+    /// The call is lent the conversation.
+    pub content: bool,
+    /// The call is shown the caller.
+    pub identity: bool,
+}
+
+impl HookAccess {
+    /// The field names this access hands over, in `HOOK_FIELDS` order; none when nothing is.
+    fn fields(self) -> &'static [&'static str] {
+        match (self.content, self.identity) {
+            (true, true) => &HOOK_FIELDS,
+            (true, false) => &HOOK_FIELDS[..1],
+            (false, true) => &HOOK_FIELDS[1..],
+            (false, false) => &[],
+        }
+    }
+}
+
+/// Record that every hook in `names` is handed what `access` names, and nothing it does not: one
+/// amendment per hook, staged and confirmed together (one durable commit for the whole set). An
+/// access handing nothing over records nothing.
 pub(crate) async fn hook_reads(
     amendments: &NodeAmendments,
     names: &[&str],
     principal: Option<&str>,
     op: &str,
-    identity: bool,
+    access: HookAccess,
 ) -> Result<(), busbar_kernel_audit::amend::AmendPersistError> {
-    let fields = &HOOK_FIELDS[..1 + usize::from(identity)];
+    let fields = access.fields();
+    if fields.is_empty() {
+        return Ok(());
+    }
     let wall = busbar_kernel::store::now();
     let facts = names.iter().map(|&name| ReadFact {
         reader: Reader::Hook,

@@ -558,7 +558,7 @@ pub struct AuthDeployCfg {
     /// Unknown-key refresh interval; the host enforces the adopted five-second minimum.
     pub unknown_key_refresh_s: u64,
     /// ADMIN-API-1.6 6.2: when true, a guarded config mutation without `If-Match` is refused
-    /// with 428 (`invalid_request` / `if_match_required`). Absent or false accepts its absence.
+    /// with 428 (`precondition_required` / `if_match_required`, RFC 6585). Absent or false accepts its absence.
     pub require_if_match: Option<bool>,
     /// See [`AuthCfg::signing_key`].
     #[serde(default)]

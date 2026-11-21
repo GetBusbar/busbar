@@ -167,20 +167,6 @@ impl std::fmt::Debug for OutboundAuthorization<'_> {
     }
 }
 
-/// A `hook.call` request, as the host copied it out of the caller's `in` (validated:
-/// `check_hook_call_in` and the prompt view's own rules).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HookAsk {
-    /// `HOOK_GATE` | `HOOK_REWRITE`.
-    pub stage: u32,
-    /// Where a rewrite chain resumes; `0` for a gate.
-    pub from: u32,
-    /// The prompt's system text; `None` = none.
-    pub system: Option<String>,
-    /// The prompt's messages, `(role, text)`, in order.
-    pub messages: Vec<(String, String)>,
-}
-
 /// What `snapshot.read` answers, before the loader lays it out.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Snapshot {
@@ -236,10 +222,11 @@ pub struct NestAsk {
 /// the host applies to it. The plugin names the key; nothing here comes from the plugin.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiskDest {
-    /// The declared settings key.
-    pub key: String,
-    /// The path the operator configured under it.
-    pub path: String,
+    /// The declared settings key. Shared with the binding that made it: an append moves a reference,
+    /// never a copy.
+    pub key: Arc<str>,
+    /// The path the operator configured under it, shared the same way.
+    pub path: Arc<str>,
     /// Rotate before an append that finds the file at least this many bytes long; `None` = never.
     pub rotate_at: Option<u64>,
     /// HOW the host rotates a due file. The host applies it; the plugin's manifest only states the
