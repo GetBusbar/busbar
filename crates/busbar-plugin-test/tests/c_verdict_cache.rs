@@ -143,6 +143,7 @@ impl Fake {
                 deadline: cx().deadline,
                 stack: CallStack::default(),
                 out_of_process: false,
+                mono_ns: 0,
                 limits: Default::default(),
             },
         }
@@ -551,6 +552,7 @@ fn the_stated_cache_facts_bound_each_entry() {
         deadline: cx().deadline,
         stack: CallStack::default(),
         out_of_process: false,
+        mono_ns: 0,
         limits: Default::default(),
     };
     let keys = KeyRefresh::new(Duration::from_secs(30));
@@ -644,9 +646,30 @@ fn identity_arms() {
 }
 
 #[test]
-#[ignore = "owner: busbar#268 (service ABI deletion); re-checked 2026-11-20 (NO-SKIP-AUTH): arm (i) needs crates/busbar-kernel/src/host_verify.rs gone, and it is still live: host_services.rs keeps a VerifyBook per host and answers the verify.lookup and verify.store host services from it (host_services.rs, the `verify.lookup`/`verify.store` entries), which plugin images may still call; it goes with the service ABI deletion"]
 fn one_verdict_cache_in_the_kernel() {
-    todo!("owner: W1-K8B (C-VERDICT-CACHE (i), busbar#268)")
+    // C-VERDICT-CACHE (i), busbar#268: the old service-ABI verdict cache (`host_verify.rs`, VerifyBook) is gone; the
+    // one verdict cache is `auth/verdicts.rs`.
+    fn find(dir: &std::path::Path, hits: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).expect("read the kernel source directory") {
+            let path = entry.expect("directory entry").path();
+            if path.is_dir() {
+                find(&path, hits);
+            } else if path.file_name().is_some_and(|n| n == "host_verify.rs") {
+                hits.push(path);
+            }
+        }
+    }
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../busbar-kernel/src");
+    let mut hits = Vec::new();
+    find(&src, &mut hits);
+    assert!(
+        hits.is_empty(),
+        "host_verify.rs must not exist under crates/busbar-kernel/src: {hits:?}"
+    );
+    assert!(
+        src.join("auth/verdicts.rs").is_file(),
+        "the one verdict cache is auth/verdicts.rs"
+    );
 }
 
 // Sibling arms: the parts of (a), (b), (d) and (e) that run over a core-built `Identity`
