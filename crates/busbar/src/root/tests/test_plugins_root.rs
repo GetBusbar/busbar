@@ -335,6 +335,25 @@ fn state_operator(mut document: serde_json::Value, operator: &'static str) -> se
     document
 }
 
+/// The `auth` block of a deployment that serves no data chain but has the admin credential 1.6
+/// requires (BUSBAR-3115): `admin_auth` names the bound first-party operator credential. Pair it
+/// with [`operator_identity_providers`].
+pub fn operator_auth() -> serde_json::Value {
+    serde_json::json!({ "chain": [], "admin_auth": [bind_operator()] })
+}
+
+/// The `identity-providers` block that gives the bound operator credential its 1.6 settings, the
+/// SHA-256 of the test operator token.
+pub fn operator_identity_providers() -> serde_json::Value {
+    let operator = bind_operator();
+    serde_json::json!({
+        operator: {
+            "module": operator,
+            "settings": { "sha256": busbar_kernel::test_hooks::operator::SETTINGS_SHA256 },
+        },
+    })
+}
+
 /// The start stage over this process's `plugins:` block, as `boot::images::publish_start` runs it
 /// in `main` before any configuration is read: the linked AND dropped-in images' secret words, hook
 /// facts, scope kinds, operator claims and native auth images are published (so a dropped-in MIN-3

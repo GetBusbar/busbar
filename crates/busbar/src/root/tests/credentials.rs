@@ -71,7 +71,7 @@ async fn each_app_generation_constructs_its_own_credential_read() {
         crate::root::test_plugins::bind_operator();
         let deploy = busbar_kernel::config::deploy_from_deserializer(
             &json::json!({
-                "providers": {}, "auth": {"chain": []},
+                "providers": {}, "auth": crate::root::test_plugins::operator_auth(), "identity-providers": crate::root::test_plugins::operator_identity_providers(),
                 "store": {"module": module, "settings": settings},
                 "advanced": {}
             }),
@@ -133,7 +133,7 @@ async fn each_app_generation_constructs_its_own_credential_read() {
             crate::root::test_plugins::bind_operator();
             let deploy = busbar_kernel::config::deploy_from_deserializer(
                 &json::json!({
-                    "providers": {}, "auth": {"chain": []},
+                    "providers": {}, "auth": crate::root::test_plugins::operator_auth(), "identity-providers": crate::root::test_plugins::operator_identity_providers(),
                     "store": {"module": module, "settings": settings},
                     "advanced": {}
                 }),
@@ -247,7 +247,7 @@ async fn absent_custody_stays_refused_and_complete_custody_retains_no_app_owner(
         crate::root::test_plugins::bind_operator();
         let deploy = busbar_kernel::config::deploy_from_deserializer(
             &json::json!({
-                "providers": {}, "auth": {"chain": []},
+                "providers": {}, "auth": crate::root::test_plugins::operator_auth(), "identity-providers": crate::root::test_plugins::operator_identity_providers(),
                 "store": {"module": module, "settings": settings},
                 "advanced": {}
             }),

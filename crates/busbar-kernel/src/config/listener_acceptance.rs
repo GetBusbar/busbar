@@ -265,6 +265,10 @@ pub fn accepted(cfg: &super::RootCfg) -> Vec<(RootListener, &InsecureTransport)>
 /// shared with the plane seats' acceptance rows.
 pub const INSECURE_ACCEPTED: &str = "config.insecure_transport_accepted";
 
+/// The audit action of an instance acceptance that a generation build no longer carries: the acceptance in force
+/// at the last build was removed (TRANSPORT-SECURITY-POLICY §4 "Visibility", severity info).
+pub const INSECURE_REMOVED: &str = "config.insecure_transport_removed";
+
 /// The audit resource of `listener` served in the clear: `listener:<setting>:accept=plaintext`.
 #[must_use]
 pub fn audit_resource(listener: &RootListener) -> String {
