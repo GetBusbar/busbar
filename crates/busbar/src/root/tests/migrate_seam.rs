@@ -861,6 +861,157 @@ mod records_step {
             "config.yaml is unchanged"
         );
     }
+    /// A 1.5.5 key row whose `allowed_pools` column holds `pools` (a JSON array of names).
+    fn granting_key_row(id: &str, pools: &str) -> (Vec<u8>, Vec<u8>) {
+        (
+            cells::key(table::KEY, &[Cell::Text(id)]),
+            cells::value(&[
+                Cell::Text(id),
+                Cell::Text(id),
+                Cell::Null,
+                Cell::Text(pools),
+                Cell::Text("{}"),
+                Cell::Int(1),
+                Cell::Text("gh1"),
+                Cell::Int(1_700_000_000),
+                Cell::Int(1_700_000_100),
+                Cell::Null,
+                Cell::Null,
+                Cell::Int(0),
+            ]),
+        )
+    }
+
+    /// The pool grant the native key record `id` holds after the records step.
+    fn native_pool_grant(store: &Store, id: &str) -> Option<Vec<String>> {
+        let key = busbar_contract::records::VirtualKey {
+            id: id.to_owned(),
+            ..Default::default()
+        };
+        let address =
+            busbar_kernel::persistence::import_target::records::identity::migration_key(&key)
+                .unwrap()
+                .remove(0)
+                .0;
+        let (_, bytes) = all(store, NamespaceId(address.namespace))
+            .into_iter()
+            .find(|(key, _)| *key == address.key)
+            .unwrap_or_else(|| panic!("the key {id} is a native record"));
+        let record: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        record["record"]["allowed_pools"].as_array().map(|names| {
+            names
+                .iter()
+                .map(|name| name.as_str().unwrap().to_owned())
+                .collect()
+        })
+    }
+
+    /// A 1.5.5 deployment with a pool named like a key the plane reads itself in its block
+    /// (`discovery`), a stored key and role bindings granting it.
+    const RENAMED_POOL_1_5_5: &str = "\
+listen: 127.0.0.1:0
+auth:
+  chain: [keys, sso]
+  role_bindings:
+    sso:
+      dev: { allowed_pools: [discovery] }
+      lead: { allowed_pools: [fast, discovery] }
+      qa: { allowed_pools: [discovery_pool] }
+pools:
+  discovery: { members: [gpt] }
+  fast: { members: [gpt] }
+store: {module: memory}
+";
+
+    /// The plane's settled answer for that block (as the llm plane's migrate answers it): the 1.5.5
+    /// pool `discovery` is renamed `discovery_pool`, every word kept, and `discovery` is now the
+    /// plane's own setting.
+    fn renaming_answer() -> busbar_migrate::Settled {
+        busbar_migrate::Settled {
+            index: 1,
+            path: vec!["pools".to_owned()],
+            settings: Some(busbar_contract::secure::SecureString::from(
+                r#"{"format": 5, "fast": {"members": ["gpt"]}, "discovery_pool": {"members": ["gpt"]}, "discovery": {"profiles": {}}}"#,
+            )),
+            core_cfg: Vec::new(),
+            allowed_lifts: Default::default(),
+            known_secrets: Vec::new(),
+            placement: busbar_migrate::BagPlacement::Block,
+        }
+    }
+
+    /// The `allowed_pools` the written config.yaml binds `role` of `sso` to.
+    fn binding_grant(doc: &busbar_contract::yaml::Value, role: &str) -> Vec<String> {
+        use busbar_contract::yaml::ValueExt;
+        ["auth", "role_bindings", "sso", role, "allowed_pools"]
+            .iter()
+            .try_fold(doc, |value, key| value.get(*key))
+            .and_then(ValueExt::as_sequence)
+            .unwrap_or_else(|| panic!("sso.{role} states allowed_pools"))
+            .iter()
+            .map(|name| name.as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    /// MIG-RENAME-GRANTS (SECURITY, upgrade): the plane renames a 1.5.5 pool named like one of its
+    /// own block keys (`discovery` → `discovery_pool`). A stored key and a role binding that granted
+    /// the 1.5.5 pool reach exactly the renamed pool after the converting boot, and nothing else: a
+    /// grant naming `discovery_pool`, which named no 1.5.5 pool and so reached nothing, still
+    /// reaches nothing (the renamed pool is not handed to it).
+    #[test]
+    fn a_key_and_a_binding_granting_a_renamed_pool_reach_exactly_the_renamed_pool() {
+        let rt = runtime();
+        let store = store(&rt);
+        put(
+            &store,
+            IMPORT_NS,
+            &with_summary(vec![
+                granting_key_row("vk_disc", r#"["discovery"]"#),
+                granting_key_row("vk_both", r#"["fast","discovery"]"#),
+                granting_key_row("vk_new", r#"["discovery_pool"]"#),
+            ]),
+        );
+        let scratch = Scratch::new("records-renamed-pool");
+        let config = scratch.config(RENAMED_POOL_1_5_5);
+        let plan = super::step1(&config, false, false, &super::accept)
+            .unwrap()
+            .expect("planned");
+        migrate_records::convert_and_write(
+            &store,
+            &keyed(),
+            &plan,
+            &[renaming_answer()],
+            &|_: &str, _: Option<&str>| Ok(()),
+            &config,
+            false,
+        )
+        .expect("the converting boot writes");
+        assert_eq!(
+            native_pool_grant(&store, "vk_disc"),
+            Some(vec!["discovery_pool".to_owned()]),
+            "the key that granted the 1.5.5 pool reaches it under its new name"
+        );
+        assert_eq!(
+            native_pool_grant(&store, "vk_both"),
+            Some(vec!["fast".to_owned(), "discovery_pool".to_owned()]),
+            "every other grant is kept as written"
+        );
+        assert_eq!(
+            native_pool_grant(&store, "vk_new"),
+            Some(Vec::new()),
+            "a grant that named no 1.5.5 pool is never handed the renamed pool"
+        );
+        let written = std::fs::read_to_string(&config).unwrap();
+        let doc: busbar_contract::yaml::Value = busbar_contract::yaml::from_str(&written).unwrap();
+        assert_eq!(binding_grant(&doc, "dev"), ["discovery_pool"], "{written}");
+        assert_eq!(
+            binding_grant(&doc, "lead"),
+            ["fast", "discovery_pool"],
+            "{written}"
+        );
+        assert!(binding_grant(&doc, "qa").is_empty(), "{written}");
+    }
+
     /// 5S, 5d and 5C (§A6 "Attempts", red (n)(9)'s store half): step 5 over the opened store records
     /// the attempt before writing, names it beside config.yaml before the rename, and consumes it
     /// with MIGRATION_COMPLETED once config.yaml is stamped; IMPORT is empty afterwards.
