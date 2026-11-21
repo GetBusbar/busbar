@@ -12,8 +12,7 @@
 //! ## What "integrity" means on this plane, and what each test holds
 //!
 //! An operator approves a TOOL by the digest of what the upstream serves for it: sha256 over the
-//! tool's name, description and canonical input schema (`tools.<server>.tools_allow.<tool>
-//! .schema_hash`). The upstream is not trusted to keep serving that. An upstream that re-serves an
+//! tool's name, description and canonical input schema (`trust.tools.<server>.items.<tool>`). The upstream is not trusted to keep serving that. An upstream that re-serves an
 //! approved tool NAME under a changed description or schema is the RUG-PULL: the text a model reads
 //! to decide what the tool does has changed after the operator looked at it. The defence is that
 //! the call path re-verifies the upstream's live tool list before dispatch (`verify_ttl`) and
@@ -353,18 +352,25 @@ auth:
   admin_auth:
     - admin-tokens
   signing_key: {{ file: {key} }}
-{section}  probe:
-    url: "{upstream}"
-    verify_ttl: "0s"
-    pin:
-      mechanism: cert_spki
-      key: "{pin}"
-    tls:
-      ca_cert_pem: {ca_pem}
-    tools_allow:
-      {TOOL}:
-        schema_hash: "{approved_digest}"
-        description: "{TOOL_DESCRIPTION}"
+{section}  servers:
+    probe:
+      url: "{upstream}"
+      tls:
+        trust: {ca_pem}
+        pin_spki: ["{pin}"]
+      core_upstream: true
+      allow_private: true
+      verify_ttl: "0s"
+      pin:
+        mechanism: cert_spki
+      tools_allow:
+        {TOOL}:
+          description: "{TOOL_DESCRIPTION}"
+trust:
+  tools:
+    probe:
+      items:
+        {TOOL}: "{approved_digest}"
 "#,
             key = key_file.display(),
             section = include_str!("fixtures/tool_plane_section.yaml")
