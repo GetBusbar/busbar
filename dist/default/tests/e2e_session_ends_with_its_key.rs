@@ -26,7 +26,8 @@ use std::time::{Duration, Instant};
 
 use busbar_contract::json::{json, JsonValueTrait as _};
 use e2e_support::{
-    bearer, post_json, streams_section, Deployment, Key, Node, CHAT, WAIT, WS_TRANSPORT_IMAGE,
+    bearer, post_json, realtime, realtime_section, Deployment, Key, Node, CHAT, WAIT,
+    WS_TRANSPORT_IMAGE,
 };
 use futures::{SinkExt, StreamExt};
 use tokio::io::AsyncWriteExt;
@@ -179,21 +180,23 @@ fn runtime() -> tokio::runtime::Runtime {
 /// The streaming plane over the Realtime provider at `rt` and the llm plane's pool `e2e` over the
 /// chat provider at `chat`, on a listener that can carry an upgrade.
 fn boot(tag: &str, rt: u16, chat: u16) -> Node {
-    Deployment::new(tag)
-        .provider("rt", "openai", &format!("ws://127.0.0.1:{rt}"))
+    // The session's model is the streaming plane's own member (`realtime_section`): a plane's
+    // sessions walk only the models its own section names, so `test-model` is declared there, on
+    // the provider `rt`, and not among the llm plane's pool models.
+    realtime(Deployment::new(tag), &format!("ws://127.0.0.1:{rt}"))
         // A credential is never presented over plaintext: the loopback chat provider takes none.
         .keyless_provider("mock", "openai", &format!("http://127.0.0.1:{chat}"))
         .staged_image("transport", WS_TRANSPORT_IMAGE)
         // The llm plane dials its plaintext loopback provider only under its own audited
         // acceptance.
         .section(
-            "pools:\n  models:\n    chat-model:\n      provider: mock\n    test-model:\n      \
-             provider: rt\n  e2e:\n    members:\n      - { model: chat-model }\n  \
+            "pools:\n  models:\n    chat-model:\n      provider: mock\n  e2e:\n    members:\n      \
+             - { model: chat-model }\n  \
              insecure_transport: { accept: plaintext, reason: \"loopback test upstream\" }\n",
         )
         // The fake Realtime provider is plaintext `ws://` on loopback: only the streaming plane's
         // own audited acceptance admits that dial (configuration.md, "The plaintext rule").
-        .section(&streams_section(
+        .section(&realtime_section(
             "  insecure_transport: { accept: plaintext, reason: \"loopback test provider\" }\n",
         ))
         .boot()

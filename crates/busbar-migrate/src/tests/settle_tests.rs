@@ -798,3 +798,89 @@ fn a_provider_bindings_literal_credential_is_refused() {
     assert!(text.contains("is not a secret reference"), "{text}");
     assert!(!text.contains("BEGIN"), "{text}");
 }
+
+// MIG-RENAME-GRANTS: the role bindings follow a pool a plane's answer renamed, and only a certain one.
+
+const POOLS: &str = "\
+auth:
+  chain: [keys, sso]
+  role_bindings:
+    sso:
+      dev: { allowed_pools: [webhooks, fast] }
+      qa: { allowed_pools: [webhooks_pool_2, '*'] }
+pools:
+  webhooks: { members: [gpt] }
+  webhooks_pool: { members: [gpt] }
+  fast: { members: [gpt] }
+store: {module: m}
+";
+
+fn pools_answer(bag: &str) -> Settled {
+    Settled {
+        index: 1,
+        path: vec!["pools".to_owned()],
+        settings: Some(busbar_contract::secure::SecureString::from(bag)),
+        core_cfg: Vec::new(),
+        placement: crate::settle::BagPlacement::Block,
+        allowed_lifts: Default::default(),
+        known_secrets: Vec::new(),
+    }
+}
+
+fn grant(applied: &Applied, role: &str) -> Vec<String> {
+    let doc = tree(applied);
+    ["auth", "role_bindings", "sso", role, "allowed_pools"]
+        .iter()
+        .try_fold(&doc, |value, key| value.get(*key))
+        .and_then(ValueExt::as_sequence)
+        .expect("a grant")
+        .iter()
+        .map(|name| name.as_str().expect("a name").to_owned())
+        .collect()
+}
+
+/// The plane writes `webhooks` back as `webhooks_pool_2` (`webhooks_pool` is taken), word for word:
+/// a binding granting `webhooks` grants `webhooks_pool_2`, and one already naming `webhooks_pool_2`
+/// (no 1.5.5 pool) loses that name, never gaining the renamed pool.
+#[test]
+fn a_binding_follows_a_renamed_pool_exactly() {
+    let applied = apply(
+        POOLS,
+        &[pools_answer(
+            r#"{"format": 5, "webhooks_pool": {"members": ["gpt"]}, "fast": {"members": ["gpt"]}, "webhooks_pool_2": {"members": ["gpt"]}, "webhooks": {"openai_responses": false}}"#,
+        )],
+        false,
+    )
+    .unwrap();
+    assert_eq!(
+        applied.renamed(),
+        [("webhooks".to_owned(), "webhooks_pool_2".to_owned())]
+    );
+    assert_eq!(grant(&applied, "dev"), ["webhooks_pool_2", "fast"]);
+    assert_eq!(grant(&applied, "qa"), ["*"]);
+    assert!(
+        applied
+            .report()
+            .iter()
+            .any(|line| line.contains("sso.\"dev\"") && line.contains("webhooks_pool_2")),
+        "{:?}",
+        applied.report()
+    );
+}
+
+/// A pool the answer no longer holds, beside a new group whose words differ, is no certain rename:
+/// nothing is renamed and every binding is kept as written (its old name reaches nothing).
+#[test]
+fn an_uncertain_rename_rewrites_no_binding() {
+    let applied = apply(
+        POOLS,
+        &[pools_answer(
+            r#"{"format": 5, "webhooks_pool": {"members": ["gpt"]}, "fast": {"members": ["gpt"]}, "webhooks_pool_2": {"members": ["other"]}}"#,
+        )],
+        false,
+    )
+    .unwrap();
+    assert!(applied.renamed().is_empty(), "{:?}", applied.renamed());
+    assert_eq!(grant(&applied, "dev"), ["webhooks", "fast"]);
+    assert_eq!(grant(&applied, "qa"), ["webhooks_pool_2", "*"]);
+}
