@@ -35,6 +35,20 @@ async fn isolated_native_case(case: String) -> bool {
     false
 }
 
+/// The deployment's admin credential. 1.6 refuses a deployment with no operator row and no
+/// `auth.admin_auth` (BUSBAR-3115), so each fixture binds the linked first-party operator as process
+/// start binds it, and names it with settings over a fixture token in `directory`.
+fn operator_credential(directory: &std::path::Path) -> (&'static str, serde_json::Value) {
+    let operator = plugins::bind_operator();
+    let token = directory.join("operator-token");
+    std::fs::write(&token, "admintok").expect("write the configured operator token");
+    let definition = serde_json::json!({
+        "module": operator,
+        "settings": { "sha256": plugins::operator_sha256_of(&token) },
+    });
+    (operator, definition)
+}
+
 struct ObservedBackend {
     actual: Arc<dyn PersistenceBackend>,
     record_writes: std::sync::atomic::AtomicUsize,
@@ -111,13 +125,15 @@ async fn exchange_provisions_user_leaf_from_child_default_and_key_is_usable() {
     let signing = directory.join("signing-key");
     std::fs::write(&signing, hex::encode([9u8; 32]))
         .expect("write the actual configured signing key");
+    let (operator, operator_def) = operator_credential(&directory);
     let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
         "providers": {},
         "identity-providers": {
-            "corp": { "module": oidc_module, "settings": common::credentials::settings("api://auth-self-groups") }
+            "corp": { "module": oidc_module, "settings": common::credentials::settings("api://auth-self-groups") },
+            (operator): operator_def
         },
         "auth": {
-            "chain": ["corp"], "signing_key": { "file": signing },
+            "chain": ["corp"], "admin_auth": [operator], "signing_key": { "file": signing },
             "key_ttl": "1h",
             "role_bindings": { "corp": { "eng": { "group": "team" } } }
         },
@@ -303,13 +319,15 @@ async fn existing_self_leaf_refuses_a_changed_team_before_issue_or_refresh() {
         let signing = directory.join("signing-key");
         std::fs::write(&signing, hex::encode([9u8; 32]))
             .expect("write the actual configured signing key");
+        let (operator, operator_def) = operator_credential(&directory);
         let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
             "providers": {},
             "identity-providers": {
-                "corp": { "module": oidc_module, "settings": common::credentials::settings("api://auth-self-groups") }
+                "corp": { "module": oidc_module, "settings": common::credentials::settings("api://auth-self-groups") },
+                (operator): operator_def
             },
             "auth": {
-                "chain": ["corp"], "signing_key": { "file": signing },
+                "chain": ["corp"], "admin_auth": [operator], "signing_key": { "file": signing },
                 "key_ttl": "1h",
                 "role_bindings": { "corp": { "eng": { "group": "team-b" } } }
             },
@@ -459,13 +477,15 @@ async fn existing_self_leaf_with_matching_team_reuses_the_snapshot_without_persi
     let signing = directory.join("signing-key");
     std::fs::write(&signing, hex::encode([9u8; 32]))
         .expect("write the actual configured signing key");
+    let (operator, operator_def) = operator_credential(&directory);
     let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
         "providers": {},
         "identity-providers": {
-            "corp": { "module": oidc_module, "settings": common::credentials::settings("api://auth-self-groups") }
+            "corp": { "module": oidc_module, "settings": common::credentials::settings("api://auth-self-groups") },
+            (operator): operator_def
         },
         "auth": {
-            "chain": ["corp"], "signing_key": { "file": signing },
+            "chain": ["corp"], "admin_auth": [operator], "signing_key": { "file": signing },
             "key_ttl": "1h",
             "role_bindings": { "corp": { "eng": { "group": "team-a" } } }
         },
@@ -603,14 +623,16 @@ async fn proof_self_mint_disabled_refuses_self_serve() {
         let signing = directory.join("signing-key");
         std::fs::write(&signing, hex::encode([9u8; 32]))
             .expect("write the actual configured signing key");
+        let (operator, operator_def) = operator_credential(&directory);
         let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
             "providers": {},
             "outbound": { "block_private_addresses": false },
             "identity-providers": {
-                "corp": { "module": oidc_module, "settings": common::credentials::settings("api://auth-self-groups") }
+                "corp": { "module": oidc_module, "settings": common::credentials::settings("api://auth-self-groups") },
+                (operator): operator_def
             },
             "auth": {
-                "chain": ["corp"], "signing_key": { "file": signing },
+                "chain": ["corp"], "admin_auth": [operator], "signing_key": { "file": signing },
                 "key_ttl": "1h", "policy": { "self_mint": self_mint },
                 "role_bindings": { "corp": { "eng": { "group": "team" } } }
             },
@@ -643,7 +665,7 @@ async fn proof_self_mint_disabled_refuses_self_serve() {
             core: anchor,
             rules,
         } = fresh
-            .initialize_principal_format(&config, &plugin_config)
+            .initialize_unmarked(&config, &plugin_config)
             .await
             .expect("the actual Store bootstraps its config authority");
         let observed = observed.expect("the primitive observer was installed");
@@ -842,14 +864,16 @@ async fn self_mint_mode_policy_gates_exchange_login_and_refresh_before_mutation(
             let signing = directory.join("signing-key");
             std::fs::write(&signing, hex::encode([9u8; 32]))
                 .expect("write the actual configured signing key");
+            let (operator, operator_def) = operator_credential(&directory);
             let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
                 "providers": {},
             "outbound": { "block_private_addresses": false },
                 "identity-providers": {
-                    "corp": { "module": oidc_module, "settings": common::credentials::settings("api://auth-self-groups") }
+                    "corp": { "module": oidc_module, "settings": common::credentials::settings("api://auth-self-groups") },
+                    (operator): operator_def
                 },
                 "auth": {
-                    "chain": ["corp"], "signing_key": { "file": signing },
+                    "chain": ["corp"], "admin_auth": [operator], "signing_key": { "file": signing },
                     "key_ttl": "1h", "policy": policy,
                     "role_bindings": { "corp": { "eng": { "group": "team" } } }
                 },
@@ -882,7 +906,7 @@ async fn self_mint_mode_policy_gates_exchange_login_and_refresh_before_mutation(
                 core: anchor,
                 rules,
             } = fresh
-                .initialize_principal_format(&config, &plugin_config)
+                .initialize_unmarked(&config, &plugin_config)
                 .await
                 .expect("the actual Store bootstraps its config authority");
             let observed = observed.expect("the primitive observer was installed");
