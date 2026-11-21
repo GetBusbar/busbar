@@ -178,3 +178,18 @@ pub(crate) async fn build_app_reading(
     .await?;
     Ok((app, rotate, limits, reader))
 }
+
+/// The rules a fixture builds an App over a Store it already admitted (`core_over`), as the boot
+/// builds over its own: the root's bootstrap owners of `cfg` (its images and its opened secret
+/// plan) behind `policy`. Candidate secrets open through those owners, never through a reader
+/// that has none. The Store this opens to read them is dropped; the owners stay in the rules.
+pub(crate) async fn owned_rules(
+    cfg: &busbar_kernel::config::RootCfg,
+    plugins: &busbar_kernel::config::PluginsCfg,
+    policy: Arc<dyn busbar_kernel::appbuild::RootRules>,
+) -> Arc<dyn busbar_kernel::appbuild::RootRules> {
+    crate::root::min3_boot::fixture::open(cfg, plugins, policy)
+        .await
+        .expect("the actual bootstrap owners open for the candidate")
+        .rules
+}
