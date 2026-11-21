@@ -1125,7 +1125,16 @@ pub(crate) async fn build_with_admin_auth(
                 .into(),
         ));
     };
-    auth.admin_auth = admin_auth;
+    auth.admin_auth.clone_from(&admin_auth);
+    // The overlay's root section carries the chain (the one the handler then stores): the disk
+    // candidate applies that root over the file, so a chain an earlier PUT stored never wins
+    // over this one.
+    loaded
+        .overlay_doc
+        .get_or_insert_with(Default::default)
+        .root
+        .get_or_insert_with(Default::default)
+        .admin_auth = Some(admin_auth);
     let mut cfg = loaded.disk_candidate().map_err(AdminError::Validation)?;
     let base_hook_names = loaded.resource_ownership.hook_names().clone();
     let base_group_names = loaded.resource_ownership.group_names().clone();
