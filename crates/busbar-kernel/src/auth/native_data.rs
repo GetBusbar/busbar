@@ -888,6 +888,14 @@ pub(crate) fn governed_key(
         .ok_or(DataRefused::Scope);
     }
     let identity = prepared.identity();
+    // A verified identity whose roles earn no key holds no grant (owner rule 42): 403
+    // `insufficient_scope`, as a core-issued token's unbound scope is above. The anonymous
+    // principal presented nothing to verify, so it is still the one 401.
+    let no_grant = if prepared.is_anonymous() {
+        DataRefused::Policy
+    } else {
+        DataRefused::Scope
+    };
     // The provider of the anonymous principal is the member that named it: `anonymous`, so its
     // binding is `role_bindings.anonymous`.
     let (_, gov) = super::resolve_identity_from_bindings(
@@ -899,8 +907,8 @@ pub(crate) fn governed_key(
             signed_authority: None,
         },
     )
-    .map_err(|_| DataRefused::Policy)?;
-    let resolved = gov.key.ok_or(DataRefused::Policy)?;
+    .map_err(|_| no_grant)?;
+    let resolved = gov.key.ok_or(no_grant)?;
     // Deleted or past its stored expiry: the identity earns no key, so the caller is not verified
     // (the one 401). Disabled: a verified caller whose key the operator switched off (403).
     if resolved.deleted_at.is_some() || resolved.expires_at.is_some_and(|until| now >= until) {
