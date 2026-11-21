@@ -704,7 +704,7 @@ fn body_piece(reply: &Reply) -> (Piece, Vec<u8>) {
             end: false,
             status: reply.status,
             status_code: reply.code.as_ref().map(|c| c.code),
-            status_namespace: reply.code.as_ref().map(|c| c.namespace.to_string()),
+            status_namespace: reply.code.as_ref().map(|c| c.namespace.to_string().into()),
             retry_after_secs: reply.retry_after,
             fault: reply.fault,
             reason: None,
