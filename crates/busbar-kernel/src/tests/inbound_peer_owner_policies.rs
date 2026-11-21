@@ -212,7 +212,7 @@ fn peer_answers_return_flow_alone_and_never_name_a_request_unit_or_strips() {
     let unit = UnitRef { id: 17, mac: 19 };
     let request = inbound_answer(Some(Fixed::Admitted(1)), unit, false, &strips);
     assert_eq!(request.unit, unit);
-    assert_eq!(request.strips, strips);
+    assert_eq!(*request.strips, strips);
     assert_eq!(request.flow, FLOW_CONTINUE);
 }
 
