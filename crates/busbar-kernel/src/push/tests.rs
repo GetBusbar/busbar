@@ -51,6 +51,7 @@ pub(super) fn caller<'a>(plugin: &'a str, name: &'a str, instance: u64) -> Calle
         deadline: std::time::Instant::now(),
         stack: CallStack::default(),
         out_of_process: false,
+        mono_ns: 0,
         limits: InstanceLimits::default(),
     }
 }
@@ -100,7 +101,15 @@ impl Script {
     }
 }
 
-impl PlaneFetch for Script {
+impl Script {
+    /// This double as the [`PlaneFetch`] the sink rides.
+    fn plane_fetch(self: Arc<Self>) -> PlaneFetch {
+        PlaneFetch::new(move |who, request| {
+            let me = Arc::clone(&self);
+            Box::pin(async move { me.fetch(who, request).await })
+        })
+    }
+
     fn fetch<'a>(
         &'a self,
         who: &'a Caller<'_>,
@@ -129,7 +138,7 @@ impl PlaneFetch for Script {
 
 /// The real connector sink over `fetch`.
 fn sink(fetch: &Arc<Script>) -> ConnectorPushSink {
-    ConnectorPushSink::new(Arc::clone(fetch) as Arc<dyn PlaneFetch>)
+    ConnectorPushSink::new(Arc::new(Arc::clone(fetch).plane_fetch()))
 }
 
 async fn queue(stop_at: u32) -> StorePushQueue {
@@ -262,7 +271,15 @@ async fn an_oversized_or_empty_push_is_refused() {
 /// The callback end forgets the row while its attempt is in flight, then fails the attempt.
 struct ForgetDuringDelivery(Arc<StorePushQueue>);
 
-impl PlaneFetch for ForgetDuringDelivery {
+impl ForgetDuringDelivery {
+    /// This double as the [`PlaneFetch`] the sink rides.
+    fn plane_fetch(self: Arc<Self>) -> PlaneFetch {
+        PlaneFetch::new(move |who, request| {
+            let me = Arc::clone(&self);
+            Box::pin(async move { me.fetch(who, request).await })
+        })
+    }
+
     fn fetch<'a>(
         &'a self,
         who: &'a Caller<'_>,
@@ -282,7 +299,9 @@ async fn failed_delivery_does_not_resurrect_a_forgotten_push() {
     q.enqueue(&who, 600, &push("https://callback.test/removed"))
         .await
         .unwrap();
-    let forgetting = ConnectorPushSink::new(Arc::new(ForgetDuringDelivery(Arc::clone(&q))));
+    let forgetting = ConnectorPushSink::new(Arc::new(
+        Arc::new(ForgetDuringDelivery(Arc::clone(&q))).plane_fetch(),
+    ));
     let round = q.deliver_due(&who, &forgetting).await.unwrap();
     assert_eq!(round.retried, 0, "the removed row was not rescheduled");
     assert_eq!(q.queued(&who).await.unwrap(), 0);
