@@ -185,6 +185,7 @@ pub(crate) fn plan_for_validate(
     let Some(text) = read_config(config)? else {
         return Ok(Vec::new());
     };
+    let _ = VALIDATE_REFERENCED.set(interpolated_names(&text));
     let env = |name: &str| std::env::var_os(name);
     let lenient = |text: &str| {
         busbar_kernel::config::interpolate_env_with(
@@ -222,6 +223,36 @@ pub(crate) fn plan_for_validate(
     Ok(lines)
 }
 
+/// The `${NAME}` interpolations config.yaml writes, as `--validate` read them before planning.
+static VALIDATE_REFERENCED: OnceLock<Vec<String>> = OnceLock::new();
+
+/// The environment as `--validate` reads it: a variable config.yaml interpolates (`${NAME}`) and that
+/// is unset reads as its own name (`EnvSubst::Lenient`), so validation never fails on a value only the
+/// runtime holds; every other variable (the launch selectors, proxies) reads exactly as boot reads it.
+fn lenient_env(name: &str) -> Option<String> {
+    match std::env::var(name) {
+        Ok(value) => Some(value),
+        Err(_)
+            if VALIDATE_REFERENCED
+                .get()
+                .is_some_and(|names| names.iter().any(|n| n == name)) =>
+        {
+            Some(name.to_owned())
+        }
+        Err(_) => None,
+    }
+}
+
+/// The names `text` interpolates as `${NAME}` (a default after `:` is not part of the name).
+fn interpolated_names(text: &str) -> Vec<String> {
+    text.split("${")
+        .skip(1)
+        .filter_map(|rest| rest.split('}').next())
+        .map(|inner| inner.split(':').next().unwrap_or(inner).trim().to_owned())
+        .filter(|name| !name.is_empty())
+        .collect()
+}
+
 /// [`plan_text`] with the read's interpolation and whether boot's listener probe runs.
 fn plan_text_as(
     config: &Path,
@@ -237,7 +268,12 @@ fn plan_text_as(
         Stamp::Current => Ok(None),
         Stamp::Older(_) => {
             busbar_contract::upgrade::mark_unstamped();
-            let facts = facts()?;
+            let mut facts = facts()?;
+            if !probe {
+                // `--validate` reads `${VAR}` leniently (docs/operations.md "Validating configuration"):
+                // an unset variable stands as its own name, as the kernel's lenient read does.
+                facts.env = lenient_env;
+            }
             let listeners = RefCell::new(Vec::new());
             let check = |text: &str, catalog: Option<&str>| -> Result<(), String> {
                 *listeners.borrow_mut() = parse(text)?;

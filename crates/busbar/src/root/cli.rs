@@ -377,34 +377,17 @@ fn ordinary_cli_flags_of(argv: &Argv) -> Option<i32> {
                 false,
                 "read",
             );
-            let document = match crate::root::migrate::held(path) {
-                Some(held) => Ok(String::from(&*held)),
-                None => std::fs::read_to_string(path),
-            };
-            if let Ok(raw) = document {
-                match config::interpolate_env(&raw) {
-                    Ok(interpolated) => {
-                        match crate::root::boot::start_grammar().and_then(|grammar| {
-                            config::deploy_from_yaml_str(&interpolated, grammar)
-                                .map_err(|e| e.to_string())
-                        }) {
-                            Ok(deploy) => {
-                                if let Some(sec) = deploy.security {
-                                    entries.extend(sec.blocked_metadata_hosts);
-                                }
-                            }
-                            Err(_) => {
-                                eprintln!(
-                                    "warning: {}",
-                                    diagnostics::CLI_METADATA_BLOCKLIST_CONFIG_UNREADABLE.coded(
-                                        format_args!(
-                                    "config at {config_path} did not parse; printing the built-in \
-                                     metadata denylist only (security.blocked_metadata_hosts \
-                                     skipped). Run busbar normally to see the parse error"
-                                )
-                                    )
-                                );
-                            }
+            if path.exists() {
+                // Read as `--list-plugins` reads it: the held plan in place of the file, typed under
+                // the grammar process start judged (the planes' sections among it).
+                match inventory_read(
+                    path,
+                    argv.providers.as_deref().map(std::path::Path::new),
+                    config::EnvSubst::Strict,
+                ) {
+                    Ok(loaded) => {
+                        if let Some(sec) = loaded.deploy.security {
+                            entries.extend(sec.blocked_metadata_hosts);
                         }
                     }
                     Err(_) => {
@@ -412,9 +395,9 @@ fn ordinary_cli_flags_of(argv: &Argv) -> Option<i32> {
                             "warning: {}",
                             diagnostics::CLI_METADATA_BLOCKLIST_CONFIG_UNREADABLE.coded(
                                 format_args!(
-                                    "config at {config_path} failed to interpolate; printing the \
-                                 built-in metadata denylist only (security.blocked_metadata_hosts \
-                                 skipped). Run busbar normally to see the interpolation error"
+                                    "config at {config_path} did not parse; printing the built-in \
+                                     metadata denylist only (security.blocked_metadata_hosts \
+                                     skipped). Run busbar normally to see the parse error"
                                 )
                             )
                         );
@@ -571,6 +554,10 @@ pub(crate) async fn validate_judged(
     }
 
     let destination_guard = |c: &config::RootCfg| {
+        // The composition root's offline rules boot's build runs (public_url among them), so
+        // `--validate` refuses what boot refuses.
+        crate::root::off_path::door_steps::offline_root_rules(c)
+            .map_err(|errors| errors.join("\n  - "))?;
         crate::root::connector::guard_for(&c.destinations())?;
         crate::root::connector::trust_store_of(&c.outbound_tls)
             .map(|_| ())
@@ -821,33 +808,7 @@ fn list_plugins_config(
     // process start judged for this same file; when start refused (an invalid archive, a conflict) it is
     // typed under the linked images' words alone, and the refusal is printed as an inventory line
     // ([`list_plugins_command`] prints the start refusal).
-    let loaded = busbar_kernel::appbuild::read_config_documents(
-        config_path,
-        providers,
-        false,
-        config::EnvSubst::Lenient,
-        &InventoryRead,
-        busbar_kernel::appbuild::DocumentPatchLoad {
-            patch: None,
-            providers_patch: None,
-            admission: None,
-        },
-    )
-    .and_then(|raw| {
-        // The boot reads under the image prepare's grammar (its native plane sections such as
-        // `pools`, secret words and items); the inventory reads the deployment under the same one.
-        let grammar = match crate::root::boot::images::start_images_grammar() {
-            Some(grammar) => grammar.clone(),
-            None => match crate::root::boot::start_grammar() {
-                Ok(grammar) => grammar.clone(),
-                Err(refusal) => {
-                    println!("grammar: {refusal}");
-                    crate::root::boot::linked_grammar()
-                }
-            },
-        };
-        raw.typed(&grammar)
-    });
+    let loaded = inventory_read(config_path, providers, config::EnvSubst::Lenient);
     match loaded {
         Ok(l) => {
             let store = l.deploy.store.as_ref().map(|g| g.module.clone());
@@ -869,6 +830,44 @@ fn list_plugins_config(
                     .to_string()
             }),
     }
+}
+
+/// config.yaml (and its catalog) as the inventory commands read it: the document boot's upgrade plans
+/// in memory in place of an unstamped file ([`InventoryRead`]), typed under the grammar process start
+/// judged for this same file; when start refused (an invalid archive, a conflict) it is typed under the
+/// linked images' words alone, and the refusal is printed as an inventory line.
+fn inventory_read(
+    config_path: &std::path::Path,
+    providers: Option<&std::path::Path>,
+    env_mode: config::EnvSubst,
+) -> Result<busbar_kernel::LoadedConfig, String> {
+    busbar_kernel::appbuild::read_config_documents(
+        config_path,
+        providers,
+        false,
+        env_mode,
+        &InventoryRead,
+        busbar_kernel::appbuild::DocumentPatchLoad {
+            patch: None,
+            providers_patch: None,
+            admission: None,
+        },
+    )
+    .and_then(|raw| {
+        // The boot reads under the image prepare's grammar (its native plane sections such as
+        // `pools`, secret words and items); the inventory reads the deployment under the same one.
+        let grammar = match crate::root::boot::images::start_images_grammar() {
+            Some(grammar) => grammar.clone(),
+            None => match crate::root::boot::start_grammar() {
+                Ok(grammar) => grammar.clone(),
+                Err(refusal) => {
+                    println!("grammar: {refusal}");
+                    crate::root::boot::linked_grammar()
+                }
+            },
+        };
+        raw.typed(&grammar)
+    })
 }
 
 fn list_plugins_command() -> i32 {
