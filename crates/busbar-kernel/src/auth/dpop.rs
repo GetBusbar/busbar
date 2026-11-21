@@ -192,10 +192,31 @@ pub(crate) async fn judge_method<'h>(
         };
     }
 
+    // The carriers the deployment's data chain reads (its members' D_CRED_HEADER), as declared:
+    // the chain this head goes on to (BA-F-9) is never handed a bound token on any of them.
+    let data_chain_bound = app.native_data.as_deref().is_some_and(|chain| {
+        chain
+            .carriers()
+            .any(|name| named_carrier_bound(headers, name))
+    });
+    if data_chain_bound {
+        return refused(Refusal::BoundBearer, surface, no_authorization_server);
+    }
     match bearer_constraint(headers, app.auth.carriers()) {
         SenderConstraint::Refused(reason) => refused(reason, surface, no_authorization_server),
         unconstrained => unconstrained,
     }
+}
+
+/// [`carrier_bound`] for a carrier named as a plugin declares it, looked up in place.
+fn named_carrier_bound(headers: &HeaderMap, name: &str) -> bool {
+    if name.eq_ignore_ascii_case(AUTHORIZATION.as_str()) {
+        return carrier_bound(headers, &AUTHORIZATION);
+    }
+    headers
+        .get_all(name)
+        .iter()
+        .any(|value| value.to_str().is_ok_and(is_dpop_bound))
 }
 
 /// A bound token on any occurrence of any configured carrier, or of `Authorization` as a bearer,
