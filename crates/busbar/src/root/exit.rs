@@ -9,6 +9,7 @@
 //! call out of this crate.
 
 use std::future::Future;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -32,11 +33,12 @@ pub fn arm(store: &CoreStore) {
     }
 }
 
+/// Set by the first hand-over of the armed first start: it runs once per process.
+static HANDED_OVER: AtomicBool = AtomicBool::new(false);
+
 /// Exit with `code`, handing an unpublished first start over first.
 pub fn exit(code: i32) -> ! {
-    if let Some(first_start) = FIRST_START.get() {
-        hand_over(first_start);
-    }
+    hand_over_armed();
     std::process::exit(code);
 }
 
@@ -45,8 +47,25 @@ pub fn exit(code: i32) -> ! {
 /// is handed over exactly as [`exit`] hands it over, and the new image takes over at once instead
 /// of waiting out the stall window.
 pub(crate) fn hand_over_before_exec() {
+    hand_over_armed();
+}
+
+/// A one-shot command that returns out of `run` (a `--principal-transition` action that does not
+/// serve) hands the armed first start over here, while its Store is still open. Once `run`
+/// returns, the Store, its native instance and the control runtime are gone, and the retire that
+/// [`exit`] would drive at the end of `main` cannot reach the backend: the writer row stays
+/// admitted and the next start of the dataset waits out the stall window.
+pub(crate) fn hand_over_before_return() {
+    hand_over_armed();
+}
+
+/// Hand the armed first start over, once: a later exit finds it already handed over and does not
+/// drive the retire again against a Store that may be closed by then.
+fn hand_over_armed() {
     if let Some(first_start) = FIRST_START.get() {
-        hand_over(first_start);
+        if !HANDED_OVER.swap(true, Ordering::SeqCst) {
+            hand_over(first_start);
+        }
     }
 }
 

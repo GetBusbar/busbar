@@ -57,13 +57,13 @@ fn secrets_block_rejects_builtin_resolver_names() {
         let errs = busbar_kernel::config_validate::validate(&cfg).unwrap_err();
         let refusal = errs
             .iter()
-            .find(|e| e.starts_with(&format!("secrets.{reserved}: ")))
+            .find(|e| e.starts_with(&format!("BUSBAR-3121: secrets.{reserved}: ")))
             .unwrap_or_else(|| panic!("reserved '{reserved}' not refused: {errs:?}"));
         assert!(
             refusal.starts_with(&format!(
-                "secrets.{reserved}: the built-in '{reserved}' secret module takes no \
+                "BUSBAR-3121: secrets.{reserved}: the '{reserved}' secret module takes no \
                  module-level config; its settings ("
-            )) && refusal.ends_with(
+            )) && refusal.contains(
                 ") belong on each individual secret reference, not in the top-level `secrets:` \
                  block"
             ),
@@ -200,6 +200,29 @@ fn one_validator_refuses_in_one_order() {
     cfg.providers.get_mut("acme").unwrap().api_key =
         crate::distribution::config_validation_application::source_fill(var);
     assert!(check(&cfg, &busbar_kernel::config_validate::no_root_rules, false).is_ok());
+    // `--validate` opens the linked secret instances before it resolves the built-in references
+    // (`cli::validate_judged`); the axis resolves through them while this lives.
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .expect("the resolution runtime builds");
+    let process = crate::root::boot::images::process().expect("the process plugin resources");
+    let images = crate::root::boot::images::prepare(
+        &process,
+        &busbar_kernel::config::grammar::PhaseOneIn::of(&plugins),
+    )
+    .map_err(|refusal| refusal.0)
+    .expect("the configured images prepare as `--validate` prepares them");
+    let guard = crate::root::connector::dest_judge(&cfg).guard().clone();
+    let _opened = runtime
+        .block_on(crate::root::min3_boot::ValidateOpened::open(
+            &process,
+            images.images,
+            &cfg,
+            guard,
+        ))
+        .expect("the linked secret instances open offline");
     match check(&cfg, &busbar_kernel::config_validate::no_root_rules, true) {
         Err(busbar_kernel::config_validate::Refusal::Unresolved(e)) => {
             assert!(e.contains(var), "the unresolved reference is named: {e}")
