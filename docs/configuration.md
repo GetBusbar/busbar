@@ -1018,8 +1018,8 @@ with a pool's own value differently, by TYPE:
 - The `cheapest` strategy derives each member's cost scalar from `pools.rate_card`
   (members carry no cost fields).
 - All decision gates (the pool's own and every all-pools attach) fire **concurrently** per request
-  and reconcile deterministically: any `reject` wins (the lowest-`priority` gate's status/message
-  surfaces), `restrict`s intersect (an empty intersection applies that gate's `on_empty`,
+  and reconcile deterministically: any `reject` wins (the lowest-`priority` gate's status surfaces, and its message when
+  the gate sets `expose_message: true`), `restrict`s intersect (an empty intersection applies that gate's `on_empty`,
   fail-closed by default), and with multiple `order`s the last in the chain wins. A restriction
   persists across every failover hop.
 
@@ -1040,6 +1040,7 @@ with a pool's own value differently, by TYPE:
 | `user` | `no` \| `ro` | `no` | Caller-identity grant: governance key id/name (never the secret) + the body's end-user field. |
 | `priority` | integer | `0` | Chain ordering key: orders the rewrite transform chain and tie-breaks the reconcile. |
 | `signals` | list<string> | `[]` | Typed signals this hook requests from the signal catalog (names are the catalog's; an unknown name fails parse). Omission grants no additional signal. Declaring a signal here is what makes the engine compute and project it. |
+| `expose_message` | bool | `false` | Whether this gate's `reject` message reaches the caller. Off, a refusal is stated in Busbar's words only (`the request was refused by policy`, at the gate's status). On, the message is sanitized, capped at 300 characters and appended to that text (`the request was refused by policy: <message>`); a message naming a plugin error code is dropped. |
 
 The per-member `tier` and `tags` fields documented in [Members and weights](#members-and-weights)
 feed the ordering strategies and gate candidates. The deciding policy and the answering member
