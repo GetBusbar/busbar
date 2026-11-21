@@ -2574,7 +2574,7 @@
     "slug": "plugin-call-refused-abi-rule",
     "title": "A plugin call was refused by an ABI rule",
     "severity": "actionable",
-    "summary": "A plugin asked for `dest.judge` under the operator-infrastructure egress class, which the ABI does not allow (content-named hosts are judged in the default or open-web class). The call is refused; the first refusal in the process is logged and audited.",
+    "summary": "A plugin asked for `dest.judge` under the operator-infrastructure egress class, which the ABI does not allow (content-named hosts are judged in the default or open-web class), or under an egress class outside the defined set (refused before any lookup, with no address returned). The call is refused; the first refusal in the process is logged and audited.",
     "action": "Upgrade the plugin to a release built against busbar 1.6.0, or report the plugin to its author.",
     "since": "1.6.0",
     "retired": false
