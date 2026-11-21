@@ -449,8 +449,13 @@ pub(crate) async fn enforce<K: Calls + ?Sized, M: Members, S: UpSend>(
             }
             if let Some(bytes) = answer.rewrite.take() {
                 let bytes = busbar_contract::secure::SecureVec::from(bytes);
+                // `chain` recorded the answering call last; the plane's answer decides what that
+                // record says, never the hook's request alone (DES-a2a-rq C2).
                 match task.rewrite(&bytes, effects) {
                     Ok(answer) => {
+                        if let Some(row) = ran.last_mut() {
+                            row.head = busbar_kernel_audit::record::HookHead::Modify;
+                        }
                         // Before the money, the request's walk is already resolved and the
                         // key's grant of it judged: a rewrite cannot restate the FORWARD onto
                         // another walk. (With the unit open the task checks the same against
@@ -469,10 +474,22 @@ pub(crate) async fn enforce<K: Calls + ?Sized, M: Members, S: UpSend>(
                         stage.projection.rewritten(bytes, &answer);
                         answers.push(answer);
                     }
+                    // IF 8.6: the rewrite does not fit this request and the plane kept the
+                    // original. That is the rewriting hook's failure, so its `on_error` decides
+                    // (issue #460, DES-a2a-rq C1): `reject` refuses the request, so content the
+                    // hook was granted to change never goes on unchanged; any other keeps the
+                    // original.
                     Err(SessionError::Port(PortError::Refused {
                         code: busbar_plugin_abi::fail::refused::R_INVALID,
                         ..
-                    })) => {}
+                    })) => {
+                        if let Some(row) = ran.last_mut() {
+                            row.failed = true;
+                        }
+                        if rewrite.on_error == crate::config::PolicyOnError::Reject {
+                            return Err(unavailable());
+                        }
+                    }
                     Err(error) => return Err(error),
                 }
             }

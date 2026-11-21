@@ -130,6 +130,9 @@ pub struct ParentMoney {
     money: Arc<UnitMoney>,
     grant: Arc<AdmitGrant>,
     account: Arc<FeeAccount>,
+    /// The captured unit is not the admission's fee owner but a live unit sharing it (a native
+    /// nest's child): its own children ride the same original admission.
+    descendant: bool,
 }
 
 impl ParentMoney {
@@ -799,6 +802,38 @@ impl PlaneMoney {
             money: open.money.clone(),
             grant: grant.clone(),
             account: open.fee.account.clone(),
+            descendant: false,
+        })
+    }
+
+    /// The admission a native nest's child of `unit` opens under: `unit`'s own when it is a live
+    /// original (as [`Self::parent_money`]), or, when `unit` is itself a live unit sharing an
+    /// original's admission (an accrued child), that very admission: its governor grant (and so
+    /// its concurrency hold), fee account and rate era. A descendant never takes a second request
+    /// admission or fee. A unit of another book is not found here; a finished, ledgered,
+    /// abandoned, unadmitted or foreign-keyed one is refused.
+    pub fn lineage_money(
+        &self,
+        unit: UnitKey,
+        expected_key: &VirtualKey,
+    ) -> Result<ParentMoney, ReasonCode> {
+        let all = self.shard(unit);
+        let open = all.get(&unit).ok_or(ReasonCode::Unpriced)?;
+        if open.finished
+            || open.ledgered
+            || open.abandoned
+            || open.money.key.as_ref() != expected_key
+        {
+            return Err(ReasonCode::Unpriced);
+        }
+        let grant = open.grant.as_ref().ok_or(ReasonCode::Unpriced)?;
+        Ok(ParentMoney {
+            parent: unit,
+            identity: open.identity.clone(),
+            money: open.money.clone(),
+            grant: grant.clone(),
+            account: open.fee.account.clone(),
+            descendant: !open.fee.owner,
         })
     }
 
@@ -1001,11 +1036,14 @@ impl PlaneMoney {
         }
         let checkpoint_audit = self.post.checkpoint_facts(child);
         let make_child = |open: &Open| -> Result<Open, ReasonCode> {
+            // An original parent must still own its fee; a descendant's parent must still be
+            // the very non-owning unit captured, sharing the original's fee account.
             if !Arc::ptr_eq(&open.identity, &parent.identity)
                 || open.finished
                 || open.ledgered
                 || open.abandoned
-                || !open.fee.owner
+                || open.fee.owner == parent.descendant
+                || !Arc::ptr_eq(&open.fee.account, &parent.account)
                 || !open
                     .grant
                     .as_ref()
