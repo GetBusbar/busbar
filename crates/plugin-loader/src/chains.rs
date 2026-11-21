@@ -1349,11 +1349,10 @@ impl Registry {
             return Ok(());
         };
         let unmarked = strip_marker(out.config, s.name)?;
-        let config_json = SecureVec::from(
-            self.binder
-                .unbind_refs(id, unmarked.as_deref().unwrap_or(out.config))
-                .map_err(|e| bind_error(s.name, e))?,
-        );
+        let config_json = self
+            .binder
+            .unbind_refs(id, unmarked.as_deref().unwrap_or(out.config))
+            .map_err(|e| bind_error(s.name, e))?;
         let settled = json::parse_value(config_json.as_slice())
             .map_err(|_| plan_error(format!("{}: open CONFIG is not valid JSON", s.name)))?;
         let leaked = |at: &str| {
@@ -1382,13 +1381,13 @@ impl Registry {
             match self.binder.unbind_refs(id, value) {
                 Ok(value_json) => {
                     let section = head.section;
-                    let held = match json::parse_value(&value_json) {
+                    let held = match json::parse_value(value_json.as_slice()) {
                         Ok(value) => {
                             let mut at = String::new();
                             resolved_secret_at(&value, &mut at, None, &[], scrub)
                         }
                         Err(_) => scrub
-                            .holds(&String::from_utf8_lossy(&value_json))
+                            .holds(&String::from_utf8_lossy(value_json.as_slice()))
                             .then(String::new),
                     }
                     .or_else(|| {
@@ -1402,7 +1401,7 @@ impl Registry {
                     core_cfg.push(CoreCfg {
                         section,
                         name: String::from_utf8_lossy(name).into(),
-                        value_json: SecureVec::from(value_json),
+                        value_json,
                     });
                 }
                 Err(e) => {
