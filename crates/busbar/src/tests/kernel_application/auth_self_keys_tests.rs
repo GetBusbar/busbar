@@ -35,20 +35,6 @@ async fn isolated_native_case(case: String) -> bool {
     false
 }
 
-/// The deployment's admin credential. 1.6 refuses a deployment with no operator row and no
-/// `auth.admin_auth` (BUSBAR-3115), so each fixture binds the linked first-party operator as process
-/// start binds it, and names it with settings over a fixture token in `directory`.
-fn operator_credential(directory: &std::path::Path) -> (&'static str, serde_json::Value) {
-    let operator = plugins::bind_operator_with_plugins(&plugins::trusted_config(directory));
-    let token = directory.join("operator-token");
-    std::fs::write(&token, "admintok").expect("write the configured operator token");
-    let definition = serde_json::json!({
-        "module": operator,
-        "settings": { "sha256": plugins::operator_sha256_of(&token) },
-    });
-    (operator, definition)
-}
-
 struct ObservedBackend {
     actual: Arc<dyn PersistenceBackend>,
     record_writes: std::sync::atomic::AtomicUsize,
@@ -122,15 +108,20 @@ async fn exchange_provisions_user_leaf_from_child_default_and_key_is_usable() {
         .expect("the freshly built actual OIDC product is required");
     let oidc_module = crate::root::test_plugins::native_image(&oidc_path).name;
     common::credentials::install_auth_plugin(&directory, &oidc_module, true);
+    // The admin credential every deployment states (BUSBAR-3115): the first-party operator one.
+    let operator = crate::root::test_plugins::bind_operator_with_plugins(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
+    let operator_secret = directory.join("operator-token");
+    std::fs::write(&operator_secret, "admintok").expect("write the configured operator secret");
     let signing = directory.join("signing-key");
     std::fs::write(&signing, hex::encode([9u8; 32]))
         .expect("write the actual configured signing key");
-    let (operator, operator_def) = operator_credential(&directory);
     let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
         "providers": {},
         "identity-providers": {
             "corp": { "module": oidc_module, "settings": common::credentials::settings("api://auth-self-groups") },
-            (operator): operator_def
+            (operator): { "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_secret) } }
         },
         "auth": {
             "chain": ["corp"], "admin_auth": [operator], "signing_key": { "file": signing },
@@ -312,15 +303,20 @@ async fn existing_self_leaf_refuses_a_changed_team_before_issue_or_refresh() {
             .expect("the freshly built actual OIDC product is required");
         let oidc_module = crate::root::test_plugins::native_image(&oidc_path).name;
         common::credentials::install_auth_plugin(&directory, &oidc_module, true);
+        // The admin credential every deployment states (BUSBAR-3115): the first-party operator one.
+        let operator = crate::root::test_plugins::bind_operator_with_plugins(
+            &crate::root::test_plugins::trusted_config(&directory),
+        );
+        let operator_secret = directory.join("operator-token");
+        std::fs::write(&operator_secret, "admintok").expect("write the configured operator secret");
         let signing = directory.join("signing-key");
         std::fs::write(&signing, hex::encode([9u8; 32]))
             .expect("write the actual configured signing key");
-        let (operator, operator_def) = operator_credential(&directory);
         let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
             "providers": {},
             "identity-providers": {
                 "corp": { "module": oidc_module, "settings": common::credentials::settings("api://auth-self-groups") },
-                (operator): operator_def
+            (operator): { "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_secret) } }
             },
             "auth": {
                 "chain": ["corp"], "admin_auth": [operator], "signing_key": { "file": signing },
@@ -466,15 +462,20 @@ async fn existing_self_leaf_with_matching_team_reuses_the_snapshot_without_persi
         .expect("the freshly built actual OIDC product is required");
     let oidc_module = crate::root::test_plugins::native_image(&oidc_path).name;
     common::credentials::install_auth_plugin(&directory, &oidc_module, true);
+    // The admin credential every deployment states (BUSBAR-3115): the first-party operator one.
+    let operator = crate::root::test_plugins::bind_operator_with_plugins(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
+    let operator_secret = directory.join("operator-token");
+    std::fs::write(&operator_secret, "admintok").expect("write the configured operator secret");
     let signing = directory.join("signing-key");
     std::fs::write(&signing, hex::encode([9u8; 32]))
         .expect("write the actual configured signing key");
-    let (operator, operator_def) = operator_credential(&directory);
     let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
         "providers": {},
         "identity-providers": {
             "corp": { "module": oidc_module, "settings": common::credentials::settings("api://auth-self-groups") },
-            (operator): operator_def
+            (operator): { "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_secret) } }
         },
         "auth": {
             "chain": ["corp"], "admin_auth": [operator], "signing_key": { "file": signing },
@@ -608,16 +609,21 @@ async fn proof_self_mint_disabled_refuses_self_serve() {
             .expect("the freshly built actual OIDC product is required");
         let oidc_module = crate::root::test_plugins::native_image(&oidc_path).name;
         common::credentials::install_auth_plugin(&directory, &oidc_module, true);
+        // The admin credential every deployment states (BUSBAR-3115): the first-party operator one.
+        let operator = crate::root::test_plugins::bind_operator_with_plugins(
+            &crate::root::test_plugins::trusted_config(&directory),
+        );
+        let operator_secret = directory.join("operator-token");
+        std::fs::write(&operator_secret, "admintok").expect("write the configured operator secret");
         let signing = directory.join("signing-key");
         std::fs::write(&signing, hex::encode([9u8; 32]))
             .expect("write the actual configured signing key");
-        let (operator, operator_def) = operator_credential(&directory);
         let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
             "providers": {},
             "outbound": { "block_private_addresses": false },
             "identity-providers": {
                 "corp": { "module": oidc_module, "settings": common::credentials::settings("api://auth-self-groups") },
-                (operator): operator_def
+            (operator): { "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_secret) } }
             },
             "auth": {
                 "chain": ["corp"], "admin_auth": [operator], "signing_key": { "file": signing },
@@ -851,16 +857,22 @@ async fn self_mint_mode_policy_gates_exchange_login_and_refresh_before_mutation(
                 .expect("the freshly built actual OIDC product is required");
             let oidc_module = crate::root::test_plugins::native_image(&oidc_path).name;
             common::credentials::install_auth_plugin(&directory, &oidc_module, true);
+            // The admin credential every deployment states (BUSBAR-3115): the first-party operator one.
+            let operator = crate::root::test_plugins::bind_operator_with_plugins(
+                &crate::root::test_plugins::trusted_config(&directory),
+            );
+            let operator_secret = directory.join("operator-token");
+            std::fs::write(&operator_secret, "admintok")
+                .expect("write the configured operator secret");
             let signing = directory.join("signing-key");
             std::fs::write(&signing, hex::encode([9u8; 32]))
                 .expect("write the actual configured signing key");
-            let (operator, operator_def) = operator_credential(&directory);
             let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
                 "providers": {},
             "outbound": { "block_private_addresses": false },
                 "identity-providers": {
                     "corp": { "module": oidc_module, "settings": common::credentials::settings("api://auth-self-groups") },
-                    (operator): operator_def
+            (operator): { "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_secret) } }
                 },
                 "auth": {
                     "chain": ["corp"], "admin_auth": [operator], "signing_key": { "file": signing },
