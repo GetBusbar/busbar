@@ -449,7 +449,19 @@ async fn idempotent(
         framed.extend_from_slice(component);
     }
     let fingerprint = busbar_contract::digest::sha256(&framed);
-    let now = busbar_kernel::store::now();
+    // The replay window is the store's clock, shared by every node (DES-345 §1), never this node's.
+    let now = match durable::store_now(&store).await {
+        Ok(now) => now,
+        Err(why) => {
+            tracing::warn!(error = ?why, "idempotency claim failed; nothing was done");
+            return refusal(
+                503,
+                "unavailable",
+                "service_unavailable",
+                "the Store could not record this Idempotency-Key; nothing was done",
+            );
+        }
+    };
     let claim_key = (principal, format!("op:{key}"));
     // Replay is not a new mutation: its original precondition can be stale precisely because
     // the retained mutation succeeded. Keep replay and exclusion in the one held-claim engine.
@@ -538,7 +550,11 @@ async fn settle(
     claim: &Claim,
     settled: &Settled,
 ) {
-    if let Err(why) = durable::settle(store, claim, busbar_kernel::store::now(), settled).await {
+    let outcome = match durable::store_now(store).await {
+        Ok(now) => durable::settle(store, claim, now, settled).await,
+        Err(why) => Err(format!("{why:?}")),
+    };
+    if let Err(why) = outcome {
         tracing::warn!(error = %why, "the Store did not confirm an Idempotency-Key's outcome; its held exclusion continues to prevent retries");
     }
 }
@@ -762,7 +778,18 @@ pub(crate) async fn get_operation(
             "operations are kept in the Store, which is unavailable",
         );
     };
-    let now = busbar_kernel::store::now();
+    let now = match durable::store_now(&store).await {
+        Ok(now) => now,
+        Err(why) => {
+            tracing::warn!(error = ?why, "operation lookup failed");
+            return refusal(
+                503,
+                "unavailable",
+                "service_unavailable",
+                "the Store could not read this operation",
+            );
+        }
+    };
     let looked = match durable::lookup(&store, &(actor.clone(), format!("op:{key}")), now).await {
         Ok(Some(looked)) => looked,
         Ok(None) => return missing(),

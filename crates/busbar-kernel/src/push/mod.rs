@@ -35,7 +35,7 @@ use tokio::sync::Notify;
 use busbar_contract::Secret;
 
 use crate::persistence::facade::CoreStore;
-use crate::persistence::scoped::{Expected, Mutation, Predicate, Request, ScopedStore};
+use crate::persistence::scoped::{self, Expected, Mutation, Predicate, Request, ScopedStore};
 use crate::plugin_records::store::{denied, expiry, label, live, operation, InDoubt};
 use crate::plugin_records::RecordsDenied;
 use crate::retry::{PortError, Retry, RetryPolicy, RetrySite};
@@ -110,8 +110,12 @@ fn is_transient(err: &PortError) -> bool {
 /// The push queue over CoreStore. One per process, shared (`Arc`) by the plane adapter and the delivery workers.
 pub struct StorePushQueue {
     store: Arc<CoreStore>,
-    /// UNIX milliseconds.
+    /// UNIX milliseconds: the local retry schedule (`next_at`), a hint each node keeps for itself.
     clock: fn() -> u64,
+    /// Whether a push's ttl is stamped and judged on the store's clock (production) or on `clock` (a rig
+    /// whose every node shares it). The ttl is shared by every node that may deliver the row, so it is never
+    /// judged on a node's wall clock (DES-345 §1).
+    store_timed: bool,
     policy: Arc<dyn RetryPolicy>,
     in_doubt: InDoubt,
     /// Resolves the `PUSH_TRUST` handle a plane names ([`trust::pinned`]); `None` = no plane can name one, and a
@@ -125,10 +129,14 @@ pub struct StorePushQueue {
 impl StorePushQueue {
     #[must_use]
     pub fn new(store: Arc<CoreStore>, policy: Arc<dyn RetryPolicy>) -> Self {
-        Self::with_clock(store, policy, crate::store::now_ms)
+        Self {
+            store_timed: true,
+            ..Self::with_clock(store, policy, crate::store::now_ms)
+        }
     }
 
-    /// `clock` answers UNIX milliseconds.
+    /// `clock` answers UNIX milliseconds and times both the retry schedule and the ttl: for a rig whose every node
+    /// shares it. Production uses [`Self::new`], whose ttl is the store's clock.
     #[must_use]
     pub fn with_clock(
         store: Arc<CoreStore>,
@@ -139,6 +147,7 @@ impl StorePushQueue {
             in_doubt: InDoubt::new(Arc::clone(&store)),
             store,
             clock,
+            store_timed: false,
             policy,
             binder: None,
             wakers: Mutex::new(HashMap::new()),
@@ -174,16 +183,22 @@ impl StorePushQueue {
     /// How long until `who`'s queue next needs a round: the earliest row's retry time or expiry, from one clock
     /// reading (zero = now). `None`: nothing is queued, and only an enqueue ([`Self::waker`]) brings work.
     pub async fn next_due(&self, who: &Caller<'_>) -> Result<Option<Duration>, RecordsDenied> {
-        let earliest = self
-            .rows(who)
-            .await?
+        let rows = self.rows(who).await?;
+        if rows.is_empty() {
+            return Ok(None);
+        }
+        let now = (self.clock)();
+        let shared = self.ttl_now().await?;
+        // An expiry is on the shared clock: as a local instant, `now` plus the time left on it.
+        let earliest = rows
             .iter()
             .map(|row| match row.expires_at {
                 0 => row.next_at,
-                expires_at => row.next_at.min(expires_at.saturating_mul(1000)),
+                expires_at => row.next_at.min(
+                    now.saturating_add(expires_at.saturating_sub(shared).saturating_mul(1000)),
+                ),
             })
             .min();
-        let now = (self.clock)();
         Ok(earliest.map(|at| Duration::from_millis(at.saturating_sub(now))))
     }
 
@@ -344,6 +359,17 @@ fn names_trust(recs: &[u8]) -> bool {
 }
 
 impl StorePushQueue {
+    /// UNIX seconds on the clock a push's ttl is stamped and judged with: the store's, which every node that may
+    /// deliver the row shares, so a node running fast never drops a live push and one running slow never
+    /// delivers past its ttl.
+    async fn ttl_now(&self) -> Result<u64, RecordsDenied> {
+        if self.store_timed {
+            scoped::store_now(&self.store).await.map_err(denied)
+        } else {
+            Ok((self.clock)() / 1000)
+        }
+    }
+
     fn scoped(&self, who: &Caller<'_>) -> Result<ScopedStore, RecordsDenied> {
         ScopedStore::host_private(Arc::clone(&self.store), &label(who), [PUSHES.to_string()])
             .and_then(|records| self.in_doubt.bind(records))
@@ -383,7 +409,13 @@ impl StorePushQueue {
             .next_id()
             .map_err(|_| RecordsDenied::Unavailable)?
             .operation;
-        let value = envelope(expiry(now / 1000, ttl), now, 0, pinned.as_deref(), recs);
+        let value = envelope(
+            expiry(self.ttl_now().await?, ttl),
+            now,
+            0,
+            pinned.as_deref(),
+            recs,
+        );
         let first = records.put(PUSHES, &key, value).await;
         if self.in_doubt.decided(&records, first).await? {
             self.wake(who);
@@ -433,13 +465,14 @@ impl StorePushQueue {
         let records = self.scoped(who)?;
         self.in_doubt.settle_one().await;
         let now = (self.clock)();
+        let shared = self.ttl_now().await?;
         let mut round = Round::default();
         let mut handled = 0;
         for row in self.rows(who).await? {
             if handled == ROUND {
                 break;
             }
-            if !live(row.expires_at, now / 1000) {
+            if !live(row.expires_at, shared) {
                 handled += 1;
                 if self.remove(&records, &row).await? {
                     round.dropped.push(Dropped::Expired);
