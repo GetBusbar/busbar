@@ -44,7 +44,7 @@ mod listen;
 mod lock;
 mod migrate_1_6;
 mod moves;
-pub use moves::{Adopted, GroupPaths, KeysCarriers, LegacyPlane, Moves};
+pub use moves::{Adopted, GroupPaths, InstalledExporter, KeysCarriers, LegacyPlane, Moves};
 #[cfg(test)]
 mod ops;
 mod outbound_1_6;
@@ -61,6 +61,7 @@ pub use signed_routes::SignedRoute;
 mod steps;
 mod styles;
 mod templates;
+mod upstream_auth_1_5;
 mod version;
 pub use version::Grammar;
 
@@ -303,13 +304,13 @@ pub struct Inputs<'a> {
     pub env: OsEnv<'a>,
     /// v1.5.5's interpolation of config.yaml.
     pub interpolate: Interpolate<'a>,
-    /// `--ignore-overlay` (1.5.5's `--safe-mode`): a pending 1.5.5 overlay then refuses.
+    /// `--config-only` (1.5.5's `--safe-mode`): a pending 1.5.5 overlay then refuses.
     pub ignore_overlay: bool,
 }
 
 impl<'a> Inputs<'a> {
     /// `path`, `facts` and `check`, with an empty overlay environment, the text taken as already
-    /// resolved, and `--ignore-overlay` unset.
+    /// resolved, and `--config-only` unset.
     #[must_use]
     pub fn new(path: &'a Path, facts: &'a Facts, check: Check<'a>) -> Self {
         Self {
@@ -456,6 +457,22 @@ impl Plan {
     #[must_use]
     pub fn digest(&self) -> [u8; 32] {
         self.digest
+    }
+
+    /// The planned config.yaml with step 5's admin token digest applied (ADMIN-TOKEN-MIGRATE): each
+    /// operator definition's 1.5.5 `token:` resolved through [`Operator::digest`] and replaced by
+    /// `settings: {sha256}`, exactly as [`write_settled`] writes it. `None` when the plan carries no
+    /// such definition. For `busbar --validate`, which judges the document boot writes and writes
+    /// nothing; call it once the secret instances are open. The digest is never reported.
+    ///
+    /// # Errors
+    /// As step 5: CONFIG naming the definition, never a value, when the reference does not resolve;
+    /// VERIFY when the writer cannot keep the operator's text.
+    #[cold]
+    #[inline(never)]
+    pub fn planned_with_operator_digest(&self) -> Result<Option<String>, Refusal> {
+        let digested = admin_token::digest_operator_tokens(&self.planned, &self.facts)?;
+        Ok((digested != self.planned).then_some(digested))
     }
 
     /// The text the boot reads in place of the file at `path` (§3 step 2): the planned config.yaml

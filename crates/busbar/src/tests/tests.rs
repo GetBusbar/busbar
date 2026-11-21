@@ -426,7 +426,7 @@ async fn the_boot_path_keeps_its_journal_in_the_store_with_a_configured_director
         serde_json::json!({
             "providers": {},
             "store": { "module": store_module },
-            "auth": { "chain": [] },
+            "auth": crate::root::test_plugins::operator_auth(), "identity-providers": crate::root::test_plugins::operator_identity_providers(),
         }),
         &crate::root::boot::axis_test_grammar(),
     )
@@ -715,7 +715,7 @@ async fn one_seal_after_two_reloads() {
         serde_json::json!({
             "providers": {},
             "store": { "module": store_module },
-            "auth": { "chain": [] },
+            "auth": crate::root::test_plugins::operator_auth(), "identity-providers": crate::root::test_plugins::operator_identity_providers(),
         }),
         &crate::root::boot::axis_test_grammar(),
     )
