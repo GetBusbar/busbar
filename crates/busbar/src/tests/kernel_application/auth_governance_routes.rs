@@ -484,10 +484,13 @@ async fn ordinary_oidc_chain_keeps_grants_carriers_and_native_refusals() {
     let config = busbar_kernel::config::resolve(&deploy, &Default::default())
         .expect("the product deployment resolves");
     let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-    let crate::root::min3_boot::fixture::Admitted {
-        core: anchor,
-        rules,
-    } = crate::root::test_plugins::bootstrap_fresh_application_store(
+    let (
+        crate::root::min3_boot::fixture::Admitted {
+            core: anchor,
+            rules,
+        },
+        serving,
+    ) = crate::root::test_plugins::bootstrap_fresh_application_store_serving(
         &config,
         &plugin_config,
         &directory,
@@ -517,19 +520,10 @@ async fn ordinary_oidc_chain_keeps_grants_carriers_and_native_refusals() {
         rotate.await;
     }
     // A line session is judged by the deployment's data chain (BA-F-9): its OIDC instance opened
-    // as serving opens it (`ServingFixture::auth`), held as root installs `App::native_data`.
+    // as serving opens it (`ServingFixture::auth`) over the one Store open the app holds, held as
+    // root installs `App::native_data`.
     let auth_cfg = busbar_kernel::config::resolve(&deploy, &Default::default())
         .expect("the product deployment resolves");
-    let (_auth_store, serving) = crate::root::min3_boot::fixture::open(
-        &auth_cfg,
-        &crate::root::test_plugins::trusted_config(&directory),
-        Arc::new(crate::root::door_steps::Rules::default())
-            as Arc<dyn busbar_kernel::appbuild::RootRules>,
-    )
-    .await
-    .expect("the actual root admits the signed OIDC product")
-    .admit_serving()
-    .await;
     let mut app = app;
     let auth = serving
         .auth(&auth_cfg, &app)
@@ -624,10 +618,13 @@ async fn ordinary_oidc_chain_without_operator_ignores_persisted_keys() {
     let config = busbar_kernel::config::resolve(&deploy, &Default::default())
         .expect("the product deployment resolves");
     let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-    let crate::root::min3_boot::fixture::Admitted {
-        core: anchor,
-        rules,
-    } = crate::root::test_plugins::bootstrap_fresh_application_store(
+    let (
+        crate::root::min3_boot::fixture::Admitted {
+            core: anchor,
+            rules,
+        },
+        serving,
+    ) = crate::root::test_plugins::bootstrap_fresh_application_store_serving(
         &config,
         &plugin_config,
         &directory,
@@ -657,19 +654,10 @@ async fn ordinary_oidc_chain_without_operator_ignores_persisted_keys() {
         rotate.await;
     }
     // A line session is judged by the deployment's data chain (BA-F-9): its OIDC instance opened
-    // as serving opens it (`ServingFixture::auth`), held as root installs `App::native_data`.
+    // as serving opens it (`ServingFixture::auth`) over the one Store open the app holds, held as
+    // root installs `App::native_data`.
     let auth_cfg = busbar_kernel::config::resolve(&deploy, &Default::default())
         .expect("the product deployment resolves");
-    let (_auth_store, serving) = crate::root::min3_boot::fixture::open(
-        &auth_cfg,
-        &crate::root::test_plugins::trusted_config(&directory),
-        Arc::new(crate::root::door_steps::Rules::default())
-            as Arc<dyn busbar_kernel::appbuild::RootRules>,
-    )
-    .await
-    .expect("the actual root admits the signed OIDC product")
-    .admit_serving()
-    .await;
     let mut app = app;
     let auth = serving
         .auth(&auth_cfg, &app)
