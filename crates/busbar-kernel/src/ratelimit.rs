@@ -110,6 +110,25 @@ pub fn classify_admin_mutation(
         .unwrap_or_else(|| classify_mutation(rel))
 }
 
+/// Whether an admin request spends the principal's mutation budget at the admin gate: every
+/// mutation, and a GET a seated plane's admin route answers. That route may forward upstream under
+/// the operator's own egress (`OperatorUpstream`), which bills no customer, so an uncharged GET
+/// would let one operator token drive unlimited unbilled egress. A GET no plane answers is a
+/// router read and stays free. `path` is the absolute admin path.
+pub fn admin_request_spends_budget(
+    seats: &[crate::plane_driver::port::PortSeat],
+    method: &str,
+    path: &str,
+) -> bool {
+    if matches!(method, "POST" | "PUT" | "PATCH" | "DELETE") {
+        return true;
+    }
+    let rel = path
+        .strip_prefix(crate::admin::gate::ADMIN_PREFIX)
+        .unwrap_or(path);
+    method == "GET" && crate::plane_driver::port_admin::serves(seats, method, rel)
+}
+
 /// One (principal, class) budget in the current window: (admitted, denied).
 pub(crate) type Budget = (u32, u32);
 
