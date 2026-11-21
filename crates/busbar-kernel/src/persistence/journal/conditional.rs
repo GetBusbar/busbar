@@ -23,6 +23,8 @@ struct Prepared {
     next: Head,
     records_seal: [u8; 32],
     bytes: usize,
+    /// The retained audit head change the candidate commits with the original (audit_heads).
+    heads: Option<super::super::audit_heads::Advance>,
 }
 
 pub(super) struct Slot {
@@ -146,6 +148,16 @@ impl ConditionalAppend {
         let decoded = checked_record(self.owner.node, &original.body, proof.head)
             .map_err(RuntimeError::from)?;
         let next = advance(proof.head, &decoded).map_err(RuntimeError::from)?;
+        let current = self
+            .owner
+            .state
+            .lock()
+            .map_err(|_| RuntimeError::Corrupt)?
+            .heads
+            .clone();
+        let mut fold = super::super::audit_heads::Fold::new(self.owner.node, current.as_ref());
+        fold.record(&decoded).map_err(RuntimeError::from)?;
+        let heads = fold.finish(current.as_ref()).map_err(RuntimeError::from)?;
         let rows = compose(&original).map_err(|error| match error {
             scoped::Error::Unauthorized => RuntimeError::Authority,
             scoped::Error::Access(error) => RuntimeError::from(Error::Access(error)),
@@ -156,6 +168,7 @@ impl ConditionalAppend {
                 &proof,
                 &[std::slice::from_ref(original.as_ref())],
                 Some(rows),
+                heads.as_ref(),
             )
             .map_err(RuntimeError::from)?;
         let bytes = retained_bytes(&candidate, original.body.len())?;
@@ -171,6 +184,7 @@ impl ConditionalAppend {
             proof,
             next,
             bytes,
+            heads,
         });
         let mut state = self.owner.state.lock().map_err(|_| RuntimeError::Corrupt)?;
         self.slot(&state)?;
@@ -263,6 +277,9 @@ impl ConditionalAppend {
                 })),
             });
             state.reserved = prepared.next;
+            if let Some(heads) = &prepared.heads {
+                state.heads = Some(heads.applied());
+            }
         }
         state
             .conditional
