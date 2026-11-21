@@ -39,8 +39,6 @@ pub(crate) const REVOCATION_DURABLE_MARKER: &str = "REVOCATION APPLIED (cache re
 
 pub(crate) const ROTATION_DURABLE_MARKER: &str = "ROTATION APPLIED (new secret not returned)";
 
-/// Typed commit boundary for credential mutations. Store failures carry no claim of rejection;
-/// Applied identifies a completed durable write whose cache reconciliation failed.
 /// One `PATCH /keys/{id}`: each field `None` leaves the stored value, `Some` replaces it. `allowed_scopes`
 /// is the key's whole grant after the patch (`Some(None)` is never produced by the admin door: a
 /// patch states grants, it never widens a key to every scope).
@@ -53,6 +51,8 @@ pub struct KeyEdit {
     pub expires_at: Option<Option<u64>>,
 }
 
+/// Typed commit boundary for credential mutations. Store failures carry no claim of rejection;
+/// Applied identifies a completed durable write whose cache reconciliation failed.
 #[derive(Debug)]
 pub enum KeyMutationError {
     Store(RecordStoreError),
