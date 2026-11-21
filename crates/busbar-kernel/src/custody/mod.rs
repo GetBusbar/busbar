@@ -258,6 +258,13 @@ impl Default for CredPolicy {
     }
 }
 
+/// How often the rotation poll ([`Custody::rotate`]) re-reads every unleased value an instance holds: the
+/// interval BUSBAR-8028 states.
+pub const ROTATION_POLL: Duration = Duration::from_secs(30);
+
+/// The audit action of a rotation poll's outcome (BUSBAR-8028).
+pub const ROTATE_ACTION: &str = "plugin.credential.rotate";
+
 /// The per-instance key of the plugin-facing cache (round 7, I14): the runtime instance id and the binding
 /// handle. A new instance (reconfigure, reopen, an `open` that converted its data) starts with no entries.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -406,6 +413,11 @@ impl<H: CustodyHost> Custody<H> {
         for entry in handles.map.load().values() {
             *lock(&entry.cell) = Arc::new(tokio::sync::OnceCell::new());
         }
+    }
+
+    /// RED PROOF ONLY: the rotation poll the next commit implements.
+    pub async fn rotate(&self, timeout: Duration, report: &dyn crate::refresh::Report) {
+        let _ = (timeout, report);
     }
 
     #[cfg(feature = "conformance")]
