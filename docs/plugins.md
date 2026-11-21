@@ -582,7 +582,8 @@ get code executed, and a compromised or replayed plugin must not load.
    `allow_untrusted` says. Compiled-in plugins are built in the same build and
    are unaffected.
 3. **Anti-downgrade.** A validly-signed but OLD release is still a signed artifact an attacker can
-   replay. First-party plugins are automatically floored at the **highest version of that plugin
+   replay. Every trusted plugin, Busbar's own and those signed by a publisher configured in
+   `plugins.trust.publishers`, is automatically floored at the **highest version of that plugin
    this deployment has already seen and loaded** — a per-plugin-name high-water mark, raised only by
    a load busbar itself performed. It needs no configuration. A name busbar has never loaded carries
    no floor (a first install is not a downgrade), and the floor is per name, so it tracks each
@@ -591,7 +592,9 @@ get code executed, and a compromised or replayed plugin must not load.
    trusted signature over a version at or above the floor, that it meets it. No opt-in flag relaxes
    a floor.
 
-   To install an older first-party version **deliberately**, roll the plugin back explicitly (the
+   An `allow_untrusted` load proves no version, so it neither carries nor raises an automatic floor.
+
+   To install an older trusted version **deliberately**, roll the plugin back explicitly (the
    audited `plugins.rollback` admin action). The pin it persists replaces the automatic floor for
    that plugin name and no other, so rolling one plugin back never admits a stale copy of another.
 
