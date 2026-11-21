@@ -759,7 +759,8 @@ pub fn llm_with(
     gate: Option<&Scripted>,
     block: &str,
 ) -> Deployment {
-    let deployment = Deployment::new(tag).provider("mock", "openai", &upstream.url(""));
+    // A loopback plaintext upstream takes no credential: a keyed provider there is never dialled.
+    let deployment = Deployment::new(tag).keyless_provider("mock", "openai", &upstream.url(""));
     let models = "pools:\n  models:\n    test-model:\n      provider: mock\n";
     match gate {
         None => deployment.section(&format!(
