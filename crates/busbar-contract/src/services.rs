@@ -167,20 +167,6 @@ impl std::fmt::Debug for OutboundAuthorization<'_> {
     }
 }
 
-/// A `hook.call` request, as the host copied it out of the caller's `in` (validated:
-/// `check_hook_call_in` and the prompt view's own rules).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HookAsk {
-    /// `HOOK_GATE` | `HOOK_REWRITE`.
-    pub stage: u32,
-    /// Where a rewrite chain resumes; `0` for a gate.
-    pub from: u32,
-    /// The prompt's system text; `None` = none.
-    pub system: Option<String>,
-    /// The prompt's messages, `(role, text)`, in order.
-    pub messages: Vec<(String, String)>,
-}
-
 /// What `snapshot.read` answers, before the loader lays it out.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Snapshot {

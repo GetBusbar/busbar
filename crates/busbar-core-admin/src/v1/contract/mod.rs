@@ -90,6 +90,14 @@ pub enum AdminError {
         plugin_diag: Option<String>,
         condition: Option<String>,
     },
+    /// An error whose raiser names the declared condition it answers (ADMIN-API-1.6 section 1.2
+    /// `reason`): the wrapped error's code, status and message, with `cond`'s reason. Built with
+    /// [`AdminError::declared`], where the refusal is decided, so a condition survives the
+    /// transaction or service layer it is raised in.
+    Declared {
+        cond: taxonomy::Cond,
+        error: Box<AdminError>,
+    },
     /// The configuration candidate a write builds was refused, never by the edited instance's own
     /// open (that is `hook_no_ack`): `cause` is `instance_open_failed` (another instance did not
     /// open; `detail` names it) or `candidate_invalid` (the candidate failed its build or
@@ -113,6 +121,25 @@ impl AdminError {
             text,
             plugin_diag,
             condition,
+        }
+    }
+
+    /// This error, answering the declared condition `cond` (see [`AdminError::Declared`]). A
+    /// condition named again replaces the earlier one: the nearer decision is the finer one.
+    #[must_use]
+    pub fn declared(self, cond: taxonomy::Cond) -> Self {
+        let error = match self {
+            AdminError::Declared { error, .. } => error,
+            other => Box::new(other),
+        };
+        AdminError::Declared { cond, error }
+    }
+
+    /// The error under any declared condition: the variant its code, status and message are.
+    pub fn bare(&self) -> &AdminError {
+        match self {
+            AdminError::Declared { error, .. } => error.bare(),
+            other => other,
         }
     }
 
@@ -145,6 +172,7 @@ impl AdminError {
             AdminError::RetryLater { .. } => ApiError::Unavailable(String::new()).code(),
             AdminError::UnpricedClass { .. } => "unpriced_class",
             AdminError::PluginText { .. } => "invalid_request",
+            AdminError::Declared { error, .. } => error.code(),
             AdminError::CandidateRefused { .. } => "invalid_request",
         }
     }
@@ -164,6 +192,7 @@ impl AdminError {
             AdminError::RetryLater { .. } => ApiError::Unavailable(String::new()).http_status(),
             AdminError::UnpricedClass { .. } => 409,
             AdminError::PluginText { .. } => 400,
+            AdminError::Declared { error, .. } => error.http_status(),
             AdminError::CandidateRefused { .. } => 400,
         }
     }
@@ -217,6 +246,7 @@ impl AdminError {
                     "usage cannot be priced: the rate card in force names no price for `{lane}`"
                 ),
             },
+            AdminError::Declared { error, .. } => error.message(),
         }
     }
 }
@@ -247,7 +277,7 @@ impl From<busbar_kernel::config::transaction::TxnError> for AdminError {
 /// at revision N reads `api_revision >= N`, and an engine that reports no `api_revision` predates
 /// revision 1. Prose changes (descriptions, summaries, examples, titles) do not move it. The test
 /// `api_revision_moves_with_the_document_shape` pins it to a digest of the document's structure.
-pub const ADMIN_API_REVISION: u32 = 13;
+pub const ADMIN_API_REVISION: u32 = 14;
 
 /// `GET /api/v1/admin/info`: this node's identity (ADMIN-API-1.6-ONE-MODEL §10.1), the admin API
 /// revision it serves and the compiled-in build proof. Every admin credential reads it, so it names
