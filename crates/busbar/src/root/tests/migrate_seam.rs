@@ -77,7 +77,8 @@ fn the_recoverable_gate_answers_from_the_at_rest_key() {
     assert!(
         no_key.starts_with(
             "CONFIG: this 1.5.5 store holds `2` recoverable credentials (SigV4 secret keys) stored \
-             in the clear, and 1.6.0 stores them only sealed. Nothing was written."
+             in the clear, and 1.6.0 stores them only sealed, under a key derived from \
+             `auth.signing_key`. Nothing was written."
         ),
         "{no_key}"
     );
@@ -489,7 +490,10 @@ mod records_step {
 
     const PLAIN_SECRET: &str = "wJalrXUtnFEMIK7MDENGbPxRfiCYEXAMPLEKEY";
 
-    fn credential_row(id: &str) -> (Vec<u8>, Vec<u8>) {
+    /// One live SigV4 credential of `vk_1` in `slot` under access key id `public_id`. A key holds
+    /// at most one credential per kind and slot, and an access key id names one credential (the
+    /// native slot and access-key index rows each hold one), so two rows differ in both.
+    fn credential_row(id: &str, slot: i64, public_id: &str) -> (Vec<u8>, Vec<u8>) {
         let secret = format!("v1:plain:{PLAIN_SECRET}");
         (
             cells::key(table::CREDENTIAL, &[Cell::Text(id)]),
@@ -497,8 +501,8 @@ mod records_step {
                 Cell::Text(id),
                 Cell::Text("vk_1"),
                 Cell::Text("sigv4"),
-                Cell::Int(0),
-                Cell::Text("AKIAEXAMPLE"),
+                Cell::Int(slot),
+                Cell::Text(public_id),
                 Cell::Text(&secret),
                 Cell::Text("recoverable"),
                 Cell::Int(1_700_000_000),
@@ -600,8 +604,8 @@ mod records_step {
     fn fixture() -> Vec<(Vec<u8>, Vec<u8>)> {
         with_summary(vec![
             key_row("vk_1"),
-            credential_row("cr_1"),
-            credential_row("cr_2"),
+            credential_row("cr_1", 0, "AKIAEXAMPLE0"),
+            credential_row("cr_2", 1, "AKIAEXAMPLE1"),
             usage_row("vk_1", 1_767_225_600, "gpt"),
             usage_row("team", 1_767_225_600, "gpt"),
             metering_row("gpt"),
