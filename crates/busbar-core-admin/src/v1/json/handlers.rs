@@ -1687,10 +1687,11 @@ pub(crate) async fn get_audit(
     Query(q): Query<std::collections::HashMap<String, String>>,
 ) -> Response {
     use busbar_kernel::audit::auditlog::{AuditQuery, AUDIT_LOG};
+    use busbar_kernel::audit_ring::AuditPosition;
     let filter = cursor::filter_digest(
         &q,
         &[
-            "action", "resource", "order", "severity", "kind", "instance",
+            "action", "resource", "order", "severity", "kind", "instance", "chain",
         ],
     );
     let w = ok_or_respond!(boxed cursor::window(
@@ -1718,6 +1719,10 @@ pub(crate) async fn get_audit(
         Some("asc") => false,
         Some(_) => return invalid("order: expected asc|desc"),
     };
+    let chain = match q.get("chain").map(String::as_str) {
+        Some("") => return invalid("chain: expected a node id or `admin`"),
+        chain => chain,
+    };
     let wait = match q.get("wait") {
         None => 0,
         Some(v) => match v.parse::<u64>() {
@@ -1727,9 +1732,9 @@ pub(crate) async fn get_audit(
     };
     let after = match &w.after {
         None => None,
-        Some(key) => match key.parse::<u64>() {
-            Ok(seq) => Some(seq),
-            Err(_) => {
+        Some(key) => match AuditPosition::parse(key) {
+            Some(at) => Some(at),
+            None => {
                 return err_json_cond(
                     &AdminError::Validation("invalid pagination cursor".into()),
                     Cond::MalformedCursor,
@@ -1755,6 +1760,7 @@ pub(crate) async fn get_audit(
         severity,
         kind: q.get("kind").map(String::as_str),
         instance: q.get("instance").map(String::as_str),
+        chain,
     };
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(wait);
     let page = loop {
@@ -1763,12 +1769,8 @@ pub(crate) async fn get_audit(
         tokio::pin!(notified);
         notified.as_mut().enable();
         match AUDIT_LOG.list_after_store(&read).await {
-            Err(oldest) => {
-                return cursor::expired(cursor::encode(
-                    "audit",
-                    &filter,
-                    &cursor::numeric_key(oldest),
-                ))
+            Err(restart) => {
+                return cursor::expired(cursor::encode("audit", &filter, &restart.key()))
             }
             Ok(page) if !page.items.is_empty() || descending || wait == 0 => break page,
             Ok(page) => {
@@ -1783,23 +1785,20 @@ pub(crate) async fn get_audit(
         }
     };
     // A list ends with a null cursor. A feed always carries one: past the last row served, or, when
-    // nothing matched, past everything scanned, so the next read neither repeats nor misses a row.
+    // nothing matched, past everything scanned, so the next read never repeats a row.
     let next_cursor = if descending {
         page.truncated
-            .then(|| page.items.last())
+            .then_some(page.last_position.as_ref())
             .flatten()
-            .map(|e| cursor::encode("audit", &filter, &cursor::numeric_key(e.seq)))
+            .map(|at| cursor::encode("audit", &filter, &at.key()))
     } else {
-        let past = match page.items.last() {
-            Some(e) => e.seq,
-            None => page
-                .retained_to
-                .as_deref()
-                .and_then(|seq| seq.parse::<u64>().ok())
-                .or(after)
-                .unwrap_or(0),
-        };
-        Some(cursor::encode("audit", &filter, &cursor::numeric_key(past)))
+        let past = page
+            .last_position
+            .clone()
+            .or_else(|| page.scanned_to.clone())
+            .or_else(|| read.after.clone())
+            .unwrap_or_default();
+        Some(cursor::encode("audit", &filter, &past.key()))
     };
     let mut body = json!(page);
     body["next_cursor"] = json!(next_cursor);
@@ -3528,6 +3527,7 @@ pub(crate) async fn hook_status(
     };
     let desired_version = current.config_version;
     let as_of = busbar_kernel::store::now();
+    let metrics = hook_status_metrics(&busbar_kernel::export::hook_families(&current), &name);
     let body = json!({
             "name": name,
             "desired": {
@@ -3538,14 +3538,88 @@ pub(crate) async fn hook_status(
             "drift": serde_json::Value::Null,
             // Invariantly an array: no drift is KNOWN here, so the list is empty rather than absent.
             "drift_keys": [],
-            // `metrics` is INVARIANTLY an array — `[]` here (not `{}`) so a strict consumer decoding
-            // it as an array never has to special-case the no-status branch.
-            "metrics": [],
+            // `metrics` is INVARIANTLY an array: what the hook reported through its declared METRIC
+            // records (D_METRIC), as core's recorder holds them for this instance; `[]` when it
+            // declared or reported none.
+            "metrics": metrics,
             "as_of": as_of,
             "source": "live",
-            "note": "hook status is not read: the native hook bindings report no status",
+            "note": "the native hook echoes no running settings; metrics are core's record of what it reported",
     });
     ok_json(StatusCode::OK, &body)
+}
+
+/// The `metrics` of `GET /hooks/{name}/status`: every sample the hooks scope serves for the instance `name`, as
+/// `{name, type, value, labels}` (labels without core's `kind` and `instance`, which the path already states).
+fn hook_status_metrics(
+    families: &[busbar_contract::export_calls::Family],
+    name: &str,
+) -> Vec<serde_json::Value> {
+    families
+        .iter()
+        .flat_map(|family| family.samples.iter().map(move |sample| (family, sample)))
+        .filter(|(_, sample)| {
+            sample
+                .labels
+                .iter()
+                .any(|(key, value)| key == "instance" && value == name)
+        })
+        .map(|(family, sample)| {
+            let labels: serde_json::Map<String, serde_json::Value> = sample
+                .labels
+                .iter()
+                .filter(|(key, _)| key != "kind" && key != "instance")
+                .map(|(key, value)| (key.clone(), json!(value)))
+                .collect();
+            let value = sample
+                .value
+                .parse::<f64>()
+                .map_or_else(|_| json!(sample.value), |v| json!(v));
+            json!({
+                "name": sample.name,
+                "type": busbar_contract::export_calls::type_word(family.kind),
+                "value": value,
+                "labels": labels,
+            })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod hook_status_metrics_tests {
+    use busbar_contract::export_calls::codes::SCRAPE_KIND_COUNTER;
+    use busbar_contract::export_calls::{Family, Sample};
+
+    /// HOOK-NATIVE-STATUS (#456): the status of a hook carries exactly its own reported samples.
+    #[test]
+    fn a_hooks_status_metrics_are_its_own_reported_samples() {
+        let sample = |instance: &str, value: &str| Sample {
+            name: "ranked_total".into(),
+            labels: vec![
+                ("kind".into(), "hook".into()),
+                ("instance".into(), instance.into()),
+                ("tier".into(), "gold".into()),
+            ],
+            value: value.into(),
+        };
+        let families = [Family {
+            name: "ranked_total".into(),
+            help: None,
+            unit: None,
+            kind: SCRAPE_KIND_COUNTER,
+            samples: vec![sample("ranker", "2"), sample("other", "9")],
+        }];
+        assert_eq!(
+            super::hook_status_metrics(&families, "ranker"),
+            vec![serde_json::json!({
+                "name": "ranked_total",
+                "type": "counter",
+                "value": 2.0,
+                "labels": {"tier": "gold"},
+            })]
+        );
+        assert!(super::hook_status_metrics(&families, "absent").is_empty());
+    }
 }
 
 #[cfg(feature = "openapi-schema")]
@@ -4307,6 +4381,11 @@ pub(crate) fn openapi_doc() -> serde_json::Value {
                 (
                     "wait",
                     "Seconds (0..30) to hold an `order=asc` read open for the next row when none is ready",
+                    false,
+                ),
+                (
+                    "chain",
+                    "Read one chain only (a node id, or `admin` for the single chain from before per-node chains), in `seq` order. Without it the read is the fleet view: every node's chain merged by time",
                     false,
                 ),
             ],

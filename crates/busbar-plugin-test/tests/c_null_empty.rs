@@ -3,8 +3,9 @@
 
 //! C-NULL-EMPTY (ABI-MIN3-INTERFACE §14 round 17): `{ptr, 0}` is the empty value whatever `ptr` is. The safe
 //! arm, every empty view a Rust producer can build, is W1-A1's (merged). A raw `{NULL, 0}` or `{misaligned, 0}`
-//! has no safe producer (UNSAFE-MIN): the C fixture's arm (a) is W1-A13's, and the host-to-shim arm (b), with
-//! (c)'s raw values under Miri and its `from_raw_parts` negative control, is the shim boundary's.
+//! has no safe producer (UNSAFE-MIN): the C fixture's arm (a) runs here through the C admit path (the C fixture
+//! is the producer), and the host-to-shim arm (b), with (c)'s raw values under Miri and its `from_raw_parts`
+//! negative control, is the shim boundary's.
 //!
 //! WBS rule 10: each ignored arm waits for the task that lands the last piece it needs; that task writes the
 //! arm's body and un-ignores it in its own MR (red first, then green). Arms of tasks merged before W1-T1 run now.
@@ -24,10 +25,53 @@ fn every_empty_view_reads_empty() {
     assert!(Slice::new(&views[1..]).get().is_empty());
 }
 
+/// Arm (a), through the C admit path (GetBusbar/busbar#261): the C fixture, built from `busbar_plugin.h` alone and
+/// admitted as a dropped-in secret plugin by the loader's own `admit`, resolves `{"name":"null-empty"}` by calling
+/// the host's `crypto` three times with `{NULL, 0}` in every `bb_crypto_req` field its row allows empty (SHA256:
+/// key, data, aux, aad; HMAC_SHA256 and AEAD_SEAL: data, aux, aad, beside a 16-byte key). The host's `CryptoReq`
+/// reader reads each as the empty value: every call answers OK with the output of an empty input (a 32-byte
+/// digest, a 32-byte MAC, nonce(12) + tag(16) of an empty seal), never INVALID and never a read through NULL.
 #[test]
-#[ignore = "blocked: needs a C fixture sending {NULL,0} in CryptoReq fields; no C fixture and no unsafe allowed here (UNSAFE-MIN); owner W1-A13"]
+#[cfg(unix)]
 fn a_c_fixture_sends_null_zero_in_every_crypto_req_field() {
-    todo!("owner: W1-A13 (C-NULL-EMPTY)")
+    use std::time::{Duration, Instant};
+
+    use busbar_plugin_abi::host_side::caller::CallStack;
+    use busbar_plugin_loader::test_native::{admit_bytes, test_manifest};
+    use busbar_plugin_test::suites::harness::Harness;
+    use busbar_plugin_test::FakeNeeds;
+    use busbar_ports::CallCx;
+
+    let bytes = std::fs::read(crate::c_header::fixture_library()).expect("the fixture library");
+    let manifest = test_manifest(&bytes, &["secret-c"]).expect("the fixture's own stamp scans");
+    let admitted =
+        admit_bytes(&bytes, &manifest, "busbar-secret-c-fixture").unwrap_or_else(|r| panic!("{r}"));
+    let harness = Harness::admit_admitted(admitted, FakeNeeds::default())
+        .unwrap_or_else(|r| panic!("the admitted C fixture is described: {r:?}"));
+    let port = harness
+        .open_secret("null-empty", b"{}")
+        .unwrap_or_else(|e| panic!("open the C fixture: {e:?}"));
+    let cx = CallCx {
+        deadline: Instant::now() + Duration::from_secs(10),
+        request_id: 1,
+        stack: CallStack::default(),
+        mono_ns: 0,
+    };
+    let answer = harness
+        .block_on(port.resolve(cx, br#"{"name":"null-empty"}"#))
+        .unwrap_or_else(|e| panic!("resolve null-empty: {e:?}"));
+    // The fixture writes `uint32_t seen[6]` in the host's byte order.
+    let seen: Vec<u32> = answer
+        .value
+        .as_slice()
+        .chunks_exact(4)
+        .map(|word| u32::from_ne_bytes(word.try_into().expect("a chunk of four")))
+        .collect();
+    assert_eq!(
+        seen,
+        [0, 32, 0, 32, 0, 12 + 16],
+        "(status, out.len) per call: SHA256, HMAC_SHA256, AEAD_SEAL over {{NULL, 0}} fields"
+    );
 }
 
 /// W1-A4's shim arm: config and arguments that arrive empty reach the plugin as empty, through DRY_RUN's
