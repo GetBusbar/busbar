@@ -427,6 +427,19 @@ busbar-transport-stdio = "stdio transport-stdio busbar-transport-stdio-plugin"
 busbar-transport-tcp = "since 1.6.0 the engine itself listens on and dials every TCP socket; nothing changes for a listener or an upstream"
 busbar-transport-stdio = "since 1.6.0 the engine itself runs and frames `transport: stdio` child-process servers; a line may be at most 4 MiB (the plugin's line limit setting is no longer read)"
 
+# THE EXPORTERS 1.5.5 LINKED IN that this distribution ships as SEPARATELY INSTALLED plugins (owner ruling:
+# former built-ins are separate plugins; UD-36, UD-64): packaging data, read by src/linked_gen.rs
+# `installed_exporter_rows` into `INSTALLED_EXPORTERS` (root/migrate.rs names no plugin). Each key is the export
+# image's identity (plugins.yaml `repo`, its manifest name), its value the `module:` words a 1.5.5 config named it
+# by. The 1.6.0 upgrade carries a 1.5.5 instance naming one as `uninstalled: { accept: skip, reason }` and names
+# the identity to install; the boot skips it with a warning until that plugin is installed. A linked row can
+# never be listed here. No `#` or `=` in a value.
+[package.metadata.busbar.installed-exporters]
+busbar-export-prometheus = "prometheus"
+busbar-export-otlp = "otlp"
+busbar-export-webhook = "request-log-webhook"
+busbar-export-file = "request-log-file"
+
 [build-dependencies]
 serde_json = { workspace = true }
 
