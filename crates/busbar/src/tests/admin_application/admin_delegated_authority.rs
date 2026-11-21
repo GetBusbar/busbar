@@ -287,8 +287,24 @@ async fn test_admin_v1_put_auth_accepts_a_renamed_operator_provider() {
     document["identity-providers"]["ops"] = json::json!({
         "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) },
     });
-    let (addr, handle, _book) =
-        crate::distribution::rig::actual_root(document, &directory, &module).await;
+    // An `admin_auth` change builds its generation on config.yaml (an ephemeral process has no
+    // disk base and refuses it), so the deployment is started from its files, as in production.
+    document["plugins"] = crate::root::test_plugins::config_document(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
+    let config_path = directory.join("config.json");
+    let providers_path = directory.join("providers.json");
+    std::fs::write(&config_path, json::to_vec_pretty(&document).unwrap()).unwrap();
+    std::fs::write(&providers_path, b"{}").unwrap();
+    let (addr, handle, _book) = crate::distribution::rig::native_admin::serve(
+        crate::distribution::rig::native_admin::AdminServing::new(
+            document,
+            crate::root::test_plugins::trusted_config(&directory),
+        )
+        .config_paths(Some(config_path), Some(providers_path)),
+    )
+    .await
+    .into_parts();
     let client = reqwest::Client::new();
     let put = |chain: json::Value| {
         client
