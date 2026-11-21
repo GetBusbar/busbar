@@ -226,12 +226,14 @@ fn discovery_declares_the_plane_members_it_serves() {
             "runtime.plane.facts declares {member}: {plane}"
         );
     }
-    for gone in ["routes", "collisions", "claims", "egress"] {
+    for gone in ["collisions", "claims", "egress"] {
         assert!(
             plane["properties"][gone].is_null(),
             "runtime.plane serves no always-empty `{gone}`"
         );
     }
+    assert!(types_of(&row["served"]).contains(&"boolean"));
+    assert!(types_of(&plane["properties"]["routes"]).contains(&"array"));
     assert!(plane["properties"]["last_refresh"].is_object());
 }
 
