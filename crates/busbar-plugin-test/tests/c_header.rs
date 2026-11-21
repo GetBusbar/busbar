@@ -31,7 +31,7 @@ fn the_static_asserts_compile_with_the_header() {
 /// The C fixture built from the header alone as a shared library for this host (its stamp's `target` is the
 /// host's `<arch>-<os>-<env>`), with the same compiler and flags as `cc`, plus `-shared -fPIC`.
 #[cfg(unix)]
-fn fixture_library() -> std::path::PathBuf {
+pub(crate) fn fixture_library() -> std::path::PathBuf {
     let abi =
         std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../busbar-plugin-abi"));
     let target = busbar_plugin_abi::stamp::target_now();
