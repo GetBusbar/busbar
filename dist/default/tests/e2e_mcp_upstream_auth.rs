@@ -324,7 +324,10 @@ impl Drop for Node {
         let _ = self.child.kill();
         let _ = self.child.wait();
         if std::thread::panicking() {
-            eprintln!("--- the node's log:\n{}", self.log().replace(SECRET, "<SECRET>"));
+            eprintln!(
+                "--- the node's log:\n{}",
+                self.log().replace(SECRET, "<SECRET>")
+            );
         }
         let _ = std::fs::remove_dir_all(&self.dir);
     }
@@ -485,7 +488,9 @@ async fn e2e_mcp_upstream_auth_a_server_with_auth_bearer_receives_the_bearer_ups
             authorization.as_deref(),
             Some(expected.as_str()),
             "`{method}` reached the tool server without the bearer `auth:` binds: {:?}",
-            authorization.as_deref().map(|value| value.replace(SECRET, "<SECRET>"))
+            authorization
+                .as_deref()
+                .map(|value| value.replace(SECRET, "<SECRET>"))
         );
     }
 

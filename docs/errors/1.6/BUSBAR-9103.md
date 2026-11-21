@@ -1,36 +1,20 @@
 ---
-title: "BUSBAR-9103: A command-line flag is missing its value"
+title: "BUSBAR-9103: A command-line flag is missing its value — RETIRED"
 description: "What Busbar error BUSBAR-9103 means, why it happens, and how to fix it."
 slug: docs/1.6/errors/BUSBAR-9103
 ---
 
 **Area:** Boot & lifecycle (9xxx) · **Severity:** fatal · **Since:** 1.6.0
 
-## Message
-
-```text
-BUSBAR-9103: <flag> requires a value; try 'busbar --help'. See https://getbusbar.com/docs/1.6/errors/BUSBAR-9103
-```
+> **Retired.** Busbar no longer reports this code. The page stays so an old log line still resolves; the code is never reused.
 
 ## What it means
 
-A flag that takes a value (such as `--config <path>` or `--providers <path>`) was the last argument, so it has nothing to read. Nothing ran; the process exited with the usage status (2).
+RETIRED. Nothing emits this code: a flag that takes a value and was given none (such as a trailing `--config`) is refused as BUSBAR-9102, whose text names the flags (`configuration path flags require explicit values`, `--log requires a filter value`).
 
 ## How to fix it
 
-Give the flag its value, for example `busbar --config /etc/busbar/config.yaml --validate`.
-
-## Example
-
-```text
-busbar --validate --config
-```
-
-Busbar reports:
-
-```text
-BUSBAR-9103: --config requires a value; try 'busbar --help'. See https://getbusbar.com/docs/1.6/errors/BUSBAR-9103
-```
+Nothing emits this code. See BUSBAR-9102.
 
 ---
 

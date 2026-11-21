@@ -208,6 +208,39 @@ pub(crate) fn in_check<R>(f: impl FnOnce() -> R) -> R {
 /// core shows at most `scrub::FAIL_TEXT_SHOWN` (512) bytes, cut after the scrub (§12.16).
 pub const FAIL_TEXT_WIRE_MAX: usize = 3_072;
 
+/// The parser's words for a settings refusal (#448): `text` without its trailing ` at line {line} column
+/// {column}` and whatever the parser appended after it (sonic-rs's input fragment, `\n\n\t…`). `line == 0`
+/// means the error has no position, and `text` is returned whole. The cut is at the first such position that
+/// ends the text or is followed by `\n\n\t`; with none, `text` is returned unchanged. Never echoes the bag, and
+/// allocates nothing: the result is a prefix of `text`. The ABI has no JSON parser, so the caller passes the
+/// parser's own text and position:
+/// `format!("settings: {}", fail::settings_words(&e.to_string(), e.line(), e.column()))`.
+#[must_use]
+pub fn settings_words(text: &str, line: usize, column: usize) -> &str {
+    const AT_LINE: &str = " at line ";
+    const COLUMN: &str = " column ";
+    const FRAGMENT: &str = "\n\n\t";
+    /// `text` after the decimal spelling of `n` (as `{n}` formats it), or `None` when it does not start so.
+    fn after_number(text: &str, n: usize) -> Option<&str> {
+        let digits = text.bytes().take_while(u8::is_ascii_digit).count();
+        let (number, rest) = text.split_at(digits);
+        let canonical = number == "0" || !number.starts_with('0');
+        (canonical && number.parse::<usize>().ok() == Some(n)).then_some(rest)
+    }
+    if line == 0 {
+        return text;
+    }
+    for (at, _) in text.match_indices(AT_LINE) {
+        let tail = after_number(&text[at + AT_LINE.len()..], line)
+            .and_then(|rest| rest.strip_prefix(COLUMN))
+            .and_then(|rest| after_number(rest, column));
+        if tail.is_some_and(|rest| rest.is_empty() || rest.starts_with(FRAGMENT)) {
+            return &text[..at];
+        }
+    }
+    text
+}
+
 /// REFUSED codes 1..=0xFF are generic; 0x100.. are kind codes (declared in the kind's `consts {}`).
 pub mod refused {
     pub const R_UNSUPPORTED: u32 = 1; // method or feature not offered by this plugin
@@ -331,3 +364,7 @@ pub enum FaultReason {
     /// USAGE it may not keep; §8.6): charged by the host, not found by the adapter's decode.
     OnceRule,
 }
+
+#[cfg(test)]
+#[path = "settings_words_tests.rs"]
+mod settings_words_tests;
