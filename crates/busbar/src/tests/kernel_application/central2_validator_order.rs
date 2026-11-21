@@ -29,7 +29,7 @@ fn secrets_block_rejects_builtin_resolver_names() {
             settings.is_object(),
             "the actual store settings are an object"
         );
-        let dialect = crate::dist_root_install::provider_dialects()
+        let dialect = crate::dist_root_install::llm_dialects()
             .into_iter()
             .next()
             .expect("the actual distribution declares a provider dialect");
@@ -39,7 +39,7 @@ fn secrets_block_rejects_builtin_resolver_names() {
         .expect("the actual provider catalog entry parses");
         let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
         "providers": {"acme": {"protocol": dialect, "base_url": "https://api.example.com", "api_key": "none"}},
-        "auth": { "chain": [] },
+        "auth": crate::root::test_plugins::operator_auth(), "identity-providers": crate::root::test_plugins::operator_identity_providers(),
         "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture data listener" },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -114,7 +114,7 @@ fn one_validator_refuses_in_one_order() {
         settings.is_object(),
         "the actual store settings are an object"
     );
-    let dialect = crate::dist_root_install::provider_dialects()
+    let dialect = crate::dist_root_install::llm_dialects()
         .into_iter()
         .next()
         .expect("the actual distribution declares a provider dialect");
@@ -124,7 +124,7 @@ fn one_validator_refuses_in_one_order() {
     .expect("the actual provider catalog entry parses");
     let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
         "providers": {"acme": {"protocol": dialect, "base_url": "https://api.example.com", "api_key": "none"}},
-        "auth": { "chain": [] },
+        "auth": crate::root::test_plugins::operator_auth(), "identity-providers": crate::root::test_plugins::operator_identity_providers(),
         "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture data listener" },
         "store": { "module": module, "settings": settings },
         "advanced": {  },

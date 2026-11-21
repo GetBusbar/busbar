@@ -410,6 +410,56 @@ fn a_pin_is_held_on_top_of_verification() {
     );
 }
 
+/// A self-signed server certificate for `name` (no CA issued it): what `verify: pin` exists for.
+fn self_signed(name: &str) -> (Vec<CertificateDer<'static>>, PrivateKeyDer<'static>) {
+    let rcgen::CertifiedKey { cert, signing_key } =
+        rcgen::generate_simple_self_signed(vec![name.to_owned()]).expect("self-signed");
+    (
+        vec![cert.der().clone()],
+        PrivateKeyDer::try_from(signing_key.serialize_der()).expect("key der"),
+    )
+}
+
+#[test]
+fn verify_pin_trusts_the_far_end_by_its_pinned_key_alone() {
+    // A factory certificate whose name is not the one dialled: pin-only checks neither chain nor name.
+    let (chain, key) = self_signed("factory-default.local");
+    let pin = crate::tls::client::peer_key_pin(chain[0].as_ref()).expect("pin");
+    // `roots: none` and no anchor: only the pin can admit the far end.
+    let s = build(&format!(
+        "roots: none\ndestinations:\n  - match: appliance.internal\n    verify: pin\n    pin_spki_sha256: {pin}\n"
+    ))
+    .expect("store");
+    let c = s
+        .config_for("appliance.internal:443")
+        .expect("a pin-only destination needs no anchor")
+        .expect("own config");
+    handshake(
+        c.clone(),
+        "appliance.internal",
+        (chain.clone(), key.clone_key()),
+    )
+    .expect("the pinned self-signed key verifies under a name it does not carry");
+    handshake(c, "appliance.internal", self_signed("appliance.internal"))
+        .expect_err("another key with the right name is refused");
+
+    // Without `verify: pin` the same pin is layered over chain verification: a self-signed peer
+    // no anchor covers is refused even though its key is pinned.
+    let layered = build(&format!(
+        "destinations:\n  - match: appliance.internal\n    pin_spki_sha256: {pin}\n"
+    ))
+    .expect("store");
+    handshake(
+        layered
+            .config_for("appliance.internal")
+            .expect("ok")
+            .expect("own"),
+        "appliance.internal",
+        (chain, key),
+    )
+    .expect_err("a pin without `verify: pin` never replaces chain verification");
+}
+
 #[test]
 fn a_client_identity_is_read_by_core_and_its_key_must_match() {
     let private = ca("Client CA");
@@ -671,5 +721,56 @@ fn native_cached_config_cannot_survive_operator_anchor_withdrawal() {
     assert_eq!(
         cache.get("secret.internal", &plan, &[]).err(),
         Some(busbar_plugin_abi::host_side::needs::NeedErr::Tls)
+    );
+}
+
+// ---- rule 37: a Need carrying its own CA is a pinned destination -----------------------------
+
+/// Rule 37 (the OIDC issuer egress class): a Need that carries the instance's own CA (auth-oidc's issuer documents
+/// when `ca_cert_pem` is set) names a pinned destination of the operator's own, trusted with that CA alone. The
+/// policy roots beside it (the bundled public roots, the global `trust_anchors`, a matched entry's anchors even with
+/// `include_roots`) verify nothing on that dial. The same store, dialled by a Need with no CA of its own, keeps the
+/// policy roots and refuses the private CA. `Public` stands in for a public root: it is a global anchor, which the
+/// store composes in the same step as the bundled roots.
+#[test]
+fn a_need_carrying_its_own_ca_trusts_that_ca_alone() {
+    let public = ca("Stand-in Public Root");
+    let operator = ca("Operator Destination CA");
+    let issuer = ca("Issuer CA");
+    let s = build(&format!(
+        "trust_anchors: [{}]\ndestinations:\n  - match: idp.corp.example\n    trust_anchors: [{}]\n    include_roots: true\n",
+        inline(&public.pem()),
+        inline(&operator.pem()),
+    ))
+    .expect("store");
+    let pinned = need_plan(Some(&issuer));
+    for host in ["login.example.com", "idp.corp.example"] {
+        let c = s
+            .config_for_need(host, &pinned, &[])
+            .expect("the Need's CA composes");
+        handshake(c.clone(), host, issuer.issue(host))
+            .expect("a server chaining to the Need's own CA verifies");
+        assert!(
+            handshake(c.clone(), host, public.issue(host)).is_err(),
+            "{host}: a chain to a policy root is refused when the Need carries its own CA"
+        );
+        assert!(
+            handshake(c, host, operator.issue(host)).is_err(),
+            "{host}: a matched entry's anchors are not the Need's CA"
+        );
+    }
+    let open = need_plan(None);
+    let c = s
+        .config_for_need("login.example.com", &open, &[])
+        .expect("policy roots");
+    handshake(
+        c.clone(),
+        "login.example.com",
+        public.issue("login.example.com"),
+    )
+    .expect("without a CA of its own the Need keeps the policy roots");
+    assert!(
+        handshake(c, "login.example.com", issuer.issue("login.example.com")).is_err(),
+        "without a CA of its own the private CA verifies nothing"
     );
 }

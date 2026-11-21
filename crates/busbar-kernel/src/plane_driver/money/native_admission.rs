@@ -418,16 +418,20 @@ impl PlaneMoney {
             ),
             None => None,
         };
+        // A counted unit's route charges no money unit: its budget is not judged (DESIGN-REFINE
+        // MONEY-DECLARED-UNITS); its limits and its one request are, as any unit's.
+        let charges = request.charges_money();
         let grant = match &observer {
             Some(observer) => self
                 .gov
-                .try_admit_observed(
+                .try_admit_observed_as(
                     &money.cost,
                     &money.key,
                     &money.pool,
                     money.arrived,
                     Some(&plan),
                     observer,
+                    charges,
                 )
                 .map_err(|refused| match refused {
                     crate::governance::fee_debt::ObservedAdmission::Blocked(blocked) => {
@@ -437,9 +441,19 @@ impl PlaneMoney {
                         NativeAdmissionError::Declaration
                     }
                 })?,
-            None => self
+            None if charges => self
                 .gov
                 .try_admit_planned(
+                    &money.cost,
+                    &money.key,
+                    &money.pool,
+                    money.arrived,
+                    Some(&plan),
+                )
+                .map_err(NativeAdmissionError::Blocked)?,
+            None => self
+                .gov
+                .try_admit_counted(
                     &money.cost,
                     &money.key,
                     &money.pool,
@@ -546,6 +560,7 @@ impl PlaneMoney {
                         child_incurred: false,
                     }),
                     completion: Arc::default(),
+                    grant: Arc::downgrade(grant),
                 });
                 let open = Open::new(
                     money.clone(),
