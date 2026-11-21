@@ -304,6 +304,55 @@ async fn an_old_first_party_release_is_refused_after_a_restart_on_the_same_store
 }
 
 #[tokio::test]
+async fn an_old_configured_publisher_release_is_refused_after_a_restart_on_the_same_store() {
+    let f = Fixture::new().await;
+    let none = BTreeMap::new();
+    hold(
+        &f.owner,
+        "node-a",
+        &Scanned(vec![configured("acme-store-plugin", "1.2.0")]),
+        &none,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        f.kept("node-a", "acme-store-plugin").await,
+        Some(Secret::new(b"1.2.0".to_vec())),
+        "a configured publisher's load raises its persisted floor"
+    );
+    let restarted = PluginFloor::new(f.core.clone()).unwrap();
+    let older = Scanned(vec![configured("acme-store-plugin", "1.1.0")]);
+    let refused = hold(&restarted, "node-a", &older, &none).await.unwrap_err();
+    assert!(
+        refused.contains("below 1.2.0")
+            && refused.contains("POST /api/v1/admin/plugins/rollback")
+            && refused.contains(r#"{"file": "acme-store-plugin-1.1.0.tar.gz"}"#),
+        "{refused}"
+    );
+    let pinned = BTreeMap::from([("acme-store-plugin".into(), "1.1.0".into())]);
+    hold(&restarted, "node-a", &older, &pinned).await.unwrap();
+    assert_eq!(
+        f.kept("node-a", "acme-store-plugin").await,
+        Some(Secret::new(b"1.2.0".to_vec())),
+        "the audited rollback pin admits the older release without lowering the floor"
+    );
+
+    // An unverified opt-in (`allow_untrusted`) row proves no version, so it neither raises
+    // nor is held to a floor.
+    let allowed = Row {
+        trust: Trust::Allowed {
+            reason: "manifest carries no signature".into(),
+            setting: "allow_untrusted",
+        },
+        ..configured("acme-unsigned-plugin", "2.0.0")
+    };
+    hold(&restarted, "node-a", &Scanned(vec![allowed]), &none)
+        .await
+        .unwrap();
+    assert_eq!(f.kept("node-a", "acme-unsigned-plugin").await, None);
+}
+
+#[tokio::test]
 async fn a_delayed_keys_document_cannot_lower_a_concurrent_newer_floor() {
     let f = Fixture::new().await;
     let host = "concurrent-keys-floor";
@@ -578,6 +627,17 @@ fn first_party(name: &str, version: &str) -> Row {
         needs_prompt: NeedLevel::No,
         needs_user: NeedLevel::No,
         settings_schema: None,
+    }
+}
+
+/// A row signed by an operator-configured publisher (`plugins.trust.publishers`).
+fn configured(name: &str, version: &str) -> Row {
+    Row {
+        trust: Trust::Trusted {
+            publisher: "acme".to_string(),
+            first_party: false,
+        },
+        ..first_party(name, version)
     }
 }
 

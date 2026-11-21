@@ -255,21 +255,37 @@ fn an_explicit_rollback_pin_overrides_the_high_water_mark() {
 }
 
 #[test]
-fn the_high_water_mark_does_not_floor_a_third_party_plugin() {
+fn the_high_water_mark_floors_a_configured_publisher_plugin() {
     let release = test_key(1);
     let vendor = test_key(2);
-    let artifact = b"a third-party artifact";
+    let artifact = b"a configured publisher's validly signed but old artifact";
     let mut m = manifest("acme-store-plugin", "acme", "acme");
     m.version = "1.0.0".into();
     let m = sign(&vendor, m, artifact);
 
+    // Even under allow_untrusted: a trusted publisher's old signed release is a replay no
+    // opt-in relaxes.
     let mut pol = policy(
         Some(&release),
         &[("acme", &vendor.verifying_key(), &["acme-store-plugin"])],
-        false,
+        true,
     );
     pol.first_party_high_water
         .insert("acme-store-plugin".to_string(), "1.2.0".to_string());
+    let err = evaluate(artifact, &m, &pol).unwrap_err();
+    assert_eq!(
+        err.kind,
+        RejectKind::AntiDowngrade,
+        "a configured publisher's downgrade below its high-water mark is refused: {err:?}"
+    );
+    assert!(err.reason.contains("1.2.0"), "names the floor: {err:?}");
+    assert!(
+        err.reason.contains("rollback"),
+        "names the override: {err:?}"
+    );
+
+    pol.first_party_floors
+        .insert("acme-store-plugin".to_string(), "1.0.0".to_string());
     assert!(
         matches!(
             evaluate(artifact, &m, &pol),
@@ -278,7 +294,7 @@ fn the_high_water_mark_does_not_floor_a_third_party_plugin() {
                 ..
             })
         ),
-        "the first-party mark must not floor a third-party publisher"
+        "the audited rollback pin admits the configured publisher's older release"
     );
 }
 
