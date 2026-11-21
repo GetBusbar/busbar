@@ -189,9 +189,10 @@ fn a_caller_that_goes_away_mid_body_is_recorded_part_and_its_unit_settles() {
     let (go, released) = mpsc::channel();
     let provider = streaming_provider(released);
     let node = Deployment::new("part")
-        .provider("mock", "openai", &format!("http://127.0.0.1:{provider}"))
+        .keyless_provider("mock", "openai", &format!("http://127.0.0.1:{provider}"))
         .section(
             "pools:\n  models:\n    test-model:\n      provider: mock\n  \
+             insecure_transport: { accept: plaintext, reason: \"loopback scripted upstream\" }\n  \
              e2e:\n    members:\n      - { model: test-model }\n",
         )
         .section("groups:\n  one-at-a-time:\n    limits:\n      - { concurrent: 1 }\n")
