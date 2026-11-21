@@ -151,7 +151,7 @@ fn the_uncontained_control_dies_with_sigabrt() {
     const SIGABRT: i32 = 6;
     if std::env::var_os(OWN_PROCESS).is_some_and(|child| child == NAME) {
         use busbar_plugin_abi::host_side::host_vt::{conformance, HOST};
-        HOST.scoped(conformance::uncontained_now);
+        HOST.scoped(|ctx| conformance::uncontained_now(ctx));
         unreachable!("an uncontained host panic must abort the process");
     }
     let out = std::process::Command::new(std::env::current_exe().expect("this test binary"))
