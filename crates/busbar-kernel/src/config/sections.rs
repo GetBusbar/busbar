@@ -724,14 +724,8 @@ pub struct ConfigMgmtCfg {
 pub const RECORDS_LABELS_MAX: usize = 8;
 
 /// Request headers that carry a credential: never a label, since a label is sealed into the audit
-/// chain and published with it.
-const RECORDS_LABELS_REFUSED: &[&str] = &[
-    "authorization",
-    "proxy-authorization",
-    "cookie",
-    "x-api-key",
-    "x-admin-token",
-];
+/// chain and published with it. The one list of core's client credential fields, never a copy.
+const RECORDS_LABELS_REFUSED: &[&str] = &crate::plane_driver::port::CLIENT_CREDENTIAL_FIELDS;
 
 /// `records.user` (ADMIN-API-1.6 §3.5): what a unit's record keeps of the end user the plane
 /// projected. `off` (the default) keeps nothing.

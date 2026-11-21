@@ -859,7 +859,7 @@ async fn held_async(
         for (key, value) in page.rows {
             stored.push((
                 key,
-                RecordBytes::new(value.expose(&crate::seal::lend()).clone())
+                RecordBytes::new(value.into_exposed(&crate::seal::lend()))
                     .map_err(|_| CHAIN_RECORD_TOO_LARGE)?,
             ));
         }
@@ -886,7 +886,7 @@ pub(crate) async fn observe_life_async(
     let seal = crate::seal::lend();
     parse_life(bytes.as_ref().map(|value| value.expose(&seal).as_slice()))?;
     Ok(bytes.map_or(Expected::Absent, |value| {
-        Expected::Bytes(value.expose(&seal).clone())
+        Expected::Bytes(value.into_exposed(&seal))
     }))
 }
 
