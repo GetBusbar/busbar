@@ -267,7 +267,6 @@ pub(crate) struct Factory {
     listeners: Arc<super::min3_listener_plan::NativeListenerPlan>,
     node: Arc<super::plane_node::Node>,
     observers: Arc<super::export_observer::ExportObservers>,
-    boot_has_exports: bool,
 }
 
 impl Factory {
@@ -288,7 +287,6 @@ impl Factory {
             listeners,
             node,
             observers,
-            boot_has_exports: native.has_exports(),
         })
     }
 
@@ -300,14 +298,9 @@ impl Factory {
         Result<Option<busbar_kernel::appbuild::CandidatePreparation>, String>,
     > {
         Box::pin(async move {
-            // The required desired-versus-boot export evidence and aggregate CHECK
-            // producer are not supplied by this native request-side construction.
-            // Never reopen an immutable export or silently relabel its boot backend.
-            if self.boot_has_exports || !cfg.export_defs.is_empty() {
-                return Err(
-                    "native export reload requires its retained boot-evidence producer".into(),
-                );
-            }
+            // Export instances are the boot's and are never reopened here (`prepare_next`
+            // reserves none): the kernel keeps the boot sinks, projects the candidate's
+            // export routes onto them and marks every membership change pending restart.
             // The candidate serves on the listeners the boot bound (a changed `listen` waits for a
             // restart): those are the own ports its Needs must not reach.
             let mut destinations = cfg.destinations();
