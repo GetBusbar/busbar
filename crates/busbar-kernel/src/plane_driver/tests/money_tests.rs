@@ -1865,7 +1865,8 @@ async fn child_exit_authority_requires_a_real_matching_live_child_even_after_par
 }
 
 #[tokio::test]
-async fn the_real_governor_concurrency_grant_lives_through_child_and_parent_authority() {
+async fn the_real_governor_concurrency_grant_lives_through_every_unit_and_frees_at_the_last_settlement(
+) {
     let mut r = rig(None, 5, ExhaustionMode::FinishUnit).await;
     let groups = BTreeMap::from([(
         "g".to_string(),
@@ -1895,15 +1896,21 @@ async fn the_real_governor_concurrency_grant_lives_through_child_and_parent_auth
         "the child's real grant holds the cap"
     );
     r.money.settle_end(UnitKey::new(2), 200);
+    // SESSION-SLOT-ORDER: the last unit's settlement frees the gauge in its own step. A parent
+    // authority still held cannot open anything more (its Open is gone), so it holds no slot.
     assert!(
-        r.gov.try_admit(&r.cost, &r.key, "", NOW).is_err(),
-        "live host parent authority retains custody too"
+        r.money.validate_parent(&parent, &r.key).is_err(),
+        "the settled parent authority admits nothing more"
     );
-    drop(parent);
+    assert!(
+        child(&r, &parent, 3).is_err(),
+        "nor opens another child under the freed slot"
+    );
     assert!(
         r.gov.try_admit(&r.cost, &r.key, "", NOW).is_ok(),
-        "the last real authority releases the actual gauge"
+        "the last unit's settlement releases the actual gauge"
     );
+    drop(parent);
 }
 
 #[tokio::test]

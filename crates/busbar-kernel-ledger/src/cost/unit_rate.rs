@@ -18,8 +18,10 @@ use crate::cold::refusal;
 ///
 /// **THE WIRE FORM.** An integer (`calls: 2000` — 2000 micro-units per unit) or a decimal STRING
 /// (`calls: "0.5"`). A bare YAML/JSON float (`0.5` unquoted) is refused: it has already
-/// transited a binary double by the time it reaches this type, and a double cannot hold `0.1`. It
-/// serializes back to the same two forms, so a config round-trips byte-for-byte exactly.
+/// transited a binary double by the time it reaches this type, and a double cannot hold `0.1`. A
+/// JSON number read by the exact-number reader arrives as its lexeme, which never transited a
+/// double, and is read exactly like the string form. It serializes back to the same two forms, so
+/// a config round-trips byte-for-byte exactly.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct UnitRate(u64);
 
@@ -83,10 +85,19 @@ impl serde::Serialize for UnitRate {
     }
 }
 
+/// The old lexeme-keeping JSON library's number struct name, until wave 3 of MIN-3 deletes it.
+const OLD_NUMBER_TOKEN: &str = "$serde_json::private::Number";
+
+/// Whether `key` is the token a lexeme-keeping JSON reader keys a number's lexeme under: the
+/// facade's (sonic-rs) or the old library's, as `busbar_contract::Count` reads them.
+fn is_number_token(key: &str) -> bool {
+    key == busbar_contract::json::NUMBER_TOKEN || key == OLD_NUMBER_TOKEN
+}
+
 impl<'de> serde::Deserialize<'de> for UnitRate {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<UnitRate, D::Error> {
         struct Exact;
-        impl serde::de::Visitor<'_> for Exact {
+        impl<'de> serde::de::Visitor<'de> for Exact {
             type Value = UnitRate;
             fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
                 f.write_str(
@@ -108,6 +119,35 @@ impl<'de> serde::Deserialize<'de> for UnitRate {
             }
             fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<UnitRate, E> {
                 UnitRate::parse_micros(v).map_err(E::custom)
+            }
+            /// The exact-number reader's form of a JSON number (the facade's `parse` and
+            /// `from_value`, the store's reader): a one-entry map from the number token to the
+            /// number's lexeme. The lexeme never transited a double, so it is read exactly, as the
+            /// string form is; a negative one is refused as a negative integer is.
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<UnitRate, A::Error> {
+                let token = map.next_key::<String>()?;
+                if !token.as_deref().is_some_and(is_number_token) {
+                    return Err(serde::de::Error::invalid_type(
+                        serde::de::Unexpected::Map,
+                        &self,
+                    ));
+                }
+                let lexeme = map.next_value::<String>()?;
+                if map.next_key::<serde::de::IgnoredAny>()?.is_some() {
+                    return Err(serde::de::Error::invalid_type(
+                        serde::de::Unexpected::Map,
+                        &self,
+                    ));
+                }
+                if lexeme.starts_with('-') {
+                    return Err(serde::de::Error::custom(format_args!(
+                        "a rate cannot be negative (got {lexeme})"
+                    )));
+                }
+                UnitRate::parse_micros(&lexeme).map_err(serde::de::Error::custom)
             }
         }
         d.deserialize_any(Exact)

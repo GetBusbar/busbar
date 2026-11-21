@@ -389,7 +389,7 @@ fn head_with(
     value: &[u8],
 ) -> Inbound {
     let mut wire = Reply::new();
-    wire.put_text(tag::H_METHOD, "POST").unwrap();
+    wire.put_text(tag::H_METHOD, "GET").unwrap();
     wire.put_text(tag::H_PATH, busbar_kernel::auth::HEALTHZ_PATH)
         .unwrap();
     wire.put_pair(tag::PAIR, name, value).unwrap();

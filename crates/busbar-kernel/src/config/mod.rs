@@ -445,8 +445,8 @@ pub struct RootCfg {
     pub rate_card: Option<std::collections::BTreeMap<String, RateEntryCfg>>,
     /// Every other plane's own fees, by plane registry key. See `DeployCfg::plane_fees`.
     pub plane_fees: PlaneFeesMap,
-    /// The `store:` block as configured; `None` = the block was ABSENT, which `--validate` and boot
-    /// refuse ([`store_required`], Q-STORE = (B)).
+    /// The `store:` block as configured; `None` = the block was ABSENT: no store (UD-09, config is
+    /// literal), and every feature that keeps records is refused by name at `--validate` and boot.
     pub store: Option<StoreCfg>,
     /// Module-level `open()` config for `kind: secret` plugins, keyed by module name (the top-level
     /// `secrets:` block). Empty = every secret plugin opens with `{}` (the prior behavior). The
@@ -1000,8 +1000,7 @@ pub struct DeployCfg {
     /// read over the ABI; core's view of a section is [`DeployCfg::core_sections`].
     #[serde(skip)]
     pub instance_sections: std::collections::BTreeMap<&'static str, busbar_contract::yaml::Value>,
-    /// The durable store as `{ module, settings }`. Required: absent is refused at validation
-    /// ([`store_required`], Q-STORE = (B)).
+    /// The durable store as `{ module, settings }`. Absent = no store (UD-09, config is literal).
     #[serde(default)]
     pub store: Option<StoreCfg>,
     /// Module-level `open()` config for `kind: secret` plugins, keyed by module name — the delivery
@@ -1366,7 +1365,7 @@ pub struct PluginsCfg {
 #[derive(Deserialize, Clone, Debug, PartialEq)]
 #[serde(untagged)]
 pub enum PluginFetch {
-    /// `- { github: "org/repo@v1.2.3", sha256?: "…" }`
+    /// `- { github: "org/repo@v1.2.3", sha256?: "…" }` (downloads `https://getbusbar.com/download/repo/v1.2.3/repo.tar.gz`)
     Github(GithubFetch),
     /// `- { url: "https://host/plugin.tar.gz", sha256?: "…" }`
     Url(UrlFetch),
@@ -1444,6 +1443,14 @@ pub struct FetchTarget {
     pub filename: String,
 }
 
+/// Where GetBusbar serves a plugin pack: `https://getbusbar.com/download/<project>/<tag>/<file>`.
+/// The project is the repo name of a `github: "org/repo@tag"` pin. `org` stays in the shorthand so
+/// 1.5.5 configs keep parsing; it is not part of the URL (signature verification is the trust gate).
+#[must_use]
+pub fn plugin_pack_url(project: &str, tag: &str, filename: &str) -> String {
+    format!("https://getbusbar.com/download/{project}/{tag}/{filename}")
+}
+
 fn fetch_target_from(f: &PluginFetch) -> Result<FetchTarget, String> {
     match f {
         PluginFetch::Github(g) => {
@@ -1466,7 +1473,7 @@ fn fetch_target_from(f: &PluginFetch) -> Result<FetchTarget, String> {
                 ));
             }
             let filename = format!("{repo}.tar.gz");
-            let url = format!("https://github.com/{org}/{repo}/releases/download/{tag}/{filename}");
+            let url = plugin_pack_url(repo, tag, &filename);
             Ok(FetchTarget {
                 url,
                 sha256: g.sha256.clone(),
@@ -1646,6 +1653,10 @@ pub struct ExportCfg {
     /// ([`crate::export::plugin::register_module`]) — a plugin sink, compiled in or dropped in — in
     /// config order. Opened once at boot ([`crate::export::plugin::open_prepared`]).
     pub plugins: Vec<PluginExportSettings>,
+    /// One line per instance no installed plugin answers to that its `uninstalled` acceptance lets
+    /// the configuration skip (it is not opened and exports nothing). Said where the configuration
+    /// is resolved ([`resolve_with_provider_planes`]), once per boot and per apply.
+    pub skipped: Vec<String>,
     /// The prepared read this configuration was admitted under: every recorder-honour question at open is
     /// judged under it (DES-NATIVE-FIRST-PARTY r3 §3.1).
     pub read: ExportRead,
@@ -1730,6 +1741,27 @@ pub fn resolve_export_in(
         let module = def.module.trim();
 
         let axis = crate::export::plugin::probe(name, module, &def.settings, out.read.get());
+        if let Some(accepted) = &def.uninstalled {
+            let at = format!("export.{name}.uninstalled");
+            match accepted.reason_at(&at) {
+                Err(error) => {
+                    errors.push(coded::config_export_invalid(error).into());
+                    continue;
+                }
+                // No installed plugin answers to the word (the same judgement as the
+                // unknown-exporter refusal): the acceptance skips the instance.
+                Ok(reason) if axis.is_none() => {
+                    out.skipped.push(format!(
+                        "export.{name}: no installed export plugin answers to `{module}`, so the \
+                         instance is skipped and exports nothing ({at} accepts it: {reason}). \
+                         Install the export plugin that answers to `{module}` (its identity or a \
+                         former name), then remove the acceptance"
+                    ));
+                    continue;
+                }
+                Ok(_) => {}
+            }
+        }
         let declared = axis.as_ref().and_then(|(streams, _, _)| streams.as_deref());
         let projection = crate::export::projection::resolve_projection(
             name,
@@ -1903,6 +1935,9 @@ pub fn resolve_with_provider_planes(
         &mut errors,
         ExportRead(deploy.grammar.read_context()),
     );
+    for line in &export.skipped {
+        tracing::warn!("{line}");
+    }
 
     let mut resolved_providers = ResolvedProviders::default();
 

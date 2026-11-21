@@ -25,7 +25,7 @@ crate::kind! {
             pub error_rate_ppm: u32,
             pub breaker: u32,
             pub rate_headroom_ppm: u32,
-            pub _r: u32,
+            pub latency_p95_ms: u32,
             pub weight: u32,
             pub available_concurrency: u32,
         }
@@ -151,7 +151,18 @@ crate::kind! {
             C_HAS_RATE_HEADROOM: u32 = 4;
             C_HAS_CONTEXT_MAX: u32 = 8;
             C_HAS_COST: u32 = 16;
-        /// Presence bit 32 (C_HAS_ERROR_RATE) is retired with hook 3.0 (E.9: named by no image).
+        /// The three opt-in candidate signals (DES-NATIVE-HOOKS-PARITY §E, #459): set only for a call whose hook
+        /// declared the signal, and only when a sample exists. C_HAS_ERROR_RATE: error_rate_ppm holds the
+        /// breaker's recent error rate (`candidate_error_rate`, owner UD-07). C_HAS_BREAKER: breaker holds one of
+        /// BREAKER_* (`candidate_breaker_state`). C_HAS_LATENCY_P95: latency_p95_ms holds the p95 latency in whole
+        /// milliseconds, rounded up, saturating at u32::MAX (`candidate_latency_p95_ms`).
+            C_HAS_ERROR_RATE: u32 = 32;
+            C_HAS_BREAKER: u32 = 64;
+            C_HAS_LATENCY_P95: u32 = 128;
+        /// CandidateRec.breaker, under C_HAS_BREAKER.
+            BREAKER_CLOSED: u32 = 1;
+            BREAKER_OPEN: u32 = 2;
+            BREAKER_HALF_OPEN: u32 = 3;
         /// BudgetRec.flags.
             B_HAS_SPEND: u32 = 1;
             FB_WANTS_PROMPT: u64 = 1;

@@ -13,12 +13,12 @@ use busbar_kernel::diagnostics::{
 };
 use busbar_kernel::state::App;
 
+use crate::v1::contract::taxonomy::Cond;
 use crate::v1::contract::{
     AdminAuthView, AdminError, AuthView, BuildInfo, ClassUsage, ConfigValidateView,
     EffectiveConfigView, GroupView, HookHealthView, HookTransportView, HookView, InfoCrypto,
-    InfoView, InfoWarning, KeyUsageView, MemberUsageView, ModelView, NamedDefView, Page,
-    PluginView, PoolDetailView, PoolMemberStatusView, PoolMemberView, PoolView, ProviderView,
-    UsageBreakdown, UsageView, UsageWindow,
+    InfoView, InfoWarning, KeyUsageView, MemberUsageView, NamedDefView, Page, PluginView,
+    PoolDetailView, PoolMemberStatusView, ProviderView, UsageBreakdown, UsageView, UsageWindow,
 };
 use busbar_kernel::config::named_map::NamedMapSection;
 use busbar_kernel::config::{HookCfg, HookKind, HookStage, PromptAccess, UserAccess};
@@ -717,13 +717,15 @@ fn validate_plugin_filename_judged(
     if file.is_empty() || file.len() > MAX_PLUGIN_FILENAME_LEN {
         return Err(AdminError::Validation(format!(
             "plugin filename must be 1..={MAX_PLUGIN_FILENAME_LEN} chars"
-        )));
+        ))
+        .declared(Cond::InvalidFilename));
     }
 
     if file.contains('/') || file.contains('\\') || file.contains("..") {
         return Err(AdminError::Validation(
             "plugin filename must be a bare filename (no path separators or `..`)".into(),
-        ));
+        )
+        .declared(Cond::InvalidFilename));
     }
 
     let path = std::path::Path::new(file);
@@ -733,13 +735,15 @@ fn validate_plugin_filename_judged(
         _ => {
             return Err(AdminError::Validation(
                 "plugin filename must be a single, normal path component".into(),
-            ));
+            )
+            .declared(Cond::InvalidFilename));
         }
     }
     if !is_tarball(file)? {
         return Err(AdminError::Validation(
             "plugin filename must be a `.tar.gz` (or `.tgz`) signed plugin tarball".into(),
-        ));
+        )
+        .declared(Cond::InvalidFilename));
     }
     Ok(file.to_string())
 }
@@ -814,15 +818,6 @@ pub(crate) fn validate_hook_settings_size(
     Ok(())
 }
 
-fn lane_model(
-    view: &dyn busbar_kernel::plane_driver::route_tables::EngineTablesView,
-    idx: usize,
-) -> String {
-    view.lane_view(idx)
-        .map(|l| l.model.to_string())
-        .unwrap_or_default()
-}
-
 /// A hook write's surface: the whole hook registry and global wiring the change leaves.
 pub type HookSurface = (HashMap<String, HookCfg>, Vec<String>);
 
@@ -870,7 +865,8 @@ pub fn build_with_hook(current: &App, name: &str, cfg: HookCfg) -> Result<HookSu
             return Err(AdminError::Conflict(format!(
                 "hook `{name}` already exists with different kind/prompt/user grants; grants are \
                  immutable — delete and re-register to change them"
-            )));
+            ))
+            .declared(Cond::GrantChange));
         }
     }
 
@@ -945,7 +941,8 @@ pub(crate) fn build_without_group(
             "cannot delete group `{name}`: {bound_keys} key(s) are still bound to it; rebind those \
              keys to another group (PATCH /api/v1/admin/keys/{{id}} with `group`) or delete them \
              first"
-        )));
+        ))
+        .declared(Cond::BoundKeys));
     }
     let mut groups = current.groups_registry.clone();
     groups.remove(name);
@@ -960,7 +957,8 @@ pub(crate) fn build_without_group(
         return Err(AdminError::Conflict(format!(
             "cannot delete group `{name}`: {} (re-parent or remove the referencing group first)",
             errors.join("; ")
-        )));
+        ))
+        .declared(Cond::StillParent));
     }
     let mut next = current.clone();
     next.config_version = current.config_version.wrapping_add(1);
@@ -1194,7 +1192,16 @@ pub(crate) async fn build_with_admin_auth(
                 .into(),
         ));
     };
-    auth.admin_auth = admin_auth;
+    auth.admin_auth.clone_from(&admin_auth);
+    // The overlay's root section carries the chain (the one the handler then stores): the disk
+    // candidate applies that root over the file, so a chain an earlier PUT stored never wins
+    // over this one.
+    loaded
+        .overlay_doc
+        .get_or_insert_with(Default::default)
+        .root
+        .get_or_insert_with(Default::default)
+        .admin_auth = Some(admin_auth);
     let mut cfg = loaded.disk_candidate().map_err(AdminError::Validation)?;
     let base_hook_names = loaded.resource_ownership.hook_names().clone();
     let base_group_names = loaded.resource_ownership.group_names().clone();
@@ -1416,6 +1423,12 @@ fn plugin_query(ptype: &str) -> Result<PluginQuery, AdminError> {
         "export" => Ok(PluginQuery::Catalog("export")),
         "plane" => Ok(PluginQuery::Catalog("plane")),
         "transport" => Ok(PluginQuery::Catalog("transport")),
+        "" => Err(AdminError::Validation(
+            "the `type` query parameter is required: `auth`, `hooks`, `secret`, `store`, \
+             `export`, `plane`, or `transport`"
+                .into(),
+        )
+        .declared(Cond::MissingRequiredQuery)),
         other => Err(AdminError::Validation(format!(
             "unknown plugin type `{other}`: expected `auth`, `hooks`, `secret`, `store`, `export`, `plane`, or `transport`"
         ))),
@@ -1511,6 +1524,8 @@ pub(crate) fn project_hook_view(name: &str, cfg: &HookCfg, global_hooks: &[Strin
             default: cfg.default,
             groups: cfg.groups.clone(),
             attachments: Vec::new(),
+            status: None,
+            health: None,
         }
     }
 }
@@ -1566,7 +1581,10 @@ mod filename_policy_order_tests {
                 consulted.set(true);
                 Err(AdminError::Internal)
             });
-            assert!(matches!(error, Err(AdminError::Validation(_))), "{file}");
+            assert!(
+                matches!(&error, Err(e) if matches!(e.bare(), AdminError::Validation(_))),
+                "{file}"
+            );
             assert!(
                 !consulted.get(),
                 "unsafe names never reach the policy lookup"

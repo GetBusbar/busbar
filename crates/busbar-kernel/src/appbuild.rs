@@ -2339,7 +2339,10 @@ async fn build_app_native(
         }
         p.governance.clone()
     } else {
-        cfg.store.as_ref().ok_or_else(config::store_required)?;
+        // UD-09: a config that names no store runs core on its process table
+        // (`persistence::unpersisted`); the boot said so once, and every feature that keeps records
+        // was refused by name at validation (`config_validate::storeless_refusals`).
+        let storeless = cfg.store.is_none();
 
         let stateful = cfg.plane_defs.values().any(|d| !d.def_names().is_empty())
             || cfg.plane_pools.values().any(|p| !p.is_empty());
@@ -2349,7 +2352,7 @@ async fn build_app_native(
         })?;
         let ephemeral =
             core.info().durability == busbar_contract::persistence::Durability::Ephemeral;
-        if ephemeral {
+        if ephemeral && !storeless {
             diag_warn!(
                 GOVERNANCE_STORE_EPHEMERAL,
                 "store: in-memory (ephemeral) - keys, groups' usage, and ledgers reset on \
@@ -2384,6 +2387,12 @@ async fn build_app_native(
                     Some(owner) => gs.with_fee_debt_owner(owner),
                     None => gs,
                 };
+                let gs = if storeless { gs.names_no_store() } else { gs };
+                // BUDGET-FLEET-CAP: a store that is not one process's own memory may be shared
+                // by several nodes, so its hard caps are enforced across the fleet.
+                if !ephemeral {
+                    gs.enable_fleet_caps();
+                }
                 gs.install_transition_self_holds(transition_holds);
                 let gs = Arc::new(gs);
 
@@ -2448,6 +2457,7 @@ async fn build_app_native(
 
     let admin_modules = crate::auth::AdminAuthChain::build_on(
         &auth_cfg,
+        &cfg.identity_providers,
         plugin_registry.as_ref(),
         &secret_resolver,
     )

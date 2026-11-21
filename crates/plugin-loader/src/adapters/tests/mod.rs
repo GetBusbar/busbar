@@ -5,8 +5,11 @@
 
 mod growth_describe;
 mod head_span;
+mod mount;
 mod pull_scopes;
+mod requires_section;
 mod retain_max;
+mod route_charges;
 mod route_span;
 mod t_protocol;
 mod transport_declares;
