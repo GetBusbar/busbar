@@ -54,6 +54,7 @@ static PROBE: PlaneDecl = PlaneDecl {
         required_config_sections: &[],
         trust_keys: &[],
         served_op_classes: &[],
+        record_attributes: &[],
         caller_credential_refusal: None,
     },
     wire_format_names: |_| &["law7probe"],
@@ -119,6 +120,8 @@ async fn boot_hooks_run(sections: &[&'static str]) -> (usize, usize) {
         settings.is_object(),
         "the actual store settings are an object"
     );
+    // 1.6.0 always needs an admin credential: bind the linked operator before the read.
+    crate::root::test_plugins::bind_operator();
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         serde_json::json!({
             "providers": {},
@@ -289,6 +292,8 @@ async fn only_a_configured_plane_builds_its_slot() {
             settings.is_object(),
             "the actual store settings are an object"
         );
+        // 1.6.0 always needs an admin credential: bind the linked operator before the read.
+        crate::root::test_plugins::bind_operator();
         let deploy = busbar_kernel::config::deploy_from_deserializer(
             serde_json::json!({
                 "providers": {},

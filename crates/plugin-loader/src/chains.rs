@@ -564,9 +564,11 @@ fn visit(
 
 /// The r6 §3 step 2 order over configured kinds. `deps(i)` = the secret instances instance `i`'s bag references
 /// (indices into `kinds`). `roots` = the secret instances core's own sections reference (indices into
-/// `kinds`; ignored without a store, where there is no 2a). 2a = the store's secret instances and, transitively, theirs (depth at most 4, a cycle
-/// is refused), dependencies first; 2b = the store; 2c = every remaining instance kind by kind (secret, auth,
-/// hook, export, plane, transport), config order within a kind.
+/// `kinds`). 2a = the store's secret instances and, transitively, theirs (depth at most 4, a cycle
+/// is refused), dependencies first, then core's roots the same way; 2b = the store; 2c = every remaining
+/// instance kind by kind (secret, auth, hook, export, plane, transport), config order within a kind. A
+/// config that names no store (UD-09: no store named = no store) has no 2b, and its 2a is core's roots
+/// alone: core reads its own secrets before any 2c instance opens, store or none.
 pub(crate) fn plan_order(
     kinds: &[KindCode],
     roots: &[usize],
@@ -587,6 +589,11 @@ pub(crate) fn plan_order(
         }
         placed[store] = true;
         plan.push((store as u32, BootPhase::Store));
+    } else {
+        let mut path = Vec::new();
+        for &root in roots {
+            visit(root, kinds, deps, &mut path, &mut placed, &mut plan)?;
+        }
     }
     for kind in [
         KindCode::Store,
@@ -1047,10 +1054,10 @@ impl Registry {
 
     /// The instance's `max_out` (D_MAX_OUT, clamped by core's own ceiling for the kind).
     fn max_out_of(&self, d: &Described) -> usize {
-        let core = if d.kind == KindCode::Store {
-            self.ceilings.max_out_store
-        } else {
-            self.ceilings.max_out
+        let core = match d.kind {
+            KindCode::Store => self.ceilings.max_out_store,
+            KindCode::Plane => self.ceilings.max_out_plane,
+            _ => self.ceilings.max_out,
         };
         let declared = d
             .items
@@ -1822,10 +1829,12 @@ mod tests {
     }
 
     #[test]
-    fn core_roots_with_no_store_stay_in_2c() {
-        let kinds = [K::Auth, K::Secret];
+    fn core_roots_with_no_store_still_open_in_2a() {
+        // UD-09: a config that names no store boots with no 2b; core's own secrets still open
+        // before every 2c instance, and a secret core does not name stays in 2c.
+        let kinds = [K::Auth, K::Secret, K::Secret];
         let plan = plan_order(&kinds, &[1], &mut |_| Ok(vec![])).unwrap();
-        assert_eq!(plan, [(1, Rest), (0, Rest)]);
+        assert_eq!(plan, [(1, StoreSecrets), (2, Rest), (0, Rest)]);
     }
 
     #[test]
@@ -1851,5 +1860,68 @@ mod tests {
         let kinds = [K::Auth, K::Secret];
         let plan = plan_order(&kinds, &[], &mut |_| Ok(vec![])).unwrap();
         assert_eq!(plan, [(1, Rest), (0, Rest)]);
+    }
+
+    fn registry_over(ceilings: crate::instance::Ceilings) -> Registry {
+        let images = crate::instance::ImagesBuilder::new(
+            &busbar_plugin_abi::host_side::host_vt::HOST,
+            Arc::new(crate::instance::SlotTable::new()),
+            ceilings,
+        )
+        .finish();
+        Registry::new(
+            images,
+            Arc::new(crate::test_host::PlainBinder),
+            Arc::new(crate::process::InstanceIds::default()),
+        )
+    }
+
+    fn declaring_max_out(kind: KindCode, bytes: u64) -> Described {
+        let mut r = Reply::new();
+        r.put_pod(tag::D_MAX_OUT, &U64Rec { value: bytes }).unwrap();
+        let rec = Records::new(r.as_bytes()).next().unwrap().unwrap();
+        Described {
+            kind,
+            methods: 0,
+            facts: 0,
+            items: vec![(rec.tag, rec.body.to_vec())],
+            schema: None,
+            metrics: Vec::new(),
+        }
+    }
+
+    /// v1.5.5: a plane's output ceiling is the inbound body cap (`limits.request_body_max_bytes`, 32 MiB when
+    /// unconfigured), not the 1 MiB other kinds get, so a plane may declare a D_MAX_OUT above 1 MiB (PS-6
+    /// same_protocol_bytes) and is clamped at the body cap.
+    #[test]
+    fn a_plane_max_out_follows_the_request_body_cap_not_the_one_mib_ceiling() {
+        use busbar_contract::transport::registry::DEFAULT_REQUEST_BODY_MAX_BYTES as BODY;
+        let registry = registry_over(crate::instance::Ceilings::DEFAULT);
+        let eight = 8 << 20;
+        assert_eq!(
+            registry.max_out_of(&declaring_max_out(KindCode::Plane, eight as u64)),
+            eight
+        );
+        assert_eq!(
+            registry.max_out_of(&declaring_max_out(KindCode::Plane, (BODY as u64) * 2)),
+            BODY
+        );
+        // A configured body cap is the plane's ceiling.
+        let four = 4 << 20;
+        assert_eq!(
+            registry_over(crate::instance::Ceilings::DEFAULT)
+                .with_plane_max_out(four)
+                .max_out_of(&declaring_max_out(KindCode::Plane, eight as u64)),
+            four
+        );
+        // Every other kind keeps its own ceiling.
+        assert_eq!(
+            registry.max_out_of(&declaring_max_out(KindCode::Transport, eight as u64)),
+            crate::instance::Ceilings::DEFAULT.max_out
+        );
+        assert_eq!(
+            registry.max_out_of(&declaring_max_out(KindCode::Store, (BODY as u64) * 2)),
+            crate::instance::Ceilings::DEFAULT.max_out_store
+        );
     }
 }
