@@ -217,13 +217,14 @@ used for registry data; it does not restore the retired journal.
 
 1.5.5 booted a configuration with no `auth:` block (or an empty one) as an open relay: every
 caller that could reach the listener used the configured provider credentials, with only a
-banner. 1.6.0 never boots an open relay by omission: it refuses a configuration with no `auth:`
-block (BUSBAR-8014).
+banner. 1.6.0 never boots an open relay by omission: a configuration written for 1.6.0 with no
+`auth:` block is refused (BUSBAR-8014).
 
-The one-time upgrade does not write an `auth:` block for you. It reports the missing block as an
-action item (BUSBAR-8014) and the first 1.6.0 boot refuses it. Both give the same remedy: add
-`auth: { chain: [anonymous] }` explicitly to serve callers that present no credential, naming under
-`auth.role_bindings.anonymous` what such a caller may reach, or configure a chain
+A 1.5.5 configuration is migrated, never refused: the one-time upgrade writes the explicit
+spelling of what 1.5.5 served, `auth: { chain: [anonymous] }` with
+`auth.role_bindings.anonymous."*": { allowed_pools: ["*"] }` (every pool, the 1.5.5 reach), and
+reports one BUSBAR-8014 line saying so. The upgraded node still serves callers that present no
+credential. To close it, narrow the binding, or configure a chain
 (`auth: { chain: [keys] }` with virtual keys minted through the admin API).
 
 An empty chain (`auth: { chain: [] }`) is refused at boot. `auth: { chain: [anonymous] }` with a
@@ -517,6 +518,16 @@ units; do not add a currency field. See [the admin API](admin-api.md).
 
 Card history follows the Store's durability. An ephemeral Store loses it on restart. Do not
 rely on the retired host journal for rate-card recovery.
+
+## Store data upgrade
+
+Each Store upgrades a 1.5.5 dataset into the current format on the first 1.6.0 boot and
+preserves its core records. An interrupted upgrade resumes when you start 1.6.0 again. A Store
+refuses a live 1.5.5 writer and data newer than the running binary. Restoring the pre-upgrade
+backup returns the deployment to 1.5.5 (see [rolling back](#rolling-back)).
+
+A retired launch variable is either carried into the configuration with the same behavior or
+refused with an explanation; worker count and upstream protocol never change silently.
 
 ## Telemetry queries
 
