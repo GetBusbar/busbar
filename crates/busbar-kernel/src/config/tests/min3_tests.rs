@@ -1172,6 +1172,56 @@ store:
     );
 }
 
+/// TRANSPORT-SECURITY-POLICY §4 "Visibility": an acceptance in force at the last generation build that the
+/// next build no longer carries is the one `config.insecure_transport_removed` names (`<kind>:<instance>`);
+/// one that stays, under a changed `accept`, and one that is new are not.
+#[test]
+fn an_acceptance_the_next_build_drops_is_the_one_removed() {
+    let before = announced(
+        r#"
+providers: {}
+store:
+  module: postgres
+  insecure_transport: { accept: plaintext, reason: "pg sidecar, INFRA-142" }
+secrets:
+  vault:
+    module: vault
+    insecure_transport: { accept: plaintext, reason: "dev vault, CHG-9" }
+"#,
+    );
+    let in_force: std::collections::BTreeSet<String> = before
+        .iter()
+        .map(|one| one.instance_key().to_owned())
+        .collect();
+    assert_eq!(
+        in_force,
+        ["secret:vault", "store:store"]
+            .map(str::to_owned)
+            .into_iter()
+            .collect()
+    );
+    let after = announced(
+        r#"
+providers: {}
+store:
+  module: postgres
+  insecure_transport: { accept: [plaintext, unverified_tls], reason: "pg sidecar, INFRA-142" }
+secrets:
+  vault:
+    module: vault
+hooks:
+  web:
+    module: webrequest
+    insecure_transport: { accept: plaintext, reason: "loopback collector, CHG-10" }
+"#,
+    );
+    assert_eq!(
+        removed_acceptances(&in_force, &after),
+        ["secret:vault".to_owned()]
+    );
+    assert!(removed_acceptances(&std::collections::BTreeSet::new(), &after).is_empty());
+}
+
 /// BUSBAR-3162: a secret instance's acceptance is logged and audited.
 #[test]
 fn a_secret_acceptance_is_logged_and_audited() {
