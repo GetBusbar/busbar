@@ -82,7 +82,7 @@ pub struct SessionUsage {
     declared: Arc<[UsageClass]>,
     /// The first class this session refused as undeclared, as its audit row names it
     /// ([`audited_class`]): kept once, never replaced, so a flood of classes costs one row.
-    undeclared: Option<Box<str>>,
+    undeclared: Option<String>,
     /// How many times a USAGE changed the kept set (0 = never): two reads of one session's usage
     /// at the same revision are the same set.
     revision: u64,
@@ -91,15 +91,17 @@ pub struct SessionUsage {
 /// A refused class as an audit row may name it: at most [`MAX_CLASS`] bytes (the describe's name
 /// limit), every byte outside `[a-z0-9_.:]` written `?`, so plane text never shapes the row.
 #[must_use]
-pub fn audited_class(class: &str) -> Box<str> {
-    class
-        .chars()
-        .take(MAX_CLASS)
-        .map(|c| match c {
+pub fn audited_class(class: &str) -> String {
+    // One byte per character kept: the row is sized once, exactly.
+    let kept = class.chars().take(MAX_CLASS);
+    let mut row = String::with_capacity(kept.clone().count());
+    for c in kept {
+        row.push(match c {
             'a'..='z' | '0'..='9' | '_' | '.' | ':' => c,
             _ => '?',
-        })
-        .collect()
+        });
+    }
+    row
 }
 
 impl SessionUsage {
