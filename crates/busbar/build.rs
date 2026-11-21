@@ -369,8 +369,13 @@ fn source_scan_needles(manifest: &str, enabled: &dyn Fn(&str) -> bool) -> String
         // Carried into `OUT_DIR`: the test reads the needles at run time, and the owner's checkout
         // (a cargo-home path) is not this build's to keep.
         let kept = out_dir.join(format!("source-scan-needles-{krate}.json"));
-        std::fs::copy(&at, &kept).unwrap_or_else(|e| panic!("{at}: copy to {}: {e}", kept.display()));
-        files.push(kept.into_os_string().into_string().expect("an OUT_DIR path is UTF-8"));
+        std::fs::copy(&at, &kept)
+            .unwrap_or_else(|e| panic!("{at}: copy to {}: {e}", kept.display()));
+        files.push(
+            kept.into_os_string()
+                .into_string()
+                .expect("an OUT_DIR path is UTF-8"),
+        );
     }
     env::join_paths(&files)
         .expect("a source owner's scan needle path joins a path list")
