@@ -47,11 +47,6 @@ pub(crate) fn recovery_custody_counts<'a>(
     })
 }
 
-/// `raw_recovery`: a recovery walk's work queue, seeded with its root.
-pub(crate) fn raw_recovery_queue<T>(root: T) -> std::collections::VecDeque<T> {
-    std::collections::VecDeque::from([root])
-}
-
 /// `raw_recovery`: whether a recovered child's payload equals its retained descriptor, both with
 /// `origin` removed (recovery selection).
 pub(crate) fn raw_recovery_same_child<E>(
@@ -342,36 +337,6 @@ impl SegmentedUsage {
                 .expect("chunk dated segments bounded per field"),
         )
     }
-}
-
-/// `exact_debt`: a signed delta handed over as exact flush debt (a refund parked in a rolled
-/// window). The same checks in the same order and the same error as `exact_debt_from_signed`;
-/// each model and unit name moves into the debt, none is copied.
-pub(crate) fn exact_debt_from_signed_owned(
-    delta: UsageDelta,
-) -> Result<ExactUsageDelta, CountError> {
-    Ok(ExactUsageDelta {
-        requests: i128::from(delta.requests),
-        billable_requests: i128::from(delta.billable_requests),
-        models: delta
-            .models
-            .into_iter()
-            .map(|model| {
-                let scale = model.scale;
-                Ok(ExactModelDelta {
-                    model: model.model,
-                    scale: COUNT_SCALE,
-                    usage_units: model
-                        .usage_units
-                        .into_iter()
-                        .map(|(unit, count)| {
-                            Count::from_stored(count, scale).map(|n| (unit, n.micros()))
-                        })
-                        .collect::<Result<_, _>>()?,
-                })
-            })
-            .collect::<Result<_, CountError>>()?,
-    })
 }
 
 /// `exact_debt`: keep only the positive segments of a custody's raw usage, in place (custody
