@@ -1770,6 +1770,15 @@ impl Steps<'_> {
             )),
             None => driver,
         };
+        // The instance's caller connections: CONNECT and the consent address are served over them, and
+        // each caller-mode registration's walk presents the verified caller's own grant through them.
+        let connections = self.caller_connections(&who.plugin, spec.name, spec.public_url);
+        let caller_grants = connections.as_ref().map(|connections| {
+            Arc::new(busbar_kernel::connections::SeatGrants::new(
+                Arc::clone(connections),
+                who.clone(),
+            )) as Arc<dyn busbar_kernel::connections::CallerGrants>
+        });
         // K9: the seat's egress walk and carrier over the boot's upstream table, under the instance's core-held
         // `insecure_transport.accept`. Neither holds a runtime handle: a session awaits them on its own task.
         let seat = SeatShared {
@@ -1784,6 +1793,7 @@ impl Steps<'_> {
             section_pools: self.seat.section_pools.clone(),
             trust: self.seat.trust.clone(),
             registration_auth: self.seat.registration_auth.clone(),
+            caller_grants,
         };
         let wiring = compose_seat(
             &seat,
@@ -1849,7 +1859,7 @@ impl Steps<'_> {
                 tickets,
                 judge,
                 self.trust.clone(),
-                self.caller_connections(&who.plugin, spec.name, spec.public_url),
+                connections,
             ),
             services.standing(),
         ));
@@ -3151,6 +3161,7 @@ pub(super) async fn finish_with_store(
         // Every seat's walk verifies its members against the same judge (ONE-PATH step 2).
         trust: trust.as_ref().map(|book| Arc::clone(book.judge())),
         registration_auth: Default::default(),
+        caller_grants: None,
     };
     let mut steps = Steps {
         images: &images,
