@@ -986,7 +986,12 @@ impl<'h> Resolver<'h> {
                 Intent::ChReady { exchange, tail } => {
                     if let Some(channel) = held.get_mut(exchange) {
                         if let Err(denied) = channel.ready(lent.bytes(*tail)) {
-                            tracing::warn!(?denied, "a channel ready tail was not kept");
+                            // The tail was not kept, so no later attacher of this generation would ever see
+                            // one: answer the exchange with the refusal and drop the channel, which detaches
+                            // it and hands the greet to the next attacher (IF §8.6).
+                            tracing::warn!(?denied, exchange, "a channel ready tail was not kept");
+                            held.remove(exchange);
+                            channel_pieces.push(channel_ready_refused(*exchange, &denied));
                         }
                     }
                 }
@@ -1265,7 +1270,7 @@ impl<'h> Resolver<'h> {
             RV_REMOTE => match held.get_mut(&exchange) {
                 Some(bridge) => match bridge.remote(description).await {
                     Ok(()) => None,
-                    Err(denied) => Some(rv_failed(exchange, &denied, bridge.refusal().as_deref())),
+                    Err(denied) => Some(rv_failed(exchange, &denied, bridge.refusal())),
                 },
                 None => Some(rv_failed(exchange, &RecordsDenied::Invalid, None)),
             },
@@ -1677,6 +1682,30 @@ fn store_failed(key: &[u8]) -> Piece<'_> {
     }
 }
 
+/// The P_ERROR a refused CH_READY tail ends its exchange with: Invalid/TooLarge (over `frame::MAX_MESSAGE`) is a
+/// 400, Quota 429, Unavailable (beyond the unit storage budget) 502.
+fn channel_ready_refused<'i>(exchange: u32, denied: &RecordsDenied) -> Piece<'i> {
+    let (status, code, text) = match denied {
+        RecordsDenied::Invalid | RecordsDenied::TooLarge => {
+            (400, R_INVALID, "the channel ready tail was refused")
+        }
+        RecordsDenied::Quota => (
+            429,
+            R_RATE_LIMITED,
+            "the channel ready tail limit is reached",
+        ),
+        RecordsDenied::Unavailable => (502, F_UNAVAILABLE, "the channel ready tail was not kept"),
+    };
+    let mut reply = Reply::new();
+    let put = encode_refusal(&mut reply, status, code, text);
+    debug_assert!(put.is_ok(), "a REFUSAL fits a Reply");
+    Piece {
+        exchange,
+        flags: P_ERROR,
+        bytes: PieceBytes::Records(reply),
+    }
+}
+
 /// P_RV_FAILED's bytes: one REFUSAL in core's own fixed text for the cause (§12.15), or `mirrored`'s text when the
 /// media bridge says why the far end's answer was refused.
 fn rv_failed<'i>(exchange: u32, denied: &RecordsDenied, text: Option<&str>) -> Piece<'i> {
@@ -1995,6 +2024,7 @@ pub struct Namespace {
 impl Namespace {
     #[must_use]
     pub fn caller(&self) -> Caller<'_> {
+        let mono_ns = crate::store::monotonic_ns();
         Caller {
             plugin: &self.plugin,
             kind: KindCode::Plane,
@@ -2003,10 +2033,10 @@ impl Namespace {
             slot: self.slot,
             chain: 1,
             // The node's monotonic clock service, read once for this call.
-            deadline: busbar_contract::mono_instant::instant_at(crate::store::monotonic_ns())
-                + Duration::from_secs(30),
+            deadline: busbar_contract::mono_instant::instant_at(mono_ns) + Duration::from_secs(30),
             stack: CallStack::default(),
             out_of_process: false,
+            mono_ns,
             limits: InstanceLimits::default(),
         }
     }
