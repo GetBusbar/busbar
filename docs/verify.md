@@ -93,7 +93,7 @@ somewhere else (a mirror, an offline copy, a path), set `BUSBAR_PLUGIN_INDEX` to
 curl -fsSLO "$base/IMAGES" -fsSLO "$base/IMAGES.sig"
 ssh-keygen -Y verify -f allowed_signers -I busbar-release -n busbar-release -s IMAGES.sig < IMAGES
 cat IMAGES                                        # busbar sha256:<index digest>
-docker pull getbusbar/busbar@sha256:<index digest>   # or ghcr.io/getbusbar/busbar@sha256:…
+docker pull getbusbar/busbar@sha256:<index digest>
 ```
 
 Always deploy **by digest**, in compose and in Helm (`image.digest`). A tag can be moved by whoever
@@ -104,7 +104,7 @@ Rekor log. The signing identity is printed in each release's notes and in `relea
 
 ```sh
 cosign verify --certificate-identity release@getbusbar.com \
-  --certificate-oidc-issuer https://accounts.google.com ghcr.io/getbusbar/busbar@sha256:<index digest>
+  --certificate-oidc-issuer https://accounts.google.com getbusbar/busbar@sha256:<index digest>
 ```
 
 **Kubernetes admission** (sigstore policy-controller):
@@ -114,7 +114,7 @@ apiVersion: policy.sigstore.dev/v1beta1
 kind: ClusterImagePolicy
 metadata: { name: busbar-release }
 spec:
-  images: [{ glob: "ghcr.io/getbusbar/busbar**" }, { glob: "index.docker.io/getbusbar/busbar**" }]
+  images: [{ glob: "index.docker.io/getbusbar/busbar**" }]
   authorities:
     - keyless:
         identities: [{ issuer: https://accounts.google.com, subject: release@getbusbar.com }]
