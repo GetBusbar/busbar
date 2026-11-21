@@ -132,7 +132,7 @@ pub struct TlsPlan<'a> {
     pub sni: &'a str,
     /// The ALPN to offer (empty = none).
     pub alpn: &'a str,
-    /// The instance's own trust anchor, added to the class's roots.
+    /// The instance's own trust anchor (an operator CA): when set, the only root the dial trusts (rule 37).
     pub trust: Option<Arc<TrustAnchor>>,
     /// The client certificate chain and key, as custody resolved them.
     pub cert: Option<Arc<SecureVec>>,
