@@ -477,7 +477,7 @@ fn kind(path: &Path) -> Kind {
 ///
 /// # Errors
 /// LIVE_WRITER when F exists beside a file at `<o>` (a 1.5.5 wrote it during an upgrade); CONFIG
-/// when an overlay is pending and `--ignore-overlay` is set, or it is too large, unreadable or not
+/// when an overlay is pending and `--config-only` is set, or it is too large, unreadable or not
 /// JSON; NEWER when its `version` is above 1.
 pub(crate) fn read(selected: &Selected, ignore_overlay: bool) -> Result<Read, Refusal> {
     let o = selected.path.as_path();
@@ -527,7 +527,7 @@ pub(crate) fn read(selected: &Selected, ignore_overlay: bool) -> Result<Read, Re
             if ignore_overlay {
                 return Err(Refusal::Config(format!(
                     "a 1.5.5 overlay is pending its fold into config.yaml ({}); boot once \
-                     without --ignore-overlay, or move the file aside to drop it; nothing was \
+                     without --config-only, or move the file aside to drop it; nothing was \
                      written",
                     o.display()
                 )));

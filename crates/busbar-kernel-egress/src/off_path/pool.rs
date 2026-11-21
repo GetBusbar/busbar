@@ -23,10 +23,58 @@ impl Member {
             tier: 0,
             attempt_timeout_ms: None,
             context_max: None,
+            capacity: std::sync::Arc::from([]),
             lane: None,
             passthrough: false,
         }
     }
+
+    /// The member with the capacities its operator `tags` state: `capacity.<name>=<decimal u64>` each, the
+    /// name in a plane's want-key grammar (`[a-z][a-z0-9_.]{0,63}`). Every other tag is not core's to read.
+    /// A capacity tag of any other shape, or one name stated twice, is refused: a member is never walked on
+    /// a capacity its operator did not state plainly.
+    pub fn with_capacity_tags<'t>(
+        mut self,
+        tags: impl IntoIterator<Item = &'t str>,
+    ) -> Result<Self, String> {
+        let mut capacity: Vec<(Box<str>, u64)> = Vec::new();
+        for tag in tags {
+            let Some(stated) = tag.strip_prefix(CAPACITY_TAG) else {
+                continue;
+            };
+            let refused = || {
+                format!(
+                    "member `{}`: tag `{tag}` is not `capacity.<name>=<decimal>`",
+                    self.name.as_str()
+                )
+            };
+            let (name, amount) = stated.split_once('=').ok_or_else(refused)?;
+            if !want_key(name) || amount.is_empty() || !amount.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(refused());
+            }
+            let amount = amount.parse::<u64>().map_err(|_| refused())?;
+            if capacity.iter().any(|(held, _)| **held == *name) {
+                return Err(format!(
+                    "member `{}`: capacity `{name}` is stated twice",
+                    self.name.as_str()
+                ));
+            }
+            capacity.push((name.into(), amount));
+        }
+        self.capacity = capacity.into();
+        Ok(self)
+    }
+}
+
+/// The tag prefix of a member's capacity.
+const CAPACITY_TAG: &str = "capacity.";
+
+/// `[a-z][a-z0-9_.]{0,63}`: a capacity name (a plane's D_WANT_KEY grammar).
+fn want_key(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    name.len() <= 64
+        && bytes.next().is_some_and(|b| b.is_ascii_lowercase())
+        && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'.')
 }
 
 impl Pool {

@@ -63,7 +63,7 @@ fn consumer_graph(host: bool, all_features: bool) {
         .nth(1)
         .unwrap()
         .lines()
-        .filter(|line| line.starts_with("sonic-rs =") || line.starts_with("olpc-cjson ="))
+        .filter(|line| line.starts_with("sonic-rs ="))
         .collect::<Vec<_>>()
         .join("\n");
     // This fixture checks topology with the same selected backend source tree. The separate
