@@ -3,12 +3,7 @@ tools:
   canonical_uri: "http://127.0.0.1:{data_port}/mcp"
   resource: { authorization_servers: ["http://127.0.0.1:{admin_port}"] }
   servers:
-    t1:
-      core_upstream: true
-      url: "https://t.example/rpc"
-      pin: { mechanism: unpinned }
-      tools_allow:
-        ping: {}
+    t1: { core_upstream: true, url: "https://t.example/rpc", pin: { mechanism: unpinned } }
 agents:
   format: 2
   agents:
