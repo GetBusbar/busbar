@@ -198,72 +198,68 @@ pub mod op {
     pub const TRUST_SIGHT: u32 = 11;
     /// `trust.due`.
     pub const TRUST_DUE: u32 = 12;
-    /// `verify.lookup`.
-    pub const VERIFY_LOOKUP: u32 = 13;
-    /// `verify.store`.
-    pub const VERIFY_STORE: u32 = 14;
     /// `content.scan`.
-    pub const CONTENT_SCAN: u32 = 15;
+    pub const CONTENT_SCAN: u32 = 13;
     /// `hook.call`.
-    pub const HOOK_CALL: u32 = 16;
+    pub const HOOK_CALL: u32 = 14;
     /// `random.fill`.
-    pub const RANDOM_FILL: u32 = 17;
+    pub const RANDOM_FILL: u32 = 15;
     /// `need.admit`.
-    pub const NEED_ADMIT: u32 = 18;
+    pub const NEED_ADMIT: u32 = 16;
     /// `trust.verify`.
-    pub const TRUST_VERIFY: u32 = 19;
+    pub const TRUST_VERIFY: u32 = 17;
     /// `records.secret`.
-    pub const RECORDS_SECRET: u32 = 20;
+    pub const RECORDS_SECRET: u32 = 18;
     /// `disk.append`.
-    pub const DISK_APPEND: u32 = 21;
+    pub const DISK_APPEND: u32 = 19;
     /// `snapshot.read`.
-    pub const SNAPSHOT_READ: u32 = 22;
+    pub const SNAPSHOT_READ: u32 = 20;
     /// `trust.sight_item`.
-    pub const TRUST_SIGHT_ITEM: u32 = 23;
+    pub const TRUST_SIGHT_ITEM: u32 = 21;
     /// `trust.serves`.
-    pub const TRUST_SERVES: u32 = 24;
+    pub const TRUST_SERVES: u32 = 22;
     /// `trust.decide`.
-    pub const TRUST_DECIDE: u32 = 25;
+    pub const TRUST_DECIDE: u32 = 23;
     /// `trust.state`.
-    pub const TRUST_STATE: u32 = 26;
+    pub const TRUST_STATE: u32 = 24;
     /// `session.emit`.
-    pub const SESSION_EMIT: u32 = 27;
+    pub const SESSION_EMIT: u32 = 25;
     /// `auth.call`.
-    pub const AUTH_CALL: u32 = 28;
+    pub const AUTH_CALL: u32 = 26;
     /// `unit.hand_in`.
-    pub const UNIT_HAND_IN: u32 = 29;
+    pub const UNIT_HAND_IN: u32 = 27;
     /// `unit.refuse`.
-    pub const UNIT_REFUSE: u32 = 30;
+    pub const UNIT_REFUSE: u32 = 28;
     /// `ticket.mint`.
-    pub const TICKET_MINT: u32 = 31;
+    pub const TICKET_MINT: u32 = 29;
     /// `ticket.take`.
-    pub const TICKET_TAKE: u32 = 32;
+    pub const TICKET_TAKE: u32 = 30;
     /// `work.status`: instance-scoped, read-only durable receipt status.
-    pub const WORK_STATUS: u32 = 33;
+    pub const WORK_STATUS: u32 = 31;
     /// `outbound.authorize`: publish, bind, revoke or prepare scoped outbound custody.
-    pub const OUTBOUND_AUTHORIZE: u32 = 34;
+    pub const OUTBOUND_AUTHORIZE: u32 = 32;
     /// Invocation-scoped, configured hook child dispatch.
-    pub const HOOK_CHILD: u32 = 35;
+    pub const HOOK_CHILD: u32 = 33;
     /// `directory.get` ([`super::directory`]).
-    pub const DIRECTORY_GET: u32 = 36;
+    pub const DIRECTORY_GET: u32 = 34;
     /// `directory.lookup`.
-    pub const DIRECTORY_LOOKUP: u32 = 37;
+    pub const DIRECTORY_LOOKUP: u32 = 35;
     /// `directory.scan`.
-    pub const DIRECTORY_SCAN: u32 = 38;
+    pub const DIRECTORY_SCAN: u32 = 36;
     /// `directory.count`.
-    pub const DIRECTORY_COUNT: u32 = 39;
+    pub const DIRECTORY_COUNT: u32 = 37;
     /// `directory.create`.
-    pub const DIRECTORY_CREATE: u32 = 40;
+    pub const DIRECTORY_CREATE: u32 = 38;
     /// `directory.apply`.
-    pub const DIRECTORY_APPLY: u32 = 41;
+    pub const DIRECTORY_APPLY: u32 = 39;
     /// `directory.delete`.
-    pub const DIRECTORY_DELETE: u32 = 42;
+    pub const DIRECTORY_DELETE: u32 = 40;
     /// `migrate.admit`: whether the boot can seal a store's recoverable 1.5.5 credentials.
-    pub const MIGRATE_ADMIT: u32 = 43;
+    pub const MIGRATE_ADMIT: u32 = 41;
 }
 
 /// How many services [`HostSlots`] holds.
-pub const SERVICES: u32 = 44;
+pub const SERVICES: u32 = 42;
 
 /// Whether a service may answer PENDING, and so is callable only inside a ticketed op. `false` for a service that always answers at once.
 #[must_use]
@@ -273,7 +269,6 @@ pub const fn may_pend(service: u32) -> bool {
         op::CLOCK_NOW
             | op::SIGN
             | op::TRUST_DUE
-            | op::VERIFY_STORE
             | op::RANDOM_FILL
             | op::NEED_ADMIT
             | op::TRUST_VERIFY
@@ -431,13 +426,6 @@ pub const SIGNED_MALFORMED_SIGNATURE: u64 = 6;
 pub const SIGNED_NOT_BY_ROOT: u64 = 7;
 /// `trust.verify` verdict: the declared root key is not a key this verifier reads.
 pub const SIGNED_MALFORMED_ROOT: u64 = 8;
-
-/// `verify.lookup`: a cached entry.
-pub const VERIFY_HIT: u64 = 1;
-/// `verify.lookup`: the caller leads.
-pub const VERIFY_LEAD: u64 = 2;
-/// `verify.lookup`: the caller followed a leader, whose entry is in span `0`.
-pub const VERIFY_FOLLOW: u64 = 3;
 
 /// The most bytes one `random.fill` answers.
 pub const MAX_RANDOM_FILL: u64 = 1024;
@@ -636,10 +624,6 @@ pub struct HostSlots {
     pub trust_sight: Option<ServiceFn>,
     /// [`op::TRUST_DUE`], in `TrustDueIn`.
     pub trust_due: Option<ServiceFn>,
-    /// [`op::VERIFY_LOOKUP`], in `VerifyLookupIn`.
-    pub verify_lookup: Option<ServiceFn>,
-    /// [`op::VERIFY_STORE`], in `VerifyStoreIn`.
-    pub verify_store: Option<ServiceFn>,
     /// [`op::CONTENT_SCAN`], in `ContentScanIn`.
     pub content_scan: Option<ServiceFn>,
     /// [`op::HOOK_CALL`], in `HookCallIn`.
