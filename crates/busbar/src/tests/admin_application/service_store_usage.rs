@@ -140,7 +140,9 @@ async fn get_group_usage_reads_the_store_off_the_async_worker() {
     let signing_key = directory.join("signing-key");
     std::fs::write(&operator_token, "admintok").unwrap();
     std::fs::write(&signing_key, hex::encode([9u8; 32])).unwrap();
-    let operator = crate::root::test_plugins::bind_operator();
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
     let mut document = serde_json::json!({
         "providers": {},
         "pools": {"rate_card": BTreeMap::from([("m", busbar_kernel::config::RateEntryCfg {
@@ -274,7 +276,9 @@ async fn usage_read_store_failure_logs_the_real_error() {
     let signing_key = directory.join("signing-key");
     std::fs::write(&operator_token, "admintok").unwrap();
     std::fs::write(&signing_key, hex::encode([9u8; 32])).unwrap();
-    let operator = crate::root::test_plugins::bind_operator();
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
     let mut document = serde_json::json!({
         "providers": {},
         "pools": {"rate_card": BTreeMap::from([("m", busbar_kernel::config::RateEntryCfg {
