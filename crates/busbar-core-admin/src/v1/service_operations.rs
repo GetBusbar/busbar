@@ -691,11 +691,13 @@ impl AdminService {
 
         static FINGERPRINT_WARNED: std::sync::atomic::AtomicBool =
             std::sync::atomic::AtomicBool::new(false);
-        let before = match plugins_dir_fingerprint(
+        let is_tarball = |file: &str| admission.is_tarball(file);
+        let fingerprint = CatalogFingerprint::new(
             &self.app.plugins_dir,
-            &|file| admission.is_tarball(file),
+            &is_tarball,
             admission.max_tarball_bytes(),
-        ) {
+        );
+        let before = match fingerprint.read() {
             Ok(fp) => {
                 FINGERPRINT_WARNED.store(false, std::sync::atomic::Ordering::Relaxed);
                 Some(fp)
@@ -737,13 +739,7 @@ impl AdminService {
 
             let (rows, settled) = consistent_scan(
                 before,
-                || {
-                    plugins_dir_fingerprint(
-                        &self.app.plugins_dir,
-                        &|file| admission.is_tarball(file),
-                        admission.max_tarball_bytes(),
-                    )
-                },
+                || fingerprint.read(),
                 || {
                     Self::scan_store_plugin_rows(
                         &self.app.plugins_dir,

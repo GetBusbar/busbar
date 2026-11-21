@@ -2123,3 +2123,52 @@ fn a_stable_catalog_scans_once() {
         consistent_scan(7, || Err(std::io::Error::other("unreadable")), || ()).unwrap();
     assert_eq!(unproven, None);
 }
+
+/// GATE-R44: an archive written just before a catalog read is fingerprinted by content (it is in
+/// the racy window); a scan that outlasts the window must not see that same, unchanged archive as
+/// a directory change (keyed by stat on the after-read). The read scans once, settles on its
+/// before-fingerprint (so it is cached), and never answers 409. A real rewrite during the read
+/// still changes the fingerprint.
+#[test]
+fn a_fresh_archive_aging_past_the_racy_window_mid_scan_is_one_directory_state() {
+    let dir = tmp_plugins_dir("fingerprint-racy-aging");
+    let archive = dir.join("plugin.tar.gz");
+    std::fs::write(&archive, b"archive").unwrap();
+    let is_tarball = |name: &str| name.ends_with(".tar.gz");
+    let fingerprint = CatalogFingerprint::new(&dir, &is_tarball, 1024);
+    let before = fingerprint.read().unwrap();
+    let mut scans = 0;
+    let (_, settled) = consistent_scan(
+        before,
+        || fingerprint.read(),
+        || {
+            scans += 1;
+            // The scan outlasts the window in which the just-written archive is hashed by content.
+            std::thread::sleep(FINGERPRINT_RACY_WINDOW + std::time::Duration::from_millis(500));
+        },
+    )
+    .expect("an unchanged plugins dir never answers 409");
+    assert_eq!(
+        scans, 1,
+        "an archive ageing past the racy window is not a directory change"
+    );
+    assert_eq!(
+        settled,
+        Some(before),
+        "the read settles on its before-fingerprint"
+    );
+    let modified = std::fs::metadata(&archive).unwrap().modified().unwrap();
+    std::fs::write(&archive, b"rewrite").unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&archive)
+        .unwrap()
+        .set_times(std::fs::FileTimes::new().set_modified(modified))
+        .unwrap();
+    assert_ne!(
+        fingerprint.read().unwrap(),
+        before,
+        "a same-size, same-mtime rewrite during the read is still a change"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}

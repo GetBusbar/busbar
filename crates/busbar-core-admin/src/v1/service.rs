@@ -608,6 +608,27 @@ fn consistent_scan<T>(
     ))
 }
 
+/// The fingerprint one catalog read compares before and after its scan.
+pub(crate) struct CatalogFingerprint<'a> {
+    dir: &'a Path,
+    is_tarball: &'a dyn Fn(&str) -> bool,
+    max_bytes: u64,
+}
+
+impl<'a> CatalogFingerprint<'a> {
+    pub(crate) fn new(dir: &'a Path, is_tarball: &'a dyn Fn(&str) -> bool, max_bytes: u64) -> Self {
+        Self {
+            dir,
+            is_tarball,
+            max_bytes,
+        }
+    }
+
+    pub(crate) fn read(&self) -> std::io::Result<u64> {
+        plugins_dir_fingerprint(self.dir, self.is_tarball, self.max_bytes)
+    }
+}
+
 // Fingerprint only archives the admission scans. Unrelated files (including a Store's journal)
 // must not invalidate inventory; archive bytes must, even with preserved size and mtime. A settled
 // archive is keyed by its stat (no read); one changed within the racy window, or on a platform
