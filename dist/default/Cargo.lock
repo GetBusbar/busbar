@@ -453,7 +453,6 @@ dependencies = [
  "libc",
  "rustls",
  "rustls-pki-types",
- "serde_json",
  "smallvec",
  "socket2",
  "tokio",
@@ -486,6 +485,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "tracing",
+ "unicode-normalization",
  "zeroize",
 ]
 

@@ -378,7 +378,7 @@ impl Breaker for TestBreaker {
         false
     }
 
-    fn suppressing(&self, _destination: DestinationId, _now: u64) -> bool {
+    fn suppressed_since(&self, _destination: DestinationId, _now: u64) -> Option<u64> {
         unreachable!("the walk never asks: the health prober's trigger")
     }
 
