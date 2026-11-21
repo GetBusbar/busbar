@@ -44,6 +44,7 @@ async fn test_admin_v1_config_settings_round_trip_survives_reload() {
     );
     let mut document = json::json!({
         "providers": {},
+        "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture data listener" },
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -266,6 +267,7 @@ async fn test_admin_v1_config_settings_process_level_flagged_reload_to_apply() {
     );
     let mut document = json::json!({
         "providers": {},
+        "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture data listener" },
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -424,7 +426,8 @@ async fn test_admin_v1_config_settings_partial_update_preserves_prior() {
     );
     let mut document = json::json!({
         "providers": {},
-        "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
+        "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture data listener" },
+        "auth": { "chain": ["anonymous"], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
         "identity-providers": {},
@@ -539,6 +542,7 @@ async fn test_admin_v1_config_settings_put_refuses_retired_persist_without_store
     );
     let mut document = json::json!({
         "providers": {},
+        "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture data listener" },
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -669,7 +673,8 @@ async fn test_admin_v1_config_settings_read_redacts_every_settings_bag() {
     );
     let mut document = json::json!({
         "providers": {},
-        "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
+        "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture data listener" },
+        "auth": { "chain": ["anonymous"], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
         "identity-providers": {},
@@ -725,6 +730,11 @@ async fn test_admin_v1_config_settings_read_redacts_every_settings_bag() {
     let client = reqwest::Client::new();
 
     let admin = |r: reqwest::RequestBuilder| r.header("authorization", "Bearer admintok");
+    // The Store is a protected boot instance: its settings are edited in the file and applied by a
+    // restart, so a PUT that changes them is refused (BUSBAR-8105). The write here restates the
+    // boot Store exactly, and the read must still project its undeclared settings as positions.
+    let boot_store_settings = settings.clone();
+    let boot_store_path = boot_store_settings["db_path"].as_str().unwrap().to_owned();
 
     let put = admin(client.put(format!("http://{addr}/api/v1/admin/config/settings")))
         .header("content-type", "application/json")
@@ -732,7 +742,7 @@ async fn test_admin_v1_config_settings_read_redacts_every_settings_bag() {
             json::json!({
                 "store": {
                     "module": module,
-                    "settings": { "url": "rediss://:hunter2-store\x40ledger.internal:6379" }
+                    "settings": boot_store_settings
                 }
             })
             .to_string(),
@@ -750,8 +760,8 @@ async fn test_admin_v1_config_settings_read_redacts_every_settings_bag() {
         .await
         .unwrap();
     assert!(
-        !body.contains("hunter2-store"),
-        "the store credential reached a READ-ONLY-scope read: {body}"
+        !body.contains(&boot_store_path),
+        "the store setting reached a READ-ONLY-scope read: {body}"
     );
     let json = json::parse_value(body.as_bytes()).unwrap();
     let store = &json["settings"]["store"];
@@ -762,11 +772,11 @@ async fn test_admin_v1_config_settings_read_redacts_every_settings_bag() {
     // ACCEPTED DIFFERENCE (coordinator ruling ADM-14 Q2, AGREED.md coordinator entry, the owner's
     // standing guidance that 1.6 security improvements are taken): /config/settings serves every
     // secret position as {set, secret_ref} (v1/secret_rule.rs). The 1.5.5 assertion was
-    // `settings_keys == ["url"]` with no `settings` member; it moved to the position shape, which
+    // `settings_keys == ["db_path"]` with no `settings` member; it moved to the position shape, which
     // still shows what is configured and, being stricter, never a value or a hash.
     assert_eq!(
         store["settings"],
-        json::json!({ "url": { "set": true, "secret_ref": null } }),
+        json::json!({ "db_path": { "set": true, "secret_ref": null } }),
         "the bag is projected as {{set, secret_ref}} positions, so `what is configured` survives: {json}"
     );
     assert!(

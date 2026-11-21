@@ -75,6 +75,31 @@ fn priced_llm_calls_after_an_admin_key_mint_are_metered_under_the_model_lane_at_
     let chat =
         json!({ "model": MODEL, "messages": [{ "role": "user", "content": "ping" }] }).to_string();
     for call in 0..CALLS {
+        // The operator's other admin steps run between the calls, on this llm deployment: a
+        // group create after the second call and a config reload after the fourth. Neither may
+        // be refused, and neither may change what a call is metered at.
+        if call == 2 {
+            let created = node.operator(
+                "POST",
+                "/api/v1/admin/groups",
+                Some(&json!({ "name": "usage-team", "config": {} })),
+            );
+            assert!(
+                created.status < 300,
+                "the operator creates a group on an llm deployment: {} {}",
+                created.status,
+                created.text()
+            );
+        }
+        if call == 4 {
+            let reloaded = node.operator("POST", "/api/v1/admin/config/reload", None);
+            assert!(
+                reloaded.status < 300,
+                "the operator reloads the config on an llm deployment: {} {}",
+                reloaded.status,
+                reloaded.text()
+            );
+        }
         let reply = post_json(
             node.data,
             "/v1/chat/completions",
