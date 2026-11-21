@@ -791,7 +791,7 @@ impl Shared {
         self.store
             .get(schema, key)
             .await
-            .map(|v| v.map(|v| v.expose(&busbar_kernel::seal::lend()).clone()))
+            .map(|v| v.map(|v| v.into_exposed(&busbar_kernel::seal::lend())))
             .map_err(|e| failed("read record", e))
     }
 
