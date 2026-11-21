@@ -450,6 +450,7 @@ async fn the_mounted_live_admin_door_keeps_no_verdict_apart_from_bad_credentials
             None,
             None,
             crate::root::adapters::BreakerPolicy::new(),
+            Arc::new(busbar_core_admin::keys::KeyReplayCache::new()),
         )
         .expect("native admin bindings");
         let (status, body, headers) = send(
