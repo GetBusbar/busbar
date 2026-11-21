@@ -1104,7 +1104,11 @@ pub(crate) async fn list(
 /// What a plane kind's `/kinds` row says of its plane: the root term the image declared and
 /// whether the document writes that section (`served`). A linked plane whose section is absent is
 /// not opened (LAW 7); discovery still lists it, `served: false`.
-pub(crate) fn plane_row_members(row: &mut Map, decl: &PlaneDecl, configured: bool) {
+pub(crate) fn plane_row_members(
+    row: &mut Map,
+    decl: &busbar_kernel::plane_driver::registry::PlaneDeclaration,
+    configured: bool,
+) {
     row.insert("root_term", Value::from(decl.config_section));
     row.insert("served", Value::from(configured));
 }

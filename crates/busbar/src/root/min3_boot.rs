@@ -2641,8 +2641,7 @@ pub(super) async fn finish_with_store(
                     // position in config.yaml, in 1.5.5's words.
                     (Some(who), OpenError::Config { text, .. }) => section_refusal(
                         &super::migrate::config_text().unwrap_or_default(),
-                        cfg.grammar()
-                            .map_or(&*who.name, |grammar| grammar.section_key_of(&who.name)),
+                        images.grammar.section_key_of(&who.name),
                         text,
                     ),
                     _ => format!("serving open {index}: {error:?}"),
