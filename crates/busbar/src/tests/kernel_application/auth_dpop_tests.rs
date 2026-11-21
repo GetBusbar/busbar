@@ -56,7 +56,7 @@ async fn no_authorization_server(tag: &str) -> (Arc<busbar_kernel::state::App>, 
     );
     let operator_secret = directory.join("operator-token");
     std::fs::write(&operator_secret, "admintok").expect("write the actual operator secret");
-    let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
+    let document = serde_json::json!({
         "providers": {},
         // The battery's identity provider is a loopback JWKS (docs/configuration.md
         // `outbound.block_private_addresses`).
@@ -76,93 +76,32 @@ async fn no_authorization_server(tag: &str) -> (Arc<busbar_kernel::state::App>, 
         "groups": { "team": { "child_default": { "limits": [{ "budget": 500, "per": "month" }] } } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
-    }), &crate::root::boot::axis_test_grammar())
-    .expect("the product deployment parses");
-    let config = busbar_kernel::config::resolve(&deploy, &Default::default())
-        .expect("the product deployment resolves");
-    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-    let crate::root::min3_boot::fixture::Admitted {
-        core: anchor,
-        rules,
-    } = crate::root::test_plugins::bootstrap_fresh_application_store(
-        &config,
-        &plugin_config,
-        &directory,
+    });
+    // The deployment booted in the production order (`native_admin`): its Store opened once, the
+    // OIDC instance opened by `finish`, and the data chain installed as `App::native_data` by the
+    // native admin authority (BA-F-9). A line session is judged by it.
+    let served = crate::distribution::rig::native_admin::serve(
+        crate::distribution::rig::native_admin::AdminServing::new(
+            document,
+            crate::root::test_plugins::trusted_config(&directory),
+        ),
     )
-    .await
-    .expect("the actual Store bootstraps its config authority");
-    let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(anchor.clone())
-        .expect("the actual Store supports conditional config records");
-    let (app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        Some(overlay.clone()),
-        Default::default(),
-        Default::default(),
-        (None, None),
-        None,
-        &rules,
-        Some(anchor),
-        true,
-    )
-    .await
-    .expect("the actual product builds the session deployment");
-    limits.stage_boot();
-    let _book = crate::root::boot::book(&app, &module)
-        .await
-        .expect("the actual Store binds rate-card history and usage recovery before activation");
-    limits.keep().await.expect("the product limits commit");
-    if let Some(rotate) = rotate {
-        rotate.await;
-    }
-    // The deployment's data chain, as root installs `App::native_data` (BA-F-9): its OIDC
-    // instance opened as serving opens it. A line session is judged by it.
-    let auth_cfg = busbar_kernel::config::resolve(&deploy, &Default::default())
-        .expect("the product deployment resolves");
-    let (store, serving) = crate::root::min3_boot::fixture::open(
-        &auth_cfg,
-        &crate::root::test_plugins::trusted_config(&directory),
-        Arc::new(crate::root::door_steps::Rules::default())
-            as Arc<dyn busbar_kernel::appbuild::RootRules>,
-    )
-    .await
-    .expect("the actual root admits the signed OIDC product")
-    .admit_serving()
     .await;
-    let auth = serving
-        .auth(&auth_cfg, &app)
-        .await
-        .expect("the configured OIDC provider opens as serving opens it");
-    let mut app = app;
-    let epoch = app
-        .config_generation
-        .load(std::sync::atomic::Ordering::Acquire);
-    app.native_data = Some(Arc::new(
-        auth.set
-            .data_chain(epoch, &[Box::from("corp")])
-            .expect("the configured data chain builds"),
-    ));
-    let app = Arc::new(app);
+    let app = served.current();
+    assert!(
+        app.native_data.is_some(),
+        "the configured data chain judges every line session"
+    );
     assert!(
         app.issuer.is_none(),
         "precondition: no actual authorization server is configured"
     );
-    (
-        app,
-        NativeAuth {
-            _store: store,
-            _serving: serving,
-            _auth: auth,
-        },
-    )
+    (app, NativeAuth { _served: served })
 }
 
-/// The native auth owners the deployment's data chain verifies with, held for as long as its app
-/// is used.
+/// The served deployment the data chain verifies with, held for as long as its app is used.
 struct NativeAuth {
-    _store: crate::root::min3_boot::fixture::Admitted,
-    _serving: crate::root::min3_boot::fixture::ServingFixture,
-    _auth: crate::root::min3_boot::fixture::auth::AuthFixture,
+    _served: crate::distribution::rig::native_admin::ServedAdmin,
 }
 
 async fn answer(
