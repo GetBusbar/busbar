@@ -102,14 +102,17 @@ async fn mint_failure_after_the_provision_commit_still_records_the_committed_gro
     let crate::root::min3_boot::fixture::Fixture {
         backend: opened,
         rules,
-        owners: _owners,
+        owners,
     } = crate::root::min3_boot::fixture::open(&config, &plugin_config, rules.clone())
         .await
         .expect("the actual signed Store opens through the normal bootstrap");
     let core = crate::root::real_store::core_over(Arc::new(RefusesKeyWrites(opened))).await;
+    let serving = crate::root::min3_boot::fixture::ServingFixture::over(owners, core.clone());
+    let served_config = busbar_kernel::config::resolve(&deploy, &Default::default())
+        .expect("the product deployment resolves for the native admin authority");
     let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(core.clone())
         .expect("the actual Store provides the provision commit's durable overlay");
-    let (app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
+    let (mut app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
         crate::root::test_plugins::plaintext_listeners(config),
         plugin_config,
         Some(overlay),
@@ -123,6 +126,17 @@ async fn mint_failure_after_the_provision_commit_still_records_the_committed_gro
     )
     .await
     .expect("the actual product builds the provision deployment");
+    // The native admin authority over the deployment's opened auth instances, installed as main
+    // completes the boot: without it no admin credential verifies and every request is a 401.
+    let auth = serving
+        .auth(&served_config, &app)
+        .await
+        .expect("every configured identity provider opens as serving opens it");
+    let epoch = app
+        .config_generation
+        .load(std::sync::atomic::Ordering::Acquire);
+    crate::root::min3_admin_auth::install(&mut app, Arc::clone(&auth.set), epoch)
+        .expect("the native admin chain installs");
 
     limits.stage_boot();
     crate::root::kernel::ROOT_CARD
@@ -146,7 +160,7 @@ async fn mint_failure_after_the_provision_commit_still_records_the_committed_gro
         .await
         .expect("a port");
     let address = listener.local_addr().expect("an address");
-    let serving = tokio::spawn(async move { axum::serve(listener, admin).await });
+    let serving_task = tokio::spawn(async move { axum::serve(listener, admin).await });
     let client = crate::root::test_plugins::operator_client();
     let versions_before = handle
         .load()
@@ -161,11 +175,10 @@ async fn mint_failure_after_the_provision_commit_still_records_the_committed_gro
         .await
         .expect("the actual admin surface answers");
     let status = response.status();
-    let body = response.text().await.unwrap_or_default();
     assert_eq!(
         status,
         StatusCode::INTERNAL_SERVER_ERROR,
-        "the mint half fails, so the request fails (body: {body})"
+        "the mint half fails, so the request fails"
     );
 
     let live = handle.load();
@@ -235,7 +248,7 @@ async fn mint_failure_after_the_provision_commit_still_records_the_committed_gro
         audit_rows_before,
         "a retry against the now-existing group does not re-provision"
     );
-    serving.abort();
+    serving_task.abort();
 }
 
 #[tokio::test]
