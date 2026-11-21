@@ -143,3 +143,38 @@ pub(crate) async fn build_app(
     )
     .await
 }
+
+/// `build_app` for a first boot (no prior App, no overlay) that also returns the reader the App
+/// was given as `root_rules`, so a test can prove which rules the product holds.
+pub(crate) async fn build_app_reading(
+    cfg: busbar_kernel::config::RootCfg,
+    plugins: busbar_kernel::config::PluginsCfg,
+    paths: (Option<PathBuf>, Option<PathBuf>),
+    rules: &Arc<dyn busbar_kernel::appbuild::RootRules>,
+) -> Result<
+    (
+        busbar_kernel::state::App,
+        Option<busbar_kernel::GovCredentialRotation>,
+        busbar_kernel::InstalledLimits,
+        Arc<crate::root::min3_boot::fixture::Reader>,
+    ),
+    String,
+> {
+    let (fixture, reader) =
+        crate::root::min3_boot::fixture::open_reader(&cfg, &plugins, rules.clone()).await?;
+    let opened = fixture.admit().await;
+    let (app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
+        crate::root::test_plugins::plaintext_listeners(cfg),
+        plugins,
+        None,
+        Default::default(),
+        Default::default(),
+        paths,
+        None,
+        &opened.rules,
+        Some(opened.core),
+        false,
+    )
+    .await?;
+    Ok((app, rotate, limits, reader))
+}
