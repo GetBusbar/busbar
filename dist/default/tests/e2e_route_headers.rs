@@ -75,13 +75,8 @@ fn node(tag: &str, upstream: &Scripted, headers: Option<&str>) -> (Node, Key, Ke
         deployment = deployment.section(&format!("telemetry:\n  response_headers: {headers}\n"));
     }
     let node = deployment.boot();
-    // The mint spec is parsed into whichever JSON value the support module's `mint` takes.
-    let open = node.mint(&r#"{"name":"route-hdr-open"}"#.parse().expect("the open key's spec"));
-    let scoped = node.mint(
-        &format!(r#"{{"name":"route-hdr-scoped","allowed_pools":["{OTHER_POOL}"]}}"#)
-            .parse()
-            .expect("the scoped key's spec"),
-    );
+    let open = node.mint(&json!({ "name": "route-hdr-open" }));
+    let scoped = node.mint(&json!({ "name": "route-hdr-scoped", "allowed_pools": [OTHER_POOL] }));
     (node, open, scoped)
 }
 
