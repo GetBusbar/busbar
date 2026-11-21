@@ -230,7 +230,9 @@ async fn get_group_usage_reads_the_store_off_the_async_worker() {
         .send()
         .await
         .unwrap();
-    assert_eq!(response.status().as_u16(), 200);
+    let status = response.status().as_u16();
+    let body = response.text().await.unwrap();
+    assert_eq!(status, 200, "group usage answered: {body}");
     assert!(
         heard.load(Ordering::SeqCst),
         "the sibling task progressed while the real group-usage read awaited its native backend"
@@ -376,8 +378,11 @@ async fn usage_read_store_failure_logs_the_real_error() {
         .send()
         .await
         .unwrap();
-    assert_eq!(response.status().as_u16(), 500);
-    let error = json::parse_value(&response.bytes().await.unwrap()).unwrap();
+    let status = response.status().as_u16();
+    let body = response.bytes().await.unwrap();
+    let text = String::from_utf8_lossy(&body);
+    assert_eq!(status, 500, "usage answered: {text}");
+    let error = json::parse_value(&body).unwrap();
     assert_eq!(error["error"]["code"], "internal");
     let messages = String::from_utf8(captured.lock().unwrap().clone()).unwrap();
     assert!(
