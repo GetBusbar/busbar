@@ -112,7 +112,7 @@ async fn test_admin_v1_hooks_read_surface() {
     document["identity-providers"][operator] = json::json!({
         "module": operator, "settings": { "sha256": crate::root::test_plugins::sha256(&std::fs::read(&operator_token).unwrap()) },
     });
-    document["hooks"] = json::json!({"compress": {"module": "webrequest", "settings": {"url": "http://127.0.0.1:1/"}, "kind": "gate", "timeout_ms": 25, "on_error": "reject", "prompt": "rw", "user": "ro", "priority": 7}});
+    document["hooks"] = json::json!({"compress": {"module": "webrequest", "insecure_transport": {"accept": "plaintext", "reason": "test fixture webrequest hook on loopback"}, "settings": {"url": "http://127.0.0.1:1/"}, "kind": "gate", "timeout_ms": 25, "on_error": "reject", "prompt": "rw", "user": "ro", "priority": 7}});
     document["pools"]["hooks"] = json::json!(["compress"]);
     let (app, prepared) = crate::distribution::rig::native_admin::prepare(
         crate::distribution::rig::native_admin::AdminServing::new(
@@ -150,8 +150,8 @@ async fn test_admin_v1_hooks_read_surface() {
     assert_eq!(h["transport"]["kind"], "plugin");
     assert_eq!(h["transport"]["target"], "webrequest");
     assert_eq!(
-        h["global"], true,
-        "named in global_hooks → reported as globally wired"
+        h["global"], false,
+        "a hook wired through pools.hooks is not a global attach (1.6 has no config key for one)"
     );
 
     let one = client
@@ -283,7 +283,7 @@ async fn test_admin_v1_plugins_catalog_by_type() {
     document["identity-providers"][operator] = json::json!({
         "module": operator, "settings": { "sha256": crate::root::test_plugins::sha256(&std::fs::read(&operator_token).unwrap()) },
     });
-    document["hooks"] = json::json!({"myhook": {"module": "webrequest", "settings": {"url": "http://127.0.0.1:1/"}, "kind": "gate", "timeout_ms": 5, "on_error": "weighted", "prompt": "no", "user": "no", "priority": 0}});
+    document["hooks"] = json::json!({"myhook": {"module": "webrequest", "insecure_transport": {"accept": "plaintext", "reason": "test fixture webrequest hook on loopback"}, "settings": {"url": "http://127.0.0.1:1/"}, "kind": "gate", "timeout_ms": 5, "on_error": "weighted", "prompt": "no", "user": "no", "priority": 0}});
     let (app, prepared) = crate::distribution::rig::native_admin::prepare(
         crate::distribution::rig::native_admin::AdminServing::new(
             document,
@@ -475,7 +475,7 @@ async fn test_admin_v1_config_effective_snapshot_no_secrets() {
     document["identity-providers"][operator] = json::json!({
         "module": operator, "settings": { "sha256": crate::root::test_plugins::sha256(&std::fs::read(&operator_token).unwrap()) },
     });
-    document["hooks"] = json::json!({"g": {"module": "webrequest", "settings": {"url": "http://127.0.0.1:1/"}, "kind": "gate", "timeout_ms": 5, "on_error": "weighted", "prompt": "no", "user": "no", "priority": 0}});
+    document["hooks"] = json::json!({"g": {"module": "webrequest", "insecure_transport": {"accept": "plaintext", "reason": "test fixture webrequest hook on loopback"}, "settings": {"url": "http://127.0.0.1:1/"}, "kind": "gate", "timeout_ms": 5, "on_error": "weighted", "prompt": "no", "user": "no", "priority": 0}});
     document["pools"]["hooks"] = json::json!(["g"]);
     let upstream_key = directory.join("provider-key");
     std::fs::write(&upstream_key, "unused-upstream-credential")
