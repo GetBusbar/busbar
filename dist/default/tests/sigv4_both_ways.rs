@@ -147,16 +147,23 @@ fn sigv4_is_verified_inbound_and_signed_outbound() {
     let bad_sig = send(data_port, &host, &path, &signed, &tampered);
     assert_eq!(
         bad_sig.status,
-        403,
-        "a request whose body no longer matches its signature must get the bedrock auth refusal \
-         (403): {}\nlog:\n{}",
+        401,
+        "a request whose body no longer matches its signature must get the core auth refusal \
+         (401): {}\nlog:\n{}",
         bad_sig.text,
         node.log()
     );
-    assert!(
-        bad_sig.header("x-amzn-errortype").is_some(),
-        "the refusal is the bedrock dialect's native error (x-amzn-errortype): {}",
+    assert_eq!(
+        bad_sig.header("www-authenticate"),
+        Some(r#"Bearer error="invalid_token""#),
+        "the refusal carries the core challenge: {}",
         bad_sig.text
+    );
+    assert_eq!(
+        bad_sig.body.as_slice(),
+        br#"{"error":{"code":"authentication_required","message":"authentication required"}}"#
+            .as_slice(),
+        "the refusal body is the one the dialect renders"
     );
     assert_eq!(
         upstream.captured().len(),
@@ -174,8 +181,8 @@ fn sigv4_is_verified_inbound_and_signed_outbound() {
     let no_key = send(data_port, &host, &path, &unknown, &body);
     assert_eq!(
         no_key.status,
-        403,
-        "an unknown AccessKeyId must get the bedrock auth refusal (403): {}\nlog:\n{}",
+        401,
+        "an unknown AccessKeyId must get the core auth refusal (401): {}\nlog:\n{}",
         no_key.text,
         node.log()
     );
@@ -227,7 +234,7 @@ fn sigv4_is_verified_inbound_and_signed_outbound() {
     let malformed = send(data_port, &host, &path, &bogus, &body);
     assert_eq!(
         (malformed.status, malformed.masked()),
-        (403, bad_sig.masked()),
+        (401, bad_sig.masked()),
         "a malformed authorization on a bounded body keeps the opaque auth refusal"
     );
     let over = vec![b'x'; BODY_CAP + 1];
