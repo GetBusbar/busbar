@@ -1883,9 +1883,15 @@ async fn drive_session(
                 decision: refusal,
             }))
         }
-        Err(SessionError::HookRefused(refusal) | SessionError::AdmissionRefused(refusal)) => {
+        Err(SessionError::HookRefused(refusal)) => Ok(Served::Refused(Refused {
+            items: super::port_auth::refuse_request(port, req, body, &refusal, effects),
+            decision: refusal,
+        })),
+        Err(SessionError::AdmissionRefused(refusal)) => {
+            let mut items = super::port_auth::refuse_request(port, req, body, &refusal, effects);
+            super::port_admission::challenge_scope_refusal(&refusal, &mut items);
             Ok(Served::Refused(Refused {
-                items: super::port_auth::refuse_request(port, req, body, &refusal, effects),
+                items,
                 decision: refusal,
             }))
         }

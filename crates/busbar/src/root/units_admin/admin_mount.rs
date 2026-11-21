@@ -489,17 +489,35 @@ pub(crate) fn rate_limited_answer() -> AdminAnswer {
     }
 }
 
+/// The 403 of a credential that authenticated and does not reach the operation (owner rule 42):
+/// code `forbidden`, reason `insufficient_scope` with the scope (and verb) that would have
+/// sufficed in `details`, and the RFC 6750 §3.1 challenge naming that scope.
 pub(crate) fn scope_answer(request: &AdminRequest) -> AdminAnswer {
+    use busbar_kernel::admin::gate;
     let needed =
         busbar_kernel::admin::scope::admin_required_scope(request.method(), request.path());
-    error_answer_with_message(
-        403,
-        "forbidden",
-        &format!(
-            "insufficient scope: this endpoint requires `{}`",
-            needed.as_str()
-        ),
-    )
+    let path = request.path().split('?').next().unwrap_or("");
+    let verb = busbar_core_admin::admin_codec::verbs::name_at(request.method(), path);
+    AdminAnswer {
+        status: 403,
+        headers: vec![
+            ("content-type".to_string(), "application/json".to_string()),
+            (
+                "www-authenticate".to_string(),
+                gate::insufficient_scope_challenge(needed.as_str()),
+            ),
+        ],
+        body: gate::admin_envelope_body_details(
+            "forbidden",
+            Some(gate::REASON_INSUFFICIENT_SCOPE),
+            &format!(
+                "insufficient scope: this endpoint requires `{}`",
+                needed.as_str()
+            ),
+            &gate::scope_details_for(needed.as_str(), verb),
+        )
+        .into_bytes(),
+    }
 }
 
 pub(crate) const DOOR_STATUS: u16 = 401;

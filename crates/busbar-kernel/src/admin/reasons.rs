@@ -20,7 +20,9 @@ pub struct ReasonRow {
 }
 
 pub const NO_DETAILS: &str = r#"{"type":"object"}"#;
-const SCOPE_DETAILS: &str = r#"{"type":"object","required":["needed_scope","needed_verb"],"properties":{"needed_scope":{"type":"string"},"needed_verb":{"type":["string","null"]}}}"#;
+/// The `details` of `insufficient_scope` (owner rule 42): the scope that would have sufficed, the one the
+/// `WWW-Authenticate` challenge names, and the verb the refused call needed (`null` on a path with none).
+const SCOPE_DETAILS: &str = r#"{"type":"object","required":["required_scope","required_verb"],"properties":{"required_scope":{"type":"string"},"required_verb":{"type":["string","null"]}}}"#;
 const CURSOR_MISMATCH_DETAILS: &str =
     r#"{"type":"object","properties":{"cursor_node_id":{"type":"string"}}}"#;
 const CURSOR_EXPIRED_DETAILS: &str = r#"{"type":"object","required":["oldest_available"],"properties":{"oldest_available":{"type":"string"}}}"#;
@@ -120,11 +122,13 @@ pub const REASONS: &[ReasonRow] = &[
     row!("unpriced", "unpriced_class", 409),
     row!("restart_unreachable", "conflict", 409),
     // Section 1.3.
-    row!("scope_insufficient", "forbidden", 403, details SCOPE_DETAILS),
+    // RFC 6750 §3.1 `insufficient_scope` (owner rule 42), the word the 403 challenge carries.
+    row!("insufficient_scope", "forbidden", 403, details SCOPE_DETAILS),
     row!("credential_expired", "unauthorized", 401),
     row!("credential_revoked", "unauthorized", 401),
     row!("credential_invalid", "unauthorized", 401),
-    row!("if_match_required", "invalid_request", 428),
+    // RFC 6585 §3: a conditional request the deployment requires (`auth.require_if_match`).
+    row!("if_match_required", "precondition_required", 428),
     row!("cursor_mismatch", "invalid_request", 400, details CURSOR_MISMATCH_DETAILS),
     row!("cursor_expired", "invalid_request", 410, details CURSOR_EXPIRED_DETAILS),
     row!("read_budget", "rate_limited", 429),
@@ -193,7 +197,8 @@ pub fn default_reason(code: &str) -> Option<&'static str> {
         "not_found" => "unknown_resource",
         "unauthorized" | "invalid_api_key" => "credential_invalid",
         "method_not_allowed" => "method_not_allowed",
-        "forbidden" => "scope_insufficient",
+        "forbidden" => "insufficient_scope",
+        "precondition_required" => "if_match_required",
         "invalid_request" => "malformed_body",
         "version_conflict" => "stale_if_match",
         "conflict" => "state_conflict",

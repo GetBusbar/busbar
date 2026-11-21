@@ -4282,7 +4282,7 @@ pub(crate) fn openapi_doc() -> serde_json::Value {
                             {"description": "Missing/invalid admin credential (error code `unauthorized`)"}
                         ));
                         resps.entry("403").or_insert(json!({"description": format!(
-                            "Authenticated but under-scoped: requires `{}` (error code `forbidden`)",
+                            "Authenticated but under-scoped: requires `{}` (error code `forbidden`, reason `insufficient_scope`, with `details.required_scope` and a `WWW-Authenticate` Bearer challenge naming the scope)",
                             scope.as_str()
                         )}));
                         if m != axum::http::Method::GET && m != axum::http::Method::HEAD {
@@ -5020,7 +5020,7 @@ pub(crate) fn openapi_doc() -> serde_json::Value {
                             "enum": ["not_found", "unauthorized", "method_not_allowed", "forbidden",
                                      "invalid_request", "version_conflict", "conflict",
                                      "rate_limited", "internal", "unpriced_class",
-                                     "unavailable"]},
+                                     "unavailable", "precondition_required"]},
                         "reason": {"type": ["string", "null"],
                             "description": "A member of `components.x-busbar-reasons`; null only for `internal`."},
                         "message": {"type": "string",
