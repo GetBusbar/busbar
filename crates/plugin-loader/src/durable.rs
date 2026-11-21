@@ -117,7 +117,9 @@ pub fn create_dir_all(path: &Path) -> io::Result<()> {
     if path.exists() {
         return Err(not_a_directory(path));
     }
-    if let Some(parent) = path.parent() {
+    // Only a missing ancestor is created; an existing one that is not a directory is left to
+    // `create_dir`, whose own error (`NotADirectory`) names the real failure.
+    if let Some(parent) = path.parent().filter(|parent| !parent.exists()) {
         create_dir_all(parent)?;
     }
     match std::fs::create_dir(path) {
