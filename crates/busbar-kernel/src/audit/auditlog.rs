@@ -387,6 +387,8 @@ pub const AUDIT_ACTIONS: &[&str] = &[
     "config.apply",
     "config.document",
     "config.egress_proxy",
+    "config.insecure_transport_accepted",
+    "config.insecure_transport_removed",
     "config.reload",
     "config.rollback",
     "config.settings",
@@ -748,6 +750,7 @@ fn page_of(mut view: Vec<Placed<'_>>, query: &AuditQuery<'_>) -> crate::audit_ri
         retained_from: view.first().map(|p| p.entry.seq.to_string()),
         retained_to: view.last().map(|p| p.entry.seq.to_string()),
         last_position: chosen.last().map(Placed::position),
+        positions: chosen.iter().map(Placed::position).collect(),
         scanned_to: view.last().map(Placed::position),
         retention_limit: MAX_AUDIT_ENTRIES.to_string(),
         semantics: "keyset".into(),
@@ -922,6 +925,7 @@ impl PlaneAuditLog {
             retained_to: ring.kept.back().map(|e| e.entry.seq.to_string()),
             chains: crate::audit_ring::chain_spans(ring.kept.iter().map(|kept| &kept.entry)),
             last_position: None,
+            positions: Vec::new(),
             scanned_to: None,
             retention_limit: MAX_AUDIT_ENTRIES.to_string(),
             semantics: "live_offset".into(),
@@ -2089,6 +2093,13 @@ fn native_owner(kind: u32) -> Option<Arc<NativeAudit>> {
 fn node_chain() -> String {
     crate::persistence::boot_identity::live()
         .map_or_else(|| ADMIN_LOG.to_owned(), |live| live.node_id())
+}
+
+/// The chain this process appends its admin audit to (a node id, or `admin` with no boot node):
+/// the chain a live audit stream reads by default.
+#[must_use]
+pub fn own_chain() -> String {
+    node_chain()
 }
 fn install_native(kind: u32, store: Arc<CoreStore>) -> RecordStoreResult<Arc<NativeAudit>> {
     install_native_as(kind, store, node_chain())
