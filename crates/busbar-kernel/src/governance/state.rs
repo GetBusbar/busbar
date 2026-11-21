@@ -40,6 +40,18 @@ pub(crate) const REVOCATION_DURABLE_MARKER: &str = "REVOCATION APPLIED (cache re
 
 pub(crate) const ROTATION_DURABLE_MARKER: &str = "ROTATION APPLIED (new secret not returned)";
 
+/// One `PATCH /keys/{id}`: each field `None` leaves the stored value, `Some` replaces it. `allowed_scopes`
+/// is the key's whole grant after the patch (`Some(None)` is never produced by the admin door: a
+/// patch states grants, it never widens a key to every scope).
+#[derive(Default)]
+pub struct KeyEdit {
+    pub enabled: Option<bool>,
+    pub group: Option<Option<String>>,
+    pub allowed_scopes: Option<Option<Vec<busbar_contract::records::ScopeRef>>>,
+    pub labels: Option<std::collections::BTreeMap<String, String>>,
+    pub expires_at: Option<Option<u64>>,
+}
+
 /// Typed commit boundary for credential mutations. Store failures carry no claim of rejection;
 /// Applied identifies a completed durable write whose cache reconciliation failed.
 #[derive(Debug)]

@@ -35,8 +35,8 @@ use busbar_ports::plane::TargetIn;
 use busbar_ports::{FactVal, PortError};
 
 use super::port_session::{
-    hand_out, within_budget, AttemptItem, Calls, Effects, SessionError, Task, ToClient, UpExchange,
-    Violation,
+    hand_out, within_budget, AttemptItem, Calls, ClientSink, Effects, SessionError, Task, ToClient,
+    UpExchange, Violation,
 };
 use super::HeadFields;
 use crate::retry::{Retry, RetryPolicy, RetrySite};
@@ -592,8 +592,25 @@ async fn feed<K: Calls + ?Sized, R: UpChunks>(
         fed.gone = relayed.gone;
         return Ok(fed);
     }
+    // The client side's core-decided end (its key revoked, disabled, rotated or expired, a drain):
+    // a far end that holds its reply open is let go at the cut, as for a client gone, and not only
+    // when it next speaks; the unit then settles once, billed what its plane stated before it.
+    let cut = effects
+        .client()
+        .and_then(|sink: &dyn ClientSink| sink.cut());
     loop {
-        match reply.rest.next().await {
+        let next = match &cut {
+            Some(cut) => tokio::select! {
+                biased;
+                () = cut.cancelled() => {
+                    fed.gone = true;
+                    return Ok(fed);
+                }
+                next = reply.rest.next() => next,
+            },
+            None => reply.rest.next().await,
+        };
+        match next {
             Ok(Some(Chunk::Body(bytes))) => {
                 if !bytes.is_empty() && !step(task, &mut fed, P_BODY, &bytes, effects).await? {
                     return Ok(fed);

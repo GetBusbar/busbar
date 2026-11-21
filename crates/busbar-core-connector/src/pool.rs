@@ -53,7 +53,7 @@ pub(crate) struct PoolKey {
     /// Connection security.
     pub(crate) secure: bool,
     /// The name offered to the far end.
-    pub(crate) name: Option<std::sync::Arc<str>>,
+    pub(crate) name: Option<String>,
     /// The egress class the dial was judged under, and the need's own.
     pub(crate) class: (u32, u32),
     /// Whether the dial was judged under the need's private reach to the destination: a line

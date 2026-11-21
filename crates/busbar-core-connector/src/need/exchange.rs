@@ -462,8 +462,8 @@ async fn carried<P: Reply>(
         None
     };
     let located = Located {
-        authority: authority.clone(),
-        name: to.https.then(|| std::sync::Arc::<str>::from(&*to.host)),
+        // The SNI name (`to.host`) is read back from the authority (`Located::name`).
+        authority: crate::native_dial::Authority::of_text(&authority).ok_or(NeedErr::Invalid)?,
         secure: to.https,
         carrier: carrier.carrier,
         scheme: to.scheme,

@@ -38,8 +38,10 @@ impl DestAppend for BoundDisk {
             .binder
             .dest(self.instance, handle)
             .ok_or(AppendDenied::Foreign)?;
+        // The disk lane takes its destination across to its own thread: the key and path the binding
+        // made once are shared with it (two reference counts), never copied per append.
         let dest = DiskDest {
-            handle,
+            key: Arc::clone(&bound.key),
             path: Arc::clone(&bound.path),
             rotate_at: Some(bound.rotate_mb.saturating_mul(1024 * 1024)),
             rotate: DiskRotate::declared(Some(bound.keep)),
