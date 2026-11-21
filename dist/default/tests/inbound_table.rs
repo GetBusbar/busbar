@@ -786,6 +786,23 @@ fn inbound_table_every_route_answers_every_caller_as_the_table_says() {
         true,
         Some(&mcp_audience),
     );
+    // The A2A plane's resource indicator is `<public_url>/a2a` (plane-a2a docs/a2a.md "The
+    // audience"): its mount refuses a credential bound to any other audience.
+    let a2a_audience = format!("http://{}/a2a", booted.data);
+    let a2a_good = mint(
+        &rt,
+        &booted,
+        "inbound-table-a2a-good",
+        false,
+        Some(&a2a_audience),
+    );
+    let a2a_narrow = mint(
+        &rt,
+        &booted,
+        "inbound-table-a2a-narrow",
+        true,
+        Some(&a2a_audience),
+    );
     let mut failures: Vec<String> = Vec::new();
     // The one unverified answer: every 401 with no declared challenge has these exact bytes, one
     // set for a caller that presented no credential and one for a caller whose presented
@@ -796,6 +813,8 @@ fn inbound_table_every_route_answers_every_caller_as_the_table_says() {
     for row in &rows {
         let (good, narrow) = if row.plane == "mcp" {
             (&mcp_good, &mcp_narrow)
+        } else if row.plane == "a2a" {
+            (&a2a_good, &a2a_narrow)
         } else {
             (&good, &narrow)
         };

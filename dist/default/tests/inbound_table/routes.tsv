@@ -34,9 +34,9 @@ N03	POST	/v1beta/interactions	llm	walk:pool	gemini-interaction	401	401	200	403	N
 N05a	GET	/.well-known/oauth-protected-resource/mcp	mcp	public	-	200	200	200	200	NEW	RFC 9728 metadata
 N05b	POST	/mcp	mcp	walk:mcp_server	mcp-initialize	401+challenge	401+challenge	200	403	NEW	WWW-Authenticate: Bearer resource_metadata=...; not served to anonymous
 N06a	GET	/.well-known/agent-card.json	a2a	public	-	200	200	200	200	NEW	
-N06b	GET	/agents/billing/.well-known/agent-card.json	a2a	public	-	200	200	200	200	NEW	
-N06c	POST	/agents/billing	a2a	walk:agent	a2a-send	401	401	200	403	NEW	not served to anonymous
-N06d	POST	/a2a	a2a	walk:agent	a2a-send	401	401	200	403	NEW	
+N06b	GET	/a2a/agents/billing/.well-known/agent-card.json	a2a	public	-	200	200	200	200	NEW	
+N06c	POST	/a2a/agents/billing	a2a	walk:agent	a2a-send	401+challenge	401+challenge	200	403	NEW	not served to anonymous
+N06d	POST	/a2a	a2a	walk:agent	a2a-send	401+challenge	401+challenge	200	403	NEW	
 N07a	POST	/api/evaluate	decisions	walk:decisions	nanojev	401	401	200	403	NEW	
 N07b	POST	/v1/systemone	decisions	walk:decisions	jev	401	401	200	403	NEW	
 N07c	POST	/busbar/decisions/v1/classify	decisions	walk:decisions	classify	401	401	200	403	NEW	
