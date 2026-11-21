@@ -33,7 +33,11 @@ pub(crate) fn install_initial(
     native: Arc<super::min3_boot::Booted>,
     services: Arc<super::serve::Services>,
 ) -> Result<(), String> {
-    install(app, native, services, None)
+    let boot = Arc::clone(&native);
+    install(app, native, services, None)?;
+    // The boot generation is the one that serves: its opens' metric sinks are the live ones.
+    boot.publish_metrics();
+    Ok(())
 }
 
 /// Runtime preparation retains inert work until the existing publication callback.
@@ -203,6 +207,9 @@ impl Workers {
         if let Some(prior) = state.active.take() {
             *retiring = Some(Self::retire(prior));
         }
+        // This generation now serves: its opens' metric sinks replace the live ones, keeping the
+        // series of every unchanged declaration. A refused candidate never reaches here.
+        next.native.publish_metrics();
         state.active = Some(RunningGeneration {
             generation: next,
             workers: workers.start(),
