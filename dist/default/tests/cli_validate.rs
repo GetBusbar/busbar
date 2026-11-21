@@ -465,7 +465,6 @@ fn commands_after_boot_options_exit_without_starting_the_gateway() {
 }
 
 /// The real image `variable` names (an admissible MIN-3 cdylib built by CI; unset fails, never skips).
-#[cfg(linked_section_pools)]
 fn real_image(variable: &str) -> PathBuf {
     let path = PathBuf::from(std::env::var_os(variable).unwrap_or_else(|| {
         panic!("{variable} is unset: it names the image under test (. scripts/test-libs.sh && test_libs); this test never skips")
@@ -482,7 +481,6 @@ fn real_image(variable: &str) -> PathBuf {
 /// from the image's stamp as `busbar pack` completes it. `statement_abi`: the manifest also carries a store door
 /// statement of that name and version with that `kind_abi`. Answers the manifest's alias (the module word a
 /// config names).
-#[cfg(linked_section_pools)]
 fn write_real_image(dir: &Path, kind: &str, variable: &str, statement_abi: Option<u32>) -> String {
     let library = real_image(variable);
     let bytes = std::fs::read(&library).expect("the image reads");
@@ -2292,7 +2290,7 @@ fn validate_accepts_an_unreached_entry_in_a_loaded_planes_word() {
 
 #[cfg(linked_section_pools)]
 #[test]
-fn validate_selects_a_dropped_plugin_and_reports_in_1_5_5s_words() {
+fn validate_selects_a_dropped_plugin_without_opening_it_and_reports_in_1_5_5s_words() {
     use busbar_contract::kinds::codes::KindCode;
     let dir = fixture_dir("stated");
     let abi = KindCode::Store.abi_version();
@@ -2351,7 +2349,6 @@ fn validate_refuses_a_selected_plugin_built_for_another_host() {
 
 /// A dropped image that is not a library does not admit, so boot refuses it and `--validate` reports the same
 /// refusal, naming the plugin: validate matches boot (owner decision D27).
-#[cfg(linked_section_pools)]
 #[test]
 fn validate_refuses_a_dropped_image_that_is_not_a_library_naming_the_plugin() {
     let dir = fixture_dir("not-a-library");
