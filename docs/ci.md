@@ -54,11 +54,14 @@ Nothing is published unless every blocking check of the pipeline passed.
 - `release-build`, `release-build-arm`: the release binary of `crates/busbar` for each architecture,
   with a CycloneDX SBOM (`cargo cyclonedx`).
 - `release`, `release-arm`: upload exactly the bytes the build produced, signed with cosign (`busbar.sigstore.json`).
-- `release-assets`, `release-windows`: the shipped assets (PGO, then BOLT on Linux; Authenticode on
-  Windows), each with its SBOM.
+- `release-assets`, `release-windows`: the shipped assets (PGO, then BOLT on Linux; the Windows zip is not
+  code-signed), each with its SBOM.
 - `publish-images` (manual): the OCI images for amd64 and arm64, built with build provenance and an SBOM
   attached, and cosign-signed by digest.
-- `release-finalize` (manual): sums, signs, attests and publishes the GitHub release.
+- `release-finalize` (manual): sums, signs, attests and publishes the release on our own download host,
+  `https://getbusbar.com/download/busbar/<tag>/`, then `latest.json` for a final tag. The write is keyless:
+  the job's GitLab id_token, admitted by the site Worker only for a protected tag pipeline in the environment
+  prod. A published file is never replaced. GitHub is a code mirror only; there is no GitHub release.
 
 [docs/verify.md](verify.md) explains how to verify a release's signatures.
 

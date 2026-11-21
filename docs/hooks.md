@@ -387,13 +387,22 @@ hook's decision logic is the same on either path.
 
 ## Management calls: `configure`, `describe`, `status`
 
-- **`configure`**: a hook plugin receives its `settings:` map when it is opened. A live change is
-  pushed with `PATCH /api/v1/admin/hooks/{name}/settings`: Busbar calls `configure` with the hook's
-  instance name, the new settings and a `settings_version`. The plugin must acknowledge that exact
-  version within 5s; only an exact acknowledgment commits the change (audited, versioned,
-  persisted). A refusal or timeout commits nothing and the operator gets a `400`. A
-  forwarder validates its own settings (a refused value refuses the whole push) and applies an
-  acknowledged change to the next call.
+- **Settings and admin writes**: a hook plugin receives its `settings:` map when it is opened.
+  Every admin write to the hooks (`POST /api/v1/admin/hooks`, `PUT` and `DELETE
+  /api/v1/admin/hooks/{name}`, `PATCH /api/v1/admin/hooks/{name}/settings`) builds a new
+  configuration generation the way a reload does: every hook it leaves is opened afresh with its
+  settings, the edited overlay is persisted, and only then is the new generation published. The
+  next call runs on the reopened hook; a deleted hook is closed and no longer called. Nothing is
+  committed on a refusal, and the running generation keeps serving with the old settings:
+  - the edited hook's own open refused, failed or timed out: `400` with reason `hook_no_ack`, the
+    hook's own words in `details.text`;
+  - any other refusal of the candidate: `400` with reason `config_candidate_refused` and
+    `details: {cause, detail}`, where `cause` is `instance_open_failed` (another instance did not
+    open; `detail` names it) or `candidate_invalid` (the candidate failed its build or validation).
+
+  A write serializes with other configuration changes for the length of one full reopen. Metric
+  series of the hook whose name and declaration are unchanged carry on across the write; a refused
+  write never touches them.
 - **Schema (`D_SCHEMA`)**: a hook image states its settings JSON Schema in its describe (`D_SCHEMA`),
   which admission holds to the authoritative-schema rules. Busbar serves that admitted schema at
   `GET /api/v1/admin/hooks/{name}/schema`; the schema a package's Statement carries is served only

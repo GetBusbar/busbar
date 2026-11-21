@@ -95,6 +95,11 @@ pub enum ChainVerdict {
 pub struct AuthMiddleware {
     pub keys_in_chain: bool,
 
+    /// The data chain names a position a native (MIN-3) auth image answers. Only the native data
+    /// chain (`App.native_data`) judges it; this chain holds no verifier for it, so it is never
+    /// open and admits nothing on its own.
+    pub(crate) native: bool,
+
     pub(crate) chain: Vec<ChainEntry>,
 
     pub(crate) readers: Vec<CredentialReader>,
@@ -612,7 +617,7 @@ impl AuthMiddleware {
     }
 
     pub fn is_open(&self) -> bool {
-        self.chain.is_empty() && !self.keys_in_chain
+        self.chain.is_empty() && !self.keys_in_chain && !self.native
     }
 
     pub fn constant_time_eq(a: &str, b: &str) -> bool {
@@ -2802,6 +2807,7 @@ impl AuthMiddleware {
         let carrier = HeaderName::from_static(carrier);
         Self {
             keys_in_chain: true,
+            native: false,
             chain: Vec::new(),
             readers: vec![CredentialReader {
                 name: "reader".into(),
