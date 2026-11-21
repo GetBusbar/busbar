@@ -1348,7 +1348,7 @@ diagnostics! {
 
     MIGRATE_UNGOVERNED_BINDING_ADDED = 3408, Config, Actionable, "migrate-ungoverned-binding-added", "1.6.0", false,
         "Migration added a binding that keeps 1.5.5's ungoverned access",
-        "1.5.5 admitted a principal its identity provider recognised even when no role binding granted it anything; 1.6.0 refuses such a principal (401). To keep a migrated deployment serving the same callers, the migration wrote a binding for them, `\"*\": { allowed_pools: [\"*\"] }`: every pool, no group, no budget.",
+        "1.5.5 admitted a principal its identity provider recognised even when no role binding granted it anything; 1.6.0 refuses such a principal (403 `insufficient_scope`). To keep a migrated deployment serving the same callers, the migration wrote a binding for them, `\"*\": { allowed_pools: [\"*\"] }`: every pool, no group, no budget.",
         "Tighten the named binding (allowed_pools, a group with limits) or remove it to refuse those principals."
         => migrate_ungoverned_binding_added(provider, role, who) "auth.role_bindings.{provider}.\"{role}\" was written by the migration to keep 1.5.5's access: {who} is admitted on every pool with no budget, as 1.5.5 admitted them. Tighten it (allowed_pools, a group with limits) or remove it to refuse them",
         example "auth:\n  auth_chain: [<auth instance>]",

@@ -272,12 +272,29 @@ impl FileImages {
             let classes: Vec<(&str, &str)> = (describe.usage_classes.iter())
                 .map(|class| (&*class.class, Self::unit_family(class.unit)))
                 .collect();
+            // The facts its records carry: each fact key it declared for core to fill.
+            let record_attributes: Vec<(&str, busbar_contract::plane::AttributeSource)> =
+                (describe.fact_keys.iter())
+                    .filter_map(|(_, flags, name)| {
+                        use busbar_contract::plane::AttributeSource;
+                        use busbar_plugin_abi::plane::{FK_CORE_NAMED, FK_CORE_SERVED};
+                        let source = if flags & FK_CORE_SERVED != 0 {
+                            AttributeSource::Served
+                        } else if flags & FK_CORE_NAMED != 0 {
+                            AttributeSource::Named
+                        } else {
+                            return None;
+                        };
+                        Some((&**name, source))
+                    })
+                    .collect();
             decls.push(described_plane(&DescribedPlane {
                 instance,
                 section,
                 kinds: &kinds,
                 classes: &classes,
                 legacy: !describe.legacy_classes.is_empty(),
+                record_attributes: &record_attributes,
             }));
         }
         install_described_planes(decls)

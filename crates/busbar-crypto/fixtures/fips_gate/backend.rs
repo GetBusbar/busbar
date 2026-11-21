@@ -7,7 +7,8 @@
 //! performs no crypto: `supports` is false for MD5, RSA_OAEP_SHA1 and DTLS_SRTP and true otherwise,
 //! `EXTERNAL_PLUGINS` is false, and every operation is refused. MD5 and RSA-OAEP-SHA1 are refused on
 //! purpose, as the deny list's own answer (`DENIED`, naming the alg), whatever else is switched on.
-//! Feature `api1` keeps the pre-H0b contract number; feature `silent` leaves `EXTERNAL_PLUGINS` out;
+//! Feature `api1` keeps the pre-H0b contract number, `api2` the pre-authority one and `api3` the one
+//! that still carried the DTLS provider; feature `silent` leaves `EXTERNAL_PLUGINS` out;
 //! feature `missing` leaves `VALIDATION` out. Each must fail to compile against the facade.
 //! `fill` answers what `BUSBAR_STUB_FILL` asks for: `crngt` a self-test failure, `rng` a generator
 //! failure. `BUSBAR_STUB_PCT_AFTER=N` switches on the
@@ -16,7 +17,10 @@
 //! `ecdsa_p256::from_pkcs8` accepts any key. Unset, both are refused like everything else.
 
 /// The contract version this stub states.
-#[cfg(not(any(feature = "api1", feature = "api2")))]
+#[cfg(not(any(feature = "api1", feature = "api2", feature = "api3")))]
+pub const API: u32 = 4;
+/// The contract that still carried the DTLS provider.
+#[cfg(all(feature = "api3", not(any(feature = "api1", feature = "api2"))))]
 pub const API: u32 = 3;
 /// The pre-authority contract version.
 #[cfg(all(feature = "api2", not(feature = "api1")))]
