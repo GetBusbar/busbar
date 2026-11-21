@@ -149,6 +149,11 @@ pub fn outbound_owner<'s, 'w, S: AsRef<[&'w str]>>(
     }
 }
 
+/// The serde default for `ModelCfg::max_requests` (`-1` = unlimited).
+pub fn neg1() -> i64 {
+    -1
+}
+
 #[cfg(test)]
 mod outbound_owner_tests {
     use super::{outbound_owner, OwnerRefusal};
@@ -175,9 +180,4 @@ mod outbound_owner_tests {
             "`auth.p-outbound`: no admitted auth plugin implements the outbound style `jwt-bearer`; write `module:`"
         );
     }
-}
-
-/// The serde default for `ModelCfg::max_requests` (`-1` = unlimited).
-pub fn neg1() -> i64 {
-    -1
 }

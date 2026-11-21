@@ -19,8 +19,8 @@ mod e2e_support;
 
 use busbar_contract::json::{json, JsonContainerTrait as _, JsonValueTrait as _, Value};
 use e2e_support::{
-    abstain, chat_answer, gate_hook, llm, post_json, realtime, reject, streams_section, Deployment,
-    Scripted, CHAT, WEBREQUEST_HOOK_IMAGE,
+    abstain, chat_answer, gate_hook, llm, post_json, realtime, realtime_section, reject,
+    Deployment, Scripted, CHAT, WEBREQUEST_HOOK_IMAGE,
 };
 
 const REFUSAL: &str = "refused by the e2e gate";
@@ -107,7 +107,7 @@ fn a_refusing_gate_answers_an_unbilled_route_before_anything_is_minted() {
     )
     .staged_image("hook", WEBREQUEST_HOOK_IMAGE)
     .section(&gate_hook(&gate))
-    .section(&streams_section("  hooks: [gate]\n"))
+    .section(&realtime_section("  hooks: [gate]\n"))
     .boot();
     let key = node.mint(&json!({ "name": "e2e-gate-unbilled" }));
     let mint = br#"{"session":{"type":"realtime","model":"test-model"}}"#;
@@ -166,7 +166,7 @@ fn unbilled_hook_refusal_is_audited() {
     )
     .staged_image("hook", WEBREQUEST_HOOK_IMAGE)
     .section(&gate_hook(&gate))
-    .section(&streams_section("  hooks: [gate]\n"))
+    .section(&realtime_section("  hooks: [gate]\n"))
     .boot();
     let key = node.mint(&json!({ "name": "e2e-gate-unbilled-audit" }));
     let mint = br#"{"session":{"type":"realtime","model":"test-model"}}"#;

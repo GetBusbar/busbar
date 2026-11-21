@@ -36,7 +36,7 @@ correct on both; only windowed group buckets were affected.
 ## Measured
 
 The oracle cell `billing|key-usage|refund-across-window` records this against the published
-1.5.5 binary and the 1.6.0 candidate. It reproduces the straddle deterministically by moving the
+1.5.5 binary and 1.6.0. It reproduces the straddle deterministically by moving the
 binary's wall clock between two requests (`testing/shadow-oracle/fixtures/clock-shift.c`,
 preloaded by `testing/shadow-oracle/scripts/refund-across-window.sh`): B is served at
 D+1 00:00:01, then A arrives at D 23:59:30 with its upstream down (503). With
@@ -63,9 +63,7 @@ its cap could refuse a request it should have admitted.
 ## Ruling
 
 Owner ruling 2026-09-28: ship 1.6.0's behaviour (the refund reaches the bucket the charge
-reached). The difference is registered as a breaking entry in
-`testing/shadow-oracle/accepted-differences.json` ("M-1 refund reaches the cell the charge
-reached") with a premise that holds the 1.6.0 figures above exactly.
+reached), with the 1.6.0 figures above as the expected result.
 
 Separately, a key has no billing window of its own (its bucket is all-time, and a key's limits
 live on its group's windows); whether key-level windows are wanted is a product question this
