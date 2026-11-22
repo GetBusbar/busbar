@@ -11,6 +11,9 @@ use rustls::pki_types::pem::PemObject;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_util::compat::TokioAsyncReadCompatExt;
 
+/// The carrier a test server accepts: one end of an in-memory duplex, observed as a raw carrier.
+type Duplex = crate::raw_progress::TestCarrier<tokio_util::compat::Compat<tokio::io::DuplexStream>>;
+
 /// Generate a self-signed server cert for `localhost`. Returns (cert_pem, key_pem).
 fn gen_self_signed() -> (String, String) {
     let rcgen::CertifiedKey { cert, signing_key } =
@@ -106,7 +109,7 @@ fn pem_fixtures_are_explicitly_bound_without_an_ambient_source() {
 fn prepare_without_tls_refuses_rather_than_serving_plaintext() {
     let resolver = SecretResolver::builtins_only();
     for capable in [true, false] {
-        match prepare("no-tls-binding", None, &resolver, capable) {
+        match prepare::<Duplex>("no-tls-binding", None, &resolver, capable) {
             Ok(_) => panic!("a binding with no TLS config was handed a plaintext wrap"),
             Err(e) => {
                 let shown = e.to_string();
@@ -115,7 +118,7 @@ fn prepare_without_tls_refuses_rather_than_serving_plaintext() {
             }
         }
         assert!(
-            prepare_for_alpn(
+            prepare_for_alpn::<Duplex>(
                 "no-tls-binding",
                 None,
                 &resolver,
@@ -141,7 +144,7 @@ async fn build_server_config_and_prepare_build_from_operator_config() {
         "a TLS listener offers h2 then http/1.1 (owner ruling Q137, 2026-10-04)"
     );
 
-    let security = prepare("tls-binding", Some(&tls), &resolver, true)
+    let security = prepare::<Duplex>("tls-binding", Some(&tls), &resolver, true)
         .expect("a capable transport + valid material must build the TLS wrap");
 
     drop(security);
@@ -162,7 +165,7 @@ fn supplier_server_alpn_offer_is_preserved() {
             config.alpn_protocols,
             offer.iter().map(|p| p.to_vec()).collect::<Vec<_>>()
         );
-        prepare_for_alpn("supplier-listener", Some(&tls), &resolver, true, offer)
+        prepare_for_alpn::<Duplex>("supplier-listener", Some(&tls), &resolver, true, offer)
             .expect("supplier offer must prepare");
     }
 }
@@ -199,7 +202,7 @@ async fn prepare_fails_closed_when_transport_is_incapable() {
     let (tls, _cert_pem) = valid_tls_cfg();
     let resolver = fixture_resolver(&tls);
 
-    let err = match prepare("incapable-binding", Some(&tls), &resolver, false) {
+    let err = match prepare::<Duplex>("incapable-binding", Some(&tls), &resolver, false) {
         Ok(_) => panic!("an incapable transport must never receive a TLS wrap"),
         Err(e) => e,
     };
@@ -221,7 +224,7 @@ async fn prepare_fails_closed_on_missing_cert() {
     );
     let resolver = fixture_resolver(&tls);
 
-    let err = match prepare("missing-cert-binding", Some(&tls), &resolver, true) {
+    let err = match prepare::<Duplex>("missing-cert-binding", Some(&tls), &resolver, true) {
         Ok(_) => panic!("a binding whose TLS material cannot be resolved must not come up"),
         Err(e) => e,
     };
@@ -236,14 +239,13 @@ async fn prepare_fails_closed_on_missing_cert() {
 async fn tls_wrap_completes_a_real_handshake_and_carries_bytes() {
     let (tls, cert_pem) = valid_tls_cfg();
     let resolver = fixture_resolver(&tls);
-    let security = prepare("tls-binding", Some(&tls), &resolver, true)
+    let security = prepare::<Duplex>("tls-binding", Some(&tls), &resolver, true)
         .expect("valid TLS config with a capable transport");
 
     let (server_io, client_io) = tokio::io::duplex(4096);
 
     let server_task = tokio::spawn(async move {
-        let raw: Box<dyn busbar_contract::transport::wire::RawIo> =
-            Box::new(TokioAsyncReadCompatExt::compat(server_io));
+        let raw = TokioAsyncReadCompatExt::compat(server_io);
         let mut wrapped = security
             .wrap(crate::raw_progress::test_io(
                 raw,
@@ -436,14 +438,13 @@ async fn the_tls_wrap_serves_a_client_whose_certificate_chains_to_the_client_ca(
     let (client_ca_pem, client_leaf_pem, client_key_pem) =
         gen_ca_and_leaf(vec!["busbar-client".into()]);
     let tls = tls_cfg_from(&server_cert_pem, &server_key_pem, Some(&client_ca_pem));
-    let security = prepare("mtls-binding", Some(&tls), &fixture_resolver(&tls), true)
+    let security = prepare::<Duplex>("mtls-binding", Some(&tls), &fixture_resolver(&tls), true)
         .expect("valid mutual TLS config with a capable transport");
 
     let expected_peer = leaf_der(&client_leaf_pem);
     let (server_io, client_io) = tokio::io::duplex(8192);
     let server_task = tokio::spawn(async move {
-        let raw: Box<dyn busbar_contract::transport::wire::RawIo> =
-            Box::new(TokioAsyncReadCompatExt::compat(server_io));
+        let raw = TokioAsyncReadCompatExt::compat(server_io);
         let mut wrapped = security
             .wrap(crate::raw_progress::test_io(
                 raw,
@@ -518,7 +519,7 @@ fn mtls_client(server_ca_pem: &str, leaf_pem: &str, key_pem: &str) -> Arc<rustls
 /// One accept through `security` on a connection account of `budget`. The client stays open
 /// until the server side has answered; only the server side's outcome is returned.
 async fn mtls_accept_on(
-    security: &Arc<dyn ConnectionSecurity>,
+    security: &Arc<Security<Duplex>>,
     client: &Arc<rustls::ClientConfig>,
     budget: &Arc<busbar_kernel::limits::process_admission::ProcessAdmission>,
 ) -> std::io::Result<HeldAccept> {
@@ -528,8 +529,7 @@ async fn mtls_accept_on(
     let storage = budget.connection_storage(AdmissionClass::Data);
     let account = budget.clone();
     let server = tokio::spawn(async move {
-        let raw: Box<dyn busbar_contract::transport::wire::RawIo> =
-            Box::new(TokioAsyncReadCompatExt::compat(server_io));
+        let raw = TokioAsyncReadCompatExt::compat(server_io);
         let wrapped = security
             .wrap(crate::raw_progress::test_io(raw, storage))
             .await?;
@@ -573,7 +573,7 @@ async fn the_mtls_wrap_charges_the_client_certificate_before_holding_it() {
     let plan = busbar_contract::crypto::tls::write_progress::server_plan(&config)
         .unwrap()
         .requested_bytes();
-    let security: Arc<dyn ConnectionSecurity> = Arc::new(Tls::new(config));
+    let security: Arc<Security<Duplex>> = Arc::new(Tls::new(config));
     let client = mtls_client(&server_ca_pem, &client_leaf_pem, &client_key_pem);
     let leaf = leaf_der(&client_leaf_pem);
 
@@ -791,12 +791,11 @@ async fn wrap_and_read(
 ) -> std::io::Result<Vec<u8>> {
     let (ca_pem, cert_pem, key_pem) = gen_ca_and_leaf(vec!["localhost".into()]);
     let tls = tls_cfg_from(&cert_pem, &key_pem, None);
-    let security = prepare("alpn-binding", Some(&tls), &fixture_resolver(&tls), true)
+    let security = prepare::<Duplex>("alpn-binding", Some(&tls), &fixture_resolver(&tls), true)
         .expect("valid TLS config with a capable transport");
     let (server_io, client_io) = tokio::io::duplex(8192);
     let server_task = tokio::spawn(async move {
-        let raw: Box<dyn busbar_contract::transport::wire::RawIo> =
-            Box::new(TokioAsyncReadCompatExt::compat(server_io));
+        let raw = TokioAsyncReadCompatExt::compat(server_io);
         let mut wrapped = security
             .wrap(crate::raw_progress::test_io(
                 raw,
