@@ -318,7 +318,7 @@ pub(crate) fn catalog_override(argv: &super::cli::Argv) -> Option<std::path::Pat
 /// Step 2's binding (§3 step 2): the text the boot reads in place of the file at `path` while a
 /// plan is held. `None` on a stamped boot and for every file the plan does not hold.
 pub(crate) fn held(path: &Path) -> Option<SecureString> {
-    if let Some(digested) = VALIDATE_DIGESTED.get() {
+    if let Some(digested) = DIGESTED.get() {
         if CONFIG_PATH.get().is_some_and(|config| config == path) {
             return Some(SecureString::from(digested.as_str()));
         }
@@ -326,29 +326,30 @@ pub(crate) fn held(path: &Path) -> Option<SecureString> {
     held_in(PENDING.get(), path)
 }
 
-/// `--validate` only: the held config.yaml with step 5's admin token digest applied
-/// ([`digest_for_validate`]). Boot never sets it: its step 5 writes the digest.
-static VALIDATE_DIGESTED: OnceLock<String> = OnceLock::new();
+/// The held config.yaml with step 5's operator token digest applied ([`digest_held`]), once the
+/// secret instances opened: what step 5 writes, so what `--validate` and the converting boot judge.
+static DIGESTED: OnceLock<String> = OnceLock::new();
 
-/// `--validate`'s step 5 digest (ADMIN-TOKEN-MIGRATE), once its secret instances are open: a held
-/// plan whose operator definition carries a 1.5.5 `token:` is judged as boot writes it, with
-/// `settings: {sha256}` in the token's place, so the operator credential is judged exactly as the
-/// stamped boot judges it rather than refused for the 1.5 `token:` boot itself replaces. From then
-/// on [`held`] answers that document for config.yaml. `Ok(true)` when the held document changed
-/// (the caller reads it again); `Ok(false)` with no plan or no such definition. Nothing is written
-/// and the digest is never printed.
+/// Step 5's operator token digest (ADMIN-TOKEN-MIGRATE) on the held plan, once the secret instances
+/// are open (`--validate`'s, or the converting boot's step 2a): a held plan whose operator
+/// definition carries a 1.5.5 `token:` is judged as step 5 writes it, with `settings: {sha256}` in
+/// the token's place, so the operator credential is judged exactly as the stamped boot judges it
+/// rather than refused for the 1.5 `token:` step 5 itself replaces. From then on [`held`] answers
+/// that document for config.yaml. `Ok(true)` when the held document changed (the caller reads it
+/// again); `Ok(false)` with no plan or no such definition. Nothing is written and the digest is
+/// never printed; step 5 resolves it again from the plan when it writes.
 ///
 /// # Errors
 /// Step 5's refusal text, as boot would print it (an unresolvable token reference among them).
-pub(crate) fn digest_for_validate() -> Result<bool, String> {
-    if VALIDATE_DIGESTED.get().is_some() {
+pub(crate) fn digest_held() -> Result<bool, String> {
+    if DIGESTED.get().is_some() {
         return Ok(false);
     }
     let Some(plan) = PENDING.get() else {
         return Ok(false);
     };
     match plan.planned_with_operator_digest().map_err(text_of)? {
-        Some(digested) => Ok(VALIDATE_DIGESTED.set(digested).is_ok()),
+        Some(digested) => Ok(DIGESTED.set(digested).is_ok()),
         None => Ok(false),
     }
 }
