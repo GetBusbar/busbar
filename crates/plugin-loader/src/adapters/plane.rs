@@ -948,6 +948,8 @@ struct Seen {
     render: u8,
     demux: bool,
     resource_echo: bool,
+    /// UP_OPEN was stated (at most once, in the `upstream` answer).
+    open_body: bool,
     attempt_end: bool,
     selected: bool,
     prepared: bool,
@@ -1139,6 +1141,8 @@ fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason> {
         g::H_METHOD | g::H_PATH | t::UP_SCOPE => s.head && (upstream || flow),
         g::PAIR => upstream || flow,
         t::UP_BODY | t::UP_MSG | t::UP_END | t::UP_NEW | t::EX_MSG | t::UP_CUT => upstream || flow,
+        // The open body is stated once, in the `upstream` answer (the kernel checks its exchange and session).
+        t::UP_OPEN => call == Call::Upstream && !core::mem::replace(&mut s.open_body, true),
         g::CONVERSATION | t::PROJECT_FIELD | t::CONTENT => call == Call::Request,
         t::ATTEMPT => call == Call::Upstream || call == Call::Piece(p::FROM_UPSTREAM),
         t::CHANNEL => flow || call == Call::Probe || call == Call::Channel,
@@ -1207,7 +1211,7 @@ fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason> {
         | t::UP_SCOPE
         | t::UP_BODY
         | t::UP_MSG => s.up = true,
-        t::UP_END | t::UP_CUT | t::EX_MSG => s.up = true,
+        t::UP_END | t::UP_CUT | t::EX_MSG | t::UP_OPEN => s.up = true,
         t::LOOKUP | t::ENTITLE | t::JUDGE | t::MINT | t::SIGN | t::CONNECT | t::TRUST => {
             s.intent = true
         }
@@ -1333,6 +1337,7 @@ fn item<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
         t::UP_BODY => PlaneOut::UpBody(body),
         t::UP_END => empty(PlaneOut::UpEnd)?,
         t::UP_CUT => empty(PlaneOut::UpCut)?,
+        t::UP_OPEN => empty(PlaneOut::UpOpen)?,
         t::UP_NEW => {
             let n: p::UpNew = rec.pod()?;
             check(n.exchange >= 1 && n.carrier <= p::CARRIER_DATAGRAM)?;
