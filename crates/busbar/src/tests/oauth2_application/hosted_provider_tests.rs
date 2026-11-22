@@ -184,9 +184,7 @@ async fn api_json_path_stays_json_not_html() {
     let json: json::Value = json::parse_value(body.as_bytes()).expect("API error is JSON");
     let error = json.get("error");
     assert_eq!(
-        error
-            .and_then(|e| e.get("code"))
-            .and_then(|c| c.as_str()),
+        error.and_then(|e| e.get("code")).and_then(|c| c.as_str()),
         Some("authentication_required"),
         "the API keeps the {{\"error\":{{\"code\",\"message\"}}}} envelope: {body}"
     );
