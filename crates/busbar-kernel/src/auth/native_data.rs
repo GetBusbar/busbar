@@ -29,7 +29,7 @@ use crate::plane_driver::port::PortSeat;
 use crate::plane_driver::port_admission::{AdmittedUnit, Pending};
 use crate::plane_driver::port_routes::Mounted;
 use crate::plane_driver::request_admission::{
-    AdmittedRequest, RequestAllocation, RequestPoolReceipt, RequestRoutes,
+    AdmittedRequest, RequestAllocation, RequestMemberSetReceipt, RequestRoutes,
 };
 use crate::refusal::ClientRefusal;
 use crate::resource_admission::{ResourceInventory, SelectedResources};
@@ -1903,7 +1903,9 @@ impl NativeDataAllocation {
     /// free Pending or InvocationContext, unlocks the resource-scoped preparatory phase.
     pub fn into_pending(
         self,
-        commit: impl FnOnce(RequestPoolReceipt) -> Result<AdmittedUnit, ClientRefusal> + Send + 'static,
+        commit: impl FnOnce(RequestMemberSetReceipt) -> Result<AdmittedUnit, ClientRefusal>
+            + Send
+            + 'static,
     ) -> NativeDataPending {
         self.into_pending_using(
             move |receipt, ()| commit(receipt),
@@ -1919,7 +1921,9 @@ impl NativeDataAllocation {
         self,
         seat: &PortSeat,
         journal: Option<Arc<dyn crate::plane_driver::HookJournal>>,
-        commit: impl FnOnce(RequestPoolReceipt) -> Result<AdmittedUnit, ClientRefusal> + Send + 'static,
+        commit: impl FnOnce(RequestMemberSetReceipt) -> Result<AdmittedUnit, ClientRefusal>
+            + Send
+            + 'static,
     ) -> Result<NativeDataPending, DataRefused> {
         if !seat
             .driver
@@ -1962,7 +1966,7 @@ impl NativeDataAllocation {
 
     fn into_pending_using<D: Send + 'static>(
         self,
-        commit: impl FnOnce(RequestPoolReceipt, D) -> Result<AdmittedUnit, ClientRefusal>
+        commit: impl FnOnce(RequestMemberSetReceipt, D) -> Result<AdmittedUnit, ClientRefusal>
             + Send
             + 'static,
         build: impl FnOnce(RequestAllocation, Arc<RequestRoutes>, DataCommit<D>) -> Pending,
@@ -2128,7 +2132,7 @@ impl DataRefusalCustody {
 }
 
 type DataCommit<D> =
-    Box<dyn FnOnce(RequestPoolReceipt, D) -> Result<AdmittedUnit, ClientRefusal> + Send>;
+    Box<dyn FnOnce(RequestMemberSetReceipt, D) -> Result<AdmittedUnit, ClientRefusal> + Send>;
 
 pub struct NativeDataPending {
     audit: Arc<crate::teller::native_data_audit::NativeAuditState>,

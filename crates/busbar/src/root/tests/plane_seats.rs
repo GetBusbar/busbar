@@ -385,7 +385,7 @@ async fn catalog_allocated(collision: bool, rotated: bool) -> (CatalogSeat, Stri
         })
         .collect();
     let definitions = upstreams();
-    let registration = SeatPool::of("mcp", &definitions).unwrap();
+    let registration = SeatMemberSet::of("mcp", &definitions).unwrap();
     let bindings = busbar_kernel::auth_bindings::ProviderBindings::default();
     let mut staged = min3_provider_catalog::prepare(
         &resolved.config,
@@ -446,7 +446,7 @@ async fn catalog_allocated(collision: bool, rotated: bool) -> (CatalogSeat, Stri
 #[tokio::test]
 async fn catalog_seat_uses_sealed_routes_policies_targets_and_shared_capacity() {
     let (catalog, fast, slow) = catalog().await;
-    let mut pool = SeatPool::of("mcp", &upstreams()).unwrap();
+    let mut pool = SeatMemberSet::of("mcp", &upstreams()).unwrap();
     extend_catalog("mcp", &mut pool, &catalog).unwrap();
     let fast_pool = &pool.pools[fast.as_str()];
     assert_eq!(fast_pool.members[0].weight, 7);
@@ -502,7 +502,7 @@ async fn catalog_seat_uses_sealed_routes_policies_targets_and_shared_capacity() 
             && probe.destination == association.destination));
         let target = (catalog.sealed.targets)(&pair.0, &pair.1).unwrap();
         assert!(
-            matches!(target.identity, busbar_kernel::plane_driver::port_upstream::TargetIdentity::Model {dialect, model} if &*dialect == "wire" && &*model == "wire-model")
+            matches!(target.identity, busbar_kernel::plane_driver::port_upstream::TargetIdentity::Catalog { wire_format: dialect, wire_name: model } if &*dialect == "wire" && &*model == "wire-model")
         );
     }
     // Every network member here is http(s): its own need and its WebSocket spelling's.
@@ -668,7 +668,7 @@ fn verified_tls_is_the_default_and_each_acceptance_admits_only_what_it_names() {
 
 #[test]
 fn an_acceptance_is_audited_and_none_is_silent() {
-    let pool = SeatPool::of("mcp", &upstreams()).expect("the seat's pool");
+    let pool = SeatMemberSet::of("mcp", &upstreams()).expect("the seat's pool");
     assert!(!audit_acceptance("mcp", Accept::default(), &pool));
     assert!(audit_acceptance("mcp", Accept(Accept::PLAINTEXT), &pool));
 }
@@ -742,7 +742,7 @@ fn each_registration_carries_only_its_own_private_reach_into_the_seat() {
         &busbar_kernel::plugin_config::upstream_anchor,
     )
     .unwrap();
-    let pool = SeatPool::of("p", &split.definitions).unwrap();
+    let pool = SeatMemberSet::of("p", &split.definitions).unwrap();
     for member in &pool.members {
         let route = &pool.routes[&member.destination];
         assert_eq!(
@@ -764,7 +764,7 @@ fn a_registration_members_anchors_reach_and_binding_hold_on_every_need_it_rides(
         &busbar_kernel::plugin_config::upstream_anchor,
     )
     .unwrap();
-    let pool = SeatPool::of("p", &split.definitions).unwrap();
+    let pool = SeatMemberSet::of("p", &split.definitions).unwrap();
     let table = Arc::new(Table::default());
     egress_of(
         "p",
@@ -843,7 +843,7 @@ fn a_registration_members_anchors_reach_and_binding_hold_on_every_need_it_rides(
 #[test]
 fn the_configured_error_body_cap_reaches_both_egress_constructors() {
     use busbar_kernel::config::limits::{BuildScope, LimitsResolved};
-    let pool = SeatPool::of("mcp", &upstreams()).unwrap();
+    let pool = SeatMemberSet::of("mcp", &upstreams()).unwrap();
     let compose = |cap: usize| {
         let _scope = BuildScope::enter(&LimitsResolved {
             upstream_error_body_max_bytes: cap,
@@ -901,7 +901,7 @@ async fn a_direct_routes_fault_is_recorded_on_the_lanes_default_cell() {
         .expect("the configured model is a direct route")
         .to_owned();
     assert_ne!(direct, fast, "the direct route is no named pool");
-    let mut pool = SeatPool::of("mcp", &upstreams()).unwrap();
+    let mut pool = SeatMemberSet::of("mcp", &upstreams()).unwrap();
     extend_catalog("mcp", &mut pool, &catalog).unwrap();
     let policy = breaker_policy(&pool, Some(&catalog), &BTreeMap::new());
     assert_eq!(
@@ -1015,7 +1015,7 @@ async fn a_member_binds_every_need_its_style_names_one_per_transport() {
         return;
     }
     let (catalog, _, _) = catalog().await;
-    let registration = SeatPool::of("mcp", &upstreams()).unwrap();
+    let registration = SeatMemberSet::of("mcp", &upstreams()).unwrap();
     let mut needs: std::collections::BTreeSet<NeedId> = registration
         .routes
         .values()
@@ -1045,7 +1045,7 @@ async fn a_member_binds_every_need_its_style_names_one_per_transport() {
             Some((*ride, "wss://provider.example/api"))
         );
         assert_eq!(
-            route.websocket_ride(),
+            route.message_ride(),
             Some(ride.0 + 1),
             "a WebSocket request rides it"
         );
@@ -1638,7 +1638,7 @@ fn a_planes_pool_breaker_block_is_held_to_the_same_rule_and_carried() {
         (30, 300)
     );
     // ... and reaches the pool's walk: its cell is the configured one, not the default.
-    let mut seat = SeatPool::of("mcp", &upstreams()).expect("the seat's pool");
+    let mut seat = SeatMemberSet::of("mcp", &upstreams()).expect("the seat's pool");
     extend_sections("mcp", &mut seat, &carried["mcp"]).expect("the pool walks");
     let policy = breaker_policy(&seat, None, &carried["mcp"]);
     let configured = busbar_kernel::store::pool_breaker_cfg(Some(&block));
@@ -1781,7 +1781,7 @@ fn handed_to_plane(alias: &'static str, section: &str) -> busbar_contract::json:
 /// command `files`), in walk order: its lane name and its tier.
 fn walked_tiers(section: &str, pool: &str) -> Vec<(String, u32)> {
     let read = read_pools("mcp", section).expect("the pools read");
-    let mut seat = SeatPool::of("mcp", &upstreams()).expect("the seat's pool");
+    let mut seat = SeatMemberSet::of("mcp", &upstreams()).expect("the seat's pool");
     extend_sections("mcp", &mut seat, &read["mcp"]).expect("the pools walk");
     seat.pools[pool]
         .members
@@ -1821,7 +1821,7 @@ fn canonical_cross_plane_config_preserves_each_resolved_pool() {
     assert_eq!(read["tools"].len(), 2);
     assert_eq!(
         read["tools"]["search"].pool,
-        SectionPool {
+        SectionMemberSet {
             members: vec!["search-us".into(), "search-eu".into()],
             fallback: Some("backup".into()),
             member_granted: true,
@@ -1830,7 +1830,7 @@ fn canonical_cross_plane_config_preserves_each_resolved_pool() {
     );
     assert_eq!(
         read["tools"]["backup"].pool,
-        SectionPool {
+        SectionMemberSet {
             members: vec!["search-eu".into(), "search-us".into()],
             fallback: None,
             member_granted: false,
@@ -1839,7 +1839,7 @@ fn canonical_cross_plane_config_preserves_each_resolved_pool() {
     assert_eq!(read["agents"].len(), 1);
     assert_eq!(
         read["agents"]["planner"].pool,
-        SectionPool {
+        SectionMemberSet {
             members: vec!["planner-eu".into(), "planner-us".into()],
             fallback: None,
             member_granted: false,
@@ -1952,7 +1952,7 @@ fn a_planes_pool_breaker_block_reaches_its_egress_and_never_the_plane() {
         "pools:\n  tuned:\n    members: [alpha, beta]\n    breaker: { base_cooldown_secs: 30, \
                    max_cooldown_secs: 300 }\n  plain:\n    members: [alpha, beta]\n";
     let read = read_pools("mcp", section).expect("the pools read");
-    let mut seat = SeatPool::of("mcp", &upstreams()).expect("the seat's pool");
+    let mut seat = SeatMemberSet::of("mcp", &upstreams()).expect("the seat's pool");
     extend_sections("mcp", &mut seat, &read["mcp"]).expect("the pools walk");
     let policy = breaker_policy(&seat, None, &read["mcp"]);
     let block = busbar_kernel::config::BreakerCfg {
@@ -2110,7 +2110,7 @@ fn a_plane_declaring_its_group_path_has_its_groups_read_there() {
     );
     assert_eq!(
         groups["smart"].pool,
-        SectionPool {
+        SectionMemberSet {
             members: vec!["m2".into(), "m1".into()],
             fallback: Some("plain".into()),
             member_granted: false,
@@ -2181,7 +2181,7 @@ mod breaker_across_applies {
     /// One generation of the `mcp` seat's egress, as an apply composes it over the instance's
     /// `retained` breaker (the root's, `SeatShared::breakers`).
     fn generation(
-        pool: &SeatPool,
+        pool: &SeatMemberSet,
         catalog: Option<&CatalogSeat>,
         retained: &RetainedBreaker,
     ) -> busbar_kernel::plane_driver::Egress {
@@ -2203,15 +2203,15 @@ mod breaker_across_applies {
     }
 
     /// The `mcp` registrations of `table`, with the catalog's model routes when one is given.
-    fn seat(table: &Arc<ConfiguredUpstreams>, catalog: Option<&CatalogSeat>) -> SeatPool {
-        let mut pool = SeatPool::of("mcp", table).expect("the seat's pool");
+    fn seat(table: &Arc<ConfiguredUpstreams>, catalog: Option<&CatalogSeat>) -> SeatMemberSet {
+        let mut pool = SeatMemberSet::of("mcp", table).expect("the seat's pool");
         if let Some(catalog) = catalog {
             extend_catalog("mcp", &mut pool, catalog).expect("the catalog joins the seat");
         }
         pool
     }
 
-    fn destination_of(pool: &SeatPool, upstream: &str) -> DestinationId {
+    fn destination_of(pool: &SeatMemberSet, upstream: &str) -> DestinationId {
         pool.members
             .iter()
             .find(|member| &*member.upstream == upstream)
@@ -2480,13 +2480,13 @@ async fn a_registration_auth_is_selected_by_its_bound_instance_and_never_dialled
         Some("env"),
         "the implicit instance holds the form's reference, resolved by custody when it opens"
     );
-    let pool = SeatPool::of("mcp", &split.definitions).expect("the seat's pool");
+    let pool = SeatMemberSet::of("mcp", &split.definitions).expect("the seat's pool");
     let sections = BTreeMap::from([(
         "both".to_owned(),
         ConfiguredSectionPool {
-            pool: SectionPool {
+            pool: SectionMemberSet {
                 members: vec!["keyed".to_owned(), "open".to_owned()],
-                ..SectionPool::default()
+                ..SectionMemberSet::default()
             },
             ..ConfiguredSectionPool::default()
         },
@@ -2766,7 +2766,7 @@ mod held_http_credential {
     }
 
     /// `named`'s binding as the boot seals it: the auth instance, asked through its handle.
-    fn bound(pool: &SeatPool, port: Arc<Minting>) -> BTreeMap<Box<str>, HeldAuth> {
+    fn bound(pool: &SeatMemberSet, port: Arc<Minting>) -> BTreeMap<Box<str>, HeldAuth> {
         let named = pool
             .members
             .iter()
@@ -2808,7 +2808,7 @@ mod held_http_credential {
     }
 
     fn held(
-        pool: &SeatPool,
+        pool: &SeatMemberSet,
         table: &Arc<HeldTable>,
         bound: BTreeMap<Box<str>, HeldAuth>,
     ) -> UpstreamHttp {
@@ -2862,7 +2862,7 @@ mod held_http_credential {
     async fn a_held_http_request_presents_the_registrations_bound_credential_and_is_never_sent_bare(
     ) {
         let split = split();
-        let pool = SeatPool::of("mcp", &split.definitions).expect("the seat's pool");
+        let pool = SeatMemberSet::of("mcp", &split.definitions).expect("the seat's pool");
         let def = |name: &str| split.definitions.get(name).expect("a registration");
 
         let port = Arc::new(Minting::default());

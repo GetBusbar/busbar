@@ -412,10 +412,10 @@ mod routed {
         ServingGeneration,
     };
     use crate::host_units::UnitRecord;
-    use crate::plane_driver::port_egress::SeatPool;
+    use crate::plane_driver::port_egress::SeatMemberSet;
     use crate::plane_driver::request_admission::{
         AdmissionError, AdmittedRequest, RequestAllocation, RequestDomain, RequestRoutes,
-        RequestWalk, SectionPool,
+        RequestWalk, SectionMemberSet,
     };
     use crate::plane_driver::{FeeRefund, NativeAdmissionError};
     use crate::upstreams::{ConfiguredUpstreams, UpstreamDef, UpstreamTls};
@@ -461,8 +461,8 @@ mod routed {
                 .map(|d| (d.name.clone(), d))
                 .collect(),
         ));
-        let seat = Arc::new(SeatPool::of("seat", &upstreams).unwrap());
-        let pool = |members: &[&str], member_granted: bool| SectionPool {
+        let seat = Arc::new(SeatMemberSet::of("seat", &upstreams).unwrap());
+        let pool = |members: &[&str], member_granted: bool| SectionMemberSet {
             members: members.iter().map(|m| (*m).to_owned()).collect(),
             fallback: None,
             member_granted,

@@ -155,10 +155,13 @@ impl Need {
 /// One member the walk picked, as the plane's `Target` states it (operator vocabulary, never a plugin).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TargetIdentity {
-    /// A declared registration uses the requesting plane's wire format and request model.
+    /// A declared registration uses the requesting plane's wire format and the request's own wire name.
     Registration,
-    /// A provider model always uses the values resolved in this generation's catalog.
-    Model { dialect: Box<str>, model: Box<str> },
+    /// A catalogued upstream always uses the wire format and wire name resolved in this generation's catalog.
+    Catalog {
+        wire_format: Box<str>,
+        wire_name: Box<str>,
+    },
 }
 
 /// The TGT_* flags of the `Target` core hands a plane for one pick: the target record's own, with
@@ -225,7 +228,10 @@ impl Candidate {
     ) -> R {
         let (dialect, model) = match &self.identity {
             TargetIdentity::Registration => (dialect, model),
-            TargetIdentity::Model { dialect, model } => (dialect.as_ref(), model.as_ref()),
+            TargetIdentity::Catalog {
+                wire_format,
+                wire_name,
+            } => (wire_format.as_ref(), wire_name.as_ref()),
         };
         // The params are lent in this call's frame; a member with more than `PARAMS_INLINE` spills to the heap.
         let mut params = smallvec::SmallVec::<[Pair<'_>; PARAMS_INLINE]>::new();
@@ -265,7 +271,7 @@ pub trait Members: Send {
     }
     fn select_request(
         &mut self,
-        _receipt: &super::request_admission::RequestPoolReceipt,
+        _receipt: &super::request_admission::RequestMemberSetReceipt,
         _wants: &Wants,
     ) -> bool {
         false

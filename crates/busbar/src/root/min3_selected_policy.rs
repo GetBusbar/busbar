@@ -12,7 +12,7 @@ use busbar_kernel::cost::CostModel;
 use busbar_kernel::governance::selected_policy::{
     PendingSelectedPolicy, SelectedPolicy, SelectedTargetConfig, SelectedTargetKind,
 };
-use busbar_kernel::plane_driver::port_egress::SeatPool;
+use busbar_kernel::plane_driver::port_egress::SeatMemberSet;
 use busbar_kernel::plane_driver::provider_catalog::ProviderCatalogs;
 use busbar_kernel::upstreams::{ConfiguredUpstreams, Declared, Upstreams};
 use busbar_plugin_abi::plane as p;
@@ -66,7 +66,7 @@ pub(crate) fn capture(
     instances: &[Configured],
     catalogs: &ProviderCatalogs,
     declarations: &BTreeMap<String, Declared>,
-    registrations: &BTreeMap<String, SeatPool>,
+    registrations: &BTreeMap<String, SeatMemberSet>,
 ) -> Result<CapturedSelectedPolicy, String> {
     let mut admitted = BTreeMap::new();
     for instance in instances.iter().filter(|one| one.kind == KindCode::Plane) {
@@ -127,7 +127,7 @@ pub(crate) fn capture(
 
 fn registration_targets(
     instance: &str,
-    pool: &SeatPool,
+    pool: &SeatMemberSet,
     definitions: &ConfiguredUpstreams,
     attempt_accounting: bool,
 ) -> Result<Vec<CapturedTarget>, String> {

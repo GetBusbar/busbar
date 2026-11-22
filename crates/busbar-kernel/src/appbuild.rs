@@ -17,7 +17,7 @@ use crate::state::App;
 use crate::store::{HealthState, LaneData};
 use crate::{admin, config, config_validate, governance, ratelimit, state, telemetry};
 use busbar_kernel::plane_driver::route_input::{
-    LaneInput, OnExhaustedInput, PoolInput, PoolMemberInput,
+    LaneInput, MemberSetInput, OnExhaustedInput, SetMemberInput,
 };
 
 pub const ENV_CONFIG: &str = "BUSBAR_CONFIG";
@@ -2227,9 +2227,9 @@ async fn build_app_native(
         });
     }
 
-    let mut pool_inputs: Vec<PoolInput> = Vec::with_capacity(named_pools.len());
+    let mut pool_inputs: Vec<MemberSetInput> = Vec::with_capacity(named_pools.len());
     for &(name, pool) in &named_pools {
-        let mut members: Vec<PoolMemberInput> = Vec::with_capacity(pool.members.len());
+        let mut members: Vec<SetMemberInput> = Vec::with_capacity(pool.members.len());
         for m in pool.members.iter() {
             let Some(&lane_idx) = by_model.get(&m.model) else {
                 return Err(format!(
@@ -2237,7 +2237,7 @@ async fn build_app_native(
                     m.model
                 ));
             };
-            members.push(PoolMemberInput {
+            members.push(SetMemberInput {
                 lane_idx,
                 weight: m.weight,
             });
@@ -2247,7 +2247,7 @@ async fn build_app_native(
             tracing::info!(pool = %name, on_exhausted = ?mode, "pool exhaustion policy");
         }
 
-        pool_inputs.push(PoolInput {
+        pool_inputs.push(MemberSetInput {
             name: name.to_owned(),
             members,
             on_exhausted: pool

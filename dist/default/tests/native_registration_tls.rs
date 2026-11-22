@@ -3,7 +3,7 @@
 
 //! A NATIVE REGISTRATION'S TLS, END TO END (P095-13, PROOF-093-G:58..66, SECURITY-OWED rows 4..8): a plane's member
 //! registration is split from its config by core (`busbar_kernel::upstreams::declared`, as the root's MIN-3 boot
-//! does), composed into the seat's pool (`SeatPool::of`), and its route's anchors are sealed on the connector for
+//! does), composed into the seat's pool (`SeatMemberSet::of`), and its route's anchors are sealed on the connector for
 //! the member's need exactly as the root's seat egress does (`plane_seats::egress_of`: `anchor(owner, need,
 //! provider, base_url, anchors)`). The connector is handed the default distribution's own http image as its HTTP
 //! carrier (as the root does at boot) and dials a real TLS far end that reports, per connection, whether a
@@ -34,7 +34,7 @@ use busbar_contract::storage::{StorageAccount, StorageDenied, StorageSource};
 use busbar_contract::transport::trust::EgressTrust;
 use busbar_core_connector::native_dial::NativeCarrier;
 use busbar_core_connector::{Connector, Judged, Verdict};
-use busbar_kernel::plane_driver::port_egress::SeatPool;
+use busbar_kernel::plane_driver::port_egress::SeatMemberSet;
 use busbar_plugin_abi::plane::CARRIER_HTTP;
 use busbar_plugin_test::fake_needs::FakeNeeds;
 use busbar_plugin_test::suites::harness::Harness;
@@ -282,7 +282,7 @@ fn runtime() -> &'static tokio::runtime::Runtime {
 struct Seat {
     owner: InstanceId,
     connector: Connector,
-    pool: SeatPool,
+    pool: SeatMemberSet,
     _harness: Harness,
 }
 
@@ -292,7 +292,7 @@ fn seat(owner: u64, members: Value) -> Seat {
 }
 
 /// The seat of the composed `pool`, owned by `owner`.
-fn seat_of(owner: u64, pool: SeatPool) -> Seat {
+fn seat_of(owner: u64, pool: SeatMemberSet) -> Seat {
     let harness = Harness::admit_linked(&busbar_transport_http::PLUGIN, FakeNeeds::new())
         .expect("the linked http image admits");
     let port = harness
@@ -524,7 +524,7 @@ fn a_self_signed_leaf_as_its_member_root_is_reached_under_its_pin_and_refused_un
 }
 
 /// The registrations `members` split for the plane: Ok(the composed seat pool) or every refusal, joined.
-fn compose(members: Value) -> Result<SeatPool, String> {
+fn compose(members: Value) -> Result<SeatMemberSet, String> {
     let split = busbar_kernel::upstreams::declared(
         INSTANCE,
         &json!({ "members": members }),
@@ -532,7 +532,7 @@ fn compose(members: Value) -> Result<SeatPool, String> {
         &busbar_kernel::plugin_config::upstream_anchor,
     )
     .map_err(|refused| refused.join("\n"))?;
-    SeatPool::of(INSTANCE, &split.definitions)
+    SeatMemberSet::of(INSTANCE, &split.definitions)
 }
 
 /// The registrations `members` split for the plane and composed with each `tls.client_identity` resolved through
@@ -540,7 +540,7 @@ fn compose(members: Value) -> Result<SeatPool, String> {
 fn compose_with(
     members: Value,
     custody: &dyn busbar_contract::secret::SecretResolve,
-) -> Result<SeatPool, String> {
+) -> Result<SeatMemberSet, String> {
     let split = busbar_kernel::upstreams::declared(
         INSTANCE,
         &json!({ "members": members }),
@@ -548,7 +548,7 @@ fn compose_with(
         &busbar_kernel::plugin_config::upstream_anchor,
     )
     .map_err(|refused| refused.join("\n"))?;
-    SeatPool::presenting(INSTANCE, &split.definitions, custody)
+    SeatMemberSet::presenting(INSTANCE, &split.definitions, custody)
 }
 
 /// Where the registrations' identity reference points (a source the custody below stands in for).
@@ -573,7 +573,7 @@ fn identity_ref() -> Value {
     json!({"module": "file", "settings": {"path": IDENTITY_PATH}})
 }
 
-fn only_anchors(pool: &SeatPool) -> &busbar_contract::transport::trust::Anchors {
+fn only_anchors(pool: &SeatMemberSet) -> &busbar_contract::transport::trust::Anchors {
     &pool
         .routes
         .values()
@@ -651,7 +651,7 @@ fn legacy_identity_selector_does_not_parse_member_tls_bundle() {
         &busbar_kernel::plugin_config::upstream_anchor,
     )
     .expect("plane-owned keys are not core's to judge");
-    let pool = SeatPool::of(INSTANCE, &split.definitions).expect("the seat composes");
+    let pool = SeatMemberSet::of(INSTANCE, &split.definitions).expect("the seat composes");
     let anchors = only_anchors(&pool);
     assert!(anchors.extra_anchors.is_empty());
     assert!(anchors.client_identity.is_none());
