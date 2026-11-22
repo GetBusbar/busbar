@@ -460,6 +460,9 @@ async fn supervise(
     let mut request_due = None;
     let mut session_clock = std::pin::pin!(None::<Sleep>);
     let mut session_due = None;
+    // A connection that has not sent a complete request head is bounded by the request bound,
+    // read once at its start; the first head lifts it (that request has its own deadline).
+    let head_due = std::time::Instant::now().checked_add(native.limits.request_timeout);
     loop {
         if driver_done {
             for slot in &mut ingress.slots {
@@ -505,6 +508,7 @@ async fn supervise(
                 .slots
                 .iter()
                 .filter_map(super::InputSlot::next_deadline)
+                .chain(head_due.filter(|_| heads == 0 && adopted.is_none()))
                 .min()
                 // No head read yet: the connection is held to its first head's due time, so one
                 // that sends nothing (or never completes a head) is closed at the request bound.
@@ -564,6 +568,67 @@ async fn supervise(
                 if changed.is_err() || *stopped.borrow() {
                     input_open = false;
                     stop_connection(&ingress, &mut waiting, &mut close, CR_DRAIN);
+                }
+            },
+            // Queued stream items are taken before the session's end: a clean end of the peer's
+            // writes leaves what it sent in the lane, and that is read and published, not dropped.
+            input = lanes.next_input(), if input_open && adopted.as_ref().is_none_or(|side| side.held.is_none()) => {
+                let Some(input) = input else { input_open = false; continue };
+                if let Some(side) = adopted.as_mut() {
+                    // After the hand-over: a message of the caller, its close, or its loss.
+                    side.held = Some(super::handover::event_of(input));
+                    continue;
+                }
+                if let Inbound::Head { stream, .. } = &input {
+                    heads += 1;
+                    waiting.push_back(Waiting { stream: *stream, ready: None });
+                }
+                let reset = match &input {
+                    Inbound::Reset { stream, .. } | Inbound::Stalled(stream) => Some(*stream),
+                    _ => None,
+                };
+                // The arrival's one monotonic reading: its deadline is derived from it and every
+                // call made for the request is handed it.
+                let Some(arrival) = busbar_kernel::inbound::native::Arrival::at(
+                    busbar_kernel::store::monotonic_ns(),
+                    native.limits.request_timeout,
+                ) else {
+                    failure.get_or_insert(InputError::Capacity);
+                    input_open = false;
+                    stop_connection(&ingress, &mut waiting, &mut close, CR_NORMAL);
+                    continue;
+                };
+                match ingress.accept(input, Some(arrival)) {
+                    Ok(Some(ready)) => {
+                        let stream = ready.request.binding().stream();
+                        if let Some(entry) = waiting.iter_mut().find(|entry| entry.stream == stream) {
+                            entry.ready = Some(ready);
+                        } else {
+                            failure.get_or_insert(InputError::Invalid);
+                            input_open = false;
+                            stop_connection(&ingress, &mut waiting, &mut close, CR_NORMAL);
+                        }
+                    },
+                    Ok(None) => {},
+                    Err(error) => {
+                        let reason = closed_for(&error);
+                        failure.get_or_insert(error);
+                        input_open = false;
+                        stop_connection(&ingress, &mut waiting, &mut close, reason);
+                    },
+                }
+                if let Some(stream) = reset {
+                    if let Some(index) = waiting.iter().position(|entry| entry.stream == stream) {
+                        waiting.remove(index);
+                        if let Some(owner) = ingress.slots.iter().find(|slot| slot.stream == stream).map(|slot| slot.owner.clone()) {
+                            if let Err(error) = ingress.retire(&owner) {
+                                let reason = closed_for(&error);
+                                failure.get_or_insert(error);
+                                input_open = false;
+                                stop_connection(&ingress, &mut waiting, &mut close, reason);
+                            }
+                        }
+                    }
                 }
             },
             outcome = &mut driver, if !driver_done => {
@@ -706,65 +771,6 @@ async fn supervise(
                     (Ok(permit), Some(event)) => { permit.send(event); },
                     // The plane session is over: nothing more of the caller is wanted.
                     _ => {},
-                }
-            },
-            input = lanes.next_input(), if input_open && adopted.as_ref().is_none_or(|side| side.held.is_none()) => {
-                let Some(input) = input else { input_open = false; continue };
-                if let Some(side) = adopted.as_mut() {
-                    // After the hand-over: a message of the caller, its close, or its loss.
-                    side.held = Some(super::handover::event_of(input));
-                    continue;
-                }
-                if let Inbound::Head { stream, .. } = &input {
-                    heads += 1;
-                    waiting.push_back(Waiting { stream: *stream, ready: None });
-                }
-                let reset = match &input {
-                    Inbound::Reset { stream, .. } | Inbound::Stalled(stream) => Some(*stream),
-                    _ => None,
-                };
-                // The arrival's one monotonic reading: its deadline is derived from it and every
-                // call made for the request is handed it.
-                let Some(arrival) = busbar_kernel::inbound::native::Arrival::at(
-                    busbar_kernel::store::monotonic_ns(),
-                    native.limits.request_timeout,
-                ) else {
-                    failure.get_or_insert(InputError::Capacity);
-                    input_open = false;
-                    stop_connection(&ingress, &mut waiting, &mut close, CR_NORMAL);
-                    continue;
-                };
-                match ingress.accept(input, Some(arrival)) {
-                    Ok(Some(ready)) => {
-                        let stream = ready.request.binding().stream();
-                        if let Some(entry) = waiting.iter_mut().find(|entry| entry.stream == stream) {
-                            entry.ready = Some(ready);
-                        } else {
-                            failure.get_or_insert(InputError::Invalid);
-                            input_open = false;
-                            stop_connection(&ingress, &mut waiting, &mut close, CR_NORMAL);
-                        }
-                    },
-                    Ok(None) => {},
-                    Err(error) => {
-                        let reason = closed_for(&error);
-                        failure.get_or_insert(error);
-                        input_open = false;
-                        stop_connection(&ingress, &mut waiting, &mut close, reason);
-                    },
-                }
-                if let Some(stream) = reset {
-                    if let Some(index) = waiting.iter().position(|entry| entry.stream == stream) {
-                        waiting.remove(index);
-                        if let Some(owner) = ingress.slots.iter().find(|slot| slot.stream == stream).map(|slot| slot.owner.clone()) {
-                            if let Err(error) = ingress.retire(&owner) {
-                                let reason = closed_for(&error);
-                                failure.get_or_insert(error);
-                                input_open = false;
-                                stop_connection(&ingress, &mut waiting, &mut close, reason);
-                            }
-                        }
-                    }
                 }
             },
         }
