@@ -792,33 +792,13 @@ async fn run(
             boot_instances
                 .check(&converting.config)
                 .unwrap_or_else(|error| die(error));
-            // The planned document is judged here as `--validate` and the serving boot judge it,
-            // before any instance opens: an instance settles (and may drop) a setting at open, and
-            // the rewritten document the restarted boot reads no longer holds what it dropped, so
-            // a reference at an undeclared field would be discarded unseen and never refused.
-            let offline_rules = |c: &config::RootCfg| {
-                root::door_steps::offline_root_rules(c).map_err(|errors| errors.join("\n  - "))
-            };
-            config_validate::check(
-                &converting.config,
-                config_validate::Check {
-                    plugins: &deploy.plugins,
-                    unset_env_vars: &[],
-                    root: &offline_rules,
-                    fetch: None,
-                    resolve_builtins: false,
-                    secret_axis: None,
-                },
-            )
-            .map(drop)
-            .unwrap_or_else(|refused| match refused {
-                config_validate::Refusal::Config(errors) => {
-                    die(format!("config validation failed:\n  - {}", errors.join("\n  - ")))
-                }
-                config_validate::Refusal::Root(e)
-                | config_validate::Refusal::Plugins(e)
-                | config_validate::Refusal::Unresolved(e) => die(e),
-            });
+            // The planned document's references are judged here as `--validate` and the serving
+            // boot judge them, before any instance opens: an instance settles (and may drop) a
+            // setting at open, and the rewritten document the restarted boot reads no longer holds
+            // what it dropped, so a reference at an undeclared field would be discarded unseen and
+            // never refused. The rest of the check judges that rewritten document.
+            config_validate::check_undeclared_references(&converting.config, &deploy.plugins)
+                .unwrap_or_else(|error| die(error));
             let conversion = root::min3_boot::prepare_serving(
                 bootstrap_ready, &plugin_process, conversion_images, &converting.config,
                 &converting.catalogs, boot_guard,
