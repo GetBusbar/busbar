@@ -687,6 +687,17 @@ impl Registry {
             .is_some_and(|f| f.flags & busbar_plugin_abi::records::FMT_CHECK_SETTLES != 0)
     }
 
+    /// D295: whether the image `module` names states `FMT_NARRATES` in its D_FORMATS (core calls `narrate` on no
+    /// other image and refuses BOOT_LINE records from one).
+    pub(crate) fn narrates(&self, module: &str) -> bool {
+        self.images
+            .entries
+            .iter()
+            .find(|e| &*e.identity == module)
+            .and_then(|e| e.described.formats())
+            .is_some_and(|f| f.flags & busbar_plugin_abi::records::FMT_NARRATES != 0)
+    }
+
     /// The image entry the generic `module:` match resolves: identity first, then `former_names` words.
     pub(crate) fn resolve_module(
         &self,
@@ -727,6 +738,9 @@ impl Registry {
             .map_or(s.identity, |(identity, _, _)| identity);
         if !self.check_settles(module) {
             refuse_unstated_settles(answer, s.name)?;
+        }
+        if !self.narrates(module) {
+            refuse_unstated_narration(answer, s.name)?;
         }
         judge_endpoints(s.name, module, s.limits.accept, &declared)?;
         Ok(declared)
@@ -1273,6 +1287,35 @@ impl Registry {
                 Some(KindCode::Export) => self.dry_run::<k::Export>(&spec, &*refs).await,
                 Some(KindCode::Plane) => self.dry_run::<k::Plane>(&spec, &*refs).await,
                 Some(KindCode::Transport) => self.dry_run::<k::Transport>(&spec, &*refs).await,
+                None => Err(OpenError::Unknown(format!(
+                    "{}: no admitted plugin answers to module {}",
+                    spec.name, spec.identity
+                ))),
+            }
+        })
+    }
+
+    /// D295: the sessionless pre-open `narrate` call on the plane `s` names: its bag bound as `check` binds it,
+    /// with `lanes` (each lane's name and the base URL core holds for it; userinfo is stripped here, so the plane
+    /// never sees it). Returns the boot lines in the order the plane wrote them. An image whose D_FORMATS does not
+    /// state `FMT_NARRATES` is not called and narrates nothing.
+    pub fn narrate<'a>(
+        &'a self,
+        s: &InstanceSpec<'_>,
+        lanes: &'a [busbar_plugin_abi::plugin::Lane<'a>],
+    ) -> BoxFut<'a, Result<Vec<BootLine>, OpenError>> {
+        let owned = OwnedSpec::new(s);
+        Box::pin(async move {
+            let spec = owned.spec();
+            match self.entry_of(spec.identity).map(|e| e.described.kind) {
+                Some(KindCode::Plane) => {
+                    self.narrate_plane::<k::Plane>(&spec, &chains::DeniedRefs, lanes)
+                        .await
+                }
+                Some(kind) => Err(OpenError::Unknown(format!(
+                    "{}: module {} is a {kind:?} plugin; only a plane narrates",
+                    spec.name, spec.identity
+                ))),
                 None => Err(OpenError::Unknown(format!(
                     "{}: no admitted plugin answers to module {}",
                     spec.name, spec.identity
@@ -2025,6 +2068,89 @@ pub(crate) fn refuse_unstated_settles(answer: &[u8], name: &str) -> Result<(), O
         }
     }
     Ok(())
+}
+
+/// D295: BOOT_LINE records are accepted only from an image whose D_FORMATS states `FMT_NARRATES`; from any other
+/// they are refused (R_CONFIG).
+pub(crate) fn refuse_unstated_narration(answer: &[u8], name: &str) -> Result<(), OpenError> {
+    for rec in Records::new(answer) {
+        let rec = rec.map_err(|_| {
+            boot_line_refusal(format!("{name}: the answer holds a malformed record"))
+        })?;
+        if rec.tag == tag::BOOT_LINE {
+            return Err(boot_line_refusal(format!(
+                "{name}: the answer holds boot lines, but the image does not state FMT_NARRATES"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn boot_line_refusal(text: String) -> OpenError {
+    OpenError::Config {
+        code: refused::R_CONFIG,
+        text,
+        error: None,
+    }
+}
+
+/// D295: where core shows one boot line a plane narrated.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BootLineKind {
+    /// A line core writes to stderr at boot.
+    Stderr,
+    /// An info event core logs at boot.
+    Info,
+}
+
+/// D295: one boot line of a `narrate` answer, decoded and checked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BootLine {
+    pub kind: BootLineKind,
+    pub text: Box<str>,
+}
+
+/// D295: the BOOT_LINE records of a `narrate` answer, in answer order. Any other record, a kind other than
+/// BOOT_LINE_STDERR or BOOT_LINE_INFO, a nonzero `_r` or a line that is not UTF-8 refuses CONFIG naming the
+/// instance.
+pub(crate) fn decode_boot_lines(answer: &[u8], name: &str) -> Result<Vec<BootLine>, OpenError> {
+    use busbar_plugin_abi::records::{BootLineRec, BOOT_LINE_INFO, BOOT_LINE_STDERR};
+    let invalid = |why: &str| boot_line_refusal(format!("{name}: narrate {why}"));
+    let mut lines = Vec::new();
+    for rec in Records::new(answer) {
+        let rec = rec.map_err(|_| invalid("answered a malformed record"))?;
+        if rec.tag != tag::BOOT_LINE {
+            return Err(invalid("answered a record that is not a boot line"));
+        }
+        let (head, text) = rec
+            .pod_tail::<BootLineRec>()
+            .map_err(|_| invalid("answered a boot line without its BootLineRec"))?;
+        let kind = match (head.kind, head._r) {
+            (BOOT_LINE_STDERR, 0) => BootLineKind::Stderr,
+            (BOOT_LINE_INFO, 0) => BootLineKind::Info,
+            _ => return Err(invalid("answered a boot line of an unknown kind")),
+        };
+        let text = core::str::from_utf8(text)
+            .map_err(|_| invalid("answered a boot line that is not UTF-8"))?;
+        lines.push(BootLine {
+            kind,
+            text: Box::from(text),
+        });
+    }
+    Ok(lines)
+}
+
+/// D295: `url` as core shows it to a plane: any `userinfo@` in its authority dropped, as the two pieces either
+/// side of it (written back to back, never joined into a fresh string).
+pub(crate) fn without_userinfo(url: &str) -> (&str, &str) {
+    let authority_at = url.find("://").map_or(0, |at| at + 3);
+    let authority_len = url[authority_at..]
+        .find(['/', '?', '#'])
+        .unwrap_or(url.len() - authority_at);
+    match url[authority_at..authority_at + authority_len].rfind('@') {
+        Some(at) => (&url[..authority_at], &url[authority_at + at + 1..]),
+        None => (url, ""),
+    }
 }
 
 fn decode_endpoints(answer: &[u8], name: &str) -> Result<Vec<DeclaredEndpoint>, OpenError> {
