@@ -966,7 +966,7 @@ async fn a_direct_routes_fault_is_recorded_on_the_lanes_default_cell() {
     let request = OutboundRequest {
         text: false,
         member: busbar_contract::kept::Text::EMPTY,
-        pool: busbar_contract::kept::Text::EMPTY,
+        member_set: busbar_contract::kept::Text::EMPTY,
         attempt_no: 1,
         verb: b"POST".to_vec(),
         target: b"/invoke".to_vec(),

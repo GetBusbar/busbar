@@ -1709,7 +1709,7 @@ async fn route_policy_selections_and_rejections_counters_move() {
     impl Members for Ranked {
         fn hook_scope(&mut self, _: &Wants) -> Option<crate::plane_driver::RoutedScope> {
             Some(crate::plane_driver::RoutedScope {
-                pool: Text::fixed("pool"),
+                member_set: Text::fixed("pool"),
                 container: Text::EMPTY,
             })
         }

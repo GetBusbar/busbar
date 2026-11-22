@@ -124,7 +124,7 @@ impl Lent {
         Self {
             selected: Arc::new(fixture.selected.clone()),
             scope: Arc::new(crate::plane_driver::RoutedScope {
-                pool: Text::fixed("pool"),
+                member_set: Text::fixed("pool"),
                 container: Text::EMPTY,
             }),
             dialect: Arc::from("test"),
