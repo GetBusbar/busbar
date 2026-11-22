@@ -242,9 +242,10 @@ struct Candidates {
 struct CandidateList(Vec<CandidateView>);
 
 /// The stage's expected quantity per declared class ([`quantities`]): worked out once and shared
-/// by count with every hook call's worker, moved in whole (no entry is copied into the shared
-/// holder).
-#[derive(Default)]
+/// by count with every hook call's worker, written in place (no entry is copied into the shared
+/// holder). Cloned only when the stage writes its quantities while a timed-out worker still holds the empty
+/// holder ([`std::sync::Arc::make_mut`]): an empty list, which copies nothing.
+#[derive(Default, Clone)]
 struct Quantities(Vec<(Box<str>, f64)>);
 
 impl Candidates {
@@ -307,6 +308,7 @@ fn quantities(
         return Err(SessionError::Encode);
     }
     out.clear();
+    out.reserve(classes.len());
     out.extend(classes.iter().filter_map(|class| {
         let quantity = expected
             .iter()

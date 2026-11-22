@@ -1221,16 +1221,79 @@ pub const CLIENT_CREDENTIAL_FIELDS: [&str; 9] = [
 /// beside core's own fields: a head field a client's credential travels in whichever route's chain judged the
 /// request, so no plane is lent one, on a route whose chain never read it as on one that did. Additive for the
 /// process, like the stated kinds (`port_routes`): a carrier is never withdrawn, so a reload that drops an instance
-/// keeps withholding its carrier (closed, never open). Read lock-free on every lent field.
-pub(crate) static DECLARED_CARRIERS: std::sync::LazyLock<arc_swap::ArcSwap<Box<[Box<str>]>>> =
-    std::sync::LazyLock::new(|| arc_swap::ArcSwap::from_pointee(Box::default()));
+/// keeps withholding its carrier (closed, never open). Read lock-free on every lent field, and found by its name in
+/// any case ([`CarrierKey`]), never by a walk of them.
+pub(crate) static DECLARED_CARRIERS: std::sync::LazyLock<
+    arc_swap::ArcSwap<foldhash::HashSet<Carrier>>,
+> = std::sync::LazyLock::new(|| arc_swap::ArcSwap::from_pointee(foldhash::HashSet::default()));
+
+/// One declared head-field carrier ([`DECLARED_CARRIERS`]), keyed by its name in any case.
+#[derive(Clone)]
+pub(crate) struct Carrier(pub(crate) Box<str>);
+
+/// A head field's name as a carrier key: hashed and compared by its ASCII lowercase, so a field named in any
+/// case finds its declared [`Carrier`] without a lowered copy of the name.
+pub(crate) trait CarrierKey {
+    fn name(&self) -> &str;
+}
+
+impl CarrierKey for Carrier {
+    fn name(&self) -> &str {
+        &self.0
+    }
+}
+
+impl CarrierKey for &str {
+    fn name(&self) -> &str {
+        self
+    }
+}
+
+impl std::hash::Hash for dyn CarrierKey + '_ {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        let name = self.name();
+        for byte in name.bytes() {
+            state.write_u8(byte.to_ascii_lowercase());
+        }
+        state.write_usize(name.len());
+    }
+}
+
+impl PartialEq for dyn CarrierKey + '_ {
+    fn eq(&self, other: &Self) -> bool {
+        self.name().eq_ignore_ascii_case(other.name())
+    }
+}
+
+impl Eq for dyn CarrierKey + '_ {}
+
+impl std::hash::Hash for Carrier {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        (self as &dyn CarrierKey).hash(state);
+    }
+}
+
+impl PartialEq for Carrier {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.eq_ignore_ascii_case(&other.0)
+    }
+}
+
+impl Eq for Carrier {}
+
+impl<'a> std::borrow::Borrow<dyn CarrierKey + 'a> for Carrier {
+    fn borrow(&self) -> &(dyn CarrierKey + 'a) {
+        self
+    }
+}
 
 /// The query parameters every admitted auth instance declares a credential carrier (its `CF_QUERY` `D_CARRIER`
 /// fields), once each: the caller's credential whichever route's chain judged the request, so no plane is lent
 /// one in the query it builds the upstream target from ([`HttpIn::query`]). Additive for the process, like
-/// [`DECLARED_CARRIERS`].
-pub(crate) static DECLARED_QUERY_CARRIERS: std::sync::LazyLock<arc_swap::ArcSwap<Box<[Box<str>]>>> =
-    std::sync::LazyLock::new(|| arc_swap::ArcSwap::from_pointee(Box::default()));
+/// [`DECLARED_CARRIERS`], and found by its exact name.
+pub(crate) static DECLARED_QUERY_CARRIERS: std::sync::LazyLock<
+    arc_swap::ArcSwap<foldhash::HashSet<Box<str>>>,
+> = std::sync::LazyLock::new(|| arc_swap::ArcSwap::from_pointee(foldhash::HashSet::default()));
 
 pub use crate::off_path::plane_port::{declare_carriers, declare_query_carriers};
 
@@ -1266,10 +1329,7 @@ pub fn is_client_credential(name: &str) -> bool {
     CLIENT_CREDENTIAL_FIELDS
         .iter()
         .any(|field| field.eq_ignore_ascii_case(name))
-        || DECLARED_CARRIERS
-            .load()
-            .iter()
-            .any(|carrier| carrier.eq_ignore_ascii_case(name))
+        || DECLARED_CARRIERS.load().contains(&name as &dyn CarrierKey)
 }
 
 /// `query` (without its `?`) as a plane may see it: every parameter but those an admitted auth instance declares
@@ -1280,7 +1340,7 @@ pub fn lent_query(query: &str) -> std::borrow::Cow<'_, str> {
     if declared.is_empty() || query.is_empty() {
         return std::borrow::Cow::Borrowed(query);
     }
-    let is_carrier = |key: &str| declared.iter().any(|carrier| **carrier == *key);
+    let is_carrier = |key: &str| declared.contains(key);
     crate::auth::without_query_text_where(query, &is_carrier)
         .map_or(std::borrow::Cow::Borrowed(query), std::borrow::Cow::Owned)
 }
