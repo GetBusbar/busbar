@@ -397,7 +397,7 @@ impl NativeExport {
             );
         }
         self.observers.stop_intake();
-        let (app, _limits) = self.application(&self.document, None).await;
+        let (app, _limits) = self.application(&self.document).await;
         busbar_kernel::audit::auditlog::register_test_audit_stream(&Arc::new(app)).await;
         tokio::time::timeout(WAIT, async {
             loop {
@@ -796,7 +796,7 @@ impl NativeExport {
             DrainClock, ExportRetry, PostServe, ShutdownDrain, ShutdownSignals,
         };
         self.persist(&self.document).unwrap();
-        let (app, limits) = self.application(&self.document, None).await;
+        let (app, limits) = self.application(&self.document).await;
         limits.stage_boot();
         crate::root::door_steps::tests::boot_fixture_prices(&app).await;
         limits.keep().await.unwrap();
@@ -856,44 +856,73 @@ impl NativeExport {
     async fn application(
         &self,
         document: &serde_json::Value,
-        prior: Option<&busbar_kernel::state::App>,
     ) -> (busbar_kernel::state::App, busbar_kernel::InstalledLimits) {
-        let Some(prior) = prior else {
-            // The boot generation: the one App the boot composition built and completed in
-            // `open` (its native generation installed, its rules the native candidate producer's),
-            // handed out with its limits still to keep, as the boot hands them.
-            assert_eq!(
-                document, &self.document,
-                "the boot generation is the deployment's own document"
-            );
-            let limits = self
-                .limits
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .take()
-                .expect("the boot generation's limits are handed out once, with its boot App");
-            return (self.boot.clone(), limits);
-        };
-        // A later generation: its document read as an admin apply reads it, under the serving
-        // rules, so the native candidate factory opens it from that admitted read.
-        let cfg = Self::admitted(document, &self.plugins, &*self.rules);
-        let prior = Some(prior);
-        let (app, rotation, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-            cfg,
-            self.plugins.clone(),
-            None,
-            Default::default(),
-            Default::default(),
-            (Some(self.directory.join("config.yaml")), None),
-            prior,
-            &self.rules,
-            Some(self.core.clone()),
-            false,
-        )
+        // The boot generation: the one App the boot composition built and completed in
+        // `open` (its native generation installed, its rules the native candidate producer's),
+        // handed out with its limits still to keep, as the boot hands them.
+        assert_eq!(
+            document, &self.document,
+            "the boot generation is the deployment's own document"
+        );
+        let limits = self
+            .limits
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+            .expect("the boot generation's limits are handed out once, with its boot App");
+        (self.boot.clone(), limits)
+    }
+
+    /// A later generation, built and published as an admin apply does: `document` read under the
+    /// serving rules (so the native candidate factory opens it from that admitted read), built over
+    /// the App `handle` serves, in one configuration transaction. The transaction reserves the
+    /// candidate's durable epoch the factory binds its owners to; `built` inspects the unpublished
+    /// candidate, and `persist` is the source write its commit awaits before it publishes.
+    async fn publish(
+        &self,
+        handle: &Arc<busbar_kernel::state::AppHandle>,
+        document: &serde_json::Value,
+        built: impl FnOnce(&busbar_kernel::state::App) + Send + 'static,
+        persist: impl FnOnce() -> Result<(), String> + Send + 'static,
+    ) -> Result<Arc<busbar_kernel::state::App>, busbar_kernel::config::transaction::TxnError> {
+        use busbar_kernel::config::transaction::{Outcome, TxnError};
+        busbar_kernel::config::transaction::config_reload_transaction(handle, |txn| {
+            let current = Arc::clone(txn.app());
+            let cfg = Self::admitted(document, &self.plugins, &*self.rules);
+            let plugins = self.plugins.clone();
+            let rules = Arc::clone(&self.rules);
+            let core = Arc::clone(&self.core);
+            let config_path = self.directory.join("config.yaml");
+            Ok(txn.store_write_async(async move {
+                let (next, rotation, limits) =
+                    busbar_kernel::appbuild::build_app_from_config_with_store(
+                        cfg,
+                        plugins,
+                        None,
+                        Default::default(),
+                        Default::default(),
+                        (Some(config_path), None),
+                        Some(&*current),
+                        &rules,
+                        Some(core),
+                        false,
+                    )
+                    .await
+                    .map_err(TxnError::Validation)?;
+                assert!(rotation.is_none(), "the fixture has no credential rotation");
+                built(&next);
+                let next = Arc::new(next);
+                let value = Arc::clone(&next);
+                Ok(Outcome::commit_rates_async_then(
+                    next,
+                    async move { persist() },
+                    limits,
+                    "native-export-reload-proof".to_owned(),
+                    async move { Ok(Outcome::Value(value)) },
+                ))
+            }))
+        })
         .await
-        .expect("build the candidate over its actual admitted native owners");
-        assert!(rotation.is_none(), "the fixture has no credential rotation");
-        (app, limits)
     }
 
     fn persist(&self, document: &serde_json::Value) -> Result<(), String> {
@@ -982,7 +1011,7 @@ async fn installed_export_routes_and_restart_pending_follow_add_remove_and_rever
     )
     .await;
     fixture.persist(&fixture.document).unwrap();
-    let (app, limits) = fixture.application(&fixture.document, None).await;
+    let (app, limits) = fixture.application(&fixture.document).await;
     limits.stage_boot();
     crate::root::door_steps::tests::boot_fixture_prices(&app).await;
     limits.keep().await.unwrap();
@@ -1047,39 +1076,47 @@ async fn installed_export_routes_and_restart_pending_follow_add_remove_and_rever
         let prior = handle.load();
         let prior_version = prior.config_version;
         let prior_generation = prior.config_generation.load(Ordering::Acquire);
-        let (next, limits) = fixture.application(document, Some(&prior)).await;
-        assert!(
-            Arc::ptr_eq(&handle.load(), &prior),
-            "candidate preparation cannot replace serving ownership"
-        );
-        assert!(
-            Arc::ptr_eq(&next.exports, &boot.exports),
-            "export membership remains bound to its boot native owner"
-        );
-        assert_eq!(next.boot_route_paths.as_ref(), boot_paths.as_ref());
-        let export_pending: Vec<_> = next
-            .config_pending_restart
-            .iter()
-            .filter(|path| path.starts_with("export."))
-            .cloned()
-            .collect();
-        assert_eq!(
-            &export_pending, expected,
-            "pending membership is always recomputed against boot, including exact reversion"
-        );
-        assert!(
-            next.config_pending_restart
-                .iter()
-                .any(|path| path == "/listen"),
-            "unrelated unapplied listener state remains visible"
-        );
-        let next = Arc::new(next);
-        handle
-            .reload_rates_and_swap(
-                next.clone(),
-                || fixture.persist(document),
-                limits,
-                "native-export-reload-proof",
+        let directory = fixture.directory.clone();
+        let source = document.clone();
+        let next = fixture
+            .publish(
+                &handle,
+                document,
+                {
+                    let handle = Arc::clone(&handle);
+                    let prior = Arc::clone(&prior);
+                    let boot = Arc::clone(&boot);
+                    let boot_paths = Arc::clone(&boot_paths);
+                    let expected = expected.clone();
+                    move |next| {
+                        assert!(
+                            Arc::ptr_eq(&handle.load(), &prior),
+                            "candidate preparation cannot replace serving ownership"
+                        );
+                        assert!(
+                            Arc::ptr_eq(&next.exports, &boot.exports),
+                            "export membership remains bound to its boot native owner"
+                        );
+                        assert_eq!(next.boot_route_paths.as_ref(), boot_paths.as_ref());
+                        let export_pending: Vec<_> = next
+                            .config_pending_restart
+                            .iter()
+                            .filter(|path| path.starts_with("export."))
+                            .cloned()
+                            .collect();
+                        assert_eq!(
+                            export_pending, expected,
+                            "pending membership is always recomputed against boot, including exact reversion"
+                        );
+                        assert!(
+                            next.config_pending_restart
+                                .iter()
+                                .any(|path| path == "/listen"),
+                            "unrelated unapplied listener state remains visible"
+                        );
+                    }
+                },
+                move || NativeExport::write_config(&directory, &source),
             )
             .await
             .unwrap();
@@ -1111,13 +1148,12 @@ async fn installed_export_routes_and_restart_pending_follow_add_remove_and_rever
         .config_pending_restart
         .iter()
         .all(|path| !path.starts_with("export.")));
-    let (candidate, limits) = fixture.application(&fixture.document, Some(&live)).await;
-    assert!(handle
-        .reload_rates_and_swap(
-            Arc::new(candidate),
+    assert!(fixture
+        .publish(
+            &handle,
+            &fixture.document,
+            |_| {},
             || Err("fixture source write refused".into()),
-            limits,
-            "native-export-rejected-proof"
         )
         .await
         .is_err());
