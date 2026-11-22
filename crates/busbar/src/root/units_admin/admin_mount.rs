@@ -1093,17 +1093,19 @@ async fn through_inner(
     }
 }
 
+/// Mounts the admin surface over `inner`, answering key mints and rotations from `replays`, the
+/// cache its caller owns for as long as the surface serves.
 pub(crate) fn mount(
     inner: axum::Router,
     kernel: busbar_kernel::teller::Kernel,
     request_body_max_bytes: usize,
+    replays: Arc<KeyReplayCache>,
     build_units: impl FnOnce(Arc<dyn AdminDispatch>) -> crate::root::kernel::ProductionUnits,
 ) -> axum::Router {
     let runtime = tokio::runtime::Handle::current();
 
     busbar_core_admin::restart::drain_released_at_exit();
 
-    let replays = Arc::new(KeyReplayCache::new());
     let dispatch: Arc<dyn AdminDispatch> =
         Arc::new(RouterDispatch::new(inner.clone(), &runtime, replays));
     let node = Arc::new(AdminNode::new(kernel, build_units(dispatch)));
@@ -1317,6 +1319,7 @@ pub(crate) fn mount_node(
     retired_operator_key: Option<[u8; 32]>,
     trust: Option<Arc<busbar_kernel::host_services::KernelServices>>,
     retired_breaker: crate::root::adapters::BreakerPolicy,
+    replays: Arc<KeyReplayCache>,
 ) -> Result<axum::Router, busbar_kernel::persistence::scoped::Error> {
     let _ = (retired_operator_key, retired_breaker);
     let replay_store = live_replay_store(Arc::clone(&core))?;
@@ -1330,6 +1333,7 @@ pub(crate) fn mount_node(
         admin_router,
         crate::root::kernel::new_kernel(),
         request_body_max_bytes,
+        replays,
         |dispatch| {
             let mut units = crate::root::kernel::ProductionUnits::admin_over_book(
                 dispatch,
