@@ -115,3 +115,96 @@ async fn stats_states_a_lane_its_upstream_refused_dead_with_the_reason() {
     })
     .await;
 }
+
+/// The value of the lane gauge `family` the scrape states for `lane` in `pool`.
+fn lane_gauge(
+    families: &[busbar_contract::export_calls::Family],
+    family: &str,
+    pool: &str,
+    lane: &str,
+) -> f64 {
+    let labelled = |key: &str, value: &str| (key.to_string(), value.to_string());
+    families
+        .iter()
+        .flat_map(|f| &f.samples)
+        .find(|sample| {
+            sample.name == family
+                && sample.labels.contains(&labelled("pool", pool))
+                && sample.labels.contains(&labelled("lane", lane))
+        })
+        .unwrap_or_else(|| panic!("the scrape states {family} for lane {lane} in pool {pool}"))
+        .value
+        .parse()
+        .unwrap_or_else(|e| panic!("{family} is a number: {e}"))
+}
+
+/// The scrape's lane gauges (D228, LANE-HEALTH-FROM-SERVING) read the breaker serving records
+/// into: after one served chat call whose upstream refused the credential, the pool's lane is
+/// stated not available and its breaker not closed.
+// A multi-thread runtime, as `main` boots on (see the test above).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_scrape_states_a_lane_its_upstream_refused_unavailable() {
+    let _ = tracing_subscriber::fmt().with_test_writer().try_init();
+    busbar_kernel::snapshot::init_for_test(Duration::from_secs(3600));
+    let url = refusing_upstream();
+    let card = RateCard {
+        lanes: busbar_contract::json::json!({ MODEL: { "units": llm_lane_units(1, 1, 0, 1) } }),
+        per_request_fee: 0,
+    };
+    with_native_fixture_serving(card, MODEL, &url, |fixture| async move {
+        let bearer = fixture.mint("scrape-dead-lane", &[SERVING_POOL]).await;
+        let (shutdown_tx, shutdown_rx) = tokio::sync::broadcast::channel::<()>(1);
+        let (addr, serving) = fixture.spawn(recv_shutdown(shutdown_rx));
+
+        let chat = reqwest::Client::new()
+            .post(format!("http://{addr}/v1/chat/completions"))
+            .bearer_auth(&bearer)
+            .json(&busbar_contract::json::json!({
+                "model": SERVING_POOL,
+                "messages": [{"role": "user", "content": "ping"}],
+            }))
+            .send()
+            .await
+            .expect("the native listener answers the chat call");
+        let status = chat.status().as_u16();
+        let body = chat.text().await.expect("the chat answer reads");
+        assert_ne!(
+            status, 200,
+            "the refused credential is not a success: {body}"
+        );
+        retired(&fixture.node).await;
+
+        // The lane gauges are emitted whatever the money gauges' persistence read answers.
+        let app = fixture.app.load();
+        let _money = busbar_kernel::snapshot::refresh_scrape_gauges(&app).await;
+        let families =
+            busbar_kernel::snapshot::snapshot().expect("the actual recorder is installed");
+        assert_eq!(
+            lane_gauge(
+                &families,
+                busbar_kernel::snapshot::LANE_AVAILABLE,
+                SERVING_POOL,
+                MODEL
+            ),
+            0.0,
+            "the lane its upstream refused is not available"
+        );
+        assert_ne!(
+            lane_gauge(
+                &families,
+                busbar_kernel::snapshot::LANE_STATE,
+                SERVING_POOL,
+                MODEL
+            ),
+            0.0,
+            "the refused lane's breaker is not closed"
+        );
+
+        shutdown_tx.send(()).expect("signal the listener to stop");
+        tokio::time::timeout(Duration::from_secs(2), serving)
+            .await
+            .expect("the listener stops once shutdown fires")
+            .expect("the listener task joins");
+    })
+    .await;
+}
