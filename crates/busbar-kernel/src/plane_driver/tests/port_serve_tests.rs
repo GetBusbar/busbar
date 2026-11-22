@@ -1981,25 +1981,18 @@ fn an_upgrade_whose_money_is_refused_is_answered_before_any_dial_and_any_101() {
         // The key's budget is spent.
         Err(CoreRefusals::new().for_core(0, busbar_plugin_abi::fail::refused::R_RATE_LIMITED))
     });
-    /// The caller's side of an upgrade: it takes messages, and counts what it was asked and given.
-    #[derive(Default)]
+    /// The caller's side of an upgrade: it takes messages, and keeps what it was given.
     struct Side {
-        read: AtomicUsize,
+        messages: ClientMessages,
         items: Mutex<Vec<ToClient>>,
-    }
-    impl ClientMessages for Side {
-        fn poll_message(&self, _: &mut Context<'_>) -> Poll<ClientEvent> {
-            self.read.fetch_add(1, Ordering::SeqCst);
-            Poll::Pending
-        }
     }
     impl ClientSink for Side {
         fn poll_items(&self, _: &mut Context<'_>, items: &mut Vec<ToClient>) -> Poll<bool> {
             self.items.lock().unwrap().append(items);
             Poll::Ready(true)
         }
-        fn messages(&self) -> Option<&dyn ClientMessages> {
-            Some(self)
+        fn messages(&self) -> Option<&ClientMessages> {
+            Some(&self.messages)
         }
     }
     struct Upgrading<'a>(&'a Pending, &'a Side);
@@ -2036,7 +2029,13 @@ fn an_upgrade_whose_money_is_refused_is_answered_before_any_dial_and_any_101() {
     let store = Store;
     let resolver = Resolver::new(&store, None);
     let refusals = CoreRefusals::new();
-    let side = Side::default();
+    // The caller already said something: a refused unit never reads it.
+    let (said, from_caller) = tokio::sync::mpsc::channel(1);
+    said.try_send(ClientEvent::Closed).unwrap();
+    let side = Side {
+        messages: ClientMessages::new(from_caller, None),
+        items: Mutex::default(),
+    };
     let effects = Upgrading(&pending, &side);
     let mut walk = Walk {
         queue: [candidate()].into(),
@@ -2070,7 +2069,7 @@ fn an_upgrade_whose_money_is_refused_is_answered_before_any_dial_and_any_101() {
     );
     assert_eq!(far.0, 0, "no member is dialled for a refused unit");
     assert_eq!(
-        side.read.load(Ordering::SeqCst),
+        said.capacity(),
         0,
         "the caller's side is not read for a message"
     );
