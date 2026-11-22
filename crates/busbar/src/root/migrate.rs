@@ -372,7 +372,11 @@ pub(crate) fn judged_as_stamped<R>(
     };
     let mut set_aside = Vec::new();
     operator_slots(cfg, &mut |token, settings| {
-        set_aside.push(token.take().map(|held| (held, std::mem::replace(settings, judged()))));
+        set_aside.push(
+            token
+                .take()
+                .map(|held| (held, std::mem::replace(settings, judged()))),
+        );
     });
     let verdict = judge(cfg);
     let mut back = set_aside.into_iter();
@@ -388,7 +392,10 @@ pub(crate) fn judged_as_stamped<R>(
 /// Every `token`/`settings` pair of an operator-module definition or auth entry of `cfg`, in one fixed order.
 fn operator_slots(
     cfg: &mut busbar_kernel::config::RootCfg,
-    each: &mut dyn FnMut(&mut Option<busbar_contract::secret_ref::SecretRef>, &mut busbar_contract::plugin_settings::Settings),
+    each: &mut dyn FnMut(
+        &mut Option<busbar_contract::secret_ref::SecretRef>,
+        &mut busbar_contract::plugin_settings::Settings,
+    ),
 ) {
     use busbar_kernel::config::names_operator;
     for def in cfg.identity_providers.values_mut() {
