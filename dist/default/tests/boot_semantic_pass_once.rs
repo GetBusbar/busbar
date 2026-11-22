@@ -33,6 +33,8 @@ fn a_fresh_instance_transition_that_serves_judges_its_configuration_once() {
     std::fs::create_dir_all(&dir).unwrap();
     let data_port = common::boot::free_port();
     let admin_port = common::boot::free_port();
+    let signing = common::chat_spend::signing_key(&dir);
+    let signing = signing.display();
     std::fs::write(
         dir.join("providers.yaml"),
         "first:\n  protocol: openai\n  base_url: \"http://127.0.0.1:9\"\n",
@@ -45,8 +47,15 @@ fn a_fresh_instance_transition_that_serves_judges_its_configuration_once() {
 admin_listen: "127.0.0.1:{admin_port}"
 admin_require_mtls: false
 store: {{module: memory}}
+identity-providers:
+  admin-tokens:
+    module: admin-tokens
+    token: {{ env: BOOT_SEMANTIC_PASS_ONCE_ADMIN_TOKEN }}
 auth:
-  chain: []
+  chain: [keys]
+  signing_key: {{ file: "{signing}" }}
+  admin_auth:
+    - admin-tokens
 providers:
   first:
     api_key: {{ env: BOOT_SEMANTIC_PASS_ONCE_KEY }}
@@ -64,6 +73,10 @@ models:
             .env("BUSBAR_CONFIG", dir.join("config.yaml"))
             .env_remove("BUSBAR_PROVIDERS")
             .env("BOOT_SEMANTIC_PASS_ONCE_KEY", "x")
+            .env(
+                "BOOT_SEMANTIC_PASS_ONCE_ADMIN_TOKEN",
+                "boot-semantic-pass-once-admin-token",
+            )
             .env("BUSBAR_TEST_SEMANTIC_PASS_PROBE", "1")
             .env("RUST_LOG", "info")
             .stdin(Stdio::null());
