@@ -26,8 +26,8 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 mod absent_store;
-mod admin_token;
-pub use admin_token::Operator;
+mod operator_token;
+pub use operator_token::Operator;
 mod attempt;
 mod body_cap;
 mod catalog;
@@ -53,7 +53,7 @@ mod overlay;
 mod overlay_hooks;
 pub mod patch;
 pub mod records;
-mod renamed_pools;
+mod renamed_groups;
 mod retired_carriers;
 mod secret_instances;
 mod settle;
@@ -254,7 +254,7 @@ pub struct Facts {
     /// boundary moves ([`Moves`]). [`Moves::default`] moves nothing.
     pub moves: Moves,
     /// The operator credential: which `identity-providers` definitions are the admitted operator
-    /// row's, and core's resolution of a 1.5.5 `token:` to its digest (ADMIN-TOKEN-MIGRATE).
+    /// row's, and core's resolution of a 1.5.5 `token:` to its digest.
     pub operator: Operator,
 }
 
@@ -440,7 +440,7 @@ impl Plan {
         self.overlay.as_ref()
     }
 
-    /// For a plan that `--validate` judges in memory and never writes: the 1.5.5 admin token
+    /// For a plan that `--validate` judges in memory and never writes: the 1.5.5 operator token
     /// reference becomes the settings shape boot's write gives it, without resolving the reference
     /// (no secret instance is open). Boot's own write resolves it and refuses one that does not.
     ///
@@ -450,7 +450,7 @@ impl Plan {
     #[inline(never)]
     pub fn judge_operator_tokens(&mut self) -> Result<(), Refusal> {
         entered!(other);
-        self.planned = admin_token::judge_operator_tokens(&self.planned, &self.facts)?;
+        self.planned = operator_token::judge_operator_tokens(&self.planned, &self.facts)?;
         Ok(())
     }
 
@@ -482,7 +482,7 @@ impl Plan {
         self.digest
     }
 
-    /// The planned config.yaml with step 5's admin token digest applied (ADMIN-TOKEN-MIGRATE): each
+    /// The planned config.yaml with step 5's operator token digest applied: each
     /// operator definition's 1.5.5 `token:` resolved through [`Operator::digest`] and replaced by
     /// `settings: {sha256}`, exactly as [`write_settled`] writes it. `None` when the plan carries no
     /// such definition. For `busbar --validate`, which judges the document boot writes and writes
@@ -494,7 +494,7 @@ impl Plan {
     #[cold]
     #[inline(never)]
     pub fn planned_with_operator_digest(&self) -> Result<Option<String>, Refusal> {
-        let digested = admin_token::digest_operator_tokens(&self.planned, &self.facts)?;
+        let digested = operator_token::digest_operator_tokens(&self.planned, &self.facts)?;
         Ok((digested != self.planned).then_some(digested))
     }
 
@@ -794,9 +794,9 @@ fn rerun(plan: &Plan, settled: &[Settled], check: Check<'_>) -> Result<Rerun, Re
     }
     let applied = apply_settled(&again.text, &plan.path, settled, false, plan.facts.env)?;
     applied.text().clone_into(&mut again.text);
-    // ADMIN-TOKEN-MIGRATE: the 1.5.5 operator token resolves only now that the secret instances
+    // The 1.5.5 operator token resolves only now that the secret instances
     // are open; the written document carries its digest, never the reference.
-    again.text = admin_token::digest_operator_tokens(&again.text, &plan.facts)?;
+    again.text = operator_token::digest_operator_tokens(&again.text, &plan.facts)?;
     judge(&again, &plan.facts, check)?;
     Ok(Rerun::Ready(Box::new(Ready {
         now,

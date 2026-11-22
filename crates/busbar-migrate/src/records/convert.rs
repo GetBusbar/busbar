@@ -31,7 +31,7 @@ pub fn scale6(v: i64) -> Option<u64> {
 pub(super) struct Row {
     pub(super) native: Native,
     /// `fold(row)`: what the row counts toward `source_rows` (a usage cell: its head, if read,
-    /// plus its model entries; every other row: 1).
+    /// plus its lane entries; every other row: 1).
     pub(super) fold: u64,
     /// A recoverable credential stored in the clear.
     pub(super) plain: bool,
@@ -181,7 +181,7 @@ pub(super) fn row(
         table::USAGE => usage(&cols),
         table::METERING => {
             let at = format!(
-                "bucket {}, key {}, provider {}, model {}",
+                "bucket {}, key {}, provider {}, lane {}",
                 cols.text(0)?,
                 cols.text(1)?,
                 cols.text(2)?,
@@ -191,7 +191,7 @@ pub(super) fn row(
                 bucket: cols.text(0)?.to_owned(),
                 key_id: cols.text(1)?.to_owned(),
                 provider: cols.text(2)?.to_owned(),
-                model: cols.text(3)?.to_owned(),
+                lane: cols.text(3)?.to_owned(),
                 key_group_at_use: cols.text(4)?.to_owned(),
                 pricing_version: cols.text(5)?.to_owned(),
                 units: cols.six(6, &at)?,
@@ -212,9 +212,9 @@ pub(super) fn row(
     }
 }
 
-/// A KEY row (sqlite v1.0.6 `keys` order), carried as a 1.5.5 key; then [`super::self_keys`].
+/// A KEY row (the 1.5.5 store export's v1.0.6 `keys` order), carried as a 1.5.5 key; then [`super::self_keys`].
 fn key_row(cols: &Cols<'_>, self_id: Option<SelfId<'_>>) -> Result<(VirtualKey, bool), Refusal> {
-    let pools = cols
+    let scopes = cols
         .opt_text(3)?
         .map(|json| {
             busbar_contract::json::parse_str::<Vec<String>>(json)
@@ -232,7 +232,7 @@ fn key_row(cols: &Cols<'_>, self_id: Option<SelfId<'_>>) -> Result<(VirtualKey, 
         id: cols.text(0)?.to_owned(),
         name: cols.text(1)?.to_owned(),
         group: cols.opt_text(2)?.map(str::to_owned),
-        allowed_scopes: pools.map(|names| names.into_iter().map(ScopeRef::pool).collect()),
+        allowed_scopes: scopes.map(|names| names.into_iter().map(ScopeRef::pool).collect()),
         labels,
         enabled,
         generation_hash: cols.text(6)?.to_owned(),
@@ -249,7 +249,7 @@ fn key_row(cols: &Cols<'_>, self_id: Option<SelfId<'_>>) -> Result<(VirtualKey, 
     Ok((key, verdict == super::self_keys::Verdict::Unverified))
 }
 
-/// A CREDENTIAL row (sqlite v1.0.6 `credentials` order). A recoverable secret is the 1.5.5
+/// A CREDENTIAL row (the 1.5.5 store export's v1.0.6 `credentials` order). A recoverable secret is the 1.5.5
 /// envelope `v1:plain:<secret>`; it is written sealed, never plain.
 fn credential(cols: &Cols<'_>, seal: Option<Seal<'_>>) -> Result<Row, Refusal> {
     let form = match cols.text(6)? {
@@ -308,7 +308,7 @@ fn credential(cols: &Cols<'_>, seal: Option<Seal<'_>>) -> Result<Row, Refusal> {
     })
 }
 
-/// A USAGE cell: flags, bucket, window_start, the head, then 7 cells per model.
+/// A USAGE cell: flags, bucket, window_start, the head, then 7 cells per lane.
 fn usage(cols: &Cols<'_>) -> Result<Row, Refusal> {
     let tag = table::USAGE;
     let flags = cols.int(0)?;
@@ -326,14 +326,14 @@ fn usage(cols: &Cols<'_>) -> Result<Row, Refusal> {
     };
     let rest = cols.cells.len().saturating_sub(5);
     if !rest.is_multiple_of(7) {
-        return Err(cols.unknown("a model entry is not 7 cells"));
+        return Err(cols.unknown("a lane entry is not 7 cells"));
     }
-    let mut models = Vec::with_capacity(rest / 7);
+    let mut lanes = Vec::with_capacity(rest / 7);
     let mut total = Units::default();
     for m in 0..rest / 7 {
         let i = 5 + 7 * m;
-        let model = cols.text(i)?;
-        let at = format!("{at}, model {model}");
+        let lane = cols.text(i)?;
+        let at = format!("{at}, lane {lane}");
         let units = cols.six(i + 1, &at)?;
         for (field, into, add) in [
             ("tokens_input", &mut total.tokens_input, units.tokens_input),
@@ -361,17 +361,17 @@ fn usage(cols: &Cols<'_>) -> Result<Row, Refusal> {
         ] {
             *into = sum(tag, field, &at, *into, add)?;
         }
-        models.push((model.to_owned(), units));
+        lanes.push((lane.to_owned(), units));
     }
-    let fold = u64::from(!headless) + models.len() as u64;
-    let classes = vec![Vec::new(); models.len()];
+    let fold = u64::from(!headless) + lanes.len() as u64;
+    let classes = vec![Vec::new(); lanes.len()];
     Ok(Row {
         native: Native::Usage(UsageCell {
             bucket: bucket.to_owned(),
             window_start,
             headless,
             head,
-            models,
+            lanes,
             classes,
         }),
         fold,
