@@ -98,7 +98,7 @@ async fn an_absent_card_and_unchanged_prices_allow_a_successful_settings_handler
         "providers": {},
         "listen_insecure_transport": served_plaintext(),
         "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
-        "auth": { "chain": [], "admin_auth": [operator] },
+        "auth": { "chain": ["anonymous"], "admin_auth": [operator] },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
     });
@@ -497,7 +497,7 @@ async fn settings_refuses_unconfirmed_prices_then_reload_confirms_the_exact_cand
             "providers": {},
             "listen_insecure_transport": served_plaintext(),
             "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
-            "auth": { "chain": [], "admin_auth": [operator] },
+            "auth": { "chain": ["anonymous"], "admin_auth": [operator] },
             "store": { "module": module, "settings": settings },
             "advanced": {  },
         });
@@ -1044,7 +1044,7 @@ async fn pending_activation_and_canceled_handler_keep_the_old_generation_until_c
         "providers": {},
         "listen_insecure_transport": served_plaintext(),
         "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
-        "auth": { "chain": [], "admin_auth": [operator] },
+        "auth": { "chain": ["anonymous"], "admin_auth": [operator] },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
     });
@@ -1341,7 +1341,7 @@ async fn callback_panics_preserve_one_coherent_published_price_generation() {
         "providers": {},
         "listen_insecure_transport": served_plaintext(),
         "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
-        "auth": { "chain": [], "admin_auth": [operator] },
+        "auth": { "chain": ["anonymous"], "admin_auth": [operator] },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
     });
