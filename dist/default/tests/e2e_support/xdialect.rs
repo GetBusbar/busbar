@@ -1573,9 +1573,10 @@ pub fn answer_valid(
             faults.push(Fault::product(
                 3,
                 format!(
-                    "the answer the caller read is not {}'s documented {}: {why}",
+                    "the answer the caller read is not {}'s documented {}: {why}; it read {}",
                     cell.caller,
-                    read_kind.word()
+                    read_kind.word(),
+                    String::from_utf8_lossy(&read.body)
                 ),
             ));
         }
