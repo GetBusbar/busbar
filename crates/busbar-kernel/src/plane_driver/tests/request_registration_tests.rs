@@ -1124,3 +1124,108 @@ fn an_unrelated_same_name_entry_keeps_its_primary_grant_boundary() {
 /// ONE-PATH Route: one walk over registered members (ARCH-PLAN E10).
 #[path = "one_walk.rs"]
 mod one_walk;
+
+/// T195 (D339): a decisions seat serves a catalog of models and names no model on a call (the
+/// nanojev caller). The plane selects the sole catalog model's tuple, whose descriptor walks the
+/// catalog's walk, while the registration walk `seat` holds the far ends `a` and `b`. A key
+/// granted `pool: ["*"]` is every item of its kind, so the unnamed call reaches the seat. One
+/// assert per check the walk judges, so a red run names the check that refuses.
+#[test]
+fn an_unnamed_model_on_a_catalog_only_decisions_seat_selects_the_sole_model() {
+    use crate::resource_admission::{ForwardFact, FrozenRequest, ResourceFact, ResourceInventory};
+    use crate::upstreams::Upstreams;
+    use busbar_contract::records::ScopeRef;
+    let upstreams = table(&[definition("a", false), definition("b", false)]);
+    let registration = Arc::new(SeatPool::of("seat", &upstreams).unwrap());
+    let routes = RequestRoutes::new(
+        "seat",
+        Some(Arc::from("pool")),
+        None,
+        Some(Arc::clone(&registration)),
+    )
+    .unwrap()
+    .with_registrations(Arc::clone(&upstreams))
+    .unwrap();
+    let catalog_walk = format!("seat{PLANE_LANE_SEP}models");
+    let fact = ResourceFact {
+        scope: ScopeRef::pool("m"),
+        forwards: vec![ForwardFact {
+            descriptor: 1,
+            pool: catalog_walk.clone().into(),
+            member: format!("{catalog_walk}{PLANE_LANE_SEP}a").into(),
+            upstream: "a".into(),
+            dialect: "".into(),
+            model: "".into(),
+            method: "POST".into(),
+            target: "/generate".into(),
+        }],
+    };
+    let inventory = ResourceInventory::build(
+        &Caller::for_test(Arc::from("seat"), KindCode::Plane),
+        7,
+        vec!["pool".into()],
+        vec![fact],
+        Arc::clone(&upstreams) as Arc<dyn Upstreams>,
+        crate::plane_driver::port_egress::upstream_targets("seat", upstreams),
+        1 << 20,
+    )
+    .unwrap();
+    let mounted = crate::plane_driver::port_routes::Mounted {
+        record: crate::auth::route_record::RouteRecord::stated(
+            crate::auth::route_record::RouteClass::Data,
+            crate::auth::route_record::Who::PRINCIPAL,
+            crate::auth::route_record::Scope::selected(&["pool"]),
+            crate::auth::route_record::Money::Unit,
+        ),
+        route: 3,
+        methods: 4,
+        flags: 0,
+        auth: busbar_plugin_abi::plane::AUTH_PRINCIPAL,
+        effective: busbar_plugin_abi::plane::AUTH_PRINCIPAL,
+        pattern: "/requests".into(),
+        cred_header: None,
+        catalog: false,
+        resource_kinds: vec![Box::<str>::from("pool")].into(),
+    };
+    let mut wire = busbar_plugin_abi::records::Reply::new();
+    busbar_plugin_abi::resource_admission::write_selection(
+        &mut wire,
+        &[busbar_plugin_abi::resource_admission::Scope {
+            kind: "pool",
+            value: "m",
+        }],
+    )
+    .unwrap();
+    let request = FrozenRequest::new(
+        crate::state::InvocationId::from_request_id(std::num::NonZeroU64::new(1).unwrap()),
+        3,
+        "POST".into(),
+        "/requests".into(),
+        "".into(),
+        vec![],
+        b"request".to_vec(),
+    );
+    let selected = Arc::new(
+        inventory
+            .select_wire(request, &mounted, wire.as_bytes())
+            .unwrap(),
+    );
+    let (ctx, _lease) = context(60);
+    let key = ctx.principal().unwrap();
+    assert!(
+        routes.scope_admits(&key, Some(&selected), "seat"),
+        "check 1: the key's `pool: [\"*\"]` and the selected tuple admit the registration walk"
+    );
+    assert!(
+        selected.grants_member("seat", &format!("seat{PLANE_LANE_SEP}a")),
+        "check 2: the selection grants a registration lane of the walk the unnamed call takes"
+    );
+    let walk = RequestWalk::new(&ctx).unwrap();
+    assert!(
+        allocation(ctx)
+            .with_selection(selected)
+            .forward(&routes, &walk, None)
+            .is_ok(),
+        "check 3: the unnamed call walks the seat"
+    );
+}
