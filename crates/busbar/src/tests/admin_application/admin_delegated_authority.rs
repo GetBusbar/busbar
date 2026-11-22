@@ -546,11 +546,21 @@ async fn test_admin_v1_distinct_issuer_connectors_obey_verbs_and_revoke_independ
         "test-scope-module": { "admins": { "verbs": ["get_info"] } },
         "second-issuer": { "admins": { "verbs": ["get_info"] } },
     });
+    // An `admin_auth` change builds its generation on config.yaml (an ephemeral process has no
+    // disk base and refuses it), so the deployment is started from its files, as in production.
+    document["plugins"] = crate::root::test_plugins::config_document(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
+    let config_path = directory.join("config.json");
+    let providers_path = directory.join("providers.json");
+    std::fs::write(&config_path, json::to_vec_pretty(&document).unwrap()).unwrap();
+    std::fs::write(&providers_path, b"{}").unwrap();
     let (app, prepared) = crate::distribution::rig::native_admin::prepare(
         crate::distribution::rig::native_admin::AdminServing::new(
             document,
             crate::root::test_plugins::trusted_config(&directory),
-        ),
+        )
+        .config_paths(Some(config_path), Some(providers_path)),
     )
     .await;
     let served = prepared.serve(app).await;
