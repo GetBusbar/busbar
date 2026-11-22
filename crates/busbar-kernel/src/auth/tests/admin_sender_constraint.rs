@@ -307,7 +307,7 @@ mod native_gate {
                 "{case}: a refusal, not a missing verdict"
             );
             assert!(carried.native.is_none(), "{case}: nothing is prepared");
-            assert!(carried.strips.is_empty(), "{case}");
+            assert!(carried.strips.lines().next().is_none(), "{case}");
         }
         // The same request with the opaque bearer is still identified: the refusals were the
         // headers', not a provider that stopped identifying.
