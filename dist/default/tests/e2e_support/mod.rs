@@ -403,6 +403,18 @@ impl Deployment {
         self.provider(name, protocol, base_url)
     }
 
+    /// A provider that takes no credential, as [`Deployment::keyless_provider`], that only a plane
+    /// other than llm reaches, as [`Deployment::non_llm_provider`].
+    pub fn keyless_non_llm_provider(
+        mut self,
+        name: &str,
+        protocol: &str,
+        base_url: &str,
+    ) -> Deployment {
+        self.non_llm.push(name.to_owned());
+        self.keyless_provider(name, protocol, base_url)
+    }
+
     /// One more key of provider `name`'s `providers.<name>` entry in config.yaml, as one flow-YAML line
     /// (`insecure_transport: { accept: plaintext, reason: "..." }`): what the operator's document states for it.
     pub fn provider_key(mut self, name: &str, line: &str) -> Deployment {
@@ -499,6 +511,80 @@ impl Deployment {
 
     /// Write the deployment, start the real binary on it and wait until both listeners serve.
     pub fn boot(self) -> Node {
+        let config = self.write();
+        let log = self.dir.join("node.log");
+        let out = std::fs::File::create(&log).expect("the node's log");
+        let mut command = self.command(&config);
+        command
+            .stdout(out.try_clone().expect("the node's log, twice"))
+            .stderr(out);
+        let mut node = Node {
+            child: command.spawn().expect("spawn busbar"),
+            dir: self.dir,
+            data: self.data,
+            admin: self.admin,
+            log,
+        };
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            if let Some(status) = node.child.try_wait().expect("try_wait") {
+                panic!("busbar exited before serving ({status:?})");
+            }
+            if common::boot::log_shows_data_and_admin_listening(&node.log())
+                && common::boot::healthz_answers(node.data)
+            {
+                return node;
+            }
+            assert!(Instant::now() < deadline, "busbar never served");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// Write the deployment and judge it with `--validate` on the real binary, as [`Deployment::boot`]
+    /// would start it: whether it passed, and everything it printed.
+    pub fn validate(self) -> (bool, String) {
+        let config = self.write();
+        let out = self
+            .command(&config)
+            .arg("--validate")
+            .output()
+            .expect("run --validate");
+        let _ = std::fs::remove_dir_all(&self.dir);
+        (
+            out.status.success(),
+            format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            ),
+        )
+    }
+
+    /// The real binary on this deployment's `config`, with the environment it runs in.
+    fn command(&self, config: &std::path::Path) -> Command {
+        let mut command = Command::new(common::boot::exe());
+        command
+            .env("BUSBAR_CONFIG", config)
+            .env_remove("BUSBAR_PROVIDERS")
+            .env("BUSBAR_ADMIN_TOKEN", ADMIN_TOKEN)
+            .env("MOCK_KEY", "k")
+            // `info`: the readiness wait reads the two `busbar listening` lines, logged at info.
+            .env("RUST_LOG", "info")
+            .stdin(Stdio::null());
+        if self.staged {
+            command.env(
+                common::credentials::HARNESS_FIRST_PARTY_KEY_ENV,
+                common::credentials::harness_release_key_hex(),
+            );
+        }
+        for (name, value) in &self.env {
+            command.env(name, value);
+        }
+        command
+    }
+
+    /// Write the deployment's `providers.yaml` and `config.yaml`; the path of `config.yaml`.
+    fn write(&self) -> PathBuf {
         let signing = common::chat_spend::signing_key(&self.dir);
         let mut catalog = String::new();
         let mut keyed = String::new();
@@ -583,48 +669,7 @@ limits:
             ),
         )
         .expect("write config.yaml");
-        let log = self.dir.join("node.log");
-        let out = std::fs::File::create(&log).expect("the node's log");
-        let mut command = Command::new(common::boot::exe());
-        command
-            .env("BUSBAR_CONFIG", &config)
-            .env_remove("BUSBAR_PROVIDERS")
-            .env("BUSBAR_ADMIN_TOKEN", ADMIN_TOKEN)
-            .env("MOCK_KEY", "k")
-            // `info`: the readiness wait reads the two `busbar listening` lines, logged at info.
-            .env("RUST_LOG", "info")
-            .stdin(Stdio::null())
-            .stdout(out.try_clone().expect("the node's log, twice"))
-            .stderr(out);
-        if self.staged {
-            command.env(
-                common::credentials::HARNESS_FIRST_PARTY_KEY_ENV,
-                common::credentials::harness_release_key_hex(),
-            );
-        }
-        for (name, value) in &self.env {
-            command.env(name, value);
-        }
-        let mut node = Node {
-            child: command.spawn().expect("spawn busbar"),
-            dir: self.dir,
-            data: self.data,
-            admin: self.admin,
-            log,
-        };
-        let deadline = Instant::now() + Duration::from_secs(60);
-        loop {
-            if let Some(status) = node.child.try_wait().expect("try_wait") {
-                panic!("busbar exited before serving ({status:?})");
-            }
-            if common::boot::log_shows_data_and_admin_listening(&node.log())
-                && common::boot::healthz_answers(node.data)
-            {
-                return node;
-            }
-            assert!(Instant::now() < deadline, "busbar never served");
-            std::thread::sleep(Duration::from_millis(50));
-        }
+        config
     }
 }
 
@@ -844,32 +889,58 @@ pub fn reject(status: u16, message: &str) -> Value {
     json!({ "reject": { "status": status, "message": message } })
 }
 
+/// The streaming plane's own word for an OpenAI Realtime far end (its D_DIALECT). `openai` is the
+/// llm plane's word: an entry belongs to the plane declaring its protocol, so a streams member on an
+/// `openai` provider is refused (A3 F2).
+pub const REALTIME_PROTOCOL: &str = "openai_realtime";
+
 /// The streaming plane's one OpenAI Realtime provider `rt` at `base_url`, which only that plane
 /// reaches: the model `test-model` its sessions dial is the plane's own member, written in its
 /// section by [`realtime_section`].
 pub fn realtime(deployment: Deployment, base_url: &str) -> Deployment {
-    deployment.non_llm_provider("rt", "openai", base_url)
+    deployment.non_llm_provider("rt", REALTIME_PROTOCOL, base_url)
+}
+
+/// The `providers.yaml` catalog entry of [`realtime`]'s provider `rt` at `base_url`, and its
+/// `providers:` lines in config.yaml, for a test that writes its own documents: the entry carries no
+/// llm-plane `error_map` (no image reaching it owns that key), and the keyed entry states its egress
+/// style as a provider only a non-llm plane reaches does.
+pub fn realtime_entries(base_url: &str) -> (String, &'static str) {
+    (
+        format!("rt:\n  protocol: {REALTIME_PROTOCOL}\n  base_url: \"{base_url}\"\n"),
+        "  rt:\n    api_key: { env: MOCK_KEY }\n    auth: bearer\n",
+    )
 }
 
 /// The streaming plane's section the realtime tests share; `extra` is appended inside it. A plane
 /// section is written under the plane's root term (`streams`, its D_ROOT_TERM; the config
-/// recognizer keys a section by the term the plane states). The section holds no member: a node
-/// written with it has a streaming plane whose sessions reach no model (see [`realtime_section`]).
+/// recognizer keys a section by the term the plane states). Its members are `members`, each on the
+/// provider `rt` of [`realtime`]: a plane's members are the entries at its declared member path
+/// (plane-streaming states `/models/*`), read by core with its member grammar and served on that
+/// plane alone (ROOT-TERM-CUT G4). The sessions dial the first member: a session's model is one of
+/// the plane's own members (PV-7), never a model of another plane's block. A model name is one lane
+/// across planes, so a node whose llm block configures `test-model` on another provider names
+/// other members here.
 /// No `media:`: the browser media listener is core route config in 1.6 (`routes.<id>.media`); in
 /// the plane section it is the 1.5 shape the plane converts on open, which a 1.6 document refuses.
-pub fn streams_section(extra: &str) -> String {
-    format!("streams:\n  session:\n    model: test-model\n  context_window_tokens: 16384\n{extra}")
+pub fn streams_section(members: &[&str], extra: &str) -> String {
+    let session = members
+        .first()
+        .expect("a streams section names its session's member");
+    let mut section = "streams:\n  models:\n".to_owned();
+    for member in members {
+        section.push_str(&format!("    {member}:\n      provider: rt\n"));
+    }
+    section.push_str(&format!(
+        "  session:\n    model: {session}\n  context_window_tokens: 16384\n{extra}"
+    ));
+    section
 }
 
 /// [`streams_section`] with the plane's one member, `test-model` on the provider `rt` of
-/// [`realtime`]: a plane's members are the entries at its declared member path (plane-streaming
-/// states `/models/*`), read by core with its member grammar and served on that plane alone
-/// (ROOT-TERM-CUT G4), so a session dials only a model its own section names.
+/// [`realtime`], so a session dials only a model its own section names.
 pub fn realtime_section(extra: &str) -> String {
-    format!(
-        "streams:\n  models:\n    test-model:\n      provider: rt\n  session:\n    model: \
-         test-model\n  context_window_tokens: 16384\n{extra}"
-    )
+    streams_section(&["test-model"], extra)
 }
 
 // ---------------------------------------------------------------------------------------------
