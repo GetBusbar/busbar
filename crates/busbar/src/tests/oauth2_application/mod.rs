@@ -669,6 +669,13 @@ async fn try_build_application(
     if let Some(rotate) = rotate {
         rotate.await;
     }
+    // The boot settles the issuer once the planes have settled their audiences
+    // (`root::min3_boot`); this fixture stops at the application build, so it settles with the
+    // one protected resource it wrote. Until then only the metadata and JWKS paths answer.
+    if let Some(deployment) = oauth_as {
+        busbar_kernel::issuer::seam::settle(app.issuer(), vec![deployment.public_url.to_owned()])
+            .await?;
+    }
     let app = Arc::new(app);
     if shared {
         FIRST
