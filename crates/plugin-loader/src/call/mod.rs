@@ -178,7 +178,7 @@ pub fn on<
     Answer::parse(status, buf.bytes()).map_err(|reason| inst.charge(reason))
 }
 
-/// Shim 3 on caller-owned fixed storage: exactly one call, no pool, no growth, no replay. The caller has
+/// Shim 3 on caller-owned fixed storage: exactly one call, no shared buffer, no growth, no replay. The caller has
 /// already admitted and charged the input and the whole output backing. Answers the validated answer
 /// and the bytes written.
 pub fn on_fixed<
