@@ -326,7 +326,7 @@ fn observe(event: BufEvent<'_>) {
 }
 
 /// Round 8: the boot future dropped on this thread while the probe's `open` is parked on a SECRET that never
-/// answers, with the pool instrumented (`pool::observe_bufs`). The chain's four blocks (`req`, both OutBufs and
+/// answers, with the pool instrumented (`out_bufs::observe_bufs`). The chain's four blocks (`req`, both OutBufs and
 /// `results`) stay out of the pool, so nothing can take them again, until the cancel has dropped the plugin's
 /// future and returned (the driver's `Needs::release` runs only after `cancel` returns); then each comes back
 /// once, all zero, while the slot is still leased; the lease goes last.

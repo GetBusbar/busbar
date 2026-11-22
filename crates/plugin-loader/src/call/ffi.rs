@@ -19,7 +19,7 @@
 //! - `busbar_ffi::host::{ChainBufs, OutLease, Started<K>}` as today.
 //! - the host half (`busbar_plugin_abi::host_side`): `entry::guard`, `entry::guard_fixed`,
 //!   `driver::Instance::live::<K>` (public), `driver::Instance::charge`, `driver::Driver::run`,
-//!   `driver::First`, `proxy::staged` (public), `pool::HostOut`, `answer::{Answer, OwnedAnswer}`.
+//!   `driver::First`, `proxy::staged` (public), `out_bufs::HostOut`, `answer::{Answer, OwnedAnswer}`.
 
 use std::sync::Arc;
 
