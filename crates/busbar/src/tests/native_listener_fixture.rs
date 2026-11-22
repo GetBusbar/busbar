@@ -522,8 +522,8 @@ pub(crate) async fn with_native_fixture_mounting<F, Fut>(
 
     let served = served_over(&native, &app, &node);
     // The core policy the listener is assembled under: core's own lines, then the mounted ones.
-    let mut core = root::min3_listener_plan::core_lines(&app, &served);
-    core.extend(
+    let mut core_policy = root::min3_listener_plan::core_lines(&app, &served);
+    core_policy.extend(
         core_mounts
             .iter()
             .map(|(path, method, auth, _)| (path.clone(), *method, *auth)),
@@ -550,7 +550,7 @@ pub(crate) async fn with_native_fixture_mounting<F, Fut>(
         epoch,
         inventories: Arc::clone(&native.inventories),
         keys: node.kernel_and_keys().1,
-        core: core.into(),
+        core: core_policy.into(),
     };
     let slots = plan
         .assemble(&app, &served, &owners)
