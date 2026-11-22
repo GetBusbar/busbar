@@ -6,7 +6,9 @@ use busbar_kernel::config::DeployCfg;
 use std::collections::BTreeMap;
 
 fn deploy_with_a_base_provider() -> DeployCfg {
-    busbar_contract::yaml::from_str(
+    // Read under the grammar a boot reads under: an overlay definition is parsed under the grammar
+    // its deployment carries, and a deployment read without one refuses every definition.
+    busbar_kernel::config::deploy_from_yaml_str(
         r#"
 providers: {}
 identity-providers:
@@ -17,6 +19,7 @@ identity-providers:
       issuer: "https://idp.example.com"
       client_id: "abc"
 "#,
+        &crate::root::boot::axis_test_grammar(),
     )
     .expect("base config parses")
 }

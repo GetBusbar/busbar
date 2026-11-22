@@ -805,12 +805,19 @@ async fn test_admin_v1_config_settings_restart_only_refused_on_ephemeral_store()
         |rules| rules,
     )
     .await;
-    let client = reqwest::Client::new();
+    let client = crate::root::test_plugins::operator_client();
     let endpoint = format!("http://{}/api/v1/admin/config/settings", fixture.addr);
     let set = json::Map::from_iter([(
         "/advanced/response_headers/server_timing",
         &json::json!(true),
     )]);
+    // The config ETag is `"<deployment_id>.<generation>"`: read the live tag the way a client does.
+    let live_etag = || async {
+        client.get(&endpoint).send().await.unwrap().headers()["etag"]
+            .to_str()
+            .unwrap()
+            .to_string()
+    };
     for (form, body, named) in [
         (
             "typed",
@@ -826,7 +833,7 @@ async fn test_admin_v1_config_settings_restart_only_refused_on_ephemeral_store()
         let before = fixture.handle.load();
         let response = client
             .put(&endpoint)
-            .header("If-Match", format!("\"{}\"", before.config_version))
+            .header("If-Match", live_etag().await)
             .json(&body)
             .send()
             .await
@@ -859,7 +866,7 @@ async fn test_admin_v1_config_settings_restart_only_refused_on_ephemeral_store()
     let before = fixture.handle.load();
     let response = client
         .put(&endpoint)
-        .header("If-Match", format!("\"{}\"", before.config_version))
+        .header("If-Match", live_etag().await)
         .json(&json::json!({"routing": {"default_policy_timeout_ms": 3}}))
         .send()
         .await

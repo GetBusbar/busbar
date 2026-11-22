@@ -3,7 +3,7 @@
 
 #[macro_use]
 #[path = "rig.rs"]
-mod rig;
+pub(crate) mod rig;
 
 #[path = "stdio_boot.rs"]
 mod stdio_boot;
@@ -365,6 +365,9 @@ mod kernel_application_external_preflight;
 
 #[path = "admin_application/admin_credential_cache.rs"]
 mod admin_application_admin_credential_cache;
+
+#[path = "admin_application/admin_metrics_scrape_route.rs"]
+mod admin_application_admin_metrics_scrape_route;
 
 #[path = "admin_application/admin_openapi_route_parity.rs"]
 mod admin_application_admin_openapi_route_parity;
