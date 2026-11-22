@@ -16,7 +16,17 @@ pub(crate) const TELEMETRY_REQUEST_CELLS: &str = "busbar_telemetry_request_cells
 /// Bytes reserved by the request telemetry store (DES-337 catalogue).
 pub(crate) const TELEMETRY_REQUEST_RESERVED_BYTES: &str = "busbar_telemetry_request_reserved_bytes";
 
-const LABELS: [&str; 4] = ["plane", "phase", "pool", "ingress_protocol"];
+/// A phase cell's label names in core's order; the member set's (index 2) is the word the fallback
+/// plane states for it (D287, `D_METRIC_LABEL`), `None` when it states none and the cell carries no
+/// such label.
+fn label_names(member_set: Option<&'static str>) -> [Option<&'static str>; 4] {
+    [
+        Some("plane"),
+        Some("phase"),
+        member_set,
+        Some("ingress_protocol"),
+    ]
+}
 const OUTCOMES: [&str; 5] = ["ok", "exhausted", "client_error", "error", ""];
 const LOSS: [&str; 6] = [
     "invalid_duration",
@@ -67,6 +77,8 @@ fn filled<T>(capacity: usize, mut make: impl FnMut() -> T) -> Vec<T> {
 struct Labels {
     bytes: [[u8; 256]; 4],
     lengths: [u16; 4],
+    /// The member set label's name, read once where the cell is interned.
+    member_set: Option<&'static str>,
 }
 
 impl Labels {
@@ -78,10 +90,10 @@ impl Labels {
     fn key(&self) -> Key {
         Key::from_parts(
             crate::telemetry::REQUEST_PHASE_DURATION,
-            LABELS
-                .iter()
+            label_names(self.member_set)
+                .into_iter()
                 .enumerate()
-                .map(|(i, name)| metrics::Label::new(*name, self.value(i).to_owned()))
+                .filter_map(|(i, name)| Some(metrics::Label::new(name?, self.value(i).to_owned())))
                 .collect::<Vec<_>>(),
         )
     }
@@ -94,10 +106,14 @@ struct Parsed {
 }
 
 fn parse<'a>(labels: impl IntoIterator<Item = (&'a str, &'a str)>) -> Option<Parsed> {
+    let member_set =
+        crate::telemetry::metric_word(busbar_contract::plane::metric_labels::MEMBER_SET_LABEL);
+    let names = label_names(member_set);
     let mut result = Parsed {
         labels: Labels {
             bytes: [[0; 256]; 4],
             lengths: [0; 4],
+            member_set,
         },
         outcome: 4,
         order: 0,
@@ -107,7 +123,7 @@ fn parse<'a>(labels: impl IntoIterator<Item = (&'a str, &'a str)>) -> Option<Par
         let index = if name == "outcome" {
             4
         } else {
-            LABELS.iter().position(|key| *key == name)?
+            names.iter().position(|key| *key == Some(name))?
         };
         if count >= 5 || seen & (1 << index) != 0 {
             return None;
@@ -128,8 +144,10 @@ fn parse<'a>(labels: impl IntoIterator<Item = (&'a str, &'a str)>) -> Option<Par
                 u16::try_from(value.len()).expect("label is at most 256 bytes");
         }
     }
+    // Every named label once: the member set's only when the fallback plane states its word.
+    let required = if member_set.is_some() { 15 } else { 11 };
     let phase = result.labels.value(1);
-    if seen & 15 != 15
+    if seen & 15 != required
         || !(phase == crate::telemetry::RESPONSE_READY
             || crate::telemetry::producer_drive() == Some(phase))
     {
@@ -500,10 +518,10 @@ impl RequestStore {
                         .into_iter()
                         .chain(std::iter::repeat_n(REQUEST_BIN, 16))
                         {
-                            let labels = ["plane", "phase", "pool", "ingress_protocol"]
+                            let labels = label_names(labels.member_set)
                                 .into_iter()
                                 .enumerate()
-                                .map(|(i, name)| (name, labels.value(i)))
+                                .filter_map(|(i, name)| Some((name?, labels.value(i))))
                                 .chain([
                                     ("process_boot_nonce", nonce),
                                     ("upper_bound_ms", "120000"),

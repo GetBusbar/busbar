@@ -24,11 +24,14 @@ pub use source::Source;
 // series are banked in `telemetry::AppSlots`, so nothing on the request path needs it.
 
 pub(crate) fn incr_requests_total(ingress_protocol: &str, pool: &str, outcome: &'static str) {
+    let words = crate::telemetry::MetricWords::of_fallback();
     metrics::counter!(
         REQUESTS_TOTAL,
-        "ingress_protocol" => ingress_protocol.to_string(),
-        "pool" => pool.to_string(),
-        "outcome" => outcome
+        crate::telemetry::stated_labels([
+            (Some("ingress_protocol"), ingress_protocol),
+            (words.member_set, pool),
+            (Some("outcome"), outcome),
+        ])
     )
     .increment(1);
 }
@@ -39,21 +42,27 @@ pub(crate) fn incr_plane_requests_total(
     pool: &str,
     outcome: &'static str,
 ) {
+    let words = crate::telemetry::MetricWords::of_fallback();
     metrics::counter!(
         PLANE_REQUESTS_TOTAL,
-        "plane" => plane.to_string(),
-        "ingress_protocol" => ingress_protocol.to_string(),
-        "pool" => pool.to_string(),
-        "outcome" => outcome
+        crate::telemetry::stated_labels([
+            (Some("plane"), plane),
+            (Some("ingress_protocol"), ingress_protocol),
+            (words.member_set, pool),
+            (Some("outcome"), outcome),
+        ])
     )
     .increment(1);
 }
 
 pub(crate) fn record_request_duration(ingress_protocol: &str, pool: &str, seconds: f64) {
+    let words = crate::telemetry::MetricWords::of_fallback();
     metrics::histogram!(
         REQUEST_DURATION_SECONDS,
-        "ingress_protocol" => ingress_protocol.to_string(),
-        "pool" => pool.to_string()
+        crate::telemetry::stated_labels([
+            (Some("ingress_protocol"), ingress_protocol),
+            (words.member_set, pool),
+        ])
     )
     .record(seconds);
 }
@@ -64,11 +73,14 @@ pub(crate) fn record_plane_request_duration(
     pool: &str,
     seconds: f64,
 ) {
+    let words = crate::telemetry::MetricWords::of_fallback();
     metrics::histogram!(
         PLANE_REQUEST_DURATION_SECONDS,
-        "plane" => plane.to_string(),
-        "ingress_protocol" => ingress_protocol.to_string(),
-        "pool" => pool.to_string()
+        crate::telemetry::stated_labels([
+            (Some("plane"), plane),
+            (Some("ingress_protocol"), ingress_protocol),
+            (words.member_set, pool),
+        ])
     )
     .record(seconds);
 }
@@ -82,10 +94,15 @@ pub async fn refresh_scrape_gauges(app: &App) -> Result<(), &'static str> {
     let mut snap_cache: std::collections::HashMap<usize, busbar_kernel::store::LaneSnapshot> =
         std::collections::HashMap::new();
 
+    // The member set label is the word the fallback plane states (D287), read once per scrape.
+    let words = crate::telemetry::MetricWords::of_fallback();
     let view = app.engine_tables_view();
     for (pool_name, member_idxs) in view.pools() {
-        metrics::gauge!(MEMBER_SET_QUEUED, "pool" => pool_name.to_string())
-            .set(view.queued_depth(pool_name) as f64);
+        metrics::gauge!(
+            MEMBER_SET_QUEUED,
+            crate::telemetry::stated_labels([(words.member_set, pool_name)])
+        )
+        .set(view.queued_depth(pool_name) as f64);
         for lane_idx in member_idxs {
             let snap = snap_cache
                 .entry(lane_idx)
@@ -102,15 +119,14 @@ pub async fn refresh_scrape_gauges(app: &App) -> Result<(), &'static str> {
                 .expect("pool member lane index is in range")
                 .member
                 .to_string();
-            metrics::gauge!(
-                LANE_STATE,
-                "pool" => pool_name.to_string(),
-                "lane" => lane_label.clone()
-            )
-            .set(state_val);
+            let labels = crate::telemetry::stated_labels([
+                (words.member_set, pool_name),
+                (Some("lane"), &lane_label),
+            ]);
+            metrics::gauge!(LANE_STATE, labels.clone()).set(state_val);
 
             let avail = app.store.classify(pool_name, lane_idx, now);
-            emit_lane_gauges(pool_name, &lane_label, snap, &avail, now);
+            emit_lane_gauges(labels, snap, &avail, now);
         }
     }
 
@@ -128,15 +144,14 @@ pub async fn refresh_scrape_gauges(app: &App) -> Result<(), &'static str> {
             .expect("the routed lane index is in range")
             .member
             .to_string();
-        metrics::gauge!(
-            LANE_STATE,
-            "pool" => model.to_string(),
-            "lane" => lane_model.clone()
-        )
-        .set(state_val);
+        let labels = crate::telemetry::stated_labels([
+            (words.member_set, model),
+            (Some("lane"), &lane_model),
+        ]);
+        metrics::gauge!(LANE_STATE, labels.clone()).set(state_val);
 
         let avail = app.store.classify("", lane_idx, now);
-        emit_lane_gauges(model, &lane_model, snap, &avail, now);
+        emit_lane_gauges(labels, snap, &avail, now);
     }
     money_result
 }
@@ -155,31 +170,24 @@ fn lane_state_value(
     }
 }
 
+/// One lane's gauges under `labels` (its member set, under the fallback plane's word, and its lane).
 fn emit_lane_gauges(
-    pool_label: &str,
-    lane_label: &str,
+    labels: Vec<metrics::Label>,
     snap: &busbar_kernel::store::LaneSnapshot,
     avail: &Result<(), busbar_kernel::store::Unavailable>,
     now: u64,
 ) {
-    let pool_l = metrics::Label::new("pool", pool_label.to_string());
-    let lane_l = metrics::Label::new("lane", lane_label.to_string());
-    metrics::gauge!(LANE_AVAILABLE, vec![pool_l.clone(), lane_l.clone()]).set(if avail.is_ok() {
-        1.0
-    } else {
-        0.0
-    });
+    metrics::gauge!(LANE_AVAILABLE, labels.clone()).set(if avail.is_ok() { 1.0 } else { 0.0 });
 
     let hint_ms = avail
         .as_ref()
         .err()
         .and_then(|u| u.recovery_hint_ms(now))
         .unwrap_or(0);
-    metrics::gauge!(LANE_RECOVERY_HINT_MS, vec![pool_l.clone(), lane_l.clone()])
-        .set(hint_ms as f64);
-    metrics::gauge!(LANE_INFLIGHT, vec![pool_l.clone(), lane_l.clone()]).set(snap.inflight as f64);
+    metrics::gauge!(LANE_RECOVERY_HINT_MS, labels.clone()).set(hint_ms as f64);
+    metrics::gauge!(LANE_INFLIGHT, labels.clone()).set(snap.inflight as f64);
     if let Some(available) = snap.available {
-        metrics::gauge!(LANE_AVAILABLE_PERMITS, vec![pool_l, lane_l]).set(available as f64);
+        metrics::gauge!(LANE_AVAILABLE_PERMITS, labels).set(available as f64);
     }
 }
 

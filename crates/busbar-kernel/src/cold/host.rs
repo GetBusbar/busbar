@@ -150,10 +150,13 @@ pub(crate) fn telemetry_keep_counter(
 /// The first unbanked breaker trip for `(pool, lane)`: register its counter and keep the handle.
 #[cold]
 pub(crate) fn telemetry_breaker_trip_first(pool_label: &str, lane_label: &str) {
+    let words = crate::telemetry::MetricWords::of_fallback();
     let counter = metrics::counter!(
         crate::snapshot::BREAKER_TRIPS_TOTAL,
-        "pool" => pool_label.to_owned(),
-        "lane" => lane_label.to_owned()
+        crate::telemetry::stated_labels([
+            (words.member_set, pool_label),
+            (Some("lane"), lane_label)
+        ])
     );
     counter.increment(1);
     telemetry_keep_counter(
@@ -185,10 +188,10 @@ pub(crate) fn telemetry_unit_refusal_first(instance: &str, reason: &str) {
 /// The first unbanked failover for `(pool, reason)`: register its counter and keep the handle.
 #[cold]
 pub(crate) fn telemetry_failover_first(pool_label: &str, reason: &'static str) {
+    let words = crate::telemetry::MetricWords::of_fallback();
     let counter = metrics::counter!(
         crate::snapshot::FAILOVERS_TOTAL,
-        "pool" => pool_label.to_owned(),
-        "reason" => reason
+        crate::telemetry::stated_labels([(words.member_set, pool_label), (Some("reason"), reason)])
     );
     counter.increment(1);
     if crate::snapshot::recorder_installed() {
@@ -201,20 +204,23 @@ pub(crate) fn telemetry_failover_first(pool_label: &str, reason: &'static str) {
     }
 }
 
-/// The member set-depth gauge's first sight of a member set label: intern it once (another thread may have
-/// interned it since the caller looked), release the intern table, then set the gauge.
+/// The member set-depth gauge's first sight of a member set label: register its gauge, set it and keep
+/// the handle (another thread may have kept one since the caller looked: either is the same series).
 #[cold]
 pub(crate) fn telemetry_member_set_queued_first(pool_label: &str, depth: i64) {
-    let pool = {
-        let mut held = crate::telemetry::MEMBER_SET_LABELS
+    let words = crate::telemetry::MetricWords::of_fallback();
+    let gauge = metrics::gauge!(
+        crate::snapshot::MEMBER_SET_QUEUED,
+        crate::telemetry::stated_labels([(words.member_set, pool_label)])
+    );
+    gauge.set(depth as f64);
+    if crate::snapshot::recorder_installed() {
+        crate::telemetry::UNBANKED_MEMBER_SET_QUEUED
             .write()
-            .unwrap_or_else(|p| p.into_inner());
-        std::sync::Arc::clone(
-            held.entry(Box::from(pool_label))
-                .or_insert_with(|| std::sync::Arc::from(pool_label)),
-        )
-    };
-    metrics::gauge!(crate::snapshot::MEMBER_SET_QUEUED, "pool" => pool).set(depth as f64);
+            .unwrap_or_else(|p| p.into_inner())
+            .entry(Box::from(pool_label))
+            .or_insert(gauge);
+    }
 }
 
 /// The first unbanked translation for `(from, to)`: register its counter and keep the handle.
@@ -233,10 +239,13 @@ pub(crate) fn telemetry_translation_first(from: &str, to: &str) {
 /// handle.
 #[cold]
 pub(crate) fn telemetry_upstream_attempt_first(pool_label: &str, lane_label: &str) {
+    let words = crate::telemetry::MetricWords::of_fallback();
     let counter = metrics::counter!(
         crate::telemetry::UPSTREAM_ATTEMPTS_TOTAL,
-        "pool" => pool_label.to_owned(),
-        "lane" => lane_label.to_owned()
+        crate::telemetry::stated_labels([
+            (words.member_set, pool_label),
+            (Some("lane"), lane_label)
+        ])
     );
     counter.increment(1);
     telemetry_keep_counter(
@@ -255,11 +264,14 @@ pub(crate) fn telemetry_upstream_failure_first(
     lane_label: &str,
     disposition: &'static str,
 ) {
+    let words = crate::telemetry::MetricWords::of_fallback();
     let counter = metrics::counter!(
         crate::telemetry::UPSTREAM_FAILURES_TOTAL,
-        "pool" => pool_label.to_owned(),
-        "lane" => lane_label.to_owned(),
-        "disposition" => disposition
+        crate::telemetry::stated_labels([
+            (words.member_set, pool_label),
+            (Some("lane"), lane_label),
+            (Some("disposition"), disposition),
+        ])
     );
     counter.increment(1);
     if crate::snapshot::recorder_installed() {
