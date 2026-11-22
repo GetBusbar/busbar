@@ -184,7 +184,9 @@ fn direct_route_answer(tag: &str, upstream: u16, pools: &str) -> (u16, String) {
         &format!("127.0.0.1:{admin}"),
         "POST",
         "/api/v1/admin/keys",
-        Some(r#"{"name":"law7-direct"}"#),
+        // Key access is deny by default (ARCH-DECISIONS 7): a mint that states no grant reaches
+        // nothing. The 1.5.5 unrestricted key this route served is `allowed_pools: ["*"]`.
+        Some(r#"{"name":"law7-direct","allowed_pools":["*"]}"#),
         Some(ADMIN_TOKEN),
     );
     let token = minted
