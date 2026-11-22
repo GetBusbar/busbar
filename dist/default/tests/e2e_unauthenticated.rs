@@ -18,7 +18,7 @@ mod common;
 mod e2e_support;
 
 use e2e_support::{
-    bearer, chat_answer, llm, realtime, realtime_section, send, Reply, Scripted, BODY_CAP,
+    bearer, chat_answer, llm, realtime, send, streams_section, Reply, Scripted, BODY_CAP,
 };
 
 /// Asked of the node: a method, a path, a content type and a body.
@@ -81,8 +81,10 @@ fn ask(port: u16, asked: &Asked, credential: Option<&str>) -> Reply {
 #[test]
 fn an_unverified_caller_gets_the_one_401_and_learns_nothing_else() {
     let upstream = Scripted::start(200, &chat_answer(1, 1));
+    // The streaming plane's member is its own (`voice-model` on `rt`): the llm block configures
+    // `test-model` on its own provider, and one model name is one lane across planes.
     let node = realtime(llm("unverified", &upstream, None), &upstream.url(""))
-        .section(&realtime_section(""))
+        .section(&streams_section(&["voice-model"], ""))
         .boot();
 
     let mut answers: Vec<(String, Reply)> = Vec::new();
