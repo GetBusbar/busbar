@@ -704,7 +704,7 @@ impl ClientSink for Watched {
         self.inner.poll_items(cx, items)
     }
 
-    fn messages(&self) -> Option<&dyn super::port_duplex::ClientMessages> {
+    fn messages(&self) -> Option<&super::port_duplex::ClientMessages> {
         self.inner.messages()
     }
 
