@@ -1159,6 +1159,25 @@ async fn open_on<'a, F: FarEnd>(
     read_open(far, token, attempt).await
 }
 
+/// Sends a further exchange of the attempt in hand (UP_NEW: the call a look cleared) through `far` and reads
+/// the reply's head. The exchange before it has ended and the plane did not fail the attempt on it: it is
+/// judged so, which retires it, and the far end readmits the same member for this one
+/// ([`FarEnd::followup`]: admission and credentials rechecked, a dispatch record of its own). Sent as a
+/// first exchange, it would ride the ended exchange's state and never be read.
+async fn follow_on<'a, F: FarEnd>(
+    far: &'a F,
+    token: &'a Pass<Route>,
+    request: OutboundRequest,
+    attempt: Option<&'a Owned<Option<AttemptTiming>>>,
+) -> Result<UpOpen<Chunks<'a, F>>, SendFailed> {
+    far.judged_stating(token, FAULT_NONE, None);
+    if !far.followup(token, request).await {
+        failed_over(far, token, attempt);
+        return Err(SendFailed);
+    }
+    read_open(far, token, attempt).await
+}
+
 /// The far end refused the send, or its walk's own table failed it over: the attempt ends as a retry, for the
 /// reason the far end names.
 fn failed_over<F: FarEnd>(
@@ -1304,9 +1323,16 @@ impl<'s, 'w, F: FarEnd + Send> UpSend for WalkSend<'s, 'w, F> {
         // before it): the relay writes them first. On every other carrier the list is empty.
         let mut exchange = exchange;
         let queued = std::mem::take(&mut exchange.msgs);
+        // An exchange beyond 0 is one the plane opened while it read the reply before it (UP_NEW): it
+        // rides the member that reply came from, readmitted, never the ended exchange's own state.
+        let further = exchange.id != 0;
         let request = s.request(exchange).ok_or(SendFailed)?;
         s.open_attempt(far);
-        let mut opened = open_on(far, s.token, request, Some(&s.attempt)).await?;
+        let mut opened = if further {
+            follow_on(far, s.token, request, Some(&s.attempt)).await?
+        } else {
+            open_on(far, s.token, request, Some(&s.attempt)).await?
+        };
         opened.rest.queued = queued;
         Ok(opened)
     }
