@@ -55,9 +55,6 @@ impl busbar_kernel_identity::RevocationView for ADirectoryThatMintedIt {
 }
 
 fn a_door_that_identifies_the_operator() -> crate::root::units_admin::AdminDoorFn {
-    // The operator's principal id is the bound claim's: read before the process start binds it, it
-    // is the unbound default and the door would grant the bound operator nothing.
-    crate::root::test_plugins::bind_operator();
     crate::root::units_admin::door_identifying(
         THE_OPERATORS_CREDENTIAL,
         busbar_kernel::config::operator_principal_id(),
@@ -143,6 +140,7 @@ async fn mounted_over(
 }
 
 async fn a_node() -> ANodeWhoseChainThisCellReads {
+    crate::root::test_plugins::bind_operator();
     let surface = Arc::new(SurfaceLog::default());
 
     let router = mounted_over(
@@ -1336,6 +1334,7 @@ fn refusal(code: &str, reason: &str, message: &str, retryable: bool) -> serde_js
 
 #[tokio::test]
 async fn the_trust_verbs_decide_over_the_kernels_trust_book() {
+    crate::root::test_plugins::bind_operator();
     let _one = crate::root::PUBLISHING.lock().await;
     use busbar_contract::services::Caller;
     use busbar_kernel::host_services::InstanceFacts;
@@ -1501,6 +1500,7 @@ async fn the_trust_verbs_decide_over_the_kernels_trust_book() {
 
 #[tokio::test]
 async fn a_rejected_approval_is_audited() {
+    crate::root::test_plugins::bind_operator();
     let _one = crate::root::PUBLISHING.lock().await;
     use busbar_contract::services::Caller;
     use busbar_kernel::host_services::InstanceFacts;
@@ -1586,6 +1586,7 @@ async fn a_rejected_approval_is_audited() {
 
 #[tokio::test]
 async fn a_new_verb_past_the_nodes_mutation_budget_is_refused() {
+    crate::root::test_plugins::bind_operator();
     let (node, _) = a_q71_node(a_door_that_identifies_the_operator()).await;
     let op = Some(THE_OPERATORS_CREDENTIAL);
     let revoke = || {
@@ -1671,6 +1672,7 @@ fn the_q71_verbs() -> [(&'static str, &'static str, String); 3] {
 
 #[tokio::test]
 async fn the_four_q71_verbs_are_served_and_refuse_by_name() {
+    crate::root::test_plugins::bind_operator();
     let (node, kept) = a_q71_node(a_door_that_identifies_the_operator()).await;
     let op = Some(THE_OPERATORS_CREDENTIAL);
 
@@ -1805,6 +1807,7 @@ async fn the_four_q71_verbs_are_served_and_refuse_by_name() {
 
 #[tokio::test]
 async fn the_four_q71_verbs_refuse_an_unauthorized_caller_by_text() {
+    crate::root::test_plugins::bind_operator();
     const DOOR: &str = r#"{"error":{"code":"unauthorized","message":"missing or invalid admin credential (Bearer)"}}"#;
     let scope = |needed: &str| {
         format!(
@@ -1880,6 +1883,7 @@ async fn over_with_key(router: &axum::Router, path: &str, body: &str, key: &str)
 
 #[tokio::test]
 async fn the_q71_writes_replay_under_an_idempotency_key() {
+    crate::root::test_plugins::bind_operator();
     const MISMATCH: &str = r#"{"error":{"code":"conflict","message":"this Idempotency-Key was already used with a different request body"}}"#;
     let (node, kept) = a_q71_node(a_door_that_identifies_the_operator()).await;
 
