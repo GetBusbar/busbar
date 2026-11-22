@@ -3575,6 +3575,19 @@ pub(super) async fn finish_with_store(
         }
     }
     let environment = environment.ok_or("serving composition has no candidate authority")?;
+    // The issuer of core credentials is settled once, now the planes have settled theirs: its
+    // protected resources are the audiences, written and settled, of the plane instances that
+    // serve HTTP routes, the same audiences their seats are bound to. Initial boot and every
+    // reload pass here; until it is settled the generation's issuer fails closed.
+    let mut protected_resources: Vec<String> = steps
+        .audiences
+        .iter()
+        .filter(|(instance, _)| steps.images.grammar.serves_http(instance))
+        .map(|(_, audience)| audience.clone())
+        .collect();
+    protected_resources.sort_unstable();
+    protected_resources.dedup();
+    busbar_kernel::issuer::seam::settle(environment.app.issuer(), protected_resources).await?;
     let generation = generation.ok_or("serving composition has no generation authority")?;
     let selected_policy =
         selected_policy.ok_or("serving composition lost its captured selected policy")?;
