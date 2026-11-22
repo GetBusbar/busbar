@@ -187,6 +187,18 @@ impl Workers {
 
     fn activate(&self, app: &busbar_kernel::state::App) {
         let next = generation(app).expect("native publication passed complete-owner checks");
+        // A publication that carries the generation already serving (an App edited and swapped
+        // without a new native preparation) starts nothing and retires nothing.
+        if self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .active
+            .as_ref()
+            .is_some_and(|running| Arc::ptr_eq(&running.generation, &next))
+        {
+            return;
+        }
         let workers = next
             .prepared
             .lock()
