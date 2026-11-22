@@ -409,6 +409,7 @@ async fn test_admin_v1_config_apply_accepts_the_boot_shape_and_refuses_an_unknow
         "oauth_as": null,
         "listen_insecure_transport": {"accept": ["plaintext"], "reason": "test fixture data listener"},
         "providers": {},
+        "listen_insecure_transport": {"accept": ["plaintext"], "reason": "test fixture data listener"},
         "auth": auth,
         "identity-providers": identity_providers,
         "store": {"module": module, "settings": settings},
@@ -423,6 +424,7 @@ async fn test_admin_v1_config_apply_accepts_the_boot_shape_and_refuses_an_unknow
     let unknown = apply(json::json!({
         "not_a_config_key": true,
         "providers": {},
+        "listen_insecure_transport": {"accept": ["plaintext"], "reason": "test fixture data listener"},
         "auth": auth,
         "identity-providers": identity_providers,
         "store": {"module": module, "settings": settings},
