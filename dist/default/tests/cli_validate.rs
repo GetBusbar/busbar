@@ -2471,6 +2471,8 @@ fn validate_and_boot_refuse_a_reference_at_an_undeclared_plugin_field() {
     assert_eq!(code, 1, "--validate must refuse: {all}");
     assert!(refused(&all), "--validate's sentence: {all}");
 
+    let boot_out = dir.join("boot.out");
+    let boot_err = dir.join("boot.err");
     let mut child = Command::new(common::boot::exe())
         .env("MOCK_KEY", "test-key-value")
         .env(
@@ -2479,30 +2481,32 @@ fn validate_and_boot_refuse_a_reference_at_an_undeclared_plugin_field() {
         )
         .env("BUSBAR_CONFIG", dir.join("config.yaml"))
         .env_remove("BUSBAR_PROVIDERS")
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
+        .stdout(std::fs::File::create(&boot_out).expect("boot stdout file"))
+        .stderr(std::fs::File::create(&boot_err).expect("boot stderr file"))
         .spawn()
         .expect("spawn busbar");
+    let boot_text = || {
+        format!(
+            "stdout: {}\nstderr: {}",
+            std::fs::read_to_string(&boot_out).unwrap_or_default(),
+            std::fs::read_to_string(&boot_err).unwrap_or_default()
+        )
+    };
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     while child.try_wait().expect("poll").is_none() {
         if std::time::Instant::now() > deadline {
             let _ = child.kill();
-            let seen = child.wait_with_output().expect("killed boot output");
+            let _ = child.wait();
             panic!(
-                "boot did not refuse the undeclared reference: it is still running\nstdout: {}\nstderr: {}",
-                String::from_utf8_lossy(&seen.stdout),
-                String::from_utf8_lossy(&seen.stderr)
+                "boot did not refuse the undeclared reference: it is still running\n{}",
+                boot_text()
             );
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
-    let out = child.wait_with_output().expect("boot output");
-    let all = format!(
-        "{}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert!(!out.status.success(), "boot must refuse: {all}");
+    let status = child.wait().expect("boot status");
+    let all = boot_text();
+    assert!(!status.success(), "boot must refuse: {all}");
     assert!(refused(&all), "boot's sentence: {all}");
     let _ = std::fs::remove_dir_all(&dir);
 }
