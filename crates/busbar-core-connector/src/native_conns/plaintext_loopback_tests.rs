@@ -26,7 +26,7 @@ use busbar_ports::PortError;
 
 use super::{audited, loopback_clear};
 use crate::conns::native_dial::NativeCarrier;
-use crate::conns::pool::PoolPosture;
+use crate::conns::reuse::ReusePosture;
 use crate::conns::{refusal_text, DialJudge, Judged, JudgedAll, Verdict};
 use crate::Connector;
 
@@ -185,7 +185,7 @@ fn connector(judge: &Arc<Judge>) -> Connector {
         None,
         Arc::new(|_, _| {}),
     )
-    .pooling(PoolPosture::NONE);
+    .pooling(ReusePosture::NONE);
     connector
         .carry_natively(
             vec![NativeCarrier {

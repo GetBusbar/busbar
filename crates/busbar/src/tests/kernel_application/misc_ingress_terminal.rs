@@ -8,7 +8,7 @@ use std::time::Instant;
 use axum::{http::StatusCode, response::IntoResponse};
 use busbar_contract::records::{PlaneRequestCtx, ScopeRef, VirtualKey};
 use busbar_kernel as kernel;
-use kernel::ingress::{destination_guard, finish_admitted, finish_rejected, pool_label};
+use kernel::ingress::{destination_guard, finish_admitted, finish_rejected, member_set_label};
 use kernel::state::App;
 
 use crate::root::test_plugins as plugins;
@@ -234,7 +234,7 @@ async fn the_refused_terminal_labels_a_configured_pool_with_its_name() {
     let pool = "ingress-terminal-label-pool";
     let app = deployment(pool).await;
     assert_eq!(
-        pool_label(&app, pool),
+        member_set_label(&app, pool),
         pool,
         "the fixture's pool is configured, so the live label is its name"
     );
@@ -261,7 +261,7 @@ async fn the_refused_terminal_labels_a_configured_pool_with_its_name() {
 
     let unknown = "ingress-terminal-no-such-pool";
     assert_eq!(
-        pool_label(&app, unknown),
+        member_set_label(&app, unknown),
         kernel::telemetry::POOL_LABEL_UNRESOLVED
     );
     let unresolved_proto = "ingress-terminal-label-unresolved-proto";
