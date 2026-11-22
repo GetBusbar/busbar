@@ -115,6 +115,9 @@ pub enum RouteRefused {
     /// A data or upgrade route on a path core reserves for its issuer of credentials
     /// (`issuer::seam::public_paths`): the plane would answer in the issuer's place.
     Reserved { route: u32, pattern: Box<str> },
+    /// A data or upgrade route on core's delegated-credential surface (`/auth/delegate` or a path
+    /// under it, `auth::delegate`): the plane would mint, list or revoke delegates in core's place.
+    DelegateReserved { route: u32, pattern: Box<str> },
     /// Two routes of one mounted surface that the core router cannot both mount: it would panic at
     /// mount. Both patterns, as the plane declared them.
     Conflict { first: Box<str>, second: Box<str> },
@@ -146,6 +149,12 @@ impl std::fmt::Display for RouteRefused {
             Self::Reserved { route, pattern } => write!(
                 f,
                 "route {route} claims {pattern}, a path core reserves for its issuer of credentials"
+            ),
+            Self::DelegateReserved { route, pattern } => write!(
+                f,
+                "route {route} claims {pattern}, a path core reserves for delegated credentials \
+                 ({})",
+                crate::auth::delegate::AUTH_DELEGATE_PATH
             ),
             Self::Conflict { first, second } => write!(
                 f,
@@ -287,10 +296,12 @@ pub fn plan(
     Ok(table)
 }
 
-/// Refuses a data or upgrade route on a path core reserves (`reserved`, the issuer's exact paths),
-/// whatever its method: the path is core's, so a plane serving any verb there would answer beside
-/// (or, where the methods meet, instead of) core. The reserved paths hold no parameter, and the
-/// router prefers a literal to a parameter, so only an equal pattern lands on one.
+/// Refuses a data or upgrade route on a path core reserves (`reserved`, the issuer's exact paths,
+/// and the delegated-credential surface, `auth::delegate`), whatever its method: the path is core's,
+/// so a plane serving any verb there would answer beside (or, where the methods meet, instead of)
+/// core. The issuer's paths hold no parameter, and the router prefers a literal to a parameter, so
+/// only an equal pattern lands on one. The delegate surface holds `{id}` under its collection, so
+/// every pattern at or under `/auth/delegate` lands on it.
 fn refuse_reserved<'a>(
     mounted: impl Iterator<Item = &'a Mounted>,
     reserved: &[String],
