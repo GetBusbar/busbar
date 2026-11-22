@@ -237,6 +237,33 @@ mod virtual_key_wire {
     }
 }
 
+/// The field names of a stored [`VirtualKey`] row: the one list a decoder checks a row against,
+/// kept beside [`virtual_key_wire`] so the wire mirror struct and this list change together. It
+/// holds `allowed_pools` (always emitted for a scoped key); the other per-kind `allowed_{kind}s`
+/// fields are named by [`scope_kinds`], not listed. A field added to [`VirtualKey`] but not here
+/// fails `key_fields_name_every_emitted_field`.
+pub const KEY_FIELDS: &[&str] = &[
+    "id",
+    "generation_hash",
+    "name",
+    "allowed_pools",
+    "enabled",
+    "created_at",
+    "group",
+    "labels",
+    "expires_at",
+    "deleted_at",
+    "revision",
+    "idp_subject",
+    "binding_mode",
+    "minted_by",
+    "idp_provider",
+    "rotated_at",
+    "rotation_count",
+    "migrated_from",
+    "admin",
+];
+
 /// A virtual key issued by busbar (distinct from upstream provider keys) - a PURE AUTH binding
 /// (1.5.0): identity + pool grants + at most one `groups:` binding. Keys carry NO inline
 /// limits: every cap (requests / tokens / budget / concurrent) lives on the bound group's chain,
