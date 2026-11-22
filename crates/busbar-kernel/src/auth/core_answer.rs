@@ -22,11 +22,11 @@ use crate::plane_driver::HeadFields;
 /// The challenge of a 401 on a route that declares none, and on no route.
 pub const GENERIC_CHALLENGE: &str = "Bearer";
 
-const CONTENT_TYPE: &[u8] = b"content-type";
-const JSON: &[u8] = b"application/json";
-const WWW_AUTHENTICATE: &[u8] = b"www-authenticate";
-const RETRY_AFTER: &[u8] = b"retry-after";
-const ALLOW: &[u8] = b"allow";
+pub(crate) const CONTENT_TYPE: &[u8] = b"content-type";
+pub(crate) const JSON: &[u8] = b"application/json";
+pub(crate) const WWW_AUTHENTICATE: &[u8] = b"www-authenticate";
+pub(crate) const RETRY_AFTER: &[u8] = b"retry-after";
+pub(crate) const ALLOW: &[u8] = b"allow";
 
 /// A status, its head fields and its body, ready to be written.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -64,7 +64,7 @@ pub const fn word(refusal: Refusal) -> &'static str {
         Refusal::WrongMethod { .. } => "method_not_allowed",
         Refusal::BodyTooLarge => "request_too_large",
         Refusal::Trailers | Refusal::NotAnUpgrade | Refusal::Unpriced => "invalid_request",
-        Refusal::ScopeDenied => "permission_denied",
+        Refusal::ScopeDenied => "insufficient_scope",
         Refusal::GroupFrozen | Refusal::GroupUnknown => "policy",
         Refusal::InFlight | Refusal::Window { .. } => "rate_limited",
         Refusal::BudgetSpent { .. } => "budget_exhausted",
@@ -126,66 +126,28 @@ pub fn allow_value(methods: u32) -> Vec<u8> {
     out
 }
 
-/// The RFC 6750 §3.1 auth-param of a Bearer challenge to a request whose presented credential was
-/// rejected. One code for every rejection, so it never says which check failed.
-const INVALID_TOKEN: &[u8] = b"error=\"invalid_token\"";
-
 /// Whether `refusal` answers a credential that was presented and rejected (RFC 6750 §3.1
 /// `invalid_token`), as opposed to a request that presented none (no `error` at all).
-const fn rejected(refusal: Refusal) -> bool {
+pub(crate) const fn rejected(refusal: Refusal) -> bool {
     matches!(
         refusal,
         Refusal::Unverified { presented: true } | Refusal::DigestMismatch
     )
 }
 
-/// The `WWW-Authenticate` value of a 401: the declared challenge (core's generic one where the
-/// route declares none). Where a presented credential was rejected and the challenge's scheme is
-/// Bearer, `error="invalid_token"` is written as that challenge's first auth-param, ahead of the
-/// declared ones (`resource_metadata`), so it belongs to the Bearer challenge however many the
-/// text holds. A declared challenge never states a check itself (`route_record` refuses one that
-/// does), so the parameter is never doubled. The `error` is the Bearer scheme's alone (RFC 6750
-/// §3): a challenge in any other scheme is sent as declared.
-fn challenge_value(declared: &str, rejected: bool) -> Vec<u8> {
-    let (scheme, params) = declared.split_once(' ').unwrap_or((declared, ""));
-    if !rejected || !scheme.eq_ignore_ascii_case("Bearer") {
-        return declared.as_bytes().to_vec();
-    }
-    let params = params.trim_start_matches(' ');
-    let mut out = Vec::with_capacity(declared.len() + INVALID_TOKEN.len() + 3);
-    out.extend_from_slice(scheme.as_bytes());
-    out.push(b' ');
-    out.extend_from_slice(INVALID_TOKEN);
-    if !params.is_empty() {
-        out.extend_from_slice(b", ");
-        out.extend_from_slice(params.as_bytes());
-    }
-    out
-}
-
 /// Core's answer to `refusal`. `text`: the row's own text when it has one, else the text built
 /// where the row was decided (the group and window of a limit). `challenge`: the route's declared
-/// challenge; used only by a row that sends one.
+/// challenge; used only by a row that sends one. Written out of line: an answer is only ever a
+/// refusal (`cold::auth::answer`).
 pub fn answer(refusal: Refusal, row: &Row, text: &str, challenge: Option<&str>) -> CoreAnswer {
-    let mut fields: HeadFields = Vec::with_capacity(3);
-    fields.push((CONTENT_TYPE.to_vec(), JSON.to_vec()));
-    if row.challenge {
-        fields.push((
-            WWW_AUTHENTICATE.to_vec(),
-            challenge_value(challenge.unwrap_or(GENERIC_CHALLENGE), rejected(refusal)),
-        ));
-    }
-    if let Some(seconds) = row.retry_after_s {
-        fields.push((RETRY_AFTER.to_vec(), seconds.to_string().into_bytes()));
-    }
-    if let Some(methods) = row.allow {
-        fields.push((ALLOW.to_vec(), allow_value(methods)));
-    }
-    CoreAnswer {
-        status: row.status,
-        fields,
-        body: body(word(refusal), row.text.unwrap_or(text)),
-    }
+    crate::cold::auth::answer::core_answer(refusal, row, text, challenge)
+}
+
+/// The `WWW-Authenticate` value core answers `refusal` with on a route whose declared challenge is
+/// `challenge`, whoever writes the body: `None` when its row sends none. A plane-rendered 403 for
+/// a key without the grant carries these bytes, the same as core's own answer.
+pub fn challenge_field(refusal: Refusal, challenge: Option<&str>) -> Option<Vec<u8>> {
+    crate::cold::auth::answer::challenge_field(refusal, &refusal.row(true), challenge)
 }
 
 /// The one answer to a caller that is not verified. `presented` changes what core records and,
@@ -208,18 +170,25 @@ pub fn record_before_verification(refusal: Refusal) -> crate::refusal::ClientRef
     client_refusal(&refusal.row(false), "")
 }
 
-/// `core` with its body in a route's dialect: `rendered` is the route's plane rendering the same
-/// row (D_REFUSAL_ENVELOPE). Only the body and its content type are the plane's; the status, the
-/// challenge and the headers the row fixes stay core's, so every unverified caller of the route
-/// is given one answer whoever writes the body. A rendering of another status, with no body, or
-/// holding anything but its head, body pieces and the end is not used: `core` is returned as is.
+/// `core` (core's answer to `refusal`) in a route's dialect: `rendered` is the route's plane
+/// rendering the same row (D_REFUSAL_ENVELOPE). The body, its content type and the dialect's own
+/// head fields are the plane's; the challenge and every header the row fixes stay core's, so every
+/// unverified caller of the route is given one answer whoever writes the body. The status is
+/// core's, except that an unverified caller's refusal wears the status its dialect documents for
+/// one when that is a 4xx (Bedrock's 403): the refusal stays a refusal, decided by core. A
+/// rendering of any other status, with no body, or holding anything but its head, body pieces and
+/// the end is not used: `core` is returned as is.
 #[must_use]
-pub fn in_dialect(core: CoreAnswer, rendered: Vec<ToClient>) -> CoreAnswer {
+pub fn in_dialect(core: CoreAnswer, refusal: Refusal, rendered: Vec<ToClient>) -> CoreAnswer {
     let mut items = rendered.into_iter();
     let Some(ToClient::Head { status, fields }) = items.next() else {
         return core;
     };
-    if status != core.status {
+    let unverified = matches!(
+        refusal,
+        Refusal::Unverified { .. } | Refusal::DigestMismatch
+    );
+    if status != core.status && !(unverified && (400..500).contains(&status)) {
         return core;
     }
     let mut body = Vec::new();
@@ -233,32 +202,32 @@ pub fn in_dialect(core: CoreAnswer, rendered: Vec<ToClient>) -> CoreAnswer {
     if body.is_empty() {
         return core;
     }
-    let content_type = fields
-        .into_iter()
-        .find(|(name, _)| name.eq_ignore_ascii_case(CONTENT_TYPE))
-        .map(|(_, value)| value);
     let mut answer = core;
-    if let Some(content_type) = content_type {
-        if let Some((_, value)) = answer
+    for (name, value) in fields {
+        match answer
             .fields
             .iter_mut()
-            .find(|(name, _)| name.as_slice() == CONTENT_TYPE)
+            .find(|(fixed, _)| fixed.eq_ignore_ascii_case(&name))
         {
-            *value = content_type;
+            // The body's content type is the plane's; every other header the row fixes is core's.
+            Some((fixed, fixed_value)) if fixed.eq_ignore_ascii_case(CONTENT_TYPE) => {
+                *fixed_value = value;
+            }
+            Some(_) => {}
+            None => answer.fields.push((name, value)),
         }
     }
+    answer.status = status;
     answer.body = body;
     answer
 }
 
-/// The `ClientRefusal` a row records and hands a plane to render.
-pub fn client_refusal(row: &Row, text: &str) -> crate::refusal::ClientRefusal {
+/// The `ClientRefusal` a row records and hands a plane to render. `text`: the words of a row that
+/// has none of its own, fixed in the program like the row's own, so the record copies neither.
+pub fn client_refusal(row: &Row, text: &'static str) -> crate::refusal::ClientRefusal {
     crate::refusal::ClientRefusal {
         status: row.status,
         code: row.code,
-        text: match row.text {
-            Some(fixed) => fixed.into(),
-            None => text.to_owned().into(),
-        },
+        text: std::borrow::Cow::Borrowed(row.text.unwrap_or(text)),
     }
 }

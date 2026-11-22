@@ -6,9 +6,34 @@
 use crate::abi::mechanism::{extensions, ticket::Ticket};
 use crate::abi::sdk::secret_bytes::SecretBytes;
 use crate::abi::sdk::wipe::wipe_bytes;
-use crate::host_records::{Decision, Expected};
 use crate::secure::SecureVec;
 use zeroize::Zeroize;
+
+/// The exact state a predicate requires.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Expected {
+    /// No record at this address.
+    Absent,
+    /// Exactly these bytes at this address.
+    Bytes(Vec<u8>),
+}
+
+impl Zeroize for Expected {
+    fn zeroize(&mut self) {
+        if let Self::Bytes(bytes) = self {
+            bytes.zeroize();
+        }
+    }
+}
+
+/// A definitive transaction decision, distinct from an operation-id body conflict.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Decision {
+    /// All mutations and their applied receipt committed, or that exact receipt replayed.
+    Applied,
+    /// A predicate failed; no mutations or receipt were written.
+    ConditionConflict,
+}
 
 /// Host capability, present only with a supporting configured store.
 pub const CAPABILITY: &str = "busbar.plane.record-transaction/1";

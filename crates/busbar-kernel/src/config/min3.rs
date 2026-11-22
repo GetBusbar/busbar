@@ -15,7 +15,7 @@ use busbar_contract::config::UpstreamCreds;
 use busbar_contract::json::{
     self, JsonContainerTrait as _, JsonValueTrait as _, Map as JsonMap, Value as JsonValue,
 };
-use busbar_contract::secret_ref::SecretRef;
+use busbar_contract::secret_ref::{SecretRef, Sugars};
 use busbar_contract::yaml::{Value as YamlValue, ValueExt};
 use serde::Deserialize;
 
@@ -478,7 +478,12 @@ fn blocks(deploy: &DeployCfg) -> Vec<Block<'_>> {
 /// Parses `upstreams.<name>.auth` and `upstreams.<name>.upstream_credentials` (consumers W1-K1, W1-K6): an
 /// upstream with neither key has no entry. An entry that is not a map is left to
 /// [`crate::upstreams::ConfiguredUpstreams::from_config`], which refuses it with the rest of the entry grammar.
-pub fn parse_upstream_entry(at: &str, entry: &JsonValue) -> Result<UpstreamCfg, Vec<String>> {
+/// The auth form's secret reference is read under `sugars`, the grammar of the read the entry belongs to.
+pub fn parse_upstream_entry(
+    at: &str,
+    entry: &JsonValue,
+    sugars: &Sugars,
+) -> Result<UpstreamCfg, Vec<String>> {
     let mut refused = Vec::new();
     let Some(map) = entry.as_object() else {
         return Err(vec![format!("{at}: a registration must be an object")]);
@@ -498,7 +503,7 @@ pub fn parse_upstream_entry(at: &str, entry: &JsonValue) -> Result<UpstreamCfg, 
     };
     let auth = match map.get(&"auth").filter(|v| !v.is_null()) {
         None => None,
-        Some(value) => match upstream_auth(at, value) {
+        Some(value) => match upstream_auth(at, value, sugars) {
             Ok(auth) => Some(auth),
             Err(why) => {
                 refused.push(why);
@@ -534,7 +539,7 @@ const AUTH_FORMS: &str = "`bearer`, `api_key`, `token_exchange` or `connection`"
 
 /// `upstreams.<name>.auth` (`at` = `upstreams.<name>`): an auth instance name, or a map with exactly one
 /// core-vocabulary form and an optional `cache_max_s`. No refusal repeats a value (URLs and references stay out).
-fn upstream_auth(at: &str, value: &JsonValue) -> Result<UpstreamAuthCfg, String> {
+fn upstream_auth(at: &str, value: &JsonValue, sugars: &Sugars) -> Result<UpstreamAuthCfg, String> {
     if let Some(instance) = value.as_str() {
         if instance.is_empty() || instance.trim() != instance {
             return Err(format!(
@@ -583,12 +588,12 @@ fn upstream_auth(at: &str, value: &JsonValue) -> Result<UpstreamAuthCfg, String>
         ));
     };
     let form = match word {
-        "bearer" => UpstreamAuthForm::Bearer(auth_secret(at, "bearer", Some(form))?),
+        "bearer" => UpstreamAuthForm::Bearer(auth_secret(at, "bearer", Some(form), sugars)?),
         "api_key" => {
             let m = form_map(at, word, form, &["header", "secret"])?;
             UpstreamAuthForm::ApiKey {
                 header: auth_text(at, "api_key.header", m.get(&"header"))?,
-                secret: auth_secret(at, "api_key.secret", m.get(&"secret"))?,
+                secret: auth_secret(at, "api_key.secret", m.get(&"secret"), sugars)?,
             }
         }
         "token_exchange" => {
@@ -610,6 +615,7 @@ fn upstream_auth(at: &str, value: &JsonValue) -> Result<UpstreamAuthCfg, String>
                     at,
                     "token_exchange.subject_token",
                     m.get(&"subject_token"),
+                    sugars,
                 )?,
                 subject_token_type: match m.get(&"subject_token_type") {
                     None => None,
@@ -714,19 +720,45 @@ fn auth_text(at: &str, key: &str, value: Option<&JsonValue>) -> Result<Box<str>,
     }
 }
 
-/// A required secret reference of an auth form (`key` = its path under `auth`); `none` names no credential, so
-/// it is refused here (an upstream with no credential has no `auth`).
-fn auth_secret(at: &str, key: &str, value: Option<&JsonValue>) -> Result<SecretRef, String> {
+/// A required secret reference of an auth form (`key` = its path under `auth`), read under `sugars` (the
+/// grammar of the read the registration belongs to), so a shorthand the admitted secret modules declare
+/// reads as it does everywhere else in the document; `none` names no credential, so it is refused here (an
+/// upstream with no credential has no `auth`).
+fn auth_secret(
+    at: &str,
+    key: &str,
+    value: Option<&JsonValue>,
+    sugars: &Sugars,
+) -> Result<SecretRef, String> {
     let Some(value) = value.filter(|value| !value.is_null()) else {
         return Err(format!("`{at}.auth.{key}` must be a secret reference"));
     };
-    match json::from_value::<SecretRef>(value) {
+    match registration_secret_ref(value, sugars) {
         Ok(SecretRef::None) => Err(format!(
             "`{at}.auth.{key}` is `none`, which names no credential; drop `{at}.auth` for an upstream that takes none"
         )),
         Ok(reference) => Ok(reference),
         Err(e) => Err(format!("`{at}.auth.{key}` must be a secret reference: {e}")),
     }
+}
+
+/// One secret reference a registration writes (`auth:` forms, `command.env`, `tls.client_identity`), read
+/// under `sugars`, the grammar of the read the registration belongs to: a shorthand the admitted secret modules
+/// declare reads here as it reads everywhere else in the document. Read through its text, as
+/// [`json::from_value`] reads a tree.
+///
+/// # Errors
+/// The value is not a secret reference under `sugars`.
+pub(crate) fn registration_secret_ref(
+    value: &JsonValue,
+    sugars: &Sugars,
+) -> Result<SecretRef, json::Error> {
+    let text = json::to_vec(value)?;
+    let mut reader = json::Deserializer::from_slice(&text);
+    let reference: SecretRef =
+        busbar_contract::secret_ref::context::deserialize(&mut reader, sugars)?;
+    reader.end()?;
+    Ok(reference)
 }
 
 /// Parses every instance's `insecure_transport` (TRANSPORT-SECURITY-POLICY §4; see [`parse_min3`]): every
@@ -758,24 +790,22 @@ fn insecure_transport_of(path: &str, value: &YamlValue) -> Result<InsecureTransp
 }
 
 /// The section word a provider's own `insecure_transport` is keyed by in [`InsecureTransportMap`]: (`providers`,
-/// `<p>`), the acceptance of the outbound auth binding core opens for provider `<p>` (`<p>-outbound`).
+/// `<p>`), the acceptance of that connection (PV-2): every dial to the provider's own destination is judged by it
+/// (never another provider's of the same plane), and so is the outbound auth binding core opens for provider `<p>`
+/// (`<p>-outbound`) toward its token endpoint.
 pub const PROVIDERS_SECTION: &str = "providers";
 
-/// LOOPBACK ONLY: the refusal of `providers.<name>.insecure_transport` unless the provider's effective
-/// `token_url` (the entry's own over its catalog's) names a loopback host. The acceptance exists for a token
-/// endpoint served in plaintext on the node's own host; plaintext toward any other host is never accepted for
-/// it, whatever the entry says (docs/configuration.md "The plaintext rule"). Loopback is a loopback address
-/// literal (127.0.0.0/8, `::1`, an IPv4-mapped loopback) or `localhost`, read on the URL; the connector judges
-/// the located address again at every dial and sends the credential in clear to loopback alone.
+/// LOOPBACK ONLY: the refusal of `providers.<name>.insecure_transport` when the provider's effective `token_url`
+/// (the entry's own over its catalog's) names a host that is not loopback. The acceptance is the connection's own
+/// (PV-2); where the provider also has a token endpoint, that endpoint takes the same acceptance, and plaintext
+/// toward a token endpoint on any other host is never accepted, whatever the entry says (docs/configuration.md
+/// "The plaintext rule"). A provider with no `token_url` is not refused here. Loopback is a loopback address
+/// literal (127.0.0.0/8, `::1`, an IPv4-mapped loopback) or `localhost`, read on the URL; the connector judges the
+/// located address again at every dial and sends a credential in clear to loopback alone (LOOPBACK-PLAINTEXT).
 #[must_use]
 pub fn provider_acceptance_refusal(name: &str, token_url: Option<&str>) -> Option<String> {
     let at = format!("providers.{name}.insecure_transport");
-    let Some(url) = token_url else {
-        return Some(format!(
-            "BUSBAR-3163: {at} is set, but the provider has no token_url: the acceptance is only for the \
-             provider's own token endpoint on a loopback host. Remove {at}"
-        ));
-    };
+    let url = token_url?;
     let loopback = busbar_contract::net::url_host(url).is_some_and(|host| {
         let host = host.strip_suffix('.').unwrap_or(&host);
         host.eq_ignore_ascii_case("localhost")
@@ -1022,6 +1052,146 @@ impl InsecureTransport {
             self.reason
         )
     }
+}
+
+/// One instance acceptance as a generation build announces it (policy §4 "Visibility"): its BUSBAR-3162 line
+/// and the resource of its `config.insecure_transport_accepted` row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Announced {
+    /// `<kind>:<instance>:accept=<words>`, as a plane seat's row is `plane:<instance>:accept=<words>`.
+    pub resource: String,
+    /// The BUSBAR-3162 warning line ([`InsecureTransport::warning_line`]).
+    pub line: String,
+}
+
+/// The section words whose acceptances [`instance_acceptances`] announces, each with the kind word its audit
+/// row names. A plane's section word is its instance name, so a plane is never one of these: its seat
+/// announces it with the upstreams it dials (`plane_seats::audit_acceptance`).
+const ANNOUNCED_SECTIONS: [(&str, &str); 6] = [
+    ("store", "store"),
+    ("secrets", "secret"),
+    ("identity-providers", "identity-provider"),
+    ("hooks", "hook"),
+    ("export", "export"),
+    (PROVIDERS_SECTION, "provider"),
+];
+
+/// Every acceptance of a store, secret, identity-provider, hook, export or provider instance in `cfg`, in key
+/// order. The destinations are what the instance declares at check (its ENDPOINT records, judged there); a
+/// provider's is its token endpoint, never printed as a URL.
+#[must_use]
+pub fn instance_acceptances(cfg: &super::RootCfg) -> Vec<Announced> {
+    const DECLARED: &str = "every destination the instance declares";
+    const UNKNOWN: &str = "unknown";
+    cfg.min3
+        .insecure_transport
+        .iter()
+        .filter_map(|((section, name), accepted)| {
+            let (_, kind) = ANNOUNCED_SECTIONS
+                .iter()
+                .find(|(word, _)| *word == &**section)?;
+            let name = &**name;
+            let (path, module, dests) = match *kind {
+                "store" => (
+                    "store".to_owned(),
+                    cfg.store.as_ref().map(|store| store.module.as_str()),
+                    DECLARED,
+                ),
+                "secret" => (
+                    format!("secrets.{name}"),
+                    cfg.secrets.get(name).map(|secret| secret.module.as_str()),
+                    DECLARED,
+                ),
+                "identity-provider" => (
+                    format!("identity-providers.{name}"),
+                    cfg.identity_providers
+                        .get(name)
+                        .map(|provider| provider.module.as_str()),
+                    DECLARED,
+                ),
+                "hook" => (
+                    format!("hooks.{name}"),
+                    cfg.hooks.get(name).map(|hook| hook.plugin.as_str()),
+                    DECLARED,
+                ),
+                "export" => (
+                    format!("export.{name}"),
+                    cfg.export_defs.get(name).map(|def| def.module.as_str()),
+                    DECLARED,
+                ),
+                _ => (
+                    format!("providers.{name}"),
+                    cfg.providers
+                        .get(name)
+                        .and_then(|provider| provider.auth.as_ref())
+                        .map(super::providers::ProviderAuth::as_str),
+                    "the provider's token endpoint (token_url)",
+                ),
+            };
+            Some(Announced {
+                resource: format!("{kind}:{name}:accept={}", accepted.accept_words().join(",")),
+                line: accepted.warning_line(&path, module.unwrap_or(UNKNOWN), &[dests.to_owned()]),
+            })
+        })
+        .collect()
+}
+
+impl Announced {
+    /// `<kind>:<instance>`: which instance's acceptance this is, whatever it accepts.
+    #[must_use]
+    pub fn instance_key(&self) -> &str {
+        self.resource
+            .split_once(":accept=")
+            .map_or(self.resource.as_str(), |(key, _)| key)
+    }
+}
+
+/// The `<kind>:<instance>` of every acceptance the last generation build of this process announced.
+static IN_FORCE: std::sync::Mutex<BTreeSet<String>> = std::sync::Mutex::new(BTreeSet::new());
+
+/// The `<kind>:<instance>` keys of `previous` (the acceptances in force at the last generation build) that
+/// `now` no longer carries: each was removed by the configuration `now` was built from, in key order.
+#[must_use]
+pub fn removed_acceptances(previous: &BTreeSet<String>, now: &[Announced]) -> Vec<String> {
+    let kept: BTreeSet<&str> = now.iter().map(Announced::instance_key).collect();
+    previous
+        .iter()
+        .filter(|key| !kept.contains(key.as_str()))
+        .cloned()
+        .collect()
+}
+
+/// A generation build (every boot and every kept reload): each [`instance_acceptances`] row is logged as its
+/// BUSBAR-3162 line and audited as `config.insecure_transport_accepted`, as a plane seat's acceptance is; an
+/// acceptance the last build carried and this one does not is audited `config.insecure_transport_removed`
+/// (resource `<kind>:<instance>`, TRANSPORT-SECURITY-POLICY §4 "Visibility").
+pub fn announce_instances(cfg: &super::RootCfg) {
+    let rows = instance_acceptances(cfg);
+    for one in &rows {
+        tracing::warn!("{}", one.line);
+        crate::audit_ring::AUDIT.record_by(
+            super::listener_acceptance::INSECURE_ACCEPTED,
+            &one.resource,
+            crate::audit_ring::OUTCOME_APPLIED,
+            "system",
+        );
+    }
+    let mut in_force = IN_FORCE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    for key in removed_acceptances(&in_force, &rows) {
+        tracing::info!("{key}: its insecure_transport acceptance was removed");
+        crate::audit_ring::AUDIT.record_by(
+            super::listener_acceptance::INSECURE_REMOVED,
+            &key,
+            crate::audit_ring::OUTCOME_APPLIED,
+            "system",
+        );
+    }
+    *in_force = rows
+        .iter()
+        .map(|one| one.instance_key().to_owned())
+        .collect();
 }
 
 /// Each registration's own hook attach list, keyed `<term>/<member>`: what core hands the hook

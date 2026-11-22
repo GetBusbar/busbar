@@ -22,6 +22,10 @@ const SETTLE: Duration = Duration::from_secs(30);
 const ADMITTED_BUDGET: Duration = Duration::from_secs(5);
 const BURST: usize = 8;
 const CAP: usize = 2;
+/// The operator reserve is carved inside the cap (process_admission.rs build():
+/// (max / 16).clamp(1, 32) = 1 for cap 2), so Data traffic gets the rest.
+const OPERATOR_RESERVE: usize = 1;
+const DATA_ADMITTED: usize = CAP - OPERATOR_RESERVE;
 
 const SHED_BODY: &str = r#"{"error":{"type":"rate_limit_error","message":"The gateway is at capacity. Please retry shortly.","param":null,"code":null}}"#;
 
@@ -114,14 +118,14 @@ fn inbound_cap_sheds_the_excess_and_serves_the_admitted() {
     );
     assert_eq!(
         admitted.len(),
-        CAP,
-        "exactly the configured cap must be admitted, got {} admitted / {} shed",
+        DATA_ADMITTED,
+        "exactly the cap minus the operator reserve must be admitted, got {} admitted / {} shed",
         admitted.len(),
         shed.len()
     );
     assert_eq!(
         shed.len(),
-        BURST - CAP,
+        BURST - DATA_ADMITTED,
         "every arrival over the cap must be shed, got {} admitted / {} shed",
         admitted.len(),
         shed.len()
@@ -185,11 +189,15 @@ fn write_configs(dir: &Path, data_port: u16, admin_port: u16, upstream_port: u16
         dir.join("config.yaml"),
         format!(
             r#"listen: "127.0.0.1:{data_port}"
+listen_insecure_transport: {{accept: [plaintext], reason: "loopback test listener"}}
 admin_listen: "127.0.0.1:{admin_port}"
 store: {{module: memory}}
 admin_require_mtls: false
 auth:
-  chain: []
+  chain: [anonymous]
+  role_bindings:
+    anonymous:
+      "*": {{ allowed_pools: ["*"] }}
 limits:
   max_inbound_concurrent: {CAP}
 providers:

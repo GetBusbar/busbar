@@ -62,8 +62,8 @@ impl Held for Bridge {
             None => Ok(()),
         }))
     }
-    fn refusal(&self) -> Option<String> {
-        self.mirrored.map(str::to_owned)
+    fn refusal(&self) -> Option<&str> {
+        self.mirrored
     }
 }
 
@@ -1450,6 +1450,7 @@ async fn admitted_command_signal_never_falls_back_to_subject_or_instance_broadca
         name: "tool".into(),
         resource: None,
         allow_private: false,
+        insecure_transport: None,
         url: None,
         auth: None,
         tls: UpstreamTls {
@@ -2867,4 +2868,82 @@ fn no_screen_reads_after_its_held_write() {
         finish(task.resolve_before_admission(first, &Resolver::new(&host, None), &Quiet)).is_err()
     );
     assert!(host.seen().is_empty());
+}
+
+/// MCP-SESSION-SCREEN: a request in an MCP session renews its session record (a STORE) in the same
+/// answer that asks its grant (ENTITLE) and reads other records (LOOKUP). On a route that binds no
+/// hook, the pending admission's screen answers the reads now and holds the write to the open unit:
+/// no read can see what the held write changes, so answering it first is what the plane would see
+/// had the write gone first. Refused, every such request answered 502 (XD-6-RUN, job 73361).
+#[test]
+fn the_admission_screen_answers_reads_beside_a_held_write_they_cannot_see() {
+    let script = Script {
+        request: vec![
+            It::Store {
+                flags: 0,
+                ttl_s: 30,
+                key: b"ses/1".to_vec(),
+                value: b"renewed".to_vec(),
+            },
+            It::Entitle("mcp_tool:search"),
+            lookup(b"roots_epoch"),
+        ],
+        ..Script::default()
+    };
+    let host = Host::default();
+    let (mut task, first) = Task::begin(&script, &req(), b"", &Quiet).unwrap();
+    let resolver = Resolver::new(&host, None).with_principal("alice", b"ID");
+    let held = finish(task.resolve_before_admission(first, &resolver, &Quiet));
+    let held = match held {
+        Ok(held) => held,
+        Err(error) => panic!("the session request is screened, not refused: {error:?}"),
+    };
+    let seen = host.seen();
+    for read in ["entitle mcp_tool:search", "lookup roots_epoch"] {
+        assert!(
+            seen.iter().any(|call| call.starts_with(read)),
+            "{read} is asked at the screen: {seen:?}"
+        );
+    }
+    assert!(
+        !seen.iter().any(|call| call.starts_with("store")),
+        "the write waits for the open unit: {seen:?}"
+    );
+    assert_eq!(
+        held[0].intents.len(),
+        1,
+        "the held answer keeps its one write, released once"
+    );
+}
+
+/// A read that could see a held write is still refused at either screen, and nothing escapes: the
+/// held write's own key, a prefix over it, and a write held by an earlier answer alike.
+#[test]
+fn no_screen_answers_a_read_that_could_see_its_held_write() {
+    let store = || It::Store {
+        flags: 0,
+        ttl_s: 30,
+        key: b"ses/1".to_vec(),
+        value: b"renewed".to_vec(),
+    };
+    let prefix = It::Lookup {
+        flags: LK_PREFIX,
+        limit: 4,
+        key: b"ses/".to_vec(),
+    };
+    for read in [lookup(b"ses/1"), prefix] {
+        let script = Script {
+            request: vec![store(), It::Entitle("mcp_tool:search"), read],
+            ..Script::default()
+        };
+        let host = Host::default();
+        let (mut task, first) = Task::begin(&script, &req(), b"", &Quiet).unwrap();
+        let resolver = Resolver::new(&host, None).with_principal("alice", b"ID");
+        let screened = finish(task.resolve_before_admission(first, &resolver, &Quiet));
+        assert!(
+            matches!(screened, Err(SessionError::HookPrerequisite)),
+            "{screened:?}"
+        );
+        assert!(host.seen().is_empty(), "{:?}", host.seen());
+    }
 }

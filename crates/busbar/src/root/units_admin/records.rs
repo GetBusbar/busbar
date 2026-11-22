@@ -69,7 +69,6 @@ pub(crate) struct Filters {
     pub(crate) instance: Option<String>,
     pub(crate) key: Option<String>,
     pub(crate) group: Option<String>,
-    pub(crate) model: Option<String>,
     pub(crate) provider: Option<String>,
     pub(crate) target: Option<String>,
     pub(crate) outcome: Option<String>,
@@ -77,6 +76,8 @@ pub(crate) struct Filters {
     pub(crate) unit: Option<String>,
     /// Only records that arrived before this.
     pub(crate) to_ms: Option<u64>,
+    /// `attr.<name>=<value>`: only records whose attribute `name` is exactly `value`.
+    pub(crate) attributes: BTreeMap<String, String>,
 }
 
 fn same(want: &Option<String>, have: Option<&str>) -> bool {
@@ -89,14 +90,36 @@ impl Filters {
             && same(&self.instance, r.instance.as_deref())
             && same(&self.key, r.key.as_deref())
             && same(&self.group, r.group.as_deref())
-            && same(&self.model, r.model.as_deref())
             && same(&self.provider, r.provider.as_deref())
             && same(&self.target, r.target.as_deref())
             && same(&self.outcome, Some(r.outcome))
             && same(&self.reason, r.reason.as_ref().map(|reason| reason.code))
             && same(&self.unit, r.unit.as_deref())
             && self.to_ms.is_none_or(|to| r.arrived_at_ms < to)
+            && (self.attributes.iter()).all(|(name, want)| r.attributes.get(name) == Some(want))
     }
+}
+
+/// Whether a registered plane (the plane `kind` names, when it names one) declares that its
+/// records carry the attribute `name`.
+fn declared_attribute(kind: Option<&str>, name: &str) -> bool {
+    busbar_kernel::plane_driver::registry::plane_decls()
+        .iter()
+        .filter(|decl| kind.is_none_or(|kind| decl.key == kind))
+        .any(|decl| decl.record_attributes.iter().any(|a| a.name == name))
+}
+
+/// The prefix of an attribute filter's query name: `attr.<name>=<value>`.
+const ATTR_PREFIX: &str = "attr.";
+
+/// Whether `name` is a fact name a plane can declare (`D_FACT_KEY`: `[a-z][a-z0-9_.]{0,63}`).
+fn attribute_name(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    bytes.first().is_some_and(u8::is_ascii_lowercase)
+        && bytes.len() <= 64
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'.'))
 }
 
 /// One `/records` request's query.
@@ -174,13 +197,18 @@ pub(crate) fn parse_query(target: &str) -> Result<Query, &'static str> {
             "instance" => f.instance = text(),
             "key" => f.key = text(),
             "group" => f.group = text(),
-            "model" => f.model = text(),
             "provider" => f.provider = text(),
             "target" => f.target = text(),
             "outcome" => f.outcome = text(),
             "reason" => f.reason = text(),
             "unit" => f.unit = text(),
-            _ => return Err("an unknown query parameter"),
+            _ => match name.strip_prefix(ATTR_PREFIX) {
+                Some(attribute) if attribute_name(attribute) => {
+                    f.attributes
+                        .insert(attribute.to_owned(), value.clone().into_owned());
+                }
+                _ => return Err("an unknown query parameter"),
+            },
         }
     }
     Ok(query)
@@ -290,15 +318,18 @@ pub(crate) fn project(record: &AuditRecord, planes: Planes<'_>) -> (UnitRecord, 
     } else {
         record.what.destination.as_deref()
     };
-    let (instance, model) = match target {
+    // The lane's subject: the member that served the unit. An unqualified (1.5.5) lane is the
+    // fallback plane's, which the lookup answers for the empty key.
+    let (instance, served, owner) = match target {
         Some(lane) => match busbar_kernel_ledger::cost::split_plane_lane(lane) {
             ("", _) => (
                 Some(busbar_contract::section::RESERVED_POOLS_KEY),
                 Some(lane),
+                "",
             ),
-            (plane, subject) => (Some(plane), (!subject.is_empty()).then_some(subject)),
+            (plane, subject) => (Some(plane), (!subject.is_empty()).then_some(subject), plane),
         },
-        None => (None, None),
+        None => (None, None, ""),
     };
     let declared = instance.and_then(planes);
     let [group, pool, provider] = if v7 {
@@ -306,6 +337,13 @@ pub(crate) fn project(record: &AuditRecord, planes: Planes<'_>) -> (UnitRecord, 
     } else {
         [None, None, None]
     };
+    // The member of the route's walk kind the request named, as admitted.
+    let named = record
+        .unit
+        .billing
+        .as_ref()
+        .map(|b| b.facts().request_pool.clone())
+        .or_else(|| pool.map(str::to_string));
     let mut classes = BTreeMap::new();
     for line in &record.usage.lines {
         classes.insert(line.class.as_str().to_string(), line.quantity);
@@ -352,23 +390,25 @@ pub(crate) fn project(record: &AuditRecord, planes: Planes<'_>) -> (UnitRecord, 
         kind: declared.map(|decl| decl.key),
         instance: instance.map(str::to_string),
         target: target.map(str::to_string),
-        model: model.map(str::to_string),
         provider: if record.recipe == Recipe::V9 {
             delivered.and_then(|p| p.provider.clone())
         } else {
             provider.map(str::to_string)
         },
-        pool: record
-            .unit
-            .billing
-            .as_ref()
-            .map(|b| b.facts().request_pool.clone())
-            .or_else(|| pool.map(str::to_string)),
         group: group.map(str::to_string),
         key: match &record.subject {
             Subject::PrincipalId(key) => Some(key.as_str().to_owned()),
             _ => None,
         },
+        // OAUTH-CORE S14: the client core's issuer minted the unit's credential for, as sealed.
+        minted_via: record
+            .unit
+            .minted_via
+            .as_ref()
+            .map(|minted| wire::UnitMintedVia {
+                issuer: minted.issuer.clone(),
+                client: minted.client.clone(),
+            }),
         // §3.5: what `records.user` and `records.labels` sealed, from the record's own bytes; a
         // record sealed before either was on, or with both off, keeps neither.
         user: record.unit.records.user.clone(),
@@ -379,7 +419,15 @@ pub(crate) fn project(record: &AuditRecord, planes: Planes<'_>) -> (UnitRecord, 
             .iter()
             .map(|(name, value)| (name.to_string(), value.clone()))
             .collect(),
-        attributes: BTreeMap::new(),
+        attributes: attributes(
+            declared.or_else(|| {
+                (target.is_some() && owner.is_empty())
+                    .then(|| planes(""))
+                    .flatten()
+            }),
+            served,
+            named.as_deref(),
+        ),
         outcome: outcome_tag(record.outcome.unit_end),
         finish: finish_tag(record.outcome.finish),
         reason: reason_of(record),
@@ -427,6 +475,31 @@ pub(crate) fn project(record: &AuditRecord, planes: Planes<'_>) -> (UnitRecord, 
         hash: record.hash.clone(),
     };
     (unit, priceable)
+}
+
+/// THE RECORD'S ATTRIBUTES: each fact the unit's plane declared its records carry
+/// (`record_attributes`), under the plane's name, from the record's sealed bytes: the member that
+/// served it (the subject of its lane) or the member of the walk kind the request named. A fact the
+/// record does not hold is absent; a plane that declares none leaves the map empty.
+fn attributes(
+    declared: Option<PlaneDeclaration>,
+    served: Option<&str>,
+    named: Option<&str>,
+) -> BTreeMap<String, String> {
+    use busbar_contract::plane::AttributeSource;
+    let Some(declared) = declared else {
+        return BTreeMap::new();
+    };
+    (declared.record_attributes.iter())
+        .filter_map(|attribute| {
+            let value = match attribute.source {
+                AttributeSource::Served => served,
+                AttributeSource::Named => named,
+            }
+            .filter(|value| !value.is_empty())?;
+            Some((attribute.name.to_owned(), value.to_owned()))
+        })
+        .collect()
 }
 
 /// Micro-units as exact decimal text with at most three fractional places, from nano-units:
@@ -668,7 +741,7 @@ fn price_selected(
 }
 
 /// The node this view's chain seals as, and the next position it will seal.
-fn bounds(view: &dyn AuditView) -> (u64, u64) {
+pub(crate) fn bounds(view: &dyn AuditView) -> (u64, u64) {
     let mut out = (0, 1);
     view.read(&mut |chain, _| out = (chain.node(), chain.next_seq()));
     out
@@ -795,6 +868,24 @@ fn refused(
     json_answer(status, body.into_bytes())
 }
 
+/// Scanned records priced at read by the rule `GET /usage` uses, against the dated history in
+/// force now: what `GET /records` and its stream serve.
+pub(crate) fn priced(items: Vec<(UnitRecord, Option<Priceable>)>) -> Vec<UnitRecord> {
+    let history = busbar_kernel::rate_apply::dated_history();
+    let rates = history
+        .as_deref()
+        .map(busbar_kernel_ledger::cost::History::current);
+    items
+        .into_iter()
+        .map(|(mut unit, priceable)| {
+            if let (Some(input), Some(view)) = (priceable, rates.as_ref()) {
+                price(&mut unit, input, view);
+            }
+            unit
+        })
+        .collect()
+}
+
 /// `GET /records`: one page, priced, as the envelope's JSON.
 pub(crate) async fn records_answer(
     view: &dyn AuditView,
@@ -805,6 +896,19 @@ pub(crate) async fn records_answer(
         Ok(query) => query,
         Err(why) => return refused(400, "invalid_request", None, why, None),
     };
+    // An attribute filter is judged against what the planes declare their records carry (the
+    // `kind` filter's plane when one is named): a fact no record can hold is refused, not read.
+    if let Some(name) = (query.filters.attributes.keys())
+        .find(|name| !declared_attribute(query.filters.kind.as_deref(), name))
+    {
+        return refused(
+            400,
+            "invalid_request",
+            None,
+            "an attribute filter names a fact no plane declares its records carry",
+            Some(("attribute", name.as_str())),
+        );
+    }
     let (node, head) = bounds(view);
     let cursor = match query.cursor.as_deref().map(Cursor::decode) {
         None => None,
@@ -862,20 +966,7 @@ pub(crate) async fn records_answer(
             Err(()) => return refused(503, "unavailable", None, "the chain did not answer", None),
         };
     }
-    let history = busbar_kernel::rate_apply::dated_history();
-    let rates = history
-        .as_deref()
-        .map(busbar_kernel_ledger::cost::History::current);
-    let items = scanned
-        .items
-        .into_iter()
-        .map(|(mut unit, priceable)| {
-            if let (Some(input), Some(view)) = (priceable, rates.as_ref()) {
-                price(&mut unit, input, view);
-            }
-            unit
-        })
-        .collect();
+    let items = priced(scanned.items);
     let page = RecordsPage {
         source: RecordsSource {
             deployment_id: busbar_kernel::persistence::boot_identity::live()

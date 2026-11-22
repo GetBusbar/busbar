@@ -463,7 +463,7 @@ async fn native_usage(backend: Arc<Backend>, applied_head: bool) -> (RecoveryEve
     };
     source.persist(&initial).await.unwrap();
     let selected = if applied_head {
-        let mut custody: crate::governance::raw_recovery::UsageCustody =
+        let mut custody: crate::off_path::governance::raw_recovery::UsageCustody =
             json::parse(&initial.payload).unwrap();
         let remainder = GovState::usage_recovery_child(
             "imported",

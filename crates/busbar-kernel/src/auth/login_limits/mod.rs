@@ -30,6 +30,7 @@ use std::sync::{Arc, Mutex, RwLock};
 
 use busbar_contract::auth::{FieldKind, LoginForm, LoginOutcome, Principal};
 use busbar_contract::auth_calls::RejectHint;
+use busbar_contract::redacted::Secret;
 use foldhash::HashMap;
 
 use crate::auth::login::LoginJudged;
@@ -84,6 +85,15 @@ impl std::fmt::Debug for LoginGuard {
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// `count`'s decimal text, written into `digits` (20 bytes hold any `u64`): the suppressed-records
+/// summary's resource, borrowed from the stack instead of owned.
+fn count_digits(digits: &mut [u8; 20], count: u64) -> &str {
+    let mut cursor: &mut [u8] = &mut digits[..];
+    let _ = std::io::Write::write_fmt(&mut cursor, format_args!("{count}"));
+    let written = 20 - cursor.len();
+    std::str::from_utf8(&digits[..written]).unwrap_or_default()
 }
 
 impl LoginGuard {
@@ -157,9 +167,10 @@ impl LoginGuard {
     fn audit(&self, action: &str, resource: &str, principal: &str, window: u64, now: u64) -> bool {
         let decision = lock(&self.audit).admit(action, principal, window, now);
         if let Some(count) = decision.summary {
+            let mut digits = [0u8; 20];
             (self.sink)(
                 "auth.login_throttled.suppressed",
-                &crate::cold::auth::login::suppressed_count(count),
+                count_digits(&mut digits, count),
                 crate::audit_ring::OUTCOME_REJECTED,
                 "login-limiter",
             );
@@ -316,20 +327,21 @@ pub enum CredentialVerdict {
 pub trait CredentialDoor: Send + Sync {
     /// The form `method` declares.
     fn declared_form<'a>(&'a self, method: &'a str) -> DoorFuture<'a, Option<LoginForm>>;
-    /// Hand the canonical submission to `method`'s `complete_login`.
+    /// Hand the canonical submission to `method`'s `complete_login`, each value already in the
+    /// wiping holder `complete_login` takes it in.
     fn complete<'a>(
         &'a self,
         method: &'a str,
         state: String,
-        submitted: Vec<(String, String)>,
+        submitted: Vec<(String, Secret<String>)>,
     ) -> DoorFuture<'a, (LoginJudged, Option<RejectHint>)>;
 }
 
 /// The canonical submission: what is forwarded, and the account identifier.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Canonical {
-    /// Declared names only, in declared order, each once.
-    pub forwarded: Vec<(String, String)>,
+    /// Declared names only, in declared order, each once; each value in its wiping holder.
+    pub forwarded: Vec<(String, Secret<String>)>,
     /// The first declared Text field's value; `None` when the form declares no Text field.
     pub account: Option<String>,
 }
@@ -357,7 +369,7 @@ pub fn canonicalise(
             account = Some(value.map(|(_, v)| v.clone()).unwrap_or_default());
         }
         if let Some((k, v)) = value {
-            forwarded.push((k.clone(), v.clone()));
+            forwarded.push((k.clone(), Secret::new(v.clone())));
         }
     }
     Ok(Canonical { forwarded, account })
@@ -608,13 +620,10 @@ async fn judge_inner(cx: Context<'_>, attempt: CredentialAttempt) -> CredentialV
         LoginJudged::Plugin(LoginOutcome::Outage { retry_after_secs }) => {
             let opened = {
                 let mut breakers = lock(&guard.breakers);
-                if !breakers.contains_key(method) {
-                    breakers.insert(
-                        crate::cold::auth::login::owned_name(method),
-                        node::Breaker::default(),
-                    );
+                match breakers.get_mut(method) {
+                    Some(breaker) => breaker.outage(now),
+                    None => crate::cold::auth::login::first_outage(&mut *breakers, method, now),
                 }
-                breakers.get_mut(method).is_some_and(|b| b.outage(now))
             };
             if opened {
                 diag_warn!(LOGIN_PROVIDER_BREAKER_OPEN, method = %method,
@@ -642,16 +651,13 @@ impl CredentialDoor for AppDoor<'_> {
         &'a self,
         method: &'a str,
         state: String,
-        submitted: Vec<(String, String)>,
+        submitted: Vec<(String, Secret<String>)>,
     ) -> DoorFuture<'a, (LoginJudged, Option<RejectHint>)> {
         let request = busbar_contract::auth_calls::LoginCallback {
             state,
             nonce: None,
             login: busbar_contract::auth::CompleteLogin {
-                submitted: submitted
-                    .into_iter()
-                    .map(|(k, v)| (k, busbar_contract::redacted::Secret::new(v)))
-                    .collect(),
+                submitted,
                 ..Default::default()
             },
         };
@@ -714,23 +720,27 @@ pub enum StateClaim {
     Unavailable,
 }
 
-/// Make a login state single-use: the first completion of it wins, until `expires_at`.
+/// Make a login state single-use: the first completion of it wins, until `expires_at`. `issued_at`
+/// is when the state was issued: after a detected Store restore a state issued before it is
+/// answered as replayed (it may have been completed in the window the restore lost).
 pub async fn claim_login_state(
     app: &crate::state::App,
     state: &str,
+    issued_at: u64,
     expires_at: u64,
 ) -> StateClaim {
     let Some(store) = app.governance.as_deref().and_then(|g| g.core_store().ok()) else {
         app.login_guard.store_failed("claim login state");
         return StateClaim::Unavailable;
     };
-    claim_state_in(&app.login_guard, store, state, expires_at).await
+    claim_state_in(&app.login_guard, store, state, issued_at, expires_at).await
 }
 
 pub(crate) async fn claim_state_in(
     guard: &LoginGuard,
     store: &CoreStore,
     state: &str,
+    issued_at: u64,
     expires_at: u64,
 ) -> StateClaim {
     let _ = store.register_claim_scope(STATE_OWNER, STATE_KIND);
@@ -741,7 +751,7 @@ pub(crate) async fn claim_state_in(
     // A distinct attempt per completion: two concurrent replays of one cookie are two attempts,
     // and exactly one of them wins.
     match crate::persistence::claims::Claims::authorized(store, STATE_OWNER, STATE_KIND)
-        .redeem_as(state, expires_at, &attempt)
+        .redeem_as_since(state, issued_at, expires_at, &attempt)
         .await
     {
         Ok(crate::persistence::claims::Outcome::Claimed) => {

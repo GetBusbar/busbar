@@ -47,16 +47,26 @@ async fn no_authorization_server(tag: &str) -> (Arc<busbar_kernel::state::App>, 
     let signing = directory.join("signing-key");
     std::fs::write(&signing, hex::encode([9u8; 32]))
         .expect("write the actual configured signing key");
+    // The admin credential: 1.6 refuses a deployment with no operator row and no
+    // `auth.admin_auth` (BUSBAR-3115). Bind the linked first-party operator as process start
+    // binds it, and name it with settings.
+    let operator = plugins::bind_operator_with_plugins(&plugins::trusted_config(&directory));
+    let operator_token = directory.join("operator-token");
+    std::fs::write(&operator_token, "admintok").expect("write the configured operator token");
     let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
         "providers": {},
         // The battery's identity provider is a loopback JWKS (docs/configuration.md
         // `outbound.block_private_addresses`).
         "outbound": { "block_private_addresses": false },
+        // The data chain reads a credential from `x-api-key` as well as `authorization`: its
+        // `keys` member's configured carriers, the product's one way to name a secondary field.
         "identity-providers": {
-            "corp": { "module": oidc_module, "settings": common::credentials::settings(AUDIENCE) }
+            "corp": { "module": oidc_module, "settings": common::credentials::settings(AUDIENCE) },
+            "keys": { "module": "keys", "settings": { "carriers": ["authorization", "x-api-key"] } },
+            (operator): { "module": operator, "settings": { "sha256": plugins::operator_sha256_of(&operator_token) } }
         },
         "auth": {
-            "chain": ["corp"], "signing_key": { "file": signing },
+            "chain": ["corp", "keys"], "admin_auth": [operator], "signing_key": { "file": signing },
             "key_ttl": "1h",
             "role_bindings": { "corp": { "eng": { "group": "team" } } }
         },
@@ -68,10 +78,13 @@ async fn no_authorization_server(tag: &str) -> (Arc<busbar_kernel::state::App>, 
     let config = busbar_kernel::config::resolve(&deploy, &Default::default())
         .expect("the product deployment resolves");
     let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-    let crate::root::min3_boot::fixture::Admitted {
-        core: anchor,
-        rules,
-    } = crate::root::test_plugins::bootstrap_fresh_application_store(
+    let (
+        crate::root::min3_boot::fixture::Admitted {
+            core: anchor,
+            rules,
+        },
+        serving,
+    ) = crate::root::test_plugins::bootstrap_fresh_marked_serving(
         &config,
         &plugin_config,
         &directory,
@@ -103,30 +116,22 @@ async fn no_authorization_server(tag: &str) -> (Arc<busbar_kernel::state::App>, 
         rotate.await;
     }
     // The deployment's data chain, as root installs `App::native_data` (BA-F-9): its OIDC
-    // instance opened as serving opens it. A line session is judged by it.
+    // instance opened as serving opens it, over the one Store open the app holds. A line session
+    // is judged by it.
     let auth_cfg = busbar_kernel::config::resolve(&deploy, &Default::default())
         .expect("the product deployment resolves");
-    let (store, serving) = crate::root::min3_boot::fixture::open(
-        &auth_cfg,
-        &crate::root::test_plugins::trusted_config(&directory),
-        Arc::new(crate::root::door_steps::Rules::default())
-            as Arc<dyn busbar_kernel::appbuild::RootRules>,
-    )
-    .await
-    .expect("the actual root admits the signed OIDC product")
-    .admit_serving()
-    .await;
     let auth = serving
         .auth(&auth_cfg, &app)
         .await
         .expect("the configured OIDC provider opens as serving opens it");
+    auth.warm(&["corp"]).await;
     let mut app = app;
     let epoch = app
         .config_generation
         .load(std::sync::atomic::Ordering::Acquire);
     app.native_data = Some(Arc::new(
         auth.set
-            .data_chain(epoch, &[Box::from("corp")])
+            .data_chain(epoch, &[Box::from("corp"), Box::from("keys")])
             .expect("the configured data chain builds"),
     ));
     let app = Arc::new(app);
@@ -137,7 +142,6 @@ async fn no_authorization_server(tag: &str) -> (Arc<busbar_kernel::state::App>, 
     (
         app,
         NativeAuth {
-            _store: store,
             _serving: serving,
             _auth: auth,
         },
@@ -147,7 +151,6 @@ async fn no_authorization_server(tag: &str) -> (Arc<busbar_kernel::state::App>, 
 /// The native auth owners the deployment's data chain verifies with, held for as long as its app
 /// is used.
 struct NativeAuth {
-    _store: crate::root::min3_boot::fixture::Admitted,
     _serving: crate::root::min3_boot::fixture::ServingFixture,
     _auth: crate::root::min3_boot::fixture::auth::AuthFixture,
 }
@@ -305,7 +308,7 @@ async fn without_an_authorization_server_a_dpop_presentation_is_refused_and_expl
     let anonymous = answer(&router, "POST", "/auth/token", &[]).await;
     assert_eq!(
         (anonymous.0, anonymous.1.as_str()),
-        (401, r#"{"error":"not authenticated"}"#)
+        (401, absent_body.as_str())
     );
 }
 

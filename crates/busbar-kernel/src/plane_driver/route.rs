@@ -21,7 +21,7 @@ pub struct SessionInput {
 }
 
 /// The operator's name of a member: the part of its lane key after the plane's separator.
-pub(super) fn operator_name(key: &[u8]) -> &[u8] {
+pub(crate) fn operator_name(key: &[u8]) -> &[u8] {
     let sep = crate::governance::PLANE_LANE_SEP as u8;
     key.iter()
         .position(|b| *b == sep)
@@ -157,10 +157,11 @@ pub struct OutboundRequest {
 /// hooks are filed under (a pool route's label, or the direct route's entry).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RoutedScope {
-    /// The pool label (routed-order planes: the global and this pool's hooks).
-    pub pool: String,
+    /// The pool label (routed-order planes: the global and this pool's hooks): the pool's shared
+    /// name.
+    pub pool: busbar_contract::kept::Text,
     /// The container (gate-first planes: the hooks attached to this entry).
-    pub container: String,
+    pub container: busbar_contract::kept::Text,
 }
 
 /// THE FAR END: the kernel's egress walk and the connector stand behind it in production (member
@@ -218,15 +219,16 @@ pub trait FarEnd: Sync {
         None
     }
 
-    fn candidates(&self, token: &Pass<Route>) -> Option<super::hooks::Candidates> {
-        let _ = token;
-        None
-    }
-
-    /// The exact pricing lane behind an index in `candidates`, never its display model name.
-    fn candidate_lane(&self, token: &Pass<Route>, index: usize) -> Option<String> {
-        let _ = (token, index);
-        None
+    /// The candidates of the pool the walk routes over, handed to `each` in pool order, each with
+    /// its exact pricing lane (never its display model name). `false` = this far end has none to
+    /// show (no pool it routes over).
+    fn candidates(
+        &self,
+        token: &Pass<Route>,
+        each: &mut dyn FnMut(super::hooks::CandidateFacts, &busbar_contract::kept::Text),
+    ) -> bool {
+        let _ = (token, each);
+        false
     }
 
     fn constrain(&self, token: &Pass<Route>, constraint: super::hooks::Constraint) {
@@ -282,6 +284,14 @@ pub trait FarEnd: Sync {
     fn credential_refused(&self, token: &Pass<Route>) -> bool {
         let _ = token;
         false
+    }
+
+    /// Whether the walk's LAST attempt was refused for want of the caller's own connection to a
+    /// caller-mode member's upstream (IF §12.12): the `RF_CONNECT_URL` core minted for the caller
+    /// (empty = none could be). `None` = it was not.
+    fn connect_required(&self, token: &Pass<Route>) -> Option<Box<str>> {
+        let _ = token;
+        None
     }
 
     fn stated(&self, token: &Pass<Route>, labels: busbar_kernel_egress::ports::StatedLabels) {

@@ -62,6 +62,8 @@ const IMDS: &str = "169.254.169.254";
 
 fn deployment(providers: &[(&str, &str, &[&str])], security: &str) -> RootCfg {
     crate::root::linked::register_stores();
+    // 1.6.0 always needs an admin credential: bind the linked operator before the read.
+    crate::root::test_plugins::bind_operator();
     let mut defs = std::collections::HashMap::new();
     let mut yaml = String::from("store: {module: memory}\nauth: {chain: [anonymous]}\nproviders:");
     yaml.push_str(if providers.is_empty() { " {}\n" } else { "\n" });
@@ -72,7 +74,7 @@ fn deployment(providers: &[(&str, &str, &[&str])], security: &str) -> RootCfg {
         defs.insert((*name).to_owned(), def);
         let carve = carve.join(", ");
         yaml.push_str(&format!(
-            "  {name}:\n    api_key: {{ env: BUSBAR_TEST_KEY }}\n    allow_metadata_hosts: [{carve}]\n"
+            "  {name}:\n    api_key: none\n    allow_metadata_hosts: [{carve}]\n"
         ));
     }
     yaml.push_str(security);
@@ -182,8 +184,10 @@ async fn metadata_stays_refused_across_reload() {
         "the boot configuration cannot admit metadata"
     );
     let store = crate::root::real_store::core().await;
+    let reload = deployment(&[], "");
+    let rules = crate::root::real_store::owned_rules(&reload, &Default::default(), rules).await;
     let (app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-        crate::root::test_plugins::plaintext_listeners(deployment(&[], "")),
+        crate::root::test_plugins::plaintext_listeners(reload),
         Default::default(),
         None,
         Default::default(),
@@ -251,6 +255,7 @@ async fn provider_configuration_never_grants_global_hostname_authority_across_re
     );
     let reloaded = deployment(&[("b", "https://model-b.internal", &[])], "");
     let store = crate::root::real_store::core().await;
+    let rules = crate::root::real_store::owned_rules(&reloaded, &Default::default(), rules).await;
     let (app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
         crate::root::test_plugins::plaintext_listeners(reloaded),
         Default::default(),

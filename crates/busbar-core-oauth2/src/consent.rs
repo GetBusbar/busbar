@@ -49,7 +49,7 @@ struct Inner {
     /// session id -> the answers staked for it: each key ([`handled_key`] over [`request_key`], or
     /// over [`pushed_key`] for a pushed request) with `true` for an approval and `false` for a
     /// refusal.
-    staked: HashMap<String, Vec<(String, bool)>>,
+    staked: HashMap<String, Vec<(Key, bool)>>,
 }
 
 pub(crate) const PENDING: &str = "\u{0}pending";
@@ -94,7 +94,7 @@ impl Sessions {
             .insert(id.to_string(), (subject.to_string(), now + SESSION_TTL));
     }
 
-    pub(crate) fn plant(&self, id: &str, key: String, approve: bool) {
+    pub(crate) fn plant(&self, id: &str, key: Key, approve: bool) {
         self.stake(id, key, approve);
     }
 
@@ -107,7 +107,7 @@ impl Sessions {
             .map(|(s, _)| s.clone())
     }
 
-    pub(crate) fn stake(&self, id: &str, key: String, approve: bool) {
+    pub(crate) fn stake(&self, id: &str, key: Key, approve: bool) {
         let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         if inner.live.contains_key(id) {
             let pending = inner.staked.entry(id.to_string()).or_default();
@@ -118,33 +118,65 @@ impl Sessions {
         }
     }
 
-    pub(crate) fn spend(&self, id: &str, key: &str) -> Option<bool> {
+    pub(crate) fn spend(&self, id: &str, key: Key) -> Option<bool> {
         let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         let pending = inner.staked.get_mut(id)?;
-        let i = pending.iter().position(|(k, _)| k == key)?;
+        let i = pending.iter().position(|(k, _)| *k == key)?;
         Some(pending.swap_remove(i).1)
     }
 }
 
-pub(crate) fn request_key(client_id: &str, target: &str) -> String {
-    format!("{client_id}\u{1f}\u{1d}{target}")
+/// A consent key, held as the SHA-256 of its text: a request key's text (client id, separator,
+/// target or `request_uri`, then the T bound in by [`handled_key`]) is fed in parts and never
+/// made. The store names its stake rows by this same digest.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Key([u8; 32]);
+
+impl Key {
+    /// The key whose text is `text`, written whole (an operator form's key).
+    pub(crate) fn of(text: &str) -> Self {
+        Self(busbar_contract::crypto::sha256(text.as_bytes()))
+    }
+
+    /// The SHA-256 of the key's text.
+    pub(crate) fn digest(&self) -> &[u8; 32] {
+        &self.0
+    }
 }
 
-pub(crate) fn pushed_key(client_id: &str, request_uri: &str) -> String {
-    format!("{client_id}\u{1f}\u{1e}{request_uri}")
+/// A request key's text fed so far, before its T is bound in by [`handled_key`].
+#[derive(Clone)]
+pub(crate) struct KeyText(busbar_contract::crypto::Sha256);
+
+impl KeyText {
+    /// `{client_id}{separator}{rest}`, fed in parts.
+    fn of(client_id: &str, separator: &str, rest: &str) -> Self {
+        let mut text = busbar_contract::crypto::Sha256::new();
+        text.update(client_id.as_bytes());
+        text.update(separator.as_bytes());
+        text.update(rest.as_bytes());
+        Self(text)
+    }
+}
+
+pub(crate) fn request_key(client_id: &str, target: &str) -> KeyText {
+    KeyText::of(client_id, "\u{1f}\u{1d}", target)
+}
+
+pub(crate) fn pushed_key(client_id: &str, request_uri: &str) -> KeyText {
+    KeyText::of(client_id, "\u{1f}\u{1e}", request_uri)
 }
 
 /// A request key bound to the one-time T it was answered with: the stake is spent only by a
 /// request that presents the same T.
-/// `key` is extended in place (the request key is made for this and not used again): no second
-/// copy of it.
-pub(crate) fn handled_key(mut key: String, handle: &str) -> String {
-    key.push_str("\u{1f}\u{1c}");
-    key.push_str(handle);
-    key
+/// `key` is fed on (the request key is made for this and not used again): no text is made.
+pub(crate) fn handled_key(mut key: KeyText, handle: &str) -> Key {
+    key.0.update("\u{1f}\u{1c}".as_bytes());
+    key.0.update(handle.as_bytes());
+    Key(key.0.finish())
 }
 
-fn staked_key(request: &ApprovalRequest<'_>) -> String {
+fn staked_key(request: &ApprovalRequest<'_>) -> KeyText {
     let request_uri = request.uri.query().and_then(|q| {
         super::routes::form_urlencoded_pairs(q)
             .find(|(k, _)| k == "request_uri")
@@ -224,17 +256,42 @@ pub(crate) fn start_of(headers: &http::HeaderMap) -> Option<String> {
 
 /// `Set-Cookie` for a fresh start cookie: on the issuer origin, scoped to the authorization path,
 /// `SameSite=Lax` (the flow starts with a cross-site top-level navigation, and comes back with one).
-pub(crate) fn start_cookie(identity: &crate::config::AsIdentity, start: &str) -> String {
+/// Spelled in the thread's reused text buffer; `Err` when the configured path is not representable
+/// in a header.
+pub(crate) fn start_cookie(
+    identity: &crate::config::AsIdentity,
+    start: &str,
+) -> Result<http::HeaderValue, http::header::InvalidHeaderValue> {
     let secure = if identity.issuer().starts_with("https://") {
         "; Secure"
     } else {
         ""
     };
-    format!(
-        "{START_COOKIE}={start}; Path={}; HttpOnly{secure}; SameSite=Lax; Max-Age={}",
-        identity.authorize_path(),
-        SESSION_TTL.as_secs(),
-    )
+    with_text(|cookie| {
+        use std::fmt::Write as _;
+        let _ = write!(
+            cookie,
+            "{START_COOKIE}={start}; Path={}; HttpOnly{secure}; SameSite=Lax; Max-Age={}",
+            identity.authorize_path(),
+            SESSION_TTL.as_secs(),
+        );
+        http::HeaderValue::from_str(cookie)
+    })
+}
+
+std::thread_local! {
+    /// The calling thread's text buffer for a header value spelled before it is handed over.
+    static TEXT: std::cell::Cell<String> = const { std::cell::Cell::new(String::new()) };
+}
+
+/// `f` over the calling thread's reused text buffer, handed over empty. A re-entrant call gets a
+/// fresh one; the buffer is kept for the thread's next call.
+fn with_text<R>(f: impl FnOnce(&mut String) -> R) -> R {
+    let mut text = TEXT.take();
+    text.clear();
+    let out = f(&mut text);
+    TEXT.set(text);
+    out
 }
 
 /// The trailing `busbar_consent=<T>` the consent page appended to a request, split off VERBATIM:
@@ -299,7 +356,7 @@ pub(crate) fn approval_resolver(
             return redirect(&login_url, request, &session);
         }
         if let Some(handle) = handle {
-            match sessions.spend(&session, &handled_key(staked_key(request), handle.as_str())) {
+            match sessions.spend(&session, handled_key(staked_key(request), handle.as_str())) {
                 Some(true) => return ApprovalDecision::Approve,
                 Some(false) => return ApprovalDecision::Deny,
                 None => {}
@@ -324,17 +381,22 @@ pub(crate) fn login_redirect(
     target: &str,
     session: &str,
 ) -> oauth_as::http::Response {
-    let target = format!(
-        "{login_url}?return={}&ref={}",
-        percent_encode(target),
-        percent_encode(session)
-    );
-    let response = http::Response::builder()
-        .status(http::StatusCode::FOUND)
-        .header(http::header::LOCATION, target)
-        .header(http::header::CACHE_CONTROL, "no-store")
-        .header(http::header::REFERRER_POLICY, "no-referrer")
-        .body(oauth_as::http::Body::empty());
+    // The Location is spelled in the thread's reused text buffer; the header keeps its own copy.
+    let response = with_text(|location| {
+        use std::fmt::Write as _;
+        let _ = write!(
+            location,
+            "{login_url}?return={}&ref={}",
+            percent_encode(target),
+            percent_encode(session)
+        );
+        http::Response::builder()
+            .status(http::StatusCode::FOUND)
+            .header(http::header::LOCATION, location.as_str())
+            .header(http::header::CACHE_CONTROL, "no-store")
+            .header(http::header::REFERRER_POLICY, "no-referrer")
+            .body(oauth_as::http::Body::empty())
+    });
     match response {
         Ok(r) => r,
 

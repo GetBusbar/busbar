@@ -165,7 +165,12 @@ impl AuditServices {
             );
             return false;
         }
+        // No boot original and no delegated key: there is nothing for live signing to wait on, so
+        // no preparation runs. One that did would lose to an early shutdown and halt the notary
+        // ("shutdown before audit boot originals confirmed") with no original outstanding, and the
+        // final page would never be judged against the seal cut.
         let boot = boot
+            .filter(|_| needs_boot)
             .map(|handle| super::boot_jobs::BootPreparation::new(handle, book, pending, delegated));
         let task = notary::spawn_with_boot(
             NotaryConfig {
@@ -201,26 +206,48 @@ impl AuditServices {
 
     /// Bind only the genuinely verified Bootstrap public half, after all boot recovery.
     /// No key-set cardinality, active-key fallback, or recovered tuple establishes authority.
+    /// With a delegated live key, original pages verify under that exact key, and only once
+    /// this boot's Bootstrap-signed certificate for it is confirmed (`OriginalChain::certify`).
     pub(crate) fn bind_original_bootstrap(
         &self,
         book: &super::Durability,
         trusted_key: busbar_kernel_audit::AuditVerifyingKey,
     ) -> Result<(), &'static str> {
+        let refused = "original notary does not match its verified Bootstrap and book";
+        let delegated = match self
+            .unstarted
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+        {
+            Some(unstarted) => unstarted.delegated.clone(),
+            None => return Err(refused),
+        };
         if self.original_start.get().is_some()
             || !Arc::ptr_eq(&self.journal, &book.journal)
             || !Arc::ptr_eq(&self.feed, &book.head)
             || self.node != book.record.node()
             || trusted_key.key_id() != self.bootstrap_key_id
-            || trusted_key.key_id() != self.notary_key_id
-            || self
-                .unstarted
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .is_none()
         {
-            return Err("original notary does not match its verified Bootstrap and book");
+            return Err(refused);
         }
-        self.feed.bind_original(self.journal.clone(), trusted_key)?;
+        let live_key = match delegated {
+            None if trusted_key.key_id() == self.notary_key_id => trusted_key,
+            None => return Err(refused),
+            Some(public)
+                if public.alg == busbar_contract::crypto::SigAlg::Ed25519
+                    && *public.key_id == *self.notary_key_id =>
+            {
+                busbar_kernel_audit::AuditVerifyingKey::from_hex(&hex::encode(&public.bytes))
+                    .ok()
+                    .filter(|key| key.key_id() == self.notary_key_id)
+                    .ok_or(refused)?
+            }
+            Some(_) => return Err(refused),
+        };
+        let certified = self.notary_key_id != self.bootstrap_key_id;
+        self.feed
+            .bind_original_live(self.journal.clone(), live_key, certified)?;
         self.original_start
             .set(book.notary_start())
             .map_err(|_| "original notary baseline already bound")

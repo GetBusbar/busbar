@@ -176,10 +176,15 @@ async fn a_line_session_returns_every_line_buffer_when_it_ends() {
     let region = stats_alloc::Region::new(&crate::GLOBAL);
     assert_eq!(session().await, 0);
     let change = region.change();
-    let held = change.bytes_allocated as isize + change.bytes_reallocated
-        - change.bytes_deallocated as isize;
+    // `StatsAlloc::realloc` already books its size change into `bytes_allocated` or
+    // `bytes_deallocated`; `bytes_reallocated` is that same net change again, so adding it
+    // would count every grown buffer twice.
+    let held = change.bytes_allocated as isize - change.bytes_deallocated as isize;
     assert!(change.allocations > 0, "the session allocated its lines");
-    assert_eq!(held, 0, "bytes still held once the line session ended");
+    assert_eq!(
+        held, 0,
+        "bytes still held once the line session ended: {change:?}"
+    );
 }
 
 async fn shutdown_result(serve: impl std::future::Future<Output = i32>) -> i32 {
@@ -941,8 +946,12 @@ async fn stopping_stdio_waiting_on_network_capacity_has_no_local_task_dependency
 }
 
 #[tokio::test]
-async fn one_slot_stdio_refuses_data_without_an_immortal_waiter() {
+async fn one_slot_stdio_admits_its_one_line_and_holds_no_waiter_after_it() {
+    // PM ruling D-ADMIT: a limit of one carves no Operator reserve out of its only slot, so the
+    // stdio read loop admits exactly one Data line, and the slot is free again once the session ends.
     let budget = ProcessAdmission::new(1);
+    let answered = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = Arc::clone(&answered);
     let code = tokio::time::timeout(
         std::time::Duration::from_secs(1),
         run_io_with_limits(
@@ -950,10 +959,13 @@ async fn one_slot_stdio_refuses_data_without_an_immortal_waiter() {
             &b"unread\n"[..],
             tokio::io::sink(),
             std::future::pending::<()>(),
-            |_| {
+            move |_| {
                 (
-                    |_| async {
-                        panic!("one-slot capacity belongs to the operator");
+                    move |_| {
+                        let counted = Arc::clone(&counted);
+                        async move {
+                            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        }
                     },
                     || {},
                 )
@@ -964,7 +976,9 @@ async fn one_slot_stdio_refuses_data_without_an_immortal_waiter() {
     )
     .await
     .unwrap();
-    assert_ne!(code, 0);
+    assert_eq!(code, 0);
+    assert_eq!(answered.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert!(budget.try_enter(AdmissionClass::Data).is_ok());
     assert!(budget.try_enter(AdmissionClass::Operator).is_ok());
 }
 

@@ -142,6 +142,23 @@ pub fn in_request_scope<T>(id: &str, f: impl FnOnce() -> T) -> T {
     REQUEST_ID.sync_scope(id.to_string(), f)
 }
 
+/// Run `f` as the admin request `id` with its `correlation`, on a blocking worker the request's
+/// task-locals do not follow (`spawn_blocking`). An absent value stays absent.
+pub fn in_request_scope_sync<T>(
+    id: Option<String>,
+    correlation: Option<Correlation>,
+    f: impl FnOnce() -> T,
+) -> T {
+    let f = move || match correlation {
+        Some(correlation) => CORRELATION.sync_scope(correlation, f),
+        None => f(),
+    };
+    match id {
+        Some(id) => REQUEST_ID.sync_scope(id, f),
+        None => f(),
+    }
+}
+
 /// The id of the admin request in flight. Outside a request (a unit test calling a handler
 /// directly) a process-local id is minted, so an envelope always has one.
 #[must_use]
@@ -493,26 +510,56 @@ pub const WHOAMI_PATH: &str = "/api/v1/admin/whoami";
 /// caller that is not a full operator.
 pub const KEYS_PATH: &str = "/api/v1/admin/keys";
 
-/// The typed `details` of reason `scope_insufficient` (section 1.3): the scope the refused call
-/// needed, and the verb (`null` until per-verb authorization, MR2).
+/// The closed reason of an admin 403 for a credential below the scope a call needs: RFC 6750
+/// §3.1's `insufficient_scope` (owner rule 42), the same word its challenge carries.
+pub const REASON_INSUFFICIENT_SCOPE: &str = "insufficient_scope";
+
+/// The typed `details` of reason `insufficient_scope`: the scope that would have sufficed, and
+/// the verb (`null` on a path that names none).
 #[must_use]
-pub fn scope_details(needed_scope: &str) -> busbar_contract::json::Value {
-    scope_details_for(needed_scope, None)
+pub fn scope_details(required_scope: &str) -> busbar_contract::json::Value {
+    scope_details_for(required_scope, None)
 }
 
 /// [`scope_details`] naming the verb the refused call needed (per-verb authorization, MR2).
 #[must_use]
-pub(crate) fn scope_details_for(
-    needed_scope: &str,
-    needed_verb: Option<&str>,
+pub fn scope_details_for(
+    required_scope: &str,
+    required_verb: Option<&str>,
 ) -> busbar_contract::json::Value {
-    busbar_contract::json::json!({ "needed_scope": needed_scope, "needed_verb": needed_verb })
+    busbar_contract::json::json!({ "required_scope": required_scope, "required_verb": required_verb })
 }
 
-/// The admin 403 for a credential whose scope is below `needed_scope`: code `forbidden`, reason
-/// `scope_insufficient`, with [`scope_details`].
-pub fn scope_insufficient(needed_scope: &str) -> Response {
-    scope_insufficient_for(needed_scope, None)
+/// The `WWW-Authenticate` value of an admin 403 for a credential below `required_scope`
+/// (RFC 6750 §3.1): `Bearer error="insufficient_scope", scope="<required_scope>"`. The admin
+/// credential is a Bearer credential (docs/admin-api.md), so the challenge is in that scheme; it
+/// names the scope token a client must hold, never the caller's own.
+#[must_use]
+pub fn insufficient_scope_challenge(required_scope: &str) -> String {
+    format!(
+        "Bearer error=\"{REASON_INSUFFICIENT_SCOPE}\", scope=\"{}\"",
+        crate::auth::challenge::Quoted(required_scope)
+    )
+}
+
+/// `response` with the [`insufficient_scope_challenge`] of `required_scope`: every admin 403 whose
+/// reason is `insufficient_scope` carries it.
+#[must_use]
+pub fn with_insufficient_scope_challenge(mut response: Response, required_scope: &str) -> Response {
+    if let Ok(value) =
+        axum::http::HeaderValue::from_str(&insufficient_scope_challenge(required_scope))
+    {
+        response
+            .headers_mut()
+            .insert(axum::http::header::WWW_AUTHENTICATE, value);
+    }
+    response
+}
+
+/// The admin 403 for a credential whose scope is below `required_scope`: code `forbidden`, reason
+/// `insufficient_scope`, with [`scope_details`] and the [`insufficient_scope_challenge`].
+pub fn scope_insufficient(required_scope: &str) -> Response {
+    scope_insufficient_for(required_scope, None)
 }
 
 /// The admin 401 for a presented admin credential refused for the closed `reason`
@@ -528,16 +575,23 @@ pub fn unauthorized_for(reason: &str) -> Response {
 }
 
 /// [`scope_insufficient`] naming the verb the refused call needed.
-pub fn scope_insufficient_for(needed_scope: &str, needed_verb: Option<&str>) -> Response {
-    admin_error_envelope_with(
-        403,
-        "forbidden",
-        Some("scope_insufficient"),
-        &format!("this endpoint requires the `{needed_scope}` admin scope"),
-        &scope_details_for(needed_scope, needed_verb),
+pub fn scope_insufficient_for(required_scope: &str, required_verb: Option<&str>) -> Response {
+    with_insufficient_scope_challenge(
+        admin_error_envelope_with(
+            403,
+            "forbidden",
+            Some(REASON_INSUFFICIENT_SCOPE),
+            &format!("this endpoint requires the `{required_scope}` admin scope"),
+            &scope_details_for(required_scope, required_verb),
+        ),
+        required_scope,
     )
 }
 
 #[cfg(test)]
 #[path = "tests/correlation_tests.rs"]
 mod correlation_tests;
+
+#[cfg(test)]
+#[path = "tests/scope_tests.rs"]
+mod scope_tests;

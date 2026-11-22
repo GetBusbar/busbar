@@ -319,7 +319,7 @@ fn register_root() {
 }
 
 fn register_diagnostics() {
-    root::linked::register_diagnostics(&LINKED);
+    root::linked::register_diagnostics();
 }
 
 /// The cores this process may use, read once from the operating system
@@ -381,9 +381,12 @@ fn main() {
         };
 
     // Retired launch inputs, before migration or any configuration is read: each one set is said
-    // once and converted (read as 1.5.5 read it, or ignored); none refuses the start.
-    for note in root::retired_env::check_launch_env(|n| std::env::var_os(n)) {
-        eprintln!("[warn] {note}");
+    // once and converted (read as 1.5.5 read it, or ignored); none refuses the start. The image the
+    // migration re-executed onto inherits the same environment and has nothing new to say.
+    if std::env::var_os(busbar_migrate::MIGRATED_ENV).is_none() {
+        for note in root::retired_env::check_launch_env(|n| std::env::var_os(n)) {
+            eprintln!("[warn] {note}");
+        }
     }
     // Migrate-on-boot step 1 (MIGRATE-ON-BOOT r42 §3): config.yaml's one field, before anything else
     // reads it. An unstamped config is planned in memory here and written at step 5.
@@ -607,7 +610,7 @@ async fn run(
     ) {
         eprintln!("[info] {notice}");
     }
-    let providers_override = argv.providers.as_deref().map(std::path::PathBuf::from);
+    let providers_override = root::migrate::catalog_override(argv);
     let config_path =
         std::path::PathBuf::from(root::cli::resolve_config_path(argv.config.as_deref()));
     let ignore_overlay = config_only_requested(std::env::args());
@@ -763,9 +766,15 @@ async fn run(
         // kernel's sides, then 2a, 2b, the deployment point, 2c. A Store with no admitted MIN-3 image stops the boot.
         let conversion_images = file_images.clone();
         let (bootstrap_ready, store_admission) = root::min3_boot::prepare_bootstrap(
-            process_io.handle(), &plugin_process, file_images, &base_cfg, boot_guard.clone(), root::cli::argv().stdio,
+            process_io.handle(), &plugin_process, file_images, &base_cfg, boot_guard.clone(),
+            root::cli::argv().stdio.then_some(&deploy.instance_sections),
         ).await.unwrap_or_else(|error| die(store_boot_refusal(principal_transition.is_some(), error)))
             .unwrap_or_else(|| die("the configured Store has no admitted MIN-3 instance"));
+        // Armed before the converting branch: a refusal while converting (a config error in a
+        // pre-1.6.0 document) exits through `die` and must hand an unpublished first start over.
+        if let Some(admitted) = store_admission.store() {
+            root::exit::arm(&admitted);
+        }
         if bootstrap_ready.converting() {
             // The converting boot opens the deployment's own instances under its full resolved
             // configuration and provider catalogs, so every authored and implicit (provider) auth
@@ -799,7 +808,6 @@ async fn run(
             die("unstamped conversion returned without its required restart");
         }
         let anchor_store = store_admission.store().expect("confirmed Store admission");
-        root::exit::arm(&anchor_store);
         // Migrate-on-boot step 4 (MIGRATE-ON-BOOT r42 §3 4a, 4b): the 1.5.5 rows a store's data step
         // left under IMPORT become native records under this admission, sealed and verified, before
         // anything reads them. An empty IMPORT costs one one-row scan.
@@ -824,7 +832,18 @@ async fn run(
         root::boot::bind_plugin_floor(anchor_store.clone())
             .await
             .unwrap_or_else(|error| die(boot_error("Store plugin-floor authority refused", error)));
-        let mut overlay_path = if config_locked && principal_transition.is_none() {
+        // UD-09: a config that names no store has no Store-backed overlay; an admin config mutation
+        // answers its refusal naming `store:` instead of keeping an edit nowhere.
+        let storeless = base_cfg.store.is_none();
+        if storeless && principal_transition.is_some() {
+            die(boot_error(
+                "principal transition refused",
+                "a principal transition rewrites records kept in the store, and this config \
+                 names no `store:`; add a `store:` block"
+                    .to_owned(),
+            ));
+        }
+        let mut overlay_path = if storeless || (config_locked && principal_transition.is_none()) {
             None
         } else {
             Some(
@@ -962,6 +981,9 @@ async fn run(
             );
             fresh_record_bootstrap = result.record_bootstrap;
             if !command.continues_serving() {
+                // Hand the first start over while the Store is still open: past this return
+                // the Store and its native instance close before `main` exits.
+                root::exit::hand_over_before_return();
                 return None;
             }
             // The explicit fresh-instance action resumes every ordinary admission below. The same
@@ -1273,26 +1295,6 @@ async fn run(
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
     };
-    // Migrate-on-boot step 5 (MIGRATE-ON-BOOT r42 §3): every instance has opened, and nothing
-    // serves or produces yet. An upgraded config.yaml is written in place now. The boot then closes
-    // every instance it owns (the App and each instance it opened, the core store and its
-    // admission, the node book and its lease task, an old ABI store's prepared session), so no
-    // instance's descriptor reaches the new image, and re-executes onto the stamped file. A stamped
-    // boot passes straight through, with every owner kept as before.
-    if let Some(written) = root::migrate::finish(Some(ready.core.clone()))
-        .await
-        .unwrap_or_else(|error| die(error))
-    {
-        let owners = (ready, boot_app, _boot_store_binding);
-        die(root::migrate::restart(
-            written,
-            owners,
-            // Nothing is cancelled (R16): dropping the lease task's handle leaves it running until
-            // the exec replaces this image a moment later.
-            drop,
-            root::migrate::reexec,
-        ));
-    }
     let root::boot_app::ReadyCandidate {
         startup: store_admission,
         app,
@@ -1340,7 +1342,8 @@ async fn run(
             die("fresh record bootstrap and a cold receipt file are mutually exclusive");
         }
         let fingerprint =
-            busbar_kernel::host_record_bootstrap::store_fingerprint(&record_bootstrap_store);
+            busbar_kernel::host_record_bootstrap::store_fingerprint(&record_bootstrap_store)
+                .unwrap_or_else(|error| die(format!("effective Store fingerprint: {error}")));
         let kernel = services
             .kernel()
             .unwrap_or_else(|| die("record bootstrap has no installed kernel"));
@@ -1356,7 +1359,8 @@ async fn run(
     // Consumption is durable in the attached store and must finish before any plane admission.
     if let Some(path) = std::env::var_os(busbar_kernel::host_record_bootstrap::RECEIPT_ENV) {
         let fingerprint =
-            busbar_kernel::host_record_bootstrap::store_fingerprint(&record_bootstrap_store);
+            busbar_kernel::host_record_bootstrap::store_fingerprint(&record_bootstrap_store)
+                .unwrap_or_else(|error| die(format!("effective Store fingerprint: {error}")));
         let kernel = services
             .kernel()
             .unwrap_or_else(|| die("record bootstrap has no installed kernel"));
@@ -1444,6 +1448,10 @@ async fn run(
         Arc::clone(&listener_plan),
         root::plane_node::node(),
         Arc::clone(&export_observers),
+        // The kernel the admin trust verbs decide in (`admin_trust` below): every reload judges in its book.
+        services
+            .kernel()
+            .unwrap_or_else(|| die("native candidate factory has no serving kernel")),
     );
     let root_rules = Arc::new(
         root_rules
@@ -1565,6 +1573,7 @@ async fn run(
             None,
             admin_trust_decide,
             root::adapters::BreakerPolicy::new(),
+            Arc::new(busbar_core_admin::keys::KeyReplayCache::new()),
         )
         .unwrap_or_else(|error| die(format!("admin persistence admission refused: {error:?}"))),
         None => admin_router,
@@ -1722,6 +1731,9 @@ async fn run(
             );
             native_listeners.push((bind, native, native_alpn));
         }
+        // The admin listener binds before any data listener starts answering, so the admin API is
+        // up by the time /healthz is (the sort is stable: the rest keep their plan order).
+        native_listeners.sort_by_key(|(bind, ..)| bind.at != "admin_listen");
         for (bind, native, native_alpn) in native_listeners {
             let addr = bind.listen.to_string();
             #[cfg(unix)]
@@ -2223,6 +2235,21 @@ pub(crate) mod native_listener_fixture;
 #[path = "tests/native_unit_records.rs"]
 mod native_unit_records;
 
+/// The per-request work-budget gate (`perf/work-budget.toml`), on the fixture.
+#[cfg(all(test, distribution_root, unix))]
+#[path = "tests/work_budget.rs"]
+mod work_budget;
+
+/// MONEY, LEDGER M-3 (PROOF-082): an uncounted native local answer is charged nothing, on the fixture.
+#[cfg(all(test, distribution_root, unix))]
+#[path = "tests/native_local_money.rs"]
+mod native_local_money;
+
+/// MONEY, UD-90: a migrated 1.5.5 LLM config is charged exactly as 1.5.5 charged it, on the fixture.
+#[cfg(all(test, distribution_root, unix, linked_section_pools))]
+#[path = "tests/migrate_money.rs"]
+mod migrate_money;
+
 /// MONEY, LEDGER M-1, M-2 and the ungrouped key (PROOF-081): what opens no money, on the fixture.
 #[cfg(all(test, distribution_root, unix))]
 #[path = "tests/native_opens_no_money.rs"]
@@ -2233,6 +2260,16 @@ mod native_opens_no_money;
 #[cfg(all(test, distribution_root, unix))]
 #[path = "tests/native_full_journal.rs"]
 mod native_full_journal;
+
+/// A kept-alive connection's stalled request is ended at its own deadline, on the fixture.
+#[cfg(all(test, distribution_root, unix))]
+#[path = "tests/native_connection_clocks.rs"]
+mod native_connection_clocks;
+
+/// RSS-PER-CALL: a served, priced, settled call leaves no live heap behind, on the fixture.
+#[cfg(all(test, distribution_root, unix, not(target_env = "msvc")))]
+#[path = "tests/native_retained_memory.rs"]
+mod native_retained_memory;
 
 #[cfg(all(test, unix))]
 #[test]

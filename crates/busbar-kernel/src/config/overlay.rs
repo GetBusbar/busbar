@@ -9,7 +9,7 @@ use busbar_contract::plugin::Kind;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-pub const NO_WRITABLE_OVERLAY_MSG: &str = "config mutation refused: this busbar has no writable Store-backed config overlay; edit config.yaml and reload a locked deployment";
+pub const NO_WRITABLE_OVERLAY_MSG: &str = "config mutation refused: this busbar has no writable Store-backed config overlay (the config is locked, or it names no `store:`); edit config.yaml and reload";
 
 /// A restart-only admin edit is admitted only when the restart that applies it can still read it.
 /// On a Store whose durability is `Ephemeral` the restart that would apply `restart` is the same
@@ -82,6 +82,13 @@ pub struct RootSettings {
     pub health: Option<crate::config::patch::HealthPatch>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub routing: Option<crate::config::patch::RoutingPatch>,
+    /// The admin chain `PUT /api/v1/admin/admin-auth` set (provider names, in order): it wins over
+    /// `config.yaml`'s `auth.admin_auth` on every read of the configuration (boot, reload, and the
+    /// rebuild every admin change makes), so no later change can silently restore a chain the
+    /// operator replaced. Written only by `PUT /admin-auth` (its lock-out guard and module check);
+    /// `PUT /config/settings` refuses it. `DELETE /overlay/root` returns to `config.yaml`'s chain.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub admin_auth: Option<Vec<String>>,
 }
 /// Root settings read through serde, by any caller (the admin `config/settings` body, the stored
 /// overlay), decode with no grammar (SECRET-SHORTHAND-BOOT §3.7): they hold no secret reference
@@ -90,17 +97,25 @@ pub struct RootSettings {
 /// whatever the live secret axis holds.
 impl<'de> Deserialize<'de> for RootSettings {
     fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        Self::deserialize_under(de, &busbar_contract::secret_ref::Sugars::default())
+    }
+}
+impl RootSettings {
+    /// Decode root settings reading the secret positions (`tls`, `admin_tls`) against `sugars`: the
+    /// shorthand the running generation admits. An admin write is judged against its own
+    /// generation, so `{file: …}` is accepted exactly when a secret module declares `file`.
+    pub fn deserialize_under<'de, D: serde::Deserializer<'de>>(
+        de: D,
+        sugars: &busbar_contract::secret_ref::Sugars,
+    ) -> Result<Self, D::Error> {
         struct Written(RootSettings);
         impl<'de> Deserialize<'de> for Written {
             fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
                 RootSettings::deserialize(de).map(Written)
             }
         }
-        busbar_contract::secret_ref::context::deserialize::<Written, _>(
-            de,
-            &busbar_contract::secret_ref::Sugars::default(),
-        )
-        .map(|written| written.0)
+        busbar_contract::secret_ref::context::deserialize::<Written, _>(de, sugars)
+            .map(|written| written.0)
     }
 }
 impl RootSettings {
@@ -137,6 +152,8 @@ impl RootSettings {
             health: &'a Option<crate::config::patch::HealthPatch>,
             #[serde(default, skip_serializing_if = "Option::is_none")]
             routing: &'a Option<crate::config::patch::RoutingPatch>,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            admin_auth: &'a Option<Vec<String>>,
         }
         View {
             listen: &self.listen,
@@ -152,6 +169,7 @@ impl RootSettings {
             advanced: &self.advanced,
             health: &self.health,
             routing: &self.routing,
+            admin_auth: &self.admin_auth,
         }
     }
 }
@@ -236,6 +254,7 @@ impl RootSettings {
             advanced,
             health,
             routing,
+            admin_auth,
         } = self;
         listen.is_none()
             && tls.is_none()
@@ -250,6 +269,7 @@ impl RootSettings {
             && advanced.is_none()
             && health.is_none()
             && routing.is_none()
+            && admin_auth.is_none()
     }
 
     pub fn apply_to_deploy(&self, deploy: &mut DeployCfg) {
@@ -267,7 +287,13 @@ impl RootSettings {
             advanced,
             health,
             routing,
+            admin_auth,
         } = self;
+        // The stored chain replaces the file's. `PUT /admin-auth` stores one only over an `auth:`
+        // block; a file that has since dropped its block keeps the boot default chain.
+        if let (Some(chain), Some(auth)) = (admin_auth, deploy.auth.as_mut()) {
+            auth.admin_auth.clone_from(chain);
+        }
         if let Some(v) = listen {
             deploy.listen.clone_from(v);
             deploy.listen_explicit = true;
@@ -643,14 +669,14 @@ fn record_bag(deploy: &mut DeployCfg, settings: &busbar_contract::plugin_setting
 }
 
 pub fn apply_plugin_versions_to_deploy(deploy: &mut DeployCfg, doc: &OverlayDoc) {
-    for (name, pinned) in &doc.plugin_versions {
-        deploy
-            .plugins
-            .min_versions
-            .insert(name.clone(), pinned.clone());
+    apply_plugin_versions(&mut deploy.plugins, &doc.plugin_versions);
+}
 
-        deploy
-            .plugins
+/// Hold a `plugins:` block to the Store's version pins (the floors a rollback moved).
+pub fn apply_plugin_versions(plugins: &mut super::PluginsCfg, pins: &BTreeMap<String, String>) {
+    for (name, pinned) in pins {
+        plugins.min_versions.insert(name.clone(), pinned.clone());
+        plugins
             .first_party_floors
             .insert(name.clone(), pinned.clone());
     }
@@ -672,7 +698,7 @@ pub fn apply_named_maps_to_deploy(deploy: &mut DeployCfg, doc: &OverlayDoc) -> R
                         "the config overlay's `{}.{name}` definition cannot be read under this \
                          configuration's plugins: block: {e}. Restore the module that declares the \
                          word, or edit or remove the definition (a boot recovers with \
-                         --ignore-overlay)",
+                         --config-only)",
                         section.key()
                     ));
                 }
@@ -731,13 +757,13 @@ pub fn apply_pre_resolve_sections(deploy: &mut DeployCfg, doc: &OverlayDoc) -> R
                 phase: hook.phase.clone(),
                 kind: Some(hook.kind),
                 timeout_ms: Some(hook.timeout_ms),
-                on_error: Some(
-                    if super::hooks::on_error_terminal(&hook.on_error).is_some() {
-                        super::OnErrorCfg::Terminal(hook.on_error.clone())
+                on_error: hook.on_error.as_ref().map(|name| {
+                    if super::hooks::on_error_terminal(name).is_some() {
+                        super::OnErrorCfg::Terminal(name.clone())
                     } else {
-                        super::OnErrorCfg::Hook(hook.on_error.clone())
-                    },
-                ),
+                        super::OnErrorCfg::Hook(name.clone())
+                    }
+                }),
                 on_empty: hook.on_empty.clone(),
                 prompt: Some(hook.prompt),
                 signals: hook.signals.clone(),
@@ -745,6 +771,7 @@ pub fn apply_pre_resolve_sections(deploy: &mut DeployCfg, doc: &OverlayDoc) -> R
                 priority: Some(hook.priority),
                 insecure_transport: None,
                 child_dispatch: hook.child_dispatch.clone(),
+                expose_message: hook.expose_message,
             },
         );
     }
@@ -822,6 +849,19 @@ pub async fn persist_async(
             );
             doc.deleted
                 .retain(|name| !hooks.contains_key(name) && base_hook_names.contains(name));
+        })
+        .await
+}
+
+/// Store the admin chain `PUT /admin-auth` set in the overlay's root section, beside the root
+/// settings already stored there, so every later read of the configuration builds it.
+pub async fn persist_admin_auth_async(
+    store: Option<&OverlayStore>,
+    chain: &[String],
+) -> Result<(), String> {
+    backend(store)?
+        .update_async(|doc| {
+            doc.root.get_or_insert_with(Default::default).admin_auth = Some(chain.to_vec());
         })
         .await
 }

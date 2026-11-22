@@ -212,6 +212,21 @@ pub(crate) fn handed_on<'a>(
     })
 }
 
+/// The upgrade request's target a second transport is handed (H_PATH): its path, and its query when
+/// it carried one, less every parameter an admitted auth instance declares a carrier (the lent
+/// query a plane sees, `lent_query`): a credential is never handed on.
+pub(crate) fn handed_target<'a>(path: &'a str, query: Option<&str>) -> std::borrow::Cow<'a, str> {
+    let Some(query) = query else {
+        return std::borrow::Cow::Borrowed(path);
+    };
+    let query = busbar_kernel::plane_driver::port::lent_query(query);
+    let mut target = String::with_capacity(path.len() + 1 + query.len());
+    target.push_str(path);
+    target.push('?');
+    target.push_str(&query);
+    std::borrow::Cow::Owned(target)
+}
+
 impl UpgradePipe {
     /// The caller's side of an upgrade request's session, over the data path's sink `http`.
     ///
@@ -300,16 +315,11 @@ impl UpgradePipe {
         let full = |_| InputError::Capacity;
         head.put_text(tag::H_METHOD, request.method())
             .map_err(full)?;
-        if request.query_present() {
-            let mut target =
-                String::with_capacity(request.path().len() + 1 + request.query().len());
-            target.push_str(request.path());
-            target.push('?');
-            target.push_str(request.query());
-            head.put_text(tag::H_PATH, &target).map_err(full)?;
-        } else {
-            head.put_text(tag::H_PATH, request.path()).map_err(full)?;
-        }
+        let target = handed_target(
+            request.path(),
+            request.query_present().then(|| request.query()),
+        );
+        head.put_text(tag::H_PATH, &target).map_err(full)?;
         head.put_text(tag::H_AUTHORITY, request.authority())
             .map_err(full)?;
         for (name, value) in handed_on(request.headers(), &hand.withheld) {
@@ -425,6 +435,10 @@ impl ClientSink for UpgradePipe {
 
     fn messages(&self) -> Option<&dyn ClientMessages> {
         Some(self)
+    }
+
+    fn cut(&self) -> Option<tokio_util::sync::CancellationToken> {
+        self.http.cut()
     }
 }
 

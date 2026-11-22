@@ -134,6 +134,85 @@ fn a_decisions_section_with_no_owning_plane_is_refused_as_an_unknown_key() {
     );
 }
 
+/// The recognizer a read gets from admitted plane instances that each require sections
+/// (`D_REQUIRES_SECTION`, carried on the grammar).
+fn names_requiring(planes: &[(&str, &[&str])]) -> SectionNames {
+    use crate::config::grammar::{Item, ItemKind, Standing};
+    SectionNames::of(
+        &Grammar::new(Default::default(), Default::default(), Vec::new())
+            .with_items(
+                planes
+                    .iter()
+                    .map(|(name, _)| Item {
+                        kind: ItemKind::Section,
+                        name: (*name).to_owned(),
+                        module: "plane".to_owned(),
+                        image: "linked".to_owned(),
+                        standing: Standing::Counts,
+                    })
+                    .collect(),
+            )
+            .with_required_sections(planes.iter().map(|(name, required)| {
+                (
+                    (*name).to_owned(),
+                    required.iter().map(|s| (*s).to_owned()).collect(),
+                )
+            })),
+    )
+}
+
+#[test]
+fn a_section_a_described_plane_requires_is_refused_with_the_1_5_5_missing_field_text() {
+    const NO_CATALOG: &str = "listen: \"127.0.0.1:0\"\n";
+    let requiring = || names_requiring(&[("llm", &["providers"])]);
+    let read =
+        |text: &str| busbar_contract::yaml::with_deserializer(text, |d| read_named(d, requiring()));
+
+    let err = read(NO_CATALOG).expect_err("the llm plane requires `providers`");
+    assert_eq!(err.to_string(), "missing field `providers`");
+    let value: busbar_contract::yaml::Value = busbar_contract::yaml::from_str(NO_CATALOG).unwrap();
+    let err = read_named(busbar_contract::yaml::deserializer(value), requiring())
+        .expect_err("the in-memory path agrees");
+    assert_eq!(err.to_string(), "missing field `providers`");
+
+    read("listen: \"127.0.0.1:0\"\nproviders: {}\n")
+        .expect("a document carrying the required section reads");
+    busbar_contract::yaml::with_deserializer(NO_CATALOG, |d| {
+        read_named(d, names_requiring(&[("llm", &[])]))
+    })
+    .expect("a plane requiring nothing leaves `providers` omissible");
+}
+
+#[test]
+fn every_section_any_admitted_plane_requires_is_required() {
+    let names = names_requiring(&[("llm", &["providers", "extra"]), ("mcp", &["providers"])]);
+    let err = busbar_contract::yaml::with_deserializer("providers: {}\n", |d| {
+        read_named(d, names.clone())
+    })
+    .expect_err("`extra` is required too");
+    assert_eq!(err.to_string(), "missing field `extra`");
+}
+
+#[test]
+fn the_document_reader_refuses_a_document_omitting_a_required_section() {
+    use crate::config::grammar::{Item, ItemKind, Standing};
+    let grammar = Grammar::empty()
+        .with_items(vec![Item {
+            kind: ItemKind::Section,
+            name: "llm".to_owned(),
+            module: "plane".to_owned(),
+            image: "linked".to_owned(),
+            standing: Standing::Counts,
+        }])
+        .with_required_sections([("llm".to_owned(), vec!["providers".to_owned()])]);
+    let err = deploy_from_yaml_str("listen: \"127.0.0.1:0\"\n", &grammar)
+        .expect_err("the llm plane requires `providers`")
+        .to_string();
+    assert!(err.contains("missing field `providers`"), "{err}");
+    deploy_from_yaml_str("listen: \"127.0.0.1:0\"\nproviders: {}\n", &grammar)
+        .expect("a document carrying `providers` reads");
+}
+
 #[test]
 fn no_section_is_required_and_an_omitted_one_reads_empty() {
     let read = |text: &str| busbar_contract::yaml::with_deserializer(text, |d| read_with(d, &[]));
@@ -232,4 +311,51 @@ fn overlay_data_listener_is_an_explicit_requirement() {
     };
     settings.apply_to_deploy(&mut deploy);
     assert!(deploy.listen_explicit);
+}
+
+/// LICENCE-DESIGN §4 (G5): the one root section a crypto backend declares is read raw, unread by
+/// core, and only when the linked backend names it; with none named the key is any unknown key.
+#[test]
+fn the_backend_section_is_lifted_raw_only_when_the_backend_names_it() {
+    const SECTION: &str = "backend_owned";
+    let text = format!("{SECTION}: {{ file: /run/secrets/backend }}\nproviders: {{}}\n");
+    let deploy = busbar_contract::yaml::with_deserializer(&text, |d| {
+        read_named(d, names_of(&[]).with_backend_section(Some(SECTION)))
+    })
+    .expect("the section the backend names is admitted");
+    let written: busbar_contract::yaml::Value =
+        busbar_contract::yaml::from_str("file: /run/secrets/backend").unwrap();
+    assert_eq!(deploy.backend_section, Some(written), "the block lands raw");
+
+    let err = busbar_contract::yaml::with_deserializer(&text, |d| read_with(d, &[]))
+        .expect_err("a backend that names no section leaves the key unknown")
+        .to_string();
+    assert!(
+        err.contains(&format!("unknown field `{SECTION}`")),
+        "refused as any unknown key; got: {err}"
+    );
+}
+
+/// Every resolve (boot before bind, `--validate`, each reload candidate) hands the block to the
+/// linked backend's `accept_section`, and its refusal refuses the configuration. The software
+/// backend owns no section, so it accepts its absence and refuses any block it is handed.
+#[test]
+fn resolve_hands_the_backend_section_to_the_linked_backend() {
+    let mut deploy = crate::config::tests::base_deploy();
+    let absent = resolve(&deploy, &HashMap::new()).err().unwrap_or_default();
+    assert!(
+        !absent
+            .iter()
+            .any(|e| e.contains(busbar_contract::crypto::BACKEND)),
+        "no block: the backend accepts; got: {absent:?}"
+    );
+
+    deploy.backend_section = Some(busbar_contract::yaml::from_str("file: /x").unwrap());
+    let refused = resolve(&deploy, &HashMap::new()).err().unwrap_or_default();
+    assert!(
+        refused
+            .iter()
+            .any(|e| e.contains("the software backend owns no config section")),
+        "the backend's own refusal refuses the configuration; got: {refused:?}"
+    );
 }

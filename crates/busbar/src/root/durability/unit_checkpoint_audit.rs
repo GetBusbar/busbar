@@ -45,6 +45,10 @@ pub(crate) struct SelectedAuditIdentity {
     pub boot_nonce: [u8; 16],
     pub user: Option<String>,
     pub labels: Vec<(String, String)>,
+    /// The issuer and client of the core-issued credential the unit was admitted on (OAUTH-CORE
+    /// S14); absent from every checkpoint of a unit another credential admitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minted_via: Option<(String, String)>,
 }
 
 fn error(message: impl ToString) -> RecordStoreError {
@@ -260,6 +264,16 @@ pub(super) async fn recover(
         .as_ref()
         .filter(|_| billing.is_some())
         .map_or([0; 16], |identity| identity.boot_nonce);
+    // OAUTH-CORE S14: the client core's issuer minted the unit's credential for, as captured.
+    let minted_via = facts
+        .selected_identity
+        .as_ref()
+        .filter(|_| billing.is_some())
+        .and_then(|identity| identity.minted_via.as_ref())
+        .map(|(issuer, client)| busbar_kernel_audit::MintedVia {
+            issuer: issuer.clone(),
+            client: client.clone(),
+        });
     let parent = facts.parent.map(UnitKey::new);
     let origin = match facts.origin.as_str() {
         "client" => OriginKind::Client,
@@ -312,7 +326,7 @@ pub(super) async fn recover(
             unit_key: UnitKey::new(snapshot.unit),
             incarnation: facts.incarnation,
             op_class: OpClassId::new(facts.op_class),
-            destination: facts.destination,
+            destination: facts.destination.map(std::borrow::Cow::Owned),
             parent,
             pre_hook_head: None,
             post_hook_head: None,
@@ -347,6 +361,7 @@ pub(super) async fn recover(
             billing,
             boot_nonce,
             records,
+            minted_via,
             attribution: busbar_kernel_audit::attribution(
                 &snapshot.group,
                 "",

@@ -90,7 +90,7 @@ pub struct App {
     /// Operator opt-in (env `BUSBAR_INCREMENTAL_SCAN`) for the gate's incremental-scan tenant. `false`
     /// (the default) ⇒ every gate screens the full projection every turn, byte-identical to 1.5.4; the
     /// firing sites pass `incremental: None`. Env-driven, not config, so activating it does not touch
-    /// the frozen `config-schema.snapshot.json` / config-stability gate.
+    /// the `config-schema.snapshot.json` baseline.
     pub incremental_scan: bool,
     /// THE PER-PLANE FAILOVER POOL MAPS, keyed by the plane's stable
     /// decl key (the opaque registry key) — a registry-keyed map in place of the former plane-named
@@ -177,6 +177,9 @@ pub struct App {
     /// (a line session's credential, the token exchange's). `None`: no data chain is configured,
     /// so nobody is admitted there.
     pub native_data: Option<Arc<crate::auth::native_chain::NativeChain>>,
+    /// The opened native auth instances' verdict-cache partitions, by identity-provider name: what
+    /// `POST /auth/cache/flush` drops. `None`: no native auth instance was opened.
+    pub native_verdicts: Option<Arc<crate::auth::verdicts::NativeVerdicts>>,
     /// The RESOLVED hosted-login methods (`auth.methods:`, 1.5.2) — each opened as a login
     /// capable `kind: auth` plugin over ABI v2, keyed by the config method/module name (insertion
     /// order = login-page button order). Carries the CORE-only confidential-client secret and the
@@ -246,6 +249,9 @@ pub struct App {
     /// Original CLI/environment catalog override, distinct from the resolved catalog filename.
     /// Without an explicit override, reload must honor the effective providers_file setting.
     pub providers_override: Option<std::path::PathBuf>,
+    /// Retired launch variables the root reports as process inputs in the admin config tree. The
+    /// root fills it from its retired-variable table; lower crates spell no name.
+    pub retired_launch_env: Vec<&'static str>,
     /// The typed Store-backed runtime config anchor. The historical field name is retained for
     /// callers; it never contains a path. `None` is locked management. The base-config Store
     /// remains the anchor across applies, including changes to the effective governance Store.
@@ -290,6 +296,11 @@ pub struct App {
     pending_selected_policy: Option<
         Arc<std::sync::Mutex<Option<crate::governance::selected_policy::PendingSelectedPolicy>>>,
     >,
+    /// THIS CANDIDATE'S TRUST ADMISSIONS (TRUST-RELOAD-STAGE): read and judged while it was prepared, put in the
+    /// one trust book every generation shares only at its publication ([`AppHandle`]'s swap, after its last
+    /// refusal), so a candidate refused at any step leaves the book as it was. Committed once; a copy of a
+    /// published App holds an emptied set.
+    staged_trust: Option<Arc<crate::trust::plane_book::StagedTrust>>,
     /// The directory the signed plugin tarballs live in (`plugins.dir`, default `plugins`). Carried
     /// on the snapshot so the Admin API plugin catalog (`GET /api/v1/admin/plugins?type=store`) and
     /// the install/remove/reload endpoints operate on the SAME directory the boot store-load
@@ -618,6 +629,19 @@ impl App {
             .map(|held| held.epoch())
     }
 
+    /// Hold this unpublished candidate's trust admissions until its publication (TRUST-RELOAD-STAGE): the
+    /// swap that publishes it commits them after its last refusal, and a refused candidate drops them.
+    pub fn stage_trust(
+        &mut self,
+        staged: Arc<crate::trust::plane_book::StagedTrust>,
+    ) -> Result<(), String> {
+        if self.prepared_generation().is_none() || self.staged_trust.is_some() {
+            return Err("staged trust does not belong to this reserved candidate".into());
+        }
+        self.staged_trust = Some(staged);
+        Ok(())
+    }
+
     pub(crate) fn assemble(
         parts: AppParts,
         tslots: Arc<crate::telemetry::AppSlots>,
@@ -708,6 +732,7 @@ impl App {
             operator_file_defs: Arc::default(),
             grammar: crate::config::GrammarField::default(),
             providers_override: providers_path.clone(),
+            retired_launch_env: Vec::new(),
             config_pending_restart: Vec::new(),
             plaintext_listeners: Vec::new(),
             boot_restart_root: None,
@@ -736,6 +761,7 @@ impl App {
             admin_modules,
             native_admin: None,
             native_data: None,
+            native_verdicts: None,
             login_methods,
             public_url,
             issuer,
@@ -760,6 +786,7 @@ impl App {
             selected_policy: None,
             selected_predecessor: None,
             pending_selected_policy: None,
+            staged_trust: None,
             plugins_dir,
             plugins_cfg,
             plugin_admission,
@@ -784,8 +811,17 @@ impl App {
         )
     }
 
+    /// `POST /auth/cache/flush`: drop the verified identities cached for `module`'s instance (every
+    /// instance when `None`) and answer how many. The native instances' verdict cache is flushed
+    /// first and always, so a revocation is never held back by a door-era module that fails to
+    /// refresh.
     pub fn flush_verified_credentials(&self, module: Option<&str>) -> Result<u64, String> {
+        let native = self
+            .native_verdicts
+            .as_ref()
+            .map_or(0, |verdicts| verdicts.flush(module));
         crate::auth::instances::flush_distinct(&self.admin_modules, &self.auth, module)
+            .map(|door| door.saturating_add(native))
     }
 }
 
@@ -962,6 +998,9 @@ pub struct AppHandle {
     /// `/readyz` reads them here, whichever generation's router answers it. Set once by the root
     /// before serving.
     probes: std::sync::OnceLock<Arc<crate::endpoints::ProbeState>>,
+    /// Unix ms this handle was made: since when its readiness inputs are unbound, until the root
+    /// binds them.
+    created_ms: u64,
 }
 
 pub type ApplyFuture = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'static>>;
@@ -986,6 +1025,7 @@ impl AppHandle {
             door_refuser: std::sync::OnceLock::new(),
             trust: None,
             probes: std::sync::OnceLock::new(),
+            created_ms: crate::store::now_ms(),
         }
     }
 
@@ -1003,6 +1043,20 @@ impl AppHandle {
     #[must_use]
     pub fn probes(&self) -> Option<&Arc<crate::endpoints::ProbeState>> {
         self.probes.get()
+    }
+
+    /// Every reason this process is not ready now, judged on `app` (the generation the caller
+    /// loaded from this handle) from the inputs `/readyz` reads; empty exactly when `/readyz`
+    /// answers 200 on that generation.
+    #[must_use]
+    pub fn readiness(&self, app: &App) -> Vec<crate::endpoints::NotReady> {
+        match self.probes() {
+            Some(probes) => probes.readiness(app),
+            None => vec![crate::endpoints::NotReady {
+                diagnostic: &crate::diagnostics::READINESS_UNBOUND,
+                since_ms: self.created_ms,
+            }],
+        }
     }
 
     /// This handle with the serving kernel's read-only trust handle (r3 §2.2).
@@ -1279,6 +1333,11 @@ impl AppHandle {
             .filter(|held| held.pending())
         {
             held.publish();
+        }
+        // Past every refusal: the candidate's trust admissions enter the shared book as it is published, and
+        // never for a candidate refused above (TRUST-RELOAD-STAGE).
+        if let Some(staged) = &next.staged_trust {
+            staged.commit();
         }
         self.current.store(next.clone());
         *published = true;

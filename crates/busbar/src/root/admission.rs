@@ -109,7 +109,6 @@ impl PluginAdmission for RootAdmission {
         &self,
         tarball: &[u8],
         _config_path: &std::path::Path,
-        _provider_urls: &[String],
     ) -> Result<bool, Refusal> {
         // The bootstrap selection read a dropped-in transport or plane door's Statement. Every
         // plugin is a MIN-3 image now: no dropped-in door is selected for the bootstrap, and the
@@ -478,14 +477,16 @@ fn loads_on_inspect(judged: &Judged) -> bool {
 #[cfg(test)]
 mod rollback_tests {
     use super::*;
-    use crate::root::loader::sign::{sign, SigningKey, FIRST_PARTY_PUBLISHER};
+    use busbar_plugin_loader::sign::{
+        seal_test_artifact_at_keys_version, SigningKey, FIRST_PARTY_PUBLISHER,
+    };
 
     #[test]
     fn first_party_rollback_relaxes_its_prior_pin_and_preserves_other_floors_and_trust() {
         let key = SigningKey::from_bytes(&[0x31; 32]);
         let lib = b"signed rollback fixture, never loaded";
         let make = |name: &str| {
-            sign(
+            seal_test_artifact_at_keys_version(
                 &key,
                 Manifest {
                     name: name.into(),
@@ -497,6 +498,7 @@ mod rollback_tests {
                     ..Default::default()
                 },
                 lib,
+                17,
             )
         };
         let target = make("busbar-hook-rollback-fixture");

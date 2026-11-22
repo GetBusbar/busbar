@@ -92,7 +92,7 @@ async fn test_admin_v1_openapi_paths_all_resolve() {
     let operator_token = directory.join("operator-token");
     std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the test signing input");
     std::fs::write(&operator_token, "admintok").expect("write the test operator input");
-    let operator = busbar_kernel::config::operator_provider();
+    let operator = crate::root::test_plugins::bind_operator();
     let mut document = serde_json::json!({
         "providers": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
@@ -103,12 +103,24 @@ async fn test_admin_v1_openapi_paths_all_resolve() {
     document["identity-providers"][operator] = serde_json::json!({
         "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) },
     });
-    // Each actual plane supplies its own valid configuration through its kind test fixture. The
-    // linked plane doors that supplied them are gone and no native plane fixture exists yet: a
-    // nonfallback plane declaration with no fixture fails the census below.
-    // The census owns coverage, but has no knowledge of any plane's configuration grammar.
-    let mut fixtures: std::collections::BTreeMap<&'static str, serde_json::Value> =
-        std::collections::BTreeMap::new();
+    // The plane sections are the ones the real binary admits in dist/default's inbound table
+    // test: one shared fixture, read and not edited. A nonfallback plane declaration with no
+    // section there fails the census below.
+    let planes: serde_json::Map<String, serde_json::Value> = busbar_contract::yaml::from_str(
+        &include_str!("../../../../../dist/default/tests/fixtures/law7_plane_sections.yaml")
+            .replace("{data_port}", "0")
+            .replace("{admin_port}", "0"),
+    )
+    .expect("the shared plane sections fixture parses");
+    let mut fixtures: std::collections::BTreeMap<&'static str, serde_json::Value> = planes
+        .into_iter()
+        .filter_map(|(section, value)| {
+            busbar_kernel::plane_driver::registry::plane_decls()
+                .iter()
+                .find(|declaration| declaration.config_section == section)
+                .map(|declaration| (declaration.config_section, value))
+        })
+        .collect();
     let declarations = busbar_kernel::plane_driver::registry::plane_decls();
     let expected: std::collections::BTreeSet<_> = declarations
         .iter()
@@ -281,7 +293,7 @@ async fn test_admin_v1_openapi_paths_all_resolve() {
     assert_eq!(doc["openapi"], "3.1.0");
     assert_eq!(doc["info"]["title"], "Busbar Admin API");
     let codes = doc["components"]["schemas"]["Error"]["properties"]["error"]["properties"]["code"]
-        ["enum"]
+        ["x-busbar-known-values"]
         .as_array()
         .unwrap();
     assert!(codes.iter().any(|c| c == "not_found"));

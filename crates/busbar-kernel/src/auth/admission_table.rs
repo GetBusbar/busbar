@@ -20,8 +20,9 @@ use super::route_record::{Money, RouteClass, RouteRecord, Who};
 /// The admission a record names (design C4). `Internal` routes are never on a listener.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Admission {
-    /// A principal's request whose name core's walk judges under the record's walk kind; scope,
-    /// limits and money run inside the serve, at the plane's FORWARD.
+    /// A principal's request whose name core's walk judges under the record's walk kind: the key's
+    /// grant of that kind before the plane is called; the name's scope, limits and money inside
+    /// the serve, at the plane's FORWARD.
     Walk,
     /// A principal's request whose resources the plane selects and core judges before serving.
     Selected,
@@ -148,29 +149,53 @@ pub struct Plan {
     pub policy: bool,
     pub body: BodyAt,
     pub scope: JudgedAt,
-    /// Limits and money go together, and only where money moves.
+    /// Step 6, limits (group frozen, concurrency, windows): every unit, wherever money moves.
+    pub limits: JudgedAt,
+    /// Step 7's money (price known, budget held): only a unit whose route charges a money unit
+    /// (DESIGN-REFINE MONEY-DECLARED-UNITS). A counted unit still opens its unit at step 7, so its
+    /// record must be writable, and is refused for nothing else there.
     pub money: JudgedAt,
     pub upgrade: bool,
     pub serves: Authority,
 }
 
-/// The sequence of an admission on a route whose record says `money`. `None`: no client reaches it.
+/// The sequence of an admission on a route whose record says `money` and, where money moves,
+/// charges every class it declares. `None`: no client reaches it.
 pub fn plan(admission: Admission, money: Money) -> Option<Plan> {
-    let billed = |at: JudgedAt| match money {
+    plan_charged(admission, money, true)
+}
+
+/// The sequence of the admission `record` names, read from the record alone: its money and whether
+/// it charges a money unit ([`RouteRecord::charges_money`]).
+pub fn plan_of(record: &RouteRecord) -> Option<Plan> {
+    plan_charged(admission_of(record), record.money, record.charges_money())
+}
+
+/// The sequence of an admission on a route whose record says `money`; `charged`: where money moves,
+/// the route charges at least one money unit. A unit that charges none (a counted unit) runs every
+/// step a billed one does but money: its limits are judged where a billed unit's are.
+pub fn plan_charged(admission: Admission, money: Money, charged: bool) -> Option<Plan> {
+    let limited = |at: JudgedAt| match money {
         Money::Unit => at,
         Money::None => JudgedAt::Nowhere,
+    };
+    let billed = |at: JudgedAt| match (money, charged) {
+        (Money::Unit, true) => at,
+        _ => JudgedAt::Nowhere,
     };
     let served = |unit: Authority| match money {
         Money::Unit => unit,
         Money::None => Authority::Unbilled,
     };
     Some(match admission {
-        // 0 1 2 3 4 . 7(open) 8[5 6 7] 9 10
+        // 0 1 2 3 4 5(kind) 7(open) 8[5(item) 6 7] 9 10: the grant's kind before the plane is
+        // called, the item it names at FORWARD.
         Admission::Walk => Plan {
             verify: VerifyBy::Chain,
             policy: true,
             body: BodyAt::AfterVerify,
-            scope: JudgedAt::InWalk,
+            scope: JudgedAt::BeforeServe,
+            limits: limited(JudgedAt::InWalk),
             money: billed(JudgedAt::InWalk),
             upgrade: false,
             serves: served(Authority::Walk),
@@ -181,6 +206,7 @@ pub fn plan(admission: Admission, money: Money) -> Option<Plan> {
             policy: true,
             body: BodyAt::AfterVerify,
             scope: JudgedAt::BeforeServe,
+            limits: limited(JudgedAt::BeforeServe),
             money: billed(JudgedAt::BeforeServe),
             upgrade: false,
             serves: served(Authority::Billed),
@@ -191,6 +217,7 @@ pub fn plan(admission: Admission, money: Money) -> Option<Plan> {
             policy: true,
             body: BodyAt::AfterVerify,
             scope: JudgedAt::Nowhere,
+            limits: limited(JudgedAt::BeforeServe),
             money: billed(JudgedAt::BeforeServe),
             upgrade: false,
             serves: served(Authority::Billed),
@@ -201,6 +228,7 @@ pub fn plan(admission: Admission, money: Money) -> Option<Plan> {
             policy: true,
             body: BodyAt::AfterVerify,
             scope: JudgedAt::BeforeServe,
+            limits: JudgedAt::Nowhere,
             money: JudgedAt::Nowhere,
             upgrade: false,
             serves: Authority::Catalog,
@@ -211,6 +239,7 @@ pub fn plan(admission: Admission, money: Money) -> Option<Plan> {
             policy: false,
             body: BodyAt::AfterVerify,
             scope: JudgedAt::Nowhere,
+            limits: JudgedAt::Nowhere,
             money: JudgedAt::Nowhere,
             upgrade: false,
             serves: Authority::Public,
@@ -221,6 +250,7 @@ pub fn plan(admission: Admission, money: Money) -> Option<Plan> {
             policy: true,
             body: BodyAt::AfterVerify,
             scope: JudgedAt::Nowhere,
+            limits: JudgedAt::Nowhere,
             money: JudgedAt::Nowhere,
             upgrade: false,
             serves: Authority::Unbilled,
@@ -231,6 +261,7 @@ pub fn plan(admission: Admission, money: Money) -> Option<Plan> {
             policy: true,
             body: BodyAt::AfterVerify,
             scope: JudgedAt::Nowhere,
+            limits: limited(JudgedAt::BeforeServe),
             money: billed(JudgedAt::BeforeServe),
             upgrade: false,
             serves: served(Authority::Billed),
@@ -241,6 +272,7 @@ pub fn plan(admission: Admission, money: Money) -> Option<Plan> {
             policy: false,
             body: BodyAt::BoundedBeforeVerify,
             scope: JudgedAt::Nowhere,
+            limits: JudgedAt::Nowhere,
             money: JudgedAt::Nowhere,
             upgrade: false,
             serves: Authority::Unbilled,
@@ -251,6 +283,7 @@ pub fn plan(admission: Admission, money: Money) -> Option<Plan> {
             policy: true,
             body: BodyAt::Never,
             scope: JudgedAt::BeforeServe,
+            limits: limited(JudgedAt::BeforeServe),
             money: billed(JudgedAt::BeforeServe),
             upgrade: true,
             serves: Authority::Upgrade,
@@ -261,6 +294,7 @@ pub fn plan(admission: Admission, money: Money) -> Option<Plan> {
             policy: false,
             body: BodyAt::AfterVerify,
             scope: JudgedAt::Nowhere,
+            limits: JudgedAt::Nowhere,
             money: JudgedAt::Nowhere,
             upgrade: false,
             serves: Authority::Operator,
@@ -486,16 +520,16 @@ pub struct Row {
 /// for its 503 (`native_data.rs` `refuse`).
 const UNAVAILABLE: u32 = R_POLICY;
 
-pub const TEXT_FULL: &str = "The gateway is at capacity. Please retry shortly.";
+const TEXT_FULL: &str = "The gateway is at capacity. Please retry shortly.";
 pub const TEXT_UNVERIFIED: &str = "authentication required";
-pub const TEXT_UNAVAILABLE: &str = "service temporarily unavailable";
+const TEXT_UNAVAILABLE: &str = "service temporarily unavailable";
 pub const TEXT_NO_ROUTE: &str = "the requested resource was not found";
 pub const TEXT_WRONG_METHOD: &str = "method not allowed for this resource";
 pub const TEXT_TOO_LARGE: &str = "request too large";
-pub const TEXT_TRAILERS: &str = "request trailers are not accepted";
-pub const TEXT_DENIED: &str = "Your API key does not have permission to access this resource.";
-pub const TEXT_DISABLED: &str = "This API key is disabled.";
-pub const TEXT_REPLAYED: &str = "this request was already received";
+const TEXT_TRAILERS: &str = "request trailers are not accepted";
+const TEXT_DENIED: &str = "Your API key does not have permission to access this resource.";
+const TEXT_DISABLED: &str = "This API key is disabled.";
+const TEXT_REPLAYED: &str = "this request was already received";
 pub const TEXT_NOT_AN_UPGRADE: &str = "this route accepts only an upgrade request";
 pub const TEXT_NO_UPGRADE_TRANSPORT: &str = "no transport on this listener can carry an upgrade";
 
@@ -594,11 +628,13 @@ impl Refusal {
                 text: Some(TEXT_TRAILERS),
                 ..base
             },
+            // RFC 6750 §3.1, owner rule 42: the Bearer challenge names `insufficient_scope`.
             Self::ScopeDenied => Row {
                 row: "10",
                 status: 403,
                 code: R_DENIED,
                 by: plane,
+                challenge: true,
                 text: Some(TEXT_DENIED),
                 ..base
             },
@@ -774,8 +810,7 @@ pub fn decide(target: Target<'_>, facts: &Facts) -> Decision {
             };
         }
     };
-    let admission = admission_of(record);
-    let Some(plan) = plan(admission, record.money) else {
+    let Some(plan) = plan_of(record) else {
         // No client reaches an internal route: it is answered as an unknown path is.
         return decide(Target::NoRoute, facts);
     };
@@ -825,6 +860,17 @@ pub fn decide(target: Target<'_>, facts: &Facts) -> Decision {
     }
     // From here the caller is verified wherever the record asked for it.
     let known = verified;
+    // Approve before the request's shape (ONE-PATH step 3, DESIGN-REFINE GS-1, ARCH-DECISIONS 7):
+    // wherever core judges the grant before the plane is called, a grant judged denied is the
+    // answer before the upgrade request or the body is judged. An upgrade has no body to wait
+    // for, so its grant is asked before its upgrade request.
+    if plan.scope == JudgedAt::BeforeServe {
+        match facts.scope {
+            Some(ScopeJudged::Denied) => return refuse(Refusal::ScopeDenied, known),
+            None if plan.upgrade => return Decision::Run(Step::Scope),
+            None | Some(ScopeJudged::Permitted) => {}
+        }
+    }
     // The upgrade request is judged before anything is counted against the key.
     if plan.upgrade {
         match facts.upgrade {
@@ -840,32 +886,34 @@ pub fn decide(target: Target<'_>, facts: &Facts) -> Decision {
             return decision;
         }
     }
-    // Step 5, where core judges before the plane is called.
-    if plan.scope == JudgedAt::BeforeServe {
-        match facts.scope {
-            None => return Decision::Run(Step::Scope),
-            Some(ScopeJudged::Permitted) => {}
-            Some(ScopeJudged::Denied) => return refuse(Refusal::ScopeDenied, known),
-        }
+    // Step 5, where core judges before the plane is called (a denial was answered above).
+    if plan.scope == JudgedAt::BeforeServe && facts.scope.is_none() {
+        return Decision::Run(Step::Scope);
     }
     // Steps 6 and 7, where they run before the serve. On a walk the unit is opened here (the
     // money record must be writable before the plane is called) and the rest is judged at FORWARD
-    // by [`decide_forward`].
-    match plan.money {
+    // by [`decide_forward`]. A counted unit (limits, no money) opens its unit as a billed one does
+    // and is refused there only when its record cannot be written.
+    match plan.limits {
         JudgedAt::Nowhere => {}
         JudgedAt::BeforeServe => {
             if let Some(decision) = limits_step(facts, known) {
                 return decision;
             }
-            if let Some(decision) = unit_step(facts, known) {
+            let unit = if plan.money == JudgedAt::BeforeServe {
+                unit_step(facts, known)
+            } else {
+                counted_unit_step(facts, known)
+            };
+            if let Some(decision) = unit {
                 return decision;
             }
         }
-        JudgedAt::InWalk => match facts.unit {
-            None => return Decision::Run(Step::Unit),
-            Some(Unit::Unwritable) => return refuse(Refusal::MoneyUnavailable, known),
-            Some(Unit::Admitted | Unit::Unpriced | Unit::BudgetSpent { .. }) => {}
-        },
+        JudgedAt::InWalk => {
+            if let Some(decision) = counted_unit_step(facts, known) {
+                return decision;
+            }
+        }
     }
     Decision::Serve(plan.serves)
 }
@@ -895,6 +943,17 @@ fn unit_step(facts: &Facts, verified: bool) -> Option<Decision> {
     })
 }
 
+/// Step 7 where no money is judged there: the unit is opened and its record must be writable (its
+/// audit and its counts land in it); the price and the budget are not this step's to refuse (a walk
+/// judges them at FORWARD, a counted unit never).
+fn counted_unit_step(facts: &Facts, verified: bool) -> Option<Decision> {
+    Some(match facts.unit {
+        None => Decision::Run(Step::Unit),
+        Some(Unit::Unwritable) => refuse(Refusal::MoneyUnavailable, verified),
+        Some(Unit::Admitted | Unit::Unpriced | Unit::BudgetSpent { .. }) => return None,
+    })
+}
+
 /// What the walk knows at the plane's FORWARD on an [`Authority::Walk`] request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ForwardFacts {
@@ -907,15 +966,17 @@ pub struct ForwardFacts {
 
 /// Steps 5 to 7 inside the serve, in order, before the first byte goes upstream: scope, then the
 /// price, then limits and money in one step. `Ok`: forward. A name that is not configured is the
-/// plane's own 404 (row 11) and is found between scope and price by the walk itself.
-pub fn decide_forward(money: Money, facts: &ForwardFacts) -> Result<(), Refusal> {
+/// plane's own 404 (row 11) and is found between scope and price by the walk itself. `charged`: the
+/// route charges at least one money unit ([`RouteRecord::charges_money`]); a counted unit is judged
+/// by scope and limits and its record's writability, never by a price or a budget.
+pub fn decide_forward(money: Money, charged: bool, facts: &ForwardFacts) -> Result<(), Refusal> {
     if facts.scope == ScopeJudged::Denied {
         return Err(Refusal::ScopeDenied);
     }
     if money == Money::None {
         return Ok(());
     }
-    if !facts.priced {
+    if charged && !facts.priced {
         return Err(Refusal::Unpriced);
     }
     match facts.limits {
@@ -928,6 +989,7 @@ pub fn decide_forward(money: Money, facts: &ForwardFacts) -> Result<(), Refusal>
     match facts.unit {
         Unit::Admitted => Ok(()),
         Unit::Unwritable => Err(Refusal::MoneyUnavailable),
+        Unit::Unpriced | Unit::BudgetSpent { .. } if !charged => Ok(()),
         Unit::Unpriced => Err(Refusal::Unpriced),
         Unit::BudgetSpent { retry_after_s } => Err(Refusal::BudgetSpent { retry_after_s }),
     }
@@ -984,7 +1046,7 @@ impl NotMounted {
 /// as an unknown path is, logged once at boot and on every apply, and listed by the admin API.
 pub fn mounted(record: &RouteRecord, offered: Offered) -> Result<Admission, NotMounted> {
     let admission = admission_of(record);
-    let Some(plan) = plan(admission, record.money) else {
+    let Some(plan) = plan_of(record) else {
         return Err(NotMounted::Internal);
     };
     match plan.verify {

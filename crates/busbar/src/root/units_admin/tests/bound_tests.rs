@@ -31,6 +31,7 @@ fn plane(key: &'static str, record_kinds: &'static [&'static str]) -> PlaneDecla
         required_config_sections: &[],
         trust_keys: &[],
         served_op_classes: &[],
+        record_attributes: &[],
         caller_credential_refusal: None,
     }
 }
@@ -434,10 +435,15 @@ async fn trust_digest_guard_rejects_stale_and_malformed_reviews_at_the_admin_bou
         }
         assert_eq!(kernel.trust_rows(), before);
     }
-    let listed: json::Value =
-        json::parse_value(&trust_list_effect(Some(&kernel)).unwrap().body).unwrap();
-    assert_eq!(listed["keys"][0]["approved"], "reviewed");
-    assert_eq!(listed["keys"][0]["seen"], "changed");
+    let listed: json::Value = json::parse_value(
+        &trust_list_effect(Some(&kernel), TRUST_TARGET)
+            .await
+            .unwrap()
+            .body,
+    )
+    .unwrap();
+    assert_eq!(listed["items"][0]["approved"], "reviewed");
+    assert_eq!(listed["items"][0]["seen"], "changed");
     let revoked = decide(
         Ruling::Revoke,
         json::json!({"key":"inst/cp","expected_digest":"changed"}),
@@ -526,10 +532,105 @@ async fn trust_verbs_refuse_unavailable_without_native_custody() {
     );
 }
 
+/// The `GET /trust` target, as the admin request carries it (query appended per read).
+const TRUST_TARGET: &str = "/api/v1/admin/trust";
+
+/// ADMIN-CURSOR-BOUND: `GET /trust` pages like every admin list: `{items, next_cursor}` in
+/// instance, counterparty, item order (each counterparty directly before its own items, even
+/// beside a counterparty whose name extends it), a cursor bound to this list, one `limit` rule.
+#[tokio::test]
+async fn get_trust_pages_with_a_bound_cursor_and_a_strict_limit() {
+    use busbar_contract::json::JsonContainerTrait as _;
+    use busbar_kernel::host_services::InstanceFacts;
+    use busbar_kernel::trust::reverify::Policy;
+    use busbar_kernel::trust::section::TrustEntry;
+    let entry = || TrustEntry {
+        pin: None,
+        policy: Policy {
+            ttl_ms: 0,
+            recovery_backoff_ms: 0,
+        },
+        approved: std::collections::BTreeMap::from([("tool".to_string(), "d1".to_string())]),
+    };
+    let kernel = Arc::new(bound_kernel().await);
+    kernel
+        .admit(
+            &"inst".into(),
+            InstanceFacts {
+                trust: vec![("cp".into(), entry()), ("cp-2".into(), entry())],
+                ..InstanceFacts::default()
+            },
+        )
+        .await
+        .unwrap();
+    let read = async |query: &str| {
+        super::trust_list_effect(Some(&kernel), &format!("{TRUST_TARGET}{query}"))
+            .await
+            .unwrap()
+    };
+    let keys = |page: &json::Value| -> Vec<String> {
+        page["items"]
+            .as_array()
+            .expect("a page of items")
+            .iter()
+            .map(|row| row["key"].as_str().unwrap_or_default().to_string())
+            .collect()
+    };
+    let want = ["inst/cp", "inst/cp/tool", "inst/cp-2", "inst/cp-2/tool"];
+
+    let whole = read("").await;
+    assert_eq!(whole.status, 200);
+    let whole = json::parse_value(&whole.body).unwrap();
+    assert_eq!(
+        keys(&whole),
+        want,
+        "one default page holds every key, in order"
+    );
+    assert!(whole["next_cursor"].is_null(), "{whole}");
+
+    let mut walked = Vec::new();
+    let mut query = "?limit=1".to_string();
+    loop {
+        let answer = read(&query).await;
+        assert_eq!(
+            answer.status,
+            200,
+            "{}",
+            String::from_utf8_lossy(&answer.body)
+        );
+        let page = json::parse_value(&answer.body).unwrap();
+        assert_eq!(keys(&page).len(), 1, "limit bounds the page: {page}");
+        walked.extend(keys(&page));
+        match page["next_cursor"].as_str() {
+            Some(cursor) => {
+                assert!(cursor.starts_with("k1.trust."), "a keyset cursor: {cursor}");
+                query = format!("?limit=1&cursor={cursor}");
+            }
+            None => break,
+        }
+        assert!(walked.len() <= want.len(), "the walk ends: {walked:?}");
+    }
+    assert_eq!(walked, want, "pages cover every key once, in order");
+
+    for (query, reason) in [
+        ("?limit=abc", "invalid_query_value"),
+        ("?limit=-1", "invalid_query_value"),
+        ("?limit=", "invalid_query_value"),
+        ("?cursor=%21%21", "malformed_cursor"),
+        // A `/groups` cursor (key `a`): well formed, issued for another list.
+        ("?cursor=k1.groups..61", "cursor_mismatch"),
+    ] {
+        let answer = read(query).await;
+        assert_eq!(answer.status, 400, "{query}");
+        assert_eq!(error_of(&answer)["code"], "invalid_request", "{query}");
+        assert_eq!(error_of(&answer)["reason"], reason, "{query}");
+    }
+}
+
 /// R2: `GET /trust` without custody is 503, never an empty success.
-#[test]
-fn get_trust_without_custody_is_unavailable() {
-    let answer = super::trust_list_effect(None).unwrap();
+#[tokio::test]
+async fn get_trust_without_custody_is_unavailable() {
+    let answer = super::trust_list_effect(None, TRUST_TARGET).await.unwrap();
     assert_eq!(answer.status, 503);
     assert_eq!(error_of(&answer)["reason"], "service_unavailable");
 }
@@ -870,7 +971,9 @@ async fn no_pin_material_anywhere() {
         &audited,
     )
     .await;
-    let listed = super::trust_list_effect(Some(&kernel)).expect("listed");
+    let listed = super::trust_list_effect(Some(&kernel), TRUST_TARGET)
+        .await
+        .expect("listed");
     let kept = busbar_kernel::trust::TrustReadout::over(Arc::clone(&kernel))
         .kept_rulings()
         .await
@@ -1093,4 +1196,87 @@ async fn unknown_trust_write_without_proof_stays_503() {
     assert_eq!(error_of(&replayed)["reason"], "service_unavailable");
     assert_eq!(approved_at(&restarted), None);
     assert_eq!(ran.load(Ordering::SeqCst), 1, "nothing is decided again");
+}
+
+/// Issue #469 F1 (DES-345 §1): an Idempotency-Key's held answer expires on the store's clock, the
+/// one every node shares, never on the clock of the node a request lands on. A node whose clock runs
+/// past the replay window (`IDEMPOTENCY_TTL_SECS`) against the store still replays the held answer;
+/// were it to judge on its own clock it would run the unit adjust again: a second ledger effect.
+#[tokio::test]
+async fn a_node_clock_ahead_replays_a_held_answer_and_never_adjusts_again() {
+    use crate::root::units_admin::{AdminRequest, TestAdminRequest};
+    use busbar_core_admin::idempotency::{durable, IDEMPOTENCY_TTL_SECS};
+    use busbar_core_admin::KernelVerb;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    const STORE_S: u64 = 1_000_000_000;
+    let backend = Arc::new(busbar_kernel::persistence::test_backend::Backend::default());
+    backend.now.store(STORE_S, Ordering::SeqCst);
+    let core =
+        Arc::new(busbar_kernel::persistence::test_backend::attach(Arc::clone(&backend)).await);
+    let store = Arc::new(durable::scoped_store(core).unwrap());
+    let replay_store: super::ReplayStore = Arc::new(move || Some(Arc::clone(&store)));
+    let ran = AtomicUsize::new(0);
+    let request = |at: u64| {
+        AdminRequest::test_fixture(TestAdminRequest {
+            method: "POST".into(),
+            path: "/api/v1/admin/units/adjust".into(),
+            credential: None,
+            headers: vec![("idempotency-key".into(), "adjust-once".into())],
+            body: br#"{"subject":"team-a","units":5}"#.to_vec(),
+            at,
+            unit: 1,
+        })
+    };
+    let ask = async |cache: &super::ReplayCache, request: &AdminRequest| {
+        super::replayable(
+            cache,
+            Some(&replay_store),
+            super::ReplayScope {
+                verb: KernelVerb::Adjust,
+                actor: "op",
+            },
+            request,
+            request.body(),
+            None,
+            super::ReplayContext::None,
+            || async {
+                ran.fetch_add(1, Ordering::SeqCst);
+                Ok(super::EffectAnswer::applied(AdminAnswer {
+                    status: 200,
+                    headers: Vec::new(),
+                    body: br#"{"adjusted":5}"#.to_vec(),
+                }))
+            },
+        )
+        .await
+        .expect("the adjust answers")
+    };
+
+    // The first node is in step with the store.
+    let first = ask(&super::ReplayCache::new(), &request(STORE_S)).await;
+    assert_eq!(first.status, 200);
+    assert_eq!(ran.load(Ordering::SeqCst), 1);
+
+    // A second node (its own cache) whose clock runs a whole replay window ahead of the store.
+    let skewed = request(STORE_S + IDEMPOTENCY_TTL_SECS + 100);
+    let again = ask(&super::ReplayCache::new(), &skewed).await;
+    assert_eq!(
+        ran.load(Ordering::SeqCst),
+        1,
+        "the held answer is live on the store's clock: the adjust must not run twice"
+    );
+    assert_eq!(again, as_replayed(&first));
+
+    // Past the window on the store's clock the key is free again.
+    backend
+        .now
+        .store(STORE_S + IDEMPOTENCY_TTL_SECS + 1, Ordering::SeqCst);
+    let later = ask(&super::ReplayCache::new(), &request(STORE_S)).await;
+    assert_eq!(later.status, 200);
+    assert_eq!(
+        ran.load(Ordering::SeqCst),
+        2,
+        "the window is the store's: a node behind it does not hold the key past it"
+    );
 }

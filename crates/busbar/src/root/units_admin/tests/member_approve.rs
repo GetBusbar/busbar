@@ -127,6 +127,7 @@ async fn a_node(trust: Arc<busbar_kernel::host_services::KernelServices>) -> axu
         bare,
         crate::root::kernel::new_kernel(),
         1 << 20,
+        std::sync::Arc::new(busbar_core_admin::keys::KeyReplayCache::new()),
         move |dispatch| {
             let mut units = crate::root::kernel::ProductionUnits::admin_only_sharing(
                 dispatch,
@@ -260,7 +261,7 @@ async fn member_approve_needs_the_operator() {
     );
     assert_eq!(
         rows[0],
-        ("member_approve".to_string(), "rejected".to_string())
+        ("trust_approve".to_string(), "rejected".to_string())
     );
 }
 
@@ -310,7 +311,7 @@ async fn member_approve_locks_the_item_at_the_reviewed_fingerprint_with_one_audi
     assert!(
         rows[..5]
             .iter()
-            .all(|(action, outcome)| action == "member_approve" && outcome == "rejected"),
+            .all(|(action, outcome)| action == "trust_approve" && outcome == "rejected"),
         "{rows:?}"
     );
 
