@@ -61,7 +61,7 @@ fn command_scope_cannot_alias_a_catalog_or_an_unrelated_default_registration() {
 
 #[tokio::test]
 async fn command_uses_original_pool_chain_and_one_request_count() {
-    use crate::config::groups::{ExhaustionMode, GroupCfg};
+    use crate::config::groups::GroupCfg;
     use crate::plane_driver::{EndPost, PlaneMoney};
     struct Posted;
     impl EndPost for Posted {
@@ -110,7 +110,6 @@ async fn command_uses_original_pool_chain_and_one_request_count() {
             receipt.begin().unwrap(),
             Arc::from([]),
             super::super::super::money::FeeRefund::CallerStatus,
-            ExhaustionMode::FinishUnit,
         )
         .unwrap();
     assert_eq!(admitted.charge().chain(), Some(&plan));
@@ -151,7 +150,6 @@ async fn command_uses_original_pool_chain_and_one_request_count() {
             blocked.begin().unwrap(),
             Arc::from([]),
             super::super::super::money::FeeRefund::CallerStatus,
-            ExhaustionMode::FinishUnit
         )
         .is_err());
     assert!(!second.effects_allowed());
@@ -165,7 +163,6 @@ async fn command_uses_original_pool_chain_and_one_request_count() {
             receipt.begin().unwrap(),
             Arc::from([]),
             super::super::super::money::FeeRefund::CallerStatus,
-            ExhaustionMode::FinishUnit,
         )
         .unwrap();
     assert!(!admitted.same_admission(&other));
@@ -198,7 +195,6 @@ async fn same_scalar_unit_and_same_command_do_not_alias_another_real_admission()
 /// acknowledgement, retire the original registration, or mint a second bill.
 #[tokio::test]
 async fn native_ordinary_startup_rollback_retains_the_original_open() {
-    use crate::config::groups::ExhaustionMode;
     use crate::plane_driver::{EndPost, PlaneMoney};
     struct Posted;
     impl EndPost for Posted {
@@ -241,7 +237,6 @@ async fn native_ordinary_startup_rollback_retains_the_original_open() {
             &slot,
             Arc::from([]),
             super::super::super::money::FeeRefund::CallerStatus,
-            ExhaustionMode::FinishUnit,
         )
         .unwrap();
     assert_eq!(money.open_units(), 1);
@@ -351,7 +346,6 @@ async fn ordinary_rig_owned(
     unit: u64,
     fee_owner: Option<std::sync::Weak<dyn crate::governance::fee_debt::FeeDebtAssociate>>,
 ) -> OrdinaryRig {
-    use crate::config::groups::ExhaustionMode;
     use crate::plane_driver::{EndPost, PlaneMoney};
     struct Posted;
     impl EndPost for Posted {
@@ -402,7 +396,6 @@ async fn ordinary_rig_owned(
             &slot,
             Arc::from([]),
             super::super::super::money::FeeRefund::CallerStatus,
-            ExhaustionMode::FinishUnit,
         )
         .unwrap();
     OrdinaryRig {
@@ -855,7 +848,6 @@ fn a_command_registration_is_judged_by_its_own_kind_not_the_pool_selection() {
 /// re-check fails closed once the key no longer holds it.
 #[test]
 fn a_key_narrowed_after_admission_loses_the_selected_walk() {
-    use crate::config::groups::ExhaustionMode;
     use crate::governance::GovState;
     use crate::plane_driver::{EndPost, PlaneMoney};
     struct Posted;
@@ -878,7 +870,6 @@ fn a_key_narrowed_after_admission_loses_the_selected_walk() {
             receipt.begin().unwrap(),
             Arc::from([]),
             crate::plane_driver::money::FeeRefund::CallerStatus,
-            ExhaustionMode::FinishUnit,
         )
         .unwrap();
     let member = format!("seat{PLANE_LANE_SEP}a");
@@ -979,7 +970,6 @@ fn member_granted_is_ignored_for_a_non_pool_kind() {
 /// from m1 to m2 loses m1.
 #[test]
 fn a_narrowed_member_grant_loses_the_member_on_the_current_check() {
-    use crate::config::groups::ExhaustionMode;
     use crate::governance::GovState;
     use crate::plane_driver::{EndPost, PlaneMoney};
     struct Posted;
@@ -999,7 +989,6 @@ fn a_narrowed_member_grant_loses_the_member_on_the_current_check() {
             receipt.begin().unwrap(),
             Arc::from([]),
             crate::plane_driver::money::FeeRefund::CallerStatus,
-            ExhaustionMode::FinishUnit,
         )
         .unwrap();
     let m1 = format!("seat{PLANE_LANE_SEP}m1");

@@ -371,7 +371,6 @@ async fn open_route_cancel_and_session_cleanup_keep_the_admissions_original_entr
     use busbar_contract::measurement::UNITS_REPORTED;
     use busbar_contract::plane::codes::CANCEL_OK_PARTIAL;
     use busbar_contract::UnitKey;
-    use busbar_kernel::config::groups::ExhaustionMode;
     use busbar_kernel::plane_driver::{
         CancelBill, EndPost, FeeRefund, MoneySeam, PlaneMoney, UnitMoney,
     };
@@ -417,7 +416,6 @@ async fn open_route_cancel_and_session_cleanup_keep_the_admissions_original_entr
                 lane: RAW_MODEL.to_string(),
                 classes: Arc::from(vec![UNIT_INPUT.to_string()]),
                 arrived,
-                mode: ExhaustionMode::FinishUnit,
                 fee: FeeRefund::CallerStatus,
                 charge: grant.charge().clone(),
             },
