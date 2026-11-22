@@ -256,6 +256,7 @@ admin_listen: "127.0.0.1:{admin}"
 admin_listen_insecure_transport: {{ accept: [plaintext], reason: "loopback test admin listener" }}
 admin_require_mtls: false
 store: {{ module: memory }}
+providers: {{}}
 public_url: "http://127.0.0.1:{data}"
 identity-providers:
   admin-tokens:
