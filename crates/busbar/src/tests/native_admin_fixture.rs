@@ -38,6 +38,15 @@ use busbar_kernel::limits::process_admission::{AdmissionClass, ProcessAdmission}
 /// assembled over it (what the files it was started from say, a section it serves).
 type Edit = Box<dyn FnOnce(&mut busbar_kernel::state::App)>;
 
+/// A decorator over the persistence backend the boot opens for the configured Store.
+type StoreDecorator = Arc<
+    dyn Fn(
+            busbar_contract::persistence::axis::OpenedBackend,
+        ) -> busbar_contract::persistence::axis::OpenedBackend
+        + Send
+        + Sync,
+>;
+
 /// A wrapper over the root rules the served App is published with (a test that observes or
 /// shapes one rule's answer while every other rule is the deployment's own).
 type WrapRules = Box<
@@ -63,6 +72,7 @@ pub(crate) struct AdminServing {
     edits: Vec<Edit>,
     route_edits: Vec<Edit>,
     wrap_rules: Option<WrapRules>,
+    store_decorator: Option<StoreDecorator>,
 }
 
 impl AdminServing {
@@ -89,6 +99,7 @@ impl AdminServing {
             edits: Vec::new(),
             route_edits: Vec::new(),
             wrap_rules: None,
+            store_decorator: None,
         }
     }
 
@@ -213,6 +224,23 @@ impl AdminServing {
         self.wrap_rules = Some(Box::new(wrap));
         self
     }
+
+    /// Admit the configured Store over the backend `decorate` returns for the one the boot opens
+    /// (a test observes or shapes every persistence call the served deployment makes, the admin
+    /// requests' commits among them).
+    #[must_use]
+    pub(crate) fn decorate_store(
+        mut self,
+        decorate: impl Fn(
+                busbar_contract::persistence::axis::OpenedBackend,
+            ) -> busbar_contract::persistence::axis::OpenedBackend
+            + Send
+            + Sync
+            + 'static,
+    ) -> Self {
+        self.store_decorator = Some(Arc::new(decorate));
+        self
+    }
 }
 
 /// The struct name the old lexeme-keeping JSON library (`arbitrary_precision`, the workspace row)
@@ -323,6 +351,17 @@ impl Kept {
         self.publish_document(|_| {}, edit).await
     }
 
+    /// [`Self::publish_variant`] whose commit awaits `persist` before it publishes: a test holds
+    /// the configuration transaction open there and releases it when its assertion is made.
+    pub(crate) async fn publish_variant_persisting(
+        &self,
+        edit: impl FnOnce(&mut busbar_kernel::state::App) + Send + 'static,
+        persist: impl std::future::Future<Output = Result<(), String>> + Send + 'static,
+    ) -> Arc<busbar_kernel::state::App> {
+        self.publish_document_persisting(|_| {}, edit, persist)
+            .await
+    }
+
     /// [`Self::publish_variant`] over the served document with `amend` applied to it first (a price
     /// a test moves between generations): the next generation reads the amended document through
     /// the same admitted read and native candidate factory.
@@ -330,6 +369,17 @@ impl Kept {
         &self,
         amend: impl FnOnce(&mut busbar_contract::json::Value),
         edit: impl FnOnce(&mut busbar_kernel::state::App) + Send + 'static,
+    ) -> Arc<busbar_kernel::state::App> {
+        self.publish_document_persisting(amend, edit, async { Ok(()) })
+            .await
+    }
+
+    /// [`Self::publish_document`] whose commit awaits `persist` before it publishes.
+    async fn publish_document_persisting(
+        &self,
+        amend: impl FnOnce(&mut busbar_contract::json::Value),
+        edit: impl FnOnce(&mut busbar_kernel::state::App) + Send + 'static,
+        persist: impl std::future::Future<Output = Result<(), String>> + Send + 'static,
     ) -> Arc<busbar_kernel::state::App> {
         use busbar_kernel::config::transaction::{Outcome, TxnError};
         let mut document = self.resolution.document.clone();
@@ -361,7 +411,7 @@ impl Kept {
                     let value = Arc::clone(&next);
                     Ok(Outcome::commit_rates_async_then(
                         next,
-                        async { Ok(()) },
+                        persist,
                         limits,
                         "served admin fixture variant".to_owned(),
                         // A document with a signing key yields the governance credential rotation
@@ -612,6 +662,7 @@ pub(crate) async fn prepare(serving: AdminServing) -> (busbar_kernel::state::App
         edits,
         route_edits,
         wrap_rules,
+        store_decorator,
     } = serving;
     // The document states the very plugin policy its Store is admitted under, so the grammar
     // admission gives at open is the one the document was read under (BUSBAR-3170).
@@ -694,13 +745,17 @@ pub(crate) async fn prepare(serving: AdminServing) -> (busbar_kernel::state::App
     // The boot's own I/O executor (`process_io.handle()` in `main.rs`), not the test's runtime:
     // a configured secret reference resolves synchronously onto it, so on a current-thread test
     // runtime it would wait on the one thread that is waiting (`auth.signing_key` never resolves).
-    let (bootstrap, startup) = crate::root::min3_boot::prepare_bootstrap(
+    let (bootstrap, startup) = crate::root::min3_boot::prepare_bootstrap_over(
         crate::root::connector::io_reactor(),
         process,
         images.clone(),
         &cfg,
         guard.clone(),
         None,
+        move |backend| match &store_decorator {
+            Some(decorate) => decorate(backend),
+            None => backend,
+        },
     )
     .await
     .expect("admit the staged application Store")
@@ -1028,7 +1083,7 @@ impl Prepared {
             &handle,
             body_max,
             resolution.deploy.telemetry.response_headers.server_timing,
-            crate::root::listener::deferred_dispatch_layer,
+            crate::root::units_admin::live::admin_dispatch_layer,
         )
         .layer(axum::Extension(probes));
         let workers = crate::root::min3_candidate::Workers::start(&handle.load(), workers)
@@ -1259,9 +1314,11 @@ mod native_candidate_factory_tests {
         });
         let served = serve(AdminServing::new(document, trusted)).await;
         let current = served.current();
-        let cfg = served
-            .resolution
-            .resolve_admitted(&served.plugins, &*current.root_rules);
+        let cfg = served.resolution.resolve_admitted(
+            &served.resolution.document,
+            &served.plugins,
+            &*current.root_rules,
+        );
         let preparation = current
             .root_rules
             .prepare_candidate(&cfg, &served.plugins)
