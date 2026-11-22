@@ -383,9 +383,10 @@ pools:
 #   scopes_supported: ["mcp:tools:list", "mcp:tools:call"]
 #
 #   # Browser origins accepted on the ingress (the DNS-rebinding defence). EMPTY IS THE DEFAULT and
-#   # it means no browser origin is accepted. Agents send no `Origin` at all and are unaffected;
-#   # loopback origins are always accepted, because a browser only sends one for a document served
-#   # from loopback, which the rebinding attacker's page never is.
+#   # it means no browser origin is accepted. Agents send no `Origin` at all and are unaffected.
+#   # Loopback origins are NOT implicit: a tunnel (ngrok, cloudflared) reaches a public listener from
+#   # loopback, so a local page (an inspector, a dev UI) is admitted only when its exact origin is
+#   # listed here, scheme and port included, e.g. "http://localhost:6274".
 #   allowed_origins: []
 
 # ── Observability (optional) ─────────────────────────────────────────────────────────────────────
