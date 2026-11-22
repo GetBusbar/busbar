@@ -265,7 +265,7 @@ fn presented(
 /// (`core_answer::unverified`): the same status, head fields and bytes. `presented` adds only
 /// RFC 6750's `error="invalid_token"` to its challenge (RFC 9110 section 15.5.2: a 401 carries
 /// `WWW-Authenticate`).
-fn unverified(presented: bool) -> Response {
+pub(super) fn unverified(presented: bool) -> Response {
     let answer = crate::auth::core_answer::unverified(presented, None);
     let Ok(status) = StatusCode::from_u16(answer.status) else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
