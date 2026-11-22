@@ -47,6 +47,7 @@ async fn slow_store_read_does_not_stall_the_executor() {
     let signing_path = directory.join("transaction-signing.key");
     std::fs::write(&signing_path, [7_u8; 32]).unwrap();
     document["auth"]["signing_key"] = serde_json::json!({"file": signing_path});
+    let (config_path, providers_path) = disk_base(&directory, &document);
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         document.clone(),
         &crate::root::boot::axis_test_grammar(),
@@ -74,7 +75,7 @@ async fn slow_store_read_does_not_stall_the_executor() {
         Some(overlay),
         Default::default(),
         Default::default(),
-        (None, None),
+        (Some(config_path), Some(providers_path)),
         None,
         &rules,
         Some(core),
@@ -171,12 +172,14 @@ async fn cap_is_read_from_the_post_lock_snapshot() {
     let signing_path = directory.join("transaction-signing.key");
     std::fs::write(&signing_path, [7_u8; 32]).unwrap();
     document["auth"]["signing_key"] = serde_json::json!({"file": signing_path});
+    let (config_path, providers_path) = disk_base(&directory, &document);
     let (mut app, prepared) = crate::distribution::rig::native_admin::prepare(
         crate::distribution::rig::native_admin::AdminServing::new(
             document.clone(),
             crate::root::test_plugins::trusted_config(&directory),
         )
-        .without_overlay(),
+        .without_overlay()
+        .config_paths(Some(config_path), Some(providers_path)),
     )
     .await;
     app.max_keys_per_principal = 5;
@@ -314,12 +317,14 @@ async fn concurrent_mints_never_bind_a_deleted_group() {
         let signing_path = directory.join("transaction-signing.key");
         std::fs::write(&signing_path, [7_u8; 32]).unwrap();
         document["auth"]["signing_key"] = serde_json::json!({"file": signing_path});
+        let (config_path, providers_path) = disk_base(&directory, &document);
         let (mut app, prepared) = crate::distribution::rig::native_admin::prepare(
             crate::distribution::rig::native_admin::AdminServing::new(
                 document.clone(),
                 crate::root::test_plugins::trusted_config(&directory),
             )
-            .without_overlay(),
+            .without_overlay()
+            .config_paths(Some(config_path), Some(providers_path)),
         )
         .await;
         let g = app.governance.as_ref().expect("actual governance").clone();
@@ -373,12 +378,14 @@ async fn concurrent_mints_never_bind_a_deleted_group() {
         let signing_path = directory.join("transaction-signing.key");
         std::fs::write(&signing_path, [7_u8; 32]).unwrap();
         document["auth"]["signing_key"] = serde_json::json!({"file": signing_path});
+        let (config_path, providers_path) = disk_base(&directory, &document);
         let (mut app, prepared) = crate::distribution::rig::native_admin::prepare(
             crate::distribution::rig::native_admin::AdminServing::new(
                 document.clone(),
                 crate::root::test_plugins::trusted_config(&directory),
             )
-            .without_overlay(),
+            .without_overlay()
+            .config_paths(Some(config_path), Some(providers_path)),
         )
         .await;
         let g = app.governance.as_ref().expect("actual governance").clone();
@@ -643,4 +650,22 @@ impl PersistenceBackend for SlowStore {
     ) -> Call<'_, Decision> {
         Box::pin(async move { self.inner.commit(candidate, key).await })
     }
+}
+/// The `config.json` and `providers.json` a served App starts from: a group change builds its
+/// generation on the disk documents, so an App without them refuses it as ephemeral.
+fn disk_base(
+    directory: &std::path::Path,
+    document: &serde_json::Value,
+) -> (std::path::PathBuf, std::path::PathBuf) {
+    let mut on_disk = document.clone();
+    let plugins = json::to_vec_pretty(&crate::root::test_plugins::config_document(
+        &crate::root::test_plugins::trusted_config(directory),
+    ))
+    .unwrap();
+    on_disk["plugins"] = serde_json::from_slice(&plugins).unwrap();
+    let config_path = directory.join("config.json");
+    let providers_path = directory.join("providers.json");
+    std::fs::write(&config_path, serde_json::to_vec_pretty(&on_disk).unwrap()).unwrap();
+    std::fs::write(&providers_path, b"{}").unwrap();
+    (config_path, providers_path)
 }
