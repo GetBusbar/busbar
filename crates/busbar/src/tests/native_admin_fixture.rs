@@ -418,6 +418,15 @@ impl ServedAdmin {
         (self.addr, self.handle, self.kept)
     }
 
+    /// Edit the App the deployment serves, as a runtime swap of its published handle does: the
+    /// boot completes over the App the document built (its policy, hooks and governance owner
+    /// agree with the document), then this edit replaces what is served.
+    pub(crate) async fn edit_app(&self, edit: impl FnOnce(&mut busbar_kernel::state::App)) {
+        let mut later = (*self.kept.app.load()).clone();
+        edit(&mut later);
+        self.kept.app.swap(Arc::new(later)).await;
+    }
+
     /// Stop serving and join the generation workers.
     pub(crate) async fn stop(self) {
         self.handle.abort();
@@ -635,8 +644,18 @@ pub(crate) async fn prepare(serving: AdminServing) -> (busbar_kernel::state::App
     let shared = crate::root::boot::images::process().expect("the process's one loader resources");
     let images = crate::root::boot::images::fixture(process, &plugins)
         .expect("the deployment's admitted images supply its grammar");
-    let deploy = busbar_kernel::config::deploy_from_deserializer(&document, &images.grammar)
+    // The document is typed under the read that holds the admitted images, as the boot types it
+    // (`typed_prepared`): the attached read is what retains the resolved catalogs that the
+    // configuration readback and the routing views are built from.
+    let read = Arc::new(
+        images
+            .prepared_read(&busbar_kernel::config::grammar::PhaseOneIn::of(&plugins))
+            .expect("the admitted images' prepared read"),
+    );
+    let mut deploy = busbar_kernel::config::deploy_from_deserializer(&document, read.grammar())
         .expect("the served admin deployment parses");
+    read.attach(&mut deploy)
+        .expect("the read attaches to the document parsed under it");
     let defs = match providers {
         Some(defs) => defs,
         None => busbar_kernel::config::providers::catalog_from_str("{}\n", &images.grammar)
@@ -713,7 +732,9 @@ pub(crate) async fn prepare(serving: AdminServing) -> (busbar_kernel::state::App
     ));
     // Boot is a disk read: the built App holds the document's operator definitions as the operator
     // file-policy reference, as `main` sets it (OPERATOR-FROM-ADMITTED-AUTH §000.1).
-    let mut boot_cfg = resolution.resolve().0;
+    // Read under the admitted grammar, as boot reads it: that read retains the provider catalogs
+    // the App's lane tables are built from (a merely bound grammar retains none: no lanes).
+    let mut boot_cfg = resolution.resolve_admitted(&plugins, &*rules);
     boot_cfg.operator_file_defs = Some(Arc::new(busbar_kernel::config::OperatorFileDefs::of(
         &resolution.deploy.identity_providers,
     )));

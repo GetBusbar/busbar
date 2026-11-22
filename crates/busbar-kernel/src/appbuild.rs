@@ -428,7 +428,19 @@ impl RawDocuments<'_> {
         self,
         read: Arc<config::grammar::PreparedConfigRead>,
     ) -> Result<LoadedConfig, String> {
-        read.check_plugins(&self.plugins_block()?)?;
+        self.typed_prepared_pinned(read, &std::collections::BTreeMap::new())
+    }
+
+    /// [`Self::typed_prepared`] where the read was admitted under the Store's version pins: the
+    /// document's own `plugins:` block is held to the same pins before it is compared.
+    pub fn typed_prepared_pinned(
+        self,
+        read: Arc<config::grammar::PreparedConfigRead>,
+        pins: &std::collections::BTreeMap<String, String>,
+    ) -> Result<LoadedConfig, String> {
+        let mut block = self.plugins_block()?;
+        config::overlay::apply_plugin_versions(&mut block, pins);
+        read.check_plugins(&block)?;
         let mut loaded = self.typed(read.grammar())?;
         read.attach(&mut loaded.deploy)?;
         Ok(loaded)
@@ -958,7 +970,11 @@ impl DiskRead {
             },
         )?;
         let mut loaded = match read {
-            Some(read) => raw.typed_prepared(read)?,
+            Some(read) => {
+                let none = std::collections::BTreeMap::new();
+                let pins = doc.as_ref().map_or(&none, |doc| &doc.plugin_versions);
+                raw.typed_prepared_pinned(read, pins)?
+            }
             None => raw.typed(grammar)?,
         };
         // A stored patch from an earlier binary that moves the operator credential is refused at
@@ -2057,10 +2073,11 @@ async fn build_app_native(
 
     admitted_pin(&cfg, plugin_registry.as_ref())?;
 
-    // The protected resources are the settled route audiences of the plane instances whose admitted
-    // images serve HTTP routes (r3 section 2.3; `<term>.routes.<id>.audience`, D6, CC-53): the same
-    // audiences the seats are bound to. The grammar carries the HTTP judgement. Taken here, while
-    // `cfg` is whole.
+    // The WRITTEN route audiences of the plane instances whose admitted images serve HTTP routes
+    // (r3 section 2.3; `<term>.routes.<id>.audience`, D6). The issuer's protected resources also
+    // hold the audiences the planes settle (CC-53), known only after they open: the native
+    // completion settles the issuer with both (`issuer::seam::settle`). Taken here, while `cfg` is
+    // whole.
     let protected_resources: Vec<String> =
         config::recognizer::plane_audiences(&cfg.min3.route_audiences, |instance| {
             cfg.grammar()
