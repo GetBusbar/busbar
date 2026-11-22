@@ -1492,8 +1492,8 @@ mod native_route_plan {
     }
 
     /// A ROUTE_CATALOG route lists, through `models_of` and the models plane's (fallback) qualifier,
-    /// the governed key's view: the pools it is granted and the models they route, every pool and
-    /// model for a key with no scope list, nothing for a key whose scope list is explicitly empty,
+    /// the governed key's view: the pools it is granted (a pool grant does not list the models behind it), every
+    /// pool and model for a key with no scope list, nothing for a key whose scope list is explicitly empty,
     /// and nothing for a request with no governance context.
     #[test]
     fn models_plane_qualifier_lists_the_fallback_catalog() {
@@ -1508,7 +1508,8 @@ mod native_route_plan {
         };
         assert_eq!(
             super::super::models_of(&engine, Some(&key(Some(vec![ScopeRef::pool("fast")])))),
-            ["fast", "alpha"]
+            ["fast"],
+            "a pool grant lists the pool, never the models it routes: those need their own grant"
         );
         assert_eq!(
             super::super::models_of(&engine, Some(&key(None))),
