@@ -16,9 +16,6 @@ pub(crate) struct NativeGeneration {
     /// that authorize the slot dispatchers, for exactly this generation's lifetime.
     _services: Arc<super::serve::Services>,
     prepared: Mutex<Option<PreparedWorkers>>,
-    /// The boot generation: its workers run under main's own shutdown owner, so it holds none
-    /// to start, and publishing it again (the App it rides swapped whole) changes nothing.
-    boot: bool,
 }
 
 impl std::fmt::Debug for NativeGeneration {
@@ -87,7 +84,6 @@ fn install(
     config.native_generation = Some(Arc::new(NativeGeneration {
         native,
         _services: services,
-        boot: workers.is_none(),
         prepared: Mutex::new(workers),
     }));
     app.config_projection = Some(Arc::new(config));
@@ -191,16 +187,24 @@ impl Workers {
 
     fn activate(&self, app: &busbar_kernel::state::App) {
         let next = generation(app).expect("native publication passed complete-owner checks");
-        let taken = next
+        // An App derived from the serving one by an in-place edit (no new configuration generation)
+        // shares its generation: that generation keeps serving, nothing is handed over.
+        if self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .active
+            .as_ref()
+            .is_some_and(|running| Arc::ptr_eq(&running.generation, &next))
+        {
+            return;
+        }
+        let workers = next
             .prepared
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
-        let workers = match taken {
-            Some(workers) => workers,
-            None if next.boot => return,
-            None => panic!("native publication retained dormant workers"),
-        };
+            .take()
+            .expect("native publication retained dormant workers");
         // AppHandle holds its application lock through both callback phases.
         let mut retiring = self
             .retiring
