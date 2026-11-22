@@ -1168,6 +1168,12 @@ impl RegistrationLibrary {
     }
 }
 
+/// BUSBAR-3412 at admission: no dialect word is declared by two admitted plane images. Red: no refusal yet.
+fn refuse_shared_dialect_words(planes: &[(&str, (String, Vec<String>))]) -> Result<(), String> {
+    let _ = planes;
+    Ok(())
+}
+
 /// The upstream dialect words plane image `described` declares (D_DIALECT), in describe order.
 fn plane_dialects(described: &busbar_plugin_loader::instance::Described) -> Vec<String> {
     described

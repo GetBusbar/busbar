@@ -13,8 +13,8 @@ use busbar_contract::provider_keys::{Key, ProviderKeys, Shape, Table};
 
 use super::resolve_connection as resolve_full;
 use super::{
-    catalog_from_str, judge_catalog_file, judge_library, overlay_library, Connection, Library,
-    LibraryPlane, Referrer, LIBRARY_CORE_KEYS,
+    catalog_from_str, judge_catalog_file, judge_library, overlay_library,
+    refuse_shared_dialect_words, Connection, Library, LibraryPlane, Referrer, LIBRARY_CORE_KEYS,
 };
 
 fn key(name: &str, shape: Shape) -> Key {
@@ -1063,4 +1063,45 @@ fn provider_library_one_grammar_a_1_5_5_catalog_reads_as_before() {
 
 fn text_of(c: &Connection, key: &str) -> Option<String> {
     text(c, "core", key)
+}
+
+fn plane<'a>(block: &'a str, dialects: &'a [&'a str]) -> LibraryPlane<'a> {
+    LibraryPlane {
+        block,
+        dialects,
+        schema: None,
+    }
+}
+
+/// A dialect word belongs to one plane: two admitted planes declaring `openai` are refused at admission, naming
+/// the word and both planes, whether or not any entry speaks it and whichever plane is admitted first.
+#[test]
+fn a_dialect_word_two_admitted_planes_declare_is_refused_naming_both() {
+    let models = plane("models", &["openai", "anthropic"]);
+    let streams = plane("streams", &["openai", "openai_realtime"]);
+    for admitted in [[models, streams], [streams, models]] {
+        let refused = refuse_shared_dialect_words(&admitted).expect_err("a shared word is refused");
+        assert!(refused.contains("`openai`"), "names the word: {refused}");
+        assert!(
+            refused.contains("`models`") && refused.contains("`streams`"),
+            "names both planes: {refused}"
+        );
+        assert!(
+            !refused.contains("anthropic") && !refused.contains("openai_realtime"),
+            "names only the shared word: {refused}"
+        );
+    }
+}
+
+/// Planes whose words are distinct, a plane declaring none, and a plane repeating its own word are all admitted.
+#[test]
+fn distinct_dialect_words_are_admitted() {
+    let admitted = [
+        plane("models", &["openai", "anthropic"]),
+        plane("streams", &["openai_realtime", "gemini_live"]),
+        plane("tools", &[]),
+        plane("agents", &["a2a", "a2a"]),
+    ];
+    refuse_shared_dialect_words(&admitted).expect("no word is shared");
+    refuse_shared_dialect_words(&[]).expect("no plane, no word");
 }

@@ -1644,6 +1644,12 @@ fn auth_settings_of(
     busbar_contract::json::from_value(&busbar_contract::json::Value::from(bound))
 }
 
+/// Refuses a dialect word (D_DIALECT) that two admitted planes declare. Red: no refusal yet.
+pub fn refuse_shared_dialect_words(planes: &[LibraryPlane<'_>]) -> Result<(), String> {
+    let _ = planes;
+    Ok(())
+}
+
 /// The words a plane declares, for a refusal: "`a`, `b`", or "no dialect word".
 fn words(dialects: &[&str]) -> String {
     if dialects.is_empty() {
