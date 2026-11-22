@@ -36,7 +36,7 @@ fn member<'a>(plane: &'a str, provider: &'a str) -> MemberView<'a> {
     MemberView {
         member: "m",
         plane,
-        image: "llm",
+        image: "models",
         provider,
         dialect: None,
     }
@@ -44,7 +44,7 @@ fn member<'a>(plane: &'a str, provider: &'a str) -> MemberView<'a> {
 
 fn rows() -> Vec<(&'static str, Vec<DialectAuthOwned>)> {
     vec![(
-        "llm",
+        "models",
         vec![
             header_row("openai", None),
             header_row("anthropic", Some("x-api-key")),
@@ -82,7 +82,7 @@ fn plan<'a>(
 #[test]
 fn two_providers_of_two_dialects_get_two_implicit_bindings() {
     let providers = [provider("p", "openai"), provider("q", "anthropic")];
-    let members = [member("llm1", "p"), member("llm1", "q")];
+    let members = [member("models1", "p"), member("models1", "q")];
     let (rows, styles) = (rows(), styles());
     let got = bind_providers(&plan(&members, &providers, &rows, &styles, &[])).unwrap();
     let mut names: Vec<_> = got.implicit.iter().map(|i| (&*i.name, &*i.style)).collect();
@@ -100,7 +100,7 @@ fn two_providers_of_two_dialects_get_two_implicit_bindings() {
 #[test]
 fn two_planes_with_equal_rows_share_one_implicit_binding() {
     let providers = [provider("p", "openai")];
-    let members = [member("llm1", "p"), member("llm2", "p")];
+    let members = [member("models1", "p"), member("models2", "p")];
     let (rows, styles) = (rows(), styles());
     let got = bind_providers(&plan(&members, &providers, &rows, &styles, &[])).unwrap();
     assert_eq!(got.implicit.len(), 1);
@@ -112,11 +112,11 @@ fn two_planes_with_equal_rows_share_one_implicit_binding() {
 #[test]
 fn differing_rows_for_one_provider_dialect_name_by_the_first_plane() {
     let providers = [provider("p", "openai")];
-    let a = member("llm1", "p");
+    let a = member("models1", "p");
     let b = MemberView {
         image: "stream",
         plane: "st1",
-        ..member("llm1", "p")
+        ..member("models1", "p")
     };
     let mut rows = rows();
     rows.push(("stream", vec![header_row("openai", Some("x-goog-api-key"))]));
@@ -125,14 +125,17 @@ fn differing_rows_for_one_provider_dialect_name_by_the_first_plane() {
     let got = bind_providers(&plan(&members, &providers, &rows, &styles, &[])).unwrap();
     let mut names: Vec<_> = got.implicit.iter().map(|i| i.name.to_string()).collect();
     names.sort();
-    assert_eq!(names, ["p-openai-llm1-outbound", "p-openai-st1-outbound"]);
+    assert_eq!(
+        names,
+        ["p-openai-models1-outbound", "p-openai-st1-outbound"]
+    );
 }
 
 /// Guards the no-row refusal text.
 #[test]
 fn no_row_for_a_keyed_provider_refuses_with_todays_text() {
     let providers = [provider("p", "cohere")];
-    let members = [member("llm1", "p")];
+    let members = [member("models1", "p")];
     let (rows, styles) = (rows(), styles());
     let err = bind_providers(&plan(&members, &providers, &rows, &styles, &[]))
         .err()
@@ -147,7 +150,7 @@ fn no_row_for_a_keyed_provider_refuses_with_todays_text() {
 #[test]
 fn an_operator_instance_under_an_implicit_name_refuses() {
     let providers = [provider("p", "openai")];
-    let members = [member("llm1", "p")];
+    let members = [member("models1", "p")];
     let (rows, styles) = (rows(), styles());
     let op = [OperatorAuth {
         name: "p-openai-outbound",
@@ -170,7 +173,7 @@ fn an_explicit_binding_of_the_rows_style_gets_the_absent_core_keys() {
     let mut p = provider("p", "openai");
     p.auth = ProviderAuth::Instance("mine");
     let providers = [p];
-    let members = [member("llm1", "p")];
+    let members = [member("models1", "p")];
     let (rows, styles) = (rows(), styles());
     let op = [OperatorAuth {
         name: "mine",
@@ -427,10 +430,10 @@ fn scoped_bindings_keep_credential_mode_and_stdio_refusals() {
 fn configured_member_dialect_selects_its_own_image_local_auth_row() {
     let providers = [provider("p", "openai")];
     let members = [
-        member("llm1", "p"),
+        member("models1", "p"),
         MemberView {
             dialect: Some("anthropic"),
-            ..member("llm1", "p")
+            ..member("models1", "p")
         },
     ];
     let (rows, styles) = (rows(), styles());
@@ -438,7 +441,7 @@ fn configured_member_dialect_selects_its_own_image_local_auth_row() {
     assert_eq!(got.by_attempt.len(), 2);
     assert_eq!(
         got.by_attempt
-            .get(&("llm1".into(), "p".into(), "anthropic".into()))
+            .get(&("models1".into(), "p".into(), "anthropic".into()))
             .map(AsRef::as_ref),
         Some("p-anthropic-outbound")
     );
@@ -459,7 +462,7 @@ fn a_deployment_style_word_binds_the_style_as_the_catalog_style_does() {
     p.auth = ProviderAuth::Instance("bearer");
     p.scope = Some("s");
     let providers = [p];
-    let members = [member("llm1", "p")];
+    let members = [member("models1", "p")];
     let (rows, styles) = (rows(), styles());
     let got = bind_providers(&plan(&members, &providers, &rows, &styles, &[])).unwrap();
     assert_eq!(got.implicit.len(), 1);
@@ -482,7 +485,7 @@ fn an_authored_instance_named_like_a_style_word_wins() {
     let mut p = provider("p", "openai");
     p.auth = ProviderAuth::Instance("bearer");
     let providers = [p];
-    let members = [member("llm1", "p")];
+    let members = [member("models1", "p")];
     let (rows, styles) = (rows(), styles());
     let op = [OperatorAuth {
         name: "bearer",
@@ -505,7 +508,7 @@ fn an_unknown_deployment_auth_word_is_not_made_a_style() {
     let mut p = provider("p", "openai");
     p.auth = ProviderAuth::Instance("no-such-style");
     let providers = [p];
-    let members = [member("llm1", "p")];
+    let members = [member("models1", "p")];
     let (rows, styles) = (rows(), styles());
     let got = bind_providers(&plan(&members, &providers, &rows, &styles, &[])).unwrap();
     assert!(got.implicit.is_empty());
@@ -522,7 +525,7 @@ fn an_unknown_deployment_auth_word_is_not_made_a_style() {
 #[test]
 fn a_styled_login_binding_takes_the_providers_acceptance_only_with_a_token_url() {
     let (rows, styles) = (rows(), styles());
-    let members = [member("llm1", "p")];
+    let members = [member("models1", "p")];
     let acceptance = |token_url: Option<&'static str>| {
         let mut p = provider("p", "openai");
         p.auth = ProviderAuth::Style("oauth-connection");
