@@ -153,7 +153,14 @@ pub struct Spec<'a> {
 }
 
 /// The stamp `spec` states, every field checked (a const panic is a compile error in `plugin!`'s static).
+///
+/// `#[inline]`: an image's one stamp is the static `plugin!` evaluates this into, and admission
+/// refuses an image whose bytes hold the magic twice (StampAmbiguous). Without it every image links
+/// a run-time copy of this function, whose magic constant is dead code the image's linker may keep
+/// (GNU ld on aarch64 keeps it; rust-lld on x86_64 drops it). Inline, it is code only where
+/// something calls it at run time (host-side tests), never in an image.
 #[doc(hidden)]
+#[inline]
 pub const fn emit(spec: &Spec<'_>) -> busbar_ffi::StampBytes {
     assert!(
         valid_name(spec.name),
