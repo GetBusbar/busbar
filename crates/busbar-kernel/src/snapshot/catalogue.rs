@@ -19,7 +19,7 @@ use super::source::{
 use super::*;
 use crate::auth::login_limits::{LOGIN_ATTEMPTS_TOTAL, LOGIN_THROTTLED_TOTAL};
 use crate::hooks::taps::TAP_NOTIFICATIONS_DROPPED_TOTAL;
-use crate::off_path::governance::persistence::prices::runtime::CARD_ALARMS_TOTAL;
+use crate::off_path::governance::persistence::prices::runtime::RATE_CARD_ALARMS_TOTAL;
 use crate::telemetry::{REQUEST_PHASE_DROPPED, REQUEST_PHASE_DURATION};
 
 /// A family's exposition type. No `Summary`: the host emits none.
@@ -288,7 +288,7 @@ pub const HOST_METRICS: &[MetricDecl] = &[
         "Metering cells coalesced into a per-bucket overflow sentinel because the write-behind accumulator was at its cap (sustained store outage); totals preserved, per-key attribution collapsed",
     ),
     row(
-        CARD_ALARMS_TOTAL,
+        RATE_CARD_ALARMS_TOTAL,
         Counter,
         &[],
         None,
@@ -330,7 +330,7 @@ pub const HOST_METRICS: &[MetricDecl] = &[
         Some(Unit::Count),
         "Budget-group cap minus derived spend for the current window",
     ),
-    // Lanes and pools (scrape time).
+    // Lanes and member sets (scrape time).
     row(
         LANE_STATE,
         Gauge,

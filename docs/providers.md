@@ -1,14 +1,16 @@
-# Adding a provider
+# Adding a connection: providers for every plane
+
+This guide is about connections for every plane: the `providers:` library holds a model API, an MCP server, an A2A agent and a decisions system alike, each as one entry (see [the connection library](configuration.md#the-connection-library-providers)). The sections below are the llm material first, then decisions and MCP.
 
 Busbar's thesis is **protocols, not providers**. It implements its wire protocols natively on both sides, as words the loaded planes declare; a *provider* is just a catalog entry that says which protocol it speaks and where it lives. Adding one is a config entry you write yourself; no code changes hands. Any provider that speaks one of those protocols (for LLMs `anthropic`, `openai`, `gemini`, `bedrock`, `responses`, `cohere`; for decisions `jev` and `openai-decisions`; for MCP servers `mcp`) is a few lines of YAML. No new code, no pull request to Busbar, no waiting on an "integration."
 
 ## What a provider entry is
 
-Providers live in `providers.yaml` as a map of name → definition. The shipped catalog is a verified starting set; you add your own entries exactly the same way. A `config.yaml` provider entry does not *define* a provider. It references an existing `providers.yaml` catalog entry by name (supplying its key) and may override that entry's fields; a name with no catalog entry fails to resolve.
+Providers live in `providers.yaml` as a map of name → definition. The shipped catalog is a verified starting set; you add your own entries exactly the same way. A `config.yaml` provider entry supplies the credential and the operator's consent for an entry (and may override that entry's fields). A shipped entry does nothing until your `providers:` names it.
 
 | Field | Required | What it is |
 |---|---|---|
-| `protocol` | **yes** | The wire protocol the provider speaks: one of the words the loaded planes declare. The LLM plane declares `anthropic`, `openai`, `gemini`, `bedrock`, `responses`, `cohere` and `bedrock-invoke`; the decisions plane declares `jev`, `nanojev`, `gemini-decisions` and `openai-decisions`; the streaming plane declares its realtime words and also `openai` and `gemini`. A word no loaded plane declares is refused when a model reaches the entry, and the refusal names the supported words. |
+| `protocol` | **yes** | The wire protocol the provider speaks: one of the words the loaded planes declare. The LLM plane declares `anthropic`, `openai`, `gemini`, `bedrock`, `responses`, `cohere` and `bedrock-invoke`; the decisions plane declares `jev`, `nanojev`, `gemini-decisions` and `openai-decisions`; the streaming plane declares `openai_realtime` and `gemini_live`, the far ends its members dial (`twilio_media_streams` is a caller-side word, the shape a Twilio call arrives in, not a provider protocol: a streams member on such a provider is refused). A word no loaded plane declares is refused when a model reaches the entry, and the refusal names the supported words. |
 | `base_url` (or `url`) | **yes**, unless `command` | The destination. `url` is the same key under the connection library's spelling; write one of the two, never both. Scheme + host (+ optional path prefix). Must be `https://` for external endpoints. The plane appends the protocol's own path to it (`/v1/chat/completions`, `/v1/embeddings`, `/v1/audio/transcriptions`, `/v1/messages`, ...), so `base_url` is NOT the API root: write `https://api.openai.com`, never `https://api.openai.com/v1` (that sends `/v1/v1/chat/completions`). A prefix is kept in front: `https://gw.example/prefix` sends `/prefix/v1/chat/completions`. A provider whose API embeds its own version path uses `path` (see Non-standard endpoints). |
 | `error_map` | no | Provider-specific **JSON** error codes → a canonical disposition: one of `auth`, `billing`, `rate_limit`, `context_length`, `overloaded`, `server_error`, `timeout`, `network`, or `client_error` (the shipped catalog mostly uses `billing`/`rate_limit`). HTTP-status errors (429/5xx/401/…) are classified automatically without this. |
 | `path` | no | Override the upstream request path appended to `base_url`: for providers that embed an API version in `base_url`. Static, ignores the per-request model. |
@@ -20,6 +22,8 @@ Providers live in `providers.yaml` as a map of name → definition. The shipped 
 | `health` | no | Optional health-probe configuration. |
 | `command` | no | A destination started as a local command instead of a URL (an MCP server over stdio, for example). An entry states `base_url`/`url` or `command`; stating neither is refused (``missing field `base_url` ``). |
 | `tls` | no | The connection's own trust (`trust`, `pin_spki`). Like `command`, it is read by the plane that reaches the entry: a plane that takes no such key refuses an entry it reaches that states one, so a pin is never silently ignored. |
+
+A protocol word declared by two loaded planes is refused at startup, naming both (BUSBAR-3412).
 
 The API key is **not** in this file. `config.yaml` supplies it as a secret reference (`api_key: { env: VAR }` / `{ file: /path }` / a secret plugin, or `none` for an upstream that takes no credential), so secrets never live in config.
 
@@ -139,7 +143,7 @@ explicit, audited `insecure_transport: { accept: plaintext, reason: "..." }` (BU
 `pools:` block above. A credential is never sent in clear to a host that is not loopback, whatever
 the acceptance says: such a dial is refused (BUSBAR-5051, verdict `plaintext`). Serve such a
 provider over `https://`, or give it `api_key: none`. The first boot of a
-1.5.5 configuration that names an `http://` provider writes the acceptance for you (BUSBAR-3162).
+1.5.5 configuration that names an `http://` provider writes the acceptance for you (BUSBAR-3162). Consent is the operator's and lives in `config.yaml` only (see [consent](configuration.md#consent-allow_private-and-insecure_transport)): the catalog entry above states the endpoint and nothing else.
 
 ### A provider behind a private certificate authority
 
