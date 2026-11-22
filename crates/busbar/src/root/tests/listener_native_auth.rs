@@ -371,6 +371,7 @@ fn assemble(
         &["keys".to_owned()],
         &Default::default(),
         &owners.core,
+        &[],
     )
     .expect("the data mounts seal");
     let guests = mounts.data.guests.clone();
