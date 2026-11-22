@@ -226,6 +226,14 @@ async fn application_with_auth_plugin(
     build_application(None, None, false, Some(document), Some(library), None).await
 }
 
+/// The same build with its refusal returned, for a deployment the product refuses to build.
+async fn try_application_with_auth_plugin(
+    document: serde_json::Value,
+    library: &std::path::Path,
+) -> Result<Arc<App>, String> {
+    try_build_application(None, None, false, Some(document), Some(library), None).await
+}
+
 async fn build_application(
     oauth_as: Option<AsDeployment<'_>>,
     prior: Option<&App>,
@@ -234,6 +242,27 @@ async fn build_application(
     auth_library: Option<&std::path::Path>,
     admin_listen: Option<&str>,
 ) -> Arc<App> {
+    try_build_application(
+        oauth_as,
+        prior,
+        resource_auth,
+        document,
+        auth_library,
+        admin_listen,
+    )
+    .await
+    .expect("the actual product builds the OAuth deployment")
+}
+
+/// The product build, its refusal returned: the string `build_app_from_config_with_store` refuses with.
+async fn try_build_application(
+    oauth_as: Option<AsDeployment<'_>>,
+    prior: Option<&App>,
+    resource_auth: bool,
+    document: Option<serde_json::Value>,
+    auth_library: Option<&std::path::Path>,
+    admin_listen: Option<&str>,
+) -> Result<Arc<App>, String> {
     let hosted_credentials = auth_library.is_some();
     static BUILDING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _building = BUILDING.lock().await;
@@ -275,6 +304,12 @@ async fn build_application(
     }
     if let Some(deployment) = oauth_as {
         document["public_url"] = serde_json::json!(deployment.public_url);
+        // The protected resource the issuer issues for (its audience): the MCP plane instance
+        // (its section is `tools:`) at the issuer's origin. With no protected resource the
+        // issuer issues nothing and serves nothing.
+        if document.get("tools").is_none() {
+            document["tools"] = serde_json::json!({ "canonical_uri": deployment.public_url });
+        }
         document["oauth_as"] =
             serde_json::to_value(deployment.block.authoring(&busbar_kernel::seal::acquire()))
                 .expect("the OAuth config serializes");
@@ -298,6 +333,29 @@ async fn build_application(
         std::fs::write(directory.join("auth-product.tar.gz"), archive)
             .expect("stage the actual auth archive");
         name
+    });
+    // The issuer of core credentials serves only what a plane instance that serves HTTP routes
+    // names as its route audience (`<term>.routes.<id>.audience`): a resource-auth deployment
+    // stages the SDK test kit's recording plane image (`scripts/test-libs.sh`, the
+    // `test_recording_plane` row) as any dropped-in plane arrives, and binds its route to this
+    // deployment's public URL below.
+    let recording = resource_auth.then(|| {
+        let image = std::path::PathBuf::from(
+            std::env::var_os("BUSBAR_TEST_PLANE_RECORDING_CDYLIB")
+                .expect("BUSBAR_TEST_PLANE_RECORDING_CDYLIB names the recording plane image"),
+        );
+        let manifest = crate::root::test_plugins::native_manifest(
+            "plane",
+            &image,
+            crate::root::test_plugins::FIXTURE_PUBLISHER,
+        );
+        let alias = manifest.alias.clone();
+        let name = manifest.name.clone();
+        let bytes = std::fs::read(&image).expect("the recording plane image reads");
+        let archive = plugins::signed(&crate::dist_root_install::release_key(), manifest, &bytes);
+        std::fs::write(directory.join(format!("{name}.tar.gz")), archive)
+            .expect("stage the recording plane archive");
+        alias
     });
     let plugins = crate::root::test_plugins::trusted_config(&directory);
     // 1.6.0 always needs an admin credential: the start stage runs over the staged images (so the
@@ -409,11 +467,23 @@ async fn build_application(
             "oauth-resource": { "read": {} },
         });
     }
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        document,
-        &crate::root::boot::axis_test_grammar(),
-    )
-    .expect("the product deployment parses");
+    // The recording plane's section: its own settings (where it records and under which phase) and
+    // the route audience core reads, this deployment's public URL.
+    let grammar = match &recording {
+        Some(alias) => {
+            let public_url = document["public_url"].clone();
+            document[alias.as_str()] = serde_json::json!({
+                "capture_to": directory.to_string_lossy(),
+                "phase": "boot",
+                "routes": { "1": { "audience": public_url } },
+            });
+            crate::root::min3_boot::fixture::grammar(&plugins)
+                .expect("the staged images describe the product grammar")
+        }
+        None => crate::root::boot::axis_test_grammar(),
+    };
+    let deploy = busbar_kernel::config::deploy_from_deserializer(document, &grammar)
+        .expect("the product deployment parses");
     let config = busbar_kernel::config::resolve(&deploy, &Default::default())
         .expect("the product deployment resolves");
     // Only construction has occurred: no JWKS or application listener serves yet.
@@ -531,8 +601,7 @@ async fn build_application(
         Some(opened_store),
         false,
     )
-    .await
-    .expect("the actual product builds the OAuth deployment");
+    .await?;
     limits.stage_boot();
     let price_store = app
         .governance
@@ -558,5 +627,5 @@ async fn build_application(
     if let Some(rotate) = rotate {
         rotate.await;
     }
-    Arc::new(app)
+    Ok(Arc::new(app))
 }
