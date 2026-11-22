@@ -39,7 +39,7 @@ async fn setup() -> (Arc<Backend>, ObservationStore, BoundScope) {
     let scope = owner.bind_scope(id, binding().identity()).await.unwrap();
     (backend, owner, scope)
 }
-fn final_usage(scope: ScopeId, n: u64, revision: u64) -> Observation {
+fn final_usage(scope: ScopeId, n: u64, revision: u64) -> Observation<'static> {
     Observation::new(scope, b"event".to_vec(), b"component".to_vec())
         .count(0, Count::from(n))
         .unwrap()
@@ -315,7 +315,7 @@ async fn correction_quarantine_after_close_restores_durable_reconciliation_liabi
         vec![scope.id()]
     );
     let mut new_component = final_usage(scope.id(), 1, 2);
-    new_component.component_key = b"unapproved-late-component".to_vec();
+    new_component.component_key = b"unapproved-late-component".to_vec().into();
     assert!(matches!(
         restarted.submit(&scope, &new_component, 130).await,
         Err(Error::Closed)

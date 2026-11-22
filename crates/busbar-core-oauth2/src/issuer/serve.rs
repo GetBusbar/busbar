@@ -322,15 +322,14 @@ impl Issuer {
         ) else {
             return IssuerVerdict::Dead;
         };
-        let client = String::from(issued.client_id.as_str());
         let mut scopes = Vec::with_capacity(issued.scope.len());
         for scope in issued.scope.iter() {
             scopes.push(String::from(scope.as_str()));
         }
         IssuerVerdict::Live(Issued {
-            // A client-only grant acts for the client itself (RFC 9068 section 2.2 `sub`).
-            subject: issued.subject.clone().unwrap_or_else(|| client.clone()),
-            client,
+            // A client-only grant keeps `None`: it acts for the client itself (`Issued::subject`).
+            subject: issued.subject.clone(),
+            client: String::from(issued.client_id.as_str()),
             scopes,
             audience: String::from(audience),
             bound,
