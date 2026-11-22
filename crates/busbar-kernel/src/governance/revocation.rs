@@ -67,6 +67,9 @@ pub enum CutReason {
     Rotated,
     /// The key row was deleted.
     Deleted,
+    /// The key row was published bound to another group (or to none): the request was admitted,
+    /// and charges, on a group chain the key no longer stands on.
+    Regrouped,
     /// The admitted key's expiry (its row's `expires_at`, or the expiry of the core-signed token
     /// that admitted it) passed.
     Expired,
@@ -80,6 +83,7 @@ impl CutReason {
             Self::Disabled => "disabled",
             Self::Rotated => "rotated",
             Self::Deleted => "deleted",
+            Self::Regrouped => "regrouped",
             Self::Expired => "expired",
         }
     }
@@ -226,14 +230,16 @@ impl Drop for RevocationWatch {
 }
 
 /// Whether the key row `published` (the cache's row for the subject now; `None` once deleted)
-/// still stands for the row `admitted` a live request was admitted on: present, enabled, and of
-/// the same token generation. A request a new admission would refuse does not go on.
+/// still stands for the row `admitted` a live request was admitted on: present, enabled, of the
+/// same token generation, and bound to the same group. A request a new admission would refuse,
+/// or one charging a group chain the key no longer stands on, does not go on.
 fn lapse(published: Option<&VirtualKey>, admitted: &VirtualKey) -> Option<CutReason> {
     match published {
         None => Some(CutReason::Deleted),
         Some(row) if row.deleted_at.is_some() => Some(CutReason::Deleted),
         Some(row) if !row.enabled => Some(CutReason::Disabled),
         Some(row) if row.generation_hash != admitted.generation_hash => Some(CutReason::Rotated),
+        Some(row) if row.group != admitted.group => Some(CutReason::Regrouped),
         Some(_) => None,
     }
 }

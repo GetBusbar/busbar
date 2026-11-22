@@ -3,10 +3,12 @@
 
 //! A live session goes on no longer than its key stands, through the real binary. A key that has
 //! a long-lived Realtime session (`GET /v1/realtime`, upgraded to WebSocket) and a streamed chat
-//! answer (`POST /v1/chat/completions`, `stream: true`, SSE) open is then disabled, rotated, or
-//! reaches its expiry: the engine ends both itself, as revoked (`CR_REVOKED`), within the one
-//! publication of the change (an expiry: at the expiry, from the deadline its admission carried).
-//! A new request on the key is refused, and each cut unit settles once.
+//! answer (`POST /v1/chat/completions`, `stream: true`, SSE) open is then revoked, disabled,
+//! rotated, deleted, moved to another group, or reaches its expiry: the engine ends both itself,
+//! as revoked (`CR_REVOKED`), within the one publication of the change (an expiry: at the expiry,
+//! from the deadline its admission carried). A new request on the key is refused (a regrouped key
+//! still stands, on its new group), and each cut unit settles once. A key that loses only a grant
+//! of a kind its answer was not admitted on keeps that answer.
 
 #![cfg(unix)]
 #![cfg(all(
@@ -24,7 +26,7 @@ use std::io::{ErrorKind, Read, Write};
 use std::sync::{mpsc as std_mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use busbar_contract::json::{json, JsonValueTrait as _};
+use busbar_contract::json::{json, JsonValueTrait as _, Value};
 use e2e_support::{
     bearer, post_json, realtime, realtime_section, Deployment, Key, Node, CHAT, WAIT,
     WS_TRANSPORT_IMAGE,
@@ -199,25 +201,32 @@ fn boot(tag: &str, rt: u16, chat: u16) -> Node {
         .section(&realtime_section(
             "  insecure_transport: { accept: plaintext, reason: \"loopback test provider\" }\n",
         ))
+        // Two groups a key can be moved between while its answer is live.
+        .section(&format!(
+            "groups:\n  {FIRST_GROUP}:\n    limits:\n      - {{ requests: 1000, per: day }}\n  \
+             {SECOND_GROUP}:\n    limits:\n      - {{ requests: 1000, per: day }}\n"
+        ))
         .boot()
 }
 
+/// The group a key to be regrouped is minted in, and the group it is moved to.
+const FIRST_GROUP: &str = "first";
+const SECOND_GROUP: &str = "second";
+
 /// A key granted the pool `e2e` and the session's model (deny by default), expiring at
-/// `expires_at` (Unix seconds) when one is given.
-fn mint(node: &Node, name: &str, expires_at: Option<u64>) -> Key {
-    let spec = match expires_at {
-        None => json!({
-            "name": name,
-            "allowed_pools": ["e2e"],
-            "allowed_streams": ["test-model"],
-        }),
-        Some(at) => json!({
-            "name": name,
-            "allowed_pools": ["e2e"],
-            "allowed_streams": ["test-model"],
-            "expires_at": at,
-        }),
-    };
+/// `expires_at` (Unix seconds) when one is given, bound to `group` when one is given.
+fn mint(node: &Node, name: &str, expires_at: Option<u64>, group: Option<&str>) -> Key {
+    let mut spec = json!({
+        "name": name,
+        "allowed_pools": ["e2e"],
+        "allowed_streams": ["test-model"],
+    });
+    if let Some(at) = expires_at {
+        spec["expires_at"] = json!(at);
+    }
+    if let Some(group) = group {
+        spec["group"] = json!(group);
+    }
     node.mint(&spec)
 }
 
@@ -354,8 +363,11 @@ fn stream_ends(stream: &mut std::net::TcpStream, what: &str) {
 /// What the operator does to the key, or what time does to it.
 #[derive(Clone, Copy)]
 enum Change {
+    Revoke,
     Disable,
     Rotate,
+    Delete,
+    Regroup,
     Expire,
 }
 
@@ -363,8 +375,11 @@ impl Change {
     /// The reason the engine names for the cut.
     fn reason(self) -> &'static str {
         match self {
+            Change::Revoke => "revoked",
             Change::Disable => "disabled",
             Change::Rotate => "rotated",
+            Change::Delete => "deleted",
+            Change::Regroup => "regrouped",
             Change::Expire => "expired",
         }
     }
@@ -478,13 +493,39 @@ fn ends_with_its_key(tag: &str, change: Change, door: Door) {
     let node = boot(tag, provider.port, chat);
     // An expiring key's expiry, a few seconds ahead: time enough to open its answer before it.
     let expires_at = matches!(change, Change::Expire).then(|| wall_secs() + 3);
-    let key = mint(&node, "e2e-changed", expires_at);
-    let kept = mint(&node, "e2e-kept", None);
+    let group = matches!(change, Change::Regroup).then_some(FIRST_GROUP);
+    let key = mint(&node, "e2e-changed", expires_at, group);
+    let kept = mint(&node, "e2e-kept", None, group);
 
     let mut live = open_live(&runtime, &node, &key, door);
     let mut other = open_live(&runtime, &node, &kept, door);
 
     match change {
+        Change::Revoke => {
+            let answer = node.operator(
+                "POST",
+                &format!("/api/v1/admin/keys/{}/revoke", key.id),
+                None,
+            );
+            assert_eq!(answer.status, 200, "the revoke: {}", answer.text());
+        }
+        Change::Delete => {
+            let answer = node.operator("DELETE", &format!("/api/v1/admin/keys/{}", key.id), None);
+            assert!(
+                (200..300).contains(&answer.status),
+                "the delete: {} {}",
+                answer.status,
+                answer.text()
+            );
+        }
+        Change::Regroup => {
+            let answer = node.operator(
+                "PATCH",
+                &format!("/api/v1/admin/keys/{}", key.id),
+                Some(&json!({ "group": SECOND_GROUP })),
+            );
+            assert_eq!(answer.status, 200, "the regroup: {}", answer.text());
+        }
         Change::Disable => {
             let answer = node.operator(
                 "PATCH",
@@ -526,7 +567,11 @@ fn ends_with_its_key(tag: &str, change: Change, door: Door) {
             "the answer ended at the key's expiry, not before it ({ended} < {expires_at})"
         );
     }
-    refused_anew(&runtime, &node, &key, door, what);
+    // A regrouped key still stands: a new request is admitted on its new group's chain. Every
+    // other change leaves no standing a new request is admitted on.
+    if !matches!(change, Change::Regroup) {
+        refused_anew(&runtime, &node, &key, door, what);
+    }
     assert!(
         said(&node, &key, what),
         "the engine never said it ended a connection for the {what} key"
@@ -556,6 +601,115 @@ fn ends_with_its_key(tag: &str, change: Change, door: Door) {
         });
         node.settled_where(&kept, |record| record["status"] == status);
     }
+}
+
+/// A key with a live answer on `door` is narrowed by `narrowing` (a grant of a kind the answer
+/// was not admitted on is taken away): the answer was admitted on a scope the key still holds,
+/// so it goes on, and the engine ends no connection for the key.
+fn goes_on_when_narrowed_elsewhere(tag: &str, door: Door, narrowing: &Value) {
+    let runtime = runtime();
+    let provider = runtime.block_on(RtProvider::start());
+    let (chat, _hold) = held_stream_provider();
+    let node = boot(tag, provider.port, chat);
+    let key = mint(&node, "e2e-narrowed", None, None);
+    let mut live = open_live(&runtime, &node, &key, door);
+
+    let answer = node.operator(
+        "PATCH",
+        &format!("/api/v1/admin/keys/{}", key.id),
+        Some(narrowing),
+    );
+    assert_eq!(answer.status, 200, "the narrowing: {}", answer.text());
+
+    // The publication cuts before the PATCH is answered; the cut's close follows at once. A
+    // grace well past that close must pass with the answer still open.
+    match &mut live {
+        Live::Session(session) => runtime.block_on(async {
+            match tokio::time::timeout(NARROWED_GRACE, session.next()).await {
+                Err(_) => {}
+                Ok(Some(Ok(message))) if !message.is_close() => {}
+                Ok(other) => panic!("the session of a key narrowed elsewhere ended: {other:?}"),
+            }
+        }),
+        Live::Stream(stream) => {
+            stream
+                .set_read_timeout(Some(NARROWED_GRACE))
+                .expect("a read timeout");
+            let mut buffer = [0u8; 4096];
+            match stream.read(&mut buffer) {
+                Err(error)
+                    if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
+                Ok(read) if read > 0 => {}
+                other => panic!("the stream of a key narrowed elsewhere ended: {other:?}"),
+            }
+        }
+    }
+    assert!(
+        !node
+            .log()
+            .lines()
+            .any(|line| line.contains("CR_REVOKED") && line.contains(&key.id)),
+        "the engine ended a connection for a key that still holds the answer's scope"
+    );
+    let status = door.status();
+    assert_eq!(
+        node.records_of(&key)
+            .iter()
+            .filter(|record| record["status"] == status)
+            .count(),
+        0,
+        "the answer of a key narrowed elsewhere settled while still open"
+    );
+}
+
+/// How long a live answer must stay open after a narrowing that leaves its scope.
+const NARROWED_GRACE: Duration = Duration::from_secs(2);
+
+#[test]
+fn a_revoked_key_ends_its_live_stream() {
+    ends_with_its_key("lifecycle-revoked-stream", Change::Revoke, Door::Stream);
+}
+
+#[test]
+fn a_deleted_key_ends_its_live_stream() {
+    ends_with_its_key("lifecycle-deleted-stream", Change::Delete, Door::Stream);
+}
+
+#[test]
+fn a_deleted_key_ends_its_live_session() {
+    ends_with_its_key("lifecycle-deleted-session", Change::Delete, Door::Session);
+}
+
+#[test]
+fn a_regrouped_key_ends_its_live_stream() {
+    ends_with_its_key("lifecycle-regrouped-stream", Change::Regroup, Door::Stream);
+}
+
+#[test]
+fn a_regrouped_key_ends_its_live_session() {
+    ends_with_its_key(
+        "lifecycle-regrouped-session",
+        Change::Regroup,
+        Door::Session,
+    );
+}
+
+#[test]
+fn a_stream_goes_on_when_its_key_loses_only_another_kind() {
+    goes_on_when_narrowed_elsewhere(
+        "lifecycle-narrowed-stream",
+        Door::Stream,
+        &json!({ "allowed_streams": [] }),
+    );
+}
+
+#[test]
+fn a_session_goes_on_when_its_key_loses_only_another_kind() {
+    goes_on_when_narrowed_elsewhere(
+        "lifecycle-narrowed-session",
+        Door::Session,
+        &json!({ "allowed_pools": [] }),
+    );
 }
 
 #[test]
