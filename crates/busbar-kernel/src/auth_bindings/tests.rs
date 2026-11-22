@@ -142,7 +142,7 @@ fn no_row_for_a_keyed_provider_refuses_with_todays_text() {
         .unwrap();
     assert_eq!(
         err,
-        ["member 'm': provider 'p' states no `auth:` and its plane declares no default style for the dialect 'cohere'"]
+        ["member 'm': provider 'p' states no `auth:` and its plane declares no default style for the wire format 'cohere'"]
     );
 }
 
