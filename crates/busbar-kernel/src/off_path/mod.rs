@@ -9,6 +9,7 @@
 
 pub(crate) mod auth;
 pub(crate) mod export;
+pub(crate) mod export_pump;
 /// `governance`: boot recovery, persistence replay, operator-issued control-plane operations and
 /// configuration builds of the governance module; none runs per request.
 pub(crate) mod governance;
