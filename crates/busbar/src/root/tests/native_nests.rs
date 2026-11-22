@@ -1639,6 +1639,111 @@ mod nest_custody {
         );
     }
 
+    /// The rig with a second plane instance `other` beside its seat (index 1): the same plane
+    /// image on the same core, its own caller and its own claim of the public `/call/local`.
+    fn neighbour_rig(rig: Rig) -> (Rig, NativeInvocationAdmission) {
+        let caller = Caller::issue(
+            &busbar_kernel::seal::acquire(),
+            Arc::from("other-seat"),
+            KindCode::Plane,
+        );
+        let admission = rig.core.admit_native_invocation(&caller).unwrap();
+        let mut other = rig.snapshot.served.ports[0].clone();
+        other.instance = "other".into();
+        other.driver = Arc::new(
+            PortDriver::new(
+                Arc::clone(&rig.plane) as Arc<dyn PlanePort>,
+                Arc::clone(&rig.core),
+                caller,
+                Arc::new(busbar_kernel::refusal::CoreRefusals::new()),
+                &|_| None,
+            )
+            .unwrap(),
+        );
+        let mut served = rig.snapshot.served.clone();
+        served.ports.push(other);
+        let snapshot = Arc::new(DispatchSnapshot {
+            served,
+            post: Arc::clone(&rig.snapshot.post),
+            guests: Default::default(),
+            listings: Default::default(),
+            frames: Mutex::default(),
+        });
+        *rig.plane.snapshot.lock().unwrap() = Some(Arc::downgrade(&snapshot));
+        (Rig { snapshot, ..rig }, admission)
+    }
+
+    /// SECURITY, PLANE ISOLATION (I1/X20, OD4): a unit nests only into its own plane instance's
+    /// claims. An ordinary nest from the seat's unit that selects the route another instance
+    /// claims, a public route that asks no principal, is refused with the coded cross-claim
+    /// reason before that plane runs, any money opens, input is reserved or a frame is retained,
+    /// and writes one `nest_refused` audit record naming the parent unit and the selected instance.
+    /// The operator's grant naming that instance is the one way across: its host-bound child is
+    /// not refused for crossing.
+    #[tokio::test]
+    async fn a_plane_nesting_into_another_planes_unauthenticated_route_is_refused() {
+        let key = payer();
+        let (rig, _pooled) = pooled_rig(AUTH_PUBLIC).await;
+        let (rig, _admission) = neighbour_rig(rig);
+        let parent = rig.parent(Some(&key));
+        let reply = NativeNests::run(
+            Arc::clone(&rig.snapshot),
+            &parent.context,
+            &nest(parent.id, Some(Arc::clone(&key))),
+            1,
+            ROUTE,
+            &*rig.audit,
+        )
+        .await;
+        assert!(
+            matches!(reply, NestReply::Unserved(why) if why.starts_with("cross_claim:")),
+            "a cross-plane nest is refused with the coded cross-claim reason: {reply:?}"
+        );
+        rig.nothing_ran_or_charged(1, &[parent.id], "cross-plane nest");
+        {
+            let audit = rig.audit.0.lock().unwrap();
+            assert_eq!(
+                audit.len(),
+                1,
+                "one audit record per refused nest: {audit:?}"
+            );
+            let (action, resource, outcome, principal) = &audit[0];
+            assert_eq!(action, "nest_refused");
+            assert!(
+                resource.starts_with(&format!(
+                    "unit:{} instance:other reason:cross_claim:",
+                    parent.id
+                )),
+                "{resource}"
+            );
+            assert_eq!(*outcome, "refused");
+            assert_eq!(principal, "nest-payer");
+        }
+
+        let child = bound_nest(
+            parent.id,
+            &key,
+            busbar_kernel::hook_child::Grant {
+                plane: "other".to_string(),
+                ..grant_of("m-anthropic", 1_000_000)
+            },
+            Arc::default(),
+        );
+        let granted = NativeNests::run(
+            Arc::clone(&rig.snapshot),
+            &parent.context,
+            &child,
+            1,
+            ROUTE,
+            &*rig.audit,
+        )
+        .await;
+        assert!(
+            matches!(granted, NestReply::Answered { .. }),
+            "the operator's grant naming the other instance crosses: {granted:?}"
+        );
+    }
+
     /// A walk that cancels its parent once it is walked, then never ends.
     struct Cancelling(Arc<busbar_kernel::hook_child::Cancellation>);
 
