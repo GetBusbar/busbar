@@ -39,7 +39,7 @@ impl Served {
         let made = self
             .send(reqwest::Method::POST, "/hooks")
             .body(
-                json::json!({"name": name, "config": {"kind": "tap", "module": "test-hook"}})
+                json::json!({"name": name, "config": {"kind": "tap", "module": "webrequest", "settings": {"url": "http://127.0.0.1:1/"}}})
                     .to_string(),
             )
             .send()
@@ -84,6 +84,23 @@ async fn serve(name: &str, require_if_match: bool) -> Served {
     let (module, directory, settings) = crate::distribution::rig::actual_store(name);
     let signing_key = directory.join("signing-key");
     let operator_token = directory.join("operator-token");
+    // The hooks the document names run on the actual signed webrequest hook image.
+    let hook_path = std::path::PathBuf::from(
+        std::env::var_os("BUSBAR_TEST_HOOK_WEBREQUEST_CDYLIB")
+            .expect("BUSBAR_TEST_HOOK_WEBREQUEST_CDYLIB names the actual webrequest hook image"),
+    );
+    let hook_manifest = crate::root::test_plugins::native_manifest(
+        "hook",
+        &hook_path,
+        crate::root::test_plugins::FIXTURE_PUBLISHER,
+    );
+    let hook_archive = crate::root::test_plugins::signed(
+        &crate::dist_root_install::release_key(),
+        hook_manifest,
+        &std::fs::read(&hook_path).expect("the actual hook image reads"),
+    );
+    std::fs::write(directory.join("hook.tar.gz"), hook_archive)
+        .expect("stage actual signed hook product");
     std::fs::write(&signing_key, hex::encode([5u8; 32])).unwrap();
     std::fs::write(&operator_token, "admintok").unwrap();
     let operator = crate::distribution::rig::native_admin::bind_operator(
@@ -96,7 +113,7 @@ async fn serve(name: &str, require_if_match: bool) -> Served {
         "store": { "module": module, "settings": settings },
         "advanced": {  },
         "identity-providers": {},
-        "hooks": { "base": { "kind": "tap", "module": "test-hook" } },
+        "hooks": { "base": { "kind": "tap", "module": "webrequest", "settings": {"url": "http://127.0.0.1:1/"} } },
     });
     document["plugins"] = crate::root::test_plugins::config_document(
         &crate::root::test_plugins::trusted_config(&directory),
@@ -239,7 +256,7 @@ async fn attach_requires_if_match_when_required() {
     let made = s
         .send(reqwest::Method::POST, "/hooks")
         .body(
-            json::json!({"name": "h1", "config": {"kind": "tap", "module": "test-hook"}})
+            json::json!({"name": "h1", "config": {"kind": "tap", "module": "webrequest", "settings": {"url": "http://127.0.0.1:1/"}}})
                 .to_string(),
         )
         .send()
