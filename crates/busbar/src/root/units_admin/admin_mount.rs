@@ -1051,7 +1051,7 @@ fn before_the_unit(
 
 /// The refusal a kernel admin answer states, for the admin unit that records it: the middleware's
 /// credential refusal (401), its scope refusal (403), its refusals of the request itself (400,
-/// 413) and its spent mutation budget (429). `None` for every other status: an answer that is not a refusal of this request.
+/// 413), its unrouted path or verb (404, 405) and its spent mutation budget (429). `None` for every other status: an answer that is not a refusal of this request.
 fn denial_outcome(status: axum::http::StatusCode) -> Option<Outcome> {
     use busbar_contract::caps::StepName;
     match status.as_u16() {
@@ -1061,6 +1061,14 @@ fn denial_outcome(status: axum::http::StatusCode) -> Option<Outcome> {
         )),
         403 => Some(Outcome::Refused(StepName::Approve, ReasonCode::ScopeDenied)),
         400 | 413 => Some(Outcome::Refused(StepName::Decode, ReasonCode::DecodeFailed)),
+        // A path or verb the router does not serve, asked by a caller the middleware admitted:
+        // the admin envelope's own `not_found` / `method_not_allowed`. It refuses this request,
+        // so it records its unit and carries its authority to the listener like any other.
+        404 => Some(Outcome::Refused(StepName::Route, ReasonCode::NotFound)),
+        405 => Some(Outcome::Refused(
+            StepName::Route,
+            ReasonCode::MethodNotAllowed,
+        )),
         // The principal's mutation budget is spent (admin-api.md, "Mutation rate limits"): the
         // middleware refused it at admission, as its own `refuse` records.
         429 => Some(Outcome::Refused(StepName::Admit, ReasonCode::RateLimited)),
