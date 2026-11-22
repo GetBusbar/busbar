@@ -438,7 +438,7 @@ async fn test_admin_v1_audit_records_mutations() {
     let client = reqwest::Client::new();
 
     let name = "audit_probe_hook_x7";
-    client
+    let registered = client
         .post(format!("http://{addr}/api/v1/admin/hooks"))
         .header("authorization", "Bearer admintok")
         .header("content-type", "application/json")
@@ -452,6 +452,9 @@ async fn test_admin_v1_audit_records_mutations() {
         .send()
         .await
         .unwrap();
+    let status = registered.status().as_u16();
+    let body = registered.text().await.unwrap();
+    assert_eq!(status, 201, "the audited registration is applied: {body}");
 
     let audit: json::Value = client
         .get(format!("http://{addr}/api/v1/admin/audit"))
@@ -826,18 +829,16 @@ async fn test_admin_v1_base_hook_is_read_only_via_api() {
         .body(
             json::json!({
                 "name": "pii-guard",
-                "config": {"kind": "gate", "module": "webrequest", "settings": {"url":"http://127.0.0.1:1/"}, "prompt": "no", "global": true}
+                "config": {"kind": "gate", "module": "webrequest", "settings": {"url":"https://127.0.0.1:1/"}, "prompt": "no", "global": true}
             })
             .to_string(),
         )
         .send()
         .await
         .unwrap();
-    assert_eq!(
-        shadow.status().as_u16(),
-        409,
-        "POST cannot shadow a base hook"
-    );
+    let status = shadow.status().as_u16();
+    let body = shadow.text().await.unwrap();
+    assert_eq!(status, 409, "POST cannot shadow a base hook: {body}");
 
     let del = client
         .delete(format!("http://{addr}/api/v1/admin/hooks/pii-guard"))

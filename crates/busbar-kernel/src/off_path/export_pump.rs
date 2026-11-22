@@ -15,7 +15,7 @@ use busbar_plugin_abi::host_side::caller::InstanceLimits;
 use busbar_plugin_abi::kinds::export::export as x;
 use busbar_ports::export::{ExportPort, ScopeInfo};
 
-use crate::export::pump::{DestAppend, DoorParts, PortDoor, DEFAULT_DELIVER_TIMEOUT};
+use crate::export::pump::{BoundDisk, DoorParts, PortDoor, DEFAULT_DELIVER_TIMEOUT};
 
 /// The streams of a D_STREAMS mask, ascending (`ExportStream::ALL` order).
 #[must_use]
@@ -55,7 +55,7 @@ impl PortDoor {
     pub fn open(
         label: &str,
         port: Arc<dyn ExportPort>,
-        disk: Arc<dyn DestAppend>,
+        disk: Arc<BoundDisk>,
         limits: &InstanceLimits,
         observer: Arc<dyn ExportObserver>,
         clock: HostClock,
@@ -69,7 +69,7 @@ impl PortDoor {
     pub fn prepare(
         label: &str,
         port: Arc<dyn ExportPort>,
-        disk: Arc<dyn DestAppend>,
+        disk: Arc<BoundDisk>,
         limits: &InstanceLimits,
         observer: Arc<dyn ExportObserver>,
         clock: HostClock,

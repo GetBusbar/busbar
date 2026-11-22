@@ -486,7 +486,111 @@ pub struct AuthPolicyCfg {
     /// Empty by default.
     #[serde(default)]
     pub mint_ceilings: std::collections::BTreeMap<String, MintCeilingCfg>,
+    /// The `auth.policy.delegated_mint:` block (A2): who may delegate a strict subset of its own
+    /// authority to a short-lived key, and the bounds. Absent ⇒ `enabled: false`, nothing delegates.
+    #[serde(default, skip_serializing_if = "DelegatedMintCfg::is_default")]
+    pub delegated_mint: DelegatedMintCfg,
 }
+
+/// The most verify-only delegate-signing keys `auth.signing_keys_verify_only` may list: the previous
+/// key during a rotation, and one more for a rotation begun before the last finished.
+pub const VERIFY_ONLY_KEYS_MAX: usize = 2;
+
+/// The deepest delegation chain any config may allow (`NEST_DEPTH_MAX`'s bound for sub-agent chains).
+pub const DELEGATED_DEPTH_CAP: u32 = 3;
+
+/// The longest `delegated_mint.max_ttl` any config may state: 24 hours, in seconds.
+pub const DELEGATED_TTL_CAP_SECS: u64 = 24 * 60 * 60;
+
+/// `auth.policy.delegated_mint:` (A2 design section 6). A principal delegates a strict subset of its
+/// own authority to a new short-lived, revocable key. `enabled` gates the endpoint and the host ops;
+/// a reload that turns it off stops new mints at once and leaves existing delegated keys valid until
+/// they expire or are revoked. `deny_unknown_fields`: a typo'd key fails boot.
+#[derive(Debug, Deserialize, Clone, PartialEq, Eq, Serialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct DelegatedMintCfg {
+    /// Gates the endpoint and the ops. Default `false`.
+    pub enabled: bool,
+    /// Who may delegate. Empty ⇒ nobody (refused at boot when `enabled`).
+    pub principals: DelegatedPrincipalsCfg,
+    /// The longest TTL a delegate may carry, a duration string. Required when `enabled`; also
+    /// clamped by `auth.policy.max_ttl`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_ttl: Option<String>,
+    /// The longest delegation chain: 1 = a delegate cannot delegate; at most [`DELEGATED_DEPTH_CAP`].
+    pub max_depth: u32,
+    /// A delegate must carry a spend ceiling.
+    pub require_ceiling: bool,
+    /// The upper bound on a delegate's spend ceiling, in micros of the bucket currency.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_ceiling_micros: Option<u64>,
+    /// Mints per principal per window, the existing `max` + `window` grammar (`window` is a duration).
+    pub rate: DelegatedRateCfg,
+    /// Host-op callers by loaded plane instance name. Absent ⇒ no plane may mint. The per-instance
+    /// block has no keys yet; it is a struct so later keys are additive.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub instances: std::collections::BTreeMap<String, DelegatedInstanceCfg>,
+}
+
+impl Default for DelegatedMintCfg {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            principals: DelegatedPrincipalsCfg::default(),
+            max_ttl: None,
+            max_depth: 1,
+            require_ceiling: false,
+            max_ceiling_micros: None,
+            rate: DelegatedRateCfg::default(),
+            instances: std::collections::BTreeMap::new(),
+        }
+    }
+}
+
+impl DelegatedMintCfg {
+    /// Whether the block is exactly the default (so a config without it serializes unchanged).
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// Who may delegate: a principal matches when it is listed by id, belongs to a listed group, or
+/// carries every listed label. All empty ⇒ nobody.
+#[derive(Debug, Deserialize, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct DelegatedPrincipalsCfg {
+    pub groups: Vec<String>,
+    pub labels: std::collections::BTreeMap<String, String>,
+    pub ids: Vec<String>,
+}
+
+impl DelegatedPrincipalsCfg {
+    pub fn is_empty(&self) -> bool {
+        self.groups.is_empty() && self.labels.is_empty() && self.ids.is_empty()
+    }
+}
+
+/// `max` mints per `window` (a duration string), per principal.
+#[derive(Debug, Deserialize, Clone, PartialEq, Eq, Serialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct DelegatedRateCfg {
+    pub max: u32,
+    pub window: String,
+}
+
+impl Default for DelegatedRateCfg {
+    fn default() -> Self {
+        Self {
+            max: 10,
+            window: "1m".to_string(),
+        }
+    }
+}
+
+/// One host-op caller's block. No keys yet: a key written here is refused at parse.
+#[derive(Debug, Deserialize, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct DelegatedInstanceCfg {}
 
 /// Per-provider browser-login parameters (`identity-providers.<name>.browser_login:`). PRESENCE of
 /// this block is what makes a provider show a button on the hosted login page; a provider WITHOUT it
@@ -563,6 +667,9 @@ pub struct AuthDeployCfg {
     /// See [`AuthCfg::signing_key`].
     #[serde(default)]
     pub signing_key: Option<SecretRef>,
+    /// See [`AuthCfg::signing_keys_verify_only`].
+    #[serde(default)]
+    pub signing_keys_verify_only: Vec<SecretRef>,
     /// The DATA-PLANE authentication chain, as ordered PROVIDER NAMES. Empty (the default) is the
     /// open front door. `keys` is the built-in signed-key verifier, referenced bare.
     #[serde(default)]
@@ -761,6 +868,7 @@ impl Default for AuthDeployCfg {
             unknown_key_refresh_s: 30,
             require_if_match: None,
             signing_key: None,
+            signing_keys_verify_only: Vec::new(),
             chain: Vec::new(),
             admin_auth: default_admin_auth_names(),
             role_bindings: RoleBindings::new(),
@@ -795,6 +903,12 @@ pub struct AuthCfg {
     /// behavior boot-looped a read-only config mount) - generate one with
     /// `busbar --generate-signing-key`. Rotating it revokes every outstanding key.
     pub signing_key: Option<SecretRef>,
+    /// Older delegate-signing keys the delegate verifier still accepts, at most [`VERIFY_ONLY_KEYS_MAX`],
+    /// each a secret reference parsed like `signing_key`. The delegate keyset is `signing_key` plus
+    /// these; minting uses `signing_key` only. Refused when one equals `signing_key` or when
+    /// `signing_key` is absent. Rotation: add the new key here on every node, swap it into
+    /// `signing_key` (old key here), remove the old key after `delegated_mint.max_ttl`.
+    pub signing_keys_verify_only: Vec<SecretRef>,
     /// The DATA-PLANE authentication CHAIN — resolved provider entries in config order. Empty is the
     /// open front door.
     pub chain: Vec<AuthChainEntry>,
@@ -823,13 +937,14 @@ impl AuthCfg {
         seal: &'a busbar_contract::caps::KernelSeal,
     ) -> impl Serialize + 'a {
         #[derive(Serialize)]
-        struct View<'a, F0: Serialize, F1: Serialize, F2: Serialize, F3: Serialize> {
+        struct View<'a, F0: Serialize, F1: Serialize, F2: Serialize, F3: Serialize, F4: Serialize> {
             outbound: &'a OutboundCredentialCfg,
             unknown_key_refresh_s: u64,
             verdict_cache: &'a VerdictCacheCfg,
             one_time_tokens: &'a OneTimeTokensCfg,
             require_if_match: &'a Option<bool>,
             signing_key: F0,
+            signing_keys_verify_only: F4,
             chain: F1,
             admin_auth: F2,
             role_bindings: &'a RoleBindings,
@@ -844,6 +959,11 @@ impl AuthCfg {
             one_time_tokens: &self.one_time_tokens,
             require_if_match: &self.require_if_match,
             signing_key: self.signing_key.as_ref().map(|value| value.authoring(seal)),
+            signing_keys_verify_only: self
+                .signing_keys_verify_only
+                .iter()
+                .map(|value| value.authoring(seal))
+                .collect::<Vec<_>>(),
             chain: self
                 .chain
                 .iter()
@@ -875,6 +995,7 @@ impl AuthCfg {
             one_time_tokens: OneTimeTokensCfg::default(),
             require_if_match: None,
             signing_key: None,
+            signing_keys_verify_only: Vec::new(),
             chain: vec![],
             admin_auth: default_admin_auth(),
             role_bindings: RoleBindings::new(),
