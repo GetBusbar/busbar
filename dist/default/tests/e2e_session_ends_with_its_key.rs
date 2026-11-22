@@ -9,6 +9,10 @@
 //! from the deadline its admission carried). A new request on the key is refused (a regrouped key
 //! still stands, on its new group), and each cut unit settles once. A key that loses only a grant
 //! of a kind its answer was not admitted on keeps that answer.
+//!
+//! A delegated token (`bbd_`) stands on its root key: the same answers opened on a delegate end
+//! when the root is revoked, disabled, rotated, deleted or reaches its expiry, and at the token's
+//! own expiry. A delegate is refused at `/auth/token` and on every admin route.
 
 #![cfg(unix)]
 #![cfg(all(
@@ -26,9 +30,11 @@ use std::io::{ErrorKind, Read, Write};
 use std::sync::{mpsc as std_mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use base64::Engine as _;
 use busbar_contract::json::{json, JsonValueTrait as _, Value};
+use busbar_kernel::governance::delegate_token::{DelegateKeyset, DelegateMint, DelegateScopes};
 use e2e_support::{
-    bearer, post_json, realtime, realtime_section, Deployment, Key, Node, CHAT, WAIT,
+    bearer, post_json, realtime, realtime_section, send, Deployment, Key, Node, CHAT, WAIT,
     WS_TRANSPORT_IMAGE,
 };
 use futures::{SinkExt, StreamExt};
@@ -604,8 +610,225 @@ fn ends_with_its_key(tag: &str, change: Change, door: Door) {
     }
 }
 
-/// A key with a live answer on `door` is narrowed by `narrowing` (a grant of a kind the answer
-/// was not admitted on is taken away): the answer was admitted on a scope the key still holds,
+/// The 32-byte `auth.signing_key` secret the node booted with: the file `--generate-signing-key`
+/// wrote beside its `config.yaml`, 64 hex characters.
+fn signing_secret(node: &Node) -> [u8; 32] {
+    let path = node.config_path().with_file_name("signing.key");
+    let text = std::fs::read_to_string(&path).expect("read the node's signing key");
+    hex::decode(text.trim())
+        .expect("the signing key is hex")
+        .try_into()
+        .unwrap_or_else(|bytes: Vec<u8>| panic!("the signing key is {} bytes, not 32", bytes.len()))
+}
+
+/// The claims a core-signed `bbk_` key carries, read from its payload: its subject and the
+/// generation it was minted against are what a delegate of it names.
+fn key_claims(key: &Key) -> Value {
+    let payload = key
+        .token
+        .strip_prefix("bbk_")
+        .and_then(|token| token.split_once('.'))
+        .map(|(payload, _)| payload)
+        .unwrap_or_else(|| panic!("the key {} is a core-signed bbk_ token", key.id));
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(payload)
+        .expect("the key's payload is base64url");
+    busbar_contract::json::parse_value(&bytes).expect("the key's payload is JSON")
+}
+
+/// A delegate of `root`, expiring at `exp` (Unix seconds), signed by the node's own delegate key
+/// and scoped to the pool `e2e` and the session's model: the same reach `mint` grants. It is
+/// presented as the root's key id (spend, records and every cut are the root's) with the `bbd_`
+/// token.
+fn delegate_of(node: &Node, root: &Key, exp: u64) -> Key {
+    let keyset = DelegateKeyset::new(&signing_secret(node), &[]).expect("the delegate keyset");
+    let claims = key_claims(root);
+    let sub = claims["sub"].as_str().expect("the key names its subject");
+    let sc: DelegateScopes = [("pool", "e2e"), ("streaming", "test-model")]
+        .into_iter()
+        .map(|(kind, scope)| (kind.to_owned(), vec![scope.to_owned()]))
+        .collect();
+    let minted = keyset
+        .mint(&DelegateMint {
+            sub,
+            g: claims["g"].as_str(),
+            ch: &[],
+            sc: &sc,
+            a: None,
+            iat: wall_secs(),
+            exp,
+            c: None,
+            via: None,
+        })
+        .expect("mint the delegate");
+    assert!(
+        minted.token.starts_with("bbd_"),
+        "a delegate is a bbd_ token"
+    );
+    Key {
+        id: root.id.clone(),
+        token: minted.token,
+    }
+}
+
+/// The operator's change to `root`: revoke, disable, rotate or delete. An expiry needs none.
+fn change_root(node: &Node, root: &Key, change: Change) {
+    let (method, path, body) = match change {
+        Change::Revoke => (
+            "POST",
+            format!("/api/v1/admin/keys/{}/revoke", root.id),
+            None,
+        ),
+        Change::Disable => (
+            "PATCH",
+            format!("/api/v1/admin/keys/{}", root.id),
+            Some(json!({ "enabled": false })),
+        ),
+        Change::Rotate => (
+            "POST",
+            format!("/api/v1/admin/keys/{}/rotate", root.id),
+            None,
+        ),
+        Change::Delete => ("DELETE", format!("/api/v1/admin/keys/{}", root.id), None),
+        Change::Expire => return,
+        Change::Regroup => {
+            panic!("a delegate's regroup is its root's: not a lapse of its standing")
+        }
+    };
+    let answer = node.operator(method, &path, body.as_ref());
+    assert!(
+        (200..300).contains(&answer.status),
+        "the {}: {} {}",
+        change.reason(),
+        answer.status,
+        answer.text()
+    );
+}
+
+/// What ends a delegate's standing: a change to its root key, or the token's own expiry.
+#[derive(Clone, Copy)]
+enum Lapse {
+    Root(Change),
+    Token,
+}
+
+/// A delegate with a live answer on `door` loses its standing by `lapse`: the answer ends, as
+/// revoked, with the root's id and the lapse's reason (an expiry: at the root's or the token's
+/// expiry, whichever is first), a new request on the delegate is refused, the cut unit settles
+/// once on the root, and the same answer on a delegate of a root nobody changed goes on.
+fn delegate_ends_with_its_root(tag: &str, lapse: Lapse, door: Door) {
+    let runtime = runtime();
+    let provider = runtime.block_on(RtProvider::start());
+    let (chat, _hold) = held_stream_provider();
+    let node = boot(tag, provider.port, chat);
+    // An expiry a few seconds ahead: time enough to open the answer before it. Whatever does not
+    // expire in the test lives ten minutes.
+    let now = wall_secs();
+    let soon = now + 3;
+    let later = now + 600;
+    let root_expires = matches!(lapse, Lapse::Root(Change::Expire)).then_some(soon);
+    let token_expires = if matches!(lapse, Lapse::Token) {
+        soon
+    } else {
+        later
+    };
+    let root = mint(&node, "e2e-root", root_expires, None);
+    let kept_root = mint(&node, "e2e-kept-root", None, None);
+    let delegate = delegate_of(&node, &root, token_expires);
+    let kept = delegate_of(&node, &kept_root, later);
+
+    let mut live = open_live(&runtime, &node, &delegate, door);
+    let mut other = open_live(&runtime, &node, &kept, door);
+
+    let (what, ends_at) = match lapse {
+        Lapse::Root(change) => {
+            change_root(&node, &root, change);
+            (change.reason(), root_expires)
+        }
+        Lapse::Token => ("expired", Some(token_expires)),
+    };
+    if let Some(at) = ends_at {
+        assert!(
+            wall_secs() < at,
+            "both answers were opened before the delegate's standing ends"
+        );
+    }
+
+    ends(&runtime, &mut live, what);
+    if let Some(at) = ends_at {
+        let ended = wall_secs();
+        assert!(
+            ended >= at,
+            "the delegate's answer ended at its standing's expiry, not before it ({ended} < {at})"
+        );
+    }
+    refused_anew(&runtime, &node, &delegate, door, what);
+    assert!(
+        said(&node, &delegate, what),
+        "the engine never said it ended the delegate's connection, on its root, as {what}"
+    );
+    assert!(
+        !node
+            .log()
+            .lines()
+            .any(|line| line.contains("CR_REVOKED") && line.contains(&kept.id)),
+        "the engine ended a connection for a delegate whose root nobody changed"
+    );
+    billed_once(&node, &delegate, door);
+
+    // The other delegate's answer is still live: nothing of it has settled.
+    let status = door.status();
+    assert_eq!(
+        node.records_of(&kept)
+            .iter()
+            .filter(|record| record["status"] == status)
+            .count(),
+        0,
+        "the other delegate's answer settled while still open"
+    );
+    if let Live::Session(session) = &mut other {
+        runtime.block_on(async {
+            session.close(None).await.expect("the other session closes");
+        });
+        node.settled_where(&kept, |record| record["status"] == status);
+    }
+}
+
+/// Every admin route the inbound table lists (`V` rows of the admin listener), as `METHOD path`
+/// and whether the request carries an empty JSON body.
+fn admin_routes() -> Vec<(String, String, bool)> {
+    include_str!("inbound_table/routes.tsv")
+        .lines()
+        .map(|line| line.split('\t').collect::<Vec<_>>())
+        .filter(|cells| cells.get(2) == Some(&"admin"))
+        .map(|cells| {
+            let (method, path) = cells[3]
+                .split_once(' ')
+                .unwrap_or_else(|| panic!("an admin row names `METHOD path`: {cells:?}"));
+            (method.to_owned(), path.to_owned(), cells[4] == "json-empty")
+        })
+        .collect()
+}
+
+/// One request on the admin listener with `authorization` (none when `None`).
+fn admin_request(
+    node: &Node,
+    method: &str,
+    path: &str,
+    json_body: bool,
+    token: Option<&str>,
+) -> u16 {
+    let authorization = token.map(bearer);
+    let mut headers = Vec::new();
+    if let Some(value) = authorization.as_deref() {
+        headers.push(("Authorization", value));
+    }
+    if json_body {
+        headers.push(("Content-Type", "application/json"));
+    }
+    let body: &[u8] = if json_body { b"{}" } else { b"" };
+    send(node.admin, method, path, &headers, body).status
+}
 /// so it goes on, and the engine ends no connection for the key.
 fn goes_on_when_narrowed_elsewhere(tag: &str, door: Door, narrowing: &Value) {
     let runtime = runtime();
@@ -834,4 +1057,214 @@ fn a_rotated_key_ends_its_live_session() {
 #[test]
 fn an_expiring_key_ends_its_live_session_at_its_expiry() {
     ends_with_its_key("lifecycle-expired-session", Change::Expire, Door::Session);
+}
+
+#[test]
+fn a_revoked_root_ends_its_delegates_live_stream() {
+    delegate_ends_with_its_root(
+        "delegate-revoked-stream",
+        Lapse::Root(Change::Revoke),
+        Door::Stream,
+    );
+}
+
+#[test]
+fn a_revoked_root_ends_its_delegates_live_session() {
+    delegate_ends_with_its_root(
+        "delegate-revoked-session",
+        Lapse::Root(Change::Revoke),
+        Door::Session,
+    );
+}
+
+#[test]
+fn a_disabled_root_ends_its_delegates_live_stream() {
+    delegate_ends_with_its_root(
+        "delegate-disabled-stream",
+        Lapse::Root(Change::Disable),
+        Door::Stream,
+    );
+}
+
+#[test]
+fn a_disabled_root_ends_its_delegates_live_session() {
+    delegate_ends_with_its_root(
+        "delegate-disabled-session",
+        Lapse::Root(Change::Disable),
+        Door::Session,
+    );
+}
+
+#[test]
+fn a_deleted_root_ends_its_delegates_live_stream() {
+    delegate_ends_with_its_root(
+        "delegate-deleted-stream",
+        Lapse::Root(Change::Delete),
+        Door::Stream,
+    );
+}
+
+#[test]
+fn a_deleted_root_ends_its_delegates_live_session() {
+    delegate_ends_with_its_root(
+        "delegate-deleted-session",
+        Lapse::Root(Change::Delete),
+        Door::Session,
+    );
+}
+
+#[test]
+fn a_rotated_root_ends_its_delegates_live_stream() {
+    delegate_ends_with_its_root(
+        "delegate-rotated-stream",
+        Lapse::Root(Change::Rotate),
+        Door::Stream,
+    );
+}
+
+#[test]
+fn a_rotated_root_ends_its_delegates_live_session() {
+    delegate_ends_with_its_root(
+        "delegate-rotated-session",
+        Lapse::Root(Change::Rotate),
+        Door::Session,
+    );
+}
+
+#[test]
+fn an_expiring_root_ends_its_delegates_live_stream_at_its_expiry() {
+    delegate_ends_with_its_root(
+        "delegate-root-expired-stream",
+        Lapse::Root(Change::Expire),
+        Door::Stream,
+    );
+}
+
+#[test]
+fn an_expiring_root_ends_its_delegates_live_session_at_its_expiry() {
+    delegate_ends_with_its_root(
+        "delegate-root-expired-session",
+        Lapse::Root(Change::Expire),
+        Door::Session,
+    );
+}
+
+#[test]
+fn a_delegates_live_stream_ends_at_the_tokens_expiry() {
+    delegate_ends_with_its_root("delegate-token-expired-stream", Lapse::Token, Door::Stream);
+}
+
+#[test]
+fn a_delegates_live_session_ends_at_the_tokens_expiry() {
+    delegate_ends_with_its_root(
+        "delegate-token-expired-session",
+        Lapse::Token,
+        Door::Session,
+    );
+}
+
+/// `/auth/token` exchanges an IdP identity, never a Busbar credential: a delegate is refused as a
+/// static key, with the same answer its root's own `bbk_` key gets, and nothing is minted.
+#[test]
+fn a_delegate_is_refused_at_the_token_exchange() {
+    let runtime = runtime();
+    let provider = runtime.block_on(RtProvider::start());
+    let (chat, _hold) = held_stream_provider();
+    let node = boot("delegate-exchange", provider.port, chat);
+    let root = mint(&node, "e2e-root", None, None);
+    let delegate = delegate_of(&node, &root, wall_secs() + 600);
+    // The delegate stands: its streamed answer opens with a 200 on the data plane, so the refusal
+    // below is the exchange's and not a bad token's.
+    let _live = live_stream(&node, &delegate);
+    let exchange = |token: &str| {
+        let authorization = bearer(token);
+        send(
+            node.data,
+            "POST",
+            "/auth/token",
+            &[
+                ("Authorization", authorization.as_str()),
+                ("Content-Type", "application/x-www-form-urlencoded"),
+            ],
+            b"",
+        )
+    };
+    let by_root = exchange(&root.token);
+    let by_delegate = exchange(&delegate.token);
+    assert_eq!(
+        by_delegate.status,
+        400,
+        "a delegate presented at /auth/token is refused as a static key: {}",
+        by_delegate.text()
+    );
+    assert!(
+        by_delegate.text().contains("not a busbar key"),
+        "the refusal names the static key: {}",
+        by_delegate.text()
+    );
+    assert_eq!(
+        (by_delegate.status, by_delegate.text()),
+        (by_root.status, by_root.text()),
+        "a delegate is refused at /auth/token exactly as its root's own key"
+    );
+    assert!(
+        !by_delegate.text().contains("api_key"),
+        "no credential is issued for a delegate: {}",
+        by_delegate.text()
+    );
+}
+
+/// A delegate of a full-scope admin key carries no admin authority: on every admin route it
+/// earns exactly what a request with no credential earns, while its root is served.
+#[test]
+fn a_delegate_of_an_admin_key_is_refused_on_every_admin_route() {
+    let node = Deployment::new("delegate-admin")
+        .admin_auth("[admin-tokens, keys]")
+        .boot();
+    let root = node.mint(&json!({ "name": "admin-root", "admin": { "scope": "full" } }));
+    let delegate = delegate_of(&node, &root, wall_secs() + 600);
+    let whoami =
+        |token: Option<&str>| admin_request(&node, "GET", "/api/v1/admin/whoami", false, token);
+    assert_eq!(
+        whoami(Some(root.token.as_str())),
+        200,
+        "the admin root itself is served on the admin listener"
+    );
+    let refused = whoami(Some(delegate.token.as_str()));
+    assert!(
+        matches!(refused, 401 | 403),
+        "its delegate is refused on the admin listener, answered {refused}"
+    );
+    let routes = admin_routes();
+    assert!(
+        routes
+            .iter()
+            .any(|(_, path, _)| path == "/api/v1/admin/keys"),
+        "the inbound table lists the admin routes: {routes:?}"
+    );
+    for (method, path, json_body) in &routes {
+        let anyone = admin_request(&node, method, path, *json_body, None);
+        let delegated = admin_request(
+            &node,
+            method,
+            path,
+            *json_body,
+            Some(delegate.token.as_str()),
+        );
+        assert_eq!(
+            delegated, anyone,
+            "{method} {path}: a delegate of an admin key is answered as no credential is"
+        );
+    }
+    let listed = admin_request(
+        &node,
+        "GET",
+        "/api/v1/admin/keys",
+        false,
+        Some(delegate.token.as_str()),
+    );
+    assert!(
+        matches!(listed, 401 | 403),
+        "a delegate of an admin key cannot list the keys, answered {listed}"
+    );
 }
