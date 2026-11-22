@@ -92,7 +92,7 @@
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
 use std::sync::{Mutex, OnceLock};
 
-struct Job {
+pub(crate) struct Job {
     /// # Safety
     /// Must be called exactly once with the `data` pointer from the same [`Job`].
     run: unsafe fn(*mut ()),
@@ -110,8 +110,8 @@ struct Job {
 // be `Send + Sync` by the ABI's own contract (see `unsafe impl Send for RawPlugin`).
 unsafe impl Send for Job {}
 
-struct Pool {
-    all: Vec<SyncSender<Job>>,
+pub(crate) struct Pool {
+    pub(crate) all: Vec<SyncSender<Job>>,
     idle: Vec<usize>,
 }
 
@@ -147,7 +147,7 @@ pub(crate) fn debug_assert_permanent(what: &str) {
     );
 }
 
-fn worker(rx: &Receiver<Job>) {
+pub(crate) fn worker(rx: &Receiver<Job>) {
     PERMANENT.with(|p| p.set(true));
     while let Ok(job) = rx.recv() {
         // SAFETY: `run`/`data` come from the same `Job`, and the caller is blocked on `done`.
@@ -157,10 +157,10 @@ fn worker(rx: &Receiver<Job>) {
     }
 }
 
-struct Lease {
-    pool: &'static Mutex<Pool>,
-    idx: usize,
-    tx: SyncSender<Job>,
+pub(crate) struct Lease {
+    pub(crate) pool: &'static Mutex<Pool>,
+    pub(crate) idx: usize,
+    pub(crate) tx: SyncSender<Job>,
 }
 
 impl Drop for Lease {
@@ -184,17 +184,9 @@ fn acquire(pool: &'static Mutex<Pool>) -> Lease {
             };
         }
     }
-    let (tx, rx) = sync_channel::<Job>(0);
-    crate::cold::ffi_thread::worker_builder()
-        .spawn(move || worker(&rx))
-        .expect("spawn a plugin FFI worker thread");
-    let mut p = pool.lock().unwrap_or_else(|p| p.into_inner());
-    p.all.push(tx.clone());
-    Lease {
-        pool,
-        idx: p.all.len() - 1,
-        tx,
-    }
+    // No idle worker: the pool grows by one permanent worker, a rare event (the routed crossings
+    // are lifecycle ones, never a request's).
+    crate::cold::ffi_thread::grow(pool)
 }
 
 pub(crate) fn on_plugin_thread<F: FnOnce() -> R, R>(f: F) -> std::thread::Result<R> {

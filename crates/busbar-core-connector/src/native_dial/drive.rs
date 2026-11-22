@@ -375,6 +375,12 @@ impl NativeConnection {
         Ok(outcome)
     }
 
+    /// CALLED in `write_ready` before the socket is given the queue: a head whose sealed values are
+    /// not all covered yet stays in the queue (a refused head sends nothing).
+    pub(super) fn head_open(&self) -> bool {
+        self.wire.head_open()
+    }
+
     /// CALLED in `write_ready` after the socket took bytes (`self.flushed` moved): the delivery
     /// ledger learns what the operating system accepted.
     pub(super) fn socket_took(&mut self) {

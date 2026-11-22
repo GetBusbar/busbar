@@ -249,7 +249,7 @@ async fn group_creation_refuses_store_failure_and_unknown_commit() {
         .into_iter()
         .filter(|unknown| unknown.to_string() == selected)
     {
-        let served = faulted_admin(None, false, |_| {}).await;
+        let served = faulted_admin(None, true, |_| {}).await;
         let faults = served.faults.clone();
         let overlay = served.overlay.clone();
         let handle = served.handle.clone();

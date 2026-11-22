@@ -563,6 +563,24 @@ impl DeliveryLedger {
         true
     }
 
+    /// THE CALLER'S SIDE IS GONE (the far end sent EOF): every answer still open and not ended is
+    /// stopped for its owner as a cancelled one (`emit(E_RESET)` follows through the control path),
+    /// so a silent owner does not keep the unit alive to its deadline. The first reason wins, and an
+    /// answer whose verdict is final is left as it is.
+    pub(crate) fn caller_eof(&mut self) {
+        for answer in &self.answers {
+            if answer.ended {
+                continue;
+            }
+            if let Some(cell) = &answer.cell {
+                let mut state = lock(&cell.state);
+                if state.snapshot.terminal.is_none() {
+                    state.cancel.get_or_insert(ResponseStop::Cancelled);
+                }
+            }
+        }
+    }
+
     /// The engine reset `stream` itself at its stall deadline (`emit(E_RESET, RESET_STALLED)`).
     pub(crate) fn stalled(&mut self, stream: u64, now: Instant) {
         self.wire.stopping(stream, Reason::Deadline);

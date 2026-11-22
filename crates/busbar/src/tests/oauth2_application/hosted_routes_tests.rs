@@ -91,21 +91,46 @@ async fn auth_token_bypasses_middleware_exact_match() {
 
 #[tokio::test]
 async fn auth_token_absent_from_admin_router() {
+    const CHILD: &str = "BUSBAR_ADMIN_BOOT_7A3E91D40C58";
+    const WITNESS: &str = "actual root case auth_token_absent_from_admin_router completed";
+    isolated!(CHILD, WITNESS);
     busbar_kernel::snapshot::init_for_test(std::time::Duration::from_secs(3600));
-    let app = application(None, None).await;
-    let (data, admin, _handle) =
-        busbar_kernel::build_split_routers_with_limits(app, 1 << 20, 0, false);
 
-    let admin_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let admin_addr = admin_listener.local_addr().unwrap();
-    let ah = tokio::spawn(async move { axum::serve(admin_listener, admin).await.unwrap() });
-    let data_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let data_addr = data_listener.local_addr().unwrap();
-    let dh = tokio::spawn(async move { axum::serve(data_listener, data).await.unwrap() });
+    let (module, directory, settings) =
+        crate::distribution::rig::actual_store("auth_token_absent_from_admin_router-actual-store");
+    let signing_key = directory.join("signing-key");
+    let operator_token = directory.join("operator-token");
+    std::fs::write(&signing_key, hex::encode([0x58_u8; 32])).expect("write the signing input");
+    std::fs::write(&operator_token, "oauth-hosted-route-operator")
+        .expect("write the operator input");
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
+    let mut document = busbar_contract::json::json!({
+        "providers": {},
+        "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
+        "store": { "module": module, "settings": settings },
+        "advanced": {  },
+        "identity-providers": {},
+    });
+    document["identity-providers"][operator] = busbar_contract::json::json!({
+        "module": operator,
+        "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) },
+    });
+    // Served through the native listeners: an admin request is admitted by the native admin
+    // authority first, so a 404 below is the admin router answering past admission (D139).
+    let served = crate::distribution::rig::native_admin::serve(
+        crate::distribution::rig::native_admin::AdminServing::new(
+            document,
+            crate::root::test_plugins::trusted_config(&directory),
+        ),
+    )
+    .await;
     let client = reqwest::Client::new();
 
     let admin_hit = client
-        .get(format!("http://{admin_addr}/auth/token"))
+        .get(format!("http://{}/auth/token", served.addr))
+        .bearer_auth("oauth-hosted-route-operator")
         .send()
         .await
         .unwrap();
@@ -115,7 +140,7 @@ async fn auth_token_absent_from_admin_router() {
         "/auth/token is data-plane only; it must be absent from the admin router"
     );
     let data_hit = client
-        .get(format!("http://{data_addr}/auth/token"))
+        .get(format!("http://{}/auth/token", served.data_addr))
         .send()
         .await
         .unwrap();
@@ -123,8 +148,8 @@ async fn auth_token_absent_from_admin_router() {
         data_hit.status().is_success(),
         "the data router DOES serve /auth/token (control)"
     );
-    ah.abort();
-    dh.abort();
+    served.handle.abort();
+    println!("{WITNESS}");
 }
 
 #[tokio::test]

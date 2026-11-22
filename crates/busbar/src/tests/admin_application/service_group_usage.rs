@@ -146,7 +146,7 @@ async fn get_group_usage_splits_window_pool_buckets_and_derives_remaining() {
         &directory,
         &[("m", "usage-fixture")],
     );
-    let (mut app, prepared) = crate::distribution::rig::native_admin::prepare(
+    let (app, prepared) = crate::distribution::rig::native_admin::prepare(
         crate::distribution::rig::native_admin::AdminServing::new(
             document,
             crate::root::test_plugins::trusted_config(&directory),
@@ -155,24 +155,29 @@ async fn get_group_usage_splits_window_pool_buckets_and_derives_remaining() {
         .providers(provider_defs),
     )
     .await;
-    app.cost = Arc::new(usage_cost(&groups));
-    app.groups_registry = groups;
+    let cost = Arc::new(usage_cost(&groups));
     let gov = app
         .governance
         .clone()
         .expect("the actual root built governance");
     let k = usage_key("acme");
     let now = busbar_kernel::store::now();
-    gov.prepare_fleet_caps(&app.cost, &k, "", now).await;
-    gov.try_admit(&app.cost, &k, "frontier", now)
+    gov.prepare_fleet_caps(&cost, &k, "", now).await;
+    gov.try_admit(&cost, &k, "frontier", now)
         .expect("frontier request admits");
-    gov.record_usage(&app.cost, &k, "frontier", "m", &input_toks(100_000), now);
-    gov.prepare_fleet_caps(&app.cost, &k, "", now).await;
-    gov.try_admit(&app.cost, &k, "value", now)
+    gov.record_usage(&cost, &k, "frontier", "m", &input_toks(100_000), now);
+    gov.prepare_fleet_caps(&cost, &k, "", now).await;
+    gov.try_admit(&cost, &k, "value", now)
         .expect("value request admits");
-    gov.record_usage(&app.cost, &k, "value", "m", &input_toks(50_000), now);
+    gov.record_usage(&cost, &k, "value", "m", &input_toks(50_000), now);
 
     let served = prepared.serve(app).await;
+    served
+        .edit_app(|app| {
+            app.cost = cost;
+            app.groups_registry = groups;
+        })
+        .await;
     let (addr, server, _book) = served.into_parts();
     let client = reqwest::Client::new();
     let response = client

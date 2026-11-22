@@ -19,7 +19,7 @@ const MAX_SEMAPHORE_PERMITS: usize = tokio::sync::Semaphore::MAX_PERMITS;
 
 const MAX_DURATION_SECS: u64 = 30 * 365 * 86_400;
 
-const MAX_DURATION_MS: u64 = MAX_DURATION_SECS * 1_000;
+pub(crate) const MAX_DURATION_MS: u64 = MAX_DURATION_SECS * 1_000;
 
 pub use busbar_contract::net::{extract_normalized_host, host_is_private_or_loopback, scheme_is};
 pub use busbar_kernel_egress::trust::net::ssrf_blocked_host;

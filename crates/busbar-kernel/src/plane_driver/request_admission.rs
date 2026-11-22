@@ -157,13 +157,13 @@ enum Held<'r> {
 
 /// Immutable route metadata from root's selected generation. It grants no unit authority.
 pub struct RequestRoutes {
-    identity: Arc<()>,
-    instance: String,
+    pub(crate) identity: Arc<()>,
+    pub(crate) instance: String,
     scope_kind: Option<Arc<str>>,
-    catalog: Option<Arc<CatalogPlan>>,
-    registration: Option<Arc<SeatPool>>,
+    pub(crate) catalog: Option<Arc<CatalogPlan>>,
+    pub(crate) registration: Option<Arc<SeatPool>>,
     registrations: Option<Arc<crate::upstreams::ConfiguredUpstreams>>,
-    section_pools: BTreeMap<String, SectionPool>,
+    pub(crate) section_pools: BTreeMap<String, SectionPool>,
     /// The catalog's walks, in `catalog.pools()` order, each with its members' qualified names.
     catalog_lanes: Vec<WalkLanes>,
     /// The registration pool with its members' qualified names.
@@ -173,7 +173,7 @@ pub struct RequestRoutes {
     member_lanes: Vec<Arc<[Text]>>,
     /// The section pools, in `section_pools` order, each with its members' qualified names
     /// (index for index with the pool's `members`).
-    section_lanes: Vec<WalkLanes>,
+    pub(crate) section_lanes: Vec<WalkLanes>,
 }
 impl RequestRoutes {
     pub fn new(
@@ -609,10 +609,10 @@ impl RequestAllocation {
             let walked = |name: &str| {
                 asked.name() == name || hops.iter().any(|(domain, _)| domain.name() == name)
             };
-            if walked(&to) {
+            if walked(&*to) {
                 break;
             }
-            let Ok((next, next_walk)) = routes.resolve(Some(&to)) else {
+            let Ok((next, next_walk)) = routes.resolve(Some(&*to)) else {
                 break;
             };
             if walked(next.name())

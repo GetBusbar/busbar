@@ -40,33 +40,6 @@ impl ConsumedCredentials {
         }
     }
 
-    /// The consumed carriers the request presents, each with its `Authorization` scheme word
-    /// (empty for any other carrier): what the request context keeps once the carriers are
-    /// stripped. The name is the gate's own header name, shared, never copied.
-    pub(crate) fn fields_of(
-        consumed: Option<&Self>,
-        headers: &HeaderMap,
-    ) -> Vec<(HeaderName, String)> {
-        let Some(consumed) = consumed else {
-            return Vec::new();
-        };
-        consumed
-            .names
-            .iter()
-            .filter_map(|name| {
-                let value = headers.get(name)?;
-
-                let scheme = (*name == axum::http::header::AUTHORIZATION)
-                    .then(|| value.to_str().ok())
-                    .flatten()
-                    .and_then(|v| v.split_once(' '))
-                    .map(|(word, _)| word.to_owned())
-                    .unwrap_or_default();
-                Some((name.clone(), scheme))
-            })
-            .collect()
-    }
-
     pub(crate) fn strip_from(consumed: Option<&Self>, headers: &mut HeaderMap) {
         if let Some(consumed) = consumed {
             consumed.strip(headers);

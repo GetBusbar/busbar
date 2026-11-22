@@ -41,6 +41,9 @@ pub(crate) struct Lifted {
     sections: Vec<&'static str>,
     /// The required top-level sections ([`SectionNames::required_sections`]) the document wrote.
     required_seen: Vec<&'static str>,
+    /// The crypto backend's root section ([`SectionNames::backend_section`]) as written, raw;
+    /// `None` when the document has none (or the backend owns none).
+    backend_section: Option<busbar_contract::yaml::Value>,
 }
 
 impl Lifted {
@@ -53,6 +56,7 @@ impl Lifted {
         deploy.plane_reserved = self.plane_reserved;
         deploy.plane_registration_hooks = self.plane_registration_hooks;
         deploy.instance_sections = self.instance_sections;
+        deploy.backend_section = self.backend_section;
     }
 }
 
@@ -157,6 +161,24 @@ fn negative_fee(fees: &busbar_contract::yaml::Value) -> Option<String> {
     })
 }
 
+/// A plane's `rate_card:`, each lane read under its model: a lane the card cannot hold is refused
+/// naming the model it prices (`model '<name>': ...`).
+fn read_card(
+    card: busbar_contract::yaml::Value,
+) -> Result<std::collections::BTreeMap<String, super::RateEntryCfg>, String> {
+    use busbar_contract::yaml::{from_value, Value};
+    let Value::Map(lanes) = card else {
+        return from_value(card).map_err(|e| e.to_string());
+    };
+    let mut card = std::collections::BTreeMap::new();
+    for (model, lane) in lanes {
+        let model: String = from_value(model).map_err(|e| e.to_string())?;
+        let lane = from_value(lane).map_err(|e| format!("model '{model}': {e}"))?;
+        card.insert(model, lane);
+    }
+    Ok(card)
+}
+
 fn plane_remainder_in<'de, D: Deserializer<'de>>(
     section_key: &'static str,
     plane: &str,
@@ -177,7 +199,8 @@ fn plane_remainder_in<'de, D: Deserializer<'de>>(
         D::Error::custom(format!("{section_key}.{key}: {e}"))
     };
     if let Some(card) = take(card_key) {
-        let card = busbar_contract::yaml::from_value(card).map_err(|e| fail(card_key, e))?;
+        let card = read_card(card)
+            .map_err(|why| D::Error::custom(format!("{section_key}.{card_key}: {why}")))?;
         lifted.plane_rate_cards.insert(plane.to_string(), card);
     }
     if let Some(fees) = take(fees_key) {
@@ -262,6 +285,8 @@ pub fn plane_bag(
 enum KeyOutcome<V, S> {
     Forward(V),
     Lift(S),
+    /// The crypto backend's own root section: read raw, never by core.
+    Backend(S),
 }
 
 struct KeySeed<'a, S> {
@@ -298,6 +323,9 @@ impl<'de, S: DeserializeSeed<'de>> Visitor<'de> for KeySeed<'_, S> {
             .find(|s| *s == v)
         {
             self.required_seen.push(required);
+        }
+        if self.names.backend_section() == Some(v) && !super::recognizer::is_core_key(v) {
+            return Ok(KeyOutcome::Backend(self.inner));
         }
         if v == "upstreams" {
             return Err(E::custom("unknown field `upstreams`: move each entry's dial settings into the registration that uses it, under that plane's declared registration path"));
@@ -383,6 +411,18 @@ impl<'de, M: MapAccess<'de>> MapAccess<'de> for LiftingMap<'_, M> {
                     })?;
                     seed = returned;
                 }
+                Some(KeyOutcome::Backend(returned)) => {
+                    let key = self
+                        .names
+                        .backend_section()
+                        .expect("a backend key is the backend's section");
+                    if self.seen_lifted.contains(&key) {
+                        return Err(Self::Error::duplicate_field(key));
+                    }
+                    self.seen_lifted.push(key);
+                    self.lifted.backend_section = self.inner.next_value_seed(RawBlock)?;
+                    seed = returned;
+                }
             }
         }
     }
@@ -396,6 +436,17 @@ impl<'de, M: MapAccess<'de>> MapAccess<'de> for LiftingMap<'_, M> {
 
     fn size_hint(&self) -> Option<usize> {
         self.inner.size_hint()
+    }
+}
+
+/// A block read raw, as written: `None` when it is explicitly null.
+struct RawBlock;
+
+impl<'de> DeserializeSeed<'de> for RawBlock {
+    type Value = Option<busbar_contract::yaml::Value>;
+
+    fn deserialize<D: Deserializer<'de>>(self, de: D) -> Result<Self::Value, D::Error> {
+        busbar_contract::yaml::untyped_option(de)
     }
 }
 

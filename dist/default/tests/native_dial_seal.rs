@@ -585,14 +585,14 @@ fn a_sealed_credential_never_reaches_the_transport_and_reaches_the_upstream_once
             slots,
             &vec![
                 Declared {
-                    tag: tag::H_SEALED_PAIR,
-                    name: KEY_NAME.as_bytes().to_vec(),
-                    len: KEY.len() as u32,
-                },
-                Declared {
                     tag: tag::H_SEALED_QUERY,
                     name: QUERY_NAME.as_bytes().to_vec(),
                     len: QUERY.len() as u32,
+                },
+                Declared {
+                    tag: tag::H_SEALED_PAIR,
+                    name: KEY_NAME.as_bytes().to_vec(),
+                    len: KEY.len() as u32,
                 },
             ],
             "the head declares each sealed slot by place, name and length, and nothing else of it"
