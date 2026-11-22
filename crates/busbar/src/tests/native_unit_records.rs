@@ -291,8 +291,10 @@ async fn upstream(
                             .await;
                     }
                     Upstream::Fail => {
-                        // An OpenAI-shaped transient server error: one is below the breaker's
-                        // default trip (three consecutive), so the lane stays in service.
+                        // An OpenAI-shaped transient server error. Below the trip it still
+                        // benches the pool's one member for its cooldown (an LLM pool's
+                        // sub-threshold bench, docs/circuit-breaker.md): no case after it in the
+                        // same fixture is served by the lane.
                         let body = r#"{"error":{"message":"upstream failed","type":"server_error","param":null,"code":null}}"#;
                         let _ = conn
                             .write_all(
@@ -571,11 +573,34 @@ async fn refused_terminal_stage(
     });
 }
 
+/// The cases one fixture runs. The refused terminal stage has a fixture of its own: the failed
+/// upstream benches the pool's one member for its cooldown (docs/circuit-breaker.md: an LLM pool
+/// benches below the trip), so a unit opened after it is refused 503 by the walk before it streams,
+/// and the stage it should judge never runs. It is also the last case its journal can stage.
+#[derive(Clone, Copy)]
+enum Run {
+    /// Served, client gone, failed upstream and the pulses after retirement, in that order.
+    Ends,
+    /// A unit whose terminal stage the journal refuses, on a lane nothing failed on.
+    RefusedStage,
+}
+
 // A multi-thread runtime, as `main` boots on: the `{file:}` signing key is resolved by a
 // synchronous reader that hands the resolve to the boot's runtime and waits for it
 // (`BootSecrets::resolve_blocking`), which a current-thread runtime could never run.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn seals_exactly_one_record() {
+    judge(Run::Ends).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refused_terminal_stage_seals_nothing_and_keeps_its_custody() {
+    judge(Run::RefusedStage).await;
+}
+
+/// One fixture serving the card over the loopback upstream runs `run`'s cases, then the listener
+/// stops; any finding fails the test.
+async fn judge(run: Run) {
     let _ = tracing_subscriber::fmt().with_test_writer().try_init();
     let mode = Arc::new(std::sync::Mutex::new(Upstream::Answer));
     let released = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -597,14 +622,20 @@ async fn seals_exactly_one_record() {
         let (shutdown_tx, shutdown_rx) = tokio::sync::broadcast::channel::<()>(1);
         let (addr, serving) = fixture.spawn(recv_shutdown(shutdown_rx));
 
-        served(&fixture, &findings, addr, &key).await;
-        *mode.lock().unwrap() = Upstream::Hold;
-        client_gone(&fixture, &findings, addr, &key, &released).await;
-        *mode.lock().unwrap() = Upstream::Fail;
-        failed_upstream(&fixture, &findings, addr, &key).await;
-        pulses_after_retirement(&fixture, &findings).await;
-        *mode.lock().unwrap() = Upstream::Gate;
-        refused_terminal_stage(&fixture, &findings, addr, &key, &gate).await;
+        match run {
+            Run::Ends => {
+                served(&fixture, &findings, addr, &key).await;
+                *mode.lock().unwrap() = Upstream::Hold;
+                client_gone(&fixture, &findings, addr, &key, &released).await;
+                *mode.lock().unwrap() = Upstream::Fail;
+                failed_upstream(&fixture, &findings, addr, &key).await;
+                pulses_after_retirement(&fixture, &findings).await;
+            }
+            Run::RefusedStage => {
+                *mode.lock().unwrap() = Upstream::Gate;
+                refused_terminal_stage(&fixture, &findings, addr, &key, &gate).await;
+            }
+        }
         // Named now: a teardown that fails after this still shows what the cases found.
         for finding in findings.all() {
             eprintln!("finding: {finding}");
