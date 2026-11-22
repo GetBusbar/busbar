@@ -36,7 +36,7 @@ pub trait EngineTablesView {
 /// each member set's members and its fallback member set, and the all-member sets upstream-credential default. `/stats`,
 /// the `/metrics` lane families and the admin member set listing read the same tables the route walk
 /// walks. The live `on_exhausted: queue` depth is the one the walk reports
-/// ([`set_pool_queued_depth`]).
+/// ([`set_member_set_queued_depth`]).
 #[derive(Debug, Default)]
 pub struct ConfigTables {
     pub(crate) lanes: Vec<(String, String, String)>,
@@ -64,7 +64,7 @@ fn with_queued_depth(pool: &str, change: impl FnOnce(&mut u64)) {
     crate::cold::first_queued_depth(&mut queued, pool, depth);
 }
 
-pub fn set_pool_queued_depth(pool: &str, depth: u64) {
+pub fn set_member_set_queued_depth(pool: &str, depth: u64) {
     with_queued_depth(pool, |d| *d = depth);
 }
 
@@ -72,7 +72,7 @@ pub fn set_pool_queued_depth(pool: &str, depth: u64) {
 /// `-1`), saturating at empty, and returns the depth after the change. Every egress generation's
 /// walk reports here, so waiters parked across an apply (an old and a new generation, each with its
 /// own copy of the member set) are counted together.
-pub fn change_pool_queued_depth(pool: &str, delta: i64) -> u64 {
+pub fn change_member_set_queued_depth(pool: &str, delta: i64) -> u64 {
     let mut after = 0;
     with_queued_depth(pool, |d| {
         *d = d.saturating_add_signed(delta);

@@ -3204,7 +3204,7 @@ async fn a_member_bound_over_an_upgrade_need_dials_its_spelled_base() {
         &crate::plugin_config::upstream_anchor,
     )
     .expect("the upstream types");
-    let composed = crate::plane_driver::port_egress::SeatPool::of(POOL, &upstreams)
+    let composed = crate::plane_driver::port_egress::SeatMemberSet::of(POOL, &upstreams)
         .expect("the seat composes");
     let mut composed = composed.routes.into_values().next().expect("its route");
     let destination = DestinationId::new(1);
@@ -3218,7 +3218,7 @@ async fn a_member_bound_over_an_upgrade_need_dials_its_spelled_base() {
     r.egress.routes.insert(destination, composed);
     let t = token();
     let websocket = OutboundRequest {
-        need: RIDE_WEBSOCKET,
+        need: RIDE_MESSAGES,
         verb: b"GET".to_vec(),
         body: Vec::new(),
         ..request()
@@ -5045,11 +5045,11 @@ async fn exhausted_end_over(r: &Rig) -> (Option<u32>, Option<u32>) {
     use crate::plane_driver::port_egress::{EgressWalk, MemberTarget};
     use crate::plane_driver::port_session::UpExchange;
     use crate::plane_driver::port_upstream::{Failure, Members, UpSend, Wants};
-    use crate::plane_driver::request_admission::RequestPoolReceipt;
+    use crate::plane_driver::request_admission::RequestMemberSetReceipt;
     use busbar_plugin_abi::plane::{ATT_RETRY, FC_SERVER};
 
     let t = token();
-    let make = |_: &Wants, _: Option<&RequestPoolReceipt>| r.egress.unit(route());
+    let make = |_: &Wants, _: Option<&RequestMemberSetReceipt>| r.egress.unit(route());
     let targets = |_: &str, _: &str| Some(MemberTarget::bare());
     let verify = crate::plane_driver::verify_step::SeatVerify::new(None, POOL);
     let walk = EgressWalk::new(&make, &t, &targets, &verify);
@@ -5085,7 +5085,7 @@ async fn exhausted_end_over(r: &Rig) -> (Option<u32>, Option<u32>) {
 async fn the_walk_verifies_every_member_before_it_is_dialled() {
     use crate::plane_driver::port_egress::{EgressWalk, MemberTarget};
     use crate::plane_driver::port_upstream::{Members, Wants};
-    use crate::plane_driver::request_admission::RequestPoolReceipt;
+    use crate::plane_driver::request_admission::RequestMemberSetReceipt;
     use crate::plane_driver::verify_step::SeatVerify;
     use crate::trust::book::TrustBook;
     use crate::trust::reverify::Policy;
@@ -5124,7 +5124,7 @@ async fn the_walk_verifies_every_member_before_it_is_dialled() {
         );
         let verify = SeatVerify::new(book, POOL);
         let t = token();
-        let make = |_: &Wants, _: Option<&RequestPoolReceipt>| r.egress.unit(route());
+        let make = |_: &Wants, _: Option<&RequestMemberSetReceipt>| r.egress.unit(route());
         let targets = |_: &str, _: &str| Some(MemberTarget::bare());
         let walk = EgressWalk::new(&make, &t, &targets, &verify);
         let mut members = walk.members();

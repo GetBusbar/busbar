@@ -34,13 +34,13 @@ use crate::plane_driver::port::{PortDriver, PortSeat};
 use crate::plane_driver::port_admission::{AdmittedUnit, Pending};
 use crate::plane_driver::port_billing::PortBilling;
 use crate::plane_driver::port_egress::{
-    prepare_fixture, upstream_targets, EgressWalk, MemberTarget, PortUpstream, SeatPool,
+    prepare_fixture, upstream_targets, EgressWalk, MemberTarget, PortUpstream, SeatMemberSet,
     SessionFacts, Targets,
 };
 use crate::plane_driver::port_intents::{IntentHost, Looked, Namespace};
 use crate::plane_driver::port_upstream::Wants;
 use crate::plane_driver::request_admission::{
-    RequestAllocation, RequestPoolReceipt, RequestRoutes,
+    RequestAllocation, RequestMemberSetReceipt, RequestRoutes,
 };
 use crate::plane_driver::route::{FarEnd, FarPiece, OutboundRequest, Pick};
 use crate::plugin_records::{CommitOp, CommitOutcome, RecordsDenied, Scope};
@@ -430,7 +430,7 @@ fn signed_selected_preparation_rechecks_current_policy_and_revocation_before_han
             "seat",
             Some(Arc::from("pool")),
             None,
-            Some(Arc::new(SeatPool::of("seat", &upstreams).unwrap())),
+            Some(Arc::new(SeatMemberSet::of("seat", &upstreams).unwrap())),
         )
         .unwrap(),
     );
@@ -532,7 +532,7 @@ fn signed_selected_preparation_rechecks_current_policy_and_revocation_before_han
     request.auth = AUTH_PRINCIPAL;
     let kernel = crate::teller::Kernel::new();
     let route = Pass::mint(kernel.seal());
-    let make = |_: &Wants, _: Option<&RequestPoolReceipt>| NoSend;
+    let make = |_: &Wants, _: Option<&RequestMemberSetReceipt>| NoSend;
     let verify = crate::plane_driver::verify_step::SeatVerify::new(None, "seat");
     let walk = EgressWalk::new(&make, &route, &*targets, &verify);
     let (mut task, prepared, _walk) = rt
@@ -801,9 +801,9 @@ fn a_selected_catalog_attempt_records_its_instance_qualified_pool() {
         let (walk, definition) = (walk_key.clone(), definition.clone());
         Arc::new(move |pool: &str, qualified: &str| {
             (pool == walk && qualified == "seat\u{1f}m").then(|| MemberTarget {
-                identity: crate::plane_driver::port_upstream::TargetIdentity::Model {
-                    dialect: member.dialect.as_str().into(),
-                    model: member.wire_model.as_str().into(),
+                identity: crate::plane_driver::port_upstream::TargetIdentity::Catalog {
+                    wire_format: member.dialect.as_str().into(),
+                    wire_name: member.wire_model.as_str().into(),
                 },
                 definition: Some(crate::plane_driver::port_egress::TargetDefinition::new(
                     definition.clone(),
@@ -931,7 +931,7 @@ fn a_selected_catalog_attempt_records_its_instance_qualified_pool() {
     let route = Pass::mint(kernel.seal());
     let make = {
         let walk = walk_key.clone();
-        move |_: &Wants, _: Option<&RequestPoolReceipt>| CatalogNoSend { walk: walk.clone() }
+        move |_: &Wants, _: Option<&RequestMemberSetReceipt>| CatalogNoSend { walk: walk.clone() }
     };
     let verify = crate::plane_driver::verify_step::SeatVerify::new(None, "seat");
     let walk = EgressWalk::new(&make, &route, &*targets, &verify);

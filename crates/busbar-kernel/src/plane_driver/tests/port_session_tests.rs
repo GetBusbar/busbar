@@ -376,9 +376,9 @@ fn owned_selected_preparation_retains_complete_actual_estimates() {
     let candidate = crate::plane_driver::port_upstream::Candidate {
         pool: "actual-pool".into(),
         qualified_member: "seat\u{1f}actual-model".into(),
-        identity: crate::plane_driver::port_upstream::TargetIdentity::Model {
-            dialect: "actual-dialect".into(),
-            model: "actual-wire-model".into(),
+        identity: crate::plane_driver::port_upstream::TargetIdentity::Catalog {
+            wire_format: "actual-dialect".into(),
+            wire_name: "actual-wire-model".into(),
         },
         resource: Some("configured".into()),
         upstream: "actual-model".into(),

@@ -21,7 +21,7 @@ use busbar_kernel::auth_bindings::native::SelectedRouteKey;
 use busbar_kernel::auth_bindings::ProviderBindings;
 use busbar_kernel::config::{min3::UpstreamCfg, RootCfg};
 use busbar_kernel::plane_driver::port_egress::{
-    MemberTarget, SeatMember, SeatPool, TargetDefinition, Targets,
+    MemberTarget, SeatMember, SeatMemberSet, TargetDefinition, Targets,
 };
 use busbar_kernel::plane_driver::port_upstream::TargetIdentity;
 use busbar_kernel::plane_driver::provider_catalog::{CatalogPlan, ProviderAuthSelection};
@@ -38,7 +38,7 @@ use super::min3_outbound_auth::{AdmittedStyle, Prepared, SelectedRow, Selection}
 pub(crate) struct Allocation {
     pub(crate) destination: DestinationId,
     pub(crate) need: NeedId,
-    /// The need the route's WebSocket spelling rides (`MemberRoute::ride_websocket`); held even when
+    /// The need the route's WebSocket spelling rides (`MemberRoute::ride_messages`); held even when
     /// the base URL has no such spelling, so it is never another route's.
     pub(crate) websocket: NeedId,
     pub(crate) upstream: Box<str>,
@@ -136,7 +136,7 @@ impl StagedCatalog {
             };
             // A WebSocket request to the model dials its provider's base URL in the WebSocket scheme
             // (docs/voice.md: realtime sessions dial the model's provider), on the need allocated for it.
-            route.ride_websocket(row.allocation.websocket);
+            route.ride_messages(row.allocation.websocket);
             routes.insert(row.allocation.destination, route);
             members.push(SeatMember {
                 destination: row.allocation.destination,
@@ -181,7 +181,7 @@ pub(crate) fn prepare(
     config: &RootCfg,
     plan: &CatalogPlan,
     allocations: &Allocations,
-    registered: &SeatPool,
+    registered: &SeatMemberSet,
     registered_definitions: &ConfiguredUpstreams,
     bindings: &ProviderBindings,
     styles: &BTreeMap<Box<str>, AdmittedStyle>,
@@ -319,9 +319,9 @@ pub(crate) fn prepare(
         let member_target = MemberTarget {
             definition: Some(TargetDefinition::new(Arc::clone(&definition))),
             resource: definition.resource.clone(),
-            identity: TargetIdentity::Model {
-                dialect: target.dialect.as_str().into(),
-                model: target.wire_model.as_str().into(),
+            identity: TargetIdentity::Catalog {
+                wire_format: target.dialect.as_str().into(),
+                wire_name: target.wire_model.as_str().into(),
             },
             registered_upstream: Some(definition.name.clone()),
             provider: target.projection.as_ref().into(),

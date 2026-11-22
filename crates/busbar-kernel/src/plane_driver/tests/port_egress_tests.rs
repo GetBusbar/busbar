@@ -173,8 +173,9 @@ fn target_lookup_preserves_the_selected_member_qualification() {
         .push_back(member("seat\u{1f}model"));
     let tok = token();
     let cell = Mutex::new(Some(fake));
-    let make =
-        |_: &Wants, _: Option<&super::RequestPoolReceipt>| cell.lock().unwrap().take().unwrap();
+    let make = |_: &Wants, _: Option<&super::RequestMemberSetReceipt>| {
+        cell.lock().unwrap().take().unwrap()
+    };
     let targets = |pool: &str, name: &str| {
         (pool == "pool" && name == "seat\u{1f}model").then(MemberTarget::bare)
     };
@@ -201,16 +202,17 @@ fn the_same_member_in_two_pools_uses_each_pools_resolved_target() {
     }
     let tok = token();
     let cell = Mutex::new(Some(fake));
-    let make =
-        |_: &Wants, _: Option<&super::RequestPoolReceipt>| cell.lock().unwrap().take().unwrap();
+    let make = |_: &Wants, _: Option<&super::RequestMemberSetReceipt>| {
+        cell.lock().unwrap().take().unwrap()
+    };
     let targets = |pool: &str, member: &str| {
         if member != "seat\u{1f}model" {
             return None;
         }
         let mut target = MemberTarget::bare();
-        target.identity = crate::plane_driver::port_upstream::TargetIdentity::Model {
-            dialect: format!("{pool}-dialect").into(),
-            model: format!("{pool}-wire").into(),
+        target.identity = crate::plane_driver::port_upstream::TargetIdentity::Catalog {
+            wire_format: format!("{pool}-dialect").into(),
+            wire_name: format!("{pool}-wire").into(),
         };
         target.resource = Some(format!("{pool}-resource").into());
         Some(target)
@@ -239,7 +241,7 @@ fn a_pick_becomes_a_candidate_named_as_the_operator_and_stated_as_its_target() {
     let tok = token();
     let made = AtomicUsize::new(0);
     let cell = Mutex::new(Some(fake));
-    let make = |_: &Wants, _: Option<&super::RequestPoolReceipt>| {
+    let make = |_: &Wants, _: Option<&super::RequestMemberSetReceipt>| {
         made.fetch_add(1, Ordering::Relaxed);
         cell.lock().unwrap().take().unwrap()
     };
@@ -267,7 +269,7 @@ fn a_pick_becomes_a_candidate_named_as_the_operator_and_stated_as_its_target() {
 fn the_far_end_is_built_from_the_wants_the_plane_forwarded_with() {
     let tok = token();
     let seen = Mutex::new(None);
-    let make = |w: &Wants, _: Option<&super::RequestPoolReceipt>| {
+    let make = |w: &Wants, _: Option<&super::RequestMemberSetReceipt>| {
         *seen.lock().unwrap() = Some(w.clone());
         Fake::default()
     };
@@ -290,8 +292,9 @@ fn a_member_the_plane_has_no_upstream_for_is_passed_over() {
     fake.picks.lock().unwrap().push_back(member("b"));
     let tok = token();
     let cell = Mutex::new(Some(fake));
-    let make =
-        |_: &Wants, _: Option<&super::RequestPoolReceipt>| cell.lock().unwrap().take().unwrap();
+    let make = |_: &Wants, _: Option<&super::RequestMemberSetReceipt>| {
+        cell.lock().unwrap().take().unwrap()
+    };
     let verify = crate::plane_driver::verify_step::SeatVerify::new(None, "seat");
     let walk = EgressWalk::new(&make, &tok, &target_for, &verify);
     let got = finish(walk.members().next(&Wants::default())).unwrap();
@@ -305,8 +308,9 @@ fn with_walk<R>(
 ) -> R {
     let tok = token();
     let cell = Mutex::new(Some(fake));
-    let make =
-        |_: &Wants, _: Option<&super::RequestPoolReceipt>| cell.lock().unwrap().take().unwrap();
+    let make = |_: &Wants, _: Option<&super::RequestMemberSetReceipt>| {
+        cell.lock().unwrap().take().unwrap()
+    };
     let verify = crate::plane_driver::verify_step::SeatVerify::new(None, "seat");
     let walk = EgressWalk::new(&make, &tok, &target_for, &verify);
     let mut members = walk.members();
@@ -322,8 +326,9 @@ fn picking(fake: Fake) -> Fake {
 fn judged_of(fake: Fake, run: impl FnOnce(&mut WalkMembers<'_, '_, Fake>)) -> Vec<u8> {
     let tok = token();
     let cell = Mutex::new(Some(picking(fake)));
-    let make =
-        |_: &Wants, _: Option<&super::RequestPoolReceipt>| cell.lock().unwrap().take().unwrap();
+    let make = |_: &Wants, _: Option<&super::RequestMemberSetReceipt>| {
+        cell.lock().unwrap().take().unwrap()
+    };
     let verify = crate::plane_driver::verify_step::SeatVerify::new(None, "seat");
     let walk = EgressWalk::new(&make, &tok, &target_for, &verify);
     let mut members = walk.members();
@@ -742,8 +747,9 @@ fn the_plane_s_wait_rides_with_its_verdict_into_the_breaker() {
     let fake = Fake::default();
     let tok = token();
     let cell = Mutex::new(Some(picking(fake)));
-    let make =
-        |_: &Wants, _: Option<&super::RequestPoolReceipt>| cell.lock().unwrap().take().unwrap();
+    let make = |_: &Wants, _: Option<&super::RequestMemberSetReceipt>| {
+        cell.lock().unwrap().take().unwrap()
+    };
     let verify = crate::plane_driver::verify_step::SeatVerify::new(None, "seat");
     let walk = EgressWalk::new(&make, &tok, &target_for, &verify);
     let mut members = walk.members();
@@ -804,8 +810,9 @@ fn an_exhausted_walk_whose_last_member_refused_its_credential_states_no_wait() {
         });
         let tok = token();
         let cell = Mutex::new(Some(Refused(fake, refused)));
-        let make =
-            |_: &Wants, _: Option<&super::RequestPoolReceipt>| cell.lock().unwrap().take().unwrap();
+        let make = |_: &Wants, _: Option<&super::RequestMemberSetReceipt>| {
+            cell.lock().unwrap().take().unwrap()
+        };
         let verify = crate::plane_driver::verify_step::SeatVerify::new(None, "seat");
         let walk = EgressWalk::new(&make, &tok, &target_for, &verify);
         let mut members = walk.members();
@@ -824,8 +831,9 @@ fn an_exhausted_walk_keeps_the_wait_it_stated_for_the_client() {
     });
     let tok = token();
     let cell = Mutex::new(Some(fake));
-    let make =
-        |_: &Wants, _: Option<&super::RequestPoolReceipt>| cell.lock().unwrap().take().unwrap();
+    let make = |_: &Wants, _: Option<&super::RequestMemberSetReceipt>| {
+        cell.lock().unwrap().take().unwrap()
+    };
     let verify = crate::plane_driver::verify_step::SeatVerify::new(None, "seat");
     let walk = EgressWalk::new(&make, &tok, &target_for, &verify);
     let mut members = walk.members();
@@ -1190,9 +1198,9 @@ fn a_provider_model_is_billed_under_its_model_name_and_a_model_the_card_does_not
 ) {
     use crate::plane_driver::port_upstream::TargetIdentity;
     let model = |name: &str| Candidate {
-        identity: TargetIdentity::Model {
-            dialect: "openai".into(),
-            model: "wire-model".into(),
+        identity: TargetIdentity::Catalog {
+            wire_format: "openai".into(),
+            wire_name: "wire-model".into(),
         },
         qualified_member: format!("models{}{name}", crate::governance::PLANE_LANE_SEP).into(),
         upstream: name.into(),
@@ -2010,8 +2018,9 @@ fn an_operator_sighting_fetch_reaches_a_member_the_book_holds_unapproved_as_a_si
     use busbar_plugin_abi::plane::TGT_SIGHT;
     let tok = token();
     let cell = Mutex::new(Some(picking(Fake::default())));
-    let make =
-        |_: &Wants, _: Option<&super::RequestPoolReceipt>| cell.lock().unwrap().take().unwrap();
+    let make = |_: &Wants, _: Option<&super::RequestMemberSetReceipt>| {
+        cell.lock().unwrap().take().unwrap()
+    };
     let verify = holding_unsighted("a");
     let walk = EgressWalk::new(&make, &tok, &target_for, &verify).operator_sighting();
     let mut members = walk.members();
@@ -2036,8 +2045,9 @@ fn an_operator_sighting_fetch_reaches_a_member_the_book_holds_unapproved_as_a_si
 fn an_operator_forward_without_the_sighting_want_is_never_a_sighting() {
     let tok = token();
     let cell = Mutex::new(Some(picking(Fake::default())));
-    let make =
-        |_: &Wants, _: Option<&super::RequestPoolReceipt>| cell.lock().unwrap().take().unwrap();
+    let make = |_: &Wants, _: Option<&super::RequestMemberSetReceipt>| {
+        cell.lock().unwrap().take().unwrap()
+    };
     let verify = holding_unsighted("a");
     let walk = EgressWalk::new(&make, &tok, &target_for, &verify).operator_sighting();
     let mut members = walk.members();
@@ -2054,8 +2064,9 @@ fn an_operator_forward_without_the_sighting_want_is_never_a_sighting() {
 fn a_sighting_fetch_stated_outside_an_operator_egress_reaches_no_member() {
     let tok = token();
     let cell = Mutex::new(Some(picking(Fake::default())));
-    let make =
-        |_: &Wants, _: Option<&super::RequestPoolReceipt>| cell.lock().unwrap().take().unwrap();
+    let make = |_: &Wants, _: Option<&super::RequestMemberSetReceipt>| {
+        cell.lock().unwrap().take().unwrap()
+    };
     let verify = holding_unsighted("a");
     let walk = EgressWalk::new(&make, &tok, &target_for, &verify);
     let mut members = walk.members();
@@ -2084,8 +2095,9 @@ fn a_sighting_fetch_sends_only_plain_http_exchanges() {
     }
     let tok = token();
     let cell = Mutex::new(Some(fake));
-    let make =
-        |_: &Wants, _: Option<&super::RequestPoolReceipt>| cell.lock().unwrap().take().unwrap();
+    let make = |_: &Wants, _: Option<&super::RequestMemberSetReceipt>| {
+        cell.lock().unwrap().take().unwrap()
+    };
     let verify = holding_unsighted("a");
     let walk = EgressWalk::new(&make, &tok, &target_for, &verify).operator_sighting();
     let mut members = walk.members();

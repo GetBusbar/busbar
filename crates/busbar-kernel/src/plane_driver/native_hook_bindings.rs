@@ -198,13 +198,13 @@ pub(crate) struct Attached {
 pub struct WalkTables {
     pub(crate) global: Attached,
     pub(crate) section: Attached,
-    pub(crate) walks: BTreeMap<String, BTreeMap<String, PoolTable>>,
+    pub(crate) walks: BTreeMap<String, BTreeMap<String, MemberSetTable>>,
     /// Whether any attachment of the tables is active (resp. enforcing), decided when they froze.
     pub(crate) active: bool,
     pub(crate) enforcing: bool,
 }
 
-pub(crate) struct PoolTable {
+pub(crate) struct MemberSetTable {
     pub(crate) attached: Attached,
     pub(crate) policy: Option<Bound>,
     /// Bound for a configured member set; a direct model has none.

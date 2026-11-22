@@ -388,7 +388,7 @@ impl Members for Walk {
     }
     fn select_request(
         &mut self,
-        receipt: &crate::plane_driver::request_admission::RequestPoolReceipt,
+        receipt: &crate::plane_driver::request_admission::RequestMemberSetReceipt,
         _: &crate::plane_driver::port_upstream::Wants,
     ) -> bool {
         self.request.is_some() && receipt.walk_key().is_some()

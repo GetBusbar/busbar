@@ -4,7 +4,9 @@
 use std::collections::HashMap;
 
 use super::{ConfigTables, EngineTablesView};
-use crate::plane_driver::route_input::{LaneInput, OnExhaustedInput, PoolInput, PoolMemberInput};
+use crate::plane_driver::route_input::{
+    LaneInput, MemberSetInput, OnExhaustedInput, SetMemberInput,
+};
 
 fn lane(model: &str, provider: &str) -> LaneInput {
     LaneInput {
@@ -15,12 +17,16 @@ fn lane(model: &str, provider: &str) -> LaneInput {
     }
 }
 
-fn member(lane_idx: usize, weight: u32) -> PoolMemberInput {
-    PoolMemberInput { lane_idx, weight }
+fn member(lane_idx: usize, weight: u32) -> SetMemberInput {
+    SetMemberInput { lane_idx, weight }
 }
 
-fn pool(name: &str, members: Vec<PoolMemberInput>, on_exhausted: OnExhaustedInput) -> PoolInput {
-    PoolInput {
+fn pool(
+    name: &str,
+    members: Vec<SetMemberInput>,
+    on_exhausted: OnExhaustedInput,
+) -> MemberSetInput {
+    MemberSetInput {
         name: name.to_string(),
         members,
         on_exhausted,
@@ -73,8 +79,8 @@ fn the_tables_project_the_resolved_sections_in_lane_order() {
 fn the_queue_depth_is_the_one_the_walk_reports() {
     let t = ConfigTables::default();
     assert_eq!(t.queued_depth("config-tables-q"), 0);
-    super::set_pool_queued_depth("config-tables-q", 2);
+    super::set_member_set_queued_depth("config-tables-q", 2);
     assert_eq!(t.queued_depth("config-tables-q"), 2);
-    super::set_pool_queued_depth("config-tables-q", 0);
+    super::set_member_set_queued_depth("config-tables-q", 0);
     assert_eq!(t.queued_depth("config-tables-q"), 0);
 }

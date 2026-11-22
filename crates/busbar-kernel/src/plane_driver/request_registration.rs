@@ -63,7 +63,7 @@ impl RequestAllocation {
         routes: &RequestRoutes,
         member: Option<&str>,
         upstream: &str,
-    ) -> Result<RequestPoolReceipt, AdmissionError> {
+    ) -> Result<RequestMemberSetReceipt, AdmissionError> {
         if member.is_some() {
             return Err(AdmissionError::Route);
         }
@@ -79,7 +79,7 @@ impl RequestAllocation {
     }
 }
 
-impl RequestPoolReceipt {
+impl RequestMemberSetReceipt {
     pub fn registered_command(&self) -> Option<&Arc<UpstreamDef>> {
         self.command.as_ref().map(|selected| &selected.definition)
     }

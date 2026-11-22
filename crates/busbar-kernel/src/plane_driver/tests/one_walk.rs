@@ -21,13 +21,13 @@ fn forwarded(
     unit: u64,
     key: Arc<VirtualKey>,
     selector: &str,
-) -> Result<RequestPoolReceipt, AdmissionError> {
+) -> Result<RequestMemberSetReceipt, AdmissionError> {
     let (ctx, _lease) = context_with_key(unit, key);
     let walk = RequestWalk::new(&ctx).unwrap();
     allocation(ctx).forward(routes, &walk, Some(selector))
 }
 
-fn admitted(receipt: RequestPoolReceipt) -> AdmittedRequest {
+fn admitted(receipt: RequestMemberSetReceipt) -> AdmittedRequest {
     let store = futures::executor::block_on(crate::real_store::core());
     let gov =
         Arc::new(futures::executor::block_on(GovState::new_with_core(store, None, None)).unwrap());
@@ -58,7 +58,7 @@ fn a_group_and_a_single_member_route_through_one_registration_walk() {
     assert_eq!(member.domain().name(), "m1");
     assert_eq!(group.pool(), format!("seat{PLANE_LANE_SEP}q"));
     assert_eq!(member.pool(), format!("seat{PLANE_LANE_SEP}m1"));
-    let walked = |receipt: &RequestPoolReceipt| {
+    let walked = |receipt: &RequestMemberSetReceipt| {
         receipt
             .walk_key()
             .and_then(|walk| receipt.member_grants().get(walk).cloned())
@@ -212,7 +212,7 @@ fn a_malformed_group_is_refused_naming_where_it_is() {
 fn a_seat_routes_when_its_one_walk_holds_a_member() {
     assert!(section_routes("pool").walks_any_member());
     let upstreams = table(&[definition("m1", false)]);
-    let registration = Arc::new(SeatPool::of("seat", &upstreams).unwrap());
+    let registration = Arc::new(SeatMemberSet::of("seat", &upstreams).unwrap());
     let registered = RequestRoutes::new("seat", None, None, Some(registration)).unwrap();
     assert!(registered.walks_any_member());
     assert!(!RequestRoutes::new("seat", None, None, None)

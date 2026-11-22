@@ -12,9 +12,9 @@ use busbar_kernel::auth_bindings::{
     self, CredentialFrom, OperatorAuth, ProviderBindings, ProviderView,
 };
 use busbar_kernel::config::RootCfg;
-use busbar_kernel::plane_driver::port_egress::SeatPool;
+use busbar_kernel::plane_driver::port_egress::SeatMemberSet;
 use busbar_kernel::plane_driver::provider_catalog::{
-    CatalogPlan, CatalogPool, ProviderAuthSelection, ProviderCatalogs, ProviderPlane,
+    CatalogMemberSet, CatalogPlan, ProviderAuthSelection, ProviderCatalogs, ProviderPlane,
 };
 use busbar_kernel::upstreams::ConfiguredUpstreams;
 use busbar_plugin_abi::types::KindCode;
@@ -29,7 +29,7 @@ pub(crate) struct Plan {
     pub(crate) styles: BTreeMap<Box<str>, AdmittedStyle>,
     /// Replace the configured Auth rows with this complete set before reserving instances.
     pub(crate) auth: Vec<Configured>,
-    pub(crate) pools: BTreeMap<String, BTreeMap<String, CatalogPool>>,
+    pub(crate) pools: BTreeMap<String, BTreeMap<String, CatalogMemberSet>>,
 }
 
 impl Plan {
@@ -38,7 +38,7 @@ impl Plan {
         cfg: &RootCfg,
         plan: &CatalogPlan,
         allocations: &Allocations,
-        registered: &SeatPool,
+        registered: &SeatMemberSet,
         definitions: &ConfiguredUpstreams,
     ) -> Result<StagedCatalog, String> {
         min3_provider_catalog::prepare(

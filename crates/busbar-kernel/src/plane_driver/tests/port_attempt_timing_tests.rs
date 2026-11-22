@@ -188,8 +188,9 @@ fn read_out<R: UpChunks>(rest: &mut R) -> Result<Vec<u8>, SendFailed> {
 fn walk_one(far: Scripted, deadline: Option<std::time::Instant>) -> Vec<u8> {
     let tok = token();
     let cell = Mutex::new(Some(far));
-    let make =
-        |_: &Wants, _: Option<&super::RequestPoolReceipt>| cell.lock().unwrap().take().unwrap();
+    let make = |_: &Wants, _: Option<&super::RequestMemberSetReceipt>| {
+        cell.lock().unwrap().take().unwrap()
+    };
     let verify = crate::plane_driver::verify_step::SeatVerify::new(None, "seat");
     let walk = EgressWalk::new(&make, &tok, &targets, &verify)
         .unit(7)
@@ -331,7 +332,7 @@ fn request_timing_a_stalled_stream_records_cancellation_without_completion() {
             || {
                 let tok = token();
                 let cell = Mutex::new(Some(stalled()));
-                let make = |_: &Wants, _: Option<&super::RequestPoolReceipt>| {
+                let make = |_: &Wants, _: Option<&super::RequestMemberSetReceipt>| {
                     cell.lock().unwrap().take().unwrap()
                 };
                 let due = busbar_contract::mono_instant::instant_at(crate::store::monotonic_ns())
@@ -407,8 +408,9 @@ fn the_summary_note_takes_the_first_status_and_the_failover_reason() {
         let unit = UnitSummary::start(&Arc::from("plane")).expect("enabled at DEBUG");
         let tok = token();
         let cell = Mutex::new(Some(far));
-        let make =
-            |_: &Wants, _: Option<&super::RequestPoolReceipt>| cell.lock().unwrap().take().unwrap();
+        let make = |_: &Wants, _: Option<&super::RequestMemberSetReceipt>| {
+            cell.lock().unwrap().take().unwrap()
+        };
         let verify = crate::plane_driver::verify_step::SeatVerify::new(None, "seat");
         let walk = EgressWalk::new(&make, &tok, &targets, &verify)
             .unit(7)

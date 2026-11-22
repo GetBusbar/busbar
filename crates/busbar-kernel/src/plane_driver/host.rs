@@ -28,7 +28,7 @@ impl EngineHostImpl {
 }
 
 pub trait EngineHost: Send + Sync {
-    fn arrival_envelope_dialect(&self, path: &str) -> &'static str;
+    fn arrival_envelope_wire_format(&self, path: &str) -> &'static str;
 
     fn arrival_fallback_error(
         &self,
@@ -50,7 +50,7 @@ pub trait EngineHost: Send + Sync {
 }
 
 impl EngineHost for EngineHostImpl {
-    fn arrival_envelope_dialect(&self, path: &str) -> &'static str {
+    fn arrival_envelope_wire_format(&self, path: &str) -> &'static str {
         crate::ingress::native::envelope_dialect(self.app.planes.ingress_of(path))
     }
 

@@ -443,9 +443,9 @@ fn exact_pool_member_projection_refuses_unknown_or_model_like_resource_facts() {
     ));
     let targets: Targets = Arc::new(|_, _| {
         let mut target = MemberTarget::bare();
-        target.identity = busbar_kernel::plane_driver::port_upstream::TargetIdentity::Model {
-            dialect: "fixture".into(),
-            model: "invented".into(),
+        target.identity = busbar_kernel::plane_driver::port_upstream::TargetIdentity::Catalog {
+            wire_format: "fixture".into(),
+            wire_name: "invented".into(),
         };
         Some(target)
     });

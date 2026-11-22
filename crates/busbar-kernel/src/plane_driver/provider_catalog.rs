@@ -38,7 +38,7 @@ pub enum RouteKind {
 
 /// A validated member set policy plus its routing domain, never an authorization receipt.
 #[derive(Clone, Debug)]
-pub struct CatalogPool {
+pub struct CatalogMemberSet {
     pub kind: RouteKind,
     pub config: PoolCfg,
 }
@@ -90,13 +90,13 @@ pub struct ResolvedMember {
 pub struct CatalogPlan {
     pub instance: String,
     pub image: String,
-    pub(crate) pools: BTreeMap<String, CatalogPool>,
+    pub(crate) pools: BTreeMap<String, CatalogMemberSet>,
     pub(crate) selectors: BTreeMap<String, String>,
     pub(crate) targets: BTreeMap<(String, String), ResolvedMember>,
 }
 
 impl CatalogPlan {
-    pub fn pools(&self) -> &BTreeMap<String, CatalogPool> {
+    pub fn pools(&self) -> &BTreeMap<String, CatalogMemberSet> {
         &self.pools
     }
 

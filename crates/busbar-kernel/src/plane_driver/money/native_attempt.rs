@@ -194,7 +194,7 @@ impl NativeRequestMoney {
             dispatch: None,
             kind: match selected.target().identity {
                 TargetIdentity::Registration => TargetKind::Registration,
-                TargetIdentity::Model { .. } => TargetKind::Model,
+                TargetIdentity::Catalog { .. } => TargetKind::Model,
             },
             // The instance's name is the caller's own and the request's pool is the checkpoint's
             // own: both shared. The walk's names are learned with this attempt: one shared text
@@ -487,7 +487,7 @@ mod tests;
 /// The pool a selected attempt partition records: an instance-qualified identity
 /// (`instance\u{1f}pool`, required by the partition rule of ddd61a377f), never an internal walk
 /// key (request_admission: "Operator domain is distinct from the internal walk key"). Every walk
-/// key is internal: a seat walks its own pool under the bare instance (`SeatPool::of`), a catalog
+/// key is internal: a seat walks its own pool under the bare instance (`SeatMemberSet::of`), a catalog
 /// pool under a length-framed key (`provider_catalog::walk_key`). An attempt in the request's own
 /// walk records the request's own qualified pool (`instance\u{1f}domain`). Any other walk key is
 /// recorded as it is, and the partition rule judges it.

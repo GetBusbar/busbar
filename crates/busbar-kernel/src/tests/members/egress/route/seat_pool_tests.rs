@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! K9 (PLANE-DRIVER.md "BOOT (K9)"): the pool a plane seat walks is composed from the instance's configured upstreams
-//! ([`SeatPool::of`]), and a FORWARD on a seat composed that way reaches the configured upstream through the real
+//! ([`SeatMemberSet::of`]), and a FORWARD on a seat composed that way reaches the configured upstream through the real
 //! walk ([`PortEgress`] over [`Egress`]), the harness's fake connection table standing in for the connector.
 
 use std::collections::BTreeMap;
@@ -12,11 +12,11 @@ use busbar_plugin_abi::host_side::caller::Accept;
 
 use super::*;
 use crate::plane_driver::port_egress::{
-    upstream_targets, EgressWalk, PortEgress, ProbeTarget, SeatPool, SessionFacts,
+    upstream_targets, EgressWalk, PortEgress, ProbeTarget, SeatMemberSet, SessionFacts,
 };
 use crate::plane_driver::port_session::UpExchange;
 use crate::plane_driver::port_upstream::{Members, UpChunks, UpSend, Wants};
-use crate::plane_driver::request_admission::RequestPoolReceipt;
+use crate::plane_driver::request_admission::RequestMemberSetReceipt;
 use crate::upstreams::{ConfiguredUpstreams, Upstreams};
 
 const PIN_HEX: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
@@ -44,7 +44,7 @@ fn three() -> Arc<ConfiguredUpstreams> {
 
 #[test]
 fn a_seat_walks_one_member_per_network_upstream_in_name_order_under_its_lane() {
-    let pool = SeatPool::of("tools", &three()).expect("the seat composes");
+    let pool = SeatMemberSet::of("tools", &three()).expect("the seat composes");
     assert_eq!(pool.pool, "tools");
     let names: Vec<&str> = pool.members.iter().map(|m| &*m.upstream).collect();
     assert_eq!(
@@ -84,7 +84,7 @@ fn a_seat_walks_one_member_per_network_upstream_in_name_order_under_its_lane() {
 
 #[test]
 fn an_upstream_pin_is_held_and_a_check_this_path_cannot_hold_refuses_the_seat() {
-    let pinned = SeatPool::of(
+    let pinned = SeatMemberSet::of(
         "agents",
         &upstreams(json!({"agent": {"url": "https://agent.test", "tls": {"pin_spki": [PIN_HEX]}}})),
     )
@@ -96,7 +96,7 @@ fn an_upstream_pin_is_held_and_a_check_this_path_cannot_hold_refuses_the_seat() 
         .as_deref()
         .is_some_and(|pin| pin.starts_with("sha256/")));
 
-    let refused = SeatPool::of(
+    let refused = SeatMemberSet::of(
         "agents",
         &upstreams(json!({"agent": {
             "url": "https://agent.test",
@@ -137,7 +137,7 @@ fn a_forward_on_a_seat_composed_from_its_upstreams_reaches_the_upstream() {
         .enable_all()
         .build()
         .expect("a runtime");
-    let pool = SeatPool::of("tools", &three()).expect("the seat composes");
+    let pool = SeatMemberSet::of("tools", &three()).expect("the seat composes");
     let conns = Arc::new(TestConns::new());
     let breaker = Arc::new(TestBreaker::new());
     let egress = Egress {
@@ -177,8 +177,9 @@ fn a_forward_on_a_seat_composed_from_its_upstreams_reaches_the_upstream() {
         subject: None,
     };
     let token = walk.token();
-    let make =
-        |wants: &Wants, receipt: Option<&RequestPoolReceipt>| walk.far_end(&facts, wants, receipt);
+    let make = |wants: &Wants, receipt: Option<&RequestMemberSetReceipt>| {
+        walk.far_end(&facts, wants, receipt)
+    };
     let verify = crate::plane_driver::verify_step::SeatVerify::new(None, "tools");
     let walked = EgressWalk::new(&make, &token, walk.targets(), &verify);
     let (picked, status) = rt.block_on(async {
@@ -223,7 +224,7 @@ fn a_bound_walk_reaches_only_its_member_and_no_plane_want_widens_it() {
         .enable_all()
         .build()
         .expect("a runtime");
-    let pool = SeatPool::of("tools", &three()).expect("the seat composes");
+    let pool = SeatMemberSet::of("tools", &three()).expect("the seat composes");
     let egress = Egress {
         caller: InstanceId(1 << 40),
         conns: Arc::new(TestConns::new()),
@@ -261,7 +262,7 @@ fn a_bound_walk_reaches_only_its_member_and_no_plane_want_widens_it() {
     // Every member the bound walk picks under `wants`, until it has none left.
     let picks = |wants: Wants| -> Vec<String> {
         let token = walk.token();
-        let make = |wants: &Wants, receipt: Option<&RequestPoolReceipt>| {
+        let make = |wants: &Wants, receipt: Option<&RequestMemberSetReceipt>| {
             walk.far_end_bound(&facts, Some("alpha"), wants, receipt)
         };
         let verify = crate::plane_driver::verify_step::SeatVerify::new(None, "tools");
@@ -291,16 +292,16 @@ fn a_bound_walk_reaches_only_its_member_and_no_plane_want_widens_it() {
     );
 }
 
-/// The base URL a member's WebSocket request dials: the need `websocket_ride` names, as `ride` reads it.
+/// The base URL a member's WebSocket request dials: the need `message_ride` names, as `ride` reads it.
 fn websocket_base(route: &MemberRoute) -> Option<(NeedId, String)> {
-    let named = route.websocket_ride()?;
+    let named = route.message_ride()?;
     let ride = route.ride(named)?;
     Some((ride.need, ride.base_url.to_owned()))
 }
 
 #[test]
 fn a_need_over_an_upgrade_framer_spells_the_base_url_in_its_scheme() {
-    let pool = SeatPool::of(
+    let pool = SeatMemberSet::of(
         "voice",
         &upstreams(json!({
             "secure": {"url": "https://secure.test/v1"},
@@ -337,7 +338,7 @@ fn a_need_over_an_upgrade_framer_spells_the_base_url_in_its_scheme() {
     );
     let socket = route("socket");
     assert_eq!(
-        socket.websocket_ride(),
+        socket.message_ride(),
         Some(0),
         "a base URL already in a WebSocket scheme is the member's own ride"
     );
@@ -349,7 +350,7 @@ fn a_need_over_an_upgrade_framer_spells_the_base_url_in_its_scheme() {
 
 #[test]
 fn a_registration_member_rides_every_member_target_need() {
-    let pool = SeatPool::of("tools", &three()).expect("the seat composes");
+    let pool = SeatMemberSet::of("tools", &three()).expect("the seat composes");
     let mut needs = std::collections::BTreeSet::new();
     for member in &pool.members {
         let route = pool.routes.get(&member.destination).expect("a route");
@@ -396,7 +397,7 @@ fn a_registration_member_rides_every_member_target_need() {
 
 #[test]
 fn connection_route_binds_nested_declared_exchange_without_shared_auth_or_peer_identity() {
-    let pool = SeatPool::of(
+    let pool = SeatMemberSet::of(
         "tools",
         &upstreams(json!({"one": {
             "url": "https://resource.example/rpc",

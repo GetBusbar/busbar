@@ -101,9 +101,9 @@ fn allocated(plan: &CatalogPlan) -> Allocations {
         .collect()
 }
 
-fn empty_registration() -> (ConfiguredUpstreams, SeatPool) {
+fn empty_registration() -> (ConfiguredUpstreams, SeatMemberSet) {
     let definitions = ConfiguredUpstreams::default();
-    let pool = SeatPool::of("chat", &definitions).unwrap();
+    let pool = SeatMemberSet::of("chat", &definitions).unwrap();
     (definitions, pool)
 }
 
@@ -192,7 +192,7 @@ fn actual_definition_is_retained_in_the_model_table_and_exact_target_association
         assert!(row.definition.allow_private);
         assert!(row.definition.auth.is_none());
         assert!(
-            matches!(&row.target.identity, TargetIdentity::Model {dialect,model} if dialect.as_ref()=="wire" && model.as_ref()=="wire-model")
+            matches!(&row.target.identity, TargetIdentity::Catalog { wire_format: dialect, wire_name: model } if dialect.as_ref()=="wire" && model.as_ref()=="wire-model")
         );
     }
     // Catalog URL facts do not manufacture an entry in the independently supplied CHANNEL table.
@@ -287,7 +287,7 @@ fn catalog_allocations_cannot_reuse_an_actual_registration_destination_or_need()
     );
     let definitions =
         ConfiguredUpstreams::from_definitions([(definition.name.clone(), definition)].into());
-    let registrations = SeatPool::of("chat", &definitions).unwrap();
+    let registrations = SeatMemberSet::of("chat", &definitions).unwrap();
     let first = plan.targets().keys().next().unwrap();
     let mut allocations = allocated(&plan);
     allocations.get_mut(first).unwrap().destination = registrations.members[0].destination;

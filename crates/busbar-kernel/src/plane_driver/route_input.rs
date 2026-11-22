@@ -28,7 +28,7 @@ pub struct LaneInput {
 
 /// ONE member set member: the resolved lane index and the member weight.
 #[derive(Clone, Debug)]
-pub struct PoolMemberInput {
+pub struct SetMemberInput {
     /// The resolved lane index (into the build's lane rows, `lanes[i]` is lane `i`).
     pub lane_idx: usize,
     /// The member weight (config `PoolMember.weight`, default 1).
@@ -55,11 +55,11 @@ pub enum OnExhaustedInput {
 /// ONE member set, flattened to neutral scalars. Its routing POLICY / gates / rewrites are NOT here — those
 /// stay resolved-and-read core-side behind `App::resolve_pool_*`.
 #[derive(Clone, Debug)]
-pub struct PoolInput {
+pub struct MemberSetInput {
     /// The member set name.
     pub name: String,
     /// The member set's members, in config order.
-    pub members: Vec<PoolMemberInput>,
+    pub members: Vec<SetMemberInput>,
     /// The member set's `on_exhausted:` policy.
     pub on_exhausted: OnExhaustedInput,
 }

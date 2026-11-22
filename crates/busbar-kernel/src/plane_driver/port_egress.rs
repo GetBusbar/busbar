@@ -50,9 +50,9 @@ use super::port_upstream::{
     target_flags, Candidate, Chunk, Failure, Members, ProbeOutcome, SendFailed, TargetIdentity,
     UpChunks, UpOpen, UpReply, UpSend, Wants, Whole,
 };
-use super::request_admission::{AdmittedRequest, RequestPoolReceipt, RequestWalk};
+use super::request_admission::{AdmittedRequest, RequestMemberSetReceipt, RequestWalk};
 pub(crate) use super::route::operator_name;
-use super::route::{FarEnd, FarPiece, OutboundRequest, Pick, RIDE_WEBSOCKET};
+use super::route::{FarEnd, FarPiece, OutboundRequest, Pick, RIDE_MESSAGES};
 use super::timing::{AttemptLog, AttemptOpen, AttemptTiming};
 use super::verify_step::SeatVerify;
 use crate::teller::Kernel;
@@ -264,7 +264,7 @@ fn money_lane(member: &Candidate) -> &str {
 /// One session's walk over a [`FarEnd`] built from the session's wants. What changes as the walk goes is kept in
 /// [`Owned`] cells: the walk's members and its carrier both read it, across the awaits of the session's task.
 struct Shared<'a, F: FarEnd> {
-    make: &'a (dyn Fn(&Wants, Option<&RequestPoolReceipt>) -> F + Sync),
+    make: &'a (dyn Fn(&Wants, Option<&RequestMemberSetReceipt>) -> F + Sync),
     far: OnceLock<F>,
     request_walk: Option<RequestWalk>,
     pending: Option<Arc<super::port_admission::Pending>>,
@@ -495,7 +495,7 @@ impl<'a, F: FarEnd> EgressWalk<'a, F> {
     /// `make` builds the far end from the session's wants, at the first pick; `verify` judges every
     /// member it picks before it is dialled.
     pub fn new(
-        make: &'a (dyn Fn(&Wants, Option<&RequestPoolReceipt>) -> F + Sync),
+        make: &'a (dyn Fn(&Wants, Option<&RequestMemberSetReceipt>) -> F + Sync),
         token: &'a Pass<Route>,
         targets: &'a (dyn Fn(&str, &str) -> Option<MemberTarget> + Send + Sync),
         verify: &'a SeatVerify,
@@ -642,7 +642,7 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
         self.0.request_walk.as_ref()
     }
 
-    fn select_request(&mut self, receipt: &RequestPoolReceipt, wants: &Wants) -> bool {
+    fn select_request(&mut self, receipt: &RequestMemberSetReceipt, wants: &Wants) -> bool {
         let Some(key) = receipt.walk_key() else {
             return false;
         };
@@ -898,7 +898,7 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
 /// (another carrier, no method or path).
 ///
 /// A `CARRIER_WEBSOCKET` exchange (owner decision 18) is the handshake request of a WebSocket far end: it
-/// rides the member's WebSocket transport ([`RIDE_WEBSOCKET`]), its verb is GET when the plane stated none,
+/// rides the member's WebSocket transport ([`RIDE_MESSAGES`]), its verb is GET when the plane stated none,
 /// and it has no body (a handshake has none: an exchange that states one is not sent). The member's
 /// credential leads its head exactly as an HTTP request's does; the handshake's own lines are the
 /// transport's and are never taken from the plane's head (the connector drops them).
@@ -937,7 +937,7 @@ fn request_of(
         target: path?.into_boxed_bytes().into_vec(),
         fields,
         body,
-        need: if websocket { RIDE_WEBSOCKET } else { 0 },
+        need: if websocket { RIDE_MESSAGES } else { 0 },
         text: false,
         scope: scope.map(|scope| scope.into_boxed_bytes().into_vec()),
         no_member_auth: outbound == OUTBOUND_NONE,
@@ -1331,7 +1331,7 @@ pub(crate) fn route_of(
     }
 }
 
-/// One walked member of a [`SeatPool`]: the destination it is in the walk, the configured upstream it is, and the
+/// One walked member of a [`SeatMemberSet`]: the destination it is in the walk, the configured upstream it is, and the
 /// need its connections open on (the member's index, declared by the root on the connection table).
 #[derive(Clone, PartialEq, Eq)]
 pub struct SeatMember {
@@ -1374,7 +1374,7 @@ impl ProbeTarget {
 /// named after the instance. A route carries the upstream's operator CA as extra anchors and its one SPKI pin; what
 /// this path cannot enforce yet (two or more pins, a client identity) refuses the composition, so a configured
 /// check is never silently dropped.
-pub struct SeatPool {
+pub struct SeatMemberSet {
     /// The pool the instance's sessions walk.
     pub pool: String,
     pub pools: foldhash::HashMap<Text, busbar_kernel_egress::Pool>,
@@ -1423,7 +1423,7 @@ impl PortEgress {
         &self,
         facts: &SessionFacts,
         wants: &Wants,
-        receipt: Option<&RequestPoolReceipt>,
+        receipt: Option<&RequestMemberSetReceipt>,
     ) -> super::far_end::EgressFarEnd<'_> {
         self.far_end_bound(facts, None, wants, receipt)
     }
@@ -1436,13 +1436,18 @@ impl PortEgress {
         facts: &SessionFacts,
         bound: Option<&str>,
         wants: &Wants,
-        receipt: Option<&RequestPoolReceipt>,
+        receipt: Option<&RequestMemberSetReceipt>,
     ) -> super::far_end::EgressFarEnd<'_> {
         let pool = receipt
-            .and_then(RequestPoolReceipt::walk_key)
+            .and_then(RequestMemberSetReceipt::walk_key)
             .unwrap_or(&self.pool);
         // The unit routes under the pools' own shared name for its pool.
-        let mut route = route_of(self.egress.pool_name(pool), facts.unit, self.accept, wants);
+        let mut route = route_of(
+            self.egress.member_set_name(pool),
+            facts.unit,
+            self.accept,
+            wants,
+        );
         route.subject = facts.subject.clone();
         if let Some(receipt) = receipt {
             route.native_member_grants = Some(Arc::clone(receipt.shared_member_grants()));
@@ -1523,7 +1528,7 @@ impl PortUpstream for PortEgress {
     ) -> BoxFut<'a, Result<Ran, SessionError>> {
         Box::pin(async move {
             let token = self.token();
-            let make = |wants: &Wants, receipt: Option<&RequestPoolReceipt>| {
+            let make = |wants: &Wants, receipt: Option<&RequestMemberSetReceipt>| {
                 self.far_end(&facts, wants, receipt)
             };
             let mut walk = EgressWalk::new(&make, &token, self.targets(), &self.verify)
@@ -1564,7 +1569,7 @@ impl PortUpstream for PortEgress {
                 return Err(SessionError::NotDriven);
             }
             let token = self.token();
-            let make = |wants: &Wants, receipt: Option<&RequestPoolReceipt>| {
+            let make = |wants: &Wants, receipt: Option<&RequestMemberSetReceipt>| {
                 self.far_end_bound(&facts, Some(member), wants, receipt)
             };
             let mut walk = EgressWalk::new(&make, &token, self.targets(), &self.verify)
@@ -1595,7 +1600,7 @@ impl PortUpstream for PortEgress {
             let token = self.token();
             // The member the plane named (its W_UPSTREAM; empty = none), read once, at the first pick.
             let asked: OnceLock<Box<str>> = OnceLock::new();
-            let make = |wants: &Wants, _receipt: Option<&RequestPoolReceipt>| {
+            let make = |wants: &Wants, _receipt: Option<&RequestMemberSetReceipt>| {
                 let named =
                     asked.get_or_init(|| wants.upstream.as_deref().unwrap_or_default().into());
                 self.operator_far_end(named, wants)

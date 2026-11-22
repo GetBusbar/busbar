@@ -1709,9 +1709,9 @@ async fn request_once(
     plane: &Plane,
 ) -> Result<Attempted, SessionError> {
     use crate::plane_driver::port_egress::{EgressWalk, MemberTarget};
-    use crate::plane_driver::request_admission::RequestPoolReceipt;
+    use crate::plane_driver::request_admission::RequestMemberSetReceipt;
     let token = caller_rig::token();
-    let make = |_: &Wants, _: Option<&RequestPoolReceipt>| egress.unit(caller_rig::route());
+    let make = |_: &Wants, _: Option<&RequestMemberSetReceipt>| egress.unit(caller_rig::route());
     let targets = |_: &str, _: &str| -> Option<MemberTarget> { Some(caller_rig::stating(0)) };
     let verify = crate::plane_driver::verify_step::SeatVerify::new(None, caller_rig::POOL);
     let walk = EgressWalk::new(&make, &token, &targets, &verify);
@@ -1736,7 +1736,7 @@ async fn request_once(
 async fn caller_owned_target_is_flagged() {
     use crate::plane_driver::far_end::tests::ProbeEgress;
     use crate::plane_driver::port_egress::{EgressWalk, MemberTarget};
-    use crate::plane_driver::request_admission::RequestPoolReceipt;
+    use crate::plane_driver::request_admission::RequestMemberSetReceipt;
     use busbar_plugin_abi::plane::TGT_CALLER_OWNED;
     for (case, caller_owned, stated, expected) in [
         ("a passthrough member", true, 0, TGT_CALLER_OWNED),
@@ -1751,7 +1751,8 @@ async fn caller_owned_target_is_flagged() {
         let rig = ProbeEgress::answering(401);
         let egress = caller_rig::egress(&rig, caller_owned);
         let token = caller_rig::token();
-        let make = |_: &Wants, _: Option<&RequestPoolReceipt>| egress.unit(caller_rig::route());
+        let make =
+            |_: &Wants, _: Option<&RequestMemberSetReceipt>| egress.unit(caller_rig::route());
         let targets =
             move |_: &str, _: &str| -> Option<MemberTarget> { Some(caller_rig::stating(stated)) };
         let verify = crate::plane_driver::verify_step::SeatVerify::new(None, caller_rig::POOL);

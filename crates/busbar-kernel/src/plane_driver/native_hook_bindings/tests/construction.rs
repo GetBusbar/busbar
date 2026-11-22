@@ -881,13 +881,13 @@ fn captured_config() -> RootCfg {
 /// seat's registration walk takes its pool configuration from (ROOT-TERM-CUT: a plane's pools are
 /// its own).
 fn registration_catalog() -> crate::plane_driver::provider_catalog::CatalogPlan {
-    use crate::plane_driver::provider_catalog::{CatalogPlan, CatalogPool, RouteKind};
+    use crate::plane_driver::provider_catalog::{CatalogMemberSet, CatalogPlan, RouteKind};
     CatalogPlan {
         instance: "seat".into(),
         image: "plane-image".into(),
         pools: BTreeMap::from([(
             "walk:pool:seat".to_owned(),
-            CatalogPool {
+            CatalogMemberSet {
                 kind: RouteKind::NamedPool("seat".into()),
                 config: crate::config::PoolCfg {
                     gates: vec!["guard".into()],
@@ -976,14 +976,14 @@ fn owned_capture_preserves_nonempty_seat_and_pool_refusal() {
 /// One seat's provider catalog: the pool `e2e` (its own gate `own`) and the direct model `model`,
 /// each under an internal walk key distinct from its operator name, as the egress walks them.
 fn seat_catalog(instance: &str) -> crate::plane_driver::provider_catalog::CatalogPlan {
-    use crate::plane_driver::provider_catalog::{CatalogPlan, CatalogPool, RouteKind};
+    use crate::plane_driver::provider_catalog::{CatalogMemberSet, CatalogPlan, RouteKind};
     CatalogPlan {
         instance: instance.into(),
         image: "plane-image".into(),
         pools: BTreeMap::from([
             (
                 "walk:pool:e2e".to_owned(),
-                CatalogPool {
+                CatalogMemberSet {
                     kind: RouteKind::NamedPool("e2e".into()),
                     config: crate::config::PoolCfg {
                         gates: vec!["own".into()],
@@ -993,7 +993,7 @@ fn seat_catalog(instance: &str) -> crate::plane_driver::provider_catalog::Catalo
             ),
             (
                 "walk:model:model".to_owned(),
-                CatalogPool {
+                CatalogMemberSet {
                     kind: RouteKind::DirectModel("model".into()),
                     config: Default::default(),
                 },
