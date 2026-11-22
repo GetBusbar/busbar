@@ -6,9 +6,10 @@
 use std::sync::Arc;
 
 use crate::io_compat::IoCompat;
+use crate::raw_progress::RawCarrier;
 use busbar_contract::crypto::tls as crypto_tls;
 use busbar_contract::transport::trust::EgressTrust;
-use busbar_contract::transport::wire::{ConnectionSecurity, RawIo, SecuredIo, SecuredIoFut};
+use busbar_contract::transport::wire::{ConnectionSecurity, SecuredIo, SecuredIoFut};
 
 /// A client identity (the key and chain a mutual handshake presents) the TLS stack cannot use.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -445,8 +446,14 @@ impl TlsDial {
     }
 }
 
-impl ConnectionSecurity for TlsDial {
-    fn wrap<'a>(&'a self, io: busbar_contract::transport::ConnectionIo) -> SecuredIoFut<'a> {
+impl<S> ConnectionSecurity<RawCarrier<S>, super::Secured<S>> for TlsDial
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin + 'static,
+{
+    fn wrap<'a>(
+        &'a self,
+        io: busbar_contract::transport::ConnectionIo<RawCarrier<S>>,
+    ) -> SecuredIoFut<'a, super::Secured<S>> {
         Box::pin(async move {
             let plan = crypto_tls::write_progress::client_plan(&self.config)
                 .map_err(std::io::Error::other)?;
@@ -455,7 +462,7 @@ impl ConnectionSecurity for TlsDial {
                 .try_reserve(plan.requested_bytes())
                 .map_err(std::io::Error::other)?;
             let storage = io.storage;
-            let tokio_io = IoCompat::new(io.io);
+            let tokio_io = io.io;
             let connector = tokio_rustls::TlsConnector::from(self.config.clone());
             let funded = super::write_progress::handshake(credit, || {
                 connector.connect(self.server_name.clone(), tokio_io)
@@ -475,9 +482,9 @@ impl ConnectionSecurity for TlsDial {
                 .map_err(std::io::Error::other)?,
             );
             let (tls_stream, progress) = super::write_progress::TrackedTls::new(funded, plan)?;
-            let raw: Box<dyn RawIo> = Box::new(IoCompat::new(tls_stream));
+            let io = super::Secured::tls(super::Preface::passthrough(IoCompat::new(tls_stream)));
             let mut secured = SecuredIo::anonymous(busbar_contract::transport::ConnectionIo {
-                io: raw,
+                io,
                 progress,
                 storage,
             });

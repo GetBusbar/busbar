@@ -9,7 +9,6 @@ use busbar_kernel::config::secret::SecretResolver;
 use busbar_kernel::config::SecretRef;
 use rustls::pki_types::pem::PemObject;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio_util::compat::TokioAsyncReadCompatExt;
 
 /// Generate a self-signed server cert for `localhost`. Returns (cert_pem, key_pem).
 fn gen_self_signed() -> (String, String) {
@@ -242,11 +241,9 @@ async fn tls_wrap_completes_a_real_handshake_and_carries_bytes() {
     let (server_io, client_io) = tokio::io::duplex(4096);
 
     let server_task = tokio::spawn(async move {
-        let raw: Box<dyn busbar_contract::transport::wire::RawIo> =
-            Box::new(TokioAsyncReadCompatExt::compat(server_io));
         let mut wrapped = security
             .wrap(crate::raw_progress::test_io(
-                raw,
+                server_io,
                 crate::tls::tests::storage(),
             ))
             .await
@@ -442,11 +439,9 @@ async fn the_tls_wrap_serves_a_client_whose_certificate_chains_to_the_client_ca(
     let expected_peer = leaf_der(&client_leaf_pem);
     let (server_io, client_io) = tokio::io::duplex(8192);
     let server_task = tokio::spawn(async move {
-        let raw: Box<dyn busbar_contract::transport::wire::RawIo> =
-            Box::new(TokioAsyncReadCompatExt::compat(server_io));
         let mut wrapped = security
             .wrap(crate::raw_progress::test_io(
-                raw,
+                server_io,
                 crate::tls::tests::storage(),
             ))
             .await
@@ -518,7 +513,7 @@ fn mtls_client(server_ca_pem: &str, leaf_pem: &str, key_pem: &str) -> Arc<rustls
 /// One accept through `security` on a connection account of `budget`. The client stays open
 /// until the server side has answered; only the server side's outcome is returned.
 async fn mtls_accept_on(
-    security: &Arc<dyn ConnectionSecurity>,
+    security: &Arc<Tls>,
     client: &Arc<rustls::ClientConfig>,
     budget: &Arc<busbar_kernel::limits::process_admission::ProcessAdmission>,
 ) -> std::io::Result<HeldAccept> {
@@ -528,10 +523,8 @@ async fn mtls_accept_on(
     let storage = budget.connection_storage(AdmissionClass::Data);
     let account = budget.clone();
     let server = tokio::spawn(async move {
-        let raw: Box<dyn busbar_contract::transport::wire::RawIo> =
-            Box::new(TokioAsyncReadCompatExt::compat(server_io));
         let wrapped = security
-            .wrap(crate::raw_progress::test_io(raw, storage))
+            .wrap(crate::raw_progress::test_io(server_io, storage))
             .await?;
         let charged = account.used().0;
         let handshake = wrapped
@@ -573,7 +566,7 @@ async fn the_mtls_wrap_charges_the_client_certificate_before_holding_it() {
     let plan = busbar_contract::crypto::tls::write_progress::server_plan(&config)
         .unwrap()
         .requested_bytes();
-    let security: Arc<dyn ConnectionSecurity> = Arc::new(Tls::new(config));
+    let security = Arc::new(Tls::new(config));
     let client = mtls_client(&server_ca_pem, &client_leaf_pem, &client_key_pem);
     let leaf = leaf_der(&client_leaf_pem);
 
@@ -795,11 +788,9 @@ async fn wrap_and_read(
         .expect("valid TLS config with a capable transport");
     let (server_io, client_io) = tokio::io::duplex(8192);
     let server_task = tokio::spawn(async move {
-        let raw: Box<dyn busbar_contract::transport::wire::RawIo> =
-            Box::new(TokioAsyncReadCompatExt::compat(server_io));
         let mut wrapped = security
             .wrap(crate::raw_progress::test_io(
-                raw,
+                server_io,
                 crate::tls::tests::storage(),
             ))
             .await?;

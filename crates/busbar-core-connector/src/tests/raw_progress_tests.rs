@@ -208,7 +208,6 @@ async fn real_tcp_factory_observes_the_socket_write_boundary() {
 /// work for each kept-alive request.
 #[tokio::test]
 async fn a_vectored_write_crosses_the_plain_connection_chain_whole() {
-    use busbar_contract::transport::wire::SecuredIo;
     use busbar_kernel::limits::process_admission::{AdmissionClass, ProcessAdmission};
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
@@ -224,7 +223,7 @@ async fn a_vectored_write_crosses_the_plain_connection_chain_whole() {
         super::tcp(accepted),
         budget.connection_storage(AdmissionClass::Data),
     );
-    let mut session = super::session(SecuredIo::anonymous(plain));
+    let mut session = super::session(super::plaintext(plain));
     let head = b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n";
     let took = session
         .write_vectored(&[IoSlice::new(head), IoSlice::new(b"ok")])

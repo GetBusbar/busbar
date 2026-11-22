@@ -11,6 +11,7 @@ use busbar_contract::transport::wire::{ConnectionSecurity, SecuredIo};
 use busbar_core_connector::framed_stream::session::{Inbound, TransportConn};
 use busbar_core_connector::raw_progress::{self, SessionIo};
 use busbar_core_connector::response_delivery::DeliveryLedger;
+use busbar_core_connector::tls::{Secured, Tls};
 use busbar_kernel::inbound::native::{
     AcceptedConnection, ArrivalRefusal, CompletingPhysicalRequest, PhysicalConnection,
     PhysicalListener, PhysicalRequest, StreamOwner,
@@ -90,7 +91,7 @@ pub(crate) struct NativeListener {
 pub(crate) struct OpenedConnection {
     pub(crate) ingress: NativeIngress,
     pub(crate) conn: TransportConn,
-    pub(crate) io: SessionIo,
+    pub(crate) io: SessionIo<tokio::net::TcpStream>,
     pub(crate) progress: Arc<dyn busbar_contract::response_delivery::CarrierProgressReader>,
     pub(crate) delivery: DeliveryLedger,
 }
@@ -183,14 +184,14 @@ impl NativeListener {
     pub(crate) async fn accepted(
         &self,
         stream: tokio::net::TcpStream,
-        security: Option<&dyn ConnectionSecurity>,
+        security: Option<&Tls>,
     ) -> Result<OpenedConnection, InputError> {
         let peer = Address::capture(stream.peer_addr().map_err(InputError::Io)?)?;
         let local = Address::capture(stream.local_addr().map_err(InputError::Io)?)?;
         let storage = self.budget.connection_storage(self.class);
         let raw = raw_progress::connection(raw_progress::tcp(stream), storage);
         let secured = match security {
-            None => SecuredIo::anonymous(raw),
+            None => raw_progress::plaintext(raw),
             Some(security) => {
                 tokio::time::timeout(self.limits.handshake_timeout, security.wrap(raw))
                     .await
@@ -203,7 +204,7 @@ impl NativeListener {
 
     fn open(
         &self,
-        mut io: SecuredIo,
+        mut io: SecuredIo<Secured<tokio::net::TcpStream>>,
         peer: &str,
         local: &str,
     ) -> Result<OpenedConnection, InputError> {
