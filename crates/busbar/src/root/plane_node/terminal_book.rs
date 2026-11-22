@@ -3,8 +3,8 @@
 
 //! The Node's terminal custody records, backed by class-isolated process storage.
 //! The pinned Rust 1.98 RawVec/Global cohort requests the exact array layout for
-//! a fresh `try_reserve_exact` (a `VecDeque`'s buffer is the same RawVec). Revalidate that
-//! contract when changing toolchains.
+//! a `try_reserve_exact` to `len + additional` (a `VecDeque`'s buffer is the same RawVec).
+//! Revalidate that contract when changing toolchains.
 //!
 //! Each class's table is a ring of rooms ordered by unit key. A unit taken out leaves its room
 //! behind (its key kept, its custody gone) unless it was at either end, where the room is let go
@@ -91,7 +91,8 @@ impl Partition {
     }
 
     /// A backing of twice the capacity (one, for the first), charged before it is made and while
-    /// the old one is still held; the units move into it in order, removed rooms left behind.
+    /// the old one is still held; removed rooms are closed up, then the units move into it in
+    /// order.
     fn grow(&mut self) -> bool {
         let Some(capacity) = self
             .entries
@@ -107,26 +108,27 @@ impl Partition {
         let Ok(credit) = self.source.try_reserve(layout.size()) else {
             return false;
         };
-        // Declare backing after credit: even unwinding destroys backing first.
-        let mut replacement = VecDeque::new();
-        if replacement.try_reserve_exact(capacity).is_err() {
-            return false;
+        // The removed rooms are closed up in place first, so the move into the larger backing
+        // carries units only and the table grows in place (no second table built beside it).
+        if self.removed > 0 {
+            self.close_up();
         }
+        // Both charges are held while the backing moves: the old one goes back only once the old
+        // allocation is gone (released inside the reserve).
+        let Some(additional) = capacity.checked_sub(self.entries.len()) else {
+            return false;
+        };
+        if self.entries.try_reserve_exact(additional).is_err() {
+            // Refused: the closed-up rooms, if any, are the room there is.
+            return self.entries.len() < self.entries.capacity();
+        }
+        // Storage before its credit: the new charge is the table's before anything can unwind.
+        self.credit = Some(credit);
         assert_eq!(
-            replacement.capacity(),
+            self.entries.capacity(),
             capacity,
             "pinned allocation cohort changed"
         );
-        // The new allocation and old allocation remain charged during movement.
-        for entry in self.entries.drain(..) {
-            if entry.unit.is_some() {
-                replacement.push_back(entry);
-            }
-        }
-        self.removed = 0;
-        let old = std::mem::replace(&mut self.entries, replacement);
-        drop(old);
-        self.credit = Some(credit);
         true
     }
 
@@ -267,6 +269,9 @@ impl Partition {
 pub(super) struct TerminalBook {
     data: Partition,
     operator: Partition,
+    /// The native units held across both classes, kept on insert and remove so the drain and the
+    /// records pulse read it without walking the table.
+    native: usize,
 }
 
 impl TerminalBook {
@@ -274,6 +279,7 @@ impl TerminalBook {
         Self {
             data: Partition::new(data),
             operator: Partition::new(operator),
+            native: 0,
         }
     }
 
@@ -310,8 +316,12 @@ impl TerminalBook {
         if self.data.holds(key) || self.operator.holds(key) {
             return Err(unit);
         }
+        let native = unit.is_native();
         match self.partition_mut(class).take_in(key, unit) {
-            None => Ok(()),
+            None => {
+                self.native += usize::from(native);
+                Ok(())
+            }
             Some(refused) => Err(refused),
         }
     }
@@ -330,7 +340,14 @@ impl TerminalBook {
 
     /// The caller verifies the original call/slot/binding before taking custody.
     pub(super) fn remove(&mut self, class: AdmissionClass, key: UnitKey) -> Option<RetainedUnit> {
-        self.partition_mut(class).remove(key)
+        let unit = self.partition_mut(class).remove(key)?;
+        self.native -= usize::from(unit.is_native());
+        Some(unit)
+    }
+
+    /// The native units held, kept up to date on insert and remove (no walk of the table).
+    pub(super) fn native_len(&self) -> usize {
+        self.native
     }
 
     pub(super) fn len(&self) -> usize {
@@ -350,14 +367,5 @@ impl TerminalBook {
             (None, Some(operator)) => Some((AdmissionClass::Operator, operator)),
             (None, None) => None,
         }
-    }
-
-    /// Drain accounting only; page and driver pulses use bounded `next` instead.
-    pub(super) fn values(&self) -> impl Iterator<Item = &RetainedUnit> {
-        self.data
-            .entries
-            .iter()
-            .chain(self.operator.entries.iter())
-            .filter_map(|entry| entry.unit.as_ref())
     }
 }
