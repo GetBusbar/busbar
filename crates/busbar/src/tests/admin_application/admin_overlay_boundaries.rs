@@ -36,6 +36,7 @@ async fn test_admin_v1_overlay_reset_groups_reverts_to_base() {
     );
     let mut document = json::json!({
         "providers": {},
+        "outbound": { "block_private_addresses": false },
         "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture data listener" },
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
