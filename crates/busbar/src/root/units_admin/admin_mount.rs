@@ -1395,7 +1395,7 @@ pub(crate) fn mount_node(
             }));
             let live = Arc::clone(app);
             units.admin.pools = Arc::new(move |pool: &str| {
-                busbar_kernel::governance::group_provision::pool_known(&live.load(), pool)
+                busbar_kernel::governance::group_provision::member_set_known(&live.load(), pool)
             });
 
             units.admin.ledger = Arc::new(super::CountsLedger::new(Arc::clone(app)));
