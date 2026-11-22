@@ -626,3 +626,32 @@ fn bc2_non_object_error_keeps_upstream_text() {
         other => panic!("expected error, got {other:?}"),
     }
 }
+
+/// I18: a loopback `Origin` is never admitted implicitly. The helper has no listener locality, and a
+/// tunnel (ngrok, cloudflared) on a non-loopback-bound listener reaches it from a loopback peer with a
+/// page served from `http://localhost`, so an implicit loopback admission is the DNS-rebinding bypass.
+/// Only an exact `allowed_origins` entry admits an origin, loopback or not.
+#[test]
+fn origin_admitted_never_admits_loopback_implicitly() {
+    let none: [String; 0] = [];
+    for origin in [
+        "http://localhost",
+        "http://localhost:3000",
+        "https://localhost:8443",
+        "http://127.0.0.1",
+        "http://127.0.0.1:8080",
+        "http://[::1]",
+        "http://[::1]:6274",
+    ] {
+        assert!(
+            !origin_admitted(origin, &none),
+            "{origin} admitted with an empty list"
+        );
+    }
+    let listed = ["http://localhost:6274".to_owned()];
+    assert!(origin_admitted("http://localhost:6274", &listed));
+    assert!(!origin_admitted("http://localhost:6275", &listed));
+    assert!(!origin_admitted("http://localhost", &listed));
+    assert!(!origin_admitted("http://127.0.0.1:6274", &listed));
+    assert!(!origin_admitted("https://evil.example", &listed));
+}
