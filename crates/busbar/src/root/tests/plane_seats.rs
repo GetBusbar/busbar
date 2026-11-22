@@ -184,6 +184,30 @@ impl PollConns for Table {
     ) -> Poll<Result<Piece, ConnError>> {
         Poll::Ready(Err(ConnError::Refused))
     }
+}
+
+impl Table {
+    /// The seat's `declare`, recorded.
+    fn declare(
+        &self,
+        owner: InstanceId,
+        need: NeedId,
+        spec: &ReadNeed,
+        target: Option<&str>,
+        _: Option<&str>,
+    ) -> Result<(), ConnError> {
+        assert!(
+            target.is_none(),
+            "no target is pinned: the guard judges every dial"
+        );
+        self.declared
+            .lock()
+            .unwrap()
+            .push((owner, need, spec.transport.clone()));
+        Ok(())
+    }
+
+    /// The seat's `anchor`, recorded.
     fn anchor(
         &self,
         _: InstanceId,
@@ -204,31 +228,37 @@ impl PollConns for Table {
     }
 }
 
-impl DeclaredConns for Table {
-    fn declare(
-        &self,
-        owner: InstanceId,
-        need: NeedId,
-        spec: &ReadNeed,
-        target: Option<&str>,
-        _: Option<&str>,
-    ) -> Result<(), ConnError> {
-        assert!(
-            target.is_none(),
-            "no target is pinned: the guard judges every dial"
-        );
-        self.declared
-            .lock()
-            .unwrap()
-            .push((owner, need, spec.transport.clone()));
-        Ok(())
+/// The seat's connection table whose declaring calls record into `table` and whose connections ride
+/// `conns`.
+fn table_over(table: &Arc<Table>, conns: Arc<dyn PollConns>) -> ConnTable {
+    let (declaring, anchoring) = (Arc::clone(table), Arc::clone(table));
+    ConnTable {
+        declare: Arc::new(
+            move |owner: InstanceId,
+                  need: NeedId,
+                  spec: &ReadNeed,
+                  target: Option<&str>,
+                  trust: Option<&str>| {
+                declaring.declare(owner, need, spec, target, trust)
+            },
+        ),
+        anchor: Arc::new(
+            move |owner: InstanceId,
+                  need: NeedId,
+                  member: &str,
+                  target: &str,
+                  anchors: &Anchors| {
+                anchoring.anchor(owner, need, member, target, anchors)
+            },
+        ),
+        conns,
     }
-    fn declared(&self, _: InstanceId, _: NeedId) -> Option<Result<(), ConnError>> {
-        None
-    }
-    fn serves_scheme(&self, _: &str) -> bool {
-        true
-    }
+}
+
+/// The seat's connection table that is `table` alone: it records what is declared and anchored and
+/// opens nothing.
+fn over(table: &Arc<Table>) -> ConnTable {
+    table_over(table, Arc::clone(table) as Arc<dyn PollConns>)
 }
 
 /// Every reference resolves to the same value.
@@ -467,10 +497,7 @@ async fn catalog_seat_uses_sealed_routes_policies_targets_and_shared_capacity() 
     let egress = egress_of(
         "mcp",
         seat_owner(7),
-        &ConnTable {
-            declared: table.clone(),
-            conns: table.clone(),
-        },
+        &over(&table),
         &pool,
         Some(&catalog),
         &BTreeMap::new(),
@@ -522,10 +549,7 @@ async fn catalog_composition_keeps_model_definitions_out_of_channel_registration
         .map(|member| member.upstream.clone())
         .collect();
     let table = Arc::new(Table::default());
-    let mut shared = shared(Some(ConnTable {
-        declared: table.clone(),
-        conns: table.clone(),
-    }));
+    let mut shared = shared(Some(over(&table)));
     shared.catalogs.insert("mcp".into(), Arc::new(catalog));
     let wiring = compose(
         &shared,
@@ -593,10 +617,7 @@ async fn seat_request_inventory_retains_the_actual_candidate_catalog() {
 async fn catalog_selector_cannot_alias_the_registration_request_domain() {
     let (catalog, _, _) = catalog_with_registration_collision(true).await;
     let table = Arc::new(Table::default());
-    let mut shared = shared(Some(ConnTable {
-        declared: table.clone(),
-        conns: table.clone(),
-    }));
+    let mut shared = shared(Some(over(&table)));
     shared.catalogs.insert("mcp".into(), Arc::new(catalog));
     assert!(compose(
         &shared,
@@ -678,10 +699,7 @@ fn an_acceptance_is_audited_and_none_is_silent() {
 #[tokio::test]
 async fn a_seat_with_configured_upstreams_is_composed_with_its_walk_and_its_carrier() {
     let table = Arc::new(Table::default());
-    let conns = ConnTable {
-        declared: Arc::clone(&table) as Arc<dyn DeclaredConns>,
-        conns: Arc::clone(&table) as Arc<dyn PollConns>,
-    };
+    let conns = over(&table);
     let wiring = compose(
         &shared(Some(conns)),
         "mcp",
@@ -771,10 +789,7 @@ fn a_registration_members_anchors_reach_and_binding_hold_on_every_need_it_rides(
     egress_of(
         "p",
         seat_owner(7),
-        &ConnTable {
-            declared: table.clone(),
-            conns: table.clone(),
-        },
+        &over(&table),
         &pool,
         None,
         &BTreeMap::new(),
@@ -856,10 +871,7 @@ fn the_configured_error_body_cap_reaches_both_egress_constructors() {
         egress_of(
             "mcp",
             seat_owner(7),
-            &ConnTable {
-                declared: table.clone(),
-                conns: table,
-            },
+            &over(&table),
             &pool,
             None,
             &BTreeMap::new(),
@@ -922,10 +934,7 @@ async fn a_direct_routes_fault_is_recorded_on_the_lanes_default_cell() {
     let egress = egress_of(
         "mcp",
         seat_owner(7),
-        &ConnTable {
-            declared: table.clone(),
-            conns: table.clone(),
-        },
+        &over(&table),
         &pool,
         Some(&catalog),
         &BTreeMap::new(),
@@ -1243,10 +1252,7 @@ fn channel(admission: &CommandAdmission) -> ChannelReq<'_> {
 #[tokio::test]
 async fn a_seat_without_its_retained_channel_account_refuses_before_declaring_routes() {
     let table = Arc::new(Table::default());
-    let mut shared = shared(Some(ConnTable {
-        declared: table.clone(),
-        conns: table.clone(),
-    }));
+    let mut shared = shared(Some(over(&table)));
     shared.channel_budgets.clear();
     assert!(compose(
         &shared,
@@ -1520,10 +1526,7 @@ fn other_plane() -> Arc<ConfiguredUpstreams> {
 /// plane, with `pools` as the `mcp:` section's pools; the connection table it declared on comes back.
 fn compose_with_pools(pools: &str) -> (Result<SeatWiring, String>, Arc<Table>) {
     let table = Arc::new(Table::default());
-    let mut shared = shared(Some(ConnTable {
-        declared: table.clone(),
-        conns: table.clone(),
-    }));
+    let mut shared = shared(Some(over(&table)));
     shared.upstreams.insert("a2a".into(), other_plane());
     shared.section_pools = read_pools("mcp", pools).expect("the pools block reads");
     let composed = compose(
@@ -2194,10 +2197,7 @@ mod breaker_across_applies {
         egress_of(
             "mcp",
             seat_owner(7),
-            &ConnTable {
-                declared: table.clone(),
-                conns: table,
-            },
+            &over(&table),
             pool,
             catalog,
             &BTreeMap::new(),
@@ -2331,6 +2331,74 @@ mod breaker_across_applies {
                 assert!(
                     !live.suppressing(association.destination, at),
                     "{:?} carries nothing of the tripped model route's",
+                    association.destination
+                );
+            }
+        }
+    }
+
+    /// D228: a hard-down the plane read states its reason in its own words, and the serving
+    /// breaker keeps that reason on the route's retained destination: the generation after an
+    /// apply that moves the route reads the same reason at its new destination, and no other
+    /// route reads it.
+    #[tokio::test]
+    async fn a_stated_hard_down_s_reason_follows_the_model_route_to_its_new_destination() {
+        let token = busbar_kernel::test_hooks::tokens::pass::<Route>();
+        let at = now();
+        let ((before, fast, _), (after, _, _)) = (
+            catalog_allocated(false, false).await,
+            catalog_allocated(false, true).await,
+        );
+        let (first, second) = (
+            seat(&upstreams(), Some(&before)),
+            seat(&upstreams(), Some(&after)),
+        );
+        let (model, moved) = (
+            first.pools[fast.as_str()].members[0].destination,
+            second.pools[fast.as_str()].members[0].destination,
+        );
+        assert_ne!(
+            model, moved,
+            "the reorder moves the model route's destination"
+        );
+        let retained = RetainedBreaker::new();
+        let one = generation(&first, Some(&before), &retained);
+        let recorded = (one.breaker)();
+        assert_eq!(recorded.hard_down_reason(model), None);
+        assert!(
+            recorded.observe_stated(
+                &fast,
+                model,
+                Outcome::HardDown,
+                Some("credential rejected"),
+                at,
+                &token
+            ),
+            "the stated hard-down trips the model route"
+        );
+        assert_eq!(
+            recorded.hard_down_reason(model).as_deref(),
+            Some("credential rejected"),
+            "the generation that recorded the hard-down reads its stated reason"
+        );
+
+        let two = generation(&second, Some(&after), &retained);
+        let live = (two.breaker)();
+        assert!(
+            live.cooldown_remaining(&fast, moved, at, &token) > 0,
+            "the model's hard-down follows its pool and member to its new destination"
+        );
+        assert_eq!(
+            live.hard_down_reason(moved).as_deref(),
+            Some("credential rejected"),
+            "the stated reason follows the model route to its new destination"
+        );
+        for association in after.sealed.associations.values() {
+            if association.destination != moved {
+                assert_eq!(
+                    live.hard_down_reason(association.destination),
+                    None,
+                    "{:?} reads no reason of the tripped model route's",
                     association.destination
                 );
             }
@@ -2821,10 +2889,10 @@ mod held_http_credential {
         UpstreamHttp {
             owner: seat_owner(7),
             instance: Arc::from("mcp"),
-            table: ConnTable {
-                declared: Arc::new(Table::default()),
-                conns: Arc::clone(table) as Arc<dyn PollConns>,
-            },
+            table: table_over(
+                &Arc::new(Table::default()),
+                Arc::clone(table) as Arc<dyn PollConns>,
+            ),
             needs: pool
                 .members
                 .iter()
