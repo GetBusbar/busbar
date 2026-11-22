@@ -108,9 +108,9 @@ fn semantic_rate_limit_preserves_the_store_ladder_without_reading_protocol_numbe
     use busbar_contract::WireStatus;
     let breaker = adapter(
         BreakerPolicy::new()
-            .with_pool("semantic", a_slow_ladder())
-            .with_pool("reference", a_slow_ladder())
-            .with_pool("generic", a_slow_ladder()),
+            .with_group("semantic", a_slow_ladder())
+            .with_group("reference", a_slow_ladder())
+            .with_group("generic", a_slow_ladder()),
     );
     let dest = DestinationId::new(0);
     let token = route_token();
@@ -242,7 +242,7 @@ fn a_slow_ladder() -> BreakerCfg {
 }
 
 fn adapter_for(pool: &str) -> BreakerAdapter {
-    adapter(BreakerPolicy::new().with_pool(pool, a_slow_ladder()))
+    adapter(BreakerPolicy::new().with_group(pool, a_slow_ladder()))
 }
 
 fn adapter(policy: BreakerPolicy) -> BreakerAdapter {
@@ -273,7 +273,7 @@ fn the_configured_ladder_reaches_the_unit_and_not_the_default() {
     );
     let under_configured = configured.cooldown_remaining("pool", dest, 0, &route_token());
 
-    let defaulted = adapter(BreakerPolicy::new().with_pool("pool", BreakerCfg::default()));
+    let defaulted = adapter(BreakerPolicy::new().with_group("pool", BreakerCfg::default()));
     assert!(
         !defaulted.observe("pool", dest, failure, 0, &route_token()),
         "the default ladder waits for an error rate and logs no trip on one failure"

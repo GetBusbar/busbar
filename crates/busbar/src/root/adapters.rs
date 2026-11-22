@@ -7,7 +7,7 @@
 //!
 //! A unit names no other unit. That is what makes each one testable on its own and what stops a
 //! change in one from reaching through into another. The price is that when two units genuinely do
-//! talk about the same thing — a pool member, a failure disposition — neither can name the other's
+//! talk about the same thing — a group member, a failure disposition — neither can name the other's
 //! type, and something has to hold the mapping. That something is the composition root, and this
 //! file is where it holds it.
 //!
@@ -24,15 +24,15 @@
 //! ## The two
 //!
 //! 1. **Breaker to egress.** The egress unit's port takes no configuration and the breaker unit's
-//!    method requires it, because the cooldown ladder is a per-pool declaration and the walk has no
+//!    method requires it, because the cooldown ladder is a per-group declaration and the walk has no
 //!    business knowing about ladders. The adapter closes over the configuration. **The one thing it
 //!    must not do is close over a default**, which is the hazard the whole adapter exists around:
 //!    a default ladder silently applies the wrong cooldowns, a lane recovers early or stays down,
-//!    and nothing about the code looks wrong. So the configuration is per-pool, supplied, and
+//!    and nothing about the code looks wrong. So the configuration is per-group, supplied, and
 //!    missing-means-refuse rather than missing-means-default.
 //!
-//! 2. **Trust to breaker.** The trust unit's pre-walk filter keys on a lane's index in the pool's
-//!    own table; the breaker and egress units key on a destination. Both name the pool member, from
+//! 2. **Trust to breaker.** The trust unit's pre-walk filter keys on a lane's index in the group's
+//!    own table; the breaker and egress units key on a destination. Both name the group member, from
 //!    two sides, and the root holds the one mapping. This is not a width that could have been
 //!    unified away: the trust unit's filter runs BEFORE a candidate set exists, so at that point
 //!    there is nothing to have a destination identity yet.
@@ -50,15 +50,15 @@ use busbar_kernel_egress::ports::{
 use foldhash::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
-/// The per-pool breaker configuration the adapter closes over.
+/// The per-group breaker configuration the adapter closes over.
 ///
-/// A pool with no entry is a refusal to guess, not a fall back to the defaults. The whole hazard
+/// A group with no entry is a refusal to guess, not a fall back to the defaults. The whole hazard
 /// this adapter is written around is a stale or default ladder applying the wrong cooldowns
-/// invisibly, so an unconfigured pool is something a reader can see went wrong rather than
+/// invisibly, so an unconfigured group is something a reader can see went wrong rather than
 /// something that quietly behaves like a configured one.
 #[derive(Debug, Default, Clone)]
 pub struct BreakerPolicy {
-    per_pool: HashMap<String, BreakerCfg>,
+    per_group: HashMap<String, BreakerCfg>,
     fallback: Option<BreakerCfg>,
 }
 
@@ -69,8 +69,8 @@ impl BreakerPolicy {
     }
 
     #[must_use]
-    pub fn with_pool(mut self, pool: impl Into<String>, cfg: BreakerCfg) -> Self {
-        self.per_pool.insert(pool.into(), cfg);
+    pub fn with_group(mut self, group: impl Into<String>, cfg: BreakerCfg) -> Self {
+        self.per_group.insert(group.into(), cfg);
         self
     }
 
@@ -81,11 +81,11 @@ impl BreakerPolicy {
     }
 
     #[must_use]
-    pub(crate) fn for_pool(&self, pool: &str) -> Option<&BreakerCfg> {
-        if pool.is_empty() {
+    pub(crate) fn for_group(&self, group: &str) -> Option<&BreakerCfg> {
+        if group.is_empty() {
             self.fallback.as_ref()
         } else {
-            self.per_pool.get(pool)
+            self.per_group.get(group)
         }
     }
 }
@@ -164,9 +164,9 @@ impl BreakerAdapter {
 pub(crate) enum RouteIdentity {
     /// A registration, by its upstream's configured name.
     Registration { upstream: String, base_url: String },
-    /// A model route, by its walk pool and fully qualified member, and its provider.
-    Model {
-        pool: String,
+    /// A member route, by its walk group and fully qualified member, and its provider.
+    Member {
+        group: String,
         member: String,
         provider: String,
         base_url: String,
@@ -189,7 +189,7 @@ struct RetainedRoutes {
 pub(crate) struct RetainedBreaker {
     unit: Arc<BreakerUnit>,
     routes: Mutex<RetainedRoutes>,
-    /// Each capped model's lifetime request budget, by model name, carried across applies: an
+    /// Each capped member's lifetime request budget, by member name, carried across applies: an
     /// apply never refills a cap (1.5.5 carried `min(old remaining, new cap)`).
     budgets: Mutex<
         std::collections::BTreeMap<String, Arc<busbar_kernel_breaker::budget::LifetimeBudget>>,
@@ -206,16 +206,16 @@ impl RetainedBreaker {
         }
     }
 
-    /// The lifetime budget of `model` under a cap of `max_requests`: the budget the model already
+    /// The lifetime budget of `member` under a cap of `max_requests`: the budget the member already
     /// holds, its remaining count lowered to `min(remaining, max_requests)`, or a fresh one for a
-    /// model not capped before. Never refilled.
+    /// member not capped before. Never refilled.
     pub(crate) fn carried_budget(
         &self,
-        model: &str,
+        member: &str,
         max_requests: i64,
     ) -> Arc<busbar_kernel_breaker::budget::LifetimeBudget> {
         let mut budgets = self.budgets.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(held) = budgets.get(model) {
+        if let Some(held) = budgets.get(member) {
             if let Some(remaining) = held.remaining() {
                 held.restore(remaining.min(max_requests));
                 return Arc::clone(held);
@@ -224,16 +224,16 @@ impl RetainedBreaker {
         let fresh = Arc::new(busbar_kernel_breaker::budget::LifetimeBudget::limited(
             max_requests,
         ));
-        budgets.insert(model.to_owned(), Arc::clone(&fresh));
+        budgets.insert(member.to_owned(), Arc::clone(&fresh));
         fresh
     }
 
-    /// A model no longer capped holds no budget: capped again later, it starts fresh.
-    pub(crate) fn keep_budgets_of(&self, models: &std::collections::BTreeSet<&str>) {
+    /// A member no longer capped holds no budget: capped again later, it starts fresh.
+    pub(crate) fn keep_budgets_of(&self, members: &std::collections::BTreeSet<&str>) {
         self.budgets
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .retain(|model, _| models.contains(model.as_str()));
+            .retain(|member, _| members.contains(member.as_str()));
     }
 
     /// One generation's breaker over the retained unit: `routes` is each of the generation's
@@ -283,11 +283,11 @@ impl RetainedBreaker {
 
 pub(crate) fn try_admit(
     unit: &BreakerUnit,
-    pool: &str,
+    group: &str,
     destination: DestinationId,
     now: u64,
 ) -> Result<Admit, Unavailable> {
-    unit.try_admit(pool, destination, now)
+    unit.try_admit(group, destination, now)
         .map_err(|state| match state {
             LaneState::Suppressed { until } => Unavailable::BreakerOpen { until },
             LaneState::ProbeInFlight => Unavailable::ProbeInFlight,
@@ -299,12 +299,12 @@ pub(crate) fn try_admit(
 
 pub(crate) fn unavailable(
     unit: &BreakerUnit,
-    pool: &str,
+    group: &str,
     destination: DestinationId,
     now: u64,
     token: &Pass<Route>,
 ) -> Option<Unavailable> {
-    match busbar_kernel_breaker::Breaker::state(unit, pool, destination, now, token) {
+    match busbar_kernel_breaker::Breaker::state(unit, group, destination, now, token) {
         busbar_kernel_breaker::LaneState::Ready => None,
         busbar_kernel_breaker::LaneState::Suppressed { until } => {
             Some(Unavailable::BreakerOpen { until })
@@ -316,12 +316,12 @@ pub(crate) fn unavailable(
 
 pub(crate) fn ready(
     unit: &BreakerUnit,
-    pool: &str,
+    group: &str,
     destination: DestinationId,
     now: u64,
     token: &Pass<Route>,
 ) -> bool {
-    matches!(unit.state(pool, destination, now, token), LaneState::Ready)
+    matches!(unit.state(group, destination, now, token), LaneState::Ready)
 }
 
 pub(crate) fn admissible(unit: &BreakerUnit, destination: DestinationId) -> bool {
@@ -330,12 +330,12 @@ pub(crate) fn admissible(unit: &BreakerUnit, destination: DestinationId) -> bool
 
 pub(crate) fn cooldown_remaining(
     unit: &BreakerUnit,
-    pool: &str,
+    group: &str,
     destination: DestinationId,
     now: u64,
     token: &Pass<Route>,
 ) -> u64 {
-    match unit.state(pool, destination, now, token) {
+    match unit.state(group, destination, now, token) {
         LaneState::Suppressed { until } => until.saturating_sub(now),
         _ => 0,
     }
@@ -358,30 +358,36 @@ fn reading(status: &UpstreamStatus) -> Reading {
 impl Breaker for BreakerAdapter {
     fn try_admit(
         &self,
-        pool: &str,
+        group: &str,
         destination: DestinationId,
         now: u64,
     ) -> Result<Admit, Unavailable> {
         let at = self.at(destination).ok_or(Unavailable::Dead)?;
-        try_admit(&self.unit, pool, at, now)
+        try_admit(&self.unit, group, at, now)
     }
 
     fn unavailable(
         &self,
-        pool: &str,
+        group: &str,
         destination: DestinationId,
         now: u64,
         token: &Pass<Route>,
     ) -> Option<Unavailable> {
         match self.at(destination) {
-            Some(at) => unavailable(&self.unit, pool, at, now, token),
+            Some(at) => unavailable(&self.unit, group, at, now, token),
             None => Some(Unavailable::Dead),
         }
     }
 
-    fn ready(&self, pool: &str, destination: DestinationId, now: u64, token: &Pass<Route>) -> bool {
+    fn ready(
+        &self,
+        group: &str,
+        destination: DestinationId,
+        now: u64,
+        token: &Pass<Route>,
+    ) -> bool {
         self.at(destination)
-            .is_some_and(|at| ready(&self.unit, pool, at, now, token))
+            .is_some_and(|at| ready(&self.unit, group, at, now, token))
     }
 
     fn admissible(&self, destination: DestinationId) -> bool {
@@ -391,13 +397,14 @@ impl Breaker for BreakerAdapter {
 
     fn cooldown_remaining(
         &self,
-        pool: &str,
+        group: &str,
         destination: DestinationId,
         now: u64,
         token: &Pass<Route>,
     ) -> u64 {
-        self.at(destination)
-            .map_or(0, |at| cooldown_remaining(&self.unit, pool, at, now, token))
+        self.at(destination).map_or(0, |at| {
+            cooldown_remaining(&self.unit, group, at, now, token)
+        })
     }
 
     fn classify(&self, _destination: DestinationId, status: UpstreamStatus) -> Classified {
@@ -406,19 +413,20 @@ impl Breaker for BreakerAdapter {
 
     fn observe(
         &self,
-        pool: &str,
+        group: &str,
         destination: DestinationId,
         outcome: Outcome,
         now: u64,
         token: &Pass<Route>,
     ) -> bool {
-        let Some(cfg) = self.policy.for_pool(pool) else {
+        let Some(cfg) = self.policy.for_group(group) else {
             return false;
         };
         let Some(at) = self.at(destination) else {
             return false;
         };
-        self.recording().observe(pool, at, outcome, cfg, now, token)
+        self.recording()
+            .observe(group, at, outcome, cfg, now, token)
     }
 
     fn suppressed_since(&self, destination: DestinationId, now: u64) -> Option<u64> {
@@ -431,16 +439,16 @@ impl Breaker for BreakerAdapter {
             self.recording().probed(
                 at,
                 outcome,
-                &|pool| self.policy.for_pool(pool).cloned(),
+                &|group| self.policy.for_group(group).cloned(),
                 now,
                 token,
             );
         }
     }
 
-    fn release_probe(&self, pool: &str, destination: DestinationId, epoch: u64, _now: u64) {
+    fn release_probe(&self, group: &str, destination: DestinationId, epoch: u64, _now: u64) {
         if let Some(at) = self.at(destination) {
-            self.unit.release_probe(pool, at, epoch);
+            self.unit.release_probe(group, at, epoch);
         }
     }
 
