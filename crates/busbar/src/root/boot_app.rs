@@ -98,7 +98,7 @@ impl BootedPlanes {
             })
             .map(|(section, _)| section)
             .collect();
-        out.sort_unstable();
+        out.sort();
         out.dedup();
         out
     }

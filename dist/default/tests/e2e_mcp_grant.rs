@@ -515,7 +515,7 @@ async fn listed(node: &Node, bearer: &str) -> Vec<String> {
                 .to_string()
         })
         .collect();
-    names.sort_unstable();
+    names.sort();
     names
 }
 
@@ -555,7 +555,7 @@ async fn e2e_mcp_grant_a_caller_with_no_grant_never_sees_the_tool_and_cannot_cal
     }
     assert_eq!(upstream.calls(), [GRANTED, UNGRANTED]);
     let mut both = vec![published(GRANTED), published(UNGRANTED)];
-    both.sort_unstable();
+    both.sort();
     assert_eq!(
         listed(&node, &full).await,
         both,

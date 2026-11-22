@@ -692,7 +692,7 @@ fn refuse_catalog_keys<E: serde::de::Error>(
     entries: &HashMap<String, ProviderDef>,
 ) -> Result<(), E> {
     let mut names: Vec<&String> = entries.keys().collect();
-    names.sort_unstable();
+    names.sort();
     for name in names {
         if let Some(key) = CATALOG_REFUSED_KEYS
             .iter()

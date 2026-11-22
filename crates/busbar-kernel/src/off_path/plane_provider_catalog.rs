@@ -328,7 +328,7 @@ pub fn reached_providers<'d>(deploy: &'d DeployCfg, planes: &[ProviderPlane]) ->
                 .and_then(Yaml::as_str)
         })
         .collect();
-    reached.sort_unstable();
+    reached.sort();
     reached.dedup();
     reached
 }
@@ -412,7 +412,7 @@ pub fn resolve(
             // (docs/errors/1.6/BUSBAR-3128.md), in 1.5.5's words.
             let Some(dialect) = dialect(model, providers) else {
                 let mut names: Vec<&str> = providers.keys().map(String::as_str).collect();
-                names.sort_unstable();
+                names.sort();
                 errors.push(
                     crate::diagnostics::coded::config_provider_reference_unknown(format!(
                         "model '{name}' references unknown provider '{}' ({at}.provider); valid \

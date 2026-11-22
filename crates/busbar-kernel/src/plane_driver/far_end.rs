@@ -1081,14 +1081,14 @@ impl EgressFarEnd<'_> {
                 tiers.clear();
                 if let Some(preferred) = &c.prioritize {
                     let outside = |i: usize| !super::hooks::names_index(preferred, i);
-                    tiers.extend(
-                        members
-                            .iter()
-                            .enumerate()
-                            .map(|(i, m)| (outside(i), m.tier)),
-                    );
-                    tiers.sort_unstable();
-                    tiers.dedup();
+                    // Kept ordered and distinct as it is built (the request path sorts
+                    // nothing): each new key goes in at its binary-search slot.
+                    for (i, m) in members.iter().enumerate() {
+                        let key = (outside(i), m.tier);
+                        if let Err(slot) = tiers.binary_search(&key) {
+                            tiers.insert(slot, key);
+                        }
+                    }
                 }
                 let mut kept: Vec<Member> = Vec::with_capacity(members.len());
                 kept.extend(

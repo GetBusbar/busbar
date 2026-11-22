@@ -1409,7 +1409,7 @@ fn amend_rate_history_request_requires_the_window_end_the_handler_requires() {
         .iter()
         .map(|name| name.as_str().expect("a required member name"))
         .collect();
-    required.sort_unstable();
+    required.sort();
     assert_eq!(
         required,
         ["effective_from", "effective_until", "reason"],

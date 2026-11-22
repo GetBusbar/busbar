@@ -196,7 +196,7 @@ impl NativeNests {
         seats: &[GrantSeat<'_>],
     ) -> Result<(), String> {
         let mut grants: Vec<_> = grants.into_iter().collect();
-        grants.sort_unstable_by(|a, b| a.0.cmp(b.0));
+        grants.sort_by(|a, b| a.0.cmp(b.0));
         let planes = ServedPlanes { nests: self, seats };
         for (hook, grant) in grants {
             busbar_kernel::hook_child::check_grant(hook, grant, &planes.served(grant))?;

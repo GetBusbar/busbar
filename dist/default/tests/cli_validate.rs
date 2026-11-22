@@ -1573,7 +1573,7 @@ fn the_operator_visible_protocol_order_is_exactly_the_shipped_one() {
         .unwrap_or_else(|| panic!("BUSBAR-3126's line names the supported words: {all}"));
     let words: Vec<&str> = listed.split(',').map(str::trim).collect();
     let mut sorted = words.clone();
-    sorted.sort_unstable();
+    sorted.sort();
     assert_eq!(
         words, sorted,
         "the operator-visible order is the documented one: {all}"
@@ -2065,7 +2065,7 @@ fn door_dialect() -> String {
         .and_then(|rest| rest.split(". ").next())
         .unwrap_or_else(|| panic!("the refusal names the dialects the plane speaks: {stderr}"));
     let mut dialects: Vec<&str> = spoken.split(',').map(str::trim).collect();
-    dialects.sort_unstable();
+    dialects.sort();
     assert_eq!(
         dialects,
         ["gemini-decisions", "jev", "nanojev", "openai-decisions"],

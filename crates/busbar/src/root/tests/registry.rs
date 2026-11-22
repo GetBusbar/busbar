@@ -457,7 +457,7 @@ fn every_linked_plane_is_one_key_and_every_claim_is_served() {
     let served = served_by_the_build();
     let mut keys = linked_keys();
     let count = keys.len();
-    keys.sort_unstable();
+    keys.sort();
     keys.dedup();
     assert_eq!(keys.len(), count, "two linked planes share a key: {keys:?}");
     if ships_carriers() {

@@ -905,7 +905,7 @@ mod nest_custody {
                 .keys()
                 .copied()
                 .collect();
-            ids.sort_unstable();
+            ids.sort();
             ids
         }
 
