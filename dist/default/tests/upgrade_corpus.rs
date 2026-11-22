@@ -151,7 +151,8 @@ mod corpus {
     }
 
     /// The host path the case's document names for the signing key (`auth.signing_key: { file: }`),
-    /// when it is a literal absolute path: the deployment's secret, which no test host holds.
+    /// as written, when it is an absolute path or a `${VAR}` template the case's env makes one: the
+    /// deployment's secret, which no test host holds.
     fn host_key_path(case: &Case) -> Option<String> {
         let config = String::from_utf8_lossy(case.inputs.get("config.yaml")?).into_owned();
         let doc: Value = yaml::from_str(&config).ok()?;
@@ -161,7 +162,14 @@ mod corpus {
             .get("file")?
             .as_str()?
             .to_owned();
-        path.starts_with('/').then_some(path)
+        let resolved = match path.strip_prefix("${").and_then(|rest| rest.split_once('}')) {
+            Some((name, tail)) => {
+                let (_, value) = case.env.iter().find(|(key, _)| key == name)?;
+                format!("{value}{tail}")
+            }
+            None => path.clone(),
+        };
+        resolved.starts_with('/').then_some(path)
     }
 
     /// Whether the deployment's signing key exists where the case's document names it.

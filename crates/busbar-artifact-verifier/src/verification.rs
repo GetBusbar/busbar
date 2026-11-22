@@ -53,7 +53,7 @@ pub struct Verifier<'a> {
 }
 impl<'a> Verifier<'a> {
     /// Bind current caller authority; cryptography remains compile-selected.
-    pub fn new(authority: &'a dyn Authority) -> Self {
+    pub fn new(authority: &'a Authority<'a>) -> Self {
         Self {
             crypto: Context::new(authority),
         }
