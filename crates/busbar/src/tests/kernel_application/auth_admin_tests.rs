@@ -458,7 +458,7 @@ fn actual_operator_requests_keep_credentials_out_of_core_logs() {
                     }
                 },
                 "auth": {
-                    "chain": [], "admin_auth": [operator], "signing_key": { "file": signing },
+                    "chain": ["anonymous"], "admin_auth": [operator], "signing_key": { "file": signing },
                     "key_ttl": "1h",
                     "role_bindings": {}
                 },
