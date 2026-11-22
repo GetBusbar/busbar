@@ -91,6 +91,9 @@ pub struct Admitted {
     /// The header inside `image` (busbar-ffi's checked address of an immutable `'static` header: a
     /// `LinkedPlugin`, or the header of a dropped-in image whose library is never unloaded, I13).
     plugin: Header,
+    /// The native Statement rendering the signed manifest carries (a dropped-in image packed with
+    /// it): the registry holds it to the rendering of the image's own describe. `None` when linked.
+    statement: Option<Vec<u8>>,
 }
 
 impl Admitted {
@@ -116,6 +119,12 @@ impl Admitted {
     #[must_use]
     pub fn signer(&self) -> &Signer {
         &self.signer
+    }
+
+    /// The native Statement rendering this admission's signed manifest carries, if any.
+    #[must_use]
+    pub fn statement(&self) -> Option<&[u8]> {
+        self.statement.as_deref()
     }
 
     /// Linked, or verified against an embedded release key.
@@ -532,6 +541,8 @@ pub(crate) struct Verified {
     pub(crate) former_names: String,
     /// This call's verdict and proof (DES-NATIVE-FIRST-PARTY r3 §2.1).
     pub(crate) signer: Signer,
+    /// The signed manifest's native Statement rendering (validated against the stamp).
+    pub(crate) statement: Option<Vec<u8>>,
 }
 
 #[cfg(unix)]
@@ -558,6 +569,7 @@ fn admit_with(
             image: Arc::clone(&r.image),
             plugin: r.plugin,
             signer: v.signer,
+            statement: v.statement,
         });
     }
     let (opened, staged) = open_checked(&v)?;
@@ -583,6 +595,7 @@ fn admit_with(
         image,
         plugin,
         signer: v.signer,
+        statement: v.statement,
     })
 }
 
@@ -674,6 +687,15 @@ pub(crate) fn verify(
     let kind = compatible(&stamp, facts)?;
     manifest_matches(&stamp, kind, manifest)?;
     let former_names = joined(manifest);
+    let statement = manifest.stated_rendering().map_err(|why| {
+        Refusal::new(
+            RefusalCode::ManifestMismatch,
+            "manifest.statement",
+            why,
+            "a Statement rendering",
+        )
+        .named(manifest_name)
+    })?;
     Ok(Verified {
         bytes,
         sha256,
@@ -682,6 +704,7 @@ pub(crate) fn verify(
         name,
         former_names,
         signer: Signer::Dropped { verdict, proof },
+        statement,
     })
 }
 
@@ -818,6 +841,7 @@ fn admit_header_with(
         image: Arc::new(Image::Linked),
         plugin: header,
         signer: Signer::Linked,
+        statement: None,
     })
 }
 
