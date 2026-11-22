@@ -396,27 +396,49 @@ pub(crate) fn stamped() -> bool {
 /// source, which step 5 resolves and replaces by `settings: {sha256}` before anything is written.
 /// So the judgement sees that definition in the written shape, with `--validate`'s digest of no
 /// token ([`busbar_migrate::VALIDATE_DIGEST`], the shape [`plan_for_validate`] judges), never the
-/// 1.5 `token:` the strict read refuses in a 1.6.0 document. The definitions are restored before
-/// this returns: the instances open on the held document as before. A stamped boot, or a plan with
-/// no such definition, is judged as it is.
+/// 1.5 `token:` the strict read refuses in a 1.6.0 document. Resolve already copied that definition
+/// into each `auth.chain` / `auth.admin_auth` entry naming it, so those entries are judged in the
+/// written shape too (the mint-path rule reads the entry's `settings`). Everything is restored
+/// before this returns: the instances open on the held document as before. A stamped boot, or a
+/// plan with no such definition, is judged as it is.
 pub(crate) fn judged_as_written<T>(
     cfg: &mut busbar_kernel::config::RootCfg,
     judge: impl FnOnce(&busbar_kernel::config::RootCfg) -> T,
 ) -> T {
     let mut sources = Vec::new();
+    let mut entries = Vec::new();
     if !stamped() {
-        for (index, def) in cfg.identity_providers.values_mut().enumerate() {
+        for (index, (name, def)) in cfg.identity_providers.iter_mut().enumerate() {
             if def.token.is_none() || !busbar_kernel::config::names_operator(def.module.trim()) {
                 continue;
             }
-            let written = serde_json::Map::from_iter([(
-                busbar_migrate::DIGEST_KEY.to_owned(),
-                serde_json::Value::from(busbar_migrate::VALIDATE_DIGEST),
-            )]);
+            let written: busbar_contract::plugin_settings::Settings =
+                serde_json::Map::from_iter([(
+                    busbar_migrate::DIGEST_KEY.to_owned(),
+                    serde_json::Value::from(busbar_migrate::VALIDATE_DIGEST),
+                )])
+                .into();
+            if let Some(auth) = cfg.auth.as_mut() {
+                for (plane, list) in [&mut auth.chain, &mut auth.admin_auth]
+                    .into_iter()
+                    .enumerate()
+                {
+                    for (at, entry) in list.iter_mut().enumerate() {
+                        if entry.name == *name {
+                            entries.push((
+                                plane,
+                                at,
+                                entry.token.take(),
+                                std::mem::replace(&mut entry.settings, written.clone()),
+                            ));
+                        }
+                    }
+                }
+            }
             sources.push((
                 index,
                 def.token.take(),
-                std::mem::replace(&mut def.settings, written.into()),
+                std::mem::replace(&mut def.settings, written),
             ));
         }
     }
@@ -425,6 +447,15 @@ pub(crate) fn judged_as_written<T>(
         if let Some((_, def)) = cfg.identity_providers.get_index_mut(index) {
             def.token = token;
             def.settings = settings;
+        }
+    }
+    if let Some(auth) = cfg.auth.as_mut() {
+        let mut planes = [&mut auth.chain, &mut auth.admin_auth];
+        for (plane, at, token, settings) in entries {
+            if let Some(entry) = planes[plane].get_mut(at) {
+                entry.token = token;
+                entry.settings = settings;
+            }
         }
     }
     verdict
