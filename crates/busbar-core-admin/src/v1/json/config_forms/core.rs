@@ -240,6 +240,10 @@ mod tests {
             json!({"module":"h","on_error":"nothing"}),
             json!({"module":"h","settings":null}),
             json!({"module":"h","kind":"gate","signals":["unknown"]}),
+            json!({"module":"h","kind":"gate","phase":["output"],"output_window_bytes":4096}),
+            json!({"module":"h","kind":"gate","output_window_bytes":null}),
+            json!({"module":"h","kind":"gate","output_window_bytes":-1}),
+            json!({"module":"h","kind":"gate","output_window_bytes":"4096"}),
         ] {
             assert_eq!(
                 runtime.is_valid(&case),
