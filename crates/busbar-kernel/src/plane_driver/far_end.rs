@@ -73,7 +73,7 @@ use busbar_kernel_egress::{
     Member, Pool, Shape, Shed, Step, Taken, Walk, WalkPorts,
 };
 
-use super::hooks::{CandidateFacts, Candidates, Constraint};
+use super::hooks::{CandidateFacts, Constraint};
 use super::port_upstream::Need;
 use super::route::{FarEnd, FarMessage, FarPiece, OutboundRequest, Pick, RIDE_WEBSOCKET};
 
@@ -324,6 +324,9 @@ pub struct UnitRoute {
     /// Host-issued confinement of a nested dispatch to one configured member.
     /// Hook rankings and pool spill cannot widen this binding.
     pub allowed_member: Option<String>,
+    /// A host-bound child's member: only that member of the pool walked is taken, and no other
+    /// pool, on fallback and retry too ([`Bound`]).
+    pub bound: Option<Bound>,
     /// Deployment-level requirement independent of the plane's selected binding.
     pub connection_required: bool,
     /// Live host request context; no binding crosses the plane ABI.
@@ -357,6 +360,28 @@ pub struct UnitRoute {
     /// ([`OpenDesc::plaintext_accepted`]). A unit with no owning registration holds the empty set:
     /// verified TLS only. No loopback address or name is exempt.
     pub accept: busbar_plugin_abi::host_side::caller::Accept,
+}
+
+/// The binding of a host-bound child to one member of one pool ([`UnitRoute::bound`]), named by the
+/// pool's own shared texts: a member of `pool` is taken when its operator name is `member`'s; no
+/// member of any other pool is. `member` is `None` when the pool holds no such member (nothing is
+/// taken).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Bound {
+    pub pool: Text,
+    pub member: Option<Text>,
+}
+
+impl Bound {
+    /// Whether `member` of `pool` may be taken.
+    #[must_use]
+    pub fn allows(&self, pool: &str, member: &Member) -> bool {
+        self.pool == pool
+            && self.member.as_ref().is_some_and(|bound| {
+                super::route::operator_name(bound.as_bytes())
+                    == super::route::operator_name(member.name.as_bytes())
+            })
+    }
 }
 
 /// A reading's whole wall seconds: the scale the walk and the breaker state their deadlines in.
@@ -435,6 +460,7 @@ impl Default for UnitRoute {
             native_member_grants: None,
             member_grants: None,
             allowed_member: None,
+            bound: None,
             connection_required: false,
             authorization: None,
             unit: busbar_contract::UnitKey::new(0),
@@ -457,14 +483,14 @@ impl Egress {
     }
 
     /// `pool` by the shared name this generation holds it under: the pools' own key, so a unit
-    /// that routes over it copies no name. A pool the generation does not hold (its walk ends at
-    /// once, on its refusal) is named by a text made here for that one unit.
+    /// that routes over it copies no name. A pool the generation does not hold is named by no text
+    /// (`Text::EMPTY`): its walk ends at once, on its refusal, and nothing it records or shows
+    /// reads the name (no pool, member, candidate or scope is found under it).
     #[must_use]
     pub fn pool_name(&self, pool: &str) -> Text {
-        self.pools.get_key_value(pool).map_or_else(
-            || Text::from(Arc::<str>::from(pool)),
-            |(name, _)| name.clone(),
-        )
+        self.pools
+            .get_key_value(pool)
+            .map_or(Text::EMPTY, |(name, _)| name.clone())
     }
 
     fn ports<'p>(&'p self, breaker: &'p dyn Breaker) -> WalkPorts<'p> {
@@ -525,6 +551,7 @@ impl Egress {
             needs: Mutex::new(Vec::new()),
             scratch: Mutex::new(Vec::new()),
             url: Mutex::new(String::new()),
+            tiers: Mutex::new(Vec::new()),
         }
     }
 
@@ -620,6 +647,7 @@ impl Egress {
             needs: Mutex::new(Vec::new()),
             scratch: Mutex::new(Vec::new()),
             url: Mutex::new(String::new()),
+            tiers: Mutex::new(Vec::new()),
         }
     }
 }
@@ -876,6 +904,10 @@ pub struct EgressFarEnd<'e> {
 
     /// The attempt's joined target URL, reused attempt to attempt ([`UrlBuf`]).
     url: Mutex<String>,
+
+    /// The tiers of a pick under a preferred set (`Constraint::prioritize`), each (outside the set,
+    /// configured tier) once in order: reused pick to pick.
+    tiers: Mutex<Vec<(bool, u32)>>,
 }
 
 /// ONE MEMBER'S LIVE STANDING, as the ranking hooks read it (1.5.5 fed every candidate these from
@@ -906,11 +938,11 @@ pub trait MemberSignals: Send + Sync {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct MemberFacts {
     /// The member's model, as the hooks name it (empty = the member's name).
-    pub model: String,
-    /// The operator's tags.
-    pub tags: Vec<String>,
+    pub model: Text,
+    /// The operator's tags, shared with every candidate list that shows them.
+    pub tags: Arc<[String]>,
     /// The operator's tier.
-    pub tier: Option<String>,
+    pub tier: Option<Text>,
     /// The operator's cost per million tokens.
     pub cost_per_mtok: Option<f64>,
 }
@@ -959,7 +991,7 @@ impl EgressFarEnd<'_> {
     }
 
     fn tags_of(&self, member: &Member) -> &[String] {
-        self.facts_of(member).map_or(&[], |f| f.tags.as_slice())
+        self.facts_of(member).map_or(&[], |f| &f.tags[..])
     }
 
     /// Whether the unit's grants or binding narrow the members of a pool.
@@ -967,6 +999,7 @@ impl EgressFarEnd<'_> {
         self.route.native_member_grants.is_some()
             || self.route.member_grants.is_some()
             || self.route.allowed_member.is_some()
+            || self.route.bound.is_some()
     }
 
     /// Whether `m` survives the unit's grants and binding on `pool` (every one present admits it)
@@ -992,17 +1025,24 @@ impl EgressFarEnd<'_> {
             && self.route.allowed_member.as_ref().is_none_or(|allowed| {
                 super::route::operator_name(m.name.as_bytes()) == allowed.as_bytes()
             })
+            && self
+                .route
+                .bound
+                .as_ref()
+                .is_none_or(|bound| bound.allows(pool, m))
     }
 
-    /// The members are lent: with no constraint, grant or binding the same list goes back and no
-    /// member is copied. A grant or a binding narrows the list in the same pass that copies it
-    /// (each member copied once, only when kept), and an order then names only kept members.
+    /// The members are lent: with no constraint, grant or binding, or one that leaves them as they
+    /// are, the same list goes back and no member is copied. A grant or a binding narrows the list
+    /// in the same pass that copies it (each member copied once, only when kept). `order`, when
+    /// asked for, takes the hooks' order of them, naming only kept members.
     fn constrained<'m>(
         &self,
         pool: &str,
         members: &'m [Member],
         primary: bool,
-    ) -> Result<(Cow<'m, [Member]>, Vec<DestinationId>), ()> {
+        order: Option<&mut Vec<DestinationId>>,
+    ) -> Result<Cow<'m, [Member]>, ()> {
         let constraint = self
             .constraint
             .lock()
@@ -1013,7 +1053,7 @@ impl EgressFarEnd<'_> {
         let narrows = self.narrows() || members.iter().any(|m| !meets(&needs, m));
         let Some(c) = constraint else {
             if !narrows {
-                return Ok((Cow::Borrowed(members), Vec::new()));
+                return Ok(Cow::Borrowed(members));
             }
             let mut kept = Vec::with_capacity(members.len());
             kept.extend(
@@ -1022,66 +1062,96 @@ impl EgressFarEnd<'_> {
                     .filter(|m| self.grants_member(pool, m, &needs))
                     .cloned(),
             );
-            return Ok((Cow::Owned(kept), Vec::new()));
+            return Ok(Cow::Owned(kept));
         };
         if primary {
-            // The preferred set is a group, never a ranking. Encode its lexicographic priority
-            // ahead of the configured tiers so the existing picker still applies ordinary rank
-            // or SWRR inside each group, plus its normal affinity and admission rules. Each
-            // distinct (preferred, tier) key gets its dense rank among them, in key order, read
-            // over every member before any is narrowed away.
-            let mut ranks: std::collections::BTreeMap<(bool, u32), u32> =
-                std::collections::BTreeMap::new();
-            if let Some(preferred) = &c.prioritize {
-                for (i, m) in members.iter().enumerate() {
-                    ranks.insert((!preferred.contains(&i), m.tier), 0);
+            let keeps = |i: usize| c.keep.as_ref().is_none_or(|keep| keep.contains(&i));
+            let kept = if c.prioritize.is_none() && !narrows && (0..members.len()).all(keeps) {
+                Cow::Borrowed(members)
+            } else {
+                // The preferred set is a group, never a ranking. Encode its lexicographic
+                // priority ahead of the configured tiers so the existing picker still applies
+                // ordinary rank or SWRR inside each group, plus its normal affinity and admission
+                // rules. Each distinct (outside the set, tier) key gets its dense rank among
+                // them, in key order, read over every member before any is narrowed away.
+                let mut tiers = self
+                    .tiers
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                tiers.clear();
+                if let Some(preferred) = &c.prioritize {
+                    let outside = |i: usize| !super::hooks::names_index(preferred, i);
+                    tiers.extend(
+                        members
+                            .iter()
+                            .enumerate()
+                            .map(|(i, m)| (outside(i), m.tier)),
+                    );
+                    tiers.sort_unstable();
+                    tiers.dedup();
                 }
-                for (rank, slot) in (0u32..).zip(ranks.values_mut()) {
-                    *slot = rank;
-                }
+                let mut kept: Vec<Member> = Vec::with_capacity(members.len());
+                kept.extend(
+                    members
+                        .iter()
+                        .enumerate()
+                        .filter(|(i, _)| keeps(*i))
+                        .filter(|(_, m)| self.grants_member(pool, m, &needs))
+                        .map(|(i, m)| {
+                            let mut member = m.clone();
+                            if let Some(preferred) = &c.prioritize {
+                                let key = (!super::hooks::names_index(preferred, i), m.tier);
+                                member.tier = tiers
+                                    .binary_search(&key)
+                                    .expect("every member's tier was collected")
+                                    as u32;
+                            }
+                            member
+                        }),
+                );
+                Cow::Owned(kept)
+            };
+            if let (Some(order), Some(wanted)) = (order, &c.order) {
+                order.extend(
+                    wanted
+                        .iter()
+                        .filter_map(|i| members.get(usize::try_from(*i).ok()?))
+                        .map(|m| m.destination)
+                        .filter(|id| !narrows || kept.iter().any(|m| m.destination == *id)),
+                );
             }
-            let mut kept: Vec<Member> = Vec::with_capacity(members.len());
-            kept.extend(
-                members
-                    .iter()
-                    .enumerate()
-                    .filter(|(i, _)| c.keep.as_ref().is_none_or(|k| k.contains(i)))
-                    .filter(|(_, m)| self.grants_member(pool, m, &needs))
-                    .map(|(i, m)| {
-                        let mut member = m.clone();
-                        if let Some(preferred) = &c.prioritize {
-                            member.tier = *ranks
-                                .get(&(!preferred.contains(&i), m.tier))
-                                .expect("every member's tier was ranked");
-                        }
-                        member
-                    }),
-            );
-            let mut order: Vec<DestinationId> = Vec::new();
-            order.extend(
-                c.order
-                    .iter()
-                    .flatten()
-                    .filter_map(|i| members.get(*i))
-                    .map(|m| m.destination)
-                    .filter(|id| !narrows || kept.iter().any(|m| m.destination == *id)),
-            );
-            return Ok((Cow::Owned(kept), order));
+            return Ok(kept);
         }
         let tagged = members
             .iter()
             .enumerate()
             .map(|(i, m)| (i, self.tags_of(m)));
-        let enforced = c.enforce(tagged).map_err(|_| ())?;
-        let mut kept = Vec::with_capacity(enforced.len());
+        let narrowing = c.enforce(tagged).map_err(|_| ())?;
+        if !narrows && members.iter().all(|m| narrowing.admits(self.tags_of(m))) {
+            return Ok(Cow::Borrowed(members));
+        }
+        let mut kept = Vec::with_capacity(members.len());
         kept.extend(
-            enforced
-                .into_iter()
-                .filter_map(|i| members.get(i))
-                .filter(|m| self.grants_member(pool, m, &needs))
+            members
+                .iter()
+                .filter(|m| {
+                    narrowing.admits(self.tags_of(m)) && self.grants_member(pool, m, &needs)
+                })
                 .cloned(),
         );
-        Ok((Cow::Owned(kept), Vec::new()))
+        Ok(Cow::Owned(kept))
+    }
+
+    /// [`Shape::shape`], its order written into `order` when it is asked for (a count of the
+    /// members left asks for none).
+    fn narrowed<'m>(
+        &self,
+        pool: &str,
+        members: &'m [Member],
+        primary: bool,
+        order: Option<&mut Vec<DestinationId>>,
+    ) -> Option<Cow<'m, [Member]>> {
+        self.constrained(pool, members, primary, order).ok()
     }
 }
 
@@ -1091,10 +1161,9 @@ impl Shape for EgressFarEnd<'_> {
         pool: &str,
         members: &'m [Member],
         primary: bool,
-    ) -> Option<(Cow<'m, [Member]>, Vec<DestinationId>)> {
-        // A grant or a binding narrows the list: the narrowed list is the unit's own, copied
-        // from the lent one once, member by kept member, only then.
-        self.constrained(pool, members, primary).ok()
+        order: &mut Vec<DestinationId>,
+    ) -> Option<Cow<'m, [Member]>> {
+        self.narrowed(pool, members, primary, Some(order))
     }
 }
 
@@ -1883,13 +1952,13 @@ impl EgressFarEnd<'_> {
         handle: u64,
         request: &OutboundRequest,
         url: &str,
-        extensions: Vec<u8>,
+        extensions: &[u8],
         defaults: &[(Vec<u8>, Vec<u8>)],
         now: Dialing,
     ) -> Option<Vec<AuthField>> {
         let (authority, path_query) = split(url);
         let (path, query) = match path_query.split_once('?') {
-            Some((p, q)) => (p, Some(q.as_bytes().to_vec())),
+            Some((p, q)) => (p, Some(q.as_bytes())),
             None => (path_query, None),
         };
 
@@ -1899,22 +1968,22 @@ impl EgressFarEnd<'_> {
             AuthPoint::Head
         };
         busbar_contract::stage_probe::tick(busbar_contract::stage_probe::Derive::AuthFieldsCopy);
+        // Every byte is lent from the request the framer will send: none is copied for the call.
+        let (headers, defaults) = if binding.style_flags & STYLE_NEEDS_HEADERS != 0 {
+            (&request.fields[..], defaults)
+        } else {
+            (&[][..], &[][..])
+        };
         let facts = FieldsRequest {
             point,
-            body: (point == AuthPoint::HeadBody).then(|| request.body.clone()),
-            method: request.verb.clone(),
-            authority: authority.to_string(),
-            path: path.as_bytes().to_vec(),
+            body: (point == AuthPoint::HeadBody).then_some(&request.body[..]),
+            method: &request.verb,
+            authority,
+            path: path.as_bytes(),
             query,
             timestamp: now.secs,
-
-            headers: if binding.style_flags & STYLE_NEEDS_HEADERS != 0 {
-                let mut headers = Vec::with_capacity(request.fields.len() + defaults.len());
-                headers.extend(request.fields.iter().chain(defaults).cloned());
-                headers
-            } else {
-                Vec::new()
-            },
+            headers,
+            defaults,
 
             caller_credential: if binding.passthrough || self.live_passthrough() {
                 Some(self.route.caller_credential.as_ref().map_or_else(
@@ -1933,7 +2002,7 @@ impl EgressFarEnd<'_> {
 
             None => tokio::time::timeout(
                 Duration::from_millis(self.attempt_cap(now.millis)),
-                binding.auth.fields(handle, facts, 0),
+                binding.auth.fields(handle, &facts, 0),
             )
             .await
             .unwrap_or(Fields::Failed),
@@ -2198,7 +2267,7 @@ impl EgressFarEnd<'_> {
                 return false;
             };
             match self
-                .auth_fields(binding, handle, &request, url, extensions, &defaults, now)
+                .auth_fields(binding, handle, &request, url, &extensions, &defaults, now)
                 .await
             {
                 Some(fields) => auth = smallvec::SmallVec::from_vec(fields),
@@ -3344,72 +3413,64 @@ impl FarEnd for EgressFarEnd<'_> {
         self.send_attempt(token, request, None).await
     }
 
-    fn candidates(&self, _token: &Pass<Route>) -> Option<Candidates> {
-        let pool = self.egress.pools.get(&self.route.pool)?;
-        let members = pool.admissible_members();
+    fn candidates(
+        &self,
+        _token: &Pass<Route>,
+        each: &mut dyn FnMut(CandidateFacts, &Text),
+    ) -> bool {
+        let Some(pool) = self.egress.pools.get(&self.route.pool) else {
+            return false;
+        };
         let needs = self.held_needs();
-        let mut kept = Vec::with_capacity(members.len());
-        kept.extend(
-            members
-                .iter()
-                .enumerate()
-                .filter(|(_, m)| self.grants_member(pool.name.as_str(), m, &needs))
-                .map(|(idx, m)| {
-                    let facts = self.facts_of(m);
-                    let standing = self
-                        .signals
-                        .as_ref()
-                        .map(|s| s.standing(&pool.name, m.destination))
-                        .unwrap_or_default();
-                    CandidateFacts {
-                        idx,
-                        model: facts
-                            .filter(|f| !f.model.is_empty())
-                            .map_or_else(|| m.name.as_str().to_owned(), |f| f.model.clone()),
-                        provider: self
-                            .egress
-                            .routes
-                            .get(&m.destination)
-                            .map(|r| r.provider.as_str().to_owned())
-                            .unwrap_or_default(),
-                        weight: m.weight,
-                        context_max: m.context_max.and_then(|c| usize::try_from(c).ok()),
-                        tier: facts.and_then(|f| f.tier.clone()),
-                        cost_per_mtok: facts.and_then(|f| f.cost_per_mtok),
-                        route_cost: busbar_contract::SignalBag::new(),
-                        tags: facts.map(|f| f.tags.clone()).unwrap_or_default(),
-                        latency_ms: standing.latency_ms,
-                        available_concurrency: standing.available_concurrency,
-                        budget_remaining: standing.budget_remaining,
-                        breaker_state: standing.breaker_state,
-                        error_rate: standing.error_rate,
-                        latency_p95_ms: standing.latency_p95_ms,
-                    }
-                }),
-        );
-        Some(Candidates {
-            pool: pool.name.as_str().to_owned(),
-            members: kept,
-        })
+        // Indexes are stable positions in this exact admissible pool, including filtered gaps.
+        for (idx, m) in pool.admissible_members().iter().enumerate() {
+            if !self.grants_member(pool.name.as_str(), m, &needs) {
+                continue;
+            }
+            let facts = self.facts_of(m);
+            let standing = self
+                .signals
+                .as_ref()
+                .map(|s| s.standing(&pool.name, m.destination))
+                .unwrap_or_default();
+            // Every text is shared: the operator's facts, the member's name, its route's provider.
+            each(
+                CandidateFacts {
+                    idx,
+                    model: facts
+                        .filter(|f| !f.model.is_empty())
+                        .map_or_else(|| m.name.clone(), |f| f.model.clone()),
+                    provider: self
+                        .egress
+                        .routes
+                        .get(&m.destination)
+                        .map(|r| r.provider.clone())
+                        .unwrap_or_default(),
+                    weight: m.weight,
+                    context_max: m.context_max.and_then(|c| usize::try_from(c).ok()),
+                    tier: facts.and_then(|f| f.tier.clone()),
+                    cost_per_mtok: facts.and_then(|f| f.cost_per_mtok),
+                    route_cost: busbar_contract::SignalBag::new(),
+                    tags: facts.map(|f| Arc::clone(&f.tags)).unwrap_or_default(),
+                    latency_ms: standing.latency_ms,
+                    available_concurrency: standing.available_concurrency,
+                    budget_remaining: standing.budget_remaining,
+                    breaker_state: standing.breaker_state,
+                    error_rate: standing.error_rate,
+                    latency_p95_ms: standing.latency_p95_ms,
+                },
+                &m.name,
+            );
+        }
+        true
     }
 
     fn scope(&self, _token: &Pass<Route>) -> Option<super::RoutedScope> {
         let pool = self.egress.pools.get(&self.route.pool)?;
         Some(super::RoutedScope {
-            pool: pool.name.as_str().to_owned(),
-            container: String::new(),
+            pool: pool.name.clone(),
+            container: Text::EMPTY,
         })
-    }
-
-    fn candidate_lane(&self, _token: &Pass<Route>, index: usize) -> Option<String> {
-        // Indexes are stable positions in this exact admissible pool, including filtered gaps:
-        // `index` names a candidate when it is a member the unit's grants and binding admit
-        // (what [`Self::candidates`] lists), judged here without building the candidates.
-        let pool = self.egress.pools.get(&self.route.pool)?;
-        pool.admissible_members()
-            .get(index)
-            .filter(|member| self.grants_member(pool.name.as_str(), member, &self.held_needs()))
-            .map(|member| member.name.as_str().to_owned())
     }
 
     fn remaining(&self, _token: &Pass<Route>) -> Option<usize> {
@@ -3419,8 +3480,7 @@ impl FarEnd for EgressFarEnd<'_> {
         };
         let pool = self.egress.pools.get(name)?;
         let members = self
-            .shape(&pool.name, pool.admissible_members(), primary)
-            .map(|(members, _)| members)
+            .narrowed(&pool.name, pool.admissible_members(), primary, None)
             .unwrap_or_default();
         Some(
             members
