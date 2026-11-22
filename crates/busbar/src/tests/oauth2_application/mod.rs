@@ -330,10 +330,23 @@ async fn try_build_application(
     if let Some(deployment) = oauth_as {
         document["public_url"] = serde_json::json!(deployment.public_url);
         // The protected resource the issuer issues for (its audience): the MCP plane instance
-        // (its section is `tools:`) at the issuer's origin. With no protected resource the
-        // issuer issues nothing and serves nothing.
+        // (its section is `tools:`) with its route bound to the issuer's origin. Core reads only
+        // the settled `routes.<id>.audience` (a plane's `canonical_uri` lands there for the NEXT
+        // boot), so the route states it. With no protected resource the issuer issues nothing and
+        // serves nothing.
         if document.get("tools").is_none() {
-            document["tools"] = serde_json::json!({ "canonical_uri": deployment.public_url });
+            document["tools"] = serde_json::json!({
+                "canonical_uri": deployment.public_url,
+                "routes": { "2": { "audience": deployment.public_url } },
+            });
+        }
+        // The deployment's signing input: core's at-rest key derives from it, and the issuer seals
+        // the signing key it generates under that key (it never keeps a private key in the clear).
+        if document["auth"]["signing_key"].is_null() {
+            let signing_key = directory.join("signing-key");
+            std::fs::write(&signing_key, hex::encode([0x46u8; 32]))
+                .expect("write the signing input");
+            document["auth"]["signing_key"] = serde_json::json!({ "file": signing_key });
         }
         document["oauth_as"] =
             serde_json::to_value(deployment.block.authoring(&busbar_kernel::seal::acquire()))
@@ -590,6 +603,10 @@ async fn try_build_application(
         (opened_store, None)
     };
     let carried = authorization_server.as_deref().or(prior);
+    // A plain build over the shared namespace carries the first application's Store and rules
+    // only: the planes a deployment mounts are fixed at its boot, so each configuration is a
+    // fresh boot over that one Store, never a reload that holds the new plane for restart.
+    let build_prior = if shared { None } else { carried };
     let opened_store = match opened_store {
         Some(opened) => opened,
         None => {
@@ -621,7 +638,7 @@ async fn try_build_application(
         HashSet::new(),
         HashSet::new(),
         (None, None),
-        carried,
+        build_prior,
         &rules,
         Some(opened_store),
         false,
@@ -651,6 +668,13 @@ async fn try_build_application(
     limits.keep().await.expect("the product limits commit");
     if let Some(rotate) = rotate {
         rotate.await;
+    }
+    // The boot settles the issuer once the planes have settled their audiences
+    // (`root::min3_boot`); this fixture stops at the application build, so it settles with the
+    // one protected resource it wrote. Until then only the metadata and JWKS paths answer.
+    if let Some(deployment) = oauth_as {
+        busbar_kernel::issuer::seam::settle(app.issuer(), vec![deployment.public_url.to_owned()])
+            .await?;
     }
     let app = Arc::new(app);
     if shared {
