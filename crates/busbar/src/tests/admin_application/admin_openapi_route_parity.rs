@@ -3,8 +3,6 @@
 
 use busbar_contract::json::JsonContainerTrait as _;
 use busbar_contract::json::{self, JsonValueTrait as _};
-use std::collections::HashSet;
-use std::sync::Arc;
 
 use crate::root::test_plugins as plugins;
 
@@ -71,9 +69,6 @@ async fn test_admin_v1_openapi_paths_all_resolve() {
     }
     busbar_kernel::snapshot::init_for_test(std::time::Duration::from_secs(3600));
     crate::dist_root_install::install();
-    // main's register_root installs the admin mount and verb table; without them the kernel
-    // router mounts no /api/v1/admin route and the census reads no served document.
-    busbar_core_admin::install();
     let store_library = crate::root::test_plugins::application_store_library();
     let module = crate::root::test_plugins::native_image(&store_library).name;
     let manifest =
@@ -95,7 +90,27 @@ async fn test_admin_v1_openapi_paths_all_resolve() {
     let operator_token = directory.join("operator-token");
     std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the test signing input");
     std::fs::write(&operator_token, "admintok").expect("write the test operator input");
-    let operator = crate::root::test_plugins::bind_operator();
+    let mut plugin_config = busbar_kernel::config::PluginsCfg {
+        enabled: true,
+        dir: directory.to_string_lossy().into_owned(),
+        fetch: vec![json::from_value(&json::json!({
+            "url": "https://plugins.example/store.tar.gz", "sha256": archive_sha256
+        }))
+        .expect("the exact signed archive has a normal fetch pin")],
+        ..Default::default()
+    };
+    plugin_config
+        .trust
+        .publishers
+        .push(busbar_kernel::config::PluginPublisher {
+            name: "third-party".into(),
+            plugins: vec![module.clone()],
+            keys: vec![busbar_kernel::config::PluginPublisherKey {
+                public_key: hex::encode(plugins::key(0x33).verifying_key().as_bytes()),
+                revoked: false,
+            }],
+        });
+    let operator = crate::distribution::rig::native_admin::bind_operator(&plugin_config);
     let mut document = serde_json::json!({
         "providers": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
@@ -149,106 +164,31 @@ async fn test_admin_v1_openapi_paths_all_resolve() {
             .remove(section)
             .expect("the exact fixture census was checked");
     }
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        document,
-        &crate::root::boot::axis_test_grammar(),
+    // Served on the native admin listener, in the production boot's order, where the operator
+    // credential is judged: a plain `axum::serve` of `build_router` has no native admin authority
+    // and answers every operator call 401 (FIX-ADMIN-401-FIXTURE). A deployment boots once per
+    // process (this child), so the census probes the one served deployment over the actual Store,
+    // its overlay and its node journal; every write it sends carries a malformed body or names a
+    // resource that does not exist.
+    eprintln!("OpenAPI census: booting the actual Store and admin application natively");
+    let served = crate::distribution::rig::native_admin::serve(
+        crate::distribution::rig::native_admin::AdminServing::new(document, plugin_config),
     )
-    .expect("the actual admin deployment parses");
-    let rules = Arc::new(crate::root::door_steps::Rules::default())
-        as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let mut plugin_config = busbar_kernel::config::PluginsCfg {
-        enabled: true,
-        dir: directory.to_string_lossy().into_owned(),
-        fetch: vec![json::from_value(&json::json!({
-            "url": "https://plugins.example/store.tar.gz", "sha256": archive_sha256
-        }))
-        .expect("the exact signed archive has a normal fetch pin")],
-        ..Default::default()
-    };
-    plugin_config
-        .trust
-        .publishers
-        .push(busbar_kernel::config::PluginPublisher {
-            name: "third-party".into(),
-            plugins: vec![module.clone()],
-            keys: vec![busbar_kernel::config::PluginPublisherKey {
-                public_key: hex::encode(plugins::key(0x33).verifying_key().as_bytes()),
-                revoked: false,
-            }],
-        });
-    let config = busbar_kernel::config::resolve(&deploy, &Default::default())
-        .expect("the actual admin deployment resolves");
-    eprintln!("OpenAPI census: opening the shared actual Store");
-    let crate::root::min3_boot::fixture::Fixture {
-        backend,
-        rules,
-        owners: _owners,
-    } = crate::root::min3_boot::fixture::open(&config, &plugin_config, rules.clone())
-        .await
-        .expect("the actual Store opens the configuration authority");
-    let anchor = crate::root::real_store::core_over(backend).await;
-    let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(anchor.clone())
-        .expect("the actual Store supports conditional configuration records");
-
-    let compose = async |established: Option<&busbar_kernel::state::App>| {
-        let config = busbar_kernel::config::resolve(&deploy, &Default::default())
-            .expect("the actual admin deployment resolves");
-        let (mut app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-            crate::root::test_plugins::plaintext_listeners(config),
-            plugin_config.clone(),
-            Some(overlay.clone()),
-            HashSet::new(),
-            HashSet::new(),
-            (None, None),
-            None,
-            &rules,
-            Some(anchor.clone()),
-            true,
-        )
-        .await
-        .expect("the real root composes the configured Store and admin application");
-        if let Some(established) = established {
-            app.governance = established.governance.clone();
-            app.cost = established.cost.clone();
-            app.amendments = established.amendments.clone();
-        }
-        for declaration in busbar_kernel::plane_driver::registry::plane_decls() {
-            assert!(
-                declaration.fallback
-                    || app
-                        .plane_sections
-                        .as_ref()
-                        .is_some_and(|sections| { sections.contains(declaration.config_section) }),
-                "the actual root must configure every plane for the full route/document census: {}",
-                declaration.config_section
-            );
-        }
-        (app, rotate, limits)
-    };
-    let (app, rotate, limits) = compose(None).await;
-    limits.stage_boot();
-    eprintln!("OpenAPI census: binding the one actual node journal");
-    let _book = crate::root::boot::book(&app, &module)
-        .await
-        .expect("the actual Store binds rate-card history and usage recovery before activation");
-    limits.keep().await.expect("the actual limits commit");
-    if let Some(rotate) = rotate {
-        rotate.await;
+    .await;
+    let app = served.current();
+    for declaration in busbar_kernel::plane_driver::registry::plane_decls() {
+        assert!(
+            declaration.fallback
+                || app
+                    .plane_sections
+                    .as_ref()
+                    .is_some_and(|sections| sections.contains(declaration.config_section)),
+            "the actual root must configure every plane for the full route/document census: {}",
+            declaration.config_section
+        );
     }
     eprintln!("OpenAPI census: shared actual Store and node journal activated");
-    let spawn = async || {
-        let (fresh, rotate, limits) = compose(Some(&app)).await;
-        limits.stage_boot();
-        limits.keep().await.expect("the actual batch limits commit");
-        if let Some(rotate) = rotate {
-            rotate.await;
-        }
-        let router = busbar_kernel::build_router(Arc::new(fresh));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let handle = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-        (addr, handle)
-    };
+    let addr = served.addr;
     use std::collections::{BTreeMap, BTreeSet};
     const PREFIX: &str = busbar_core_admin::v1::contract::ADMIN_PREFIX;
     const METHODS: [&str; 5] = ["GET", "POST", "PUT", "PATCH", "DELETE"];
@@ -286,7 +226,6 @@ async fn test_admin_v1_openapi_paths_all_resolve() {
         }
     };
 
-    let (addr, handle) = spawn().await;
     let doc = json::parse_value(
         ask(addr, "GET", &format!("{PREFIX}/openapi.json"))
             .await
@@ -382,9 +321,6 @@ async fn test_admin_v1_openapi_paths_all_resolve() {
 
     let mut failures: Vec<String> = Vec::new();
 
-    handle.abort();
-    let _ = handle.await;
-
     let mut probed = BTreeSet::new();
     let mut skipped = BTreeSet::new();
     let paths: BTreeSet<&String> = documented.keys().map(|(_, p)| p).collect();
@@ -394,7 +330,6 @@ async fn test_admin_v1_openapi_paths_all_resolve() {
             "OpenAPI route batch {path} at {:?}",
             census_started.elapsed()
         );
-        let (addr, handle) = spawn().await;
         for m in METHODS {
             let op = (m.to_string(), path.clone());
             let answer = match documented.get(&op) {
@@ -438,9 +373,8 @@ async fn test_admin_v1_openapi_paths_all_resolve() {
                 ));
             }
         }
-        handle.abort();
-        let _ = handle.await;
     }
+    served.stop().await;
     assert_eq!(
         skipped, expected_skipped,
         "only documented operations in the closed kernel-loop table may be skipped"
