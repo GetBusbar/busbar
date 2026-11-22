@@ -315,13 +315,7 @@ impl<'de, S: DeserializeSeed<'de>> Visitor<'de> for KeySeed<'_, S> {
     }
 
     fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
-        if let Some(required) = self
-            .names
-            .required_sections()
-            .iter()
-            .copied()
-            .find(|s| *s == v)
-        {
+        if let Some(required) = self.names.is_required_section(v) {
             self.required_seen.push(required);
         }
         if self.names.backend_section() == Some(v) && !super::recognizer::is_core_key(v) {
@@ -512,12 +506,16 @@ fn read_document<'de, M: MapAccess<'de>, T: Deserialize<'de>>(
         lifted: &mut lifted,
         seen_lifted: Vec::new(),
     }))?;
-    // A section an admitted plane requires (its describe's D_REQUIRES_SECTION, the row's
+    // A section a plane this document opens requires (its describe's D_REQUIRES_SECTION, the row's
     // `required_config_sections`) that the document omits is refused with the grammar's own
-    // missing-field text: 1.5.5's bytes for `providers`. A section no admitted plane requires may
-    // be omitted.
+    // missing-field text: 1.5.5's bytes for `providers`. A plane is opened only by its own section
+    // (LAW 7: no section, no plane), so a linked plane the document never writes requires nothing,
+    // and a section no opened plane requires may be omitted.
     if let Some(missing) = (names.required_sections().iter().copied())
-        .find(|section| !lifted.required_seen.contains(section))
+        .find(|(instance, section)| {
+            lifted.sections.contains(instance) && !lifted.required_seen.contains(section)
+        })
+        .map(|(_, section)| section)
     {
         return Err(M::Error::missing_field(missing));
     }
