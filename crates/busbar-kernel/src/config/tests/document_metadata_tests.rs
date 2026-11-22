@@ -30,7 +30,7 @@ fn read_with<'de, D: Deserializer<'de>>(de: D, instances: &[&str]) -> Result<Dep
     read_named(de, names_of(instances))
 }
 
-/// ROOT-TERM-CUT: `models:` and `pools:` are no core catalog sections; the llm plane's `pools:`
+/// ROOT-TERM-CUT: `models:` and `pools:` are no core catalog sections; the models plane's `pools:`
 /// block is a plane section like any other.
 fn read_named<'de, D: Deserializer<'de>>(
     de: D,
@@ -164,11 +164,11 @@ fn names_requiring(planes: &[(&str, &[&str])]) -> SectionNames {
 #[test]
 fn a_section_a_described_plane_requires_is_refused_with_the_1_5_5_missing_field_text() {
     const NO_CATALOG: &str = "listen: \"127.0.0.1:0\"\n";
-    let requiring = || names_requiring(&[("llm", &["providers"])]);
+    let requiring = || names_requiring(&[("models", &["providers"])]);
     let read =
         |text: &str| busbar_contract::yaml::with_deserializer(text, |d| read_named(d, requiring()));
 
-    let err = read(NO_CATALOG).expect_err("the llm plane requires `providers`");
+    let err = read(NO_CATALOG).expect_err("the models plane requires `providers`");
     assert_eq!(err.to_string(), "missing field `providers`");
     let value: busbar_contract::yaml::Value = busbar_contract::yaml::from_str(NO_CATALOG).unwrap();
     let err = read_named(busbar_contract::yaml::deserializer(value), requiring())
@@ -178,14 +178,17 @@ fn a_section_a_described_plane_requires_is_refused_with_the_1_5_5_missing_field_
     read("listen: \"127.0.0.1:0\"\nproviders: {}\n")
         .expect("a document carrying the required section reads");
     busbar_contract::yaml::with_deserializer(NO_CATALOG, |d| {
-        read_named(d, names_requiring(&[("llm", &[])]))
+        read_named(d, names_requiring(&[("models", &[])]))
     })
     .expect("a plane requiring nothing leaves `providers` omissible");
 }
 
 #[test]
 fn every_section_any_admitted_plane_requires_is_required() {
-    let names = names_requiring(&[("llm", &["providers", "extra"]), ("mcp", &["providers"])]);
+    let names = names_requiring(&[
+        ("models", &["providers", "extra"]),
+        ("tools", &["providers"]),
+    ]);
     let err = busbar_contract::yaml::with_deserializer("providers: {}\n", |d| {
         read_named(d, names.clone())
     })
@@ -199,14 +202,14 @@ fn the_document_reader_refuses_a_document_omitting_a_required_section() {
     let grammar = Grammar::empty()
         .with_items(vec![Item {
             kind: ItemKind::Section,
-            name: "llm".to_owned(),
+            name: "models".to_owned(),
             module: "plane".to_owned(),
             image: "linked".to_owned(),
             standing: Standing::Counts,
         }])
-        .with_required_sections([("llm".to_owned(), vec!["providers".to_owned()])]);
+        .with_required_sections([("models".to_owned(), vec!["providers".to_owned()])]);
     let err = deploy_from_yaml_str("listen: \"127.0.0.1:0\"\n", &grammar)
-        .expect_err("the llm plane requires `providers`")
+        .expect_err("the models plane requires `providers`")
         .to_string();
     assert!(err.contains("missing field `providers`"), "{err}");
     deploy_from_yaml_str("listen: \"127.0.0.1:0\"\nproviders: {}\n", &grammar)
@@ -228,7 +231,7 @@ fn no_section_is_required_and_an_omitted_one_reads_empty() {
     let value: busbar_contract::yaml::Value = busbar_contract::yaml::from_str(NO_CATALOG).unwrap();
     read_with(busbar_contract::yaml::deserializer(value), &[]).expect("the in-memory path agrees");
 
-    // ROOT-TERM-CUT: the members the llm plane carries are in its `pools:` block.
+    // ROOT-TERM-CUT: the members the models plane carries are in its `pools:` block.
     let carried = busbar_contract::yaml::with_deserializer(
         "pools:\n  models:\n    m1: { provider: p1 }\nlisten: \"127.0.0.1:0\"\n",
         |d| {
