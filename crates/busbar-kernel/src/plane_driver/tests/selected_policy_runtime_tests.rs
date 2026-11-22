@@ -57,8 +57,9 @@ impl NestRoute for NoChildren {
 struct Posted;
 impl EndPost for Posted {
     fn post(&self, _: &crate::teller::UnitCtx, _: crate::teller::Ended) {}
-    fn checkpoint_facts(&self, _: busbar_contract::UnitKey) -> Option<Vec<u8>> {
-        Some(vec![1])
+    fn checkpoint_facts(&self, _: busbar_contract::UnitKey, out: &mut Vec<u8>) -> bool {
+        out.push(1);
+        true
     }
 }
 

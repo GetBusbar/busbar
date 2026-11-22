@@ -373,6 +373,7 @@ async fn prepare_inner(input: Preparation) -> Result<ReadyCandidate, Box<Prepara
         return Err(failed.refused("initial startup unexpectedly prepared a credential rotation"));
     }
     app.providers_override = providers_override;
+    app.retired_launch_env = crate::root::retired_env::upstream_flag_names().collect();
     config::readback::ConfiguredView::capture_documents(&mut app, &deploy, &definitions);
     limits.stage_boot();
     let app = Arc::new(app);
