@@ -118,11 +118,18 @@ async fn test_admin_v1_register_hook_takes_effect_live() {
     document["identity-providers"][operator] = json::json!({
         "module": operator, "settings": { "sha256": crate::root::test_plugins::sha256(&std::fs::read(&operator_token).unwrap()) },
     });
+    // A native root builds a hook change as a fresh generation over the config files it started
+    // from; it refuses a copy of the serving generation (the ephemeral path).
+    let config_path = directory.join("config.json");
+    let providers_path = directory.join("providers.json");
+    std::fs::write(&config_path, json::to_vec_pretty(&document).unwrap()).unwrap();
+    std::fs::write(&providers_path, b"{}").unwrap();
     let (app, prepared) = crate::distribution::rig::native_admin::prepare(
         crate::distribution::rig::native_admin::AdminServing::new(
             document,
             crate::root::test_plugins::trusted_config(&directory),
-        ),
+        )
+        .config_paths(Some(config_path), Some(providers_path)),
     )
     .await;
     assert!(
@@ -163,10 +170,7 @@ async fn test_admin_v1_register_hook_takes_effect_live() {
         .unwrap();
     let created_status = created.status().as_u16();
     let created_text = created.text().await.unwrap();
-    assert_eq!(
-        created_status, 201,
-        "hook registered: {created_text}"
-    );
+    assert_eq!(created_status, 201, "hook registered: {created_text}");
     let created_body: json::Value = json::parse_str(&created_text).unwrap();
     assert_eq!(created_body["name"], "compress");
     assert_eq!(created_body["kind"], "gate");
