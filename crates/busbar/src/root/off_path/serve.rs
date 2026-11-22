@@ -353,6 +353,17 @@ pub(crate) const METHODS: [RouteMethod; 5] = [
     RouteMethod::Delete,
 ];
 
+/// A route served on the data listener beside core's own, as a core line: its path, method and
+/// bar, and its handler. The listener seals, admits, routes and answers it exactly as it does
+/// core's own routes. The production plan serves none; a test serves its own handlers through the
+/// real listener with it.
+pub(crate) type CoreMount = (
+    String,
+    RouteMethod,
+    RouteAuth,
+    axum::routing::MethodRouter<Arc<busbar_kernel::state::AppHandle>>,
+);
+
 /// The data listener's mounts for one serving generation: the sealed guest list and dispatch
 /// snapshot, the native seats' routes and refusals, and the kernel refusal renderer.
 pub(crate) struct DataMounts {
@@ -367,6 +378,8 @@ pub(crate) struct DataMounts {
     /// own effective chain, else the configured data chain with its built-in members (`keys`,
     /// `anonymous`), which name no opened instance and so are never a guest line's chain entry.
     pub(crate) chains: std::collections::BTreeMap<(String, u32), Vec<String>>,
+    /// The routes served beside core's own ([`CoreMount`]); sealed as core lines above.
+    pub(crate) core_mounts: Vec<CoreMount>,
 }
 
 impl std::fmt::Debug for DataMounts {
@@ -385,6 +398,7 @@ pub(crate) fn data_mounts(
     built_in: &[String],
     route_chains: &crate::root::port_mount::RouteChains,
     core: &[(String, RouteMethod, RouteAuth)],
+    core_mounts: &[CoreMount],
 ) -> Result<DataMounts, String> {
     use busbar_contract::abi::transport::route::{PATH_EXACT, PATH_PATTERN};
     use busbar_kernel::guest::{Claimant, GuestList, LineAuth, Matched};
@@ -420,6 +434,15 @@ pub(crate) fn data_mounts(
             Some(((instance.clone(), line.route.rung), names))
         })
         .collect();
+    // Core's own lines, then the routes served beside them, each sealed as a core line.
+    let core = core
+        .iter()
+        .map(|(path, method, auth)| (path, method, auth))
+        .chain(
+            core_mounts
+                .iter()
+                .map(|(path, method, auth, _)| (path, method, auth)),
+        );
     for (rung, (path, method, auth)) in (0u32..).zip(core) {
         lines.push(busbar_kernel::guest::Line {
             route: busbar_kernel::guest::Route {
@@ -512,5 +535,6 @@ pub(crate) fn data_mounts(
         refusals,
         refuse_by_path: Some(refuse_by_path),
         chains,
+        core_mounts: core_mounts.to_vec(),
     })
 }

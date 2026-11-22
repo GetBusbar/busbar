@@ -309,6 +309,20 @@ where
     F: FnOnce(NativeFixture) -> Fut,
     Fut: std::future::Future<Output = ()>,
 {
+    with_native_fixture_mounting(deployment, Vec::new(), exercise).await;
+}
+
+/// [`with_native_fixture`], its data listener also serving `core_mounts` beside core's own routes
+/// (`NativeListenerPlan::with_core_mounts`): the test's own handlers, sealed, admitted, routed
+/// and answered by the real listener as core's own routes are.
+pub(crate) async fn with_native_fixture_mounting<F, Fut>(
+    deployment: Deployment,
+    core_mounts: Vec<root::serve::CoreMount>,
+    exercise: F,
+) where
+    F: FnOnce(NativeFixture) -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
     if !in_own_process() {
         return;
     }
@@ -507,6 +521,13 @@ where
     .expect("assemble the fixture's routes");
 
     let served = served_over(&native, &app, &node);
+    // The core policy the listener is assembled under: core's own lines, then the mounted ones.
+    let mut core = root::min3_listener_plan::core_lines(&app, &served);
+    core.extend(
+        core_mounts
+            .iter()
+            .map(|(path, method, auth, _)| (path.clone(), *method, *auth)),
+    );
     let plan = root::min3_listener_plan::NativeListenerPlan::new(
         root::boot::ListenerNeeds {
             root_required: true,
@@ -522,13 +543,14 @@ where
         },
         &native.framers,
     )
-    .expect("plan the fixture's one data listener");
+    .expect("plan the fixture's one data listener")
+    .with_core_mounts(core_mounts);
     let owners = root::min3_physical::SlotOwners {
         auth: Arc::clone(&native.auth),
         epoch,
         inventories: Arc::clone(&native.inventories),
         keys: node.kernel_and_keys().1,
-        core: root::min3_listener_plan::core_lines(&app, &served).into(),
+        core: core.into(),
     };
     let slots = plan
         .assemble(&app, &served, &owners)
@@ -948,6 +970,33 @@ pub(crate) async fn with_native_fixture_serving<F, Fut>(
         &format!("  {SERVING_POOL}:\n    members:\n      - {{ model: {model} }}\n"),
     );
     with_native_fixture(deployment, exercise).await;
+    std::fs::remove_dir_all(&keys).expect("remove the signing key's directory");
+}
+
+/// The fixture serving no plane and no provider, its data listener serving `core_mounts` beside
+/// core's own routes ([`with_native_fixture_mounting`]), under the keyed data chain of
+/// [`with_native_fixture_serving`] ([`keyed_auth`]): a [`NativeFixture::mint`] key is a verified
+/// caller.
+pub(crate) async fn with_native_fixture_keyed_mounting<F, Fut>(
+    core_mounts: Vec<root::serve::CoreMount>,
+    exercise: F,
+) where
+    F: FnOnce(NativeFixture) -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    if !in_own_process() {
+        return;
+    }
+    let (keys, auth) = keyed_auth();
+    let deployment = Deployment {
+        card: RateCard {
+            lanes: busbar_contract::json::json!({}),
+            per_request_fee: 0,
+        },
+        sections: format!("providers: {{}}\n{auth}"),
+        catalog: "{}\n".into(),
+    };
+    with_native_fixture_mounting(deployment, core_mounts, exercise).await;
     std::fs::remove_dir_all(&keys).expect("remove the signing key's directory");
 }
 

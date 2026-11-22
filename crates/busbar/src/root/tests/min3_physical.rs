@@ -546,6 +546,7 @@ async fn an_empty_plane_set_still_stages_the_core_listener_lines() {
         &["keys".to_owned()],
         &Default::default(),
         &owners.core,
+        &[],
     )
     .expect("the data mounts seal with no plane");
     let guests = mounts.data.guests.clone();
