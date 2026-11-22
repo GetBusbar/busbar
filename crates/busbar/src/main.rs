@@ -1260,6 +1260,7 @@ async fn run(
         overlay: overlay_path,
         deploy,
         definitions: defs,
+        library_join: serving_ready.library_join(),
         base_hook_names,
         base_group_names,
         config_path: config_path.clone(),
@@ -1518,7 +1519,7 @@ async fn run(
         &app_handle,
         req_body_max,
         response_headers_cfg.server_timing,
-        root::listener::deferred_dispatch_layer,
+        root::units_admin::live::admin_dispatch_layer,
     )
     .layer(axum::Extension(probes.clone()));
     export::plugin::publish_observers(&app_handle.load()).unwrap_or_else(|e| die(e));
@@ -1978,13 +1979,9 @@ fn serve_thread_per_core(
 ) -> Vec<std::thread::JoinHandle<()>> {
     if tls_cfg.is_some() {
         let protocols: Vec<_> = alpn.iter().map(|value| value.as_bytes()).collect();
-        let _ = busbar_core_connector::tls::prepare_for_alpn(
-            &addr,
-            tls_cfg.as_ref(),
-            &secret_resolver,
-            true,
-            &protocols,
-        )
+        let _ = busbar_core_connector::tls::prepare_for_alpn::<
+            busbar_core_connector::raw_progress::TcpCarrier,
+        >(&addr, tls_cfg.as_ref(), &secret_resolver, true, &protocols)
         .unwrap_or_else(|e| die(e.to_string()));
     }
     let core_ids = core_affinity::get_core_ids().unwrap_or_default();
@@ -2096,13 +2093,9 @@ async fn serve_listener(
         }
         Some(tls) => {
             let protocols: Vec<_> = alpn.iter().map(|value| value.as_bytes()).collect();
-            let security = busbar_core_connector::tls::prepare_for_alpn(
-                &label,
-                Some(&tls),
-                &secret_resolver,
-                true,
-                &protocols,
-            )
+            let security = busbar_core_connector::tls::prepare_for_alpn::<
+                busbar_core_connector::raw_progress::TcpCarrier,
+            >(&label, Some(&tls), &secret_resolver, true, &protocols)
             .unwrap_or_else(|e| die(e.to_string()));
             let mtls = tls.client_ca.is_some();
             if log_at_info {
