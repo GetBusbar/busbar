@@ -176,7 +176,7 @@ impl Reply {
             .map(|(name, _)| name.as_str())
             .filter(|name| *name != "date")
             .collect();
-        names.sort_unstable();
+        names.sort();
         names
     }
 

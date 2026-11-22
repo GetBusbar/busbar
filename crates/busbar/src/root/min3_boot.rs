@@ -1037,7 +1037,7 @@ impl RegistrationLibrary {
         use busbar_contract::json::{to_value, Map, Value};
         let seal = busbar_kernel::seal::acquire();
         let mut names: Vec<&String> = providers.keys().collect();
-        names.sort_unstable();
+        names.sort();
         let mut deployed = Map::new();
         for name in names {
             let provider = &providers[name];
@@ -3614,7 +3614,7 @@ pub(super) async fn finish_with_store(
         .filter(|(instance, _)| steps.images.grammar.serves_http(instance))
         .map(|(_, audience)| audience.clone())
         .collect();
-    protected_resources.sort_unstable();
+    protected_resources.sort();
     protected_resources.dedup();
     busbar_kernel::issuer::seam::settle(environment.app.issuer(), protected_resources).await?;
     let generation = generation.ok_or("serving composition has no generation authority")?;

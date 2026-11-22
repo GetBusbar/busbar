@@ -2492,7 +2492,7 @@ fn provider_protocol_refusal(supported: &[&str], provider: &str, protocol: &str)
     // docs/errors/1.6/BUSBAR-3126.md: "has unknown protocol '<p>': must be one of: <words>", the
     // words in sorted order (one stable list whatever order the planes were admitted in).
     let mut words = supported.to_vec();
-    words.sort_unstable();
+    words.sort();
     Some(format!(
         "provider '{provider}' has unknown protocol '{protocol}': must be one of: {}",
         words.join(", ")

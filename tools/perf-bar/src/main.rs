@@ -348,7 +348,7 @@ fn drive(mode: &str, args: &[String]) -> Result<(), Fault> {
 
     let sorted = |pick: fn(&Out) -> &Vec<u64>| {
         let mut all: Vec<u64> = outs.iter().flat_map(|o| pick(o).iter().copied()).collect();
-        all.sort_unstable();
+        all.sort();
         all
     };
     let (total, first, connect) = (
@@ -948,7 +948,7 @@ fn compare(args: &[String]) -> Result<bool, Fault> {
     }
     // The middle repetition: the value at rank ceil(n / 2) of the sorted repetitions.
     let middle = |values: &mut Vec<u64>| {
-        values.sort_unstable();
+        values.sort();
         values[(values.len() + 1) / 2 - 1]
     };
     println!(
