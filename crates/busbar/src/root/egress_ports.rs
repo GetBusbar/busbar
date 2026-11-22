@@ -2,101 +2,15 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 use std::collections::BTreeSet;
-use std::future::Future;
-use std::sync::Arc;
-use std::task::Poll;
 
 use foldhash::HashMap;
 
-use busbar_kernel_egress::ports::{
-    BoxFut, Capacity, DestinationId, Permit, PermitHandle, StatedLabels, Telemetry,
-};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use busbar_kernel_egress::ports::{DestinationId, StatedLabels, Telemetry};
 
 /// How the node's one host clock sleeps: the runtime's timer, until an absolute `Instant` (GROUP-time 3.2).
 /// The root builds the clock with it once: `HostClock::system(tokio_sleep)`.
 pub fn tokio_sleep(at: std::time::Instant) -> busbar_contract::clock::Sleep {
     Box::pin(tokio::time::sleep_until(tokio::time::Instant::from_std(at)))
-}
-
-/// THE MEMBERS' CONCURRENCY PERMITS: a member with a `max_concurrent` holds that many slots, handed
-/// out first come, first served (a freed slot goes to the longest waiter, once); a member with none
-/// is never at capacity.
-#[derive(Debug, Default)]
-pub struct MemberPermits {
-    pub(crate) limits: HashMap<DestinationId, Arc<Semaphore>>,
-}
-
-/// A pending slot acquisition of a wait-for-any.
-pub(crate) type Wait = std::pin::Pin<
-    Box<dyn Future<Output = Result<OwnedSemaphorePermit, tokio::sync::AcquireError>> + Send>,
->;
-
-/// One slot, freed when the attempt that holds it drops it.
-#[derive(Debug)]
-struct Slot {
-    destination: DestinationId,
-    /// `None` for a member with no limit.
-    _held: Option<OwnedSemaphorePermit>,
-}
-
-impl PermitHandle for Slot {
-    fn destination(&self) -> DestinationId {
-        self.destination
-    }
-}
-
-impl MemberPermits {
-    fn slot(destination: DestinationId, held: Option<OwnedSemaphorePermit>) -> Permit {
-        Permit::new(Box::new(Slot {
-            destination,
-            _held: held,
-        }))
-    }
-}
-
-impl Capacity for MemberPermits {
-    fn try_acquire(&self, destination: DestinationId) -> Option<Permit> {
-        match self.limits.get(&destination) {
-            None => Some(Self::slot(destination, None)),
-            Some(slots) => Arc::clone(slots)
-                .try_acquire_owned()
-                .ok()
-                .map(|held| Self::slot(destination, Some(held))),
-        }
-    }
-
-    fn acquire_any<'a>(
-        &'a self,
-        destinations: &'a [DestinationId],
-    ) -> BoxFut<'a, Option<(DestinationId, Permit)>> {
-        if let Some(free) = destinations.iter().find(|d| !self.limits.contains_key(d)) {
-            let free = *free;
-            return Box::pin(std::future::ready(Some((free, Self::slot(free, None)))));
-        }
-        let mut waits = self.waits(destinations);
-        Box::pin(std::future::poll_fn(move |cx| {
-            let mut i = 0;
-            while i < waits.len() {
-                match waits[i].1.as_mut().poll(cx) {
-                    Poll::Ready(Ok(held)) => {
-                        let d = waits[i].0;
-                        return Poll::Ready(Some((d, Self::slot(d, Some(held)))));
-                    }
-
-                    Poll::Ready(Err(_)) => {
-                        drop(waits.swap_remove(i));
-                    }
-                    Poll::Pending => i += 1,
-                }
-            }
-            if waits.is_empty() {
-                Poll::Ready(None)
-            } else {
-                Poll::Pending
-            }
-        }))
-    }
 }
 
 /// THE WALK'S COUNTERS, on the node's metric families: every attempt, classified failure and fresh

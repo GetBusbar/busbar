@@ -11,7 +11,7 @@ use foldhash::{HashMap, HashSet};
 use busbar_contract::caps::{Pass, Route};
 
 use crate::pool::Member;
-use crate::ports::{Admit, Breaker, Capacity, DestinationId, Permit, Unavailable};
+use crate::ports::{Admit, Breaker, DestinationId, MemberPermits, Permit, Unavailable};
 
 #[cfg(any(test, feature = "test-support"))]
 mod test_support;
@@ -267,7 +267,7 @@ pub struct PickInput<'a, 't> {
     /// The breaker unit.
     pub breaker: &'a dyn Breaker,
     /// The pool's permit store.
-    pub capacity: &'a dyn Capacity,
+    pub capacity: &'a MemberPermits,
     /// The pool's weighted floor.
     pub floor: &'a WeightedFloor,
     /// Which pool cell this pick is against.
