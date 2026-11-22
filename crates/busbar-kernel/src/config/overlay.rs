@@ -661,14 +661,14 @@ fn record_bag(deploy: &mut DeployCfg, settings: &busbar_contract::plugin_setting
 }
 
 pub fn apply_plugin_versions_to_deploy(deploy: &mut DeployCfg, doc: &OverlayDoc) {
-    for (name, pinned) in &doc.plugin_versions {
-        deploy
-            .plugins
-            .min_versions
-            .insert(name.clone(), pinned.clone());
+    apply_plugin_versions(&mut deploy.plugins, &doc.plugin_versions);
+}
 
-        deploy
-            .plugins
+/// Hold a `plugins:` block to the Store's version pins (the floors a rollback moved).
+pub fn apply_plugin_versions(plugins: &mut super::PluginsCfg, pins: &BTreeMap<String, String>) {
+    for (name, pinned) in pins {
+        plugins.min_versions.insert(name.clone(), pinned.clone());
+        plugins
             .first_party_floors
             .insert(name.clone(), pinned.clone());
     }
