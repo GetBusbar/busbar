@@ -23,14 +23,11 @@ pub struct SessionRemaining {
 }
 
 impl SessionRemaining {
-    /// Split `states` by the `finish` flag of the chain bucket each was read from, in order.
-    pub(crate) fn of(
-        states: &[busbar_contract::hooks::BudgetBucketState],
-        finish: impl Iterator<Item = bool>,
-    ) -> Self {
+    /// Split each limit's remaining by its `finish` flag (`None` remaining: not a capped limit).
+    fn of(limits: impl Iterator<Item = (Option<i64>, bool)>) -> Self {
         let mut out = Self::default();
-        for (state, finish) in states.iter().zip(finish) {
-            let Some(remaining) = state.remaining_micros else {
+        for (remaining, finish) in limits {
+            let Some(remaining) = remaining else {
                 continue;
             };
             let slot = if finish {
@@ -53,6 +50,25 @@ pub enum AdmissionViewUnavailable {
 }
 
 impl GovState {
+    /// The [`SessionRemaining`] of `states`, read off `buckets` in order. On a store the fleet
+    /// shares (BUDGET-FLEET-CAP) a node's own buckets hold only its own spend, so each capped
+    /// budget is further bounded by what this node can still spend on it across the fleet: a
+    /// session on one node stops once the fleet's budget is dry, not only its node's share.
+    pub(crate) fn session_remaining<'a>(
+        &self,
+        cost: &crate::cost::CostModel,
+        states: &[busbar_contract::hooks::BudgetBucketState],
+        buckets: impl Iterator<Item = crate::cost::ChainBucket<'a>>,
+    ) -> SessionRemaining {
+        SessionRemaining::of(states.iter().zip(buckets).map(|(state, bucket)| {
+            let remaining = state.remaining_micros.map(|remaining| {
+                self.fleet_session_room_micros(cost, &bucket, state.window_start)
+                    .map_or(remaining, |fleet| remaining.min(fleet))
+            });
+            (remaining, bucket.budget_finish)
+        }))
+    }
+
     /// No key/member set/time overrides: all identity and window facts come from the same admission.
     /// The shared synchronous observation cache has the same custody limits as `budget_state`.
     pub fn admitted_view(
@@ -83,7 +99,7 @@ impl GovState {
         let mut budgets =
             self.ordinary_budget_state_buckets(request.cost(), buckets(), request.arrived());
         self.apply_observation_liability(&mut budgets);
-        let session = SessionRemaining::of(&budgets, buckets().map(|bucket| bucket.budget_finish));
+        let session = self.session_remaining(request.cost(), &budgets, buckets());
         let rate_headroom = self.rate_headroom_on(buckets(), request.arrived());
         // A record can be retired during a synchronous cache read; do not publish its view then.
         if !request.is_live() {
