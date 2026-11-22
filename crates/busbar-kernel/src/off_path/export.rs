@@ -721,21 +721,10 @@ pub(crate) fn check(cfg: &ExportCfg, phase: CheckPhase, errors: &mut Vec<String>
 // --- export::plugin: boot (open, start) and reload ---
 
 impl Admission {
-    pub(crate) fn of(module: &str, stated: Option<(bool, u64, String)>) -> Admission {
-        let (live, inflight, gate) = stated.unwrap_or((true, 0, String::new()));
-        let bound = match inflight {
-            0 => MAX_INFLIGHT_PLUGIN_DELIVERIES,
-            n => usize::try_from(n).unwrap_or(usize::MAX),
-        };
-        let bound = bound.clamp(1, tokio::sync::Semaphore::MAX_PERMITS);
-        let gate = if gate.is_empty() {
-            module.to_string()
-        } else {
-            gate
-        };
+    /// One instance's own admission gate, named for its module and bounded by the pump's queue.
+    pub(crate) fn of(module: &str) -> Admission {
         Admission {
-            live,
-            gate: AdmissionGate::new(bound, gate),
+            gate: AdmissionGate::new(MAX_INFLIGHT_PLUGIN_DELIVERIES, module.to_string()),
         }
     }
 }
@@ -793,10 +782,7 @@ pub(crate) fn definition_requires_restart(
 /// This path never opens another instance or resolves settings through the legacy axis.
 pub fn open_prepared(
     cfg: &ExportCfg,
-    prepared: &std::collections::BTreeMap<
-        String,
-        Arc<dyn busbar_contract::export_calls::ExportCalls>,
-    >,
+    prepared: &std::collections::BTreeMap<String, Arc<crate::export::pump::PortDoor>>,
     amendments: Arc<crate::audit::amend::NodeAmendments>,
 ) -> Result<Exports, String> {
     if prepared
@@ -819,7 +805,7 @@ fn open_with(
     mut open: impl FnMut(
         &str,
         &crate::config::ExportDefCfg,
-    ) -> Result<Arc<dyn busbar_contract::export_calls::ExportCalls>, String>,
+    ) -> Result<Arc<crate::export::pump::PortDoor>, String>,
 ) -> Result<Exports, String> {
     let mut errors = Vec::new();
     let mut opened = Vec::new();
@@ -871,7 +857,7 @@ fn open_with(
             continue;
         }
         let span_record = sink.takes_span_records();
-        let admission = Admission::of(module, sink.admission());
+        let admission = Admission::of(module);
         opened.push(PluginSink {
             name: name.clone(),
             module: module.into(),
@@ -936,17 +922,19 @@ pub(crate) fn refresh_pending(exports: &Exports) {
             }
             next
         };
-        let Some((defs, generation, read)) = next else {
+        let Some((defs, _, read)) = next else {
             return;
         };
-        refresh(exports, &defs, generation, read.get());
+        refresh(exports, &defs, read.get());
     }
 }
+
+/// Why an opened export instance keeps its settings on reload.
+const NO_REFRESH: &str = "this export instance does not support refresh";
 
 fn refresh(
     exports: &Exports,
     defs: &crate::config::ExportDefs,
-    generation: u64,
     read: Option<&(dyn std::any::Any + Send + Sync)>,
 ) {
     let Some(axis) = axis() else {
@@ -976,32 +964,23 @@ fn refresh(
         if requires_restart(exports, &sink.name, Some(def), read) {
             continue;
         }
-        let refreshed = sink_settings(axis, &sink.module, &def.settings)
-            .and_then(|settings| sink.sink.refresh(&settings, generation));
-        if let Err(error) = refreshed {
-            tracing::warn!(
-                instance = %sink.name,
-                error = %error,
-                "export refresh refused; the prior settings remain active"
-            );
-        }
+        // An opened door keeps its settings: a MIN-3 instance takes new ones only as a successor
+        // binding (DES-454 §4.2), never in place. The candidate's settings are still judged here.
+        let error = match sink_settings(axis, &sink.module, &def.settings) {
+            Err(error) => error,
+            Ok(_) => NO_REFRESH.to_owned(),
+        };
+        tracing::warn!(
+            instance = %sink.name,
+            error = %error,
+            "export refresh refused; the prior settings remain active"
+        );
     }
 }
 
-pub fn start(exports: &Exports) -> Result<(), String> {
-    let mut errors: Vec<String> = Vec::new();
-    for s in &exports.sinks {
-        if let Err(e) = s.sink.start() {
-            errors.push(coded::config_export_invalid(format!("export.{}: {e}", s.name)).into());
-            continue;
-        }
-        start_one(s);
-    }
-    if errors.is_empty() {
-        Ok(())
-    } else {
-        Err(errors.join("\n  - "))
-    }
+/// Open every sink's capture intake. The root starts each door's pump itself; this never starts a door.
+pub fn start(exports: &Exports) {
+    exports.sinks.iter().for_each(start_one);
 }
 
 pub(crate) fn start_one(s: &PluginSink) {
@@ -1049,10 +1028,8 @@ pub(crate) fn project_routes(cfg: &ExportCfg, boot_sinks: &[PluginSink]) -> Vec<
                     .flatten()
             });
         let (public_routes, persistent_routes) = match opened {
-            Some(s) => (
-                s.sink.public_routes().to_vec(),
-                s.sink.persistent_routes().to_vec(),
-            ),
+            // An opened door retains no route across configuration removal.
+            Some(s) => (s.sink.public_routes().to_vec(), Vec::new()),
             None => axis().map_or_else(
                 || (Vec::new(), Vec::new()),
                 |a| (a.public_routes(module), a.persistent_routes(module)),
@@ -1099,27 +1076,6 @@ pub(crate) fn project_routes(cfg: &ExportCfg, boot_sinks: &[PluginSink]) -> Vec<
                 dispatch: dispatch.clone(),
             });
         }
-    }
-    if let Some(s) = boot_sinks.iter().find(|s| s.scrape) {
-        let served: Arc<dyn PluginHttpDispatch> = Arc::new(Served(s.sink.clone()));
-        let dispatch: Arc<dyn PluginHttpDispatch> =
-            Arc::new(crate::export::scrape::Granted(served));
-        out.extend(
-            s.sink
-                .routes()
-                .iter()
-                .filter(|r| s.sink.persistent_routes().contains(&r.path))
-                .map(|route| RouteDecl {
-                    owner: s.module.to_string(),
-                    source_instance: s.name.clone(),
-                    dispatch_available: true,
-                    kind: RouteKind::Export,
-                    route: route.clone(),
-                    scrape: true,
-                    persistent: true,
-                    dispatch: dispatch.clone(),
-                }),
-        );
     }
     out
 }

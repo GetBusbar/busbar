@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! The export switch-over (WBS W2-SW-EXPORT, IF §8.5 round 33, §11.3, §12.21, §49): the kernel's export lane
-//! ([`ExportCalls`]) driven over one instance's MIN-3 [`ExportPort`] in place of the old export door.
+//! ([`PortDoor`]) driven over one instance's MIN-3 [`ExportPort`] in place of the old export door.
 //!
 //! The pump here is the round-33 shape: it mints every line set's `delivery` (one process-wide counter seeded
 //! once from busbar-crypto's random draw, never a clock, 0 skipped), counts `attempt` (1 on first send, +1 on a
@@ -24,8 +24,8 @@ use arc_swap::ArcSwap;
 
 use busbar_contract::clock::{Deadline, HostClock};
 use busbar_contract::export_calls::{
-    Delivered as Queued, ExportCalls, ExportCustodyLevel, ExportDropReason, ExportLossKind,
-    ExportObservation, ExportObserver, Family, RecorderRequirements, ServeRequest, Served,
+    Delivered as Queued, ExportCustodyLevel, ExportDropReason, ExportLossKind,
+    ExportObservation, ExportObserver, Family, RecorderRequirements, Served,
 };
 use busbar_contract::route::Route;
 use busbar_contract::secure::SecureVec;
@@ -54,8 +54,9 @@ pub const RESEND_BASE: Duration = Duration::from_millis(250);
 pub const RESEND_CAP: Duration = Duration::from_secs(60);
 /// A hook scrape of an instance that mounts no hook scope.
 const NO_HOOK_FAMILIES: &str = "this instance renders no hook families";
-/// A serve of a route an export instance never owns.
-const SERVES_NO_ROUTES: &str = "a MIN-3 export instance serves no routes of its own";
+/// A request on a mounted export route that is none of the instance's snapshot scopes: a MIN-3
+/// export instance answers only its declared scopes ([`PortDoor::render_scope`]).
+pub(crate) const SERVES_NO_ROUTES: &str = "a MIN-3 export instance serves no routes of its own";
 
 /// The bytes an `Append` answer asks core to append: the delivered prefix as handed to the plugin (no copy), or
 /// the plugin's own rendered bytes (IF §12.21 `AppendBytes`).
@@ -791,8 +792,11 @@ impl Drop for PortDoor {
     }
 }
 
-impl ExportCalls for PortDoor {
-    fn recorder_requirements(&self) -> Option<RecorderRequirements> {
+/// One export instance's calls, as the kernel makes them: the instance's own lane over its port.
+impl PortDoor {
+    /// The validated immutable recorder requirements the port declared, absent for one needing no recorder.
+    #[must_use]
+    pub fn recorder_requirements(&self) -> Option<RecorderRequirements> {
         self.shared
             .binding
             .load()
@@ -804,20 +808,27 @@ impl ExportCalls for PortDoor {
             })
     }
 
-    fn streams(&self) -> &[u8] {
+    /// The streams this instance carries (its D_STREAMS mask), ascending.
+    #[must_use]
+    pub fn streams(&self) -> &[u8] {
         &self.streams
     }
 
     /// Core mounts these immutable D_SCOPE paths and supplies each scope's snapshot.
-    fn routes(&self) -> &[Route] {
+    #[must_use]
+    pub fn routes(&self) -> &[Route] {
         &self.routes
     }
 
-    fn public_routes(&self) -> &[String] {
+    /// The scope paths, granted only to the admitted recorder consumer.
+    #[must_use]
+    pub fn public_routes(&self) -> &[String] {
         &self.public_routes
     }
 
-    fn scope(&self, path: &str) -> Option<u32> {
+    /// The snapshot scope served at this exact declared path, if any.
+    #[must_use]
+    pub fn scope(&self, path: &str) -> Option<u32> {
         self.shared
             .binding
             .load()
@@ -828,7 +839,11 @@ impl ExportCalls for PortDoor {
             .map(|scope| scope.scope)
     }
 
-    fn render_scope(&self, scope: u32, families: &[Family]) -> Result<Served, String> {
+    /// Render a declared snapshot scope from `families`, collected by the owning kernel.
+    ///
+    /// # Errors
+    /// The instance did not declare `scope`, or the port refused or failed the render.
+    pub fn render_scope(&self, scope: u32, families: &[Family]) -> Result<Served, String> {
         // One load serves both the check and the render.
         let binding = self.shared.binding.load_full();
         if !binding
@@ -860,7 +875,9 @@ impl ExportCalls for PortDoor {
         Ok(response)
     }
 
-    fn deliver(&self, stream: u8, line: Vec<u8>, hold: Box<dyn Send>) -> Queued {
+    /// Hand one already-projected JSON line for `stream` to the instance's queue, off the request path;
+    /// `hold` is released when the line leaves the queue. A shed line was already reported here once.
+    pub fn deliver(&self, stream: u8, line: Vec<u8>, hold: Box<dyn Send>) -> Queued {
         if !self.streams.contains(&stream) {
             self.shed(ExportLossKind::CaptureRefused);
             return Queued::Shed;
@@ -887,15 +904,25 @@ impl ExportCalls for PortDoor {
         Queued::Queued
     }
 
-    fn takes_span_records(&self) -> bool {
+    /// Whether this instance takes each `traces` line's full span record as its reserved `span` field.
+    #[must_use]
+    pub fn takes_span_records(&self) -> bool {
         self.shared.binding.load().port.span_records()
     }
 
-    fn scrape(&self, families: &[Family]) -> Result<Vec<u8>, String> {
+    /// Render `families` as this instance's exposition text at its metrics scope.
+    ///
+    /// # Errors
+    /// The port refused or failed the render.
+    pub fn scrape(&self, families: &[Family]) -> Result<Vec<u8>, String> {
         self.render(&self.shared.binding.load_full(), x::SCOPE_METRICS, families)
     }
 
-    fn scrape_hooks(&self, families: &[Family]) -> Result<Vec<u8>, Cow<'static, str>> {
+    /// Render the hook `families` (`/metrics/hooks`) as this instance's exposition text.
+    ///
+    /// # Errors
+    /// The instance mounts no hook scope, or the port refused or failed the render.
+    pub fn scrape_hooks(&self, families: &[Family]) -> Result<Vec<u8>, Cow<'static, str>> {
         let binding = self.shared.binding.load_full();
         if !binding
             .port
@@ -909,15 +936,9 @@ impl ExportCalls for PortDoor {
             .map_err(Cow::Owned)
     }
 
-    fn status(&self) -> Option<Vec<u8>> {
-        None
-    }
-
-    fn serve(&self, _req: &ServeRequest<'_>) -> Result<Served, Cow<'static, str>> {
-        Err(Cow::Borrowed(SERVES_NO_ROUTES))
-    }
-
-    fn shed(&self, kind: ExportLossKind) {
+    /// Report one host-side capture refusal or integrity failure with its exact classification.
+    /// The door owns its own terminal drops; callers never recount a [`Queued::Shed`].
+    pub fn shed(&self, kind: ExportLossKind) {
         match kind {
             ExportLossKind::Dropped(reason) => self.shared.drop_lines(1, reason),
             ExportLossKind::CaptureRefused => self

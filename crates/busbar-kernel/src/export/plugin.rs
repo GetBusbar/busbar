@@ -4,9 +4,7 @@
 use super::projection::{Projection, Rendered};
 use crate::limits::admission::AdmissionGate;
 use crate::plugin_routes::PluginHttpDispatch;
-use busbar_contract::export_calls::{
-    Delivered, ExportAxis, ExportCalls, ExportLossKind, ServeRequest,
-};
+use busbar_contract::export_calls::{Delivered, ExportAxis, ExportLossKind};
 use busbar_contract::export_stream::ExportStream;
 use busbar_contract::kinds::codes::endpoint::*;
 use std::sync::Arc;
@@ -41,7 +39,7 @@ pub(crate) fn axis() -> Option<&'static dyn ExportAxis> {
 pub(crate) struct PluginSink {
     pub(crate) name: String,
     pub(crate) module: Arc<str>,
-    pub(crate) sink: Arc<dyn ExportCalls>,
+    pub(crate) sink: Arc<super::pump::PortDoor>,
 
     pub(crate) scrape: bool,
     /// The recorder grant this sink opened with (DES-NATIVE-FIRST-PARTY r3 §3.2): `requires_restart` compares a
@@ -58,7 +56,6 @@ pub(crate) struct PluginSink {
 }
 
 pub(crate) struct Admission {
-    pub(crate) live: bool,
     pub(crate) gate: AdmissionGate,
 }
 
@@ -68,7 +65,6 @@ pub(crate) struct Admission {
 pub struct Exports {
     pub(crate) sinks: Vec<PluginSink>,
     pub(crate) refreshes: std::sync::Mutex<crate::off_path::export::Refreshes>,
-    pub(crate) status_at: std::sync::Mutex<Option<std::time::Instant>>,
     pub(crate) captures: Arc<Captures>,
 }
 
@@ -239,7 +235,7 @@ struct Handed {
 
 #[derive(Default)]
 struct CaptureCompletion {
-    sinks: Vec<Arc<dyn ExportCalls>>,
+    sinks: Vec<Arc<super::pump::PortDoor>>,
     capture: Option<CapturePermit>,
     finished: bool,
 }
@@ -306,11 +302,7 @@ fn deliver_one(
         s.sink.shed(ExportLossKind::CaptureRefused);
         return;
     }
-    let admission = &s.admission;
-    if !admission.live {
-        return;
-    }
-    let Some(permit) = admission.gate.try_enter() else {
+    let Some(permit) = s.admission.gate.try_enter() else {
         s.sink.shed(ExportLossKind::CaptureRefused);
         return;
     };
@@ -349,32 +341,6 @@ fn deliver_one(
     }
 }
 
-/// How often a scrape crosses into every export sink's STATUS. A scrape arrives every few
-/// seconds per scraper and its answer is not read here, so crossing on every scrape is waste.
-pub(crate) const STATUS_REFRESH: std::time::Duration = std::time::Duration::from_secs(15);
-
-/// Whether a STATUS round is due at `now` given the last one in `at`; marks `now` when it is.
-fn status_due(at: &std::sync::Mutex<Option<std::time::Instant>>, now: std::time::Instant) -> bool {
-    let mut at = at.lock().unwrap_or_else(|p| p.into_inner());
-    if at.is_some_and(|last| now.saturating_duration_since(last) < STATUS_REFRESH) {
-        return false;
-    }
-    *at = Some(now);
-    true
-}
-
-/// Cross every export sink's STATUS, at most once per [`STATUS_REFRESH`].
-pub(crate) fn status_if_stale(exports: &Exports) {
-    // The host monotonic clock's one reading for this scrape, as the Instant the window compares.
-    let now = busbar_contract::mono_instant::instant_at(crate::store::monotonic_ns());
-    if !status_due(&exports.status_at, now) {
-        return;
-    }
-    exports.sinks.iter().for_each(|s| {
-        let _ = s.sink.status();
-    });
-}
-
 pub(crate) struct Unopened;
 
 impl PluginHttpDispatch for Unopened {
@@ -388,11 +354,11 @@ impl PluginHttpDispatch for Unopened {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) fn served(sink: Arc<dyn ExportCalls>) -> Arc<dyn PluginHttpDispatch> {
+pub(crate) fn served(sink: Arc<super::pump::PortDoor>) -> Arc<dyn PluginHttpDispatch> {
     Arc::new(Served(sink))
 }
 
-pub(crate) struct Served(pub(crate) Arc<dyn ExportCalls>);
+pub(crate) struct Served(pub(crate) Arc<super::pump::PortDoor>);
 
 impl PluginHttpDispatch for Served {
     fn handle_http_with_app(
@@ -453,28 +419,17 @@ impl PluginHttpDispatch for Served {
         }
     }
 
-    fn handle_http(&self, req: &EndpointRequest) -> EndpointResponse {
-        let request = ServeRequest {
-            method: &req.method,
-            path: &req.path,
-            query: Some(req.query.as_str()).filter(|q| !q.is_empty()),
-            headers: &req.headers,
-            body: &req.body,
-        };
-        match self.0.serve(&request) {
-            Ok(r) => EndpointResponse {
-                status: r.status,
-                headers: r.headers,
-                body: r.body,
-            },
-            Err(e) => {
-                tracing::warn!(error = %e, "export plugin route failed");
-                EndpointResponse {
-                    status: 502,
-                    headers: Vec::new(),
-                    body: Vec::new(),
-                }
-            }
+    /// A request that names none of the instance's snapshot scopes, or arrives without the App
+    /// generation a scope's snapshot is collected under: a MIN-3 export instance answers nothing else.
+    fn handle_http(&self, _: &EndpointRequest) -> EndpointResponse {
+        tracing::warn!(
+            error = super::pump::SERVES_NO_ROUTES,
+            "export plugin route failed"
+        );
+        EndpointResponse {
+            status: 502,
+            headers: Vec::new(),
+            body: Vec::new(),
         }
     }
 }
