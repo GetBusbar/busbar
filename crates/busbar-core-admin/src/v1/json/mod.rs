@@ -144,7 +144,19 @@ impl AdminTransport for JsonV1 {
                 supply_replay_cache,
             ))
             .layer(axum::middleware::from_fn(confirm_request_audit))
+            .layer(axum::middleware::from_fn(never_stored))
     }
+}
+
+/// Every administrative answer, credential issuance and replay included, is private: no cache or
+/// intermediary may keep it. Set once on the outermost layer so no handler can forget it.
+async fn never_stored(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    let mut response = next.run(req).await;
+    response
+        .headers_mut()
+        .entry(axum::http::header::CACHE_CONTROL)
+        .or_insert(axum::http::HeaderValue::from_static("no-store"));
+    response
 }
 
 async fn confirm_request_audit(
