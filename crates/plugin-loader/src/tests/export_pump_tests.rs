@@ -1007,7 +1007,7 @@ fn declared_scopes_are_get_routes_before_the_pump_starts() {
     assert!(door
         .routes()
         .iter()
-        .all(|route| { route.method == RouteMethod::Get && route.auth == RouteAuth::None }));
+        .all(|route| { route.method == RouteMethod::Get && route.auth == RouteAuth::Admin }));
     assert_eq!(door.public_routes(), ["/metrics", "/observations/hooks"]);
     assert!(
         door.pump.lock().unwrap().is_none(),
