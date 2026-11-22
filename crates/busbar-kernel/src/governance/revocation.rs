@@ -93,10 +93,17 @@ impl CutReason {
 pub struct RevocationCut {
     revoked: OnceLock<(Box<str>, CutReason)>,
     fired: tokio::sync::Notify,
-    /// The admitted expiries of the live watches that carry one: (watch id, deadline, subject).
-    /// Empty (no allocation) until a request admitted on an expiring key is watched; an entry
-    /// goes with its watch.
-    expiries: Mutex<Vec<(u64, Instant, Arc<str>)>>,
+    /// The admitted expiries of the live watches that carry one. Empty (no allocation) until a
+    /// request admitted on an expiring key is watched; an entry goes with its watch.
+    expiries: Mutex<Expiries>,
+}
+
+/// The admitted expiries of one connection's live watches: by deadline (the earliest is the first
+/// entry, with the subject) and by watch id (a watch drops its own entry by id), each a lookup.
+#[derive(Default)]
+struct Expiries {
+    by_deadline: std::collections::BTreeMap<(Instant, u64), Arc<str>>,
+    by_id: HashMap<u64, Instant>,
 }
 
 impl RevocationCut {
@@ -128,8 +135,12 @@ impl RevocationCut {
         };
         let earlier = {
             let mut expiries = self.expiries.lock().unwrap_or_else(|e| e.into_inner());
-            let earlier = expiries.iter().all(|(_, held, _)| at < *held);
-            expiries.push((id, at, subject.into()));
+            let earlier = expiries
+                .by_deadline
+                .first_key_value()
+                .is_none_or(|(&(held, _), _)| at < held);
+            expiries.by_deadline.insert((at, id), subject.into());
+            expiries.by_id.insert(id, at);
             earlier
         };
         if earlier {
@@ -140,12 +151,12 @@ impl RevocationCut {
 
     fn forget_expiry(&self, id: u64) {
         let mut expiries = self.expiries.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(at) = expiries.iter().position(|(watch, _, _)| *watch == id) {
-            expiries.swap_remove(at);
+        if let Some(at) = expiries.by_id.remove(&id) {
+            expiries.by_deadline.remove(&(at, id));
         }
-        if expiries.is_empty() {
-            // Release the block with the last expiring request (allocate, use, release).
-            *expiries = Vec::new();
+        if expiries.by_id.is_empty() {
+            // Release the tables with the last expiring request (allocate, use, release).
+            *expiries = Expiries::default();
         }
     }
 
@@ -171,9 +182,9 @@ impl RevocationCut {
                 .expiries
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .iter()
-                .min_by_key(|(_, at, _)| *at)
-                .map(|(id, at, subject)| (*id, *at, Arc::clone(subject)));
+                .by_deadline
+                .first_key_value()
+                .map(|(&(at, id), subject)| (id, at, Arc::clone(subject)));
             match next {
                 None => self.fired.notified().await,
                 Some((id, at, subject)) => {
@@ -184,8 +195,8 @@ impl RevocationCut {
                                 .expiries
                                 .lock()
                                 .unwrap_or_else(|e| e.into_inner())
-                                .iter()
-                                .any(|(watch, _, _)| *watch == id);
+                                .by_id
+                                .contains_key(&id);
                             if listed {
                                 self.fire(&subject, CutReason::Expired);
                             }
