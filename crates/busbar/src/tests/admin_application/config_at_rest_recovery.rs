@@ -285,7 +285,8 @@ async fn unchanged_admin_reload_retries_at_rest_maintenance_after_store_recovery
         assert_eq!(
             first_status,
             StatusCode::OK,
-            "{failure}: first reload commits even with maintenance debt: {first_body}"
+            "{failure}: first reload commits even with maintenance debt: {first_body}\nrefused identity listings came from: {:#?}",
+            store.listing_callers.lock().unwrap_or_else(|p| p.into_inner())
         );
         // The reply has completed its failed maintenance pass. Allow an independent
         // identity read to inspect the retained ciphertext before retrying reload.
@@ -366,6 +367,8 @@ struct RewrapStore {
     actual: Arc<dyn PersistenceBackend>,
     listings: AtomicUsize,
     fail_listing: AtomicBool,
+    // Where each refused identity listing was asked from (diagnostic for the first-reload assert).
+    listing_callers: std::sync::Mutex<Vec<String>>,
     deny_rewrap: AtomicBool,
     fail_writes: AtomicBool,
 }
@@ -375,6 +378,7 @@ impl RewrapStore {
             actual,
             listings: AtomicUsize::new(0),
             fail_listing: AtomicBool::new(false),
+            listing_callers: std::sync::Mutex::new(Vec::new()),
             deny_rewrap: AtomicBool::new(false),
             fail_writes: AtomicBool::new(false),
         })
@@ -395,6 +399,16 @@ impl PersistenceBackend for RewrapStore {
             if request.namespace == busbar_kernel::governance::persistence::identity::NAMESPACE {
                 self.listings.fetch_add(1, Ordering::SeqCst);
                 if self.fail_listing.load(Ordering::SeqCst) {
+                    let trace = std::backtrace::Backtrace::force_capture().to_string();
+                    let frames: Vec<&str> = trace
+                        .lines()
+                        .filter(|line| line.contains("busbar"))
+                        .take(24)
+                        .collect();
+                    self.listing_callers
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .push(frames.join("\n"));
                     return Err(Failure::Unavailable);
                 }
             }
