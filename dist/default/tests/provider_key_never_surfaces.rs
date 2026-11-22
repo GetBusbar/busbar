@@ -80,7 +80,7 @@ fn fixture_dir() -> PathBuf {
 fn stage_prometheus(dir: &Path) -> busbar_contract::json::Value {
     const PROMETHEUS_IMAGE: &str = "BUSBAR_TEST_EXPORT_PROMETHEUS_CDYLIB";
     let Some(path) = std::env::var_os(PROMETHEUS_IMAGE) else {
-        return "{}".to_owned();
+        return json::Value::new_object();
     };
     let library = PathBuf::from(path);
     assert!(
