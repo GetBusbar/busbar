@@ -243,6 +243,10 @@ pub struct IssuerSeam {
     /// What a caller is told when its sender-constrained presentation is refused, in the owner's
     /// words: the owner names its scheme and its proof; core names neither.
     pub constraint_texts: ConstraintTexts,
+
+    /// Whether the generation holding `handle` serves as an authorization server: settled and
+    /// issuing. A dormant or unsettled generation verifies no proof of possession.
+    pub serves: fn(&IssuerHandle) -> bool,
 }
 
 static SEAM: OnceLock<IssuerSeam> = OnceLock::new();
@@ -360,6 +364,17 @@ pub fn proof_field() -> Option<&'static str> {
 /// ([`IssuerSeam::constraint_texts`]), absent when this build links no owner (it refuses none).
 pub fn constraint_texts() -> Option<&'static ConstraintTexts> {
     SEAM.get().map(|seam| &seam.constraint_texts)
+}
+
+/// Whether the generation holding `handle` serves as an authorization server
+/// ([`IssuerSeam::serves`]). The owner builds a handle on every boot, dormant or serving, so a
+/// handle alone says nothing: a build that links no owner, or a generation that built none, serves
+/// nothing.
+pub fn serves(handle: Option<&IssuerHandle>) -> bool {
+    match (SEAM.get(), handle) {
+        (Some(seam), Some(handle)) => (seam.serves)(handle),
+        _ => false,
+    }
 }
 
 /// The challenge of a 401 on a route bound to `audience` whose chain admits core-issued

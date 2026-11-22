@@ -345,6 +345,9 @@ async fn store_app() -> Arc<busbar_kernel::state::App> {
     .await
     .expect("the actual product builds the deployment");
     limits.stage_boot();
+    crate::root::min3_boot::fixture::auth::settle_issuer(&app)
+        .await
+        .expect("the deployment's issuer settles as serving settles it");
     Arc::new(app)
 }
 

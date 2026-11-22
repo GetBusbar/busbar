@@ -169,6 +169,11 @@ pub(crate) fn serving(handle: &IssuerHandle) -> Option<&Issuer> {
     generation_of(handle)?.serving.as_ref()
 }
 
+/// The seam's `serves`: whether `handle`'s generation is settled and issuing ([`serving`]).
+pub(crate) fn seam_serves(handle: &IssuerHandle) -> bool {
+    serving(handle).is_some()
+}
+
 /// The issuer of `handle` that answers the public `path`: the serving one, or, while the
 /// generation is not yet settled, its publication at the metadata and JWKS paths only. `None`: the
 /// path is no route.
