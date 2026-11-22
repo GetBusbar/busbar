@@ -29,6 +29,7 @@ use busbar_kernel::connections::{ConnectLogins, StoreConnections};
 use busbar_kernel::directory::{KernelDirectory, LogEvents};
 use busbar_kernel::host_services::Standing;
 use busbar_kernel::host_services::{DestJudge, KernelServices};
+use busbar_kernel::host_work::WorkBounds;
 use busbar_kernel::persistence::boot_identity::BootIdentity;
 use busbar_kernel::persistence::startup::Startup;
 use busbar_kernel::plane_driver::plane_judge::PlaneJudge;
@@ -244,12 +245,41 @@ fn recovery_matcher(patterns: Vec<Box<str>>) -> Box<dyn Fn(&str) -> bool + Send 
     })
 }
 
+/// Each plane instance's own WORK bounds, by instance name: only the instances whose section writes a `work:`
+/// block (the rest keep [`WorkBounds::DEFAULT`]).
+type WorkBoundsByInstance = Vec<(Arc<str>, WorkBounds)>;
+
+/// Each plane section's `work:` bounds (`max_live`, `retain_s`), read once when its generation is admitted
+/// ([`WorkBounds::of_section`]) and held by that generation's own [`StoreWork`]: a reload that is dropped,
+/// rejected or refused at commit builds a custody that never serves, so the live bounds stay as they were.
+/// `section_key`: where the instance's block is written, named in a refusal.
+///
+/// # Errors
+/// A `work:` block that is no map, names a key that is no work bound, or holds a value that is not a whole
+/// number (`max_live` above zero): the generation is refused.
+fn work_bounds<'a>(
+    sections: &'a std::collections::BTreeMap<&'static str, busbar_contract::yaml::Value>,
+    section_key: impl Fn(&'a str) -> &'a str,
+) -> Result<WorkBoundsByInstance, String> {
+    use busbar_contract::section::RESERVED_WORK_KEY;
+    use busbar_contract::yaml::ValueExt as _;
+    sections
+        .iter()
+        .filter(|(_, section)| section.get(RESERVED_WORK_KEY).is_some())
+        .map(|(instance, section)| {
+            WorkBounds::of_section(section_key(*instance), section, WorkBounds::DEFAULT)
+                .map(|bounds| (Arc::from(*instance), bounds))
+        })
+        .collect()
+}
+
 impl Shared {
     fn new(
         records: Records,
         push: Arc<StorePushQueue>,
         store: Arc<busbar_kernel::persistence::facade::CoreStore>,
         binder: Arc<WorkBinder>,
+        work_bounds: WorkBoundsByInstance,
         ticket_caps: busbar_kernel::auth::native_ticket::TicketCaps,
     ) -> Self {
         Self {
@@ -257,11 +287,11 @@ impl Shared {
             push,
             signals: SignalRegistry::new(),
             observations: ObsCustody::new(Arc::new(busbar_kernel::store::now_ms)),
-            work: Arc::new(StoreWork::new(
-                store,
-                binder,
-                Arc::new(busbar_kernel::store::now_ms),
-            )),
+            // This generation's own custody, held to the bounds its sections wrote.
+            work: Arc::new(
+                StoreWork::new(store, binder, Arc::new(busbar_kernel::store::now_ms))
+                    .with_instance_bounds(work_bounds),
+            ),
             // `auth.tickets`, checked at load: a reload builds a new generation and so a new book.
             issuers: Issuers::with_caps(ticket_caps),
         }
@@ -805,6 +835,14 @@ fn configured_after_store(
         });
     }
     for (name, def) in &cfg.export_defs {
+        // An instance no installed plugin answers to that its `uninstalled` acceptance lets the configuration
+        // skip was left out of `cfg.export.plugins` where the configuration resolved (`resolve_export_in`): it
+        // is not opened and exports nothing.
+        if def.uninstalled.is_some()
+            && !cfg.export.plugins.iter().any(|opened| opened.name == *name)
+        {
+            continue;
+        }
         out.push(Configured {
             kind: KindCode::Export,
             identity: def.module.clone(),
@@ -2187,10 +2225,24 @@ impl Steps<'_> {
 }
 
 /// S6 attaches the Store and establishes its deployment identity without constructing serving dependencies.
+#[cfg(test)]
 fn deployment_read(startup: Arc<Mutex<Option<Startup>>>) -> Box<DeploymentRead> {
+    deployment_read_over(startup, |backend| backend)
+}
+
+/// The Store's deployment read admitting the Store over the backend `decorate` returns for the opened one.
+fn deployment_read_over(
+    startup: Arc<Mutex<Option<Startup>>>,
+    decorate: impl Fn(
+            busbar_contract::persistence::axis::OpenedBackend,
+        ) -> busbar_contract::persistence::axis::OpenedBackend
+        + Send
+        + Sync
+        + 'static,
+) -> Box<DeploymentRead> {
     Box::new(
         move |handle: &StoreHandle| -> BoxFut<'static, Result<[u8; 16], String>> {
-            let backend = handle.backend.clone();
+            let backend = decorate(handle.backend.clone());
             let startup = Arc::clone(&startup);
             Box::pin(async move {
                 let admitted = super::boot::admit_format(backend, true).await?;
@@ -2393,10 +2445,22 @@ impl TransportSources {
             .filter(|one| one.kind == KindCode::Transport)
             .cloned()
             .collect();
-        if self.images != images.transport_images() || self.configured != transports {
-            return Err(
-                "native physical transport images or settings changed; restart required".into(),
-            );
+        let changed =
+            || "native physical transport images or settings changed; restart required".to_owned();
+        if self.images != images.transport_images() || self.configured.len() != transports.len() {
+            return Err(changed());
+        }
+        for (boot, next) in self.configured.iter().zip(&transports) {
+            let same = boot.kind == next.kind
+                && boot.identity == next.identity
+                && boot.name == next.name
+                && boot.limits == next.limits
+                && (boot.config == next.config
+                    || transports::restart_only(&boot.config)?
+                        == transports::restart_only(&next.config)?);
+            if !same {
+                return Err(changed());
+            }
         }
         Ok(())
     }
@@ -2443,6 +2507,8 @@ pub(crate) struct ServingReady {
     normalization_source: Option<(std::path::PathBuf, busbar_contract::secure::SecureString)>,
     /// Each plane section's `pools:`, walked natively (#108, route-classes K2 amendment).
     section_pools: super::plane_seats::SectionPoolsByInstance,
+    /// Each plane section's `work:` bounds ([`work_bounds`]): the custody this generation builds holds them.
+    work_bounds: WorkBoundsByInstance,
     /// Each plane instance's audience its written route audiences bind, by instance name
     /// ([`with_route_audiences`]); the settled ones are folded in before any seat is composed.
     audiences: std::collections::BTreeMap<String, String>,
@@ -2464,6 +2530,19 @@ impl ServingReady {
             .filter(|(_, prepared)| prepared.kind() == KindCode::Export)
             .map(|(_, prepared)| prepared.name().to_owned())
     }
+
+    /// This build's join onto its generation's library view: the admitted planes its registrations
+    /// resolved against (block and dialect words) and each registration naming a `providers:` entry.
+    pub(crate) fn library_join(&self) -> busbar_kernel::config::library_view::LibraryJoin {
+        busbar_kernel::config::library_view::LibraryJoin {
+            planes: self.library.planes.clone(),
+            references: self
+                .declared
+                .values()
+                .flat_map(|declared| declared.references.iter().cloned())
+                .collect(),
+        }
+    }
 }
 
 impl BootstrapReady {
@@ -2483,6 +2562,34 @@ pub(crate) async fn prepare_bootstrap(
     cfg: &RootCfg,
     guard: Guard,
     stdio: Option<&std::collections::BTreeMap<&'static str, busbar_contract::yaml::Value>>,
+) -> Result<Option<(BootstrapReady, Startup)>, String> {
+    prepare_bootstrap_over(
+        runtime,
+        process,
+        file_images,
+        cfg,
+        guard,
+        stdio,
+        |backend| backend,
+    )
+    .await
+}
+
+/// [`prepare_bootstrap`] admitting the configured Store over the backend `decorate` returns for
+/// the opened one (a test observes or shapes the Store's persistence calls).
+pub(crate) async fn prepare_bootstrap_over(
+    runtime: tokio::runtime::Handle,
+    process: &busbar_plugin_loader::process::ProcessResources,
+    file_images: super::boot::images::FileImages,
+    cfg: &RootCfg,
+    guard: Guard,
+    stdio: Option<&std::collections::BTreeMap<&'static str, busbar_contract::yaml::Value>>,
+    decorate: impl Fn(
+            busbar_contract::persistence::axis::OpenedBackend,
+        ) -> busbar_contract::persistence::axis::OpenedBackend
+        + Send
+        + Sync
+        + 'static,
 ) -> Result<Option<(BootstrapReady, Startup)>, String> {
     let protected_images = Arc::new(file_images.protect(cfg)?);
     let protected_instances = Arc::new(super::boot::inputs::BootInstances::capture(cfg));
@@ -2549,7 +2656,7 @@ pub(crate) async fn prepare_bootstrap(
     core_modules.dedup();
     let core_refs: Vec<&str> = core_modules.iter().map(String::as_str).collect();
     let startup: Arc<Mutex<Option<Startup>>> = Arc::default();
-    let reader = deployment_read(Arc::clone(&startup));
+    let reader = deployment_read_over(Arc::clone(&startup), decorate);
     let storeless = match cfg.store {
         Some(_) => None,
         None => Some(storeless_startup(&startup).await?),
@@ -2930,6 +3037,9 @@ fn prepare_serving_owned(
         &cfg.instance_sections(),
         &declared_paths(&registry, &instances)?,
     )?;
+    let work_bounds = work_bounds(&cfg.instance_sections(), |instance| {
+        effective_images.grammar.section_key_of(instance)
+    })?;
     let registration_rows = declared
         .iter()
         .filter_map(|(name, split)| {
@@ -2993,6 +3103,7 @@ fn prepare_serving_owned(
         storeless: cfg.store.is_none(),
         normalization_source,
         section_pools,
+        work_bounds,
         audiences: with_route_audiences(Default::default(), &cfg.min3.route_audiences)?,
         route_auth: route_facts,
         _bootstrap_registry: Arc::clone(&sources.registry),
@@ -3122,6 +3233,7 @@ pub(super) async fn finish_with_store(
         storeless,
         normalization_source,
         section_pools,
+        work_bounds,
         audiences,
         route_auth,
     } = ready;
@@ -3162,6 +3274,7 @@ pub(super) async fn finish_with_store(
         push,
         core,
         work_binder,
+        work_bounds,
         auth_policy.ticket_caps,
     ));
     // One trust book for every seat of this generation: the serving kernel's own judge over its durable
@@ -3329,7 +3442,7 @@ pub(super) async fn finish_with_store(
                 let instance = instances
                     .get(index as usize)
                     .ok_or("opened export has no configured owner")?;
-                let disk = Arc::new(super::exports::ports::BoundDisk::new(
+                let disk = Arc::new(busbar_kernel::export::pump::BoundDisk::new(
                     instance_id,
                     Arc::clone(&built.binder),
                     super::linked::disk_lane(),

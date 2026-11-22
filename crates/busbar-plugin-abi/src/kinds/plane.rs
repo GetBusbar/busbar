@@ -557,6 +557,27 @@ crate::kind! {
             pub status: u32,
             pub expires_at_s: u64,
         }
+        /// "How is this pool doing now?" for the plane's admin views (beside TRUST_STATE). Tail = the pool
+        /// name (UTF-8, 1..=128 bytes), a pool of this instance's own block. Allowed in `request` and `piece`
+        /// answers only (BadRecords elsewhere); a DATA unit's answer may not state it. Answered by
+        /// POOL_HEALTH_ANS (P_POOL), in intent order.
+        pub struct PoolRec {
+            pub check: u32,
+            pub _r: u32,
+        }
+        /// Core-built, read from core's lane state at one clock reading. status 0 = answered, else a generic
+        /// REFUSED code (R_NOT_FOUND: no such pool; R_DENIED: not an operator's admin session; R_UNSUPPORTED:
+        /// core cannot read pool health here), every count 0 when refused. usable = 1 when any member can take
+        /// a call now, else 0; inflight = the calls now running on its members (sum); trip_count = its members'
+        /// breaker trips (sum). No tail: the plane never learns a member's own state.
+        pub struct PoolAns {
+            pub check: u32,
+            pub status: u32,
+            pub usable: u32,
+            pub _r: u32,
+            pub inflight: u64,
+            pub trip_count: u64,
+        }
         }
         tags {
             /// to client: RESPOND (head; followed by PAIR* headers), BODY* (byte stream) or MSG* (framed), END.
@@ -818,6 +839,9 @@ crate::kind! {
             RESOURCE_ECHO = 0x0171;
             RESOURCE_POOL = 0x0172;
             RESOURCE_MEMBER = 0x0173;
+            /// The pool-health intent (PoolRec + pool name) and its core-built answer (PoolAns, P_POOL).
+            POOL_HEALTH = 0x0174;
+            POOL_HEALTH_ANS = 0x0175;
             /// 1.6 growth (E01), describe: the one root config key this plane owns (TEXT,
             /// `[a-z][a-z0-9_]{0,31}`; at most one). Core hands the whole block under that key to the plane,
             /// opaque, and reads none of it beyond its own reserved keys.
@@ -1282,6 +1306,8 @@ crate::kind! {
             ISSUE_ONCE: u32 = 1;
             MAX_ISSUED_RECORD: u64 = 65_536;
             P_ISSUED: u32 = 0x400_0000;
+        /// The FROM_CORE flag carrying POOL_HEALTH_ANS*, in intent order.
+            P_POOL: u32 = 0x800_0000;
         /// 1.6 growth, KeyDeclRec.flags: FK_TEXT = the value is FACT_TEXT (else FACT); FK_LABEL = core may
         /// copy the fact, opaque, into audit, usage and export attributes under its declared name.
             FK_TEXT: u32 = 1;
