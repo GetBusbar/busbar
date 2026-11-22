@@ -56,8 +56,8 @@ use busbar_plugin_abi::records::Reply;
 use busbar_ports::codec::plane::encode_refusal;
 
 use super::port_session::{
-    hand_out, screen_out, Answer, Calls, Effects, OutputWindow, SessionError, Task, ToClient,
-    Violation,
+    hand_out, policy_end, screen_out, Answer, Calls, Effects, OutputWindow, SessionError, Task,
+    ToClient, Violation,
 };
 use super::port_upstream::{SendFailed, UpChunks};
 
@@ -402,10 +402,16 @@ impl<R: UpChunks> Relay<'_, R> {
         self.effects.observed_usage(task.usage());
         // OUTPUT-GATE (pm/OUTPUT-GATE-DESIGN.md sections 3, 4): on a unit whose selection holds an output gate a
         // message for the caller goes out only once its gates allowed what the plane stated of it. Refused
-        // (or stated not at all): it never reaches the caller and the session ends with the refusal.
+        // (or stated not at all): it never reaches the caller and the session ends with the refusal, policy
+        // blocked (OUTPUT-GATE-SESSIONS): its plane is told why and only its allowed last message is written.
         self.window.take(&mut answer);
         if let Err(refused) = screen_out(self.effects, &mut self.window, &answer.client).await {
             answer.client.clear();
+            let mut last = policy_end(task, &mut self.window, self.effects).await;
+            if !self.gone && !last.is_empty() {
+                hand_out(self.effects, &mut last).await;
+            }
+            self.gone = true;
             return Err(refused);
         }
         if !self.gone
