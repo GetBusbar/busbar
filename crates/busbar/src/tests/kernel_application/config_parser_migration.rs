@@ -43,7 +43,7 @@ fn malformed_or_retired_inputs_are_refused_without_mutating_the_authored_documen
         let path = dir.join("config.yaml");
         std::fs::write(&path, source).unwrap();
         std::fs::write(dir.join("providers.yaml"), "{}\n").unwrap();
-        let facts = busbar_migrate::Facts::of_process(Vec::new(), Vec::new());
+        let facts = busbar_migrate::Facts::of_process(Vec::new(), Vec::new(), "BUSBAR_PROVIDERS");
         let check = |text: &str, _: Option<&str>| {
             busbar_kernel::config::deploy_from_yaml_str(text, &grammar)
                 .map(drop)
