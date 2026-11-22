@@ -241,7 +241,7 @@ pub struct Drive<'a, M: Members = NoWalk, S: UpSend = NoWalk> {
     /// The member walk and the far end; both or neither. A FORWARD with neither is `NotDriven`.
     pub members: Option<&'a mut M>,
     pub send: Option<&'a mut S>,
-    /// The dialect the plane's `upstream` is asked in.
+    /// The wire format the plane's `upstream` is asked in.
     pub dialect: &'a str,
     pub refusals: &'a dyn RefusalMap,
     pub effects: &'a dyn Effects,
