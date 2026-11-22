@@ -3194,8 +3194,6 @@ impl Inbound {
                         .as_ref()
                         .is_some_and(|head| derived.candidate(app, head).is_some());
                     crate::auth::scoped_unauthorized_with_completion_taps(
-                        app,
-                        path,
                         door.as_ref(),
                         admission,
                         client_token_present,
