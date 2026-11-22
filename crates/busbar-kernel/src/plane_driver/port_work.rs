@@ -70,7 +70,12 @@ pub struct StoreWork {
     store: Arc<CoreStore>,
     binder: Arc<Binder>,
     book: Arc<WorkBook>,
+    /// The bounds of an instance whose section writes no `work:` block.
     bounds: WorkBounds,
+    /// Each instance's own `work:` bounds, read from its section when its generation was admitted
+    /// ([`WorkBounds::of_section`]). The custody belongs to that one generation, so a reload that is dropped,
+    /// rejected or refused at commit never changes the bounds the live generation applies.
+    instance_bounds: foldhash::HashMap<Arc<str>, WorkBounds>,
     wall_ms: WallMs,
     /// The recovery scheduler is running (`supports_work_recovery`'s gate): without it no paid work is opened.
     ready: AtomicBool,
@@ -96,6 +101,7 @@ impl StoreWork {
             binder,
             book: Arc::new(WorkBook::default()),
             bounds: WorkBounds::DEFAULT,
+            instance_bounds: foldhash::HashMap::default(),
             wall_ms,
             ready: AtomicBool::new(false),
             scans: tokio::sync::Mutex::default(),
@@ -103,11 +109,31 @@ impl StoreWork {
         }
     }
 
-    /// The instance's bounds (`work.max_live`, `work.retain_s`).
+    /// The bounds of every instance whose section writes no `work:` block (`work.max_live`, `work.retain_s`).
     #[must_use]
     pub fn with_bounds(mut self, bounds: WorkBounds) -> Self {
         self.bounds = bounds;
         self
+    }
+
+    /// Each instance's own bounds, as its section wrote them: an instance named here is held to these, any other
+    /// to [`Self::with_bounds`].
+    #[must_use]
+    pub fn with_instance_bounds(
+        mut self,
+        bounds: impl IntoIterator<Item = (Arc<str>, WorkBounds)>,
+    ) -> Self {
+        self.instance_bounds = bounds.into_iter().collect();
+        self
+    }
+
+    /// The bounds `instance` is held to.
+    #[must_use]
+    pub fn bounds_of(&self, instance: &str) -> WorkBounds {
+        self.instance_bounds
+            .get(instance)
+            .copied()
+            .unwrap_or(self.bounds)
     }
 
     /// Composition-root scheduler lifetime: true while the recovery scheduler runs.
@@ -154,7 +180,8 @@ impl StoreWork {
         if work.owner != *owner {
             return Err(R_DENIED);
         }
-        if work.live || work.settled_ms.saturating_add(self.bounds.retain_ms) > (self.wall_ms)() {
+        let retain_ms = self.bounds_of(&work.instance).retain_ms;
+        if work.live || work.settled_ms.saturating_add(retain_ms) > (self.wall_ms)() {
             Ok(())
         } else {
             Err(R_NOT_FOUND)
@@ -191,7 +218,8 @@ impl DurableWork for StoreWork {
             let now_ms = (self.wall_ms)();
             let recovery = binder(subject, now_ms / 1000).map_err(|_| R_UNSUPPORTED)?;
             let (rows, instance) = self.rows(plane).await?;
-            for gone in self.book.sweep(&instance, now_ms, self.bounds.retain_ms) {
+            let bounds = self.bounds_of(&instance);
+            for gone in self.book.sweep(&instance, now_ms, bounds.retain_ms) {
                 // A swept row that is not deleted now is swept again by the next open.
                 let _ = rows.delete(WORK_SCHEMA.as_str(), &gone).await;
             }
@@ -214,7 +242,7 @@ impl DurableWork for StoreWork {
             let row = work.row().ok_or(R_INVALID)?;
             let handle = self
                 .book
-                .reserve(work, self.bounds.max_live)
+                .reserve(work, bounds.max_live)
                 .ok_or(R_RATE_LIMITED)?;
             let put = rows
                 .put(
