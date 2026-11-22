@@ -150,6 +150,10 @@ pub(crate) fn digest_operator_tokens(text: &str, facts: &Facts) -> Result<String
 /// boot, which opens the secret instances first, refuses a reference that does not resolve.
 const VALIDATE_DIGEST: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 
+/// The operator row's `settings` key and the digest a judgement made without the secret instances
+/// reads it with ([`VALIDATE_DIGEST`]): what the converting boot judges its in-memory document with.
+pub const JUDGED_DIGEST: (&str, &str) = (DIGEST_KEY, VALIDATE_DIGEST);
+
 /// [`digest_operator_tokens`] for a plan `--validate` judges in memory (nothing is written, no
 /// secret instance is open): each operator `token:` becomes `settings: {sha256: <VALIDATE_DIGEST>}`
 /// without resolving the reference.
