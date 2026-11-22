@@ -2259,6 +2259,9 @@ where
     let mut task = Task::new();
     // Nothing is made for reading until bytes arrive: see `ReadRoom`.
     let mut room = ReadRoom::new(conn.storage().clone(), wiring.read_holders.take());
+    // In the housekeeping tick's list from accept: a connection that never sends a byte reaches
+    // the idle point like one gone quiet after a request, so what `begin` made goes too.
+    room.register();
     let mut eof = false;
     let mut feeds_open = true;
     let mut registrations_open = true;
@@ -2665,17 +2668,18 @@ impl ReadHolders {
 /// path. Releasing the block, the end of the connection and dropping the task wipe what is left.
 ///
 /// THE IDLE POINT (owner's ruling: keep while active, release when idle): the connection is in the
-/// tick's list from the first bytes read after it was last released (not only while it holds a
-/// block: what an answer leaves, the session's output buffer and arrays, is let go at the same
-/// point), so a connection that never filled [`FIRST_READ`] is walked and released too. The walk
-/// takes the entry out of its list when it asks, and the next bytes put it back: one list entry per
-/// idle spell, none per request (the entry itself, made by the first bytes, is kept).
+/// tick's list from accept, and again from the first bytes read after it was last released (not
+/// only while it holds a block: what an answer leaves, the session's output buffer and arrays, is
+/// let go at the same point, and what the transport made at `begin` with the idle notice), so a
+/// connection that never filled [`FIRST_READ`], or never sent a byte, is walked and released too.
+/// The walk takes the entry out of its list when it asks, and the next bytes put it back: one list
+/// entry per idle spell, none per request (the entry itself, made at accept, is kept).
 struct ReadRoom {
     first: [MaybeUninit<u8>; FIRST_READ],
     first_used: usize,
     block: Option<ReadBlock>,
-    /// Where the connection is registered for the tick, and its entry (made by the first bytes read
-    /// after a release, let go by the release).
+    /// Where the connection is registered for the tick, and its entry (in the list from accept and
+    /// from the first bytes read after a release, out of it by the release).
     holders: Option<Arc<ReadHolders>>,
     keep: Option<Arc<ReadKeep>>,
     /// The entry is in the tick's list now.
