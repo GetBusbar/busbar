@@ -1829,7 +1829,10 @@ pub fn refusal_holds(
                 )),
                 Some(at) => {
                     let kind = json::pointer(&body, &at.kind).and_then(|v| v.as_str());
-                    if kind != Some(refusal.kind.as_str()) {
+                    // The table's `-` kind: the caller dialect's error document states no kind
+                    // (nanojev's `{"error": ...}`), so the refusal must carry none.
+                    let stated = (refusal.kind != "-").then_some(refusal.kind.as_str());
+                    if kind != stated {
                         faults.push(Fault::product(
                             4,
                             format!(
@@ -2391,7 +2394,8 @@ impl<'t> Matrix<'t> {
         let n = self.keys.fetch_add(1, Ordering::Relaxed);
         let name = format!("xdialect-{}-{n}", self.plane);
         if sigv4 {
-            let (key, akid, secret) = super::mint_aws(&self.node, &name, (self.grant_field(), json!(["*"])))?;
+            let (key, akid, secret) =
+                super::mint_aws(&self.node, &name, (self.grant_field(), json!(["*"])))?;
             Ok((key, Some((akid, secret))))
         } else {
             // Key access is deny by default: the key holds every item of the plane under test.
