@@ -70,12 +70,12 @@ fn a_seat_walks_one_member_per_network_upstream_in_name_order_under_its_lane() {
         [
             ProbeTarget {
                 destination: DestinationId::new(0),
-                pool: "tools".into(),
+                member_set: "tools".into(),
                 qualified_member: "tools\u{1f}alpha".into()
             },
             ProbeTarget {
                 destination: DestinationId::new(1),
-                pool: "tools".into(),
+                member_set: "tools".into(),
                 qualified_member: "tools\u{1f}beta".into()
             },
         ]
@@ -148,7 +148,7 @@ fn a_forward_on_a_seat_composed_from_its_upstreams_reaches_the_upstream() {
         clock: TestClock::at(rt.handle().clone(), 1_000).host,
         journal: Arc::new(TestJournal::new()),
         telemetry: Arc::new(TestTelemetry::new()),
-        pools: pool.pools.clone(),
+        member_sets: pool.pools.clone(),
         routes: pool.routes.clone(),
         stream_ceiling_secs: STREAM_CEILING_SECS,
         stated_ceiling_secs: 0,
@@ -233,7 +233,7 @@ fn a_bound_walk_reaches_only_its_member_and_no_plane_want_widens_it() {
         clock: TestClock::at(rt.handle().clone(), 1_000).host,
         journal: Arc::new(TestJournal::new()),
         telemetry: Arc::new(TestTelemetry::new()),
-        pools: pool.pools.clone(),
+        member_sets: pool.pools.clone(),
         routes: pool.routes.clone(),
         stream_ceiling_secs: STREAM_CEILING_SECS,
         stated_ceiling_secs: 0,

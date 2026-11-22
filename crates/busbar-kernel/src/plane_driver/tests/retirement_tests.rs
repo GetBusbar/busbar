@@ -449,7 +449,7 @@ impl Capacity for QueueCapacity {
 #[tokio::test]
 async fn queued_selection_parking_waiting_and_recheck_leave_state_unlocked() {
     let (mut rig, probe) = all_watching(Script::Answer(200, None, vec![b"body"]));
-    rig.egress.pools.get_mut(POOL).unwrap().on_exhausted = OnExhausted::Queue { max_ms: 100 };
+    rig.egress.member_sets.get_mut(POOL).unwrap().on_exhausted = OnExhausted::Queue { max_ms: 100 };
     rig.egress.capacity = Arc::new(QueueCapacity(probe.clone()));
     let far = Box::pin(rig.egress.unit(route()));
     probe.state.store(

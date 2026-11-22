@@ -497,7 +497,7 @@ async fn catalog_seat_uses_sealed_routes_policies_targets_and_shared_capacity() 
         .is_some());
     let probes = probe_targets(&pool);
     for (pair, association) in &catalog.sealed.associations {
-        assert!(probes.iter().any(|probe| probe.pool == pair.0
+        assert!(probes.iter().any(|probe| probe.member_set == pair.0
             && probe.qualified_member == pair.1
             && probe.destination == association.destination));
         let target = (catalog.sealed.targets)(&pair.0, &pair.1).unwrap();
@@ -944,7 +944,7 @@ async fn a_direct_routes_fault_is_recorded_on_the_lanes_default_cell() {
         "the lane's default cell starts ready"
     );
     let far = egress.unit(UnitRoute {
-        pool: busbar_contract::kept::Text::from(Arc::<str>::from(direct.as_str())),
+        member_set: busbar_contract::kept::Text::from(Arc::<str>::from(direct.as_str())),
         ..UnitRoute::default()
     });
     let Pick::Member { name, .. } = far.member(&token, 1).await else {
@@ -2347,7 +2347,7 @@ mod breaker_across_applies {
         let retained = RetainedBreaker::new();
         let one = generation(&first, Some(&before), &retained);
         let far = one.unit(UnitRoute {
-            pool: busbar_contract::kept::Text::from(Arc::<str>::from(direct.as_str())),
+            member_set: busbar_contract::kept::Text::from(Arc::<str>::from(direct.as_str())),
             ..UnitRoute::default()
         });
         let Pick::Member { name, .. } = far.member(&token, 1).await else {

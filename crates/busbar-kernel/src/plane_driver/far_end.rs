@@ -301,7 +301,7 @@ pub struct Egress {
 
     /// The member sets, keyed by their names as shared text (made once, when the generation is built):
     /// a unit's route, its walk and its attempts share the key and copy no member set name.
-    pub pools: foldhash::HashMap<Text, Pool>,
+    pub member_sets: foldhash::HashMap<Text, Pool>,
 
     pub routes: foldhash::HashMap<DestinationId, MemberRoute>,
 
@@ -335,7 +335,7 @@ pub struct UnitRoute {
     /// record it writes names this unit.
     pub unit: busbar_contract::UnitKey,
     /// The member set the unit routes over: the member sets' own shared name for it ([`Egress::member_set_name`]).
-    pub pool: Text,
+    pub member_set: Text,
     /// The sticky-routing key, if any.
     pub affinity: Option<u64>,
     /// The caller asked for a streamed answer.
@@ -464,7 +464,7 @@ impl Default for UnitRoute {
             connection_required: false,
             authorization: None,
             unit: busbar_contract::UnitKey::new(0),
-            pool: Text::EMPTY,
+            member_set: Text::EMPTY,
             affinity: None,
             wants_stream: false,
             leg: 0,
@@ -479,7 +479,7 @@ impl Default for UnitRoute {
 impl Egress {
     #[must_use]
     pub fn budget_secs(&self, member_set: &str) -> u64 {
-        budget_secs(&self.pools, member_set)
+        budget_secs(&self.member_sets, member_set)
     }
 
     /// `member_set` by the shared name this generation holds it under: the member sets' own key, so a unit
@@ -488,7 +488,7 @@ impl Egress {
     /// reads the name (no member set, member, candidate or scope is found under it).
     #[must_use]
     pub fn member_set_name(&self, member_set: &str) -> Text {
-        self.pools
+        self.member_sets
             .get_key_value(member_set)
             .map_or(Text::EMPTY, |(name, _)| name.clone())
     }
@@ -499,7 +499,7 @@ impl Egress {
             capacity: self.capacity.as_ref(),
             clock: &self.clock,
             telemetry: self.telemetry.as_ref(),
-            pools: &self.pools,
+            pools: &self.member_sets,
         }
     }
 
@@ -522,7 +522,11 @@ impl Egress {
     #[must_use]
     pub fn unit(&self, route: UnitRoute) -> EgressFarEnd<'_> {
         let breaker = (self.breaker)();
-        let walk = Walk::start(&self.ports(breaker.as_ref()), &route.pool, self.clock.now());
+        let walk = Walk::start(
+            &self.ports(breaker.as_ref()),
+            &route.member_set,
+            self.clock.now(),
+        );
         EgressFarEnd {
             egress: self,
             breaker,
@@ -567,7 +571,7 @@ impl Egress {
             return None;
         }
         let member = self
-            .pools
+            .member_sets
             .values()
             .flat_map(|p| &p.members)
             .find(|m| m.destination == destination)?
@@ -601,7 +605,7 @@ impl Egress {
             Some(AuthBinding::Caller(_)) => return None,
             _ => {}
         }
-        let (name, found) = self.pools.get_key_value(member_set)?;
+        let (name, found) = self.member_sets.get_key_value(member_set)?;
         let member = found
             .members
             .iter()
@@ -627,7 +631,7 @@ impl Egress {
             egress: self,
             breaker,
             route: UnitRoute {
-                pool: member_set,
+                member_set,
                 ..UnitRoute::default()
             },
             state: Mutex::new(State {
@@ -1702,7 +1706,7 @@ impl EgressFarEnd<'_> {
         };
         if let Some(member) = probe {
             return self.claim_member(
-                self.route.pool.clone(),
+                self.route.member_set.clone(),
                 member,
                 None,
                 None,
@@ -2172,7 +2176,7 @@ impl EgressFarEnd<'_> {
             // for a Need (`dest:<host>:<instance>`; the walk's member set is the plane instance's).
             crate::audit_ring::AUDIT.record_by(
                 INSECURE_TRANSPORT_REFUSED,
-                &crate::cold::far_end::insecure_dial_resource(destination, &self.route.pool),
+                &crate::cold::far_end::insecure_dial_resource(destination, &self.route.member_set),
                 crate::audit_ring::OUTCOME_REJECTED,
                 "system",
             );
@@ -3241,7 +3245,7 @@ impl Drop for EgressFarEnd<'_> {
 
 impl FarEnd for EgressFarEnd<'_> {
     fn member_wait(&self, token: &Pass<Route>, member: &str) -> Option<u32> {
-        let member_set = self.egress.pools.get(&self.route.pool)?;
+        let member_set = self.egress.member_sets.get(&self.route.member_set)?;
         let at = member_set
             .members
             .iter()
@@ -3439,7 +3443,7 @@ impl FarEnd for EgressFarEnd<'_> {
         _token: &Pass<Route>,
         each: &mut dyn FnMut(CandidateFacts, &Text),
     ) -> bool {
-        let Some(member_set) = self.egress.pools.get(&self.route.pool) else {
+        let Some(member_set) = self.egress.member_sets.get(&self.route.member_set) else {
             return false;
         };
         let needs = self.held_needs();
@@ -3487,7 +3491,7 @@ impl FarEnd for EgressFarEnd<'_> {
     }
 
     fn scope(&self, _token: &Pass<Route>) -> Option<super::RoutedScope> {
-        let member_set = self.egress.pools.get(&self.route.pool)?;
+        let member_set = self.egress.member_sets.get(&self.route.member_set)?;
         Some(super::RoutedScope {
             pool: member_set.name.clone(),
             container: Text::EMPTY,
@@ -3499,7 +3503,7 @@ impl FarEnd for EgressFarEnd<'_> {
         let Some((name, primary)) = w.walk.walking() else {
             return Some(0);
         };
-        let member_set = self.egress.pools.get(name)?;
+        let member_set = self.egress.member_sets.get(name)?;
         let members = self
             .narrowed(
                 &member_set.name,
