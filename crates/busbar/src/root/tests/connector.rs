@@ -350,7 +350,7 @@ fn without_a_pool_each_request_dials() {
     let unpooled = deployment(&[], "limits:\n  pool_max_idle_per_host: 0\n");
     let settings = crate::root::policy::client_settings(&unpooled.limits);
     assert_eq!(settings.pool_max_idle_per_host, 0);
-    let posture = pool_posture(&settings);
+    let posture = idle_posture(&settings);
     assert_eq!(
         posture,
         PoolPosture {
@@ -370,7 +370,7 @@ fn without_a_pool_each_request_dials() {
 
     let pooled = deployment(&[], "limits:\n  pool_max_idle_per_host: 3\n");
     assert_eq!(
-        pool_posture(&crate::root::policy::client_settings(&pooled.limits)).max_idle_per_host,
+        idle_posture(&crate::root::policy::client_settings(&pooled.limits)).max_idle_per_host,
         3,
         "a stated pool is carried as stated"
     );

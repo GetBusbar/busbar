@@ -112,7 +112,7 @@ pub(crate) fn guard_for(d: &Destinations) -> Result<Arc<process::GuardJudge>, St
 }
 
 #[must_use]
-pub(crate) fn pool_posture(settings: &TransportSettings) -> PoolPosture {
+pub(crate) fn idle_posture(settings: &TransportSettings) -> PoolPosture {
     PoolPosture {
         max_idle_per_host: settings.pool_max_idle_per_host,
         idle_timeout: std::time::Duration::from_secs(settings.pool_idle_timeout_secs),
@@ -125,7 +125,7 @@ pub(crate) fn spawn_secret_resolver() -> busbar_core_connector::spawn_env::Spawn
 }
 
 /// THE PROCESS'S ONE CONNECTOR, built once at boot: its reactor, the destination guard, the
-/// engine's own listen addresses (never dialled), the pool posture and the spawn-secret resolver.
+/// engine's own listen addresses (never dialled), the idle-connection posture and the spawn-secret resolver.
 /// It frames no transport of its own: an outbound carrier is the admitted MIN-3 transport image the
 /// build's carrier table assigns (`min3_boot`, `Connector::carry_natively`).
 pub fn boot(
@@ -142,7 +142,7 @@ pub fn boot(
         dest,
         &process::own_ports(listens),
         Arc::new(|_, _| {}),
-        pool_posture(settings),
+        idle_posture(settings),
         spawn_secret_resolver(),
     );
     let connector = built.unwrap_or_else(|refusal| {
@@ -156,11 +156,11 @@ pub fn boot(
     })
 }
 
-/// The effective configuration's own listen addresses and pool posture, set once the boot's
+/// The effective configuration's own listen addresses and idle-connection posture, set once the boot's
 /// configuration is recovered.
 pub(crate) fn finalize_boot(settings: &TransportSettings, listens: &[&str]) -> Result<(), String> {
     let connector = installed().ok_or("the bootstrap connector is not installed")?;
-    connector.finalize_boot_metadata(&process::own_ports(listens), pool_posture(settings));
+    connector.finalize_boot_metadata(&process::own_ports(listens), idle_posture(settings));
     Ok(())
 }
 

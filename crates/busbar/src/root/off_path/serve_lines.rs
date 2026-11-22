@@ -50,7 +50,7 @@ pub(crate) fn session_audience(audience: Option<&str>, presented: bool) -> Optio
 
 /// The session's one admission: judged by the deployment's data chain exactly as a plane's
 /// principal route judges a request (`busbar_kernel::auth::admit::admit_session`, BA-F-9). The
-/// audience and DPoP checks below only refuse, each with its own explanation; they admit nobody.
+/// audience and proof-of-possession checks below only refuse, each with its own explanation; they admit nobody.
 /// `request`: the session's admission lease, which the credential's head is charged to.
 pub(crate) async fn session(
     app: Arc<busbar_kernel::state::App>,
