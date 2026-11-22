@@ -774,8 +774,7 @@ impl PoolTable {
         } else {
             None
         };
-        let attached =
-            Attached::build(calls, set.map_or(&[][..], |p| p.gates.as_slice()), output)?;
+        let attached = Attached::build(calls, set.map_or(&[][..], |p| p.gates.as_slice()), output)?;
         let counters = set.map(|_| {
             let deciding = outer
                 .into_iter()
