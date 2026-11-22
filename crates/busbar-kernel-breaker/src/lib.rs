@@ -156,6 +156,10 @@ struct Destination {
     /// Served successes counted for this destination where no cell records them: a pool with no
     /// breaker policy ([`BreakerUnit::count_ok`]). Lifetime, never reset; the cells keep their own.
     ok: AtomicU64,
+    /// Answers the client caused (a 4xx the upstream blamed on the request), counted for
+    /// `/stats` and never fed to a cell: a client fault is no upstream error and trips nothing
+    /// ([`BreakerUnit::count_client_fault`]). Lifetime, never reset.
+    client_fault: AtomicU64,
     default: Option<Arc<BreakerCell>>,
     pools: foldhash::HashMap<Box<str>, Arc<BreakerCell>>,
     /// What the reading of the destination's last stated hard-down said, in the plane's own
@@ -293,17 +297,47 @@ impl BreakerUnit {
     /// Count one served success of `destination` on a pool no breaker policy covers: the
     /// destination's own count, with no cell created (an unconfigured pool trips nothing).
     pub fn count_ok(&self, destination: DestinationId) {
+        self.on_destination(destination, |d| d.ok.fetch_add(1, Ordering::Relaxed));
+    }
+
+    /// Count one client fault answered by `destination`: the count alone, in no cell, so it
+    /// neither trips nor extends a streak.
+    pub fn count_client_fault(&self, destination: DestinationId) {
+        self.on_destination(destination, |d| {
+            d.client_fault.fetch_add(1, Ordering::Relaxed)
+        });
+    }
+
+    /// Put back `destination`'s client-fault count a snapshot carried (an apply or a restart).
+    pub fn restore_client_faults(&self, destination: DestinationId, count: u64) {
+        self.on_destination(destination, |d| {
+            d.client_fault.store(count, Ordering::Relaxed)
+        });
+    }
+
+    /// `destination`'s client faults over its lifetime ([`Self::count_client_fault`]); 0 for a
+    /// destination the unit never recorded.
+    pub fn client_faults(&self, destination: DestinationId) -> u64 {
+        self.read()
+            .get(&destination)
+            .map_or(0, |d| d.client_fault.load(Ordering::Relaxed))
+    }
+
+    /// Run `f` on `destination`'s entry, registering the entry if the unit has none yet.
+    fn on_destination<R>(
+        &self,
+        destination: DestinationId,
+        f: impl FnOnce(&Destination) -> R,
+    ) -> R {
         if let Some(d) = self.read().get(&destination) {
-            d.ok.fetch_add(1, Ordering::Relaxed);
-            return;
+            return f(d);
         }
-        self.destinations
+        f(self
+            .destinations
             .write()
             .unwrap_or_else(|e| e.into_inner())
             .entry(destination)
-            .or_default()
-            .ok
-            .fetch_add(1, Ordering::Relaxed);
+            .or_default())
     }
 
     /// `(ok, err)` over `destination`'s lifetime, every pool together: served successes counted on

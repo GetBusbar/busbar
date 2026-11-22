@@ -289,22 +289,19 @@ impl LaneRuntime for HealthState {
     fn record_probe_success_all_cells(&self, lane: usize, now: u64) {
         let ls = self.get_lane(lane);
 
+        // A health probe's success is no served answer: it closes the cells and counts nothing,
+        // as the served path's breaker does (`BreakerUnit::probed`).
         if ls.dead.load(Ordering::Relaxed) {
-            ls.ok.add();
             return;
         }
 
         self.close_all_cells(lane, |c| {
             let _ = c.record_success(now);
         });
-
-        ls.ok.add();
     }
 
     fn record_client_fault(&self, lane: usize) {
-        let ls = self.get_lane(lane);
-
-        ls.client_fault.fetch_add(1, Ordering::Relaxed);
+        self.unit.count_client_fault(lane_destination(lane));
     }
 
     fn record_transient_in(
@@ -398,8 +395,6 @@ impl LaneRuntime for HealthState {
         let ls = self.get_lane(lane);
         record(&ls.cell, resolve_cfg(""));
 
-        ls.err.fetch_add(1, Ordering::Relaxed);
-
         let cells = read_recover(&self.pool_cells);
         for (pool_name, cell) in cells.get(&lane).into_iter().flatten() {
             record(cell, resolve_cfg(pool_name));
@@ -439,6 +434,8 @@ impl LaneRuntime for HealthState {
 
     fn snapshot(&self, lane: usize, t: u64) -> LaneSnapshot {
         let ls = self.get_lane(lane);
+        let destination = lane_destination(lane);
+        let (ok, err) = self.unit.lifetime(destination).unwrap_or_default();
 
         let breaker_verdict = self.lane_breaker_verdict(lane, t);
         LaneSnapshot {
@@ -458,9 +455,9 @@ impl LaneRuntime for HealthState {
 
             availability: self.classify_lane_from_verdict(lane, breaker_verdict),
             breaker_state: self.lane_breaker_state_from_verdict(lane, breaker_verdict, t),
-            ok: ls.ok.sum(),
-            err: ls.err.load(Ordering::Relaxed),
-            client_fault: ls.client_fault.load(Ordering::Relaxed),
+            ok,
+            err,
+            client_fault: self.unit.client_faults(destination),
 
             usable: self.lane_usable_any_cell(lane, t),
             dead: ls.dead.load(Ordering::Relaxed),
@@ -481,6 +478,8 @@ impl LaneRuntime for HealthState {
             .enumerate()
             .map(|(idx, ls)| {
                 let cell = ls.cell.snapshot();
+                let destination = lane_destination(idx);
+                let (ok, err) = self.unit.lifetime(destination).unwrap_or_default();
                 LaneHealthSnapshot {
                     member: ls.member.clone(),
                     route: ls.route.clone(),
@@ -490,9 +489,9 @@ impl LaneRuntime for HealthState {
                     streak: cell.streak,
                     dead: ls.dead.load(Ordering::Relaxed),
                     dead_reason: lock_recover(&ls.dead_reason).clone(),
-                    ok: ls.ok.sum(),
-                    err: ls.err.load(Ordering::Relaxed),
-                    client_fault: ls.client_fault.load(Ordering::Relaxed),
+                    ok,
+                    err,
+                    client_fault: self.unit.client_faults(destination),
                     latency_ewma_bits: ls.latency_ewma_bits.load(Ordering::Relaxed),
                     trips: ls.trips.load(Ordering::Relaxed),
                     last_trip_at: ls.last_trip_at.load(Ordering::Relaxed),
