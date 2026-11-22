@@ -4,8 +4,7 @@
 use super::*;
 
 use crate::appbuild::{
-    inert_durable_keys_banner, open_relay_banner,
-    stateful_plane_ephemeral_store_warn,
+    inert_durable_keys_banner, open_relay_banner, stateful_plane_ephemeral_store_warn,
 };
 use crate::preflight::is_real_auth_plugin_ref;
 use crate::router::{
