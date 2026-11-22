@@ -81,6 +81,66 @@ impl Early {
     }
 }
 
+/// Where the records of the stage's own calls (its rewrites', its gates' and its policy's) go as
+/// each call's frame is done: straight into the place [`Stage::report`] gives a record, so no list
+/// of the stage's own is gathered and moved there at the end, and none is made for a request
+/// nobody keeps records for. An open unit's journal is the one destination that is handed them in
+/// one batch, when the stage ends ([`Ran::close`]).
+struct Ran<'i> {
+    invocation: &'i Invocation,
+    /// The request opens no unit: every record goes to its custody ([`Invocation::records`]).
+    no_unit: bool,
+    /// The stage's records that wait for its unit ([`Early`]), shared with the stage.
+    early: Option<Arc<Early>>,
+    /// The open unit's journal's one batch: written only when the journal is where the records go.
+    batch: Vec<busbar_kernel_audit::record::HookApplied>,
+}
+
+impl Extend<busbar_kernel_audit::record::HookApplied> for Ran<'_> {
+    fn extend<T: IntoIterator<Item = busbar_kernel_audit::record::HookApplied>>(
+        &mut self,
+        records: T,
+    ) {
+        let held = self.invocation.records.as_deref();
+        if self.no_unit {
+            if let Some(held) = held {
+                held.lock().extend(records);
+            }
+            return;
+        }
+        if let Some(early) = &self.early {
+            match &mut *early.lock() {
+                Waiting::Unit(waiting) => {
+                    waiting.extend(records);
+                    return;
+                }
+                Waiting::Refused => {
+                    if let Some(held) = held {
+                        held.lock().extend(records);
+                    }
+                    return;
+                }
+                Waiting::Open => {}
+            }
+        }
+        if self.invocation.journal.is_some() {
+            self.batch.extend(records);
+        }
+    }
+}
+
+impl Ran<'_> {
+    /// The stage has ended: the journal is handed its batch, if it has one.
+    fn close(self) {
+        if let (Some(journal), false) = (&self.invocation.journal, self.batch.is_empty()) {
+            journal.hooks_ran(&HooksRan {
+                unit: self.invocation.unit,
+                hooks: &self.batch,
+            });
+        }
+    }
+}
+
 impl Stage {
     /// The stage as one hook call is shown it; `stage` is a tap's facts, absent on a request call.
     /// `grant`: a tap's authority, taken when it was fired.
@@ -175,23 +235,6 @@ impl Stage {
                 hooks,
             });
         }
-    }
-    /// The stage's own records, where [`Stage::report`] puts them, but moved: a stage whose unit is
-    /// not open yet hands its list over whole (no record is copied into the waiting list); every
-    /// other destination reads them in place. The state only leaves [`Waiting::Unit`], so a stage
-    /// found past it here is reported as any other.
-    fn report_ran(&self, mut ran: Vec<busbar_kernel_audit::record::HookApplied>) {
-        if let (false, Some(early)) = (self.no_unit, &self.early) {
-            if let Waiting::Unit(records) = &mut *early.lock() {
-                if records.is_empty() {
-                    *records = ran;
-                } else {
-                    records.append(&mut ran);
-                }
-                return;
-            }
-        }
-        self.report(&ran);
     }
     /// The request's unit is open: the records its hooks made before that are handed to the
     /// journal, in the order they were made, and every later one goes straight to it. The
@@ -383,7 +426,8 @@ pub(crate) async fn enforce<K: Calls + ?Sized, M: Members, S: UpSend>(
         .find_map(|answer| answer.forward.as_ref())
         .map(|forward| Wants::from_facts(&forward.wants));
     let mut scope = super::super::RoutedScope::default();
-    let mut candidates = Vec::new();
+    // Written straight into the holder the stage shares (no list is gathered and moved there).
+    let mut candidates = Candidates::default();
     if let Some(wants) = &wants {
         let members = drive
             .members
@@ -394,7 +438,7 @@ pub(crate) async fn enforce<K: Calls + ?Sized, M: Members, S: UpSend>(
             .ok_or(SessionError::HookPrerequisite)?;
         // Each candidate comes with its pricing lane, shared: none is looked up again.
         let found = members.hook_candidates(wants, &mut |facts, lane| {
-            candidates.push(CandidateView {
+            candidates.add(CandidateView {
                 facts,
                 lane: lane.clone(),
             });
@@ -425,7 +469,7 @@ pub(crate) async fn enforce<K: Calls + ?Sized, M: Members, S: UpSend>(
     let mut stage = Stage {
         selected: Arc::new(selected),
         projection,
-        candidates: Candidates::new(candidates),
+        candidates,
         quantities: Arc::default(),
         scope: Arc::new(scope),
         dialect: drive.dialect.into(),
@@ -443,34 +487,47 @@ pub(crate) async fn enforce<K: Calls + ?Sized, M: Members, S: UpSend>(
         held: invocation.records.clone(),
         no_unit,
     };
-    let mut ran: Vec<busbar_kernel_audit::record::HookApplied> = Vec::new();
+    let mut ran = Ran {
+        invocation,
+        no_unit,
+        early: stage.early.clone(),
+        batch: Vec::new(),
+    };
     let result = async {
         // The stage is rewritten inside the loop, so each rewrite call is held by its own Arc.
         for at in 0..stage.selected.rewrites.len() {
             let rewrite = Arc::clone(&stage.selected.rewrites[at]);
-            let input = stage.input(None, None);
-            let (called, mut answer) = call::chain(&rewrite, abi::POINT_REWRITE, &input, &mut ran)
-                .await
-                .map_err(|_| unavailable())?;
-            if answer.verb == abi::VERB_REJECT {
-                return Err(rejected(
-                    &called,
-                    &answer,
-                    req.route,
-                    drive.refusals,
-                    stage.selected.counters.as_deref(),
-                ));
-            }
-            if answer.verb != abi::VERB_REWRITE || !called.prompt.can_rewrite() {
-                continue;
-            }
-            if let Some(bytes) = answer.rewrite.take() {
+            // One rewrite's records: its own and its fallbacks', in this rewrite's frame, where
+            // what the plane made of its answer is marked before they go on to `ran`.
+            let mut records =
+                smallvec::SmallVec::<[busbar_kernel_audit::record::HookApplied; 2]>::new();
+            let step = async {
+                let input = stage.input(None, None);
+                let (called, mut answer) =
+                    call::chain(&rewrite, abi::POINT_REWRITE, &input, &mut records)
+                        .await
+                        .map_err(|_| unavailable())?;
+                if answer.verb == abi::VERB_REJECT {
+                    return Err(rejected(
+                        &called,
+                        &answer,
+                        req.route,
+                        drive.refusals,
+                        stage.selected.counters.as_deref(),
+                    ));
+                }
+                if answer.verb != abi::VERB_REWRITE || !called.prompt.can_rewrite() {
+                    return Ok(());
+                }
+                let Some(bytes) = answer.rewrite.take() else {
+                    return Ok(());
+                };
                 let bytes = busbar_contract::secure::SecureVec::from(bytes);
                 // `chain` recorded the answering call last; the plane's answer decides what that
                 // record says, never the hook's request alone (DES-a2a-rq C2).
                 match task.rewrite(&bytes, effects) {
                     Ok(answer) => {
-                        if let Some(row) = ran.last_mut() {
+                        if let Some(row) = records.last_mut() {
                             row.head = busbar_kernel_audit::record::HookHead::Modify;
                         }
                         // Before the money, the request's walk is already resolved and the
@@ -500,7 +557,7 @@ pub(crate) async fn enforce<K: Calls + ?Sized, M: Members, S: UpSend>(
                         code: busbar_plugin_abi::fail::refused::R_INVALID,
                         ..
                     })) => {
-                        if let Some(row) = ran.last_mut() {
+                        if let Some(row) = records.last_mut() {
                             row.failed = true;
                         }
                         if rewrite.on_error == crate::config::PolicyOnError::Reject {
@@ -509,7 +566,13 @@ pub(crate) async fn enforce<K: Calls + ?Sized, M: Members, S: UpSend>(
                     }
                     Err(error) => return Err(error),
                 }
+                Ok::<(), SessionError>(())
             }
+            .await;
+            // The frame's records go on whatever the rewrite came to: a refusing or failing
+            // rewrite's records are the refusal's own.
+            ran.extend(records);
+            step?;
         }
         // The quantities are worked out once, here, written into the stage's own holder (a
         // rewrite's timed-out worker that still holds the empty one keeps it: the stage then
@@ -666,7 +729,7 @@ pub(crate) async fn enforce<K: Calls + ?Sized, M: Members, S: UpSend>(
         Ok(())
     }
     .await;
-    stage.report_ran(ran);
+    ran.close();
     if result.is_err() {
         // Refused (or failed) before any unit opened: the records of the hooks that ran, the
         // refusing hook's among them, go to the refusal's custody. With the unit already open
