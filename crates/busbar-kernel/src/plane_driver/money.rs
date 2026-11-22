@@ -714,14 +714,14 @@ impl PlaneMoney {
             return Err(Refusal::Unavailable);
         }
         let money = &open.money;
-        let (_, pool) = busbar_kernel_ledger::cost::split_plane_lane(&money.member_set);
+        let (_, member_set) = busbar_kernel_ledger::cost::split_plane_lane(&money.member_set);
         let chain = money
             .cost
             .chain_carried(&money.key, money.charge.chain())
             .map_err(|_| Refusal::Unavailable)?;
         let targets = chain
             .iter()
-            .filter(|bucket| bucket.applies_to_pool(pool))
+            .filter(|bucket| bucket.applies_to_pool(member_set))
             .map(|bucket| crate::governance::unit_checkpoint::UnitTarget {
                 bucket: bucket.bucket_id.to_string(),
                 window: crate::governance::budget_window(bucket.window, money.arrived),
@@ -1290,10 +1290,10 @@ impl PlaneMoney {
                 return None;
             }
             let m = &open.money;
-            let (_, pool) = busbar_kernel_ledger::cost::split_plane_lane(&m.member_set);
+            let (_, member_set) = busbar_kernel_ledger::cost::split_plane_lane(&m.member_set);
             let attribution = busbar_kernel_audit::attribution(
                 m.key.group.as_deref().unwrap_or_default(),
-                pool,
+                member_set,
                 open.provider.as_deref().unwrap_or_default(),
             );
             Some((m.lane.clone(), attribution, open.usage_fold()))
@@ -1349,11 +1349,11 @@ impl PlaneMoney {
             let previous = units.entry(name.clone()).or_default();
             *previous = previous.checked_add(*count).ok()?;
         }
-        let (_, pool) = busbar_kernel_ledger::cost::split_plane_lane(&m.member_set);
+        let (_, member_set) = busbar_kernel_ledger::cost::split_plane_lane(&m.member_set);
         let targets = match m.cost.chain_carried(&m.key, m.charge.chain()) {
             Ok(chain) => chain
                 .iter()
-                .filter(|bucket| bucket.applies_to_pool(pool))
+                .filter(|bucket| bucket.applies_to_pool(member_set))
                 .map(|bucket| UnitTarget {
                     bucket: bucket.bucket_id.to_string(),
                     window: crate::governance::budget_window(bucket.window, m.arrived),
@@ -1467,12 +1467,12 @@ impl PlaneMoney {
     }
 
     fn dry(&self, m: &UnitMoney, counts: &[(u32, Count)]) -> bool {
-        let (_, pool) = busbar_kernel_ledger::cost::split_plane_lane(&m.member_set);
+        let (_, member_set) = busbar_kernel_ledger::cost::split_plane_lane(&m.member_set);
         let remaining = self
             .gov
             .budget_state(&m.cost, &m.key, m.arrived)
             .into_iter()
-            .filter(|b| b.pool.as_deref().is_none_or(|p| p == pool))
+            .filter(|b| b.pool.as_deref().is_none_or(|p| p == member_set))
             .filter_map(|b| b.remaining_micros)
             .min();
         let Some(remaining) = remaining else {

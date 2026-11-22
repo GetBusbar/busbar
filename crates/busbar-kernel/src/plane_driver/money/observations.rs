@@ -272,7 +272,7 @@ impl PlaneMoney {
                 rates_nanos,
             });
         }
-        let (_, pool) = busbar_kernel_ledger::cost::split_plane_lane(&money.member_set);
+        let (_, member_set) = busbar_kernel_ledger::cost::split_plane_lane(&money.member_set);
         let chain = money
             .cost
             .chain_for(&money.key)
@@ -281,7 +281,7 @@ impl PlaneMoney {
             .gov
             .budget_state(&money.cost, &money.key, money.arrived);
         let mut budgets = Vec::new();
-        for bucket in chain.iter().filter(|b| b.applies_to_pool(pool)) {
+        for bucket in chain.iter().filter(|b| b.applies_to_pool(member_set)) {
             let window = crate::governance::budget_window(bucket.window, money.arrived);
             let spent = ordinary
                 .iter()
