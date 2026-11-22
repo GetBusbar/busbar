@@ -1082,7 +1082,11 @@ impl NativeConnection {
             return;
         }
         if let Some(session) = self.session.as_mut() {
-            let _kept = session.actions().release_idle();
+            // Every answer was acted on by `apply_last`, which only reads the actions: with no stream left
+            // nothing waits on them, so they go (their bytes wiped) and then the storage goes.
+            let acts = session.actions();
+            acts.clear();
+            let _kept = acts.release_idle();
         }
     }
 
