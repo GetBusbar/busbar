@@ -473,6 +473,13 @@ impl Wire {
 
     /// How many body bytes the engine may emit on `stream` now, by the windows the session stated.
     /// `flushed` and `queue_len` are the socket queue's.
+    ///
+    /// A session with one stream lets its body go only while the socket queue is empty. But while a
+    /// head is open ([`Self::head_open`]) the queue is not the socket's backlog: the engine itself
+    /// holds it back until the transport covers every sealed value, and the head is judged at the
+    /// first payload part or the end (rule L9). Counting that queue would hold back the very part
+    /// that judges the head: a head that never covers its values would wait to the deadline instead
+    /// of being refused. So the held queue does not stand against the body.
     pub(crate) fn write_room(&self, stream: u64, flushed: u64, queue_len: u64) -> u64 {
         let Some(credit) = self.credit.as_ref() else {
             return 0;
@@ -481,7 +488,12 @@ impl Wire {
             .ledger
             .last_end(stream)
             .map_or(0, |end| end.saturating_sub(flushed).min(queue_len));
-        credit.write_room(stream_unsent, queue_len)
+        let conn_unsent = if !credit.multiplexes() && self.head_open() {
+            0
+        } else {
+            queue_len
+        };
+        credit.write_room(stream_unsent, conn_unsent)
     }
 
     /// The engine no longer needs to be able to send `stream` head again
