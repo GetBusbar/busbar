@@ -994,6 +994,9 @@ pub struct Chunks<'a, F: FarEnd> {
     done: bool,
     /// The messages the `upstream` answer wrote beside a WebSocket handshake head: written after the 101.
     queued: Vec<(u32, Vec<u8>)>,
+    /// The attempt opened its request body (UP_OPEN): an orderly close ends only its request half, and the
+    /// answer is still read after it.
+    open_body: bool,
     /// The code the far end closed with, from the cut piece that ended the read (`FarPiece::close_code`).
     closed: Option<u32>,
     /// The walk's attempt in flight, which observes every piece read (none on a probe).
@@ -1115,11 +1118,14 @@ impl<F: FarEnd> UpChunks for Chunks<'_, F> {
             .await
     }
 
-    async fn close(&mut self) {
-        if !self.done {
-            self.done = true;
-            let _ = self.far.close(self.token).await;
+    async fn close(&mut self, orderly: bool) -> bool {
+        if self.done {
+            return false;
         }
+        let ended = self.far.close(self.token, orderly).await;
+        // An open body whose end went out: the far end's answer goes on. Any other close reads nothing more.
+        self.done = !(self.open_body && orderly && ended);
+        !self.done
     }
 
     fn take_queued(&mut self) -> Vec<(u32, Vec<u8>)> {
@@ -1147,18 +1153,47 @@ async fn whole_body<R: UpChunks>(rest: &mut R) -> Result<Vec<u8>, SendFailed> {
 }
 
 /// Sends `exchange` through `far` and reads the reply's head. `attempt`: the walk's attempt in flight, which
-/// observes the reply (`None` on a probe, which is no request's attempt).
+/// observes the reply (`None` on a probe, which is no request's attempt). `queued`: the messages the `upstream`
+/// answer wrote for the far end. On an open body (UP_OPEN) they are more of it, written in plane order right
+/// after the opening and before the head is read; every attempt writes its own answer's, so a failover sends
+/// them again. On a WebSocket handshake they wait for the 101 (the relay writes them first).
 async fn open_on<'a, F: FarEnd>(
     far: &'a F,
     token: &'a Pass<Route>,
     request: OutboundRequest,
+    queued: Vec<(u32, Vec<u8>)>,
     attempt: Option<&'a Owned<Option<AttemptTiming>>>,
 ) -> Result<UpOpen<Chunks<'a, F>>, SendFailed> {
+    let open_body = request.open_body;
     if !far.send(token, request).await {
         failed_over(far, token, attempt);
         return Err(SendFailed);
     }
-    read_open(far, token, attempt).await
+    let queued = if open_body {
+        write_opening(far, token, queued).await;
+        Vec::new()
+    } else {
+        queued
+    };
+    let mut opened = read_open(far, token, attempt).await?;
+    opened.rest.queued = queued;
+    opened.rest.open_body = open_body;
+    Ok(opened)
+}
+
+/// An open body's writes before its head, in plane order. A write the far end does not take (gone, refused,
+/// or past the request body limit) stops them: the head read that follows fails the attempt and names why.
+async fn write_opening<F: FarEnd>(far: &F, token: &Pass<Route>, queued: Vec<(u32, Vec<u8>)>) {
+    for (flags, bytes) in queued {
+        let request = OutboundRequest {
+            body: bytes,
+            text: flags & MSG_TEXT != 0,
+            ..OutboundRequest::default()
+        };
+        if !far.write(token, request).await {
+            break;
+        }
+    }
 }
 
 /// The far end refused the send, or its walk's own table failed it over: the attempt ends as a retry, for the
@@ -1218,6 +1253,7 @@ async fn read_open<'a, F: FarEnd>(
             pending,
             done: first.last,
             queued: Vec::new(),
+            open_body: false,
             closed: None,
             attempt,
         },
@@ -1260,22 +1296,35 @@ impl<'s, 'w, F: FarEnd + Send> UpSend for WalkSend<'s, 'w, F> {
         let mut handoff = SelectedHandoff::new(pending, prepared)?;
         let s = self.0;
         let far = s.far.get().ok_or_else(SelectedSendError::internal)?;
+        // The attempt's custody keeps its exchange for `commit` and `accepts_request`: the copy is written
+        // here, once, where it is made. Its messages ride beside the request, as [`open_on`] takes them.
+        let mut exchange = handoff
+            .exchange()
+            .ok_or_else(SelectedSendError::internal)?
+            .clone();
+        let queued = std::mem::take(&mut exchange.msgs);
         let request = s
-            .request(
-                // The attempt's custody keeps its exchange for `commit` and `accepts_request`: the copy is
-                // written here, once, where it is made.
-                handoff
-                    .exchange()
-                    .ok_or_else(SelectedSendError::internal)?
-                    .clone(),
-            )
+            .request(exchange)
             .ok_or_else(SelectedSendError::internal)?;
+        let open_body = request.open_body;
         s.open_attempt(far);
         let sent = far.send_selected(s.token, request, &mut handoff).await;
         let attempt = handoff.take_committed()?;
         Ok(SelectedOpen {
             opened: if sent {
-                read_open(far, s.token, Some(&s.attempt)).await
+                let queued = if open_body {
+                    write_opening(far, s.token, queued).await;
+                    Vec::new()
+                } else {
+                    queued
+                };
+                read_open(far, s.token, Some(&s.attempt))
+                    .await
+                    .map(|mut opened| {
+                        opened.rest.queued = queued;
+                        opened.rest.open_body = open_body;
+                        opened
+                    })
             } else {
                 s.attempt_failed(far);
                 Err(SendFailed)
@@ -1303,14 +1352,12 @@ impl<'s, 'w, F: FarEnd + Send> UpSend for WalkSend<'s, 'w, F> {
             return Err(SendFailed);
         }
         // Messages the plane wrote beside a WebSocket handshake head wait for the 101 (no message is sent
-        // before it): the relay writes them first. On every other carrier the list is empty.
+        // before it): the relay writes them first. On an open body they go out before the head ([`open_on`]).
         let mut exchange = exchange;
         let queued = std::mem::take(&mut exchange.msgs);
         let request = s.request(exchange).ok_or(SendFailed)?;
         s.open_attempt(far);
-        let mut opened = open_on(far, s.token, request, Some(&s.attempt)).await?;
-        opened.rest.queued = queued;
-        Ok(opened)
+        open_on(far, s.token, request, queued, Some(&s.attempt)).await
     }
 }
 
@@ -1689,7 +1736,7 @@ impl ProbeSender {
             return Err(SendFailed);
         };
         let request = request_of(&name, &pool, 1, exchange).ok_or(SendFailed)?;
-        let mut open = open_on(&far, &token, request, None).await?;
+        let mut open = open_on(&far, &token, request, Vec::new(), None).await?;
         let reply = UpReply {
             status: open.status,
             body: whole_body(&mut open.rest).await?,
