@@ -97,18 +97,22 @@ async fn test_admin_v1_put_hook_replaces_live_with_guards() {
     );
     std::fs::write(directory.join("hook.tar.gz"), archive)
         .expect("stage actual signed hook product");
-    // The replacement is a second dropped-in hook staged from this repo's own library under its own
-    // alias: no other plugin is loaded.
+    // The replacement is a second, distinct dropped-in hook image (stamped with its own name: the loader
+    // refuses a repeated manifest.name) staged under its own alias: no other plugin is loaded.
+    let replacement_path = std::path::PathBuf::from(
+        std::env::var_os("BUSBAR_TEST_HOOK_REPLACEMENT_CDYLIB")
+            .expect("BUSBAR_TEST_HOOK_REPLACEMENT_CDYLIB names the replacement hook image"),
+    );
     let mut replacement_manifest = crate::root::test_plugins::native_manifest(
         "hook",
-        &hook_path,
+        &replacement_path,
         crate::root::test_plugins::FIXTURE_PUBLISHER,
     );
     replacement_manifest.alias = "busbar-webrequest".into();
     let replacement_archive = plugins::signed(
         &crate::dist_root_install::release_key(),
         replacement_manifest,
-        &std::fs::read(&hook_path).expect("the replacement library reads"),
+        &std::fs::read(&replacement_path).expect("the replacement library reads"),
     );
     std::fs::write(directory.join("replacement.tar.gz"), replacement_archive)
         .expect("stage the signed replacement hook");
@@ -116,7 +120,7 @@ async fn test_admin_v1_put_hook_replaces_live_with_guards() {
     let operator_token = directory.join("operator-token");
     std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the test signing input");
     std::fs::write(&operator_token, "admintok").expect("write the test operator input");
-    // Both staged hook archives carry the one webrequest image; the fixture names it once.
+    // The two staged hook archives carry two distinct images (webrequest, replacement-hook).
     let plugin_config = crate::root::test_plugins::trusted_config(&directory);
     let operator = crate::distribution::rig::native_admin::bind_operator(&plugin_config);
     let mut document = json::json!({
