@@ -62,7 +62,7 @@ pub fn fallback_pools_authorized(
 
 /// `, scope 'pool:<p>'` when a limit is scoped to one member group, nothing otherwise: the grant grammar's
 /// `<kind>:<value>` form, so the text names a scope and no plane.
-struct LimitScope<'a>(&'a Option<String>);
+struct LimitScope<'a>(&'a Option<busbar_contract::kept::Text>);
 
 impl std::fmt::Display for LimitScope<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -354,27 +354,9 @@ fn export_request_log(
     );
 }
 
+/// An ingress refusal in the dialect `proto` names: written out of line, only when refused.
 pub fn ingress_error(proto: &str, status: StatusCode, kind: &str, message: &str) -> Response {
-    use axum::response::IntoResponse;
-    let (envelope, fields) = protocols::error_parts(proto, status.as_u16(), kind, message);
-    let body = crate::json::to_vec(&envelope).unwrap_or_default();
-    let mut resp = Response::builder()
-        .status(status)
-        .header(
-            axum::http::header::CONTENT_TYPE,
-            busbar_contract::protocol::APPLICATION_JSON,
-        )
-        .body(axum::body::Body::from(body))
-        .unwrap_or_else(|_| status.into_response());
-    for (name, value) in fields {
-        if let (Ok(n), Ok(v)) = (
-            axum::http::HeaderName::from_bytes(name.as_bytes()),
-            axum::http::HeaderValue::from_bytes(&value),
-        ) {
-            resp.headers_mut().insert(n, v);
-        }
-    }
-    resp
+    crate::cold::ingress_error(proto, status, kind, message)
 }
 
 pub mod protocols;

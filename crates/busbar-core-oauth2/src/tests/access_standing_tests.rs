@@ -43,7 +43,7 @@ async fn a_live_token_carries_its_own_facts() {
     let IssuerVerdict::Live(issued) = bearer_at(&issuer, &access, RESOURCE).await else {
         panic!("a held, unexpired token this issuer minted is live");
     };
-    assert_eq!(issued.subject, "busbar-operator");
+    assert_eq!(issued.subject(), "busbar-operator");
     assert_eq!(issued.client, CLIENT_ID);
     assert_eq!(issued.scopes, ["read"]);
     assert_eq!(issued.audience, RESOURCE);
