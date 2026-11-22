@@ -4,7 +4,7 @@
 //! THE MESSAGE SESSION AFTER AN UPGRADE (IF §8.6 MSG, UP_MSG; §12.27 steps 4 and 5; owner decision 18).
 //!
 //! An upgrade request is an ordinary forwarded session until its plane commits: the plane answers its
-//! `request` with FORWARD, core walks the members and dials the member's WebSocket ride, and the far end's
+//! `request` with FORWARD, core walks the members and dials the member's message transport ride, and the far end's
 //! handshake answer is fed back as `piece(FROM_UPSTREAM, P_HEAD)`. A far end that refuses the handshake is
 //! an attempt verdict like any other (the walk moves on, or ends exhausted with an ordinary HTTP answer).
 //! Only an answer that carries RESPOND(101) commits: the caller gets its 101 and, from that answer on, this
@@ -75,11 +75,11 @@ pub enum ClientEvent {
 }
 
 /// Why an upgraded session ends when the end is not the plane's own orderly one. The caller's side maps it
-/// to the close it writes (a close code on a WebSocket).
+/// to the close it writes (a close code on a message transport).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ending {
     /// The far end failed (its connection, its deadline) after the 101, or closed with a code no endpoint
-    /// may send ([`caller_close_code`]): the caller's close is the failure's (1011 on a WebSocket).
+    /// may send ([`caller_close_code`]): the caller's close is the failure's (1011 on a message transport).
     UpstreamFailed,
     /// The far end closed with this code, and the protocol lets an endpoint send it
     /// ([`caller_close_code`] answered it): the caller's close carries the far end's own code.

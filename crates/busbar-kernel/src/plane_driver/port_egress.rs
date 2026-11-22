@@ -101,7 +101,7 @@ pub struct MemberTarget {
     pub definition: Option<TargetDefinition>,
     /// Optional operator-configured rate resource from this exact target record.
     pub resource: Option<Box<str>>,
-    /// Exact admitted registration name. Provider models have no registration authority.
+    /// Exact admitted registration name. Provider catalog entries have no registration authority.
     pub registered_upstream: Option<Box<str>>,
     /// The plane-owned provider keys as one canonical JSON object.
     pub provider: Box<str>,
@@ -127,7 +127,7 @@ impl MemberTarget {
     }
 }
 
-/// The exact selected `(pool, qualified member)` as a [`MemberTarget`]. Lookup never
+/// The exact selected `(member set, qualified member)` as a [`MemberTarget`]. Lookup never
 /// falls back to an unqualified name; `None` makes the walk skip that member.
 pub type Targets = Arc<dyn Fn(&str, &str) -> Option<MemberTarget> + Send + Sync>;
 
@@ -162,7 +162,7 @@ pub enum LaneHealth {
 /// forwarded session, none per pick, send or reply chunk.
 pub trait PortUpstream: Send + Sync {
     /// Read the immutable current target projection; this does not select or admit a dispatch.
-    fn target(&self, _pool: &str, _qualified_member: &str) -> Option<MemberTarget> {
+    fn target(&self, _member_set: &str, _qualified_member: &str) -> Option<MemberTarget> {
         None
     }
     /// THE SEAT'S LANE HEALTH at `now` (whole wall seconds, the breaker's scale), as the live
@@ -178,7 +178,7 @@ pub trait PortUpstream: Send + Sync {
         facts: SessionFacts,
         run: SessionRun<'a>,
     ) -> BoxFut<'a, Result<Ran, SessionError>>;
-    /// THE OPERATOR'S EGRESS (DECISIONS-LOG OPERATOR-EGRESS): the FORWARD of an admin route the
+    /// THE OPERATOR'S EGRESS (design log OPERATOR-EGRESS): the FORWARD of an admin route the
     /// operator chain admitted, walked for `operator` to the one member the plane names (its
     /// W_UPSTREAM) and to nothing else. No unit is opened and nothing is billed: the session's
     /// books are its audit rows. A walk that offers no operator egress refuses it, so the session
@@ -255,8 +255,8 @@ impl PortUpstream for OperatorUpstream {
 type InHand = (Candidate, u32, Box<str>, Option<TargetDefinition>);
 
 /// The lane a member's money is priced, ledgered and metered under: its plane-qualified name
-/// (`<instance><SEP><member>`), priced by its plane's own rate card. A provider model is a member of
-/// its plane like any other (ROOT-TERM-CUT: no flat root rate card prices a bare model name).
+/// (`<instance><SEP><member>`), priced by its plane's own rate card. A provider catalog entry is a member of
+/// its plane like any other (ROOT-TERM-CUT: no flat root rate card prices a bare wire name).
 fn money_lane(member: &Candidate) -> &str {
     &member.qualified_member
 }
@@ -382,7 +382,7 @@ impl<F: FarEnd> Shared<'_, F> {
     fn request(&self, exchange: UpExchange) -> Option<OutboundRequest> {
         let picks = self.picks.get();
         self.names
-            .with(|(member, pool)| request_of(member, pool, picks, exchange))
+            .with(|(member, member_set)| request_of(member, member_set, picks, exchange))
     }
 }
 
@@ -1469,7 +1469,7 @@ impl PortEgress {
                 })
                 .map(|m| m.name.clone());
             route.bound = Some(super::far_end::Bound {
-                pool: route.pool.clone(),
+                member_set: route.pool.clone(),
                 member: named,
             });
         }

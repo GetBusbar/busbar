@@ -8,7 +8,7 @@
 //! * `data`: mounted on the data listeners (a `ROUTE_CATALOG` route is answered with `render(RENDER_CATALOG)`);
 //! * `admin`: `ROUTE_ADMIN`, mounted on the admin router under the instance's admin mount, behind the admin scope
 //!   middleware, with the plane's `D_ADMIN_OPENAPI` fragment merged into the admin document;
-//! * `upgrade`: `ROUTE_UPGRADE`, the §12.27 WebSocket upgrade sequence;
+//! * `upgrade`: `ROUTE_UPGRADE`, the §12.27 message transport upgrade sequence;
 //! * `line`: the one `ROUTE_LINE` route, bound to the process's stdin/stdout carrier, **never mounted**;
 //! * `recovery`: `ROUTE_RECOVERY` routes, where core delivers durable-work polls ([`recovery_request`]),
 //!   **never mounted** (no client can reach them).
