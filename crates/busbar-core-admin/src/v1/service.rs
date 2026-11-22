@@ -572,15 +572,17 @@ const FINGERPRINT_RACY_WINDOW: std::time::Duration = std::time::Duration::from_s
 /// What identifies one archive's bytes without reading them: device, inode, length, mtime and
 /// ctime (both to the nanosecond). A rewrite changes ctime (userspace cannot set it) and a
 /// replace changes the inode, so equal keys mean equal bytes once the file is past the racy window.
+/// `now` is the reading the whole operation shares, so a file does not change key form (content hash
+/// to stat) between the two fingerprints of one consistent scan merely because the scan took time.
 #[cfg(unix)]
-fn archive_stat_key(meta: &std::fs::Metadata) -> Option<String> {
+fn archive_stat_key(meta: &std::fs::Metadata, now: std::time::SystemTime) -> Option<String> {
     use std::os::unix::fs::MetadataExt as _;
     let changed = std::time::UNIX_EPOCH
         + std::time::Duration::new(
             u64::try_from(meta.ctime()).ok()?,
             u32::try_from(meta.ctime_nsec()).ok()?,
         );
-    let settled = std::time::SystemTime::now()
+    let settled = now
         .duration_since(changed)
         .is_ok_and(|age| age >= FINGERPRINT_RACY_WINDOW);
     settled.then(|| {
@@ -598,7 +600,7 @@ fn archive_stat_key(meta: &std::fs::Metadata) -> Option<String> {
 }
 
 #[cfg(not(unix))]
-fn archive_stat_key(_: &std::fs::Metadata) -> Option<String> {
+fn archive_stat_key(_: &std::fs::Metadata, _: std::time::SystemTime) -> Option<String> {
     static REPORTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     if !REPORTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
         tracing::warn!(
@@ -640,6 +642,7 @@ fn consistent_scan<T>(
 // blocking worker.
 fn plugins_dir_fingerprint(
     dir: &Path,
+    now: std::time::SystemTime,
     is_tarball: &dyn Fn(&str) -> bool,
     max_bytes: u64,
 ) -> std::io::Result<u64> {
@@ -668,7 +671,7 @@ fn plugins_dir_fingerprint(
             if !meta.is_file() {
                 continue;
             }
-            let identity = match archive_stat_key(&meta) {
+            let identity = match archive_stat_key(&meta, now) {
                 Some(stat) => stat,
                 None => {
                     let archive = match root.open(file) {
