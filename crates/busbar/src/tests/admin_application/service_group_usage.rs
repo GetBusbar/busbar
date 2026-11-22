@@ -146,7 +146,7 @@ async fn get_group_usage_splits_window_pool_buckets_and_derives_remaining() {
         &directory,
         &[("m", "usage-fixture")],
     );
-    let (mut app, prepared) = crate::distribution::rig::native_admin::prepare(
+    let (app, prepared) = crate::distribution::rig::native_admin::prepare(
         crate::distribution::rig::native_admin::AdminServing::new(
             document,
             crate::root::test_plugins::trusted_config(&directory),
@@ -155,22 +155,29 @@ async fn get_group_usage_splits_window_pool_buckets_and_derives_remaining() {
         .providers(provider_defs),
     )
     .await;
-    app.cost = Arc::new(usage_cost(&groups));
-    app.groups_registry = groups;
+    let cost = Arc::new(usage_cost(&groups));
     let gov = app
         .governance
         .clone()
         .expect("the actual root built governance");
     let k = usage_key("acme");
     let now = busbar_kernel::store::now();
-    gov.try_admit(&app.cost, &k, "frontier", now)
+    gov.prepare_fleet_caps(&cost, &k, "", now).await;
+    gov.try_admit(&cost, &k, "frontier", now)
         .expect("frontier request admits");
-    gov.record_usage(&app.cost, &k, "frontier", "m", &input_toks(100_000), now);
-    gov.try_admit(&app.cost, &k, "value", now)
+    gov.record_usage(&cost, &k, "frontier", "m", &input_toks(100_000), now);
+    gov.prepare_fleet_caps(&cost, &k, "", now).await;
+    gov.try_admit(&cost, &k, "value", now)
         .expect("value request admits");
-    gov.record_usage(&app.cost, &k, "value", "m", &input_toks(50_000), now);
+    gov.record_usage(&cost, &k, "value", "m", &input_toks(50_000), now);
 
     let served = prepared.serve(app).await;
+    served
+        .edit_app(|app| {
+            app.cost = cost;
+            app.groups_registry = groups;
+        })
+        .await;
     let (addr, server, _book) = served.into_parts();
     let client = reqwest::Client::new();
     let response = client
@@ -217,6 +224,57 @@ async fn get_group_usage_splits_window_pool_buckets_and_derives_remaining() {
     assert_eq!(frontier.spend_cents, 100);
     assert_eq!(frontier.budget_cap, Some(500));
     assert_eq!(frontier.budget_remaining_cents, Some(400));
+
+    // `GET /groups?include=usage`: each row carries exactly its `GET /groups/{name}/usage` body
+    // (all but the read instant `as_of`), and a plain list carries no `usage` at all.
+    let read = |path: String| {
+        let client = client.clone();
+        async move {
+            let response = client
+                .get(format!("http://{addr}/api/v1/admin{path}"))
+                .header("authorization", "Bearer admintok")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status().as_u16(), 200, "GET {path}");
+            response.json::<serde_json::Value>().await.unwrap()
+        }
+    };
+    let mut alone = read("/groups/acme/usage".to_string()).await;
+    let listed = read("/groups?include=usage".to_string()).await;
+    let row = listed["items"]
+        .as_array()
+        .and_then(|items| items.iter().find(|g| g["name"] == "acme"))
+        .unwrap_or_else(|| panic!("acme is listed: {listed}"));
+    let mut included = row["usage"].clone();
+    for body in [&mut alone, &mut included] {
+        assert!(body.is_object(), "a usage body is an object: {body}");
+        if let Some(fields) = body.as_object_mut() {
+            fields.remove("as_of");
+        }
+    }
+    assert_eq!(
+        included, alone,
+        "include=usage equals GET /groups/acme/usage"
+    );
+    let plain = read("/groups".to_string()).await;
+    assert!(
+        plain["items"]
+            .as_array()
+            .is_some_and(|items| items.iter().all(|g| g.get("usage").is_none())),
+        "a plain list carries no usage: {plain}"
+    );
+    let bogus = client
+        .get(format!("http://{addr}/api/v1/admin/groups?include=bogus"))
+        .header("authorization", "Bearer admintok")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        bogus.status().as_u16(),
+        400,
+        "an unknown include is refused"
+    );
     server.abort();
     println!("{WITNESS}");
 }
@@ -272,7 +330,7 @@ async fn get_group_usage_unknown_group_not_found() {
         &directory,
         &[("m", "usage-fixture")],
     );
-    let (mut app, prepared) = crate::distribution::rig::native_admin::prepare(
+    let (app, prepared) = crate::distribution::rig::native_admin::prepare(
         crate::distribution::rig::native_admin::AdminServing::new(
             document,
             crate::root::test_plugins::trusted_config(&directory),
@@ -281,9 +339,13 @@ async fn get_group_usage_unknown_group_not_found() {
         .providers(provider_defs),
     )
     .await;
-    app.cost = Arc::new(usage_cost(&groups));
-    app.groups_registry = groups;
     let served = prepared.serve(app).await;
+    served
+        .edit_app(|app| {
+            app.cost = Arc::new(usage_cost(&groups));
+            app.groups_registry = groups;
+        })
+        .await;
     let (addr, server, _book) = served.into_parts();
     let client = reqwest::Client::new();
     let response = client
@@ -357,7 +419,7 @@ async fn get_group_usage_governance_off_zero_usage_caps_projected() {
         &directory,
         &[("m", "usage-fixture")],
     );
-    let (mut app, prepared) = crate::distribution::rig::native_admin::prepare(
+    let (app, prepared) = crate::distribution::rig::native_admin::prepare(
         crate::distribution::rig::native_admin::AdminServing::new(
             document,
             crate::root::test_plugins::trusted_config(&directory),
@@ -366,10 +428,14 @@ async fn get_group_usage_governance_off_zero_usage_caps_projected() {
         .providers(provider_defs),
     )
     .await;
-    app.cost = Arc::new(usage_cost(&groups));
-    app.groups_registry = groups;
-    app.governance = None;
     let served = prepared.serve(app).await;
+    served
+        .edit_app(|app| {
+            app.cost = Arc::new(usage_cost(&groups));
+            app.groups_registry = groups;
+            app.governance = None;
+        })
+        .await;
     let (addr, server, _book) = served.into_parts();
     let client = reqwest::Client::new();
     let response = client

@@ -509,7 +509,7 @@ fn process(app: &App) -> Value {
             None,
         ),
         input(
-            "--ignore-overlay",
+            "--config-only",
             "flag",
             busbar_kernel::appbuild::booted_with_ignore_overlay(),
             Some(Value::from(
@@ -523,14 +523,13 @@ fn process(app: &App) -> Value {
         env_set("BUSBAR_DATA_DIR"),
         None,
     ));
-    for name in [
-        "BUSBAR_UPSTREAM_HTTP1_ONLY",
-        "BUSBAR_UPSTREAM_H2_PRIOR_KNOWLEDGE",
+    let others = [
         "BUSBAR_PROFILE",
         "BUSBAR_TIMING",
         "BUSBAR_INCREMENTAL_SCAN",
         "RUST_LOG",
-    ] {
+    ];
+    for name in app.retired_launch_env.iter().copied().chain(others) {
         inputs.push(input(name, "env", env_set(name), env_value(name)));
     }
     let mut process = Map::new();

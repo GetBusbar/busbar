@@ -422,11 +422,13 @@ async fn the_boot_path_keeps_its_journal_in_the_store_with_a_configured_director
     std::env::set_var("BUSBAR_DATA_DIR", &dir.0);
 
     let store_module = crate::root::test_plugins::linked_store_module();
+    // 1.6.0 always needs an admin credential: bind the linked operator before the read.
+    crate::root::test_plugins::bind_operator();
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         serde_json::json!({
             "providers": {},
             "store": { "module": store_module },
-            "auth": { "chain": [] },
+            "auth": crate::root::test_plugins::operator_auth(), "identity-providers": crate::root::test_plugins::operator_identity_providers(),
         }),
         &crate::root::boot::axis_test_grammar(),
     )
@@ -711,11 +713,13 @@ async fn one_seal_after_two_reloads() {
     let dir = BookDir::new("two-reloads");
     std::env::set_var("BUSBAR_DATA_DIR", &dir.0);
     let store_module = crate::root::test_plugins::linked_store_module();
+    // 1.6.0 always needs an admin credential: bind the linked operator before the read.
+    crate::root::test_plugins::bind_operator();
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         serde_json::json!({
             "providers": {},
             "store": { "module": store_module },
-            "auth": { "chain": [] },
+            "auth": crate::root::test_plugins::operator_auth(), "identity-providers": crate::root::test_plugins::operator_identity_providers(),
         }),
         &crate::root::boot::axis_test_grammar(),
     )
@@ -1036,3 +1040,7 @@ fn stdio_selects_line_serving_through_mains_cli_path() {
 
 #[path = "openapi_evolution.rs"]
 mod openapi_evolution;
+
+/// DOCS160-GUARD: every docs term exists in what the 1.6.0 binary declares.
+#[path = "docs_terms.rs"]
+mod docs_terms;

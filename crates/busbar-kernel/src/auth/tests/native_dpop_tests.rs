@@ -198,14 +198,14 @@ fn the_proof_names_the_public_origin_and_the_path_as_received() {
 #[test]
 fn only_a_proven_verdict_is_an_admission() {
     let issued = |bound: bool| Issued {
-        subject: "user-1".to_owned(),
+        subject: Some("user-1".to_owned()),
         client: "client-1".to_owned(),
         scopes: Vec::new(),
         audience: "https://gw.example.com/mcp".to_owned(),
         bound,
         live_until_s: 4_102_444_800,
     };
-    assert_eq!(verdict(IssuerVerdict::Live(issued(true))), Ok(()));
+    assert_eq!(verdict(IssuerVerdict::Live(issued(true))), Ok(issued(true)));
     for refused in [
         IssuerVerdict::Dead,
         IssuerVerdict::NotMine,

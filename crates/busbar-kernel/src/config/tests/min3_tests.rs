@@ -651,7 +651,11 @@ fn parsed_registrations(yaml: &str) -> Result<BTreeMap<Box<str>, UpstreamCfg>, V
     let mut out = BTreeMap::new();
     let mut refused = Vec::new();
     for (name, entry) in section.as_object().unwrap() {
-        match parse_upstream_entry(&format!("upstreams.{name}"), entry) {
+        match parse_upstream_entry(
+            &format!("upstreams.{name}"),
+            entry,
+            &busbar_contract::secret_ref::Sugars::default(),
+        ) {
             Ok(cfg) => {
                 out.insert(Box::<str>::from(name), cfg);
             }
@@ -1084,8 +1088,8 @@ fn a_providers_insecure_transport_is_its_binding_s_accept_for_a_loopback_token_u
             "{url}: {refusal}"
         );
     }
-    assert!(provider_acceptance_refusal("p", None)
-        .is_some_and(|r| r.contains("the provider has no token_url")));
+    // PV-2: with no token endpoint the acceptance is the connection's own, for its own destination alone.
+    assert_eq!(provider_acceptance_refusal("p", None), None);
     // Config load judges the effective token_url (the catalog's here) and never takes the consent from
     // the catalog.
     let catalog = |extra: &str| {
@@ -1111,16 +1115,257 @@ fn a_providers_insecure_transport_is_its_binding_s_accept_for_a_loopback_token_u
         )),
         "{errors:?}"
     );
-    let cfg = crate::config::resolve(
-        &deploy(
-            "providers:\n  p:\n    api_key: none\n    token_url: \"http://127.0.0.1:9/token\"\n",
-        ),
-        &catalog("  insecure_transport: { accept: plaintext, reason: \"catalog\" }\n"),
+    // A catalog never states the acceptance: the read refuses it, naming the entry and the key, so a
+    // catalog can never grant it. It is the operator's, in config.yaml.
+    let refusal = crate::config::providers::catalog_from_str(
+        "p:\n  protocol: openai\n  base_url: \"https://api.example.com\"\n  \
+         insecure_transport: { accept: plaintext, reason: \"catalog\" }\n",
+        &crate::config::Grammar::empty(),
+    )
+    .err()
+    .expect("a catalog stating insecure_transport is refused")
+    .to_string();
+    assert!(
+        refusal.contains("`p.insecure_transport`")
+            && refusal.contains("a providers catalog states endpoints only"),
+        "{refusal}"
+    );
+}
+
+/// The acceptances a generation build announces for `yaml` (no provider catalog).
+fn announced(yaml: &str) -> Vec<Announced> {
+    let cfg = crate::config::resolve(&deploy(yaml), &std::collections::HashMap::new())
+        .unwrap_or_else(|e| panic!("resolves: {e:?}"));
+    instance_acceptances(&cfg)
+}
+
+/// Asserts `rows` is exactly one BUSBAR-3162 line for `path` (module `module`) and one audit resource.
+fn assert_one_announced(rows: &[Announced], path: &str, module: &str, resource: &str) {
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].resource, resource, "{rows:?}");
+    assert!(
+        rows[0].line.starts_with(&format!(
+            "BUSBAR-3162: {path} (module {module}) runs with insecure_transport: accept "
+        )),
+        "{rows:?}"
+    );
+    assert!(
+        rows[0].line.ends_with(&format!(
+            "Remove {path}.insecure_transport once the server offers verifiable TLS."
+        )),
+        "{rows:?}"
+    );
+}
+
+/// TRANSPORT-SECURITY-POLICY §4 "Visibility" (BUSBAR-3162): the store's acceptance is logged and audited at
+/// every generation build, as a plane seat's is.
+#[test]
+fn a_store_acceptance_is_logged_and_audited() {
+    let rows = announced(
+        r#"
+providers: {}
+store:
+  module: postgres
+  settings: { url: "postgres://db.internal/busbar?sslmode=disable" }
+  insecure_transport: { accept: plaintext, reason: "pg sidecar on the pod network, INFRA-142" }
+"#,
+    );
+    assert_one_announced(&rows, "store", "postgres", "store:store:accept=plaintext");
+    assert!(
+        rows[0]
+            .line
+            .contains("Reason: \"pg sidecar on the pod network, INFRA-142\"."),
+        "{rows:?}"
+    );
+}
+
+/// TRANSPORT-SECURITY-POLICY §4 "Visibility": an acceptance in force at the last generation build that the
+/// next build no longer carries is the one `config.insecure_transport_removed` names (`<kind>:<instance>`);
+/// one that stays, under a changed `accept`, and one that is new are not.
+#[test]
+fn an_acceptance_the_next_build_drops_is_the_one_removed() {
+    let before = announced(
+        r#"
+providers: {}
+store:
+  module: postgres
+  insecure_transport: { accept: plaintext, reason: "pg sidecar, INFRA-142" }
+secrets:
+  vault:
+    module: vault
+    insecure_transport: { accept: plaintext, reason: "dev vault, CHG-9" }
+"#,
+    );
+    let in_force: std::collections::BTreeSet<String> = before
+        .iter()
+        .map(|one| one.instance_key().to_owned())
+        .collect();
+    assert_eq!(
+        in_force,
+        ["secret:vault", "store:store"]
+            .map(str::to_owned)
+            .into_iter()
+            .collect()
+    );
+    let after = announced(
+        r#"
+providers: {}
+store:
+  module: postgres
+  insecure_transport: { accept: [plaintext, unverified_tls], reason: "pg sidecar, INFRA-142" }
+secrets:
+  vault:
+    module: vault
+hooks:
+  web:
+    module: webrequest
+    insecure_transport: { accept: plaintext, reason: "loopback collector, CHG-10" }
+"#,
+    );
+    assert_eq!(
+        removed_acceptances(&in_force, &after),
+        ["secret:vault".to_owned()]
+    );
+    assert!(removed_acceptances(&std::collections::BTreeSet::new(), &after).is_empty());
+}
+
+/// BUSBAR-3162: a secret instance's acceptance is logged and audited.
+#[test]
+fn a_secret_acceptance_is_logged_and_audited() {
+    let rows = announced(
+        r#"
+providers: {}
+secrets:
+  vault:
+    module: vault
+    insecure_transport: { accept: [plaintext, unverified_tls], reason: "dev vault, CHG-9" }
+"#,
+    );
+    assert_one_announced(
+        &rows,
+        "secrets.vault",
+        "vault",
+        "secret:vault:accept=plaintext,unverified_tls",
+    );
+    assert!(
+        rows[0].line.contains("accept [plaintext, unverified_tls]"),
+        "{rows:?}"
+    );
+}
+
+/// BUSBAR-3162: an identity provider's acceptance is logged and audited.
+#[test]
+fn an_identity_provider_acceptance_is_logged_and_audited() {
+    let rows = announced(
+        r#"
+providers: {}
+identity-providers:
+  corp-ldap:
+    module: ldap
+    insecure_transport: { accept: unverified_tls, reason: "AD DC cert expired" }
+"#,
+    );
+    assert_one_announced(
+        &rows,
+        "identity-providers.corp-ldap",
+        "ldap",
+        "identity-provider:corp-ldap:accept=unverified_tls",
+    );
+}
+
+/// BUSBAR-3162: a hook's acceptance is logged and audited.
+#[test]
+fn a_hook_acceptance_is_logged_and_audited() {
+    let rows = announced(
+        r#"
+providers: {}
+hooks:
+  web:
+    module: webrequest
+    insecure_transport: { accept: plaintext, reason: "loopback test hook" }
+"#,
+    );
+    assert_one_announced(
+        &rows,
+        "hooks.web",
+        "webrequest",
+        "hook:web:accept=plaintext",
+    );
+}
+
+/// BUSBAR-3162: an export sink's acceptance is logged and audited.
+#[test]
+fn an_export_acceptance_is_logged_and_audited() {
+    // No export plugin is installed in a kernel unit test, so the resolve refuses the sink (BUSBAR-3131): the
+    // export block is read as written and the rest of the configuration resolved without it.
+    let written = deploy(
+        r#"
+providers: {}
+export:
+  siem:
+    module: otlp
+    insecure_transport: { accept: plaintext, reason: "collector sidecar" }
+"#,
+    );
+    let mut cfg = crate::config::resolve(
+        &deploy("providers: {}\n"),
+        &std::collections::HashMap::new(),
     )
     .expect("resolves");
-    assert_eq!(
-        crate::appbuild::instance_limits(&cfg, PROVIDERS_SECTION, "p").accept,
-        Accept::default(),
-        "a catalog entry never grants the acceptance: it is the operator's, in config.yaml"
+    cfg.min3 = parse_min3(&written).expect("the acceptance parses");
+    cfg.export_defs = written.export.clone();
+    let rows = instance_acceptances(&cfg);
+    assert_one_announced(&rows, "export.siem", "otlp", "export:siem:accept=plaintext");
+}
+
+/// BUSBAR-3162: a provider's own acceptance (its outbound auth binding's, loopback token endpoint only) is
+/// logged and audited, naming the token endpoint and never its URL.
+#[test]
+fn a_provider_acceptance_is_logged_and_audited() {
+    let catalog = crate::config::providers::catalog_from_str(
+        "p:\n  protocol: openai\n  base_url: \"https://api.example.com\"\n",
+        &crate::config::Grammar::empty(),
+    )
+    .expect("the catalog parses");
+    let cfg = crate::config::resolve(
+        &deploy(
+            "providers:\n  p:\n    api_key: none\n    token_url: \"http://127.0.0.1:9/token\"\n    insecure_transport: { accept: plaintext, reason: \"lab\" }\n",
+        ),
+        &catalog,
+    )
+    .expect("resolves");
+    let rows = instance_acceptances(&cfg);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].resource, "provider:p:accept=plaintext");
+    assert!(
+        rows[0]
+            .line
+            .starts_with("BUSBAR-3162: providers.p (module "),
+        "{rows:?}"
     );
+    assert!(rows[0].line.contains("token endpoint"), "{rows:?}");
+    assert!(!rows[0].line.contains("127.0.0.1"), "{rows:?}");
+}
+
+/// A plane's acceptance is announced by its seat (`plane_seats::audit_acceptance`, with its upstreams), never
+/// a second time here; an instance without an acceptance announces nothing.
+#[test]
+fn a_plane_acceptance_and_no_acceptance_are_not_announced_here() {
+    let deploy = plane_deploy(
+        r#"
+providers: {}
+store:
+  module: sqlite
+tools:
+  docs: { url: "http://127.0.0.1:9000/mcp" }
+  insecure_transport: { accept: plaintext, reason: "loopback test upstream" }
+"#,
+        &["mcp"],
+    );
+    let cfg = crate::config::resolve(&deploy, &std::collections::HashMap::new()).expect("resolves");
+    assert!(cfg
+        .min3
+        .insecure_transport
+        .contains_key(&(Box::from("mcp"), Box::from("mcp"))));
+    assert_eq!(instance_acceptances(&cfg), Vec::new());
 }

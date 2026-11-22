@@ -722,8 +722,8 @@ impl Breaker for RealBreaker {
         )
     }
 
-    fn suppressing(&self, destination: DestinationId, now: u64) -> bool {
-        self.unit.suppressing(destination, now)
+    fn suppressed_since(&self, destination: DestinationId, now: u64) -> Option<u64> {
+        self.unit.suppressed_since(destination, now)
     }
 
     fn probed(&self, destination: DestinationId, outcome: Outcome, now: u64, token: &Pass<Route>) {

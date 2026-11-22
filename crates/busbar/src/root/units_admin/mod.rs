@@ -883,7 +883,7 @@ impl busbar_core_admin::Governance for CoreGovernance {
                 .await;
             }
             KernelVerb::GetTrust => {
-                return bound::trust_list_effect(self.trust.as_ref());
+                return bound::trust_list_effect(self.trust.as_ref(), self.request.path()).await;
             }
             KernelVerb::TrustApprove | KernelVerb::TrustRevoke => {
                 let ruling = if verb == KernelVerb::TrustApprove {
@@ -2182,11 +2182,10 @@ pub(crate) async fn decide(
     .and_then(|principal| verify(walk, &principal).map_err(at(StepName::Verify)))
     .and_then(|()| approve(walk).map_err(at(StepName::Approve)))
     .and_then(|()| admit(walk).map_err(at(StepName::Admit)));
-    walk.expected_refusal = ran
-        .as_ref()
-        .err()
-        .copied()
-        .filter(|ended| !matches!(ended, Outcome::Refused(_, ReasonCode::Internal)));
+    // Every end before the claim is a refusal of this request, a verifier that gave no verdict
+    // (`Refused(Authenticate, Internal)`, answered 503) included: it is recorded as this unit's
+    // own and answered, never a connection closed with nothing written (P095-26 ruling 2).
+    walk.expected_refusal = ran.as_ref().err().copied();
     let ran = match ran {
         Ok(()) => claim(walk).await.map_err(|reason| {
             if walk.claim_failure.is_some() && walk.expected_refusal.is_none() {
@@ -2654,6 +2653,14 @@ pub(crate) fn audit(walk: &AdminWalk, ended: &Outcome) -> busbar_contract::Audit
 fn seal_root_only(walk: &AdminWalk, resolved: &ResolvedVerb, applied: bool) {
     let root_only =
         !resolved.read_only && kernel_verb(resolved).is_some_and(|v| NEW_VERBS.contains(&v));
+    // The row names the action the verb table declares (`x-busbar-audit-action`): the same one
+    // whether the kernel accepted the request or the root refused it before the kernel ran.
+    let Some(action) = kernel_verb(resolved)
+        .and_then(busbar_core_admin::verb::row_of)
+        .and_then(|row| row.audit_action)
+    else {
+        return;
+    };
     // A trust decision the kernel already audited by its typed row keeps one row per request
     // (TRUST-ADMIN-PRODUCER-DESIGN r3 §5.2). Refusals before the kernel leave the flag unset.
     let trust_typed = matches!(
@@ -2673,12 +2680,7 @@ fn seal_root_only(walk: &AdminWalk, resolved: &ResolvedVerb, applied: bool) {
         } else {
             busbar_kernel::audit_ring::OUTCOME_REJECTED
         };
-        busbar_kernel::audit_ring::AUDIT.record_by(
-            resolved.verb,
-            resolved.template,
-            outcome,
-            &actor,
-        );
+        busbar_kernel::audit_ring::AUDIT.record_by(action, resolved.template, outcome, &actor);
     }
 }
 
@@ -2734,6 +2736,7 @@ pub(crate) use admin_mount::*;
 mod adjust;
 pub(crate) use adjust::live_adjuster;
 pub(crate) mod bound;
+pub(crate) mod live;
 pub(crate) mod records;
 pub(crate) use bound::{
     live_admin_door, live_planes, live_records, live_replay_store, no_planes, PlaneLookup,

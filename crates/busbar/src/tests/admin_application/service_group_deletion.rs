@@ -64,8 +64,11 @@ async fn build_without_group_removes_leaf() {
     let signing_key = directory.join("signing-key");
     std::fs::write(&operator_token, "admintok").unwrap();
     std::fs::write(&signing_key, hex::encode([9u8; 32])).unwrap();
-    let operator = busbar_kernel::config::operator_provider();
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
     let mut document = serde_json::json!({
+        "listen": "127.0.0.1:0",
         "providers": {},
         "groups": groups,
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": {"file": signing_key} },
@@ -74,11 +77,23 @@ async fn build_without_group_removes_leaf() {
         "advanced": {  },
     });
     document["identity-providers"][operator] = serde_json::json!({"module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) }});
+    document["plugins"] = serde_json::to_value(crate::root::test_plugins::trusted_config_document(
+        &directory,
+    ))
+    .unwrap();
+    // The disk base holds no groups: the tree under test lives in the overlay persisted below.
+    let mut disk = document.clone();
+    disk["groups"] = serde_json::json!({});
+    let config_path = directory.join("config.json");
+    let providers_path = directory.join("providers.json");
+    std::fs::write(&config_path, serde_json::to_string(&disk).unwrap()).unwrap();
+    std::fs::write(&providers_path, b"{}").unwrap();
     let (mut app, prepared) = crate::distribution::rig::native_admin::prepare(
         crate::distribution::rig::native_admin::AdminServing::new(
             document,
             crate::root::test_plugins::trusted_config(&directory),
         )
+        .config_paths(Some(config_path), Some(providers_path))
         .without_overlay(),
     )
     .await;
@@ -109,7 +124,9 @@ async fn build_without_group_removes_leaf() {
         .send()
         .await
         .unwrap();
-    assert_eq!(response.status().as_u16(), 204);
+    let status = response.status().as_u16();
+    let body = response.text().await.unwrap_or_default();
+    assert_eq!(status, 204, "the leaf deletion answered: {body}");
     let next = handle.load();
     assert!(!next.groups_registry.contains_key("user:bob"));
     assert!(next.cost.group_named("user:bob").is_none());
@@ -161,7 +178,9 @@ async fn build_without_group_conflict_when_still_a_parent() {
     let signing_key = directory.join("signing-key");
     std::fs::write(&operator_token, "admintok").unwrap();
     std::fs::write(&signing_key, hex::encode([9u8; 32])).unwrap();
-    let operator = busbar_kernel::config::operator_provider();
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
     let mut document = serde_json::json!({
         "providers": {},
         "groups": groups,
@@ -255,7 +274,9 @@ async fn build_without_group_not_found() {
     let signing_key = directory.join("signing-key");
     std::fs::write(&operator_token, "admintok").unwrap();
     std::fs::write(&signing_key, hex::encode([9u8; 32])).unwrap();
-    let operator = busbar_kernel::config::operator_provider();
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
     let mut document = serde_json::json!({
         "providers": {},
         "groups": groups,
@@ -352,7 +373,9 @@ async fn build_without_group_conflict_when_keys_still_bound() {
     let signing_key = directory.join("signing-key");
     std::fs::write(&operator_token, "admintok").unwrap();
     std::fs::write(&signing_key, hex::encode([9u8; 32])).unwrap();
-    let operator = busbar_kernel::config::operator_provider();
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
     let mut document = serde_json::json!({
         "providers": {},
         "groups": groups,

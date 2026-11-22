@@ -64,14 +64,14 @@ type Availability = BTreeMap<Box<str>, BTreeMap<Box<str>, bool>>;
 /// identity marker and its generation's availability, never a policy history, targets map or
 /// rate cells.
 pub struct PendingSelectedPolicy {
-    groups: BTreeMap<String, Box<[CompiledRule]>>,
+    groups: BTreeMap<String, Vec<CompiledRule>>,
     cost: Arc<CostModel>,
     available: Arc<Availability>,
     previous: Option<Arc<()>>,
 }
 
 pub struct SelectedPolicy {
-    groups: BTreeMap<String, Box<[CompiledRule]>>,
+    groups: BTreeMap<String, Vec<CompiledRule>>,
     cost: Arc<CostModel>,
     available: Arc<Availability>,
     revision: u64,
@@ -362,7 +362,7 @@ impl SelectedPolicy {
                         .map(|old_row| old_row.activated_minute.unwrap_or(old.activated_minute));
                 }
             }
-            compiled.insert(name.clone(), rows.into_boxed_slice());
+            compiled.insert(name.clone(), rows);
         }
         // Invalid graph errors must precede a walk; never silently stop a cyclic traversal.
         if !errors.is_empty() {
@@ -483,6 +483,7 @@ fn compatible_definition(
         command,
         tls,
         auth,
+        insecure_transport,
     } = original;
     let UpstreamTls {
         pin_spki,
@@ -493,6 +494,7 @@ fn compatible_definition(
         && allow_private == &current.allow_private
         && url == &current.url
         && auth == &current.auth
+        && insecure_transport == &current.insecure_transport
         && pin_spki == &current.tls.pin_spki
         && client_identity == &current.tls.client_identity
         && match (trust, &current.tls.trust) {

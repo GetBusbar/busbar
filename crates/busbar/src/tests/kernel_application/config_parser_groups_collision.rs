@@ -42,14 +42,19 @@ parent:
         settings.is_object(),
         "the actual store settings are an object"
     );
-    let deploy = crate::distribution::config_validation_application::boot_read(serde_json::json!({
-        "listen": "127.0.0.1:0",
-        "providers": {"p": {"api_key": "none"}},
-        "pools": {"models": {"m": {"provider": "p"}}, "x@day": {"members": ["m"]}},
-        "auth": {"chain": []},
-        "store": {"module": module, "settings": settings},
-        "advanced": {},
-    }))
+    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
+    let deploy = crate::distribution::config_validation_application::boot_read_under(
+        serde_json::json!({
+            "listen": "127.0.0.1:0",
+            "providers": {"p": {"api_key": "none"}},
+            "pools": {"models": {"m": {"provider": "p"}}, "x@day": {"members": ["m"]}},
+            "auth": crate::root::test_plugins::operator_auth(),
+            "identity-providers": crate::root::test_plugins::operator_identity_providers(),
+            "store": {"module": module, "settings": settings},
+            "advanced": {},
+        }),
+        &plugin_config,
+    )
     .expect("the group collision deployment parses");
     let definitions = std::collections::HashMap::from([(
         "p".to_string(),
@@ -58,21 +63,12 @@ parent:
     )]);
     let config = busbar_kernel::config::resolve(&deploy, &definitions)
         .expect("the group collision deployment resolves");
-    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
     let rules = Arc::new(crate::root::door_steps::Rules::default())
         as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let (app, rotate, limits) = crate::root::real_store::build_app(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        None,
-        Default::default(),
-        Default::default(),
-        (None, None),
-        None,
-        &rules,
-    )
-    .await
-    .expect("the actual product builds the swap deployment");
+    let (app, rotate, limits) =
+        crate::root::real_store::build_boot_generation(config, plugin_config, &rules)
+            .await
+            .expect("the actual product builds the swap deployment");
     limits.stage_boot();
     if !crate::root::kernel::ROOT_CARD.keeps_store() {
         crate::root::kernel::ROOT_CARD

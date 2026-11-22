@@ -77,7 +77,8 @@ fn the_recoverable_gate_answers_from_the_at_rest_key() {
     assert!(
         no_key.starts_with(
             "CONFIG: this 1.5.5 store holds `2` recoverable credentials (SigV4 secret keys) stored \
-             in the clear, and 1.6.0 stores them only sealed. Nothing was written."
+             in the clear, and 1.6.0 stores them only sealed, under a key derived from \
+             `auth.signing_key`. Nothing was written."
         ),
         "{no_key}"
     );
@@ -418,6 +419,97 @@ fn a_stamped_boot_writes_the_settled_answer_back_once() {
     );
 }
 
+/// docs/migration-1.6.md "Conversion and canonical settings": a stamped boot's normalization writes
+/// a literal secret at a declared secret position out to its `0600` `.secret` file, as the
+/// conversion boot does, before config.yaml names that file. A config.yaml that references a file
+/// nobody wrote would refuse the next start.
+#[test]
+fn a_stamped_boot_writes_a_lifted_secret_to_its_file_before_naming_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new("stamped-secret");
+    let stamped =
+        "config_version: 1\nstore: {module: m, settings: {url: db, password: stamped-literal-1}}\n";
+    let config = scratch.config(stamped);
+    let settled = [busbar_migrate::Settled {
+        placement: busbar_migrate::BagPlacement::Settings,
+        allowed_lifts: std::iter::once("/password".to_owned()).collect(),
+        known_secrets: Vec::new(),
+        index: 0,
+        path: vec!["store".to_owned()],
+        settings: Some(busbar_contract::secure::SecureString::from(
+            r#"{"url": "db", "password": "stamped-literal-1"}"#,
+        )),
+        core_cfg: Vec::new(),
+    }];
+    normalize_in(&config, &SecureString::from(stamped), &settled, &|_| Ok(()))
+        .expect("the stamped normalization is accepted");
+    let written = std::fs::read_to_string(&config).unwrap();
+    assert!(
+        !written.contains("stamped-literal-1"),
+        "the literal stays in config.yaml: {written}"
+    );
+    // The reference is `{file: <dir>/store.<tag>.secret}` beside config.yaml.
+    let named = written
+        .split(|c: char| c.is_whitespace() || matches!(c, '{' | '}' | ',' | '"' | '\''))
+        .find(|word| word.ends_with(".secret"))
+        .unwrap_or_else(|| panic!("config.yaml names no secret file: {written}"));
+    let file = std::path::PathBuf::from(named);
+    assert_eq!(
+        file.parent(),
+        config
+            .parent()
+            .map(|dir| std::path::absolute(dir).unwrap())
+            .as_deref(),
+        "the secret file is beside config.yaml: {written}"
+    );
+    let meta = std::fs::metadata(&file).unwrap_or_else(|e| {
+        panic!(
+            "config.yaml names {}, which was not written: {e}",
+            file.display()
+        )
+    });
+    let file = file.display().to_string();
+    assert_eq!(meta.permissions().mode() & 0o777, 0o600, "{file}");
+    assert_eq!(std::fs::read(&file).unwrap(), b"stamped-literal-1");
+    // The next stamped boot reads the reference, lifts nothing and keeps the file.
+    normalize_in(&config, &SecureString::from(written.as_str()), &[], &|_| {
+        Ok(())
+    })
+    .expect("the written document is accepted");
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), written);
+    assert_eq!(std::fs::read(&file).unwrap(), b"stamped-literal-1");
+}
+
+/// A `.secret` file already holding other bytes is never overwritten, and config.yaml is then kept
+/// as authored: it never names a file that does not hold its own secret.
+#[test]
+fn a_stamped_boot_keeps_config_yaml_when_its_secret_file_holds_other_bytes() {
+    let scratch = Scratch::new("stamped-secret-clash");
+    let stamped =
+        "config_version: 1\nstore: {module: m, settings: {url: db, password: stamped-literal-2}}\n";
+    let config = scratch.config(stamped);
+    let settled = [busbar_migrate::Settled {
+        placement: busbar_migrate::BagPlacement::Settings,
+        allowed_lifts: std::iter::once("/password".to_owned()).collect(),
+        known_secrets: Vec::new(),
+        index: 0,
+        path: vec!["store".to_owned()],
+        settings: Some(busbar_contract::secure::SecureString::from(
+            r#"{"url": "db", "password": "stamped-literal-2"}"#,
+        )),
+        core_cfg: Vec::new(),
+    }];
+    // Where the lift files it: plan once on a copy of the document.
+    let planned = busbar_migrate::apply_settled(stamped, &config, &settled, true, |_| None)
+        .expect("the lift is planned");
+    let target = planned.secrets()[0].path().to_path_buf();
+    std::fs::write(&target, b"someone-else").unwrap();
+    normalize_in(&config, &SecureString::from(stamped), &settled, &|_| Ok(()))
+        .expect("a write-back failure keeps the authored file and boots on");
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), stamped);
+    assert_eq!(std::fs::read(&target).unwrap(), b"someone-else");
+}
+
 // ---- Step 4 and 5S/5C over the opened store (MIGRATE-ON-BOOT r42 §3 4a, 4b, 5; §6; §9 C2) ----
 
 mod records_step {
@@ -489,7 +581,10 @@ mod records_step {
 
     const PLAIN_SECRET: &str = "wJalrXUtnFEMIK7MDENGbPxRfiCYEXAMPLEKEY";
 
-    fn credential_row(id: &str) -> (Vec<u8>, Vec<u8>) {
+    /// One live SigV4 credential of `vk_1` in `slot` under access key id `public_id`. A key holds
+    /// at most one credential per kind and slot, and an access key id names one credential (the
+    /// native slot and access-key index rows each hold one), so two rows differ in both.
+    fn credential_row(id: &str, slot: i64, public_id: &str) -> (Vec<u8>, Vec<u8>) {
         let secret = format!("v1:plain:{PLAIN_SECRET}");
         (
             cells::key(table::CREDENTIAL, &[Cell::Text(id)]),
@@ -497,8 +592,8 @@ mod records_step {
                 Cell::Text(id),
                 Cell::Text("vk_1"),
                 Cell::Text("sigv4"),
-                Cell::Int(0),
-                Cell::Text("AKIAEXAMPLE"),
+                Cell::Int(slot),
+                Cell::Text(public_id),
                 Cell::Text(&secret),
                 Cell::Text("recoverable"),
                 Cell::Int(1_700_000_000),
@@ -600,8 +695,8 @@ mod records_step {
     fn fixture() -> Vec<(Vec<u8>, Vec<u8>)> {
         with_summary(vec![
             key_row("vk_1"),
-            credential_row("cr_1"),
-            credential_row("cr_2"),
+            credential_row("cr_1", 0, "AKIAEXAMPLE0"),
+            credential_row("cr_2", 1, "AKIAEXAMPLE1"),
             usage_row("vk_1", 1_767_225_600, "gpt"),
             usage_row("team", 1_767_225_600, "gpt"),
             metering_row("gpt"),
@@ -861,6 +956,157 @@ mod records_step {
             "config.yaml is unchanged"
         );
     }
+    /// A 1.5.5 key row whose `allowed_pools` column holds `pools` (a JSON array of names).
+    fn granting_key_row(id: &str, pools: &str) -> (Vec<u8>, Vec<u8>) {
+        (
+            cells::key(table::KEY, &[Cell::Text(id)]),
+            cells::value(&[
+                Cell::Text(id),
+                Cell::Text(id),
+                Cell::Null,
+                Cell::Text(pools),
+                Cell::Text("{}"),
+                Cell::Int(1),
+                Cell::Text("gh1"),
+                Cell::Int(1_700_000_000),
+                Cell::Int(1_700_000_100),
+                Cell::Null,
+                Cell::Null,
+                Cell::Int(0),
+            ]),
+        )
+    }
+
+    /// The pool grant the native key record `id` holds after the records step.
+    fn native_pool_grant(store: &Store, id: &str) -> Option<Vec<String>> {
+        let key = busbar_contract::records::VirtualKey {
+            id: id.to_owned(),
+            ..Default::default()
+        };
+        let address =
+            busbar_kernel::persistence::import_target::records::identity::migration_key(&key)
+                .unwrap()
+                .remove(0)
+                .0;
+        let (_, bytes) = all(store, NamespaceId(address.namespace))
+            .into_iter()
+            .find(|(key, _)| *key == address.key)
+            .unwrap_or_else(|| panic!("the key {id} is a native record"));
+        let record: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        record["record"]["allowed_pools"].as_array().map(|names| {
+            names
+                .iter()
+                .map(|name| name.as_str().unwrap().to_owned())
+                .collect()
+        })
+    }
+
+    /// A 1.5.5 deployment with a pool named like a key the plane reads itself in its block
+    /// (`discovery`), a stored key and role bindings granting it.
+    const RENAMED_POOL_1_5_5: &str = "\
+listen: 127.0.0.1:0
+auth:
+  chain: [keys, sso]
+  role_bindings:
+    sso:
+      dev: { allowed_pools: [discovery] }
+      lead: { allowed_pools: [fast, discovery] }
+      qa: { allowed_pools: [discovery_pool] }
+pools:
+  discovery: { members: [gpt] }
+  fast: { members: [gpt] }
+store: {module: memory}
+";
+
+    /// The plane's settled answer for that block (as the llm plane's migrate answers it): the 1.5.5
+    /// pool `discovery` is renamed `discovery_pool`, every word kept, and `discovery` is now the
+    /// plane's own setting.
+    fn renaming_answer() -> busbar_migrate::Settled {
+        busbar_migrate::Settled {
+            index: 1,
+            path: vec!["pools".to_owned()],
+            settings: Some(busbar_contract::secure::SecureString::from(
+                r#"{"format": 5, "fast": {"members": ["gpt"]}, "discovery_pool": {"members": ["gpt"]}, "discovery": {"profiles": {}}}"#,
+            )),
+            core_cfg: Vec::new(),
+            allowed_lifts: Default::default(),
+            known_secrets: Vec::new(),
+            placement: busbar_migrate::BagPlacement::Block,
+        }
+    }
+
+    /// The `allowed_pools` the written config.yaml binds `role` of `sso` to.
+    fn binding_grant(doc: &busbar_contract::yaml::Value, role: &str) -> Vec<String> {
+        use busbar_contract::yaml::ValueExt;
+        ["auth", "role_bindings", "sso", role, "allowed_pools"]
+            .iter()
+            .try_fold(doc, |value, key| value.get(*key))
+            .and_then(ValueExt::as_sequence)
+            .unwrap_or_else(|| panic!("sso.{role} states allowed_pools"))
+            .iter()
+            .map(|name| name.as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    /// MIG-RENAME-GRANTS (SECURITY, upgrade): the plane renames a 1.5.5 pool named like one of its
+    /// own block keys (`discovery` → `discovery_pool`). A stored key and a role binding that granted
+    /// the 1.5.5 pool reach exactly the renamed pool after the converting boot, and nothing else: a
+    /// grant naming `discovery_pool`, which named no 1.5.5 pool and so reached nothing, still
+    /// reaches nothing (the renamed pool is not handed to it).
+    #[test]
+    fn a_key_and_a_binding_granting_a_renamed_pool_reach_exactly_the_renamed_pool() {
+        let rt = runtime();
+        let store = store(&rt);
+        put(
+            &store,
+            IMPORT_NS,
+            &with_summary(vec![
+                granting_key_row("vk_disc", r#"["discovery"]"#),
+                granting_key_row("vk_both", r#"["fast","discovery"]"#),
+                granting_key_row("vk_new", r#"["discovery_pool"]"#),
+            ]),
+        );
+        let scratch = Scratch::new("records-renamed-pool");
+        let config = scratch.config(RENAMED_POOL_1_5_5);
+        let plan = super::step1(&config, false, false, &super::accept)
+            .unwrap()
+            .expect("planned");
+        migrate_records::convert_and_write(
+            &store,
+            &keyed(),
+            &plan,
+            &[renaming_answer()],
+            &|_: &str, _: Option<&str>| Ok(()),
+            &config,
+            false,
+        )
+        .expect("the converting boot writes");
+        assert_eq!(
+            native_pool_grant(&store, "vk_disc"),
+            Some(vec!["discovery_pool".to_owned()]),
+            "the key that granted the 1.5.5 pool reaches it under its new name"
+        );
+        assert_eq!(
+            native_pool_grant(&store, "vk_both"),
+            Some(vec!["fast".to_owned(), "discovery_pool".to_owned()]),
+            "every other grant is kept as written"
+        );
+        assert_eq!(
+            native_pool_grant(&store, "vk_new"),
+            Some(Vec::new()),
+            "a grant that named no 1.5.5 pool is never handed the renamed pool"
+        );
+        let written = std::fs::read_to_string(&config).unwrap();
+        let doc: busbar_contract::yaml::Value = busbar_contract::yaml::from_str(&written).unwrap();
+        assert_eq!(binding_grant(&doc, "dev"), ["discovery_pool"], "{written}");
+        assert_eq!(
+            binding_grant(&doc, "lead"),
+            ["fast", "discovery_pool"],
+            "{written}"
+        );
+        assert!(binding_grant(&doc, "qa").is_empty(), "{written}");
+    }
+
     /// 5S, 5d and 5C (§A6 "Attempts", red (n)(9)'s store half): step 5 over the opened store records
     /// the attempt before writing, names it beside config.yaml before the rename, and consumes it
     /// with MIGRATION_COMPLETED once config.yaml is stamped; IMPORT is empty afterwards.

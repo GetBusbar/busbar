@@ -472,3 +472,50 @@ fn secure_string_serde_round_trip_and_constant_time_eq() {
     );
     assert_ne!(SecureArray::<2>::from(*b"ab"), SecureArray::<2>::zeroed());
 }
+
+/// The secret escaper writes what a JSON encoder would, and the decoder reads it (and any standard
+/// spelling) back to the same bytes.
+#[test]
+fn a_json_string_escaped_into_custody_reads_back_the_same_text() {
+    for text in [
+        "",
+        "plain-token_0123",
+        "quote\" backslash\\ slash/",
+        "\n\r\t\u{8}\u{c}\u{1}\u{1f}",
+        "üñí \u{10437} end",
+    ] {
+        let mut out = SecureVec::new();
+        push_json_string(&mut out, text).expect("room");
+        let parsed: String = crate::json::parse(out.as_slice()).expect("valid JSON");
+        assert_eq!(parsed, text);
+        let mut back = SecureVec::new();
+        decode_json_string(out.as_slice(), &mut back).expect("decodes");
+        assert_eq!(back.as_slice(), text.as_bytes());
+    }
+    let mut out = SecureVec::new();
+    push_json_string(&mut out, "a\u{1}").expect("room");
+    assert_eq!(out.as_slice(), b"\"a\\u0001\"");
+
+    let mut back = SecureVec::new();
+    let escaped = [
+        "\x22",
+        "\x5cu00e9",
+        "\x5cud801",
+        "\x5cudc37",
+        "\x5c/",
+        "\x22",
+    ]
+    .concat();
+    decode_json_string(escaped.as_bytes(), &mut back).expect("decodes");
+    assert_eq!(back.as_slice(), "é\u{10437}/".as_bytes());
+    let bad_strings: [&[u8]; 5] = [
+        br#""open"#,
+        br#""lone \ud801""#,
+        br#""bad \x""#,
+        b"\"raw \x01\"",
+        br#""inner " quote""#,
+    ];
+    for bad in bad_strings {
+        assert!(decode_json_string(bad, &mut SecureVec::new()).is_none());
+    }
+}

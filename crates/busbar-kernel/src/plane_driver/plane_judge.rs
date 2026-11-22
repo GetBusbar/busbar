@@ -71,7 +71,7 @@ impl PlaneJudge {
         let admitted = match judge.judge(dest, class, refuse_private, done) {
             Some(admitted) => admitted,
             None => {
-                let wait = deadline.saturating_duration_since(Instant::now());
+                let wait = deadline.saturating_duration_since(super::timing::traced_now());
                 match tokio::time::timeout(wait, rx).await {
                     Ok(Ok(admitted)) => admitted,
                     _ => return DEST_UNRESOLVABLE,

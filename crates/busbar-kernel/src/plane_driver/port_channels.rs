@@ -11,13 +11,13 @@
 //!   [`UpstreamChannels`]; its calls are awaited on the session's task. A held channel is a trait object the
 //!   session keeps by exchange, so its calls box their futures (CHANNEL routes only, never a plain request).
 //! * [`demux`] is the sessionless `PlanePort::demux`: where one inbound channel message goes.
-//! * [`decode_tick`] reads the `ADMIN_TICK` answer: PUSH and EMIT records only.
+//! * [`read_tick`] reads the `ADMIN_TICK` answer: PUSH and EMIT records only.
 //!
 //! The carrier driver that spawns the child, frames the stream and builds the generations is
 //! [`crate::channels::carrier`]; the session loop that delivers what the channels receive is [`super::port_carrier`].
 //! This file is the plane-facing half of both ([`PortDemuxer`] is the plane's `demux` for the carrier).
 
-use std::collections::HashMap;
+use foldhash::HashMap;
 use std::sync::Arc;
 
 use busbar_plugin_abi::host_side::caller::BoxFut;
@@ -49,7 +49,7 @@ pub trait Held: Send {
         Box::pin(std::future::ready(Err(RecordsDenied::Invalid)))
     }
     /// Why the last `remote` was refused, in core's words (a mirror failure names the lines), if it says.
-    fn refusal(&self) -> Option<String> {
+    fn refusal(&self) -> Option<&str> {
         None
     }
     /// The next message from the far end, or the end of what this holds (`ChannelMsg::Ended`: a channel's generation
@@ -143,8 +143,13 @@ impl PortDemuxer {
 }
 
 impl Demuxer for PortDemuxer {
-    fn demux(&self, key: &str, message: &[u8]) -> Result<Option<Demuxed>, PortError> {
-        demux(&*self.0, key, message)
+    fn demux(
+        &self,
+        key: &str,
+        message: &[u8],
+        tail: &mut Vec<u8>,
+    ) -> Result<Option<Demuxed>, PortError> {
+        demux(&*self.0, key, message, tail)
     }
 }
 
@@ -241,12 +246,12 @@ impl UpstreamHost {
 }
 
 /// Where one inbound channel message goes (§8.6 DemuxRec): `slot` ≠ 0 to that attachment, else by `flags`
-/// (DX_OUTSTANDING with `tail` as its fallback, DX_BROADCAST with `tail` as the key, DX_FINAL, DX_RESIGHT).
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// (DX_OUTSTANDING with the tail as its fallback, DX_BROADCAST with the tail as the key, DX_FINAL, DX_RESIGHT).
+/// The tail is written into the caller's buffer ([`demux`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Demuxed {
     pub slot: u64,
     pub flags: u32,
-    pub tail: Vec<u8>,
 }
 
 /// `PlanePort::demux`: the plane's answer for one framed inbound `message` on channel `key`. `None` = the plane
@@ -259,51 +264,88 @@ pub fn demux(
     port: &dyn PlanePort,
     key: &str,
     message: &[u8],
+    tail: &mut Vec<u8>,
 ) -> Result<Option<Demuxed>, PortError> {
     let mut found = None;
+    tail.clear();
     port.demux(key, message, &mut |out| {
-        if let PlaneOut::Demux { slot, flags, tail } = out {
-            found = Some(Demuxed {
-                slot,
-                flags,
-                tail: tail.to_vec(),
-            });
+        if let PlaneOut::Demux {
+            slot,
+            flags,
+            tail: lent,
+        } = out
+        {
+            tail.clear();
+            tail.extend_from_slice(lent);
+            found = Some(Demuxed { slot, flags });
         }
     })?;
     Ok(found)
 }
 
-/// What an `ADMIN_TICK` answer asks core to do, in answer order within each list.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct TickOut {
+/// What an `ADMIN_TICK` answer asks core to do, read off the answer itself (checked whole by [`read_tick`]): its
+/// PUSHes and its EMITs, each in answer order, borrowed, never copied.
+#[derive(Debug, Clone, Copy)]
+pub struct Tick<'a>(&'a [u8]);
+
+impl<'a> Tick<'a> {
     /// (ttl_s, the nested push records) for the push queue.
-    pub pushes: Vec<(u64, Vec<u8>)>,
+    pub fn pushes(self) -> impl Iterator<Item = (u64, &'a [u8])> {
+        Records::new(self.0)
+            .filter_map(Result::ok)
+            .filter(|rec| rec.tag == t::PUSH)
+            .filter_map(|rec| rec.pod_tail::<PushRec>().ok())
+            .map(|(push, nested)| (push.ttl_s, nested))
+    }
+
     /// (carrier, bytes) for `LineCarriers::emit_from_plane`.
-    pub emits: Vec<(u64, Vec<u8>)>,
+    pub fn emits(self) -> impl Iterator<Item = (u64, &'a [u8])> {
+        Records::new(self.0)
+            .filter_map(Result::ok)
+            .filter(|rec| rec.tag == t::EMIT)
+            .filter_map(|rec| rec.pod_tail::<EmitRec>().ok())
+            .map(|(emit, bytes)| (emit.carrier, bytes))
+    }
 }
 
-/// Reads the answer of `admin(ADMIN_TICK)`. The adapter admits PUSH and EMIT only; anything else here is a core
-/// bug and is skipped.
+/// Reads the answer of `admin(ADMIN_TICK)`: every record must frame, and every PUSH and EMIT read, before any is
+/// acted on. The adapter admits PUSH and EMIT only; anything else here is a core bug and is skipped.
 ///
 /// # Errors
 /// The bytes do not frame as records.
-pub fn decode_tick(answer: &[u8]) -> Result<TickOut, RecErr> {
-    let mut out = TickOut::default();
+pub fn read_tick(answer: &[u8]) -> Result<Tick<'_>, RecErr> {
     for rec in Records::new(answer) {
         let rec = rec?;
         match rec.tag {
             t::PUSH => {
-                let (push, nested) = rec.pod_tail::<PushRec>()?;
-                out.pushes.push((push.ttl_s, nested.to_vec()));
+                rec.pod_tail::<PushRec>()?;
             }
             t::EMIT => {
-                let (emit, bytes) = rec.pod_tail::<EmitRec>()?;
-                out.emits.push((emit.carrier, bytes.to_vec()));
+                rec.pod_tail::<EmitRec>()?;
             }
             _ => {}
         }
     }
-    Ok(out)
+    Ok(Tick(answer))
+}
+
+/// An `ADMIN_TICK` answer [`read_tick`] checked, kept whole: what it asks is read off it ([`TickAnswer::tick`]).
+#[derive(Debug)]
+pub struct TickAnswer(Vec<u8>);
+
+impl TickAnswer {
+    /// # Errors
+    /// The bytes do not frame as records ([`read_tick`]).
+    pub fn read(answer: Vec<u8>) -> Result<Self, RecErr> {
+        read_tick(&answer)?;
+        Ok(Self(answer))
+    }
+
+    /// What the answer asks, borrowed from it.
+    #[must_use]
+    pub fn tick(&self) -> Tick<'_> {
+        Tick(&self.0)
+    }
 }
 
 #[cfg(test)]

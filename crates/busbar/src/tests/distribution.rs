@@ -3,7 +3,7 @@
 
 #[macro_use]
 #[path = "rig.rs"]
-mod rig;
+pub(crate) mod rig;
 
 #[path = "stdio_boot.rs"]
 mod stdio_boot;
@@ -173,6 +173,9 @@ mod config_transactions;
 #[path = "admin_application/apply_audit_tests.rs"]
 mod apply_audit_tests;
 
+#[path = "admin_application/every_write_audited.rs"]
+mod every_write_audited;
+
 #[path = "admin_application/grammar_admin_tests.rs"]
 mod grammar_admin_tests;
 
@@ -333,9 +336,6 @@ mod kernel_application_central2_rate_apply;
 #[path = "kernel_application/central2_root_rules.rs"]
 mod kernel_application_central2_root_rules;
 
-#[path = "kernel_application/central2_router_boundaries.rs"]
-mod kernel_application_central2_router_boundaries;
-
 #[path = "kernel_application/central2_validator_order.rs"]
 mod kernel_application_central2_validator_order;
 
@@ -368,6 +368,9 @@ mod kernel_application_external_preflight;
 
 #[path = "admin_application/admin_credential_cache.rs"]
 mod admin_application_admin_credential_cache;
+
+#[path = "admin_application/admin_metrics_scrape_route.rs"]
+mod admin_application_admin_metrics_scrape_route;
 
 #[path = "admin_application/admin_openapi_route_parity.rs"]
 mod admin_application_admin_openapi_route_parity;
@@ -416,6 +419,9 @@ mod admin_application_admin_hook_attachments;
 
 #[path = "admin_application/admin_served_surface.rs"]
 mod admin_application_admin_served_surface;
+
+#[path = "admin_application/served_matches_schema.rs"]
+mod admin_served_matches_schema;
 
 // The hook administration scenarios (OP-H4: taken from busbar-hook-webrequest line head 089dce9;
 // they test core's admin surface with the hook as its MIN-3 image, so core holds them).

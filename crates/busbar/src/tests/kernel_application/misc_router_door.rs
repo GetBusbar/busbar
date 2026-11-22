@@ -46,7 +46,7 @@ async fn data_router(doors: Vec<PlaneRouteSpec>) -> Router {
         settings.is_object(),
         "the actual store settings are an object"
     );
-    let operator = kernel::config::operator_provider();
+    let operator = crate::root::test_plugins::bind_operator();
     let operator_token = directory.join("operator-token");
     std::fs::write(&operator_token, "router-door-operator")
         .expect("the configured operator credential is available at boot");
@@ -161,7 +161,7 @@ async fn an_unclaimed_path_under_the_api_root_stays_behind_the_operator_chain() 
 }
 
 #[tokio::test]
-async fn a_http_plane_receives_no_scheme_derived_from_a_raw_credential() {
+async fn a_http_plane_receives_no_consumed_credential() {
     let spec = PlaneRouteSpec {
         path: DOOR.into(),
         method: RouteMethod::Post,
@@ -170,12 +170,12 @@ async fn a_http_plane_receives_no_scheme_derived_from_a_raw_credential() {
             Box::pin(async move {
                 assert!(!ctx.headers.contains_key("x-api-key"));
                 assert!(!ctx.headers.contains_key("authorization"));
-                let fields: Vec<(String, String)> = ctx
-                    .consumed_fields
-                    .into_iter()
-                    .map(|(name, scheme)| (name.as_str().to_owned(), scheme))
+                let seen: Vec<String> = ctx
+                    .headers
+                    .values()
+                    .map(|v| String::from_utf8_lossy(v.as_bytes()).into_owned())
                     .collect();
-                axum::response::IntoResponse::into_response(axum::Json(fields))
+                axum::response::IntoResponse::into_response(axum::Json(seen))
             })
         }),
     };
@@ -191,9 +191,7 @@ async fn a_http_plane_receives_no_scheme_derived_from_a_raw_credential() {
         .await
         .unwrap();
     assert_eq!(response.status().as_u16(), 200);
-    let fields: Vec<(String, String)> = response.json().await.unwrap();
+    let seen: Vec<String> = response.json().await.unwrap();
     server.abort();
-    assert!(fields.contains(&("x-api-key".into(), String::new())));
-    assert!(fields.contains(&("authorization".into(), "Bearer".into())));
-    assert!(!format!("{fields:?}").contains("secret"));
+    assert!(!format!("{seen:?}").contains("secret"));
 }

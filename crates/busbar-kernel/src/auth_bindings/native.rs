@@ -51,7 +51,7 @@ pub struct NativeBinding {
 }
 
 /// The audit action of every BUSBAR-8026/8027 report and of a recovery.
-pub const REFRESH_ACTION: &str = "upstream_credential.refresh";
+const REFRESH_ACTION: &str = "upstream_credential.refresh";
 
 /// Names a binding's member in its credential reports. Its source is the auth instance that mints the value: the
 /// members it serves share one BUSBAR-8026 rate. Never carries the credential or a digest of it.
@@ -351,6 +351,16 @@ fn complete(mut answer: OutboundAnswer, cap: Option<u32>) -> Result<OutboundAnsw
         answer.cache_s = answer.cache_s.min(cap);
     }
     Ok(answer)
+}
+
+/// A caller-mode registration's route binding (STYLE_CALLER, `upstream_credentials: connection`): the
+/// configured upstream it names and the seat's caller-grant presentation over the seat's own caller
+/// connections. It holds no credential and no grant: every attempt asks `grants` for the walk's verified
+/// subject's own ([`crate::connections::CallerGrants::present`]).
+#[derive(Clone)]
+pub struct CallerRouteBinding {
+    pub upstream: Box<str>,
+    pub grants: Arc<dyn crate::connections::CallerGrants>,
 }
 
 #[derive(Clone)]

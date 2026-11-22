@@ -169,6 +169,7 @@ static FACTS_PLANE: busbar_kernel::plane_driver::registry::PlaneDeclaration =
         fee_units: &["per_request"],
         metric_families: &[],
         served_op_classes: &[],
+        record_attributes: &[],
         record_kinds: &["note"],
         required_config_sections: &[],
         trust_keys: &[],
@@ -190,4 +191,91 @@ fn runtime_plane_facts_match_the_declaration() {
     assert_eq!(facts["record_kinds"], json!(["note"]));
     assert_eq!(facts["signing"], json!(false));
     assert_eq!(facts["fallback"], json!(false));
+}
+
+// DD-5: a plane instance's describe serves the words a provider entry's `protocol` names it by, as
+// the plane's own image stated them (its D_DIALECT items, in describe order). The lists below are
+// the planes' own describe lists (plane-decisions `tail::DIALECTS`, plane-streaming `DIALECTS`, the
+// LLM plane's codec dialects): core names none of them.
+const DECISIONS_WORDS: [&str; 4] = ["jev", "nanojev", "gemini-decisions", "openai-decisions"];
+const STREAMING_WORDS: [&str; 5] = [
+    "openai-realtime",
+    "gemini-live",
+    "twilio-media-streams",
+    "openai",
+    "gemini",
+];
+const LLM_WORDS: [&str; 3] = ["anthropic", "openai", "gemini"];
+
+fn stated(words: &[&str]) -> Vec<Box<str>> {
+    words.iter().map(|w| Box::<str>::from(*w)).collect()
+}
+
+#[test]
+fn provider_protocols_serve_the_decisions_plane_words_on_its_instance() {
+    let decisions = stated(&DECISIONS_WORDS);
+    let llm = stated(&LLM_WORDS);
+    let seats = [("llm", llm.as_slice()), ("decisions", decisions.as_slice())];
+    assert_eq!(
+        plane_protocols("decisions", seats.iter().copied(), &[]),
+        DECISIONS_WORDS,
+        "the decisions instance serves exactly its image's words, in describe order"
+    );
+    assert!(
+        !plane_protocols("llm", seats.iter().copied(), &[]).contains(&"jev"),
+        "a word is served only on the plane that stated it"
+    );
+}
+
+#[test]
+fn provider_protocols_a_word_two_planes_state_appears_on_both() {
+    let llm = stated(&LLM_WORDS);
+    let streaming = stated(&STREAMING_WORDS);
+    let seats = [("llm", llm.as_slice()), ("streaming", streaming.as_slice())];
+    let on_llm = plane_protocols("llm", seats.iter().copied(), &[]);
+    let on_streaming = plane_protocols("streaming", seats.iter().copied(), &[]);
+    for word in ["openai", "gemini"] {
+        assert!(on_llm.contains(&word), "{word} is on llm: {on_llm:?}");
+        assert!(
+            on_streaming.contains(&word),
+            "{word} is on streaming: {on_streaming:?}"
+        );
+    }
+    assert_eq!(on_streaming, STREAMING_WORDS);
+}
+
+#[test]
+fn provider_protocols_each_word_once_door_words_after_the_image() {
+    let image = stated(&["openai", "anthropic"]);
+    let seats = [("llm", image.as_slice()), ("llm", image.as_slice())];
+    assert_eq!(
+        plane_protocols("llm", seats.iter().copied(), &["anthropic", "bedrock"]),
+        ["openai", "anthropic", "bedrock"]
+    );
+    let none: Vec<Box<str>> = Vec::new();
+    let silent = [("mcp", none.as_slice())];
+    assert!(
+        plane_protocols("mcp", silent.iter().copied(), &[]).is_empty(),
+        "an image that states no word serves an empty list"
+    );
+}
+
+#[test]
+fn provider_protocols_core_alone_serves_no_list() {
+    let core = Instance {
+        category: "core",
+        kind: "core".to_owned(),
+        id: "routing".to_owned(),
+        module: None,
+        config: Value::from(Map::new()),
+        plane: None,
+    };
+    assert!(
+        provider_protocols(&[], &core).is_none(),
+        "an instance that is not a plane carries no provider_protocols member"
+    );
+    assert!(
+        plane_protocols("llm", std::iter::empty(), &[]).is_empty(),
+        "with no plane loaded no word is served"
+    );
 }

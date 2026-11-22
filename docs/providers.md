@@ -1,6 +1,6 @@
 # Adding a provider
 
-Busbar's thesis is **protocols, not providers**. It implements its wire protocols natively on both sides, as words the loaded planes declare; a *provider* is just a catalog entry that says which protocol it speaks and where it lives. Adding one is a config entry you write yourself; no code changes hands. Any provider that speaks one of those protocols (for LLMs `anthropic`, `openai`, `gemini`, `bedrock`, `responses`, `cohere`; for decisions `jev` and `openai-decisions`) is a few lines of YAML. No new code, no pull request to Busbar, no waiting on an "integration."
+Busbar's thesis is **protocols, not providers**. It implements its wire protocols natively on both sides, as words the loaded planes declare; a *provider* is just a catalog entry that says which protocol it speaks and where it lives. Adding one is a config entry you write yourself; no code changes hands. Any provider that speaks one of those protocols (for LLMs `anthropic`, `openai`, `gemini`, `bedrock`, `responses`, `cohere`; for decisions `jev` and `openai-decisions`; for MCP servers `mcp`) is a few lines of YAML. No new code, no pull request to Busbar, no waiting on an "integration."
 
 ## What a provider entry is
 
@@ -9,7 +9,7 @@ Providers live in `providers.yaml` as a map of name → definition. The shipped 
 | Field | Required | What it is |
 |---|---|---|
 | `protocol` | **yes** | The wire protocol the provider speaks: one of the words the loaded planes declare. The LLM plane declares `anthropic`, `openai`, `gemini`, `bedrock`, `responses`, `cohere` and `bedrock-invoke`; the decisions plane declares `jev`, `nanojev`, `gemini-decisions` and `openai-decisions`; the streaming plane declares its realtime words and also `openai` and `gemini`. A word no loaded plane declares is refused when a model reaches the entry, and the refusal names the supported words. |
-| `base_url` | **yes** | Scheme + host (+ optional path prefix). Must be `https://` for external endpoints. The plane appends the protocol's own path to it (`/v1/chat/completions`, `/v1/embeddings`, `/v1/audio/transcriptions`, `/v1/messages`, ...), so `base_url` is NOT the API root: write `https://api.openai.com`, never `https://api.openai.com/v1` (that sends `/v1/v1/chat/completions`). A prefix is kept in front: `https://gw.example/prefix` sends `/prefix/v1/chat/completions`. A provider whose API embeds its own version path uses `path` (see Non-standard endpoints). |
+| `base_url` (or `url`) | **yes**, unless `command` | The destination. `url` is the same key under the connection library's spelling; write one of the two, never both. Scheme + host (+ optional path prefix). Must be `https://` for external endpoints. The plane appends the protocol's own path to it (`/v1/chat/completions`, `/v1/embeddings`, `/v1/audio/transcriptions`, `/v1/messages`, ...), so `base_url` is NOT the API root: write `https://api.openai.com`, never `https://api.openai.com/v1` (that sends `/v1/v1/chat/completions`). A prefix is kept in front: `https://gw.example/prefix` sends `/prefix/v1/chat/completions`. A provider whose API embeds its own version path uses `path` (see Non-standard endpoints). |
 | `error_map` | no | Provider-specific **JSON** error codes → a canonical disposition: one of `auth`, `billing`, `rate_limit`, `context_length`, `overloaded`, `server_error`, `timeout`, `network`, or `client_error` (the shipped catalog mostly uses `billing`/`rate_limit`). HTTP-status errors (429/5xx/401/…) are classified automatically without this. |
 | `path` | no | Override the upstream request path appended to `base_url`: for providers that embed an API version in `base_url`. Static, ignores the per-request model. |
 | `path_base` | no | For URL-model protocols (Gemini): override the hardcoded base segment (`/v1beta/models`) while keeping the per-request `/{model}:verb` suffix, e.g. to reach Google Vertex AI's project/location-scoped layout. |
@@ -18,6 +18,8 @@ Providers live in `providers.yaml` as a map of name → definition. The shipped 
 | `scope` | no | OAuth scope for `auth: oauth-client-credentials`. Required for that auth style. |
 | `subject` | no | JWT-bearer `sub` claim (RFC 7523 §3) for `auth: jwt-bearer`. Opt-in only. Leave unset for a plain service account (e.g. the default Vertex AI setup below); set it only for Google domain-wide-delegation impersonation or a third-party IdP that requires `sub`. |
 | `health` | no | Optional health-probe configuration. |
+| `command` | no | A destination started as a local command instead of a URL (an MCP server over stdio, for example). An entry states `base_url`/`url` or `command`; stating neither is refused (``missing field `base_url` ``). |
+| `tls` | no | The connection's own trust (`trust`, `pin_spki`). Like `command`, it is read by the plane that reaches the entry: a plane that takes no such key refuses an entry it reaches that states one, so a pin is never silently ignored. |
 
 The API key is **not** in this file. `config.yaml` supplies it as a secret reference (`api_key: { env: VAR }` / `{ file: /path }` / a secret plugin, or `none` for an upstream that takes no credential), so secrets never live in config.
 
@@ -113,6 +115,7 @@ models:
     upstream_model: "llama3.1:8b"
 
 pools:
+  insecure_transport: { accept: plaintext, reason: "local Ollama on this host, no TLS" }
   default:
     members:
       - model: llama-local
@@ -129,11 +132,14 @@ Conventional ports, for the entry's `base_url`:
 
 Two wrinkles worth stating plainly. `api_key` is required on every provider, including one that wants
 no credential — but you declare that rather than fake it: `api_key: none` starts the lane with no
-credential, sends no auth header and skips the health prober. (A reference that does not resolve refuses boot, so pointing at a variable you never set is not a workaround.) And
-busbar permits plain `http://` only to a
-LITERAL private or loopback address (`127.0.0.1`, `::1`, `10/8`, `172.16/12`, `192.168/16`,
-`100.64/10`, link-local). It does not resolve names in order to classify them, because a name it
-cannot classify might point anywhere, so it fails closed. There is no opt-out field.
+credential, sends no auth header and skips the health prober. (A reference that does not resolve
+refuses boot, so pointing at a variable you never set is not a workaround.) And plain `http://` is
+refused for every host, loopback included, unless the block of the plane that dials it carries an
+explicit, audited `insecure_transport: { accept: plaintext, reason: "..." }` (BUSBAR-3141), as in the
+`pools:` block above. A credential is never sent in clear to a host that is not loopback, whatever
+the acceptance says: such a dial is refused (BUSBAR-5051, verdict `plaintext`). Serve such a
+provider over `https://`, or give it `api_key: none`. The first boot of a
+1.5.5 configuration that names an `http://` provider writes the acceptance for you (BUSBAR-3162).
 
 ### A provider behind a private certificate authority
 
@@ -183,27 +189,26 @@ pools:
 
 ### Running busbar in Docker
 
-Two things change, and both cost people an afternoon.
+Two things change.
 
-**Use a literal private IP, not a hostname.** Per the rule above, `http://host.docker.internal:11434`
-is REJECTED, and so is a compose service name like `http://ollama:11434`. Pin the inference container
-to a static address on your Docker network and name that address in your `providers.yaml`:
+**Name the inference container, and keep the plaintext acceptance.** A compose service name or
+`host.docker.internal` works as the `base_url` host: a provider host you configure is admitted because
+you configured it. The `pools:` block still needs its `insecure_transport` acceptance, and the lane
+still takes `api_key: none`, because the container is not loopback:
 
 ```yaml
 ollama:
   protocol: openai
-  base_url: http://192.0.2.5:11434           # no /v1: the plane appends /v1/<operation>
+  base_url: http://ollama:11434              # no /v1: the plane appends /v1/<operation>
   error_map: {}
 ```
-
-Nothing but your own deploy step couples that address to the compose file, so add a drift check there.
 
 **Bind the server to all interfaces.** Inside a container, `localhost` is the container. Ollama
 defaults to loopback only, so set `OLLAMA_HOST=0.0.0.0` before `ollama serve`. LM Studio has a
 "Serve on Local Network" toggle. A connection refused to an otherwise correct local model is almost
 always this.
 
-Running busbar directly on the host avoids both issues.
+Running busbar directly on the host avoids the second.
 
 ## Decisions: hosted and self-hosted
 
@@ -224,13 +229,13 @@ plane owns none).
 | `ollama-cloud-decisions` | `jev` | `https://ollama.com` | bearer | |
 
 Each shipped entry cites the vendor's own page in `providers.yaml`. Not shipped: a Gemini Decisions entry (its key
-travels in the `x-goog-api-key` header, which a catalog entry cannot state yet) and Cloudflare Clef (its path and
+travels in the `x-goog-api-key` header, which a catalog entry cannot state) and Cloudflare Clef (its path and
 answer envelope are not shown to be System One's).
 
 ### Self-hosted decisions servers
 
 These are not shipped, because the shipped catalog is `https://` only (see Local models above). Add them to your own
-`providers.yaml`, and accept plaintext to a literal loopback address in the decisions section:
+`providers.yaml`, and accept plaintext in the decisions section:
 
 ```yaml
 # providers.yaml
@@ -260,6 +265,32 @@ decisions:
       provider: strands-decider
 ```
 
+## MCP servers
+
+MCP servers are entries in the same catalog under the word `mcp`. They are written with `url`, the connection
+library's spelling of the destination (`base_url` is the same key), and carry nothing that names a plane: the plane
+that declares `mcp` judges the entry, and until a loaded plane declares it the entry does nothing. A local server
+over stdio is written with `command` instead of a URL, in your own `providers.yaml`. A server that needs a credential
+takes yours, written under `providers.<name>` in `config.yaml`; the catalog never holds one.
+
+| Entry | `protocol` | `url` | Credential | Source |
+|---|---|---|---|---|
+| `microsoft-learn-mcp` | `mcp` | `https://learn.microsoft.com/api/mcp` | none | https://learn.microsoft.com/en-us/training/support/mcp |
+| `cloudflare-docs-mcp` | `mcp` | `https://docs.mcp.cloudflare.com/mcp` | none | https://developers.cloudflare.com/agents/model-context-protocol/mcp-servers-for-cloudflare/ |
+| `github-mcp` | `mcp` | `https://api.githubcopilot.com/mcp/` | your GitHub token, bearer | https://github.com/github/github-mcp-server |
+| `stripe-mcp` | `mcp` | `https://mcp.stripe.com` | your Stripe key (restricted recommended), bearer | https://docs.stripe.com/mcp |
+
+```yaml
+# config.yaml
+providers:
+  microsoft-learn-mcp:
+    api_key: none                 # this server takes no credential
+  github-mcp:
+    api_key: { env: GITHUB_TOKEN }
+```
+
+No public A2A agent is shipped: none was verified.
+
 ## `error_map` and the breaker (why we vet)
 
 HTTP-status failures (429, 5xx, 401, …) are classified by the circuit breaker automatically. But some providers signal **billing** or **rate-limit** conditions with their own JSON error codes: sometimes even inside a `200` body. `error_map` translates those codes into a disposition so the breaker reacts correctly: a `billing` failure becomes a sticky 30-minute hard-down, a `rate_limit` becomes a short transient cooldown.
@@ -278,7 +309,7 @@ carry is refused with 400 instead of being dropped (see its row below).
 | Key | Values | Default | What it changes |
 |---|---|---|---|
 | `max_output_key` | `max_tokens` \| `max_completion_tokens` | `max_tokens` | The key an **OpenAI-protocol** upstream receives a translated output-token cap under. OpenAI's own API deprecates `max_tokens`, and its o-series and gpt-5 models reject it. Many OpenAI-compatible hosts understand only `max_tokens`, and a host that ignored `max_completion_tokens` would run with no output cap at all. |
-| `anthropic_adaptive_thinking` | `true` \| `false` | `false` | How an **Anthropic-protocol** upstream receives a reasoning ask given as an effort word (OpenAI `reasoning_effort`, Responses `reasoning.effort`). `true`: `thinking: {type: adaptive}` plus `output_config.effort`. `false`: `thinking.budget_tokens`, from the `limits.reasoning_effort_budgets` table. Opus 4.7 and later, Sonnet 5 and Fable accept only adaptive thinking; older Claude models accept only `budget_tokens`. |
+| `anthropic_adaptive_thinking` | `true` \| `false` | `false` | How an **Anthropic-protocol** upstream receives a reasoning ask given as an effort word (OpenAI `reasoning_effort`, Responses `reasoning: {effort: ...}`). `true`: `thinking: {type: adaptive}` plus `output_config.effort`. `false`: `thinking.budget_tokens`, from the `limits.reasoning_effort_budgets` table. Opus 4.7 and later, Sonnet 5 and Fable accept only adaptive thinking; older Claude models accept only `budget_tokens`. |
 | `native_structured_output` | `true` \| `false` | `false` | How an **Anthropic-protocol** upstream receives a JSON output mode with a schema. `true`: native `output_config.format`. `false`: the request is refused with 400 `invalid_request`. A JSON output mode without a schema has no Anthropic form and is refused with 400 on every lane. Each refusal writes a `rejected` `egress.unrepresentable` audit row naming the member. |
 
 A provider that serves models of several generations declares per-model overrides under
@@ -291,7 +322,7 @@ generation rather than about a provider:
 
 | Key | Values | Default | What it changes |
 |---|---|---|---|
-| `reasoning_none` | `true` \| `false` | `false` | How an **OpenAI-** or **Responses-protocol** upstream receives a reasoning-off ask. `true`: `reasoning_effort: "none"` (`reasoning.effort: "none"` on Responses). `false`: the effort is omitted, since a model that does not know the word rejects it. GPT-5.1 and GPT-5.2 accept `none`. |
+| `reasoning_none` | `true` \| `false` | `false` | How an **OpenAI-** or **Responses-protocol** upstream receives a reasoning-off ask. `true`: `reasoning_effort: "none"` (`reasoning: {effort: "none"}` on Responses). `false`: the effort is omitted, since a model that does not know the word rejects it. GPT-5.1 and GPT-5.2 accept `none`. |
 | `thinking_always_on` | `true` \| `false` | `false` | How an **Anthropic-** or **Bedrock-protocol** upstream receives a reasoning-off ask. `true`: `thinking` is omitted. `false`: `thinking: {type: disabled}`. Claude Opus 5.5 and Fable 5 cannot switch thinking off and reject `disabled`. |
 | `responses_cache_ttl` | `true` \| `false` | `false` | Declares that a **Responses-protocol** model bills prompt-cache writes by lifetime and reports them split, `usage.input_tokens_details.cache_write_tokens_details.ttl_30m_tokens` and `ttl_12h_tokens`. `true`: a request may ask for a 12h lifetime (`prompt_cache_options.ttl` or a `prompt_cache_breakpoint` `ttl`), and every reply must carry both counts. A reply without them leaves its input side unpriced (unresolved, never settled at the aggregate write rate), while output is still billed. `false`: a 12h lifetime is refused with a 400 on every OpenAI and Responses route. Busbar could only price it at the aggregate cache-write rate, which is a tier the upstream did not report. Every other spec-valid cache control (`prompt_cache_key`, `prompt_cache_retention`, a 30m `ttl`, `mode`, `prewarm`, `comparison_response_id`, 30m breakpoints) goes upstream unchanged either way. A model that does not use the `responses` protocol cannot declare it: that is a startup error. |
 

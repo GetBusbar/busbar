@@ -13,6 +13,56 @@ use std::sync::Arc;
 
 const SCHEMA: &str = "busbar.admin-effect-test.v1";
 
+/// The admin door the selected generation answers one request with, judged as the admin listener
+/// judges it: the request's charged snapshot handed to the generation's native admin authority. A
+/// header-only verdict never admits through the native operator position (it owns no admission).
+async fn native_door(
+    handle: &Arc<AppHandle>,
+    method: &str,
+    target: &str,
+    headers: &axum::http::HeaderMap,
+) -> AdminDoor {
+    use busbar_kernel::inbound::request_snapshot::{ChargedRequestSnapshot, SnapshotInput};
+    use busbar_kernel::limits::process_admission::{AdmissionClass, ProcessAdmission};
+    let process = ProcessAdmission::new(2);
+    let lease = process
+        .try_enter(AdmissionClass::Operator)
+        .expect("an operator admission");
+    let authorization = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .map_or(&b""[..], |value| value.as_bytes());
+    let request = ChargedRequestSnapshot::capture(
+        SnapshotInput {
+            method,
+            path: target,
+            query: "",
+            query_present: false,
+            authority: "",
+            headers: std::iter::once(("authorization", authorization)),
+            peer: "",
+            tls_peer_cert: &[],
+            body: b"",
+            now_s: busbar_kernel::store::now(),
+        },
+        &lease,
+    )
+    .expect("the request snapshot");
+    let selected = handle.load();
+    let id = busbar_kernel::state::InvocationId::from_request_id(
+        std::num::NonZeroU64::new(selected.next_request_id()).expect("a request id"),
+    );
+    let invocation = busbar_kernel::auth::native_admin::Invocation {
+        handle: Arc::clone(handle),
+        selected,
+        id,
+        cx: busbar_kernel::auth::admin_call_context(id),
+        request,
+    };
+    busbar_kernel::auth::admin_verdict_for(invocation, headers)
+        .await
+        .door
+}
+
 async fn persist(store: Arc<ScopedStore>, id: &'static str) -> Result<(), String> {
     match store
         .put(SCHEMA, id.as_bytes(), Secret::new(b"committed".to_vec()))
@@ -32,6 +82,10 @@ async fn recorded(store: &ScopedStore, id: &str) -> Option<Vec<u8>> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn actual_store_queued_effect_rechecks_revoked_provider_and_preserves_committed_receipt() {
+    const CHILD: &str = "BUSBAR_ADMIN_EFFECT_AUTHORITY_ROOT_CHILD";
+    const WITNESS: &str =
+        "actual root case actual_store_queued_effect_rechecks_revoked_provider completed";
+    isolated!(CHILD, WITNESS);
     crate::dist_root_install::install();
     let library_path = crate::root::test_plugins::application_store_library();
     let module = crate::root::test_plugins::native_image(&library_path).name;
@@ -57,7 +111,11 @@ async fn actual_store_queued_effect_rechecks_revoked_provider_and_preserves_comm
     let signing_key = directory.join("signing-key");
     std::fs::write(&operator_token, "admintok").unwrap();
     std::fs::write(&signing_key, hex::encode([9u8; 32])).unwrap();
-    let operator = busbar_kernel::config::operator_provider();
+    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
+    // The start stage over this plugins block, as main runs it before any configuration is read:
+    // the dropped-in admin module is published as a native auth image, so its word answers the
+    // admin chain (the linked-only binding leaves it unresolved).
+    let operator = crate::root::test_plugins::bind_operator_with_plugins(&plugin_config);
     let mut document = serde_json::json!({
         "providers": {},
         "groups": {},
@@ -74,7 +132,6 @@ async fn actual_store_queued_effect_rechecks_revoked_provider_and_preserves_comm
     .expect("the product deployment parses");
     let config = busbar_kernel::config::resolve(&deploy, &Default::default())
         .expect("the product deployment resolves");
-    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
     let rules = Arc::new(crate::root::door_steps::Rules::default())
         as Arc<dyn busbar_kernel::appbuild::RootRules>;
     let (app, rotate, limits) = crate::root::real_store::build_app(
@@ -120,9 +177,7 @@ async fn actual_store_queued_effect_rechecks_revoked_provider_and_preserves_comm
         "Bearer admintok".parse().unwrap(),
     )]);
     let target = "/api/v1/admin/config/settings";
-    let door = busbar_kernel::auth::admin_verdict_async(&original, "PUT", target, &headers)
-        .await
-        .door;
+    let door = native_door(&handle, "PUT", target, &headers).await;
     assert!(effect::full_operator(&door));
     let context = effect::Context::new("PUT", target, headers, &door);
 
@@ -406,6 +461,7 @@ async fn actual_store_queued_effect_rechecks_revoked_provider_and_preserves_comm
     drop(original);
     drop(store);
     let _ = std::fs::remove_dir_all(directory);
+    println!("{WITNESS}");
 }
 
 #[test]

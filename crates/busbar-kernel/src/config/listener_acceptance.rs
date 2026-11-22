@@ -89,7 +89,7 @@ impl RootListener {
 
     /// The WARN line of this listener bound at the loopback `address` with neither TLS nor an acceptance.
     #[must_use]
-    pub fn loopback_line(&self, address: &str) -> String {
+    fn loopback_line(&self, address: &str) -> String {
         format!(
             "`{setting}` {address} has no TLS: it serves in the clear to this host only (it is bound to a \
              loopback address). Add `{tls}:` to secure it",
@@ -264,6 +264,10 @@ pub fn accepted(cfg: &super::RootCfg) -> Vec<(RootListener, &InsecureTransport)>
 /// The audit action of a setting that runs with an insecure-transport acceptance (TRANSPORT-SECURITY-POLICY §4),
 /// shared with the plane seats' acceptance rows.
 pub const INSECURE_ACCEPTED: &str = "config.insecure_transport_accepted";
+
+/// The audit action of an instance acceptance that a generation build no longer carries: the acceptance in force
+/// at the last build was removed (TRANSPORT-SECURITY-POLICY §4 "Visibility", severity info).
+pub const INSECURE_REMOVED: &str = "config.insecure_transport_removed";
 
 /// The audit resource of `listener` served in the clear: `listener:<setting>:accept=plaintext`.
 #[must_use]

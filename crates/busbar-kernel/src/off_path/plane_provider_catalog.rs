@@ -236,9 +236,11 @@ fn own_members(deploy: &DeployCfg, plane: &ProviderPlane) -> Result<Own, Vec<Str
     if plane.member_paths.is_empty() {
         return Ok(own);
     }
-    let Some(block) = deploy.instance_sections.get(plane.instance.as_str()) else {
+    // Core's words (`hooks`, `upstream_credentials`, `pools`) are off the plane's bag: core's view.
+    let Some(block) = deploy.core_section(plane.instance.as_str()) else {
         return Ok(own);
     };
+    let block = &block;
     let key = section_key(deploy, plane);
     let member_paths: Vec<&str> = plane.member_paths.iter().map(String::as_str).collect();
     let group_paths: Vec<&str> = plane.group_paths.iter().map(String::as_str).collect();
@@ -441,6 +443,20 @@ pub fn resolve(
             }
             if model.upstream_model.as_ref().is_some_and(|m| !name_ok(m)) {
                 errors.push(format!("{at}.upstream_model: invalid model name"));
+            }
+            if let Some(ms) = model
+                .attempt_timeout_ms
+                .filter(|ms| *ms > crate::config_validate::MAX_DURATION_MS)
+            {
+                errors.push(
+                    crate::diagnostics::coded::config_pool_members_invalid(format!(
+                        "model '{name}' has attempt_timeout_ms: {ms}, above the maximum of {} ms \
+                         (30 years, the async runtime's own 'never' horizon); a larger duration \
+                         overflows the clock arithmetic it feeds — omit it to disable the cap",
+                        crate::config_validate::MAX_DURATION_MS
+                    ))
+                    .into(),
+                );
             }
         }
         // A member of a group is served when it is one of the plane's own, through a provider

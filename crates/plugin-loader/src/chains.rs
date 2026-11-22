@@ -128,9 +128,11 @@ impl Needs for DeniedNeeds {
 }
 
 use busbar_plugin_abi::host_side::pool::Pool;
+use busbar_plugin_abi::host_side::scrub::Scrub;
 use busbar_plugin_abi::host_side::watch::ENTRY_OPEN;
 use busbar_plugin_abi::records::{
-    tag, CoreCfgRec, MaskRec, MetricDecl, Rec, RecErr, Records, Reply, U64Rec, Writer,
+    tag, CoreCfgRec, FormatsRec, MaskRec, MetricDecl, Rec, RecErr, Records, Reply, U64Rec, Writer,
+    FMT_KNOWN,
 };
 use busbar_plugin_abi::types::{KindCode, Status};
 
@@ -185,6 +187,27 @@ fn retired_tags(kind: KindCode) -> &'static [u16] {
 
 fn invalid(field: &'static str, have: impl Into<String>, want: &str) -> Refusal {
     Refusal::new(RefusalCode::DescribeInvalid, field, have, want)
+}
+/// MIGRATE-INTERFACE M3: a D_FORMATS body is one FormatsRec; a current below its oldest, an unknown flag bit or a
+/// nonzero `_r` is DescribeInvalid. Core never judges a bag by it.
+pub(crate) fn decode_formats(rec: &Rec<'_>) -> Result<FormatsRec, Refusal> {
+    let bad = |have: &str, want: &str| invalid("describe.formats", have, want);
+    let rec = rec
+        .pod::<FormatsRec>()
+        .map_err(|_| bad("a body that is not one FormatsRec", "24 bytes"))?;
+    if rec.settings < rec.settings_oldest || rec.data < rec.data_oldest {
+        return Err(bad("a current below its oldest", "oldest <= current"));
+    }
+    if rec.flags & !FMT_KNOWN != 0 {
+        return Err(bad(
+            "an unknown flag bit",
+            "only FMT_* bits this core knows",
+        ));
+    }
+    if rec._r != 0 {
+        return Err(bad("a nonzero _r", "_r = 0"));
+    }
+    Ok(rec)
 }
 
 /// `[a-z_][a-z0-9_]{0,63}`.
@@ -252,6 +275,7 @@ pub(crate) fn decode_described(
     let retired = retired_tags(kind);
     let (mut methods, mut facts, mut schema) = (None, None, None);
     let mut metrics: Vec<MetricInfo> = Vec::new();
+    let mut formats_seen = false;
     let mut items = Vec::new();
     for rec in describe {
         let rec =
@@ -291,6 +315,13 @@ pub(crate) fn decode_described(
                 if schema.replace(Box::<str>::from(text)).is_some() {
                     return Err(invalid("describe.schema", "a second schema", "at most one"));
                 }
+            }
+            tag::D_FORMATS => {
+                if formats_seen {
+                    return Err(invalid("describe.formats", "a second item", "at most one"));
+                }
+                formats_seen = true;
+                decode_formats(&rec)?;
             }
             tag::D_METRIC => {
                 let metric = decode_metric(&rec, &metrics)?;
@@ -463,6 +494,69 @@ fn plan_error(text: String) -> OpenError {
     }
 }
 
+/// #430: the first pointer under `at` of a settled answer whose string holds a value resolved for its
+/// instance (`scrub`), outside the image's D_SECRET_PATH `secret_paths` and other than the string the
+/// operator wrote at that pointer (`operator`, the bag as written).
+fn resolved_secret_at(
+    node: &json::Value,
+    at: &mut String,
+    operator: Option<&json::Value>,
+    secret_paths: &[&str],
+    scrub: &Scrub,
+) -> Option<String> {
+    if secret_paths
+        .iter()
+        .any(|pattern| under_pattern(pattern, at))
+    {
+        return None;
+    }
+    let mark = at.len();
+    if let Some(text) = node.as_str() {
+        let written = operator
+            .and_then(|bag| json::pointer(bag, at.as_str()))
+            .and_then(|value| value.as_str());
+        return (written != Some(text) && scrub.holds(text)).then(|| at.clone());
+    }
+    if let Some(object) = node.as_object() {
+        for (key, child) in object.iter() {
+            at.push('/');
+            at.push_str(&key.replace('~', "~0").replace('/', "~1"));
+            // A key is written back too: it may hold no resolved value either.
+            let found = if scrub.holds(key)
+                && !operator.is_some_and(|bag| json::pointer(bag, at.as_str()).is_some())
+            {
+                Some(at.clone())
+            } else {
+                resolved_secret_at(child, at, operator, secret_paths, scrub)
+            };
+            at.truncate(mark);
+            if found.is_some() {
+                return found;
+            }
+        }
+    } else if let Some(items) = node.as_array() {
+        for (index, child) in items.iter().enumerate() {
+            at.push('/');
+            at.push_str(&index.to_string());
+            let found = resolved_secret_at(child, at, operator, secret_paths, scrub);
+            at.truncate(mark);
+            if found.is_some() {
+                return found;
+            }
+        }
+    }
+    None
+}
+
+/// Whether `pointer` is at or under a D_SECRET_PATH `pattern` (`*` stands for any one step).
+fn under_pattern(pattern: &str, pointer: &str) -> bool {
+    let mut steps = pointer.split('/').skip(1);
+    pattern
+        .split('/')
+        .skip(1)
+        .all(|want| steps.next().is_some_and(|step| want == "*" || want == step))
+}
+
 fn visit(
     at: usize,
     kinds: &[KindCode],
@@ -500,9 +594,11 @@ fn visit(
 
 /// The r6 §3 step 2 order over configured kinds. `deps(i)` = the secret instances instance `i`'s bag references
 /// (indices into `kinds`). `roots` = the secret instances core's own sections reference (indices into
-/// `kinds`; ignored without a store, where there is no 2a). 2a = the store's secret instances and, transitively, theirs (depth at most 4, a cycle
-/// is refused), dependencies first; 2b = the store; 2c = every remaining instance kind by kind (secret, auth,
-/// hook, export, plane, transport), config order within a kind.
+/// `kinds`). 2a = the store's secret instances and, transitively, theirs (depth at most 4, a cycle
+/// is refused), dependencies first, then core's roots the same way; 2b = the store; 2c = every remaining
+/// instance kind by kind (secret, auth, hook, export, plane, transport), config order within a kind. A
+/// config that names no store (UD-09: no store named = no store) has no 2b, and its 2a is core's roots
+/// alone: core reads its own secrets before any 2c instance opens, store or none.
 pub(crate) fn plan_order(
     kinds: &[KindCode],
     roots: &[usize],
@@ -523,6 +619,11 @@ pub(crate) fn plan_order(
         }
         placed[store] = true;
         plan.push((store as u32, BootPhase::Store));
+    } else {
+        let mut path = Vec::new();
+        for &root in roots {
+            visit(root, kinds, deps, &mut path, &mut placed, &mut plan)?;
+        }
     }
     for kind in [
         KindCode::Store,
@@ -554,6 +655,7 @@ pub(crate) struct OwnedSpec {
     limits: busbar_plugin_abi::host_side::caller::InstanceLimits,
     public_url: Option<String>,
     caller_upstreams: Vec<Box<str>>,
+    route_auth: Option<json::Value>,
 }
 
 impl OwnedSpec {
@@ -573,6 +675,7 @@ impl OwnedSpec {
             limits: s.limits,
             public_url: s.public_url.map(str::to_owned),
             caller_upstreams: s.caller_upstreams.to_vec(),
+            route_auth: s.route_auth.cloned(),
         }
     }
 
@@ -586,6 +689,7 @@ impl OwnedSpec {
             limits: self.limits,
             public_url: self.public_url.as_deref(),
             caller_upstreams: &self.caller_upstreams,
+            route_auth: self.route_auth.as_ref(),
         }
     }
 }
@@ -842,8 +946,9 @@ impl Registry {
     }
 
     /// Cold: the admitted image `s.identity` names, the config bound and its references resolved (§11.2 `open`:
-    /// `bind`, `resolve_refs`, the core values at D_PUBLIC_URL_PATH and D_CALLER_UPSTREAMS_PATH). The D_SCHEMA
-    /// check is the plugin's own `open`/`check` (the engine graph carries no JSON Schema validator).
+    /// `bind`, `resolve_refs`, the core values at D_PUBLIC_URL_PATH, D_CALLER_UPSTREAMS_PATH and
+    /// D_ROUTE_AUTH_PATH). The D_SCHEMA check is the plugin's own `open`/`check` (the engine graph carries no
+    /// JSON Schema validator).
     async fn prepare_with_id(
         &self,
         s: &InstanceSpec<'_>,
@@ -947,8 +1052,15 @@ impl Registry {
             busbar_plugin_abi::export::tag::D_SCOPES_PATH,
         );
         let write_urls = s.public_url.is_some() && !urls.is_empty();
+        let write_auth = s.route_auth.is_some()
+            && !kind_paths(
+                KindCode::Plane,
+                busbar_plugin_abi::plane::tag::D_ROUTE_AUTH_PATH,
+            )
+            .is_empty();
         let marked = !marks.is_empty();
-        let rewrite = write_urls || !ups.is_empty() || !scope_paths.is_empty() || marked;
+        let rewrite =
+            write_urls || write_auth || !ups.is_empty() || !scope_paths.is_empty() || marked;
         let (bound, dests) = if rewrite || !dest_paths.is_empty() {
             let mut v: json::Value = json::parse_value(resolved.as_slice()).map_err(|e| {
                 plan_error(format!("{}: the bound config is not JSON: {e}", s.name))
@@ -956,9 +1068,13 @@ impl Registry {
             if marked {
                 insert_marker(&mut v, &marks, s.name)?;
             }
-            entry
-                .described
-                .write_core_values(&mut v, s.public_url, s.caller_upstreams, s.name)?;
+            entry.described.write_core_values(
+                &mut v,
+                s.public_url,
+                s.caller_upstreams,
+                s.route_auth,
+                s.name,
+            )?;
             let dests = count_dests(&v);
             if rewrite {
                 (SecureVec::from(json::to_vec(&v).unwrap_or_default()), dests)
@@ -983,10 +1099,10 @@ impl Registry {
 
     /// The instance's `max_out` (D_MAX_OUT, clamped by core's own ceiling for the kind).
     fn max_out_of(&self, d: &Described) -> usize {
-        let core = if d.kind == KindCode::Store {
-            self.ceilings.max_out_store
-        } else {
-            self.ceilings.max_out
+        let core = match d.kind {
+            KindCode::Store => self.ceilings.max_out_store,
+            KindCode::Plane => self.ceilings.max_out_plane,
+            _ => self.ceilings.max_out,
         };
         let declared = d
             .items
@@ -1019,6 +1135,7 @@ impl Registry {
             deadline: Instant::now() + OPEN_DEADLINE,
             stack: CallStack::default(),
             out_of_process: false,
+            mono_ns: 0,
             limits: s.limits,
         };
         let mut drv = Driver::new(needs, caller)
@@ -1031,7 +1148,7 @@ impl Registry {
         }
         if flags & busbar_plugin_abi::plugin::OPEN_DRY_RUN != 0
             || (K::CODE == KindCode::Store
-                && p.described.facts & busbar_plugin_abi::store::F_BLOCKING_FILE != 0)
+                && p.described.facts & busbar_plugin_abi::kinds::store::store::F_BLOCKING_FILE != 0)
         {
             drv = drv.with_row(NeedRow::EMPTY);
         }
@@ -1215,7 +1332,7 @@ impl Registry {
         if quarantined {
             return Err(OpenError::Call(CallError::Quarantined));
         }
-        self.settle(s, id, &answer.answer())?;
+        self.settle(s, id, &answer.answer(), &described, &scrub)?;
         Ok(Opened {
             instance,
             answer,
@@ -1227,7 +1344,18 @@ impl Registry {
 
     /// Round 31: CONFIG and CORE_CFG* of an OK open answer mapped back through the binder's reference map and
     /// kept for `take_settled`. A refused inverse mapping is CONFIG and the instance never serves.
-    fn settle(&self, s: &InstanceSpec<'_>, id: u64, answer: &Answer<'_>) -> Result<(), OpenError> {
+    /// #430: the answer is written back to config.yaml, so it may hold no value resolved for this instance
+    /// (every one custody or a D_REF_PATH binding handed it is in its scrub set) outside the image's declared
+    /// D_SECRET_PATH positions, unless the operator wrote that same string there. Refused CONFIG naming the
+    /// instance and the pointer, never the value; nothing is kept.
+    fn settle(
+        &self,
+        s: &InstanceSpec<'_>,
+        id: u64,
+        answer: &Answer<'_>,
+        described: &Described,
+        scrub: &Scrub,
+    ) -> Result<(), OpenError> {
         let fault = |e: RecErr| OpenError::Call(CallError::Fault(FaultReason::BadRecords(e)));
         let Some(out) = for_purpose(answer.records(), s.purpose == OpenPurpose::ConvertUnstamped)
             .map_err(|_| {
@@ -1251,13 +1379,27 @@ impl Registry {
             return Ok(());
         };
         let unmarked = strip_marker(out.config, s.name)?;
-        let config_json = SecureVec::from(
-            self.binder
-                .unbind_refs(id, unmarked.as_deref().unwrap_or(out.config))
-                .map_err(|e| bind_error(s.name, e))?,
-        );
-        json::parse_value(config_json.as_slice())
+        let config_json = self
+            .binder
+            .unbind_refs(id, unmarked.as_deref().unwrap_or(out.config))
+            .map_err(|e| bind_error(s.name, e))?;
+        let settled = json::parse_value(config_json.as_slice())
             .map_err(|_| plan_error(format!("{}: open CONFIG is not valid JSON", s.name)))?;
+        let leaked = |at: &str| {
+            plan_error(format!(
+                "{}: the settled configuration holds a secret value resolved for this instance at \
+                 {at}, a position the image does not declare secret; nothing is written back",
+                s.name
+            ))
+        };
+        let operator = json::parse_value(s.config_json).ok();
+        let secret_paths: Vec<&str> = described.paths(tag::D_SECRET_PATH).collect();
+        let mut at = String::new();
+        if let Some(pointer) =
+            resolved_secret_at(&settled, &mut at, operator.as_ref(), &secret_paths, scrub)
+        {
+            return Err(leaked(&pointer));
+        }
         let mut core_cfg = Vec::new();
         for rec in out.core_cfg {
             let rec = rec.map_err(fault)?;
@@ -1267,11 +1409,31 @@ impl Registry {
                 .split_at_checked(name_len)
                 .ok_or_else(|| fault(RecErr::Size))?;
             match self.binder.unbind_refs(id, value) {
-                Ok(value_json) => core_cfg.push(CoreCfg {
-                    section: head.section,
-                    name: String::from_utf8_lossy(name).into(),
-                    value_json: SecureVec::from(value_json),
-                }),
+                Ok(value_json) => {
+                    let section = head.section;
+                    let held = match json::parse_value(value_json.as_slice()) {
+                        Ok(value) => {
+                            let mut at = String::new();
+                            resolved_secret_at(&value, &mut at, None, &[], scrub)
+                        }
+                        Err(_) => scrub
+                            .holds(&String::from_utf8_lossy(value_json.as_slice()))
+                            .then(String::new),
+                    }
+                    .or_else(|| {
+                        scrub
+                            .holds(&String::from_utf8_lossy(name))
+                            .then(String::new)
+                    });
+                    if let Some(pointer) = held {
+                        return Err(leaked(&format!("CORE_CFG section {section}{pointer}")));
+                    }
+                    core_cfg.push(CoreCfg {
+                        section,
+                        name: String::from_utf8_lossy(name).into(),
+                        value_json,
+                    });
+                }
                 Err(e) => {
                     return Err(bind_error(s.name, e));
                 }
@@ -1711,10 +1873,12 @@ mod tests {
     }
 
     #[test]
-    fn core_roots_with_no_store_stay_in_2c() {
-        let kinds = [K::Auth, K::Secret];
+    fn core_roots_with_no_store_still_open_in_2a() {
+        // UD-09: a config that names no store boots with no 2b; core's own secrets still open
+        // before every 2c instance, and a secret core does not name stays in 2c.
+        let kinds = [K::Auth, K::Secret, K::Secret];
         let plan = plan_order(&kinds, &[1], &mut |_| Ok(vec![])).unwrap();
-        assert_eq!(plan, [(1, Rest), (0, Rest)]);
+        assert_eq!(plan, [(1, StoreSecrets), (2, Rest), (0, Rest)]);
     }
 
     #[test]
@@ -1740,5 +1904,68 @@ mod tests {
         let kinds = [K::Auth, K::Secret];
         let plan = plan_order(&kinds, &[], &mut |_| Ok(vec![])).unwrap();
         assert_eq!(plan, [(1, Rest), (0, Rest)]);
+    }
+
+    fn registry_over(ceilings: crate::instance::Ceilings) -> Registry {
+        let images = crate::instance::ImagesBuilder::new(
+            &busbar_plugin_abi::host_side::host_vt::HOST,
+            Arc::new(crate::instance::SlotTable::new()),
+            ceilings,
+        )
+        .finish();
+        Registry::new(
+            images,
+            Arc::new(crate::test_host::PlainBinder),
+            Arc::new(crate::process::InstanceIds::default()),
+        )
+    }
+
+    fn declaring_max_out(kind: KindCode, bytes: u64) -> Described {
+        let mut r = Reply::new();
+        r.put_pod(tag::D_MAX_OUT, &U64Rec { value: bytes }).unwrap();
+        let rec = Records::new(r.as_bytes()).next().unwrap().unwrap();
+        Described {
+            kind,
+            methods: 0,
+            facts: 0,
+            items: vec![(rec.tag, rec.body.to_vec())],
+            schema: None,
+            metrics: Vec::new(),
+        }
+    }
+
+    /// v1.5.5: a plane's output ceiling is the inbound body cap (`limits.request_body_max_bytes`, 32 MiB when
+    /// unconfigured), not the 1 MiB other kinds get, so a plane may declare a D_MAX_OUT above 1 MiB (PS-6
+    /// same_protocol_bytes) and is clamped at the body cap.
+    #[test]
+    fn a_plane_max_out_follows_the_request_body_cap_not_the_one_mib_ceiling() {
+        use busbar_contract::transport::registry::DEFAULT_REQUEST_BODY_MAX_BYTES as BODY;
+        let registry = registry_over(crate::instance::Ceilings::DEFAULT);
+        let eight = 8 << 20;
+        assert_eq!(
+            registry.max_out_of(&declaring_max_out(KindCode::Plane, eight as u64)),
+            eight
+        );
+        assert_eq!(
+            registry.max_out_of(&declaring_max_out(KindCode::Plane, (BODY as u64) * 2)),
+            BODY
+        );
+        // A configured body cap is the plane's ceiling.
+        let four = 4 << 20;
+        assert_eq!(
+            registry_over(crate::instance::Ceilings::DEFAULT)
+                .with_plane_max_out(four)
+                .max_out_of(&declaring_max_out(KindCode::Plane, eight as u64)),
+            four
+        );
+        // Every other kind keeps its own ceiling.
+        assert_eq!(
+            registry.max_out_of(&declaring_max_out(KindCode::Transport, eight as u64)),
+            crate::instance::Ceilings::DEFAULT.max_out
+        );
+        assert_eq!(
+            registry.max_out_of(&declaring_max_out(KindCode::Store, (BODY as u64) * 2)),
+            crate::instance::Ceilings::DEFAULT.max_out_store
+        );
     }
 }

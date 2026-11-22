@@ -871,6 +871,55 @@ fn anonymous_is_no_admin_member_and_no_identity_provider() {
     assert!(resolve_auth_errors("auth:\n  chain: [anonymous]\n").is_empty());
 }
 
+/// OAUTH-CORE section 3 (OAC-3), under DESIGN-REFINE R22: the scopes of a credential core's issuer
+/// issued are the roles it asserts under the reserved provider name `oauth_as`, bound like any
+/// provider's under `auth.role_bindings.oauth_as.<scope>`. Only the built-in member `keys` admits
+/// such a credential, so the binding loads where `auth.chain` names `keys` and is refused where it
+/// does not (it would grant nothing). No identity provider may be named, or be a module called,
+/// `oauth_as`: its principals would earn the issued scopes' bindings.
+#[test]
+fn issued_is_a_reserved_provider_name() {
+    const RESERVED: &str = "oauth_as";
+    for yaml in [
+        "identity-providers:\n  oauth_as:\n    module: oidc-plugin\n",
+        "identity-providers:\n  oauth_as:\n    module: oidc-plugin\nauth:\n  chain: [oauth_as]\n",
+        "identity-providers:\n  sso:\n    module: oauth_as\nauth:\n  chain: [sso]\n",
+    ] {
+        let errors = resolve_auth_errors(yaml);
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.contains("identity-providers.") && e.contains(RESERVED)),
+            "{yaml}: {errors:?}"
+        );
+    }
+    let bound = |chain: &str| {
+        let yaml = format!(
+            "auth:\n  chain: {chain}\n  role_bindings:\n    oauth_as:\n      read: {{ allowed_pools: [chat] }}\n"
+        );
+        let mut cfg = make_root_cfg(HashMap::new());
+        cfg.auth = Some(parse_auth(&yaml));
+        validate(&cfg)
+            .err()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|e| e.contains("role_bindings"))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        bound("[keys]"),
+        Vec::<String>::new(),
+        "role_bindings.oauth_as binds the issued scopes where `keys` admits them"
+    );
+    let refused = bound("[anonymous]");
+    assert!(
+        refused
+            .iter()
+            .any(|e| e.contains("role_bindings.oauth_as") && e.contains("keys")),
+        "a chain without `keys` admits no issued credential, so the binding is refused: {refused:?}"
+    );
+}
+
 /// ANON-E2E (NEEDS row 17): a role binding is judged before any plane mounts, so the kinds a loaded
 /// plane image's describe states (each route's walk kind and the kinds of a route that selects,
 /// built into the route's record as mount builds it) are declared from the describe first. A kind
@@ -1500,6 +1549,7 @@ static CLASS_PLANE: crate::plane_driver::registry::PlaneDeclaration =
         required_config_sections: &[],
         trust_keys: &[],
         served_op_classes: &[],
+        record_attributes: &[],
         caller_credential_refusal: None,
     };
 

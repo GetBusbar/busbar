@@ -43,7 +43,7 @@ use crate::outbound::wire::Fault;
 use crate::response_delivery::{DeliveryControl, DeliveryLedger, ResponseHandles};
 use busbar_contract::response_delivery::{CarrierProgressReader, ResponseKey, ResponseStop};
 use busbar_plugin_abi::fail::FaultReason;
-use busbar_plugin_abi::records::RecErr;
+use busbar_plugin_abi::records::{tag, RecErr, Records, U32Rec};
 use busbar_plugin_abi::transport as wire;
 use busbar_ports::transport::{ConnIn, EmitParts, TransportOut, TransportPort, TransportSession};
 use busbar_ports::PortError;
@@ -672,7 +672,8 @@ impl Answers {
                 self.full.clear();
                 return Err(GRAMMAR);
             }
-            let ends = matches!(piece, wire::E_END | wire::E_RESET | wire::E_REFUSE);
+            // A set that carries E_END ends the stream as E_END alone does.
+            let ends = piece & (wire::E_END | wire::E_RESET | wire::E_REFUSE) != 0;
             if ends {
                 // The stream's end releases it: nothing more is emitted on it.
                 self.holds.release(stream);
@@ -764,7 +765,8 @@ pub(crate) enum Call<'a> {
         arg: u32,
         /// The bytes of credit an `E_CONSUMED` gives, else 0.
         credit: u64,
-        bytes: &'a [u8],
+        /// One entry per byte-carrying piece of the set (`parts_of` for one piece).
+        parts: EmitParts<'a>,
     },
     Timer,
 }
@@ -965,7 +967,7 @@ impl TransportConn {
             piece,
             arg,
             credit: 0,
-            bytes,
+            parts: parts_of(piece, bytes),
         };
         self.call(Called::Emit { stream, piece }, call, now)
     }
@@ -982,6 +984,81 @@ impl TransportConn {
     ) -> Result<(), Ended> {
         self.answers.gathering = true;
         let answered = self.emit(stream, piece, arg, bytes, now).map(|_| ());
+        self.answers.gathering = false;
+        answered
+    }
+
+    /// ONE CROSSING FOR WHAT IS READY (transport 2.0: `emit`'s `pieces` is a set): `set` is pieces
+    /// of `stream` in the contract's order, each of E_HEAD, E_BODY, E_TRAILERS and E_END at most
+    /// once ([`gather`] built it), sent in ONE call with one entry per piece. `arg` is E_BODY's
+    /// when a body is in the set, else E_HEAD's. A set of one is [`Self::emit`] exactly.
+    /// `gathered`: the answer is kept after the turn's answers already in the session's array.
+    fn emit_set(
+        &mut self,
+        stream: u64,
+        set: &[Piece],
+        now: Instant,
+        gathered: bool,
+    ) -> Result<(), Ended> {
+        let [first, rest @ ..] = set else {
+            return Err(Ended::Misuse("an emit of no piece"));
+        };
+        if rest.is_empty() {
+            return if gathered {
+                self.emit_gathered(stream, first.piece, first.arg, &first.bytes, now)
+            } else {
+                self.emit(stream, first.piece, first.arg, &first.bytes, now)
+                    .map(|_| ())
+            };
+        }
+        let mut pieces = 0;
+        let mut parts = EmitParts::default();
+        let (mut head_arg, mut body_arg) = (None, None);
+        for piece in set {
+            // Each piece once, in the contract's order: a later piece's bit is above every bit before.
+            if piece.piece & SET_PIECES == 0
+                || !piece.piece.is_power_of_two()
+                || piece.piece <= pieces
+            {
+                return Err(Ended::Misuse("a set out of the contract's order"));
+            }
+            pieces |= piece.piece;
+            let bytes: &[u8] = &piece.bytes;
+            match piece.piece {
+                wire::E_HEAD => {
+                    parts.head = Some(bytes);
+                    head_arg = Some(piece.arg);
+                }
+                wire::E_BODY => {
+                    parts.body = Some(bytes);
+                    body_arg = Some(piece.arg);
+                }
+                wire::E_TRAILERS => parts.trailers = Some(bytes),
+                _ if bytes.is_empty() => parts.end = Some(&[]),
+                _ => return Err(Ended::Misuse("an end or a reset carries no bytes")),
+            }
+        }
+        if self.answers.is_held(stream) {
+            return Err(Ended::Misuse("an emit on a held stream"));
+        }
+        let call = Call::Emit {
+            stream,
+            piece: pieces,
+            arg: body_arg.or(head_arg).unwrap_or(0),
+            credit: 0,
+            parts,
+        };
+        self.answers.gathering = gathered;
+        let answered = self
+            .call(
+                Called::Emit {
+                    stream,
+                    piece: pieces,
+                },
+                call,
+                now,
+            )
+            .map(|_| ());
         self.answers.gathering = false;
         answered
     }
@@ -1004,7 +1081,7 @@ impl TransportConn {
             piece: wire::E_CONSUMED,
             arg: 0,
             credit: count,
-            bytes: &[],
+            parts: EmitParts::default(),
         };
         self.call(
             Called::Emit {
@@ -1096,7 +1173,7 @@ impl TransportConn {
             piece: wire::E_CLOSE,
             arg: reason,
             credit: 0,
-            bytes: &[],
+            parts: EmitParts::default(),
         };
         self.call(Called::Close, call, now)?;
         self.core_closed = true;
@@ -1130,7 +1207,7 @@ impl TransportConn {
                 piece: wire::E_IDLE,
                 arg: 0,
                 credit: 0,
-                bytes: &[],
+                parts: EmitParts::default(),
             };
             self.call(Called::Idle, call, now)?;
         }
@@ -1165,16 +1242,8 @@ impl TransportConn {
                     piece,
                     arg,
                     credit,
-                    bytes,
-                } => port.emit(
-                    handle,
-                    stream,
-                    piece,
-                    arg,
-                    credit,
-                    parts_of(piece, bytes),
-                    sink,
-                ),
+                    parts,
+                } => port.emit(handle, stream, piece, arg, credit, parts, sink),
                 Call::Timer => port.timer(handle, sink),
             },
             #[cfg(test)]
@@ -1644,6 +1713,9 @@ impl<S> Outcome<S> {
 /// One stream core feeds.
 struct Slot {
     pieces: mpsc::Receiver<Piece>,
+    /// A piece taken from `pieces` to see whether it joins a set ([`gather`]) that did not, and that
+    /// its turn then did not emit: it is this stream's next piece, before anything in `pieces`.
+    ahead: Option<Piece>,
     held: bool,
     head_sent: bool,
 }
@@ -1662,6 +1734,11 @@ impl Slots {
             return None;
         }
         let stream = *self.by_stream.keys().next()?;
+        // A piece already taken out of the feed cannot be handed on with it. None is: a set is
+        // never gathered after an interim (1xx) head, and the 101 is the upgrade's first piece.
+        if self.by_stream.get(&stream)?.ahead.is_some() {
+            return None;
+        }
         self.by_stream
             .remove(&stream)
             .map(|slot| (stream, slot.pieces))
@@ -1679,6 +1756,9 @@ fn next_piece(slots: &mut Slots) -> impl std::future::Future<Output = Next> + '_
         for (stream, slot) in &mut slots.by_stream {
             if slot.held {
                 continue;
+            }
+            if let Some(piece) = slot.ahead.take() {
+                return Poll::Ready(Next::Piece(*stream, Some(piece)));
             }
             if let Poll::Ready(piece) = slot.pieces.poll_recv(cx) {
                 return Poll::Ready(Next::Piece(*stream, piece));
@@ -1775,8 +1855,9 @@ impl Task {
     }
 
     /// ONE FEED TURN, ONE WRITE: `piece` of `stream` is emitted, and so is every further piece of
-    /// the stream core has already queued, each answered and checked whole on its own as it is
-    /// emitted (the driver is told of each emit before its answer is judged, exactly as for one).
+    /// the stream core has already queued: what joins it ([`gather`]: a small answer's head, body
+    /// and end) in the same `emit` call, the rest each in its own, every call answered and checked
+    /// whole on its own as it is made (the driver is told of each piece before its answer is judged).
     /// The answers' runs then go to the connection in one write, flushed once, on this task: no
     /// wait, no timer and no hand-over between "the answer is ready" and "written". The turn stops
     /// gathering at an answer that asks core for more than bytes (an end, a hold, a timer), at a
@@ -1808,16 +1889,21 @@ impl Task {
         // The wake's one reading: every emit of the turn is stated at it.
         let (now, _) = wake_clock(clock);
         let mut answered: smallvec::SmallVec<[delivery::Answered; 4]> = smallvec::SmallVec::new();
+        let mut set: smallvec::SmallVec<[Piece; 4]> = smallvec::SmallVec::new();
         let mut piece = piece;
         loop {
             let gathered = !answered.is_empty();
             let from = if gathered { conn.actions().len() } else { 0 };
-            let emitted = emit_piece(
+            set.clear();
+            set.push(piece);
+            // What core has ready that joins this piece crosses with it, in one call.
+            let mut ahead = gather(&mut self.slots, stream, &mut set);
+            let emitted = emit_pieces(
                 conn,
                 &mut self.slots,
                 io.ledger(),
                 stream,
-                &piece,
+                &set,
                 now,
                 gathered,
             );
@@ -1837,19 +1923,19 @@ impl Task {
             let bytes_only = acts.as_slice()[from..]
                 .iter()
                 .all(|act| matches!(act, Act::WirePart { .. }));
-            if !bytes_only || !conn.is_live() || !io.ledger().takes_pieces(stream) {
-                break;
-            }
             let Some(slot) = self.slots.by_stream.get_mut(&stream) else {
+                // The stream's output ended: nothing more is emitted on it.
                 break;
             };
-            if slot.held {
+            if !bytes_only || !conn.is_live() || !io.ledger().takes_pieces(stream) || slot.held {
+                // A piece taken to see whether it joined stays the stream's next.
+                slot.ahead = ahead.take();
                 break;
             }
             // Only what core has already queued: the turn never waits for a piece.
-            match slot.pieces.try_recv() {
-                Ok(next) => piece = next,
-                Err(_) => break,
+            match ahead.take().or_else(|| slot.pieces.try_recv().ok()) {
+                Some(next) => piece = next,
+                None => break,
             }
         }
         self.carry(&answered, conn.actions(), io, write_timeout, clock)
@@ -2204,6 +2290,11 @@ where
                 return Outcome::PeerClosed;
             }
         }
+        // The far end is gone with an answer still open: its owner is told to stop it now (hyper's
+        // default: no half-close), whether or not the owner ever writes again.
+        if eof {
+            io.ledger().caller_eof();
+        }
         if !feeds_open && task.idle() && !eof && !io.ledger().has_responses() {
             return close_by_core(
                 conn,
@@ -2495,7 +2586,7 @@ struct Ingested {
 /// keep it if bytes arrived since the previous tick, otherwise ask the connection to let it go
 /// (which it does unless a request is still in flight). So a block lives one to two ticks after its
 /// connection goes quiet; nothing is armed per request and the request path does no timer work.
-fn keep_read_block(bytes_since_last_tick: bool) -> bool {
+pub(crate) fn keep_read_block(bytes_since_last_tick: bool) -> bool {
     bytes_since_last_tick
 }
 
@@ -2505,18 +2596,18 @@ fn keep_read_block(bytes_since_last_tick: bool) -> bool {
 /// for the block back, or when the connection is gone.
 #[derive(Default)]
 pub struct ReadHolders {
-    held: std::sync::Mutex<Vec<Arc<ReadKeep>>>,
+    pub(crate) held: std::sync::Mutex<Vec<Arc<ReadKeep>>>,
 }
 
 /// What the tick and one connection share about its read block.
 #[derive(Default)]
 pub struct ReadKeep {
     /// Bytes arrived since the previous tick (set by each read, taken by the walk).
-    active: std::sync::atomic::AtomicBool,
+    pub(crate) active: std::sync::atomic::AtomicBool,
     /// The walk asked for the block back.
-    release: std::sync::atomic::AtomicBool,
+    pub(crate) release: std::sync::atomic::AtomicBool,
     /// The connection's task, woken to act on `release`.
-    wake: futures::task::AtomicWaker,
+    pub(crate) wake: futures::task::AtomicWaker,
 }
 
 impl std::fmt::Debug for ReadHolders {
@@ -2533,40 +2624,9 @@ impl std::fmt::Debug for ReadKeep {
     }
 }
 
+// The housekeeping tick's walk (`ReadHolders::walk`) runs once per tick, never per request: it is
+// in `off_path::framing`.
 impl ReadHolders {
-    /// THE HOUSEKEEPING TICK'S WALK: each holder is kept or asked to let its block go
-    /// ([`keep_read_block`]); entries of connections that are gone are dropped. No lock is held
-    /// while a connection is woken. Returns how many were asked.
-    pub fn walk(&self) -> usize {
-        let mut held = std::mem::take(
-            &mut *self
-                .held
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        );
-        let mut asked = 0;
-        held.retain(|keep| {
-            if Arc::strong_count(keep) == 1 {
-                return false;
-            }
-            if keep_read_block(keep.active.swap(false, Ordering::AcqRel)) {
-                return true;
-            }
-            keep.release.store(true, Ordering::Release);
-            keep.wake.wake();
-            asked += 1;
-            false
-        });
-        let mut now = self
-            .held
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        // Whoever registered during the walk is kept after the walked list, in one array.
-        held.append(&mut *now);
-        *now = held;
-        asked
-    }
-
     fn hold(&self, keep: &Arc<ReadKeep>) {
         self.held
             .lock()
@@ -2852,6 +2912,7 @@ fn attach(slots: &mut Slots, feed: Feed) {
             feed.stream,
             Slot {
                 pieces: feed.pieces,
+                ahead: None,
                 held: false,
                 head_sent: false,
             },
@@ -2859,28 +2920,89 @@ fn attach(slots: &mut Slots, feed: Feed) {
     }
 }
 
-/// A piece on a stream that is not held. The delivery driver is told what the engine asks before the
-/// transport is: a body's bytes, an end, a refusal, a reset (what L5 and L6 are judged against).
-/// `gathered`: the answer goes after the turn's answers already in the session's array.
-fn emit_piece(
+/// The pieces an `emit` set may carry together (transport 2.0), in the contract's order.
+const SET_PIECES: u32 = wire::E_HEAD | wire::E_BODY | wire::E_TRAILERS | wire::E_END;
+
+/// The most bytes a body piece may carry to cross in a set with other pieces. A small answer's body
+/// crosses with its head and its end; a larger piece crosses on its own, as it always did, so a
+/// transport's STREAM_FULL holds the stream before core has handed it the end, and a reader that
+/// stops is still reset at its stall deadline.
+const SET_BODY_MAX: usize = 16 * 1024;
+
+/// Whether a head's records state an interim status (1xx, the 101 an upgrade answers among them):
+/// such a head crosses alone, since what follows it may be a new owner's. A head whose status
+/// cannot be read is no upgrade (the transport refuses it), so what follows it may join it.
+fn interim_head(head: &[u8]) -> bool {
+    Records::new(head)
+        .map_while(Result::ok)
+        .find(|record| record.tag == tag::H_STATUS)
+        .and_then(|record| record.pod::<U32Rec>().ok())
+        .is_some_and(|status| status.value < 200)
+}
+
+/// SMALL ANSWER, ONE CROSSING: the pieces of `stream` core has already queued that join `set` (its
+/// first piece, already taken) are taken into it, for the turn to send in ONE `emit`: each of E_HEAD,
+/// E_BODY, E_TRAILERS and E_END at most once, in that order, nothing past the end. A body joins only
+/// when it is small ([`SET_BODY_MAX`]) and, after a head, only when the head states no flag (the
+/// set's `arg` is then the body's); after a head that states one, only the end joins. Nothing joins
+/// an interim head ([`interim_head`]), a reset or a refusal, and the turn never waits for a piece.
+/// Returns a piece taken that did not join: it is the stream's next.
+fn gather(
+    slots: &mut Slots,
+    stream: u64,
+    set: &mut smallvec::SmallVec<[Piece; 4]>,
+) -> Option<Piece> {
+    let slot = slots.by_stream.get_mut(&stream)?;
+    let first = set.first()?;
+    if first.piece & SET_PIECES == 0
+        || (first.piece == wire::E_HEAD && interim_head(&first.bytes))
+        || (first.piece == wire::E_BODY && first.bytes.len() > SET_BODY_MAX)
+    {
+        return None;
+    }
+    let flagged_head = first.piece == wire::E_HEAD && first.arg != 0;
+    let mut have = first.piece;
+    while have & wire::E_END == 0 {
+        let next = slot.ahead.take().or_else(|| slot.pieces.try_recv().ok())?;
+        let joins = next.piece & SET_PIECES != 0
+            && next.piece > have
+            && match next.piece {
+                wire::E_BODY => !flagged_head && next.bytes.len() <= SET_BODY_MAX,
+                wire::E_TRAILERS => !flagged_head,
+                _ => next.bytes.is_empty(),
+            };
+        if !joins {
+            return Some(next);
+        }
+        have |= next.piece;
+        set.push(next);
+    }
+    None
+}
+
+/// Pieces of a stream that is not held, crossing as one call ([`TransportConn::emit_set`]). The
+/// delivery driver is told what the engine asks before the transport is, piece by piece: a body's
+/// bytes, an end, a refusal, a reset (what L5 and L6 are judged against). `gathered`: the answer
+/// goes after the turn's answers already in the session's array.
+fn emit_pieces(
     conn: &mut TransportConn,
     slots: &mut Slots,
     ledger: &mut DeliveryLedger,
     stream: u64,
-    piece: &Piece,
+    set: &[Piece],
     now: Instant,
     gathered: bool,
 ) -> Result<(), Ended> {
-    ledger.emitting(stream, piece.piece, piece.bytes.len() as u64);
-    if gathered {
-        conn.emit_gathered(stream, piece.piece, piece.arg, &piece.bytes, now)?;
-    } else {
-        conn.emit(stream, piece.piece, piece.arg, &piece.bytes, now)?;
+    let mut pieces = 0;
+    for piece in set {
+        ledger.emitting(stream, piece.piece, piece.bytes.len() as u64);
+        pieces |= piece.piece;
     }
-    if matches!(piece.piece, wire::E_END | wire::E_RESET | wire::E_REFUSE) {
+    conn.emit_set(stream, set, now, gathered)?;
+    if pieces & (wire::E_END | wire::E_RESET | wire::E_REFUSE) != 0 {
         slots.by_stream.remove(&stream);
     } else if let Some(slot) = slots.by_stream.get_mut(&stream) {
-        if piece.piece == wire::E_HEAD {
+        if pieces & wire::E_HEAD != 0 {
             slot.head_sent = true;
         }
         slot.held = conn.is_held(stream);
@@ -2920,6 +3042,7 @@ fn open_stream(
             id,
             Slot {
                 pieces,
+                ahead: None,
                 held: conn.is_held(id),
                 head_sent: true,
             },

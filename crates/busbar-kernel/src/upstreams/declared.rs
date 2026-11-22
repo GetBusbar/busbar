@@ -23,8 +23,44 @@ const CORE_KEYS: &[&str] = &[
     "upstream_credentials",
     "allow_private",
     "resource",
+    INSECURE_TRANSPORT_KEY,
 ];
 const MAX_PATHS: usize = 4;
+
+/// The connection's own acceptance (PV-2, DESIGN-REFINE PROVIDERS question 5): a core key of a library entry and of
+/// an inline registration, never in a plane's bag, judged by the one acceptance grammar (BUSBAR-3163).
+const INSECURE_TRANSPORT_KEY: &str = "insecure_transport";
+
+/// The connection's own `insecure_transport`, as the operator's document states it at `own_at` (`providers.<name>`
+/// for a library entry, the registration's path for an inline one). A library entry's acceptance is consent: one the
+/// providers catalog states for `provider` is refused, never carried. Ok(None) = the connection states none.
+fn own_acceptance(
+    library: &crate::config::providers::Library<'_>,
+    provider: Option<&str>,
+    own_at: &str,
+    stated: Option<&Value>,
+) -> Result<Option<crate::config::min3::InsecureTransport>, String> {
+    if let Some(name) = provider {
+        if library
+            .shipped
+            .get(&name)
+            .is_some_and(|entry| entry.get(INSECURE_TRANSPORT_KEY).is_some())
+        {
+            return Err(format!(
+                "BUSBAR-3163: `providers.{name}.insecure_transport` is stated by the providers catalog: an \
+                 acceptance is the operator's consent, written under `providers.{name}` in config.yaml; a \
+                 catalog entry never grants it"
+            ));
+        }
+    }
+    let Some(stated) = stated.filter(|value| !value.is_null()) else {
+        return Ok(None);
+    };
+    let at = format!("{own_at}.{INSECURE_TRANSPORT_KEY}");
+    let written = busbar_contract::yaml::to_value(stated)
+        .map_err(|_| format!("BUSBAR-3163: {at} is not an acceptance map"))?;
+    crate::config::min3::insecure_transport_at(&at, &written).map(Some)
+}
 
 /// A plane-visible bag and its separately owned core definitions. The authored input is never mutated.
 pub struct Declared {
@@ -106,6 +142,44 @@ impl Declared {
         }
         self.definitions = ConfiguredUpstreams::from_definitions(definitions);
         Ok(implicit)
+    }
+
+    /// Every secret reference the declared registrations state, by config position: each form's credential
+    /// (`bearer`, `api_key.secret`, `token_exchange.subject_token`), each stdio `command.env` value and each
+    /// `tls.client_identity`. The same parse boot opens them from, so `--validate` judges what boot resolves.
+    pub fn secret_refs(&self) -> Vec<(String, busbar_contract::secret_ref::SecretRef)> {
+        let mut refs = Vec::new();
+        for (name, cfg) in &self.parsed {
+            let at = format!("{}.{name}", self.instance);
+            if let Some(auth) = cfg.auth.as_ref() {
+                match &auth.form {
+                    UpstreamAuthForm::Bearer(value) => {
+                        refs.push((format!("{at}.auth.bearer"), value.clone()))
+                    }
+                    UpstreamAuthForm::ApiKey { secret, .. } => {
+                        refs.push((format!("{at}.auth.api_key.secret"), secret.clone()));
+                    }
+                    UpstreamAuthForm::TokenExchange { subject_token, .. } => {
+                        refs.push((
+                            format!("{at}.auth.token_exchange.subject_token"),
+                            subject_token.clone(),
+                        ));
+                    }
+                    UpstreamAuthForm::Instance(_) | UpstreamAuthForm::Connection { .. } => {}
+                }
+            }
+            if let Some(def) = self.definitions.get(name) {
+                if let Some(command) = def.command.as_ref() {
+                    for (key, value) in &command.env {
+                        refs.push((format!("{at}.command.env.{key}"), value.clone()));
+                    }
+                }
+                if let Some(identity) = def.tls.client_identity.as_ref() {
+                    refs.push((format!("{at}.tls.client_identity"), identity.clone()));
+                }
+            }
+        }
+        refs
     }
 
     /// Only this instance's caller-mode registrations, after resolve_bindings.
@@ -280,7 +354,9 @@ fn scalar_in(value: &Value, scalar: &Value) -> bool {
             .is_some_and(|items| items.iter().any(|item| item == scalar))
 }
 
-/// Split this instance's admitted registration objects from the plane's opaque settings.
+/// Split this instance's admitted registration objects from the plane's opaque settings, outside any read: no
+/// shorthand grammar, so each registration's secret references are canonical ([`declared_with_library`] reads under
+/// the grammar of the read the block belongs to).
 pub fn declared(
     instance: &str,
     authored: &Value,
@@ -292,7 +368,15 @@ pub fn declared(
         shipped: &empty,
         deployed: &empty,
     };
-    declared_with_library(instance, authored, pointers, &library, None, anchor)
+    declared_with_library(
+        instance,
+        authored,
+        pointers,
+        &library,
+        None,
+        &busbar_contract::secret_ref::Sugars::default(),
+        anchor,
+    )
 }
 
 /// [`declared`] over the `providers:` connection library (ARCH-PLAN D2, D2a): a registration writing
@@ -301,12 +385,14 @@ pub fn declared(
 /// `referrer` (this plane among the admitted ones) the entry belongs to the plane declaring its `protocol`, a
 /// reference may not restate it, and the entry's plane-owned keys are judged by the owning plane's
 /// D_PROVIDER_SCHEMA and lent to the registration's visible copy where it does not write them itself.
+/// Each registration's `auth:` secret reference is read under `sugars`, the grammar of the read the block belongs to.
 pub fn declared_with_library(
     instance: &str,
     authored: &Value,
     pointers: &[&str],
     library: &crate::config::providers::Library<'_>,
     referrer: Option<&crate::config::providers::Referrer<'_>>,
+    sugars: &busbar_contract::secret_ref::Sugars,
     anchor: &dyn Fn(&str) -> Result<Arc<TrustAnchor>, String>,
 ) -> Result<Declared, Vec<String>> {
     let members = registrations(authored, pointers)?;
@@ -357,16 +443,36 @@ pub fn declared_with_library(
             ));
             continue;
         }
-        let entry = Value::from(connection.core);
-        let cfg = match parse_upstream_entry(&at, &entry) {
+        // The acceptance is the connection's own, judged by the acceptance grammar and carried on the definition;
+        // the upstream entry grammar never sees it.
+        let mut connection_core = connection.core;
+        let own_at = connection
+            .provider
+            .as_ref()
+            .map_or_else(|| at.clone(), |name| format!("providers.{name}"));
+        let acceptance = match own_acceptance(
+            library,
+            connection.provider.as_deref(),
+            &own_at,
+            connection_core.remove(&INSECURE_TRANSPORT_KEY).as_ref(),
+        ) {
+            Ok(acceptance) => acceptance,
+            Err(why) => {
+                refused.push(why);
+                continue;
+            }
+        };
+        let entry = Value::from(connection_core);
+        let cfg = match parse_upstream_entry(&at, &entry, sugars) {
             Ok(cfg) => cfg,
             Err(mut errors) => {
                 refused.append(&mut errors);
                 continue;
             }
         };
-        match UpstreamDef::from_config_at(&name, &at, &entry, &cfg, anchor) {
+        match UpstreamDef::from_config_at(&name, &at, &entry, &cfg, sugars, anchor) {
             Ok(mut def) => {
+                def.insecure_transport = acceptance;
                 if let (Some(auth), Some(config)) = (def.auth.as_mut(), cfg.auth.as_ref()) {
                     if !matches!(config.form, UpstreamAuthForm::Instance(_)) {
                         auth.instance = implicit_identity(instance, &name);
