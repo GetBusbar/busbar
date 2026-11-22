@@ -857,21 +857,6 @@ pub(crate) fn openapi(decl: &PlaneDecl) -> serde_json::Value {
     }
 }
 
-pub(crate) fn filled(target: &str, name: &str) -> String {
-    let mut path = String::with_capacity(target.len() + 3 * name.len());
-    for (i, seg) in target.split('/').enumerate() {
-        if i > 0 {
-            path.push('/');
-        }
-        if seg.len() > 1 && seg.starts_with('{') && seg.ends_with('}') {
-            busbar_contract::net::push_percent_encoded(&mut path, name);
-        } else {
-            path.push_str(seg);
-        }
-    }
-    path
-}
-
 pub(crate) fn door_hooks(named: bool, owns: bool, admin: bool) -> PlaneHooks {
     PlaneHooks {
         wire_format_names: wire_formats,
