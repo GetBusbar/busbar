@@ -143,7 +143,8 @@ impl Judge {
                 .expect("the name's judgement pended");
             pended.remove(found).1
         };
-        done(Ok(at), also);
+        // The judge hands the other addresses on the pinned port: their IPs.
+        done(Ok(at), also.iter().map(SocketAddr::ip).collect());
     }
 }
 
