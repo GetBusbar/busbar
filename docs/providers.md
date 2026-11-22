@@ -1,5 +1,7 @@
 # Adding a connection: providers for every plane
 
+`providers:` is the **connection catalog**: a list of things that provide services (model APIs, MCP servers, A2A agents, realtime and voice backends, decision backends), not just LLM models. Each entry is one connection (a `url` or `command`, a protocol word, a credential, TLS), owned by the plane whose protocol word it names; plane sections reference it by name.
+
 This guide is about connections for every plane: the `providers:` library holds a model API, an MCP server, an A2A agent and a decisions system alike, each as one entry (see [the connection library](configuration.md#the-connection-library-providers)). The sections below are the llm material first, then decisions and MCP.
 
 Busbar's thesis is **protocols, not providers**. It implements its wire protocols natively on both sides, as words the loaded planes declare; a *provider* is just a catalog entry that says which protocol it speaks and where it lives. Adding one is a config entry you write yourself; no code changes hands. Any provider that speaks one of those protocols (for LLMs `anthropic`, `openai`, `gemini`, `bedrock`, `responses`, `cohere`; for decisions `jev` and `openai-decisions`; for MCP servers `mcp`) is a few lines of YAML. No new code, no pull request to Busbar, no waiting on an "integration."
@@ -21,7 +23,7 @@ Providers live in `providers.yaml` as a map of name → definition. The shipped 
 | `subject` | no | JWT-bearer `sub` claim (RFC 7523 §3) for `auth: jwt-bearer`. Opt-in only. Leave unset for a plain service account (e.g. the default Vertex AI setup below); set it only for Google domain-wide-delegation impersonation or a third-party IdP that requires `sub`. |
 | `health` | no | Optional health-probe configuration. |
 | `command` | no | A destination started as a local command instead of a URL (an MCP server over stdio, for example). An entry states `base_url`/`url` or `command`; stating neither is refused (``missing field `base_url` ``). |
-| `tls` | no | The connection's own trust (`trust`, `pin_spki`). Like `command`, it is read by the plane that reaches the entry: a plane that takes no such key refuses an entry it reaches that states one, so a pin is never silently ignored. |
+| `tls` | no | The connection's own trust (`trust`, `pin_spki`). It is read by the plane that reaches the entry: `mcp` and `a2a` entries honour it, and a models entry refuses it (a plane that takes no such key refuses an entry that states one, so a pin is never silently ignored): per-host trust for a model API is `outbound.tls.destinations`. |
 
 A protocol word declared by two loaded planes is refused at startup, naming both (BUSBAR-3412).
 
@@ -275,7 +277,7 @@ MCP servers are entries in the same catalog under the word `mcp`. They are writt
 library's spelling of the destination (`base_url` is the same key), and carry nothing that names a plane: the plane
 that declares `mcp` judges the entry, and until a loaded plane declares it the entry does nothing. A local server
 over stdio is written with `command` instead of a URL, in your own `providers.yaml`. A server that needs a credential
-takes yours, written under `providers.<name>` in `config.yaml`; the catalog never holds one.
+takes yours, bound by `providers.<name>.auth: <instance>`, an `identity-providers:` instance of the bearer style that holds the secret; the catalog never holds one. An `api_key` on an MCP entry is refused: a registration does not present it. A per-caller credential uses `upstream_credentials` or token exchange ([token-exchange.md](token-exchange.md)).
 
 | Entry | `protocol` | `url` | Credential | Source |
 |---|---|---|---|---|
@@ -286,11 +288,16 @@ takes yours, written under `providers.<name>` in `config.yaml`; the catalog neve
 
 ```yaml
 # config.yaml
+identity-providers:
+  gh:
+    module: auth-header
+    style: bearer
+    credential: { env: GITHUB_TOKEN }   # the secret lives on the instance
 providers:
   microsoft-learn-mcp:
     api_key: none                 # this server takes no credential
   github-mcp:
-    api_key: { env: GITHUB_TOKEN }
+    auth: gh                      # overrides the catalog row's `auth: bearer` style word
 ```
 
 No public A2A agent is shipped: none was verified.

@@ -442,7 +442,9 @@ pub fn declared_with_library(
             // entry's own `api_key` is presented only on the provider binding path today.
             refused.push(format!(
                 "{at}: its `providers:` entry carries `api_key`, which a registration's connection does not \
-                 present; bind the credential with `auth:` on the entry"
+                 present; a static operator credential is bound by `providers.<name>.auth: <instance>` naming an \
+                 `identity-providers:` bearer instance that holds the secret, a per-caller credential by \
+                 `upstream_credentials` or token exchange (docs/token-exchange.md)"
             ));
             continue;
         }
