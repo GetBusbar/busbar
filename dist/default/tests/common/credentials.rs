@@ -163,9 +163,7 @@ pub fn harness_release_key_hex() -> String {
 /// Stage the token-verifying image as a native MIN-3 archive, its manifest completed from the
 /// image's stamp and header as `busbar pack` completes it (alias and former_names are the image's,
 /// never a test word).
-/// Stages the pinned token-verifying `kind: auth` image as an archive and returns the module word that
-/// names it: the image's own manifest name, which `identity-providers.<n>.module` must carry.
-pub fn install_auth_plugin(plugins_dir: &Path, first_party: bool) -> String {
+pub fn install_auth_plugin(plugins_dir: &Path, module: &str, first_party: bool) {
     let path = super::plugins::token_verifier_cdylib_path().unwrap_or_else(|| {
         super::plugins::missing(
             "pinned token-verifying `kind: auth` plugin's",
@@ -184,7 +182,6 @@ pub fn install_auth_plugin(plugins_dir: &Path, first_party: bool) -> String {
         "third-party"
     };
     let m = super::plugins::native_manifest("auth", &path, publisher);
-    let module = m.name.clone();
     let bytes = if first_party {
         super::plugins::signed(&harness_release_key(), m, &lib)
     } else {
@@ -192,7 +189,6 @@ pub fn install_auth_plugin(plugins_dir: &Path, first_party: bool) -> String {
     };
     std::fs::create_dir_all(plugins_dir).expect("the plugins dir");
     std::fs::write(plugins_dir.join(format!("{module}.tar.gz")), bytes).expect("write the tarball");
-    module
 }
 
 pub fn generate_signing_key() -> ([u8; 32], String) {

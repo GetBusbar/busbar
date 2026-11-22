@@ -84,8 +84,17 @@ impl Fixture {
         ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("plugins")).unwrap();
-        let module =
-            governed.then(|| common::credentials::install_auth_plugin(&dir.join("plugins"), true));
+        let module = governed.then(|| {
+            let image = common::plugins::token_verifier_cdylib_path().unwrap_or_else(|| {
+                common::plugins::missing(
+                    "pinned token-verifying `kind: auth` plugin's",
+                    common::plugins::BUILD_PINNED,
+                )
+            });
+            let module = common::plugins::native_image(&image).name;
+            common::credentials::install_auth_plugin(&dir.join("plugins"), &module, true);
+            module
+        });
         common::fresh_namespace::stage(&dir);
         std::fs::write(dir.join("providers.yaml"), "{}\n").unwrap();
         let fixture = Self {
