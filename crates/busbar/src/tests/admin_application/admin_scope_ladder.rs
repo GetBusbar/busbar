@@ -150,11 +150,18 @@ async fn test_admin_v1_scope_ladder_e2e_with_group_mapped_principals() {
         },
         "other-module": { "sneaky": { "admin_scope": "full" } },
     });
+    // A file-backed busbar publishes a hook write as a fresh configuration generation built from
+    // the disk document; without the files the write would be a copy of the serving generation.
+    let config_path = directory.join("config.json");
+    let providers_path = directory.join("providers.json");
+    std::fs::write(&config_path, json::to_vec_pretty(&document).unwrap()).unwrap();
+    std::fs::write(&providers_path, b"{}").unwrap();
     let (app, prepared) = crate::distribution::rig::native_admin::prepare(
         crate::distribution::rig::native_admin::AdminServing::new(
             document,
             crate::root::test_plugins::trusted_config(&directory),
-        ),
+        )
+        .config_paths(Some(config_path), Some(providers_path)),
     )
     .await;
     assert!(
