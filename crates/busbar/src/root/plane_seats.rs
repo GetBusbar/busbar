@@ -145,6 +145,8 @@ pub(crate) struct SeatShared {
     /// seat holds no caller connections (no `public_url`, signing key or auth set): such a registration's
     /// route presents nothing and is never dialled.
     pub(crate) caller_grants: Option<Arc<dyn busbar_kernel::connections::CallerGrants>>,
+    /// The dispatch journal every seat's walk shares; the generation's end post binds to it.
+    pub(crate) journal: Arc<SeatJournal>,
 }
 
 /// One instance's registration auth bindings, by destination ([`registration_rows`] sealed by
@@ -336,17 +338,39 @@ fn shown(url: &str) -> &str {
     rest.rsplit_once('@').map_or(rest, |(_, host)| host)
 }
 
-/// The dispatch journal of a seat's walk. A port session's unit lives on its own `PlaneMoney`
-/// (PLANE-BILLING), and no open-unit evidence collector reads port units yet, so a dispatch has no durable record
-/// to wait for: it is admitted at once and nothing is written.
-struct SeatJournal;
+/// The dispatch journal of a seat's walk: every seat of a generation shares one, and the generation's
+/// end post is bound to it once the post exists ([`SeatJournal::bind`]; seats are built before it). A
+/// dispatch reaches the post's open unit under its key, so the unit's record names the lane the walk
+/// dialled. A unit the post holds no open record for has nothing to write into: its dispatch is
+/// admitted at once, as before.
+#[derive(Default)]
+pub(crate) struct SeatJournal {
+    post: std::sync::OnceLock<std::sync::Weak<super::plane_node::NodeEndPost>>,
+}
+
+impl SeatJournal {
+    pub(crate) fn bind(&self, post: &Arc<super::plane_node::NodeEndPost>) {
+        let _ = self.post.set(Arc::downgrade(post));
+    }
+
+    fn post(&self) -> Option<Arc<super::plane_node::NodeEndPost>> {
+        self.post.get().and_then(std::sync::Weak::upgrade)
+    }
+}
 
 impl Journal for SeatJournal {
-    fn dispatched(&self, _record: &Dispatched) -> Result<(), DurabilityUnavailable> {
+    fn dispatched(&self, record: &Dispatched) -> Result<(), DurabilityUnavailable> {
+        if let Some(post) = self.post() {
+            let _ = post.dispatched(record);
+        }
         Ok(())
     }
 
-    fn abandoned(&self, _record: &Dispatched) {}
+    fn abandoned(&self, record: &Dispatched) {
+        if let Some(post) = self.post() {
+            post.abandoned(record);
+        }
+    }
 }
 
 /// What a probe exchange does with a line-carrier emit: nothing (a probe has no carrier).
@@ -1371,6 +1395,7 @@ fn egress_of(
     sections: &BTreeMap<String, ConfiguredSectionPool>,
     retained: &super::adapters::RetainedBreaker,
     stated_ceiling_secs: u64,
+    journal: Arc<SeatJournal>,
 ) -> Result<busbar_kernel::plane_driver::Egress, String> {
     for member in &pool.members {
         table
@@ -1470,7 +1495,7 @@ fn egress_of(
                 .collect(),
         }),
         clock: busbar_contract::clock::HostClock::system(super::egress_ports::tokio_sleep),
-        journal: Arc::new(SeatJournal),
+        journal,
         telemetry: Arc::new(super::egress_ports::WalkTelemetry::new(names)),
         pools: pool.pools.clone(),
         routes: pool.routes.clone(),
@@ -1780,6 +1805,7 @@ pub(crate) fn compose(
                 configured_sections,
                 retained,
                 busbar_kernel::plane_driver::port::session_ceiling_secs(port.as_ref()),
+                Arc::clone(&shared.journal),
             )?;
             let walk = PortEgress::new(
                 Arc::new(egress),
