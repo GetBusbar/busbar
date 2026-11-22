@@ -22,8 +22,7 @@ fn resolved(sections: &str) -> RootCfg {
     linked::install();
     let yaml = format!(
         "store: {{module: memory}}\n\
-         providers:\n  acme: {{ api_key: none }}\n\
-         pools:\n  models:\n    m: {{ provider: acme }}\n{sections}"
+         providers:\n  acme: {{ api_key: none }}\n{sections}"
     );
     let deploy =
         busbar_kernel::config::deploy_from_yaml_str(&yaml, &crate::root::boot::axis_test_grammar())

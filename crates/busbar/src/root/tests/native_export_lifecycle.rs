@@ -7,7 +7,7 @@ use super::*;
 use crate::root::export_observer::{ExportGeneration, ExportObservers};
 use busbar_contract::export_calls::{Delivered, ExportCalls, ExportDropReason, ExportLossKind};
 use busbar_contract::export_stream::ExportStream;
-use busbar_plugin_loader::export_pump::{PortDoor, StopReport};
+use busbar_kernel::export::pump::{PortDoor, StopReport};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 use tokio::sync::{mpsc, oneshot, Notify};
@@ -21,22 +21,22 @@ struct NativeExport {
     pumps: Option<crate::root::exports::ports::Exports>,
     observers: Arc<ExportObservers>,
     _generation: ExportGeneration,
-    serving: ServingFixture,
+    core: Arc<busbar_kernel::persistence::facade::CoreStore>,
     startup: Option<busbar_kernel::persistence::startup::Startup>,
     rules: Arc<dyn RootRules>,
+    /// The boot App the boot composition built and completed (`min3_boot::finish`, its native
+    /// generation installed): handed out with its still unkept limits once, as the boot hands it.
+    boot: busbar_kernel::state::App,
+    limits: std::sync::Mutex<Option<busbar_kernel::InstalledLimits>>,
     plugins: PluginsCfg,
     document: serde_json::Value,
     name: String,
     directory: PathBuf,
 }
 
-fn stage_image(directory: &Path, kind: &str, path: &Path) -> String {
+fn stage_image(directory: &Path, kind: &str, path: &Path, publisher: &str) -> String {
     // A MIN-3 image is named by its stamp; the root admits no other image.
-    let manifest = crate::root::test_plugins::native_manifest(
-        kind,
-        path,
-        crate::root::test_plugins::FIXTURE_PUBLISHER,
-    );
+    let manifest = crate::root::test_plugins::native_manifest(kind, path, publisher);
     let module = manifest.name.clone();
     let bytes = std::fs::read(path).expect("read the separately built actual image");
     let archive =
@@ -48,6 +48,13 @@ fn stage_image(directory: &Path, kind: &str, path: &Path) -> String {
 impl NativeExport {
     /// `variable` names the test-library variable (scripts/test-libs.sh) that holds the image of the exporter
     /// under test. Unset is a failure naming the variable: never a skip, never a profile-directory fallback.
+    ///
+    /// The deployment boots through the production composition, as the shared native admin fixture
+    /// boots it (`rig::native_admin::prepare` then `Prepared::serve`): the Store admitted once by
+    /// `min3_boot::prepare_bootstrap`, every instance prepared, the boot App built over the Store, and
+    /// `min3_boot::finish` opening the exporter and its pump door. The rules carry the native
+    /// listener plan and the native candidate factory, so every later generation is prepared by the
+    /// real candidate producer.
     async fn open(variable: &str, settings: serde_json::Value) -> Self {
         crate::dist_root_install::install();
         busbar_core_admin::install();
@@ -60,6 +67,7 @@ impl NativeExport {
             &directory,
             "store",
             &crate::root::test_plugins::application_store_library(),
+            crate::root::test_plugins::FIXTURE_PUBLISHER,
         );
         let path = PathBuf::from(std::env::var_os(variable).unwrap_or_else(|| {
             panic!("{variable} is unset: it names the Export image under test (. scripts/test-libs.sh && test_libs); this test never skips")
@@ -69,7 +77,12 @@ impl NativeExport {
             "{variable} must name an existing image file, got {}",
             path.display()
         );
-        let export_module = stage_image(&directory, "export", &path);
+        let export_module = stage_image(
+            &directory,
+            "export",
+            &path,
+            busbar_plugin_loader::sign::FIRST_PARTY_PUBLISHER,
+        );
         let plugins = crate::root::test_plugins::trusted_config(&directory);
         // The candidate build needs the node's operator credential, as every booted node has one.
         crate::dist_root_install::install();
@@ -89,128 +102,233 @@ impl NativeExport {
             "settings": settings,
             "insecure_transport": {"accept": "plaintext", "reason": "test receiver is a loopback mock without TLS"},
         });
-        let cfg = Self::config(&document, &plugins);
-        let policy: Arc<dyn RootRules> = Arc::new(crate::root::door_steps::Rules::default());
-        let fixture = super::open(&cfg, &plugins, policy)
-            .await
-            .expect("native S5/Store fixture opens");
-        // Keep the actual admission owner for root finish, rather than dropping Startup after
-        // extracting its CoreStore as the serving-only fixture helper does.
-        let mut startup = busbar_kernel::persistence::startup::Startup::new(
-            fixture.backend,
-            busbar_kernel::persistence::facade::Limits {
-                pending_operations: 1024,
-                conflict_retries: 8,
-                scan_items: 128,
-                scan_bytes: 1024 * 1024,
-            },
-            true,
+        Self::write_config(&directory, &document).unwrap();
+        crate::root::connector::install_io_reactor();
+
+        // The start stage's images: every linked image of this build and the staged plugins, the
+        // document typed under the read that holds them, as the boot types it.
+        let process = super::resources().expect("the test process loader resources");
+        let shared =
+            crate::root::boot::images::process().expect("the process's one loader resources");
+        let images = crate::root::boot::images::fixture(process, &plugins)
+            .expect("actual installed-image admission");
+        let read = Arc::new(
+            images
+                .prepared_read(&busbar_kernel::config::grammar::PhaseOneIn::of(&plugins))
+                .expect("the admitted images' prepared read"),
+        );
+        let mut deploy =
+            busbar_kernel::config::deploy_from_deserializer(&document, read.grammar()).unwrap();
+        read.attach(&mut deploy)
+            .expect("the document parsed under this read");
+        let resolved = busbar_kernel::config::resolve_with_provider_planes(
+            &deploy,
+            &std::collections::HashMap::new(),
+            &crate::root::min3_provider_plan::descriptors(&images)
+                .expect("the admitted planes describe their providers"),
         )
-        .unwrap();
-        loop {
-            use busbar_kernel::persistence::startup::Progress;
-            match startup
-                .advance()
-                .await
-                .expect("actual native Store admission")
-            {
-                Progress::Advanced => {}
-                Progress::Admitted => break,
-                other => panic!("native Export fixture did not admit: {other:?}"),
-            }
-        }
-        // Boot's deployment point (`boot/walk.rs`): the id is kept through the admitted Store and
-        // published to every plugin's `Host::deployment` before any serving instance opens. An
-        // exporter that binds to it (the webhook's Idempotency-Key prefix) answers F_BUSY until
-        // then. The published id is process-wide and keep-once: a test process publishes its
-        // first fixture's id and every later fixture reads that one, as one deployment.
-        let kept =
-            busbar_kernel::persistence::boot_identity::BootIdentity::new(startup.store().unwrap())
-                .expect("the admitted Store's boot identity")
-                .keep_deployment_id()
-                .await
-                .expect("the admitted Store keeps the deployment id");
-        if busbar_plugin_abi::host_side::host_vt::vt::deployment().0 == [0; 16] {
-            busbar_plugin_abi::host_side::host_vt::set_deployment(
-                crate::root::boot::walk::deployment_bytes(&kept)
-                    .expect("the kept deployment identity"),
-            );
-        }
-        let serving = ServingFixture {
-            owners: fixture.owners,
-            core: startup.store().unwrap(),
+        .expect("the native Export deployment resolves");
+        let catalogs = resolved.catalogs;
+        let cfg = crate::root::test_plugins::plaintext_listeners(resolved.config);
+        let guard = crate::root::connector::dest_judge(&cfg).guard().clone();
+        // The root's own configuration reader, as main builds it.
+        let config_rules = crate::root::boot_app::ProtectedRules {
+            reader: crate::root::boot_app::ConfigRules {
+                process: Arc::clone(&shared),
+            },
+            images: images
+                .protect(&cfg)
+                .expect("the booted images protect the boot's configuration"),
+            instances: Arc::new(crate::root::boot::inputs::BootInstances::capture(&cfg)),
+            booted: Default::default(),
         };
-        let observers = ExportObservers::new();
-        let reservation = observers.reserve([name.clone()]).unwrap();
-        let built = &serving.owners.built;
-        let instances = configured(&cfg, &[]).unwrap();
-        // No plane opens here with route auth facts written.
-        let no_route_auth = std::collections::BTreeMap::new();
-        let specs = specifications(&instances, cfg.public_url.as_deref(), &no_route_auth, false);
-        let (_, spec) = specs
-            .iter()
-            .find(|(kind, spec)| *kind == KindCode::Export && spec.name == name)
-            .expect("the configured native exporter participates in the ordinary plan");
-        let prepared = built
-            .registry
-            .reserve(spec)
-            .expect("the real instance reserves before open");
-        let instance_id = prepared.id();
-        let provisioned = crate::root::provisioning::prepare(
-            Arc::clone(&serving.core),
-            Arc::new(LogEvents),
-            Vec::new(),
+        // The one admission of the Store's writer: S6 retains it for `finish` and root shutdown.
+        let (bootstrap, startup) = crate::root::min3_boot::prepare_bootstrap(
+            crate::root::connector::io_reactor(),
+            process,
+            images.clone(),
+            &cfg,
+            guard.clone(),
+            None,
         )
         .await
-        .unwrap();
-        let needs = built.needs_for(
-            Arc::clone(&serving.owners.prefix),
-            Arc::new(StoreRecords::new(Arc::clone(&serving.core))),
-            provisioned.directory,
-        );
-        let port = built
-            .registry
-            .open_export_reserved(prepared, &needs, &serving.owners.prefix.refs())
+        .expect("actual native Store admission")
+        .expect("the configured Store is an admitted MIN-3 image");
+        let sources = bootstrap.sources();
+        let ready = crate::root::min3_boot::prepare_serving(
+            bootstrap, process, images, &cfg, &catalogs, guard,
+        )
+        .await
+        .expect("prepare every configured instance of the native Export deployment");
+        let core = startup.store().expect("S6 retained the admitted Store");
+        busbar_kernel::governance::principal_transition::pending_guard_native(Arc::clone(&core))
             .await
-            .expect("the installed native Export opens through production Needs");
-        let disk = Arc::new(crate::root::exports::ports::BoundDisk::new(
-            instance_id,
-            Arc::clone(&built.binder),
-            crate::root::linked::disk_lane(),
+            .expect("no principal transition is pending on the Store");
+        crate::root::boot::bind_plugin_floor(Arc::clone(&core))
+            .await
+            .expect("bind the Store's plugin-floor authority");
+        let rules = Arc::new(crate::root::door_steps::Rules::with_reader(
+            Some(crate::root::connector::dest_judge(&cfg)
+                as Arc<dyn busbar_kernel::host_services::DestJudge>),
+            Arc::new(config_rules),
         ));
+        let mut boot_cfg = Self::admitted(&document, &plugins, &*rules);
+        boot_cfg.operator_file_defs = Some(Arc::new(busbar_kernel::config::OperatorFileDefs::of(
+            &deploy.identity_providers,
+        )));
+        let (mut app, rotation, limits) =
+            busbar_kernel::appbuild::build_boot_app(busbar_kernel::appbuild::BootBuild {
+                cfg: boot_cfg,
+                judged: None,
+                plugins_cfg: plugins.clone(),
+                overlay_path: None,
+                base_hook_names: Default::default(),
+                base_group_names: Default::default(),
+                config_paths: (Some(directory.join("config.yaml")), None),
+                rules: &(Arc::clone(&rules) as Arc<dyn RootRules>),
+                boot_store: Arc::clone(&core),
+                secret_resolver: ready.resolver(),
+            })
+            .await
+            .expect("build the boot App over its actual admitted native owners");
+        assert!(rotation.is_none(), "the fixture has no credential rotation");
+        limits.stage_boot();
+
+        let node = Arc::new(crate::root::plane_node::Node::new());
+        node.rebind_terminal_storage(
+            &busbar_kernel::limits::process_admission::ProcessAdmission::new(
+                cfg.limits.max_inbound_concurrent,
+            ),
+        );
+        let services = crate::root::serve::compose(
+            crate::root::connector::dest_judge(&cfg)
+                as Arc<dyn busbar_kernel::host_services::DestJudge>,
+            &app,
+            Arc::clone(&core),
+        );
+        let observers = ExportObservers::new();
+        let reservation = observers
+            .reserve(ready.export_names())
+            .expect("reserve the deployment's export observers");
+        let (startup, _workers, exports, native, selected) = crate::root::min3_boot::finish(
+            ready,
+            startup,
+            services.kernel(),
+            busbar_kernel::plane_driver::port_work::governed_binder(
+                app.governance.clone(),
+                app.role_bindings.clone(),
+            ),
+            Some(crate::root::min3_boot::ServingEnvironment::new(&app)),
+            &reservation,
+        )
+        .await
+        .expect("open every configured instance, the installed native Export included");
+        let plan = Arc::new(
+            crate::root::min3_listener_plan::NativeListenerPlan::new(
+                crate::root::door_steps::listener_needs(&cfg)
+                    .expect("the deployment's listener needs"),
+                &native.framers,
+            )
+            .expect("plan the deployment's native listeners"),
+        );
+        selected
+            .install_initial(&mut app)
+            .expect("install the selected policy");
+        app.secret_resolver = Arc::clone(&native.resolver);
+        let epoch = app
+            .config_generation
+            .load(std::sync::atomic::Ordering::Acquire);
+        crate::root::min3_admin_auth::install(&mut app, Arc::clone(&native.auth), epoch)
+            .expect("install the native admin authority");
+        // Every later generation is prepared by the native candidate factory over these listeners,
+        // as the production boot's rules prepare it.
+        let factory = crate::distribution::rig::native_admin::native_candidate_factory(
+            shared, sources, &core, &native, &plan, &node, &observers, &services,
+        );
+        let rules = Arc::new(
+            rules
+                .with_native_listeners(Arc::clone(&plan))
+                .with_native_candidate(factory),
+        ) as Arc<dyn RootRules>;
+        app.root_rules = Arc::clone(&rules);
+        crate::root::min3_candidate::install_initial(
+            &mut app,
+            Arc::clone(&native),
+            Arc::clone(&services),
+        )
+        .expect("retain the native generation's owners on the App");
+
+        // The witness observes the very port `finish` opened, through the door's own binding
+        // seam: same port, same disk binding, no second open and no second door.
+        let door = Arc::clone(
+            exports
+                .doors
+                .get(&name)
+                .expect("finish opened the configured native exporter's door"),
+        );
+        let bound = door.binding();
         let (returned, answers) = mpsc::unbounded_channel();
         let witness = Arc::new(NativeWitness {
-            port,
+            port: Arc::clone(&bound.port),
             attempts: AtomicU64::new(0),
             returned,
         });
-        let door = PortDoor::prepare(
-            &name,
-            witness.clone(),
-            disk,
-            &spec.limits,
-            reservation.observer(&name).unwrap(),
-            busbar_contract::clock::HostClock::system(crate::root::egress_ports::tokio_sleep),
-        );
-        let pumps =
-            crate::root::exports::ports::Exports::new(vec![(name.clone(), door.clone())]).unwrap();
+        door.swap_binding(
+            &bound,
+            busbar_kernel::export::pump::ExportBinding {
+                port: witness.clone(),
+                disk: Arc::clone(&bound.disk),
+            },
+        )
+        .map_err(|(refused, _)| refused)
+        .expect("the witness forwards the opened port in its exact served shape");
         let generation = reservation.commit();
-        pumps.start().expect("the published native pump starts");
+        exports.start().expect("the published native pump starts");
         Self {
             door,
             witness,
             returned: answers,
-            pumps: Some(pumps),
+            pumps: Some(exports),
             observers,
             _generation: generation,
-            serving,
+            core,
             startup: Some(startup),
-            rules: fixture.rules,
+            rules,
+            boot: app,
+            limits: std::sync::Mutex::new(Some(limits)),
             plugins,
             document,
             name,
             directory,
         }
+    }
+
+    /// `document` read as an admin apply reads its body: phase 1 over `plugins` through the serving
+    /// `rules` (the admitted images retained as the read's owner), typed under that read, resolved.
+    /// The native candidate factory opens a next generation's instances from exactly that read.
+    fn admitted(
+        document: &serde_json::Value,
+        plugins: &PluginsCfg,
+        rules: &dyn RootRules,
+    ) -> RootCfg {
+        let read = Arc::new(
+            busbar_kernel::config::grammar::prepare_read_for(
+                &busbar_kernel::config::grammar::PhaseOneIn::of(plugins),
+                rules,
+            )
+            .expect("the serving rules admit the document's plugins again"),
+        );
+        let mut deploy =
+            busbar_kernel::config::deploy_from_deserializer(document, read.grammar()).unwrap();
+        read.attach(&mut deploy)
+            .expect("the document parsed under this read");
+        let resolved = busbar_kernel::config::resolve_with_provider_planes(
+            &deploy,
+            &std::collections::HashMap::new(),
+            read.provider_planes(),
+        )
+        .expect("the document resolves under its admitted read");
+        crate::root::test_plugins::plaintext_listeners(resolved.config)
     }
 
     fn config(document: &serde_json::Value, plugins: &PluginsCfg) -> RootCfg {
@@ -658,8 +776,7 @@ impl busbar_ports::export::ExportPort for NativeWitness {
 
 impl NativeExport {
     async fn write_probe(&self) -> Result<(), String> {
-        self.serving
-            .core
+        self.core
             .identity()
             .put_key(&busbar_contract::records::VirtualKey {
                 id: format!(
@@ -741,38 +858,28 @@ impl NativeExport {
         document: &serde_json::Value,
         prior: Option<&busbar_kernel::state::App>,
     ) -> (busbar_kernel::state::App, busbar_kernel::InstalledLimits) {
-        let cfg = Self::config(document, &self.plugins);
         let Some(prior) = prior else {
-            // The boot generation, built as the root's boot builds it (`root::boot_app`): over the
-            // admitted Store and the exact secret view the bootstrap opened. The document is
-            // typed under the admitted images' native read, and a native read is rebuilt only by
-            // a real candidate producer, so the runtime entry refuses a first build here.
-            let resolver = self
-                .rules
-                .secret_resolver(&cfg, &self.plugins)
-                .await
-                .expect("the bootstrap's opened secret view");
-            let (app, rotation, limits) =
-                busbar_kernel::appbuild::build_boot_app(busbar_kernel::appbuild::BootBuild {
-                    cfg: crate::root::test_plugins::plaintext_listeners(cfg),
-                    judged: None,
-                    plugins_cfg: self.plugins.clone(),
-                    overlay_path: None,
-                    base_hook_names: Default::default(),
-                    base_group_names: Default::default(),
-                    config_paths: (Some(self.directory.join("config.yaml")), None),
-                    rules: &self.rules,
-                    boot_store: self.serving.core.clone(),
-                    secret_resolver: resolver,
-                })
-                .await
-                .expect("build the boot App over its actual admitted native owners");
-            assert!(rotation.is_none(), "the fixture has no credential rotation");
-            return (app, limits);
+            // The boot generation: the one App the boot composition built and completed in
+            // `open` (its native generation installed, its rules the native candidate producer's),
+            // handed out with its limits still to keep, as the boot hands them.
+            assert_eq!(
+                document, &self.document,
+                "the boot generation is the deployment's own document"
+            );
+            let limits = self
+                .limits
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take()
+                .expect("the boot generation's limits are handed out once, with its boot App");
+            return (self.boot.clone(), limits);
         };
+        // A later generation: its document read as an admin apply reads it, under the serving
+        // rules, so the native candidate factory opens it from that admitted read.
+        let cfg = Self::admitted(document, &self.plugins, &*self.rules);
         let prior = Some(prior);
         let (app, rotation, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-            crate::root::test_plugins::plaintext_listeners(cfg),
+            cfg,
             self.plugins.clone(),
             None,
             Default::default(),
@@ -780,7 +887,7 @@ impl NativeExport {
             (Some(self.directory.join("config.yaml")), None),
             prior,
             &self.rules,
-            Some(self.serving.core.clone()),
+            Some(self.core.clone()),
             false,
         )
         .await
@@ -790,12 +897,16 @@ impl NativeExport {
     }
 
     fn persist(&self, document: &serde_json::Value) -> Result<(), String> {
+        Self::write_config(&self.directory, document)
+    }
+
+    fn write_config(directory: &Path, document: &serde_json::Value) -> Result<(), String> {
         let tree: busbar_contract::json::Value =
             busbar_contract::json::parse_value(document.to_string().as_bytes())
                 .map_err(|error| error.to_string())?;
         let value = busbar_contract::json::to_yaml(&tree)?;
         let yaml = busbar_contract::yaml::to_string(&value).map_err(|error| error.to_string())?;
-        std::fs::write(self.directory.join("config.yaml"), yaml).map_err(|error| error.to_string())
+        std::fs::write(directory.join("config.yaml"), yaml).map_err(|error| error.to_string())
     }
 }
 

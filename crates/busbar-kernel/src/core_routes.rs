@@ -183,6 +183,14 @@ impl CoreRouter {
         auth: RouteAuth,
     ) -> Self {
         self.router = self.router.nest(prefix, surface);
+        self.claim(prefix, methods, auth)
+    }
+
+    /// Declare `{prefix}/{*rest}` per method in `methods` under `auth`, mounting nothing: a path
+    /// under `prefix` that no mounted route serves still belongs to that surface, so the listener
+    /// hands it to the surface's own chain and fallback (which answer in the surface's envelope)
+    /// rather than to the data chain's unverified answer.
+    pub fn claim(mut self, prefix: &str, methods: &[RouteMethod], auth: RouteAuth) -> Self {
         let path = format!("{prefix}/{{*rest}}");
         for &method in methods {
             self.table

@@ -721,7 +721,7 @@ async fn the_admin_catalog_row_for_a_harness_signed_plugin(
     }
     app.plugins_dir = dir.clone();
     app.plugin_admission = Some(&crate::root::admission::ADMISSION);
-    let app = Arc::new(app);
+    let app = crate::root::real_store::hydrated(Arc::new(app)).await;
     let router = busbar_core_admin::build_router(app);
     let request = axum::http::Request::builder()
         .uri("/api/v1/admin/plugins?type=store")
@@ -916,7 +916,7 @@ fn bootstrap_archive_pins_refuse_before_native_constructors() {
             kind: busbar_plugin_abi::types::KindCode::Store,
             kind_abi: busbar_plugin_abi::versions::STORE,
             kind_minor: busbar_plugin_abi::versions::STORE_MINOR,
-            layout: busbar_plugin_abi::store::FP,
+            layout: busbar_plugin_abi::kinds::store::store::FP,
             out_of_process: false,
             engine_min: None,
             engine_max: None,
