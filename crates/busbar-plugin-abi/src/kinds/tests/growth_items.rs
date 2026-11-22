@@ -137,6 +137,8 @@ fn every_growth_item_has_its_frozen_number_in_its_kind_range() {
             ("V_METHOD", a::V_METHOD, 0x0119),
             ("V_URL", a::V_URL, 0x011A),
             ("V_FIELD", a::V_FIELD, 0x011B),
+            ("RSP_FIELD", a::RSP_FIELD, 0x010C),
+            ("RSP_STATUS", a::RSP_STATUS, 0x010D),
         ],
         &[
             ("D_CHALLENGE", a::D_CHALLENGE, 0x0186),
@@ -146,6 +148,7 @@ fn every_growth_item_has_its_frozen_number_in_its_kind_range() {
             ("D_SERVE_PUBLIC", a::D_SERVE_PUBLIC, 0x018A),
             ("D_STYLE_SCHEMA", a::D_STYLE_SCHEMA, 0x018B),
             ("D_JUDGE_CREDENTIAL", a::D_JUDGE_CREDENTIAL, 0x018C),
+            ("D_RESPONDER", a::D_RESPONDER, 0x018D),
         ],
     );
     assert_eq!(
