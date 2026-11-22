@@ -379,8 +379,8 @@ async fn the_admin_gate_admits_only_the_listed_verbs() {
         );
         assert_eq!(
             error["message"].as_str(),
-            Some(format!("this endpoint requires the `{needed}` admin scope").as_str()),
-            "the actual refusal keeps the scope message byte for byte: {body}"
+            Some(format!("insufficient scope: this endpoint requires `{needed}`").as_str()),
+            "the served refusal keeps the unit path scope message byte for byte: {body}"
         );
         assert_eq!(
             error["details"]["required_scope"].as_str(),
