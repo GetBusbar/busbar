@@ -1260,6 +1260,7 @@ async fn run(
         overlay: overlay_path,
         deploy,
         definitions: defs,
+        library_join: serving_ready.library_join(),
         base_hook_names,
         base_group_names,
         config_path: config_path.clone(),
