@@ -281,7 +281,7 @@ async fn test_admin_v1_openapi_paths_all_resolve() {
     assert_eq!(doc["openapi"], "3.1.0");
     assert_eq!(doc["info"]["title"], "Busbar Admin API");
     let codes = doc["components"]["schemas"]["Error"]["properties"]["error"]["properties"]["code"]
-        ["enum"]
+        ["x-busbar-known-values"]
         .as_array()
         .unwrap();
     assert!(codes.iter().any(|c| c == "not_found"));

@@ -17,11 +17,10 @@ use busbar_contract::Secret;
 
 use crate::host_services::{
     demotion_key, failed, submit_async, trust_decision_answer, trust_key, Decided, DecisionAttempt,
-    Demotions, InstanceFacts, KernelServices, Offload, TrustRefused, TrustSightOwed, CALLERS,
+    Demotions, InstanceFacts, KernelServices, Offload, TrustRefused, TrustSightOwed,
     DECISION_UNKEPT, NOT_ADMITTED, NO_POOL, NO_TRUST_DECISION_GRANT,
 };
 use crate::host_work::{RecoveryBinding, Reference, Work};
-use crate::persistence::scoped::{Outcome, Request};
 use crate::trust::book::{DecidedBy, Effect, KeyRow, Reviewed, Ruling};
 
 /// The monotonic origin a services instance measures `mono_ns` from, read once as it is built.
@@ -281,65 +280,6 @@ impl KernelServices {
         });
         self
     }
-
-    /// The durable caller reference for `principal`: the bound one when a row exists, else
-    /// `proposed`, bound now. The answer reuses `proposed`'s buffer either way.
-    pub(crate) async fn resolve_caller_reference(
-        &self,
-        caller: &Caller,
-        principal: &str,
-        mut proposed: String,
-    ) -> Result<String, &'static str> {
-        if principal.is_empty() || !valid_reference(&proposed) || self.facts(caller).is_none() {
-            return Err("invalid caller binding");
-        }
-        let Some(store) = self.persistence.as_ref() else {
-            return Ok(proposed);
-        };
-        let rows = self.caller_rows(store, caller)?;
-        let mut binding: Option<Request> = None;
-        for _ in 0..3 {
-            if let Some(saved) = rows
-                .get(CALLERS, principal.as_bytes())
-                .await
-                .map_err(|_| "caller binding read failed")?
-            {
-                let seal = crate::seal::lend();
-                let bound = read_reference(saved.expose(&seal)).ok_or("corrupt caller binding")?;
-                if bound != proposed {
-                    proposed.clear();
-                    proposed.push_str(bound);
-                }
-                return Ok(proposed);
-            }
-            let op: crate::persistence::scoped::Op = store
-                .record_op()
-                .await
-                .map_err(|_| "caller binding id unavailable")?
-                .into();
-            let request = match &mut binding {
-                Some(request) => {
-                    request.op = op;
-                    request
-                }
-                None => {
-                    let first = caller_binding_request(op, CALLERS, principal, &proposed);
-                    binding.insert(first)
-                }
-            };
-            match rows
-                .conditional_native(request)
-                .await
-                .map_err(|_| "caller binding write failed")?
-            {
-                Outcome::Applied => return Ok(proposed),
-                Outcome::ConditionConflict => continue,
-                // Unconfirmed custody cannot authorize the plugin to create an index.
-                _ => return Err("caller binding not durably confirmed"),
-            }
-        }
-        Err("caller binding contention")
-    }
 }
 
 /// A sighting that changes a counterparty's trust state (a drift demotion, or the automatic clear
@@ -525,45 +465,6 @@ pub(crate) fn kernel_trust_row(
         ),
         at_ms,
     );
-}
-
-// --- caller bindings ---
-
-/// The one-time durable binding row of a principal seen for the first time: absent, then put.
-fn caller_binding_request(
-    op: crate::persistence::scoped::Op,
-    schema: &str,
-    principal: &str,
-    proposed: &str,
-) -> Request {
-    use crate::persistence::scoped::{Expected, Mutation, Predicate};
-    Request {
-        op,
-        predicates: vec![Predicate {
-            schema: schema.to_owned(),
-            key: principal.as_bytes().to_vec(),
-            expected: Expected::Absent,
-        }],
-        mutations: vec![Mutation::Put {
-            schema: schema.to_owned(),
-            key: principal.as_bytes().to_vec(),
-            value: Secret::new(proposed.as_bytes().to_vec()),
-        }],
-    }
-}
-
-/// Decodes a stored caller binding row: exactly one valid caller reference, the same pseudonymous
-/// value lent to plugins as `caller_ref`. Anything else is a corrupt row and yields nothing.
-fn read_reference(row: &[u8]) -> Option<&str> {
-    let reference = std::str::from_utf8(row).ok()?;
-    valid_reference(reference).then_some(reference)
-}
-
-fn valid_reference(reference: &str) -> bool {
-    reference.len() == 64
-        && reference
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 #[cfg(any(test, feature = "test-support"))]

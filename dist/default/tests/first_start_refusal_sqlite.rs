@@ -60,7 +60,8 @@ struct Fixture {
     dir: PathBuf,
     data: u16,
     admin: u16,
-    governed: bool,
+    /// The module word of the installed token-verifying image, when governed.
+    module: Option<String>,
 }
 
 impl Drop for Fixture {
@@ -83,25 +84,33 @@ impl Fixture {
         ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("plugins")).unwrap();
-        if governed {
-            common::credentials::install_auth_plugin(&dir.join("plugins"), "e2e-idp-module", true);
-        }
+        let module = governed.then(|| {
+            let image = common::plugins::token_verifier_cdylib_path().unwrap_or_else(|| {
+                common::plugins::missing(
+                    "pinned token-verifying `kind: auth` plugin's",
+                    common::plugins::BUILD_PINNED,
+                )
+            });
+            let module = common::plugins::native_image(&image).name;
+            common::credentials::install_auth_plugin(&dir.join("plugins"), &module, true);
+            module
+        });
         common::fresh_namespace::stage(&dir);
         std::fs::write(dir.join("providers.yaml"), "{}\n").unwrap();
         let fixture = Self {
             dir,
             data: common::boot::free_port(),
             admin: common::boot::free_port(),
-            governed,
+            module,
         };
         fixture.configure("");
         fixture
     }
 
     fn configure(&self, extra: &str) {
-        let auth = if self.governed {
+        let auth = if let Some(module) = &self.module {
             format!(
-                "identity-providers:\n  idp:\n    module: e2e-idp-module\n    settings:\n{}auth:\n  \
+                "identity-providers:\n  idp:\n    module: {module}\n    settings:\n{}auth:\n  \
                  chain: [idp]\n  signing_key: {{ env: BUSBAR_SIGNING_KEY }}\n",
                 common::credentials::issuer_settings_yaml(
                     &format!("http://127.0.0.1:{}/mcp", self.data),
