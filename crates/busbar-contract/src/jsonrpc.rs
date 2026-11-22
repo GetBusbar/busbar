@@ -385,29 +385,13 @@ pub fn error_body(id: Value, code: i64, message: &str, data: Option<Value>) -> V
     Value::from(envelope)
 }
 
-/// WHETHER `origin` MAY DRIVE THIS DEPLOYMENT.
+/// WHETHER `origin` MAY DRIVE THIS DEPLOYMENT: only an exact `allowed` entry admits it. A loopback
+/// origin is never admitted implicitly (I18): a tunnel reaches a public listener from a loopback peer,
+/// so a page served from `http://localhost` proves nothing about who drives the request. An operator
+/// who drives the deployment from a local page lists that origin (`http://localhost:PORT`).
 #[must_use]
 pub fn origin_admitted(origin: &str, allowed: &[String]) -> bool {
-    is_loopback_origin(origin) || allowed.iter().any(|a| a == origin)
-}
-
-fn is_loopback_origin(origin: &str) -> bool {
-    let host = match origin
-        .strip_prefix("http://")
-        .or_else(|| origin.strip_prefix("https://"))
-    {
-        Some(rest) => rest.split('/').next().unwrap_or(""),
-
-        None => return false,
-    };
-    let host = host.rsplit_once(':').map_or(host, |(h, port)| {
-        if port.chars().all(|c| c.is_ascii_digit()) && !port.is_empty() {
-            h
-        } else {
-            host
-        }
-    });
-    matches!(host, "localhost" | "127.0.0.1" | "[::1]")
+    allowed.iter().any(|a| a == origin)
 }
 
 /// A unit-less kernel refusal of `Unauthenticated`, as v1.5.5 wrote it on the wire.
