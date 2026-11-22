@@ -438,8 +438,10 @@ async fn serve(fapi2: bool) -> Subject {
             .at_configured_binds(),
     )
     .await;
-    super::serve_boot_jwks(front, Arc::new(app.clone()));
+    let front = super::serve_boot_front(front);
     let served = prepared.serve(app).await;
+    // The issuer exists once the boot has published it: the origin answers from that App.
+    let _ = front.set(busbar_kernel::build_router(served.current()));
     assert_eq!(
         served.data_addr.to_string(),
         listen,
