@@ -61,9 +61,7 @@ admin_listen: "127.0.0.1:{admin}"
 store: {{module: memory}}
 admin_require_mtls: false
 identity-providers:
-  admin-tokens:
-    module: admin-tokens
-    token: {{ env: BUSBAR_ADMIN_TOKEN }}
+  admin-tokens: {{ module: admin-tokens, settings: {{ sha256: "{digest}" }} }}
 auth:
   chain:
     - keys
@@ -82,7 +80,8 @@ pools:
       - {{ model: m }}
   insecure_transport: {{ accept: plaintext, reason: "loopback test upstream" }}
 "#,
-            signing = dir.join("signing.key").display()
+            signing = dir.join("signing.key").display(),
+            digest = busbar_contract::redacted::sha256_hex(ADMIN_TOKEN.as_bytes())
         ),
     )
     .unwrap();
