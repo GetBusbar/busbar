@@ -87,8 +87,8 @@ pub(super) fn responded(binding: &RequestBinding, status: u16) -> Result<Respons
 /// A4 design 3: write a request's stamp onto its answer's head, just before the head is composed. The
 /// responders own CORS: every `access-control-*` field core or the plane wrote is dropped, and each
 /// field the stamp names replaces the answer's own (set), except `vary`, whose tokens are appended to the
-/// answer's, each once. A switch of protocols (101) carries none: a WebSocket has no CORS. Applying a
-/// stamp twice gives the same head.
+/// answer's, each once. A switch of protocols (101) carries none: an upgraded connection has no CORS.
+/// Applying a stamp twice gives the same head.
 pub(super) fn stamp_head(response: &mut Response, stamp: &Stamp) {
     use axum::http::header::{HeaderName, HeaderValue, VARY};
     if response.status() == axum::http::StatusCode::SWITCHING_PROTOCOLS {
