@@ -5,8 +5,12 @@
 
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
+use std::task::Poll;
 
 use busbar_contract::caps::{Pass, Route};
+use foldhash::HashMap;
+use tokio::sync::{AcquireError, OwnedSemaphorePermit, Semaphore};
 
 /// Which member of the verified set a call is about.
 pub use busbar_contract::DestinationId;
@@ -164,10 +168,24 @@ pub trait Breaker: Send + Sync {
     /// while no cell suppresses. Readiness states it as when the last usable lane went down.
     fn suppressed_since(&self, destination: DestinationId, now: u64) -> Option<u64>;
 
+    /// Side-effect-free: `(ok, err)` answers recorded for `destination` over its lifetime, what
+    /// `/stats` reports; `None` where this breaker keeps no such count.
+    fn lifetime(&self, _destination: DestinationId) -> Option<(u64, u64)> {
+        None
+    }
+
     /// Side-effect-free: whether the breaker suppresses `destination` in ANY cell — the health
     /// prober's trigger, read from [`Self::suppressed_since`].
     fn suppressing(&self, destination: DestinationId, now: u64) -> bool {
         self.suppressed_since(destination, now).is_some()
+    }
+
+    /// Side-effect-free: the reason the last hard-down of `destination` stated, in the plane's
+    /// own words ([`Self::observe_stated`]); `None` while no hard-down stated one. A breaker that
+    /// keeps no reason reads none.
+    fn hard_down_reason(&self, destination: DestinationId) -> Option<String> {
+        let _ = destination;
+        None
     }
 
     /// A health probe's answer, already classified, recorded on EVERY cell of `destination`: a
@@ -189,37 +207,103 @@ pub trait Breaker: Send + Sync {
 /// every failure, which is why it is passed by value into the attempt and never borrowed.
 #[derive(Debug)]
 #[must_use = "a permit that is dropped immediately frees the slot the attempt was about to use"]
-pub struct Permit(Box<dyn PermitHandle>);
+pub struct Permit {
+    destination: DestinationId,
+    /// `None` for a member with no limit.
+    _held: Option<OwnedSemaphorePermit>,
+}
 
 impl Permit {
-    /// Wrap a store's own permit.
-    pub fn new(handle: Box<dyn PermitHandle>) -> Self {
-        Self(handle)
-    }
-
     /// Which member the slot is on.
     #[must_use]
     pub fn destination(&self) -> DestinationId {
-        self.0.destination()
+        self.destination
     }
 }
 
-/// `// contract:` what a permit store puts behind a [`Permit`]. Dropping the handle must free the
-pub trait PermitHandle: std::fmt::Debug + Send + Sync {
-    /// Which member the slot is on.
-    fn destination(&self) -> DestinationId;
+/// THE MEMBERS' CONCURRENCY PERMITS: a member with a `max_concurrent` holds that many slots, handed
+/// out first come, first served (a freed slot goes to the longest waiter, once); a member with none
+/// is never at capacity.
+#[derive(Debug, Default)]
+pub struct MemberPermits {
+    limits: HashMap<DestinationId, Arc<Semaphore>>,
 }
 
-/// `// contract:` the pool's permit store, bound by the integrator.
-pub trait Capacity: Send + Sync {
+/// A pending slot acquisition of a wait-for-any.
+type Wait = Pin<Box<dyn Future<Output = Result<OwnedSemaphorePermit, AcquireError>> + Send>>;
+
+impl MemberPermits {
+    /// The limited members' slots, each shared with the sealed catalog that sized it.
+    #[must_use]
+    pub fn new(limits: impl IntoIterator<Item = (DestinationId, Arc<Semaphore>)>) -> Self {
+        Self {
+            limits: limits.into_iter().collect(),
+        }
+    }
+
+    fn slot(destination: DestinationId, held: Option<OwnedSemaphorePermit>) -> Permit {
+        Permit {
+            destination,
+            _held: held,
+        }
+    }
+
     /// Take a slot on this member if one is free. Never blocks: the pick path holds no unbounded
-    fn try_acquire(&self, destination: DestinationId) -> Option<Permit>;
+    /// wait.
+    pub fn try_acquire(&self, destination: DestinationId) -> Option<Permit> {
+        match self.limits.get(&destination) {
+            None => Some(Self::slot(destination, None)),
+            Some(slots) => Arc::clone(slots)
+                .try_acquire_owned()
+                .ok()
+                .map(|held| Self::slot(destination, Some(held))),
+        }
+    }
 
     /// Wait for a slot to free on any of these members, in arrival order, resolving to `None` only
-    fn acquire_any<'a>(
+    /// when no named member can ever free one.
+    pub fn acquire_any<'a>(
         &'a self,
         destinations: &'a [DestinationId],
-    ) -> BoxFut<'a, Option<(DestinationId, Permit)>>;
+    ) -> BoxFut<'a, Option<(DestinationId, Permit)>> {
+        if let Some(free) = destinations.iter().find(|d| !self.limits.contains_key(d)) {
+            let free = *free;
+            return Box::pin(std::future::ready(Some((free, Self::slot(free, None)))));
+        }
+        let mut waits = self.waits(destinations);
+        Box::pin(std::future::poll_fn(move |cx| {
+            let mut i = 0;
+            while i < waits.len() {
+                match waits[i].1.as_mut().poll(cx) {
+                    Poll::Ready(Ok(held)) => {
+                        let d = waits[i].0;
+                        return Poll::Ready(Some((d, Self::slot(d, Some(held)))));
+                    }
+                    Poll::Ready(Err(_)) => {
+                        drop(waits.swap_remove(i));
+                    }
+                    Poll::Pending => i += 1,
+                }
+            }
+            if waits.is_empty() {
+                Poll::Ready(None)
+            } else {
+                Poll::Pending
+            }
+        }))
+    }
+
+    /// A wait-for-any's pending acquisitions: one per limited destination, in the given order,
+    /// built when the walk has to queue (every named member is at capacity).
+    fn waits(&self, destinations: &[DestinationId]) -> Vec<(DestinationId, Wait)> {
+        let mut waits = Vec::with_capacity(destinations.len());
+        for d in destinations {
+            if let Some(slots) = self.limits.get(d) {
+                waits.push((*d, Box::pin(Arc::clone(slots).acquire_owned()) as Wait));
+            }
+        }
+        waits
+    }
 }
 
 /// One dispatch, as the journal records it before the dial.
@@ -233,8 +317,9 @@ pub struct Dispatched {
     pub pool: busbar_contract::kept::Text,
     /// Which member of the verified set is being dialled.
     pub destination: DestinationId,
-    /// The lane the destination was sealed on.
-    pub lane: Option<busbar_contract::LaneId>,
+    /// The lane being dialled: the member's own lane key (its pool name, `plane<SEP>member`),
+    /// shared with the pool (no copy). `None` only for a dial with no member behind it.
+    pub lane: Option<busbar_contract::kept::Text>,
     /// The unit the walk serves: the record is written under that unit's facts.
     pub unit: busbar_contract::UnitKey,
 }

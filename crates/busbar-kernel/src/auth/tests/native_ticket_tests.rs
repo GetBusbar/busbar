@@ -108,7 +108,7 @@ async fn rig() -> Rig {
 
 impl Rig {
     fn verifier(&self, name: &str, door: &str) -> NativeTicketVerifier {
-        NativeTicketVerifier::new(Arc::clone(&self.bound) as Arc<dyn Redeem>, who(name), door)
+        NativeTicketVerifier::new(Arc::clone(&self.bound) as Arc<TicketDoor>, who(name), door)
     }
 
     /// A mint for `subject` while its request is being served as `issuer`.
@@ -513,20 +513,29 @@ async fn a_request_with_no_ticket_is_left_to_the_chain_or_not_verified() {
     );
 }
 
-/// A door whose store is down, and one that counts what it was asked.
-struct Down(AtomicUsize);
+/// A ticket store that is down, and counts what it was asked: the door binds it like any other.
+struct Down(Arc<AtomicUsize>);
 
-impl Redeem for Down {
+impl Tickets for Down {
+    fn mint<'a>(
+        &'a self,
+        _who: &'a Caller<'_>,
+        _m: TicketMint<'a>,
+    ) -> BoxFut<'a, Result<(Box<str>, u64), RecordsDenied>> {
+        Box::pin(async { Err(RecordsDenied::Unavailable) })
+    }
+
     fn is_ticket(&self, credential: &str) -> bool {
         credential.contains(TICKET_MARKER)
     }
-    fn redeem<'a>(
+
+    fn admit<'a>(
         &'a self,
         _plane: &'a Caller<'_>,
-        _door: &'a str,
+        _audience: &'a str,
         _credential: &'a str,
         _now_s: u64,
-    ) -> BoxFut<'a, Result<Redeemed, TicketDenied>> {
+    ) -> BoxFut<'a, Result<TicketAdmitted, TicketDenied>> {
         self.0.fetch_add(1, Ordering::SeqCst);
         Box::pin(async { Err(TicketDenied::Unavailable) })
     }
@@ -534,14 +543,21 @@ impl Redeem for Down {
 
 #[tokio::test]
 async fn a_ticket_store_that_cannot_answer_is_503_never_401() {
-    let down = Arc::new(Down(AtomicUsize::new(0)));
-    let verifier = NativeTicketVerifier::new(Arc::clone(&down) as Arc<dyn Redeem>, who(NAME), DOOR);
+    let asked = Arc::new(AtomicUsize::new(0));
+    let book = Arc::new(Book::default());
+    let down = Arc::new(IssuerBound::new(
+        Down(Arc::clone(&asked)),
+        Issuers::new(),
+        book.standing(),
+        clock,
+    ));
+    let verifier = NativeTicketVerifier::new(Arc::clone(&down) as Arc<TicketDoor>, who(NAME), DOOR);
     let record = ticket_route();
     let judged = verifier
         .verify(&record, head(&bearer("ek_bbt1.AAAA")), NOW)
         .await;
     assert_eq!(refused(&judged), TicketRefused::Unavailable);
-    assert_eq!(down.0.load(Ordering::SeqCst), 1);
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
     let facts = judged.facts(&record, false);
     assert_eq!(facts.verified, Some(Verified::Unavailable));
     let Decision::Refuse { refusal, .. } = decide(Target::Route(&record), &facts) else {
@@ -705,7 +721,7 @@ async fn ticket_cap_a_saturated_key_is_refused_before_its_ticket_record_is_writt
         "the cap is per key: another key still mints"
     );
     let spent = held.pop().expect("a held ticket");
-    let judged = NativeTicketVerifier::new(Arc::clone(&bound) as Arc<dyn Redeem>, who(NAME), DOOR)
+    let judged = NativeTicketVerifier::new(Arc::clone(&bound) as Arc<TicketDoor>, who(NAME), DOOR)
         .verify(&ticket_route(), head(&bearer(&spent)), clock())
         .await;
     assert!(matches!(judged, TicketJudged::Admitted(_)), "{judged:?}");
