@@ -674,8 +674,9 @@ pub(crate) struct CoreGovernance {
     /// The resolved principal (`anonymous` only under an open door), never the unresolved
     /// fallback: what a trust decision is stamped with (r3 §4.3).
     resolved_principal: Option<String>,
-    /// Host-only, per request: the kernel wrote this request's typed trust audit row (A-C4b).
-    trust_audited: Arc<std::sync::atomic::AtomicBool>,
+    /// Host-only, per request: the kernel audits this request itself (its typed trust row, A-C4b,
+    /// or the admin router the request was dispatched to), so the root seal writes no second row.
+    kernel_audited: Arc<std::sync::atomic::AtomicBool>,
     effect: Option<(busbar_kernel::auth::effect::Context, EffectAdmission)>,
 }
 
@@ -708,7 +709,7 @@ impl CoreGovernance {
             replay_store: None,
             trust: None,
             resolved_principal: None,
-            trust_audited: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            kernel_audited: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             effect: None,
         }
     }
@@ -727,10 +728,10 @@ impl CoreGovernance {
     pub(crate) fn attributed(
         mut self,
         resolved_principal: Option<String>,
-        trust_audited: Arc<std::sync::atomic::AtomicBool>,
+        kernel_audited: Arc<std::sync::atomic::AtomicBool>,
     ) -> Self {
         self.resolved_principal = resolved_principal;
-        self.trust_audited = trust_audited;
+        self.kernel_audited = kernel_audited;
         self
     }
 
@@ -814,7 +815,11 @@ impl CoreGovernance {
         }
     }
 
+    /// Hand the request to the kernel's admin router. The router audits every write it serves, in
+    /// the request's own scope, so the root seal writes no second row for it.
     async fn run(&self) -> AdminAnswer {
+        self.kernel_audited
+            .store(true, std::sync::atomic::Ordering::SeqCst);
         self.dispatch.execute(self.verb, &self.request).await
     }
 }
@@ -905,7 +910,7 @@ impl busbar_core_admin::Governance for CoreGovernance {
                     self.amendments.as_deref(),
                     bound::ReplayContext::Trust {
                         kernel: self.trust.as_deref(),
-                        audited: &self.trust_audited,
+                        audited: &self.kernel_audited,
                     },
                     || async {
                         let _effect = match self.admit_effect().await {
@@ -918,7 +923,7 @@ impl busbar_core_admin::Governance for CoreGovernance {
                             self.trust.as_deref(),
                             actor,
                             bound::idempotency_key(&self.request),
-                            &self.trust_audited,
+                            &self.kernel_audited,
                         )
                         .await
                     },
@@ -940,7 +945,7 @@ impl busbar_core_admin::Governance for CoreGovernance {
                     self.amendments.as_deref(),
                     bound::ReplayContext::Trust {
                         kernel: self.trust.as_deref(),
-                        audited: &self.trust_audited,
+                        audited: &self.kernel_audited,
                     },
                     || async {
                         let _effect = match self.admit_effect().await {
@@ -953,7 +958,7 @@ impl busbar_core_admin::Governance for CoreGovernance {
                             request,
                             actor,
                             bound::idempotency_key(&self.request),
-                            &self.trust_audited,
+                            &self.kernel_audited,
                         )
                         .await
                     },
@@ -1987,10 +1992,10 @@ pub(crate) struct AdminWalk {
     expected_refusal: Option<Outcome>,
     claim_failure: Option<busbar_kernel::auth::native_admin::AdminCompletionRefused>,
     answer: Option<AdminAnswer>,
-    /// Host-only: the kernel wrote this request's typed trust audit row, so the generic root row is
-    /// not written too (TRUST-ADMIN-PRODUCER-DESIGN r3 condition A-C4b). Never a header, never
-    /// stored with a replayed answer.
-    trust_audited: Arc<std::sync::atomic::AtomicBool>,
+    /// Host-only: the kernel audits this request itself (its typed trust row, TRUST-ADMIN-PRODUCER-
+    /// DESIGN r3 condition A-C4b, or the admin router the request was dispatched to), so the
+    /// generic root row is not written too. Never a header, never stored with a replayed answer.
+    kernel_audited: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl AdminWalk {
@@ -2010,7 +2015,7 @@ impl AdminWalk {
             expected_refusal: None,
             claim_failure: None,
             answer: None,
-            trust_audited: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            kernel_audited: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
     }
 }
@@ -2167,6 +2172,29 @@ pub(crate) fn kernel_verb(resolved: &ResolvedVerb) -> Option<KernelVerb> {
     busbar_core_admin::verb::verb_for(resolved.method, resolved.template)
 }
 
+/// An authenticated principal refused for scope is audited once per rate window
+/// (`admin.forbidden`), the rest of that window's refusals are counted by the limiter only.
+fn record_forbidden(binding: &AdminBinding, walk: &AdminWalk) {
+    let Some(actor) = walk.principal.as_ref().map(|p| p.as_str()) else {
+        return;
+    };
+    let path = walk.request.path().split('?').next().unwrap_or("");
+    if let busbar_kernel::ratelimit::RateCheck::Denied {
+        first_in_window: true,
+    } = binding.mutations.check(
+        actor,
+        busbar_kernel::ratelimit::MutationClass::Forbidden,
+        walk.request.at(),
+    ) {
+        busbar_kernel::audit_ring::AUDIT.record_by(
+            "admin.forbidden",
+            path,
+            busbar_kernel::audit_ring::OUTCOME_REJECTED,
+            actor,
+        );
+    }
+}
+
 pub(crate) async fn decide(
     units: &crate::root::kernel::ProductionUnits,
     walk: &mut AdminWalk,
@@ -2180,7 +2208,14 @@ pub(crate) async fn decide(
         Err(ended) => Err(ended),
     }
     .and_then(|principal| verify(walk, &principal).map_err(at(StepName::Verify)))
-    .and_then(|()| approve(walk).map_err(at(StepName::Approve)))
+    .and_then(|()| {
+        approve(walk).map_err(|reason| {
+            if reason == ReasonCode::ScopeDenied {
+                record_forbidden(&units.admin, walk);
+            }
+            Outcome::Refused(StepName::Approve, reason)
+        })
+    })
     .and_then(|()| admit(walk).map_err(at(StepName::Admit)));
     // Every end before the claim is a refusal of this request, a verifier that gave no verdict
     // (`Refused(Authenticate, Internal)`, answered 503) included: it is recorded as this unit's
@@ -2487,7 +2522,7 @@ pub(crate) async fn route(
         .adjusting(Arc::clone(&binding.adjuster))
         .planed(Arc::clone(&binding.planes), binding.records.clone())
         .trusting(binding.trust.clone())
-        .attributed(resolved_actor(walk), Arc::clone(&walk.trust_audited))
+        .attributed(resolved_actor(walk), Arc::clone(&walk.kernel_audited))
         .replaying(
             Arc::clone(
                 binding
@@ -2653,13 +2688,21 @@ pub(crate) fn audit(walk: &AdminWalk, ended: &Outcome) -> busbar_contract::Audit
 fn seal_root_only(walk: &AdminWalk, resolved: &ResolvedVerb, applied: bool) {
     let root_only =
         !resolved.read_only && kernel_verb(resolved).is_some_and(|v| NEW_VERBS.contains(&v));
-    // A trust decision the kernel already audited by its typed row keeps one row per request
-    // (TRUST-ADMIN-PRODUCER-DESIGN r3 §5.2). Refusals before the kernel leave the flag unset.
-    let trust_typed = matches!(
-        kernel_verb(resolved),
-        Some(KernelVerb::TrustApprove | KernelVerb::TrustRevoke | KernelVerb::MemberApprove)
-    ) && walk.trust_audited.load(std::sync::atomic::Ordering::SeqCst);
-    if trust_typed {
+    // The row names the action the verb table declares (`x-busbar-audit-action`): the same one
+    // whether the kernel accepted the request or the root refused it before the kernel ran.
+    let Some(action) = kernel_verb(resolved)
+        .and_then(busbar_core_admin::verb::row_of)
+        .and_then(|row| row.audit_action)
+    else {
+        return;
+    };
+    // A request the kernel audits itself keeps one row: a trust decision its typed row recorded
+    // (TRUST-ADMIN-PRODUCER-DESIGN r3 §5.2), or a verb dispatched to the admin router, whose
+    // handler records it. Refusals before the kernel leave the flag unset.
+    if walk
+        .kernel_audited
+        .load(std::sync::atomic::Ordering::SeqCst)
+    {
         return;
     }
     if let (true, Some(actor)) = (root_only, resolved_actor(walk)) {
@@ -2672,12 +2715,7 @@ fn seal_root_only(walk: &AdminWalk, resolved: &ResolvedVerb, applied: bool) {
         } else {
             busbar_kernel::audit_ring::OUTCOME_REJECTED
         };
-        busbar_kernel::audit_ring::AUDIT.record_by(
-            resolved.verb,
-            resolved.template,
-            outcome,
-            &actor,
-        );
+        busbar_kernel::audit_ring::AUDIT.record_by(action, resolved.template, outcome, &actor);
     }
 }
 

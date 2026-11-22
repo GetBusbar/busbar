@@ -114,7 +114,7 @@ fn legacy_plane(map: &[(&str, &str)]) -> LegacyPlane {
 /// What a build whose plane declares `xyz`, adopts `models` and a limits key, and maps its legacy
 /// names, hands the upgrade.
 fn declared(map: &[(&str, &str)]) -> Facts {
-    let mut facts = Facts::of_process(Vec::new(), vec!["protocol".to_owned()]);
+    let mut facts = Facts::of_process(Vec::new(), vec!["protocol".to_owned()], "BUSBAR_PROVIDERS");
     facts.env = no_env;
     let adopt = |from: &[&str], into: &[&str]| Adopted {
         from: from.iter().map(|s| (*s).to_owned()).collect(),
@@ -380,7 +380,7 @@ fn a_1_5_5_providers_only_config_keeps_the_legacy_plane_open() {
 fn arch_1_6_moves_nothing_without_declarations() {
     let dir = Dir::new();
     let path = dir.deployment(SOURCE);
-    let mut facts = Facts::of_process(Vec::new(), vec!["protocol".to_owned()]);
+    let mut facts = Facts::of_process(Vec::new(), vec!["protocol".to_owned()], "BUSBAR_PROVIDERS");
     facts.env = no_env;
     let planned = plan(&Inputs::new(&path, &facts, &accept)).expect("plans");
     let doc: Value = yaml::from_str(planned.planned()).expect("parses");
