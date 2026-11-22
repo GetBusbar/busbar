@@ -4,9 +4,9 @@
 //! THE NATIVE LISTENER'S AUTHENTICATION, over the application Store (OWED-095 P095-14).
 //!
 //! The fixture is the data listener's own assembly and admission, in-process: the App is built
-//! over the application Store (a MIN-3 image) with `auth.chain: [keys]`; two plane seats are
-//! mounted through `serve::data_mounts` and `min3_physical::assemble_slot` exactly as the boot's
-//! listener plan mounts them (the configured chain's built-in `keys` member, no opened instance);
+//! over the application Store (a MIN-3 image) with `auth.chain: [cors-stub, keys]`; two plane seats
+//! are mounted through `serve::data_mounts` and `min3_physical::assemble_slot` exactly as the boot's
+//! listener plan mounts them (the opened responder `cors-stub`, then the built-in `keys` member);
 //! the slot is installed on the published App and selected by a `PhysicalListener`. Every request
 //! is a real physical arrival (`PhysicalConnection::head`, its body, its completion latch), is
 //! verified by the slot's own data completion (`NativeSlot::data_for`, `prepare`, `complete`) as
@@ -62,6 +62,128 @@ const SIGNING: [u8; 32] = [7u8; 32];
 
 fn refused() -> PortError {
     PortError::Call(busbar_plugin_abi::fail::CallError::NotDeclared)
+}
+
+/// The origin the rig's CORS responder allows, and the name of that responder in the data chain.
+const APP_ORIGIN: &str = "https://app.example";
+const CORS_STUB: &str = "cors-stub";
+
+/// A4 design 6: a scripted responder image (D_RESPONDER = OPTIONS), the first member of the rig's data
+/// chain `[cors-stub, keys]`. It answers as `busbar-auth-cors` is specified to: no `Origin`, or one it does
+/// not allow, is NOT_MINE; the allowed origin is echoed exactly with `vary: origin`; a preflight
+/// (OPTIONS with `access-control-request-method`) from it is answered `RSP_STATUS 204`. It never
+/// identifies and reads no credential, so every other case of this file sees today's answers.
+struct CorsStub;
+
+impl busbar_ports::auth::AuthPort for CorsStub {
+    fn facts(&self) -> u64 {
+        0
+    }
+    fn cred_headers(&self) -> &[Box<str>] {
+        &[]
+    }
+    fn issued_kind(&self) -> Option<&str> {
+        None
+    }
+    fn responder(&self) -> Option<u32> {
+        Some(busbar_contract::route::method_bit("OPTIONS"))
+    }
+    fn verify<'a>(
+        &'a self,
+        _: CallCx,
+        req: &busbar_ports::auth::AuthIn<'_>,
+        _: Option<&[u8]>,
+    ) -> busbar_ports::auth::Verify<'a> {
+        use busbar_plugin_abi::auth::tag;
+        use busbar_plugin_abi::records::{Records, Reply, U32Rec, Writer};
+        use busbar_ports::auth::{decode_respond_ok, Verify, VerifyAnswer};
+        let field = |name: &str| {
+            req.headers
+                .iter()
+                .find(|pair| pair.name.get().eq_ignore_ascii_case(name))
+                .map(|pair| pair.value.get())
+        };
+        if field("origin") != Some(APP_ORIGIN.as_bytes()) {
+            return Verify::Done(Ok(VerifyAnswer::NotMine));
+        }
+        let preflight = req.method == "OPTIONS" && field("access-control-request-method").is_some();
+        let mut w = Reply::new();
+        let written = w
+            .put_pair(
+                tag::RSP_FIELD,
+                "access-control-allow-origin",
+                APP_ORIGIN.as_bytes(),
+            )
+            .and_then(|()| {
+                if preflight {
+                    w.put_pair(
+                        tag::RSP_FIELD,
+                        "access-control-allow-methods",
+                        b"GET, POST, DELETE",
+                    )?;
+                    w.put_pair(
+                        tag::RSP_FIELD,
+                        "vary",
+                        b"origin, access-control-request-method",
+                    )?;
+                    w.put_pod(tag::RSP_STATUS, &U32Rec { value: 204, _r: 0 })
+                } else {
+                    w.put_pair(tag::RSP_FIELD, "vary", b"origin")
+                }
+            });
+        let status_allowed = busbar_contract::route::method_bit(req.method)
+            & busbar_contract::route::method_bit("OPTIONS")
+            != 0;
+        Verify::Done(Ok(
+            match written
+                .ok()
+                .and_then(|()| decode_respond_ok(Records::new(w.as_bytes()), status_allowed).ok())
+            {
+                Some(responded) => VerifyAnswer::Responded(responded),
+                None => VerifyAnswer::NotMine,
+            },
+        ))
+    }
+    fn login<'a>(
+        &'a self,
+        _: CallCx,
+        _: busbar_ports::auth::LoginIn<'a>,
+    ) -> BoxFut<'a, Result<busbar_ports::auth::LoginAnswer, PortError>> {
+        Box::pin(async { Err(refused()) })
+    }
+    fn outbound<'a>(
+        &'a self,
+        _: CallCx,
+        _: &'a busbar_ports::auth::UpstreamIn<'a>,
+    ) -> BoxFut<'a, Result<busbar_ports::auth::OutboundAnswer, PortError>> {
+        Box::pin(async { Err(refused()) })
+    }
+    fn refresh<'a>(&'a self, _: CallCx) -> BoxFut<'a, Result<Option<u32>, PortError>> {
+        Box::pin(async { Ok(None) })
+    }
+    fn serve<'a>(
+        &'a self,
+        _: CallCx,
+        _: &'a busbar_ports::auth::ServeIn<'a>,
+    ) -> BoxFut<'a, Result<busbar_ports::auth::ServeOut, PortError>> {
+        Box::pin(async { Err(refused()) })
+    }
+}
+
+/// The rig's opened responder instance, as the auth loader opens one for `identity-providers.cors-stub`.
+fn cors_stub() -> busbar_kernel::auth::native_chain::OpenedAuth {
+    busbar_kernel::auth::native_chain::OpenedAuth {
+        who: Namespace {
+            plugin: "cors-stub".into(),
+            name: CORS_STUB.into(),
+            instance: 41,
+            slot: 4,
+        },
+        port: Arc::new(CorsStub),
+        methods: busbar_plugin_abi::auth::M_VERIFY,
+        out_of_process: false,
+        limits: busbar_plugin_abi::host_side::caller::InstanceLimits::default(),
+    }
 }
 
 /// A plane that states routes and serves nothing: what is under test is core's admission.
@@ -360,10 +482,14 @@ fn assemble(
     transport: &Arc<dyn TransportPort>,
 ) -> Arc<App> {
     let owners = owners_of(base);
-    // The configured chain (`[keys]`): no opened instance, the built-in member `keys`.
+    // The configured chain (`[cors-stub, keys]`): the opened responder instance `cors-stub`, then
+    // the built-in member `keys`.
     let mounts = crate::root::serve::data_mounts(
         served.clone(),
-        &[],
+        &[(
+            CORS_STUB.to_owned(),
+            busbar_contract::abi::auth::AuthPoints::HEAD,
+        )],
         &["keys".to_owned()],
         &Default::default(),
         &owners.core,
@@ -485,7 +611,7 @@ impl Rig {
         .expect("the Store-backed credential and replay owners");
         let auth = Arc::new(
             crate::root::min3_auth::AuthSet::new(
-                Vec::new(),
+                vec![cors_stub()],
                 &holds,
                 auth_owners,
                 Duration::from_secs(30),
@@ -1647,6 +1773,355 @@ impl Rig {
         };
         (reason, response, refusal, binding, owner)
     }
+}
+
+/// A browser's head from `origin`: its `Origin`, and on a preflight the method it asks for.
+fn from_origin(origin: &str, preflight: bool) -> Vec<(String, Vec<u8>)> {
+    let mut fields = vec![field("origin", origin.as_bytes())];
+    if preflight {
+        fields.push(field("access-control-request-method", b"POST"));
+    }
+    fields
+}
+
+/// What the carrier is fed for one answer delivered by `RegisteredResponse::send_http` exactly as
+/// `dispatch` delivers it: the head's status and its fields, decoded from the fed head's
+/// H_STATUS and PAIR records.
+async fn delivered_head(
+    response: axum::response::Response,
+    authority: super::delivery::ResponseAuthority,
+    owner: StreamOwner,
+) -> (u32, Vec<(String, Vec<u8>)>) {
+    use busbar_core_connector::framed_stream::session::{Feed, RegisterResponse};
+    use busbar_plugin_abi::records::{tag, Records, U32Rec};
+    use busbar_plugin_abi::transport::E_HEAD;
+
+    let (_store, service, mut ledger, cores) =
+        crate::root::durability::response_intent_tests::rig().await;
+    let connection = service
+        .connection(cores.core())
+        .expect("the connection's response identities");
+    let (registrations, mut registered) = tokio::sync::mpsc::channel::<RegisterResponse>(1);
+    let (feeds, mut fed) = tokio::sync::mpsc::channel::<Feed>(1);
+    let carrier = tokio::spawn(async move {
+        let RegisterResponse { key, admitted } = registered
+            .recv()
+            .await
+            .expect("the answer registers its response");
+        assert!(admitted.send(ledger.admit(key)).is_ok());
+        let mut feed = fed.recv().await.expect("the answer is fed to the carrier");
+        let mut head = None;
+        while let Some(piece) = feed.pieces.recv().await {
+            if piece.piece == E_HEAD && head.is_none() {
+                head = Some(piece.bytes.as_slice().to_vec());
+            }
+        }
+        drop(ledger);
+        head.expect("the answer's head is fed")
+    });
+    let node = crate::root::plane_node::Node::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    let Ok(registered) = super::delivery::RegisteredResponse::register(
+        &connection,
+        &registrations,
+        authority,
+        Arc::new(owner),
+        deadline,
+        &node,
+    )
+    .await
+    else {
+        panic!("the answer registers with the listener's delivery")
+    };
+    let completed = registered.send_http(response, &feeds).await;
+    assert!(completed.result.is_ok(), "the answer is delivered whole");
+    let head = carrier.await.expect("the carrier ends");
+    let mut status = 0;
+    let mut fields = Vec::new();
+    for record in Records::new(&head) {
+        let record = record.expect("the fed head has valid records");
+        if record.tag == tag::H_STATUS {
+            status = record.pod::<U32Rec>().expect("H_STATUS").value;
+        } else if record.tag == tag::PAIR {
+            let (name, value) = record.pair().expect("a head field");
+            fields.push((name.to_ascii_lowercase(), value.to_vec()));
+        }
+    }
+    (status, fields)
+}
+
+fn field_of<'a>(fields: &'a [(String, Vec<u8>)], name: &str) -> Vec<&'a [u8]> {
+    fields
+        .iter()
+        .filter(|(field, _)| field == name)
+        .map(|(_, value)| value.as_slice())
+        .collect()
+}
+
+/// A4 design 6 (red on the code before A4): a browser's preflight (OPTIONS with `Origin` and
+/// `access-control-request-method`) from the origin the chain's responder allows is answered by core
+/// before a wrong method or an unknown path is decided: 204, an empty body and the exact origin, never
+/// `*`. A real path and a path no route mounts get the same answer (the route table does not leak). A
+/// preflight from an origin the responder does not allow is today's answer, byte for byte.
+#[tokio::test]
+async fn a_preflight_from_an_allowed_origin_is_answered_204_with_its_exact_origin_on_any_path() {
+    let rig = Rig::new().await;
+    let real = rig
+        .unrouted_as(1, "OPTIONS", KEYED, from_origin(APP_ORIGIN, true))
+        .await;
+    assert_eq!(real.status, 204, "the responder's status is core's answer");
+    assert_eq!(
+        real.header("access-control-allow-origin"),
+        Some(APP_ORIGIN.as_bytes()),
+        "the exact origin is echoed"
+    );
+    assert!(real.body.is_empty(), "a responded answer has no body");
+    assert_eq!(
+        real.header("www-authenticate"),
+        None,
+        "a preflight is not challenged"
+    );
+    let unknown = rig
+        .unrouted_as(2, "OPTIONS", UNROUTED, from_origin(APP_ORIGIN, true))
+        .await;
+    assert_eq!(
+        unknown, real,
+        "a path no route mounts is answered as a real one"
+    );
+
+    let foreign = rig
+        .unrouted_as(
+            3,
+            "OPTIONS",
+            KEYED,
+            from_origin("https://evil.example", true),
+        )
+        .await;
+    let plain = rig.unrouted_as(4, "OPTIONS", KEYED, Vec::new()).await;
+    assert_eq!(foreign.status, 401, "today's unverified answer stands");
+    assert_eq!(
+        foreign, plain,
+        "an origin the responder does not allow changes nothing"
+    );
+}
+
+/// A4 design 6 (red on the code before A4): the chain's responder runs before `keys` judges, so core's
+/// 401 to a caller from the allowed origin, as delivered, carries the exact origin and `vary: origin`
+/// (the browser can read it); a caller that sends no `Origin` gets a head without either.
+#[tokio::test]
+async fn a_core_401_for_an_allowed_origin_is_delivered_with_its_origin_and_vary() {
+    let rig = Rig::new().await;
+    let unrouted = |stream: u64, fields: Vec<(String, Vec<u8>)>| {
+        let (request, owner) = rig.arrive_method(stream, "OPTIONS", KEYED, fields);
+        async move {
+            let slot = slot_of(&request);
+            let Ok((response, refusal)) = super::unrouted::prepare(request, Some(slot)).await
+            else {
+                panic!("an unrouted request is answered")
+            };
+            delivered_head(
+                response,
+                super::delivery::ResponseAuthority::Refused(refusal),
+                owner,
+            )
+            .await
+        }
+    };
+    let (status, fields) = unrouted(1, from_origin(APP_ORIGIN, false)).await;
+    assert_eq!(status, 401, "keys refuses a caller with no key");
+    assert_eq!(
+        field_of(&fields, "access-control-allow-origin"),
+        [APP_ORIGIN.as_bytes()],
+        "the 401 carries the exact origin, once"
+    );
+    assert_eq!(
+        field_of(&fields, "vary"),
+        [&b"origin"[..]],
+        "and says it varies by origin"
+    );
+
+    let (status, fields) = unrouted(2, Vec::new()).await;
+    assert_eq!(status, 401);
+    assert!(
+        field_of(&fields, "access-control-allow-origin").is_empty()
+            && field_of(&fields, "vary").is_empty(),
+        "no Origin, no stamp: {fields:?}"
+    );
+}
+
+/// The listener data chain's responders run on `request` as `dispatch::prepare` runs them, once,
+/// before any verifier: what they said is kept on its binding.
+async fn responded_on(request: &CompletingPhysicalRequest) -> Option<u16> {
+    let binding = request.binding().clone();
+    assert!(
+        super::answer::stamps(&binding),
+        "{}: the route class carries the stamp",
+        binding.head().target
+    );
+    let chain = slot_of(request)
+        .data_chain()
+        .expect("the listener has its data chain");
+    super::answer::respond(&binding, &chain)
+        .await
+        .expect("the responders are asked")
+}
+
+/// A4 design 6: on a plane line, `keys`' 401 to a caller from the allowed origin, as delivered,
+/// carries the exact origin and `vary: origin` (the stamp is unioned before verifiers run), and its
+/// status and body are today's.
+#[tokio::test]
+async fn a_keys_401_on_a_plane_line_is_delivered_with_the_origin_and_vary() {
+    let rig = Rig::new().await;
+    let (mut request, owner) = rig.arrive(1, KEYED, from_origin(APP_ORIGIN, false));
+    assert_eq!(
+        responded_on(&request).await,
+        None,
+        "a POST is not a preflight"
+    );
+    let Err(failed) = verify(&mut request).await else {
+        panic!("a caller with no key was admitted")
+    };
+    let route = slot_of(&request)
+        .data_for(request.binding())
+        .expect("the route has its data completion");
+    let seat = rig.seat_of(&request).clone();
+    let Ok((response, refusal)) = super::data::refuse_prepared(request, failed, &route, &seat)
+    else {
+        panic!("the denial has its answer")
+    };
+    let (status, fields) = delivered_head(
+        response,
+        super::delivery::ResponseAuthority::Refused(refusal),
+        owner,
+    )
+    .await;
+    assert_eq!(status, 401);
+    assert_eq!(
+        field_of(&fields, "access-control-allow-origin"),
+        [APP_ORIGIN.as_bytes()]
+    );
+    assert_eq!(field_of(&fields, "vary"), [&b"origin"[..]]);
+    assert_eq!(
+        field_of(&fields, "www-authenticate").len(),
+        1,
+        "the challenge stands"
+    );
+}
+
+/// A4 design 3: the stamp is decided by route class alone. A plane line and core's public metadata
+/// document (fetched cross-origin by browser clients) carry it; core's reserved routes (`/auth/token`,
+/// the health probes), called server to server, do not.
+#[tokio::test]
+async fn plane_lines_and_public_metadata_carry_the_stamp_and_core_reserved_routes_do_not() {
+    const METADATA: &str = "/.well-known/oauth-protected-resource/aud";
+    let rig = Rig::new().await;
+    let (plane, _owner) = rig.arrive(1, KEYED, Vec::new());
+    assert!(super::answer::stamps(plane.binding()), "a plane line");
+    let (metadata, _owner) = rig.arrive_get(2, METADATA, Vec::new());
+    assert!(
+        matches!(
+            metadata.binding().route().target(),
+            RouteTarget::Core(RouteAuth::None)
+        ),
+        "the metadata document is core's public route"
+    );
+    assert!(
+        super::answer::stamps(metadata.binding()),
+        "core's public metadata document"
+    );
+    assert!(!busbar_kernel::plugin_routes::is_core_reserved(METADATA));
+    assert!(
+        busbar_kernel::plugin_routes::is_core_reserved("/auth/token"),
+        "/auth/token is core's own, called server to server: never stamped"
+    );
+    assert!(busbar_kernel::plugin_routes::is_core_reserved(
+        busbar_kernel::auth::HEALTHZ_PATH
+    ));
+}
+
+/// A4 design 3, the stamp onto an answer's head: every `access-control-*` field core or the plane
+/// wrote is replaced by the responder's, `vary` tokens are appended once each, applying it twice gives
+/// the same head, and a switch of protocols (101) carries none.
+#[tokio::test]
+async fn the_stamp_replaces_cors_fields_merges_vary_and_skips_a_protocol_switch() {
+    use axum::http::{HeaderValue, StatusCode};
+    let rig = Rig::new().await;
+    let (request, _owner) = rig.arrive(1, KEYED, from_origin(APP_ORIGIN, false));
+    assert_eq!(responded_on(&request).await, None);
+    let stamp = request
+        .binding()
+        .stamp()
+        .expect("the responders ran on the request");
+    let answer = |status: StatusCode, fields: &[(&'static str, &'static str)]| {
+        let mut response = axum::response::Response::new(axum::body::Body::empty());
+        *response.status_mut() = status;
+        for (name, value) in fields {
+            response
+                .headers_mut()
+                .append(*name, HeaderValue::from_static(*value));
+        }
+        response
+    };
+    let lines = |response: &axum::response::Response| -> Vec<(String, String)> {
+        response
+            .headers()
+            .iter()
+            .map(|(name, value)| {
+                (
+                    name.as_str().to_owned(),
+                    value.to_str().unwrap_or_default().to_owned(),
+                )
+            })
+            .collect()
+    };
+
+    let mut plane = answer(
+        StatusCode::FORBIDDEN,
+        &[
+            ("content-type", "application/json"),
+            ("vary", "accept-encoding"),
+            ("access-control-allow-origin", "*"),
+            ("access-control-max-age", "5"),
+        ],
+    );
+    super::answer::stamp_head(&mut plane, stamp);
+    let once = lines(&plane);
+    let value = |name: &str| -> Vec<String> {
+        once.iter()
+            .filter(|(field, _)| field == name)
+            .map(|(_, value)| value.clone())
+            .collect()
+    };
+    assert_eq!(value("access-control-allow-origin"), [APP_ORIGIN]);
+    assert!(
+        value("access-control-max-age").is_empty(),
+        "a plane's CORS field is the responder's to write"
+    );
+    assert_eq!(value("vary"), ["accept-encoding, origin"]);
+    assert_eq!(value("content-type"), ["application/json"]);
+    super::answer::stamp_head(&mut plane, stamp);
+    assert_eq!(
+        lines(&plane),
+        once,
+        "applying the stamp twice changes nothing"
+    );
+
+    let mut stated = answer(StatusCode::UNAUTHORIZED, &[("vary", "Origin")]);
+    super::answer::stamp_head(&mut stated, stamp);
+    assert_eq!(
+        lines(&stated)
+            .into_iter()
+            .filter(|(name, _)| name == "vary")
+            .collect::<Vec<_>>(),
+        [("vary".to_owned(), "Origin".to_owned())],
+        "a token the answer already varies by is not repeated"
+    );
+
+    let fields = [("access-control-allow-origin", "*")];
+    let mut switched = answer(StatusCode::SWITCHING_PROTOCOLS, &fields);
+    let before = lines(&switched);
+    super::answer::stamp_head(&mut switched, stamp);
+    assert_eq!(lines(&switched), before, "a WebSocket has no CORS");
 }
 
 /// Delivers one refusal through the listener's delivery exactly as `dispatch` does and returns
