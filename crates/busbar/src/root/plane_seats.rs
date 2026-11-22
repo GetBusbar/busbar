@@ -1239,12 +1239,14 @@ fn probe_targets(pool: &SeatMemberSet) -> Vec<ProbeTarget> {
         .flat_map(|walked| {
             walked.members.iter().map(|member| ProbeTarget {
                 destination: member.destination,
-                pool: walked.name.as_str().to_owned(),
+                member_set: walked.name.as_str().to_owned(),
                 qualified_member: member.name.as_str().to_owned(),
             })
         })
         .collect();
-    targets.sort_by(|a, b| (&a.pool, &a.qualified_member).cmp(&(&b.pool, &b.qualified_member)));
+    targets.sort_by(|a, b| {
+        (&a.member_set, &a.qualified_member).cmp(&(&b.member_set, &b.qualified_member))
+    });
     targets
 }
 
@@ -1468,7 +1470,7 @@ fn egress_of(
         clock: busbar_contract::clock::HostClock::system(super::egress_ports::tokio_sleep),
         journal: Arc::new(SeatJournal),
         telemetry: Arc::new(super::egress_ports::WalkTelemetry::new(names)),
-        pools: pool.pools.clone(),
+        member_sets: pool.pools.clone(),
         routes: pool.routes.clone(),
         stream_ceiling_secs: limits.as_ref().map_or(
             busbar_kernel::config::limits::DEFAULT_UPSTREAM_REQUEST_TIMEOUT_SECS,
@@ -1511,9 +1513,11 @@ fn probes_of(
         .iter()
         .enumerate()
         .map(|(index, member)| {
-            let cfg = match catalog
-                .and_then(|catalog| catalog.plan.target(&member.pool, &member.qualified_member))
-            {
+            let cfg = match catalog.and_then(|catalog| {
+                catalog
+                    .plan
+                    .target(&member.member_set, &member.qualified_member)
+            }) {
                 Some(target) => {
                     let health = target.health.as_ref();
                     let mode = match health.map(|health| health.mode) {

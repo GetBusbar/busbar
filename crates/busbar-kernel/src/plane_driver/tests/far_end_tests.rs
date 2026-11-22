@@ -718,7 +718,7 @@ fn rig(
         clock: busbar_contract::clock::HostClock::system(tokio_sleep),
         journal: Arc::clone(&journal) as Arc<dyn Journal>,
         telemetry: Arc::new(Quiet),
-        pools: [(POOL.into(), pool)].into_iter().collect(),
+        member_sets: [(POOL.into(), pool)].into_iter().collect(),
         routes,
         stream_ceiling_secs: 600,
         stated_ceiling_secs: 0,
@@ -969,7 +969,7 @@ async fn one_probe_round_reports_one_finding() {
         );
         let far = walk.probes(vec![crate::plane_driver::port_egress::ProbeTarget {
             destination: DestinationId::new(1),
-            pool: POOL.into(),
+            member_set: POOL.into(),
             qualified_member: "m0".into(),
         }]);
         let probes = crate::plane_driver::port_probes::PortProbes::new(
@@ -1006,10 +1006,10 @@ async fn selected_registration_probes_retain_the_exact_pool_and_member() {
     let mut rig = rig(&[("a.test", Script::Silent)], OnExhausted::Status503, None);
     let destination = DestinationId::new(1);
     rig.egress.routes.get_mut(&destination).unwrap().auth = None;
-    let mut other = rig.egress.pools.get(POOL).unwrap().clone();
+    let mut other = rig.egress.member_sets.get(POOL).unwrap().clone();
     other.name = "other".into();
     other.members[0].name = "other\u{1f}m0".into();
-    rig.egress.pools.insert("other".into(), other);
+    rig.egress.member_sets.insert("other".into(), other);
     let far = rig
         .egress
         .probe_selected(
@@ -1061,7 +1061,7 @@ async fn an_undeclared_plane_and_a_passthrough_member_are_never_probed() {
             .is_none(),
         "the rig's second member's configured binding is passthrough: it is never probed"
     );
-    r.egress.pools.get_mut(POOL).unwrap().members[0].passthrough = true;
+    r.egress.member_sets.get_mut(POOL).unwrap().members[0].passthrough = true;
     assert!(
         r.egress
             .probe_selected(POOL, "m0", DestinationId::new(1), second)
@@ -1167,7 +1167,7 @@ async fn drain(far: &EgressFarEnd<'_>, t: &Pass<Route>) -> Vec<FarPiece> {
 
 fn route() -> UnitRoute {
     UnitRoute {
-        pool: POOL.into(),
+        member_set: POOL.into(),
         ..UnitRoute::default()
     }
 }
@@ -1353,7 +1353,7 @@ async fn native_member_grants_match_qualified_identity_and_deny_absent_pools() {
         OnExhausted::Status503,
         None,
     );
-    let pool = r.egress.pools.get_mut(POOL).unwrap();
+    let pool = r.egress.member_sets.get_mut(POOL).unwrap();
     pool.members[0].name = "other\u{1f}m1".into();
     pool.members[1].name = "plane\u{1f}m1".into();
     let t = token();
@@ -1733,7 +1733,7 @@ async fn a_need_walks_only_the_members_whose_capacity_meets_it() {
         None,
     );
     {
-        let members = &mut r.egress.pools.get_mut(POOL).unwrap().members;
+        let members = &mut r.egress.member_sets.get_mut(POOL).unwrap().members;
         members[0].capacity = Arc::from([(Box::from("window"), 1000)]);
         members[1].capacity = Arc::from([(Box::from("window"), 4000), (Box::from("depth"), 1)]);
     }
@@ -2146,11 +2146,11 @@ async fn test_metric_pool_label_resolves_model_for_default_cell() {
     r.egress.telemetry = Arc::clone(&labels) as Arc<dyn Telemetry>;
     let t = token();
     let direct = || UnitRoute {
-        pool: busbar_contract::kept::Text::EMPTY,
+        member_set: busbar_contract::kept::Text::EMPTY,
         ..UnitRoute::default()
     };
 
-    r.egress.pools.insert(
+    r.egress.member_sets.insert(
         busbar_contract::kept::Text::EMPTY,
         Pool::new(
             String::new(),
@@ -2164,7 +2164,7 @@ async fn test_metric_pool_label_resolves_model_for_default_cell() {
         let _ = drain(&far, &t).await;
     }
 
-    r.egress.pools.insert(
+    r.egress.member_sets.insert(
         busbar_contract::kept::Text::EMPTY,
         Pool::new(
             String::new(),
@@ -2178,7 +2178,7 @@ async fn test_metric_pool_label_resolves_model_for_default_cell() {
         let _ = drain(&far, &t).await;
     }
 
-    r.egress.pools.insert(
+    r.egress.member_sets.insert(
         "prod-pool".into(),
         Pool::new(
             "prod-pool",
@@ -2187,7 +2187,7 @@ async fn test_metric_pool_label_resolves_model_for_default_cell() {
     );
     {
         let far = r.egress.unit(UnitRoute {
-            pool: "prod-pool".into(),
+            member_set: "prod-pool".into(),
             ..UnitRoute::default()
         });
         assert!(matches!(far.member(&t, 1).await, Pick::Member { .. }));
@@ -2760,7 +2760,7 @@ async fn a_passthrough_pool_member_is_lent_the_callers_credential_or_an_empty_on
         OnExhausted::Status503,
         None,
     );
-    for member in &mut r.egress.pools.get_mut(POOL).unwrap().members {
+    for member in &mut r.egress.member_sets.get_mut(POOL).unwrap().members {
         member.passthrough = true;
     }
     let t = token();
@@ -2874,7 +2874,7 @@ async fn a_context_length_refusal_excludes_only_admissible_smaller_windows() {
     );
 
     r.book.too_long.lock().unwrap().push(DestinationId::new(1));
-    let pool = r.egress.pools.get_mut(POOL).expect("the pool");
+    let pool = r.egress.member_sets.get_mut(POOL).expect("the pool");
     for (member, window) in pool.members.iter_mut().zip([8_000, 4_000, 16_000]) {
         member.context_max = Some(window);
     }
@@ -2980,7 +2980,7 @@ async fn a_required_restrict_refuses_at_the_fallback_pool() {
         max_hops: 3,
         exclusions: Vec::new(),
     });
-    r.egress.pools.insert("fb".into(), fallback);
+    r.egress.member_sets.insert("fb".into(), fallback);
     let t = token();
     let far = r.egress.unit(route());
     far.constrain(
@@ -3019,7 +3019,7 @@ async fn prioritize_keeps_ranking_inside_groups_and_all_eligible_fallbacks() {
         None,
     );
     {
-        let pool = r.egress.pools.get_mut(POOL).unwrap();
+        let pool = r.egress.member_sets.get_mut(POOL).unwrap();
         pool.set_failover(Failover {
             max_hops: 4,
             ..pool.failover().clone()
@@ -3069,7 +3069,7 @@ async fn prioritize_preserves_weighted_rotation_tiers_restrictions_and_affinity(
         counts[name[1..].parse::<usize>().unwrap()] += 1;
     }
     assert_eq!(counts, [0, 8, 4], "SWRR uses weights 2:1, not source order");
-    r.egress.pools.get_mut(POOL).unwrap().members[1].tier = 9;
+    r.egress.member_sets.get_mut(POOL).unwrap().members[1].tier = 9;
     let far = r.egress.unit(route());
     far.constrain(&t, constraint.clone());
     assert!(matches!(far.member(&t, 1).await, Pick::Member { name, .. } if name == "m2"));
@@ -4501,7 +4501,7 @@ async fn delegated_users_dispatch_with_their_own_auth_and_no_shared_fallback() {
         .unwrap()
         .connection_required = true;
     // Root qualifies member ledger names, while the plane selects its configured entry.
-    for pool in r.egress.pools.values_mut() {
+    for pool in r.egress.member_sets.values_mut() {
         for member in &mut pool.members {
             member.name = format!("plane{}{}", crate::governance::PLANE_LANE_SEP, member.name)
                 .as_str()
@@ -5407,7 +5407,7 @@ async fn native_missing_exact_row_and_passthrough_never_fall_back_to_shared_auth
             None,
         );
         let selected_pool = if passthrough { "p" } else { "another-pool" };
-        rig.egress.pools.get_mut("p").unwrap().members[0].passthrough = passthrough;
+        rig.egress.member_sets.get_mut("p").unwrap().members[0].passthrough = passthrough;
         rig.egress
             .routes
             .get_mut(&DestinationId::new(1))

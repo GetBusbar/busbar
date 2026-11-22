@@ -120,7 +120,7 @@ fn exchange() -> UpExchange {
 
 fn candidate() -> Candidate {
     Candidate {
-        pool: "pool".into(),
+        member_set: "pool".into(),
         qualified_member: "fixture-member".into(),
         identity: crate::plane_driver::port_upstream::TargetIdentity::Registration,
         resource: None,
@@ -221,7 +221,7 @@ fn the_same_member_in_two_pools_uses_each_pools_resolved_target() {
     let walk = EgressWalk::new(&make, &tok, &targets, &verify);
     for pool in ["fast", "careful"] {
         let picked = finish(walk.members().next(&Wants::default())).unwrap();
-        assert_eq!(&*picked.pool, pool);
+        assert_eq!(&*picked.member_set, pool);
         assert_eq!(&*picked.qualified_member, "seat\u{1f}model");
         assert_eq!(
             picked.resource.as_deref(),
@@ -726,7 +726,7 @@ fn the_route_a_session_walks_under_states_the_wants_and_the_acceptance() {
     };
     let key = busbar_contract::UnitKey::new(7);
     let route = route_of("pool".into(), key, Accept(Accept::PLAINTEXT), &wants);
-    assert_eq!(route.pool, "pool");
+    assert_eq!(route.member_set, "pool");
     assert_eq!(route.unit, key);
     assert!(route.wants_stream);
     assert_eq!(route.allowed_member.as_deref(), Some("pinned"));
@@ -983,7 +983,7 @@ fn probe_walk(rig: &crate::plane_driver::far_end::tests::ProbeEgress) -> super::
     )
     .probes(vec![super::ProbeTarget {
         destination: busbar_kernel_egress::ports::DestinationId::new(1),
-        pool: "p".into(),
+        member_set: "p".into(),
         qualified_member: "m0".into(),
     }])
 }
@@ -1338,7 +1338,7 @@ async fn an_operator_egress_reaches_only_the_one_named_member_an_operator_may_re
     let mut rig = ProbeEgress::pair();
     Arc::get_mut(&mut rig.egress)
         .expect("the rig's walk is not shared yet")
-        .pools
+        .member_sets
         .get_mut("p")
         .unwrap()
         .members[0]
@@ -1667,7 +1667,7 @@ mod walked_breaker {
             clock,
             journal: Arc::clone(&e.journal),
             telemetry: Arc::clone(&e.telemetry),
-            pools: e.pools.clone(),
+            member_sets: e.member_sets.clone(),
             routes: e.routes.clone(),
             stream_ceiling_secs: e.stream_ceiling_secs,
             stated_ceiling_secs: e.stated_ceiling_secs,
@@ -1700,7 +1700,7 @@ mod walked_breaker {
                 .iter()
                 .map(|pool| super::super::ProbeTarget {
                     destination: DEST,
-                    pool: (*pool).into(),
+                    member_set: (*pool).into(),
                     qualified_member: "m0".into(),
                 })
                 .collect(),
@@ -1725,7 +1725,7 @@ mod walked_breaker {
 
     fn route() -> UnitRoute {
         UnitRoute {
-            pool: POOL.into(),
+            member_set: POOL.into(),
             ..UnitRoute::default()
         }
     }
