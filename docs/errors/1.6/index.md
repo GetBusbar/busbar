@@ -143,7 +143,7 @@ The thousands digit is the area.
 | [BUSBAR-3404](/docs/1.6/errors/BUSBAR-3404/) | The retired migration command refused the file — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-3405](/docs/1.6/errors/BUSBAR-3405/) | Migration carried refresh_ttl over to verify_ttl, whose meaning differs — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-3406](/docs/1.6/errors/BUSBAR-3406/) | Migration widened a retired delegated admin scope to full — RETIRED *(retired)* | 1.6.0 |
-| [BUSBAR-3407](/docs/1.6/errors/BUSBAR-3407/) | An empty allowed_pools list now means no pools | 1.6.0 |
+| [BUSBAR-3407](/docs/1.6/errors/BUSBAR-3407/) | An empty grant list on a role binding changed meaning — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-3408](/docs/1.6/errors/BUSBAR-3408/) | Migration added a binding that keeps 1.5.5's ungoverned access | 1.6.0 |
 | [BUSBAR-3409](/docs/1.6/errors/BUSBAR-3409/) | BUSBAR_WORKER_THREADS was not a positive integer and was not captured — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-3410](/docs/1.6/errors/BUSBAR-3410/) | A registration's allow_private was replaced by exact advanced.allow_destinations entries *(retired)* | 1.6.0 |
