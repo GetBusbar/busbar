@@ -13,6 +13,8 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 const ADMIN_TOKEN: &str = "law7-direct-model-route-admin";
+/// Its SHA-256, as the admin-tokens plugin's `settings` state it.
+const ADMIN_TOKEN_SHA256: &str = "603cf955a65f5826acbade8e53b7b1378f7bbd1b9707d184eb61a4bf401f2e3b";
 
 fn upstream_answer() -> json::Value {
     json::json!({
@@ -85,7 +87,7 @@ admin_require_mtls: false
 identity-providers:
   admin-tokens:
     module: admin-tokens
-    token: {{ env: BUSBAR_ADMIN_TOKEN }}
+    settings: {{ sha256: "{ADMIN_TOKEN_SHA256}" }}
 auth:
   chain:
     - keys
@@ -158,7 +160,6 @@ fn direct_route_answer(tag: &str, upstream: u16, pools: &str) -> (u16, String) {
         .env("BUSBAR_CONFIG", dir.join("config.yaml"))
         .env_remove("BUSBAR_PROVIDERS")
         .env("MOCK_KEY", "x")
-        .env("BUSBAR_ADMIN_TOKEN", ADMIN_TOKEN)
         .stdout(log)
         .stderr(log_err)
         .spawn()
@@ -183,7 +184,7 @@ fn direct_route_answer(tag: &str, upstream: u16, pools: &str) -> (u16, String) {
         &format!("127.0.0.1:{admin}"),
         "POST",
         "/api/v1/admin/keys",
-        Some(r#"{"name":"law7-direct","allowed_pools":["test-model"]}"#),
+        Some(r#"{"name":"law7-direct"}"#),
         Some(ADMIN_TOKEN),
     );
     let token = minted
