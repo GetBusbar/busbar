@@ -86,7 +86,7 @@ mod fixture {
                         if !second.reused {
                             return Err(Fail::refused_because(
                                 R_INVALID,
-                                "expected real pool reuse",
+                                "expected real reuse set reuse",
                             ));
                         }
                         need::close(second.conn, true).await.map_err(Fail::from)?;
@@ -170,7 +170,7 @@ struct Effects {
     dns: AtomicUsize,
     dial: AtomicUsize,
     fetch: AtomicUsize,
-    pool: AtomicUsize,
+    reuse_set: AtomicUsize,
     custody: AtomicUsize,
     /// FETCHes that reached the transport flagged status-only (not part of `snapshot`).
     status_only: AtomicUsize,
@@ -182,7 +182,7 @@ impl Effects {
             &self.dns,
             &self.dial,
             &self.fetch,
-            &self.pool,
+            &self.reuse_set,
             &self.custody,
         ]
         .map(|value| value.load(Ordering::SeqCst))
@@ -226,7 +226,7 @@ impl NeedIo for Io {
         panic!("denied OPEN cannot read")
     }
     fn healthy(&self, _: &()) -> bool {
-        self.0.pool.fetch_add(1, Ordering::SeqCst);
+        self.0.reuse_set.fetch_add(1, Ordering::SeqCst);
         true
     }
     async fn fetch(
