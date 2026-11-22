@@ -621,7 +621,8 @@ busbar-store-sqlite = { git = "https://github.com/GetBusbar/busbar-store-sqlite"
 busbar-store-postgres = { git = "https://github.com/GetBusbar/busbar-store-postgres", rev = "e4ee93a294878de795b8a5ced4bee7eb0dc9fc16" }
 # Published MIN-3 LLM implementation, linked through its PLUGIN header. 8ca02fb (line/all) states its root term
 # `pools`, its legacy classes (D_LEGACY_CLASS), adopted roots and its member and group paths (NEEDS 780).
-busbar-plane-llm = { git = "https://github.com/GetBusbar/busbar-plane-llm", rev = "5b0dc8443dca81f77f50744b980d7a093a1f993c" }
+# d158580 (card/T33-S1) states the section it requires, `providers` (D_REQUIRES_SECTION).
+busbar-plane-llm = { git = "https://github.com/GetBusbar/busbar-plane-llm", rev = "22972acbe81f88205e18ccf6a0feb26916a1cbb1" }
 # ── External plugin crates: ONE pin each (ONE HOME PER FACT); members use `workspace = true` ──
 busbar-auth-admin-tokens = { git = "https://github.com/GetBusbar/busbar-auth-admin-tokens", rev = "46414579bd5d01c0b98e0e2e87cb5ab2e4f4b071" }
 busbar-auth-admin-tokens-plugin = { git = "https://github.com/GetBusbar/busbar-auth-admin-tokens", rev = "46414579bd5d01c0b98e0e2e87cb5ab2e4f4b071" }
@@ -640,7 +641,9 @@ busbar-secret-file = { git = "https://github.com/GetBusbar/busbar-secret-file", 
 # (`MemIo::retire_tasks`, which this tree's busbar-plugin-abi carries through the [patch] below).
 # 7f70c4a933 (SPEED-INGRESS): a request makes no channel, no head buffer, no block per answer line and no
 # queue for a one-piece body; the stream table is searched by number, no hash per lookup.
-busbar-transport-http = { git = "https://github.com/GetBusbar/busbar-transport-http", rev = "f2e719b189d256ee3d2a4236f8539afb3de36d78" }
+# 55661d5b94 (SPEED-CONNMEM-S1, on the forge; the GitHub mirror lacks it): an accepted conn that did not
+# negotiate h2 makes hyper's connection at its first byte, so an accepted idle conn holds none.
+busbar-transport-http = { git = "https://github.com/GetBusbar/busbar-transport-http", rev = "81647276cc76cedad09b7a5309db4b24946d49c6" }
 # THE OUTBOUND HEADER STYLES (kind: auth): the logic crate the root links on its `auths` axis
 # (row `auth-header`), pulled at a pinned rev (P5; OWNER Q99 keep the split). The pin ranks
 # 1.5.5's `bearer` and `api-key` first (arch-audit u29 F1, busbar-auth-header #35).
@@ -690,9 +693,9 @@ busbar-transport-webrtc = { git = "https://github.com/GetBusbar/busbar-transport
 # a parented upserted plane record is keyed on its own id, so get/delete by (kind, id) reach it.
 # Explicit usage cleanup preserves billing; unsigned expiry cells retain permanent node claims.
 busbar-store-memory = { git = "https://github.com/GetBusbar/busbar-store-memory", rev = "ec8f403c00b4887da45d0f6dd32b398be5a1ff7f" }
-# Published MIN-3 MCP implementation, linked through its PLUGIN header. bbaca1a (card/A2A-SIGHT-REBASE on
-# the line pin c283684) states W_SIGHT on its connect FORWARD: the operator's sighting fetch of the server's tools/list.
-busbar-plane-mcp = { git = "https://github.com/GetBusbar/busbar-plane-mcp", rev = "bbaca1afc829418a4cb5e361c0a6b2407d16d55b" }
+# Published MIN-3 MCP implementation, linked through its PLUGIN header. 5d214fe is bbaca1a (card/A2A-SIGHT-REBASE on
+# the line pin c283684) plus A3 F1 (a server with no url or command is core-upstream unwritten); it states W_SIGHT on its connect FORWARD: the operator's sighting fetch of the server's tools/list.
+busbar-plane-mcp = { git = "https://github.com/GetBusbar/busbar-plane-mcp", rev = "5eb91c7f03bdb88051da67fe7f6812ee420cb898" }
 # Published MIN-3 decisions implementation, linked through its PLUGIN header. 096aaef states its members
 # at D_UPSTREAM_PATH /models/* (ROOT-TERM-CUT G4, CM-1): `decisions.models` routes through the provider catalog.
 busbar-plane-decisions = { git = "https://github.com/GetBusbar/busbar-plane-decisions", rev = "d73ca0639049ca5c51545d752dd224cec5c2adbd" }
