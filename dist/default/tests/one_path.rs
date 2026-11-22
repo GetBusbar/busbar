@@ -658,13 +658,20 @@ fn standard(tag: &str, base: &Scripted, binding: &str) -> (Node, TlsServer) {
     let ca = Ca::new();
     let leaf = Leaf::new();
     let far = TlsServer::start(&ca, &leaf);
-    let tools = [far.destination("probe", &leaf, &ca)];
+    // `other` is a second registration no grant names: a binding that grants nothing the requests
+    // name still states a scope (core refuses a binding naming none, BUSBAR-3114).
+    let tools = [
+        far.destination("probe", &leaf, &ca),
+        far.destination("other", &leaf, &ca),
+    ];
+    // The agent the a2a plane serves at `/a2a/agents/conformance-agent`.
+    let agents = [far.destination("conformance-agent", &leaf, &ca)];
     let shape = Shape {
         chain: "[anonymous]",
         binding,
         providers: &[],
         tools: &tools,
-        agents: &[],
+        agents: &agents,
     };
     let node = boot(tag, base, &shape).unwrap_or_else(|log| panic!("{log}"));
     (node, far)
@@ -702,7 +709,11 @@ fn auth_anonymous_every_plane() {
         }
     }
     {
-        let (node, _far) = standard("auth-nothing", &base, "{}");
+        let (node, _far) = standard(
+            "auth-nothing",
+            &base,
+            "{ allowed_pools: [other], allowed_tools: [other] }",
+        );
         for plane in PLANES {
             let reply = request(&node, plane, target(plane));
             if succeeded(&reply) {
