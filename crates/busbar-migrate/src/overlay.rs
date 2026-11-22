@@ -638,7 +638,7 @@ pub(crate) fn ordered(map: &json::Map) -> Vec<(&str, &json::Value)> {
 ///
 /// # Errors
 /// CONFIG for an overlay 1.5.5 could not read, a `${` in a folded string, a named entry that
-/// clashes with config.yaml's, a `default: true` hook that ordered pools, or an edit the patch
+/// clashes with config.yaml's, a `default: true` hook that ordered groups, or an edit the patch
 /// writer cannot place.
 pub(crate) fn fold(text: &str, read: &Read, report: &mut Vec<String>) -> Result<String, Refusal> {
     let Some(doc) = read.doc.as_ref().and_then(|doc| doc.as_object()) else {

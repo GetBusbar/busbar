@@ -38,7 +38,7 @@ fn member<'a>(plane: &'a str, provider: &'a str) -> MemberView<'a> {
         plane,
         image: "models",
         provider,
-        dialect: None,
+        wire_format: None,
     }
 }
 
@@ -142,7 +142,7 @@ fn no_row_for_a_keyed_provider_refuses_with_todays_text() {
         .unwrap();
     assert_eq!(
         err,
-        ["member 'm': provider 'p' states no `auth:` and its plane declares no default style for the dialect 'cohere'"]
+        ["member 'm': provider 'p' states no `auth:` and its plane declares no default style for the wire format 'cohere'"]
     );
 }
 
@@ -432,7 +432,7 @@ fn configured_member_dialect_selects_its_own_image_local_auth_row() {
     let members = [
         member("models1", "p"),
         MemberView {
-            dialect: Some("anthropic"),
+            wire_format: Some("anthropic"),
             ..member("models1", "p")
         },
     ];
