@@ -244,7 +244,10 @@ impl Telemetry for WalkTelemetry {
     /// scrape and the gauge read) counts every generation's waiters, so the change is fed by `delta`.
     fn queued(&self, pool: &str, delta: i64, _depth: i64) {
         let node = busbar_kernel::plane_driver::route_tables::change_pool_queued_depth(pool, delta);
-        busbar_kernel::telemetry::pool_queued_on(pool, i64::try_from(node).unwrap_or(i64::MAX));
+        busbar_kernel::telemetry::member_set_queued_on(
+            pool,
+            i64::try_from(node).unwrap_or(i64::MAX),
+        );
     }
 }
 

@@ -244,7 +244,7 @@ pub fn pool_label<'a>(app: &Arc<App>, model: &'a str) -> &'a str {
     if v.pools().iter().any(|(n, _)| *n == model) || v.model_index(model).is_some() {
         model
     } else {
-        crate::telemetry::POOL_LABEL_UNRESOLVED
+        crate::telemetry::MEMBER_SET_LABEL_UNRESOLVED
     }
 }
 
