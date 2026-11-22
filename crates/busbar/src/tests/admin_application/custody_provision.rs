@@ -284,7 +284,8 @@ async fn auto_provision_stops_at_the_group_ceiling() {
     let signing = directory.join("signing-key");
     std::fs::write(&signing, hex::encode([9u8; 32]))
         .expect("write the actual configured signing key");
-    let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
+    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
+    let document = serde_json::json!({
         "providers": {},
         "identity-providers": {
             "test-scope-module": { "module": oidc_module, "max_admin_scope": "full", "settings": common::credentials::settings("api://admin-group-ceiling") }
@@ -295,52 +296,19 @@ async fn auto_provision_stops_at_the_group_ceiling() {
             "role_bindings": { "test-scope-module": { "minters": { "admin_scope": "full" } } }
         },
         "groups": { "team": {} },
+        "limits": { "max_auto_provisioned_groups": 2 },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
-    }), &crate::root::boot::axis_test_grammar())
-    .expect("the product deployment parses");
-    let mut config = busbar_kernel::config::resolve(&deploy, &Default::default())
-        .expect("the product deployment resolves");
-    config.limits.max_auto_provisioned_groups = 2;
-    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-    // The start stage over this plugins: block, as main runs it before any configuration is
-    // read: the dropped-in OIDC image is published as a native auth image, so its module word
-    // answers the admin chain.
-    crate::root::test_plugins::bind_operator_with_plugins(&plugin_config);
-    let crate::root::min3_boot::fixture::Admitted {
-        core: anchor,
-        rules,
-    } = crate::root::test_plugins::bootstrap_fresh_marked(&config, &plugin_config, &directory)
-        .await
-        .expect("the actual Store bootstraps its config authority");
-    let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(anchor.clone())
-        .expect("the actual Store supports conditional config records");
-    let (app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        Some(overlay.clone()),
-        Default::default(),
-        Default::default(),
-        (None, None),
-        None,
-        &rules,
-        Some(anchor),
-        true,
+    });
+    // The deployment boots and serves in the production order, on its native listeners: the
+    // native admin authority judges a request only on the admission the native listener gave it.
+    let served = crate::distribution::rig::native_admin::serve(
+        crate::distribution::rig::native_admin::AdminServing::new(document, plugin_config),
     )
-    .await
-    .expect("the actual product builds the session deployment");
-    limits.stage_boot();
-    let _book = crate::root::boot::book(&app, &module)
-        .await
-        .expect("the actual Store binds the node book before rates commit");
-    limits
-        .keep()
-        .await
-        .expect("the product limits commit after the book opens");
-    if let Some(rotate) = rotate {
-        rotate.await;
-    }
-
+    .await;
+    let handle = Arc::clone(served.handle());
+    let (address, _server, _served) = served.into_parts();
+    let client = reqwest::Client::new();
     const SUBJECT: &str = "test:ceiling-audit";
     static ACCEPTED: std::sync::OnceLock<
         std::sync::Mutex<Option<tokio::sync::oneshot::Sender<audit_ring::AuditEntry>>>,
@@ -360,56 +328,35 @@ async fn auto_provision_stops_at_the_group_ceiling() {
         &["minters"],
         "api://admin-group-ceiling",
     );
-    let app = Arc::new(app);
-    busbar_kernel::boot::hydrate_all(&app)
-        .await
-        .expect("the actual root hydrates its ceiling audit stream");
-    let (router, handle) = busbar_kernel::build_router_with_limits(app, 1 << 20, 0, false);
     let request = |name: &str, group: &str| {
-        axum::http::Request::builder()
-            .method("POST")
-            .uri("/api/v1/admin/keys")
-            .header("authorization", format!("Bearer {token}"))
-            .header("content-type", "application/json")
-            .body(axum::body::Body::from(
-                json::json!({
-                    "name":name,"group":group,"parent":"team",
-                })
-                .to_string(),
-            ))
-            .unwrap()
+        client
+            .post(format!("http://{address}/api/v1/admin/keys"))
+            .bearer_auth(&token)
+            .json(&json::json!({"name":name,"group":group,"parent":"team"}))
+            .send()
     };
-    let first = tokio::time::timeout(
-        Duration::from_secs(10),
-        tower::ServiceExt::oneshot(router.clone(), request("k1", "user:alice")),
-    )
-    .await
-    .expect("the actual first mint is bounded")
-    .unwrap();
+    let first = tokio::time::timeout(Duration::from_secs(10), request("k1", "user:alice"))
+        .await
+        .expect("the actual first mint is bounded")
+        .expect("the actual admin surface answers");
     assert_eq!(
         first.status(),
         StatusCode::CREATED,
         "the first self-mint provisions its leaf"
     );
-    tokio::time::timeout(
-        Duration::from_secs(10),
-        axum::body::to_bytes(first.into_body(), 64 * 1024),
-    )
-    .await
-    .expect("the actual mint body is bounded")
-    .unwrap();
+    tokio::time::timeout(Duration::from_secs(10), first.bytes())
+        .await
+        .expect("the actual mint body is bounded")
+        .unwrap();
     let (send, receive) = tokio::sync::oneshot::channel();
     ACCEPTED
         .set(std::sync::Mutex::new(Some(send)))
         .expect("the isolated observer installs once");
     busbar_kernel::audit::auditlog::install_accepted_entry_test_hook(accepted);
-    let second = tokio::time::timeout(
-        Duration::from_secs(10),
-        tower::ServiceExt::oneshot(router.clone(), request("k2", "user:bob")),
-    )
-    .await
-    .expect("the actual ceiling mint is bounded")
-    .unwrap();
+    let second = tokio::time::timeout(Duration::from_secs(10), request("k2", "user:bob"))
+        .await
+        .expect("the actual ceiling mint is bounded")
+        .expect("the actual admin surface answers");
     assert_eq!(
         second.status(),
         StatusCode::CONFLICT,
@@ -419,13 +366,10 @@ async fn auto_provision_stops_at_the_group_ceiling() {
         !handle.load().groups_registry.contains_key("user:bob"),
         "and nothing was provisioned"
     );
-    tokio::time::timeout(
-        Duration::from_secs(10),
-        axum::body::to_bytes(second.into_body(), 64 * 1024),
-    )
-    .await
-    .expect("the actual refusal body is bounded")
-    .unwrap();
+    tokio::time::timeout(Duration::from_secs(10), second.bytes())
+        .await
+        .expect("the actual refusal body is bounded")
+        .unwrap();
     let recorded = tokio::time::timeout(Duration::from_secs(5), receive)
         .await
         .expect("the ceiling refusal audit must be published")
@@ -435,24 +379,18 @@ async fn auto_provision_stops_at_the_group_ceiling() {
         audit_ring::OUTCOME_REJECTED,
         "the ceiling refusal must write its own `key.create`/rejected audit row"
     );
-    let third = tokio::time::timeout(
-        Duration::from_secs(10),
-        tower::ServiceExt::oneshot(router, request("k3", "user:alice")),
-    )
-    .await
-    .expect("the actual repeat mint is bounded")
-    .unwrap();
+    let third = tokio::time::timeout(Duration::from_secs(10), request("k3", "user:alice"))
+        .await
+        .expect("the actual repeat mint is bounded")
+        .expect("the actual admin surface answers");
     assert_eq!(
         third.status(),
         StatusCode::CREATED,
         "a mint that provisions nothing is unaffected by the ceiling"
     );
-    tokio::time::timeout(
-        Duration::from_secs(10),
-        axum::body::to_bytes(third.into_body(), 64 * 1024),
-    )
-    .await
-    .expect("the actual repeat body is bounded")
-    .unwrap();
+    tokio::time::timeout(Duration::from_secs(10), third.bytes())
+        .await
+        .expect("the actual repeat body is bounded")
+        .unwrap();
     println!("{WITNESS}");
 }
