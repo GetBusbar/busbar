@@ -404,10 +404,16 @@ pub trait ExportAxis: Send + Sync {
     /// images' signer alone.
     fn first_party(&self, module: &str, read: Option<&(dyn core::any::Any + Send + Sync)>) -> bool;
 
-    /// Whether `module`'s row states the `one_instance` mark
-    fn one_instance(&self, module: &str) -> bool {
-        let _ = module;
-        false
+    /// The refusal words of `module`'s one-instance declaration, judged under `read` as [`Self::linked`] is:
+    /// `Some` when the module's image states it runs as one instance (the words are the image's own, the
+    /// reason a second instance is refused), `None` when it states none.
+    fn one_instance(
+        &self,
+        module: &str,
+        read: Option<&(dyn core::any::Any + Send + Sync)>,
+    ) -> Option<String> {
+        let _ = (module, read);
+        None
     }
 
     /// The routes `module`'s row declares (its Statement's `routes`), read without opening an
