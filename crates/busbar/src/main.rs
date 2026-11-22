@@ -809,7 +809,10 @@ async fn run(
                         root: &offline_rules,
                         fetch: None,
                         resolve_builtins: false,
-                        secret_axis: None,
+                        // The admitted grammar published above (`publish_secrets`): a reference a
+                        // linked secret image serves (`file`, `env`) is judged as the serving build
+                        // judges it, not refused as a missing dropped-in module.
+                        secret_axis: config::secret::live_axis(),
                     },
                 )
             })
