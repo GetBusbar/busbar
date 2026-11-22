@@ -1703,7 +1703,7 @@ async fn a_tool_pool_member_that_names_no_server_is_refused() {
     assert!(
         refused.starts_with("BUSBAR-3127: ")
             && refused.contains(
-                "mcp: pool `search`: member `ghost` names no registration of the `mcp:` section"
+                "mcp: member group `search`: member `ghost` names no registration of the `mcp:` section"
             ),
         "{refused}"
     );
