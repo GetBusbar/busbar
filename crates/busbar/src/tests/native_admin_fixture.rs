@@ -206,9 +206,9 @@ impl AdminServing {
     pub(crate) fn wrap_rules(
         mut self,
         wrap: impl FnOnce(
-                Arc<dyn busbar_kernel::appbuild::RootRules>,
-            ) -> Arc<dyn busbar_kernel::appbuild::RootRules>
-            + 'static,
+            Arc<dyn busbar_kernel::appbuild::RootRules>,
+        ) -> Arc<dyn busbar_kernel::appbuild::RootRules>
+        + 'static,
     ) -> Self {
         self.wrap_rules = Some(Box::new(wrap));
         self
@@ -772,6 +772,33 @@ pub(crate) async fn prepare(serving: AdminServing) -> (busbar_kernel::state::App
     )
 }
 
+/// The native candidate factory a deployment's rules prepare every next generation through
+/// (`Rules::with_native_candidate`), built once here for every fixture that serves a native
+/// deployment.
+pub(crate) fn native_candidate_factory(
+    shared: Arc<busbar_plugin_loader::process::ProcessResources>,
+    sources: Arc<crate::root::min3_boot::BootstrapSources>,
+    core: &Arc<busbar_kernel::persistence::facade::CoreStore>,
+    native: &crate::root::min3_boot::Booted,
+    plan: &Arc<crate::root::min3_listener_plan::NativeListenerPlan>,
+    node: &Arc<crate::root::plane_node::Node>,
+    observers: &Arc<crate::root::export_observer::ExportObservers>,
+    services: &busbar_kernel::plane_driver::port_services::Services,
+) -> Arc<crate::root::min3_candidate::Factory> {
+    crate::root::min3_candidate::Factory::new(
+        shared,
+        sources,
+        Arc::clone(core),
+        native,
+        Arc::clone(plan),
+        Arc::clone(node),
+        Arc::clone(observers),
+        services
+            .kernel()
+            .expect("the serving kernel the admin trust verbs decide in"),
+    )
+}
+
 impl Prepared {
     /// The admitted application Store the App is built over.
     pub(crate) fn core(&self) -> Arc<busbar_kernel::persistence::facade::CoreStore> {
@@ -926,17 +953,8 @@ impl Prepared {
         let served = served_over(&native, &app, &node);
         // Every admin apply prepares its next generation through the native candidate factory over
         // these listeners, as the production boot's rules do.
-        let factory = crate::root::min3_candidate::Factory::new(
-            shared,
-            sources,
-            Arc::clone(&core),
-            &native,
-            Arc::clone(&plan),
-            Arc::clone(&node),
-            Arc::clone(&observers),
-            services
-                .kernel()
-                .expect("the serving kernel the admin trust verbs decide in"),
+        let factory = native_candidate_factory(
+            shared, sources, &core, &native, &plan, &node, &observers, &services,
         );
         let native_rules = Arc::new(
             rules
@@ -1171,5 +1189,64 @@ fn served_over(
             .with_journal(Arc::clone(&post) as Arc<dyn busbar_kernel::plane_driver::HookJournal>),
         ),
         post: Some(post),
+    }
+}
+
+#[cfg(test)]
+mod native_candidate_factory_tests {
+    use super::*;
+    use crate::root::test_plugins as plugins;
+
+    /// The rules a native deployment serves under, built with the shared factory helper
+    /// (`with_native_candidate`), yield a candidate preparation: the kernel no longer says the
+    /// native read has no candidate preparation producer.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn rules_with_the_shared_factory_yield_a_candidate_preparation() {
+        crate::dist_root_install::install();
+        let library_path = plugins::application_store_library();
+        let module = plugins::native_image(&library_path).name;
+        let manifest = plugins::native_manifest("store", &library_path, plugins::FIXTURE_PUBLISHER);
+        let library = std::fs::read(library_path).expect("the actual store library reads");
+        let directory = plugins::scratch(&format!(
+            "native-candidate-factory-{}",
+            busbar_kernel::door::op_id().counter()
+        ));
+        let archive = plugins::signed(&crate::dist_root_install::release_key(), manifest, &library);
+        std::fs::write(directory.join("store.tar.gz"), archive)
+            .expect("stage the actual store archive");
+        let settings = plugins::application_store_settings(&directory);
+        let operator_token = directory.join("operator-token");
+        let signing_key = directory.join("signing-key");
+        std::fs::write(&operator_token, "admintok").expect("write the operator token");
+        std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the signing key");
+        let trusted = plugins::trusted_config(&directory);
+        let operator = bind_operator(&trusted);
+        let mut document = serde_json::json!({
+            "providers": {},
+            "groups": {},
+            "auth": { "chain": [], "admin_auth": [operator], "signing_key": {"file": signing_key} },
+            "identity-providers": {},
+            "store": { "module": module, "settings": settings },
+            "advanced": {  },
+        });
+        document["identity-providers"][operator] = serde_json::json!({
+            "module": operator,
+            "settings": { "sha256": plugins::operator_sha256_of(&operator_token) }
+        });
+        let served = serve(AdminServing::new(document, trusted)).await;
+        let current = served.current();
+        let cfg = served
+            .resolution
+            .resolve_admitted(&served.plugins, &*current.root_rules);
+        let preparation = current
+            .root_rules
+            .prepare_candidate(&cfg, &served.plugins)
+            .await
+            .expect("the native candidate factory prepares the candidate");
+        assert!(
+            preparation.is_some(),
+            "a native deployment's rules carry a candidate preparation producer"
+        );
+        served.stop().await;
     }
 }
