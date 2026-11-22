@@ -63,6 +63,7 @@ pub(crate) struct AdminServing {
     edits: Vec<Edit>,
     route_edits: Vec<Edit>,
     wrap_rules: Option<WrapRules>,
+    store_layer: Option<crate::root::min3_boot::StoreLayer>,
 }
 
 impl AdminServing {
@@ -89,6 +90,7 @@ impl AdminServing {
             edits: Vec::new(),
             route_edits: Vec::new(),
             wrap_rules: None,
+            store_layer: None,
         }
     }
 
@@ -211,6 +213,23 @@ impl AdminServing {
             + 'static,
     ) -> Self {
         self.wrap_rules = Some(Box::new(wrap));
+        self
+    }
+
+    /// Open the admitted Store's backend through `layer` (a test that observes or delays the
+    /// Store): the boot admits its format over the layer, so the core store, the overlay, the
+    /// governance and every served request reach the Store through it.
+    #[must_use]
+    pub(crate) fn store_layer(
+        mut self,
+        layer: impl Fn(
+                busbar_contract::persistence::axis::OpenedBackend,
+            ) -> busbar_contract::persistence::axis::OpenedBackend
+            + Send
+            + Sync
+            + 'static,
+    ) -> Self {
+        self.store_layer = Some(Arc::new(layer));
         self
     }
 }
@@ -598,6 +617,7 @@ pub(crate) async fn prepare(serving: AdminServing) -> (busbar_kernel::state::App
         edits,
         route_edits,
         wrap_rules,
+        store_layer,
     } = serving;
     // The document states the very plugin policy its Store is admitted under, so the grammar
     // admission gives at open is the one the document was read under (BUSBAR-3170).
@@ -670,13 +690,14 @@ pub(crate) async fn prepare(serving: AdminServing) -> (busbar_kernel::state::App
     // The boot's own I/O executor (`process_io.handle()` in `main.rs`), not the test's runtime:
     // a configured secret reference resolves synchronously onto it, so on a current-thread test
     // runtime it would wait on the one thread that is waiting (`auth.signing_key` never resolves).
-    let (bootstrap, startup) = crate::root::min3_boot::prepare_bootstrap(
+    let (bootstrap, startup) = crate::root::min3_boot::prepare_bootstrap_over(
         crate::root::connector::io_reactor(),
         process,
         images.clone(),
         &cfg,
         guard.clone(),
         false,
+        store_layer,
     )
     .await
     .expect("admit the staged application Store")
