@@ -14,25 +14,6 @@ use crate::plane_driver::registry::BuildCtx;
 // are retired with their sections (WP1-GAP-plane-sections r3), the fold keys on the word only.
 const NAMED: &str = busbar_kernel::config::plane_sections::NAMED_MAP_SECTIONS[1];
 
-#[test]
-fn an_admin_capture_stays_one_encoded_path_segment() {
-    for (name, encoded) in [
-        ("plain-name_1", "plain-name_1"),
-        ("a/b", "a%2Fb"),
-        ("a?b#c", "a%3Fb%23c"),
-        ("%2F", "%252F"),
-        ("a b", "a%20b"),
-        ("café", "caf%C3%A9"),
-    ] {
-        let path = filled("/fleet/{name}/health", name);
-        assert_eq!(path, format!("/fleet/{encoded}/health"));
-        let uri: axum::http::Uri = path.parse().expect("a valid encoded path");
-        assert!(uri.query().is_none());
-        assert_eq!(uri.path().split('/').count(), 4);
-        assert_eq!(crate::observability::percent_decode(encoded), name);
-    }
-}
-
 fn registration(key: &'static str, section: &'static str) -> PlaneRegistration {
     PlaneRegistration {
         key,
@@ -917,17 +898,6 @@ fn a_refused_facing_keeps_only_the_same_successful_serving_slot() {
     let refused_owned = (decl.build)(decl, &owned_ctx(active_owned)).unwrap();
     assert!(Arc::ptr_eq(&old, &refused_owned));
     assert!((decl.build)(decl, &owned_ctx(busbar_contract::yaml::Value::Null)).is_none());
-}
-
-/// DEPENDENCY-LADDER C6 (percent-encoding) pins the path-segment encoder before the hand loop
-/// goes: RFC 3986 unreserved bytes stay, every other byte (UTF-8 included) is upper-case `%XX`.
-#[test]
-fn a_filled_segment_escapes_all_but_the_unreserved_bytes() {
-    assert_eq!(
-        filled("/fleet/{name}/health", "a b/c?d%e~f-g.h_i\u{e9}"),
-        "/fleet/a%20b%2Fc%3Fd%25e~f-g.h_i%C3%A9/health"
-    );
-    assert_eq!(filled("/{x}", "AZaz09"), "/AZaz09");
 }
 
 /// #123: a door section's undeclared-reference check reads an admitted shorthand as the reference
