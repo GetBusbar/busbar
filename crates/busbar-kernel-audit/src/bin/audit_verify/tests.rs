@@ -609,6 +609,7 @@ fn v7_records_verify_against_the_published_page() {
                 records: RecordFacts::default(),
                 delivery: None,
                 minted_via: None,
+                delegate: None,
             },
             linked_ms: 1_700_000_000_000 + seq,
             seq,
@@ -627,6 +628,15 @@ fn v7_records_verify_against_the_published_page() {
             record.unit.minted_via = Some(busbar_kernel_audit::MintedVia {
                 issuer: "oauth_as".into(),
                 client: "client-1".into(),
+            });
+            // And was admitted on a delegated token: the delegate tail, after the minted-via tail.
+            record.unit.delegate = Some(busbar_kernel_audit::DelegateFacts {
+                id: "dt_child".into(),
+                chain: vec!["dt_parent".into()],
+                exp: 1_700_000_900,
+                audience: Some("urn:test:bound".into()),
+                ceiling: Some(5_000_000),
+                scope_digest: [0x5c; 32],
             });
         }
         // The second record keeps `records.user` and `records.labels`: the optional tail.
@@ -755,6 +765,52 @@ fn v7_records_verify_against_the_published_page() {
     assert!(
         verify(&keys(), &stripped, None).is_err(),
         "the minted-via tail cannot be dropped"
+    );
+
+    assert_eq!(range["records"][0]["delegate"], "delegate");
+    assert_eq!(range["records"][0]["delegate_id"], "dt_child");
+    assert_eq!(
+        range["records"][0]["delegate_chain"],
+        json::json!(["dt_parent"])
+    );
+    assert!(
+        range["records"][1].get("delegate").is_none(),
+        "a record admitted on no delegated token frames no delegate tail"
+    );
+    for (member, value) in [
+        ("delegate_id", json::json!("dt_other")),
+        ("delegate_chain", json::json!(["dt_other"])),
+        ("delegate_exp", json::json!("1700000901")),
+        ("delegate_audience", json::json!("urn:test:other")),
+        ("delegate_ceiling", json::json!("5000001")),
+        ("delegate_scope_digest", json::json!("5d".repeat(32))),
+    ] {
+        let mut tampered = range.clone();
+        tampered["records"][0][member] = value;
+        assert!(
+            verify(&keys(), &tampered, None).is_err(),
+            "the delegate tail's {member} is digested"
+        );
+    }
+    let mut stripped = range.clone();
+    let first = stripped["records"][0].as_object_mut().unwrap();
+    for member in [
+        "delegate",
+        "delegate_id",
+        "delegate_chain_count",
+        "delegate_chain",
+        "delegate_exp",
+        "delegate_audience_present",
+        "delegate_audience",
+        "delegate_ceiling_present",
+        "delegate_ceiling",
+        "delegate_scope_digest",
+    ] {
+        first.remove(&member);
+    }
+    assert!(
+        verify(&keys(), &stripped, None).is_err(),
+        "the delegate tail cannot be dropped"
     );
 
     let mut tampered = range.clone();

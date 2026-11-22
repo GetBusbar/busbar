@@ -324,6 +324,11 @@ pub struct UnitFacts {
     /// sealed as the optional minted-via tail, last of the unit's facts. `None` on every record
     /// sealed before it, and for a unit any other credential admitted.
     pub minted_via: Option<MintedVia>,
+    /// The delegated token the unit was admitted on, when a `bbd_` delegate admitted it (A2 v2
+    /// section 9): sealed as the optional delegate tail, after the minted-via tail. The subject
+    /// stays the root key id; this names the token with no key row to resolve. `None` on every
+    /// record sealed before it and for a unit any other credential admitted.
+    pub delegate: Option<DelegateFacts>,
 }
 
 /// THE MINTED-VIA GROUP OF A UNIT'S RECORD (OAUTH-CORE S14): the provider that issued the credential
@@ -340,6 +345,35 @@ pub struct MintedVia {
 /// The text a journal body frames before the minted-via tail, so it stands apart from a delivery
 /// tail (whose first text is a delivery state) without a second spelling.
 pub(crate) const MINTED_VIA_MARK: &str = "minted_via";
+
+/// THE DELEGATE GROUP OF A UNIT'S RECORD (A2 v2 section 9): the delegated token that admitted the
+/// unit, named by its claims and never by a key row. Opaque to this crate: the ids are the
+/// token's own (`dt_...`), and `scope_digest` is the SHA-256 the engine computed over the token's
+/// canonical scopes, the same digest its `credential.delegate` mint row carries, so the scope
+/// lists are not repeated per record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DelegateFacts {
+    /// The token id (`j`).
+    pub id: String,
+    /// The ancestor token ids (`ch[].j`), outermost first; empty when a stored key minted it.
+    pub chain: Vec<String>,
+    /// The token's expiry (`exp`, Unix seconds).
+    pub exp: u64,
+    /// The token's audience (`a`), when bound to one.
+    pub audience: Option<String>,
+    /// The token's own spend ceiling in micros (`c`), when it has one.
+    pub ceiling: Option<u64>,
+    /// SHA-256 over the token's canonical scopes (`sc`).
+    pub scope_digest: [u8; 32],
+}
+
+/// The text a journal body and the digest frame before the delegate tail, so it stands apart
+/// from the delivery and minted-via tails.
+pub(crate) const DELEGATE_MARK: &str = "delegate";
+
+/// How many ancestor ids a delegate tail holds at most: a token's `ch` names at most two (A2 v2
+/// section 3).
+pub const DELEGATE_CHAIN_SLOTS: usize = 2;
 
 /// The delivery states a record frames, in tag order.
 const DELIVERY_STATES: [&str; 3] = ["whole", "part", "none"];

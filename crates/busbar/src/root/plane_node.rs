@@ -701,6 +701,7 @@ impl Node {
                 records: ran.records.clone(),
                 delivery: None,
                 minted_via: ran.minted_via.clone(),
+                delegate: ran.delegate.clone(),
             },
         })
     }
@@ -862,6 +863,13 @@ impl NodeEndPost {
     pub(crate) fn minted_via(&self, key: UnitKey, minted: busbar_kernel_audit::MintedVia) {
         if let Some(open) = self.lock(key).get_mut(&key) {
             open.sealing.ran.minted_via = Some(minted);
+        }
+    }
+
+    /// The delegated token the unit was admitted on, onto its record-to-be (A2 v2 section 9).
+    pub(crate) fn delegate(&self, key: UnitKey, delegate: busbar_kernel_audit::DelegateFacts) {
+        if let Some(open) = self.lock(key).get_mut(&key) {
+            open.sealing.ran.delegate = Some(delegate);
         }
     }
 
@@ -1176,6 +1184,9 @@ struct Ran {
     /// Who minted the credential the unit was admitted on, when core's issuer did (OAUTH-CORE
     /// S14): sealed as the record's minted-via tail. `None` for every other credential.
     minted_via: Option<busbar_kernel_audit::MintedVia>,
+    /// The delegated token the unit was admitted on (A2 v2 section 9): sealed as the record's
+    /// delegate tail. `None` for every other credential.
+    delegate: Option<busbar_kernel_audit::DelegateFacts>,
 }
 
 /// The three readings the drive takes of a unit before it seals: all `0` when not measured.
@@ -1674,6 +1685,7 @@ impl Sealing {
                 // This seal runs on the port path, which holds no answer verdict of its own.
                 delivery: None,
                 minted_via: ran.minted_via,
+                delegate: ran.delegate,
             },
         };
         let unit = seal.key.get();

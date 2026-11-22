@@ -234,6 +234,7 @@ fn v7_frames_whole_and_fractional_quantities() {
                 records: Default::default(),
                 delivery: None,
                 minted_via: None,
+                delegate: None,
             };
             Audit::seal(
                 &mut chain,

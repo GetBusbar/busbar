@@ -1609,6 +1609,14 @@ impl DataAuthorization {
             .issued()
             .map(|issued| (super::native_chain::ISSUED, issued.client.as_str()))
     }
+
+    /// The delegate tail of the unit's record, when a delegated `bbd_` token admitted the request
+    /// (A2 v2 section 9): read off the verified claims, never a key row. `None` otherwise.
+    pub fn delegate(&self) -> Option<busbar_kernel_audit::DelegateFacts> {
+        self.prepared
+            .core_key()
+            .and_then(super::native_keys::CoreKey::delegate_facts)
+    }
 }
 
 /// Who presented a request on a core route or on no route: the engine's own credentials judged by
@@ -1872,6 +1880,12 @@ impl NativeDataAllocation {
     /// issuer asserts it. `None` for every other credential. What the unit's record seals.
     pub fn minted_via(&self) -> Option<(&'static str, &str)> {
         self.authorization.minted_via()
+    }
+
+    /// The delegate tail of the unit's record, when a delegated `bbd_` token admitted the request
+    /// (A2 v2 section 9). `None` for every other credential.
+    pub fn delegate(&self) -> Option<busbar_kernel_audit::DelegateFacts> {
+        self.authorization.delegate()
     }
 
     /// Honour `on_exhaust: downgrade` on this unit's walk, judged by the governance book that
