@@ -277,7 +277,7 @@ auth:
 pools:
   models:
 {models}{pools}  insecure_transport: {{ accept: plaintext, reason: "loopback test upstream" }}
-{streams}{tools}{agents}"#,
+{streams}{decisions}{tools}{agents}"#,
             chain = shape.chain,
             bindings = if shape.binding.is_empty() {
                 String::new()
@@ -285,6 +285,9 @@ pools:
                 format!("  role_bindings:\n    anonymous:\n      \"*\": {}\n", shape.binding)
             },
             streams = streams_section(""),
+            // The decisions plane's own section (as decisions_served.rs writes it): the model the walk names
+            // (`e2e`), its catalog entry, its rate card and the audited acceptance of the plaintext loopback upstream.
+            decisions = "decisions:\n  insecure_transport: { accept: plaintext, reason: \"loopback test upstream\" }\n  catalog:\n    e2e:\n      description: \"one_path decisions fixture (not a provider model)\"\n      release_date: \"2026-11-09\"\n  models:\n    e2e:\n      provider: mock\n  rate_card:\n    e2e: { units: { decision: 1, request: 0, input_tokens: 0, output_tokens: 0 } }\n",
         ),
     )
     .expect("write config.yaml");
