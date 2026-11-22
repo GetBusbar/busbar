@@ -349,6 +349,9 @@ pub(crate) enum InputError {
     Body(axum::Error),
     FinalIntent(super::durability::response_intent::FinalIntentError),
     Delivery(busbar_contract::response_delivery::ResponseStop),
+    /// The unit's one audit line was refused at its terminal stage (the journal took no line): its
+    /// finish failed. Its money and line custody stay on the Node entry for the Node pulse.
+    TerminalStage,
 }
 
 impl std::fmt::Display for InputError {
@@ -364,6 +367,7 @@ impl std::fmt::Display for InputError {
             Self::Body(error) => write!(f, "native response body failed: {error}"),
             Self::FinalIntent(error) => write!(f, "native response intent failed: {error}"),
             Self::Delivery(reason) => write!(f, "native response delivery stopped: {reason:?}"),
+            Self::TerminalStage => f.write_str("native unit terminal stage refused"),
         }
     }
 }
@@ -387,7 +391,8 @@ impl InputError {
             | Self::Transport(_)
             | Self::Body(_)
             | Self::FinalIntent(_)
-            | Self::Delivery(_) => None,
+            | Self::Delivery(_)
+            | Self::TerminalStage => None,
         }
     }
 }
