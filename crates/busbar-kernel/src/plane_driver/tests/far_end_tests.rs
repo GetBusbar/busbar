@@ -383,7 +383,9 @@ impl Table {
         Arc::new(crate::plane_driver::EgressConns {
             locate_head: Box::new(
                 move |owner: InstanceId, need: NeedId, target: &str, timeout_ms: u64| {
-                    Ok((locate.head_defaults(owner, need, target, timeout_ms)?, None))
+                    locate
+                        .head_defaults(owner, need, target, timeout_ms)
+                        .map(|defaults| (defaults, None))
                 },
             ),
             open_owned: Box::new(
