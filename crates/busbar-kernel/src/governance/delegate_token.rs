@@ -395,6 +395,13 @@ impl DelegateKeyset {
         Ok(claims)
     }
 
+    /// The verifying key `kid` names in this keyset, as bytes: what a retained proof compares to
+    /// learn that the key which verified it is still trusted after a keyset change.
+    #[must_use]
+    pub(crate) fn verifying_key_bytes(&self, kid: &str) -> Option<[u8; 32]> {
+        self.entry(kid).map(|entry| entry.verifying.to_bytes())
+    }
+
     /// A fresh token id for root `sub`, minted by `minter` (the minting delegate's `j`; `None` for
     /// a stored key), expiring at `exp`, MACed under the current key:
     /// `dt_` + base64url(exp (8, big-endian) || random (12) || root tag (10) || lineage tag (10)).
