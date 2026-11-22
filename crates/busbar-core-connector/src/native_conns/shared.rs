@@ -43,7 +43,10 @@ pub(crate) struct Shared {
     /// its core's set (and so closed) once it has idled past the deployment's idle timeout.
     idle_since: Mutex<Option<std::time::Instant>>,
     /// The waker of each stream's reader that found nothing, by stream.
-    readers: Mutex<Vec<(u64, Waker)>>,
+    readers: Mutex<HashMap<u64, Waker>>,
+    /// The wakers `wake_others` moved out of `readers`, woken once every lock is released: this
+    /// connection's one buffer for them, emptied by each call and handed back for the next.
+    woken: Mutex<Vec<Waker>>,
 }
 
 impl Shared {
@@ -51,7 +54,8 @@ impl Shared {
     pub(crate) fn new(conn: NativeConnection) -> Arc<Self> {
         Arc::new(Self {
             conn: Mutex::new(conn),
-            readers: Mutex::new(Vec::new()),
+            readers: Mutex::new(HashMap::new()),
+            woken: Mutex::new(Vec::new()),
             idle_since: Mutex::new(None),
         })
     }
@@ -94,7 +98,13 @@ impl Shared {
     /// Wake the readers of the streams that now have a piece waiting (or everyone, when the
     /// connection failed or ended), other than `driver`. Called with no lock held by the caller.
     fn wake_others(&self, driver: u64) {
-        let ready: Vec<Waker> = {
+        let mut woken = std::mem::take(
+            &mut *self
+                .woken
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        {
             let conn = self
                 .conn
                 .lock()
@@ -104,23 +114,20 @@ impl Shared {
                 .readers
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            // The readers are unordered (one per stream): a woken reader's entry is swapped out and
-            // its waker moved, never cloned; the entry swapped into its place is judged next.
-            let mut woken = Vec::new();
-            let mut at = 0;
-            while at < readers.len() {
-                let stream = readers[at].0;
-                if stream != driver && (over || conn.has_piece(stream)) {
-                    woken.push(readers.swap_remove(at).1);
-                } else {
-                    at += 1;
-                }
-            }
-            woken
-        };
-        for waker in ready {
+            // A woken reader's entry leaves the map and its waker is moved, never cloned.
+            woken.extend(
+                readers
+                    .extract_if(|stream, _| *stream != driver && (over || conn.has_piece(*stream)))
+                    .map(|(_, waker)| waker),
+            );
+        }
+        for waker in woken.drain(..) {
             waker.wake();
         }
+        *self
+            .woken
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = woken;
     }
 
     fn keep_reader(&self, stream: u64, waker: &Waker) {
@@ -128,22 +135,23 @@ impl Shared {
             .readers
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        match readers.iter_mut().find(|(id, _)| *id == stream) {
-            Some((_, kept)) if kept.will_wake(waker) => {}
-            Some((_, kept)) => kept.clone_from(waker),
-            None => readers.push((stream, waker.clone())),
+        match readers.entry(stream) {
+            std::collections::hash_map::Entry::Occupied(mut kept) => {
+                if !kept.get().will_wake(waker) {
+                    kept.get_mut().clone_from(waker);
+                }
+            }
+            std::collections::hash_map::Entry::Vacant(slot) => {
+                slot.insert(waker.clone());
+            }
         }
     }
 
     fn forget_reader(&self, stream: u64) {
-        let mut readers = self
-            .readers
+        self.readers
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        // `keep_reader` holds at most one entry per stream: the first match is the only one.
-        if let Some(at) = readers.iter().position(|(id, _)| *id == stream) {
-            readers.swap_remove(at);
-        }
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&stream);
     }
 
     /// Open one exchange on the connection (`NativeConnection::poll_send_head`). On a session
@@ -216,8 +224,9 @@ impl Shared {
             .readers
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .first()
-            .map(|(_, waker)| waker.clone());
+            .values()
+            .next()
+            .cloned();
         if let Some(waker) = next {
             waker.wake();
         }

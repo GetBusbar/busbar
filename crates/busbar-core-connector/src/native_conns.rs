@@ -323,8 +323,9 @@ pub(crate) struct Exchange {
 struct Slot {
     exchange: Option<Exchange>,
     out: bool,
-    /// The calls that found it out, woken when it is back.
-    missed: Vec<Waker>,
+    /// The calls that found it out, woken when it is back: one entry per waker, keyed by what
+    /// `Waker::will_wake` compares (its data and vtable addresses).
+    missed: HashMap<(usize, usize), Waker>,
 }
 
 /// A native entry of the connection table, beside the framed one in [`super::Held`].
@@ -349,7 +350,7 @@ impl NativeHeld {
             slot: Mutex::new(Slot {
                 exchange: Some(exchange),
                 out: false,
-                missed: Vec::new(),
+                missed: HashMap::new(),
             }),
             core,
         }
@@ -370,9 +371,12 @@ impl NativeHeld {
         let incoming = waker.clone();
         let mut slot = self.slot.lock().expect("native slot");
         if slot.out {
-            if !slot.missed.iter().any(|w| w.will_wake(waker)) {
-                slot.missed.push(incoming);
-            }
+            slot.missed
+                .entry((
+                    waker.data().addr(),
+                    std::ptr::from_ref(waker.vtable()).addr(),
+                ))
+                .or_insert(incoming);
             return None;
         }
         let exchange = slot.exchange.take()?;
@@ -391,7 +395,7 @@ impl NativeHeld {
             slot.out = false;
             std::mem::take(&mut slot.missed)
         };
-        for w in missed {
+        for w in missed.into_values() {
             w.wake();
         }
     }
