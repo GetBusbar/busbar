@@ -36,7 +36,14 @@ fn isolated() -> bool {
     true
 }
 
-async fn application() -> (Arc<busbar_kernel::state::App>, Scratch) {
+/// The deployment document over the staged actual Store, its plugin policy, the Store's module word
+/// and its scratch directory.
+fn staged() -> (
+    json::Value,
+    busbar_kernel::config::PluginsCfg,
+    String,
+    std::path::PathBuf,
+) {
     let (module, directory, settings) =
         crate::distribution::rig::actual_store("artifact-cas-actual-store");
     assert!(
@@ -59,6 +66,22 @@ async fn application() -> (Arc<busbar_kernel::state::App>, Scratch) {
     document["identity-providers"][operator] = json::json!({
         "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) },
     });
+    (document, plugin_config, module, directory)
+}
+
+/// The deployment served on its native listeners: every admin request is judged by the native
+/// admin authority, which a bare router (a header-only verdict) never admits through.
+async fn served() -> (crate::distribution::rig::native_admin::ServedAdmin, Scratch) {
+    let (document, plugin_config, _, directory) = staged();
+    let served = crate::distribution::rig::native_admin::serve(
+        crate::distribution::rig::native_admin::AdminServing::new(document, plugin_config),
+    )
+    .await;
+    (served, Scratch(directory))
+}
+
+async fn application() -> (Arc<busbar_kernel::state::App>, Scratch) {
+    let (document, plugin_config, module, directory) = staged();
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         &document,
         &crate::root::boot::axis_test_grammar(),
@@ -132,13 +155,10 @@ async fn plugin_archive_preconditions_fence_replacement_delete_and_rollback() {
     if isolated() {
         return;
     }
-    let (app, scratch) = application().await;
-    let overlay = app.overlay_path.clone().unwrap();
-    let (_, router, handle) =
-        busbar_core_admin::build_split_routers_with_limits(app, 1 << 20, 16, false);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let (served, scratch) = served().await;
+    let overlay = served.current().overlay_path.clone().unwrap();
+    let handle = served.handle().clone();
+    let addr = served.addr;
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(10))
         .build()
@@ -329,8 +349,7 @@ async fn plugin_archive_preconditions_fence_replacement_delete_and_rollback() {
         409,
     )
     .await;
-    server.abort();
-    let _ = server.await;
+    served.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
