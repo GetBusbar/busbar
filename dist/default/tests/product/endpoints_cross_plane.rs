@@ -64,7 +64,7 @@ fn resolve_product(document: serde_json::Value) -> busbar_kernel::config::RootCf
         &std::collections::HashMap::from([(
             "fixture".to_string(),
             busbar_contract::yaml::from_str(&format!(
-                "protocol: {protocol}\nbase_url: http://127.0.0.1:9\n"
+                "protocol: {protocol}\nbase_url: https://api.fixture.example.com\nerror_map:\n  \"400\": client_error\n"
             ))
             .expect("provider definition"),
         )]),
