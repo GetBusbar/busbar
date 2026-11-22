@@ -321,7 +321,7 @@ For the enterprise plugins this means:
 
 | Plugin | 1.6.0 limit |
 |---|---|
-| Microsoft SQL Server Store | Strict TDS 8.0 (TLS before any TDS traffic) only: SQL Server 2022 or later on Windows, SQL Server 2025 or later on Linux, and Azure SQL Database (not yet verified live). SQL Server 2016 to 2019, and other servers that need TDS 7.x PRELOGIN encryption, are not supported. |
+| Microsoft SQL Server Store | Strict TDS 8.0 (TLS before any TDS traffic) only: SQL Server 2022 or later on Windows, SQL Server 2025 or later on Linux, and Azure SQL Database. SQL Server 2016 to 2019, and other servers that need TDS 7.x PRELOGIN encryption, are not supported. |
 | Active Directory auth | LDAP simple bind only, over LDAPS or StartTLS. No Kerberos/GSSAPI bind, no LDAP channel binding, and no domain-controller discovery through DNS: name the domain controllers explicitly. |
 | MongoDB Store | A seed list only (`mongodb://host1,host2,...`). `mongodb+srv://` is refused because it needs SRV and TXT lookups. No SCRAM-PLUS. |
 

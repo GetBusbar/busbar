@@ -7,6 +7,7 @@ use busbar_kernel::config::groups::{LimitMetric, LimitWindow};
 use busbar_kernel::config::{GroupCfg, LimitCfg};
 use busbar_kernel::governance::VirtualKey;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 #[derive(Debug, serde::Deserialize)]
 struct GroupUsageRead {
@@ -51,6 +52,22 @@ fn usage_group_cfg() -> GroupCfg {
         ],
         ..Default::default()
     }
+}
+
+fn usage_cost(
+    groups: &std::collections::BTreeMap<String, GroupCfg>,
+) -> busbar_kernel::cost::CostModel {
+    let card = std::collections::BTreeMap::from([(
+        "m".to_string(),
+        busbar_kernel::config::RateEntryCfg {
+            input_utok: 10.0,
+            output_utok: 10.0,
+            cache_read_utok: 0.0,
+            cache_write_utok: Some(0.0),
+            ..Default::default()
+        },
+    )]);
+    busbar_kernel::cost::CostModel::resolve_parts(Some(&card), 0, groups)
 }
 
 fn usage_key(group: &str) -> VirtualKey {
@@ -116,9 +133,8 @@ async fn get_group_usage_splits_window_pool_buckets_and_derives_remaining() {
         "providers": {},
         "pools": {"rate_card": BTreeMap::from([("m", busbar_kernel::config::RateEntryCfg {
             input_utok: 10.0, output_utok: 10.0, ..Default::default()
-        })]),
-            "frontier": {"members": [{"model": "m"}]}},
-        "groups": serde_json::to_value(&groups).expect("the usage group serializes"),
+        })])},
+        "groups": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": {"file": signing_key} },
         "identity-providers": {},
         "store": { "module": module, "settings": settings },
@@ -130,7 +146,7 @@ async fn get_group_usage_splits_window_pool_buckets_and_derives_remaining() {
         &directory,
         &[("m", "usage-fixture")],
     );
-    let (app, prepared) = crate::distribution::rig::native_admin::prepare(
+    let (mut app, prepared) = crate::distribution::rig::native_admin::prepare(
         crate::distribution::rig::native_admin::AdminServing::new(
             document,
             crate::root::test_plugins::trusted_config(&directory),
@@ -139,6 +155,8 @@ async fn get_group_usage_splits_window_pool_buckets_and_derives_remaining() {
         .providers(provider_defs),
     )
     .await;
+    app.cost = Arc::new(usage_cost(&groups));
+    app.groups_registry = groups;
     let gov = app
         .governance
         .clone()
@@ -294,9 +312,8 @@ async fn get_group_usage_unknown_group_not_found() {
         "providers": {},
         "pools": {"rate_card": BTreeMap::from([("m", busbar_kernel::config::RateEntryCfg {
             input_utok: 10.0, output_utok: 10.0, ..Default::default()
-        })]),
-            "frontier": {"members": [{"model": "m"}]}},
-        "groups": serde_json::to_value(&groups).expect("the usage group serializes"),
+        })])},
+        "groups": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": {"file": signing_key} },
         "identity-providers": {},
         "store": { "module": module, "settings": settings },
@@ -318,6 +335,12 @@ async fn get_group_usage_unknown_group_not_found() {
     )
     .await;
     let served = prepared.serve(app).await;
+    served
+        .edit_app(|app| {
+            app.cost = Arc::new(usage_cost(&groups));
+            app.groups_registry = groups;
+        })
+        .await;
     let (addr, server, _book) = served.into_parts();
     let client = reqwest::Client::new();
     let response = client
@@ -378,9 +401,8 @@ async fn get_group_usage_governance_off_zero_usage_caps_projected() {
         "providers": {},
         "pools": {"rate_card": BTreeMap::from([("m", busbar_kernel::config::RateEntryCfg {
             input_utok: 10.0, output_utok: 10.0, ..Default::default()
-        })]),
-            "frontier": {"members": [{"model": "m"}]}},
-        "groups": serde_json::to_value(&groups).expect("the usage group serializes"),
+        })])},
+        "groups": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": {"file": signing_key} },
         "identity-providers": {},
         "store": { "module": module, "settings": settings },
@@ -392,7 +414,7 @@ async fn get_group_usage_governance_off_zero_usage_caps_projected() {
         &directory,
         &[("m", "usage-fixture")],
     );
-    let (mut app, prepared) = crate::distribution::rig::native_admin::prepare(
+    let (app, prepared) = crate::distribution::rig::native_admin::prepare(
         crate::distribution::rig::native_admin::AdminServing::new(
             document,
             crate::root::test_plugins::trusted_config(&directory),
@@ -401,8 +423,14 @@ async fn get_group_usage_governance_off_zero_usage_caps_projected() {
         .providers(provider_defs),
     )
     .await;
-    app.governance = None;
     let served = prepared.serve(app).await;
+    served
+        .edit_app(|app| {
+            app.cost = Arc::new(usage_cost(&groups));
+            app.groups_registry = groups;
+            app.governance = None;
+        })
+        .await;
     let (addr, server, _book) = served.into_parts();
     let client = reqwest::Client::new();
     let response = client
