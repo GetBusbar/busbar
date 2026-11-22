@@ -358,7 +358,7 @@ fn a_key_must_hold_a_grant_of_a_kind_the_routes_record_names() {
 #[test]
 fn an_issued_grant_is_admitted_by_keys_for_its_own_audience_only() {
     let issued = |audience: &str| Issued {
-        subject: "user-1".to_owned(),
+        subject: Some("user-1".to_owned()),
         client: "client-1".to_owned(),
         scopes: vec!["read".to_owned()],
         audience: audience.to_owned(),
