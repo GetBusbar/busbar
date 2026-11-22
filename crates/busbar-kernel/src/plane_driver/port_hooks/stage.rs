@@ -494,15 +494,11 @@ pub(crate) async fn enforce<K: Calls + ?Sized, M: Members, S: UpSend>(
                 }
             }
         }
-        // The quantities are worked out once, here, and moved whole into the stage's shared holder
-        // (a rewrite's timed-out worker that still holds the empty one keeps it).
-        let mut quantities = Vec::with_capacity(invocation.classes.len());
-        super::quantities(
-            &invocation.classes,
-            &stage.projection.expects,
-            &mut quantities,
-        )?;
-        stage.quantities = Arc::new(super::Quantities(quantities));
+        // The quantities are worked out once, here, written into the stage's own holder (a
+        // rewrite's timed-out worker that still holds the empty one keeps it: the stage then
+        // takes an empty one of its own, which holds no allocation until it is written).
+        let held = Arc::make_mut(&mut stage.quantities);
+        super::quantities(&invocation.classes, &stage.projection.expects, &mut held.0)?;
         stage.taps(&stage.selected.taps.request, call::StageFacts::new(), None);
         let input = stage.input(None, None);
         let gate_results = futures::future::join_all(stage.selected.gates.iter().map(|gate| {

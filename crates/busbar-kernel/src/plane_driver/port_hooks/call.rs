@@ -478,18 +478,22 @@ pub(super) fn record(call: &Call, answer: Option<&HookAnswer>) -> HookApplied {
 
 /// The keys inside a fault window: the first fault of a window warns, the rest log at debug, and
 /// the key's next good answer closes it. A key is two configured names (a hook and `""`, or a
-/// policy and its pool), so the list stays as small as the config and no key is built per
-/// request; `any` keeps the good path to one relaxed load while no window is open.
+/// policy and its pool), so the windows stay as small as the config and no key is built per
+/// request; each is found by its names, never by a walk of the open ones. `any` keeps the good
+/// path to one relaxed load while no window is open.
 pub(super) struct Windows {
     any: std::sync::atomic::AtomicBool,
-    open: std::sync::Mutex<Vec<(Box<str>, Box<str>)>>,
+    /// The open windows: each name, with the scopes it is open in. Made at the first fault.
+    open: std::sync::Mutex<Option<OpenWindows>>,
 }
+
+type OpenWindows = foldhash::HashMap<Box<str>, foldhash::HashSet<Box<str>>>;
 
 impl Windows {
     pub(super) const fn new() -> Self {
         Self {
             any: std::sync::atomic::AtomicBool::new(false),
-            open: std::sync::Mutex::new(Vec::new()),
+            open: std::sync::Mutex::new(None),
         }
     }
 
@@ -500,13 +504,18 @@ impl Windows {
             .open
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if open
-            .iter()
-            .any(|(held, within)| **held == *name && **within == *scope)
-        {
-            return false;
+        let open = open.get_or_insert_with(OpenWindows::default);
+        match open.get_mut(name) {
+            Some(scopes) if scopes.contains(scope) => return false,
+            Some(scopes) => {
+                scopes.insert(scope.into());
+            }
+            None => {
+                let mut scopes = foldhash::HashSet::default();
+                scopes.insert(scope.into());
+                open.insert(name.into(), scopes);
+            }
         }
-        open.push((name.into(), scope.into()));
         self.any.store(true, std::sync::atomic::Ordering::Relaxed);
         true
     }
@@ -520,7 +529,15 @@ impl Windows {
             .open
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        open.retain(|(held, within)| !(**held == *name && **within == *scope));
+        let Some(open) = open.as_mut() else {
+            return;
+        };
+        if let Some(scopes) = open.get_mut(name) {
+            scopes.remove(scope);
+            if scopes.is_empty() {
+                open.remove(name);
+            }
+        }
         if open.is_empty() {
             self.any.store(false, std::sync::atomic::Ordering::Relaxed);
         }
