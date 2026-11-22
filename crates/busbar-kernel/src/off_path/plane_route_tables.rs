@@ -79,7 +79,10 @@ impl EngineTablesView for ConfigTables {
         self.lanes.len()
     }
     fn member_set_members(&self, member_set: &str) -> Vec<(usize, u32)> {
-        self.member_sets.get(member_set).cloned().unwrap_or_default()
+        self.member_sets
+            .get(member_set)
+            .cloned()
+            .unwrap_or_default()
     }
     fn queued_depth(&self, member_set: &str) -> u64 {
         crate::plane_driver::route_tables::queued_depth_of(member_set)

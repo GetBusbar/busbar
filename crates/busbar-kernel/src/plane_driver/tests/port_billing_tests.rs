@@ -873,7 +873,10 @@ mod routed {
         ]);
         let key = team_key(EVERY_POOL);
         let on_frontier = charge(&b, &key, 1, "frontier");
-        assert_eq!(admitted(&on_frontier).member_set(), format!("seat{SEP}frontier"));
+        assert_eq!(
+            admitted(&on_frontier).member_set(),
+            format!("seat{SEP}frontier")
+        );
         let on_value = charge(&b, &key, 2, "frontier");
         assert_eq!(on_value.downgraded.as_deref(), Some("value"));
         assert_eq!(admitted(&on_value).member_set(), format!("seat{SEP}value"));
@@ -1127,7 +1130,10 @@ mod routed {
         assert_eq!(usage(&b, &pool_bucket("frontier")), (0, 0));
 
         let granted = charge(&b, &team_key(EVERY_POOL), 2, "frontier");
-        assert_eq!(admitted(&granted).member_set(), format!("seat{SEP}frontier"));
+        assert_eq!(
+            admitted(&granted).member_set(),
+            format!("seat{SEP}frontier")
+        );
         assert_eq!(usage(&b, "k"), (1, FEE));
         assert_eq!(usage(&b, &pool_bucket("frontier")), (1, FEE));
     }

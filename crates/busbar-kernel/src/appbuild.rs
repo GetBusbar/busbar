@@ -67,7 +67,9 @@ pub fn stateful_plane_ephemeral_store_warn(
 fn on_exhausted_input_of(o: &config::OnExhausted) -> OnExhaustedInput {
     match o {
         config::OnExhausted::Status503 => OnExhaustedInput::Status503,
-        config::OnExhausted::FallbackPool(name) => OnExhaustedInput::FallbackMemberSet(name.clone()),
+        config::OnExhausted::FallbackPool(name) => {
+            OnExhaustedInput::FallbackMemberSet(name.clone())
+        }
         config::OnExhausted::LeastBad => OnExhaustedInput::LeastBad,
         config::OnExhausted::Queue { max_ms } => OnExhaustedInput::Queue { max_ms: *max_ms },
     }
