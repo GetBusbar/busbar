@@ -22,16 +22,19 @@ use crate::native_listener_fixture::{
 const MODEL: &str = "gpt";
 /// The 1.5.5 source's pool, as it writes it: a request names it.
 const POOL: &str = "main";
-/// The 1.5.5 source's `input_utok` (millionths of a cent per token).
+/// The 1.5.5 source's `input_utok` (micro-units, millionths of a dollar, per token).
 const INPUT_UTOK: u64 = 2000;
 /// The 1.5.5 source's `output_utok`.
 const OUTPUT_UTOK: u64 = 8000;
-/// The 1.5.5 source's `per_request_fee` (cents).
+/// The 1.5.5 source's `per_request_fee` (cents: 1.5.5 `config/migrate.rs` carried
+/// `governance.price_per_request_cents` into it).
 const PER_REQUEST_FEE: i64 = 2;
-/// A `*_utok` rate is millionths of a cent per token: 1.5.5's unit, which 1.6.0 keeps
-/// (busbar-kernel `cost_tests.rs` `omitted_cache_write_rate_prices_at_input`).
-const UTOK_PER_CENT: u64 = 1_000_000;
-/// The counts the upstream reports, chosen so the token charge is whole cents (3).
+/// A `*_utok` rate is micro-units per token, 10 000 to the cent: 1.5.5's unit ("10 utok/token:
+/// 100_000 input tokens = 100 cents", v1.5.5 `governance/tests/limits_tests.rs`
+/// `budget_cap_derives_from_ledger_and_rate_card`), which 1.6.0 keeps (busbar-kernel
+/// `cost_tests.rs` `omitted_cache_write_rate_prices_at_input`: 2.5 utok x 50M tokens = 12 500 cents).
+const UTOK_PER_CENT: u64 = 10_000;
+/// The counts the upstream reports, chosen so the token charge is whole cents (100 + 200).
 const PROMPT_TOKENS: u64 = 500;
 /// See [`PROMPT_TOKENS`].
 const COMPLETION_TOKENS: u64 = 250;
