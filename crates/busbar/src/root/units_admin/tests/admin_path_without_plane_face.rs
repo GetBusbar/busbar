@@ -35,7 +35,9 @@
 use super::*;
 use busbar_contract::json::JsonValueTrait as _;
 
-const THE_OPERATORS_CREDENTIAL: &str = "admin-token";
+/// The operator credential the deployment states (its `sha256` is the fixture operator's setting),
+/// so the wrap's door and the real surface behind it judge one and the same bearer.
+const THE_OPERATORS_CREDENTIAL: &str = busbar_kernel::test_hooks::operator::TOKEN;
 
 struct ADirectoryThatMintedIt;
 
@@ -46,10 +48,6 @@ impl busbar_kernel_identity::RevocationView for ADirectoryThatMintedIt {
 }
 
 fn a_door_that_identifies_the_operator() -> crate::root::units_admin::AdminDoorFn {
-    // The door names the operator by the bound principal id, so the operator binds first: read
-    // before the binding, the id is not the one the door later compares against and it grants
-    // nothing.
-    crate::root::test_plugins::bind_operator();
     crate::root::units_admin::door_identifying(
         THE_OPERATORS_CREDENTIAL,
         busbar_kernel::config::operator_principal_id(),
