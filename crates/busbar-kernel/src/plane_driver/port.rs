@@ -86,6 +86,9 @@ struct ServeEffects<'a> {
     deadline: Option<std::time::Instant>,
     /// The request's `busbar::request` summary, while that summary is enabled.
     summary: Option<Arc<super::timing::UnitSummary>>,
+    /// The governed key a line session was admitted as ([`LineCaller::admitted`]); a DATA request carries its own in
+    /// `data`.
+    line_key: Option<&'a Arc<busbar_contract::records::VirtualKey>>,
 }
 
 impl ServeEffects<'_> {
@@ -931,12 +934,16 @@ fn lent_headers(http: &HttpIn) -> LentPairs<'_> {
     headers
 }
 
-/// The carrier's own binding, as its lines see it: the principal its session was bound as, and whether that was a
-/// verified credential (an unbound session is anonymous).
+/// The carrier's own binding, as its lines see it: the principal its session was bound as, whether that was a
+/// verified credential (an unbound session is anonymous), and the governed key its session admission admitted it
+/// as (a registry key, or the key a role binding grants the verified identity; `None` when ungoverned).
 #[derive(Clone, Debug)]
 pub struct LineCaller {
     pub principal: Arc<str>,
     pub authenticated: bool,
+    /// What ENTITLE judges every line of the session by: a role-bound principal holds no registry key to be
+    /// found by its subject, exactly as for a DATA request ([`crate::auth::native_data::NativeDataPending::admitted_key`]).
+    pub admitted: Option<Arc<busbar_contract::records::VirtualKey>>,
 }
 
 /// A line's admission (IF §12.11): the carrier's principal is the one credential a line has, so a PRINCIPAL route
@@ -1053,6 +1060,7 @@ impl Seated<'_> {
             deadline: None,
             // A line or a recovery poll is no caller's request: no request summary.
             summary: None,
+            line_key: None,
         }
     }
 
@@ -1131,15 +1139,13 @@ impl PortSeat {
         }
         let admission =
             admit_line(route.route, route.effective, from, &*self.driver.refusals).await;
-        // Caller-scoped records, WORK and audit rows take a verified principal only.
-        let principal = from.authenticated.then(|| Arc::clone(&from.principal));
         let seated = self.seated();
         // The complete input owner, custody included, is held for the whole session.
         line_session(
             &seated,
             &route,
             admission,
-            principal.as_deref(),
+            from,
             carrier.get(),
             request_id,
             &line.bytes,
@@ -1194,7 +1200,7 @@ async fn line_session<Answered, Written>(
     seated: &Seated<'_>,
     route: &Mounted,
     admission: Result<Admitted, ClientRefusal>,
-    principal: Option<&str>,
+    from: &LineCaller,
     carrier: u64,
     request_id: u64,
     line: &[u8],
@@ -1204,7 +1210,11 @@ where
     Answered: FnOnce(Vec<u8>) -> Written,
     Written: std::future::Future<Output = ()>,
 {
+    // Caller-scoped records, WORK and audit rows take a verified principal only.
+    let principal = from.authenticated.then_some(&*from.principal);
     let mut effects = seated.effects();
+    // ENTITLE judges every line by the key the session admission admitted its principal as.
+    effects.line_key = from.admitted.as_ref();
     let build = one_lifetime(|auth, identity, ticket_record| PlaneIn {
         route: route.route,
         flags: 0,
@@ -1811,6 +1821,7 @@ async fn serve_session(
         invocation,
         deadline,
         summary,
+        line_key: None,
     };
     let headers = lent_headers(&http);
     // `records.user`: a node that keeps the end user asks the plane for its projection (PJ_END_USER).
@@ -1941,13 +1952,14 @@ async fn drive_session(
     .with_admission(effects.admission.as_deref())
     // A LOOKUP never waits past the request's own deadline, whatever admitted it.
     .with_deadline(effects.request_deadline())
-    // ENTITLE judges a DATA request's principal by the key its admission admitted it as (a role-bound
-    // principal holds no registry key to be found by its subject).
+    // ENTITLE judges a DATA request's principal, or a line session's, by the key its admission admitted it as
+    // (a role-bound principal holds no registry key to be found by its subject).
     .with_admitted_key(
         effects
             .data
             .as_deref()
-            .map(crate::auth::native_data::NativeDataPending::admitted_key),
+            .map(crate::auth::native_data::NativeDataPending::admitted_key)
+            .or(effects.line_key),
     );
     let session = carrier.map(|carrier| {
         carrier
