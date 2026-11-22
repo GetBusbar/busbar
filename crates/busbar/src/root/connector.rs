@@ -35,6 +35,66 @@ impl busbar_core_oauth2::Connections for AuthServerConns {
     }
 }
 
+/// THE EGRESS WALK'S CONNECTION CALLS over `table` (the kernel's
+/// [`busbar_kernel::plane_driver::EgressConns`]): each closure is `table`'s call of that name. In
+/// production `table` is the one connector (`ConnTable::installed`).
+/// Built once per composed walk, never on the request path.
+pub(crate) fn egress_conns<C>(table: &Arc<C>) -> Arc<busbar_kernel::plane_driver::EgressConns>
+where
+    C: busbar_contract::conn::PollConns + ?Sized + 'static,
+{
+    use busbar_contract::conn::{ConnId, InstanceId, LocatedTarget, NeedId, OpenDesc, OwnedHead};
+    use std::task::Context;
+
+    let (locate, open, write, read) = (
+        Arc::clone(table),
+        Arc::clone(table),
+        Arc::clone(table),
+        Arc::clone(table),
+    );
+    let (cause, text, code, close) = (
+        Arc::clone(table),
+        Arc::clone(table),
+        Arc::clone(table),
+        Arc::clone(table),
+    );
+    Arc::new(busbar_kernel::plane_driver::EgressConns {
+        locate_head: Box::new(
+            move |owner: InstanceId, need: NeedId, target: &str, timeout_ms: u64| {
+                locate.locate_head(owner, need, target, timeout_ms)
+            },
+        ),
+        open_owned: Box::new(
+            move |caller: InstanceId,
+                  need: NeedId,
+                  desc: &OpenDesc<'_>,
+                  head: OwnedHead,
+                  require_secure: bool,
+                  located: Option<&Arc<LocatedTarget>>| {
+                open.open_owned(caller, need, desc, head, require_secure, located)
+            },
+        ),
+        write: Box::new(
+            move |caller: InstanceId, conn: ConnId, bytes: &[u8], end: bool, text: bool| {
+                write.write(caller, conn, bytes, end, text)
+            },
+        ),
+        poll_read: Box::new(
+            move |caller: InstanceId, conn: ConnId, cx: &mut Context<'_>, buf: &mut [u8]| {
+                read.poll_read(caller, conn, cx, buf)
+            },
+        ),
+        failure_cause: Box::new(move |caller: InstanceId, conn: ConnId| {
+            cause.failure_cause(caller, conn)
+        }),
+        message_text: Box::new(move |caller: InstanceId, conn: ConnId| {
+            text.message_text(caller, conn)
+        }),
+        close_code: Box::new(move |caller: InstanceId, conn: ConnId| code.close_code(caller, conn)),
+        close: Box::new(move |caller: InstanceId, conn: ConnId| close.close(caller, conn)),
+    })
+}
+
 pub fn install(connector: Arc<Connector>) -> Result<&'static Arc<Connector>, Arc<Connector>> {
     let mut given = Some(connector);
     let one = ONE.get_or_init(|| given.take().expect("the connector is given once"));
