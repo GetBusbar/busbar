@@ -220,6 +220,7 @@ impl GovState {
             fee_debt: super::fee_debt::FeeDebtProducer::default(),
             storeless: false,
             deleting_budget_buckets: std::sync::Mutex::new(std::collections::BTreeSet::new()),
+            fee_released: tokio::sync::Notify::new(),
             pending_metering: PendingMetering::new(),
             unit_checkpoints,
             admissions,
@@ -1848,6 +1849,28 @@ impl GovState {
         }
         let obligations = cell.fee_obligations.saturating_sub(1);
         cell.mutate(|cell| cell.fee_obligations = obligations);
+        drop(map);
+        self.fee_released.notify_waiters();
+    }
+
+    /// Wait until no native fee observer holds an obligation on `bucket`'s cell. A deletion
+    /// revokes the key first, so every live request on it is cut and retires its observer;
+    /// each release wakes this wait.
+    pub(crate) async fn await_fee_obligations_released(&self, bucket: &str) {
+        loop {
+            let released = self.fee_released.notified();
+            tokio::pin!(released);
+            released.as_mut().enable();
+            let held = self
+                .budget
+                .write(bucket)
+                .get(bucket)
+                .is_some_and(|cell| cell.fee_obligations != 0);
+            if !held {
+                return;
+            }
+            released.await;
+        }
     }
 
     /// This GovState with its trusted native fee-debt observer owner (the Node book), held
