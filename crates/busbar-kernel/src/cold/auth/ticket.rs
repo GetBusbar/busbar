@@ -23,6 +23,17 @@ impl Unredeemed {
         self.by_key.retain(|_, held| !held.is_empty());
     }
 
+    /// The soonest expiry of any held ticket (`now_s` when none is held): when a full node refuses a
+    /// mint, the caller retries once that ticket has gone.
+    #[cold]
+    pub(crate) fn earliest_expiry(&self, now_s: u64) -> u64 {
+        self.by_key
+            .values()
+            .filter_map(|held| held.keys().next().copied())
+            .min()
+            .unwrap_or(now_s)
+    }
+
     /// The first unredeemed ticket of issuer `key`, expiring at `expires_at`: the issuer is keyed
     /// once, here, and held by name until its last ticket is redeemed or expires.
     #[cold]
