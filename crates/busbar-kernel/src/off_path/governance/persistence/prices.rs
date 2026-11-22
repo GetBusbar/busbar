@@ -363,7 +363,7 @@ impl Snapshot {
                         .get(&entry.key)
                         .map_or(entry.effective_from, |a| a.effective_from),
                     effective_until: entry.effective_until,
-                    card: rate_card(&entry.card),
+                    rate_card: rate_card(&entry.card),
                     appended_at: entry.appended_at,
                     author,
                 },

@@ -21,7 +21,7 @@
 //! ```
 //!
 //! Layer zero is [`Posting`]: quantities per meter class, the lane, the fee count, the tier and the
-//! instant. Layer one is [`History`]: entries of `(effective_from, card)`, appended and never
+//! instant. Layer one is [`History`]: entries of `(effective_from, rate_card)`, appended and never
 //! rewritten. Layer two is [`price`]. Nothing priced is stored: a posting carries no figure, so
 //! every price is the lookup's answer at the moment it is asked.
 //!
@@ -33,8 +33,8 @@
 //!    and multiplies its digits by a thousand in integers, never multiplying the double itself. An
 //!    open class's rate ([`UnitRate`]) is parsed from the configured text, exactly, and never
 //!    crosses a double. Either way a rate that is not a whole number of nano-units is REFUSED,
-//!    never rounded (OWNER rule 21): card build rounds nothing. After that point no decimal number
-//!    touches money again — the card is built from the integers.
+//!    never rounded (OWNER rule 21): rate card build rounds nothing. After that point no decimal number
+//!    touches money again — the rate card is built from the integers.
 //! 2. **Storage.** A posting stores QUANTITIES and the instant they happened, and nothing priced.
 //!    See [`Posting`].
 //! 3. **Projections.** Minor units and micro-units are read-only views of the summed nano-units,
@@ -42,8 +42,8 @@
 //!    cannot hold refuses, never pins. See [`Money::of_nanos`], [`Money::micros_i64`] and
 //!    [`Money::minor_i64`]. The divisor is [`NANOS_PER_CENT`] — THE ONE SCALE, and the only one there
 //!    is.
-//! 4. **Append-only.** A card is never replaced. A price change APPENDS a [`PriceEntry`], and a
-//!    posting prices at whatever [`HistoryView::card_at`] resolves for its own instant, so an edit
+//! 4. **Append-only.** A rate card is never replaced. A price change APPENDS a [`PriceEntry`], and a
+//!    posting prices at whatever [`HistoryView::rate_card_at`] resolves for its own instant, so an edit
 //!    prices what happens after it rather than what happened before it. See [`History::append`].
 //! 5. **Tier.** One multiplier per chain, in basis points, applied once over the summed pre-tier
 //!    amount — a single divide, never a sum of per-line floors, rounded HALF-TO-EVEN because it is
@@ -62,12 +62,12 @@
 //!
 //! That absence is a money property, not a tidiness one. A scale that could be NAMED could be named
 //! differently by two readers of the same figures, or moved by a request body — and moving it moves
-//! every figure on the card by a power of ten with no conversion and nothing said.
+//! every figure on the rate card by a power of ten with no conversion and nothing said.
 //!
 //! # The two readers
 //!
 //! [`price`] is the settlement lookup. [`MeteredRow`] projects usage endpoint rows into the
-//! canonical pricing inputs, either at one card or through dated history. [`Tally`] accumulates
+//! canonical pricing inputs, either at one rate card or through dated history. [`Tally`] accumulates
 //! borrowed bucket rows. Their figures project through [`Money`]'s checked narrowings.
 
 mod history;
@@ -86,12 +86,12 @@ pub use history::{
     PriceEntryDraft, RawRateEra, ENTRY_ID_LEN, ENTRY_KEY_LEN,
 };
 pub use posting::{
-    checked_apply_tier, price, price_at_card, price_fail_closed, Posting, Priced, PricedLine,
+    checked_apply_tier, price, price_at_rate_card, price_fail_closed, Posting, Priced, PricedLine,
     Quantity, Unpriceable, FEE_CLASS, STANDARD_TIER_BP,
 };
 pub use project::MeteredRow;
 pub use rate::{
-    compose_plane_cards, fee_lane_of, flat_card_present, measurement_lane, nano_rate,
+    compose_plane_rate_cards, fee_lane_of, flat_rate_card_present, measurement_lane, nano_rate,
     plane_fee_lane, representable_nano_rate, split_measurement_lane, split_plane_lane, CellPrices,
     ClassPrice, FeeRefused, FeeTarget, LaneClass, LanePricing, LaneRates, PlaneFees, RateCard,
     MEASUREMENT_LANE_PREFIX, PER_REQUEST, PER_SESSION,

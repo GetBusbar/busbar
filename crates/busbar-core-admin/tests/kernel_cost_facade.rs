@@ -51,7 +51,9 @@ fn the_dated_read_through_the_facade_prices_the_opening_card_as_the_current_read
     };
     let history = Arc::new(cost::History::opening(model.card().clone(), 0));
     let view: cost::HistoryView<'_> = history.current();
-    let (_, card) = view.card_at(0).expect("the opening card is in force at 0");
+    let (_, card) = view
+        .rate_card_at(0)
+        .expect("the opening card is in force at 0");
     let head: Option<cost::HistorySeq> = history.head();
     assert!(head.is_some(), "an opened history has a head");
 

@@ -1208,7 +1208,7 @@ fn a_provider_model_is_billed_under_its_model_name_and_a_model_the_card_does_not
         },
     )]
     .into();
-    let card = busbar_kernel_ledger::cost::compose_plane_cards(
+    let card = busbar_kernel_ledger::cost::compose_plane_rate_cards(
         None,
         &std::collections::BTreeMap::from([("models".to_string(), plane_card)]),
     );

@@ -3070,7 +3070,7 @@ fn the_llm_planes_card_resolves_to_itself_under_its_plane() {
         let root = resolve(&deploy, &HashMap::new()).expect("resolves");
         assert_eq!(
             root.rate_card,
-            busbar_kernel_ledger::cost::compose_plane_cards(None, &deploy.plane_rate_cards),
+            busbar_kernel_ledger::cost::compose_plane_rate_cards(None, &deploy.plane_rate_cards),
             "{text}"
         );
     }

@@ -186,7 +186,7 @@ impl Case {
                 "ledger  MeteredRow::spend_micros_at_card",
                 None,
                 metered_row(self.lane, units.clone(), self.fee_count)
-                    .spend_micros_at_card(&card)
+                    .spend_micros_at_rate_card(&card)
                     .map(i128::from),
             ),
             (
@@ -252,9 +252,12 @@ impl Case {
 
             match (got, &a.one_micros) {
                 (
-                    Err(MoneyError::LaneUnpriced { card_seq, lane }),
                     Err(MoneyError::LaneUnpriced {
-                        card_seq: one_seq,
+                        rate_card_seq,
+                        lane,
+                    }),
+                    Err(MoneyError::LaneUnpriced {
+                        rate_card_seq: one_seq,
                         lane: one_lane,
                     }),
                 ) => {
@@ -263,17 +266,20 @@ impl Case {
                         Some(OPENING_ENTRY),
                         "the ledger names its opening entry"
                     );
-                    assert_eq!(card_seq, expected_entry, "{label}: exact card provenance");
+                    assert_eq!(
+                        rate_card_seq, expected_entry,
+                        "{label}: exact card provenance"
+                    );
                     assert_eq!(lane, one_lane, "{label}: the same unpriced lane");
                 }
                 (
                     Err(MoneyError::ClassUnpriced {
-                        card_seq,
+                        rate_card_seq,
                         lane,
                         class,
                     }),
                     Err(MoneyError::ClassUnpriced {
-                        card_seq: one_seq,
+                        rate_card_seq: one_seq,
                         lane: one_lane,
                         class: one_class,
                     }),
@@ -283,7 +289,10 @@ impl Case {
                         Some(OPENING_ENTRY),
                         "the ledger names its opening entry"
                     );
-                    assert_eq!(card_seq, expected_entry, "{label}: exact card provenance");
+                    assert_eq!(
+                        rate_card_seq, expected_entry,
+                        "{label}: exact card provenance"
+                    );
                     assert_eq!(lane, one_lane, "{label}: the same lane");
                     assert_eq!(class, one_class, "{label}: the same unpriced class");
                 }
@@ -359,7 +368,7 @@ fn d5_an_unpriced_class_on_a_priced_lane_refuses_everywhere() {
     let counts: [(&str, u64); 3] = [(INPUT, 1_000), (OUTPUT, 250), (CACHE_READ, 10_000_000)];
     let history = History::opening(card.clone(), 0);
     let one = ledger_cost::price_ledger(&[one_entry(LANE, &counts, 0, 0)], &history);
-    let derived = metered_row(LANE, enforcement_units(&counts), 0).spend_micros_at_card(&card);
+    let derived = metered_row(LANE, enforcement_units(&counts), 0).spend_micros_at_rate_card(&card);
     let posting = ledger_cost::Posting::from_usage(
         LANE,
         &usage_report(&counts),
@@ -378,7 +387,7 @@ fn d5_an_unpriced_class_on_a_priced_lane_refuses_everywhere() {
         settled.as_ref().err(),
     );
     let refusal = MoneyError::ClassUnpriced {
-        card_seq: history.head_key(),
+        rate_card_seq: history.head_key(),
         lane: LANE.to_string(),
         class: CACHE_READ.to_string(),
     };
@@ -390,7 +399,7 @@ fn d5_an_unpriced_class_on_a_priced_lane_refuses_everywhere() {
     assert_eq!(
         derived,
         Err(MoneyError::ClassUnpriced {
-            card_seq: None,
+            rate_card_seq: None,
             lane: LANE.to_string(),
             class: CACHE_READ.to_string(),
         }),
@@ -490,7 +499,7 @@ fn d1_a_rate_card_edit_is_one_function_over_two_different_inputs() {
     history.append(PriceEntryDraft {
         effective_from: 1_000_000,
         effective_until: None,
-        card: ledger_card(Some(&[(LANE, [1.0, 4.0, 0.0, 0.0])]), 1),
+        rate_card: ledger_card(Some(&[(LANE, [1.0, 4.0, 0.0, 0.0])]), 1),
         appended_at: 1_000_000,
         author: Author::Config { policy_epoch: 1 },
     });
@@ -560,7 +569,7 @@ async fn d8_the_gauge_figure_is_the_one_functions_integer_up_to_the_egress_bound
         .await
         .expect("the actual metrics reader prices the fee-only bucket")
         .spend_cents;
-    let mut tally = ledger_cost::Tally::at_card(kernel.card());
+    let mut tally = ledger_cost::Tally::at_rate_card(kernel.card());
     tally
         .fee(
             0,
@@ -618,7 +627,7 @@ fn d9_a_sub_day_back_dated_correction_is_a_no_op_for_the_admin_read() {
     history.append(PriceEntryDraft {
         effective_from: bucket_start_ms + 3 * 3_600_000,
         effective_until: Some(bucket_start_ms + 6 * 3_600_000),
-        card: ledger_card(Some(&[(LANE, [30.0, 160.0, 0.0, 0.0])]), 0),
+        rate_card: ledger_card(Some(&[(LANE, [30.0, 160.0, 0.0, 0.0])]), 0),
         appended_at: bucket_start_ms + 48 * 3_600_000,
         author: Author::Amend {
             reason_hash: [0u8; 32],
@@ -629,7 +638,7 @@ fn d9_a_sub_day_back_dated_correction_is_a_no_op_for_the_admin_read() {
     let arrived_ms = bucket_start_ms + 4 * 3_600_000;
 
     let admin_instant = admin::row_priced_at_ms(bucket_start_secs, 0);
-    let (_seq, admin_card) = view.card_at(admin_instant).expect("covered");
+    let (_seq, admin_card) = view.rate_card_at(admin_instant).expect("covered");
     let alias_seam = kernel_cost_model(None, 0);
     let admin_figure =
         admin_row_at_card(admin_card, &alias_seam, LANE, &counts, 0).expect("prices");
@@ -659,7 +668,7 @@ async fn d2_an_open_meter_class_is_handed_to_the_one_function_by_the_enforcement
     )
     .expect("the card prices both classes");
     let ledger_micros =
-        metered_row(LANE, enforcement_units(&counts), 0).spend_micros_at_card(&card);
+        metered_row(LANE, enforcement_units(&counts), 0).spend_micros_at_rate_card(&card);
     let units = enforcement_units(&counts);
     let config_card: BTreeMap<String, busbar_kernel::config::RateEntryCfg> =
         busbar_contract::yaml::from_str(&format!(
@@ -696,7 +705,7 @@ async fn d2_an_open_meter_class_is_handed_to_the_one_function_by_the_enforcement
     );
 
     let silent = kernel_cost_model(Some(&[(LANE, [0.0, 2.0, 0.0, 0.0])]), 0);
-    let refusal = metered_row(LANE, units.clone(), 0).spend_micros_at_card(silent.card());
+    let refusal = metered_row(LANE, units.clone(), 0).spend_micros_at_rate_card(silent.card());
     assert!(
         matches!(refusal, Err(MoneyError::ClassUnpriced { ref class, .. }) if class == "hops"),
         "an unpriced open class refuses, never a silent 0: {refusal:?}"
