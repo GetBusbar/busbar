@@ -20,7 +20,7 @@ mod write_progress_tests;
 mod funding_tests;
 
 use crate::io_compat::IoCompat;
-use busbar_contract::transport::wire::{ConnectionSecurity, SecuredIo, SecuredIoFut};
+use busbar_contract::transport::wire::{ConnectionIo, ConnectionSecurity, SecuredIo, SecuredIoFut};
 use busbar_kernel::config::secret::SecretResolver;
 use busbar_kernel::config::sections::TlsCfg;
 use busbar_kernel::config::SecretRef;
@@ -115,6 +115,130 @@ impl<S: futures::io::AsyncWrite + Unpin> futures::io::AsyncWrite for Preface<S> 
     }
 }
 
+/// The stream a connection's security hands to its session, over the raw carrier `C`: the carrier
+/// itself when served in plaintext, or a TLS session over it. A closed set, so every read and write
+/// dispatches by `match`, never through a vtable.
+pub struct Secured<C>(Layer<C>);
+
+/// A TLS session as its connection reads and writes it.
+type Tracked<C> = IoCompat<write_progress::TrackedTls<IoCompat<C>>>;
+
+enum Layer<C> {
+    Plain(C),
+    Tls(Box<Tracked<C>>),
+    /// ALPN h2: the preface [`expect_h2_preface`] read is handed back first.
+    H2(Box<Preface<Tracked<C>>>),
+}
+
+/// The connection-security wrap a listener applies to each accepted carrier `C`.
+pub type Security<C> = dyn ConnectionSecurity<C, Secured<C>>;
+
+impl<C> Secured<C> {
+    /// A connection served in plaintext: its carrier, with no security layer.
+    pub fn plain(io: ConnectionIo<C>) -> SecuredIo<Self> {
+        SecuredIo::anonymous(ConnectionIo {
+            io: Self(Layer::Plain(io.io)),
+            progress: io.progress,
+            storage: io.storage,
+        })
+    }
+
+    /// A TLS session over the carrier, as either side completed it.
+    fn tls(io: Tracked<C>) -> Self {
+        Self(Layer::Tls(Box::new(io)))
+    }
+}
+
+impl<C> futures::io::AsyncRead for Secured<C>
+where
+    C: futures::io::AsyncRead + futures::io::AsyncWrite + Unpin,
+{
+    fn poll_read(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut [u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        match &mut self.get_mut().0 {
+            Layer::Plain(io) => futures::io::AsyncRead::poll_read(std::pin::Pin::new(io), cx, buf),
+            Layer::Tls(io) => {
+                futures::io::AsyncRead::poll_read(std::pin::Pin::new(&mut **io), cx, buf)
+            }
+            Layer::H2(io) => {
+                futures::io::AsyncRead::poll_read(std::pin::Pin::new(&mut **io), cx, buf)
+            }
+        }
+    }
+}
+
+impl<C> futures::io::AsyncWrite for Secured<C>
+where
+    C: futures::io::AsyncRead + futures::io::AsyncWrite + Unpin,
+{
+    fn poll_write(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        match &mut self.get_mut().0 {
+            Layer::Plain(io) => {
+                futures::io::AsyncWrite::poll_write(std::pin::Pin::new(io), cx, buf)
+            }
+            Layer::Tls(io) => {
+                futures::io::AsyncWrite::poll_write(std::pin::Pin::new(&mut **io), cx, buf)
+            }
+            Layer::H2(io) => {
+                futures::io::AsyncWrite::poll_write(std::pin::Pin::new(&mut **io), cx, buf)
+            }
+        }
+    }
+    /// Passed on whole: the trait's default writes only the first slice.
+    fn poll_write_vectored(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        bufs: &[std::io::IoSlice<'_>],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        match &mut self.get_mut().0 {
+            Layer::Plain(io) => {
+                futures::io::AsyncWrite::poll_write_vectored(std::pin::Pin::new(io), cx, bufs)
+            }
+            Layer::Tls(io) => futures::io::AsyncWrite::poll_write_vectored(
+                std::pin::Pin::new(&mut **io),
+                cx,
+                bufs,
+            ),
+            Layer::H2(io) => futures::io::AsyncWrite::poll_write_vectored(
+                std::pin::Pin::new(&mut **io),
+                cx,
+                bufs,
+            ),
+        }
+    }
+    fn poll_flush(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        match &mut self.get_mut().0 {
+            Layer::Plain(io) => futures::io::AsyncWrite::poll_flush(std::pin::Pin::new(io), cx),
+            Layer::Tls(io) => {
+                futures::io::AsyncWrite::poll_flush(std::pin::Pin::new(&mut **io), cx)
+            }
+            Layer::H2(io) => futures::io::AsyncWrite::poll_flush(std::pin::Pin::new(&mut **io), cx),
+        }
+    }
+    fn poll_close(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        match &mut self.get_mut().0 {
+            Layer::Plain(io) => futures::io::AsyncWrite::poll_close(std::pin::Pin::new(io), cx),
+            Layer::Tls(io) => {
+                futures::io::AsyncWrite::poll_close(std::pin::Pin::new(&mut **io), cx)
+            }
+            Layer::H2(io) => futures::io::AsyncWrite::poll_close(std::pin::Pin::new(&mut **io), cx),
+        }
+    }
+}
+
 /// Construct the rustls [`ServerConfig`] from the operator's [`TlsCfg`], through the crypto
 /// backend (`busbar_contract::crypto::tls`), which approves it; returned frozen.
 pub fn build_server_config(
@@ -137,8 +261,11 @@ impl Tls {
     }
 }
 
-impl ConnectionSecurity for Tls {
-    fn wrap<'a>(&'a self, io: busbar_contract::transport::ConnectionIo) -> SecuredIoFut<'a> {
+impl<C> ConnectionSecurity<C, Secured<C>> for Tls
+where
+    C: futures::io::AsyncRead + futures::io::AsyncWrite + Send + Unpin + 'static,
+{
+    fn wrap<'a>(&'a self, io: ConnectionIo<C>) -> SecuredIoFut<'a, Secured<C>> {
         Box::pin(async move {
             let plan = busbar_contract::crypto::tls::write_progress::server_plan(&self.config)
                 .map_err(std::io::Error::other)?;
@@ -173,7 +300,7 @@ impl ConnectionSecurity for Tls {
             let mut io = IoCompat::new(tls_stream);
             if !known_h2 {
                 return Ok(SecuredIo {
-                    io: Box::new(io),
+                    io: Secured::tls(io),
                     peer_certificate,
                     progress,
                     storage,
@@ -182,7 +309,7 @@ impl ConnectionSecurity for Tls {
             }
             expect_h2_preface(&mut io).await?;
             Ok(SecuredIo {
-                io: Box::new(Preface { io, replayed: 0 }),
+                io: Secured(Layer::H2(Box::new(Preface { io, replayed: 0 }))),
                 peer_certificate,
                 progress,
                 storage,
@@ -247,25 +374,34 @@ impl std::error::Error for FailClosed {}
 /// Reconcile one binding's operator config against its transport's capability and build the opaque
 /// connection-security wrap. A binding with no `tls:` config is refused ([`FailClosed::NoTls`]):
 /// the seam only ever builds a TLS wrap.
-pub fn prepare(
+pub fn prepare<C>(
     label: &str,
     tls_cfg: Option<&TlsCfg>,
     resolver: &SecretResolver,
     transport_capable: bool,
-) -> Result<Arc<dyn ConnectionSecurity>, FailClosed> {
-    crate::off_path::tls::prepare(label, tls_cfg, resolver, transport_capable)
+) -> Result<Arc<Security<C>>, FailClosed>
+where
+    C: futures::io::AsyncRead + futures::io::AsyncWrite + Send + Unpin + 'static,
+{
+    let tls = crate::off_path::tls::prepare(label, tls_cfg, resolver, transport_capable)?;
+    Ok(Arc::new(tls))
 }
 
 /// Prepare a listener using the selected transport supplier's server ALPN offer.
 /// The supplied order and an empty offer are preserved exactly.
-pub fn prepare_for_alpn(
+pub fn prepare_for_alpn<C>(
     label: &str,
     tls_cfg: Option<&TlsCfg>,
     resolver: &SecretResolver,
     transport_capable: bool,
     alpn: &[&[u8]],
-) -> Result<Arc<dyn ConnectionSecurity>, FailClosed> {
-    crate::off_path::tls::prepare_for_alpn(label, tls_cfg, resolver, transport_capable, alpn)
+) -> Result<Arc<Security<C>>, FailClosed>
+where
+    C: futures::io::AsyncRead + futures::io::AsyncWrite + Send + Unpin + 'static,
+{
+    let tls =
+        crate::off_path::tls::prepare_for_alpn(label, tls_cfg, resolver, transport_capable, alpn)?;
+    Ok(Arc::new(tls))
 }
 
 #[cfg(test)]
