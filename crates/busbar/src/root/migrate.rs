@@ -115,6 +115,12 @@ pub(crate) fn run_in(
     for line in plan.warnings() {
         tracing::warn!(target: "busbar::migrate", "{line}");
     }
+    // The strict read the boot makes before any secret instance is open takes the operator
+    // credential only as `settings: {sha256}`: it reads the planned document in that shape, and
+    // step 5 resolves the reference and writes the real digest from the unchanged plan.
+    if let Some(judged) = plan.planned_judged().map_err(text_of)? {
+        let _ = BOOT_JUDGED.set(judged);
+    }
     tracing::info!(
         target: "busbar::migrate",
         "{} predates 1.6.0: upgraded in memory, and this boot runs the upgraded document; it is \
@@ -318,6 +324,11 @@ pub(crate) fn catalog_override(argv: &super::cli::Argv) -> Option<std::path::Pat
 /// Step 2's binding (§3 step 2): the text the boot reads in place of the file at `path` while a
 /// plan is held. `None` on a stamped boot and for every file the plan does not hold.
 pub(crate) fn held(path: &Path) -> Option<SecureString> {
+    if let Some(judged) = BOOT_JUDGED.get() {
+        if CONFIG_PATH.get().is_some_and(|config| config == path) {
+            return Some(SecureString::from(judged.as_str()));
+        }
+    }
     if let Some(digested) = VALIDATE_DIGESTED.get() {
         if CONFIG_PATH.get().is_some_and(|config| config == path) {
             return Some(SecureString::from(digested.as_str()));
@@ -325,6 +336,10 @@ pub(crate) fn held(path: &Path) -> Option<SecureString> {
     }
     held_in(PENDING.get(), path)
 }
+
+/// The converting boot's held config.yaml with the admin token reference in the digest shape
+/// ([`busbar_migrate::Plan::planned_judged`]); the plan keeps the reference for step 5.
+static BOOT_JUDGED: OnceLock<String> = OnceLock::new();
 
 /// `--validate` only: the held config.yaml with step 5's operator token digest applied
 /// ([`digest_for_validate`]). Boot never sets it: its step 5 writes the digest.
