@@ -36,7 +36,9 @@ fn the_bare_store_build_fails_the_case() {
 
 fn the_case() {
     let instance = fx::instance();
-    assert_eq!(fx::done(&instance, b"stash-panic"), Status::FAULT);
+    // Lent, as the engine host lends a request: the stash then points into host memory that outlives the
+    // chain, so a stale read let through in the bare build is a wrong answer, not a read of a freed buffer.
+    assert_eq!(fx::done_lent(&instance, b"stash-panic"), Status::FAULT);
     assert_eq!(fx::describe(Describe::ReadPanicked), Status::FAULT);
     assert_eq!(fx::describe(Describe::PollNeed), Status::FAULT);
     assert_eq!(fx::done(&instance, b"read-panicked"), Status::FAULT);
