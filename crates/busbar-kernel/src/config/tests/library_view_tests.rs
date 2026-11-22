@@ -56,7 +56,7 @@ fn fixture() -> (LibraryView, HashMap<String, ProviderDef>) {
         accepted.clone(),
     );
     // Another section's instance of the same name is not this entry's acceptance.
-    acceptances.insert(("llm".into(), "keyless".into()), accepted);
+    acceptances.insert(("models".into(), "keyless".into()), accepted);
 
     let view = LibraryView::of_deployed(&providers, |name| name == "vault-auth", &acceptances);
     let mut catalog = HashMap::new();
@@ -136,4 +136,67 @@ fn library_view_never_prints_a_reference() {
     ] {
         assert!(!printed.contains(hidden), "`{hidden}` printed: {printed}");
     }
+}
+
+/// One build's join: `llm` declares the fixture's `proto-a`, `mcp` declares `proto-b`, and its
+/// registrations name `inline` twice and `vault-bound` once, plus one name the library does not hold.
+fn join_of(references: &[(&str, &str)]) -> LibraryJoin {
+    LibraryJoin {
+        planes: vec![
+            ("llm".to_owned(), vec!["proto-a".to_owned()]),
+            ("mcp".to_owned(), vec!["proto-b".to_owned()]),
+            ("quiet".to_owned(), Vec::new()),
+        ],
+        references: references
+            .iter()
+            .map(|(path, name)| ((*path).to_owned(), (*name).to_owned()))
+            .collect(),
+    }
+}
+
+#[test]
+fn library_view_joins_each_entry_to_the_plane_declaring_its_protocol() {
+    let (mut view, catalog) = fixture();
+    view.add_shipped(&catalog);
+    view.join(&join_of(&[]));
+    for name in ["inline", "keyless", "vault-bound"] {
+        assert_eq!(view.entries[name].plane.as_deref(), Some("llm"), "{name}");
+    }
+    assert_eq!(view.entries["shipped"].plane.as_deref(), Some("mcp"));
+    let mut unowned = fixture().0;
+    unowned.join(&LibraryJoin::default());
+    assert!(unowned.entries.values().all(|entry| entry.plane.is_none()));
+}
+
+#[test]
+fn library_view_after_an_apply_carries_that_builds_references() {
+    // The boot's generation: two registrations name `inline`, one names `vault-bound`.
+    let (mut boot, catalog) = fixture();
+    boot.add_shipped(&catalog);
+    boot.join(&join_of(&[
+        ("llm/upstreams/a", "inline"),
+        ("llm/upstreams/b", "inline"),
+        ("llm/upstreams/c", "vault-bound"),
+        ("llm/upstreams/d", "absent"),
+    ]));
+    assert_eq!(
+        boot.entries["inline"].references,
+        ["llm/upstreams/a", "llm/upstreams/b"]
+    );
+    assert_eq!(boot.entries["vault-bound"].references, ["llm/upstreams/c"]);
+    assert!(boot.entries["keyless"].references.is_empty());
+    assert!(!boot.entries.contains_key("absent"));
+
+    // The apply's generation is built afresh and joined with its own registrations: `keyless`
+    // is now named, `inline` once, and nothing of the boot's references remains.
+    let (mut applied, catalog) = fixture();
+    applied.add_shipped(&catalog);
+    applied.join(&join_of(&[
+        ("llm/upstreams/a", "keyless"),
+        ("llm/upstreams/e", "inline"),
+    ]));
+    assert_eq!(applied.entries["keyless"].references, ["llm/upstreams/a"]);
+    assert_eq!(applied.entries["inline"].references, ["llm/upstreams/e"]);
+    assert!(applied.entries["vault-bound"].references.is_empty());
+    assert!(applied.entries["shipped"].references.is_empty());
 }
