@@ -328,30 +328,7 @@ async fn actual_tcp_accept_passes_real_socket_facts_and_host_clock_to_native_beg
         slots: ["admin_listen".into()],
         seen: Default::default(),
     });
-    let slot = crate::root::min3_physical::assemble_admin_slot(&app, "admin_listen", port.clone())
-        .unwrap();
-    let budget = ProcessAdmission::with_limits(2, 16 * 1024 * 1024, 16 * 1024 * 1024);
-    let native = NativeListener::new(
-        Arc::new(busbar_kernel::state::AppHandle::new(app)),
-        "admin_listen".into(),
-        port.clone(),
-        crate::root::listener_native::NativeAdmission {
-            budget: budget.clone(),
-            class: AdmissionClass::Operator,
-        },
-        Arc::new(move |_, name| (name == slot.slot()).then(|| slot.clone())),
-        NativeLimits {
-            max_connections: 2,
-            body_bytes: 1024,
-            stall_ms: None,
-            handshake_timeout: Duration::from_secs(5),
-            request_timeout: Duration::from_secs(5),
-            write_timeout: Duration::from_secs(5),
-            drain_grace: Duration::from_secs(5),
-        },
-        None,
-    )
-    .unwrap();
+    let (native, budget) = admin_native(app, port.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let server_address = listener.local_addr().unwrap();
     let client = tokio::net::TcpStream::connect(server_address)
@@ -372,6 +349,101 @@ async fn actual_tcp_accept_passes_real_socket_facts_and_host_clock_to_native_beg
     assert!((before..=after).contains(&seen.2));
     // The deliberate begin refusal leaves neither connection backing nor request count retained.
     assert_eq!(budget.used(), (0, 0));
+}
+
+/// The admin slot's native listener over `port`, under a budget of its own (returned with it).
+fn admin_native(
+    app: Arc<busbar_kernel::state::App>,
+    port: Arc<dyn TransportPort>,
+) -> (NativeListener, Arc<ProcessAdmission>) {
+    let slot = crate::root::min3_physical::assemble_admin_slot(&app, "admin_listen", port.clone())
+        .unwrap();
+    let budget = ProcessAdmission::with_limits(2, 16 * 1024 * 1024, 16 * 1024 * 1024);
+    let native = NativeListener::new(
+        Arc::new(busbar_kernel::state::AppHandle::new(app)),
+        "admin_listen".into(),
+        port,
+        crate::root::listener_native::NativeAdmission {
+            budget: budget.clone(),
+            class: AdmissionClass::Operator,
+        },
+        Arc::new(move |_, name| (name == slot.slot()).then(|| slot.clone())),
+        NativeLimits {
+            max_connections: 2,
+            body_bytes: 1024,
+            stall_ms: None,
+            handshake_timeout: Duration::from_secs(5),
+            request_timeout: Duration::from_secs(5),
+            write_timeout: Duration::from_secs(5),
+            drain_grace: Duration::from_secs(5),
+        },
+        None,
+    )
+    .unwrap();
+    (native, budget)
+}
+
+/// A connection security that counts its wraps and charges the connection's account as a
+/// handshake does, then ends the handshake (the test reads only when it began).
+struct CountedWrap(std::sync::atomic::AtomicUsize);
+
+impl ConnectionSecurity for CountedWrap {
+    fn wrap<'a>(
+        &'a self,
+        io: busbar_contract::transport::ConnectionIo,
+    ) -> busbar_contract::transport::wire::SecuredIoFut<'a> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Box::pin(async move {
+            let _credit = io.storage.try_reserve(1).map_err(std::io::Error::other)?;
+            Err(std::io::ErrorKind::ConnectionAborted.into())
+        })
+    }
+}
+
+/// A TLS peer speaks first: an accepted connection that has sent nothing has no handshake begun
+/// (no rustls session, no buffer) and charges nothing to the process budget. Its first byte begins
+/// it, inside the same handshake bound.
+#[tokio::test]
+async fn a_tls_connection_begins_its_handshake_at_its_first_byte_not_at_accept() {
+    use tokio::io::AsyncWriteExt as _;
+    busbar_core_admin::install();
+    let app = crate::root::min3_auth::tests::physical_app().await;
+    let (native, budget) = admin_native(
+        app,
+        crate::root::min3_boot::transports::tests::framer(&["http"]),
+    );
+    let security = CountedWrap(std::sync::atomic::AtomicUsize::new(0));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut client = tokio::net::TcpStream::connect(listener.local_addr().unwrap())
+        .await
+        .unwrap();
+    let (stream, _) = listener.accept().await.unwrap();
+    let mut accepting =
+        std::pin::pin!(native.accepted(stream, Some(&security as &dyn ConnectionSecurity)));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(200), accepting.as_mut())
+            .await
+            .is_err(),
+        "a silent peer is still waiting for its first byte"
+    );
+    assert_eq!(
+        security.0.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "no handshake is begun before the peer's first byte"
+    );
+    assert_eq!(budget.used(), (0, 0), "nothing is charged before it");
+    client.write_all(&[0x16]).await.unwrap();
+    assert!(matches!(accepting.await, Err(InputError::Io(_))));
+    assert_eq!(
+        security.0.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "its first byte begins the handshake"
+    );
+    assert_eq!(
+        budget.used(),
+        (0, 0),
+        "the ended handshake let its charge go"
+    );
 }
 
 fn payload(
