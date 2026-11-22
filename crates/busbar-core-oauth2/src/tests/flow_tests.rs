@@ -192,7 +192,7 @@ fn the_start_cookie_carries_exactly_the_attributes_it_should() {
             id.token_path(),
             id.jwks_path(),
             id.metadata_path(),
-            "/v1/chat/completions",
+            "/v1/resource/items",
             "/",
             OPERATOR_CONSENT_PATH,
             OPERATOR_DEVICE_PATH,

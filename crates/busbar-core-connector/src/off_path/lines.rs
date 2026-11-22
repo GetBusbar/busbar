@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! What the carrier, the host's I/O, the pools, the process's connector, member programs, held
+//! What the carrier, the host's I/O, the reuse sets, the process's connector, member programs, held
 //! spawn environments and the child job build off the request path: a program's spawn arrays, the
-//! handle table's segments and an owner's reap, the pools' shards, idle sweep and owner release,
+//! handle table's segments and an owner's reap, the reuse sets' shards, idle sweep and owner release,
 //! the boot proxy posture, the node's own ports, a member's lease tail and spawn dial, a program's
 //! resolved environment, the Windows system directory and a helper's private directory.
 
@@ -60,22 +60,22 @@ pub(crate) fn first_spawn_env_due() -> std::time::Instant {
     std::time::Instant::now() + crate::spawn_env::SPAWN_ENV_LEASE
 }
 
-// The pools are made once per connector and their posture replaced only by bootstrap recovery or a
+// The reuse sets are made once per connector and their posture replaced only by bootstrap recovery or a
 // config commit: off the request path (callers: the connector's construction and its `pooling`
-// builder at boot, `Connector::reconfigure_pools` in recovery and commit).
-impl crate::pool::Pools {
-    /// The pools for `posture`.
-    pub(crate) fn new(posture: crate::pool::PoolPosture) -> Self {
+// builder at boot, `Connector::reconfigure_reuse` in recovery and commit).
+impl crate::reuse::ReuseSets {
+    /// The reuse sets for `posture`.
+    pub(crate) fn new(posture: crate::reuse::ReusePosture) -> Self {
         Self {
             posture: std::sync::RwLock::new(posture),
-            shards: crate::pool::shard_count(),
+            shards: crate::reuse::shard_count(),
             keys: foldhash::fast::RandomState::default(),
         }
     }
 
     /// Bootstrap recovery replaces the posture without replacing the connector.
-    pub(crate) fn reconfigure(&self, posture: crate::pool::PoolPosture) {
-        *self.posture.write().expect("pool posture") = posture;
+    pub(crate) fn reconfigure(&self, posture: crate::reuse::ReusePosture) {
+        *self.posture.write().expect("reuse posture") = posture;
     }
 }
 
