@@ -2238,7 +2238,7 @@ pub fn resolve_with_provider_planes(
         // The configured-sections set holds section keys (root terms): every reader compares it
         // with `PlaneDecl::config_section`. The instance name keys the bag below.
         plane_sections.insert(deploy.grammar.get().map_or(section, |grammar| {
-            super::recognizer::section_key_static(grammar, section)
+            recognizer::section_key_static(grammar, section)
         }));
         let raw: std::sync::Arc<dyn std::any::Any + Send + Sync> =
             std::sync::Arc::new((section, value.clone()));
