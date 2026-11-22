@@ -7,7 +7,7 @@
 
 use super::*;
 use crate::auth::admission_table::Refusal;
-use crate::auth::native_ticket::{IssuerBound, Issuers, Redeem, TicketDesk, TICKET_DOOR};
+use crate::auth::native_ticket::{IssuerBound, Issuers, TicketDesk, TicketDoor, TICKET_DOOR};
 use crate::auth::route_record::{Money, RouteClass, RouteRecord, Scope, Who};
 use crate::host_services::Standing;
 use crate::plane_grants::{SealedTickets, TicketMint, Tickets};
@@ -123,7 +123,7 @@ async fn rig_of(clock: fn() -> u64, door_name: &str, who: Who, open: bool) -> Ri
         clock,
     ));
     let desk = TicketDesk::new(
-        Arc::clone(&bound) as Arc<dyn Redeem>,
+        Arc::clone(&bound) as Arc<TicketDoor>,
         plane(door_name),
         Arc::clone(&issuers),
     );
