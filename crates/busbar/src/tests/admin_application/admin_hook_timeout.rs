@@ -162,8 +162,8 @@ async fn timeout_only_admin_put_refreshes_the_actual_policy_atomically() {
     );
     let unkeyed = client.get(&metrics).send().await.unwrap();
     assert_eq!(
-        unkeyed.status().as_u16(),
-        401,
+        unkeyed.status(),
+        reqwest::StatusCode::UNAUTHORIZED,
         "an export route on the data listener serves no unverified caller"
     );
     let first_metrics = client
