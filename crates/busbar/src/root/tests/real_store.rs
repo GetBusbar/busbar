@@ -144,6 +144,76 @@ pub(crate) async fn build_app(
     .await
 }
 
+/// `build_app` for a first boot (no prior App, no overlay) that also returns the reader the App
+/// was given as `root_rules`, so a test can prove which rules the product holds.
+pub(crate) async fn build_app_reading(
+    cfg: busbar_kernel::config::RootCfg,
+    plugins: busbar_kernel::config::PluginsCfg,
+    paths: (Option<PathBuf>, Option<PathBuf>),
+    rules: &Arc<dyn busbar_kernel::appbuild::RootRules>,
+) -> Result<
+    (
+        busbar_kernel::state::App,
+        Option<busbar_kernel::GovCredentialRotation>,
+        busbar_kernel::InstalledLimits,
+        Arc<crate::root::min3_boot::fixture::Reader>,
+    ),
+    String,
+> {
+    let (fixture, reader) =
+        crate::root::min3_boot::fixture::open_reader(&cfg, &plugins, rules.clone()).await?;
+    let opened = fixture.admit().await;
+    let (app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
+        crate::root::test_plugins::plaintext_listeners(cfg),
+        plugins,
+        None,
+        Default::default(),
+        Default::default(),
+        paths,
+        None,
+        &opened.rules,
+        Some(opened.core),
+        false,
+    )
+    .await?;
+    Ok((app, rotate, limits, reader))
+}
+
+/// Build generation 1 of a test App as production does: the boot build over the
+/// admitted Store and the opened secret resolver of the same fixture, which does not
+/// run candidate preparation (that belongs to reloads).
+pub(crate) async fn build_boot_generation(
+    cfg: busbar_kernel::config::RootCfg,
+    plugins: busbar_kernel::config::PluginsCfg,
+    rules: &Arc<dyn busbar_kernel::appbuild::RootRules>,
+) -> Result<
+    (
+        busbar_kernel::state::App,
+        Option<busbar_kernel::GovCredentialRotation>,
+        busbar_kernel::InstalledLimits,
+    ),
+    String,
+> {
+    let opened = crate::root::min3_boot::fixture::open(&cfg, &plugins, rules.clone())
+        .await?
+        .admit()
+        .await;
+    let secret_resolver = opened.rules.secret_resolver(&cfg, &plugins).await?;
+    busbar_kernel::appbuild::build_boot_app(busbar_kernel::appbuild::BootBuild {
+        cfg: crate::root::test_plugins::plaintext_listeners(cfg),
+        judged: None,
+        plugins_cfg: plugins,
+        overlay_path: None,
+        base_hook_names: Default::default(),
+        base_group_names: Default::default(),
+        config_paths: (None, None),
+        rules: &opened.rules,
+        boot_store: opened.core,
+        secret_resolver,
+    })
+    .await
+}
+
 /// The rules a fixture builds an App over a Store it already admitted (`core_over`), as the boot
 /// builds over its own: the root's bootstrap owners of `cfg` (its images and its opened secret
 /// plan) behind `policy`. Candidate secrets open through those owners, never through a reader

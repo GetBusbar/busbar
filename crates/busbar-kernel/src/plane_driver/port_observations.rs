@@ -354,24 +354,22 @@ impl UsageObservations for ObsCustody {
 
 /// The wire observation of one OBSERVE: class names resolved to the unit's class ids, counts at the ledger's
 /// scale. `None` for anything the shape refuses (an unknown class or state, a count that does not scale, a
-/// duplicate class).
-fn observation_of(
+/// duplicate class). Its keys, revision identity and evidence are lent from the plane's OBSERVE.
+fn observation_of<'o>(
     classes: &[String],
-    o: &ObservationIn<'_>,
-) -> Option<busbar_contract::observation::Observation> {
+    o: &ObservationIn<'o>,
+) -> Option<busbar_contract::observation::Observation<'o>> {
     use busbar_contract::observation::Observation;
-    let mut observation = Observation::new(o.scope, o.event.to_vec(), o.component.to_vec());
+    let mut observation = Observation::new(o.scope, o.event, o.component);
     for (name, amount, scale) in o.counts {
         let class = class_of(classes, name)?;
         let (count, _rounded) = scaled(*amount, *scale)?;
         observation = observation.count(class, count).ok()?;
     }
     if let Some((identity, order)) = o.revision {
-        observation = observation.revision(identity.to_vec(), order);
+        observation = observation.revision(identity, order);
     }
-    observation = observation
-        .rated_to(o.rated_subject)
-        .evidence(o.evidence.to_vec());
+    observation = observation.rated_to(o.rated_subject).evidence(o.evidence);
     observation = match o.state {
         OBS_FINAL => observation.final_totals(),
         OBS_PROVISIONAL => observation,
