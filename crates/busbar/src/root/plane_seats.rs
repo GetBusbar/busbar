@@ -1453,18 +1453,15 @@ fn egress_of(
         caller: owner,
         conns: Arc::clone(&table.conns),
         breaker: busbar_kernel::plane_driver::fixed_breaker(Arc::new(breaker)),
-        capacity: Arc::new(super::egress_ports::MemberPermits {
-            limits: catalog
-                .into_iter()
-                .flat_map(|catalog| {
-                    catalog
-                        .sealed
-                        .capacity
-                        .iter()
-                        .map(|(destination, slots)| (*destination, Arc::clone(slots)))
-                })
-                .collect(),
-        }),
+        capacity: Arc::new(busbar_kernel_egress::ports::MemberPermits::new(
+            catalog.into_iter().flat_map(|catalog| {
+                catalog
+                    .sealed
+                    .capacity
+                    .iter()
+                    .map(|(destination, slots)| (*destination, Arc::clone(slots)))
+            }),
+        )),
         clock: busbar_contract::clock::HostClock::system(super::egress_ports::tokio_sleep),
         journal: Arc::new(SeatJournal),
         telemetry: Arc::new(super::egress_ports::WalkTelemetry::new(names)),

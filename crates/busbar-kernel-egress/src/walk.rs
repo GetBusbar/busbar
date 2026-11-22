@@ -13,7 +13,7 @@ use foldhash::HashMap;
 
 use crate::exhaustion::{least_bad, retry_after_secs};
 use crate::pool::{Member, OnExhausted, Pool};
-use crate::ports::{Breaker, Capacity, DestinationId, Permit, Telemetry, Unavailable};
+use crate::ports::{Breaker, DestinationId, MemberPermits, Permit, Telemetry, Unavailable};
 use crate::select::{pick_among, PickInput, RequestCtx};
 use crate::wire::Shed;
 
@@ -22,7 +22,7 @@ pub struct WalkPorts<'p> {
     /// The breaker unit.
     pub breaker: &'p dyn Breaker,
     /// The pools' permit store.
-    pub capacity: &'p dyn Capacity,
+    pub capacity: &'p MemberPermits,
     /// The host clock: the walk's waits sleep on it; the walk reads it only as the wake of a wait.
     pub clock: &'p HostClock,
     /// The counters.

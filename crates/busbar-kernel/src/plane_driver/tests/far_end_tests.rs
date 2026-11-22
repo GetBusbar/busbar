@@ -19,9 +19,8 @@ use busbar_contract::transport::wire::{WireFault, WireStatusClass};
 use busbar_contract::transport::ConnFacts;
 use busbar_kernel_egress::{
     ports::{
-        Admit, BoxFut, Breaker, Capacity, Classified, DestinationId, Dispatched, Disposition,
-        DurabilityUnavailable, Journal, Outcome, Permit, PermitHandle, Telemetry, Unavailable,
-        UpstreamStatus,
+        Admit, Breaker, Classified, DestinationId, Dispatched, Disposition, DurabilityUnavailable,
+        Journal, MemberPermits, Outcome, Telemetry, Unavailable, UpstreamStatus,
     },
     Failover, Member, OnExhausted, Pool,
 };
@@ -492,27 +491,6 @@ impl Breaker for Book {
 #[path = "retirement_tests.rs"]
 mod retirement_tests;
 
-#[derive(Debug)]
-struct Slot(DestinationId);
-impl PermitHandle for Slot {
-    fn destination(&self) -> DestinationId {
-        self.0
-    }
-}
-
-struct Free;
-impl Capacity for Free {
-    fn try_acquire(&self, d: DestinationId) -> Option<Permit> {
-        Some(Permit::new(Box::new(Slot(d))))
-    }
-    fn acquire_any<'a>(
-        &'a self,
-        _: &'a [DestinationId],
-    ) -> BoxFut<'a, Option<(DestinationId, Permit)>> {
-        Box::pin(async { None })
-    }
-}
-
 /// The runtime's timer, as the host clock sleeps on it.
 pub(super) fn tokio_sleep(at: std::time::Instant) -> busbar_contract::clock::Sleep {
     Box::pin(tokio::time::sleep_until(tokio::time::Instant::from_std(at)))
@@ -714,7 +692,7 @@ fn rig(
         caller: InstanceId(9),
         conns: table.clone(),
         breaker: crate::plane_driver::fixed_breaker(book.clone()),
-        capacity: Arc::new(Free),
+        capacity: Arc::new(MemberPermits::default()),
         clock: busbar_contract::clock::HostClock::system(tokio_sleep),
         journal: Arc::clone(&journal) as Arc<dyn Journal>,
         telemetry: Arc::new(Quiet),
