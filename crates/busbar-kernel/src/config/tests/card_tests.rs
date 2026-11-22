@@ -14,7 +14,7 @@ fn entry(input: f64) -> RateEntryCfg {
 fn card() -> CardFields {
     let mut planes = PlaneRateCards::new();
     planes.insert(
-        "mcp".to_string(),
+        "tools".to_string(),
         BTreeMap::from([("tool-a".to_string(), entry(3.0))]),
     );
     CardFields {
@@ -23,7 +23,7 @@ fn card() -> CardFields {
         per_request_fee: 2,
         plane_rate_cards: planes,
         plane_fees: BTreeMap::from([(
-            "mcp".to_string(),
+            "tools".to_string(),
             busbar_kernel_ledger::cost::PlaneFees {
                 per_request: 4,
                 per_session: 5,
@@ -50,7 +50,7 @@ fn the_fields_two_cards_differ_on_are_named() {
     let mut next = card.clone();
     next.per_request_fee = 9;
     next.plane_fees.insert(
-        "mcp".to_string(),
+        "tools".to_string(),
         busbar_kernel_ledger::cost::PlaneFees {
             per_request: 1,
             per_session: 0,
@@ -58,7 +58,10 @@ fn the_fields_two_cards_differ_on_are_named() {
     );
     assert_eq!(
         next.differing_fields(&card),
-        vec!["per_request_fee".to_string(), "planes.mcp.fees".to_string()]
+        vec![
+            "per_request_fee".to_string(),
+            "planes.tools.fees".to_string()
+        ]
     );
     assert!(card.differing_fields(&card).is_empty());
 }
