@@ -51,6 +51,7 @@ fn cost_model(budget_cents: Option<u64>, fee: i64) -> CostModel {
                 scope: None,
                 on_exhaust: None,
                 downgrade_to: None,
+                on_exhaustion: None,
             }]
         })
         .unwrap_or_default();
@@ -790,6 +791,7 @@ async fn billing_off_serves_free_writes_its_metering_row_reading_zero_yet_still_
                 scope: None,
                 on_exhaust: None,
                 downgrade_to: None,
+                on_exhaustion: None,
             }],
             ..Default::default()
         },
@@ -934,6 +936,7 @@ async fn finish_unit_never_cuts() {
 #[tokio::test]
 async fn cut_stream_cuts_at_the_tightest_budget() {
     let r = rig(Some(1), 0, ExhaustionMode::CutStream).await;
+    assert_eq!(r.money.session_opened(&ctx(1)), Ok(()));
     assert_eq!(
         r.money.checkpoint(&ctx(1), &reported(9_999)),
         Checkpoint::Continue
@@ -948,6 +951,7 @@ async fn cut_stream_cuts_at_the_tightest_budget() {
         amount: 1_000_000,
     }];
     let r = rig(Some(1), 0, ExhaustionMode::CutStream).await;
+    assert_eq!(r.money.session_opened(&ctx(1)), Ok(()));
     assert_eq!(
         r.money.checkpoint(&ctx(1), &estimated),
         Checkpoint::Continue,
@@ -1880,6 +1884,7 @@ async fn the_real_governor_concurrency_grant_lives_through_every_unit_and_frees_
                 scope: None,
                 on_exhaust: None,
                 downgrade_to: None,
+                on_exhaustion: None,
             }],
             ..Default::default()
         },
@@ -2239,6 +2244,7 @@ async fn the_actual_reservation_grant_holds_concurrency_across_settled_mint_and_
                     scope: None,
                     on_exhaust: None,
                     downgrade_to: None,
+                    on_exhaustion: None,
                 }],
                 ..Default::default()
             },
@@ -3311,4 +3317,102 @@ async fn the_child_budget_read_refuses_only_a_spent_budget_and_changes_nothing()
         r.gov.budget_spent(&r.cost, &ungrouped, "", NOW).is_none(),
         "a key with no group has no budget to spend"
     );
+}
+
+/// The rig's cost model with its one budget limit set to `on_exhaustion: finish`.
+fn finish_cost(budget_cents: u64) -> Arc<CostModel> {
+    let groups = BTreeMap::from([(
+        "g".to_string(),
+        GroupCfg {
+            enabled: true,
+            limits: vec![LimitCfg {
+                selected: None,
+                metric: LimitMetric::Budget,
+                amount: budget_cents,
+                per: Some(LimitWindow::Month),
+                scope: None,
+                on_exhaust: None,
+                downgrade_to: None,
+                on_exhaustion: Some(crate::config::groups::OnExhaustion::Finish),
+            }],
+            ..Default::default()
+        },
+    )]);
+    let rate = || crate::config::RateEntryCfg {
+        input_utok: 1.0,
+        output_utok: 1.0,
+        ..Default::default()
+    };
+    let card = BTreeMap::from([("m".to_string(), rate())]);
+    Arc::new(CostModel::resolve_parts(Some(&card), 0, &groups))
+}
+
+/// SESSION-BUDGET-CUT: a live session unit (the unit's session fact) on a dry budget is cut at the
+/// checkpoint by default, with no exhaustion mode chosen for the unit.
+#[tokio::test]
+async fn a_session_on_a_dry_budget_is_cut_by_default() {
+    let r = rig(Some(1), 0, ExhaustionMode::FinishUnit).await;
+    assert_eq!(r.money.session_opened(&ctx(1)), Ok(()));
+    assert_eq!(
+        r.money.checkpoint(&ctx(1), &reported(9_999)),
+        Checkpoint::Continue,
+        "a session below its budget runs on"
+    );
+    assert_eq!(
+        r.money.checkpoint(&ctx(1), &reported(10_000)),
+        Checkpoint::Cut,
+        "the checkpoint that dries the budget cuts the session"
+    );
+}
+
+/// SESSION-BUDGET-CUT: a request unit (no session) keeps W2f: it finishes on a dry budget, whatever
+/// the unit carries.
+#[tokio::test]
+async fn a_request_unit_finishes_on_a_dry_budget() {
+    for mode in [ExhaustionMode::FinishUnit, ExhaustionMode::CutStream] {
+        let r = rig(Some(1), 0, mode).await;
+        assert_eq!(
+            r.money.checkpoint(&ctx(1), &reported(1_000_000)),
+            Checkpoint::Continue,
+            "{mode:?}: a request unit in flight finishes"
+        );
+    }
+}
+
+/// SESSION-BUDGET-CUT: `on_exhaustion: finish` on the limit lets a live session on it run on when
+/// the limit runs dry.
+#[tokio::test]
+async fn a_session_on_a_dry_finish_limit_runs_on() {
+    let r = rig(Some(1), 0, ExhaustionMode::FinishUnit).await;
+    let money = PlaneMoney::new(r.gov.clone(), r.posted.clone());
+    money.open(
+        UnitKey::new(2),
+        UnitMoney {
+            cost: finish_cost(1),
+            ..r.unit.clone()
+        },
+    );
+    assert_eq!(money.session_opened(&ctx(2)), Ok(()));
+    assert_eq!(
+        money.checkpoint(&ctx(2), &reported(1_000_000)),
+        Checkpoint::Continue,
+        "a dry finish limit never cuts the session"
+    );
+}
+
+/// SESSION-BUDGET-CUT: two live sessions on one key both stop once the key's budget is dry.
+#[tokio::test]
+async fn two_sessions_on_one_key_both_stop() {
+    let r = rig(Some(1), 0, ExhaustionMode::FinishUnit).await;
+    r.money.open(UnitKey::new(2), r.unit.clone());
+    for unit in [1, 2] {
+        assert_eq!(r.money.session_opened(&ctx(unit)), Ok(()));
+    }
+    for unit in [1, 2] {
+        assert_eq!(
+            r.money.checkpoint(&ctx(unit), &reported(10_000)),
+            Checkpoint::Cut,
+            "session {unit} stops on the dry budget"
+        );
+    }
 }
