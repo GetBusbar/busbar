@@ -107,6 +107,8 @@ impl Fixture {
         fixture
     }
 
+    /// A 1.6.0 document: no 1.5.5 root (`models:` is `pools.models` in 1.6.0), so each start is a
+    /// first start of this namespace, never a 1.5.5 upgrade boot that converts and restarts.
     fn configure(&self, extra: &str) {
         let auth = if let Some(module) = &self.module {
             format!(
@@ -125,7 +127,7 @@ impl Fixture {
             format!(
                 "listen: \"127.0.0.1:{data}\"\nadmin_listen: \"127.0.0.1:{admin}\"\n\
                  admin_require_mtls: false\nplugins: {plugins}\nstore: {store}\n{auth}\
-                 providers: {{}}\nmodels: {{}}\n{extra}",
+                 providers: {{}}\n{extra}",
                 data = self.data,
                 admin = self.admin,
                 plugins = common::plugins::trusted_config_document(&self.dir.join("plugins")),
