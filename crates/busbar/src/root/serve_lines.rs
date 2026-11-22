@@ -205,8 +205,19 @@ where
                 let caller = Arc::clone(&caller);
                 let line_caller = line_caller.clone();
                 async move {
+                    // The answer line goes out at its END; a held session (a subscription's watcher) goes on here.
+                    let writer = &caller;
+                    let answered = move |body: Vec<u8>| async move {
+                        let _ = writer.write(body).await;
+                    };
                     match seat
-                        .answer_line(carrier, request_id, line.into_session_input(), &line_caller)
+                        .answer_line(
+                            carrier,
+                            request_id,
+                            line.into_session_input(),
+                            &line_caller,
+                            answered,
+                        )
                         .await
                     {
                         Ok(body) if !body.is_empty() => {
