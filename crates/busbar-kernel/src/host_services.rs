@@ -3517,6 +3517,15 @@ impl KernelServices {
         let Some(key) = self.units.get(unit).and_then(|r| r.principal.clone()) else {
             return Ran::Now(Stored::refused(TICKET_NO_PRINCIPAL));
         };
+        // A press binds the ticket to the principal's key id, which for a delegate names the
+        // root: the press would mint, and the redemption admit, as the root's row.
+        if self.units.delegated(unit) {
+            let refusal = crate::governance::TicketRefusal::Delegated;
+            return Ran::Now(Stored {
+                value: svc::ticket_refused(refusal.code(), refusal.retry_after_secs()),
+                ..Stored::refused(refusal.reason())
+            });
+        }
         let Some(facts) = self.facts(caller).filter(|f| f.ticket_prefix.is_some()) else {
             return Ran::Now(Stored::refused(TICKET_NO_PREFIX));
         };

@@ -1424,13 +1424,27 @@ impl PendingData {
         // end of the request's serve) a ticket its plane mints for this subject is bound to this
         // key. Only a principal its route's chain verified is entered. A request a ticket
         // admitted is not (a ticket never mints the next one), nor is the anonymous principal
-        // (every caller of an open relay shares it: a ticket for it would name nobody).
+        // (every caller of an open relay shares it: a ticket for it would name nobody). A
+        // principal admitted on a delegated token is entered as one, so that no mint for its
+        // subject (the root's key id) is made while it is served: the ticket would redeem as the
+        // root's row.
         let issuing = self
             .route
             .ticket
             .as_ref()
             .filter(|_| self.prepared.ticket_key().is_none() && !self.prepared.is_anonymous())
-            .map(|desk| desk.serving(self.prepared.identity().subject(), &key));
+            .map(|desk| {
+                let subject = self.prepared.identity().subject();
+                if self
+                    .prepared
+                    .core_key()
+                    .is_some_and(super::native_keys::CoreKey::delegated)
+                {
+                    desk.serving_delegate(subject, &key)
+                } else {
+                    desk.serving(subject, &key)
+                }
+            });
         Ok(DataAuthorization {
             _issuing: issuing,
             preparation,

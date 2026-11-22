@@ -266,6 +266,17 @@ impl UnitRecords {
         true
     }
 
+    /// Whether `unit` was admitted on a delegated `bbd_` token: its principal is an effective key
+    /// whose id names the root, so nothing that re-reads a row by that id may be derived for it.
+    pub(crate) fn delegated(&self, unit: u64) -> bool {
+        self.lock(unit).get(&unit).is_some_and(|entry| {
+            entry
+                .signed_authority
+                .as_ref()
+                .is_some_and(|authority| authority.delegate_claims().is_some())
+        })
+    }
+
     pub(crate) fn invocation_signed_authority(
         &self,
         unit: u64,

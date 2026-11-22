@@ -104,6 +104,17 @@ impl VerifiedKeyAuthority {
         }
     }
 
+    /// The delegate claims a `bbd_` authority was established on; `None` for a stored key's own
+    /// token. Anything that would derive further authority from the unit's key id (a ticket, a
+    /// recoverable work row) reads this first: the key id names the root, whose stored row
+    /// carries more than the delegate was given.
+    pub(crate) fn delegate_claims(&self) -> Option<&DelegateClaims> {
+        match &self.proof {
+            Proof::Key(_) => None,
+            Proof::Delegate(delegate) => Some(&delegate.claims),
+        }
+    }
+
     pub(super) fn into_original_key(self) -> Arc<VirtualKey> {
         self.original
     }
