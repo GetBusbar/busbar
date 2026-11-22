@@ -116,7 +116,7 @@ pub const PLANE_ROUTES_KEY: &str = "routes";
 /// here (DESIGN-REFINE §17).
 pub const PLANE_ROUTE_AUDIENCE_KEY: &str = "audience";
 
-/// Every word core owns in a plane section: its card and fees, its transport acceptance and its
+/// Every word core owns in a plane section: its rate card and fees, its transport acceptance and its
 /// routes (each route's `auth_instances` and `audience`). None reaches the plane's bag, so a
 /// plane's settled bag states none but a route audience its migrate adds; the migrator's
 /// write-back of a settled plane block keeps them as the operator wrote them.
@@ -161,7 +161,7 @@ fn negative_fee(fees: &busbar_contract::yaml::Value) -> Option<String> {
     })
 }
 
-/// A plane's `rate_card:`, each lane read under its model: a lane the card cannot hold is refused
+/// A plane's `rate_card:`, each lane read under its model: a lane the rate card cannot hold is refused
 /// naming the model it prices (`model '<name>': ...`).
 fn read_card(
     card: busbar_contract::yaml::Value,
@@ -243,9 +243,9 @@ fn plane_remainder_in<'de, D: Deserializer<'de>>(
 /// "Reserved at the top of every plane section" and "Reserved settings Busbar owns"; ARCH-PLAN
 /// D1): the all-section `hooks` attach list, the `upstream_credentials` default, the
 /// `usage_observations` accounting policy, the section's `pools` and its `work` bounds. Lifted
-/// off the plane's bag into [`super::DeployCfg::plane_reserved`], beside the card, fees, transport
+/// off the plane's bag into [`super::DeployCfg::plane_reserved`], beside the rate card, fees, transport
 /// acceptance and routes: a plane is handed none of them. A block written under core's own word
-/// `pools` (the root term of a plane whose block IS its pools) has its pools at its top, so there
+/// `pools` (the root term of a plane whose block IS its member sets) has its member sets at its top, so there
 /// only the three section words are core's, as the validator's deal reads it.
 pub const PLANE_SECTION_CORE_WORDS: [&str; 5] = [
     busbar_contract::section::REGISTRATION_HOOKS_KEY,
@@ -315,13 +315,7 @@ impl<'de, S: DeserializeSeed<'de>> Visitor<'de> for KeySeed<'_, S> {
     }
 
     fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
-        if let Some(required) = self
-            .names
-            .required_sections()
-            .iter()
-            .copied()
-            .find(|s| *s == v)
-        {
+        if let Some(required) = self.names.is_required_section(v) {
             self.required_seen.push(required);
         }
         if self.names.backend_section() == Some(v) && !super::recognizer::is_core_key(v) {
@@ -512,12 +506,16 @@ fn read_document<'de, M: MapAccess<'de>, T: Deserialize<'de>>(
         lifted: &mut lifted,
         seen_lifted: Vec::new(),
     }))?;
-    // A section an admitted plane requires (its describe's D_REQUIRES_SECTION, the row's
+    // A section a plane this document opens requires (its describe's D_REQUIRES_SECTION, the row's
     // `required_config_sections`) that the document omits is refused with the grammar's own
-    // missing-field text: 1.5.5's bytes for `providers`. A section no admitted plane requires may
-    // be omitted.
+    // missing-field text: 1.5.5's bytes for `providers`. A plane is opened only by its own section
+    // (LAW 7: no section, no plane), so a linked plane the document never writes requires nothing,
+    // and a section no opened plane requires may be omitted.
     if let Some(missing) = (names.required_sections().iter().copied())
-        .find(|section| !lifted.required_seen.contains(section))
+        .find(|(instance, section)| {
+            lifted.sections.contains(instance) && !lifted.required_seen.contains(section)
+        })
+        .map(|(_, section)| section)
     {
         return Err(M::Error::missing_field(missing));
     }
