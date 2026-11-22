@@ -709,6 +709,25 @@ impl RequestBinding {
         *held = Some(governance.watch_revocation(key, until, &self.revocation));
     }
 
+    /// Hold on this request's revocation watch the scope its plane admitted it on (known only
+    /// once the plane resolved its domain, after [`Self::watch_revocation`]): a later publication
+    /// of the key row that no longer grants it cuts the connection. A request no longer watched
+    /// (cancelled, retired) holds nothing.
+    pub(crate) fn hold_admitted_scope(
+        &self,
+        scope: crate::plane_driver::request_admission::AdmittedScope,
+    ) {
+        if let Some(watch) = self
+            .state
+            .revocation
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+        {
+            watch.hold_scope(scope);
+        }
+    }
+
     /// This request's own retained prepared generation, bound to its own handle: the one router a
     /// core execution of it runs. The listener's bound router is taken only when it was built from
     /// exactly this prepared generation and this handle; otherwise the router is bound here from
