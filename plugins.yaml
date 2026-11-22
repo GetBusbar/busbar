@@ -16,6 +16,13 @@
 #                  and dialect words), inline list. Core may not name them (busbar-ci-checks core-scan S2/S3:
 #                  core speaks only the 7 kinds). Every plane entry has one; no word is claimed twice or is
 #                  a kind name or a core word (fleet-manifest).
+#   issuer_crate:  core's own crate that serves this plugin's protocol (OAC-8): inside it, and nowhere else
+#                  in core, the entry's vocabulary is core's word (core-boundary S2, S12); no auth repo
+#                  carries a `-<alias>-as` crate (plugin-boundary S9)
+#   issuer_paths:  the protocol's well-known authorization-server paths, inline list: core serves them, so
+#                  an auth plugin never states D_SERVE_PUBLIC with one (plugin-boundary S9)
+#   resource_paths: the protocol's well-known protected-resource paths, inline list: core answers them, so
+#                  a plane never names one (plugin-boundary S7)
 #   checkout_dir:  local sibling/checkout directory name when it differs from `repo`
 #                  (no entry needs it today; kept for the next repo rename)
 #   checkout_ref: git ref used by registry consumers [dev].
@@ -76,6 +83,10 @@ fleet:
   busbar_ref: "de53a7b85b706ff189c5ced07ee224d7924d12fa 1.6.0"
   name_pattern: "^busbar-(store|secret|auth|hook|export|plane|transport)-[a-z0-9]+(-[a-z0-9]+)*$"
   branches: [dev, qa, main]
+
+# Core's own compound words a plugin's vocabulary word may sit inside (core-boundary S2): the rate card is
+# core money (ARCH-PLAN D3), whatever plugin claims one of its words.
+core_compounds: [rate_card]
 
 # Repositories matching plugin naming that are deliberately not plugins.
 excluded_repos:
@@ -655,6 +666,9 @@ plugins:
     kind: auth
     alias: oauth
     vocabulary: [oauth, dpop, cimd]
+    issuer_crate: busbar-core-oauth2
+    issuer_paths: [oauth-authorization-server, openid-configuration]
+    resource_paths: [oauth-protected-resource]
     crate: busbar-auth-oauth-plugin
     version_line: "1.0"
     service: none
