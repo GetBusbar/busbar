@@ -155,8 +155,12 @@ const REFUSED: &[(&str, &str, &str, Option<&str>)] = &[
 const PREFIX: &str = "/api/v1/admin";
 
 /// A served root with the operator token `admintok` (full scope) and nothing else configured.
+/// `from_files`: the root was started from `config.json` and `providers.json` on disk, as a
+/// deployment that accepts group and hook changes is (an ephemeral root has no disk base to build
+/// their configuration generation on, and refuses them); otherwise it is the bare ephemeral root.
 async fn serve(
     case: &str,
+    from_files: bool,
 ) -> (
     std::net::SocketAddr,
     tokio::task::JoinHandle<()>,
@@ -186,13 +190,22 @@ async fn serve(
     document["identity-providers"][operator] = json::json!({
         "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) },
     });
-    let (app, prepared) = crate::distribution::rig::native_admin::prepare(
-        crate::distribution::rig::native_admin::AdminServing::new(
-            document,
-            crate::root::test_plugins::trusted_config(&directory),
-        ),
-    )
-    .await;
+    let mut serving = crate::distribution::rig::native_admin::AdminServing::new(
+        &document,
+        crate::root::test_plugins::trusted_config(&directory),
+    );
+    if from_files {
+        let config_path = directory.join("config.json");
+        std::fs::write(
+            &config_path,
+            json::to_vec_pretty(&document).expect("serialize the base configuration"),
+        )
+        .expect("write the base configuration");
+        let providers_path = directory.join("providers.json");
+        std::fs::write(&providers_path, b"{}").expect("write the empty provider definitions");
+        serving = serving.config_paths(Some(config_path), Some(providers_path));
+    }
+    let (app, prepared) = crate::distribution::rig::native_admin::prepare(serving).await;
     prepared.serve(app).await.into_parts()
 }
 
@@ -310,7 +323,7 @@ fn assert_one_row(
 
 /// Chunk `index` of the refused table: each served write is sent once, refused, and checked.
 async fn refused_chunk(index: usize) {
-    let (addr, handle, _book) = serve(&format!("every_write_audited-{index}")).await;
+    let (addr, handle, _book) = serve(&format!("every_write_audited-{index}"), false).await;
     let writes = served_writes(addr).await;
     assert!(
         writes.len() <= CHUNK * CHUNKS,
@@ -377,7 +390,7 @@ async fn every_accepted_write_is_audited_once() {
     const CHILD: &str = "BUSBAR_ADMIN_BOOT_A11D0E7A00AC";
     const WITNESS: &str = "actual root case every_accepted_write_is_audited_once completed";
     isolated!(CHILD, WITNESS);
-    let (addr, handle, _book) = serve("every_write_audited-accepted").await;
+    let (addr, handle, _book) = serve("every_write_audited-accepted", true).await;
     let writes = served_writes(addr).await;
     let action_of = |verb: &str| {
         writes
