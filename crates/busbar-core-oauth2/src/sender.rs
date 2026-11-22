@@ -19,12 +19,23 @@
 //! Reading `cnf` off an unverified payload is sound here: by itself it only ever refuses. A
 //! proven presentation still has to pass the real checks of the token.
 
-use busbar_kernel::issuer::seam::{Constraint, ConstraintRefusal};
+use busbar_kernel::issuer::seam::{Constraint, ConstraintRefusal, ConstraintTexts};
 
 /// The proof header (RFC 9449 s4.1), lowercase as core compares head fields.
 pub(crate) const PROOF_FIELD: &str = "dpop";
 /// The `Authorization` scheme of a DPoP presentation (RFC 9449 s7.1).
 pub(crate) const SCHEME: &str = "DPoP";
+
+/// What a caller is told when its DPoP presentation or DPoP-bound token is refused (RFC 9449).
+pub(crate) const TEXTS: ConstraintTexts = ConstraintTexts {
+    proof_failed:
+        "A DPoP-bound access token needs its DPoP proof (RFC 9449), and this one did not verify.",
+    bound_bearer:
+        "This access token is DPoP-bound (cnf.jkt) and cannot be presented as a bearer token \
+                   (RFC 9449 section 7.2). Present it with the DPoP scheme and a DPoP proof.",
+    unverifiable: "This deployment does not verify DPoP proofs, so a DPoP-bound or DPoP-scheme \
+                   presentation cannot be accepted (RFC 9449). Present an unbound bearer token.",
+};
 
 const AUTHORIZATION: &str = "authorization";
 const BEARER: &str = "Bearer";
