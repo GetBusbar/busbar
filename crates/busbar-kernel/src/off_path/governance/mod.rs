@@ -11,6 +11,7 @@ pub(crate) mod principal_transition;
 pub(crate) mod raw_recovery;
 pub(crate) mod recovery;
 pub(crate) mod runtime;
+pub(crate) mod selected_policy;
 pub(crate) mod self_serve;
 pub(crate) mod state;
 #[cfg(any(test, feature = "test-support"))]

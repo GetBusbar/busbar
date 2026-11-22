@@ -4,7 +4,7 @@
 //! Process-local selected-resource rates. These ephemeral cells never enter the money ledger.
 //! RPM is reserved until handoff; TPM observes high-water usage and explicit uncertainty.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 #[cfg(test)]
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -23,7 +23,7 @@ const MAX_RULES: usize = 32;
 const MAX_CLASSES: usize = 64;
 const MINUTE_MS: u64 = 60_000;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum RateMetric {
     Requests,
     Tokens,
@@ -41,31 +41,29 @@ pub(crate) struct RateTerms {
     pub(crate) threshold: u64,
 }
 
+/// One rate scope's identity: the terms' shared handles and the metric, compared part by part.
+/// Structured parts cannot alias the way joined text could, and a capture shares the handles
+/// instead of writing their bytes into a fresh key.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct ScopeKey {
+    group_id: Arc<str>,
+    rule_id: Arc<str>,
+    key_id: Arc<str>,
+    instance: Arc<str>,
+    resource: Arc<str>,
+    metric: RateMetric,
+}
+
 impl RateTerms {
-    fn scope_key(&self) -> String {
-        let parts = [
-            self.group_id.as_ref(),
-            self.rule_id.as_ref(),
-            self.key_id.as_ref(),
-            self.instance.as_ref(),
-            self.resource.as_ref(),
-        ];
-        let capacity = 1 + parts
-            .iter()
-            .map(|part| part.len() + decimal_digits(part.len()) + 1)
-            .sum::<usize>();
-        let mut key = String::with_capacity(capacity);
-        for part in parts {
-            // Infallible: fmt::Write into a String only grows it, within the capacity reserved above.
-            let _ = std::fmt::Write::write_fmt(&mut key, format_args!("{}", part.len()));
-            key.push(':');
-            key.push_str(part);
+    fn scope_key(&self) -> ScopeKey {
+        ScopeKey {
+            group_id: Arc::clone(&self.group_id),
+            rule_id: Arc::clone(&self.rule_id),
+            key_id: Arc::clone(&self.key_id),
+            instance: Arc::clone(&self.instance),
+            resource: Arc::clone(&self.resource),
+            metric: self.metric,
         }
-        key.push(match self.metric {
-            RateMetric::Requests => 'r',
-            RateMetric::Tokens => 't',
-        });
-        key
     }
 
     fn valid(&self) -> bool {
@@ -79,11 +77,6 @@ impl RateTerms {
         .iter()
         .all(|s| !s.is_empty() && s.len() <= 128 && !s.chars().any(char::is_control))
     }
-}
-
-/// The number of decimal digits `n` is written with (`0` has one).
-fn decimal_digits(n: usize) -> usize {
-    n.checked_ilog10().map_or(1, |digits| digits as usize + 1)
 }
 
 #[derive(Clone, Debug)]
@@ -210,6 +203,14 @@ struct MinuteCell {
 #[derive(Default)]
 struct Scope {
     windows: BTreeMap<u64, MinuteCell>,
+    /// The minutes whose window still has a committed token attempt observing (its
+    /// `live_incomplete` is not zero), kept as attempts commit and seal.
+    incomplete: BTreeSet<u64>,
+    /// The latest minute an unknown terminal of this scope reaches, kept as terminals seal. A
+    /// window expires only once its own reach is before the expiring minute, and every minute
+    /// read under the shard lock is at or after that one, so this answers what the windows'
+    /// own reaches would.
+    unknown_through: Option<u64>,
 }
 
 /// Drop every window before `minute` that holds no reference and no unknown terminal reaching
@@ -236,18 +237,50 @@ fn expire_windows(windows: &mut BTreeMap<u64, MinuteCell>, minute: u64) -> usize
 }
 
 impl Scope {
+    /// An earlier window still observing, or an unknown terminal reaching `minute`: two keyed
+    /// reads of the aggregates, never a pass over the windows.
     fn uncertain(&self, minute: u64) -> bool {
-        self.windows.iter().any(|(&at, cell)| {
-            (at < minute && cell.live_incomplete != 0)
-                || cell
-                    .terminal_unknown_through
-                    .is_some_and(|through| through >= minute)
-        })
+        self.incomplete.first().is_some_and(|&at| at < minute)
+            || self
+                .unknown_through
+                .is_some_and(|through| through >= minute)
+    }
+
+    fn window(&mut self, minute: u64) -> &mut MinuteCell {
+        self.windows
+            .get_mut(&minute)
+            .expect("live rate guard retains its captured cell")
+    }
+
+    /// A committed token attempt of the `minute` window starts observing.
+    fn observing(&mut self, minute: u64) {
+        self.window(minute).live_incomplete += 1;
+        self.incomplete.insert(minute);
+    }
+
+    /// A token attempt of the `minute` window seals; `unknown` is the minute its unknown
+    /// terminal reaches, when its usage is not completely known.
+    fn sealed(&mut self, minute: u64, unknown: Option<u64>) {
+        let cell = self
+            .windows
+            .get_mut(&minute)
+            .expect("live rate guard retains its captured cell");
+        if let Some(now) = unknown {
+            cell.terminal_unknown_through = Some(
+                cell.terminal_unknown_through
+                    .map_or(now, |old| old.max(now)),
+            );
+            self.unknown_through = Some(self.unknown_through.map_or(now, |old| old.max(now)));
+        }
+        cell.live_incomplete -= 1;
+        if cell.live_incomplete == 0 {
+            self.incomplete.remove(&minute);
+        }
     }
 }
 
 /// The write guards of the shards one hold's scopes live in (one per shard; eight inline).
-type Locked<'a> = smallvec::SmallVec<[(usize, RwLockWriteGuard<'a, HashMap<String, Scope>>); 8]>;
+type Locked<'a> = smallvec::SmallVec<[(usize, RwLockWriteGuard<'a, HashMap<ScopeKey, Scope>>); 8]>;
 
 /// One hold's captured scopes (at most MAX_RULES). A Vec: inline storage would grow every reservation
 /// and the refusals that return one.
@@ -255,12 +288,12 @@ type Captures = Vec<Captured>;
 
 struct Captured {
     terms: RateTerms,
-    key: String,
+    key: ScopeKey,
     shard: usize,
 }
 
 impl Captured {
-    fn map<'a, 'b>(&self, locks: &'b mut Locked<'a>) -> &'b mut HashMap<String, Scope> {
+    fn map<'a, 'b>(&self, locks: &'b mut Locked<'a>) -> &'b mut HashMap<ScopeKey, Scope> {
         &mut locks
             .iter_mut()
             .find(|(shard, _)| *shard == self.shard)
@@ -268,17 +301,20 @@ impl Captured {
             .1
     }
 
-    fn cell<'a, 'b>(&self, locks: &'b mut Locked<'a>, minute: u64) -> &'b mut MinuteCell {
+    fn scope<'a, 'b>(&self, locks: &'b mut Locked<'a>) -> &'b mut Scope {
         self.map(locks)
             .get_mut(&self.key)
-            .and_then(|scope| scope.windows.get_mut(&minute))
-            .expect("live rate guard retains its captured cell")
+            .expect("live rate guard retains its captured scope")
+    }
+
+    fn cell<'a, 'b>(&self, locks: &'b mut Locked<'a>, minute: u64) -> &'b mut MinuteCell {
+        self.scope(locks).window(minute)
     }
 }
 
 /// The serving GovState retains this owner across policy reloads. No rate state is durable.
 pub(crate) struct SelectedRates {
-    cells: Sharded<Scope>,
+    cells: Sharded<Scope, ScopeKey>,
     clock: RateClock,
     unavailable: AtomicBool,
     capacity: usize,
@@ -381,7 +417,7 @@ impl SelectedRates {
                 return Err(RateRefusal::bare(RateRefusalKind::InvalidBinding));
             }
             captures.push(Captured {
-                shard: self.cells.shard_index(&key),
+                shard: self.cells.shard_index(&terms.key_id),
                 key,
                 terms,
             });
@@ -402,7 +438,7 @@ impl SelectedRates {
         locks
     }
 
-    fn prune_scope(&self, map: &mut HashMap<String, Scope>, key: &str, minute: u64) {
+    fn prune_scope(&self, map: &mut HashMap<ScopeKey, Scope>, key: &ScopeKey, minute: u64) {
         let Some(scope) = map.get_mut(key) else {
             return;
         };
@@ -414,7 +450,7 @@ impl SelectedRates {
         self.leases.fetch_sub(released, Ordering::AcqRel);
     }
 
-    fn sweep_map(&self, map: &mut HashMap<String, Scope>, minute: u64) {
+    fn sweep_map(&self, map: &mut HashMap<ScopeKey, Scope>, minute: u64) {
         let mut released = 0;
         map.retain(|_, scope| {
             released += expire_windows(&mut scope.windows, minute);
@@ -566,7 +602,6 @@ impl SelectedRates {
         held.extend(classes.iter().map(|class| ClassHighwater {
             class: class.clone(),
             amount: Count::ZERO,
-            authoritative: false,
         }));
         Ok(RateHold {
             rates: self.clone(),
@@ -574,7 +609,114 @@ impl SelectedRates {
             minute,
             phase: Phase::Reserved,
             classes: held,
+            // No class to report is every class reported.
+            authoritative: classes.is_empty(),
         })
+    }
+
+    // A hold's rows: the owner of the cells does each row's work under the hold's locks, over
+    // the hold's own captured rows (at most MAX_RULES), as `reserve_shared` does.
+
+    /// Return the provisional charge and reference of each reserved row of `captures` (reserved
+    /// at `minute`), then prune each scope at `now`.
+    fn release_rows(&self, captures: &[Captured], locks: &mut Locked<'_>, minute: u64, now: u64) {
+        for row in captures {
+            let cell = row.cell(locks, minute);
+            if row.terms.metric == RateMetric::Requests {
+                cell.provisional -= 1;
+            }
+            cell.references -= 1;
+            self.prune_scope(row.map(locks), &row.key, now);
+        }
+    }
+
+    /// The first refusal committing `captures` in their own `minute` meets, if any.
+    fn commit_refusal(
+        &self,
+        captures: &[Captured],
+        locks: &mut Locked<'_>,
+        minute: u64,
+    ) -> Option<RateRefusal> {
+        captures.iter().find_map(|row| {
+            self.blocked(row, locks, minute, false).or_else(|| {
+                let cell = row.cell(locks, minute);
+                let overflow = match row.terms.metric {
+                    RateMetric::Requests => cell.committed == u64::MAX,
+                    RateMetric::Tokens => cell.live_incomplete == u64::MAX,
+                };
+                overflow.then(|| RateRefusal::bare(RateRefusalKind::ExhaustedArithmetic))
+            })
+        })
+    }
+
+    /// Move each row of `captures` from provisional to committed (requests) or observing (tokens).
+    fn commit_rows(captures: &[Captured], locks: &mut Locked<'_>, minute: u64) {
+        for row in captures {
+            match row.terms.metric {
+                RateMetric::Requests => {
+                    let cell = row.cell(locks, minute);
+                    cell.provisional -= 1;
+                    cell.committed += 1;
+                }
+                RateMetric::Tokens => row.scope(locks).observing(minute),
+            }
+        }
+    }
+
+    fn exhaust_rows(captures: &[Captured], locks: &mut Locked<'_>, minute: u64) {
+        for row in captures {
+            if row.terms.metric == RateMetric::Tokens {
+                row.cell(locks, minute).exhausted = true;
+            }
+        }
+    }
+
+    /// Add `delta` known tokens to every token row of `captures`, all or none: one row that
+    /// cannot take it exhausts them all.
+    fn add_known(
+        captures: &[Captured],
+        locks: &mut Locked<'_>,
+        minute: u64,
+        delta: Count,
+    ) -> Result<(), RateObservationError> {
+        if captures.iter().any(|row| {
+            row.terms.metric == RateMetric::Tokens
+                && row.cell(locks, minute).known.checked_add(delta).is_err()
+        }) {
+            Self::exhaust_rows(captures, locks, minute);
+            return Err(RateObservationError::Arithmetic);
+        }
+        for row in captures {
+            if row.terms.metric == RateMetric::Tokens {
+                let cell = row.cell(locks, minute);
+                cell.known = cell
+                    .known
+                    .checked_add(delta)
+                    .expect("all-row checked token addition");
+            }
+        }
+        Ok(())
+    }
+
+    /// Seal each row of `captures` at `now` (an unknown terminal when `unknown`), return its
+    /// reference, then prune each scope.
+    fn seal_rows(
+        &self,
+        captures: &[Captured],
+        locks: &mut Locked<'_>,
+        minute: u64,
+        now: u64,
+        unknown: bool,
+    ) {
+        for row in captures {
+            if row.terms.metric == RateMetric::Tokens {
+                row.scope(locks).sealed(minute, unknown.then_some(now));
+            }
+            row.cell(locks, minute).references -= 1;
+        }
+        for row in captures {
+            self.prune_scope(row.map(locks), &row.key, now);
+        }
     }
 }
 
@@ -588,7 +730,6 @@ enum Phase {
 struct ClassHighwater {
     class: busbar_contract::kept::Text,
     amount: Count,
-    authoritative: bool,
 }
 
 struct RateHold {
@@ -597,18 +738,14 @@ struct RateHold {
     minute: u64,
     phase: Phase,
     classes: Vec<ClassHighwater>,
+    /// Whether the last observed view reported every class (kept as each view is observed).
+    authoritative: bool,
 }
 
 impl RateHold {
     fn release_reserved(&mut self, locks: &mut Locked<'_>, now: u64) {
-        for row in &self.captures {
-            let cell = row.cell(locks, self.minute);
-            if row.terms.metric == RateMetric::Requests {
-                cell.provisional -= 1;
-            }
-            cell.references -= 1;
-            self.rates.prune_scope(row.map(locks), &row.key, now);
-        }
+        self.rates
+            .release_rows(&self.captures, locks, self.minute, now);
         self.phase = Phase::Finished;
     }
 
@@ -628,69 +765,37 @@ impl RateHold {
             Ok(now) if *now != self.minute => {
                 Some(RateRefusal::bare(RateRefusalKind::ExpiredReservation))
             }
-            Ok(now) => self.captures.iter().find_map(|row| {
-                rates.blocked(row, &mut locks, *now, false).or_else(|| {
-                    let cell = row.cell(&mut locks, self.minute);
-                    let overflow = match row.terms.metric {
-                        RateMetric::Requests => cell.committed == u64::MAX,
-                        RateMetric::Tokens => cell.live_incomplete == u64::MAX,
-                    };
-                    overflow.then(|| RateRefusal::bare(RateRefusalKind::ExhaustedArithmetic))
-                })
-            }),
+            Ok(now) => rates.commit_refusal(&self.captures, &mut locks, *now),
         };
         if let Some(refusal) = refusal {
             self.release_reserved(&mut locks, now.unwrap_or(self.minute));
             return Err(refusal);
         }
-        for row in &self.captures {
-            let cell = row.cell(&mut locks, self.minute);
-            match row.terms.metric {
-                RateMetric::Requests => {
-                    cell.provisional -= 1;
-                    cell.committed += 1;
-                }
-                RateMetric::Tokens => cell.live_incomplete += 1,
-            }
-        }
+        SelectedRates::commit_rows(&self.captures, &mut locks, self.minute);
         self.phase = Phase::Committed;
         Ok(())
     }
 
-    fn exhaust(&self, locks: &mut Locked<'_>) {
-        for row in &self.captures {
-            if row.terms.metric == RateMetric::Tokens {
-                row.cell(locks, self.minute).exhausted = true;
-            }
-        }
-    }
-
+    /// Observe a declaration-aligned view: entry `i` is the hold's class `i`, so each class is
+    /// matched by its position, never searched for.
     fn observe(&mut self, view: &EffectiveTokenView<'_>) -> Result<(), RateObservationError> {
         if self.phase != Phase::Committed {
             return Err(RateObservationError::Sealed);
         }
         if view.0.len() != self.classes.len()
-            || view.0.iter().enumerate().any(|(at, value)| {
-                !self
-                    .classes
-                    .iter()
-                    .any(|held| held.class.as_ref() == value.class)
-                    || view.0[..at].iter().any(|other| other.class == value.class)
+            || view.0.iter().zip(&self.classes).any(|(value, held)| {
+                value.class != held.class.as_ref()
                     || value.quantity.is_some_and(Count::is_negative)
                     || (value.authoritative && value.quantity.is_none())
             })
         {
             return Err(RateObservationError::InvalidView);
         }
-        let delta = Count::total(self.classes.iter().map(|held| {
-            let quantity = view
-                .0
-                .iter()
-                .find(|value| value.class == held.class.as_ref())
-                .and_then(|value| value.quantity)
-                .unwrap_or(Count::ZERO);
+        let delta = Count::total(view.0.iter().zip(&self.classes).map(|(value, held)| {
             // Both values are nonnegative; subtracting the smaller is exact and cannot overflow.
-            quantity
+            value
+                .quantity
+                .unwrap_or(Count::ZERO)
                 .max(held.amount)
                 .checked_sub(held.amount)
                 .expect("nonnegative high-water difference")
@@ -700,39 +805,15 @@ impl RateHold {
         let delta = match delta {
             Ok(delta) => delta,
             Err(_) => {
-                self.exhaust(&mut locks);
+                SelectedRates::exhaust_rows(&self.captures, &mut locks, self.minute);
                 return Err(RateObservationError::Arithmetic);
             }
         };
-        if self.captures.iter().any(|row| {
-            row.terms.metric == RateMetric::Tokens
-                && row
-                    .cell(&mut locks, self.minute)
-                    .known
-                    .checked_add(delta)
-                    .is_err()
-        }) {
-            self.exhaust(&mut locks);
-            return Err(RateObservationError::Arithmetic);
-        }
-        for row in &self.captures {
-            if row.terms.metric == RateMetric::Tokens {
-                let cell = row.cell(&mut locks, self.minute);
-                cell.known = cell
-                    .known
-                    .checked_add(delta)
-                    .expect("all-row checked token addition");
-            }
-        }
-        for held in &mut self.classes {
-            let value = view
-                .0
-                .iter()
-                .find(|value| value.class == held.class.as_ref())
-                .expect("complete validated physical class view");
+        SelectedRates::add_known(&self.captures, &mut locks, self.minute, delta)?;
+        for (value, held) in view.0.iter().zip(self.classes.iter_mut()) {
             held.amount = held.amount.max(value.quantity.unwrap_or(Count::ZERO));
-            held.authoritative = value.authoritative;
         }
+        self.authoritative = view.0.iter().all(|value| value.authoritative);
         Ok(())
     }
 
@@ -740,29 +821,13 @@ impl RateHold {
         if self.phase != Phase::Committed {
             return Err(RateObservationError::Sealed);
         }
-        let invalid = coverage == TokenCoverage::Complete
-            && self.classes.iter().any(|class| !class.authoritative);
+        let invalid = coverage == TokenCoverage::Complete && !self.authoritative;
         let unknown = invalid || coverage != TokenCoverage::Complete;
         let rates = self.rates.clone();
         let mut locks = rates.lock(&self.captures);
         // Clock failure latches the entire governor unavailable; it cannot reopen headroom.
         let now = rates.minute().unwrap_or(self.minute);
-        for row in &self.captures {
-            let cell = row.cell(&mut locks, self.minute);
-            if row.terms.metric == RateMetric::Tokens {
-                if unknown {
-                    cell.terminal_unknown_through = Some(
-                        cell.terminal_unknown_through
-                            .map_or(now, |old| old.max(now)),
-                    );
-                }
-                cell.live_incomplete -= 1;
-            }
-            cell.references -= 1;
-        }
-        for row in &self.captures {
-            rates.prune_scope(row.map(&mut locks), &row.key, now);
-        }
+        rates.seal_rows(&self.captures, &mut locks, self.minute, now, unknown);
         self.phase = Phase::Finished;
         if invalid {
             return Err(RateObservationError::Incomplete);

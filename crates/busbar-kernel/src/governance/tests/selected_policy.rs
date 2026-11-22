@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 use super::*;
+use crate::config::groups::GroupCfg;
 
 #[test]
 fn current_credential_causes_survive_policy_without_becoming_quota_or_route_errors() {
