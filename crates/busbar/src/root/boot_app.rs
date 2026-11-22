@@ -209,6 +209,8 @@ pub(crate) struct Preparation {
     pub overlay: Option<Arc<OverlayStore>>,
     pub deploy: DeployCfg,
     pub definitions: HashMap<String, ProviderDef>,
+    /// The boot's admitted planes and its registrations' references, joined onto its library view.
+    pub library_join: busbar_kernel::config::library_view::LibraryJoin,
     pub base_hook_names: HashSet<String>,
     pub base_group_names: HashSet<String>,
     pub config_path: PathBuf,
@@ -301,6 +303,7 @@ async fn prepare_inner(input: Preparation) -> Result<ReadyCandidate, Box<Prepara
         overlay,
         deploy,
         definitions,
+        library_join,
         base_hook_names,
         base_group_names,
         config_path,
@@ -371,6 +374,7 @@ async fn prepare_inner(input: Preparation) -> Result<ReadyCandidate, Box<Prepara
     app.providers_override = providers_override;
     app.retired_launch_env = crate::root::retired_env::upstream_flag_names().collect();
     config::readback::ConfiguredView::capture_documents(&mut app, &deploy, &definitions);
+    config::readback::ConfiguredView::join_library(&mut app, &library_join);
     limits.stage_boot();
     let app = Arc::new(app);
     failed.app = Some(app.clone());
