@@ -1,0 +1,105 @@
+# Coverage-guided fuzz harnesses for the engine's untrusted parse surface (GetBusbar/busbar#283).
+#
+# A SELF-CONTAINED workspace (the empty `[workspace]` table below): not a member of the root
+# workspace, so it never touches a normal `cargo build`/`cargo test`. It builds in the
+# busbar-release `fuzz` job (time-capped, scheduled and promotion pipelines; `[ci fuzz]` on a card
+# branch), or under `cargo fuzz` by hand. Harnesses depend on the target crates by path; private
+# parsers are reached through a default-off `fuzz` feature (busbar-core-oauth2, busbar-core-admin)
+# that adds no logic. Cargo.lock is the root lock plus libfuzzer-sys, resolved by CI.
+[package]
+name = "busbar-engine-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+license = "Apache-2.0"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+busbar-artifact-verifier = { path = "../crates/busbar-artifact-verifier" }
+busbar-contract = { path = "../crates/busbar-contract" }
+busbar-core-admin = { path = "../crates/busbar-core-admin", features = ["fuzz"] }
+busbar-core-oauth2 = { path = "../crates/busbar-core-oauth2", features = ["fuzz"] }
+busbar-json = { path = "../crates/busbar-json" }
+busbar-kernel-audit = { path = "../crates/busbar-kernel-audit" }
+busbar-kernel-wal = { path = "../crates/busbar-kernel-wal" }
+busbar-plugin-abi = { path = "../crates/busbar-plugin-abi" }
+# The differential oracle, as the root workspace names it.
+serde_json = { version = "1", features = ["arbitrary_precision"] }
+
+[[bin]]
+name = "json_differential"
+path = "fuzz_targets/json_differential.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "wal_journal_decode"
+path = "fuzz_targets/wal_journal_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "audit_linked_record"
+path = "fuzz_targets/audit_linked_record.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "oauth2_login_cookie"
+path = "fuzz_targets/oauth2_login_cookie.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "admin_cursor"
+path = "fuzz_targets/admin_cursor.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "artifact_verifier"
+path = "fuzz_targets/artifact_verifier.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "audit_chain_mutation"
+path = "fuzz_targets/audit_chain_mutation.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "plugin_abi_records"
+path = "fuzz_targets/plugin_abi_records.rs"
+test = false
+doc = false
+bench = false
+
+[workspace]
+
+# Patches are effective only at the consuming workspace root, and this is its own: the same rows
+# as the root Cargo.toml, so the fuzzed code is the code the gateway ships.
+[patch.'https://github.com/GetBusbar/busbar']
+busbar-contract = { path = "../crates/busbar-contract" }
+busbar-crypto-backend = { path = "../crates/busbar-crypto-backend" }
+
+[patch.crates-io]
+rustls = { git = "https://github.com/MattJackson/rustls", rev = "02181ad51e81f9cb33a0648117b03039274716a3" }
+http = { git = "https://github.com/MattJackson/http", rev = "7e71322105371bae475f8e68d86324e73f4a11c9" }
+h2 = { git = "https://github.com/MattJackson/h2", rev = "345627cc8d7616135be7662cb02dbe020053a0cb" }
+hyper = { git = "https://github.com/MattJackson/hyper", rev = "9847bcc20dd22134cbc288d783ed4844b57a2078" }
+hyper-util = { git = "https://github.com/MattJackson/hyper-util", rev = "6008c6a4a06490b18a8c057d3944739d4a51424e" }
+tungstenite = { git = "https://github.com/MattJackson/tungstenite-rs", rev = "357a1896b7bb87f4c446262d0cb48272de8c0c46" }
+serde-saphyr = { git = "https://github.com/MattJackson/serde-saphyr", rev = "34461cdf00e17aea91654dc744aa6ae585458411" }
+granit-parser = { git = "https://github.com/MattJackson/granit-parser", rev = "6597ae7f5622872c6e242af590342de05300d601" }
+sonic-rs = { git = "https://github.com/MattJackson/sonic-rs", rev = "1241c129cef83686109f820825206f56ff470f67" }
