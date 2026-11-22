@@ -7,6 +7,20 @@ use busbar_contract::json::{self, JsonContainerTrait as _, JsonValueTrait as _};
 
 use crate::root::test_plugins as plugins;
 
+// A native root builds a hook change as a fresh generation over the config files it started from;
+// it refuses a copy of the serving generation (the ephemeral path). So the served document is
+// also written as the files the root started from.
+fn write_config_files(
+    directory: &std::path::Path,
+    document: &json::Value,
+) -> (std::path::PathBuf, std::path::PathBuf) {
+    let config_path = directory.join("config.json");
+    let providers_path = directory.join("providers.json");
+    std::fs::write(&config_path, json::to_vec_pretty(document).unwrap()).unwrap();
+    std::fs::write(&providers_path, b"{}").unwrap();
+    (config_path, providers_path)
+}
+
 #[tokio::test]
 async fn test_admin_v1_register_hook_takes_effect_live() {
     const CHILD: &str = "BUSBAR_ADMIN_HOOK_7F4BC69F1A69";
@@ -107,6 +121,7 @@ async fn test_admin_v1_register_hook_takes_effect_live() {
     );
     let mut document = json::json!({
         "providers": {},
+        "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture data listener" },
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -118,11 +133,13 @@ async fn test_admin_v1_register_hook_takes_effect_live() {
     document["identity-providers"][operator] = json::json!({
         "module": operator, "settings": { "sha256": crate::root::test_plugins::sha256(&std::fs::read(&operator_token).unwrap()) },
     });
+    let (config_path, providers_path) = write_config_files(&directory, &document);
     let (app, prepared) = crate::distribution::rig::native_admin::prepare(
         crate::distribution::rig::native_admin::AdminServing::new(
             document,
             crate::root::test_plugins::trusted_config(&directory),
-        ),
+        )
+        .config_paths(Some(config_path), Some(providers_path)),
     )
     .await;
     assert!(
@@ -161,8 +178,10 @@ async fn test_admin_v1_register_hook_takes_effect_live() {
         .send()
         .await
         .unwrap();
-    assert_eq!(created.status().as_u16(), 201, "hook registered");
-    let created_body: json::Value = created.json().await.unwrap();
+    let created_status = created.status().as_u16();
+    let created_text = created.text().await.unwrap();
+    assert_eq!(created_status, 201, "hook registered: {created_text}");
+    let created_body: json::Value = json::parse_str(&created_text).unwrap();
     assert_eq!(created_body["name"], "compress");
     assert_eq!(created_body["kind"], "gate");
     assert_eq!(created_body["global"], true);
@@ -389,6 +408,7 @@ async fn test_admin_v1_audit_records_mutations() {
     );
     let mut document = json::json!({
         "providers": {},
+        "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture data listener" },
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -400,11 +420,13 @@ async fn test_admin_v1_audit_records_mutations() {
     document["identity-providers"][operator] = json::json!({
         "module": operator, "settings": { "sha256": crate::root::test_plugins::sha256(&std::fs::read(&operator_token).unwrap()) },
     });
+    let (config_path, providers_path) = write_config_files(&directory, &document);
     let (app, prepared) = crate::distribution::rig::native_admin::prepare(
         crate::distribution::rig::native_admin::AdminServing::new(
             document,
             crate::root::test_plugins::trusted_config(&directory),
-        ),
+        )
+        .config_paths(Some(config_path), Some(providers_path)),
     )
     .await;
     assert!(
@@ -588,6 +610,7 @@ async fn test_admin_v1_delete_hook_takes_effect_live() {
     );
     let mut document = json::json!({
         "providers": {},
+        "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture data listener" },
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -599,11 +622,13 @@ async fn test_admin_v1_delete_hook_takes_effect_live() {
     document["identity-providers"][operator] = json::json!({
         "module": operator, "settings": { "sha256": crate::root::test_plugins::sha256(&std::fs::read(&operator_token).unwrap()) },
     });
+    let (config_path, providers_path) = write_config_files(&directory, &document);
     let (app, prepared) = crate::distribution::rig::native_admin::prepare(
         crate::distribution::rig::native_admin::AdminServing::new(
             document,
             crate::root::test_plugins::trusted_config(&directory),
-        ),
+        )
+        .config_paths(Some(config_path), Some(providers_path)),
     )
     .await;
     assert!(
@@ -1097,6 +1122,7 @@ async fn limit_zero_does_not_produce_a_self_referential_cursor() {
     );
     let mut document = json::json!({
         "providers": {},
+        "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture data listener" },
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -1108,11 +1134,13 @@ async fn limit_zero_does_not_produce_a_self_referential_cursor() {
     document["identity-providers"][operator] = json::json!({
         "module": operator, "settings": { "sha256": crate::root::test_plugins::sha256(&std::fs::read(&operator_token).unwrap()) },
     });
+    let (config_path, providers_path) = write_config_files(&directory, &document);
     let (app, prepared) = crate::distribution::rig::native_admin::prepare(
         crate::distribution::rig::native_admin::AdminServing::new(
             document,
             crate::root::test_plugins::trusted_config(&directory),
-        ),
+        )
+        .config_paths(Some(config_path), Some(providers_path)),
     )
     .await;
     assert!(
@@ -1347,6 +1375,7 @@ async fn test_admin_v1_hook_register_persists_to_overlay() {
     );
     let mut document = json::json!({
         "providers": {},
+        "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture data listener" },
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -1358,11 +1387,13 @@ async fn test_admin_v1_hook_register_persists_to_overlay() {
     document["identity-providers"][operator] = json::json!({
         "module": operator, "settings": { "sha256": crate::root::test_plugins::sha256(&std::fs::read(&operator_token).unwrap()) },
     });
+    let (config_path, providers_path) = write_config_files(&directory, &document);
     let (app, prepared) = crate::distribution::rig::native_admin::prepare(
         crate::distribution::rig::native_admin::AdminServing::new(
             document,
             crate::root::test_plugins::trusted_config(&directory),
-        ),
+        )
+        .config_paths(Some(config_path), Some(providers_path)),
     )
     .await;
     assert!(
