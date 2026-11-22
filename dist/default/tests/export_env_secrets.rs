@@ -347,6 +347,89 @@ fn a_1_5_5_config_reading_a_hook_setting_from_the_environment_upgrades_and_serve
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// An unstamped 1.5.5 `config.yaml` exactly as a 1.5.5 operator wrote it: no `auth:` block (1.5.5
+/// ran that as an open relay) and no 1.6 acceptance for the loopback catalog entry. The staged
+/// images are admitted by `plugins:` (1.6.0 ships the former built-in exporters and hooks as
+/// installed plugins).
+fn write_1_5_5_unedited(dir: &Path, data: u16, extra: &str) {
+    std::fs::write(
+        dir.join("providers.yaml"),
+        include_str!("fixtures/mock_provider.yaml"),
+    )
+    .expect("write providers.yaml");
+    std::fs::write(
+        dir.join("config.yaml"),
+        format!(
+            "listen: \"127.0.0.1:{data}\"\nstore: {{module: memory}}\nplugins: {}\n\
+             providers:\n  mock:\n    api_key: {{ env: MOCK_KEY }}\nmodels:\n  test-model:\n    \
+             provider: mock\n{extra}",
+            common::plugins::trusted_config_document(&dir.join("plugins"))
+        ),
+    )
+    .expect("write config.yaml");
+}
+
+/// What the upgraded `config.yaml` must show for a node that booted from unedited 1.5.5 text: it
+/// is stamped, carries the open chain the upgrade wrote, keeps `reference` as the operator wrote
+/// it, and never holds the value that reference resolved to.
+fn assert_upgraded_keeping(dir: &Path, reference: &str, resolved: &str) {
+    use busbar_contract::yaml::prelude::{Value, ValueExt as _};
+    let upgraded = std::fs::read_to_string(dir.join("config.yaml")).expect("config.yaml");
+    let doc: Value = busbar_contract::yaml::from_str(&upgraded).expect("the upgraded YAML");
+    assert!(
+        doc.get("config_version").is_some() && upgraded.contains(reference),
+        "the upgraded file is stamped and keeps `{reference}` as written:\n{upgraded}"
+    );
+    assert!(
+        doc.at("auth").at("chain").is_sequence(),
+        "the upgrade wrote the explicit chain 1.5.5 implied:\n{upgraded}"
+    );
+    assert!(
+        !upgraded.contains(resolved),
+        "the upgraded file never holds the value a reference resolved to:\n{upgraded}"
+    );
+}
+
+/// MIG-155-SHAPES, the exporter shape: UNEDITED 1.5.5 text (no `auth:` block, no acceptance on the
+/// catalog entry) whose export sink reads its `url` and header from the environment validates and
+/// boots migrated, and the references stay as written.
+#[test]
+fn an_unedited_1_5_5_exporter_with_env_settings_validates_and_boots_migrated() {
+    let dir = scratch("unedited-export");
+    stage(&dir, "export", WEBHOOK_IMAGE);
+    let data = common::boot::free_port();
+    write_1_5_5_unedited(
+        &dir,
+        data,
+        &format!(
+            "export:\n  hook:\n    module: request-log-webhook\n    settings:\n      \
+             url: {{ env: {HOOK_URL} }}\n      \
+             auth_header: {{ name: Authorization, value: {{ env: {HOOK_TOKEN} }} }}\n"
+        ),
+    );
+    let with_env = |mut command: Command| {
+        command
+            .env(HOOK_URL, "https://siem.example/in")
+            .env(HOOK_TOKEN, "Bearer unedited-token");
+        command
+    };
+    let out = with_env(busbar(&dir))
+        .arg("--validate")
+        .output()
+        .expect("run busbar --validate");
+    assert!(
+        out.status.success(),
+        "--validate refuses the unedited 1.5.5 exporter config ({}):\n{}",
+        out.status,
+        said(&out)
+    );
+    let log_path = dir.join("node.log");
+    let child = serving(with_env(busbar(&dir)), &log_path, data);
+    assert_upgraded_keeping(&dir, HOOK_URL, "siem.example");
+    drop(child);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The password of the Console-style collector credential the file-held url carries: every
 /// character a url forces an operator to percent-encode (`/`, `@`, `:`, `%`) is in it.
 const PASSWORD: &str = "Zx9!q/7@pw:K%y";
@@ -542,6 +625,43 @@ fn an_otlp_url_held_in_a_file_sends_its_decoded_userinfo_as_basic_auth_and_never
     }
     let log = std::fs::read_to_string(&log_path).unwrap_or_default();
     assert_password_absent(&log, "the node's log");
+    drop(child);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// MIG-155-SHAPES, the hook shape (no settlement path, L1795): UNEDITED 1.5.5 text whose gate hook
+/// has `settings:` reading the environment, attached to a pool, validates and boots migrated.
+#[test]
+fn an_unedited_1_5_5_hook_with_settings_validates_and_boots_migrated() {
+    use e2e_support::WEBREQUEST_HOOK_IMAGE;
+    let dir = scratch("unedited-hook");
+    stage(&dir, "hook", WEBREQUEST_HOOK_IMAGE);
+    let data = common::boot::free_port();
+    write_1_5_5_unedited(
+        &dir,
+        data,
+        &format!(
+            "pools:\n  hooks: [gate]\n  e2e:\n    members:\n      - {{ model: test-model }}\n\
+             hooks:\n  gate:\n    module: webrequest\n    kind: gate\n    prompt: ro\n    \
+             timeout_ms: 2000\n    on_error: reject\n    settings:\n      url: {{ env: {GATE_URL} }}\n"
+        ),
+    );
+    let out = busbar(&dir)
+        .env(GATE_URL, "https://gate.example/decide")
+        .arg("--validate")
+        .output()
+        .expect("run busbar --validate");
+    assert!(
+        out.status.success(),
+        "--validate refuses the unedited 1.5.5 hook config ({}):\n{}",
+        out.status,
+        said(&out)
+    );
+    let log_path = dir.join("node.log");
+    let mut command = busbar(&dir);
+    command.env(GATE_URL, "https://gate.example/decide");
+    let child = serving(command, &log_path, data);
+    assert_upgraded_keeping(&dir, GATE_URL, "gate.example");
     drop(child);
     let _ = std::fs::remove_dir_all(&dir);
 }

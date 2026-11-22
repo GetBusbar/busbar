@@ -48,8 +48,8 @@ impl Breaker for Open {
     fn observe(&self, _: &str, _: DestinationId, _: Outcome, _: u64, _: &Pass<Route>) -> bool {
         false
     }
-    fn suppressing(&self, _: DestinationId, _: u64) -> bool {
-        false
+    fn suppressed_since(&self, _: DestinationId, _: u64) -> Option<u64> {
+        None
     }
     fn probed(&self, _: DestinationId, _: Outcome, _: u64, _: &Pass<Route>) {}
     fn release_probe(&self, _: &str, _: DestinationId, _: u64, _: u64) {}
