@@ -15,7 +15,6 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use busbar_contract::crypto::tls as crypto_tls;
 use busbar_contract::transport::trust::EgressTrust;
-use busbar_contract::transport::wire::ConnectionSecurity;
 use busbar_kernel::config::secret::SecretResolver;
 use busbar_kernel::config::sections::TlsCfg;
 use busbar_kernel::config::tls::{OutboundTlsCfg, TlsRoots, TlsSource};
@@ -211,7 +210,7 @@ pub(crate) fn prepare(
     tls_cfg: Option<&TlsCfg>,
     resolver: &SecretResolver,
     transport_capable: bool,
-) -> Result<Arc<dyn ConnectionSecurity>, FailClosed> {
+) -> Result<Arc<Tls>, FailClosed> {
     prepare_for_alpn(label, tls_cfg, resolver, transport_capable, &ALPN_OFFER)
 }
 
@@ -221,7 +220,7 @@ pub(crate) fn prepare_for_alpn(
     resolver: &SecretResolver,
     transport_capable: bool,
     alpn: &[&[u8]],
-) -> Result<Arc<dyn ConnectionSecurity>, FailClosed> {
+) -> Result<Arc<Tls>, FailClosed> {
     // TLS is the default: no config is a refusal, never a plaintext wrap (THREAT_MODEL T13).
     let Some(tls) = tls_cfg else {
         return Err(FailClosed::NoTls {

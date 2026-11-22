@@ -8,7 +8,6 @@ use crate::tls::Tls;
 use busbar_contract::crypto::testing::rcgen;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
-use tokio_util::compat::TokioAsyncReadCompatExt;
 
 /// The default trust is genuinely nothing decided — the whole basis for the byte-identity claim.
 #[test]
@@ -113,10 +112,9 @@ async fn dial(server: Tls, trust: &EgressTrust, name: &str) -> Result<(), String
 async fn dial_config(server: Tls, config: rustls::ClientConfig, name: &str) -> Result<(), String> {
     let (server_io, client_io) = tokio::io::duplex(8192);
     let serving = tokio::spawn(async move {
-        let raw: Box<dyn RawIo> = Box::new(TokioAsyncReadCompatExt::compat(server_io));
         let mut secured = server
             .wrap(crate::raw_progress::test_io(
-                raw,
+                server_io,
                 crate::tls::tests::storage(),
             ))
             .await
@@ -137,11 +135,10 @@ async fn dial_config(server: Tls, config: rustls::ClientConfig, name: &str) -> R
         Arc::new(config),
         ServerName::try_from(name.to_string()).unwrap(),
     );
-    let raw: Box<dyn RawIo> = Box::new(TokioAsyncReadCompatExt::compat(client_io));
     let client = async {
         let mut secured = dial
             .wrap(crate::raw_progress::test_io(
-                raw,
+                client_io,
                 crate::tls::tests::storage(),
             ))
             .await

@@ -42,7 +42,7 @@ fn a_detached_stream_carries_the_layer_that_handed_it_up() {
     let stream = RawStream::new(
         "request",
         "198.51.100.4:44300".to_string(),
-        Box::new(futures::io::Cursor::new(Vec::new())),
+        futures::io::Cursor::new(Vec::<u8>::new()),
     );
     assert_eq!(stream.from(), "request");
     assert_eq!(stream.peer(), "198.51.100.4:44300");
@@ -61,12 +61,12 @@ fn a_handoff_between_two_layers_is_told_apart_by_the_layer_it_names() {
     let from_request = RawStream::new(
         "request",
         "peer:1".to_string(),
-        Box::new(futures::io::Cursor::new(Vec::new())),
+        futures::io::Cursor::new(Vec::<u8>::new()),
     );
     let from_piped = RawStream::new(
         "piped",
         "peer:1".to_string(),
-        Box::new(futures::io::Cursor::new(Vec::new())),
+        futures::io::Cursor::new(Vec::<u8>::new()),
     );
     assert_ne!(from_request.from(), from_piped.from());
     assert_eq!(from_request.peer(), from_piped.peer());
