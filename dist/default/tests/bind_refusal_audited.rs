@@ -89,7 +89,7 @@ auth:
   admin_auth:
     - admin-tokens
 export:
-  hook: {{ module: request-log-webhook, settings: {{ url: "{REFUSED_URL}" }} }}
+  hook: {{ module: request-log-webhook, settings: {{ url: "{REFUSED_URL}" }}, insecure_transport: {{ accept: plaintext, reason: "loopback test sink" }} }}
 providers:
   mock:
     api_key: {{ env: MOCK_KEY }}
