@@ -268,6 +268,8 @@ pub(crate) struct Kept {
     book: Option<crate::root::durability::NodeBook>,
     node: Arc<crate::root::plane_node::Node>,
     workers: Arc<crate::root::min3_candidate::Workers>,
+    /// The boot the deployment serves: the owner of the retained upstream breakers.
+    booted: Arc<crate::root::min3_boot::Booted>,
     /// The key replay cache the admin surface answers mints and rotations from.
     replays: Arc<busbar_core_admin::keys::KeyReplayCache>,
     _owners: Vec<Box<dyn std::any::Any>>,
@@ -288,6 +290,12 @@ impl Kept {
     /// The published App handle (an admin apply publishes its next generation here).
     pub(crate) fn handle(&self) -> &Arc<busbar_kernel::state::AppHandle> {
         &self.app
+    }
+
+    /// Take every upstream lane the deployment serves down at Unix second `now`, through the
+    /// retained breakers `/readyz` and `/info` read (an upstream that refuses every call).
+    pub(crate) fn hard_down_every_lane(&self, now: u64) {
+        self.booted.hard_down_every_lane(now);
     }
 
     /// The key replay cache the served admin surface answers mints and rotations from.
@@ -1135,6 +1143,7 @@ impl Prepared {
                 node,
                 workers,
                 replays,
+                booted: Arc::clone(&native),
                 _owners: vec![
                     Box::new(exports),
                     Box::new(native),

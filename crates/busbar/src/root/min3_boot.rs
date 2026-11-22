@@ -311,6 +311,13 @@ impl std::fmt::Debug for Booted {
 }
 
 impl Booted {
+    /// Take every upstream lane the seats walk down at Unix second `now`, through the retained
+    /// breakers `/readyz` and `/info` read.
+    #[cfg(test)]
+    pub(crate) fn hard_down_every_lane(&self, now: u64) {
+        self._channel_accounts.hard_down_every_route(now);
+    }
+
     /// Publishes the metric sinks this generation's opens staged into the process recorder (once:
     /// the generation now serves). A generation that never serves never publishes, so a refused
     /// candidate leaves the live series as they were (DES-NATIVE-HOOKS-PARITY r3 B-3).
@@ -506,6 +513,19 @@ impl ChannelAccounts {
             process: busbar_kernel::channels::budget::ChannelBudget::new(),
             instances: Mutex::default(),
             breakers: Mutex::default(),
+        }
+    }
+
+    /// Trip every retained route of every plane instance hard-down at Unix second `now`.
+    #[cfg(test)]
+    fn hard_down_every_route(&self, now: u64) {
+        for breaker in self
+            .breakers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+        {
+            breaker.hard_down_every_route(now);
         }
     }
 

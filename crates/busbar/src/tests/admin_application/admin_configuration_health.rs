@@ -585,11 +585,13 @@ async fn config_digest_is_stable_across_same_config_reload_and_moves_on_a_sectio
     }
 
     let booted = digest(&client, addr).await;
+    let booted_config = read(&client, addr, "/config").await;
     reload(&client, addr).await;
+    let reloaded_config = read(&client, addr, "/config").await;
     assert_eq!(
         digest(&client, addr).await,
         booted,
-        "a reload of the same configuration keeps the digest"
+        "a reload of the same configuration keeps the digest: booted {booted_config}, reloaded {reloaded_config}"
     );
 
     std::fs::write(&upstream_key, SECRET_B).expect("rotate the provider input");
@@ -673,8 +675,7 @@ async fn info_readiness_equals_readyz_with_the_upstream_down() {
     )
     .await;
     let served = prepared.serve(app).await;
-    let current = served.current();
-    let (addr, handle, _book) = served.into_parts();
+    let (addr, handle, kept) = served.into_parts();
     let client = reqwest::Client::new();
 
     // `/readyz`'s status and `/info`'s readiness, read back to back on one generation.
@@ -718,9 +719,7 @@ async fn info_readiness_equals_readyz_with_the_upstream_down() {
 
     let (_, before) = judged(&client, addr).await;
     let down_at = busbar_kernel::store::now();
-    current
-        .store
-        .record_hard_down_all_cells(0, "readiness witness: upstream down", down_at);
+    kept.hard_down_every_lane(down_at);
     let (readyz, after) = judged(&client, addr).await;
     assert_eq!(readyz, 503, "/readyz refuses with the only upstream down");
     let lanes_down = after["reasons"]
