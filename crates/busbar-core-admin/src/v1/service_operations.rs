@@ -1108,12 +1108,18 @@ impl AdminService {
         let Some(config_path) = self.app.config_path.as_deref() else {
             return Ok(());
         };
+        // A restart judges the base policy afresh: the running boot images do not bind it.
+        let rules = self
+            .app
+            .root_rules
+            .restart_reader()
+            .unwrap_or(&*self.app.root_rules);
         let loaded = busbar_kernel::load_config_from_disk_judged(
             config_path,
             self.app.providers_override.as_deref(),
             false,
             busbar_kernel::config::EnvSubst::Strict,
-            &*self.app.root_rules,
+            rules,
         )
         .map_err(|error| {
             AdminError::Validation(format!(

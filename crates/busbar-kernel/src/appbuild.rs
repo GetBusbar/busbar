@@ -1200,6 +1200,12 @@ impl CandidatePreparation {
 }
 
 pub trait RootRules: Send + Sync {
+    /// The reader for a question about the NEXT start (what a restart would load), not about this
+    /// process: it does not hold the running boot images. `None`: this reader already is that.
+    fn restart_reader(&self) -> Option<&dyn RootRules> {
+        None
+    }
+
     /// Retain the actual read's native admission. Metadata-only readers need no opaque context.
     fn prepare_read(
         &self,
