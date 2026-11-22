@@ -28,8 +28,8 @@ R25	POST	/v1beta/models/gem-model:embedContent	llm	walk:pool	gemini-embed	401	40
 R26	POST	/v1beta/models/gem-model:batchEmbedContents	llm	walk:pool	gemini-embed	401	401	200	403	BETTER	
 R27	POST	/v1beta/models/gem-model:predict	llm	walk:pool	gemini-image	401	401	200	403	BETTER	
 R28	POST	/model/test-model/converse	llm	walk:pool	bedrock-chat	403	403	200	403	RIGHT	unverified caller gets the Bedrock dialect's documented 403 (x-amzn-errortype), as v1.5.5; PM ruling 20 Nov
-R29	POST	/model/test-model/converse-stream	llm	walk:pool	bedrock-chat	403	403	200	403	RIGHT
-R30	POST	/model/test-model/invoke	llm	walk:pool	bedrock-invoke	403	403	200	403	RIGHT
+R29	POST	/model/test-model/converse-stream	llm	walk:pool	bedrock-chat	403	403	200	403	RIGHT	
+R30	POST	/model/test-model/invoke	llm	walk:pool	bedrock-invoke	403	403	200	403	RIGHT	
 N03	POST	/v1beta/interactions	llm	walk:pool	gemini-interaction	401	401	200	403	NEW	
 N05a	GET	/.well-known/oauth-protected-resource/mcp	mcp	public	-	200	200	200	200	NEW	RFC 9728 metadata
 N05b	POST	/mcp	mcp	walk:mcp_server	mcp-initialize	401+challenge	401+challenge	200	403	NEW	WWW-Authenticate: Bearer resource_metadata=...; not served to anonymous
