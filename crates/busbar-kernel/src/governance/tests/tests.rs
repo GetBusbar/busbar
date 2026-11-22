@@ -483,7 +483,7 @@ async fn test_try_admit_rejects_at_group_cap() {
     assert_eq!(
         gov.try_admit(&cost, &key, "", at).unwrap_err(),
         LimitBlocked::Limit {
-            group: "g".to_string(),
+            group: busbar_contract::kept::Text::fixed("g"),
             metric: "budget",
             window: Some("total"),
             scope: None,
@@ -2387,7 +2387,7 @@ async fn test_chain_enforcement_rejects_naming_the_blocking_group() {
     assert_eq!(
         gov.try_admit(&zero, &kb, "", at).unwrap_err(),
         LimitBlocked::Limit {
-            group: "broke".to_string(),
+            group: busbar_contract::kept::Text::fixed("broke"),
             metric: "budget",
             window: Some("month"),
             scope: None,
@@ -2587,7 +2587,7 @@ async fn test_missing_group_fails_closed() {
 
     assert_eq!(
         gov.try_admit(&cost, &k, "", at).unwrap_err(),
-        LimitBlocked::MissingGroup("ghost".to_string()),
+        LimitBlocked::MissingGroup(busbar_contract::kept::Text::fixed("ghost")),
         "an unresolvable chain is never admitted (fail closed), naming the missing group"
     );
 

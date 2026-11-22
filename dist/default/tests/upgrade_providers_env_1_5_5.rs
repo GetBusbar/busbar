@@ -3,7 +3,7 @@
 
 //! UD-63 / UD-30: a 1.5.5 launcher names its catalog with `BUSBAR_PROVIDERS` (1.5.5 had no
 //! `--providers` flag). An unstamped config on that launcher is migrated, never refused: the refusal
-//! (BUSBAR-9007) is for `--providers` actually given on the command line.
+//! (BUSBAR-3015 under `--validate`) is for `--providers` actually given on the command line.
 
 mod common;
 
@@ -75,7 +75,7 @@ mod upgrade {
         let (code, stdout, stderr) = validate(&dir, true);
         assert_ne!(code, 0, "stdout={stdout} stderr={stderr}");
         assert!(
-            stdout.contains("BUSBAR-9007") || stderr.contains("BUSBAR-9007"),
+            stderr.contains("BUSBAR-3015") && stderr.contains("1.5.5 had no --providers flag"),
             "stdout={stdout} stderr={stderr}"
         );
         let _ = std::fs::remove_dir_all(dir);
