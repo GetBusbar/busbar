@@ -264,6 +264,27 @@ pub fn release_policy(release: &SigningKey) -> TrustPolicy {
     }
 }
 
+/// Stage the separately built image `variable` names (`scripts/test-libs.sh`) under `directory` as
+/// a fixture-signed `kind` archive, as an operator drops it in; its stamp names the module. Unset
+/// is a failure naming the variable, never a skip.
+pub(crate) fn stage_dropped_in(directory: &Path, kind: &str, variable: &str) -> String {
+    let path = PathBuf::from(std::env::var_os(variable).unwrap_or_else(|| {
+        panic!("{variable} is unset: it names the image under test (. scripts/test-libs.sh && test_libs); this test never skips")
+    }));
+    assert!(
+        path.is_absolute() && path.is_file(),
+        "{variable} must name an existing image file, got {}",
+        path.display()
+    );
+    let manifest = native_manifest(kind, &path, FIXTURE_PUBLISHER);
+    let module = manifest.name.clone();
+    let bytes = std::fs::read(&path).expect("read the separately built image");
+    let archive = signed(&key(0x5a), manifest, &bytes);
+    std::fs::write(directory.join(format!("{module}.tar.gz")), archive)
+        .expect("stage the signed archive");
+    module
+}
+
 pub fn scratch(tag: &str) -> PathBuf {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let next = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
