@@ -1208,6 +1208,9 @@ pub(crate) fn plane_row_members(
     decl: &busbar_kernel::plane_driver::registry::PlaneDeclaration,
     configured: bool,
 ) {
+    // The plane's registry key as declared (D110): `kind` folds it to the kind grammar, which a
+    // client cannot fold back, so a client that routes on the plane reads it here.
+    row.insert("plane", Value::from(decl.key));
     row.insert("root_term", Value::from(decl.config_section));
     // The key member that grants it (ARCH-DECISIONS 8), named where every grant field is named; a
     // plane that declares no scope kind can be granted by none.
@@ -1538,6 +1541,7 @@ pub(crate) mod doc {
                 "properties": {
                     "kind": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$"},
                     "category": {"enum": super::CATEGORIES},
+                    "plane": {"type": "string", "description": "A plane kind only: the plane's registry key as declared, which `kind` folds to the kind grammar. Absent on any other kind"},
                     "root_term": {"type": "string", "description": "A plane kind only: the one root config term its image declared (its configuration section). Absent on any other kind"},
                     "grant_field": {"type": ["string", "null"], "description": "A plane kind only: the key member that grants it, `allowed_<root term>` (POST /keys, role bindings); null when the plane declares no kind a grant can name. Absent on any other kind"},
                     "served": {"type": "boolean", "description": "A plane kind only: whether the document writes its root term's section; a linked plane whose section is absent is listed but not opened. Absent on any other kind"},
