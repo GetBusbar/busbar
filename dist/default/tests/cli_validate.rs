@@ -478,30 +478,20 @@ fn real_image(variable: &str) -> PathBuf {
 }
 
 /// Drop the real image `variable` names into `dir/plugins` as an unsigned `kind` tarball, its manifest completed
-/// from the image's stamp as `busbar pack` completes it. `statement_abi`: the manifest also carries a store door
-/// statement of that name and version with that `kind_abi`. Answers the manifest's alias (the module word a
+/// from the image's stamp as `busbar pack` completes it. `manifest_abi`: the manifest declares that ABI instead of the
+/// stamp's (a pack built for another host). Answers the manifest's alias (the module word a
 /// config names).
-fn write_real_image(dir: &Path, kind: &str, variable: &str, statement_abi: Option<u32>) -> String {
+/// The archive file name [`write_real_image`] drops for the image `variable` names.
+fn image_archive(variable: &str) -> String {
+    format!("{}.tar.gz", plugins::native_image(&real_image(variable)).name)
+}
+
+fn write_real_image(dir: &Path, kind: &str, variable: &str, manifest_abi: Option<u32>) -> String {
     let library = real_image(variable);
     let bytes = std::fs::read(&library).expect("the image reads");
     let mut m = plugins::native_manifest(kind, &library, "acme");
-    if let Some(kind_abi) = statement_abi {
-        use busbar_contract::abi::mechanism::door::Statement;
-        use busbar_contract::abi::mechanism::rendering::render;
-        use busbar_contract::kinds::codes::KindCode;
-        let st = Statement {
-            size: std::mem::size_of::<Statement>() as u32,
-            kind: KindCode::Store as u32,
-            kind_abi,
-            ..busbar_contract::abi::sdk::door::statement(
-                Box::leak(m.name.clone().into_boxed_str()),
-                Box::leak(m.version.clone().into_boxed_str()),
-                4,
-            )
-        };
-        // SAFETY: the Statement names only strings leaked for the process (a test) and no list.
-        let rendering = unsafe { render(&st) }.unwrap();
-        m.statement = Some(hex::encode(&rendering));
+    if let Some(abi) = manifest_abi {
+        m.abi_version = abi;
     }
     let alias = m.alias.clone();
     std::fs::write(
@@ -516,6 +506,17 @@ fn write_tarball(dir: &Path, file: &str, name: &str, alias: &str, lib: &[u8]) {
     let mut m = plugins::manifest("store", name, "acme");
     m.alias = alias.into();
     std::fs::write(dir.join("plugins").join(file), plugins::seal(m, lib)).unwrap();
+}
+
+/// [`plugins_block`] with the operator's base `plugins.fetch` pin of the archive `file` already dropped in `dir/plugins`:
+/// a native Store bootstrap dependency loads only against its exact archive SHA-256.
+fn pinned_plugins_block(dir: &Path, allow_untrusted: bool, file: &str) -> String {
+    let archive = std::fs::read(dir.join("plugins").join(file)).expect("the dropped archive reads");
+    format!(
+        "{}  fetch:\n    - url: https://fixtures.example/{file}\n      sha256: \"{}\"\n",
+        plugins_block(dir, true, allow_untrusted),
+        plugins::sha256(&archive)
+    )
 }
 
 fn plugins_block(dir: &Path, enabled: bool, allow_untrusted: bool) -> String {
@@ -787,7 +788,7 @@ fn validate_trust_gate_matches_boot() {
         &dir,
         &format!(
             "{}store:\n  module: {alias}\n",
-            plugins_block(&dir, true, false)
+            pinned_plugins_block(&dir, false, &image_archive("BUSBAR_TEST_SQLITE_CDYLIB"))
         ),
     );
     let (code, _stdout, stderr) = run_busbar(&dir, &["--validate"]);
@@ -801,7 +802,7 @@ fn validate_trust_gate_matches_boot() {
         &dir,
         &format!(
             "{}store:\n  module: {alias}\n",
-            plugins_block(&dir, true, true)
+            pinned_plugins_block(&dir, true, &image_archive("BUSBAR_TEST_SQLITE_CDYLIB"))
         ),
     );
     let (code, stdout, stderr) = run_busbar(&dir, &["--validate"]);
@@ -1135,7 +1136,7 @@ fn validate_fails_when_store_module_resolves_to_a_non_store_plugin_kind() {
         &dir,
         &format!(
             "{}store:\n  module: {alias}\n",
-            plugins_block(&dir, true, true)
+            pinned_plugins_block(&dir, true, &image_archive("BUSBAR_TEST_HOOK_WEBREQUEST_CDYLIB"))
         ),
     );
     let (code, _stdout, stderr) = run_busbar(&dir, &["--validate"]);
@@ -2291,17 +2292,15 @@ fn validate_accepts_an_unreached_entry_in_a_loaded_planes_word() {
 #[cfg(linked_section_pools)]
 #[test]
 fn validate_selects_a_dropped_plugin_without_opening_it_and_reports_in_1_5_5s_words() {
-    use busbar_contract::kinds::codes::KindCode;
     let dir = fixture_dir("stated");
-    let abi = KindCode::Store.abi_version();
     let name = plugins::native_image(&real_image("BUSBAR_TEST_SQLITE_CDYLIB")).name;
-    let alias = write_real_image(&dir, "store", "BUSBAR_TEST_SQLITE_CDYLIB", Some(abi));
+    let alias = write_real_image(&dir, "store", "BUSBAR_TEST_SQLITE_CDYLIB", None);
     for config in [
         format!(
             "{}store:\n  module: {alias}\n",
-            plugins_block(&dir, true, true)
+            pinned_plugins_block(&dir, true, &image_archive("BUSBAR_TEST_SQLITE_CDYLIB"))
         ),
-        plugins_block(&dir, true, true),
+        pinned_plugins_block(&dir, true, &image_archive("BUSBAR_TEST_SQLITE_CDYLIB")),
     ] {
         write_configs(&dir, &config);
         let (code, stdout, stderr) = run_busbar(&dir, &["--validate"]);
@@ -2334,7 +2333,7 @@ fn validate_refuses_a_selected_plugin_built_for_another_host() {
         &dir,
         &format!(
             "{}store:\n  module: {alias}\n",
-            plugins_block(&dir, true, true)
+            pinned_plugins_block(&dir, true, &image_archive("BUSBAR_TEST_SQLITE_CDYLIB"))
         ),
     );
     let (code, _stdout, stderr) = run_busbar(&dir, &["--validate"]);
