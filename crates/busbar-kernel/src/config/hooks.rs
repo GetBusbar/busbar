@@ -272,7 +272,7 @@ pub const RESERVED_HOOK_NAMES: &[&str] = &[
 pub fn is_reserved_hook_name(name: &str) -> bool {
     RESERVED_HOOK_NAMES.contains(&name)
         || (!name.is_empty() && name == super::operator_provider())
-        || crate::preflight::builtin_ranking_known(name)
+        || crate::preflight::builtin_ordering_known(name)
 }
 
 /// RETIRING (ARCH-E13): the 1.5.5 hook-name word space, kept only until its readers (the

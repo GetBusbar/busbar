@@ -32,11 +32,11 @@ pub const MAX_VALUE: usize = 256;
 #[derive(Debug, Clone)]
 pub struct ForwardFact {
     pub descriptor: u32,
-    pub pool: Box<str>,
+    pub member_set: Box<str>,
     pub member: Box<str>,
     pub upstream: Box<str>,
-    pub dialect: Box<str>,
-    pub model: Box<str>,
+    pub wire_format: Box<str>,
+    pub wire_name: Box<str>,
     pub method: Box<str>,
     pub target: Box<str>,
 }
@@ -69,8 +69,8 @@ pub struct AdmittedForwardDescriptor {
     scope: ScopeRef,
     upstream: Arc<UpstreamDef>,
     candidate: Candidate,
-    dialect: Box<str>,
-    model: Box<str>,
+    wire_format: Box<str>,
+    wire_name: Box<str>,
     method: Box<str>,
     target: Box<str>,
 }
@@ -96,11 +96,11 @@ impl AdmittedForwardDescriptor {
     pub fn candidate(&self) -> Candidate {
         self.candidate.clone()
     }
-    pub fn dialect(&self) -> &str {
-        &self.dialect
+    pub fn wire_format(&self) -> &str {
+        &self.wire_format
     }
-    pub fn model(&self) -> &str {
-        &self.model
+    pub fn wire_name(&self) -> &str {
+        &self.wire_name
     }
     pub fn method(&self) -> &str {
         &self.method
@@ -166,11 +166,11 @@ impl ResourceInventory {
                     .into_iter()
                     .map(|f| ForwardFact {
                         descriptor: f.descriptor,
-                        pool: f.pool.into(),
+                        member_set: f.pool.into(),
                         member: f.member.into(),
                         upstream: f.upstream.into(),
-                        dialect: f.dialect.into(),
-                        model: f.model.into(),
+                        wire_format: f.dialect.into(),
+                        wire_name: f.model.into(),
                         method: f.method.into(),
                         target: f.target.into(),
                     })
@@ -244,7 +244,7 @@ impl ResourceInventory {
                 if forward.descriptor == 0 || descriptors.contains_key(&forward.descriptor) {
                     return Err(ResourceError::Duplicate);
                 }
-                for value in [&*forward.upstream, &*forward.pool] {
+                for value in [&*forward.upstream, &*forward.member_set] {
                     if !valid_value(value) {
                         return Err(ResourceError::Value);
                     }
@@ -255,14 +255,14 @@ impl ResourceInventory {
                 }
                 add_size(&mut size, forward.member.len(), config_byte_limit)?;
                 // The first cohort has an authoritative UpstreamDef only for registered
-                // targets. Model targets stay unsupported until their owner publishes the
+                // targets. Direct-member targets stay unsupported until their owner publishes the
                 // actual configured destination association; no name/URL inference.
                 let projected =
-                    targets(&forward.pool, &forward.member).ok_or(ResourceError::Upstream)?;
+                    targets(&forward.member_set, &forward.member).ok_or(ResourceError::Upstream)?;
                 if projected.identity != TargetIdentity::Registration {
                     return Err(ResourceError::Unsupported);
                 }
-                for value in [&*forward.dialect, &*forward.model] {
+                for value in [&*forward.wire_format, &*forward.wire_name] {
                     if value.len() > MAX_VALUE || value.chars().any(char::is_control) {
                         return Err(ResourceError::Value);
                     }
@@ -302,7 +302,7 @@ impl ResourceInventory {
                     add_size(&mut size, value.len(), config_byte_limit)?;
                 }
                 let candidate = Candidate {
-                    pool: forward.pool,
+                    pool: forward.member_set,
                     qualified_member: forward.member,
                     identity: projected.identity,
                     resource: projected.resource,
@@ -319,8 +319,8 @@ impl ResourceInventory {
                         scope: fact.scope.clone(),
                         upstream,
                         candidate,
-                        dialect: forward.dialect,
-                        model: forward.model,
+                        wire_format: forward.wire_format,
+                        wire_name: forward.wire_name,
                         method: forward.method,
                         target: forward.target,
                     }),
@@ -658,11 +658,11 @@ impl SelectedResources {
             })
             .map(Arc::as_ref)
     }
-    /// A keyed walk grant: the walk `pool` member `member` is one of the selected tuples'
+    /// A keyed walk grant: the walk `member_set` member `member` is one of the selected tuples'
     /// own resolved targets (K2). Selection names the walk; it never widens it.
-    pub fn grants_member(&self, pool: &str, member: &str) -> bool {
+    pub fn grants_member(&self, member_set: &str, member: &str) -> bool {
         self.selected_descriptors().any(|descriptor| {
-            descriptor.candidate.pool.as_ref() == pool
+            descriptor.candidate.pool.as_ref() == member_set
                 && descriptor.candidate.qualified_member.as_ref() == member
         })
     }
@@ -672,14 +672,14 @@ impl SelectedResources {
     pub fn forward_for_target(
         &self,
         candidate: &Candidate,
-        dialect: &str,
-        model: &str,
+        wire_format: &str,
+        wire_name: &str,
     ) -> Result<BoundForward, ResourceError> {
         let mut found = None;
         for descriptor in self.inventory.descriptors.values() {
             if descriptor.candidate != *candidate
-                || descriptor.dialect.as_ref() != dialect
-                || descriptor.model.as_ref() != model
+                || descriptor.wire_format.as_ref() != wire_format
+                || descriptor.wire_name.as_ref() != wire_name
                 || !self.scopes.contains(&(
                     descriptor.scope.kind.clone(),
                     descriptor.scope.value.clone(),
@@ -782,8 +782,8 @@ impl BoundForward {
         &self,
         echo: ForwardEcho,
         candidate: &Candidate,
-        dialect: &str,
-        model: &str,
+        wire_format: &str,
+        wire_name: &str,
         upstream: &Arc<UpstreamDef>,
         exchange: UpExchange,
     ) -> Result<ValidatedForward, ResourceError> {
@@ -795,8 +795,8 @@ impl BoundForward {
             return Err(ResourceError::Binding);
         }
         if candidate != &self.descriptor.candidate
-            || dialect != self.descriptor.dialect.as_ref()
-            || model != self.descriptor.model.as_ref()
+            || wire_format != self.descriptor.wire_format.as_ref()
+            || wire_name != self.descriptor.wire_name.as_ref()
             || exchange.id != 0
             || !matches!(exchange.carrier, CARRIER_DEFAULT | CARRIER_HTTP)
             || exchange.outbound != OUTBOUND_DEFAULT

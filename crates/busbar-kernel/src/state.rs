@@ -71,7 +71,7 @@ pub struct App {
     pub(crate) boot_restart_source: Option<Arc<crate::config::restart::Source>>,
     /// Generation-local observations of synchronous ordinary plane refresh callbacks.
     pub plane_refresh: activation::PlaneRefreshReport,
-    /// The kernel's own tables over the `pools:`/`models:` sections this generation resolved: the
+    /// The kernel's own tables over the member-set and member sections this generation resolved: the
     /// read seam's answer when no plane contributed a runtime of its own (a door-served plane walks
     /// these sections through its door).
     pub config_tables: Arc<busbar_kernel::plane_driver::route_tables::ConfigTables>,
@@ -117,7 +117,7 @@ pub struct App {
     ///
     /// THE COMPUTE GATE:
     /// the read runs ONLY when something declared it, never call-then-discard. Nothing subscribed ⇒
-    /// core never assembles that stream's records at all. It supersedes the one-off
+    /// core never assembles the records of that flow at all. It supersedes the one-off
     /// `export::request_log_configured()` boolean this replaced — one mechanism for "did anybody ask
     /// for this", not two.
     pub(crate) export_projections: crate::export::projection::ProjectionUnion,
@@ -166,7 +166,7 @@ pub struct App {
     /// the auth middleware for `/admin` paths. Empty identifies no one: there is no open posture.
     pub admin_chain: Vec<String>,
     /// The RESOLVED admin auth modules — every `admin_auth:` entry opened through the auth kind's
-    /// registry (1.5.2 admin-plane OIDC). Keyed by the config module name (the same string
+    /// registry (1.5.2 admin-plane identity provider). Keyed by the config module name (the same string
     /// `admin_chain` names and `role_bindings.<module>` binds); the operator credential is held apart
     /// (`AdminAuthChain::operator`), opened over its token's digest. Each external module's call
     /// is offloaded off the reactor (a plugin can do blocking JWKS/introspection I/O).
@@ -282,9 +282,9 @@ pub struct App {
     /// The SECRET RESOLVER seam: resolves a config [`crate::config::SecretRef`] to bytes via
     /// the built-in `env`/`file` modules or a loaded `kind: secret` plugin. Held so the TLS listener
     /// (built after `build_app` returns) resolves cert/key/CA references through the same seam that
-    /// resolved provider keys and the admin token at build time.
+    /// resolved provider keys and the admin credential at build time.
     pub secret_resolver: std::sync::Arc<crate::config::secret::SecretResolver>,
-    /// The resolved COST MODEL (rate card + budget groups + flat fee), rebuilt with the config on
+    /// The resolved COST RULES (rate card + budget groups + flat fee), rebuilt with the config on
     /// every apply/reload while `governance` (the token ledger) survives the swap - which is what
     /// makes a rate-card correction reprice every past and future derived figure on the next read.
     pub cost: std::sync::Arc<crate::cost::CostModel>,
@@ -358,7 +358,7 @@ pub struct App {
     ///
     /// It is deliberately NOT `plugin_routes.paths()` of the current snapshot: each declared path is
     /// registered on the axum router once, at boot, and a config apply swaps only `Arc<App>` — the
-    /// router is never rebuilt. So a config that ADDS a path (an `export:` prometheus instance where
+    /// router is never rebuilt. So a config that ADDS a path (an `export:` exposition instance where
     /// none existed at boot) is durably stored and live on the snapshot, yet the path keeps 404ing
     /// until a restart. This is the only thing that knows the difference, and it is what lets a config
     /// mutation tell the operator "restart required" instead of silently no-opping
@@ -561,7 +561,7 @@ impl App {
     /// replace, delete; mint auto-provisioning): the groups and the CostModel are replaced
     /// together, and a current selected policy is re-prepared for the new CostModel against its
     /// unchanged actual targets. AppHandle's publication gate activates it as it activates a
-    /// reload's, so no App is ever published with a policy compiled for another cost model.
+    /// reload's, so no App is ever published with a policy compiled for other cost rules.
     pub fn replace_groups(
         &mut self,
         groups: std::collections::BTreeMap<String, crate::config::GroupCfg>,
@@ -613,7 +613,7 @@ impl App {
                     .as_ref()
                     .is_some_and(|policy| !policy.matches_cost(&self.cost))
                 {
-                    return Err("selected policy no longer matches the candidate cost model".into());
+                    return Err("selected policy no longer matches the candidate cost rules".into());
                 }
             }
         }
