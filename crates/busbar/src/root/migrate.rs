@@ -304,6 +304,17 @@ fn plan_text_as(
     }
 }
 
+/// The catalog path this start's reads take as the override: `--providers` always; a 1.5.5
+/// launcher's `BUSBAR_PROVIDERS` only on a stamped start. An upgrade boot's plan already carries it
+/// (`providers_file:`, or the planned catalog it holds); naming the raw 1.5.5 file again would read
+/// that file in place of the held catalog.
+pub(crate) fn catalog_override(argv: &super::cli::Argv) -> Option<std::path::PathBuf> {
+    if !argv.providers_flag_given() && PENDING.get().is_some() {
+        return None;
+    }
+    argv.providers.as_deref().map(std::path::PathBuf::from)
+}
+
 /// Step 2's binding (§3 step 2): the text the boot reads in place of the file at `path` while a
 /// plan is held. `None` on a stamped boot and for every file the plan does not hold.
 pub(crate) fn held(path: &Path) -> Option<SecureString> {
@@ -553,9 +564,8 @@ fn facts() -> Result<busbar_migrate::Facts, String> {
         }
     }
     let planes = busbar_kernel::plane_driver::registry::plane_decls();
-    let mut catalog_keys: Vec<String> = busbar_kernel::config::providers::catalog_grammar_keys()
-        .iter()
-        .map(|key| (*key).to_owned())
+    let mut catalog_keys: Vec<String> = busbar_kernel::config::providers::catalog_written_keys()
+        .map(str::to_owned)
         .collect();
     if let Some(declared) = busbar_kernel::plane_driver::door::provider_keys(planes) {
         catalog_keys.extend(declared.catalog.keys.iter().map(|key| key.name.clone()));
@@ -1000,7 +1010,7 @@ mod tests;
 
 #[cfg(test)]
 #[path = "tests/migrate_moves.rs"]
-mod migrate_moves;
+pub(crate) mod migrate_moves;
 
 /// The config file as it stands on disk now, for a refusal that reports a position in it (G:18); `None` when the
 /// start recorded no config path or the file cannot be read.

@@ -1442,3 +1442,57 @@ impl GovState {
             .await
     }
 }
+
+/// The recovery graph walk: whether an event's whole handoff graph has settled. A recovery
+/// routine (correction custody, the raw recovery drive); the per-request reader
+/// `resolve_fee_transfers` consults it only for a transfer whose owner already settled.
+impl GovState {
+    pub(crate) async fn recovery_children_settled(
+        &self,
+        parent: &RecoveryEvent,
+    ) -> RecordStoreResult<bool> {
+        self.recovery_children_settled_inner(parent, false).await
+    }
+
+    pub(crate) async fn recovery_children_settled_inner(
+        &self,
+        parent: &RecoveryEvent,
+        verify_current: bool,
+    ) -> RecordStoreResult<bool> {
+        let mut queue = std::collections::VecDeque::from([parent.clone()]);
+        let mut seen = std::collections::BTreeSet::new();
+        while let Some(event) = queue.pop_front() {
+            if !seen.insert(event.operation_id) {
+                continue;
+            }
+            if verify_current {
+                if event.state != RecoveryState::Settled {
+                    return Ok(false);
+                }
+                self.verify_current_recovery_checkpoint(&event).await?;
+            }
+            let links: Links = decode(&event.payload)?;
+            for descriptor in links.handoffs {
+                let child = if let Some(child) = self.recovery_event(descriptor.operation_id) {
+                    self.validate_recovery_origin(&child).await?;
+                    child
+                } else if let Some(receipt) =
+                    self.observed_child_receipt(&event, &descriptor).await?
+                {
+                    receipt
+                } else {
+                    return Ok(false);
+                };
+                if verify_current {
+                    self.verify_settled_descriptor(&event, &descriptor, &child)
+                        .await?;
+                }
+                if child.state != RecoveryState::Settled {
+                    return Ok(false);
+                }
+                queue.push_back(child);
+            }
+        }
+        Ok(true)
+    }
+}
