@@ -117,8 +117,10 @@ async fn rollback_refuses_the_anchor_below_its_operator_bootstrap_floor_before_a
     std::fs::write(
         &config_path,
         busbar_contract::yaml::to_string(
-            &busbar_contract::json::to_yaml(&busbar_contract::json::to_value(&document).unwrap())
-                .unwrap(),
+            &busbar_contract::json::to_yaml(
+                &crate::distribution::rig::native_admin::exact_document(&document),
+            )
+            .unwrap(),
         )
         .unwrap(),
     )
@@ -332,8 +334,13 @@ async fn safe_anchor_and_nonanchor_rollbacks_preserve_the_existing_pin_merge() {
         let providers_path = directory.join("providers.yaml");
         std::fs::write(
             &config_path,
-            busbar_contract::yaml::to_string(&busbar_contract::json::to_yaml(&document).unwrap())
+            busbar_contract::yaml::to_string(
+                &busbar_contract::json::to_yaml(
+                    &crate::distribution::rig::native_admin::exact_document(&document),
+                )
                 .unwrap(),
+            )
+            .unwrap(),
         )
         .unwrap();
         std::fs::write(&providers_path, "{}\n").unwrap();
@@ -483,8 +490,10 @@ async fn an_upload_cannot_replace_the_anchor_with_a_target_only_the_running_pin_
     std::fs::write(
         &config_path,
         busbar_contract::yaml::to_string(
-            &busbar_contract::json::to_yaml(&busbar_contract::json::to_value(&document).unwrap())
-                .unwrap(),
+            &busbar_contract::json::to_yaml(
+                &crate::distribution::rig::native_admin::exact_document(&document),
+            )
+            .unwrap(),
         )
         .unwrap(),
     )
