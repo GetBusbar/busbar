@@ -242,13 +242,85 @@ pub struct NativeImage {
 pub fn native_image(path: &Path) -> NativeImage {
     let bytes =
         busbar_plugin_loader::pack_native::read_image(path).expect("the native image reads");
-    let (name, version, former) = busbar_plugin_loader::pack_native::identity(&bytes)
-        .expect("the image is a native MIN-3 image");
+    let (name, version, former) = match busbar_plugin_loader::pack_native::identity(&bytes) {
+        Ok(identity) => identity,
+        Err(e) => panic!(
+            "the image is a native MIN-3 image: {e:?}\n{}",
+            stamp_magic_sites(path, &bytes)
+        ),
+    };
     NativeImage {
         name,
         version,
         former,
     }
+}
+
+/// Where each copy of the stamp magic lies in an image the stamp scan refused: its file offset, the
+/// ELF section that holds it, and the 32 bytes before it, so a refused test image names its second copy.
+fn stamp_magic_sites(path: &Path, bytes: &[u8]) -> String {
+    let magic = busbar_plugin_abi::stamp::STAMP_MAGIC;
+    let sections = elf_sections(bytes);
+    let mut out = format!("{} ({} bytes):", path.display(), bytes.len());
+    for (at, _) in bytes
+        .windows(magic.len())
+        .enumerate()
+        .filter(|(_, w)| *w == magic)
+    {
+        let section = sections
+            .iter()
+            .find(|(_, off, size)| (*off..off.saturating_add(*size)).contains(&(at as u64)))
+            .map_or("<no section>", |(name, _, _)| name.as_str());
+        let before = &bytes[at.saturating_sub(32)..at];
+        out.push_str(&format!(
+            "\n  magic at {at:#x} in {section}; before: {}",
+            hex::encode(before)
+        ));
+    }
+    out
+}
+
+/// An ELF64 little-endian image's section headers as (name, file offset, size); empty for any other image.
+fn elf_sections(bytes: &[u8]) -> Vec<(String, u64, u64)> {
+    let u16_at = |at: usize| {
+        bytes
+            .get(at..at + 2)
+            .map(|b| u64::from(u16::from_le_bytes([b[0], b[1]])))
+    };
+    let u32_at = |at: usize| {
+        bytes
+            .get(at..at + 4)
+            .map(|b| u64::from(u32::from_le_bytes([b[0], b[1], b[2], b[3]])))
+    };
+    let u64_at = |at: usize| {
+        bytes.get(at..at + 8).map(|b| {
+            let mut one = [0u8; 8];
+            one.copy_from_slice(b);
+            u64::from_le_bytes(one)
+        })
+    };
+    if !bytes.starts_with(b"\x7fELF\x02\x01") {
+        return Vec::new();
+    }
+    let (Some(shoff), Some(shentsize), Some(shnum), Some(shstrndx)) =
+        (u64_at(0x28), u16_at(0x3a), u16_at(0x3c), u16_at(0x3e))
+    else {
+        return Vec::new();
+    };
+    let header = |i: u64| (shoff + i * shentsize) as usize;
+    let Some(strtab) = u64_at(header(shstrndx) + 24) else {
+        return Vec::new();
+    };
+    (0..shnum)
+        .filter_map(|i| {
+            let h = header(i);
+            let name_at = (strtab + u32_at(h)?) as usize;
+            let name = bytes.get(name_at..)?;
+            let end = name.iter().position(|&b| b == 0)?;
+            let name = String::from_utf8_lossy(&name[..end]).into_owned();
+            Some((name, u64_at(h + 24)?, u64_at(h + 32)?))
+        })
+        .collect()
 }
 
 /// A `kind` manifest for the native image at `path`, completed from its stamp and header as
