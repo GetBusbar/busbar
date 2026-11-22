@@ -9,7 +9,7 @@
 //! at start (no per-request JSON work) for the configured pad and chunk count.
 
 use bytes::Bytes;
-use sonic_rs::{JsonValueMutTrait as _, JsonValueTrait as _, Value};
+use sonic_rs::{JsonContainerTrait as _, JsonValueMutTrait as _, Value};
 use std::collections::BTreeMap;
 
 /// The shaped far end, as `far-ends.yaml` states it.
