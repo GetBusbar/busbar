@@ -935,8 +935,7 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
                 }
                 effects.dialled();
                 fed.on = next.id;
-                let Ok(reply) = crate::router::timed_upstream(send.follow(&member, next)).await
-                else {
+                let Ok(reply) = send.follow(&member, next).await else {
                     fed.broken = true;
                     break;
                 };
