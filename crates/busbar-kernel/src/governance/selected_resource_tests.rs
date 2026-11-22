@@ -517,8 +517,14 @@ fn retained_scope_key_storage_is_bounded_and_preallocated() {
     term.key_id = "k".repeat(128).into();
     term.instance = "i".repeat(128).into();
     term.resource = "x".repeat(128).into();
+    // The retained key is the terms' own shared handles: no byte of a part is copied.
     let key = term.scope_key();
-    assert_eq!(key.len(), 661);
+    assert!(Arc::ptr_eq(&key.group_id, &term.group_id));
+    assert!(Arc::ptr_eq(&key.rule_id, &term.rule_id));
+    assert!(Arc::ptr_eq(&key.key_id, &term.key_id));
+    assert!(Arc::ptr_eq(&key.instance, &term.instance));
+    assert!(Arc::ptr_eq(&key.resource, &term.resource));
+    assert_eq!(key.metric, term.metric);
 }
 
 #[test]
