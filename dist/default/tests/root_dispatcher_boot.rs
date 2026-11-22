@@ -130,8 +130,8 @@ fn the_binary_boots_with_the_root_dispatcher_installed() {
     let (threads, out) = boot("plain", &[], Some(WORKERS));
     assert_eq!(
         threads,
-        WORKERS + 1,
-        "the booted binary runs the root's dispatcher: {WORKERS} workers and the watchdog"
+        busbar_kernel::config::sections::data_workers() + 1,
+        "advanced.worker_threads ({WORKERS}) does not size the dispatcher: data_workers() cores and the watchdog"
     );
     assert!(
         !out.contains("worker-thread"),
@@ -142,25 +142,21 @@ fn the_binary_boots_with_the_root_dispatcher_installed() {
 #[test]
 fn the_worker_variables_are_ignored_and_the_dispatcher_is_full_size() {
     let cores = busbar_kernel::config::sections::data_workers();
-    for (tag, value) in [("invalid-env", "0"), ("supported-env", "2")] {
-        let (threads, out) = boot(tag, &[("TOKIO_WORKER_THREADS", value)], None);
+    for (tag, name, value) in [
+        ("invalid-env", "TOKIO_WORKER_THREADS", "0"),
+        ("supported-env", "TOKIO_WORKER_THREADS", "2"),
+        ("busbar-env", "BUSBAR_WORKER_THREADS", "2"),
+    ] {
+        let (threads, out) = boot(tag, &[(name, value)], None);
         assert_eq!(
             threads,
             cores + 1,
-            "TOKIO_WORKER_THREADS={value} does not size the dispatcher: the cores and the watchdog"
+            "{name}={value} does not size the dispatcher: the cores and the watchdog"
         );
         assert!(
             !out.contains("is not a positive integer"),
             "no worker-count warning: {out}"
         );
-    }
-}
-
-#[test]
-fn retired_worker_environment_refuses_even_with_configured_workers() {
-    for value in ["0", "2"] {
-        let out = refused(&[("BUSBAR_WORKER_THREADS", value)]);
-        assert!(out.contains("advanced.worker_threads"), "{out}");
     }
 }
 
