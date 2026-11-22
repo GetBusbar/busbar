@@ -264,8 +264,8 @@ fn valid_chat_reference_cannot_authorize_secret_at_the_same_endpoint() {
         chat.validate(
             echo(&chat),
             &candidate,
-            secret.dialect(),
-            secret.model(),
+            secret.wire_format(),
+            secret.wire_name(),
             secret.upstream(),
             exchange(),
         ),
