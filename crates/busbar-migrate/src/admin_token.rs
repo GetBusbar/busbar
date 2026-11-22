@@ -28,7 +28,7 @@ const TOKEN_KEY: &str = "token";
 /// The 1.6.0 key of the operator row's settings.
 const SETTINGS_KEY: &str = "settings";
 /// The operator row's settings key the digest is written under.
-const DIGEST_KEY: &str = "sha256";
+pub const DIGEST_KEY: &str = "sha256";
 
 /// The refusal of a `token:` the admitted secret sources do not read as a reference; fixed, so it
 /// never echoes what was written.
@@ -148,7 +148,8 @@ pub(crate) fn digest_operator_tokens(text: &str, facts: &Facts) -> Result<String
 /// token. `--validate` binds no secret instance and resolves no reference, so it cannot read the
 /// token; the document it judges has the shape boot's write gives it (`settings: {sha256}`), and
 /// boot, which opens the secret instances first, refuses a reference that does not resolve.
-const VALIDATE_DIGEST: &str = "0000000000000000000000000000000000000000000000000000000000000000";
+pub const VALIDATE_DIGEST: &str =
+    "0000000000000000000000000000000000000000000000000000000000000000";
 
 /// [`digest_operator_tokens`] for a plan `--validate` judges in memory (nothing is written, no
 /// secret instance is open): each operator `token:` becomes `settings: {sha256: <VALIDATE_DIGEST>}`
