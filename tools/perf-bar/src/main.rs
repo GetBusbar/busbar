@@ -573,7 +573,7 @@ impl Drop for Engine {
 }
 
 /// Run a helper program to its end and return what it printed.
-fn tool(program: &str, args: &[&str], input: Option<&[u8]>) -> Result<String, Fault> {
+fn run_program(program: &str, args: &[&str], input: Option<&[u8]>) -> Result<String, Fault> {
     use std::process::{Command, Stdio};
     let mut child = Command::new(program)
         .args(args)
@@ -596,7 +596,7 @@ fn tool(program: &str, args: &[&str], input: Option<&[u8]>) -> Result<String, Fa
 /// What one run renders into every server's configuration.
 struct Rendered {
     work: std::path::PathBuf,
-    admin_token: String,
+    admin_secret: String,
     admin_sha256: String,
     stub_port: u16,
 }
@@ -643,8 +643,8 @@ impl Rendered {
         let child = std::process::Command::new(read("bin")?)
             .current_dir(&run)
             .env("BUSBAR_CONFIG", run.join("config.yaml"))
-            // The run's admin token exists only here, in the engine's environment.
-            .env("BUSBAR_ADMIN_TOKEN", &self.admin_token)
+            // The run's admin secret exists only here, in the engine's environment.
+            .env("BUSBAR_PERF_ADMIN_SECRET", &self.admin_secret)
             .env("MOCK_KEY", "x")
             .stdout(out.try_clone()?)
             .stderr(out)
@@ -689,15 +689,15 @@ fn run(args: &[String]) -> Result<(), Fault> {
     let work = std::env::temp_dir().join(format!("perf-bar.{}", std::process::id()));
     let mut token = [0u8; 24];
     std::fs::File::open("/dev/urandom")?.read_exact(&mut token)?;
-    let admin_token: String = token.iter().map(|byte| format!("{byte:02x}")).collect();
-    let digest = tool("sha256sum", &[], Some(admin_token.as_bytes()))?;
+    let admin_secret: String = token.iter().map(|byte| format!("{byte:02x}")).collect();
+    let digest = run_program("sha256sum", &[], Some(admin_secret.as_bytes()))?;
     let rendered = Rendered {
         admin_sha256: digest
             .split_whitespace()
             .next()
             .unwrap_or_default()
             .to_owned(),
-        admin_token,
+        admin_secret,
         stub_port: 18090,
         work,
     };
@@ -732,16 +732,16 @@ fn run(args: &[String]) -> Result<(), Fault> {
         "-out",
         ca_pem.as_str(),
     ]);
-    tool("openssl", &ca, None)?;
+    run_program("openssl", &ca, None)?;
     let mut leaf = vec!["req", "-subj", "/CN=localhost"];
     leaf.extend(curve);
     leaf.extend(["-keyout", leaf_key.as_str(), "-out", leaf_csr.as_str()]);
-    tool("openssl", &leaf, None)?;
+    run_program("openssl", &leaf, None)?;
     std::fs::write(
         &san,
         "basicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:localhost,IP:127.0.0.1\n",
     )?;
-    tool(
+    run_program(
         "openssl",
         &[
             "x509",
@@ -764,11 +764,11 @@ fn run(args: &[String]) -> Result<(), Fault> {
     )?;
     let over_tls = format!("tls:{ca_pem}:localhost");
 
-    std::env::set_var("PERF_CLK_TCK", tool("getconf", &["CLK_TCK"], None)?);
+    std::env::set_var("PERF_CLK_TCK", run_program("getconf", &["CLK_TCK"], None)?);
     println!("{HEADER}");
     println!(
         "# host {} cores={} load={}",
-        tool("uname", &["-r"], None)?,
+        run_program("uname", &["-r"], None)?,
         std::thread::available_parallelism().map_or(0, usize::from),
         std::fs::read_to_string("/proc/loadavg")
             .unwrap_or_default()
@@ -780,7 +780,10 @@ fn run(args: &[String]) -> Result<(), Fault> {
     for dir in dirs {
         let bin = std::fs::read_to_string(std::path::Path::new(dir).join("bin"))
             .map_err(|error| format!("{dir}/bin: {error}"))?;
-        println!("# binary {dir} {}", tool("sha256sum", &[bin.trim()], None)?);
+        println!(
+            "# binary {dir} {}",
+            run_program("sha256sum", &[bin.trim()], None)?
+        );
     }
 
     let stub_port = rendered.stub_port.to_string();

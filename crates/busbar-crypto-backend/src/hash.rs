@@ -32,7 +32,7 @@ pub fn sha512(data: &[u8]) -> [u8; 64] {
     fixed(digest::digest(&digest::SHA512, data))
 }
 
-/// A streaming SHA-256.
+/// An incremental SHA-256.
 #[derive(Clone)]
 pub struct Sha256State(digest::Context);
 

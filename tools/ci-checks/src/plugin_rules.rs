@@ -12,7 +12,8 @@
 //! - rule 3: no `host` feature on `busbar-plugin-abi` through a normal or build edge;
 //! - rule 8: no `vendor`/`third_party` directory, no `path =` outside the repo, every `[patch]` entry has
 //!   an `upstream PR:` comment, no `legacy`/`historical`/`source_interpretation`/`migration` module;
-//! - rule 9: `std::fs`, `File`, `OpenOptions`, `tokio::fs` only in store-sqlite and secret-file;
+//! - rule 9: `std::fs`, `File`, `OpenOptions`, `tokio::fs` only in a repo whose manifest declares the
+//!   filesystem need (S10, CC-64: by capability, never by repo name);
 //! - C-TRANSPORT test 11's fleet lint: no `is_loopback`, `reaches_loopback_only` or loopback `http://`.
 //!
 //! Source scans read production items only (a `#[cfg(test)]` module or `#[test]` fn is skipped).
@@ -39,7 +40,6 @@ pub(crate) const KINDS: [&str; 7] = [
 const BANNED_MODULE_WORDS: [&str; 4] =
     ["legacy", "historical", "source_interpretation", "migration"];
 const VENDOR_DIRS: [&str; 3] = ["vendor", "third_party", "third-party"];
-const FS_REPOS: [&str; 2] = ["busbar-store-sqlite", "busbar-secret-file"];
 
 /// `busbar-{auth,export,hook,plane,secret,store,transport}-*`.
 pub(crate) fn is_plugin_crate(name: &str) -> bool {
@@ -239,7 +239,7 @@ pub(crate) fn fs_lines(source: &str) -> BTreeSet<usize> {
     lines
 }
 
-/// Rule 9. `allowed` is true in store-sqlite and secret-file (the I1 list).
+/// Rule 9. `allowed` is true in a repo whose manifest declares the filesystem need.
 pub(crate) fn fs_findings(source: &str, file: &str, allowed: bool) -> Vec<String> {
     if allowed {
         return Vec::new();
@@ -247,7 +247,7 @@ pub(crate) fn fs_findings(source: &str, file: &str, allowed: bool) -> Vec<String
     fs_lines(source)
         .into_iter()
         .map(|line| {
-            format!("{file}:{line}: file access outside store-sqlite and secret-file (§15 rule 9)")
+            format!("{file}:{line}: file access without a declared filesystem need (§15 rule 9)")
         })
         .collect()
 }
@@ -303,11 +303,6 @@ pub(crate) fn plugin_rules(args: &[String]) -> Outcome {
         .find(|arg| !arg.starts_with("--"))
         .ok_or("plugin-rules <repo-dir> [--dev-edges]")?;
     let root = std::fs::canonicalize(dir).map_err(|error| format!("{dir}: {error}"))?;
-    let repo = root
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("")
-        .to_string();
     let metadata = host_link::run_cargo(
         &root,
         &["metadata", "--no-deps", "--format-version", "1", "--locked"],
@@ -317,6 +312,12 @@ pub(crate) fn plugin_rules(args: &[String]) -> Outcome {
     let mut findings = dep_findings(&metadata, dev_edges);
     let mut paths = Vec::new();
     walk(&root, &mut paths)?;
+    let mut fs_need = false;
+    for path in paths.iter().filter(|p| p.ends_with("Cargo.toml")) {
+        let text = std::fs::read_to_string(path)
+            .map_err(|error| format!("{}: {error}", rel(&root, path)))?;
+        fs_need |= super::boundary::declares_fs_need(&text);
+    }
     for path in paths {
         let relative = rel(&root, &path);
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
@@ -345,11 +346,7 @@ pub(crate) fn plugin_rules(args: &[String]) -> Outcome {
             if shipped {
                 let text = std::fs::read_to_string(&path)
                     .map_err(|error| format!("{relative}: {error}"))?;
-                findings.extend(fs_findings(
-                    &text,
-                    &relative,
-                    FS_REPOS.contains(&repo.as_str()),
-                ));
+                findings.extend(fs_findings(&text, &relative, fs_need));
                 findings.extend(loopback_findings(&text, &relative));
             }
         }
