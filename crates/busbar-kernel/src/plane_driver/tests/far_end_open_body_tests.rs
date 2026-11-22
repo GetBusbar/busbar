@@ -292,10 +292,7 @@ async fn a_body_hash_style_on_an_open_body_is_unsent_auth_failed() {
 async fn a_header_style_on_an_open_body_passes_and_is_handed_no_body_hash() {
     use crate::auth_bindings::native_tests::NativePort;
     let mut r = multiplexing(Script::Answer(200, None, vec![b"ok"]));
-    let port = Arc::new(NativePort {
-        bearer: true,
-        ..NativePort::default()
-    });
+    let port = Arc::new(NativePort::bearer());
     native_member(&mut r, &port);
     let t = token();
     let far = r.egress.unit(route());

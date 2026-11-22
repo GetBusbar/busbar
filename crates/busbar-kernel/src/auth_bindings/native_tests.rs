@@ -94,6 +94,15 @@ pub(crate) struct NativePort {
     pub(crate) bearer: bool,
     seen: Mutex<Vec<SeenCall>>,
 }
+impl NativePort {
+    /// A port of a header (bearer) style: nothing else differs from the default.
+    pub(crate) fn bearer() -> Self {
+        Self {
+            bearer: true,
+            ..Self::default()
+        }
+    }
+}
 fn unsupported<'a, T: Send + 'a>() -> BoxFut<'a, Result<T, PortError>> {
     Box::pin(async {
         Err(PortError::Call(
