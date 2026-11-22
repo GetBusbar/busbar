@@ -2653,6 +2653,14 @@ pub(crate) fn audit(walk: &AdminWalk, ended: &Outcome) -> busbar_contract::Audit
 fn seal_root_only(walk: &AdminWalk, resolved: &ResolvedVerb, applied: bool) {
     let root_only =
         !resolved.read_only && kernel_verb(resolved).is_some_and(|v| NEW_VERBS.contains(&v));
+    // The row names the action the verb table declares (`x-busbar-audit-action`): the same one
+    // whether the kernel accepted the request or the root refused it before the kernel ran.
+    let Some(action) = kernel_verb(resolved)
+        .and_then(busbar_core_admin::verb::row_of)
+        .and_then(|row| row.audit_action)
+    else {
+        return;
+    };
     // A trust decision the kernel already audited by its typed row keeps one row per request
     // (TRUST-ADMIN-PRODUCER-DESIGN r3 §5.2). Refusals before the kernel leave the flag unset.
     let trust_typed = matches!(
@@ -2672,12 +2680,7 @@ fn seal_root_only(walk: &AdminWalk, resolved: &ResolvedVerb, applied: bool) {
         } else {
             busbar_kernel::audit_ring::OUTCOME_REJECTED
         };
-        busbar_kernel::audit_ring::AUDIT.record_by(
-            resolved.verb,
-            resolved.template,
-            outcome,
-            &actor,
-        );
+        busbar_kernel::audit_ring::AUDIT.record_by(action, resolved.template, outcome, &actor);
     }
 }
 
