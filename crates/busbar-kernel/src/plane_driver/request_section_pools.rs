@@ -4,13 +4,13 @@
 //! A plane's member groups as native walks over the seat's registrations (#108; the route-classes
 //! K2 amendment, PM option B), read where the plane declares they sit (`declared_groups`,
 //! D_GROUP_PATH; the block's reserved `pools:` when it declares none). The 1.5.5 door read the
-//! same pools.
+//! same member sets.
 use super::*;
 
 /// Core's built-in scope kind (`ScopeRef::pool`), the only kind R5 applies to.
 const POOL_KIND: &str = "pool";
 
-/// One section pool: its member entries in configured order, its `on_exhausted.fallback_pool`
+/// One section member set: its member entries in configured order, its `on_exhausted.fallback_pool`
 /// and its `member_granted` flag. Root reads it from the plane's section; it grants nothing.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SectionPool {
@@ -20,16 +20,16 @@ pub struct SectionPool {
 }
 
 impl RequestRoutes {
-    // Root lends the seat's section pools once per generation, off the request path
+    // Root lends the seat's section member sets once per generation, off the request path
     // (`off_path::plane_request_admission`, `RequestRoutes::with_section_pools`).
 
-    /// R5 gates a pool on its members only for the core kind `pool` (errata §2.3 R5).
+    /// R5 gates a member set on its members only for the core kind `pool` (errata §2.3 R5).
     fn member_gated(&self, pool: &SectionPool) -> bool {
         pool.member_granted && self.scope_kind.as_deref() == Some(POOL_KIND)
     }
 
-    /// Whether `key` may route over section pool `name` (`DoorPools::pool_granted`): an ordinary
-    /// pool on its own name; a member-granted pool on any member the key grants, never on its
+    /// Whether `key` may route over section member set `name` (`DoorPools::pool_granted`): an ordinary
+    /// member set on its own name; a member-granted member set on any member the key grants, never on its
     /// name (#108, R5).
     pub(super) fn section_pool_admits(
         &self,
@@ -47,7 +47,7 @@ impl RequestRoutes {
         }
     }
 
-    /// The selected pool and its fallback must both be granted (`DoorPools::granted_known`).
+    /// The selected member set and its fallback must both be granted (`DoorPools::granted_known`).
     pub(super) fn section_walk_admits(
         &self,
         key: &VirtualKey,
@@ -63,9 +63,9 @@ impl RequestRoutes {
             .all(|pool| self.section_pool_admits(key, selection, pool))
     }
 
-    /// Whether `key` may reach `member` (an entry name) of section pool `name`
-    /// (`DoorPools::granted_members`): every member of an ordinary pool it may walk; of a
-    /// member-granted pool only the members the key grants (#108, R5).
+    /// Whether `key` may reach `member` (an entry name) of section member set `name`
+    /// (`DoorPools::granted_members`): every member of an ordinary member set it may walk; of a
+    /// member-granted member set only the members the key grants (#108, R5).
     pub(super) fn section_member_admits(
         &self,
         key: &VirtualKey,
@@ -86,14 +86,14 @@ impl RequestRoutes {
         }
     }
 
-    /// Each section pool the key may walk, with only the members it may reach.
+    /// Each section member set the key may walk, with only the members it may reach.
     pub(super) fn section_grants(
         &self,
         key: &VirtualKey,
         selection: Option<&SelectedResources>,
         grants: &mut MemberGrants,
     ) {
-        // `section_lanes` was made with `section_pools`: pool for pool, member for member.
+        // `section_lanes` was made with `section_pools`: member set for member set, member for member.
         for ((name, pool), (shared_name, lanes)) in
             self.section_pools.iter().zip(&self.section_lanes)
         {

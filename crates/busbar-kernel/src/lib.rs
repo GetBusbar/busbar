@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 //
 // busbar-core — the busbar engine LIBRARY. Everything a request touches lives here: the protocol
-// registry and dialects, the generic plugin/plane host and its FFI seam, the admin plane and its
+// registry and wire formats, the generic plugin/plane host and its FFI seam, the admin plane and its
 // transaction choke point, the config load/validate pipeline, the proxy engine, auth, governance,
 // trust, audit, the durability sink, hooks, ingress, the IR, TLS termination and the router
 // builders. The `busbar` BINARY is a thin composition root over this crate: argument parsing,

@@ -17,14 +17,14 @@ pub(crate) use selected_rates::{SelectedCommitRejected, SelectedRateRejected};
 
 /// `Clone` is the config-apply enabler: cloning an `App` shares the live-state `Arc`s (store, auth,
 /// governance — the things that must SURVIVE a config change) and deep-copies the
-/// config-derived collections (lanes, pools, hooks, …). So `apply` builds the next snapshot as
+/// config-derived collections (lanes, member sets, hooks, …). So `apply` builds the next snapshot as
 /// `let mut next = (*current).clone(); /* mutate config-derived fields */` and `AppHandle::swap`s it,
 /// while in-flight requests keep serving on the old snapshot and the SAME breaker/latency state.
 #[derive(Clone)]
 pub struct App {
     /// TELEMETRY BANK slots for THIS config generation (see `telemetry.rs`): every hot-path metric
     /// site resolves its pre-registered per-thread slot through this table instead of building a
-    /// recorder key per emission. Rebuilt whenever a new snapshot changes the pool/lane label space
+    /// recorder key per emission. Rebuilt whenever a new snapshot changes the member set/lane label space
     /// (`build_app` / config apply); identical label sets re-intern to the same process-lifetime
     /// slots, so counts accumulate monotonically across generations. Observation only — THE RULE:
     /// enforcement counts never go through the bank.
@@ -37,7 +37,7 @@ pub struct App {
     /// is a single cheap `plane_slots` lookup + ONE downcast, never the interning `runtime_slot_key`
     /// call.
     /// An ABSENT slot — the featureless binary boots with no fallback plane configured, so none was
-    /// inserted — reads as the substrate-resident empty view, never a panic. Neutral: names no dialect.
+    /// inserted — reads as the substrate-resident empty view, never a panic. Neutral: names no wire format.
     pub fallback_runtime_key: &'static str,
     /// Native admin routes retained with this complete application generation.
     pub port_seats: Arc<[crate::plane_driver::port::PortSeat]>,
@@ -92,10 +92,10 @@ pub struct App {
     /// firing sites pass `incremental: None`. Env-driven, not config, so activating it does not touch
     /// the `config-schema.snapshot.json` baseline.
     pub incremental_scan: bool,
-    /// THE PER-PLANE FAILOVER POOL MAPS, keyed by the plane's stable
+    /// THE PER-PLANE FAILOVER MEMBER SET MAPS, keyed by the plane's stable
     /// decl key (the opaque registry key) — a registry-keyed map in place of the former plane-named
-    /// pool field, so core carries no plane vocabulary in its own field names. Each plane's
-    /// entry is its own resolved pool-member set (member selection derives lanes from member position).
+    /// member set field, so core carries no plane vocabulary in its own field names. Each plane's
+    /// entry is its own resolved member set-member set (member selection derives lanes from member position).
     /// Read on the plane's submission/route path through [`App::plane_pools`].
     pub plane_pools: std::collections::BTreeMap<
         &'static str,
@@ -112,7 +112,7 @@ pub struct App {
     /// swaps a new `App` snapshot rather than mutating this in place.
     pub hook_registry: HashMap<String, crate::config::HookCfg>,
     /// The config generation's UNION OF EXPORT PROJECTIONS — the union across every configured
-    /// `export:` instance of the streams (and fields) it subscribes to. Built ONCE per config apply
+    /// `export:` instance of the flows (and fields) it subscribes to. Built ONCE per config apply
     /// from the resolved `export:` block, never per request.
     ///
     /// THE COMPUTE GATE:

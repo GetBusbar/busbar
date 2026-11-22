@@ -13,7 +13,7 @@ use super::RateEntryCfg;
 /// Plugin kind -> actual host-bound configured namespace -> declared class -> exact rate.
 pub type PluginRateCards = BTreeMap<String, BTreeMap<String, BTreeMap<String, UnitRate>>>;
 
-/// Validate the common card grammar without guessing which module owns a configured namespace.
+/// Validate the common rate card grammar without guessing which module owns a configured namespace.
 pub fn validate(cards: &PluginRateCards) -> Result<(), String> {
     for (kind, instances) in cards {
         if !busbar_contract::plugin::Kind::ALL

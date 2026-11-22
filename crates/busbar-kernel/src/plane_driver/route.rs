@@ -78,15 +78,15 @@ pub struct FarMessage {
 /// `ws://` or `wss://` ([`super::far_end::MemberRoute::websocket_ride`]); a member with none is not sent to.
 pub const RIDE_WEBSOCKET: u32 = u32::MAX;
 
-/// What the walk answers for an attempt: the member to try, or the pool's exhaustion terminal.
+/// What the walk answers for an attempt: the member to try, or the member set's exhaustion terminal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Pick {
-    /// The member the walk picked and admitted through its breaker, and the pool it picked it
-    /// from (a member shapes its request per pool).
+    /// The member the walk picked and admitted through its breaker, and the member set it picked it
+    /// from (a member shapes its request per member set).
     Member {
-        /// The member's configured name: the pool member's own shared name.
+        /// The member's configured name: the member set member's own shared name.
         name: Text,
-        /// The pool's configured name: the pools' own shared name for it.
+        /// The member set's configured name: the member sets' own shared name for it.
         pool: Text,
         /// Whether the member relays the caller's own credential to the far end (its upstream
         /// credentials are passthrough); the plane is told on every piece from this attempt on.
@@ -106,7 +106,7 @@ pub enum Pick {
         /// release's sentence for that shed.
         detail: &'static str,
     },
-    /// The walk refuses for a hook's restriction: a fallback pool no member of which satisfies a
+    /// The walk refuses for a hook's restriction: a fallback member set no member of which satisfies a
     /// required restrict the hooks decided (the previous release failed closed there rather than
     /// spill to an ineligible far end). The caller is answered as by the hook, with these words.
     Vetoed {
@@ -126,7 +126,7 @@ pub enum Pick {
 pub struct OutboundRequest {
     /// The member the walk picked: the pick's own shared name.
     pub member: Text,
-    /// The pool the walk picked it from: the pick's own shared name.
+    /// The member set the walk picked it from: the pick's own shared name.
     pub pool: Text,
     /// The attempt's number, from `1`.
     pub attempt_no: u32,
@@ -134,7 +134,7 @@ pub struct OutboundRequest {
     pub verb: Vec<u8>,
     /// The target.
     pub target: Vec<u8>,
-    /// The dialect's head fields (the kernel adds the auth fields when it sends).
+    /// The wire format's head fields (the kernel adds the auth fields when it sends).
     pub fields: HeadFields,
     /// The body.
     pub body: Vec<u8>,
@@ -152,12 +152,12 @@ pub struct OutboundRequest {
     pub no_member_auth: bool,
 }
 
-/// THE ROUTE THE KERNEL RESOLVED FOR A UNIT, as its in-session hooks are scoped: the pool label its
+/// THE ROUTE THE KERNEL RESOLVED FOR A UNIT, as its in-session hooks are scoped: the member set label its
 /// walk runs under (empty for a direct route, as 1.5.5 labelled it) and the container its entry's
-/// hooks are filed under (a pool route's label, or the direct route's entry).
+/// hooks are filed under (a member set route's label, or the direct route's entry).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RoutedScope {
-    /// The pool label (routed-order planes: the global and this pool's hooks): the pool's shared
+    /// The member set label (routed-order planes: the global and this member set's hooks): the member set's shared
     /// name.
     pub pool: busbar_contract::kept::Text,
     /// The container (gate-first planes: the hooks attached to this entry).
@@ -219,9 +219,9 @@ pub trait FarEnd: Sync {
         None
     }
 
-    /// The candidates of the pool the walk routes over, handed to `each` in pool order, each with
+    /// The candidates of the member set the walk routes over, handed to `each` in member set order, each with
     /// its exact pricing lane (never its display model name). `false` = this far end has none to
-    /// show (no pool it routes over).
+    /// show (no member set it routes over).
     fn candidates(
         &self,
         token: &Pass<Route>,

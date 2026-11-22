@@ -201,7 +201,7 @@ pub(crate) fn telemetry_failover_first(pool_label: &str, reason: &'static str) {
     }
 }
 
-/// The pool-depth gauge's first sight of a pool label: intern it once (another thread may have
+/// The member set-depth gauge's first sight of a member set label: intern it once (another thread may have
 /// interned it since the caller looked), release the intern table, then set the gauge.
 #[cold]
 pub(crate) fn telemetry_pool_queued_first(pool_label: &str, depth: i64) {

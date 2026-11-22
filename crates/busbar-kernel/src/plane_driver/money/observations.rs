@@ -256,7 +256,7 @@ impl PlaneMoney {
                 return Err(ObservationRuntimeError::Unpriced);
             }
             let pricing = money.cost.card().lane_pricing(lane);
-            // An absent card cannot silently make an expensive leaf free.
+            // An absent rate card cannot silently make an expensive leaf free.
             if !pricing.card.pricing_enabled() {
                 return Err(ObservationRuntimeError::Unpriced);
             }

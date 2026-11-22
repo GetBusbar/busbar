@@ -8,46 +8,46 @@ use super::hooks::ON_ERROR_WEIGHTED;
 #[derive(Debug, Clone, Default)]
 pub struct PoolCfg {
     pub members: Vec<PoolMember>,
-    /// Per-pool OVERRIDE of the all-pools `pools.upstream_credentials:` default (a
+    /// Per-member set OVERRIDE of the all-member sets `pools.upstream_credentials:` default (a
     /// SCALAR, so the entity value REPLACES the inherited one — it does not union). `None` = inherit
     /// the `pools:`-level default. Moved here (out of the retired `auth.upstream_credentials:`) in
-    /// 1.5.3: whose credential reaches the upstream is a routing property of the pool, not of the
+    /// 1.5.3: whose credential reaches the upstream is a routing property of the member set, not of the
     /// inbound auth chain.
     pub upstream_credentials: Option<busbar_contract::config::UpstreamCreds>,
-    /// Per-pool breaker settings (resolved into `store::BreakerCfg` at startup; drives trip
-    /// thresholds and cooldown backoff for this pool's lanes).
+    /// Per-member set breaker settings (resolved into `store::BreakerCfg` at startup; drives trip
+    /// thresholds and cooldown backoff for this member set's lanes).
     pub breaker: Option<BreakerCfg>,
     pub failover: Option<FailoverCfg>,
     pub on_exhausted: Option<OnExhaustedCfg>,
     pub affinity: Option<AffinityCfg>,
-    /// The pool's native ranking STRATEGY (a strategy name in `hooks: [...]`). `weighted`
+    /// The member set's native ordering STRATEGY (a strategy name in `hooks: [...]`). `weighted`
     /// (default / absent) is today's SWRR
     /// with ZERO added cost — no `RoutingPolicy` object, byte-identical hot path. `cheapest`/`fastest`/
     /// `least_busy`/`usage` resolve a native ordering policy that runs once before the failover loop.
-    /// This is the pool's ranking FLOOR.
+    /// This is the member set's ordering FLOOR.
     pub policy: PoolPolicy,
-    /// The pool's GATES (the non-strategy names in `hooks: [...]`). Each names an entry in the
+    /// The member set's GATES (the non-strategy names in `hooks: [...]`). Each names an entry in the
     /// top-level `hooks:` registry; validated to be `kind: gate` at startup.
-    /// Empty = no per-pool gate (pure native ordering). Config order is preserved — it is the
+    /// Empty = no per-member set gate (pure native ordering). Config order is preserved — it is the
     /// phase-2 chain order (order last-wins; reject/restrict commute).
     pub gates: Vec<String>,
-    /// Whether the pool EXPLICITLY named its base ordering strategy (a strategy name in
-    /// `hooks: [...]`), vs leaving it defaulted. `false` (defaulted) is the pool that INHERITS the
+    /// Whether the member set EXPLICITLY named its base ordering strategy (a strategy name in
+    /// `hooks: [...]`), vs leaving it defaulted. `false` (defaulted) is the member set that INHERITS the
     /// `default:` hook when one is registered (else the compiled-in `weighted` backstop); `true` means
     /// the operator picked a base, so the `default:` hook does NOT override it. `policy` alone can't
     /// carry this — it defaults to `Weighted` indistinguishably from an explicit `weighted`.
     pub base_named: bool,
-    /// NEUTRAL ROUTING KNOB (1.6.0): pool-level member weights, `{ member-name: weight }`. When
-    /// present, the pool load-balances by these weights; when absent, the pool fails over in member
+    /// NEUTRAL ROUTING KNOB (1.6.0): member set-level member weights, `{ member-name: weight }`. When
+    /// present, the member set load-balances by these weights; when absent, the member set fails over in member
     /// order (first = primary). This is the uniform-grammar way to weight members without per-member
     /// rich objects; a per-member `weight:` written inline still wins, and this
     /// map refines any member the operator did not weight inline. Empty ⇒ ordered failover.
     pub weights: std::collections::BTreeMap<String, u32>,
-    /// NEUTRAL ROUTING KNOB (1.6.0): the pool's routing tier label (`large`/`small`/…), a plane-neutral
-    /// hint read by ranking policies. Applies to every member lacking its own inline `tier:`. `None` ⇒
-    /// no pool tier.
+    /// NEUTRAL ROUTING KNOB (1.6.0): the member set's routing tier label (`large`/`small`/…), a plane-neutral
+    /// hint read by ordering policies. Applies to every member lacking its own inline `tier:`. `None` ⇒
+    /// no member set tier.
     pub tier: Option<String>,
-    /// NEUTRAL ROUTING KNOB (1.6.0): pool-level per-attempt response-headers cap (ms), applied to every
+    /// NEUTRAL ROUTING KNOB (1.6.0): member set-level per-attempt response-headers cap (ms), applied to every
     /// member lacking an inline `attempt_timeout_ms:`. `None` ⇒ the model-level default stands.
     pub attempt_timeout_ms: Option<u64>,
     /// NEUTRAL ROUTING KNOB: the operations that may be performed TWICE after a dispatch has gone out
@@ -97,11 +97,11 @@ impl<'de> Deserialize<'de> for PoolCfg {
             on_exhausted: Option<OnExhaustedCfg>,
             #[serde(default)]
             affinity: Option<AffinityCfg>,
-            /// The pool's hooks - an ordering strategy (bare built-in name) and/or hook NAMES
+            /// The member set's hooks - an ordering strategy (bare built-in name) and/or hook NAMES
             /// (bare names referencing the top-level `hooks:` map) - in ONE ordered list.
             #[serde(default)]
             hooks: Option<Vec<PoolHook>>,
-            /// Per-pool override of the all-pools `pools.upstream_credentials:` default.
+            /// Per-member set override of the all-member sets `pools.upstream_credentials:` default.
             #[serde(default)]
             upstream_credentials: Option<busbar_contract::config::UpstreamCreds>,
             /// NEUTRAL 1.6.0 routing knobs. See [`PoolCfg`].
@@ -176,11 +176,11 @@ enum PoolHook {
     Strategy { strategy: String },
 }
 
-/// A pool's native ranking STRATEGY — the base ordering strategy named in a pool's `hooks:` list
+/// A member set's native ordering STRATEGY — the base ordering strategy named in a member set's `hooks:` list
 /// (the retired `policy:` key). `weighted` (default / absent) is today's smooth-weighted-round-robin:
 /// ZERO added cost, no policy object constructed, the byte-identical hot path. The others resolve a
-/// Busbar-native ordering policy that runs once before the failover loop. This is the pool's ranking
-/// FLOOR; a gate named in the pool's `hooks:` list can override it per-request.
+/// Busbar-native ordering policy that runs once before the failover loop. This is the member set's ordering
+/// FLOOR; a gate named in the member set's `hooks:` list can override it per-request.
 #[derive(Debug, Deserialize, Clone, Default, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum PoolPolicy {
@@ -227,12 +227,12 @@ pub struct PoolMember {
     /// Operator-declared routing tier (e.g. `"large"`/`"small"`/`"primary"`/`"overflow"`). Projected
     /// into the routing `Candidate` (via `MemberMeta`) and read by hook plugin policies.
     pub tier: Option<String>,
-    /// Per-ATTEMPT time-to-response-headers cap (ms) for THIS member in THIS pool — overrides the
-    /// model-level `attempt_timeout_ms`, so one model can be patient in an image pool (10000) and
-    /// ruthless in a latency-bound pool (50). See `ModelCfg::attempt_timeout_ms` for semantics.
+    /// Per-ATTEMPT time-to-response-headers cap (ms) for THIS member in THIS member set — overrides the
+    /// model-level `attempt_timeout_ms`, so one model can be patient in an image member set (10000) and
+    /// ruthless in a latency-bound member set (50). See `ModelCfg::attempt_timeout_ms` for semantics.
     pub attempt_timeout_ms: Option<u64>,
-    /// Per-pool override of the model-level `reasoning` capability flag (member wins), so the same
-    /// lane can allow thinking in a research pool and refuse it in a latency-critical one. See
+    /// Per-member set override of the model-level `reasoning` capability flag (member wins), so the same
+    /// lane can allow thinking in a research member set and refuse it in a latency-critical one. See
     /// `ModelCfg::reasoning` for semantics.
     pub reasoning: Option<bool>,
     /// Free-form operator tags (e.g. `["opus"]`) a policy can match on. Projected into the routing
@@ -389,7 +389,7 @@ pub fn default_consecutive_n() -> u32 {
     DEFAULT_BREAKER_CONSECUTIVE_N
 }
 
-/// Breaker configuration per pool with full trip settings (ADR-0002).
+/// Breaker configuration per member set with full trip settings (ADR-0002).
 #[derive(Debug, Deserialize, serde::Serialize, Clone, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct BreakerCfg {
@@ -433,8 +433,8 @@ pub struct FailoverCfg {
     /// alias is GONE).
     #[serde(default = "default_failover_timeout")]
     pub timeout_secs: u64,
-    /// Member model names excluded from this pool's candidate set — never selected (primary or
-    /// failover). A per-pool blocklist for temporarily benching a member without editing `members`.
+    /// Member model names excluded from this member set's candidate set — never selected (primary or
+    /// failover). A per-member set blocklist for temporarily benching a member without editing `members`.
     #[serde(default)]
     pub exclusions: Option<Vec<String>>,
     /// Maximum failover hops per request (one canonical name; the pre-1.0 `cap` alias is GONE).
@@ -450,12 +450,12 @@ pub fn default_max_hops() -> usize {
     DEFAULT_FAILOVER_CAP
 }
 
-/// A pool's STRUCTURED `on_exhausted:` (a keyword stays bare, a reference is structured):
+/// A member set's STRUCTURED `on_exhausted:` (a keyword stays bare, a reference is structured):
 ///
 /// ```yaml
 /// on_exhausted: reject                       # 503 + Retry-After (the default)
 /// on_exhausted: least_bad                    # degraded: soonest-recovering member
-/// on_exhausted: { fallback_pool: cold }      # route to another pool
+/// on_exhausted: { fallback_pool: cold }      # route to another member set
 /// on_exhausted: { queue: { max_ms: 250 } }   # bounded wait for a freed permit, then reject
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -554,14 +554,14 @@ impl<'de> Deserialize<'de> for OnExhaustedCfg {
     }
 }
 
-/// Pool exhaustion mode - the executable behavior when all members are tripped/excluded.
+/// Member set exhaustion mode - the executable behavior when all members are tripped/excluded.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OnExhausted {
     /// Status503: return 503 Service Unavailable with Retry-After header
     /// set to the soonest member's cooldown expiry.
     Status503,
-    /// FallbackPool(name): route to a configured fallback pool by name.
-    /// Guard against loops via depth cap (max 1) or visited pool tracking.
+    /// FallbackPool(name): route to a configured fallback member set by name.
+    /// Guard against loops via depth cap (max 1) or visited member set tracking.
     FallbackPool(String),
     /// LeastBad: send to the member with soonest cooldown expiry even though Open.
     /// Log loudly that this is a degraded path.
@@ -602,7 +602,7 @@ pub const MAX_FAILOVER_DEADLINE_SECS: u64 = 86_400;
 
 pub const DEFAULT_FAILOVER_CAP: usize = 3;
 
-/// ONE POOL OF INTERCHANGEABLE UPSTREAMS, as the operator writes it — the ENTIRE config vocabulary
+/// ONE MEMBER SET OF INTERCHANGEABLE UPSTREAMS, as the operator writes it — the ENTIRE config vocabulary
 /// this feature adds, and it is CORE's rather than a plugin's.
 ///
 /// ```yaml
@@ -613,9 +613,9 @@ pub const DEFAULT_FAILOVER_CAP: usize = 3;
 ///
 /// ## Why it is ONE type shared by every plugin
 ///
-/// A pool already means *"these members are interchangeable for this request; use whichever is
+/// A member set already means *"these members are interchangeable for this request; use whichever is
 /// healthy"*. That is the same sentence for every resident plugin, so an operator learns the concept
-/// ONCE — a member list keyed by a pool name, referenced by bare name, never crossing a plugin
+/// ONCE — a member list keyed by a member set name, referenced by bare name, never crossing a plugin
 /// boundary. Plugin-local copies of this struct would be several grammars for one idea and would
 /// diverge the first time any one of them grew a key; there is one, in core, and each plugin's section
 /// merely says which registry the bare names are resolved against.
@@ -623,7 +623,7 @@ pub const DEFAULT_FAILOVER_CAP: usize = 3;
 /// ## It is OPT-IN and the default is UNCHANGED
 ///
 /// Owner's steer: *"maybe in a config we dont allow it or maybe we dont suggest it be done."* An
-/// absent section is no pools, which is exactly the behaviour of every deployment that exists today:
+/// absent section is no member sets, which is exactly the behaviour of every deployment that exists today:
 /// one registration, one destination, no failover, nothing to reason about. Nothing here turns on by
 /// itself.
 ///
@@ -641,7 +641,7 @@ pub struct CandidatePoolCfg {
     /// PRIMARY, and its approved fingerprint is the one every other member must match.
     ///
     /// Naming a member is NOT what makes two upstreams interchangeable — busbar checks the pins it
-    /// already computed and refuses the pool at dispatch if they disagree. The operator is asserting
+    /// already computed and refuses the member set at dispatch if they disagree. The operator is asserting
     /// *"these names are the same deployment"*, a claim busbar can and does verify.
     #[serde(default)]
     pub members: Vec<String>,
@@ -652,10 +652,10 @@ pub struct CandidatePoolCfg {
     /// reroute-before-first-byte (which duplicates nothing) and no retries at all.
     #[serde(default)]
     pub repeatable: Vec<String>,
-    /// The pool's `breaker:` block, written under the pool in its section's `pools` sub-key with the
+    /// The member set's `breaker:` block, written under the member set in its section's `pools` sub-key with the
     /// same keys as a top-level `pools:` entry's (`PoolCfg::breaker`): the same validation
     /// (`config_validate`'s Rule 6) and the same defaults when it is absent. BUSBAR-1.6.0.md THE
-    /// DESIGN §1: "Any plugin gets all functionality" — a pool's breaker is tunable whichever plane
+    /// DESIGN §1: "Any plugin gets all functionality" — a member set's breaker is tunable whichever plane
     /// its members belong to. Core-owned: the host's egress reads it, and the plane is never handed
     /// it (`serve::plane_settings` strikes it).
     #[serde(default, skip_serializing_if = "Option::is_none")]

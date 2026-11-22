@@ -31,10 +31,10 @@ pub trait EngineTablesView {
     fn upstream_creds(&self) -> busbar_contract::config::UpstreamCreds;
 }
 
-/// THE KERNEL'S OWN TABLES VIEW over the pools and lanes it resolved: the lanes in the lane table's
+/// THE KERNEL'S OWN TABLES VIEW over the member sets and lanes it resolved: the lanes in the lane table's
 /// order (the order the lane store and the telemetry bank are indexed by), the direct-lane index,
-/// each pool's members and its fallback pool, and the all-pools upstream-credential default. `/stats`,
-/// the `/metrics` lane families and the admin pool listing read the same tables the route walk
+/// each member set's members and its fallback member set, and the all-member sets upstream-credential default. `/stats`,
+/// the `/metrics` lane families and the admin member set listing read the same tables the route walk
 /// walks. The live `on_exhausted: queue` depth is the one the walk reports
 /// ([`set_pool_queued_depth`]).
 #[derive(Debug, Default)]
@@ -46,8 +46,8 @@ pub struct ConfigTables {
     pub(crate) upstream_credentials: busbar_contract::config::UpstreamCreds,
 }
 
-/// The live `on_exhausted: queue` depth per pool. A pool's slot, once created, stays (at depth 0 when
-/// drained), so a pool name is copied in once for the process, never per queued request.
+/// The live `on_exhausted: queue` depth per member set. A member set's slot, once created, stays (at depth 0 when
+/// drained), so a member set name is copied in once for the process, never per queued request.
 static QUEUED: std::sync::LazyLock<std::sync::Mutex<foldhash::HashMap<String, u64>>> =
     std::sync::LazyLock::new(Default::default);
 
@@ -71,7 +71,7 @@ pub fn set_pool_queued_depth(pool: &str, depth: u64) {
 /// Moves the node's one live queue depth of `pool` by `delta` (a waiter parked `+1`, one leaving
 /// `-1`), saturating at empty, and returns the depth after the change. Every egress generation's
 /// walk reports here, so waiters parked across an apply (an old and a new generation, each with its
-/// own copy of the pool) are counted together.
+/// own copy of the member set) are counted together.
 pub fn change_pool_queued_depth(pool: &str, delta: i64) -> u64 {
     let mut after = 0;
     with_queued_depth(pool, |d| {

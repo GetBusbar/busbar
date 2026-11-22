@@ -3,7 +3,7 @@
 
 //! The probe service's target over `PlanePort::probe` (IF §8.6 FB_PROBES; PLANE-DRIVER.md slice 5 leftover).
 //! [`PortProbes`] is the target the probe schedule ([`crate::probe`]) drives: for one member it asks the plane for a minimal
-//! request in that member's dialect ([`probe_member`]), sends it through the far end, feeds the reply back and
+//! request in that member's wire format ([`probe_member`]), sends it through the far end, feeds the reply back and
 //! reports what the plane found. A member the plane declines to probe reports nothing; a probe that could not be
 //! run (the plane faulted, or no far end can reach the member) reports unhealthy only when the plane was asked.
 //! [`ProbeFar`] is the seam the egress walk's breaker and the carrier implement.

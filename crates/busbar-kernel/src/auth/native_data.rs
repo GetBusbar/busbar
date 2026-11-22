@@ -191,7 +191,7 @@ impl NativeDataRoute {
 
     /// Whether this route's plane selects resources for each request (it declares resource kinds,
     /// and binding retained their inventory). A route that selects none is admitted through the
-    /// plane's own `request`: the key's grant of the pool or model it names is judged in the
+    /// plane's own `request`: the key's grant of the member set or model it names is judged in the
     /// request walk, and money is admitted there.
     pub fn selects(&self) -> bool {
         self.owners.inventory.is_some()
@@ -340,7 +340,7 @@ impl NativeDataRoute {
         if !open_chain && unbound_resource(seat) && admission_of(record) != Admission::Public {
             return Err(NO_RESOURCE_FOR_ITS_MOUNT);
         }
-        // A plane that states dialects (wire protocols) walks the members its block declares: its
+        // A plane that states wire formats (wire protocols) walks the members its block declares: its
         // walk route is served only while its one walk holds a member (docs/decisions.md: "No
         // `decisions:` models means no active decision route"). With none, the walk has nothing
         // to reach; the route is not mounted and a request to it is answered as one to no route.
@@ -1364,7 +1364,7 @@ impl PendingData {
                         return Err(DataRefused::Scope);
                     }
                     // With a selection the key's scope is judged against it here; with none, the
-                    // request walk judges the key's grant of the pool or model the plane names
+                    // request walk judges the key's grant of the member set or model the plane names
                     // (`RequestRoutes::scope_admits`), before any money.
                     if self
                         .selected

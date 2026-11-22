@@ -69,7 +69,7 @@ impl RequestRoutes {
                 return member_name == name && allowed(name) && registered(member_name);
             }
             Some(Held::Section) => {
-                // A section walk reaches its own pool and that pool's one fallback; the current
+                // A section walk reaches its own member set and that member set's one fallback; the current
                 // key must still hold both and the selected member (#108).
                 let fallback = self
                     .section_pools

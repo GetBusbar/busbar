@@ -31,7 +31,7 @@ pub trait SpawnSecrets: Send + Sync + 'static {
     fn resolve<'a>(&'a self, secret: &'a SecretRef) -> BoxFut<'a, Option<String>>;
 }
 
-/// One held request: the head a CARRIER_HTTP CHANNEL stated, and what the far end streams back.
+/// One held request: the head a CARRIER_HTTP CHANNEL stated, and what the far end sends back.
 pub struct HeldRequest<'a> {
     pub method: &'a str,
     /// Path and query as the plane wrote them.
@@ -39,7 +39,7 @@ pub struct HeldRequest<'a> {
     pub headers: Vec<(&'a str, &'a [u8])>,
 }
 
-/// Sends a held request to a configured upstream and streams its response body. The connector judges the dial
+/// Sends a held request to a configured upstream and relays its response body. The connector judges the dial
 /// (egress class, plaintext only when the instance accepts it) and adds the upstream's credential; a refused dial or
 /// a non-2xx answer is `Unavailable`.
 pub trait HeldHttp: Send + Sync + 'static {

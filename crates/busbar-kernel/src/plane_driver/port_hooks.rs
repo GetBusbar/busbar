@@ -224,7 +224,7 @@ impl Projection {
 #[derive(Clone)]
 struct CandidateView {
     facts: CandidateFacts,
-    /// The member's pricing lane: its name in the pool, shared.
+    /// The member's pricing lane: its name in the member set, shared.
     lane: busbar_contract::kept::Text,
 }
 
@@ -420,8 +420,8 @@ impl Call {
 /// The 4xx statuses a hook refusal can carry (`RefusalMap::for_hook` clamps to 400..=499).
 pub(crate) const REJECT_STATUSES: usize = 100;
 
-/// `busbar_route_policy_{selections,rejections}_total` for one bound walk pool: a handle per name
-/// that can decide the walk (every rewrite, gate and base policy of the pool's scope and their
+/// `busbar_route_policy_{selections,rejections}_total` for one bound walk member set: a handle per name
+/// that can decide the walk (every rewrite, gate and base policy of the member set's scope and their
 /// fallbacks, by [`Call::decider`]), resolved once when the walk is bound.
 pub struct RouteCounters {
     pub(crate) pool: Arc<str>,
@@ -488,7 +488,7 @@ pub struct Selected {
     pub rate_headroom: Option<f64>,
     pub cost: Arc<CostModel>,
     pub reads: HookRead,
-    /// The route-policy counters of the selected walk pool; `None` outside a pool walk.
+    /// The route-policy counters of the selected walk member set; `None` outside a member set walk.
     pub counters: Option<Arc<RouteCounters>>,
 }
 

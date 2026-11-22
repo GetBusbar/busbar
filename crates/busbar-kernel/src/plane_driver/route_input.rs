@@ -26,7 +26,7 @@ pub struct LaneInput {
     pub max_concurrent: usize,
 }
 
-/// ONE pool member: the resolved lane index and the member weight.
+/// ONE member set member: the resolved lane index and the member weight.
 #[derive(Clone, Debug)]
 pub struct PoolMemberInput {
     /// The resolved lane index (into the build's lane rows, `lanes[i]` is lane `i`).
@@ -35,13 +35,13 @@ pub struct PoolMemberInput {
     pub weight: u32,
 }
 
-/// A pool's `on_exhausted:` policy — a neutral mirror of `busbar_kernel::config::OnExhausted`.
+/// A member set's `on_exhausted:` policy — a neutral mirror of `busbar_kernel::config::OnExhausted`.
 #[derive(Clone, Debug, Default)]
 pub enum OnExhaustedInput {
     /// `503` + Retry-After (the default).
     #[default]
     Status503,
-    /// Route to the named fallback pool.
+    /// Route to the named fallback member set.
     FallbackPool(String),
     /// Send to the least-bad (soonest-cooldown) Open member.
     LeastBad,
@@ -52,15 +52,15 @@ pub enum OnExhaustedInput {
     },
 }
 
-/// ONE pool, flattened to neutral scalars. Its routing POLICY / gates / rewrites are NOT here — those
+/// ONE member set, flattened to neutral scalars. Its routing POLICY / gates / rewrites are NOT here — those
 /// stay resolved-and-read core-side behind `App::resolve_pool_*`.
 #[derive(Clone, Debug)]
 pub struct PoolInput {
-    /// The pool name.
+    /// The member set name.
     pub name: String,
-    /// The pool's members, in config order.
+    /// The member set's members, in config order.
     pub members: Vec<PoolMemberInput>,
-    /// The pool's `on_exhausted:` policy.
+    /// The member set's `on_exhausted:` policy.
     pub on_exhausted: OnExhaustedInput,
 }
 

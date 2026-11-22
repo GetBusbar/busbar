@@ -7,31 +7,31 @@ use serde::{Deserialize, Serialize};
 
 use super::{PlaneFeesMap, PlaneRateCards, RateEntryCfg, RootCfg};
 
-/// The card, as its STORED form spells it: each plane's own `rate_card:` and `fees:` by plane key
-/// (#47), and the flat `rate_card:` and `per_request_fee:` a stored 1.5.5 card (rate history, a
-/// 1.5.5 journal entry) still reads with. A card of a current configuration has no flat card and
+/// The rate card, as its STORED form spells it: each plane's own `rate_card:` and `fees:` by plane key
+/// (#47), and the flat `rate_card:` and `per_request_fee:` a stored 1.5.5 rate card (rate history, a
+/// 1.5.5 journal entry) still reads with. A rate card of a current configuration has no flat rate card and
 /// no flat fee (ROOT-TERM-CUT): its every lane and fee is a plane's.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct CardFields {
-    /// The flat card (the pools plane's), `None` when no `rate_card:` is configured.
+    /// The flat rate card (the member sets plane's), `None` when no `rate_card:` is configured.
     pub rate_card: Option<BTreeMap<String, RateEntryCfg>>,
     /// The flat per-request fee, in minor units.
     pub per_request_fee: i64,
-    /// Each other plane's own card.
+    /// Each other plane's own rate card.
     pub plane_rate_cards: PlaneRateCards,
     /// Each other plane's own fees.
     pub plane_fees: PlaneFeesMap,
     /// Common plugin measurement rates, by kind, configured namespace and class. No configuration
     /// key sets them: only a signed rate-history amendment of a measurement lane does, and the
-    /// stored card keeps what it set. Absent, measurement counts stay recorded and unpriced.
+    /// stored rate card keeps what it set. Absent, measurement counts stay recorded and unpriced.
     pub plugin_rate_cards: super::PluginRateCards,
 }
 
-/// One plane's card and fees, as the stored form spells them.
+/// One plane's rate card and fees, as the stored form spells them.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct PlaneCardFields {
-    /// The plane's card, replaced whole when set.
+    /// The plane's rate card, replaced whole when set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rate_card: Option<BTreeMap<String, RateEntryCfg>>,
     /// The plane's fees, replaced whole when set.
@@ -67,7 +67,7 @@ impl From<PlaneFeesForm> for busbar_kernel_ledger::cost::PlaneFees {
     }
 }
 
-/// The stored spelling of a [`CardFields`]: JSON, every map ordered, so equal cards are equal bytes.
+/// The stored spelling of a [`CardFields`]: JSON, every map ordered, so equal rate cards are equal bytes.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct StoredCard {
@@ -278,7 +278,7 @@ pub fn sha256(bytes: &[u8]) -> [u8; 32] {
     busbar_contract::crypto::sha256(bytes)
 }
 
-/// A card's rates, owned: what [`crate::rate_apply::RawRates`] borrows.
+/// A rate card's rates, owned: what [`crate::rate_apply::RawRates`] borrows.
 #[derive(Debug, Clone)]
 pub struct CardRates {
     /// `(lane, its four tier rates)`.

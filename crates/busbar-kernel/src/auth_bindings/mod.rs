@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Auth outbound bindings: one auth instance per binding, implicit dialect and upstream bindings, credential mode
+//! Auth outbound bindings: one auth instance per binding, implicit wire format and upstream bindings, credential mode
 //! (IF §12.18). Run at every config load (`--validate` too), after describe and before 2c opens the auth
 //! instances. Everything here is pure over what the registry decoded and what K7 parsed; the binder opens the
 //! instances it answers. The style words and settings keys are core vocabulary
@@ -48,7 +48,7 @@ pub struct ImplicitInstance {
     /// The provider whose `providers.<p>.insecure_transport` is this instance's acceptance: the catalog-styled
     /// `<p>-outbound` binding when it is handed the entry's own `token_url` (judged loopback at config load for
     /// that acceptance). `None` for a catalog-styled binding with no `token_url` (its style dials an endpoint no
-    /// config states) and for every other implicit instance (a dialect or upstream binding states no endpoint of
+    /// config states) and for every other implicit instance (a wire format or upstream binding states no endpoint of
     /// a provider entry).
     pub provider_acceptance: Option<Box<str>>,
 }
@@ -88,7 +88,7 @@ pub enum ProviderAuth<'a> {
     Instance(&'a str),
     /// A catalog style word and no deployment instance name.
     Style(&'a str),
-    /// No `auth` anywhere: the dialect-native presentation.
+    /// No `auth` anywhere: the wire format-native presentation.
     None,
 }
 
@@ -107,12 +107,12 @@ pub struct ProviderView<'a> {
     pub subject: Option<&'a str>,
 }
 
-/// One pool member as the serving plane reaches it.
+/// One member set member as the serving plane reaches it.
 #[derive(Clone, Copy, Debug)]
 pub struct MemberView<'a> {
     /// The member's model name (refusal texts).
     pub member: &'a str,
-    /// `v`: the configured name of the plane instance serving the member's pool.
+    /// `v`: the configured name of the plane instance serving the member's member set.
     pub plane: &'a str,
     /// The identity of `v`'s image (selects its D_DIALECT_AUTH rows).
     pub image: &'a str,
@@ -234,7 +234,7 @@ fn style_word<'a>(
     }
 }
 
-/// The provider half of §12.18: implicit dialect bindings (rows per serving plane, dedup by value, the
+/// The provider half of §12.18: implicit wire format bindings (rows per serving plane, dedup by value, the
 /// `<p>-<d>[-<v>]-outbound` names), catalog-styled bindings (`<p>-outbound`, settings the instance's own), the
 /// explicit-binding fill, the owner and squat refusals and the operator style check. Err = every refusal text.
 pub fn bind_providers(plan: &ProviderPlan<'_>) -> Result<ProviderBindings, Vec<String>> {

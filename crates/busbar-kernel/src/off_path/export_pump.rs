@@ -17,7 +17,7 @@ use busbar_ports::export::{ExportPort, ScopeInfo};
 
 use crate::export::pump::{DestAppend, DoorParts, PortDoor, DEFAULT_DELIVER_TIMEOUT};
 
-/// The streams of a D_STREAMS mask, ascending (`ExportStream::ALL` order).
+/// The flows of a D_STREAMS mask, ascending (`ExportStream::ALL` order).
 #[must_use]
 pub fn stream_ids(mask: u32) -> Vec<u8> {
     (0..x::STREAM_COUNT)

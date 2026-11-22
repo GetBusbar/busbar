@@ -249,7 +249,7 @@ pub struct Grammar {
     /// to its instance name.
     section_keys: BTreeMap<String, String>,
     /// Each plane instance's registration pointers, as its admitted describe states them
-    /// (`D_UPSTREAM_PATH` of a plane that states no dialect, RFC 6901, last token `*`): where the
+    /// (`D_UPSTREAM_PATH` of a plane that states no wire format, RFC 6901, last token `*`): where the
     /// read finds the registrations whose core-owned words it takes off the block.
     registration_paths: BTreeMap<String, Vec<String>>,
     /// Each plane instance's required top-level sections, as its admitted describe states them

@@ -201,7 +201,7 @@ pub fn grant_kind_in<'d>(
     grant_kinds_in(planes, field).and_then(|kinds| kinds.first().copied())
 }
 
-/// The pool grant every build reads (`allowed_pools`, kind `pool`): the one grant 1.5.5 had, held
+/// The member set grant every build reads (`allowed_pools`, kind `pool`): the one grant 1.5.5 had, held
 /// by the contract's own record shapes ([`ScopeRef::pool`]), so it is named whatever plane is
 /// loaded.
 const POOL_PLANE: (&str, &[&str]) = ("pools", &["pool"]);
@@ -252,7 +252,7 @@ pub fn declare_root_term<'a>(term: &str, kinds: impl IntoIterator<Item = &'a str
     }
 }
 
-/// The loaded planes' declarations, `(root term, scope kinds)`: the pool grant, the registered
+/// The loaded planes' declarations, `(root term, scope kinds)`: the member set grant, the registered
 /// planes, then the planes the loaded images describe.
 fn declared_planes() -> impl Iterator<Item = (&'static str, &'static [&'static str])> {
     let described = DESCRIBED

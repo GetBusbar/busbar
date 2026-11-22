@@ -79,7 +79,7 @@ pub trait UsageObservations: Send + Sync + 'static {
 }
 
 /// A media session's bridge, held by the plane session under its exchange: dropping it closes the media session.
-/// The streams it carries to and from the plane (FROM_CLIENT pieces, EX_MSG back) are the media pump's, not this
+/// The flows it carries to and from the plane (FROM_CLIENT pieces, EX_MSG back) are the media pump's, not this
 /// holder's: a message sent through it is refused.
 pub struct MediaHeld {
     bridge: MediaBridge,

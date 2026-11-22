@@ -26,7 +26,7 @@ use std::sync::Arc;
 // --- export (mod.rs) ---
 
 /// Host-owned user configuration capabilities, derived from the same producer tables used by
-/// export projection resolution. Module-specific carried streams remain an admission check.
+/// export projection resolution. Module-specific carried flows remain an admission check.
 #[cfg(feature = "openapi-schema")]
 pub fn configuration_capabilities() -> serde_json::Value {
     serde_json::json!({
@@ -613,7 +613,7 @@ pub(crate) fn sink_settings_with_resolver(
     )
 }
 
-/// The streams a sink declares, held for config resolution.
+/// The flows a sink declares, held for config resolution.
 pub(crate) fn declared_streams(bytes: &[u8]) -> Vec<ExportStream> {
     bytes
         .iter()

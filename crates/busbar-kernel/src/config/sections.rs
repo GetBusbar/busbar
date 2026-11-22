@@ -830,10 +830,10 @@ impl TryFrom<RecordsDoc> for RecordsCfg {
 ///
 /// `units:` prices the OPEN meter classes a plane declares on this lane (for example
 /// `search_units`, `hops`), keyed by the class string, each rate in micro-units per unit like
-/// the four above but parsed EXACTLY, with no float, straight into the card's integer nano-unit
+/// the four above but parsed EXACTLY, with no float, straight into the rate card's integer nano-unit
 /// representation ([`UnitRate`]). Absent ⇒ no open class is priced
 /// here, and a hit on one refuses (#42). A reserved class named under `units:` is refused at boot
-/// (it would be priced twice). Omitted from the serialized form when empty, so an existing card
+/// (it would be priced twice). Omitted from the serialized form when empty, so an existing rate card
 /// round-trips byte-identically.
 #[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Default)]
 #[serde(deny_unknown_fields)]
@@ -854,7 +854,7 @@ pub struct RateEntryCfg {
     pub units: std::collections::BTreeMap<String, UnitRate>,
 }
 
-/// `units:` as written, each rate read under its class: a rate the card cannot hold is refused
+/// `units:` as written, each rate read under its class: a rate the rate card cannot hold is refused
 /// naming the class it prices (`units.<class>: ...`), on every path that reads a lane.
 fn units_by_class<'de, D: serde::Deserializer<'de>>(
     d: D,
@@ -889,7 +889,7 @@ impl RateEntryCfg {
         self.cache_write_utok.unwrap_or(self.input_utok)
     }
 
-    /// Whether this lane prices the token classes under `units` (the 1.6.0 card, ROOT-TERM-CUT:
+    /// Whether this lane prices the token classes under `units` (the 1.6.0 rate card, ROOT-TERM-CUT:
     /// `units.{input,output,cache_read,cache_write}`): it names one of them there. Such a lane
     /// prices each token class only by `units`, and one it leaves out is UNPRICED, never 0. Any other
     /// lane keeps the 1.5.5 reading of the four `*_utok` fields (an omitted tier prices at 0).
@@ -943,7 +943,7 @@ impl RateEntryCfg {
 
     pub fn raw_tier_rates(&self) -> busbar_contract::billing::RawTierRates {
         if self.prices_tokens_by_units() {
-            // Exact: each rate is the integer nano-units the card parsed, never a float.
+            // Exact: each rate is the integer nano-units the rate card parsed, never a float.
             let unit = |class: &str| self.units.get(class).map(|rate| rate.nanos_per_unit());
             let [input, output, cache_read, cache_write] = busbar_contract::records::RESERVED_UNITS;
             return busbar_contract::billing::RawTierRates {
@@ -965,7 +965,7 @@ impl RateEntryCfg {
 
 /// The models of a root `rate_card:` mapping whose `cache_write_utok` is the number 0 (`0` or
 /// `0.0`). In a root `rate_card:` that spelling is 1.5.5's "no separate write tariff" (1.5.5 billed
-/// Chat cache writes inside the input and wrote `0` into every card), never a free write class. The
+/// Chat cache writes inside the input and wrote `0` into every rate card), never a free write class. The
 /// one predicate both the startup/migration unfold and the reload refusal use, so they cover the
 /// same keys: root entries only (plane `rate_card:` blocks are not 1.5.5 shapes), and only a
 /// number (a non-number is refused downstream as written).
@@ -1004,7 +1004,7 @@ pub fn rate_entry_per_mtok(r: &RateEntryCfg) -> f64 {
 /// may back MULTIPLE named instances: two `request-log-webhook`s shipping to two different URLs is a
 /// real deployment (app logs + SIEM) that the type-keyed shape could not express at all.
 ///
-/// The four modules map onto the export-ABI streams: `prometheus` → Metrics (PULL
+/// The four modules map onto the export-ABI flows: `prometheus` → Metrics (PULL
 /// `/metrics`), `request-log-webhook` / `request-log-file` → Logs (PUSH per request), `otlp` →
 /// Traces. `otlp` ABSORBS the DELETED `observability:` block's only remaining field (`otlp_url`), so
 /// `export:` is now the single telemetry-egress surface.
@@ -1016,7 +1016,7 @@ pub struct ExportDefCfg {
     pub module: String,
     /// `streams:` — WHAT this sink subscribes to, as tokens of the frozen
     /// `busbar_contract::export_stream::ExportStream` vocabulary. Each stream carries DOCUMENTED
-    /// DEFAULT FIELDS. Absent ⇒ the streams the instance's `module:` itself carries (which is what
+    /// DEFAULT FIELDS. Absent ⇒ the flows the instance's `module:` itself carries (which is what
     /// every pre-projection config means), never "nothing".
     ///
     /// Deserialized as RAW STRINGS, not as the typed enum, so every diagnostic is ours: serde's
@@ -1026,7 +1026,7 @@ pub struct ExportDefCfg {
     #[serde(default)]
     pub streams: Option<Vec<String>>,
     /// `fields:` — an optional EXHAUSTIVE OVERRIDE of what this sink receives. If present it fully
-    /// REPLACES the subscribed streams' default field sets; it is never additive.
+    /// REPLACES the subscribed flows' default field sets; it is never additive.
     ///
     /// THE ASYMMETRY WITH `hooks:` IS DELIBERATE AND IS A SECURITY PROPERTY. `hooks:` lists COMBINE
     /// ADDITIVELY (see busbar-core's `config::overlay`) because hooks compose BEHAVIOUR. Projections

@@ -11,7 +11,7 @@
 //! The same shape as the old driver's admission with what a port session does not know yet left out, each a
 //! stated simplification (the smallest design consistent with the old behaviour; PLANE-DRIVER.md):
 //! the unit is admitted before the session runs, so there is no EXPECT estimate (admission charges the request
-//! fee and takes its concurrency hold; usage is settled from what the plane reports); its pool and lane are the
+//! fee and takes its concurrency hold; usage is settled from what the plane reports); its member set and lane are the
 //! plane-qualified instance name (the serving member's lane is not known until the egress walk is ported); and
 //! the instance names no fee units, so no flat-fee refund rule applies.
 //!
@@ -41,7 +41,7 @@ use crate::teller::UnitCtx;
 
 /// What admitting one request needs.
 pub struct Admit<'a> {
-    /// The plane instance's configured name: the plane the unit's pool and lane are qualified by.
+    /// The plane instance's configured name: the plane the unit's member set and lane are qualified by.
     pub instance: &'a str,
     /// The instance's declared usage classes, in its Statement's order: a count's class indexes them.
     pub classes: Arc<[String]>,

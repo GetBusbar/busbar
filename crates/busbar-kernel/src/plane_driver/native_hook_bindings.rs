@@ -34,7 +34,7 @@ pub struct OpenedHook {
 }
 
 /// Root-projected authority from one instance's admitted registration and catalog plans.
-/// A direct model deliberately has no pool policy to inherit or named-pool gates to execute.
+/// A direct model deliberately has no member set policy to inherit or named-member set gates to execute.
 pub enum WalkBinding {
     Registration {
         pool: String,
@@ -48,9 +48,9 @@ pub enum WalkBinding {
         name: String,
     },
     /// One walk of the seat's own egress, keyed exactly as its far end reports the walk a unit runs
-    /// under (`RoutedScope.pool`, no container): a provider-catalog pool or direct model. `label` is
-    /// the operator name the walk's counters carry; `config` is the named pool's own policy and
-    /// gates, `None` for a direct model (no pool policy to inherit, no pool gates to run).
+    /// under (`RoutedScope.pool`, no container): a provider-catalog member set or direct model. `label` is
+    /// the operator name the walk's counters carry; `config` is the named member set's own policy and
+    /// gates, `None` for a direct model (no member set policy to inherit, no member set gates to run).
     Walk {
         key: String,
         label: String,
@@ -66,11 +66,11 @@ pub struct WalkPlan {
     pub(crate) walks: Vec<WalkBinding>,
 }
 
-/// The configured native seat and its registration pool (the walk named like the seat, if any).
+/// The configured native seat and its registration member set (the walk named like the seat, if any).
 /// Routes are the exact admitted PlanePort route ids. Native seats currently have no container
 /// authority; a container attachment therefore refuses construction rather than disappearing.
-/// The pools a request may select are exactly the walks frozen in the seat's tables: the
-/// registration pool and every walk of the seat's own provider catalog.
+/// The member sets a request may select are exactly the walks frozen in the seat's tables: the
+/// registration member set and every walk of the seat's own provider catalog.
 pub struct SeatScope {
     pub section: String,
     pub routes: Vec<u32>,
@@ -93,7 +93,7 @@ pub struct Bindings {
 /// Opened ports and candidate services are supplied only at the later binding step.
 pub struct Inputs {
     pub(crate) section: String,
-    /// The registration pool named like the seat (`SeatScope::pool`).
+    /// The registration member set named like the seat (`SeatScope::pool`).
     pub(crate) pool: Option<String>,
     pub(crate) plan: WalkPlan,
     pub(crate) hooks: HookRegistry,
@@ -109,7 +109,7 @@ impl Bindings {
         self.tables.active()
     }
 
-    /// Includes possible pool/container attachments, not merely the currently known section hooks.
+    /// Includes possible member set/container attachments, not merely the currently known section hooks.
     pub fn active(&self, route: u32) -> bool {
         self.scope.routes.contains(&route) && self.tables.active()
     }
@@ -126,8 +126,8 @@ impl Bindings {
         if !input.container.is_empty() {
             return Err("native hook container has no configured authority");
         }
-        // A walked pool selects only its own frozen walk (its own gates and policy beside the
-        // global and section ones); a pool the seat's tables do not hold refuses, never unscoped.
+        // A walked member set selects only its own frozen walk (its own gates and policy beside the
+        // global and section ones); a member set the seat's tables do not hold refuses, never unscoped.
         if !input.pool.is_empty() && !self.selections.walks.contains_key(input.pool) {
             return Err("native hook pool is outside the configured walk");
         }
@@ -207,7 +207,7 @@ pub struct WalkTables {
 pub(crate) struct PoolTable {
     pub(crate) attached: Attached,
     pub(crate) policy: Option<Bound>,
-    /// Bound for a configured pool; a direct model has none.
+    /// Bound for a configured member set; a direct model has none.
     pub(crate) counters: Option<Arc<RouteCounters>>,
 }
 
@@ -238,7 +238,7 @@ impl Frozen {
     }
 }
 
-/// The frozen selections of a seat: the unscoped one, and one per configured (pool, container) walk.
+/// The frozen selections of a seat: the unscoped one, and one per configured (member set, container) walk.
 pub(crate) struct Selections {
     pub(crate) unscoped: Frozen,
     pub(crate) walks: BTreeMap<String, BTreeMap<String, Frozen>>,

@@ -20,7 +20,7 @@ pub enum AdmissionViewUnavailable {
 }
 
 impl GovState {
-    /// No key/pool/time overrides: all identity and window facts come from the same admission.
+    /// No key/member set/time overrides: all identity and window facts come from the same admission.
     /// The shared synchronous observation cache has the same custody limits as `budget_state`.
     pub fn admitted_view(
         &self,

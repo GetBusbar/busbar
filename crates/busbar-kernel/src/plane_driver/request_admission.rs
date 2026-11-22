@@ -96,14 +96,14 @@ pub enum AdmissionError {
 /// Operator domain is distinct from the internal walk key and the pricing lane. Core knows one
 /// kind of routed domain (ONE-PATH, Route): the name the plane forwarded, whichever walk holds it
 /// (a member group, the seat's whole registration walk, one member on its own) or the registered
-/// command it names. What the name means to the plane (a pool, a model, a server) core never learns.
+/// command it names. What the name means to the plane (a member set, a model, a server) core never learns.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RequestDomain {
     Named(String),
     Local,
 }
 impl RequestDomain {
-    /// The operator name the unit's pool is qualified with (`""` for a local unit).
+    /// The operator name the unit's member set is qualified with (`""` for a local unit).
     pub fn name(&self) -> &str {
         match self {
             Self::Named(n) => n,
@@ -145,7 +145,7 @@ fn catalog_name(kind: &RouteKind) -> &str {
 /// The walk holding an operator name ([`RequestRoutes::held`]).
 #[derive(Clone, Copy)]
 enum Held<'r> {
-    /// A provider-catalog walk: its key and its pool.
+    /// A provider-catalog walk: its key and its member set.
     Catalog(&'r str, &'r super::provider_catalog::CatalogPool),
     /// The seat's whole registration walk.
     Registration,
@@ -166,13 +166,13 @@ pub struct RequestRoutes {
     pub(crate) section_pools: BTreeMap<String, SectionPool>,
     /// The catalog's walks, in `catalog.pools()` order, each with its members' qualified names.
     catalog_lanes: Vec<WalkLanes>,
-    /// The registration pool with its members' qualified names.
+    /// The registration member set with its members' qualified names.
     registration_lanes: Option<WalkLanes>,
-    /// Each registered member's own one-lane walk, index for index with the registration pool's
+    /// Each registered member's own one-lane walk, index for index with the registration member set's
     /// `members`: what a selector naming that member alone walks.
     member_lanes: Vec<Arc<[Text]>>,
-    /// The section pools, in `section_pools` order, each with its members' qualified names
-    /// (index for index with the pool's `members`).
+    /// The section member sets, in `section_pools` order, each with its members' qualified names
+    /// (index for index with the member set's `members`).
     pub(crate) section_lanes: Vec<WalkLanes>,
 }
 impl RequestRoutes {
@@ -261,7 +261,7 @@ impl RequestRoutes {
     /// The operator names of this seat a model listing shows `key`: exactly the names admission
     /// approves the key's call of (the same Approve judgement as [`Self::scope_admits`]), never
     /// more. A catalog walk, the registration walk, a member group and a registered member on its
-    /// own are each judged on their own name: a pool grant lists the pool and not the members it
+    /// own are each judged on their own name: a member set grant lists the member set and not the members it
     /// routes (a member group gated on its members, R5, is listed when any member is granted).
     #[must_use]
     pub fn listed_for(&self, key: &VirtualKey) -> Vec<String> {
@@ -301,7 +301,7 @@ impl RequestRoutes {
     }
 
     /// Whether this seat's one walk holds any member to route to, whichever source lent it (the
-    /// registration walk, a member group or, for a plane that states dialects, the provider
+    /// registration walk, a member group or, for a plane that states wire formats, the provider
     /// catalog its declared members feed).
     #[must_use]
     pub fn walks_any_member(&self) -> bool {
@@ -342,8 +342,8 @@ impl RequestRoutes {
         approves(key, self.scope_kind.as_deref(), name)
     }
 
-    // Catalog and registration walks are ordinary pool/direct scope. Member-granted pools are
-    // the section pools, granted per member in `section_grants` (#108, R5).
+    // Catalog and registration walks are ordinary member set/direct scope. Member-granted member sets are
+    // the section member sets, granted per member in `section_grants` (#108, R5).
     fn member_grants(
         &self,
         key: &VirtualKey,
@@ -575,16 +575,16 @@ impl RequestAllocation {
     }
 
     /// `on_exhaust: downgrade` (docs/configuration.md "Budgets that teach"): while admission on
-    /// the walk's pool would refuse the unit on a budget that declared a downgrade
-    /// ([`GovState::budget_downgrade`]), the walk moves to the `downgrade_to` pool, so its
-    /// members, its hooks and its one admission are that pool's and the charge lands on that
-    /// pool's buckets. A hop is taken only to a pool this seat routes whose walk the key's
+    /// the walk's member set would refuse the unit on a budget that declared a downgrade
+    /// ([`GovState::budget_downgrade`]), the walk moves to the `downgrade_to` member set, so its
+    /// members, its hooks and its one admission are that member set's and the charge lands on that
+    /// member set's buckets. A hop is taken only to a member set this seat routes whose walk the key's
     /// grants reach with at least one member ([`RequestRoutes::walk_grants`], the same rule the
-    /// asked walk passed): a downgrade never routes a key into a pool it may not use, nor into
-    /// one with no member it may reach. A hop to a pool the chain already walked ends it
-    /// (cycle-bounded: each hop names a pool not walked before). Where the chain ends, the unit
-    /// stays: if that pool is still exhausted, its admission refuses it with the plain budget
-    /// refusal naming it, and nothing is charged. `None`: the walk stays on the pool it asked for.
+    /// asked walk passed): a downgrade never routes a key into a member set it may not use, nor into
+    /// one with no member it may reach. A hop to a member set the chain already walked ends it
+    /// (cycle-bounded: each hop names a member set not walked before). Where the chain ends, the unit
+    /// stays: if that member set is still exhausted, its admission refuses it with the plain budget
+    /// refusal naming it, and nothing is charged. `None`: the walk stays on the member set it asked for.
     fn downgraded(
         &self,
         routes: &RequestRoutes,
@@ -592,8 +592,8 @@ impl RequestAllocation {
     ) -> Option<(RequestDomain, String)> {
         let governance = self.downgrades.as_ref().filter(|_| self.charges)?;
         let selection = self.selection.as_deref();
-        // The hops taken, in order: the chain has walked the asked pool and each of theirs, and
-        // the last is where the unit moves. Each pool's qualified name is spelled in one buffer.
+        // The hops taken, in order: the chain has walked the asked member set and each of theirs, and
+        // the last is where the unit moves. Each member set's qualified name is spelled in one buffer.
         let mut hops = smallvec::SmallVec::<[(RequestDomain, String); 4]>::new();
         let mut pool = String::new();
         loop {
@@ -672,7 +672,7 @@ impl RequestPoolReceipt {
     pub fn walk_key(&self) -> Option<&str> {
         self.walk.as_ref().map(|(_, key)| key.as_str())
     }
-    /// The pool name a budget downgrade moved the walk to (`on_exhaust: downgrade`), if one did.
+    /// The member set name a budget downgrade moved the walk to (`on_exhaust: downgrade`), if one did.
     pub fn downgraded(&self) -> Option<&str> {
         self.asked.as_ref().map(|_| self.domain.name())
     }
@@ -912,7 +912,7 @@ impl AdmittedRequest {
     pub fn walk_key(&self) -> Option<&str> {
         self.walk.as_ref().map(|(_, key)| key.as_str())
     }
-    /// The pool name a budget downgrade moved the walk to (`on_exhaust: downgrade`), if one did.
+    /// The member set name a budget downgrade moved the walk to (`on_exhaust: downgrade`), if one did.
     pub fn downgraded(&self) -> Option<&str> {
         self.asked.as_ref().map(|_| self.domain.name())
     }

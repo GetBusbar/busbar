@@ -95,7 +95,7 @@ impl Route {
             .collect()
     }
 
-    /// The path ranking shared by guest selection and the route's admission metadata.
+    /// The path ordering shared by guest selection and the route's admission metadata.
     pub(crate) fn path_precedence(&self) -> (u32, u32) {
         self.selector()
             .map_or((0, 0), |s| crate::registry::precedence(&s))
@@ -153,7 +153,7 @@ pub struct Line {
     pub route: Route,
     /// Who it is for.
     pub claimant: Claimant,
-    /// The claimant's dialect: an opaque id to the kernel.
+    /// The claimant's wire format: an opaque id to the kernel.
     pub dialect: u32,
     /// The auth its guests pass.
     pub auth: LineAuth,

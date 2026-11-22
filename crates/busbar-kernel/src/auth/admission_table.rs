@@ -441,7 +441,7 @@ impl Facts {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum BodyBy {
     Core,
-    /// The plane renders core's record in its dialect; core's shape when it cannot.
+    /// The plane renders core's record in its wire format; core's shape when it cannot.
     Plane,
 }
 
@@ -500,7 +500,7 @@ pub struct Row {
     pub status: u16,
     pub code: u32,
     pub by: BodyBy,
-    /// A dialect may choose the status (row 17 only); `status` is core's own shape.
+    /// A wire format may choose the status (row 17 only); `status` is core's own shape.
     pub dialect_status: bool,
     /// The `Retry-After` seconds, where the row has a figure to state.
     pub retry_after_s: Option<u32>,
@@ -1084,7 +1084,7 @@ impl Refusal {
     /// The row of the table a governance block is answered by: the one place a limit, a frozen
     /// or unknown group, a drain and a full settlement backlog get their status and code. The
     /// words stay the governance book's (they name the group and the window); the status is
-    /// this row's, except where the row lets a dialect choose (a spent budget).
+    /// this row's, except where the row lets a wire format choose (a spent budget).
     pub fn of_blocked(blocked: &crate::governance::LimitBlocked) -> Refusal {
         use crate::governance::LimitBlocked;
         let seconds = |retry_after: &Option<u64>| {

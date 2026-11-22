@@ -341,7 +341,7 @@ impl HookImageFacts {
             .is_some_and(|admitted| admitted.linked.contains(&identity))
     }
 
-    /// Whether some admitted hook image declares `word` (a D_WORD item): a pool ranking strategy's
+    /// Whether some admitted hook image declares `word` (a D_WORD item): a member set ordering strategy's
     /// spelling.
     #[must_use]
     pub fn declares_word(&self, word: &str) -> bool {
@@ -358,13 +358,13 @@ impl Default for HookImageFacts {
     }
 }
 
-/// Whether `name` is a ranking strategy: a D_WORD some admitted native hook image declares.
+/// Whether `name` is an ordering strategy: a D_WORD some admitted native hook image declares.
 pub(crate) fn builtin_ranking_known(name: &str) -> bool {
     hook_facts().is_some_and(|facts| facts.declares_word(name))
 }
 
-/// Every pool ranking strategy is a D_WORD of an admitted native hook image: each named pool of
-/// every plane's provider catalog (the plane's own pools, ROOT-TERM-CUT G4).
+/// Every member set ordering strategy is a D_WORD of an admitted native hook image: each named member set of
+/// every plane's provider catalog (the plane's own member sets, ROOT-TERM-CUT G4).
 pub(crate) fn validate_pool_strategies(cfg: &config::RootCfg) -> Result<(), String> {
     let named = cfg
         .grammar
@@ -523,7 +523,7 @@ pub fn identity_providers_need_plugins(refs: &[(&str, &str)], dir: &str) -> Stri
 
 /// Build a complete `App` from a RESOLVED config — the ONE construction path shared by boot
 /// (`prior = None`) and the config plane's apply/reload (`prior = Some(current)`). On apply,
-/// process-lifetime state is REUSED from the prior snapshot (HTTP client pool, governance key DB,
+/// process-lifetime state is REUSED from the prior snapshot (HTTP client connections, governance key DB,
 /// version history, mutation-rate windows) and the health store is rebuilt with every surviving
 /// lane's learned state RESTORED BY STABLE IDENTITY — so a lane-set change never
 /// misattributes or discards breaker/latency knowledge. Errors are returned (never process-exit):

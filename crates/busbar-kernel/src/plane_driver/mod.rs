@@ -146,7 +146,7 @@ pub struct Decoded {
     pub op_class: u32,
     /// `PRINCIPAL_*`.
     pub principal_need: u32,
-    /// Index into the plane's dialects.
+    /// Index into the plane's wire formats.
     pub dialect: u32,
     /// The expected units (the admission estimate).
     pub expected: Vec<UnitCount>,

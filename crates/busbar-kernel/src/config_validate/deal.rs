@@ -26,10 +26,10 @@ pub fn is_reserved(key: &str) -> bool {
 }
 
 /// Whether a depth-1 entry of the block written under `section` may not take the name `key`. A
-/// block written under core's own word `pools` holds its pools at its top (`docs/configuration.md`,
+/// block written under core's own word `pools` holds its member sets at its top (`docs/configuration.md`,
 /// "Reserved names"; [`crate::config::prepass::section_core_words`]): there only the words core
-/// holds at the block's top are refused, and a pool may take a pool setting's word (`tier`, `work`,
-/// `breaker`, ...) as its name, as a 1.5.5 pool could.
+/// holds at the block's top are refused, and a member set may take the word of a member-set setting (`tier`, `work`,
+/// `breaker`, ...) as its name, as a 1.5.5 member set could.
 #[must_use]
 pub fn is_reserved_in(section: &str, key: &str) -> bool {
     if section == busbar_contract::section::RESERVED_POOLS_KEY {
@@ -40,8 +40,8 @@ pub fn is_reserved_in(section: &str, key: &str) -> bool {
     }
 }
 
-/// What a depth-1 entry of the block written under `section` is called in a refusal: a pool in a
-/// block written under `pools` (its pools at its top), else an entry.
+/// What a depth-1 entry of the block written under `section` is called in a refusal: a member set in a
+/// block written under `pools` (its member sets at its top), else an entry.
 #[must_use]
 pub fn entry_noun(section: &str) -> &'static str {
     if section == busbar_contract::section::RESERVED_POOLS_KEY {
@@ -60,7 +60,7 @@ enum Shape {
     Scalar,
     /// A map of these keys (`on_exhausted` may also be a word, `reject`; a word is never a map).
     Fields(&'static [&'static str]),
-    /// A map whose every value is a map (`pools`: name → pool; `rate_card`: lane → entry).
+    /// A map whose every value is a map (`pools`: name → member set; `rate_card`: lane → entry).
     MapOfMaps,
     /// `usage_observations`: member → policy, as `busbar_contract::section::usage_observation_policies`
     /// reads it.

@@ -13,7 +13,7 @@ use busbar_contract::yaml::{MappingExt, Value, ValueExt};
 /// instead (behind `#[cfg(not(feature = "plane-<x>"))]`), which captures whatever the operator wrote
 /// without naming a plane type. A section that carries CONTENT in such a build names a plane that is
 /// not present; `resolve` REFUSES it (see the config deletion-gate leg), exactly as the protocol
-/// registry refuses a config naming a deleted dialect.
+/// registry refuses a config naming a deleted wire format.
 ///
 /// This type lives OUTSIDE `config/` on purpose: `cargo xtask gate config-schema` fingerprints the
 /// `config/` directory, and the `#[cfg(feature = "plane-<x>")]` twin field (declared LAST) is what

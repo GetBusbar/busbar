@@ -29,9 +29,9 @@ pub(crate) fn adjustment_slot(key_id: &str, lane: &str, era: impl Into<RawRateEr
 ///
 /// The exact inverse of the writer (`GovState::meter_classes`): a unit on a plane-qualified lane
 /// `plane SEP subject` is metered as `(subject, plane)`, so a row whose provider is a plane key is
-/// that plane's lane. The fallback plane is no exception: its units are laned and its card is
+/// that plane's lane. The fallback plane is no exception: its units are laned and its rate card is
 /// priced under its own key like any plane's, so reading its rows as unqualified lanes priced them
-/// against no card (a silent 0, #42). A row on an unqualified lane carries its upstream provider.
+/// against no rate card (a silent 0, #42). A row on an unqualified lane carries its upstream provider.
 #[must_use]
 pub fn metering_lane<'a>(model: &'a str, provider: &str) -> std::borrow::Cow<'a, str> {
     if model.contains(crate::governance::PLANE_LANE_SEP) {

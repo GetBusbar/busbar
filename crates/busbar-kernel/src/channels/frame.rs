@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! Framing of a channel's byte stream (IF §8.6 `CH_FRAME_*`, §12.19): core splits what a child writes (or a held
-//! request streams) into messages before the plane's `demux` sees them, and frames what core writes the same way.
+//! request flows) into messages before the plane's `demux` sees them, and frames what core writes the same way.
 //!
 //! * `CH_FRAME_NONE`: each read is one message; a write is the message as it is.
 //! * `CH_FRAME_NDJSON`: one message per `\n`-terminated line (a trailing `\r` is dropped, a blank line is nothing); a
