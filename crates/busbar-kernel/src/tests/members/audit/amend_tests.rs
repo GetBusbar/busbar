@@ -47,7 +47,7 @@ fn correction(
     amends: &str,
     subject: Subject,
     lane: &str,
-    card_epoch_ms: u64,
+    rate_card_epoch_ms: u64,
     was: ClassCounts,
     now: ClassCounts,
     authorised_by: &str,
@@ -58,13 +58,13 @@ fn correction(
         amends_hash: amends.to_string(),
         subject,
         lane: lane.to_string(),
-        card_epoch_ms,
+        rate_card_epoch_ms,
         was,
         now,
         authorised_by: authorised_by.to_string(),
         reason: reason.to_string(),
         wall,
-        pool: None,
+        member_group: None,
     }))
 }
 
@@ -211,7 +211,7 @@ fn the_original_figure_survives_the_correction() {
             );
 
             assert_eq!(a.lane, "gpt-4o");
-            assert_eq!(a.card_epoch_ms, 1_700_000_000_000);
+            assert_eq!(a.rate_card_epoch_ms, 1_700_000_000_000);
         }
         other => panic!("expected a correction, got {other:?}"),
     }
@@ -442,7 +442,7 @@ fn a_pooled_adjustment_digests_its_pool_and_an_unscoped_one_digests_as_sealed() 
     let pooled = |pool: Option<&str>| {
         let mut body = a_correction();
         if let AmendBody::Adjust(a) = &mut body {
-            a.pool = pool.map(str::to_string);
+            a.member_group = pool.map(str::to_string);
         }
         let mut chain = AmendChain::new();
         chain.append(
@@ -461,7 +461,9 @@ fn a_pooled_adjustment_digests_its_pool_and_an_unscoped_one_digests_as_sealed() 
         sealed.hash, "3117c9fe26e2626ae153742164bb1b7874466e6c0f652b52ea4a35bd3bab64e7",
         "the pooled digest is the independently derived one"
     );
-    assert!(matches!(&sealed.body, AmendBody::Adjust(a) if a.pool.as_deref() == Some("pool-a")));
+    assert!(
+        matches!(&sealed.body, AmendBody::Adjust(a) if a.member_group.as_deref() == Some("pool-a"))
+    );
 }
 
 #[test]

@@ -24,7 +24,7 @@ pub enum Framing {
     /// property of today's fields rather than of the code.
     LengthPrefixed,
     /// Fields joined by a vertical bar, integers in decimal. The framing of the admin audit chain
-    /// and one plane stream's provenance chain, kept byte for byte because their records are
+    /// and one plane's provenance chain, kept byte for byte because their records are
     /// already on disk.
     PipeSeparated,
 }

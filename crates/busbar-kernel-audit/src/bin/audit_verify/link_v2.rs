@@ -11,7 +11,8 @@ use busbar_contract::json::{JsonContainerTrait, JsonValueTrait, Value};
 use busbar_kernel_audit::{LABEL_SLOTS, LINK_RECIPE_V2};
 use std::collections::BTreeSet;
 
-/// Bytes in one identity text (a pool, lane, instance, provider, resource, user, label, reason).
+/// Bytes in one identity text (a member group, lane, instance, provider, resource, user, label,
+/// reason).
 const ID_BYTES: usize = 4096;
 /// Attempt partitions, plus one session partition.
 const ATTEMPTS: u64 = 256;
@@ -326,7 +327,7 @@ pub(super) fn check(record: &Value, layout: &[(&str, super::Kind, Option<&str>)]
         let row_lane = text(row, "lane")?;
         lane(instance, row_lane)?;
         let provider = optional(row, "provider_present", "provider")?;
-        let pool = optional(row, "selected_pool_present", "selected_pool")?;
+        let member_group = optional(row, "selected_pool_present", "selected_pool")?;
         let resource = optional(row, "resource_present", "resource")?;
         let transport = one_of(row, "transport", &["", "prepared", "committed", "no_send"])?;
         one_of(row, "finality", &["complete", "partial", "unknown"])?;
@@ -340,7 +341,7 @@ pub(super) fn check(record: &Value, layout: &[(&str, super::Kind, Option<&str>)]
                 || preparation != 0
                 || dispatch.is_some()
                 || !transport.is_empty()
-                || pool.is_some()
+                || member_group.is_some()
                 || resource.is_some()
                 || provider.is_some()
                 || instance != session_instance
@@ -351,7 +352,7 @@ pub(super) fn check(record: &Value, layout: &[(&str, super::Kind, Option<&str>)]
         } else {
             if preparation <= previous
                 || kind == "session"
-                || pool.is_none()
+                || member_group.is_none()
                 || transport.is_empty()
             {
                 return Err("a link.v2 attempt partition is out of order or incomplete");

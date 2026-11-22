@@ -298,8 +298,8 @@ pub struct UnitFacts {
     pub billing: Option<billing::PartitionedBillingV1>,
     /// The arrival, in milliseconds since the epoch (the reading `wall` is the seconds of).
     pub wall_ms: u64,
-    /// `group`, `pool` and `provider` of the unit's metering, joined by U+001F, each empty when
-    /// absent. Built once per unit from the entry metering keys on.
+    /// `group`, `member_group` and `provider` of the unit's metering, joined by U+001F, each empty
+    /// when absent. Built once per unit from the entry metering keys on.
     pub attribution: String,
     /// The process boot nonce: 16 random bytes per process, all zero when the RNG fill failed.
     pub boot_nonce: [u8; 16],
@@ -320,15 +320,16 @@ pub struct UnitFacts {
     /// final (the optional delivery tail). `None` on every record sealed before it, and on a line
     /// that is not a delivered answer's.
     pub delivery: Option<DeliveryFacts>,
-    /// Who minted the credential that admitted the unit, when core's issuer did (OAUTH-CORE S14):
-    /// sealed as the optional minted-via tail, last of the unit's facts. `None` on every record
-    /// sealed before it, and for a unit any other credential admitted.
+    /// Who minted the credential that admitted the unit, when core's issuer did
+    /// (`docs/audit-chain-digest-v7.md`): sealed as the optional minted-via tail, last of the
+    /// unit's facts. `None` on every record sealed before it, and for a unit any other credential
+    /// admitted.
     pub minted_via: Option<MintedVia>,
 }
 
-/// THE MINTED-VIA GROUP OF A UNIT'S RECORD (OAUTH-CORE S14): the provider that issued the credential
-/// the unit was admitted on and the client that credential was issued to. Opaque texts, as the
-/// issuer states them: core reads no meaning into either.
+/// THE MINTED-VIA GROUP OF A UNIT'S RECORD (`docs/audit-chain-digest-v7.md`): the provider that
+/// issued the credential the unit was admitted on and the client that credential was issued to.
+/// Opaque texts, as the issuer states them: core reads no meaning into either.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MintedVia {
     /// The issuing provider's name (`oauth_as` for core's own issuer).
@@ -440,7 +441,7 @@ impl UnitFacts {
         }
     }
 
-    /// The sealed `(group, pool, provider)`, each `None` when empty.
+    /// The sealed `(group, member_group, provider)`, each `None` when empty.
     #[must_use]
     pub fn attributed(&self) -> [Option<&str>; 3] {
         let mut parts = self.attribution.splitn(3, ATTRIBUTION_SEP);
@@ -454,13 +455,13 @@ impl UnitFacts {
     }
 }
 
-/// Join `group`, `pool` and `provider` into the one sealed attribution text.
+/// Join `group`, `member_group` and `provider` into the one sealed attribution text.
 #[must_use]
-pub fn attribution(group: &str, pool: &str, provider: &str) -> String {
-    let mut out = String::with_capacity(group.len() + pool.len() + provider.len() + 2);
+pub fn attribution(group: &str, member_group: &str, provider: &str) -> String {
+    let mut out = String::with_capacity(group.len() + member_group.len() + provider.len() + 2);
     out.push_str(group);
     out.push(ATTRIBUTION_SEP);
-    out.push_str(pool);
+    out.push_str(member_group);
     out.push(ATTRIBUTION_SEP);
     out.push_str(provider);
     out
