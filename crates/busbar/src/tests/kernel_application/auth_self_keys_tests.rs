@@ -224,6 +224,10 @@ async fn exchange_provisions_user_leaf_from_child_default_and_key_is_usable() {
     let binding = gov
         .lookup_by_sub(&key.id)
         .expect("the actual Store holds the minted binding");
+    // The product tops up this node's fleet credit before every admission
+    // (`RequestAllocation::prepare_fleet_caps`); the new leaf holds no lease until it does.
+    gov.prepare_fleet_caps(&current.cost, &binding, "", busbar_kernel::store::now())
+        .await;
     let admitted = gov.try_admit(
         &current.cost,
         &binding,
