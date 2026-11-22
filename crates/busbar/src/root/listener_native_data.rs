@@ -299,7 +299,7 @@ impl DataSettlement {
             self.ran,
             work_failed,
         )?;
-        self.export_log(answered, Some(admitted.request.pool()));
+        self.export_log(answered, Some(admitted.request.member_set()));
         // This first cohort uses the adopted ordinary DATA callback. Selected activation
         // requires its finite route ceiling and actual Node audit admission producer.
         if admitted.selected.is_some() {

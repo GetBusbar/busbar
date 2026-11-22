@@ -210,7 +210,7 @@ impl NativeOrdinaryTerminalSlot {
     pub fn ordinary_usage(&self) -> Option<super::UsageView> {
         let state = locked(&self.state);
         let owner = state.terminal.as_ref()?;
-        let (_, pool) = busbar_kernel_ledger::cost::split_plane_lane(&owner.money.pool);
+        let (_, pool) = busbar_kernel_ledger::cost::split_plane_lane(&owner.money.member_set);
         Some(super::UsageView::Legacy {
             lane: owner.money.lane.clone(),
             attribution: busbar_kernel_audit::attribution(

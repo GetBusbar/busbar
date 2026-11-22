@@ -110,7 +110,7 @@ async fn fixture() -> Fixture {
         UnitMoney {
             key,
             cost,
-            pool: String::new(),
+            member_set: String::new(),
             lane: "serving".into(),
             classes: Arc::from(vec!["work_units".into(), "other_units".into()]),
             arrived: 100,

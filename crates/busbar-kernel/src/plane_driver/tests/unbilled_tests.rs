@@ -553,7 +553,7 @@ async fn rig() -> Rig {
         UnitMoney {
             key: Arc::clone(&key),
             cost: Arc::clone(&cost),
-            pool: String::new(),
+            member_set: String::new(),
             lane: "m".into(),
             classes: classes(),
             arrived: NOW,
@@ -1497,7 +1497,7 @@ fn open_another(r: &Rig, unit: u64) -> UnitCtx {
         UnitMoney {
             key: Arc::clone(&r.key),
             cost: Arc::clone(&r.cost),
-            pool: String::new(),
+            member_set: String::new(),
             lane: "m".into(),
             classes: classes(),
             arrived: NOW,

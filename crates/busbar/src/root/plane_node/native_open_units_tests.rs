@@ -61,7 +61,7 @@ async fn a_native_unit_open_at_exit_is_reported_once_and_an_ended_one_is_not() {
             UnitMoney {
                 key: Arc::clone(&key),
                 cost: Arc::clone(&cost),
-                pool: String::new(),
+                member_set: String::new(),
                 lane: "m".into(),
                 classes: Arc::from(vec!["input".to_string()]),
                 arrived: ARRIVED,

@@ -321,7 +321,7 @@ pub(crate) fn prepare(
             resource: definition.resource.clone(),
             identity: TargetIdentity::Catalog {
                 wire_format: target.dialect.as_str().into(),
-                wire_name: target.wire_model.as_str().into(),
+                wire_name: target.wire_name.as_str().into(),
             },
             registered_upstream: Some(definition.name.clone()),
             provider: target.projection.as_ref().into(),
@@ -336,7 +336,7 @@ pub(crate) fn prepare(
                 );
             }
             let slots = model_capacity
-                .entry(target.model.clone())
+                .entry(target.member.clone())
                 .or_insert_with(|| Arc::new(Semaphore::new(limit)));
             capacity.insert(allocation.destination, Arc::clone(slots));
         }

@@ -292,7 +292,7 @@ pub(crate) fn capture(
         auth,
         pools: catalogs
             .iter()
-            .map(|(name, plan)| (name.clone(), plan.pools().clone()))
+            .map(|(name, plan)| (name.clone(), plan.member_sets().clone()))
             .collect(),
     })
 }

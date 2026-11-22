@@ -803,7 +803,7 @@ fn a_selected_catalog_attempt_records_its_instance_qualified_pool() {
             (pool == walk && qualified == "seat\u{1f}m").then(|| MemberTarget {
                 identity: crate::plane_driver::port_upstream::TargetIdentity::Catalog {
                     wire_format: member.dialect.as_str().into(),
-                    wire_name: member.wire_model.as_str().into(),
+                    wire_name: member.wire_name.as_str().into(),
                 },
                 definition: Some(crate::plane_driver::port_egress::TargetDefinition::new(
                     definition.clone(),

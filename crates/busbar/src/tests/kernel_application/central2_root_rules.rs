@@ -96,6 +96,6 @@ async fn boot_builds_a_pool_of_nine_unbounded_lanes_without_overflowing_its_bann
         rotate.await;
     }
     assert_eq!(app.engine_tables_view().lane_count(), 9);
-    assert_eq!(app.engine_tables_view().pool_members("wide").len(), 9);
+    assert_eq!(app.engine_tables_view().member_set_members("wide").len(), 9);
     println!("{WITNESS}");
 }

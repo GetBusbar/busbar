@@ -371,12 +371,12 @@ pub(crate) fn validate_pool_strategies(cfg: &config::RootCfg) -> Result<(), Stri
         .provider_catalogs()
         .into_iter()
         .flat_map(|catalogs| catalogs.values())
-        .flat_map(|plan| plan.pools().values())
+        .flat_map(|plan| plan.member_sets().values())
         .filter_map(|pool| match &pool.kind {
-            crate::plane_driver::provider_catalog::RouteKind::NamedPool(name) => {
+            crate::plane_driver::provider_catalog::RouteKind::NamedMemberSet(name) => {
                 Some((name, &pool.config))
             }
-            crate::plane_driver::provider_catalog::RouteKind::DirectModel(_) => None,
+            crate::plane_driver::provider_catalog::RouteKind::DirectMember(_) => None,
         });
     for (pool_name, pool) in named {
         if let Some(name) = pool.policy.native_name() {

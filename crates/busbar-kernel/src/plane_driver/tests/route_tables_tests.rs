@@ -10,7 +10,7 @@ use crate::plane_driver::route_input::{
 
 fn lane(model: &str, provider: &str) -> LaneInput {
     LaneInput {
-        model: model.to_string(),
+        member: model.to_string(),
         provider: provider.to_string(),
         base_url: format!("https://{provider}.invalid"),
         max_concurrent: 1,
@@ -40,7 +40,7 @@ fn the_tables_project_the_resolved_sections_in_lane_order() {
         pool(
             "primary",
             vec![member(0, 3), member(1, 1)],
-            OnExhaustedInput::FallbackPool("spare".to_string()),
+            OnExhaustedInput::FallbackMemberSet("spare".to_string()),
         ),
         pool("spare", vec![member(1, 1)], OnExhaustedInput::default()),
     ];
@@ -54,20 +54,20 @@ fn the_tables_project_the_resolved_sections_in_lane_order() {
     assert_eq!(t.lane_count(), 2);
     let b = t.lane_view(1).expect("lane 1");
     assert_eq!(
-        (b.model, b.provider, b.base_url),
+        (b.member, b.provider, b.base_url),
         ("m-b", "pb", "https://pb.invalid")
     );
     assert!(t.lane_view(2).is_none());
-    assert_eq!(t.model_index("m-a"), Some(0));
-    assert!(t.pool_exists("primary") && !t.pool_exists("m-a"));
-    assert_eq!(t.pool_members("primary"), vec![(0, 3), (1, 1)]);
+    assert_eq!(t.member_index("m-a"), Some(0));
+    assert!(t.member_set_exists("primary") && !t.member_set_exists("m-a"));
+    assert_eq!(t.member_set_members("primary"), vec![(0, 3), (1, 1)]);
     assert_eq!(t.on_exhausted_fallback("primary").as_deref(), Some("spare"));
     assert_eq!(t.on_exhausted_fallback("spare"), None);
     assert_eq!(
         t.upstream_creds(),
         busbar_contract::config::UpstreamCreds::Passthrough
     );
-    let mut pools_seen: Vec<(&str, Vec<usize>)> = t.pools();
+    let mut pools_seen: Vec<(&str, Vec<usize>)> = t.member_sets();
     pools_seen.sort();
     assert_eq!(
         pools_seen,

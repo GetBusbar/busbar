@@ -498,10 +498,10 @@ fn partition_pool(
 ) -> busbar_contract::kept::Text {
     if request.walk_key() == Some(walk_pool) {
         // The checkpoint holds the request's own pool name already: share it.
-        if *request_pool == request.pool() {
+        if *request_pool == request.member_set() {
             request_pool.clone()
         } else {
-            shared_name(request.pool())
+            shared_name(request.member_set())
         }
     } else {
         shared_name(walk_pool)

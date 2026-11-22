@@ -48,8 +48,8 @@ use crate::retry::{Retry, RetryPolicy, RetrySite};
 const STICKY_MAX: usize = 256;
 
 /// What a FORWARD asked core to choose candidates by (§8.6 wants). A key stated with the wrong shape, and any
-/// key core does not read, is ignored. Core reads names only: what a member is to the plane (a model, a
-/// server, an agent) it never learns.
+/// key core does not read, is ignored. Core reads names only: what a member is to the plane (a wire name, a
+/// server, a peer) it never learns.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Wants {
     /// W_MEMBER: the member, or member group, of the route's walk the request names (the selector the one

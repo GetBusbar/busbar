@@ -67,7 +67,7 @@ pub fn stateful_plane_ephemeral_store_warn(
 fn on_exhausted_input_of(o: &config::OnExhausted) -> OnExhaustedInput {
     match o {
         config::OnExhausted::Status503 => OnExhaustedInput::Status503,
-        config::OnExhausted::FallbackPool(name) => OnExhaustedInput::FallbackPool(name.clone()),
+        config::OnExhausted::FallbackPool(name) => OnExhaustedInput::FallbackMemberSet(name.clone()),
         config::OnExhausted::LeastBad => OnExhaustedInput::LeastBad,
         config::OnExhausted::Queue { max_ms } => OnExhaustedInput::Queue { max_ms: *max_ms },
     }
@@ -145,8 +145,8 @@ fn catalog_lanes(
 fn catalog_pools(catalogs: &ProviderCatalogs) -> Result<Vec<(&str, &config::PoolCfg)>, String> {
     let mut pools = std::collections::BTreeMap::<&str, (&str, &config::PoolCfg)>::new();
     for (instance, plan) in catalogs {
-        for pool in plan.pools().values() {
-            let RouteKind::NamedPool(name) = &pool.kind else {
+        for pool in plan.member_sets().values() {
+            let RouteKind::NamedMemberSet(name) = &pool.kind else {
                 continue;
             };
             if let Some((other, _)) = pools.insert(name.as_str(), (instance.as_str(), &pool.config))
@@ -179,9 +179,9 @@ fn catalog_upstream_credentials(
             plan.targets()
                 .iter()
                 .filter(|((walk, _), _)| {
-                    plan.pools()
+                    plan.member_sets()
                         .get(walk)
-                        .is_some_and(|pool| matches!(pool.kind, RouteKind::DirectModel(_)))
+                        .is_some_and(|pool| matches!(pool.kind, RouteKind::DirectMember(_)))
                 })
                 .map(|(_, member)| member.credential_mode)
         })
@@ -2198,10 +2198,10 @@ async fn build_app_native(
             },
             // Surface the alias→wire-id indirection at boot so an operator can see this lane sends a
             // different model string upstream than the config key it's filed under.
-            if member.wire_model == model {
+            if member.wire_name == model {
                 String::new()
             } else {
-                format!(" → upstream {}", member.wire_model)
+                format!(" → upstream {}", member.wire_name)
             }
         );
     }
@@ -2220,7 +2220,7 @@ async fn build_app_native(
         )
         .into_owned();
         lane_inputs.push(LaneInput {
-            model: ld.member.clone(),
+            member: ld.member.clone(),
             provider: ld.route.clone(),
             base_url,
             max_concurrent: ld.max,
@@ -2549,11 +2549,11 @@ async fn build_app_native(
     let mut tslots = telemetry::AppSlots::build(
         &ts_pools,
         &ts_by_model,
-        |idx| lane_inputs.get(idx).map(|lane| lane.model.as_str()),
+        |idx| lane_inputs.get(idx).map(|lane| lane.member.as_str()),
         crate::plane_driver::dispatch::fallback_key(),
     );
     tslots.attach_lane_durations(
-        |idx| lane_inputs.get(idx).map(|lane| lane.model.as_str()),
+        |idx| lane_inputs.get(idx).map(|lane| lane.member.as_str()),
         |idx| lane_inputs.get(idx).map(|lane| lane.provider.as_str()),
         crate::telemetry::max_lane_series(),
     );

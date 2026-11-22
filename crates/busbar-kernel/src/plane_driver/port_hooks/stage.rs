@@ -298,7 +298,7 @@ impl Effects for Observed<'_> {
         self.inner.client()
     }
     fn routing(&self, attempt: u32, model: &str, remaining: Option<usize>, failed: Option<&str>) {
-        // The facts (and their copies of the model and the failure) are made only for a
+        // The facts (and their copies of the member and the failure) are made only for a
         // configured routing tap.
         if !self.stage.selected.taps.routing.is_empty() {
             let mut facts = call::StageFacts::new();
@@ -686,7 +686,7 @@ fn restrict_tags(mut tags: Vec<Box<str>>) -> Vec<Box<str>> {
     tags
 }
 
-/// The member set policies (by `policy@pool`) that made no choice while no member had a known routing
+/// The member set policies (by `policy@member_set`) that made no choice while no member had a known routing
 /// cost (BUSBAR-5050): warned once, until the policy ranks that member set again.
 static UNPRICED: call::Windows = call::Windows::new();
 

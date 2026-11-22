@@ -87,7 +87,7 @@ fn allocation_is_take_once_and_local_is_explicit() {
     assert!(!context.effects_allowed());
     let routes = RequestRoutes::new("seat", None, None, None).unwrap();
     let receipt = pending.local(&routes).unwrap();
-    assert_eq!(receipt.pool(), "seat\u{1f}");
+    assert_eq!(receipt.member_set(), "seat\u{1f}");
     assert_eq!(receipt.domain(), &RequestDomain::Local);
     let committing = receipt.begin().unwrap();
     assert!(committing.is_live());
@@ -218,7 +218,7 @@ fn named_pool_and_direct_model_have_distinct_admitted_scope() {
             .forward(&routes, &walk, Some(selector))
             .unwrap();
         assert_eq!(receipt.domain(), &domain);
-        assert_eq!(receipt.pool(), pool);
+        assert_eq!(receipt.member_set(), pool);
         assert_eq!(
             **receipt
                 .member_grants()
@@ -483,8 +483,8 @@ fn real_admission_view_keeps_selected_pool_and_rejects_retired_authority() {
         .unwrap();
     assert_eq!(child.domain(), &RequestDomain::Named("q".into()));
     assert_eq!(
-        child.pool(),
-        admitted.pool(),
+        child.member_set(),
+        admitted.member_set(),
         "child routing cannot replace the parent's admitted monetary scope"
     );
     assert_eq!(child.arrived(), admitted.arrived());

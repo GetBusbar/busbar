@@ -471,7 +471,7 @@ mod routed {
             .unwrap()
             .with_registrations(upstreams)
             .unwrap()
-            .with_section_pools(BTreeMap::from([
+            .with_section_member_sets(BTreeMap::from([
                 ("frontier".to_owned(), pool(&["m1"], false)),
                 ("value".to_owned(), pool(&["m2"], false)),
                 ("first".to_owned(), pool(&["m1"], false)),
@@ -620,7 +620,7 @@ mod routed {
             .and_then(|walk| receipt.member_grants().get(walk))
             .map(|lanes| lanes.iter().map(|lane| lane.as_str().to_owned()).collect())
             .unwrap_or_default();
-        let (domain, pool) = (receipt.domain().clone(), receipt.pool().to_owned());
+        let (domain, pool) = (receipt.domain().clone(), receipt.member_set().to_owned());
         let downgraded = receipt.downgraded().map(str::to_owned);
         let admitted = b.money.admit_existing(
             receipt.begin().unwrap(),
@@ -701,7 +701,7 @@ mod routed {
         for unit in 1..=2 {
             let c = charge(&b, &key, unit, "frontier");
             assert_eq!(
-                admitted(&c).pool(),
+                admitted(&c).member_set(),
                 format!("seat{SEP}frontier"),
                 "unit {unit}"
             );
@@ -720,7 +720,7 @@ mod routed {
         assert_eq!(c.domain, Some(RequestDomain::Named("value".into())));
         assert_eq!(c.pool.as_deref(), Some(&*format!("seat{SEP}value")));
         assert_eq!(
-            admitted(&c).pool(),
+            admitted(&c).member_set(),
             format!("seat{SEP}value"),
             "the charge landed on the downgrade pool"
         );
@@ -761,7 +761,7 @@ mod routed {
         ]);
         let key = team_key(EVERY_POOL);
         let first = charge(&b, &key, 1, "first");
-        assert_eq!(admitted(&first).pool(), format!("seat{SEP}first"));
+        assert_eq!(admitted(&first).member_set(), format!("seat{SEP}first"));
         assert_eq!(first.downgraded, None);
 
         let second = charge(&b, &key, 2, "first");
@@ -873,10 +873,10 @@ mod routed {
         ]);
         let key = team_key(EVERY_POOL);
         let on_frontier = charge(&b, &key, 1, "frontier");
-        assert_eq!(admitted(&on_frontier).pool(), format!("seat{SEP}frontier"));
+        assert_eq!(admitted(&on_frontier).member_set(), format!("seat{SEP}frontier"));
         let on_value = charge(&b, &key, 2, "frontier");
         assert_eq!(on_value.downgraded.as_deref(), Some("value"));
-        assert_eq!(admitted(&on_value).pool(), format!("seat{SEP}value"));
+        assert_eq!(admitted(&on_value).member_set(), format!("seat{SEP}value"));
         assert_eq!(
             (
                 usage(&b, &pool_bucket("frontier")),
@@ -972,7 +972,7 @@ mod routed {
 
         let member = charge(&b, &key, 2, "frontier");
         assert_eq!(
-            admitted(&member).pool(),
+            admitted(&member).member_set(),
             format!("seat{SEP}frontier"),
             "the sole request and concurrency slot are still free for a unit with a member"
         );
@@ -1007,7 +1007,7 @@ mod routed {
         assert_eq!(b.money.open_units(), 0, "the unit settled");
         let third = charge(&b, &key, 3, "frontier");
         assert_eq!(
-            admitted(&third).pool(),
+            admitted(&third).member_set(),
             format!("seat{SEP}frontier"),
             "the settled unit's slot is free while its request is still held"
         );
@@ -1127,7 +1127,7 @@ mod routed {
         assert_eq!(usage(&b, &pool_bucket("frontier")), (0, 0));
 
         let granted = charge(&b, &team_key(EVERY_POOL), 2, "frontier");
-        assert_eq!(admitted(&granted).pool(), format!("seat{SEP}frontier"));
+        assert_eq!(admitted(&granted).member_set(), format!("seat{SEP}frontier"));
         assert_eq!(usage(&b, "k"), (1, FEE));
         assert_eq!(usage(&b, &pool_bucket("frontier")), (1, FEE));
     }

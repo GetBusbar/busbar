@@ -31,7 +31,7 @@ pub async fn stats(
 
     let view = app.engine_tables_view();
     let pools: std::collections::BTreeMap<&str, Vec<&str>> = view
-        .pools()
+        .member_sets()
         .into_iter()
         .filter(|(n, _)| visible_pool(n))
         .map(|(n, members)| {
@@ -39,7 +39,7 @@ pub async fn stats(
                 n,
                 members
                     .iter()
-                    .map(|&idx| view.lane_view(idx).map(|l| l.model).unwrap_or(""))
+                    .map(|&idx| view.lane_view(idx).map(|l| l.member).unwrap_or(""))
                     .collect(),
             )
         })
@@ -49,7 +49,7 @@ pub async fn stats(
         if !restricted {
             return true;
         }
-        view.pools()
+        view.member_sets()
             .iter()
             .filter(|(n, _)| visible_pool(n))
             .any(|(_, members)| members.contains(&i))
@@ -144,7 +144,7 @@ pub fn catalog_names(
         .collect();
     }
     let view = app.engine_tables_view();
-    let pools = view.pools();
+    let pools = view.member_sets();
 
     // A name is listed exactly when admission would approve the key's call of it (Approve, ONE
     // PATH step 3: `plane_grants::grant::approves`, deny by default, `["*"]` = every item), so
@@ -167,7 +167,7 @@ pub fn catalog_names(
     // A model is listed only when the grant reaches it by its own name: a member set grant does not
     // make the members it routes callable by name.
     let mut models: Vec<&str> = view
-        .model_indices()
+        .member_indices()
         .into_iter()
         .map(|(m, _)| m)
         .filter(|m| visible(m))

@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 pub struct LaneView<'a> {
-    pub model: &'a str,
+    pub member: &'a str,
 
     pub provider: &'a str,
 
@@ -10,23 +10,23 @@ pub struct LaneView<'a> {
 }
 
 pub trait EngineTablesView {
-    fn pools(&self) -> Vec<(&str, Vec<usize>)>;
+    fn member_sets(&self) -> Vec<(&str, Vec<usize>)>;
 
-    fn pool_exists(&self, pool: &str) -> bool;
+    fn member_set_exists(&self, member_set: &str) -> bool;
 
-    fn model_indices(&self) -> Vec<(&str, usize)>;
+    fn member_indices(&self) -> Vec<(&str, usize)>;
 
-    fn model_index(&self, model: &str) -> Option<usize>;
+    fn member_index(&self, member: &str) -> Option<usize>;
 
     fn lane_view(&self, idx: usize) -> Option<LaneView<'_>>;
 
     fn lane_count(&self) -> usize;
 
-    fn pool_members(&self, pool: &str) -> Vec<(usize, u32)>;
+    fn member_set_members(&self, member_set: &str) -> Vec<(usize, u32)>;
 
-    fn queued_depth(&self, pool: &str) -> u64;
+    fn queued_depth(&self, member_set: &str) -> u64;
 
-    fn on_exhausted_fallback(&self, pool: &str) -> Option<String>;
+    fn on_exhausted_fallback(&self, member_set: &str) -> Option<String>;
 
     fn upstream_creds(&self) -> busbar_contract::config::UpstreamCreds;
 }
@@ -40,8 +40,8 @@ pub trait EngineTablesView {
 #[derive(Debug, Default)]
 pub struct ConfigTables {
     pub(crate) lanes: Vec<(String, String, String)>,
-    pub(crate) by_model: foldhash::HashMap<String, usize>,
-    pub(crate) pools: foldhash::HashMap<String, Vec<(usize, u32)>>,
+    pub(crate) by_member: foldhash::HashMap<String, usize>,
+    pub(crate) member_sets: foldhash::HashMap<String, Vec<(usize, u32)>>,
     pub(crate) fallbacks: foldhash::HashMap<String, String>,
     pub(crate) upstream_credentials: busbar_contract::config::UpstreamCreds,
 }
@@ -51,42 +51,42 @@ pub struct ConfigTables {
 static QUEUED: std::sync::LazyLock<std::sync::Mutex<foldhash::HashMap<String, u64>>> =
     std::sync::LazyLock::new(Default::default);
 
-fn with_queued_depth(pool: &str, change: impl FnOnce(&mut u64)) {
+fn with_queued_depth(member_set: &str, change: impl FnOnce(&mut u64)) {
     let mut queued = QUEUED
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(depth) = queued.get_mut(pool) {
+    if let Some(depth) = queued.get_mut(member_set) {
         change(depth);
         return;
     }
     let mut depth = 0;
     change(&mut depth);
-    crate::cold::first_queued_depth(&mut queued, pool, depth);
+    crate::cold::first_queued_depth(&mut queued, member_set, depth);
 }
 
-pub fn set_member_set_queued_depth(pool: &str, depth: u64) {
-    with_queued_depth(pool, |d| *d = depth);
+pub fn set_member_set_queued_depth(member_set: &str, depth: u64) {
+    with_queued_depth(member_set, |d| *d = depth);
 }
 
-/// Moves the node's one live queue depth of `pool` by `delta` (a waiter parked `+1`, one leaving
+/// Moves the node's one live queue depth of `member_set` by `delta` (a waiter parked `+1`, one leaving
 /// `-1`), saturating at empty, and returns the depth after the change. Every egress generation's
 /// walk reports here, so waiters parked across an apply (an old and a new generation, each with its
 /// own copy of the member set) are counted together.
-pub fn change_member_set_queued_depth(pool: &str, delta: i64) -> u64 {
+pub fn change_member_set_queued_depth(member_set: &str, delta: i64) -> u64 {
     let mut after = 0;
-    with_queued_depth(pool, |d| {
+    with_queued_depth(member_set, |d| {
         *d = d.saturating_add_signed(delta);
         after = *d;
     });
     after
 }
 
-/// The live queue depth of `pool` (`0` before its first queued request).
-pub(crate) fn queued_depth_of(pool: &str) -> u64 {
+/// The live queue depth of `member_set` (`0` before its first queued request).
+pub(crate) fn queued_depth_of(member_set: &str) -> u64 {
     QUEUED
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .get(pool)
+        .get(member_set)
         .copied()
         .unwrap_or(0)
 }

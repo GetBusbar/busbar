@@ -412,7 +412,7 @@ async fn open_route_cancel_and_session_cleanup_keep_the_admissions_original_entr
             UnitMoney {
                 key: key.clone(),
                 cost: old_cost.clone(),
-                pool: String::new(),
+                member_set: String::new(),
                 lane: RAW_MODEL.to_string(),
                 classes: Arc::from(vec![UNIT_INPUT.to_string()]),
                 arrived,

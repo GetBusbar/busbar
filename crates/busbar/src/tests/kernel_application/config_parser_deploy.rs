@@ -233,7 +233,7 @@ fn catalog_pool(resolved: &busbar_kernel::config::ResolvedConfig, name: &str) ->
     resolved
         .catalogs
         .values()
-        .find_map(|plan| plan.select(name).and_then(|key| plan.pools().get(key)))
+        .find_map(|plan| plan.select(name).and_then(|key| plan.member_sets().get(key)))
         .map(|pool| pool.config.clone())
         .unwrap_or_else(|| panic!("the catalog holds pool `{name}`"))
 }

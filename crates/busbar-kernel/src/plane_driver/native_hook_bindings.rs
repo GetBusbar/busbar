@@ -34,23 +34,23 @@ pub struct OpenedHook {
 }
 
 /// Root-projected authority from one instance's admitted registration and catalog plans.
-/// A direct model deliberately has no member set policy to inherit or named-member set gates to execute.
+/// A direct member deliberately has no member set policy to inherit or named-member set gates to execute.
 pub enum WalkBinding {
     Registration {
         pool: String,
         config: crate::config::PoolCfg,
     },
-    NamedPool {
+    NamedMemberSet {
         name: String,
         config: crate::config::PoolCfg,
     },
-    DirectModel {
+    DirectMember {
         name: String,
     },
     /// One walk of the seat's own egress, keyed exactly as its far end reports the walk a unit runs
-    /// under (`RoutedScope.pool`, no container): a provider-catalog member set or direct model. `label` is
+    /// under (`RoutedScope.pool`, no container): a provider-catalog member set or direct member. `label` is
     /// the operator name the walk's counters carry; `config` is the named member set's own policy and
-    /// gates, `None` for a direct model (no member set policy to inherit, no member set gates to run).
+    /// gates, `None` for a direct member (no member set policy to inherit, no member set gates to run).
     Walk {
         key: String,
         label: String,
@@ -80,7 +80,7 @@ pub struct SeatScope {
 /// Complete per-seat policy, frozen before the driver or any tick worker is published.
 pub struct Bindings {
     pub(crate) scope: SeatScope,
-    pub(crate) billing_pool: String,
+    pub(crate) billing_member_set: String,
     pub(crate) tables: WalkTables,
     /// What every caller group selects in every scope, decided when the tables froze.
     pub(crate) selections: Selections,
@@ -129,7 +129,7 @@ impl Bindings {
         // A walked member set selects only its own frozen walk (its own gates and policy beside the
         // global and section ones); a member set the seat's tables do not hold refuses, never unscoped.
         if !input.pool.is_empty() && !self.selections.walks.contains_key(input.pool) {
-            return Err("native hook pool is outside the configured walk");
+            return Err("native hook member set is outside the configured walk");
         }
         // The checked invocation supplies the exact admitted key used by native billing.
         // External identities can have synthesized keys that are not in GovState's cache.
@@ -142,10 +142,10 @@ impl Bindings {
         let mut budget = key.map_or_else(Vec::new, |key| {
             self.governance.budget_state(&self.cost, key, input.now_s)
         });
-        budget.retain(|b| b.pool.as_deref().is_none_or(|p| p == self.billing_pool));
+        budget.retain(|b| b.pool.as_deref().is_none_or(|p| p == self.billing_member_set));
         let rate_headroom = key.and_then(|key| {
             self.governance
-                .rate_headroom(&self.cost, key, Some(&self.billing_pool), input.now_s)
+                .rate_headroom(&self.cost, key, Some(&self.billing_member_set), input.now_s)
         });
         let amendments = self.amendments.clone();
         let reads: HookRead = Arc::new(move |names, principal, dialect, access| {
@@ -207,7 +207,7 @@ pub struct WalkTables {
 pub(crate) struct MemberSetTable {
     pub(crate) attached: Attached,
     pub(crate) policy: Option<Bound>,
-    /// Bound for a configured member set; a direct model has none.
+    /// Bound for a configured member set; a direct member has none.
     pub(crate) counters: Option<Arc<RouteCounters>>,
 }
 
@@ -245,12 +245,12 @@ pub(crate) struct Selections {
 }
 
 impl Selections {
-    fn scope(&self, pool: &str, container: &str) -> Result<&Frozen, &'static str> {
-        if pool.is_empty() && container.is_empty() {
+    fn scope(&self, member_set: &str, container: &str) -> Result<&Frozen, &'static str> {
+        if member_set.is_empty() && container.is_empty() {
             return Ok(&self.unscoped);
         }
         self.walks
-            .get(pool)
+            .get(member_set)
             .and_then(|walks| walks.get(container))
             .ok_or("native hook scope is outside the configured walk")
     }
@@ -266,15 +266,15 @@ impl WalkTables {
     }
 }
 
-/// A seat over `routes`, walking `pool`, whose frozen tables are active and enforcing and where
-/// every caller, unscoped and in `pool`'s walk, selects `chosen`'s calls: what a driver test needs
+/// A seat over `routes`, walking `member_set`, whose frozen tables are active and enforcing and where
+/// every caller, unscoped and in `member_set`'s walk, selects `chosen`'s calls: what a driver test needs
 /// without a RootCfg and opened ports. [`Bindings::select`] still runs as in production over
 /// these tables.
 #[cfg(test)]
 impl Bindings {
     pub(crate) fn selecting(
         routes: Vec<u32>,
-        pool: &str,
+        member_set: &str,
         chosen: &Selected,
         governance: Arc<GovState>,
     ) -> Self {
@@ -289,9 +289,9 @@ impl Bindings {
             scope: SeatScope {
                 section: "test".into(),
                 routes,
-                pool: Some(pool.into()),
+                pool: Some(member_set.into()),
             },
-            billing_pool: String::new(),
+            billing_member_set: String::new(),
             tables: WalkTables {
                 global: Attached::default(),
                 section: Attached::default(),
@@ -306,7 +306,7 @@ impl Bindings {
                     other: frozen(),
                 },
                 walks: BTreeMap::from([(
-                    pool.to_string(),
+                    member_set.to_string(),
                     BTreeMap::from([(
                         String::new(),
                         Frozen {

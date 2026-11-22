@@ -25,15 +25,15 @@ pub struct ProviderPlane {
     /// keeps none of its own.
     pub member_paths: Vec<String>,
     /// Where the plane keeps its member groups in its block (D_GROUP_PATH; the block's reserved
-    /// `pools:` when it states none), read with core's group grammar for its own members.
+    /// reserved group key when it states none), read with core's group grammar for its own members.
     pub group_paths: Vec<String>,
 }
 
 /// Internal walk identity is separate from the configured scope used by admission/hooks.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RouteKind {
-    NamedPool(String),
-    DirectModel(String),
+    NamedMemberSet(String),
+    DirectMember(String),
 }
 
 /// A validated member set policy plus its routing domain, never an authorization receipt.
@@ -65,11 +65,11 @@ impl ProviderAuthSelection {
 /// One member set/member's exact native target. No secret, rate or host-origin data crosses to the plane.
 #[derive(Clone, Debug)]
 pub struct ResolvedMember {
-    pub model: String,
+    pub member: String,
     pub provider: String,
     pub auth_selection: ProviderAuthSelection,
     pub dialect: String,
-    pub wire_model: String,
+    pub wire_name: String,
     pub projection: Arc<str>,
     pub base_path: String,
     pub params: Vec<(Box<str>, Box<str>)>,
@@ -90,24 +90,24 @@ pub struct ResolvedMember {
 pub struct CatalogPlan {
     pub instance: String,
     pub image: String,
-    pub(crate) pools: BTreeMap<String, CatalogMemberSet>,
+    pub(crate) member_sets: BTreeMap<String, CatalogMemberSet>,
     pub(crate) selectors: BTreeMap<String, String>,
     pub(crate) targets: BTreeMap<(String, String), ResolvedMember>,
 }
 
 impl CatalogPlan {
-    pub fn pools(&self) -> &BTreeMap<String, CatalogMemberSet> {
-        &self.pools
+    pub fn member_sets(&self) -> &BTreeMap<String, CatalogMemberSet> {
+        &self.member_sets
     }
 
-    /// Resolve only an authored member set/model name. Unknown/empty input grants no default route.
+    /// Resolve only an authored member set or member name. Unknown/empty input grants no default route.
     pub fn select(&self, configured: &str) -> Option<&str> {
         self.selectors.get(configured).map(String::as_str)
     }
 
-    pub fn target(&self, pool: &str, qualified_member: &str) -> Option<&ResolvedMember> {
+    pub fn target(&self, member_set: &str, qualified_member: &str) -> Option<&ResolvedMember> {
         self.targets
-            .get(&(pool, qualified_member) as &dyn TargetKey)
+            .get(&(member_set, qualified_member) as &dyn TargetKey)
     }
 
     pub fn targets(&self) -> &BTreeMap<(String, String), ResolvedMember> {
@@ -118,7 +118,7 @@ impl CatalogPlan {
         self.targets
             .values()
             .map(move |target| crate::auth_bindings::MemberView {
-                member: &target.model,
+                member: &target.member,
                 plane: &self.instance,
                 image: &self.image,
                 provider: &target.provider,
