@@ -80,12 +80,12 @@ fn wait_for(budget: Duration, mut cond: impl FnMut() -> bool) -> bool {
     false
 }
 
-fn dispatcher_threads(pid: u32) -> usize {
+fn data_worker_threads(pid: u32) -> usize {
     let tasks = std::fs::read_dir(format!("/proc/{pid}/task")).expect("the process's threads");
     tasks
         .filter_map(Result::ok)
         .filter_map(|t| std::fs::read_to_string(t.path().join("comm")).ok())
-        .filter(|name| name.trim_end() == "busbar-dispatch")
+        .filter(|name| name.trim_end().starts_with("busbar-core-"))
         .count()
 }
 
@@ -120,7 +120,7 @@ fn boot(tag: &str, env: &[(&str, &str)], workers: Option<usize>) -> (usize, Stri
         }
         log_text().contains("busbar listening")
     });
-    let threads = dispatcher_threads(child.id());
+    let threads = data_worker_threads(child.id());
     let _ = child.kill();
     let _ = child.wait();
     assert!(
@@ -142,13 +142,10 @@ fn notice_lines<'a>(out: &'a str, name: &str) -> Vec<&'a str> {
     out.lines().filter(|l| l.starts_with(&notice)).collect()
 }
 
-/// One data worker per core this process may use, and the watchdog (the owner rule of 2026-11-18:
-/// no launch variable and no `advanced.worker_threads` sizes the engine).
+/// One data worker per core this process may use (the owner rule of 2026-11-18, UD-33: no launch
+/// variable and no `advanced.worker_threads` sizes the engine).
 fn full_size() -> usize {
-    std::thread::available_parallelism()
-        .map_or(1, |n| n.get())
-        .min(128)
-        + 1
+    busbar_kernel::config::sections::data_workers()
 }
 
 #[test]
