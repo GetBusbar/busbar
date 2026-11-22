@@ -115,14 +115,26 @@ impl GovState {
         Ok(events)
     }
 
-    /// Build all selected children without touching the recovery book. One usage child per
-    /// admitted target includes every original lane, and each meter retains its exact provider.
-    /// Every child is first sent at `sent_at_ms`: the selected terminal is one transfer, and this
-    /// builder reads no clock.
+    /// The selected terminal vector, collected off the request path for sealing or measuring.
+    /// Every child is first sent at `sent_at_ms`.
     fn selected_terminal_events(
         snapshot: &UnitCheckpoint,
         sent_at_ms: u64,
     ) -> RecordStoreResult<Vec<RecoveryEvent>> {
+        crate::off_path::governance::runtime::unit_checkpoint_selected_events::<RecoveryEvent>(
+            |emit| Self::selected_terminal_children(snapshot, sent_at_ms, emit),
+        )
+    }
+
+    /// Build all selected children without touching the recovery book, feeding each to `emit` in
+    /// order. One usage child per admitted target includes every original lane, and each meter
+    /// retains its exact provider. Every child is first sent at `sent_at_ms`: the selected terminal
+    /// is one transfer, and this builder reads no clock.
+    fn selected_terminal_children(
+        snapshot: &UnitCheckpoint,
+        sent_at_ms: u64,
+        emit: &mut dyn FnMut(RecoveryEvent) -> RecordStoreResult<()>,
+    ) -> RecordStoreResult<()> {
         use super::unit_checkpoint::partitions::{
             ValidatedSelectedCheckpoint, MAX_TERMINAL_EVENTS,
         };
@@ -144,7 +156,7 @@ impl GovState {
             first_sent_at_ms: child.first_sent_at_ms,
             payload: child.payload,
         };
-        let mut events = Vec::new();
+        let mut emitted = 0usize;
         for target in &snapshot.targets {
             if let Some(child) = Self::usage_recovery_child(
                 &target.bucket,
@@ -153,26 +165,28 @@ impl GovState {
                 dated.clone(),
                 sent_at_ms,
             )? {
-                events.push(initial(child));
+                emit(initial(child))?;
+                emitted += 1;
             }
         }
         for (key, mut counts) in selected_meter_counts(&projection) {
             while !counts.is_zero() {
-                if events.len() == MAX_TERMINAL_EVENTS {
+                if emitted == MAX_TERMINAL_EVENTS {
                     return Err(RecordStoreError(
                         "selected terminal vector exceeds bound".into(),
                     ));
                 }
                 let (delta, remaining) = metering_flush::metering_chunk(&key, &counts);
-                events.push(initial(Self::metering_recovery_child(
+                emit(initial(Self::metering_recovery_child(
                     crate::door::op_id().0,
                     sent_at_ms,
                     &delta,
-                )?));
+                )?))?;
+                emitted += 1;
                 counts = remaining;
             }
         }
-        Ok(events)
+        Ok(())
     }
 
     pub(crate) fn validate_selected_terminal(
@@ -186,25 +200,33 @@ impl GovState {
             return Ok(());
         };
         // The expected vector, dated as the sealed one is: the comparison below reads kind,
-        // fingerprint and payload, never a first-sent time, so validating reads no clock.
+        // fingerprint and payload, never a first-sent time, so validating reads no clock. Each
+        // expected child is compared with its sealed counterpart as it is built.
         let dated = actual
             .first()
             .and_then(|event| event.first_sent_at_ms)
             .unwrap_or_default();
-        let expected = Self::selected_terminal_events(snapshot, dated)?;
-        if actual.len() != expected.len()
-            || actual.iter().zip(expected).any(|(a, e)| {
-                a.revision != 0
-                    || a.previous_event.is_some()
-                    || a.state != RecoveryState::Intent
-                    || a.kind != e.kind
-                    || a.body_fingerprint != e.body_fingerprint
-                    || a.payload != e.payload
-            })
+        let differs = || {
+            RecordStoreError("selected terminal vector differs from immutable projection".into())
+        };
+        let mut sealed = actual.iter();
+        Self::selected_terminal_children(snapshot, dated, &mut |e: RecoveryEvent| match sealed
+            .next()
         {
-            return Err(RecordStoreError(
-                "selected terminal vector differs from immutable projection".into(),
-            ));
+            Some(a)
+                if a.revision == 0
+                    && a.previous_event.is_none()
+                    && a.state == RecoveryState::Intent
+                    && a.kind == e.kind
+                    && a.body_fingerprint == e.body_fingerprint
+                    && a.payload == e.payload =>
+            {
+                Ok(())
+            }
+            _ => Err(differs()),
+        })?;
+        if sealed.next().is_some() {
+            return Err(differs());
         }
         Ok(())
     }
@@ -289,7 +311,7 @@ impl GovState {
                 false,
                 || {
                     self.pending_metering
-                        .try_accrue_selected(&snapshot.principal, &meters)
+                        .try_accrue_selected(&snapshot.principal, meters)
                 },
             )
         }
@@ -449,14 +471,16 @@ impl GovState {
     }
 }
 
+/// The selected unit's meters, fed to the caller one at a time: one usage meter per partition
+/// that billed, the logical request, then the resolved fee. Nothing is collected here.
 fn selected_meter_counts(
     projection: &super::unit_checkpoint::partitions::UsageProjection,
-) -> Vec<(MeterIdentity, MeterCounts)> {
+) -> impl Iterator<Item = (MeterIdentity, MeterCounts)> + '_ {
+    use super::unit_checkpoint::partitions::{CapturedFee, FeeResult};
+    use busbar_contract::records::MeteringPricingV1;
     let common = &projection.common;
-    let key = |lane: &str,
-               provider: Option<&str>,
-               pricing: &busbar_contract::records::MeteringPricingV1| {
-        MeterIdentity {
+    let key =
+        move |lane: &str, provider: Option<&str>, pricing: &MeteringPricingV1| MeterIdentity {
             common: (
                 common.principal.clone(),
                 metering_bucket(common.arrived),
@@ -471,14 +495,12 @@ fn selected_meter_counts(
                     .unwrap_or_default(),
             ),
             role: Some(pricing.identity()),
-        }
-    };
-    let mut meters = Vec::new();
-    for partition in &projection.partitions {
-        let pricing = busbar_contract::records::MeteringPricingV1::SelectedUsage;
+        };
+    let usage = projection.partitions.iter().filter_map(move |partition| {
+        let pricing = MeteringPricingV1::SelectedUsage;
         let usage_units = partition.billed_counts();
-        if !usage_units.is_empty() {
-            meters.push((
+        (!usage_units.is_empty()).then(|| {
+            (
                 key(
                     &partition.identity.lane,
                     partition.identity.provider.as_deref(),
@@ -489,41 +511,36 @@ fn selected_meter_counts(
                     usage_units,
                     ..MeterCounts::default()
                 },
-            ));
-        }
-    }
-    if let Some(request) = &projection.logical_request {
-        let pricing = busbar_contract::records::MeteringPricingV1::SelectedRequest;
-        meters.push((
+            )
+        })
+    });
+    let request = projection.logical_request.as_ref().map(move |request| {
+        let pricing = MeteringPricingV1::SelectedRequest;
+        (
             key(&request.lane, request.provider.as_deref(), &pricing),
             MeterCounts {
                 pricing: Some(pricing),
                 requests: 1,
                 ..MeterCounts::default()
             },
-        ));
-    }
-    use super::unit_checkpoint::partitions::{CapturedFee, FeeResult};
+        )
+    });
     let fee_pricing = match &projection.fee {
         CapturedFee::NotOwner { .. } | CapturedFee::PendingOwner { .. } => None,
-        CapturedFee::ResolvedOwner { basis, result } => {
-            Some(busbar_contract::records::MeteringPricingV1::SelectedFee {
-                lane: basis.lane.clone(),
-                charged: u64::from(*result == FeeResult::Charged),
-                refunded: u64::from(*result == FeeResult::Refunded),
-                unknown: 0,
-            })
-        }
-        CapturedFee::RecoveredUnknown { basis } => {
-            Some(busbar_contract::records::MeteringPricingV1::SelectedFee {
-                lane: basis.lane.clone(),
-                charged: 0,
-                refunded: 0,
-                unknown: 1,
-            })
-        }
+        CapturedFee::ResolvedOwner { basis, result } => Some(MeteringPricingV1::SelectedFee {
+            lane: basis.lane.clone(),
+            charged: u64::from(*result == FeeResult::Charged),
+            refunded: u64::from(*result == FeeResult::Refunded),
+            unknown: 0,
+        }),
+        CapturedFee::RecoveredUnknown { basis } => Some(MeteringPricingV1::SelectedFee {
+            lane: basis.lane.clone(),
+            charged: 0,
+            refunded: 0,
+            unknown: 1,
+        }),
     };
-    if let Some(pricing) = fee_pricing {
+    let fee = fee_pricing.map(move |pricing| {
         let mut identity = key(&projection.session_origin.lane, None, &pricing);
         let era = projection.fee.basis().era;
         identity.common.4 = era.effective_from;
@@ -531,15 +548,15 @@ fn selected_meter_counts(
             .entry_id
             .map(|id| id.metering_version())
             .unwrap_or_default();
-        meters.push((
+        (
             identity,
             MeterCounts {
                 pricing: Some(pricing),
                 ..Default::default()
             },
-        ));
-    }
-    meters
+        )
+    });
+    usage.chain(request).chain(fee)
 }
 
 /// One bucket an accrual charges: its id, its window and the group that owns it.
