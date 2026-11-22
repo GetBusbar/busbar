@@ -152,6 +152,7 @@ All notable changes to Busbar are documented here. The format is based on
 - A configuration apply that first writes a plane section (`mcp:`, `agents:`, `streams:`, `decisions:`) the process did not load at start is refused whole with `400` naming the section; write it in the config file and restart. A plane loaded but not opened accepts the change and lists it under `reload_to_apply`.
 - An `mcp:` block with an empty `auth.chain` refuses to start.
 - `RUST_LOG` is read strictly: per-target directives such as `busbar=debug,hyper=warn` now work, `off` is honoured, and an invalid value stops boot with `BUSBAR-9007` (1.5.5 silently logged at `info`).
+- The streaming plane declares only its far-end protocols, `openai_realtime` and `gemini_live`: a provider a `streams.models` member names with `protocol: openai` or `gemini` is refused; write `openai_realtime` or `gemini_live`. `twilio_media_streams` is a caller-side word and is refused as a provider protocol. `streams.session.model` must name a `streams.models` member.
 
 ### Billing and metering changes
 
