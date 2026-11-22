@@ -312,3 +312,50 @@ fn overlay_data_listener_is_an_explicit_requirement() {
     settings.apply_to_deploy(&mut deploy);
     assert!(deploy.listen_explicit);
 }
+
+/// LICENCE-DESIGN §4 (G5): the one root section a crypto backend declares is read raw, unread by
+/// core, and only when the linked backend names it; with none named the key is any unknown key.
+#[test]
+fn the_backend_section_is_lifted_raw_only_when_the_backend_names_it() {
+    const SECTION: &str = "backend_owned";
+    let text = format!("{SECTION}: {{ file: /run/secrets/backend }}\nproviders: {{}}\n");
+    let deploy = busbar_contract::yaml::with_deserializer(&text, |d| {
+        read_named(d, names_of(&[]).with_backend_section(Some(SECTION)))
+    })
+    .expect("the section the backend names is admitted");
+    let written: busbar_contract::yaml::Value =
+        busbar_contract::yaml::from_str("file: /run/secrets/backend").unwrap();
+    assert_eq!(deploy.backend_section, Some(written), "the block lands raw");
+
+    let err = busbar_contract::yaml::with_deserializer(&text, |d| read_with(d, &[]))
+        .expect_err("a backend that names no section leaves the key unknown")
+        .to_string();
+    assert!(
+        err.contains(&format!("unknown field `{SECTION}`")),
+        "refused as any unknown key; got: {err}"
+    );
+}
+
+/// Every resolve (boot before bind, `--validate`, each reload candidate) hands the block to the
+/// linked backend's `accept_section`, and its refusal refuses the configuration. The software
+/// backend owns no section, so it accepts its absence and refuses any block it is handed.
+#[test]
+fn resolve_hands_the_backend_section_to_the_linked_backend() {
+    let mut deploy = crate::config::tests::base_deploy();
+    let absent = resolve(&deploy, &HashMap::new()).err().unwrap_or_default();
+    assert!(
+        !absent
+            .iter()
+            .any(|e| e.contains(busbar_contract::crypto::BACKEND)),
+        "no block: the backend accepts; got: {absent:?}"
+    );
+
+    deploy.backend_section = Some(busbar_contract::yaml::from_str("file: /x").unwrap());
+    let refused = resolve(&deploy, &HashMap::new()).err().unwrap_or_default();
+    assert!(
+        refused
+            .iter()
+            .any(|e| e.contains("the software backend owns no config section")),
+        "the backend's own refusal refuses the configuration; got: {refused:?}"
+    );
+}
