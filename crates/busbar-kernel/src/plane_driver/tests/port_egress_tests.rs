@@ -1194,11 +1194,11 @@ fn a_provider_model_is_billed_under_its_model_name_and_a_model_the_card_does_not
             dialect: "openai".into(),
             model: "wire-model".into(),
         },
-        qualified_member: format!("llm{}{name}", crate::governance::PLANE_LANE_SEP).into(),
+        qualified_member: format!("models{}{name}", crate::governance::PLANE_LANE_SEP).into(),
         upstream: name.into(),
         ..candidate()
     };
-    // The llm plane's own card, composed under its plane as the configuration composes it.
+    // The models plane's own card, composed under its plane as the configuration composes it.
     let plane_card: std::collections::BTreeMap<String, crate::config::RateEntryCfg> = [(
         "priced".to_string(),
         crate::config::RateEntryCfg {
@@ -1210,14 +1210,14 @@ fn a_provider_model_is_billed_under_its_model_name_and_a_model_the_card_does_not
     .into();
     let card = busbar_kernel_ledger::cost::compose_plane_cards(
         None,
-        &std::collections::BTreeMap::from([("llm".to_string(), plane_card)]),
+        &std::collections::BTreeMap::from([("models".to_string(), plane_card)]),
     );
     let cost = crate::cost::CostModel::resolve_parts(card.as_ref(), 0, &Default::default());
 
     let priced = model("priced");
     assert_eq!(
         super::money_lane(&priced),
-        format!("llm{}priced", crate::governance::PLANE_LANE_SEP)
+        format!("models{}priced", crate::governance::PLANE_LANE_SEP)
     );
     assert!(!cost.model_unpriced(super::money_lane(&priced)));
     let mut tokens = std::collections::BTreeMap::new();
@@ -1232,7 +1232,7 @@ fn a_provider_model_is_billed_under_its_model_name_and_a_model_the_card_does_not
     let unpriced = model("unpriced");
     assert_eq!(
         super::money_lane(&unpriced),
-        format!("llm{}unpriced", crate::governance::PLANE_LANE_SEP)
+        format!("models{}unpriced", crate::governance::PLANE_LANE_SEP)
     );
     assert!(
         cost.model_unpriced(super::money_lane(&unpriced)),
