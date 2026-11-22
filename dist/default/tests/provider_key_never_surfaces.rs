@@ -246,7 +246,9 @@ fn a_provider_key_never_appears_in_logs_errors_or_stats() {
             common::credentials::HARNESS_FIRST_PARTY_KEY_ENV,
             common::credentials::harness_release_key_hex(),
         )
-        .env("RUST_LOG", "debug")
+        .env_remove("RUST_LOG")
+        .arg("--log")
+        .arg("debug")
         .stdout(log)
         .stderr(log_err)
         .spawn()
@@ -277,7 +279,8 @@ fn a_provider_key_never_appears_in_logs_errors_or_stats() {
         &admin,
         "POST",
         "/api/v1/admin/keys",
-        Some(r#"{"name":"leakcheck"}"#),
+        // Key access is deny by default: the caller's key is granted the pools it calls.
+        Some(r#"{"name":"leakcheck","allowed_pools":["*"]}"#),
         Some(ADMIN_TOKEN),
     );
     assert_eq!(mint_status, 201, "the admin API created the caller's key");
