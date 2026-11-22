@@ -1242,6 +1242,8 @@ impl PlaneMoney {
         open.fee.refundable = open.money.fee.refunds(caller_status, &open.last);
     }
 
+    /// The unit's last reported counts by class (tests read what the unit last reported).
+    #[cfg(test)]
     #[must_use]
     pub fn last_counts(&self, key: UnitKey) -> Option<Vec<(u32, Count)>> {
         self.usage_fold(key)?
@@ -1411,7 +1413,8 @@ impl PlaneMoney {
             return false;
         }
         if let Some(mut snapshot) = self.checkpoint_snapshot(key, open, counts, metered) {
-            snapshot.unread = unread.map(|reason| reason.as_str().to_string());
+            snapshot.unread =
+                unread.map(|reason| busbar_contract::kept::Text::fixed(reason.as_str()));
             busbar_contract::stage_probe::tick(
                 busbar_contract::stage_probe::Derive::CheckpointStage,
             );
