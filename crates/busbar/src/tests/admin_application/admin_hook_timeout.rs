@@ -178,9 +178,12 @@ async fn timeout_only_admin_put_refreshes_the_actual_policy_atomically() {
         first_metrics.as_bytes() == neutral_routes::BODY,
         "the retained endpoint is served by the neutral SDK witness: {first_metrics}"
     );
+    // The admin hook body carries no `insecure_transport` acceptance, so the receiver is a verified-TLS
+    // destination (TRANSPORT-SECURITY-POLICY §3: a plaintext `http://` endpoint is refused at open,
+    // BUSBAR-3160). The case never dials it; only its budget is under test.
     let mut definition = json::json!({
         "kind": "gate", "module": "webrequest", "timeout_ms": 11, "global": true,
-        "settings": {"url": "http://127.0.0.1:1/"}
+        "settings": {"url": "https://127.0.0.1:1/"}
     });
     let created = client
         .post(format!("http://{address}/api/v1/admin/hooks"))
@@ -189,7 +192,9 @@ async fn timeout_only_admin_put_refreshes_the_actual_policy_atomically() {
         .send()
         .await
         .unwrap();
-    assert_eq!(created.status().as_u16(), 201, "the real gate opens");
+    let created_status = created.status().as_u16();
+    let created_body = created.text().await.unwrap();
+    assert_eq!(created_status, 201, "the real gate opens: {created_body}");
     let old = handle.load();
     let old_timeout = budget(&old);
     assert_eq!(old_timeout, std::time::Duration::from_millis(11));
@@ -259,7 +264,7 @@ async fn timeout_only_admin_put_refreshes_the_actual_policy_atomically() {
     );
     assert_eq!(budget(&handle.load()), next_timeout);
     assert_eq!(handle.load().hook_registry["receiver"].timeout_ms, 29);
-    definition["settings"]["url"] = "http://127.0.0.1:1/".into();
+    definition["settings"]["url"] = "https://127.0.0.1:1/".into();
 
     definition["timeout_ms"] = 0.into();
     let defaulted = client
