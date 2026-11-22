@@ -252,54 +252,49 @@ fn unavailable() -> Reply {
 
 /// Applies the EX_MSG items of `answers` to the channels the session holds, in answer order. An exchange that holds
 /// nothing is dropped (debug); a write that fails ends that channel and the plane is told (`P_ERROR` on its exchange);
-/// the answers to those pieces are returned.
+/// the answers to those pieces are appended to `answers`, after the ones written (their own EX_MSG items are not
+/// written here). Returns how many answers were written: `answers[..n]` are the ones given, the rest provoked.
 ///
 /// # Errors
 /// The plane failed or broke a once rule answering a `P_ERROR`.
 pub(super) async fn write_channels<K: Calls + ?Sized>(
     task: &mut Task<'_, K>,
-    answers: &[Answer],
+    answers: &mut Vec<Answer>,
     resolver: &Resolver<'_>,
     effects: &dyn Effects,
-) -> Result<Vec<Answer>, SessionError> {
-    let mut more = Vec::new();
-    for answer in answers {
-        for message in &answer.ex_msgs {
-            match task
-                .send_channel(
-                    message.exchange,
-                    &message.bytes,
-                    message.flags & MSG_ASK != 0,
-                )
-                .await
-            {
+) -> Result<usize, SessionError> {
+    let written = answers.len();
+    for at in 0..written {
+        for item in 0..answers[at].ex_msgs.len() {
+            let message = &answers[at].ex_msgs[item];
+            let exchange = message.exchange;
+            let sent = task
+                .send_channel(exchange, &message.bytes, message.flags & MSG_ASK != 0)
+                .await;
+            match sent {
                 Ok(true) => {}
                 Ok(false) => {
                     tracing::debug!(
-                        exchange = message.exchange,
+                        exchange,
                         "an EX_MSG named an exchange that holds no channel"
                     );
                 }
                 Err(denied) => {
-                    tracing::warn!(
-                        ?denied,
-                        exchange = message.exchange,
-                        "a channel write failed"
-                    );
-                    task.held.remove(&message.exchange);
+                    tracing::warn!(?denied, exchange, "a channel write failed");
+                    task.held.remove(&exchange);
                     let piece = task.piece(
                         FROM_CORE,
-                        message.exchange,
+                        exchange,
                         P_ERROR,
                         unavailable().as_bytes(),
                         effects,
                     )?;
-                    more.extend(task.resolve(piece, resolver, effects).await?);
+                    answers.extend(task.resolve(piece, resolver, effects).await?);
                 }
             }
         }
     }
-    Ok(more)
+    Ok(written)
 }
 
 impl CarrierSession {
@@ -387,10 +382,9 @@ impl CarrierSession {
         effects: &dyn Effects,
         books: &dyn Books,
     ) -> Result<(), SessionError> {
-        let answers = task.resolve(answer, resolver, effects).await?;
-        let written = write_channels(task, &answers, resolver, effects).await?;
+        let mut answers = task.resolve(answer, resolver, effects).await?;
+        write_channels(task, &mut answers, resolver, effects).await?;
         absorb(ran, &mut None, answers, books);
-        absorb(ran, &mut None, written, books);
         Ok(())
     }
 
