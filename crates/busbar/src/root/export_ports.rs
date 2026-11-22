@@ -1,12 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Root-owned export adapters over opened MIN3 ports and their exact instance bindings.
+//! The root's owners of its prepared MIN3 export pumps. Each pump appends through the kernel's
+//! `BoundDisk` over the kernel binder and the host's one disk lane (tested here with the real binder).
 
-use busbar_contract::services::{DiskDest, DiskReport, DiskRotate};
-use busbar_kernel::export::pump::{AppendBytes, AppendDenied, DestAppend};
-use busbar_kernel::host_disk::DiskLane;
-use busbar_ports::binder::ConfigBinder;
 use std::sync::Arc;
 
 /// The exact prepared export pumps. Routing borrows their ExportCalls handles; shutdown
@@ -16,85 +13,9 @@ pub(crate) struct Exports {
         std::collections::BTreeMap<String, Arc<busbar_kernel::export::pump::PortDoor>>,
 }
 
-pub(crate) struct BoundDisk {
-    instance: u64,
-    binder: Arc<dyn ConfigBinder>,
-    lane: Arc<DiskLane>,
-}
-
-impl BoundDisk {
-    pub(crate) fn new(instance: u64, binder: Arc<dyn ConfigBinder>, lane: Arc<DiskLane>) -> Self {
-        Self {
-            instance,
-            binder,
-            lane,
-        }
-    }
-}
-
-impl DestAppend for BoundDisk {
-    fn append(&self, handle: u32, bytes: AppendBytes<'_>) -> Result<(), AppendDenied> {
-        let bound = self
-            .binder
-            .dest(self.instance, handle)
-            .ok_or(AppendDenied::Foreign)?;
-        // The disk lane takes its destination across to its own thread: the key and path the binding
-        // made once are shared with it (two reference counts), never copied per append.
-        let dest = DiskDest {
-            key: Arc::clone(&bound.key),
-            path: Arc::clone(&bound.path),
-            rotate_at: Some(bound.rotate_mb.saturating_mul(1024 * 1024)),
-            rotate: DiskRotate::declared(Some(bound.keep)),
-        };
-        let bytes = match bytes {
-            AppendBytes::Owned(bytes) => bytes,
-            AppendBytes::Batch(lines) => {
-                let mut bytes = busbar_contract::secure::SecureVec::new();
-                for line in lines {
-                    bytes
-                        .extend(line)
-                        .and_then(|()| bytes.push(b'\n'))
-                        .map_err(|_| {
-                            AppendDenied::Failed(busbar_plugin_abi::fail::failed::F_LIMIT)
-                        })?;
-                }
-                bytes.into_vec()
-            }
-        };
-        let (send, received) = std::sync::mpsc::sync_channel(1);
-        self.lane
-            .submit(
-                dest,
-                bytes,
-                Box::new(move |stored| {
-                    let _ = send.send(DiskReport::of(&stored));
-                }),
-            )
-            .map_err(|report| {
-                if report.error == busbar_kernel::host_disk::LANE_FULL {
-                    AppendDenied::LaneFull
-                } else {
-                    AppendDenied::LaneGone
-                }
-            })?;
-        // The export pump is a blocking worker. An accepted append must get its real receipt;
-        // abandoning it and retrying could duplicate a write still owned by the disk lane.
-        // PortDoor's bounded stop reports a nonquiescent worker without closing its owners.
-        let report = received.recv().map_err(|_| AppendDenied::LaneGone)?;
-        if report.step == 0 {
-            Ok(())
-        } else {
-            Err(AppendDenied::Failed(
-                u32::try_from(report.step)
-                    .unwrap_or(busbar_plugin_abi::fail::failed::F_UNAVAILABLE),
-            ))
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use busbar_kernel::export::pump::{AppendBytes, AppendDenied, DestAppend};
+    use busbar_kernel::export::pump::{AppendBytes, AppendDenied, BoundDisk};
     use busbar_ports::binder::ConfigBinder;
     use std::sync::Arc;
 
@@ -118,8 +39,8 @@ mod tests {
         ));
         binder.bind(41, &config, &[], &[], &[""], &[]).unwrap();
         let lane = Arc::new(busbar_kernel::host_disk::DiskLane::default());
-        let own = super::BoundDisk::new(41, binder.clone(), lane.clone());
-        let other = super::BoundDisk::new(42, binder.clone(), lane);
+        let own = BoundDisk::new(41, binder.clone(), lane.clone());
+        let other = BoundDisk::new(42, binder.clone(), lane);
         assert_eq!(
             other.append(1, AppendBytes::Owned(b"foreign".to_vec())),
             Err(AppendDenied::Foreign)
