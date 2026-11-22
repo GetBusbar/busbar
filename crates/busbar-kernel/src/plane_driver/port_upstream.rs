@@ -466,6 +466,19 @@ pub trait UpSend: Send {
         exchange: UpExchange,
     ) -> impl Future<Output = Result<UpOpen<Self::Rest<'a>>, SendFailed>> + Send + 'a;
 
+    /// A further exchange the plane opened (UP_NEW, id other than 0), sent once the reply before it ended: on
+    /// the member whose response completed (re-admitted, its credential derived again) and never on another.
+    /// The reply's head and a reader for the rest, as [`Self::open`]. A carrier with no such exchange sends none
+    /// (the default).
+    fn follow<'a>(
+        &'a mut self,
+        member: &'a Candidate,
+        exchange: UpExchange,
+    ) -> impl Future<Output = Result<UpOpen<Self::Rest<'a>>, SendFailed>> + Send + 'a {
+        drop((member, exchange));
+        std::future::ready(Err(SendFailed))
+    }
+
     /// The carrier's own reading of the reply it last opened, by the request path's table: a probe's finding
     /// where the plane states no reading of the answer ([`probe_member`]). `None` (the default) = it keeps none.
     fn reading(&self) -> Option<Outcome> {
@@ -922,7 +935,7 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
                 }
                 effects.dialled();
                 fed.on = next.id;
-                let Ok(reply) = send.open(&member, next).await else {
+                let Ok(reply) = send.follow(&member, next).await else {
                     fed.broken = true;
                     break;
                 };
