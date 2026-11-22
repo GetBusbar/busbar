@@ -13,6 +13,7 @@ use busbar_contract::persistence::{
 };
 use busbar_contract::records::{
     CredentialMeta, CredentialSecret, RecordStoreError, RecordStoreResult, SecretForm, VirtualKey,
+    KEY_FIELDS,
 };
 use busbar_contract::Secret;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
@@ -205,27 +206,6 @@ fn decode<T: DeserializeOwned>(
     }
     Ok(record.record)
 }
-const KEY_FIELDS: &[&str] = &[
-    "id",
-    "generation_hash",
-    "name",
-    "allowed_pools",
-    "enabled",
-    "created_at",
-    "group",
-    "labels",
-    "expires_at",
-    "deleted_at",
-    "revision",
-    "idp_subject",
-    "binding_mode",
-    "minted_by",
-    "idp_provider",
-    "rotated_at",
-    "rotation_count",
-    "migrated_from",
-    "admin",
-];
 const CREDENTIAL_FIELDS: &[&str] = &[
     "id",
     "key_id",
