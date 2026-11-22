@@ -3416,3 +3416,66 @@ async fn two_sessions_on_one_key_both_stop() {
         );
     }
 }
+
+/// One node of a fleet on `store` (fleet caps on, as the composition root sets them for a shared
+/// store), with a live session unit admitted on `key` the way the data path admits it: the fleet
+/// credit top-up, then the admission.
+async fn fleet_session(
+    store: &Arc<crate::persistence::facade::CoreStore>,
+    cost: &Arc<CostModel>,
+    key: &Arc<VirtualKey>,
+) -> PlaneMoney {
+    let gov = Arc::new(
+        GovState::new_with_core(store.clone(), None, None)
+            .await
+            .expect("gov"),
+    );
+    gov.enable_fleet_caps();
+    gov.prepare_fleet_caps(cost, key, "", NOW).await;
+    let grant = gov
+        .try_admit(cost, key, "", NOW)
+        .expect("the fleet grants this node credit for the session");
+    let money = PlaneMoney::new(gov, Arc::new(Posted::default()));
+    money.open(
+        UnitKey::new(1),
+        UnitMoney {
+            key: key.clone(),
+            cost: cost.clone(),
+            pool: String::new(),
+            lane: "m".into(),
+            classes: Arc::from(vec![
+                "input".to_string(),
+                "output".to_string(),
+                busbar_contract::plane::PER_REQUEST.to_string(),
+            ]),
+            arrived: NOW,
+            mode: ExhaustionMode::FinishUnit,
+            fee: FeeRefund::CallerStatus,
+            charge: grant.charge().clone(),
+        },
+    );
+    assert_eq!(money.session_opened(&ctx(1)), Ok(()));
+    money
+}
+
+/// SESSION-BUDGET-CUT on a fleet (BUDGET-FLEET-CAP): two nodes on one shared store, a live session
+/// on each on one key. Once the fleet has granted its whole budget, node A's session dries it and
+/// stops, and node B's session stops too at the checkpoint past what the fleet can still give node
+/// B, though node B's own buckets alone (it charged nothing yet) would let it run on.
+#[tokio::test]
+async fn two_sessions_on_one_key_on_two_nodes_both_stop() {
+    let store = crate::real_store::core().await;
+    let (cost, key) = (cost(Some(2), 0), key());
+    let a = fleet_session(&store, &cost, &key).await;
+    let b = fleet_session(&store, &cost, &key).await;
+    assert_eq!(
+        a.checkpoint(&ctx(1), &reported(20_000)),
+        Checkpoint::Cut,
+        "node A's session stops on the budget it dries"
+    );
+    assert_eq!(
+        b.checkpoint(&ctx(1), &reported(10_000)),
+        Checkpoint::Cut,
+        "node B's session stops: the fleet has nothing more to give node B"
+    );
+}
