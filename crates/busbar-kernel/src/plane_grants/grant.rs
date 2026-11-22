@@ -110,6 +110,13 @@ pub fn holds_kind(key: &VirtualKey, kind: &str) -> bool {
     Grants::of(key).holds_kind(kind)
 }
 
+/// Whether `key` holds any grant of any of `kinds`.
+#[must_use]
+pub fn holds_any_kind(key: &VirtualKey, kinds: &[Box<str>]) -> bool {
+    let grants = Grants::of(key);
+    kinds.iter().any(|kind| grants.holds_kind(kind))
+}
+
 /// ENTITLE's question `<kind>:<item>`, answered by [`Grants::permits`]. A question not of that
 /// shape, or naming a kind `declared` does not hold, is no.
 #[must_use]
