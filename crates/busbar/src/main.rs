@@ -809,7 +809,10 @@ async fn run(
                         root: &offline_rules,
                         fetch: None,
                         resolve_builtins: false,
-                        secret_axis: None,
+                        // The native secret axis published above (as `--validate` and the serving
+                        // boot read it): a reference a linked secret image serves (`env`, `file`)
+                        // is linked, never looked up as a dropped-in plugin.
+                        secret_axis: Some(&root::native_secrets::NATIVE),
                     },
                 )
                 .map(drop)
