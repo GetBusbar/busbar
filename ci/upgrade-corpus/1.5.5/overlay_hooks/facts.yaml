@@ -1,0 +1,5 @@
+# The overlay file sits at its default path. Its `webhook` exporter is a plugin 1.6.0 does not link:
+# until one answering it is installed, the shipped binary refuses the section naming it (UD-36).
+env:
+  ANTHROPIC_KEY: "corpus-anthropic-key"
+real_binary_refuses: [BUSBAR-3131]
