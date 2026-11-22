@@ -14,6 +14,7 @@
 //! ACCEPTED (the disk lane does not sync). Nothing of the old `deliver(h, stream, batch)` shape, its time-derived
 //! `op_id` or its `_reserved` field is read here.
 
+use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
@@ -51,6 +52,10 @@ pub const RETRY_AFTER_CLAMP_S: u64 = 300;
 pub const RESEND_BASE: Duration = Duration::from_millis(250);
 /// Exponential backoff is capped independently of a backend's Retry-After hint.
 pub const RESEND_CAP: Duration = Duration::from_secs(60);
+/// A hook scrape of an instance that mounts no hook scope.
+const NO_HOOK_FAMILIES: &str = "this instance renders no hook families";
+/// A serve of a route an export instance never owns.
+const SERVES_NO_ROUTES: &str = "a MIN-3 export instance serves no routes of its own";
 
 /// The bytes an `Append` answer asks core to append: the delivered prefix as handed to the plugin (no copy), or
 /// the plugin's own rendered bytes (IF §12.21 `AppendBytes`).
@@ -843,7 +848,11 @@ impl ExportCalls for PortDoor {
             binding
                 .port
                 .render(scope, snapshot, &mut |content_type, bytes| {
-                    response.headers = vec![("content-type".into(), content_type.into())];
+                    // The response's one header, written into its own list: the last render's.
+                    response.headers.clear();
+                    response
+                        .headers
+                        .push(("content-type".into(), content_type.into()));
                     response.body.extend_from_slice(bytes);
                 })
         })
@@ -886,7 +895,7 @@ impl ExportCalls for PortDoor {
         self.render(&self.shared.binding.load_full(), x::SCOPE_METRICS, families)
     }
 
-    fn scrape_hooks(&self, families: &[Family]) -> Result<Vec<u8>, String> {
+    fn scrape_hooks(&self, families: &[Family]) -> Result<Vec<u8>, Cow<'static, str>> {
         let binding = self.shared.binding.load_full();
         if !binding
             .port
@@ -894,17 +903,18 @@ impl ExportCalls for PortDoor {
             .iter()
             .any(|s| s.scope == x::SCOPE_HOOKS)
         {
-            return Err(crate::cold::export_pump::no_hook_families());
+            return Err(Cow::Borrowed(NO_HOOK_FAMILIES));
         }
         self.render(&binding, x::SCOPE_HOOKS, families)
+            .map_err(Cow::Owned)
     }
 
     fn status(&self) -> Option<Vec<u8>> {
         None
     }
 
-    fn serve(&self, _req: &ServeRequest<'_>) -> Result<Served, String> {
-        Err(crate::cold::export_pump::serves_no_routes())
+    fn serve(&self, _req: &ServeRequest<'_>) -> Result<Served, Cow<'static, str>> {
+        Err(Cow::Borrowed(SERVES_NO_ROUTES))
     }
 
     fn shed(&self, kind: ExportLossKind) {
@@ -1041,5 +1051,5 @@ fn with_snapshot<R>(families: &[Family], f: impl FnOnce(&[FamilyIn<'_>]) -> R) -
 }
 
 #[cfg(test)]
-#[path = "tests/export_pump_tests.rs"]
+#[path = "tests/pump_tests.rs"]
 mod tests;

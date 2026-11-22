@@ -66,8 +66,10 @@ async fn deliver(
     ResponseFinished::Delivered(prepared.send(&feeds).await)
 }
 
-/// An empty in-place slot for the future `make` returns (the slot's type is named by `make`).
-fn vacant<A, F: Future>(_make: impl FnOnce(A) -> F) -> Option<F> {
+/// An empty in-place slot for the future `make` returns (the slot's type is named by `make`). The
+/// future is boxed when its work starts and freed when it ends: a connection with no request in
+/// flight holds a null slot, not the room of the largest future it could run.
+fn vacant<A, F: Future>(_make: impl FnOnce(A) -> F) -> Option<Pin<Box<F>>> {
     None
 }
 
@@ -477,13 +479,13 @@ async fn supervise(
                 stop_connection(&ingress, &mut waiting, &mut close, CR_NORMAL);
                 continue;
             };
-            preparing.set(Some(prepare_one((
+            preparing.set(Some(Box::pin(prepare_one((
                 ready,
                 native.clone(),
                 node.clone(),
                 connection.clone(),
                 registrations,
-            ))));
+            )))));
         }
         if driver_done && preparing.is_none() && answering.is_none() && responses.is_empty() {
             break;
@@ -626,7 +628,7 @@ async fn supervise(
                             // The connection's one answer in flight is driven here; one that
                             // starts while another is still going runs as its own task.
                             Some(feeds) if answering.is_none() => {
-                                answering.set(Some(deliver((prepared, feeds))));
+                                answering.set(Some(Box::pin(deliver((prepared, feeds)))));
                             }
                             Some(feeds) => {
                                 responses.spawn(deliver((prepared, feeds)));
