@@ -32,7 +32,7 @@ use std::time::{Duration, Instant};
 
 use busbar_contract::json::{json, JsonContainerTrait as _, JsonValueTrait as _, Value};
 use e2e_support::{
-    bearer, chat_answer, send, streams_section, Reply, Scripted, ADMISSION_STATUSES,
+    bearer, chat_answer, closed_port, send, streams_section, Reply, Scripted, ADMISSION_STATUSES,
 };
 
 /// The operator's token, and its SHA-256 as the admin-tokens plugin's settings state it (the
@@ -44,7 +44,7 @@ const ADMIN_TOKEN_SHA256: &str = "d321b271cf1b9bdf54eb40c5011b7168a5e8ccb42cb18a
 /// the node also registers `other`, not granted). The two plane kinds are stated by the a2a and
 /// mcp images' routes (`agent`, `mcp_server`).
 const BINDING: &str =
-    "{ allowed_pools: [e2e], allowed_agents: [conformance-agent], allowed_tools: [probe] }";
+    "{ allowed_pools: [e2e], allowed_agents: [conformance-agent], allowed_tools: [probe, probe_ping], allowed_decisions: [\"*\"], allowed_streams: [\"*\"] }";
 
 /// The MCP session revision the tests open, and the tool both registrations serve.
 const REVISION: &str = "2025-06-18";
@@ -270,12 +270,17 @@ fn mcp_sections(data: u16, upstream: &Upstream) -> String {
     };
     let approval =
         |name: &str| format!("    {name}:\n      items:\n        {TOOL}: \"{digest}\"\n");
+    let agents = format!(
+        "agents:\n  format: 2\n  agents:\n    conformance-agent:\n      url: \"http://127.0.0.1:{}/a2a\"\n      pin: unpinned\n",
+        closed_port()
+    );
     format!(
-        "tools:\n  format: 2\n  canonical_uri: \"http://127.0.0.1:{data}/mcp\"\n  servers:\n{}{}trust:\n  tools:\n{}{}",
+        "tools:\n  format: 2\n  canonical_uri: \"http://127.0.0.1:{data}/mcp\"\n  servers:\n{}{}trust:\n  tools:\n{}{}{}",
         registration("probe"),
         registration("other"),
         approval("probe"),
-        approval("other")
+        approval("other"),
+        agents
     )
 }
 
