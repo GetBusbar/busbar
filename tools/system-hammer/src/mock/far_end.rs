@@ -361,7 +361,6 @@ fn signed(doc: &str) -> Result<Bytes, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sonic_rs::JsonValueTrait as _;
 
     const BASES: [&str; LISTENERS] = ["http://127.0.0.1:9", "https://127.0.0.1:10"];
 
