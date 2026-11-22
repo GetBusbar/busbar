@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! 1d, the signed door's binding (PLUG-NEEDS-2 r14, security). In 1.5.5 an `auth.chain` instance of
-//! the then linked-in `webhook-signature` module, variant `twilio`, verified the Twilio request
+//! the then linked-in signature module (`SIGNATURE_MODULE`), variant `TELEPHONY_VARIANT`, verified the request
 //! signature of the telephony door. 1.6.0 serves a door whose caller is a signed sender (a plane's
 //! `D_ROUTE_CALLER` of `CALLER_SIGNED`) only once `<term>.routes.<id>.auth_instances` binds it, and
 //! core then verifies every request against exactly those instances. The upgrade writes that binding
@@ -10,9 +10,9 @@
 //! it: never unauthenticated, never another instance.
 //!
 //! Which door is signed comes from the installed planes' declarations ([`SignedRoute`]), never from
-//! a table here; the Twilio signature rode a WebSocket upgrade (media stream), so only a signed door
+//! a table here; the telephony signature rode a connection upgrade (media stream), so only a signed door
 //! that is an upgrade route (`ROUTE_UPGRADE`) is bound, never a signed webhook POST route. Only the instances the chain named, of
-//! that module and variant, are bound (an instance of another variant never verified a Twilio
+//! that module and variant, are bound (an instance of another variant never verified a telephony
 //! request). Nothing is written when no installed plane declares a signed upgrade door, or when more
 //! than one does (the upgrade does not guess
 //! which door the instance verified: the doors stay unserved, never open, and the report says to bind
@@ -28,7 +28,7 @@ use crate::Refusal;
 const SIGNATURE_MODULE: &str = "webhook-signature";
 
 /// The instance setting naming the signature scheme, and the scheme of the telephony door
-/// (Twilio's request signature).
+/// (the telephony sender's request signature).
 const VARIANT: &str = "variant";
 const TELEPHONY_VARIANT: &str = "twilio";
 
@@ -47,8 +47,8 @@ pub struct SignedRoute {
     pub term: String,
     /// The route's `D_ROUTE` id.
     pub route: u32,
-    /// Whether the route is a WebSocket upgrade route (`ROUTE_UPGRADE` of its `D_ROUTE`): the kind of
-    /// door 1.5.5 verified a Twilio media-stream signature on, as against a signed webhook POST.
+    /// Whether the route is a connection upgrade route (`ROUTE_UPGRADE` of its `D_ROUTE`): the kind of
+    /// door 1.5.5 verified a telephony media-stream signature on, as against a signed webhook POST.
     pub upgrade: bool,
 }
 
@@ -139,7 +139,7 @@ pub(crate) fn bind_signed_route(
         [door] => *door,
         doors => {
             report.push(format!(
-                "auth.chain: {shown_names} verified the 1.5.5 Twilio request signature, and the \
+                "auth.chain: {shown_names} verified the 1.5.5 telephony request signature, and the \
                  installed planes declare {} signed upgrade routes ({}); the upgrade binds none of them, so \
                  each stays unserved until `<term>.routes.<id>.{ROUTE_AUTH_INSTANCES}` binds it to \
                  the instances that verify its signature",
@@ -193,7 +193,7 @@ pub(crate) fn bind_signed_route(
     {
         report.push(format!(
             "{path}: kept as written (which instances a route admits is the operator's); in 1.5.5 \
-             {shown_names} verified this door's Twilio request signature"
+             {shown_names} verified this door's telephony request signature"
         ));
         return Ok(());
     }

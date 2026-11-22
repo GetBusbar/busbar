@@ -1013,7 +1013,7 @@ fn every_1_5_5_upstream_auth_refusal_fires_in_core() {
                     r#"{connection}, url: "http://mcp.example.com/mcp", pin: {{mechanism: unpinned}}, {OAUTH}"#
                 ),
             ),
-            "requires an HTTPS MCP endpoint",
+            "requires an HTTPS endpoint",
         ),
         (
             tool_server(

@@ -18,6 +18,7 @@
 //! 1.5.5 step converts a marker's input (the dead-pass rule): that is the work of a step from the
 //! 1.x shape, once one is registered (docs/design/migrate-chain.md).
 
+use busbar_contract::section::RESERVED_POOLS_KEY as GROUPS;
 use busbar_contract::yaml::{MappingExt, Pairs, Value, ValueExt};
 
 use crate::version::Shape;
@@ -278,8 +279,8 @@ pub(crate) fn detect(doc: &Value) -> Vec<String> {
             }
         }
     }
-    if let Some(pools) = get(root, "pools").and_then(|v| v.as_mapping().cloned()) {
-        for (name, p) in &pools {
+    if let Some(groups) = get(root, GROUPS).and_then(|v| v.as_mapping().cloned()) {
+        for (name, p) in &groups {
             let members = p
                 .as_mapping()
                 .and_then(|m| get(m, "members"))
@@ -290,7 +291,7 @@ pub(crate) fn detect(doc: &Value) -> Vec<String> {
                 .any(|mem| mem.as_mapping().is_some_and(|m| m.contains_key("target")))
             {
                 markers.push(format!(
-                    "`pools.{}.members[].target:` (renamed to model)",
+                    "`{GROUPS}.{}.members[].target:` (renamed to model)",
                     name.as_str().unwrap_or("?")
                 ));
             }
@@ -300,7 +301,7 @@ pub(crate) fn detect(doc: &Value) -> Vec<String> {
                 .is_some_and(|m| m.contains_key("action"))
             {
                 markers.push(format!(
-                    "`pools.{}.on_exhausted.action:` (the action wrapper is gone; use a bare \
+                    "`{GROUPS}.{}.on_exhausted.action:` (the action wrapper is gone; use a bare \
                      `reject`/`least_bad` or `{{ fallback_pool: <pool> }}`)",
                     name.as_str().unwrap_or("?")
                 ));

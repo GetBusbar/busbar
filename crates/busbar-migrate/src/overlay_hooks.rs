@@ -8,13 +8,14 @@
 //! name into config.yaml `hooks:` as a 1.6.0 definition (the overlay wins, as `merge_into` did).
 //!
 //! The overlay's own keys `global_hooks`, `global`, `default`, `at` and `plugin` are read here
-//! and never written: the global attachment becomes `pools.hooks:` (base order first, then the
+//! and never written: the global attachment becomes `<GROUPS>.hooks:` (base order first, then the
 //! overlay's list, then any `global: true` hook not yet in it, no duplicates); the tombstones
-//! (`deleted`, applied last) remove a name from `hooks:`, `pools.hooks:` and every pool's
-//! `hooks:`; a pool name left undefined is removed the same way (1.5.5 skipped it, 1.6.0 refuses
-//! it); `default: true` has no 1.6.0 form and refuses only where it ordered a pool in 1.5.5.
+//! (`deleted`, applied last) remove a name from `hooks:`, `<GROUPS>.hooks:` and every group's
+//! `hooks:`; a group name left undefined is removed the same way (1.5.5 skipped it, 1.6.0 refuses
+//! it); `default: true` has no 1.6.0 form and refuses only where it ordered a group in 1.5.5.
 
 use busbar_contract::json::{self, JsonContainerTrait, JsonValueTrait};
+use busbar_contract::section::RESERVED_POOLS_KEY as GROUPS;
 use busbar_contract::signal::{retired_warning, Signal};
 use busbar_contract::yaml::{MappingExt, Pairs, Value, ValueExt};
 
@@ -47,10 +48,10 @@ const FIELDS: [&str; 17] = [
 const STAGES: [&str; 4] = ["request", "candidate", "routing", "response"];
 /// The reserved `on_error` terminals, written bare; any other name is `{hook: <name>}`.
 const TERMINALS: [&str; 4] = ["nothing", "weighted", "reject", "first"];
-/// The native ordering strategies a pool `hooks:` list names bare.
+/// The native ordering strategies a group `hooks:` list names bare.
 const STRATEGIES: [&str; 5] = ["weighted", "cheapest", "fastest", "least_busy", "usage"];
-/// `pools:` keys that are section knobs, not pools.
-const POOLS_SECTION: [&str; 2] = ["hooks", "upstream_credentials"];
+/// `GROUPS` keys that are section knobs, not groups.
+const GROUP_SECTION_KNOBS: [&str; 2] = ["hooks", "upstream_credentials"];
 /// v1.5.5's `DEFAULT_POLICY_TIMEOUT_MS`.
 const DEFAULT_TIMEOUT_MS: u64 = 1;
 
@@ -285,18 +286,17 @@ fn names(value: Option<&json::Value>, field: &str, o: &str) -> Result<Vec<String
     Ok(out)
 }
 
-/// config.yaml's `pools.hooks:` (1.5.5's global list).
+/// config.yaml's `<GROUPS>.hooks:` (1.5.5's global list).
 fn base_global(pairs: &Pairs) -> Result<Vec<String>, Refusal> {
     let refused = || {
-        Refusal::Config(
-            "config.yaml `pools.hooks` is not a list of hook names; 1.5.5 did not boot it either"
-                .to_owned(),
-        )
+        Refusal::Config(format!(
+            "config.yaml `{GROUPS}.hooks` is not a list of hook names; 1.5.5 did not boot it either"
+                ))
     };
-    let Some(Value::Map(pools)) = pairs.get_key("pools") else {
+    let Some(Value::Map(groups)) = pairs.get_key(GROUPS) else {
         return Ok(Vec::new());
     };
-    match pools.get_key("hooks") {
+    match groups.get_key("hooks") {
         None | Some(Value::Null) => Ok(Vec::new()),
         Some(Value::Array(items)) => {
             let mut out = Vec::new();
@@ -309,36 +309,36 @@ fn base_global(pairs: &Pairs) -> Result<Vec<String>, Refusal> {
     }
 }
 
-/// Write `pools.hooks:` (removed when empty).
+/// Write `{GROUPS}.hooks:` (removed when empty).
 fn set_global(pairs: &mut Pairs, attached: Vec<String>) {
-    let pools = pairs.entry_or_insert_with("pools", || Value::Map(Vec::new()));
-    if pools.is_null() {
-        *pools = Value::Map(Vec::new());
+    let groups = pairs.entry_or_insert_with(GROUPS, || Value::Map(Vec::new()));
+    if groups.is_null() {
+        *groups = Value::Map(Vec::new());
     }
-    let Value::Map(pools) = pools else {
+    let Value::Map(groups) = groups else {
         return;
     };
     if attached.is_empty() {
-        pools.retain(|(name, _)| name.as_str() != Some("hooks"));
+        groups.retain(|(name, _)| name.as_str() != Some("hooks"));
     } else {
         let list = attached.into_iter().map(Value::Text).collect();
-        pools.insert_key("hooks", Value::Array(list));
+        groups.insert_key("hooks", Value::Array(list));
     }
 }
 
-/// Run `each` over every pool's own `hooks:` list.
-fn each_pool_list(pairs: &mut Pairs, mut each: impl FnMut(&str, &mut Vec<Value>)) {
-    let Some(Value::Map(pools)) = pairs.get_key_mut("pools") else {
+/// Run `each` over every group's own `hooks:` list.
+fn each_group_list(pairs: &mut Pairs, mut each: impl FnMut(&str, &mut Vec<Value>)) {
+    let Some(Value::Map(groups)) = pairs.get_key_mut(GROUPS) else {
         return;
     };
-    for (name, pool) in pools.iter_mut() {
+    for (name, group) in groups.iter_mut() {
         let Some(name) = name.as_str() else {
             continue;
         };
-        if POOLS_SECTION.contains(&name) {
+        if GROUP_SECTION_KNOBS.contains(&name) {
             continue;
         }
-        let Value::Map(fields) = pool else {
+        let Value::Map(fields) = group else {
             continue;
         };
         let Some(Value::Array(list)) = fields.get_key_mut("hooks") else {
@@ -348,20 +348,20 @@ fn each_pool_list(pairs: &mut Pairs, mut each: impl FnMut(&str, &mut Vec<Value>)
     }
 }
 
-/// The pools whose `hooks:` names no ordering strategy (they inherited a `default: true` hook).
-fn inheriting_pools(pairs: &Pairs) -> Vec<String> {
+/// The groups whose `hooks:` names no ordering strategy (they inherited a `default: true` hook).
+fn inheriting_groups(pairs: &Pairs) -> Vec<String> {
     let mut out = Vec::new();
-    let Some(Value::Map(pools)) = pairs.get_key("pools") else {
+    let Some(Value::Map(groups)) = pairs.get_key(GROUPS) else {
         return out;
     };
-    for (name, pool) in pools {
+    for (name, group) in groups {
         let Some(name) = name.as_str() else {
             continue;
         };
-        if POOLS_SECTION.contains(&name) || !pool.is_mapping() {
+        if GROUP_SECTION_KNOBS.contains(&name) || !group.is_mapping() {
             continue;
         }
-        let named = pool
+        let named = group
             .get("hooks")
             .and_then(ValueExt::as_sequence)
             .is_some_and(|list| {
@@ -381,7 +381,7 @@ fn inheriting_pools(pairs: &Pairs) -> Vec<String> {
 ///
 /// # Errors
 /// CONFIG for a hook 1.5.5 could not read, a `${` in a folded string, or a `default: true` gate
-/// that was the base ordering of some pool in 1.5.5.
+/// that was the base ordering of some group in 1.5.5.
 pub(crate) fn fold(
     pairs: &mut Pairs,
     doc: &json::Map,
@@ -438,12 +438,12 @@ pub(crate) fn fold(
     for name in &deleted {
         defs.retain(|(key, _)| key.as_str() != Some(name.as_str()));
         attached.retain(|item| item != name);
-        each_pool_list(pairs, |_, list| {
+        each_group_list(pairs, |_, list| {
             list.retain(|item| item.as_str() != Some(name.as_str()));
         });
         report.push(format!(
             "overlay `{o}`: hook `{name}` is deleted (an admin-API deletion): removed from \
-             `hooks`, `pools.hooks` and every pool's `hooks`"
+             `hooks`, `{GROUPS}.hooks` and every group's `hooks`"
         ));
     }
 
@@ -454,18 +454,18 @@ pub(crate) fn fold(
         let keep = defined(name.as_str());
         if !keep {
             report.push(format!(
-                "overlay `{o}`: `{name}` is removed from `pools.hooks`: no hook of that name is \
+                "overlay `{o}`: `{name}` is removed from `{GROUPS}.hooks`: no hook of that name is \
                  defined after the fold (1.5.5 skipped it)"
             ));
         }
         keep
     });
-    each_pool_list(pairs, |pool, list| {
+    each_group_list(pairs, |group, list| {
         list.retain(|item| {
             let keep = item.as_str().is_none_or(defined);
             if !keep {
                 report.push(format!(
-                    "overlay `{o}`: `{}` is removed from `pools.{pool}.hooks`: no hook of that \
+                    "overlay `{o}`: `{}` is removed from `{GROUPS}.{group}.hooks`: no hook of that \
                      name is defined after the fold (1.5.5 skipped it)",
                     item.as_str().unwrap_or_default()
                 ));
@@ -479,21 +479,21 @@ pub(crate) fn fold(
             continue;
         }
         if hook.kind == "gate" && hook.prompt != "rw" {
-            let pools = inheriting_pools(pairs);
-            if !pools.is_empty() {
+            let groups = inheriting_groups(pairs);
+            if !groups.is_empty() {
                 return Err(Refusal::Config(format!(
                     "the 1.5.5 overlay {o} marks hook `{}` `default: true`, which made it the \
-                     base ordering of pools {} in 1.5.5; 1.6.0 has no default-hook flag. On \
+                     base ordering of groups {} in 1.5.5; 1.6.0 has no default-hook flag. On \
                      1.5.5, PUT the hook with `default: false` and name the base ordering in \
-                     those pools' `hooks:` lists, then upgrade again; nothing was written",
+                     those groups' `hooks:` lists, then upgrade again; nothing was written",
                     hook.name,
-                    pools.join(", ")
+                    groups.join(", ")
                 )));
             }
         }
         report.push(format!(
             "overlay `{o}`: hook `{}`'s `default: true` is dropped (1.6.0 has no default-hook \
-             flag, and 1.5.5 ordered no pool by it)",
+             flag, and 1.5.5 ordered no group by it)",
             hook.name
         ));
     }
