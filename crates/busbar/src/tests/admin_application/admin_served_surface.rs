@@ -1844,8 +1844,9 @@ pub(crate) static PROBE: PlaneDecl = PlaneDecl {
     door: None,
 };
 
-/// Serve an actual root of `shape` whose plane list holds [`PROBE`], its section configured.
-async fn serve_probe(tag: &str, shape: Shape) -> Served {
+/// Install the root and publish [`PROBE`], so its section is a named-map section in this process:
+/// the roots that serve it and the process that reads the served taxonomy of its routes both need it.
+fn publish_probe() {
     crate::dist_root_install::install();
     busbar_kernel::plane_driver::registry::publish_planes(&[&PROBE]);
     assert!(
@@ -1854,6 +1855,11 @@ async fn serve_probe(tag: &str, shape: Shape) -> Served {
             .any(|s| s.key() == PROBE_SECTION),
         "the published plane's named-definition list is a named-map section"
     );
+}
+
+/// Serve an actual root of `shape` whose plane list holds [`PROBE`], its section configured.
+async fn serve_probe(tag: &str, shape: Shape) -> Served {
+    publish_probe();
     serve(
         tag,
         Shape {
@@ -2095,6 +2101,7 @@ async fn named_map_error_surface_answers_its_declared_taxonomy() {
                 )
             })
             .collect();
+    publish_probe();
     let mut failures = Vec::new();
     for (_, case) in named_map_cases() {
         let Some(answer) = answers.get(case.label) else {
