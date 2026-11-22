@@ -187,18 +187,28 @@ impl NativeListener {
     ) -> Result<OpenedConnection, InputError> {
         let peer = Address::capture(stream.peer_addr().map_err(InputError::Io)?)?;
         let local = Address::capture(stream.local_addr().map_err(InputError::Io)?)?;
-        let storage = self.budget.connection_storage(self.class);
-        let raw = raw_progress::connection(raw_progress::tcp(stream), storage);
         let secured = match security {
-            None => SecuredIo::anonymous(raw),
-            Some(security) => {
-                tokio::time::timeout(self.limits.handshake_timeout, security.wrap(raw))
-                    .await
-                    .map_err(|_| InputError::Io(std::io::ErrorKind::TimedOut.into()))?
-                    .map_err(InputError::Io)?
-            }
+            None => SecuredIo::anonymous(self.raw(stream)),
+            // A TLS peer speaks first (its ClientHello): nothing of the handshake (the connection's
+            // storage account, the rustls session and its buffers) is made until its first byte
+            // arrives, inside the same handshake bound a silent peer was always held to.
+            Some(security) => tokio::time::timeout(self.limits.handshake_timeout, async {
+                stream.readable().await?;
+                security.wrap(self.raw(stream)).await
+            })
+            .await
+            .map_err(|_| InputError::Io(std::io::ErrorKind::TimedOut.into()))?
+            .map_err(InputError::Io)?,
         };
         self.open(secured, peer.as_str(), local.as_str())
+    }
+
+    /// The accepted socket under the connection's own storage account, observed unbuffered.
+    fn raw(&self, stream: tokio::net::TcpStream) -> busbar_contract::transport::ConnectionIo {
+        raw_progress::connection(
+            raw_progress::tcp(stream),
+            self.budget.connection_storage(self.class),
+        )
     }
 
     fn open(
