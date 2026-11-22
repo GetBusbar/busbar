@@ -79,7 +79,7 @@ const POOL_KIND: &str = "pool";
 /// the 1.5.5 name grants the written name, a grant of a written name (which named no 1.5.5 pool) is
 /// removed, every other scope is kept as written. A key with no grant (every pool) is untouched.
 /// `true` when the grant changed.
-pub fn rename_pool_grants(key: &mut VirtualKey, renamed: &[(String, String)]) -> bool {
+pub fn rename_group_grants(key: &mut VirtualKey, renamed: &[(String, String)]) -> bool {
     let Some(scopes) = key.allowed_scopes.as_mut() else {
         return false;
     };
@@ -88,7 +88,7 @@ pub fn rename_pool_grants(key: &mut VirtualKey, renamed: &[(String, String)]) ->
         .filter(|scope| scope.kind == POOL_KIND)
         .map(|scope| scope.value.as_str())
         .collect();
-    let Some(after) = crate::renamed_pools::grant_after(&pools, renamed) else {
+    let Some(after) = crate::renamed_groups::grant_after(&pools, renamed) else {
         return false;
     };
     let mut written = after.into_iter();

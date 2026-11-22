@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! THE GRANTS OF A POOL A PLANE RENAMED (MIG-RENAME-GRANTS). A plane's migrate may rename a 1.5.5
-//! group whose name became one of the plane's own block keys (the llm plane: a pool named
-//! `discovery` is written back as `discovery_pool`), never refusing it. 1.5.5 stored key grants and
-//! role bindings name pools by name, so the same migration rewrites each grant of the old name to
-//! the new one: the grant reaches exactly the pool it reached, and nothing else.
+//! THE GRANTS OF A GROUP A PLANE RENAMED (the grant-rename rule). A plane's migrate may rename a 1.5.5
+//! group whose name became one of the plane's own block keys (a group named
+//! `discovery` written back under a free name), never refusing it. 1.5.5 stored key grants and
+//! role bindings name groups by name, so the same migration rewrites each grant of the old name to
+//! the new one: the grant reaches exactly the group it reached, and nothing else.
 //!
 //! Core names no plane and reads no plane's naming rule: a rename is what the settled answer shows
 //! against the block core handed the plane. A group (an entry holding `members`, core's group
@@ -14,7 +14,7 @@
 //! less certain is no rename: its grants are left as written, and reach nothing (deny by default).
 //!
 //! A grant naming a rename's new name, which no 1.5.5 group held (the plane picks a free name), is
-//! removed: it reached nothing in 1.5.5 and is never handed the renamed pool.
+//! removed: it reached nothing in 1.5.5 and is never handed the renamed group.
 
 use busbar_contract::section::{PLANE_RESERVED_WORDS, POOL_MEMBERS_KEY};
 use busbar_contract::yaml::{self, MappingExt, Pairs, Value, ValueExt};
@@ -69,8 +69,8 @@ pub(crate) fn renamed(before: &Pairs, after: &Pairs) -> Vec<Renamed> {
     out
 }
 
-/// `names` (one pool grant, in order) after `renamed`: an old name becomes its new name, a new name
-/// stated as written is removed (it named no 1.5.5 pool), every other name (`*` included) is kept,
+/// `names` (one group grant, in order) after `renamed`: an old name becomes its new name, a new name
+/// stated as written is removed (it named no 1.5.5 group), every other name (`*` included) is kept,
 /// and a name stated twice is kept once. `None` when nothing changes.
 #[must_use]
 pub(crate) fn grant_after(names: &[&str], renamed: &[Renamed]) -> Option<Vec<String>> {
@@ -105,7 +105,7 @@ pub(crate) fn grant_after(names: &[&str], renamed: &[Renamed]) -> Option<Vec<Str
     changed.then_some(out)
 }
 
-/// Every role binding's `allowed_pools` in `root` after `renamed`, with one report line naming the
+/// Every role binding's group grant in `root` after `renamed`, with one report line naming the
 /// bindings rewritten.
 pub(crate) fn rewrite_bindings(root: &mut Pairs, renamed: &[Renamed], report: &mut Vec<String>) {
     if renamed.is_empty() {
@@ -156,8 +156,8 @@ pub(crate) fn rewrite_bindings(root: &mut Pairs, renamed: &[Renamed], report: &m
             .map(|(old, new)| format!("`{}` → `{}`", escape_control(old), escape_control(new)))
             .collect();
         report.push(format!(
-            "auth.role_bindings: `{POOL_GRANT}` rewritten on {} for the pools the plane renamed \
-             ({}): each binding reaches exactly the pools it reached in 1.5.5",
+            "auth.role_bindings: `{POOL_GRANT}` rewritten on {} for the groups the plane renamed \
+             ({}): each binding reaches exactly the groups it reached in 1.5.5",
             rewritten.join(", "),
             pairs.join(", ")
         ));
