@@ -1,0 +1,11 @@
+# Nothing beyond the operator credential. The document is one 1.5.5 booted, read through 1.5.5's own
+# grammar and boot rules by tests/v155_hosted_login.rs: its `browser_login` holds only the client
+# 1.5.5's BrowserLoginCfg reads (client_id, client_secret; v1.5.5 crates/busbar/src/config/mod.rs:633),
+# beside the top-level `public_url:` 1.5.5 required (v1.5.5 crates/busbar/src/config_validate/mod.rs:1098);
+# its `module: oidc` is a plugin, so `plugins.enabled` is on (v1.5.5 crates/busbar/src/main.rs:1853);
+# and the IdP's endpoints are named, so no discovery is needed to open it.
+operator_modules: [admin-tokens]
+env:
+  SSO_SECRET: "corpus-sso-secret"
+  ANTHROPIC_KEY: "corpus-anthropic-key"
+  BUSBAR_ADMIN_TOKEN: corpus-admin-token

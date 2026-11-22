@@ -1,0 +1,5 @@
+# The fallback plane bills one unit 1.5.5 did not know.
+open_units: [web_search]
+# The seed names a provider its empty catalog does not hold, and an `sso` provider it never
+# defines: the shipped binary refuses those in their own words, as 1.5.5 did.
+real_binary_refuses: [BUSBAR-3115, BUSBAR-3128]
