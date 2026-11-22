@@ -1727,7 +1727,7 @@ impl PendingMetering {
     fn try_accrue_selected(
         &self,
         principal: &str,
-        additions: &[(MeterIdentity, MeterCounts)],
+        additions: impl IntoIterator<Item = (MeterIdentity, MeterCounts)>,
     ) -> Result<std::sync::MutexGuard<'_, HashMap<MeterIdentity, MeterCounts>>, CountError> {
         let mut map = self
             .shard_for(principal)
@@ -1740,13 +1740,13 @@ impl PendingMetering {
             {
                 return Err(CountError::Malformed);
             }
-            let value = staged.entry(key.clone()).or_insert_with(|| {
+            let value = staged.entry(key).or_insert_with_key(|key| {
                 map.get(key).cloned().unwrap_or_else(|| MeterCounts {
                     pricing: add.pricing.as_ref().map(|pricing| pricing.zeroed()),
                     ..Default::default()
                 })
             });
-            value.try_merge(add)?;
+            value.try_merge(&add)?;
         }
         let added = staged.keys().filter(|key| !map.contains_key(*key)).count();
         if map
