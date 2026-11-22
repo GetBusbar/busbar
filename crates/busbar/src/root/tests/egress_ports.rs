@@ -5,9 +5,9 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use busbar_contract::clock::{Deadline, HostClock};
-use busbar_kernel_egress::ports::{Capacity, DestinationId, Telemetry};
+use busbar_kernel_egress::ports::{DestinationId, MemberPermits, Telemetry};
 
-use super::{tokio_sleep, MemberPermits, WalkTelemetry};
+use super::{tokio_sleep, WalkTelemetry};
 
 const A: DestinationId = DestinationId::new(0);
 const B: DestinationId = DestinationId::new(1);
@@ -15,12 +15,11 @@ const FREE: DestinationId = DestinationId::new(2);
 
 /// Permits as the plane seats build them: one semaphore of `n` slots per limited member.
 fn permits<const N: usize>(limits: [(DestinationId, usize); N]) -> MemberPermits {
-    MemberPermits {
-        limits: limits
+    MemberPermits::new(
+        limits
             .into_iter()
-            .map(|(d, n)| (d, Arc::new(tokio::sync::Semaphore::new(n))))
-            .collect(),
-    }
+            .map(|(d, n)| (d, Arc::new(tokio::sync::Semaphore::new(n)))),
+    )
 }
 
 #[tokio::test]
