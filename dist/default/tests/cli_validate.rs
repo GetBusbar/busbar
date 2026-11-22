@@ -69,8 +69,9 @@ fn the_production_pgo_trainer_configuration_validates() {
 /// entry states only `protocol` and `base_url`, which is all docs/providers.md requires (`error_map`
 /// and `auth` are optional), and the keys come from `config.yaml` `providers.<name>.api_key {env}`.
 /// The catalog is accepted as written. The deployment writes no `auth:` block, the open relay 1.5.5
-/// ran: boot refuses it (BUSBAR-8014, a security refusal the upgrade never writes around) and so
-/// does `--validate`; that is the one refusal, and it names the fix.
+/// ran, and it is a 1.5.5 document: the upgrade migrates it (writes `auth: { chain: [anonymous] }` and the
+/// binding that keeps its reach) and says so in one BUSBAR-8014 line; `--validate` accepts it as boot
+/// upgrades it. BUSBAR-8014 stays a refusal for a 1.6-authored config (decision D67).
 #[cfg(all(unix, linked_section_pools))]
 #[test]
 fn the_published_benchmark_catalog_is_accepted_and_its_open_relay_refused() {
@@ -104,17 +105,20 @@ fn the_published_benchmark_catalog_is_accepted_and_its_open_relay_refused() {
     let stderr = String::from_utf8_lossy(&validated.stderr);
     assert_eq!(
         validated.status.code(),
-        Some(1),
+        Some(0),
         "stdout={stdout} stderr={stderr}"
     );
     assert!(
         !stderr.contains("schema /required") && !stderr.contains("error_map"),
         "the catalog is accepted as written: {stderr}"
     );
-    let refusals: Vec<&str> = stderr.lines().filter(|l| l.starts_with("  - ")).collect();
     assert!(
-        refusals.len() == 1 && refusals[0].contains("BUSBAR-8014"),
-        "the one refusal is the open relay: {stderr}"
+        stdout.contains("BUSBAR-8014") && stdout.contains("ok: config valid"),
+        "the open relay is migrated and says so, never refused: stdout={stdout} stderr={stderr}"
+    );
+    assert!(
+        !stderr.lines().any(|l| l.starts_with("  - ")),
+        "no refusal line: {stderr}"
     );
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -889,12 +893,14 @@ fn the_signing_gate_reference_reaches_the_dropped_in_tarball_past_a_linked_alias
         let out = format!("{stdout}{stderr}");
         if linked {
             assert_eq!(code, 0, "the linked row answers `{name}`: {out}");
+            // The tarball names publisher `busbar` and carries no seal: the first-party verifier
+            // refuses it for the missing release seal (sign.rs first_party_signer_evidence).
             assert!(
                 stdout.contains("0 validated, 1 skipped")
                     && stdout.lines().any(|l| {
                         l.trim_start()
                             .starts_with(&format!("skipped: {name} (p.tar.gz) "))
-                            && l.contains("manifest carries no signature")
+                            && l.contains("Busbar artifacts require a release seal")
                     }),
                 "the loader's verdict names the unsigned tarball under test: {out}"
             );
@@ -2513,6 +2519,8 @@ fn validate_and_boot_refuse_a_reference_at_an_undeclared_plugin_field() {
     assert_eq!(code, 1, "--validate must refuse: {all}");
     assert!(refused(&all), "--validate's sentence: {all}");
 
+    let boot_out = dir.join("boot.out");
+    let boot_err = dir.join("boot.err");
     let mut child = Command::new(common::boot::exe())
         .env("MOCK_KEY", "test-key-value")
         .env(
@@ -2521,25 +2529,32 @@ fn validate_and_boot_refuse_a_reference_at_an_undeclared_plugin_field() {
         )
         .env("BUSBAR_CONFIG", dir.join("config.yaml"))
         .env_remove("BUSBAR_PROVIDERS")
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
+        .stdout(std::fs::File::create(&boot_out).expect("boot stdout file"))
+        .stderr(std::fs::File::create(&boot_err).expect("boot stderr file"))
         .spawn()
         .expect("spawn busbar");
+    let boot_text = || {
+        format!(
+            "stdout: {}\nstderr: {}",
+            std::fs::read_to_string(&boot_out).unwrap_or_default(),
+            std::fs::read_to_string(&boot_err).unwrap_or_default()
+        )
+    };
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     while child.try_wait().expect("poll").is_none() {
         if std::time::Instant::now() > deadline {
             let _ = child.kill();
-            panic!("boot did not refuse the undeclared reference: it is still running");
+            let _ = child.wait();
+            panic!(
+                "boot did not refuse the undeclared reference: it is still running\n{}",
+                boot_text()
+            );
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
-    let out = child.wait_with_output().expect("boot output");
-    let all = format!(
-        "{}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert!(!out.status.success(), "boot must refuse: {all}");
+    let status = child.wait().expect("boot status");
+    let all = boot_text();
+    assert!(!status.success(), "boot must refuse: {all}");
     assert!(refused(&all), "boot's sentence: {all}");
     let _ = std::fs::remove_dir_all(&dir);
 }
