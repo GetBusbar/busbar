@@ -557,7 +557,7 @@ fn an_ungranted_tool_is_refused_per_call_on_the_line() {
 "#,
         ),
         r#"  ws:
-    url: "http://127.0.0.1:9/rpc"
+    url: "https://127.0.0.1:9/rpc"
     pin: { mechanism: cert_spki, key: "sha256/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=" }
     tools_allow:
       read: { schema_hash: "sha256:0000" }
@@ -610,14 +610,10 @@ fn the_line_flag_with_no_plane_claiming_the_carrier_refuses_and_binds_nothing() 
         panic!("a line-carrier launch no plane claims must refuse, not serve: {e}\n{stderr}")
     });
     assert_ne!(code, 0, "the refusal exits nonzero: {stderr}");
-    // A linked plane is an instance with or without its section (this file runs only where the
-    // MCP plane is linked), so the MCP plane still claims the carrier; with no `mcp:` block it has
-    // no audience to bind a session to, and the start is refused naming that.
+    // A plane with no section makes no instance (LAW 7), so no configured plane serves a line
+    // route and the launch is refused with the coded `StdioRefusal::None` text.
     assert!(
-        stderr.contains(
-            "busbar: mcp stdio serve refused to start: this deployment's `mcp:` block states no \
-             canonical resource, so a stdio session has no audience to be bound to."
-        ),
+        stderr.contains("`--stdio`: no configured plane serves a line route"),
         "the line carrier's refusal names why: {stderr}"
     );
     assert!(

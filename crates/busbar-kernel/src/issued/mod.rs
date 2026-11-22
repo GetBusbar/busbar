@@ -69,6 +69,7 @@ impl IssuedCredentials for CredentialIssued {
 }
 
 /// Built once by K6 from `Registry::issued_shapes()` after every `add`, before core-admin starts.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct IssuedShapes {
     by_kind: BTreeMap<Box<str>, IssuedShape>,
 }
@@ -88,6 +89,11 @@ impl IssuedShapes {
         self.by_kind.get(kind)
     }
 
+    /// Every issued kind an admitted auth plugin declares, in name order.
+    pub fn kinds(&self) -> impl Iterator<Item = &str> {
+        self.by_kind.keys().map(|kind| &**kind)
+    }
+
     /// The shape to mint for `kind`, or core's refusal text when no admitted auth plugin declares it.
     pub fn for_issuing(&self, kind: &str) -> Result<&IssuedShape, String> {
         self.get(kind).ok_or_else(|| unissued_text(kind))
@@ -101,7 +107,7 @@ pub(crate) fn unissued_text(kind: &str) -> String {
 
 /// The field core's `keys` reader reads when the operator names no carrier: `authorization`, as
 /// `Bearer <key>`.
-pub const DEFAULT_KEY_CARRIER: &str = "authorization";
+pub(crate) const DEFAULT_KEY_CARRIER: &str = "authorization";
 
 /// The most carriers one `keys` instance reads (an auth instance's carrier bound, `D_CARRIER`).
 pub const MAX_KEY_CARRIERS: usize = 16;
@@ -162,7 +168,7 @@ impl KeyCarriers {
     }
 
     /// The carrier field names, lowercase, in order.
-    pub fn names(&self) -> impl Iterator<Item = &str> {
+    pub fn names(&self) -> impl Iterator<Item = &str> + Clone {
         self.0.iter().map(|name| &**name)
     }
 

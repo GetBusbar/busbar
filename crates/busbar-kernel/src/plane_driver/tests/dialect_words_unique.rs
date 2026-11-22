@@ -21,6 +21,8 @@ fn stub<'a>(instance: &'a str, dialects: &'a [&'a str]) -> DescribedPlane<'a> {
         kinds: &[],
         classes: &[],
         legacy: false,
+        required_sections: &[],
+        record_attributes: &[],
         dialects,
     }
 }

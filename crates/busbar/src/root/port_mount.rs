@@ -96,19 +96,146 @@ pub(crate) const LINE_OFFERED: busbar_contract::route::AuthPoints =
 /// The routes whose effective chain is not the data chain (§12.11), by plane instance and route id:
 /// `Some(chain)`, or `None` for a route that is not served (not mounted at all). Resolved once per
 /// candidate, kept by the listener plan's assembly only.
-pub(crate) type RouteChains = std::collections::BTreeMap<
-    String,
-    std::collections::BTreeMap<u32, Option<Vec<super::serve::ChainAuth>>>,
->;
+pub(crate) type RouteChains =
+    std::collections::BTreeMap<String, std::collections::BTreeMap<u32, Option<OwnChain>>>;
+
+/// A route's own effective chain: its opened instances (the guest line's chain entries) and the
+/// built-in members it names (`keys`), which name no opened instance and so are never a guest
+/// line's entry, but are bound into the route's data chain exactly as the data chain's are.
+#[derive(Debug, Default)]
+pub(crate) struct OwnChain {
+    pub(crate) entries: Vec<super::serve::ChainAuth>,
+    pub(crate) built_in: Vec<String>,
+}
+
+/// One listing path more than one plane declares (`ROUTE_CATALOG` on one path, one verb set, one
+/// caller class, one credential carrier, one chain): the plane whose line the request is sealed on,
+/// then the other declaring planes, each by (instance, route id), in the order the listing is
+/// arbitrated ([`guest_lines`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SharedListing {
+    pub(crate) declarers: Vec<(String, u32)>,
+}
+
+/// Every listing path more than one plane declares on one listener.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct SharedListings(Vec<SharedListing>);
+
+impl SharedListings {
+    /// The listing sealed on (`instance`, `route`)'s line, when other planes declare it too.
+    pub(crate) fn sealed_on(&self, instance: &str, route: u32) -> Option<&SharedListing> {
+        self.0.iter().find(|shared| {
+            shared
+                .declarers
+                .first()
+                .is_some_and(|(i, r)| i == instance && *r == route)
+        })
+    }
+
+    /// Whether (`instance`, `route`) is served on another plane's line of the same listing: it has
+    /// no line, mount or refusal of its own.
+    pub(crate) fn rides(&self, instance: &str, route: u32) -> bool {
+        self.0.iter().any(|shared| {
+            shared
+                .declarers
+                .iter()
+                .skip(1)
+                .any(|(i, r)| i == instance && *r == route)
+        })
+    }
+}
+
+/// Whether `route`'s record walks the kind core's own table is judged under
+/// (`endpoints::CORE_TABLE_KIND`): the declarer of a shared listing that core's own table lists for.
+fn walks_core_table(route: &Mounted) -> bool {
+    route.record.scope.walk.as_deref() == Some(busbar_kernel::endpoints::CORE_TABLE_KIND)
+}
 
 /// The same native route table admitted by the driver seals physical listener claims. The
 /// route id is the renderer's native selector; native render has no legacy dialect number.
 /// A route in `route_chains` runs its own effective chain; every other one runs `chain`.
+///
+/// A listing (`ROUTE_CATALOG`) that more than one plane declares on one path, under one verb set,
+/// caller class, credential carrier and chain, is sealed as ONE line: its first declarer's, the
+/// plane walking the kind core's own table lists first ([`walks_core_table`], the listing core
+/// served before any other plane declared the path), then the order the planes were opened. The
+/// request is arbitrated between the declarers when it is served
+/// (`listener_native_unbilled::listing`). Two such routes that differ in any of those are two lines
+/// and the guest list refuses them as it refuses any two claimants on one path.
 pub(crate) fn guest_lines(
     seats: &[PortSeat],
     chain: &[super::serve::ChainAuth],
     route_chains: &RouteChains,
-) -> Vec<busbar_kernel::guest::Line> {
+) -> (Vec<busbar_kernel::guest::Line>, SharedListings) {
+    let built = plane_lines(seats, chain, route_chains);
+    let mut ride = vec![false; built.len()];
+    let mut shared = Vec::new();
+    for (i, (line, first)) in built.iter().enumerate() {
+        let Some(first) = first else {
+            continue;
+        };
+        if ride[i] {
+            continue;
+        }
+        let mut group: Vec<usize> = vec![i];
+        for (j, (other, listing)) in built.iter().enumerate().skip(i + 1) {
+            let Some(listing) = listing else {
+                continue;
+            };
+            let same = !ride[j]
+                && other.claimant != line.claimant
+                && other.route.methods == line.route.methods
+                && other.route.path_form == line.route.path_form
+                && other.route.path == line.route.path
+                && other.auth == line.auth
+                && listing.mounted.effective == first.mounted.effective
+                && listing.mounted.cred_header == first.mounted.cred_header
+                && listing.own_chain == first.own_chain;
+            if same && !group.iter().any(|k| built[*k].0.claimant == other.claimant) {
+                group.push(j);
+            }
+        }
+        if group.len() < 2 {
+            continue;
+        }
+        // The plane walking core's own table's kind first, then the order the planes were opened.
+        group.sort_by_key(|k| {
+            !built[*k]
+                .1
+                .as_ref()
+                .is_some_and(|listing| walks_core_table(listing.mounted))
+        });
+        for k in &group[1..] {
+            ride[*k] = true;
+        }
+        shared.push(SharedListing {
+            declarers: group
+                .iter()
+                .filter_map(|k| {
+                    let (line, _) = &built[*k];
+                    let busbar_kernel::guest::Claimant::Plane(instance) = &line.claimant else {
+                        return None;
+                    };
+                    Some((instance.clone(), line.route.rung))
+                })
+                .collect(),
+        });
+    }
+    let lines = built
+        .into_iter()
+        .zip(ride)
+        .filter(|(_, rides)| !rides)
+        .map(|((line, _), _)| line)
+        .collect();
+    (lines, SharedListings(shared))
+}
+
+/// Every served data and upgrade route of `seats` as its line, with its mount when it is a listing.
+fn plane_lines<'s>(
+    seats: &'s [PortSeat],
+    chain: &[super::serve::ChainAuth],
+    route_chains: &RouteChains,
+) -> Vec<(busbar_kernel::guest::Line, Option<Listing<'s>>)> {
     use busbar_contract::route::{method_bit, PATH_EXACT, PATH_PATTERN};
     use busbar_kernel::guest::{Claimant, Line, LineAuth, Route};
     seats
@@ -126,7 +253,7 @@ pub(crate) fn guest_lines(
                     // A route that is not served is not mounted (§12.11 as ruled).
                     let (chain, own_chain) = match own.and_then(|own| own.get(&route.route)) {
                         Some(None) => return None,
-                        Some(Some(own)) => (own.as_slice(), true),
+                        Some(Some(own)) => (own.entries.as_slice(), true),
                         None => (chain, false),
                     };
                     // A signed route's line names its own chain (the readers of its signature
@@ -137,7 +264,12 @@ pub(crate) fn guest_lines(
                     let methods = methods_of(route.methods)
                         .into_iter()
                         .fold(0, |mask, method| mask | method_bit(method.as_str()));
-                    (methods != 0).then(|| Line {
+                    let listing = route.catalog.then(|| Listing {
+                        mounted: route,
+                        own_chain: own_chain
+                            .then(|| chain.iter().map(|(name, _)| name.clone()).collect()),
+                    });
+                    let line = Line {
                         route: Route {
                             methods,
                             path_form: if route.pattern.contains('{') {
@@ -158,10 +290,18 @@ pub(crate) fn guest_lines(
                         },
                         upgrade: None,
                         offered: LINE_OFFERED,
-                    })
+                    };
+                    (methods != 0).then_some((line, listing))
                 })
         })
         .collect()
+}
+
+/// What a listing's line is compared by beside the line itself: its mount, and the chain it runs
+/// when it is its own (`None`: the data chain).
+struct Listing<'s> {
+    mounted: &'s Mounted,
+    own_chain: Option<Vec<String>>,
 }
 
 /// The credential the request carries: the route's own header when it names one (`D_ROUTE_CRED_HEADER`), else the
@@ -229,12 +369,16 @@ pub(crate) fn render_kernel_refusal(
 
 pub(crate) fn refusal_specs(
     seats: &[PortSeat],
+    listings: &SharedListings,
 ) -> Vec<busbar_kernel::plane_routes::PlaneRefusalSpec> {
     use busbar_kernel::plane_routes::{DoorRouteId, PlaneRefusalSpec};
     let mut out = Vec::new();
     for seat in seats {
         for route in &seat.driver.routes().data {
-            if auth_of(route.effective) != RouteAuth::Key {
+            // A listing served on another plane's line is refused in that plane's words alone.
+            if auth_of(route.effective) != RouteAuth::Key
+                || listings.rides(&seat.instance, route.route)
+            {
                 continue;
             }
             for method in methods_of(route.methods) {
@@ -281,55 +425,82 @@ fn http_in(ctx: &mut PlaneReqCtx) -> HttpIn {
     )
 }
 
-/// The client's end of a streamed reply (`ClientSink`): the plane's first head decides the response, every later
-/// body or message item feeds its body as it is written. Trailers and the end mark carry nothing on HTTP/1.
+/// The client's end of a streamed reply: the plane's first head decides the response, every later body or
+/// message item feeds its body as it is written. Trailers and the end mark carry nothing on HTTP/1.
+///
+/// The body is a window of one (P-05, #392): a one-slot channel whose room the session's own task polls for
+/// (`poll_reserve`), so at most one item the client has not read is held here; past it the session's write is
+/// `Pending` until the response body took that item, and the items not yet taken stay the session's. Nothing
+/// blocks a worker thread, and a client that stops reading cannot make core retain an upstream's whole stream.
 struct Pipe {
-    head: Mutex<Option<oneshot::Sender<(u16, HeadFields)>>>,
-    body: mpsc::UnboundedSender<Bytes>,
-}
-
-impl ClientSink for Pipe {
-    /// The body channel has no bound here, so items are taken at once and nothing waits.
-    fn poll_items(
-        &self,
-        _cx: &mut std::task::Context<'_>,
-        items: &mut Vec<ToClient>,
-    ) -> std::task::Poll<bool> {
-        std::task::Poll::Ready(self.items(std::mem::take(items)))
-    }
+    head: Option<oneshot::Sender<(u16, HeadFields)>>,
+    body: Option<tokio_util::sync::PollSender<Bytes>>,
 }
 
 impl Pipe {
-    fn items(&self, items: Vec<ToClient>) -> bool {
-        for item in items {
-            match item {
+    /// Takes `items` from the front as the body has room ([`ClientSink::poll_items`]). A body item before the
+    /// head has no response to carry it, and a client that went away (its head or body dropped) wants nothing
+    /// more: both are `Ready(false)`.
+    fn poll_items(
+        &mut self,
+        cx: &mut std::task::Context<'_>,
+        items: &mut Vec<ToClient>,
+    ) -> std::task::Poll<bool> {
+        use std::task::Poll;
+        while let Some(next) = items.first() {
+            let carries = matches!(
+                next,
+                ToClient::Body(bytes) | ToClient::Msg { bytes, .. } if !bytes.is_empty()
+            );
+            if carries {
+                if self.head.is_some() {
+                    self.body = None;
+                    return Poll::Ready(false);
+                }
+                let Some(body) = self.body.as_mut() else {
+                    return Poll::Ready(false);
+                };
+                match body.poll_reserve(cx) {
+                    Poll::Pending => return Poll::Pending,
+                    Poll::Ready(Err(_)) => {
+                        self.body = None;
+                        return Poll::Ready(false);
+                    }
+                    Poll::Ready(Ok(())) => {}
+                }
+            }
+            match items.remove(0) {
                 ToClient::Head { status, fields } => {
-                    let sender = self
-                        .head
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .take();
-                    if let Some(sender) = sender {
+                    if let Some(sender) = self.head.take() {
                         if sender.send((status, fields)).is_err() {
-                            return false;
+                            self.body = None;
+                            return Poll::Ready(false);
                         }
                     }
                 }
                 ToClient::Body(bytes) | ToClient::Msg { bytes, .. } => {
-                    if !bytes.is_empty() && self.body.send(Bytes::from(bytes)).is_err() {
-                        return false;
+                    if bytes.is_empty() {
+                        continue;
+                    }
+                    let sent = self
+                        .body
+                        .as_mut()
+                        .is_some_and(|body| body.send_item(Bytes::from(bytes)).is_ok());
+                    if !sent {
+                        self.body = None;
+                        return Poll::Ready(false);
                     }
                 }
                 ToClient::Trailers(_) | ToClient::End => {}
             }
         }
-        true
+        Poll::Ready(true)
     }
 }
 
 /// The response body of a streamed reply: what the plane writes, as it writes it, until the session ends (its
-/// sink drops) or the client goes away (this body drops, and the next item stops the session's reading).
-struct PipeBody(mpsc::UnboundedReceiver<Bytes>);
+/// sink drops) or the client goes away (this body drops, and the session's next write is told to stop).
+struct PipeBody(mpsc::Receiver<Bytes>);
 
 impl http_body::Body for PipeBody {
     type Data = Bytes;
@@ -508,6 +679,10 @@ impl ClientSink for Seeing {
     fn routed(&self, member: Option<&str>) {
         self.seen.routed(member);
     }
+
+    fn cut(&self) -> Option<tokio_util::sync::CancellationToken> {
+        self.inner.cut()
+    }
 }
 
 /// `client`, keeping the walk's route step in `seen` when the route headers are on (`Some`);
@@ -611,16 +786,10 @@ struct Counted {
 impl ClientSink for Counted {
     fn poll_items(
         &self,
-        _cx: &mut std::task::Context<'_>,
+        cx: &mut std::task::Context<'_>,
         items: &mut Vec<ToClient>,
     ) -> std::task::Poll<bool> {
-        std::task::Poll::Ready(self.items(std::mem::take(items)))
-    }
-}
-
-impl Counted {
-    fn items(&self, items: Vec<ToClient>) -> bool {
-        for item in &items {
+        for item in &*items {
             if let ToClient::Head { status, .. } = item {
                 let _ =
                     self.status
@@ -629,15 +798,31 @@ impl Counted {
         }
         let ended = items.iter().any(|item| matches!(item, ToClient::End));
         let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(pipe) = inner.as_ref() else {
-            return true;
+        let Some(pipe) = inner.as_mut() else {
+            items.clear();
+            return std::task::Poll::Ready(true);
         };
-        let open = pipe.items(items);
+        let taken = std::task::ready!(pipe.poll_items(cx, items));
         if ended {
             *inner = None;
         }
-        open
+        std::task::Poll::Ready(taken)
     }
+}
+
+/// The two ends of a streamed reply: the sink the session writes to (its head status kept in `status`), the head
+/// the response begins with, and the body that follows it, joined by the body's one slot.
+fn streamed(status: Arc<AtomicU16>) -> (Counted, oneshot::Receiver<(u16, HeadFields)>, PipeBody) {
+    let (head_tx, head_rx) = oneshot::channel();
+    let (body_tx, body_rx) = mpsc::channel(1);
+    let sink = Counted {
+        inner: Mutex::new(Some(Pipe {
+            head: Some(head_tx),
+            body: Some(tokio_util::sync::PollSender::new(body_tx)),
+        })),
+        status,
+    };
+    (sink, head_rx, PipeBody(body_rx))
 }
 
 async fn answer(
@@ -671,6 +856,11 @@ async fn answer(
         }
     }
     let mut unit = allocate_unit(seat, billing, &ctx);
+    // The unit counts only what its route charges (DESIGN-REFINE MONEY-DECLARED-UNITS): a class
+    // outside the route's record is dropped as undeclared, so a counted unit settles at nothing.
+    if let Some(unit) = unit.as_mut() {
+        unit.money.bind_charges(route.record.charges.clone());
+    }
     // A billable unit opens only while its node's journal can record its money.
     if unit.is_some() {
         let gate = generation.and_then(|routes| routes.post.node());
@@ -719,15 +909,22 @@ async fn answer(
                 Arc::clone(&app.cost),
                 now_s,
             ) {
+                // A route that charges no money unit admits a counted unit: no price, no budget.
+                Ok(allocation) if !route.record.charges_money() => {
+                    allocation.with_downgrades(billing.governance()).counted()
+                }
                 Ok(allocation) => allocation.with_downgrades(billing.governance()),
                 Err(_) => return failed(StatusCode::SERVICE_UNAVAILABLE),
             };
+            // BUDGET-FLEET-CAP: on a shared store, top up this node's fleet credit before
+            // admission.
+            allocation.prepare_fleet_caps().await;
             let Some(original_route) = seat.retain_route(&invocation.context, route.route) else {
                 return failed(StatusCode::SERVICE_UNAVAILABLE);
             };
             let billing = billing.clone();
             let classes = seat.driver.usage_classes();
-            let fee_units = seat.driver.fee_units();
+            let fee_units = seat.driver.fee_units_charged(&route.record.charges);
             let route_id = route.route;
             let retry_after = Arc::clone(&retry_after);
             Some(Arc::new(
@@ -783,17 +980,9 @@ async fn answer(
     } else {
         Vec::new()
     };
-    let (head_tx, mut head_rx) = oneshot::channel();
-    let (body_tx, body_rx) = mpsc::unbounded_channel();
     let status = Arc::new(AtomicU16::new(0));
+    let (pipe, mut head_rx, body_rx) = streamed(Arc::clone(&status));
     let route_step = route_seen();
-    let pipe = Counted {
-        inner: Mutex::new(Some(Pipe {
-            head: Mutex::new(Some(head_tx)),
-            body: body_tx,
-        })),
-        status: Arc::clone(&status),
-    };
     let client = seeing(Arc::new(pipe), route_step.as_ref());
     let served_route = route.route;
     let (seat, route) = (seat.clone(), route.clone());
@@ -851,13 +1040,13 @@ async fn answer(
     });
     let mut response = tokio::select! {
         head = &mut head_rx => match head {
-            Ok((status, fields)) => with_head(status, fields, Body::new(PipeBody(body_rx))),
+            Ok((status, fields)) => with_head(status, fields, Body::new(body_rx)),
             // The session ended without writing a head.
             Err(_) => finished(session.await),
         },
         done = &mut session => match head_rx.try_recv() {
-            // It wrote its head and ended before this call looked: the whole body is queued.
-            Ok((status, fields)) => with_head(status, fields, Body::new(PipeBody(body_rx))),
+            // It wrote its head and ended before this call looked: what is left of its body is in the slot.
+            Ok((status, fields)) => with_head(status, fields, Body::new(body_rx)),
             Err(_) => finished(done),
         },
     };
@@ -971,6 +1160,13 @@ pub(crate) fn routes(
     let mut out = Vec::new();
     for seat in seats {
         for route in seat.driver.routes().data.iter() {
+            // A listing served on another plane's line of the same path is mounted there alone.
+            if generation
+                .as_ref()
+                .is_some_and(|routes| routes.listings.rides(&seat.instance, route.route))
+            {
+                continue;
+            }
             for method in methods_of(route.methods) {
                 let seat = seat.clone();
                 let mounted = route.clone();

@@ -179,6 +179,17 @@ pub mod durable {
         )
     }
 
+    /// The time every replay window of these records is stamped and judged with: the store's clock,
+    /// UNIX seconds. An Idempotency-Key is shared by every node, so a node's own clock never says
+    /// whether its held answer has expired (DES-345 §1): a node running ahead would re-run the
+    /// effect instead of replaying it.
+    pub async fn store_now(store: &ScopedStore) -> Result<u64, Refused> {
+        store
+            .store_now()
+            .await
+            .map_err(|e| Refused::Unavailable(format!("the store clock did not answer: {e:?}")))
+    }
+
     const MAX_GENERATIONS: u32 = 64;
 
     /// Where the bounded sweep resumes: one page per settle, not the whole replay kind.
@@ -425,6 +436,12 @@ pub mod durable {
 
     /// Bind a credential action before effects. Only digests are persisted; never secrets.
     /// A competing claim with no binding yet remains in flight and cannot replay an answer.
+    ///
+    /// The exclusion is a held claim ([`claim_held`]): a settled outcome ages out with the replay
+    /// window, but a claim whose effect never settled (a crash, a lost store reply, an internal
+    /// error after the effect may have committed) is never released by time alone. A mint or
+    /// rotate whose outcome is unknown therefore cannot be run a second time by a retry that
+    /// arrives after the window: a second live key would be a second live credential.
     pub async fn claim_bound(
         store: &ScopedStore,
         key: &(String, String),
@@ -457,7 +474,7 @@ pub mod durable {
         if let Err(refused) = check().await? {
             return Ok(Err(refused));
         }
-        let claim = match claim(store, key, now).await {
+        let claim = match claim_held(store, key, now).await {
             Ok(claim) => claim,
             Err(refused) => {
                 // Another process may have installed the binding after our first read.

@@ -64,6 +64,10 @@ impl PersistenceBackend for OverlayReads {
 
 #[tokio::test(flavor = "current_thread")]
 async fn list_named_defs_reads_the_overlay_off_the_async_worker() {
+    const CHILD: &str = "BUSBAR_NAMED_DEFS_BOOT_01";
+    const WITNESS: &str =
+        "actual root case list_named_defs_reads_the_overlay_off_the_async_worker completed";
+    isolated!(CHILD, WITNESS);
     crate::dist_root_install::install();
     let library_path = crate::root::test_plugins::application_store_library();
     let module = crate::root::test_plugins::native_image(&library_path).name;
@@ -89,7 +93,8 @@ async fn list_named_defs_reads_the_overlay_off_the_async_worker() {
     let signing_key = directory.join("signing-key");
     std::fs::write(&operator_token, "admintok").unwrap();
     std::fs::write(&signing_key, hex::encode([9u8; 32])).unwrap();
-    let operator = busbar_kernel::config::operator_provider();
+    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
+    let operator = crate::distribution::rig::native_admin::bind_operator(&plugin_config);
     let mut document = serde_json::json!({
         "providers": {},
         "groups": {},
@@ -106,7 +111,6 @@ async fn list_named_defs_reads_the_overlay_off_the_async_worker() {
     .expect("the product deployment parses");
     let config = busbar_kernel::config::resolve(&deploy, &Default::default())
         .expect("the product deployment resolves");
-    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
     let rules = Arc::new(crate::root::door_steps::Rules::default())
         as Arc<dyn busbar_kernel::appbuild::RootRules>;
     let crate::root::min3_boot::fixture::Fixture {
@@ -187,10 +191,15 @@ async fn list_named_defs_reads_the_overlay_off_the_async_worker() {
     sibling.abort();
     let _ = sibling.await;
     server.abort();
+    println!("{WITNESS}");
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn get_named_def_reads_the_overlay_off_the_async_worker() {
+    const CHILD: &str = "BUSBAR_NAMED_DEFS_BOOT_02";
+    const WITNESS: &str =
+        "actual root case get_named_def_reads_the_overlay_off_the_async_worker completed";
+    isolated!(CHILD, WITNESS);
     crate::dist_root_install::install();
     let library_path = crate::root::test_plugins::application_store_library();
     let module = crate::root::test_plugins::native_image(&library_path).name;
@@ -216,7 +225,8 @@ async fn get_named_def_reads_the_overlay_off_the_async_worker() {
     let signing_key = directory.join("signing-key");
     std::fs::write(&operator_token, "admintok").unwrap();
     std::fs::write(&signing_key, hex::encode([9u8; 32])).unwrap();
-    let operator = busbar_kernel::config::operator_provider();
+    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
+    let operator = crate::distribution::rig::native_admin::bind_operator(&plugin_config);
     let mut document = serde_json::json!({
         "providers": {},
         "groups": {},
@@ -233,7 +243,6 @@ async fn get_named_def_reads_the_overlay_off_the_async_worker() {
     .expect("the product deployment parses");
     let config = busbar_kernel::config::resolve(&deploy, &Default::default())
         .expect("the product deployment resolves");
-    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
     let rules = Arc::new(crate::root::door_steps::Rules::default())
         as Arc<dyn busbar_kernel::appbuild::RootRules>;
     let crate::root::min3_boot::fixture::Fixture {
@@ -314,10 +323,15 @@ async fn get_named_def_reads_the_overlay_off_the_async_worker() {
     sibling.abort();
     let _ = sibling.await;
     server.abort();
+    println!("{WITNESS}");
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn named_defs_still_flag_an_unparseable_overlay_entry() {
+    const CHILD: &str = "BUSBAR_NAMED_DEFS_BOOT_03";
+    const WITNESS: &str =
+        "actual root case named_defs_still_flag_an_unparseable_overlay_entry completed";
+    isolated!(CHILD, WITNESS);
     crate::dist_root_install::install();
     let library_path = crate::root::test_plugins::application_store_library();
     let module = crate::root::test_plugins::native_image(&library_path).name;
@@ -343,7 +357,8 @@ async fn named_defs_still_flag_an_unparseable_overlay_entry() {
     let signing_key = directory.join("signing-key");
     std::fs::write(&operator_token, "admintok").unwrap();
     std::fs::write(&signing_key, hex::encode([9u8; 32])).unwrap();
-    let operator = busbar_kernel::config::operator_provider();
+    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
+    let operator = crate::distribution::rig::native_admin::bind_operator(&plugin_config);
     let mut document = serde_json::json!({
         "providers": {},
         "groups": {},
@@ -360,7 +375,6 @@ async fn named_defs_still_flag_an_unparseable_overlay_entry() {
     .expect("the product deployment parses");
     let config = busbar_kernel::config::resolve(&deploy, &Default::default())
         .expect("the product deployment resolves");
-    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
     let rules = Arc::new(crate::root::door_steps::Rules::default())
         as Arc<dyn busbar_kernel::appbuild::RootRules>;
     let crate::root::min3_boot::fixture::Fixture {
@@ -445,10 +459,15 @@ async fn named_defs_still_flag_an_unparseable_overlay_entry() {
         "the list and the single read give the one flagged view"
     );
     server.abort();
+    println!("{WITNESS}");
 }
 
 #[tokio::test]
 async fn named_defs_propagate_store_overlay_read_failures() {
+    const CHILD: &str = "BUSBAR_NAMED_DEFS_BOOT_04";
+    const WITNESS: &str =
+        "actual root case named_defs_propagate_store_overlay_read_failures completed";
+    isolated!(CHILD, WITNESS);
     crate::dist_root_install::install();
     let library_path = crate::root::test_plugins::application_store_library();
     let module = crate::root::test_plugins::native_image(&library_path).name;
@@ -474,7 +493,8 @@ async fn named_defs_propagate_store_overlay_read_failures() {
     let signing_key = directory.join("signing-key");
     std::fs::write(&operator_token, "admintok").unwrap();
     std::fs::write(&signing_key, hex::encode([9u8; 32])).unwrap();
-    let operator = busbar_kernel::config::operator_provider();
+    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
+    let operator = crate::distribution::rig::native_admin::bind_operator(&plugin_config);
     let mut document = serde_json::json!({
         "providers": {},
         "groups": {},
@@ -491,7 +511,6 @@ async fn named_defs_propagate_store_overlay_read_failures() {
     .expect("the product deployment parses");
     let config = busbar_kernel::config::resolve(&deploy, &Default::default())
         .expect("the product deployment resolves");
-    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
     let rules = Arc::new(crate::root::door_steps::Rules::default())
         as Arc<dyn busbar_kernel::appbuild::RootRules>;
     let crate::root::min3_boot::fixture::Fixture {
@@ -553,4 +572,5 @@ async fn named_defs_propagate_store_overlay_read_failures() {
         assert_eq!(error["error"]["code"], "invalid_request");
     }
     server.abort();
+    println!("{WITNESS}");
 }

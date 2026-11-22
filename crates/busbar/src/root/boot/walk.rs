@@ -30,6 +30,18 @@ pub trait BootSteps: Sync {
     fn check(&self, index: u32) -> BoxFut<'_, Result<(), OpenError>>;
     /// Read or write the `busbar.deployment.v1`/`id` row through the opened store (boot_identity.rs keep-once).
     fn deployment<'a>(&'a self, store: &'a Self::Opened) -> BoxFut<'a, Result<[u8; 16], String>>;
+    /// Whether the config names no `store:` (UD-09: config is literal, no store named = no store). A
+    /// store-less plan has no 2b step; any other plan has exactly one.
+    fn storeless(&self) -> bool {
+        false
+    }
+    /// The deployment id of a store-less boot: this process's own, minted once and never kept past
+    /// it (DECISIONS-LOG 19 Nov 23:24, STORELESS-BOOT). Only asked when [`Self::storeless`].
+    fn deployment_without_store(&self) -> BoxFut<'_, Result<[u8; 16], String>> {
+        Box::pin(core::future::ready(Err(
+            "this boot has no store to read the deployment id through".to_owned(),
+        )))
+    }
     /// Publish the id to every plugin's `Host::deployment` (§10.7). Called once per boot.
     fn publish(&self, id: [u8; 16]) {
         busbar_plugin_abi::host_side::host_vt::set_deployment(id);
@@ -197,7 +209,7 @@ pub async fn bootstrap<S: BootSteps>(
     plan: &BootPlan,
     steps: &S,
 ) -> Result<Bootstrap<S::Opened>, BootRefused> {
-    in_phase_order(plan)?;
+    in_phase_order(plan, steps.storeless())?;
     let mut opened = Vec::new();
     #[cfg(test)]
     let mut rest = Vec::new();
@@ -232,12 +244,17 @@ async fn deployment_point<S: BootSteps>(
     let store = opened
         .iter()
         .find(|(_, phase, _)| *phase == BootPhase::Store)
-        .map(|(_, _, store)| store)
-        .ok_or_else(|| BootRefused::Plan("no store step before the deployment point".into()))?;
-    let id = steps
-        .deployment(store)
-        .await
-        .map_err(BootRefused::Deployment)?;
+        .map(|(_, _, store)| store);
+    let id = match store {
+        Some(store) => steps.deployment(store).await,
+        None if steps.storeless() => steps.deployment_without_store().await,
+        None => {
+            return Err(BootRefused::Plan(
+                "no store step before the deployment point".into(),
+            ))
+        }
+    }
+    .map_err(BootRefused::Deployment)?;
     if id == [0; 16] {
         return Err(BootRefused::Deployment(
             "the store answered an all-zero deployment id".into(),
@@ -257,7 +274,8 @@ async fn deployment_point<S: BootSteps>(
 }
 
 /// 2a* then exactly one 2b then 2c*, each index once: the only shape in which the deployment point has a place.
-fn in_phase_order(plan: &BootPlan) -> Result<(), BootRefused> {
+/// A store-less boot (the config names no `store:`) has 2a* then 2c* and no 2b at all.
+fn in_phase_order(plan: &BootPlan, storeless: bool) -> Result<(), BootRefused> {
     let rank = |phase| match phase {
         BootPhase::StoreSecrets => 0u8,
         BootPhase::Store => 1,
@@ -278,13 +296,21 @@ fn in_phase_order(plan: &BootPlan) -> Result<(), BootRefused> {
                 phase_word(phase)
             )));
         }
-        if phase == BootPhase::Rest && stores == 0 {
+        if phase == BootPhase::Rest && stores == 0 && !storeless {
             return Err(BootRefused::Plan(format!(
                 "instance {index} (step 2c) comes before any store (step {at})"
             )));
         }
         stores += usize::from(phase == BootPhase::Store);
         last = rank(phase);
+    }
+    if storeless {
+        if stores != 0 {
+            return Err(BootRefused::Plan(format!(
+                "{stores} store steps; the config names no store"
+            )));
+        }
+        return Ok(());
     }
     if stores != 1 {
         return Err(BootRefused::Plan(format!(

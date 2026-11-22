@@ -9,22 +9,21 @@ use std::time::{Duration, SystemTime};
 
 use busbar_contract::host_records::conditional::Decision;
 use busbar_kernel::persistence::scoped;
-use busbar_kernel::persistence::scoped::Predicate;
 use oauth_as::store::StorageError;
 use serde::de::DeserializeOwned;
 
 use crate::shared::{
-    atomic_schema, authority_body, bucket_holds, decode, digest, encode, failed, kind, now_secs,
-    secs_of, tombstone, Bucket, Cell, FamilyBar, IndexRow, Indexed, ReplayRow, SessionRow, Shared,
-    StakeRow, SubjectIndex, Swap, INDEX_GRACE_SECS, LOST_REPLAY, LOST_ROW, RETIRE_AFTER_SECS,
-    SUBJECT_INDEX, SWAP_ATTEMPTS,
+    atomic_schema, authority_body, bucket_holds, decode, digest, digest_key, encode, failed, kind,
+    now_secs, secs_of, tombstone, Bucket, Cell, FamilyBar, IndexRow, Indexed, Predicate, Record,
+    Records, ReplayRow, SessionRow, Shared, StakeRow, SubjectIndex, Swap, INDEX_GRACE_SECS,
+    LOST_REPLAY, LOST_ROW, RETIRE_AFTER_SECS, SUBJECT_INDEX, SWAP_ATTEMPTS,
 };
 
 impl Shared {
     async fn sweep_claims(&self) -> Result<(), StorageError> {
         for name in ["replay", "spent", "shown"] {
             self.store
-                .register_claims(&kind(name))
+                .register_claims(kind(name))
                 .map_err(|error| failed("register claim cleanup", error))?;
         }
         let mut failure = None;
@@ -117,9 +116,9 @@ impl Shared {
 }
 
 fn sweep_bucket(b: &mut Bucket, at: u64, now: SystemTime) -> Swap<u64> {
-    fn lapse<V>(map: &mut BTreeMap<String, V>, mut live: impl FnMut(&V) -> bool) -> u64 {
+    fn lapse<V: Record>(map: &mut Records<V>, live: impl FnMut(&V) -> bool) -> u64 {
         let before = map.len();
-        map.retain(|_, v| live(v));
+        map.retain(live);
         (before - map.len()) as u64
     }
     let mut n = lapse(&mut b.devices, |g| now < g.expires_at);
@@ -131,7 +130,9 @@ fn sweep_bucket(b: &mut Bucket, at: u64, now: SystemTime) -> Swap<u64> {
         b.client_barrier = None;
         n += 1;
     }
-    n += lapse(&mut b.consent_barriers, |t| now < t.until);
+    let barriers = b.consent_barriers.len();
+    b.consent_barriers.retain(|_, t| now < t.until);
+    n += (barriers - b.consent_barriers.len()) as u64;
 
     if b.client.as_ref().is_some_and(|c| c.registration.is_some())
         && b.idle()
@@ -155,8 +156,11 @@ impl Shared {
                 continue;
             }
 
-            let swept =
-                self.cas_cell::<FamilyBar, u64>("family", &cell.b.id, secs_of(now), |bar, _| {
+            let swept = self.cas_cell::<FamilyBar, u64>(
+                "family",
+                cell.b.id.as_str(),
+                secs_of(now),
+                |bar, _| {
                     Ok(match bar.times {
                         Some(t) if now >= t.until => {
                             bar.times = None;
@@ -165,7 +169,8 @@ impl Shared {
                         Some(_) => Swap::Keep(0),
                         None => Swap::Retire(0, false),
                     })
-                });
+                },
+            );
             match swept.await {
                 Ok(n) => removed += n,
                 Err(e) => {
@@ -181,14 +186,18 @@ impl Shared {
             if cell.id.is_empty() || cell.b.is_some() {
                 continue;
             }
-            let retired =
-                self.cas_cell::<Option<String>, ()>("uc", &cell.id, now_secs(), |held, _| {
+            let retired = self.cas_cell::<Option<String>, ()>(
+                "uc",
+                cell.id.as_str(),
+                now_secs(),
+                |held, _| {
                     Ok(if held.is_none() {
                         Swap::Retire((), false)
                     } else {
                         Swap::Keep(())
                     })
-                });
+                },
+            );
             if let Err(e) = retired.await {
                 tracing::warn!(error = %e, "oauth_as: a released user code was not retired this tick");
             }
@@ -227,7 +236,7 @@ impl Shared {
                         if current.at != row.at || current.client != row.client {
                             return Ok(());
                         }
-                        let bucket_id = digest(&row.client);
+                        let bucket_id = digest_key(&row.client);
                         let bucket = self.authority("bucket", &bucket_id).await?;
 
                         let current_bucket: Option<Cell<Bucket>> = bucket
@@ -243,11 +252,15 @@ impl Shared {
                         if held {
                             return Ok(());
                         }
-                        let mut request =
-                            Self::candidate(&atomic_schema(&name), &row.key, raw, tombstone()?);
+                        let mut request = Self::candidate(
+                            atomic_schema(&name),
+                            row.key.as_str(),
+                            raw,
+                            tombstone()?,
+                        );
                         request.predicates.push(Predicate {
                             schema: atomic_schema("bucket"),
-                            key: bucket_id.into_bytes(),
+                            key: bucket_id,
                             expected: super::shared::guard(bucket),
                         });
                         self.submit(request).await.map(drop)
@@ -325,7 +338,7 @@ impl Shared {
                 if cell.b.clients.get(client) != Some(indexed) {
                     continue;
                 }
-                let bucket_id = digest(client);
+                let bucket_id = digest_key(client);
                 let snapshot = match self.authority("bucket", &bucket_id).await {
                     Ok(raw) => raw,
                     Err(e) => {
@@ -354,7 +367,7 @@ impl Shared {
                 changed = true;
                 guards.push(Predicate {
                     schema: atomic_schema("bucket"),
-                    key: bucket_id.into_bytes(),
+                    key: bucket_id,
                     expected: super::shared::guard(snapshot),
                 });
             }
@@ -374,7 +387,7 @@ impl Shared {
                 cell.id.push_str(id);
                 encode(SUBJECT_INDEX, &cell)?
             };
-            let mut request = Self::candidate(&atomic_schema(SUBJECT_INDEX), id, raw, value);
+            let mut request = Self::candidate(atomic_schema(SUBJECT_INDEX), id, raw, value);
             request.predicates.extend(guards);
             match self.submit(request).await? {
                 Decision::Applied => return Ok(()),
@@ -401,7 +414,7 @@ impl Shared {
             if until > now_s || id.is_empty() {
                 continue;
             }
-            match self.delete(kind_name, id).await {
+            match self.delete(kind_name, id.as_str()).await {
                 Ok(()) => removed += 1,
                 Err(e) => tracing::warn!(error = %e, "{lost}"),
             }

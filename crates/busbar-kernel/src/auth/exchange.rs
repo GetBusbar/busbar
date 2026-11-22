@@ -27,6 +27,9 @@ pub(crate) async fn exchange(
         Ok(answered) => return answered,
         Err(req) => *req,
     };
+    // Whether the head carries a credential the data chain reads: it changes only the challenge of
+    // the one unverified answer (RFC 6750 §3.1 `invalid_token`), never its status or bytes.
+    let presented = presented(app.native_data.as_deref(), req.headers());
 
     // Always judged: a bound token must never be swapped for an unbound key, AS or not. A
     // sender-constrained presentation no proof can help (no authorization server), or a bound
@@ -55,7 +58,7 @@ pub(crate) async fn exchange(
             } else {
                 reason
             };
-            return refusal(&ExchangeError::SenderConstraint(reason));
+            return refusal(&ExchangeError::SenderConstraint(reason), presented);
         }
     }
 
@@ -67,7 +70,7 @@ pub(crate) async fn exchange(
             .get::<Arc<crate::inbound::request_snapshot::ChargedRequestSnapshot>>()
             .cloned(),
     ) else {
-        return refusal(&ExchangeError::Unauthorized);
+        return refusal(&ExchangeError::Unauthorized, presented);
     };
     // The operation's one monotonic reading, and one wall reading for its key policy.
     let mono_ns = crate::store::monotonic_ns();
@@ -88,24 +91,19 @@ pub(crate) async fn exchange(
     .await
     {
         Ok(prepared) => prepared,
-        Err(refused) => return judged_refusal(refused),
+        Err(refused) => return judged_refusal(refused, presented),
     };
     // A core-signed key is never exchanged; the open relay's principal is nobody's identity.
     if prepared.core_key().is_some() {
-        return refusal(&ExchangeError::StaticKeyPresented);
+        return refusal(&ExchangeError::StaticKeyPresented, presented);
     }
     if prepared.is_anonymous() || prepared.fresh(crate::store::now()).is_err() {
-        return refusal(&ExchangeError::Unauthorized);
+        return refusal(&ExchangeError::Unauthorized, presented);
     }
     let identity = prepared.identity();
     let verdict = super::ChainVerdict::Identified {
         module: prepared.provider_text(),
-        principal: super::Principal {
-            id: identity.subject().to_owned(),
-            name: None,
-            roles: identity.groups().map(str::to_owned).collect(),
-            ttl_secs: identity.cache_s().map(u64::from),
-        },
+        principal: super::principal_of_identity(identity),
         resolved: None,
         signed_authority: None,
     };
@@ -147,7 +145,7 @@ pub(crate) async fn exchange(
     .await
     {
         Ok(admitted) => admitted,
-        Err(error) => return refusal(&error),
+        Err(error) => return refusal(&error, presented),
     };
 
     let provisioner = Arc::new(HandleProvisioner::new(handle.clone(), principal.id.clone()));
@@ -162,7 +160,7 @@ pub(crate) async fn exchange(
             )
                 .into_response()
         }
-        Err(e) => refusal(&e),
+        Err(e) => refusal(&e, presented),
     }
 }
 
@@ -196,12 +194,12 @@ async fn admit_exchange_mint<'a>(
 /// The answer to an exchange the data chain did not verify: a verifier (or the gateway) that
 /// could not answer is not a denial (503 with `Retry-After`, never 401); anything else is the one
 /// 401.
-fn judged_refusal(refused: DataRefused) -> Response {
+fn judged_refusal(refused: DataRefused, presented: bool) -> Response {
     match refused {
         DataRefused::Unavailable | DataRefused::Capacity => {
             crate::limits::admission::inbound_overloaded_response()
         }
-        _ => refusal(&ExchangeError::Unauthorized),
+        _ => unverified(presented),
     }
 }
 
@@ -249,6 +247,52 @@ struct SenderConstrained {
     error_description: &'static str,
 }
 
+/// Whether the head carries a field the data chain reads a credential from (its `keys` member's
+/// carriers and its instances' D_CRED_HEADERs). No chain reads anything: nothing was presented.
+fn presented(
+    chain: Option<&crate::auth::native_chain::NativeChain>,
+    headers: &axum::http::HeaderMap,
+) -> bool {
+    chain.is_some_and(|chain| {
+        chain
+            .key_carriers()
+            .chain(chain.carriers())
+            .any(|carrier| headers.contains_key(carrier))
+    })
+}
+
+/// The one answer every unverified caller receives, here as on every route and on none
+/// (`core_answer::unverified`): the same status, head fields and bytes. `presented` adds only
+/// RFC 6750's `error="invalid_token"` to its challenge (RFC 9110 section 15.5.2: a 401 carries
+/// `WWW-Authenticate`).
+fn unverified(presented: bool) -> Response {
+    let answer = crate::auth::core_answer::unverified(presented, None);
+    let Ok(status) = StatusCode::from_u16(answer.status) else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let mut response = (status, Body::from(answer.body)).into_response();
+    for (name, value) in answer.fields {
+        if let (Ok(name), Ok(value)) = (
+            axum::http::HeaderName::from_bytes(&name),
+            axum::http::HeaderValue::from_bytes(&value),
+        ) {
+            response.headers_mut().insert(name, value);
+        }
+    }
+    response
+}
+
+/// The challenge of the one unverified answer (`presented`: with `error="invalid_token"`).
+fn challenge(presented: bool) -> axum::http::HeaderValue {
+    unverified(presented)
+        .headers()
+        .get(axum::http::header::WWW_AUTHENTICATE)
+        .cloned()
+        .unwrap_or_else(|| {
+            axum::http::HeaderValue::from_static(crate::auth::core_answer::GENERIC_CHALLENGE)
+        })
+}
+
 /// CA-5: the verified principal is held (R_DENIED). Audited `principal_held` at the call.
 fn held_refusal() -> Response {
     (
@@ -260,10 +304,12 @@ fn held_refusal() -> Response {
         .into_response()
 }
 
-fn refusal(e: &ExchangeError) -> Response {
+fn refusal(e: &ExchangeError, presented: bool) -> Response {
     let (status, msg): (StatusCode, std::borrow::Cow<'static, str>) = match e {
+        // RFC 9110 section 15.5.2: a 401 carries `WWW-Authenticate`. A bound token presented as a
+        // bearer is a credential presented and rejected (RFC 6750 section 3.1 `invalid_token`).
         ExchangeError::SenderConstraint(reason) => {
-            return (
+            let mut response = (
                 StatusCode::UNAUTHORIZED,
                 axum::Json(SenderConstrained {
                     error: "sender_constrained",
@@ -271,12 +317,16 @@ fn refusal(e: &ExchangeError) -> Response {
                 }),
             )
                 .into_response();
+            response
+                .headers_mut()
+                .insert(axum::http::header::WWW_AUTHENTICATE, challenge(true));
+            return response;
         }
         ExchangeError::StaticKeyPresented => (
             StatusCode::BAD_REQUEST,
             "present an IdP identity, not a busbar key".into(),
         ),
-        ExchangeError::Unauthorized => (StatusCode::UNAUTHORIZED, "not authenticated".into()),
+        ExchangeError::Unauthorized => return unverified(presented),
         ExchangeError::SelfMintDisabled => (
             StatusCode::FORBIDDEN,
             "self-serve minting is disabled by policy".into(),

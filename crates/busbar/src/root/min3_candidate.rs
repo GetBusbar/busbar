@@ -33,7 +33,11 @@ pub(crate) fn install_initial(
     native: Arc<super::min3_boot::Booted>,
     services: Arc<super::serve::Services>,
 ) -> Result<(), String> {
-    install(app, native, services, None)
+    let boot = Arc::clone(&native);
+    install(app, native, services, None)?;
+    // The boot generation is the one that serves: its opens' metric sinks are the live ones.
+    boot.publish_metrics();
+    Ok(())
 }
 
 /// Runtime preparation retains inert work until the existing publication callback.
@@ -183,6 +187,18 @@ impl Workers {
 
     fn activate(&self, app: &busbar_kernel::state::App) {
         let next = generation(app).expect("native publication passed complete-owner checks");
+        // An App derived from the serving one by an in-place edit (no new configuration generation)
+        // shares its generation: that generation keeps serving, nothing is handed over.
+        if self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .active
+            .as_ref()
+            .is_some_and(|running| Arc::ptr_eq(&running.generation, &next))
+        {
+            return;
+        }
         let workers = next
             .prepared
             .lock()
@@ -203,6 +219,9 @@ impl Workers {
         if let Some(prior) = state.active.take() {
             *retiring = Some(Self::retire(prior));
         }
+        // This generation now serves: its opens' metric sinks replace the live ones, keeping the
+        // series of every unchanged declaration. A refused candidate never reaches here.
+        next.native.publish_metrics();
         state.active = Some(RunningGeneration {
             generation: next,
             workers: workers.start(),
@@ -267,7 +286,9 @@ pub(crate) struct Factory {
     listeners: Arc<super::min3_listener_plan::NativeListenerPlan>,
     node: Arc<super::plane_node::Node>,
     observers: Arc<super::export_observer::ExportObservers>,
-    boot_has_exports: bool,
+    /// The kernel the admin trust verbs decide in ([`super::serve::admin_trust`]): every candidate's
+    /// kernel judges in its trust book, so there is one book across generations (A2T-RELOAD).
+    trust: Arc<busbar_kernel::host_services::KernelServices>,
 }
 
 impl Factory {
@@ -279,6 +300,7 @@ impl Factory {
         listeners: Arc<super::min3_listener_plan::NativeListenerPlan>,
         node: Arc<super::plane_node::Node>,
         observers: Arc<super::export_observer::ExportObservers>,
+        trust: Arc<busbar_kernel::host_services::KernelServices>,
     ) -> Arc<Self> {
         Arc::new(Self {
             process,
@@ -288,7 +310,7 @@ impl Factory {
             listeners,
             node,
             observers,
-            boot_has_exports: native.has_exports(),
+            trust,
         })
     }
 
@@ -300,14 +322,9 @@ impl Factory {
         Result<Option<busbar_kernel::appbuild::CandidatePreparation>, String>,
     > {
         Box::pin(async move {
-            // The required desired-versus-boot export evidence and aggregate CHECK
-            // producer are not supplied by this native request-side construction.
-            // Never reopen an immutable export or silently relabel its boot backend.
-            if self.boot_has_exports || !cfg.export_defs.is_empty() {
-                return Err(
-                    "native export reload requires its retained boot-evidence producer".into(),
-                );
-            }
+            // Export instances are the boot's and are never reopened here (`prepare_next`
+            // reserves none): the kernel keeps the boot sinks, projects the candidate's
+            // export routes onto them and marks every membership change pending restart.
             // The candidate serves on the listeners the boot bound (a changed `listen` waits for a
             // restart): those are the own ports its Needs must not reach.
             let mut destinations = cfg.destinations();
@@ -351,7 +368,10 @@ impl Candidate {
             let epoch = app
                 .prepared_generation()
                 .ok_or("native candidate has no durable publication reservation")?;
-            let services = super::serve::compose(dest, app, Arc::clone(&owner.core));
+            // The one trust book: the admin trust verbs decide in it, and this generation's seats read it
+            // from the moment they are composed (A2T-RELOAD), never a fresh book of their own.
+            let services =
+                super::serve::compose_next(dest, app, Arc::clone(&owner.core), &owner.trust);
             let observations = owner.observers.reserve(ready.export_names())?;
             let (_, mut workers, _exports, native, selected) = super::min3_boot::finish_with_store(
                 ready,
@@ -370,6 +390,14 @@ impl Candidate {
                 return Err("native completion changed its early secret resolver".into());
             }
             app.prepare_selected_policy(selected)?;
+            // TRUST-RELOAD-STAGE: this generation's trust admissions enter the shared book only when the App
+            // is published; a candidate refused at any later step leaves the book as it was.
+            app.stage_trust(
+                native
+                    .staged_trust
+                    .clone()
+                    .ok_or("native candidate has no staged trust admissions")?,
+            )?;
             let served = native_served(Arc::clone(&native), app, &owner.node);
             let owners = super::min3_physical::SlotOwners {
                 auth: Arc::clone(&native.auth),

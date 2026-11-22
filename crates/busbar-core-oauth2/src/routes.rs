@@ -13,9 +13,25 @@ pub(super) fn as_issuer(app: &busbar_kernel::state::App) -> Option<&super::issue
 
 pub(crate) async fn forward(
     busbar_kernel::state::CurrentApp(app): busbar_kernel::state::CurrentApp,
-    request: axum::extract::Request,
+    mut request: axum::extract::Request,
 ) -> Response {
-    forward_on(as_issuer(&app), request).await
+    // Before its generation is settled, only its metadata and key set are answered.
+    let issuer = app
+        .issuer()
+        .and_then(|handle| super::issuer::answering(handle, request.uri().path()));
+    // A registration is charged to its client address, resolved as the login limiter resolves it
+    // (`client_address.trusted_proxies`, `client_address.header`).
+    if let Some(issuer) = issuer {
+        if request.method() == axum::http::Method::POST
+            && request.uri().path() == issuer.identity().register_path()
+        {
+            let source = app
+                .login_guard()
+                .source_of(super::issuer::peer_of(&request), request.headers());
+            request.extensions_mut().insert(source);
+        }
+    }
+    forward_on(issuer, request).await
 }
 
 /// [`forward`] for one generation's serving issuer (`None`: dormant). The pushed authorization
@@ -122,8 +138,7 @@ pub(crate) async fn authorize_on(
         None => error_page(issuer.authorize(request, browser).await),
     };
     if minted {
-        let cookie = super::consent::start_cookie(issuer.identity(), &start);
-        let Ok(cookie) = axum::http::HeaderValue::try_from(cookie) else {
+        let Ok(cookie) = super::consent::start_cookie(issuer.identity(), &start) else {
             return not_representable();
         };
         response
@@ -268,8 +283,14 @@ pub(super) fn query_value<'t>(target: &'t str, name: &str) -> Option<Cow<'t, str
 
 pub(super) struct Pending<'t> {
     pub(super) client_id: Cow<'t, str>,
+    /// The name the client registered under, as it asserted it (`client_name`): nothing checked
+    /// it but that it is not the deployment's, so the page labels it self-asserted.
+    pub(super) client_name: Option<String>,
 
     pub(super) scope: crate::issuer::Granted<'t>,
+    /// The host the credential is sent to: the request's `redirect_uri`, the pushed request's, or,
+    /// when the request names none, the one URI the client registered (RFC 6749 s3.1.2.3), which
+    /// is where the library sends it.
     pub(super) redirect_host: String,
 
     pub(super) revisit: bool,
@@ -279,8 +300,10 @@ pub(super) async fn pending_request<'t>(
     issuer: &super::issuer::Issuer,
     target: &'t str,
 ) -> Result<Pending<'t>, oauth_as::store::StorageError> {
-    let (client_id, scope, redirect_host) = client_and_scope_of(target)
-        .unwrap_or_else(|| (Cow::Borrowed("(unnamed)"), None, String::new()));
+    let (client_id, scope, redirect_uri) =
+        client_and_scope_of(target).unwrap_or_else(|| (Cow::Borrowed("(unnamed)"), None, None));
+    let registered = issuer.registered(&client_id).await?;
+    let registered = registered.as_deref();
     let mut pushed = None;
     if let Some(handle) = query_value(target, "request_uri") {
         if let Some(p) = issuer
@@ -293,15 +316,46 @@ pub(super) async fn pending_request<'t>(
         }
     }
     let (requested, redirect_host, revisit) = match pushed {
-        Some((p, revisit)) => (p.scope.map(Cow::Owned), host_of(&p.redirect_uri), revisit),
-        None => (scope, redirect_host, false),
+        Some((p, revisit)) => (
+            p.scope.map(Cow::Owned),
+            destination_of(&p.redirect_uri),
+            revisit,
+        ),
+        None => {
+            // RFC 6749 s3.1.2.3: a request that names no redirect URI is sent to the client's one
+            // registered URI (and refused when it registered several), as the library sends it.
+            let effective = match (&redirect_uri, registered) {
+                (Some(named), _) => Some(&**named),
+                (None, Some(client)) => match client.redirect_uris.as_slice() {
+                    [only] => Some(only.as_str()),
+                    _ => None,
+                },
+                (None, None) => None,
+            };
+            (
+                scope,
+                effective.map(destination_of).unwrap_or_default(),
+                false,
+            )
+        }
     };
     Ok(Pending {
-        scope: issuer.granted_scope(&client_id, requested).await?,
+        scope: crate::issuer::granted_for(registered, requested)?,
+        client_name: registered.and_then(|client| client.name.clone()),
         client_id,
         redirect_host,
         revisit,
     })
+}
+
+/// Where a redirect URI sends the credential, as the consent page names it: its host (and port),
+/// or the URI itself when it names no network host (a native app's private-use scheme).
+fn destination_of(redirect_uri: &str) -> String {
+    let host = host_of(redirect_uri);
+    if host.is_empty() {
+        return String::from(redirect_uri);
+    }
+    host
 }
 
 pub(super) fn is_local_path(value: &str) -> bool {
@@ -313,9 +367,8 @@ pub(super) fn is_local_path(value: &str) -> bool {
             .any(|c| c == '\\' || c.is_control() || c.is_whitespace())
 }
 
-pub(super) fn client_and_scope_of(
-    target: &str,
-) -> Option<(Cow<'_, str>, Option<Cow<'_, str>>, String)> {
+/// The request's `client_id`, `scope` and `redirect_uri`, each its first occurrence.
+pub(super) fn client_and_scope_of(target: &str) -> Option<ClientScopeRedirect<'_>> {
     let query = target.split_once('?')?.1;
     let mut client_id = None;
     let mut scope = None;
@@ -331,12 +384,11 @@ pub(super) fn client_and_scope_of(
             *slot = Some(value);
         }
     }
-    Some((
-        client_id?,
-        scope,
-        host_of(redirect_uri.as_deref().unwrap_or_default()),
-    ))
+    Some((client_id?, scope, redirect_uri))
 }
+
+pub(super) type ClientScopeRedirect<'t> =
+    (Cow<'t, str>, Option<Cow<'t, str>>, Option<Cow<'t, str>>);
 
 fn host_of(redirect_uri: &str) -> String {
     let Ok(parts) = busbar_contract::net::parse_url(redirect_uri) else {
@@ -386,8 +438,48 @@ fn form_decoded(s: &str) -> Cow<'_, str> {
     }
     Cow::Owned(match String::from_utf8(out) {
         Ok(text) => text,
-        Err(invalid) => super::cold::lossy_form_component(invalid.as_bytes()),
+        Err(invalid) => replaced_in_place(invalid.into_bytes()),
     })
+}
+
+/// `bytes` with each invalid UTF-8 sequence replaced by U+FFFD exactly as
+/// `String::from_utf8_lossy` replaces them, in the decoded buffer itself: it grows once by what
+/// the replacements add, the bytes move to its end, and are written back from the front. The
+/// write never overtakes the read: what the replacements still to come add is always between
+/// them, and each adds at least nothing (an invalid sequence is 1 to 3 bytes, U+FFFD is 3).
+fn replaced_in_place(mut bytes: Vec<u8>) -> String {
+    const REPLACEMENT: &[u8] = "\u{fffd}".as_bytes();
+    let extra: usize = bytes
+        .utf8_chunks()
+        .map(|chunk| match chunk.invalid().len() {
+            0 => 0,
+            n => REPLACEMENT.len().saturating_sub(n),
+        })
+        .sum();
+    let len = bytes.len();
+    bytes.resize(len + extra, 0);
+    bytes.copy_within(..len, extra);
+    let (mut read, mut write) = (extra, 0);
+    while read < bytes.len() {
+        let (valid, invalid) = match std::str::from_utf8(&bytes[read..]) {
+            Ok(rest) => (rest.len(), 0),
+            Err(e) => (
+                e.valid_up_to(),
+                e.error_len()
+                    .unwrap_or(bytes.len() - read - e.valid_up_to()),
+            ),
+        };
+        bytes.copy_within(read..read + valid, write);
+        read += valid;
+        write += valid;
+        if invalid > 0 {
+            bytes[write..write + REPLACEMENT.len()].copy_from_slice(REPLACEMENT);
+            read += invalid;
+            write += REPLACEMENT.len();
+        }
+    }
+    bytes.truncate(write);
+    String::from_utf8(bytes).unwrap_or_default()
 }
 
 pub(super) fn no_entropy() -> Response {

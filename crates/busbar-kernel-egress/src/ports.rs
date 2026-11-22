@@ -159,8 +159,16 @@ pub trait Breaker: Send + Sync {
         (classified, tripped)
     }
 
+    /// Side-effect-free: when the breaker began suppressing `destination` in ANY cell, in
+    /// Unix seconds the suppression began, 0 when unknown (restored from a snapshot); `None`
+    /// while no cell suppresses. Readiness states it as when the last usable lane went down.
+    fn suppressed_since(&self, destination: DestinationId, now: u64) -> Option<u64>;
+
     /// Side-effect-free: whether the breaker suppresses `destination` in ANY cell — the health
-    fn suppressing(&self, destination: DestinationId, now: u64) -> bool;
+    /// prober's trigger, read from [`Self::suppressed_since`].
+    fn suppressing(&self, destination: DestinationId, now: u64) -> bool {
+        self.suppressed_since(destination, now).is_some()
+    }
 
     /// A health probe's answer, already classified, recorded on EVERY cell of `destination`: a
     fn probed(&self, destination: DestinationId, outcome: Outcome, now: u64, token: &Pass<Route>);
@@ -302,6 +310,12 @@ pub trait Telemetry: Send + Sync {
 
     /// A cell tripped, freshly.
     fn breaker_trip(&self, pool: &str, destination: DestinationId);
+
+    /// A definitive (auth/billing) answer tripped the destination hard-down, freshly: counted as a
+    /// trip unless the port also names it.
+    fn breaker_hard_down(&self, pool: &str, destination: DestinationId) {
+        self.breaker_trip(pool, destination);
+    }
 
     /// A request parked in the wait terminal, or left it: the change, and the pool's depth after it
     /// (counted by the pool itself, [`crate::pool::QueueDepth`]).

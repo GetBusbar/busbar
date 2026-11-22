@@ -154,6 +154,47 @@ pub(crate) mod proxy {
     pub fn from_env() -> Result<Option<Arc<ProxyChoice>>, String> {
         resolve_config(&ProxyEnvValues::from_process_env()?)
     }
+
+    // C-SCRUB-ONE (ABI-MIN3-INTERFACE §14 round 6), the arm over all three: config_validate's redaction (it
+    // renders through busbar-kernel-egress `redact_userinfo`), kernel-egress's URL masking and this proxy
+    // redactor give `abi::host::scrub::mask_url`'s output on the case's corpus. This redactor stays its own
+    // beyond the corpus: it also masks a bare `user:pass@host` proxy value and an authority a backslash ends
+    // early (`a_proxy_refusal_names_no_host_the_value_does_not_dial`), which `mask_url` leaves as written.
+    #[cfg(test)]
+    mod scrub_one {
+        use busbar_plugin_abi::host_side::scrub::mask_url;
+
+        const CORPUS: &[&str] = &[
+            "https://user:pa55@db.test:5432/app",
+            "postgres://admin:s3cret@10.0.0.5/db?sslmode=require",
+            "redis://:onlypass@cache.test:6379",
+            "http://host.test/no/userinfo",
+            "not a url at all",
+        ];
+
+        #[test]
+        fn config_validate_egress_and_connector_masking_agree_on_the_corpus() {
+            for url in CORPUS {
+                let one = mask_url(url);
+                assert_eq!(super::redact_userinfo(url), one, "connector: {url}");
+                assert_eq!(
+                    busbar_kernel_egress::trust::net::redact_userinfo(url),
+                    one,
+                    "kernel-egress (config_validate's renderer): {url}"
+                );
+            }
+            for secret in ["pa55", "s3cret", "onlypass"] {
+                assert!(CORPUS
+                    .iter()
+                    .all(|url| !super::redact_userinfo(url).contains(secret)));
+            }
+            assert_eq!(
+                super::redact_userinfo("user:pw@proxy.test:3128"),
+                "***@proxy.test:3128",
+                "a bare proxy value is masked too"
+            );
+        }
+    }
 }
 
 /// THE `plugins.fetch` DOWNLOAD, run once at boot stage 3c.
