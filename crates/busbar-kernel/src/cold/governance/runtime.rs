@@ -149,5 +149,5 @@ pub(crate) fn self_serve_held_resource(
 pub(crate) fn native_runtime_store_error(
     error: &dyn std::fmt::Display,
 ) -> busbar_contract::records::RecordStoreError {
-    busbar_contract::records::RecordStoreError::from(error.to_string())
+    busbar_contract::records::RecordStoreError(std::borrow::Cow::Owned(format!("{error}")))
 }
