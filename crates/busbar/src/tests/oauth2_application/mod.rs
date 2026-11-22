@@ -127,10 +127,17 @@ fn serve_split(
     if tls {
         tokio::spawn(serve_tls(data, data_router));
     } else {
+        // The production listener stamps each request with its socket peer, which is what a
+        // registration is charged to; a bare `axum::serve` stamps none, so every caller would
+        // share the one budget of callers busbar cannot tell apart.
+        let data_router = data_router.layer(axum::middleware::from_fn(stamp_peer));
         tokio::spawn(async move {
-            axum::serve(data, data_router)
-                .await
-                .expect("serve the data listener");
+            axum::serve(
+                data,
+                data_router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+            )
+            .await
+            .expect("serve the data listener");
         });
     }
 }
@@ -280,8 +287,26 @@ async fn try_build_application(
         &store_library,
         crate::root::test_plugins::FIXTURE_PUBLISHER,
     );
-    let instance = busbar_kernel::door::op_id().counter();
-    let directory = plugins::scratch(&format!("oauth-application-{instance}"));
+    // The process-wide price authority binds the first Store built, and the protected boot inputs
+    // name its directory: every plain build in this process shares that namespace and carries the
+    // first application. Hosted-login and resource-auth builds provision their own new namespace.
+    let shared = !hosted_credentials && !resource_auth;
+    static NAMESPACE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    static FIRST: std::sync::Mutex<Option<Arc<App>>> = std::sync::Mutex::new(None);
+    let directory = if shared {
+        NAMESPACE
+            .get_or_init(|| plugins::scratch("oauth-application-shared"))
+            .clone()
+    } else {
+        let instance = busbar_kernel::door::op_id().counter();
+        plugins::scratch(&format!("oauth-application-{instance}"))
+    };
+    let first = if shared && prior.is_none() {
+        FIRST.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    } else {
+        None
+    };
+    let prior = prior.or(first.as_deref());
     let archive = plugins::signed(&crate::dist_root_install::release_key(), manifest, &library);
     std::fs::write(directory.join("store.tar.gz"), archive)
         .expect("stage the actual store archive");
@@ -612,5 +637,23 @@ async fn try_build_application(
         busbar_kernel::issuer::seam::settle(app.issuer(), vec![deployment.public_url.to_owned()])
             .await?;
     }
-    Ok(Arc::new(app))
+    let app = Arc::new(app);
+    if shared {
+        FIRST
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get_or_insert_with(|| Arc::clone(&app));
+    }
+    Ok(app)
+}
+
+async fn stamp_peer(
+    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
+    mut request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    request
+        .extensions_mut()
+        .insert(busbar_kernel::auth::login_limits::ClientAddr(peer));
+    next.run(request).await
 }
