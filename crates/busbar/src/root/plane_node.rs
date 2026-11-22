@@ -1043,11 +1043,21 @@ impl busbar_kernel::plane_driver::EndPost for NodeEndPost {
         }
     }
 
-    fn checkpoint_facts(&self, key: UnitKey) -> Option<Vec<u8>> {
+    fn checkpoint_facts(&self, key: UnitKey, out: &mut Vec<u8>) -> bool {
         let all = self.lock(key);
-        let open = all.get(&key)?;
-        let node = self.node()?;
-        let book = node.book.get()?.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(open) = all.get(&key) else {
+            return false;
+        };
+        let Some(node) = self.node() else {
+            return false;
+        };
+        let Some(book) = node.book.get() else {
+            return false;
+        };
+        let Some(op_class) = open.checkpoint_class else {
+            return false;
+        };
+        let book = book.lock().unwrap_or_else(|p| p.into_inner());
         let captured = RunningAuditFacts {
             selected_identity: Some(SelectedIdentityFacts {
                 node: book.record.node(),
@@ -1063,7 +1073,7 @@ impl busbar_kernel::plane_driver::EndPost for NodeEndPost {
             }),
             incarnation: book.incarnation,
             principal: open.principal.as_str(),
-            op_class: open.checkpoint_class?.as_str(),
+            op_class: op_class.as_str(),
             origin: open.checkpoint_origin.as_str(),
             parent: match open.checkpoint_origin {
                 OriginKind::Nested { parent } | OriginKind::Delivery { parent } => {
@@ -1078,7 +1088,12 @@ impl busbar_kernel::plane_driver::EndPost for NodeEndPost {
             policy_epoch: policy_in_force(open.history.as_ref(), open.arrived.ms()),
             hooks: HookFacts(&open.sealing.ran.hooks),
         };
-        busbar_kernel::json::to_vec(&captured).ok()
+        // A failed write leaves no partial facts behind: the caller is told there are none.
+        if busbar_contract::json::to_writer(&mut *out, &captured).is_err() {
+            out.clear();
+            return false;
+        }
+        true
     }
 
     fn post(&self, ctx: &UnitCtx, ended: Ended) {
@@ -1442,10 +1457,10 @@ fn the_captured_selected_identity_is_the_bytes_its_record_reads_back() {
                     .collect(),
                 minted_via: None,
             };
-            let written = busbar_kernel::json::to_vec(&borrowed).expect("it serializes");
+            let written = busbar_contract::json::to_vec(&borrowed).expect("it serializes");
             assert_eq!(
                 Some(&written),
-                busbar_kernel::json::to_vec(&owned).ok().as_ref()
+                busbar_contract::json::to_vec(&owned).ok().as_ref()
             );
         }
     }
