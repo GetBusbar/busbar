@@ -626,7 +626,7 @@ pub(crate) async fn prepare(serving: AdminServing) -> (busbar_kernel::state::App
         edits,
         route_edits,
         wrap_rules,
-        store_decorator: _store_decorator,
+        store_decorator,
     } = serving;
     // The document states the very plugin policy its Store is admitted under, so the grammar
     // admission gives at open is the one the document was read under (BUSBAR-3170).
@@ -699,13 +699,17 @@ pub(crate) async fn prepare(serving: AdminServing) -> (busbar_kernel::state::App
     // The boot's own I/O executor (`process_io.handle()` in `main.rs`), not the test's runtime:
     // a configured secret reference resolves synchronously onto it, so on a current-thread test
     // runtime it would wait on the one thread that is waiting (`auth.signing_key` never resolves).
-    let (bootstrap, startup) = crate::root::min3_boot::prepare_bootstrap(
+    let (bootstrap, startup) = crate::root::min3_boot::prepare_bootstrap_over(
         crate::root::connector::io_reactor(),
         process,
         images.clone(),
         &cfg,
         guard.clone(),
         false,
+        move |backend| match &store_decorator {
+            Some(decorate) => decorate(backend),
+            None => backend,
+        },
     )
     .await
     .expect("admit the staged application Store")
