@@ -142,6 +142,11 @@ crate::kind! {
             STAGE_CANDIDATE: u64 = 1;
             STAGE_ROUTING: u64 = 2;
             STAGE_RESPONSE: u64 = 3;
+        /// OUTPUT-GATE: S_STAGE on a POINT_ROUTE decide call that screens what the upstream answered (an
+        /// output gate, `phase: [output]`), the one decide call that states S_STAGE. CONTENT and
+        /// S_CONTENT_TYPE then carry the plane's output document (D_OUTPUT_CONTENT_TYPE, granted only under
+        /// `prompt: ro`); core honours VERB_REJECT and VERB_ABSTAIN only.
+            STAGE_OUTPUT: u64 = 4;
         /// CandidateRec.flags presence bits (today's CANDIDATE_HAS_* in busbar-contract abi/hook/mod.rs:446-450,
         /// plus the three optional fields the projection already omits when unknown).
             C_HAS_LATENCY: u32 = 1;
