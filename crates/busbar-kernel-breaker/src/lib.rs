@@ -533,7 +533,10 @@ impl Breaker for BreakerUnit {
             Outcome::RecordNothing => false,
             Outcome::HardDown => self.hard_down_all(destination, now),
             Outcome::Success => {
-                let _ = self.on_cell(pool, destination, |cell| cell.record_success(now));
+                let _ = self.on_cell(pool, destination, |cell| {
+                    cell.count_ok();
+                    cell.record_success(now)
+                });
                 false
             }
 
