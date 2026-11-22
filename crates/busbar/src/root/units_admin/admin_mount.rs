@@ -137,10 +137,17 @@ impl AdminNode {
     ) -> RetainedAnswer {
         let unit = request.unit;
         let native = physical.is_some() || request.binding.is_some();
+        // ONE ADMIN UNIT, ONE REQUEST ID, minted here at the outermost admin boundary: every row
+        // the request causes (the root seal's, a trust row, the admin router's handler row) and
+        // its `X-Request-Id` carry it; the admin router this unit dispatches to keeps it.
+        let request_id = busbar_kernel::admin::gate::request_id_of(unit);
         let ((answer, record, claim_failure), publication) =
-            busbar_kernel::audit::auditlog::confirmed_request(Box::pin(
-                self.answer_confirmed(request, admission, physical),
-            ))
+            busbar_kernel::admin::gate::with_request_id(
+                request_id,
+                busbar_kernel::audit::auditlog::confirmed_request(Box::pin(
+                    self.answer_confirmed(request, admission, physical),
+                )),
+            )
             .await;
         if publication.is_err() {
             if native {
@@ -258,6 +265,18 @@ impl AdminNode {
         let mut walk = AdminWalk::new(request);
         walk.admission = admission;
         walk.physical_pending = physical;
+        // A write's `Idempotency-Key` rides on every row this request causes, the root seal's
+        // included (ADMIN-API-1.6 section 7.2), as the admin router's preconditions note it.
+        if !super::is_read_method(walk.request.method()) {
+            if let Some(key) = walk
+                .request
+                .headers()
+                .find(|(name, _)| name.eq_ignore_ascii_case("idempotency-key"))
+                .and_then(|(_, value)| std::str::from_utf8(value).ok())
+            {
+                busbar_kernel::audit::auditlog::note_idempotency_key(key);
+            }
+        }
         // The retired 1.5 header never reaches the admin chain, whatever chain is configured: a
         // request carrying it and no Authorization credential is refused here, before any verdict.
         let ended =
@@ -267,10 +286,21 @@ impl AdminNode {
                 decide(&self.units, &mut walk).await
             };
         let facts = audit(&walk, &ended);
-        let answer = walk
+        let mut answer = walk
             .answer
             .take()
             .unwrap_or_else(|| refused_answer(ended, &walk.request));
+        // The answer names the request its rows carry, whoever answered it (section 7).
+        if let Some(request_id) = busbar_kernel::admin::gate::request_id_in_scope() {
+            let header = busbar_kernel::admin::gate::HEADER_REQUEST_ID;
+            if !answer
+                .headers
+                .iter()
+                .any(|(name, _)| name.eq_ignore_ascii_case(header))
+            {
+                answer.headers.push((header.to_string(), request_id));
+            }
+        }
 
         let record = self
             .seal(key, arrived_at, mono, walk.principal.as_ref(), facts, ended)
@@ -757,6 +787,8 @@ pub(crate) type Errand = (
     AdminRequest,
     Option<busbar_kernel::inbound::RequestAdmission>,
     Option<Arc<busbar_kernel::auth::native_admin::ExecutionAdmission>>,
+    // The admin unit's request id, kept by the router it is dispatched to.
+    Option<String>,
     tokio::sync::oneshot::Sender<AdminAnswer>,
 );
 
@@ -775,14 +807,23 @@ impl RouterDispatch {
     ) -> Self {
         let (errands, mut inbox) = tokio::sync::mpsc::unbounded_channel::<Errand>();
         runtime.spawn(async move {
-            while let Some((request, admission, execution, reply)) = inbox.recv().await {
+            while let Some((request, admission, execution, request_id, reply)) = inbox.recv().await
+            {
                 let inner = inner.clone();
                 let replays = replays.clone();
 
                 tokio::spawn(async move {
                     let unit = request.unit;
+                    let called = call(inner, &request, &replays, admission, execution);
                     let answer = busbar_core_admin::restart::UnitDrain::of_unit(unit)
-                        .scoping(call(inner, &request, &replays, admission, execution))
+                        .scoping(async move {
+                            match request_id {
+                                Some(id) => {
+                                    busbar_kernel::admin::gate::with_request_id(id, called).await
+                                }
+                                None => called.await,
+                            }
+                        })
                         .await;
                     let _ = reply.send(answer);
                 });
@@ -903,9 +944,10 @@ impl RouterDispatch {
         execution: Option<Arc<busbar_kernel::auth::native_admin::ExecutionAdmission>>,
     ) -> AdminAnswer {
         let (reply, answer) = tokio::sync::oneshot::channel();
+        let request_id = busbar_kernel::admin::gate::request_id_in_scope();
         if self
             .errands
-            .send((request.clone(), admission, execution, reply))
+            .send((request.clone(), admission, execution, request_id, reply))
             .is_err()
         {
             return unavailable_answer();
