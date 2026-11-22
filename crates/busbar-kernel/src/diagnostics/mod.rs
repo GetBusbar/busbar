@@ -1984,6 +1984,42 @@ diagnostics! {
         "New governed requests are refused with a 503: either the gateway is shutting down (cause=drain, reason drain, retry on another instance) or the number of finished governed requests whose spend still awaits settlement in the store reached its cap (cause=custody_full, reason durability_unavailable, Retry-After 1). Running requests and streams are never refused, and every refusal is audited on its unit. Logged once per episode; an Info line follows when the backlog falls below 90% of the cap.",
         "For custody_full, check the store's latency and throughput: settlement is slower than governed arrival. For drain, route traffic to another instance until this one restarts.";
 
+    /// Readiness reason: the process is shutting down.
+    READINESS_STOPPING = 9027, Boot, Actionable, "readiness-stopping", "1.6.0", false,
+        "Not ready: the process is shutting down",
+        "/readyz answers 503 and GET /info readiness names this reason from the moment the shutdown began (since_ms). Listeners keep serving running requests until the drain ends; liveness is unaffected.",
+        "Route new traffic to another instance until this one restarts.";
+
+    /// Readiness reason: the listener serves without the root's probe inputs bound.
+    READINESS_UNBOUND = 9028, Boot, Actionable, "readiness-unbound", "1.6.0", false,
+        "Not ready: the root has not bound this process's readiness inputs",
+        "/readyz answers 503 and GET /info readiness names this reason while the root has not yet bound the durability service the probes read (boot has not finished).",
+        "Wait for boot to finish. If it persists, read the boot log for the step that did not complete.";
+
+    /// Readiness reason: governance is configured but no durability journal serves it.
+    READINESS_DURABILITY_ABSENT = 1015, Durability, Actionable, "readiness-durability-absent", "1.6.0", false,
+        "Not ready: governed admission has no durability journal",
+        "Governance is configured but this process bound its probes without a durability journal, so no governed request could be settled. /readyz answers 503 and GET /info readiness names this reason from the time the probes were bound (since_ms).",
+        "Configure the store so the durability journal opens, then restart.";
+
+    /// Readiness reason: the durability journal refuses money-bearing work.
+    READINESS_JOURNAL_REFUSES_MONEY = 1016, Durability, Actionable, "readiness-journal-refuses-money", "1.6.0", false,
+        "Not ready: the durability journal refuses money-bearing work",
+        "The durability journal refuses to stage spend (the store's in-flight queue is exhausted, or its flush is stalled or over its budget). /readyz answers 503 and GET /info readiness names this reason with the time the refusal began (since_ms).",
+        "Check the store's latency and availability; readiness returns once the journal stages again.";
+
+    /// Readiness reason: a configured plane's door did not open.
+    READINESS_PLANE_NOT_OPEN = 7112, Plane, Actionable, "readiness-plane-not-open", "1.6.0", false,
+        "Not ready: a configured plane is not open",
+        "A plane configured in this generation has a door slot whose facing did not answer, so it serves nothing. /readyz answers 503 and GET /info readiness names this reason with the time the plane's door was first refused (since_ms), kept across reloads while it stays refused.",
+        "Read the plane's own diagnostic for why its door did not open, fix it and reload.";
+
+    /// Readiness reason: every lane of every seat is suppressed by its breaker.
+    READINESS_NO_USABLE_LANES = 5053, Proxy, Actionable, "readiness-no-usable-lanes", "1.6.0", false,
+        "Not ready: no usable lanes",
+        "Every member of every seat this generation published is suppressed by its breaker (an upstream outage the probes or traffic recorded). /healthz answers 503 \"no usable lanes\", /readyz answers 503 and GET /info readiness names this reason with the time the last usable lane went down (since_ms).",
+        "Check the upstreams' availability; readiness returns once a half-open probe succeeds on any lane.";
+
     /// The store refused a whole unit checkpoint or recovery batch; the rest of that flush uses smaller
     /// batches.
     UNIT_FLUSH_BATCH_REDUCED = 8031, Governance, Actionable, "unit-flush-batch-reduced", "1.6.0", false,

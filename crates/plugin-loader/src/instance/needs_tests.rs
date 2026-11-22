@@ -39,8 +39,8 @@ impl ConfigBinder for Binder {
         Box::pin(async move { Ok(SecureVec::from(bound)) })
     }
     fn unbind(&self, _: u64) {}
-    fn unbind_refs(&self, _: u64, bound: &[u8]) -> Result<Vec<u8>, BindError> {
-        Ok(bound.to_vec())
+    fn unbind_refs(&self, _: u64, bound: &[u8]) -> Result<SecureVec, BindError> {
+        Ok(SecureVec::from(bound))
     }
     fn secret(&self, _: u64, _: u32) -> Option<SecretRef> {
         None
@@ -88,6 +88,7 @@ fn spec(name: &str) -> InstanceSpec<'_> {
         limits: InstanceLimits::default(),
         public_url: None,
         caller_upstreams: &[],
+        route_auth: None,
     }
 }
 
