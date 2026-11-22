@@ -2255,6 +2255,8 @@ mod metering_recovery_live_append_tests;
 #[path = "../tests/key_expires_at_tests.rs"]
 mod key_expires_at_tests;
 
+pub mod delegate_token;
+
 pub mod signing;
 
 /// Parameters for minting a new virtual key (from the management API) - PURE AUTH: identity,
