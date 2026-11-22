@@ -1216,8 +1216,6 @@ async fn a_replayed_verified_identity_inside_its_ttl_is_denied() {
 
 #[test]
 fn named_credential_stripping_preserves_both_request_targets_and_other_headers() {
-    use busbar_contract::auth_calls::Strip;
-
     let mut request = Request::builder()
         .uri("/echo?x=1&api_key=s3cret&y=a%20b&api%5Fkey=t")
         .header("authorization", "Bearer signed")
@@ -1228,11 +1226,13 @@ fn named_credential_stripping_preserves_both_request_targets_and_other_headers()
     let original = axum::extract::OriginalUri(request.uri().clone());
     request.extensions_mut().insert(original);
     let mut consumed = consumed_from_carriers(&[AUTHORIZATION], None, false, false);
-    strike_named(
-        &mut request,
-        &mut consumed,
-        [Strip::field("X-Hook-Secret"), Strip::query("api_key")].iter(),
-    );
+    strike_named(&mut request, &mut consumed, || {
+        [
+            ("X-Hook-Secret", StripPlace::Field),
+            ("api_key", StripPlace::Query),
+        ]
+        .into_iter()
+    });
     ConsumedCredentials::strip_from(Some(&consumed), request.headers_mut());
     let headers: Vec<&str> = request.headers().keys().map(|name| name.as_str()).collect();
     assert!(!headers.contains(&"x-hook-secret"), "{headers:?}");
@@ -1291,7 +1291,7 @@ async fn an_admin_identity_replayed_is_denied_and_its_named_lines_ride_out() {
         claimed_admin_door(door, pending.as_ref(), "GET", "/", true).await,
     );
     assert!(matches!(first, Ok(AdminDoor::Identified(..))), "{first:?}");
-    assert_eq!(strips, vec![Strip::field("x-hook-secret")]);
+    assert_eq!(strips.named, vec![Strip::field("x-hook-secret")]);
     let (door, pending, _) = project();
     assert_eq!(
         probed_admin_claim(door, pending.as_ref(), "GET", "/", true),
@@ -1782,7 +1782,7 @@ async fn a_sender_constraint_refusal_without_resource_metadata_names_its_reason_
     let description = dpop::Refusal::BoundBearer.description(true);
     for ingress in [
         crate::plane_driver::dispatch::Ingress::Fallback(None),
-        crate::plane_driver::dispatch::Ingress::Mounted("mcp"),
+        crate::plane_driver::dispatch::Ingress::Mounted("tools"),
     ] {
         let response = sender_constraint_native(ingress, description);
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{ingress:?}");
