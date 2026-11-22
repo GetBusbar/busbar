@@ -57,6 +57,8 @@ impl GovState {
         let mut snapshot = core.identity().snapshot().await?;
         // The snapshot read its denied subjects straight into the set the revocation list keeps.
         let denied = std::mem::take(&mut snapshot.denied);
+        // And its unexpired revoked delegated-token ids, seeded into the revoked-token set below.
+        let revoked_tokens = std::mem::take(&mut snapshot.revoked_tokens);
         // The build's one reading, taken after the snapshot's read: the cache's credential
         // liveness, the denylist's wall stamp and its monotonic origin.
         let built = crate::store::Stamp::now();
@@ -73,6 +75,9 @@ impl GovState {
             caches.clone(),
             order.clone(),
         );
+        for id in &revoked_tokens {
+            denylist.insert_token(id);
+        }
         // A node that serves no request still re-reads a peer's revokes once a window. A set that
         // cannot be kept fresh is not served: the build is refused, with the refresher's reason.
         crate::refresh::keep(

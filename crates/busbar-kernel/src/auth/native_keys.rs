@@ -42,7 +42,7 @@ use super::native_chain::NativeChain;
 use super::native_data::DataRefused;
 use super::route_record::RouteRecord;
 use crate::governance::current_credential::{CurrentCredentialRefusal, VerifiedKeyAuthority};
-use crate::governance::signing::TOKEN_PREFIX;
+use crate::governance::delegate_token::is_core_signed;
 use crate::governance::GovState;
 use crate::inbound::request_snapshot::ChargedRequestSnapshot;
 use crate::issuer::seam::Issued;
@@ -88,6 +88,11 @@ impl CoreKey {
     /// The token's expiry (`exp`, Unix seconds).
     pub(crate) fn expires_at(&self) -> u64 {
         self.authority.expires_at()
+    }
+
+    /// The delegate's claims, when the token is a delegated `bbd_` token.
+    pub(crate) fn delegate(&self) -> Option<&crate::governance::delegate_token::DelegateClaims> {
+        self.authority.delegate()
     }
 
     /// The key as it stands now, re-judged with no verifier call: the token unexpired, its
@@ -158,7 +163,7 @@ impl<'h> Presented<'h> {
                 scheme.eq_ignore_ascii_case("Bearer").then(|| token.trim())
             });
             match credential {
-                Some(token) if token.starts_with(TOKEN_PREFIX) => {
+                Some(token) if is_core_signed(token) => {
                     presented.core_lines += 1;
                     if presented.core.is_none() {
                         presented.core = Some(token);
@@ -345,7 +350,7 @@ pub(crate) async fn issued(
                         let token = token.trim();
                         scheme.eq_ignore_ascii_case("Bearer")
                             && !token.is_empty()
-                            && !token.starts_with(TOKEN_PREFIX)
+                            && !is_core_signed(token)
                     })
                 });
                 match bearer {

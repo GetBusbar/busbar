@@ -1,0 +1,394 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! A2-VERIFY-USE: a delegated `bbd_` token admitted on the data plane over its root's live row,
+//! as an effective key that never carries more than both the token and the root's current grant.
+
+use super::current_credential::CurrentCredentialRefusal as Refusal;
+use super::delegate_token::{ChainLink, DelegateKeyset, DelegateMint, DelegateScopes};
+use super::signing::{TokenSigner, DEFAULT_KID};
+use super::{GovState, NewKeySpec, VirtualKey};
+use crate::plane_grants::grant::Grants;
+use busbar_contract::records::ScopeRef;
+use std::sync::Arc;
+
+const START: u64 = 1_000;
+const END: u64 = 2_000;
+const SECRET: [u8; 32] = [9; 32];
+
+fn signer() -> TokenSigner {
+    TokenSigner::from_secret_bytes(&SECRET, DEFAULT_KID)
+}
+
+fn scope(kind: &str, value: &str) -> ScopeRef {
+    ScopeRef {
+        kind: kind.into(),
+        value: value.into(),
+    }
+}
+
+fn replace(gov: &GovState, key: VirtualKey) {
+    gov.caches
+        .write()
+        .unwrap()
+        .by_id
+        .insert(key.id.clone(), Arc::new(key));
+}
+
+/// A governance with one stored root key P granted `pool: [a, b]` and `tool: [t1]`.
+async fn fixture() -> (GovState, VirtualKey) {
+    let core = crate::real_store::core().await;
+    let gov = GovState::new_with_core(core, None, Some(signer()))
+        .await
+        .expect("native governance");
+    let root = root_key(&gov).await;
+    (gov, root)
+}
+
+async fn root_key(gov: &GovState) -> VirtualKey {
+    let (key, _) = gov
+        .mint_signed_async(
+            NewKeySpec {
+                name: "delegating root".into(),
+                ..Default::default()
+            },
+            END,
+            START,
+        )
+        .await
+        .expect("mint");
+    let mut root = key.clone();
+    root.allowed_scopes = Some(vec![
+        scope("pool", "a"),
+        scope("pool", "b"),
+        scope("tool", "t1"),
+    ]);
+    replace(gov, root.clone());
+    root
+}
+
+struct Delegate<'a> {
+    sc: &'a [(&'a str, &'a [&'a str])],
+    a: Option<&'a str>,
+    c: Option<u64>,
+    ch: Vec<ChainLink>,
+}
+
+impl<'a> Delegate<'a> {
+    fn of(sc: &'a [(&'a str, &'a [&'a str])]) -> Self {
+        Self {
+            sc,
+            a: None,
+            c: None,
+            ch: Vec::new(),
+        }
+    }
+
+    fn mint(&self, root: &VirtualKey) -> String {
+        let keyset = DelegateKeyset::new(&SECRET, &[]).expect("keyset");
+        let sc: DelegateScopes = self
+            .sc
+            .iter()
+            .map(|(kind, items)| {
+                (
+                    (*kind).to_owned(),
+                    items.iter().map(|item| (*item).to_owned()).collect(),
+                )
+            })
+            .collect();
+        keyset
+            .mint(&DelegateMint {
+                sub: &root.id,
+                g: super::binding_generation(&root.generation_hash),
+                ch: &self.ch,
+                sc: &sc,
+                a: self.a,
+                iat: START,
+                exp: END,
+                c: self.c,
+                via: None,
+            })
+            .expect("mint delegate")
+            .token
+    }
+}
+
+fn reaches(key: &VirtualKey, kind: &str, item: &str) -> bool {
+    Grants::of(key).permits(kind, item)
+}
+
+#[tokio::test]
+async fn delegate_admitted_for_granted_scope_and_refused_for_scope_not_given() {
+    let (gov, root) = fixture().await;
+    let token = Delegate::of(&[("pool", &["a"])]).mint(&root);
+    let proof = gov
+        .verify_token_authority(&token, START, None)
+        .expect("delegate admitted");
+    let key = proof.original_key();
+    assert_eq!(key.id, root.id, "the unit is the root's key id");
+    assert!(reaches(key, "pool", "a"));
+    assert!(!reaches(key, "pool", "b"), "P has b, D was not given it");
+    assert!(!reaches(key, "tool", "t1"), "a kind D's sc does not name");
+    assert!(key.admin.is_none());
+    assert_eq!(key.expires_at, Some(END));
+    let root_row = gov.lookup_by_sub(&root.id).expect("root row");
+    assert!(!Arc::ptr_eq(key, &root_row), "never the root row itself");
+    let current = proof.current_key(&gov, START, None).expect("current");
+    assert!(reaches(&current, "pool", "a"));
+    assert!(!reaches(&current, "pool", "b"), "current_key never widens");
+}
+
+#[tokio::test]
+async fn delegate_reaches_nothing_through_a_mixed_or_absent_parent_grant() {
+    let (gov, root) = fixture().await;
+    let token = Delegate::of(&[("pool", &["a"])]).mint(&root);
+    let mut mixed = root.clone();
+    mixed.allowed_scopes = Some(vec![scope("pool", "*"), scope("pool", "a")]);
+    replace(&gov, mixed);
+    let key = gov
+        .verify_token_authority(&token, START, None)
+        .expect("standing root")
+        .original_key()
+        .clone();
+    assert!(!reaches(&key, "pool", "a"), "a mixed * list grants nothing");
+    assert_eq!(key.allowed_scopes.as_deref(), Some(&[][..]));
+
+    let mut all = root.clone();
+    all.allowed_scopes = Some(vec![scope("pool", "*"), scope("tool", "*")]);
+    replace(&gov, all);
+    let key = gov
+        .verify_token_authority(&token, START, None)
+        .expect("standing root")
+        .original_key()
+        .clone();
+    assert!(reaches(&key, "pool", "a"));
+    assert!(!reaches(&key, "pool", "b"));
+    assert!(
+        !reaches(&key, "tool", "x"),
+        "P holds * of tool, D was given none"
+    );
+
+    let mut none = root.clone();
+    none.allowed_scopes = None;
+    replace(&gov, none);
+    let key = gov
+        .verify_token_authority(&token, START, None)
+        .expect("standing root")
+        .original_key()
+        .clone();
+    assert!(!reaches(&key, "pool", "a"), "no stated list is no grant");
+}
+
+#[tokio::test]
+async fn delegate_with_a_star_scope_or_a_ceiling_is_refused() {
+    let (gov, root) = fixture().await;
+    let plain = Delegate::of(&[("pool", &["a"])]).mint(&root);
+    assert!(
+        gov.verify_token_authority(&plain, START, None).is_some(),
+        "the same root admits a plain delegate"
+    );
+    let star = Delegate::of(&[("pool", &["*"])]).mint(&root);
+    assert!(gov.verify_token_authority(&star, START, None).is_none());
+    let mut capped = Delegate::of(&[("pool", &["a"])]);
+    capped.c = Some(5);
+    let capped = capped.mint(&root);
+    assert!(gov.verify_token_authority(&capped, START, None).is_none());
+    let keyset = DelegateKeyset::new(&SECRET, &[]).expect("keyset");
+    let mut chained = Delegate::of(&[("pool", &["a"])]);
+    chained.ch = vec![ChainLink {
+        j: keyset.new_token_id(&root.id, END).expect("id"),
+        c: Some(7),
+    }];
+    let chained = chained.mint(&root);
+    assert!(gov.verify_token_authority(&chained, START, None).is_none());
+}
+
+#[tokio::test]
+async fn parent_narrowed_or_regrouped_after_mint_acts_on_delegate_at_once() {
+    let (gov, root) = fixture().await;
+    let token = Delegate::of(&[("pool", &["a"])]).mint(&root);
+    let proof = gov
+        .verify_token_authority(&token, START, None)
+        .expect("delegate admitted");
+
+    let mut regrouped = root.clone();
+    regrouped.group = Some("moved".into());
+    replace(&gov, regrouped);
+    let current = proof.current_key(&gov, START, None).expect("current");
+    assert_eq!(
+        current.group.as_deref(),
+        Some("moved"),
+        "spend follows P's group"
+    );
+    assert!(reaches(&current, "pool", "a"));
+
+    let mut narrowed = root.clone();
+    narrowed.allowed_scopes = Some(vec![scope("pool", "b")]);
+    replace(&gov, narrowed);
+    let current = proof.current_key(&gov, START, None).expect("current");
+    assert!(
+        !reaches(&current, "pool", "a"),
+        "narrowed P refuses D at once"
+    );
+    let fresh = gov
+        .verify_token_authority(&token, START, None)
+        .expect("standing root");
+    assert!(!reaches(fresh.original_key(), "pool", "a"));
+}
+
+#[tokio::test]
+async fn parent_standing_refusals_refuse_the_delegate() {
+    let (gov, root) = fixture().await;
+    let token = Delegate::of(&[("pool", &["a"])]).mint(&root);
+    let proof = gov
+        .verify_token_authority(&token, START, None)
+        .expect("delegate admitted");
+    let check = |gov: &GovState, want: Refusal| {
+        assert_eq!(
+            proof.current_key(gov, START, None).map(|_| ()),
+            Err(want),
+            "{want:?}"
+        );
+        assert!(gov.verify_token_authority(&token, START, None).is_none());
+    };
+
+    let mut key = root.clone();
+    key.enabled = false;
+    replace(&gov, key);
+    check(&gov, Refusal::DisabledKey);
+    let mut key = root.clone();
+    key.deleted_at = Some(START);
+    replace(&gov, key);
+    check(&gov, Refusal::DeletedKey);
+    let mut key = root.clone();
+    key.expires_at = Some(START);
+    replace(&gov, key);
+    check(&gov, Refusal::KeyExpired);
+    let mut key = root.clone();
+    key.generation_hash = super::binding_marker(&key.id, "rotated");
+    replace(&gov, key);
+    check(&gov, Refusal::RotatedKey);
+    let mut key = root.clone();
+    key.binding_mode = Some(super::SELF_KEY_BINDING_MODE.into());
+    key.idp_subject = Some("held-subject".into());
+    replace(&gov, key);
+    gov.install_transition_self_holds(std::collections::BTreeSet::from(["held-subject".into()]));
+    check(&gov, Refusal::SubjectHeld);
+    gov.install_transition_self_holds(std::collections::BTreeSet::new());
+    replace(&gov, root.clone());
+    assert!(proof.current_key(&gov, START, None).is_ok());
+    assert_eq!(
+        proof.current_key(&gov, END, None).map(|_| ()),
+        Err(Refusal::Expired),
+        "the token's own expiry"
+    );
+    gov.revoke_async(&root.id, "parent revoked")
+        .await
+        .expect("revoke");
+    check(&gov, Refusal::Revoked);
+}
+
+#[tokio::test]
+async fn delegate_watch_ends_at_the_earlier_of_row_and_token_expiry() {
+    let (gov, root) = fixture().await;
+    let token = Delegate::of(&[("pool", &["a"])]).mint(&root);
+    let mut early = root.clone();
+    early.expires_at = Some(END - 10);
+    replace(&gov, early);
+    let proof = gov
+        .verify_token_authority(&token, START, None)
+        .expect("delegate admitted");
+    assert_eq!(proof.original_key().expires_at, Some(END - 10));
+    replace(&gov, root.clone());
+    let proof = gov
+        .verify_token_authority(&token, START, None)
+        .expect("delegate admitted");
+    assert_eq!(proof.original_key().expires_at, Some(END));
+}
+
+#[tokio::test]
+async fn delegate_audience_is_the_route_audience_exactly() {
+    let (gov, root) = fixture().await;
+    let mut bound = Delegate::of(&[("pool", &["a"])]);
+    bound.a = Some("urn:test:mount");
+    let bound = bound.mint(&root);
+    assert!(gov.verify_token_authority(&bound, START, None).is_none());
+    let proof = gov
+        .verify_token_authority(&bound, START, Some("urn:test:mount"))
+        .expect("bound delegate admitted at its mount");
+    assert_eq!(
+        proof.current_key(&gov, START, None).map(|_| ()),
+        Err(Refusal::AudienceMismatch)
+    );
+    let plain = Delegate::of(&[("pool", &["a"])]).mint(&root);
+    assert!(gov
+        .verify_token_authority(&plain, START, Some("urn:test:mount"))
+        .is_none());
+}
+
+#[tokio::test]
+async fn delegate_signer_rotation_and_foreign_secret_are_refused() {
+    let (gov, root) = fixture().await;
+    let token = Delegate::of(&[("pool", &["a"])]).mint(&root);
+    let proof = gov
+        .verify_token_authority(&token, START, None)
+        .expect("delegate admitted");
+    gov.set_signing_key(Some(TokenSigner::from_secret_bytes(&[8; 32], DEFAULT_KID)));
+    assert_eq!(
+        proof.current_key(&gov, START, None).map(|_| ()),
+        Err(Refusal::UntrustedSigner)
+    );
+    assert!(gov.verify_token_authority(&token, START, None).is_none());
+    gov.set_signing_key(None);
+    assert!(gov.verify_token_authority(&token, START, None).is_none());
+}
+
+#[tokio::test]
+async fn delegate_minted_on_node_a_is_admitted_on_node_b_with_no_refresh() {
+    let core = crate::real_store::core().await;
+    let node_a = GovState::new_with_core(Arc::clone(&core), None, Some(signer()))
+        .await
+        .expect("node A");
+    let (stored, _) = node_a
+        .mint_signed_async(
+            NewKeySpec {
+                name: "fleet root".into(),
+                ..Default::default()
+            },
+            END,
+            START,
+        )
+        .await
+        .expect("mint root");
+    let node_b = GovState::new_with_core(core, None, Some(signer()))
+        .await
+        .expect("node B");
+    let mut root = stored.clone();
+    root.allowed_scopes = Some(vec![scope("pool", "a")]);
+    replace(&node_a, root.clone());
+    replace(&node_b, root.clone());
+    let synced = node_b.denylist.synced_at();
+    let token = Delegate::of(&[("pool", &["a"])]).mint(&root);
+    let proof = node_b
+        .verify_token_authority(&token, START, None)
+        .expect("admitted on B");
+    assert!(reaches(proof.original_key(), "pool", "a"));
+    assert_eq!(node_b.denylist.synced_at(), synced, "no refresh ran on B");
+}
+
+#[test]
+fn delegated_token_is_core_signed_so_it_is_never_exchanged_or_handed_to_another_verifier() {
+    use crate::auth::audience::Bearer;
+    assert!(matches!(Bearer::read("bbd_e30.sig"), Bearer::Busbar));
+    assert!(matches!(Bearer::read("bbk_e30.sig"), Bearer::Busbar));
+}
+
+#[test]
+fn revoked_token_hook_is_sourced_before_any_mint_route_is_mounted() {
+    let router = include_str!("../../off_path/router.rs");
+    let mounted = router.contains("AUTH_DELEGATE_PATH") || router.contains("/auth/delegate");
+    assert!(
+        !mounted || super::revocation::REVOKED_TOKENS_SOURCED,
+        "a delegated-token mint route is mounted while the revoked-token set is still unsourced"
+    );
+}
