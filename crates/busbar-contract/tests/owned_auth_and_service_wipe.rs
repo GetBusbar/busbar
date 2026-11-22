@@ -24,33 +24,24 @@ use busbar_contract::canary_scan::WipeProof;
 #[global_allocator]
 static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
-/// A request whose input `field` holds `secret` (its only copy); every other input is plain. The
-/// caller credential, when it is the field, is the secret moved into a shared `Secret`.
-fn fields_request(field: &str, secret: &str) -> FieldsRequest {
-    let pick = |name: &str, plain: &str| {
-        if field == name {
-            secret.to_owned()
-        } else {
-            plain.to_owned()
-        }
-    };
+/// A request whose one owned input, the caller credential, holds `secret` (its only copy), moved
+/// into a shared `Secret`. Every other input is lent from the outbound request the framer sends,
+/// which owns those bytes; the request copies none of them.
+fn fields_request(secret: &str) -> FieldsRequest<'static> {
     FieldsRequest {
         point: busbar_contract::route::AuthPoint::HeadBody,
         conn: 1,
         unit: 2,
-        body: Some(pick("body", "private-body").into_bytes()),
-        method: pick("method", "private-method").into_bytes(),
-        authority: pick("authority", "private-authority"),
-        path: pick("path", "/private-path").into_bytes(),
-        query: Some(pick("query", "credential=private-query").into_bytes()),
+        body: Some(&b"private-body"[..]),
+        method: b"private-method",
+        authority: "private-authority",
+        path: b"/private-path",
+        query: Some(&b"credential=private-query"[..]),
         timestamp: 0,
-        headers: vec![(
-            pick("header-name", "private-name").into_bytes(),
-            pick("header-value", "private-value").into_bytes(),
-        )],
-        caller_credential: (field == "caller-credential")
-            .then(|| Secret::new(secret.as_bytes().to_vec()).share()),
-        extensions: pick("extensions", "private-extensions").into_bytes(),
+        headers: &[],
+        defaults: &[],
+        caller_credential: Some(Secret::new(secret.as_bytes().to_vec()).share()),
+        extensions: b"private-extensions",
     }
 }
 
@@ -95,67 +86,45 @@ fn the_scan_distinguishes_plain_and_zeroized_buffers() {
 
 #[test]
 fn outbound_auth_inputs_wipe_on_success_failure_cancel_unwind_and_last_owner_drop() {
-    for field in [
-        "body",
-        "method",
-        "authority",
-        "path",
-        "query",
-        "header-name",
-        "header-value",
-        "extensions",
-        "caller-credential",
+    for exit in [
+        "return", "failure", "cancel", "unwind", "shared", "transfer",
     ] {
-        for exit in [
-            "return", "failure", "cancel", "unwind", "shared", "transfer",
-        ] {
-            let what = format!("{field} on {exit}");
-            let mut proof = WipeProof::text();
-            let staging = proof.text_payload();
-            let mut request = fields_request(field, &staging);
-            drop(staging);
-            match exit {
-                "cancel" => cancel(request, &mut proof),
-                "unwind" => {
-                    assert!(std::panic::catch_unwind(move || {
-                        let _request = request;
-                        panic!("auth-input-owner-unwind fixture");
-                    })
-                    .is_err());
-                }
-                "shared" => {
-                    let first = Arc::new(request);
-                    let last = Arc::clone(&first);
-                    drop(first);
-                    proof.assert_held("the last shared owner still holds the inputs");
-                    drop(last);
-                }
-                "transfer" => {
-                    let next = FieldsRequest {
-                        point: request.point,
-                        conn: request.conn,
-                        unit: request.unit,
-                        body: std::mem::take(&mut request.body),
-                        method: std::mem::take(&mut request.method),
-                        authority: std::mem::take(&mut request.authority),
-                        path: std::mem::take(&mut request.path),
-                        query: std::mem::take(&mut request.query),
-                        timestamp: request.timestamp,
-                        headers: std::mem::take(&mut request.headers),
-                        caller_credential: std::mem::take(&mut request.caller_credential),
-                        extensions: std::mem::take(&mut request.extensions),
-                    };
-                    drop(request);
-                    proof.assert_held("the next owner still holds the inputs");
-                    drop(next);
-                }
-                _ => assert_eq!(
-                    returned(request, exit == "failure").is_err(),
-                    exit == "failure"
-                ),
+        let what = format!("caller-credential on {exit}");
+        let mut proof = WipeProof::text();
+        let staging = proof.text_payload();
+        let mut request = fields_request(&staging);
+        drop(staging);
+        match exit {
+            "cancel" => cancel(request, &mut proof),
+            "unwind" => {
+                assert!(std::panic::catch_unwind(move || {
+                    let _request = request;
+                    panic!("auth-input-owner-unwind fixture");
+                })
+                .is_err());
             }
-            proof.assert_absent(&what);
+            "shared" => {
+                let first = Arc::new(request);
+                let last = Arc::clone(&first);
+                drop(first);
+                proof.assert_held("the last shared owner still holds the inputs");
+                drop(last);
+            }
+            "transfer" => {
+                let next = FieldsRequest {
+                    caller_credential: std::mem::take(&mut request.caller_credential),
+                    ..FieldsRequest::default()
+                };
+                drop(request);
+                proof.assert_held("the next owner still holds the inputs");
+                drop(next);
+            }
+            _ => assert_eq!(
+                returned(request, exit == "failure").is_err(),
+                exit == "failure"
+            ),
         }
+        proof.assert_absent(&what);
     }
 }
 
