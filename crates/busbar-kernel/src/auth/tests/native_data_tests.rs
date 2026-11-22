@@ -2206,6 +2206,210 @@ async fn native_data_record_writes_must_be_caller_scoped() {
     }
 }
 
+/// What a plane's forwarded request answer opens beside exchange 0: a further exchange (UP_NEW), and
+/// the messages a DATA unit does not drive, on it or on exchange 0.
+#[derive(Clone, Copy, Debug)]
+enum Opening {
+    /// UP_NEW 1: a plain GET on the session's target, ended.
+    Exchange,
+    /// UP_NEW 1 carrying a message (UP_MSG on it).
+    ExchangeMessage,
+    /// EX_MSG to exchange 1.
+    MessageToExchange,
+    /// UP_MSG on exchange 0, in a session that is no message session.
+    MessageOnExchangeZero,
+}
+
+/// The fixture plane, forwarding its request and opening what its [`Opening`] names.
+struct OpeningCalls(PlaneCalls, Opening);
+impl crate::plane_driver::port_session::Calls for OpeningCalls {
+    type Session = ();
+    fn resource_scoped(&self, route: u32) -> bool {
+        self.0.resource_scoped(route)
+    }
+    fn request(
+        &self,
+        request: &busbar_ports::plane::PlaneIn<'_>,
+        body: &[u8],
+        sink: &mut dyn FnMut(busbar_ports::plane::PlaneOut<'_>),
+    ) -> Result<(), PortError> {
+        use busbar_ports::plane::PlaneOut;
+        self.0.request(request, body, sink)?;
+        sink(PlaneOut::Forward { stream: false });
+        let new = PlaneOut::UpNew {
+            exchange: 1,
+            carrier: 0,
+            outbound: 0,
+        };
+        let message = PlaneOut::UpMsg {
+            flags: 0,
+            bytes: b"m",
+        };
+        match self.1 {
+            Opening::Exchange => {
+                sink(new);
+                sink(PlaneOut::UpMethod("GET"));
+                sink(PlaneOut::UpPath("/next"));
+                sink(PlaneOut::UpEnd);
+            }
+            Opening::ExchangeMessage => {
+                sink(new);
+                sink(PlaneOut::UpMethod("GET"));
+                sink(message);
+            }
+            Opening::MessageToExchange => {
+                sink(new);
+                sink(PlaneOut::UpMethod("GET"));
+                sink(PlaneOut::ExMsg {
+                    exchange: 1,
+                    flags: 0,
+                    stream: 0,
+                    bytes: b"m",
+                });
+            }
+            Opening::MessageOnExchangeZero => sink(message),
+        }
+        Ok(())
+    }
+    fn piece(
+        &self,
+        session: &mut (),
+        exchange: u32,
+        flags: u32,
+        from: u32,
+        bytes: &[u8],
+        sink: &mut dyn FnMut(busbar_ports::plane::PlaneOut<'_>),
+    ) -> Result<(), PortError> {
+        self.0.piece(session, exchange, flags, from, bytes, sink)
+    }
+    fn rewrite(
+        &self,
+        session: &mut (),
+        conversation: &[u8],
+        sink: &mut dyn FnMut(busbar_ports::plane::PlaneOut<'_>),
+    ) -> Result<(), PortError> {
+        self.0.rewrite(session, conversation, sink)
+    }
+    fn end(
+        &self,
+        session: (),
+        sink: &mut dyn FnMut(busbar_ports::plane::PlaneOut<'_>),
+    ) -> Result<(), PortError> {
+        self.0.end(session, sink)
+    }
+    fn probe(
+        &self,
+        target: &busbar_ports::plane::TargetIn<'_>,
+        sink: &mut dyn FnMut(busbar_ports::plane::PlaneOut<'_>),
+    ) -> Result<(), PortError> {
+        self.0.probe(target, sink)
+    }
+    fn render(
+        &self,
+        request: &busbar_ports::plane::PlaneIn<'_>,
+        code: u32,
+        text: &[u8],
+        sink: &mut dyn FnMut(busbar_ports::plane::PlaneOut<'_>),
+    ) -> Result<(), PortError> {
+        self.0.render(request, code, text, sink)
+    }
+    fn upstream(
+        &self,
+        session: &mut (),
+        target: &busbar_ports::plane::TargetIn<'_>,
+        sink: &mut dyn FnMut(busbar_ports::plane::PlaneOut<'_>),
+    ) -> Result<(), PortError> {
+        self.0.upstream(session, target, sink)
+    }
+}
+
+/// D81: a DATA unit's plane may open a further exchange (UP_NEW, id other than 0): the walk sends it
+/// on the attempt's own member once the reply before it ended (`port_upstream::follow`), so the
+/// answer that opens it is taken. Every message a DATA unit does not drive stays refused: one on the
+/// further exchange, one to it (EX_MSG), and one on exchange 0 outside a message session.
+#[tokio::test]
+async fn native_data_further_exchange_is_driven_and_its_messages_stay_refused() {
+    for (opening, taken) in [
+        (Opening::Exchange, true),
+        (Opening::ExchangeMessage, false),
+        (Opening::MessageToExchange, false),
+        (Opening::MessageOnExchangeZero, false),
+    ] {
+        // One fixture per request: a replayed request would be refused before the plane is asked.
+        let f = fixture_with(true, false, Vec::new());
+        let (request, wire, cx, _owner) = arrival(&f, 1);
+        let authorized = f
+            .route
+            .prepare_test(request, wire, cx)
+            .await
+            .unwrap()
+            .complete()
+            .await
+            .unwrap();
+        let mut allocation = NativeDataAllocation::register(authorized).unwrap();
+        let audit = audit_custody(&mut allocation);
+        let pending = Arc::new(allocation.into_pending(|_| panic!("no money is asked here")));
+        let calls = OpeningCalls(PlaneCalls(AtomicUsize::new(0), false), opening);
+        let effects = DataEffects(&pending);
+        let withheld = pending.withheld();
+        let begun = pending
+            .snapshot()
+            .with_auth_input(|request| {
+                let lent: Vec<_> = request
+                    .headers
+                    .iter()
+                    .filter(|field| {
+                        !withheld
+                            .iter()
+                            .any(|carrier| carrier.eq_ignore_ascii_case(field.name.get()))
+                    })
+                    .copied()
+                    .collect();
+                crate::plane_driver::port_session::Task::begin(
+                    &calls,
+                    &busbar_ports::plane::PlaneIn {
+                        route: pending.route(),
+                        flags: 0,
+                        auth: AUTH_PRINCIPAL,
+                        method: request.method,
+                        path: request.path,
+                        query: request.query,
+                        headers: &lent,
+                        identity: pending.identity().identity_records(),
+                        request_id: pending.binding().invocation().request_id().get(),
+                        carrier: 0,
+                        work: "",
+                        ticket_record: &[],
+                    },
+                    request.body,
+                    &effects,
+                )
+                .map(|(_, first)| {
+                    first
+                        .exchanges
+                        .iter()
+                        .map(|exchange| exchange.id)
+                        .collect::<Vec<_>>()
+                })
+            })
+            .unwrap();
+        if taken {
+            assert_eq!(
+                begun.as_ref().ok(),
+                Some(&vec![1]),
+                "{opening:?}: the further exchange is taken: {begun:?}"
+            );
+        } else {
+            assert!(
+                matches!(begun, Err(SessionError::NotDriven)),
+                "{opening:?} is refused on a DATA unit: {begun:?}"
+            );
+        }
+        assert!(pending.execution().is_none(), "{opening:?}: nothing ran");
+        drop(audit);
+    }
+}
+
 /// The fixture plane, answering its request as a governed tool call does before it may be served:
 /// its grants (ENTITLE), the operator's approval of its destination (TRUST of the item and of the
 /// party, TRUST_VERIFY) and the caller's record (LOOKUP).
