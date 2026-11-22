@@ -241,6 +241,7 @@ fn a_native_child_does_not_take_a_second_concurrency_hold() {
                 scope: None,
                 on_exhaust: None,
                 downgrade_to: None,
+                on_exhaustion: None,
             }],
             ..GroupCfg::default()
         },
@@ -355,6 +356,7 @@ fn parent_with_its_budget_spent() -> (Rig, Arc<GovState>, super::Unit) {
                 scope: None,
                 on_exhaust: None,
                 downgrade_to: None,
+                on_exhaustion: None,
             }],
             ..GroupCfg::default()
         },
@@ -491,6 +493,7 @@ mod routed {
             scope: pool.map(ScopeRef::pool),
             on_exhaust: None,
             downgrade_to: None,
+            on_exhaustion: None,
         }
     }
 
@@ -499,6 +502,7 @@ mod routed {
         LimitCfg {
             on_exhaust: Some(OnExhaust::Downgrade),
             downgrade_to: Some(ScopeRef::pool(to)),
+            on_exhaustion: None,
             ..limit(LimitMetric::Budget, cents, Some(pool))
         }
     }

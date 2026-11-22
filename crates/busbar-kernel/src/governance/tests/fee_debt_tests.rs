@@ -403,6 +403,7 @@ async fn observed_admission() -> (Arc<super::super::GovState>, Arc<FeeDebtObserv
                 scope: None,
                 on_exhaust: None,
                 downgrade_to: None,
+                on_exhaustion: None,
             }],
             ..Default::default()
         },
