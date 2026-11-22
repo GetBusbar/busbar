@@ -414,7 +414,8 @@ fn actual_operator_requests_keep_credentials_out_of_core_logs() {
                 settings.is_object(),
                 "the actual store settings are an object"
             );
-            let operator = crate::root::test_plugins::bind_operator();
+            let plugin_config = crate::root::test_plugins::trusted_config(&directory);
+            let operator = crate::root::test_plugins::bind_operator_with_plugins(&plugin_config);
             assert!(!operator.is_empty(), "the actual root registers its operator product");
             let credential = directory.join("operator-credential");
             std::fs::write(&credential, EXPECTED).expect("write the normal operator secret file");
@@ -441,7 +442,6 @@ fn actual_operator_requests_keep_credentials_out_of_core_logs() {
             .expect("the product deployment parses");
             let config = busbar_kernel::config::resolve(&deploy, &Default::default())
                 .expect("the product deployment resolves");
-            let plugin_config = crate::root::test_plugins::trusted_config(&directory);
             let rules = Arc::new(crate::root::door_steps::Rules::default())
                 as Arc<dyn busbar_kernel::appbuild::RootRules>;
             let crate::root::min3_boot::fixture::Fixture { backend: anchor, rules,
