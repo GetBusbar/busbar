@@ -880,6 +880,17 @@ pub async fn read_disk_candidate(
 }
 
 impl DiskRead {
+    /// The Store's `plugin_versions` pins this read's candidate was judged with (folded into
+    /// [`DiskRead::candidate`]'s `plugins`, absent from the typed read's own block): its phase 1
+    /// admits under them, as boot's does. Empty when `config.yaml` is locked or the Store has none.
+    pub fn pins(&self) -> &std::collections::BTreeMap<String, String> {
+        static NO_PINS: std::collections::BTreeMap<String, String> =
+            std::collections::BTreeMap::new();
+        self.doc
+            .as_ref()
+            .map_or(&NO_PINS, |doc| &doc.plugin_versions)
+    }
+
     /// Carry the exact admission through the second document read. Changed plugin inputs refuse.
     pub fn typed_prepared(
         self,
@@ -2046,10 +2057,11 @@ async fn build_app_native(
 
     admitted_pin(&cfg, plugin_registry.as_ref())?;
 
-    // The protected resources are the settled route audiences of the plane instances whose admitted
-    // images serve HTTP routes (r3 section 2.3; `<term>.routes.<id>.audience`, D6, CC-53): the same
-    // audiences the seats are bound to. The grammar carries the HTTP judgement. Taken here, while
-    // `cfg` is whole.
+    // The WRITTEN route audiences of the plane instances whose admitted images serve HTTP routes
+    // (r3 section 2.3; `<term>.routes.<id>.audience`, D6). The issuer's protected resources also
+    // hold the audiences the planes settle (CC-53), known only after they open: the native
+    // completion settles the issuer with both (`issuer::seam::settle`). Taken here, while `cfg` is
+    // whole.
     let protected_resources: Vec<String> =
         config::recognizer::plane_audiences(&cfg.min3.route_audiences, |instance| {
             cfg.grammar()

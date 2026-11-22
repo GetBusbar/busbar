@@ -1732,7 +1732,8 @@ impl Steps<'_> {
             port,
             Arc::clone(&services),
             caller.clone(),
-            Arc::new(busbar_kernel::refusal::CoreRefusals::new()),
+            // Core's words, and the reject MESSAGE of each hook the operator exposed.
+            Arc::new(hooks.refusals()),
             // The operator's `routes.<id>.auth` choice arrives with the K7 config (slice 9 leaves it unset).
             &|_| None,
         )
@@ -3562,6 +3563,19 @@ pub(super) async fn finish_with_store(
         }
     }
     let environment = environment.ok_or("serving composition has no candidate authority")?;
+    // The issuer of core credentials is settled once, now the planes have settled theirs: its
+    // protected resources are the audiences, written and settled, of the plane instances that
+    // serve HTTP routes, the same audiences their seats are bound to. Initial boot and every
+    // reload pass here; until it is settled the generation's issuer fails closed.
+    let mut protected_resources: Vec<String> = steps
+        .audiences
+        .iter()
+        .filter(|(instance, _)| steps.images.grammar.serves_http(instance))
+        .map(|(_, audience)| audience.clone())
+        .collect();
+    protected_resources.sort_unstable();
+    protected_resources.dedup();
+    busbar_kernel::issuer::seam::settle(environment.app.issuer(), protected_resources).await?;
     let generation = generation.ok_or("serving composition has no generation authority")?;
     let selected_policy =
         selected_policy.ok_or("serving composition lost its captured selected policy")?;
@@ -4122,6 +4136,7 @@ impl ValidateOpened {
         let registry = &self.built.registry;
         let seal = busbar_kernel::seal::lend();
         let mut refusals = Vec::new();
+        let refs = self.prefix.refs();
         for (name, def) in &cfg.export_defs {
             let Some(identity) = registry.identity_of(&def.module) else {
                 continue;
@@ -4150,7 +4165,7 @@ impl ValidateOpened {
                 caller_upstreams: &[],
                 route_auth: None,
             };
-            if let Err(error) = registry.check(&spec).await {
+            if let Err(error) = registry.check_endpoints_with_refs(&spec, &refs).await {
                 refusals.push(format!(
                     "export.{name}: {}",
                     super::boot::walk::OpenText(&error)
