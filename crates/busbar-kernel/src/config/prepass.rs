@@ -39,6 +39,8 @@ pub(crate) struct Lifted {
     instance_sections: std::collections::BTreeMap<&'static str, busbar_contract::yaml::Value>,
     /// The plane sections the document wrote, in document order: what the read used (§3.8).
     sections: Vec<&'static str>,
+    /// The required top-level sections ([`SectionNames::required_sections`]) the document wrote.
+    required_seen: Vec<&'static str>,
 }
 
 impl Lifted {
@@ -70,7 +72,8 @@ impl<'de> DeserializeSeed<'de> for LiftedSeed<'_> {
     fn deserialize<D: Deserializer<'de>>(self, de: D) -> Result<Self::Value, D::Error> {
         let (key, instance, lifted) = (self.key, self.instance, self.lifted);
         // The legacy plane registry is not consulted.
-        let mut section = plane_remainder_in(key, instance, "entry", de, lifted)?;
+        let noun = crate::config_validate::deal::entry_noun(key);
+        let mut section = plane_remainder_in(key, instance, noun, de, lifted)?;
         // A registration's own `hooks:` is core's (DESIGN-REVIEW M4): taken off at the pointers the
         // plane declares, so the plane never reads the word; `resolve` judges each reference.
         let paths = self.names.registration_paths(instance);
@@ -136,6 +139,42 @@ pub fn is_resource_indicator(uri: &str) -> bool {
         && !uri.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
+/// The first fee a plane's `fees:` states below zero, as `<name>: <rule> (got <value>)`: a fee is a whole
+/// number of minor units, and a negative one would credit every unit, so it is refused naming the fee.
+fn negative_fee(fees: &busbar_contract::yaml::Value) -> Option<String> {
+    use busbar_contract::yaml::Value;
+    let Value::Map(pairs) = fees else {
+        return None;
+    };
+    pairs.iter().find_map(|(name, fee)| {
+        let (Value::Text(name), Value::Integer(fee)) = (name, fee) else {
+            return None;
+        };
+        let fee = i128::from(*fee);
+        (fee < 0).then(|| {
+            format!("{name}: a fee is a whole number of minor units, never negative (got {fee})")
+        })
+    })
+}
+
+/// A plane's `rate_card:`, each lane read under its model: a lane the card cannot hold is refused
+/// naming the model it prices (`model '<name>': ...`).
+fn read_card(
+    card: busbar_contract::yaml::Value,
+) -> Result<std::collections::BTreeMap<String, super::RateEntryCfg>, String> {
+    use busbar_contract::yaml::{from_value, Value};
+    let Value::Map(lanes) = card else {
+        return from_value(card).map_err(|e| e.to_string());
+    };
+    let mut card = std::collections::BTreeMap::new();
+    for (model, lane) in lanes {
+        let model: String = from_value(model).map_err(|e| e.to_string())?;
+        let lane = from_value(lane).map_err(|e| format!("model '{model}': {e}"))?;
+        card.insert(model, lane);
+    }
+    Ok(card)
+}
+
 fn plane_remainder_in<'de, D: Deserializer<'de>>(
     section_key: &'static str,
     plane: &str,
@@ -156,10 +195,14 @@ fn plane_remainder_in<'de, D: Deserializer<'de>>(
         D::Error::custom(format!("{section_key}.{key}: {e}"))
     };
     if let Some(card) = take(card_key) {
-        let card = busbar_contract::yaml::from_value(card).map_err(|e| fail(card_key, e))?;
+        let card = read_card(card)
+            .map_err(|why| D::Error::custom(format!("{section_key}.{card_key}: {why}")))?;
         lifted.plane_rate_cards.insert(plane.to_string(), card);
     }
     if let Some(fees) = take(fees_key) {
+        if let Some(why) = negative_fee(&fees) {
+            return Err(D::Error::custom(format!("{section_key}.{fees_key}.{why}")));
+        }
         let f: super::PlaneFeesCfg =
             busbar_contract::yaml::from_value(fees).map_err(|e| fail(fees_key, e))?;
         let (per_request, per_session) = (f.per_request.into(), f.per_session.into());
@@ -244,6 +287,8 @@ struct KeySeed<'a, S> {
     inner: S,
     names: &'a SectionNames,
     listen_explicit: &'a mut bool,
+    /// The required sections the document wrote, as each key is read.
+    required_seen: &'a mut Vec<&'static str>,
     /// The recognized `(key, instance)`.
     lifted: &'a mut Option<(&'static str, &'static str)>,
 }
@@ -264,6 +309,15 @@ impl<'de, S: DeserializeSeed<'de>> Visitor<'de> for KeySeed<'_, S> {
     }
 
     fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+        if let Some(required) = self
+            .names
+            .required_sections()
+            .iter()
+            .copied()
+            .find(|s| *s == v)
+        {
+            self.required_seen.push(required);
+        }
         if v == "upstreams" {
             return Err(E::custom("unknown field `upstreams`: move each entry's dial settings into the registration that uses it, under that plane's declared registration path"));
         }
@@ -327,6 +381,7 @@ impl<'de, M: MapAccess<'de>> MapAccess<'de> for LiftingMap<'_, M> {
                 inner: seed,
                 names: self.names,
                 listen_explicit: &mut self.lifted.listen_explicit,
+                required_seen: &mut self.lifted.required_seen,
                 lifted: &mut lifted,
             })?;
             match outcome {
@@ -425,6 +480,15 @@ fn read_document<'de, M: MapAccess<'de>, T: Deserialize<'de>>(
         lifted: &mut lifted,
         seen_lifted: Vec::new(),
     }))?;
+    // A section an admitted plane requires (its describe's D_REQUIRES_SECTION, the row's
+    // `required_config_sections`) that the document omits is refused with the grammar's own
+    // missing-field text: 1.5.5's bytes for `providers`. A section no admitted plane requires may
+    // be omitted.
+    if let Some(missing) = (names.required_sections().iter().copied())
+        .find(|section| !lifted.required_seen.contains(section))
+    {
+        return Err(M::Error::missing_field(missing));
+    }
     Ok((deploy, lifted))
 }
 

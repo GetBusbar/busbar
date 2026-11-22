@@ -303,6 +303,9 @@ pub struct Deployment {
     /// Providers reached only by a non-llm plane (decisions): `error_map` is the llm plane's key,
     /// and no reached image owns it for these, so it is not written.
     non_llm: Vec<String>,
+    /// Keys written under a provider's `providers.<name>` entry in config.yaml beside its credential (the
+    /// operator's own keys, e.g. its `insecure_transport`), by name, as YAML lines indented under the entry.
+    provider_keys: Vec<(String, String)>,
     identities: String,
     sections: String,
     env: Vec<(String, String)>,
@@ -335,6 +338,7 @@ impl Deployment {
             providers: Vec::new(),
             keyless: Vec::new(),
             non_llm: Vec::new(),
+            provider_keys: Vec::new(),
             identities: String::new(),
             sections: String::new(),
             env: Vec::new(),
@@ -385,6 +389,13 @@ impl Deployment {
     pub fn keyless_provider(mut self, name: &str, protocol: &str, base_url: &str) -> Deployment {
         self.keyless.push(name.to_owned());
         self.provider(name, protocol, base_url)
+    }
+
+    /// One more key of provider `name`'s `providers.<name>` entry in config.yaml, as one flow-YAML line
+    /// (`insecure_transport: { accept: plaintext, reason: "..." }`): what the operator's document states for it.
+    pub fn provider_key(mut self, name: &str, line: &str) -> Deployment {
+        self.provider_keys.push((name.to_owned(), line.to_owned()));
+        self
     }
 
     /// One more `identity-providers` entry: its name and its definition as flow YAML.
@@ -504,6 +515,9 @@ impl Deployment {
                 keyed.push_str(&format!(
                     "  {name}:\n    api_key: {{ env: MOCK_KEY }}\n{auth}"
                 ));
+            }
+            for (_, line) in self.provider_keys.iter().filter(|(of, _)| of == name) {
+                keyed.push_str(&format!("    {line}\n"));
             }
         }
         if catalog.is_empty() {
@@ -630,6 +644,11 @@ impl Drop for Node {
 }
 
 impl Node {
+    /// The node's process id (its `/proc/<pid>` readings: resident memory).
+    pub fn pid(&self) -> u32 {
+        self.child.id()
+    }
+
     pub fn log(&self) -> String {
         std::fs::read_to_string(&self.log).unwrap_or_default()
     }
@@ -777,11 +796,27 @@ pub fn llm_with(
 }
 
 /// The `hooks:` definition of the gate `gate`, decided by the far end at `target`. A gate that
-/// cannot be asked refuses (`on_error: reject`), so an unasked gate never passes for an allow.
+/// cannot be asked refuses (`on_error: reject`), so an unasked gate never passes for an allow. Its
+/// reject message is shown to the caller (`expose_message: true`), so a test can tell the gate's own
+/// refusal from any other policy refusal.
 pub fn gate_hook(target: &Scripted) -> String {
+    gate_hook_granted(target, "    prompt: ro\n")
+}
+
+/// [`gate_hook`] granted no prompt (`prompt:` left at its default `no`): the gate of a route that
+/// carries no conversation, such as the realtime ticket mint. The streaming plane projects no
+/// content, and a gate granted the prompt where none is projected cannot be asked: core answers
+/// it as a failed required gate (503), never as the gate's own decision.
+pub fn unprompted_gate_hook(target: &Scripted) -> String {
+    gate_hook_granted(target, "")
+}
+
+/// The gate `gate` at `target` with `grants` (whole lines, indented four spaces).
+fn gate_hook_granted(target: &Scripted, grants: &str) -> String {
     format!(
-        "hooks:\n  gate:\n    module: webrequest\n    kind: gate\n    prompt: ro\n    \
-         timeout_ms: 2000\n    on_error: reject\n    settings: {{ url: \"{}\" }}\n    \
+        "hooks:\n  gate:\n    module: webrequest\n    kind: gate\n{grants}    \
+         timeout_ms: 2000\n    on_error: reject\n    expose_message: true\n    \
+         settings: {{ url: \"{}\" }}\n    \
          insecure_transport: {{ accept: plaintext, reason: \"loopback test gate\" }}\n",
         target.url("/decide")
     )

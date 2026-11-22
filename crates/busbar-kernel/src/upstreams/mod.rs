@@ -8,6 +8,9 @@
 //! [`ConfiguredUpstreams`] is the table every consumer reads through [`Upstreams`]. There is no egress judge here:
 //! the connector's destination guard is it (§12.1).
 
+#[cfg(test)]
+#[path = "tests/connection_acceptance.rs"]
+mod connection_acceptance;
 mod declared;
 #[cfg(test)]
 mod declared_tests;
@@ -41,6 +44,52 @@ pub struct UpstreamDef {
     /// Round 21: the outbound binding OUTBOUND_DEFAULT uses for this upstream (§12.18 upstream bindings).
     /// None = no credential (round 22: and the upstream is never caller-mode).
     pub auth: Option<UpstreamAuth>,
+    /// The connection's own `insecure_transport` (its library entry's `providers.<name>.insecure_transport`, or the
+    /// inline registration's), as the operator's document states it: what every dial to this connection is judged
+    /// by ([`Self::accept_or`]). `None` = the connection states none, and its plane section's acceptance judges it.
+    /// Core's alone: never in a plane's bag.
+    pub insecure_transport: Option<crate::config::min3::InsecureTransport>,
+}
+
+impl UpstreamDef {
+    /// The acceptance a dial to this connection is judged by: its own, else `plane` (its plane section's
+    /// `insecure_transport.accept`, `Accept::default()` = verified TLS only). One connection's acceptance never
+    /// reaches another connection's dial.
+    #[must_use]
+    pub fn accept_or(
+        &self,
+        plane: busbar_plugin_abi::host_side::caller::Accept,
+    ) -> busbar_plugin_abi::host_side::caller::Accept {
+        self.insecure_transport
+            .as_ref()
+            .map_or(plane, |own| own.accept)
+    }
+}
+
+/// The load-time record of one registration connection that states its own acceptance (`path` = the
+/// registration's `<instance>:<name>`; a `providers.<name>` entry is announced once by
+/// [`crate::config::min3::announce_instances`] as `provider:<name>:accept=<words>`): the BUSBAR-3162 line and one `config.insecure_transport_accepted` audit row,
+/// as the listeners and the plane seats write theirs (TRANSPORT-SECURITY-POLICY §4 "Visibility"). The row names the
+/// connection and the accepted words, never its URL; an empty acceptance writes nothing.
+pub fn audit_connection_acceptance(path: &str, accepted: &crate::config::min3::InsecureTransport) {
+    let words = accepted.accept_words();
+    if words.is_empty() {
+        return;
+    }
+    crate::audit_ring::AUDIT.record_by(
+        crate::config::listener_acceptance::INSECURE_ACCEPTED,
+        &format!("connection:{path}:accept={}", words.join(",")),
+        crate::audit_ring::OUTCOME_APPLIED,
+        "system",
+    );
+    tracing::warn!(
+        "BUSBAR-3162: {path} runs with insecure_transport: accept [{}]. Anything sent to it, credentials \
+         included, can be read and altered by anyone who can intercept the network path; a credential is sent \
+         in clear to a loopback address only. Reason: \"{}\". Remove {path}.insecure_transport once the server \
+         offers verifiable TLS.",
+        words.join(", "),
+        accepted.reason
+    );
 }
 /// Round 21 (K1 parses, K6 resolves at config load, before 2c opens auth instances). `instance` = the auth
 /// instance's configured name: the operator's `upstreams.<name>.auth: <instance>`, or the implicit
