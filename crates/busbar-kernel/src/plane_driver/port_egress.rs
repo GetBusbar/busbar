@@ -1310,6 +1310,42 @@ impl<'s, 'w, F: FarEnd + Send> UpSend for WalkSend<'s, 'w, F> {
         opened.rest.queued = queued;
         Ok(opened)
     }
+
+    async fn follow<'a>(
+        &'a mut self,
+        _member: &'a Candidate,
+        exchange: UpExchange,
+    ) -> Result<UpOpen<Chunks<'a, F>>, SendFailed> {
+        let s = self.0;
+        if s.request_walk.is_some() && !s.admitted.get().is_some_and(AdmittedRequest::is_live) {
+            return Err(SendFailed);
+        }
+        let far = s.far.get().ok_or(SendFailed)?;
+        // A sighting fetch is one plain request and reply: nothing follows it.
+        if s.sight.get() {
+            return Err(SendFailed);
+        }
+        let mut exchange = exchange;
+        let queued = std::mem::take(&mut exchange.msgs);
+        let request = s.request(exchange).ok_or(SendFailed)?;
+        // The exchange in hand was read to its end and the plane went on from it: it is judged answered, which
+        // settles its dispatch and leaves its member the one a further exchange continues on.
+        far.judged_stating(s.token, FAULT_NONE, None);
+        s.attempt.with(|attempt| {
+            if let Some(attempt) = attempt.as_mut() {
+                attempt.served();
+            }
+        });
+        s.open_attempt(far);
+        // A fresh admitted dispatch on that member: its admission and credential are checked again.
+        if !far.followup(s.token, request).await {
+            failed_over(far, s.token, Some(&s.attempt));
+            return Err(SendFailed);
+        }
+        let mut opened = read_open(far, s.token, Some(&s.attempt)).await?;
+        opened.rest.queued = queued;
+        Ok(opened)
+    }
 }
 
 /// The affinity key as the walk's sticky-routing number: the sanctioned hasher (foldhash, ruling 311) under its
