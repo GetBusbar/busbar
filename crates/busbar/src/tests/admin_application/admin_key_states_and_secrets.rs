@@ -516,9 +516,10 @@ async fn test_signed_mint_group_none_and_pool_acl_matrix() {
 
     let all_pools_id = no_group["id"].as_str().unwrap().to_string();
     let binding = gov.lookup_by_sub(&all_pools_id).expect("binding present");
-    assert!(
-        binding.allowed_scopes.is_none(),
-        "omitted allowed_pools = the empty-vec ALL encoding"
+    assert_eq!(
+        binding.allowed_scopes,
+        Some(Vec::new()),
+        "omitted allowed_pools = deny by default: scoped and empty, never unscoped"
     );
     assert!(binding.group.is_none(), "no group bound");
 
@@ -598,6 +599,146 @@ async fn a_repeated_key_post_keys_replays_the_first_response_byte_for_byte() {
         first_body, second_body,
         "a replay returns the first response byte for byte"
     );
+
+    handle.abort();
+    println!("{WITNESS}");
+}
+
+/// ADMIN-OPS-IDEMPOTENT (CONSOLE-API-GAPS #9): an `Idempotency-Key` the caller sent but that is
+/// malformed (empty, not ASCII, outside the one alphabet) is refused before anything is done. It
+/// was ignored, so the mint ran unbound and the caller's retry minted a second live key.
+#[tokio::test]
+async fn a_malformed_idempotency_key_is_refused_before_any_mint_or_rotate() {
+    const CHILD: &str = "BUSBAR_ADMIN_BOOT_9C41D0E7A2F3";
+    const WITNESS: &str = "actual root case a_malformed_idempotency_key_is_refused_before_any_mint_or_rotate completed";
+    isolated!(CHILD, WITNESS);
+    busbar_kernel::snapshot::init_for_test(std::time::Duration::from_secs(3600));
+    let (module, directory, settings) = crate::distribution::rig::actual_store(
+        "a_malformed_idempotency_key_is_refused_before_any_mint_or_rotate-actual-store",
+    );
+    assert!(
+        settings.is_object(),
+        "the actual Store settings are an object"
+    );
+    let signing_key = directory.join("signing-key");
+    let operator_token = directory.join("operator-token");
+    std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the test signing input");
+    std::fs::write(&operator_token, "admintok").expect("write the test operator input");
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
+    let mut document = json::json!({
+        "providers": {},
+        "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
+        "store": { "module": module, "settings": settings },
+        "advanced": {  },
+        "identity-providers": {},
+    });
+    document["identity-providers"][operator] = json::json!({
+        "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) },
+    });
+    let (addr, handle, _book) =
+        crate::distribution::rig::actual_root(document, &directory, &module).await;
+    let client = reqwest::Client::new();
+    let keys_url = format!("http://{addr}/api/v1/admin/keys");
+    let live_keys = async || {
+        let listed = json::parse_value(
+            &client
+                .get(&keys_url)
+                .header("authorization", "Bearer admintok")
+                .send()
+                .await
+                .unwrap()
+                .bytes()
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        listed["items"].as_array().map_or(0, |items| items.len())
+    };
+    let header = |bytes: &'static [u8]| reqwest::header::HeaderValue::from_bytes(bytes).unwrap();
+    let malformed: [&'static [u8]; 3] = [b"", b"caf\xc3\xa9-retry", b"two words"];
+
+    for bytes in malformed {
+        for attempt in 0..2 {
+            let response = client
+                .post(&keys_url)
+                .header("authorization", "Bearer admintok")
+                .header("content-type", "application/json")
+                .header("idempotency-key", header(bytes))
+                .body(json::json!({"name": "malformed"}).to_string())
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                response.status().as_u16(),
+                400,
+                "mint attempt {attempt} with Idempotency-Key {bytes:?}"
+            );
+            let refused = json::parse_value(&response.bytes().await.unwrap()).unwrap();
+            assert_eq!(
+                refused["error"]["reason"].as_str(),
+                Some("malformed_idempotency_key"),
+                "{refused}"
+            );
+        }
+    }
+    assert_eq!(
+        live_keys().await,
+        0,
+        "no malformed-key request minted anything"
+    );
+
+    let minted = client
+        .post(&keys_url)
+        .header("authorization", "Bearer admintok")
+        .header("content-type", "application/json")
+        .body(json::json!({"name": "target"}).to_string())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(minted.status().as_u16(), 201);
+    let minted = json::parse_value(&minted.bytes().await.unwrap()).unwrap();
+    let id = minted["id"].as_str().unwrap().to_string();
+    let etag = async || {
+        client
+            .get(format!("{keys_url}/{id}"))
+            .header("authorization", "Bearer admintok")
+            .send()
+            .await
+            .unwrap()
+            .headers()
+            .get("etag")
+            .map(|v| v.to_str().unwrap().to_string())
+    };
+    let before = etag().await;
+    assert!(before.is_some(), "a key read carries its ETag");
+    for bytes in malformed {
+        let response = client
+            .post(format!("{keys_url}/{id}/rotate"))
+            .header("authorization", "Bearer admintok")
+            .header("idempotency-key", header(bytes))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            response.status().as_u16(),
+            400,
+            "rotate with Idempotency-Key {bytes:?}"
+        );
+        let refused = json::parse_value(&response.bytes().await.unwrap()).unwrap();
+        assert_eq!(
+            refused["error"]["reason"].as_str(),
+            Some("malformed_idempotency_key"),
+            "{refused}"
+        );
+    }
+    assert_eq!(
+        etag().await,
+        before,
+        "no malformed-key rotate rotated the key"
+    );
+    assert_eq!(live_keys().await, 1);
 
     handle.abort();
     println!("{WITNESS}");

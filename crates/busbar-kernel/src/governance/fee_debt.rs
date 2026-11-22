@@ -14,6 +14,7 @@ use std::alloc::Layout;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
+use busbar_contract::kept::Text;
 use busbar_contract::storage::{StorageCredit, StorageSource};
 
 /// The adopted bound on candidate entries one association slice examines.
@@ -275,8 +276,8 @@ impl FeeCapture {
 
 /// One original bucket leg actually charged by the observed admission.
 struct Target {
-    // Shared so refund hooks can name the charged leg without allocating under a lock.
-    bucket: Arc<str>,
+    // The chain's shared name for the leg: refund hooks name the charged leg by sharing it.
+    bucket: Text,
     incarnation: u64,
     window: Option<u64>,
     last: u64,
@@ -428,10 +429,10 @@ impl FeeDebtObserver {
 
     /// Reserve one fixed target slot per original bucket leg, plus its identifier bytes, before
     /// the first mutation. Refusal leaves the admission gate closed.
-    pub(crate) fn prepare<'a>(
+    pub(crate) fn prepare(
         &self,
         gov: &super::GovState,
-        buckets: impl Iterator<Item = &'a str> + Clone,
+        buckets: impl Iterator<Item = Text> + Clone,
     ) -> Result<(), FeeDebtRefusal> {
         if !Arc::ptr_eq(&self.identity, &gov.fee_debt.identity) {
             return Err(FeeDebtRefusal::Identity);
@@ -463,7 +464,7 @@ impl FeeDebtObserver {
         }
         for bucket in buckets {
             state.targets.push(Target {
-                bucket: Arc::from(bucket),
+                bucket,
                 incarnation: 0,
                 window: None,
                 last: 0,
@@ -523,7 +524,7 @@ impl FeeDebtObserver {
     }
 
     /// The n-th original charged leg: (bucket, window, cell incarnation). No allocation.
-    pub(crate) fn charged_leg(&self, leg: usize) -> Option<(Arc<str>, Option<u64>, u64)> {
+    pub(crate) fn charged_leg(&self, leg: usize) -> Option<(Text, Option<u64>, u64)> {
         let state = locked(&self.state);
         let target = state.targets.get(leg)?;
         Some((target.bucket.clone(), target.window, target.incarnation))

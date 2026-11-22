@@ -116,7 +116,11 @@ impl AdminService {
         }
     }
 
-    pub(crate) async fn info(&self) -> Result<InfoView, AdminError> {
+    /// `GET /info`. `not_ready` is the handle's readiness judged on this service's generation.
+    pub(crate) async fn info(
+        &self,
+        not_ready: &[busbar_kernel::endpoints::NotReady],
+    ) -> Result<InfoView, AdminError> {
         let live = busbar_kernel::persistence::boot_identity::live();
         let started_at_ms = super::started_at_ms();
         let mut warnings = Vec::new();
@@ -178,6 +182,16 @@ impl AdminService {
                 .load(std::sync::atomic::Ordering::Acquire),
             config_digest: busbar_kernel::config::readback::config_digest(&self.app),
             warnings,
+            readiness: InfoReadiness {
+                ready: not_ready.is_empty(),
+                reasons: not_ready
+                    .iter()
+                    .map(|reason| InfoReadinessReason {
+                        code: reason.diagnostic.banner().to_string(),
+                        since_ms: reason.since_ms,
+                    })
+                    .collect(),
+            },
             crypto: InfoCrypto {
                 validated_mode: busbar_contract::crypto::VALIDATED_MODE,
                 validation: busbar_contract::crypto::VALIDATION,
@@ -662,15 +676,35 @@ impl AdminService {
 
         let now = busbar_kernel::store::now();
 
-        prune_catalog_cache(&mut catalog_cache().lock().unwrap(), now);
+        // A cached entry is proven at the clock reading that keyed it (`inserted_at`), so an
+        // unchanged directory fingerprints the same way on every read of that entry (see
+        // `archive_stat_key`); a miss scans and keys its entry at this read's `now`.
+        let proving = {
+            let mut cache = catalog_cache().lock().unwrap();
+            prune_catalog_cache(&mut cache, now);
+            cache
+                .get(&self.app.plugins_dir)
+                .map(|entry| entry.inserted_at)
+        };
+        let fingerprint_at = |reference: u64| {
+            plugins_dir_fingerprint_at(
+                &self.app.plugins_dir,
+                &|file| admission.is_tarball(file),
+                admission.max_tarball_bytes(),
+                reference,
+            )
+        };
+        let key_of = |fingerprint: u64| {
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            fingerprint.hash(&mut hasher);
+            (admission as *const dyn PluginAdmission as *const ()).hash(&mut hasher);
+            format!("{:?}", self.app.plugins_cfg).hash(&mut hasher);
+            hasher.finish()
+        };
 
         static FINGERPRINT_WARNED: std::sync::atomic::AtomicBool =
             std::sync::atomic::AtomicBool::new(false);
-        let before = match plugins_dir_fingerprint(
-            &self.app.plugins_dir,
-            &|file| admission.is_tarball(file),
-            admission.max_tarball_bytes(),
-        ) {
+        let before = match fingerprint_at(proving.unwrap_or(now)) {
             Ok(fp) => {
                 FINGERPRINT_WARNED.store(false, std::sync::atomic::Ordering::Relaxed);
                 Some(fp)
@@ -696,29 +730,27 @@ impl AdminService {
             }
         };
 
-        if let Some(before) = before {
-            let mut hasher = std::collections::hash_map::DefaultHasher::new();
-            before.hash(&mut hasher);
-            (admission as *const dyn PluginAdmission as *const ()).hash(&mut hasher);
-            format!("{:?}", self.app.plugins_cfg).hash(&mut hasher);
-            let key = hasher.finish();
-
+        if let (Some(before), Some(at)) = (before, proving) {
+            let key = key_of(before);
             if let Some(entry) = catalog_cache().lock().unwrap().get(&self.app.plugins_dir) {
-                if entry.key == key {
+                if entry.inserted_at == at && entry.key == key {
                     out.extend(entry.rows.iter().cloned());
                     return Ok(out);
                 }
             }
+        }
+        // A miss whose proof was judged at an older reading reads the directory again at `now`,
+        // the reading its scan is proven and keyed at.
+        let before = match (before, proving) {
+            (Some(_), Some(at)) if at != now => fingerprint_at(now).ok(),
+            (before, _) => before,
+        };
 
+        if let Some(before) = before {
+            let key = key_of(before);
             let (rows, settled) = consistent_scan(
                 before,
-                || {
-                    plugins_dir_fingerprint(
-                        &self.app.plugins_dir,
-                        &|file| admission.is_tarball(file),
-                        admission.max_tarball_bytes(),
-                    )
-                },
+                || fingerprint_at(now),
                 || {
                     Self::scan_store_plugin_rows(
                         &self.app.plugins_dir,
@@ -1051,6 +1083,7 @@ impl AdminService {
                    transports are serving with no restart, and the prior shared libraries unmap once \
                    in-flight requests drain. A `store` MODULE change still lands on a dedicated store \
                    swap (the token ledger cannot be re-hydrated under load), not this reload.",
+            operation_key: None,
         })
     }
 
@@ -2525,6 +2558,7 @@ fn validate_config_blocking(
 ) -> Result<Result<ConfigValidateView, AdminError>, AdminError> {
     let grammar = super::phase_one(
         &plugins,
+        &std::collections::BTreeMap::new(),
         busbar_kernel::config::grammar::Fetch::None,
         "config.validate",
         rules.as_ref(),

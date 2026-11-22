@@ -522,10 +522,10 @@ pub trait AmendSink: Send + Sync {
     /// for all of them. A sink that can commit them together (one durable run) overrides this; the
     /// default stages each one and confirms them in order.
     fn sealed_many(&self, amendments: &[Amendment]) -> Result<AmendCommit, AmendPersistError> {
-        let confirmations = amendments
-            .iter()
-            .map(|amendment| self.sealed(amendment))
-            .collect::<Result<Vec<_>, _>>()?;
+        let mut confirmations = Vec::with_capacity(amendments.len());
+        for amendment in amendments {
+            confirmations.push(self.sealed(amendment)?);
+        }
         Ok(Box::pin(async move {
             for confirmation in confirmations {
                 confirmation.await?;
@@ -669,31 +669,53 @@ impl NodeAmendments {
         let confirmation = {
             let mut held = self.held();
             let mut seq = held.journal.chain.next_seq;
-            let mut tail = held.journal.chain.tail_hash.clone();
-            let amendments = facts
-                .map(|fact| -> Result<Amendment, AmendPersistError> {
-                    let next = seq.checked_add(1).ok_or(AmendPersistError)?;
-                    let mut amendment = Amendment {
-                        seq,
-                        body: content_access(
-                            fact.reader,
-                            fact.name,
-                            subject_of(fact.principal),
-                            OpClassId::new(fact.op_class),
-                            crate::cold::owned_fields(fact.fields),
-                            fact.wall,
-                        ),
-                        prev_hash: std::mem::take(&mut tail),
-                        hash: String::new(),
+            // The chain's tail moves into the batch's first amendment (its `prev_hash`), not
+            // copied; a batch that is not committed hands it back below.
+            let mut tail = std::mem::take(&mut held.journal.chain.tail_hash);
+            let mut amendments = Vec::with_capacity(count);
+            let mut exhausted = false;
+            for fact in facts {
+                let Some(next) = seq.checked_add(1) else {
+                    exhausted = true;
+                    break;
+                };
+                let mut amendment = Amendment {
+                    seq,
+                    body: content_access(
+                        fact.reader,
+                        fact.name,
+                        subject_of(fact.principal),
+                        OpClassId::new(fact.op_class),
+                        crate::cold::owned_fields(fact.fields),
+                        fact.wall,
+                    ),
+                    prev_hash: std::mem::take(&mut tail),
+                    hash: String::new(),
+                };
+                amendment.hash = AmendChain::digest_of(&amendment);
+                tail.clone_from(&amendment.hash);
+                seq = next;
+                amendments.push(amendment);
+            }
+            let staged = if exhausted {
+                Err(AmendPersistError)
+            } else {
+                held.sink
+                    .as_ref()
+                    .ok_or(AmendPersistError)
+                    .and_then(|sink| sink.sealed_many(&amendments))
+            };
+            let confirmation = match staged {
+                Ok(confirmation) => confirmation,
+                Err(refused) => {
+                    // Nothing is committed: the chain keeps the tail it had.
+                    held.journal.chain.tail_hash = match amendments.first_mut() {
+                        Some(first) => std::mem::take(&mut first.prev_hash),
+                        None => tail,
                     };
-                    amendment.hash = AmendChain::digest_of(&amendment);
-                    tail.clone_from(&amendment.hash);
-                    seq = next;
-                    Ok(amendment)
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            let sink = held.sink.as_ref().ok_or(AmendPersistError)?;
-            let confirmation = sink.sealed_many(&amendments)?;
+                    return Err(refused);
+                }
+            };
             // Commit only after exact original custody is retained; refused
             // memory admission must not create an amendment-chain hole.
             held.journal.chain.tail_hash = tail;

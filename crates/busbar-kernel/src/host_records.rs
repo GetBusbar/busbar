@@ -71,7 +71,7 @@ pub(crate) type Queued = (u64, Arc<RecordBytes>);
 
 /// One instance's unacknowledged writes, by record kind and then key: a lookup borrows both. A
 /// kind is named by its schema's own fixed name.
-type KindQueues = BTreeMap<&'static str, BTreeMap<Vec<u8>, Queued>>;
+type KindQueues = BTreeMap<&'static str, BTreeMap<Arc<[u8]>, Queued>>;
 
 type Queues = HashMap<Arc<str>, KindQueues>;
 
@@ -88,13 +88,13 @@ impl PendingRecords {
     }
 
     /// Lay one unacknowledged write on the overlay and answer its sequence. `kind` is the record
-    /// schema's own name. The instance label and the bytes are the caller's, shared: the overlay
-    /// copies neither. The key is the overlay's own, held until the write is acknowledged.
+    /// schema's own name. The instance label, the key and the bytes are the caller's, shared: the
+    /// overlay copies none of them (the key is the one the write's [`WriteKey::Bytes`] carries).
     pub fn enqueue(
         &self,
         instance: &Arc<str>,
         kind: &'static str,
-        key: &[u8],
+        key: &Arc<[u8]>,
         value: &Arc<RecordBytes>,
     ) -> u64 {
         let seq = self.seq.fetch_add(1, Ordering::Relaxed) + 1;
@@ -106,9 +106,11 @@ impl PendingRecords {
             return seq;
         };
         let keys = kinds.entry(kind).or_default();
-        match keys.get_mut(key) {
+        match keys.get_mut(&key[..]) {
             Some(queued) => *queued = (seq, Arc::clone(value)),
-            None => crate::cold::host::records_first_queued(keys, key, (seq, Arc::clone(value))),
+            None => {
+                keys.insert(Arc::clone(key), (seq, Arc::clone(value)));
+            }
         }
         seq
     }
@@ -218,6 +220,27 @@ impl std::ops::Deref for WriteBytes {
     }
 }
 
+/// A queued write's key, unscoped. A work book reference is fixed-size by its shape and is
+/// carried inline; any other key is the writer's own bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WriteKey {
+    /// A work book reference.
+    Reference(crate::host_work::Reference),
+    /// Any other key: the writer's bytes, shared with the write's overlay row.
+    Bytes(Arc<[u8]>),
+}
+
+impl std::ops::Deref for WriteKey {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        match self {
+            Self::Reference(reference) => reference,
+            Self::Bytes(bytes) => bytes,
+        }
+    }
+}
+
 /// One write on its way to the store.
 #[derive(Debug)]
 pub struct Write {
@@ -226,7 +249,7 @@ pub struct Write {
     /// The record kind's schema.
     pub schema: RecordSchemaId,
     /// The writer's key, unscoped.
-    pub key: Vec<u8>,
+    pub key: WriteKey,
     /// The bytes: shared with this write's overlay row when it has one, its own otherwise.
     pub value: WriteBytes,
     /// Its sequence in [`PendingRecords`].

@@ -393,7 +393,7 @@ impl NativeChain {
             chain: Arc::clone(self),
             instance: None,
             request,
-            identity: busbar_ports::auth::Identity::of_subject(&issued.subject),
+            identity: busbar_ports::auth::Identity::of_subject(issued.subject()),
             cx,
             cutoff: None,
             core: None,

@@ -24,7 +24,7 @@ pub(crate) struct Stage {
     selected: Arc<Selected>,
     projection: Projection,
     candidates: Candidates,
-    quantities: Arc<[(Box<str>, f64)]>,
+    quantities: Arc<super::Quantities>,
     scope: Arc<super::super::RoutedScope>,
     dialect: Arc<str>,
     principal: Option<super::super::port_auth::Subject>,
@@ -366,7 +366,8 @@ pub(crate) async fn enforce<K: Calls + ?Sized, M: Members, S: UpSend>(
         .find_map(|answer| answer.forward.as_ref())
         .map(|forward| Wants::from_facts(&forward.wants));
     let mut scope = super::super::RoutedScope::default();
-    let candidates = if let Some(wants) = &wants {
+    let mut candidates = Vec::new();
+    if let Some(wants) = &wants {
         let members = drive
             .members
             .as_deref_mut()
@@ -374,22 +375,17 @@ pub(crate) async fn enforce<K: Calls + ?Sized, M: Members, S: UpSend>(
         scope = members
             .hook_scope(wants)
             .ok_or(SessionError::HookPrerequisite)?;
-        let found = members
-            .hook_candidates(wants)
-            .ok_or(SessionError::HookPrerequisite)?;
-        found
-            .members
-            .into_iter()
-            .map(|facts| {
-                let lane = members
-                    .hook_lane(wants, facts.idx)
-                    .ok_or(SessionError::HookPrerequisite)?;
-                Ok(CandidateView { facts, lane })
-            })
-            .collect::<Result<Vec<_>, SessionError>>()?
-    } else {
-        Vec::new()
-    };
+        // Each candidate comes with its pricing lane, shared: none is looked up again.
+        let found = members.hook_candidates(wants, &mut |facts, lane| {
+            candidates.push(CandidateView {
+                facts,
+                lane: lane.clone(),
+            });
+        });
+        if !found {
+            return Err(SessionError::HookPrerequisite);
+        }
+    }
     let selection = Selection {
         route: req.route,
         pool: &scope.pool,
@@ -430,7 +426,7 @@ pub(crate) async fn enforce<K: Calls + ?Sized, M: Members, S: UpSend>(
         held: invocation.records.clone(),
         no_unit,
     };
-    let mut ran = smallvec::SmallVec::<[busbar_kernel_audit::record::HookApplied; 2]>::new();
+    let mut ran: Vec<busbar_kernel_audit::record::HookApplied> = Vec::new();
     let result = async {
         // The stage is rewritten inside the loop, so each rewrite call is held by its own Arc.
         for at in 0..stage.selected.rewrites.len() {
@@ -498,7 +494,7 @@ pub(crate) async fn enforce<K: Calls + ?Sized, M: Members, S: UpSend>(
                 }
             }
         }
-        // The quantities are worked out once, here, and moved into the stage's one shared list
+        // The quantities are worked out once, here, and moved whole into the stage's shared holder
         // (a rewrite's timed-out worker that still holds the empty one keeps it).
         let mut quantities = Vec::with_capacity(invocation.classes.len());
         super::quantities(
@@ -506,7 +502,7 @@ pub(crate) async fn enforce<K: Calls + ?Sized, M: Members, S: UpSend>(
             &stage.projection.expects,
             &mut quantities,
         )?;
-        stage.quantities = Arc::from(quantities);
+        stage.quantities = Arc::new(super::Quantities(quantities));
         stage.taps(&stage.selected.taps.request, call::StageFacts::new(), None);
         let input = stage.input(None, None);
         let gate_results = futures::future::join_all(stage.selected.gates.iter().map(|gate| {
@@ -562,18 +558,18 @@ pub(crate) async fn enforce<K: Calls + ?Sized, M: Members, S: UpSend>(
                 )?;
             }
         }
-        // One kept list for both reconciliations: the second's is the walk's own.
-        let mut kept = Vec::new();
-        constraint
-            .enforce_into(
+        let narrowing = constraint
+            .enforce(
                 stage
                     .candidates
                     .iter()
-                    .map(|c| (c.facts.idx, c.facts.tags.as_slice())),
-                &mut kept,
+                    .map(|c| (c.facts.idx, &c.facts.tags[..])),
             )
             .map_err(|_| unavailable())?;
-        stage.candidates.keep_only(&kept);
+        stage
+            .candidates
+            .keep_only(|c| narrowing.admits(&c.facts.tags));
+        drop(narrowing);
         for (called, answer) in &mut judged {
             if matches!(answer.verb, abi::VERB_PREFER | abi::VERB_PRIORITIZE) {
                 apply(
@@ -608,18 +604,27 @@ pub(crate) async fn enforce<K: Calls + ?Sized, M: Members, S: UpSend>(
                 )?;
             }
         }
-        constraint
-            .enforce_into(
+        let narrowing = constraint
+            .enforce(
                 stage
                     .candidates
                     .iter()
-                    .map(|c| (c.facts.idx, c.facts.tags.as_slice())),
-                &mut kept,
+                    .map(|c| (c.facts.idx, &c.facts.tags[..])),
             )
             .map_err(|_| unavailable())?;
         if !constraint.restricts.is_empty() {
-            stage.candidates.keep_only(&kept);
-            constraint.keep = Some(kept);
+            stage
+                .candidates
+                .keep_only(|c| narrowing.admits(&c.facts.tags));
+        }
+        drop(narrowing);
+        if !constraint.restricts.is_empty() {
+            // The members the walk may pick from: the candidates the restricts left, by their
+            // index in the pool, written straight into the constraint the walk is handed.
+            constraint
+                .keep
+                .get_or_insert_with(Vec::new)
+                .extend(stage.candidates.iter().map(|c| c.facts.idx));
         }
         let ordered = constraint.order.is_some() || constraint.prioritize.is_some();
         let decided = constraint.policy.clone().filter(|_| ordered);
@@ -691,7 +696,7 @@ fn unpriced(policy: &super::Call, verb: u32, stage: &Stage) {
     match verb {
         abi::VERB_ABSTAIN => {
             let priced = stage.candidates.iter().any(|candidate| {
-                stage.quantities.iter().any(|(class, _)| {
+                stage.quantities.0.iter().any(|(class, _)| {
                     stage
                         .selected
                         .cost
@@ -747,16 +752,14 @@ fn apply(
             });
         }
         abi::VERB_PREFER | abi::VERB_PRIORITIZE => {
-            let order: Vec<_> = answer
-                .order
-                .iter()
-                .map(|index| *index as usize)
-                .filter(|index| {
-                    candidates
-                        .iter()
-                        .any(|candidate| candidate.facts.idx == *index)
-                })
-                .collect();
+            // The hook's own list, moved out of its answer and narrowed in place to the
+            // candidates still held.
+            let mut order = std::mem::take(&mut answer.order);
+            order.retain(|index| {
+                candidates
+                    .iter()
+                    .any(|candidate| candidate.facts.idx == *index as usize)
+            });
             if !order.is_empty() {
                 if answer.verb == abi::VERB_PREFER {
                     constraint.order = Some(order);

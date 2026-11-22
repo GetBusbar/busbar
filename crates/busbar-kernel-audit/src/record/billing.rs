@@ -836,6 +836,9 @@ pub(crate) fn record_valid(record: &super::AuditRecord) -> bool {
                     .labels
                     .iter()
                     .all(|(name, value)| name.len() <= ID_BYTES && value.len() <= ID_BYTES)
+                && record.unit.minted_via.as_ref().is_none_or(|minted| {
+                    minted.issuer.len() <= ID_BYTES && minted.client.len() <= ID_BYTES
+                })
         }
         (crate::recipe::Recipe::V9, None) | (_, Some(_)) => false,
         (_, None) => true,

@@ -106,10 +106,7 @@ impl PlaneMoney {
             })
             .collect();
         targets.sort_by(|a, b| (&a.bucket, a.window).cmp(&(&b.bucket, b.window)));
-        let audit = self
-            .post
-            .checkpoint_facts(key)
-            .map(AuditFacts::from)
+        let audit = super::captured_facts(self.post.as_ref(), key)
             .or_else(|| open.checkpoint_audit.clone())
             .ok_or_else(|| refused("selected admission lacks original captured audit facts"))?;
         parts.fee = open.fee.selected_fee().0;

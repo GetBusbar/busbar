@@ -5,7 +5,7 @@
 //! this facade; the raw backend stays private to core persistence coordination.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use busbar_contract::persistence::{
@@ -112,8 +112,9 @@ pub struct CoreStore {
     info: BackendInfo,
     limits: Limits,
     pending: Mutex<Pending>,
-    /// Set while every queue slot is held; read lock-free on arrival.
-    exhausted: AtomicBool,
+    /// Unix ms every queue slot became held, 0 while one is free; read lock-free on arrival.
+    /// Written only inside the `pending` critical section that leases or returns a slot.
+    exhausted_ms: AtomicU64,
     pub(super) claim_maintenance: Mutex<super::claims::Maintenance>,
     pub(super) first_start: std::sync::OnceLock<Arc<super::first_start::FirstStart>>,
     /// Receipt identities in generations, and their sweeps (DES-264).
@@ -203,7 +204,7 @@ impl CoreStore {
             first_start: std::sync::OnceLock::new(),
             record_ops: super::record_ops::RecordOps::default(),
             restored_at: std::sync::atomic::AtomicU64::new(0),
-            exhausted: AtomicBool::new(false),
+            exhausted_ms: AtomicU64::new(0),
             pending: Mutex::new(Pending {
                 authority,
                 accepting: true,
@@ -233,7 +234,13 @@ impl CoreStore {
     /// Whether every queue slot is held. One relaxed load; no lock.
     #[must_use]
     pub fn exhausted(&self) -> bool {
-        self.exhausted.load(Ordering::Relaxed)
+        self.exhausted_ms.load(Ordering::Relaxed) != 0
+    }
+
+    /// Unix ms the slot queue became full, while it still is.
+    #[must_use]
+    pub fn exhausted_since_ms(&self) -> Option<u64> {
+        Some(self.exhausted_ms.load(Ordering::Relaxed)).filter(|since| *since != 0)
     }
 
     /// The `busbar_store_slots` breakdown; its states add up to `pending_operations`.
@@ -607,7 +614,9 @@ impl CoreStore {
                 // Push: lease a slot in the same critical section that inserts the
                 // entry. An empty free list is exactly a full map.
                 let Some(slot) = pending.free.pop() else {
-                    if !self.exhausted.swap(true, Ordering::Relaxed) {
+                    if self.exhausted_ms.load(Ordering::Relaxed) == 0 {
+                        self.exhausted_ms
+                            .store(crate::store::now_ms().max(1), Ordering::Relaxed);
                         self.exhaustion(&pending, true);
                     }
                     return Err(AccessError::Overloaded);
@@ -724,7 +733,7 @@ impl CoreStore {
                     // Pop: the slot returns in the same critical section that removes
                     // the entry. Its next lease carries a larger seq.
                     pending.free.push(entry.slot);
-                    if self.exhausted.swap(false, Ordering::Relaxed) {
+                    if self.exhausted_ms.swap(0, Ordering::Relaxed) != 0 {
                         self.exhaustion(&pending, false);
                     }
                     if let Some(logical) = entry.logical {

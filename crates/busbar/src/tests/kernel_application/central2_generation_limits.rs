@@ -54,6 +54,8 @@ async fn a_built_generations_limits_are_in_force_only_once_it_is_live() {
         settings.is_object(),
         "the actual store settings are an object"
     );
+    // 1.6.0 always needs an admin credential: bind the linked operator before the read.
+    crate::root::test_plugins::bind_operator();
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         serde_json::json!({
             "providers": {},
@@ -176,8 +178,14 @@ async fn a_built_generations_limits_are_in_force_only_once_it_is_live() {
 
     let handle = busbar_kernel::state::AppHandle::new(Arc::new(app));
     handle.swap(std::sync::Arc::new(next)).await;
+    // The live recorder's allocated budget belongs to the retained generation: a swap keeps the
+    // running `key_gauge_limit` (changing it needs a restart), every other limit is the candidate's.
+    let expected = busbar_kernel::config::LimitsResolved {
+        key_gauge_limit: running.key_gauge_limit,
+        ..candidate.clone()
+    };
     let after = (
-        Some(format!("{candidate:?}")),
+        Some(format!("{expected:?}")),
         candidate.request_body_max_bytes,
     );
     assert_eq!(live_limits(), after, "the swapped-in generation's limits");

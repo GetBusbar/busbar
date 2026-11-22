@@ -38,13 +38,14 @@ async fn deployment(pool: &str) -> Arc<App> {
     let credential = directory.join("provider.key");
     std::fs::write(&credential, "unused-terminal-provider-key")
         .expect("write the normal provider credential data");
-    let deploy = crate::distribution::config_validation_application::boot_read(serde_json::json!({
+    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
+    let deploy = crate::distribution::config_validation_application::boot_read_under(serde_json::json!({
         "providers": {"local": {"protocol": "anthropic", "base_url": "http://127.0.0.1:1", "api_key": {"file": credential}}},
         "pools": {"models": {"m": {"provider": "local"}}, pool: {"members": ["m"]}},
         "auth": crate::root::test_plugins::operator_auth(), "identity-providers": crate::root::test_plugins::operator_identity_providers(),
         "store": { "module": module, "settings": settings },
         "advanced": {  },
-    }))
+    }), &plugin_config)
     .expect("the product deployment parses");
     let providers = std::collections::HashMap::from([(
         "local".to_owned(),
@@ -55,21 +56,12 @@ async fn deployment(pool: &str) -> Arc<App> {
     )]);
     let config =
         kernel::config::resolve(&deploy, &providers).expect("the product deployment resolves");
-    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
     let rules =
         Arc::new(crate::root::door_steps::Rules::default()) as Arc<dyn kernel::appbuild::RootRules>;
-    let (app, rotate, limits) = crate::root::real_store::build_app(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        None,
-        Default::default(),
-        Default::default(),
-        (None, None),
-        None,
-        &rules,
-    )
-    .await
-    .expect("the actual product builds the host deployment");
+    let (app, rotate, limits) =
+        crate::root::real_store::build_boot_generation(config, plugin_config, &rules)
+            .await
+            .expect("the actual product builds the host deployment");
     if !crate::root::kernel::ROOT_CARD.keeps_store() {
         limits.stage_boot();
         if !crate::root::kernel::ROOT_CARD.keeps_store() {

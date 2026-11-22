@@ -1747,6 +1747,22 @@ impl<K: Calls + ?Sized> Task<'_, K> {
             .await
     }
 
+    /// The screen of a hook-bound route that opens no unit: as [`Self::resolve_before_hooks`],
+    /// and a write the plane awaits with nothing else stated (a ticket it mints, then answers) is
+    /// held too, unresolved until the hooks allow the request. Nothing is minted for a request a
+    /// hook refuses; the hooks are shown the request itself, as on every such route, and an
+    /// answer the held write provokes may state no FORWARD they were not shown
+    /// (the caller refuses such a FORWARD after them).
+    pub async fn resolve_before_unbilled_hooks(
+        &mut self,
+        first: Answer,
+        resolver: &Resolver<'_>,
+        effects: &dyn Effects,
+    ) -> Result<Vec<Answer>, SessionError> {
+        self.resolve_stage(first, resolver, effects, Screen::UnbilledHooks)
+            .await
+    }
+
     /// The pending admission's screen on a route that binds no hook: the reads are answered and
     /// every write is held until the unit is open, as for [`Self::resolve_before_hooks`]; a held
     /// write the plane awaits before it says anything more (a record it redeems, then answers) is
@@ -1934,6 +1950,9 @@ enum Screen {
     /// A route whose hooks are shown the request: as `Admission`, and a write the
     /// plane awaits with nothing else stated is refused (the hooks would be shown nothing).
     Hooks,
+    /// A hook-bound route that opens no unit: as `Admission` (an awaited write is held, never
+    /// resolved before the hooks), the hooks being shown the request itself.
+    UnbilledHooks,
 }
 
 /// The writes a screen holds until the unit is open, as far as a read answered ahead of them could

@@ -10,7 +10,8 @@ use std::sync::Arc;
 use busbar_kernel::issuer::seam::{Issued, IssuerHandle, IssuerVerdict, Presentation};
 
 use super::{
-    Issuer, RegistrationWindow, Registrations, REGISTRATIONS_PER_WINDOW, REGISTRATION_WINDOW,
+    Issuer, RegistrationSource, RegistrationWindow, Registrations, REGISTRATION_SOURCES_TRACKED,
+    REGISTRATION_WINDOW,
 };
 
 pub(super) struct Throttle {
@@ -38,20 +39,21 @@ impl oauth_as::RateLimiter for Throttle {
 }
 
 tokio::task_local! {
-    /// The registration request this task is answering ([`Issuer::handle`]), and whether it holds
-    /// a share of the budget.
+    /// The registration request this task is answering ([`Issuer::handle`]): who it is charged to,
+    /// and whether it holds a share of that source's budget.
     static REGISTERING: Answering;
 }
 
 struct Answering {
     budget: Arc<Registrations>,
+    source: RegistrationSource,
     held: std::cell::Cell<bool>,
 }
 
 impl Drop for Answering {
     fn drop(&mut self) {
         if self.held.get() {
-            self.budget.release();
+            self.budget.release(self.source);
         }
     }
 }
@@ -66,35 +68,83 @@ impl Registrations {
             busbar_kernel::store::monotonic_ns() / 1_000_000_000 / REGISTRATION_WINDOW.as_secs();
         if w.index != index {
             w.index = index;
-            w.admitted = 0;
+            w.admitted.clear();
         }
         w
     }
 
+    /// A registration outside [`Issuer::handle`] (a direct call of the library) names no request,
+    /// so it is charged to the shared budget of callers busbar cannot tell apart.
     fn check(&self) -> oauth_as::RateLimitDecision {
+        let answering = REGISTERING.try_with(|answering| answering.source);
+        let source = answering.unwrap_or(RegistrationSource::Unattributed);
         let mut w = self.window();
-        if w.admitted + w.in_flight >= REGISTRATIONS_PER_WINDOW {
+        let admitted = w.admitted.get(&source).copied().unwrap_or(0);
+        let in_flight = w.in_flight.get(&source).copied().unwrap_or(0);
+        if admitted + in_flight >= source.ceiling() {
+            return oauth_as::RateLimitDecision::Deny;
+        }
+        let untracked = admitted == 0 && in_flight == 0;
+        if untracked && w.admitted.len() + w.in_flight.len() >= REGISTRATION_SOURCES_TRACKED {
             return oauth_as::RateLimitDecision::Deny;
         }
         match REGISTERING.try_with(|answering| answering.held.replace(true)) {
-            Ok(false) => w.in_flight += 1,
+            Ok(false) => *w.in_flight.entry(source).or_insert(0) += 1,
 
             Ok(true) => {}
-            Err(_) => w.admitted += 1,
+            Err(_) => *w.admitted.entry(source).or_insert(0) += 1,
         }
         oauth_as::RateLimitDecision::Allow
     }
 
     fn admitted(&self) {
-        if REGISTERING.try_with(|_| ()).is_ok() {
-            self.window().admitted += 1;
+        if let Ok(source) = REGISTERING.try_with(|answering| answering.source) {
+            *self.window().admitted.entry(source).or_insert(0) += 1;
         }
     }
 
-    fn release(&self) {
+    fn release(&self, source: RegistrationSource) {
         let mut w = self.window();
-        w.in_flight = w.in_flight.saturating_sub(1);
+        if let Some(count) = w.in_flight.get_mut(&source) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                w.in_flight.remove(&source);
+            }
+        }
     }
+}
+
+/// The socket peer of a request: the listener's [`busbar_kernel::auth::login_limits::ClientAddr`],
+/// else the peer the native listener captured with the request.
+pub(crate) fn peer_of<B>(request: &http::Request<B>) -> Option<std::net::IpAddr> {
+    use busbar_kernel::auth::login_limits::ClientAddr;
+    use busbar_kernel::inbound::request_snapshot::ChargedRequestSnapshot;
+    if let Some(addr) = request.extensions().get::<ClientAddr>() {
+        return Some(addr.0.ip());
+    }
+    let peer = request
+        .extensions()
+        .get::<Arc<ChargedRequestSnapshot>>()?
+        .peer();
+    peer.parse::<std::net::SocketAddr>()
+        .map(|addr| addr.ip())
+        .or_else(|_| peer.parse::<std::net::IpAddr>())
+        .ok()
+}
+
+/// Who a registration request is charged to: the client address the mounted route resolved under
+/// `client_address` (`routes::forward`), else the socket peer with no proxy trusted.
+fn registration_source<B>(request: &http::Request<B>) -> RegistrationSource {
+    use busbar_kernel::auth::login_limits::{client_source, ClientSource, TrustedProxies};
+    let source = match request.extensions().get::<ClientSource>() {
+        Some(source) => *source,
+        None => client_source(
+            peer_of(request),
+            request.headers(),
+            &TrustedProxies::default(),
+        ),
+    };
+    RegistrationSource::of(source)
 }
 
 /// One RFC 9449 proof presented with an access token at a URL this deployment serves: the
@@ -272,16 +322,15 @@ impl Issuer {
         ) else {
             return IssuerVerdict::Dead;
         };
-        let client = String::from(issued.client_id.as_str());
         let scopes: Vec<String> = issued
             .scope
             .iter()
             .map(|scope| String::from(scope.as_str()))
             .collect();
         IssuerVerdict::Live(Issued {
-            // A client-only grant acts for the client itself (RFC 9068 section 2.2 `sub`).
-            subject: issued.subject.clone().unwrap_or_else(|| client.clone()),
-            client,
+            // A client-only grant keeps `None`: it acts for the client itself (`Issued::subject`).
+            subject: issued.subject.clone(),
+            client: String::from(issued.client_id.as_str()),
             scopes,
             audience: String::from(audience),
             bound,
@@ -400,16 +449,18 @@ impl Issuer {
                 return response;
             }
         }
-        let registering = request.method() == http::Method::POST
-            && request.uri().path() == self.identity.register_path();
+        let registering = (request.method() == http::Method::POST
+            && request.uri().path() == self.identity.register_path())
+        .then(|| registration_source(&request));
 
         let answer = Box::pin(self.service.handle(request));
-        if !registering {
+        let Some(source) = registering else {
             return answer.await;
-        }
+        };
 
         let answering = Answering {
             budget: Arc::clone(&self.carried.registrations),
+            source,
             held: std::cell::Cell::new(false),
         };
         REGISTERING.scope(answering, answer).await
@@ -438,22 +489,24 @@ impl Issuer {
         client_id: &str,
         requested: Option<std::borrow::Cow<'r, str>>,
     ) -> Result<Granted<'r>, oauth_as::store::StorageError> {
-        use oauth_as::store::Storage as _;
-        if let Some(raw) = requested {
-            return Ok(match oauth_as::scope::ScopeSet::parse(&raw) {
-                Ok(set) => Granted::Parsed(set),
-                Err(_) => Granted::Raw(raw),
-            });
+        if requested.is_some() {
+            return granted_for(None, requested);
         }
-        let client = self
-            .server
+        let client = self.registered(client_id).await?;
+        granted_for(client.as_deref(), None)
+    }
+
+    /// The client `client_id` names, as this server resolves it (stored, provisioned, or a client
+    /// ID metadata document); `None` when it names none.
+    pub(crate) async fn registered(
+        &self,
+        client_id: &str,
+    ) -> Result<Option<Arc<oauth_as::client::Client>>, oauth_as::store::StorageError> {
+        use oauth_as::store::Storage as _;
+        self.server
             .store()
             .get_client(&oauth_as::client::ClientId::new(client_id))
-            .await?
-            .ok_or_else(|| {
-                oauth_as::store::StorageError::new("the client could not be resolved")
-            })?;
-        Ok(Granted::Parsed(granted_default(&client)))
+            .await
     }
 
     pub(crate) async fn pushed(&self, request_uri: &str) -> Option<crate::cimd::Pushed> {
@@ -655,6 +708,23 @@ impl std::fmt::Display for Granted<'_> {
     }
 }
 
+/// The scope a consent names ([`Granted`]): the requested scope, else the default grant of
+/// `client` (the client already resolved); an error when neither is there to name.
+pub(crate) fn granted_for<'r>(
+    client: Option<&oauth_as::client::Client>,
+    requested: Option<std::borrow::Cow<'r, str>>,
+) -> Result<Granted<'r>, oauth_as::store::StorageError> {
+    if let Some(raw) = requested {
+        return Ok(match oauth_as::scope::ScopeSet::parse(&raw) {
+            Ok(set) => Granted::Parsed(set),
+            Err(_) => Granted::Raw(raw),
+        });
+    }
+    let client = client
+        .ok_or_else(|| oauth_as::store::StorageError::new("the client could not be resolved"))?;
+    Ok(Granted::Parsed(granted_default(client)))
+}
+
 fn granted_default(client: &oauth_as::client::Client) -> oauth_as::scope::ScopeSet {
     oauth_as::scope::ScopeSet::from_tokens(
         client
@@ -703,7 +773,8 @@ pub(crate) fn seam_judge<'a>(
     presented: Presentation<'a>,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = IssuerVerdict> + Send + 'a>> {
     Box::pin(async move {
-        match handle.downcast_ref::<super::Generation>() {
+        // Not this owner's, or not yet settled with its protected resources: it fails closed.
+        match super::generation_of(handle) {
             None => IssuerVerdict::Unavailable,
             Some(generation) => match &generation.serving {
                 None => IssuerVerdict::NotMine,
