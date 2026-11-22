@@ -156,7 +156,7 @@ pub(super) fn route(
     binding: &RequestBinding,
     refusal: Refusal,
     verified: bool,
-    text: &str,
+    text: &'static str,
     challenge: Option<&str>,
     renderer: Option<Renderer<'_>>,
 ) -> Result<Response, InputError> {

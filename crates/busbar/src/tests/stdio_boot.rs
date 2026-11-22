@@ -52,7 +52,7 @@ async fn stdio_without_a_line_route_is_refused_before_any_write() {
         images,
         &cfg,
         crate::root::connector::dest_judge(&cfg).guard().clone(),
-        true,
+        Some(&deploy.instance_sections),
     )
     .await
     .err()

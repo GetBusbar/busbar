@@ -206,7 +206,13 @@ impl Node {
             .lost
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if book.is_some() {
+        // Production binds once into an empty slot. A test build starts with an empty fixture book
+        // (see `fixture_terminal_book`); a boot run inside the test binary replaces it, as
+        // `rebind_terminal_storage` does, but a book already holding units is never replaced.
+        let bound = book
+            .as_ref()
+            .is_some_and(|book| cfg!(not(test)) || book.len() != 0);
+        if bound {
             return Err("terminal storage already bound");
         }
         *book = Some(TerminalBook::new(
@@ -1455,10 +1461,10 @@ fn the_captured_selected_identity_is_the_bytes_its_record_reads_back() {
                     .collect(),
                 minted_via: None,
             };
-            let written = busbar_kernel::json::to_vec(&borrowed).expect("it serializes");
+            let written = busbar_contract::json::to_vec(&borrowed).expect("it serializes");
             assert_eq!(
                 Some(&written),
-                busbar_kernel::json::to_vec(&owned).ok().as_ref()
+                busbar_contract::json::to_vec(&owned).ok().as_ref()
             );
         }
     }
