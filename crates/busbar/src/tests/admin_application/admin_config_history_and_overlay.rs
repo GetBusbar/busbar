@@ -435,9 +435,12 @@ async fn test_admin_v1_config_plane_golden_path() {
             .len(),
         0
     );
-    let info0 = get("/api/v1/admin/info".into()).await;
-    assert_eq!(info0["config_version"], 0);
-    assert_eq!(info0["config_persistence"], true);
+    assert_eq!(get("/api/v1/admin/config".into()).await["version"], 0);
+    assert_eq!(
+        get("/api/v1/admin/kinds/core/instances/durability".into()).await["state"],
+        json::json!({"store": {"persistence": true}}),
+        "whether API config changes survive restart is the core/durability state"
+    );
 
     let created = c
         .post(format!("{base}/api/v1/admin/hooks"))
@@ -458,7 +461,6 @@ async fn test_admin_v1_config_plane_golden_path() {
         .unwrap()
         .iter()
         .any(|h| h["name"] == name));
-    assert_eq!(get("/api/v1/admin/info".into()).await["config_version"], 1);
     assert_eq!(get("/api/v1/admin/config".into()).await["version"], 1);
     assert!(busbar_kernel::config::overlay::read_async(&overlay)
         .await
@@ -489,7 +491,7 @@ async fn test_admin_v1_config_plane_golden_path() {
             .len(),
         0
     );
-    assert_eq!(get("/api/v1/admin/info".into()).await["config_version"], 2);
+    assert_eq!(get("/api/v1/admin/config".into()).await["version"], 2);
     assert!(!busbar_kernel::config::overlay::read_async(&overlay)
         .await
         .unwrap()
@@ -674,7 +676,7 @@ async fn test_admin_v1_config_apply_preserves_the_persisted_overlay() {
         .post(format!("http://{addr}/api/v1/admin/config/apply"))
         .header("authorization", "Bearer admintok")
         .header("content-type", "application/json")
-        .body(json::json!({"config": {"providers": {}, "auth": document["auth"], "identity-providers": document["identity-providers"], "store": {"module": module, "settings": settings}, "plugins": crate::root::test_plugins::config_document(&crate::root::test_plugins::trusted_config(&directory))}}).to_string())
+        .body(json::json!({"config": {"providers": {}, "listen_insecure_transport": document["listen_insecure_transport"], "auth": document["auth"], "identity-providers": document["identity-providers"], "store": {"module": module, "settings": settings}, "plugins": crate::root::test_plugins::config_document(&crate::root::test_plugins::trusted_config(&directory))}}).to_string())
         .send()
         .await
         .unwrap();

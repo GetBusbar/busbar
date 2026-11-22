@@ -239,9 +239,12 @@ pub struct Facts {
     /// Every key the 1.6.0 providers catalog reads: the catalog grammar's and the installed planes'
     /// declared keys (1k).
     pub catalog_keys: Vec<String>,
-    /// The environment (1t's interpolation, 1k's `BUSBAR_PROVIDERS`).
+    /// The environment (1t's interpolation, 1k's providers launch variable).
     pub env: Env,
-    /// The working directory a relative `BUSBAR_PROVIDERS` is read from, as 1.5.5 read it (1k).
+    /// The name of the 1.5.5 launch variable that selected the providers catalog (1k). The busbar root
+    /// owns the retired launch names; this crate spells none.
+    pub providers_env: &'static str,
+    /// The working directory a relative providers launch variable is read from, as 1.5.5 read it (1k).
     pub cwd: PathBuf,
     /// The linked store images declaring `store::FB_EPHEMERAL` (`Registry::ephemeral_stores`), the MIN-3 absent-store
     /// fact (IF §12.10 item 1): `Some` and the document names no store module, exactly one is named, zero or several
@@ -258,7 +261,11 @@ pub struct Facts {
 impl Facts {
     /// The facts with this process's environment and working directory.
     #[must_use]
-    pub fn of_process(open_units: Vec<String>, catalog_keys: Vec<String>) -> Self {
+    pub fn of_process(
+        open_units: Vec<String>,
+        catalog_keys: Vec<String>,
+        providers_env: &'static str,
+    ) -> Self {
         fn env(name: &str) -> Option<String> {
             std::env::var(name).ok()
         }
@@ -266,6 +273,7 @@ impl Facts {
             open_units,
             catalog_keys,
             env,
+            providers_env,
             cwd: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
             ephemeral_stores: None,
             moves: Moves::default(),
