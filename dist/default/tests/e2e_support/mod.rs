@@ -121,6 +121,21 @@ impl Scripted {
             })
             .count()
     }
+
+    /// The request heads (request line and headers) of every POST whose request line names
+    /// `path_part`, in arrival order.
+    pub fn post_heads(&self, path_part: &str) -> Vec<String> {
+        self.received
+            .lock()
+            .expect("the requests")
+            .iter()
+            .filter(|(head, _)| {
+                let line = head.lines().next().unwrap_or("");
+                line.starts_with("POST ") && line.contains(path_part)
+            })
+            .map(|(head, _)| head.clone())
+            .collect()
+    }
 }
 
 /// A loopback port nothing listens on: a dial to it is refused.
