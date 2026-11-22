@@ -135,8 +135,10 @@ async fn no_authorization_server(tag: &str) -> (Arc<busbar_kernel::state::App>, 
             .expect("the configured data chain builds"),
     ));
     let app = Arc::new(app);
+    // The linked owner builds a handle on every boot, dormant or serving: with no `oauth_as`
+    // configured its settled generation serves nothing.
     assert!(
-        app.issuer.is_none(),
+        !busbar_kernel::issuer::seam::serves(app.issuer()),
         "precondition: no actual authorization server is configured"
     );
     (
