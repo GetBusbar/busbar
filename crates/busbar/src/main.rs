@@ -807,7 +807,11 @@ async fn run(
                     root: &offline_rules,
                     fetch: None,
                     resolve_builtins: false,
-                    secret_axis: None,
+                    // The boot's images published this axis above (`publish_secrets`): a
+                    // reference a linked secret image serves (`env`, `file`) is judged by it, as
+                    // `--validate` and the serving boot judge it, not looked up among dropped-in
+                    // plugins (where none is, so every `{ env: .. }` was refused, BUSBAR-9007).
+                    secret_axis: Some(&root::native_secrets::NATIVE),
                 },
             )
             .map(drop)
