@@ -3337,7 +3337,7 @@ pub(super) async fn finish_with_store(
                 let instance = instances
                     .get(index as usize)
                     .ok_or("opened export has no configured owner")?;
-                let disk = Arc::new(super::exports::ports::BoundDisk::new(
+                let disk = Arc::new(busbar_kernel::export::pump::BoundDisk::new(
                     instance_id,
                     Arc::clone(&built.binder),
                     super::linked::disk_lane(),
