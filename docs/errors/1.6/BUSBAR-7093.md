@@ -10,7 +10,7 @@ slug: docs/1.6/errors/BUSBAR-7093
 
 ## What it means
 
-RETIRED. The durable plane per-call record could NOT be written, so this call is being served but its evidence is being lost. The chain position is unchanged, so the chain stays contiguous — what is missing is this one record, not the ones after it. This can recur per request during a store outage, so it warns on the transition into the failing state and holds subsequent occurrences at debug.
+RETIRED. Nothing emits this code. It reported a durable plane per-call record that could not be written while the call was still served.
 
 ## How to fix it
 
