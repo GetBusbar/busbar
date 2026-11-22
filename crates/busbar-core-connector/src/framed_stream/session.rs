@@ -2002,7 +2002,7 @@ impl Task {
                     self.wake_at = Some(now + Duration::from_nanos(ns.saturating_sub(mono)));
                 }
                 Act::Upgrade { protocol, leftover } => {
-                    return Flow::Upgrade(protocol, leftover, self.slots.take_only())
+                    return Flow::Upgrade(protocol, leftover, self.slots.take_only());
                 }
                 Act::Head {
                     stream,
@@ -2247,323 +2247,316 @@ async fn close_by_core<S: AsyncWrite + Unpin>(
 /// ONE MECHANISM, BOTH ROLES: an accepted connection's output is driven by the delivery driver the dial
 /// uses (`wiring.delivery`, in the answering role). The session calls the transport and owns the
 /// socket; the driver checks every answer, queues its bytes, and says what was delivered.
-pub async fn drive<S>(
-    conn: TransportConn,
+///
+/// The task holds what the session is made of ONCE: it is made here, before the task, and the task
+/// takes it as it is. (An `async fn` keeps each argument twice for its whole life, the argument and
+/// the local the body moves it into: for an idle connection, the room of a second session.)
+pub fn drive<S>(
+    mut conn: TransportConn,
     io: S,
     progress: Arc<dyn CarrierProgressReader>,
-    mut wiring: Wiring,
-) -> Outcome<S>
+    wiring: Wiring,
+) -> impl std::future::Future<Output = Outcome<S>>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
-    let mut conn = conn;
-    let mut io = DeliveryIo::new(io, Delivery::new(wiring.delivery, progress));
+    let Wiring {
+        delivery,
+        mut lanes,
+        mut close,
+        write_timeout,
+        drain_grace,
+        counters,
+        read_holders,
+    } = wiring;
+    let mut io = DeliveryIo::new(io, Delivery::new(delivery, progress));
     let mut task = Task::new();
     // Nothing is made for reading until bytes arrive: see `ReadRoom`.
-    let mut room = ReadRoom::new(conn.storage().clone(), wiring.read_holders.take());
+    let mut room = ReadRoom::new(conn.storage().clone(), read_holders);
     // In the housekeeping tick's list from accept: a connection that never sends a byte reaches
     // the idle point like one gone quiet after a request, so what `begin` made goes too.
     room.register();
-    let mut eof = false;
-    let mut feeds_open = true;
-    let mut registrations_open = true;
+    async move {
+        let mut eof = false;
+        let mut feeds_open = true;
+        let mut registrations_open = true;
 
-    let mut clock = None;
-    match applied(
-        &mut task,
-        &mut conn,
-        &mut io,
-        wiring.write_timeout,
-        &mut clock,
-    )
-    .await
-    {
-        Flow::Go => {}
-        flow => return finished(flow, conn, io),
-    }
-
-    loop {
-        // THE WAKE'S CLOCK: one reading per pass of the loop (a pass is one wake), taken the first
-        // time the pass needs it. Before the wait only the close below reads it, and it returns.
         let mut clock = None;
-        if eof && task.idle() {
-            while let Some(feed) = wiring.lanes.try_feed() {
-                attach(&mut task.slots, feed);
-            }
-            if task.idle() && !io.ledger().has_responses() {
-                // Dropping `io` freezes what is left (`caller_gone`).
-                return Outcome::PeerClosed;
-            }
+        match applied(&mut task, &mut conn, &mut io, write_timeout, &mut clock).await {
+            Flow::Go => {}
+            flow => return finished(flow, conn, io),
         }
-        // The far end is gone with an answer still open: its owner is told to stop it now (hyper's
-        // default: no half-close), whether or not the owner ever writes again.
-        if eof {
-            io.ledger().caller_eof();
-        }
-        if !feeds_open && task.idle() && !eof && !io.ledger().has_responses() {
-            // Each close is boxed where it is made (once, at the end): the goodbye's write is not
-            // part of the task an idle connection holds.
-            return Box::pin(close_by_core(
-                conn,
-                io,
-                wire::CR_NORMAL,
-                wiring.write_timeout,
-                wiring.drain_grace,
-                &wiring.counters,
-                &mut clock,
-            ))
-            .await;
-        }
-        // The answer's bytes are out: what the reads wrote is wiped now, before the wait.
-        if std::mem::take(&mut task.flushed) {
-            room.wipe_used();
-        }
-        // THE IDLE POINT (owner's ruling: keep while active, release when idle): the housekeeping
-        // tick found no byte read since the tick before. With no stream open and nothing the
-        // delivery driver still carries, everything the connection made for its requests goes:
-        // the read block (wiped), the loop's tables, the driver's arrays, the session's answer
-        // storage (wiped), and the transport is told (E_IDLE, once per idle spell, to an image
-        // that stated D_IDLE). Nothing here runs on a request's path.
-        if room.answer_release(!task.idle() || !io.ledger().is_quiet()) {
-            task.release_idle();
-            io.ledger().release_idle();
-            wiring.lanes.release_idle();
-            let (now, _) = wake_clock(&mut clock);
-            if let Err(ended) = conn.release_idle(now) {
-                return over(&mut io, ended);
-            }
-        }
-        // The soonest of: the framer's timer, a held stream stall, and a stream the engine reset
-        // whose end mark the transport still owes.
-        let deadline = [
-            task.wake_at,
-            conn.next_stall(),
-            io.ledger().next_overdue(wiring.write_timeout),
-        ]
-        .into_iter()
-        .flatten()
-        .min();
-        let sleep_until = deadline.map(tokio::time::Instant::from_std);
-        // The engine stops reading the connection itself: while core has not taken what was read, and
-        // while a session with one stream holds body its reader is behind on.
-        let can_read = io.ledger().reads_socket() && task.pending.is_empty() && !eof;
-        let can_feed = !task.slots.by_stream.is_empty() || !task.slots.opening.is_empty();
-        // The first stream item since accept or since the idle point makes the lanes to core.
-        if !task.pending.is_empty() {
-            wiring.lanes.make();
-        }
-        let (registered, fed, inbound) = match wiring.lanes.ends.as_mut() {
-            Some(ends) => (
-                Some(&mut ends.registrations),
-                Some(&mut ends.feeds),
-                Some(&ends.inbound),
-            ),
-            None => (None, None, None),
-        };
-        let step = tokio::select! {
-            biased;
-            reason = &mut wiring.close => Step::Close(reason.unwrap_or(wire::CR_NORMAL)),
-            registration = lane_recv(registered), if registrations_open => {
-                match registration {
-                    Some(registration) => {
-                        // The answer's owner is bound to the stream the transport announced; an
-                        // answer on a stream it never opened is refused.
-                        let admitted = io.ledger().admit_announced(registration.key);
-                        if let Err(Ok(handles)) = registration.admitted.send(admitted) {
-                            // The receipt never reached a producer or a reader: the answer is
-                            // stopped like any other, by its own handle.
-                            handles.cancel.cancel(ResponseStop::Cancelled);
-                        }
-                    }
-                    None => registrations_open = false,
-                }
-                Step::Again
-            },
-            event = next_io(&mut io, &mut room, &mut conn, &mut clock, can_read, sleep_until) => event,
-            permit = lane_reserve(inbound), if !task.pending.is_empty() => match permit {
-                Ok(permit) => match task.pending.pop_front() {
-                    Some(item) => {
-                        let took = match &item {
-                            Inbound::Body { stream, bytes, .. } => Some((*stream, bytes.len() as u64)),
-                            _ => None,
-                        };
-                        permit.send(item);
-                        took.map_or(Step::Again, |(stream, len)| Step::Took(stream, len))
-                    }
-                    None => Step::Again,
-                },
-                Err(_) => Step::Close(wire::CR_NORMAL),
-            },
-            feed = lane_recv(fed), if feeds_open => match feed {
-                Some(feed) => {
+
+        loop {
+            // THE WAKE'S CLOCK: one reading per pass of the loop (a pass is one wake), taken the first
+            // time the pass needs it. Before the wait only the close below reads it, and it returns.
+            let mut clock = None;
+            if eof && task.idle() {
+                while let Some(feed) = lanes.try_feed() {
                     attach(&mut task.slots, feed);
-                    Step::Again
                 }
-                None => {
-                    feeds_open = false;
-                    Step::Again
+                if task.idle() && !io.ledger().has_responses() {
+                    // Dropping `io` freezes what is left (`caller_gone`).
+                    return Outcome::PeerClosed;
                 }
-            },
-            next = next_piece(&mut task.slots), if can_feed => Step::Feed(next),
-        };
-        let step = match step {
-            Step::Again => continue,
-            step => step,
-        };
-        let (now, _) = wake_clock(&mut clock);
-        let answered = match step {
-            Step::Again => continue,
-            Step::Close(reason) => {
+            }
+            // The far end is gone with an answer still open: its owner is told to stop it now (hyper's
+            // default: no half-close), whether or not the owner ever writes again.
+            if eof {
+                io.ledger().caller_eof();
+            }
+            if !feeds_open && task.idle() && !eof && !io.ledger().has_responses() {
+                // Each close is boxed where it is made (once, at the end): the goodbye's write is not
+                // part of the task an idle connection holds.
                 return Box::pin(close_by_core(
                     conn,
                     io,
-                    reason,
-                    wiring.write_timeout,
-                    wiring.drain_grace,
-                    &wiring.counters,
+                    wire::CR_NORMAL,
+                    write_timeout,
+                    drain_grace,
+                    &counters,
                     &mut clock,
                 ))
                 .await;
             }
-            // Core's reader took inbound body: on a session that multiplexes, the credit that reopens
-            // the stream window is given when the driver says it is due.
-            Step::Took(stream, len) => match io.ledger().taken(stream, len) {
-                Some(count) if conn.is_live() => conn.consumed(stream, count, now).map(|_| ()),
-                _ => continue,
-            },
-            // The owner stops its answer: E_RESET, unless the transport already ended the stream. The
-            // verdict is still what the socket took; the transport owes the stream end mark.
-            Step::Control(DeliveryControl::Cancel { stream, reason }) => {
-                task.slots.by_stream.remove(&stream);
-                if io.ledger().stop(stream, reason, now) && conn.is_live() {
-                    conn.emit(stream, wire::E_RESET, 0, &[], now).map(|_| ())
-                } else {
-                    continue;
+            // The answer's bytes are out: what the reads wrote is wiped now, before the wait.
+            if std::mem::take(&mut task.flushed) {
+                room.wipe_used();
+            }
+            // THE IDLE POINT (owner's ruling: keep while active, release when idle): the housekeeping
+            // tick found no byte read since the tick before. With no stream open and nothing the
+            // delivery driver still carries, everything the connection made for its requests goes:
+            // the read block (wiped), the loop's tables, the driver's arrays, the session's answer
+            // storage (wiped), and the transport is told (E_IDLE, once per idle spell, to an image
+            // that stated D_IDLE). Nothing here runs on a request's path.
+            if room.answer_release(!task.idle() || !io.ledger().is_quiet()) {
+                task.release_idle();
+                io.ledger().release_idle();
+                lanes.release_idle();
+                let (now, _) = wake_clock(&mut clock);
+                if let Err(ended) = conn.release_idle(now) {
+                    return over(&mut io, ended);
                 }
             }
-            Step::Tick => {
-                // A stream the engine reset has no end mark after the write timeout: the engine closes
-                // the connection, which is the one way left to make its verdict final.
-                if io.ledger().overdue(now, wiring.write_timeout) {
+            // The soonest of: the framer's timer, a held stream stall, and a stream the engine reset
+            // whose end mark the transport still owes.
+            let deadline = [
+                task.wake_at,
+                conn.next_stall(),
+                io.ledger().next_overdue(write_timeout),
+            ]
+            .into_iter()
+            .flatten()
+            .min();
+            let sleep_until = deadline.map(tokio::time::Instant::from_std);
+            // The engine stops reading the connection itself: while core has not taken what was read, and
+            // while a session with one stream holds body its reader is behind on.
+            let can_read = io.ledger().reads_socket() && task.pending.is_empty() && !eof;
+            let can_feed = !task.slots.by_stream.is_empty() || !task.slots.opening.is_empty();
+            // The first stream item since accept or since the idle point makes the lanes to core.
+            if !task.pending.is_empty() {
+                lanes.make();
+            }
+            let (registered, fed, inbound) = match lanes.ends.as_mut() {
+                Some(ends) => (
+                    Some(&mut ends.registrations),
+                    Some(&mut ends.feeds),
+                    Some(&ends.inbound),
+                ),
+                None => (None, None, None),
+            };
+            let step = tokio::select! {
+                biased;
+                reason = &mut close => Step::Close(reason.unwrap_or(wire::CR_NORMAL)),
+                registration = lane_recv(registered), if registrations_open => {
+                    match registration {
+                        Some(registration) => {
+                            // The answer's owner is bound to the stream the transport announced; an
+                            // answer on a stream it never opened is refused.
+                            let admitted = io.ledger().admit_announced(registration.key);
+                            if let Err(Ok(handles)) = registration.admitted.send(admitted) {
+                                // The receipt never reached a producer or a reader: the answer is
+                                // stopped like any other, by its own handle.
+                                handles.cancel.cancel(ResponseStop::Cancelled);
+                            }
+                        }
+                        None => registrations_open = false,
+                    }
+                    Step::Again
+                },
+                event = next_io(&mut io, &mut room, &mut conn, &mut clock, can_read, sleep_until) => event,
+                permit = lane_reserve(inbound), if !task.pending.is_empty() => match permit {
+                    Ok(permit) => match task.pending.pop_front() {
+                        Some(item) => {
+                            let took = match &item {
+                                Inbound::Body { stream, bytes, .. } => Some((*stream, bytes.len() as u64)),
+                                _ => None,
+                            };
+                            permit.send(item);
+                            took.map_or(Step::Again, |(stream, len)| Step::Took(stream, len))
+                        }
+                        None => Step::Again,
+                    },
+                    Err(_) => Step::Close(wire::CR_NORMAL),
+                },
+                feed = lane_recv(fed), if feeds_open => match feed {
+                    Some(feed) => {
+                        attach(&mut task.slots, feed);
+                        Step::Again
+                    }
+                    None => {
+                        feeds_open = false;
+                        Step::Again
+                    }
+                },
+                next = next_piece(&mut task.slots), if can_feed => Step::Feed(next),
+            };
+            let step = match step {
+                Step::Again => continue,
+                step => step,
+            };
+            let (now, _) = wake_clock(&mut clock);
+            let answered = match step {
+                Step::Again => continue,
+                Step::Close(reason) => {
                     return Box::pin(close_by_core(
                         conn,
                         io,
-                        wire::CR_NORMAL,
-                        wiring.write_timeout,
-                        wiring.drain_grace,
-                        &wiring.counters,
+                        reason,
+                        write_timeout,
+                        drain_grace,
+                        &counters,
                         &mut clock,
                     ))
                     .await;
                 }
-                // One turn's answers, gathered in the session's array: the stall's resets, then a due timer's.
-                conn.actions().clear();
-                let mut gathered = false;
-                if conn.next_stall().is_some_and(|due| due <= now) {
-                    match conn.stall(now) {
-                        Ok((stalled, _)) => {
-                            for &stream in stalled {
-                                io.ledger().stalled(stream, now);
-                                task.slots.by_stream.remove(&stream);
-                                task.pending.push_back(Inbound::Stalled(stream));
-                                wiring.counters.stalled.fetch_add(1, Ordering::Relaxed);
-                            }
-                            gathered = true;
-                        }
-                        Err(ended) => return over(&mut io, ended),
-                    }
-                }
-                if task.wake_at.is_some_and(|due| due <= now) {
-                    task.wake_at = None;
-                    let timed = if gathered {
-                        conn.timer_gathered(now)
+                // Core's reader took inbound body: on a session that multiplexes, the credit that reopens
+                // the stream window is given when the driver says it is due.
+                Step::Took(stream, len) => match io.ledger().taken(stream, len) {
+                    Some(count) if conn.is_live() => conn.consumed(stream, count, now).map(|_| ()),
+                    _ => continue,
+                },
+                // The owner stops its answer: E_RESET, unless the transport already ended the stream. The
+                // verdict is still what the socket took; the transport owes the stream end mark.
+                Step::Control(DeliveryControl::Cancel { stream, reason }) => {
+                    task.slots.by_stream.remove(&stream);
+                    if io.ledger().stop(stream, reason, now) && conn.is_live() {
+                        conn.emit(stream, wire::E_RESET, 0, &[], now).map(|_| ())
                     } else {
-                        conn.timer(now).map(|_| ())
-                    };
-                    if let Err(ended) = timed {
-                        return over(&mut io, ended);
+                        continue;
                     }
                 }
-                Ok(())
-            }
-            // Ingested in the read itself, the bytes already wiped (EOF ingested as no bytes).
-            Step::Read(Ok(ingested)) => {
-                eof |= ingested.eof;
-                ingested.answered
-            }
-            Step::Read(Err(error)) => {
-                conn.mark_lost();
-                return Outcome::Lost(error);
-            }
-            Step::Feed(Next::Piece(stream, Some(piece))) => {
-                if io.ledger().takes_pieces(stream) {
-                    // The piece and every piece of the stream already queued behind it: one turn,
-                    // one write.
-                    let flow = match task
-                        .feed(
-                            &mut conn,
-                            &mut io,
-                            (stream, piece),
-                            wiring.write_timeout,
+                Step::Tick => {
+                    // A stream the engine reset has no end mark after the write timeout: the engine closes
+                    // the connection, which is the one way left to make its verdict final.
+                    if io.ledger().overdue(now, write_timeout) {
+                        return Box::pin(close_by_core(
+                            conn,
+                            io,
+                            wire::CR_NORMAL,
+                            write_timeout,
+                            drain_grace,
+                            &counters,
                             &mut clock,
-                        )
-                        .await
-                    {
-                        Flow::Go => {
-                            owed(
-                                &mut task,
+                        ))
+                        .await;
+                    }
+                    // One turn's answers, gathered in the session's array: the stall's resets, then a due timer's.
+                    conn.actions().clear();
+                    let mut gathered = false;
+                    if conn.next_stall().is_some_and(|due| due <= now) {
+                        match conn.stall(now) {
+                            Ok((stalled, _)) => {
+                                for &stream in stalled {
+                                    io.ledger().stalled(stream, now);
+                                    task.slots.by_stream.remove(&stream);
+                                    task.pending.push_back(Inbound::Stalled(stream));
+                                    counters.stalled.fetch_add(1, Ordering::Relaxed);
+                                }
+                                gathered = true;
+                            }
+                            Err(ended) => return over(&mut io, ended),
+                        }
+                    }
+                    if task.wake_at.is_some_and(|due| due <= now) {
+                        task.wake_at = None;
+                        let timed = if gathered {
+                            conn.timer_gathered(now)
+                        } else {
+                            conn.timer(now).map(|_| ())
+                        };
+                        if let Err(ended) = timed {
+                            return over(&mut io, ended);
+                        }
+                    }
+                    Ok(())
+                }
+                // Ingested in the read itself, the bytes already wiped (EOF ingested as no bytes).
+                Step::Read(Ok(ingested)) => {
+                    eof |= ingested.eof;
+                    ingested.answered
+                }
+                Step::Read(Err(error)) => {
+                    conn.mark_lost();
+                    return Outcome::Lost(error);
+                }
+                Step::Feed(Next::Piece(stream, Some(piece))) => {
+                    if io.ledger().takes_pieces(stream) {
+                        // The piece and every piece of the stream already queued behind it: one turn,
+                        // one write.
+                        let flow = match task
+                            .feed(
                                 &mut conn,
                                 &mut io,
-                                wiring.write_timeout,
+                                (stream, piece),
+                                write_timeout,
                                 &mut clock,
                             )
                             .await
+                        {
+                            Flow::Go => {
+                                owed(&mut task, &mut conn, &mut io, write_timeout, &mut clock).await
+                            }
+                            flow => flow,
+                        };
+                        match flow {
+                            Flow::Go => continue,
+                            flow => return finished(flow, conn, io),
                         }
-                        flow => flow,
-                    };
-                    match flow {
-                        Flow::Go => continue,
-                        flow => return finished(flow, conn, io),
+                    } else {
+                        // The stream output is over (its end mark, a reset), or the transport never
+                        // announced it: nothing is emitted on it.
+                        task.slots.by_stream.remove(&stream);
+                        continue;
                     }
-                } else {
-                    // The stream output is over (its end mark, a reset), or the transport never
-                    // announced it: nothing is emitted on it.
-                    task.slots.by_stream.remove(&stream);
-                    continue;
                 }
-            }
-            Step::Feed(Next::Piece(stream, None)) => {
-                // Core's feed ended before the stream did: end it refused, in core's words. The
-                // owner's answer was cut: its record is what stood, never `whole`.
-                let head_sent = task
-                    .slots
-                    .by_stream
-                    .remove(&stream)
-                    .is_some_and(|slot| slot.head_sent);
-                if !io.ledger().takes_pieces(stream) {
-                    continue;
+                Step::Feed(Next::Piece(stream, None)) => {
+                    // Core's feed ended before the stream did: end it refused, in core's words. The
+                    // owner's answer was cut: its record is what stood, never `whole`.
+                    let head_sent = task
+                        .slots
+                        .by_stream
+                        .remove(&stream)
+                        .is_some_and(|slot| slot.head_sent);
+                    if !io.ledger().takes_pieces(stream) {
+                        continue;
+                    }
+                    io.ledger().cut(stream);
+                    io.ledger().emitting(stream, wire::E_REFUSE, 0);
+                    conn.refuse(stream, FEED_GONE_STATUS, head_sent, FEED_GONE_TEXT, now)
+                        .map(|_| ())
                 }
-                io.ledger().cut(stream);
-                io.ledger().emitting(stream, wire::E_REFUSE, 0);
-                conn.refuse(stream, FEED_GONE_STATUS, head_sent, FEED_GONE_TEXT, now)
-                    .map(|_| ())
+                Step::Feed(Next::Opening(piece)) => {
+                    open_stream(&mut conn, &mut task.slots, piece, now)
+                }
+            };
+            if let Err(ended) = answered {
+                return over(&mut io, ended);
             }
-            Step::Feed(Next::Opening(piece)) => open_stream(&mut conn, &mut task.slots, piece, now),
-        };
-        if let Err(ended) = answered {
-            return over(&mut io, ended);
-        }
-        match applied(
-            &mut task,
-            &mut conn,
-            &mut io,
-            wiring.write_timeout,
-            &mut clock,
-        )
-        .await
-        {
-            Flow::Go => {}
-            flow => return finished(flow, conn, io),
+            match applied(&mut task, &mut conn, &mut io, write_timeout, &mut clock).await {
+                Flow::Go => {}
+                flow => return finished(flow, conn, io),
+            }
         }
     }
 }
