@@ -474,6 +474,7 @@ async fn config_digest_is_stable_across_same_config_reload_and_moves_on_a_sectio
         &crate::root::test_plugins::trusted_config(&directory),
     );
     let mut document = json::json!({
+        "listen": "127.0.0.1:0",
         "providers": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
@@ -600,6 +601,139 @@ async fn config_digest_is_stable_across_same_config_reload_and_moves_on_a_sectio
     reload(&client, addr).await;
     let changed = digest(&client, addr).await;
     assert_ne!(changed, booted, "a changed pools section moves the digest");
+
+    handle.abort();
+    println!("{WITNESS}");
+}
+
+/// `readiness` (CONSOLE-API-GAPS #11): `GET /info` states the readiness `GET /readyz` judges, from
+/// the same source: ready exactly when the probe answers 200, and with the only upstream down, not
+/// ready for no usable lanes (BUSBAR-5053) since the time the lane went down.
+#[tokio::test]
+async fn info_readiness_equals_readyz_with_the_upstream_down() {
+    const CHILD: &str = "BUSBAR_ADMIN_INFO_READINESS_READYZ";
+    const WITNESS: &str =
+        "actual root case info_readiness_equals_readyz_with_the_upstream_down completed";
+    isolated!(CHILD, WITNESS);
+    busbar_kernel::snapshot::init_for_test(std::time::Duration::from_secs(3600));
+    let (module, directory, settings) =
+        crate::distribution::rig::actual_store("info_readiness_equals_readyz-actual-store");
+    let signing_key = directory.join("signing-key");
+    let operator_token = directory.join("operator-token");
+    std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the test signing input");
+    std::fs::write(&operator_token, "admintok").expect("write the test operator input");
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
+    let plugin_document = crate::root::test_plugins::config_document(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
+    let mut document = json::json!({
+        "providers": {},
+        "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
+        "store": { "module": module, "settings": settings },
+        "plugins": plugin_document,
+        "advanced": {  },
+        "identity-providers": {},
+    });
+    document["identity-providers"][operator] = json::json!({
+        "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) },
+    });
+    let upstream_key = directory.join("provider-key");
+    std::fs::write(&upstream_key, "readiness-witness-upstream-secret")
+        .expect("write actual provider input");
+    let protocol = crate::dist_root_install::provider_dialects()
+        .into_iter()
+        .find(|protocol| *protocol == "openai")
+        .expect("the actual linked OpenAI provider dialect");
+    let definitions = std::collections::HashMap::from([(
+        "test-provider".to_string(),
+        busbar_contract::json::from_value::<busbar_kernel::config::ProviderDef>(
+            &busbar_contract::json::json!({
+                "protocol": protocol, "base_url": "http://127.0.0.1:1/",
+            }),
+        )
+        .expect("actual provider definition"),
+    )]);
+    document["providers"] = json::json!({"test-provider":{"api_key":{"file":upstream_key}}});
+    document["pools"] = json::json!({"models": {"m0":{"provider":"test-provider","max_concurrent":4}}, "p":{"members":[{"model":"m0"}]}});
+    let (app, prepared) = crate::distribution::rig::native_admin::prepare(
+        crate::distribution::rig::native_admin::AdminServing::new(
+            document,
+            crate::root::test_plugins::trusted_config(&directory),
+        )
+        .providers(definitions),
+    )
+    .await;
+    let served = prepared.serve(app).await;
+    let current = served.current();
+    let (addr, handle, _book) = served.into_parts();
+    let client = reqwest::Client::new();
+
+    // `/readyz`'s status and `/info`'s readiness, read back to back on one generation.
+    async fn judged(client: &reqwest::Client, addr: std::net::SocketAddr) -> (u16, Value) {
+        let readyz = client
+            .get(format!("http://{addr}/readyz"))
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .as_u16();
+        let info = read(client, addr, "/info").await;
+        let readiness = info["readiness"].clone();
+        let reasons = readiness["reasons"]
+            .as_array()
+            .unwrap_or_else(|| panic!("/info states readiness.reasons: {info}"));
+        for reason in reasons.iter() {
+            let code = reason["code"].as_str().unwrap_or("");
+            assert!(
+                code.strip_prefix("BUSBAR-")
+                    .is_some_and(|n| n.len() == 4 && n.bytes().all(|b| b.is_ascii_digit())),
+                "a readiness reason names a catalogued BUSBAR code: {reason}"
+            );
+            assert!(
+                reason["since_ms"].as_u64().is_some_and(|since| since > 0),
+                "a readiness reason states when it began: {reason}"
+            );
+        }
+        assert_eq!(
+            readiness["ready"].as_bool(),
+            Some(readyz == 200),
+            "/info readiness.ready is /readyz answering 200: readyz {readyz}, {readiness}"
+        );
+        assert_eq!(
+            reasons.is_empty(),
+            readyz == 200,
+            "/info names a reason exactly when /readyz refuses: readyz {readyz}, {readiness}"
+        );
+        (readyz, readiness)
+    }
+
+    let (_, before) = judged(&client, addr).await;
+    let down_at = busbar_kernel::store::now();
+    current
+        .store
+        .record_hard_down_all_cells(0, "readiness witness: upstream down", down_at);
+    let (readyz, after) = judged(&client, addr).await;
+    assert_eq!(readyz, 503, "/readyz refuses with the only upstream down");
+    let lanes_down = after["reasons"]
+        .as_array()
+        .expect("reasons")
+        .iter()
+        .find(|reason| reason["code"].as_str() == Some("BUSBAR-5053"))
+        .cloned()
+        .unwrap_or_else(|| panic!("/info names no usable lanes (BUSBAR-5053): {after}"));
+    assert_eq!(
+        lanes_down["since_ms"].as_u64(),
+        Some(down_at * 1000),
+        "no usable lanes holds since the lane went down: {after}"
+    );
+    for reason in before["reasons"].as_array().expect("reasons").iter() {
+        assert!(
+            after["reasons"].as_array().expect("reasons").contains(reason),
+            "a reason that held before the outage still holds, with the same start: {before} -> {after}"
+        );
+    }
 
     handle.abort();
     println!("{WITNESS}");
