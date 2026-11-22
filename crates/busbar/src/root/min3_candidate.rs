@@ -187,8 +187,8 @@ impl Workers {
 
     fn activate(&self, app: &busbar_kernel::state::App) {
         let next = generation(app).expect("native publication passed complete-owner checks");
-        // A publication that carries the generation already serving (an App edited and swapped
-        // without a new native preparation) starts nothing and retires nothing.
+        // An App derived from the serving one by an in-place edit (no new configuration generation)
+        // shares its generation: that generation keeps serving, nothing is handed over.
         if self
             .state
             .lock()
