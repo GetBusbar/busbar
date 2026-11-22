@@ -249,7 +249,7 @@ fn open(r: &Rig) -> (PortMoney, UnitCtx) {
     let unit = r
         .billing
         .open(Admit {
-            instance: "mcp",
+            instance: "tools",
             classes: classes(),
             key: key(),
             cost: Arc::clone(&r.cost),
