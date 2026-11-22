@@ -106,8 +106,14 @@ fn the_old_documented_api_key_example_is_refused_and_names_auth_and_token_exchan
         "github-mcp",
     );
     let (valid, said) = validate(&config);
-    assert!(!valid, "--validate accepted an api_key on an MCP entry: {said}");
-    assert!(said.contains("api_key"), "the refusal names api_key: {said}");
+    assert!(
+        !valid,
+        "--validate accepted an api_key on an MCP entry: {said}"
+    );
+    assert!(
+        said.contains("api_key"),
+        "the refusal names api_key: {said}"
+    );
     assert!(
         said.contains("providers.<name>.auth") || said.contains("`auth:"),
         "the refusal shows the `auth:` form: {said}"
@@ -134,7 +140,7 @@ fn the_documented_keyless_entry_validates() {
 fn the_rewritten_credentialed_example_validates_over_the_shipped_bearer_row() {
     let config = written(
         "new",
-        "  gh:\n    module: auth-header\n    style: bearer\n    credential: { env: GITHUB_TOKEN }\n",
+        "  gh:\n    module: auth-header\n    settings:\n      style: bearer\n      credential: { env: GITHUB_TOKEN }\n",
         "  github-mcp:\n    auth: gh\n",
         "github-mcp",
     );

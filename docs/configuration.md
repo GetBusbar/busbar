@@ -319,10 +319,23 @@ the secret.
 What the binary does today: the short form reaches a model or decisions provider only. A registration (an MCP
 server under `tools.servers`, an A2A agent under `agents.agents`) does not present its entry's `api_key`. An entry
 it references that states a credential reference is refused: `its providers: entry carries api_key, which a
-registration's connection does not present; a static operator credential is bound by `providers.<name>.auth: <instance>` naming an `identity-providers:` bearer instance, a per-caller credential by `upstream_credentials` or token exchange`. Such an entry states
-`api_key: none`. A server that needs a credential writes its connection inline, without `provider:`, and binds the
-credential on the registration's own `auth:` (`auth: { bearer: { env: VAR } }`), because a reference may not
-restate `auth`.
+registration's connection does not present; a static operator credential is bound by providers.<name>.auth:
+<instance> naming an identity-providers: bearer instance that holds the secret, a per-caller credential by
+upstream_credentials or token exchange (docs/token-exchange.md)`. Such an entry binds its credential with a named
+instance on the `providers:` entry itself (the reference names the entry and restates nothing), or states
+`api_key: none`:
+
+```yaml
+identity-providers:
+  gh:
+    module: auth-header
+    settings:
+      style: bearer
+      credential: { env: GITHUB_TOKEN }
+providers:
+  github-mcp:
+    auth: gh
+```
 
 ### Consent: `allow_private` and `insecure_transport`
 
