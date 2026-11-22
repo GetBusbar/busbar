@@ -362,9 +362,8 @@ fn e2e_checkpoint_settles_every_request_class_and_the_budget_holds_exactly_what_
 /// `pool-a`, no rate card) with its provider where no upstream can take a call: in clear on a host
 /// that is not loopback, so its credential is never presented (the table's own loopback provider
 /// is now dialled under its plaintext acceptance and answers). Its rows on the named pool path
-/// (V75) and the catch-all (V77) are each admitted and answered 503; each unit seals its one record
-/// and its checkpoint is never left unresolved. (The ad-hoc path, V76, ends its unit on the same
-/// path.)
+/// (V75), the ad-hoc path (V76) and the catch-all (V77) are each admitted and answered 503; each
+/// unit seals its one record and its checkpoint is never left unresolved.
 #[test]
 fn e2e_checkpoint_settles_the_inbound_tables_no_upstream_rows() {
     let node = Deployment::new("checkpoint-settles-table")
@@ -375,12 +374,18 @@ fn e2e_checkpoint_settles_the_inbound_tables_no_upstream_rows() {
              insecure_transport: { accept: plaintext, reason: \"loopback test upstream\" }\n",
         )
         .boot();
-    let key = mint(&node, r#"{"name":"table-good","allowed_pools":["pool-a"]}"#);
+    // Deny by default: the key names exactly what its rows reach, the pool `pool-a` (V75, V77) and
+    // the model `test-model` the ad-hoc path (V76) names.
+    let key = mint(
+        &node,
+        r#"{"name":"table-good","allowed_pools":["pool-a","test-model"]}"#,
+    );
     let anthropic =
         br#"{"model":"test-model","max_tokens":8,"messages":[{"role":"user","content":"hi"}]}"#;
     let openai = br#"{"model":"pool-a","messages":[{"role":"user","content":"hi"}]}"#;
     for (sealed_so_far, (row, path, body)) in [
         ("V75", "/pool-a/v1/messages", &anthropic[..]),
+        ("V76", "/mock/test-model/v1/messages", &anthropic[..]),
         ("V77", "/v1/chat/completions", &openai[..]),
     ]
     .into_iter()

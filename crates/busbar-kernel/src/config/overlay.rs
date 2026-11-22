@@ -763,6 +763,7 @@ pub fn apply_pre_resolve_sections(deploy: &mut DeployCfg, doc: &OverlayDoc) -> R
                 priority: Some(hook.priority),
                 insecure_transport: None,
                 child_dispatch: hook.child_dispatch.clone(),
+                expose_message: hook.expose_message,
             },
         );
     }

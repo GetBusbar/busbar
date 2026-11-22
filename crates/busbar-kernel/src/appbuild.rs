@@ -880,6 +880,17 @@ pub async fn read_disk_candidate(
 }
 
 impl DiskRead {
+    /// The Store's `plugin_versions` pins this read's candidate was judged with (folded into
+    /// [`DiskRead::candidate`]'s `plugins`, absent from the typed read's own block): its phase 1
+    /// admits under them, as boot's does. Empty when `config.yaml` is locked or the Store has none.
+    pub fn pins(&self) -> &std::collections::BTreeMap<String, String> {
+        static NO_PINS: std::collections::BTreeMap<String, String> =
+            std::collections::BTreeMap::new();
+        self.doc
+            .as_ref()
+            .map_or(&NO_PINS, |doc| &doc.plugin_versions)
+    }
+
     /// Carry the exact admission through the second document read. Changed plugin inputs refuse.
     pub fn typed_prepared(
         self,
@@ -2446,6 +2457,7 @@ async fn build_app_native(
 
     let admin_modules = crate::auth::AdminAuthChain::build_on(
         &auth_cfg,
+        &cfg.identity_providers,
         plugin_registry.as_ref(),
         &secret_resolver,
     )

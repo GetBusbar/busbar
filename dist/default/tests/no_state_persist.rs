@@ -41,11 +41,15 @@ fn write_configs(dir: &Path) {
     std::fs::write(
         dir.join("config.yaml"),
         r#"listen: "127.0.0.1:0"
+listen_insecure_transport: {accept: [plaintext], reason: "loopback test listener"}
 admin_listen: "127.0.0.1:0"
 store: {module: memory}
 admin_require_mtls: false
 auth:
-  chain: []
+  chain: [anonymous]
+  role_bindings:
+    anonymous:
+      "*": { allowed_pools: ["*"] }
 providers:
   mock:
     api_key: { env: MOCK_KEY }

@@ -124,6 +124,7 @@ fn check_with(
         },
         public_url: None,
         caller_upstreams: &[],
+        route_auth: None,
     };
     h.block_on(h.registry().check_endpoints(&spec))
 }

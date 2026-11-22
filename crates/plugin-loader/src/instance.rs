@@ -517,6 +517,7 @@ struct Applied {
     limits: InstanceLimits,
     public_url: Option<String>,
     caller_upstreams: Vec<Box<str>>,
+    route_auth: Option<json::Value>,
     version: u64,
 }
 
@@ -578,6 +579,10 @@ pub struct InstanceSpec<'a> {
     /// §12.1), sorted; the same slice for every instance. Written only at a D_CALLER_UPSTREAMS_PATH a plane image
     /// declared; every other kind ignores it.
     pub caller_upstreams: &'a [Box<str>],
+    /// 1.6 growth: the auth facts core's configuration binds to this plane instance's routes
+    /// (`busbar_kernel::auth::route_auth_facts`). Written only at a D_ROUTE_AUTH_PATH a plane image declared;
+    /// None for every other kind and for an open that states none.
+    pub route_auth: Option<&'a json::Value>,
 }
 
 #[derive(Clone)]
@@ -672,6 +677,16 @@ impl Registry {
         self.slots.scrub_of(slot)
     }
 
+    /// M3: whether the image `module` names states `FMT_CHECK_SETTLES` in its D_FORMATS.
+    fn check_settles(&self, module: &str) -> bool {
+        self.images
+            .entries
+            .iter()
+            .find(|e| &*e.identity == module)
+            .and_then(|e| e.described.formats())
+            .is_some_and(|f| f.flags & busbar_plugin_abi::records::FMT_CHECK_SETTLES != 0)
+    }
+
     /// The image entry the generic `module:` match resolves: identity first, then `former_names` words.
     pub(crate) fn resolve_module(
         &self,
@@ -710,6 +725,9 @@ impl Registry {
         let module = self
             .resolve_module(s.identity)
             .map_or(s.identity, |(identity, _, _)| identity);
+        if !self.check_settles(module) {
+            refuse_unstated_settles(answer, s.name)?;
+        }
         judge_endpoints(s.name, module, s.limits.accept, &declared)?;
         Ok(declared)
     }
@@ -1443,6 +1461,7 @@ impl Registry {
                 limits: stored.limits,
                 public_url: stored.public_url.as_deref(),
                 caller_upstreams: &stored.caller_upstreams,
+                route_auth: stored.route_auth.as_ref(),
             };
             self.check_endpoints_with_refs(&spec, &stored.refs).await?;
             let port =
@@ -1488,6 +1507,7 @@ impl Registry {
                 limits: stored.limits,
                 public_url: stored.public_url.as_deref(),
                 caller_upstreams: &stored.caller_upstreams,
+                route_auth: stored.route_auth.as_ref(),
             };
             crate::reopen::reopen(&stored.opener, self, OwnedSpec::new(&spec), kind).await
         })
@@ -1536,6 +1556,7 @@ impl Registry {
                 limits: s.limits,
                 public_url: s.public_url.map(str::to_owned),
                 caller_upstreams: s.caller_upstreams.to_vec(),
+                route_auth: s.route_auth.cloned(),
                 version,
             },
         );
@@ -1653,6 +1674,13 @@ pub struct Described {
 }
 
 impl Described {
+    /// MIGRATE-INTERFACE M3: the image's D_FORMATS as it wrote it (`None` when the describe has none). Kept for the
+    /// report and `--list-plugins`; core never judges a bag by it.
+    pub fn formats(&self) -> Option<busbar_plugin_abi::records::FormatsRec> {
+        let (t, body) = self.items.iter().find(|(t, _)| *t == tag::D_FORMATS)?;
+        busbar_plugin_abi::records::Rec { tag: *t, body }.pod().ok()
+    }
+
     /// Exact describe texts, in image order. Admission validates D_UPSTREAM_PATH before exposing it.
     pub fn paths(&self, wanted: u16) -> impl Iterator<Item = &str> {
         self.items.iter().filter_map(move |(tag, body)| {
@@ -1691,15 +1719,16 @@ impl Described {
     }
 
     /// The values core hands an instance in its bag (§12.7 core values): `public_url` at each
-    /// D_PUBLIC_URL_PATH and the caller-mode upstream names at each D_CALLER_UPSTREAMS_PATH the
-    /// image declared (only a plane declares them). The same writes for the open and for a
-    /// comparison against what the instance settled. A position the operator's config already
-    /// holds is accepted only when it holds the identical value.
+    /// D_PUBLIC_URL_PATH, the caller-mode upstream names at each D_CALLER_UPSTREAMS_PATH and (1.6 growth)
+    /// the route auth facts at the D_ROUTE_AUTH_PATH the image declared (only a plane declares them).
+    /// The same writes for the open and for a comparison against what the instance settled. A
+    /// position the operator's config already holds is accepted only when it holds the identical value.
     pub fn write_core_values(
         &self,
         v: &mut json::Value,
         public_url: Option<&str>,
         caller_upstreams: &[Box<str>],
+        route_auth: Option<&json::Value>,
         name: &str,
     ) -> Result<(), OpenError> {
         if self.kind == KindCode::Export {
@@ -1724,6 +1753,11 @@ impl Described {
                 .collect::<Vec<json::Value>>();
             chains::set_at(v, p, json::Value::from(names), name)?;
         }
+        if let Some(facts) = route_auth {
+            for p in self.paths(busbar_plugin_abi::plane::tag::D_ROUTE_AUTH_PATH) {
+                chains::set_at(v, p, facts.clone(), name)?;
+            }
+        }
         Ok(())
     }
 
@@ -1737,6 +1771,39 @@ impl Described {
         let frame = chains::frame(&self.items);
         crate::adapters::plane::decode_describe(Records::new(&frame), self.methods, self.facts).ok()
     }
+
+    /// An auth image's stated credential facts, decoded exactly as its adapter decodes them
+    /// (`AuthAdapter::new`), read before any instance opens. `None` for an image of another kind, or a
+    /// describe those decoders refuse.
+    pub fn auth_stated(&self) -> Option<AuthStated> {
+        if self.kind != KindCode::Auth {
+            return None;
+        }
+        let frame = chains::frame(&self.items);
+        let describe = Records::new(&frame);
+        let carriers = crate::adapters::auth::decode_carriers(describe).ok()?;
+        let challenge = crate::adapters::auth::decode_challenge(describe).ok()?;
+        let cred_headers = crate::adapters::auth::header_carriers(
+            crate::adapters::auth::decode_cred_headers(describe).ok()?,
+            &carriers,
+        );
+        Some(AuthStated {
+            cred_headers,
+            carriers,
+            challenge,
+        })
+    }
+}
+
+/// What an auth image states about the credentials it reads ([`Described::auth_stated`]).
+pub struct AuthStated {
+    /// The header fields it reads a credential from (`AuthPort::cred_headers`): its D_CRED_HEADER names, then
+    /// each header D_CARRIER field, once each.
+    pub cred_headers: Box<[Box<str>]>,
+    /// D_CARRIER*.
+    pub carriers: Box<[busbar_ports::auth::DeclaredCarrier]>,
+    /// D_CHALLENGE, as the image states it.
+    pub challenge: Option<Box<str>>,
 }
 
 /// The D_SCOPES_PATH value: `[{"scope": n, "path": "/.."}, ..]`, one per producer-declared pull scope.
@@ -1940,6 +2007,26 @@ pub struct DeclaredEndpoint {
 /// §3: the ENDPOINT records of a CHECK answer, in answer order. More than 16, a dest over 2,048 bytes or not
 /// UTF-8, an op other than OPEN/FETCH, an egress above `LOOPBACK_ALLOWED`, the retired 0x200 or any other
 /// stray flag bit is INVALID, which refuses CONFIG naming the instance.
+/// MIGRATE-INTERFACE M3: CONFIG and CORE_CFG records in a check answer are accepted only from an image whose
+/// D_FORMATS states `FMT_CHECK_SETTLES`; from any other they are refused (R_CONFIG).
+pub(crate) fn refuse_unstated_settles(answer: &[u8], name: &str) -> Result<(), OpenError> {
+    let refuse = |text: String| OpenError::Config {
+        code: refused::R_CONFIG,
+        text,
+        error: None,
+    };
+    for rec in Records::new(answer) {
+        let rec =
+            rec.map_err(|_| refuse(format!("{name}: the check answer holds a malformed record")))?;
+        if rec.tag == tag::CONFIG || rec.tag == tag::CORE_CFG {
+            return Err(refuse(format!(
+                "{name}: the check answer holds settled records, but the image does not state FMT_CHECK_SETTLES"
+            )));
+        }
+    }
+    Ok(())
+}
+
 fn decode_endpoints(answer: &[u8], name: &str) -> Result<Vec<DeclaredEndpoint>, OpenError> {
     let invalid = |why: &str| OpenError::Config {
         code: refused::R_CONFIG,
@@ -2846,6 +2933,9 @@ mod signer_tests;
 
 #[cfg(test)]
 mod legacy_class_tests;
+
+#[cfg(test)]
+mod route_auth_tests;
 
 /// The one describe sequence (DES-443 r3 §3.3), for an admitted image (`ImagesBuilder::admit`) and an opened one
 /// under inspection alike: a slot leased on the describe row, the crossing `cross` inside `entry::guard`, the
