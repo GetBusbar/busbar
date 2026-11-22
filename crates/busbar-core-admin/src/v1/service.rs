@@ -572,17 +572,22 @@ const FINGERPRINT_RACY_WINDOW: std::time::Duration = std::time::Duration::from_s
 /// What identifies one archive's bytes without reading them: device, inode, length, mtime and
 /// ctime (both to the nanosecond). A rewrite changes ctime (userspace cannot set it) and a
 /// replace changes the inode, so equal keys mean equal bytes once the file is past the racy window.
-/// `now` is the reading the whole operation shares, so a file does not change key form (content hash
-/// to stat) between the two fingerprints of one consistent scan merely because the scan took time.
+///
+/// The window is judged at `reference` (epoch seconds), the clock reading that keys the catalog
+/// entry being proven, never a fresh reading per file: an unchanged archive then has one identity
+/// for every read that proves that entry. Judged at each read's own clock, a just-written archive
+/// switched from its content digest to its stat as it aged out of the window, so an unchanged
+/// directory looked changed (an extra scan, or a torn-read retry inside one scan). `reference` is
+/// at or before the read, so an archive settled at it is settled at the read.
 #[cfg(unix)]
-fn archive_stat_key(meta: &std::fs::Metadata, now: std::time::SystemTime) -> Option<String> {
+fn archive_stat_key(meta: &std::fs::Metadata, reference: u64) -> Option<String> {
     use std::os::unix::fs::MetadataExt as _;
     let changed = std::time::UNIX_EPOCH
         + std::time::Duration::new(
             u64::try_from(meta.ctime()).ok()?,
             u32::try_from(meta.ctime_nsec()).ok()?,
         );
-    let settled = now
+    let settled = (std::time::UNIX_EPOCH + std::time::Duration::from_secs(reference))
         .duration_since(changed)
         .is_ok_and(|age| age >= FINGERPRINT_RACY_WINDOW);
     settled.then(|| {
@@ -600,7 +605,7 @@ fn archive_stat_key(meta: &std::fs::Metadata, now: std::time::SystemTime) -> Opt
 }
 
 #[cfg(not(unix))]
-fn archive_stat_key(_: &std::fs::Metadata, _: std::time::SystemTime) -> Option<String> {
+fn archive_stat_key(_: &std::fs::Metadata, _: u64) -> Option<String> {
     static REPORTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     if !REPORTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
         tracing::warn!(
@@ -639,12 +644,13 @@ fn consistent_scan<T>(
 // must not invalidate inventory; archive bytes must, even with preserved size and mtime. A settled
 // archive is keyed by its stat (no read); one changed within the racy window, or on a platform
 // without ctime, is hashed by content (WASTE-CORE-LIFECYCLE W7). This runs on the transaction's
-// blocking worker.
-fn plugins_dir_fingerprint(
+// blocking worker. `reference` is the clock reading the racy window is judged at (see
+// `archive_stat_key`).
+fn plugins_dir_fingerprint_at(
     dir: &Path,
-    now: std::time::SystemTime,
     is_tarball: &dyn Fn(&str) -> bool,
     max_bytes: u64,
+    reference: u64,
 ) -> std::io::Result<u64> {
     use busbar_contract::confined_path::{ConfinedPathError, ConfinedRoot, TrustedPath};
     let mut entries = Vec::new();
@@ -671,7 +677,7 @@ fn plugins_dir_fingerprint(
             if !meta.is_file() {
                 continue;
             }
-            let identity = match archive_stat_key(&meta, now) {
+            let identity = match archive_stat_key(&meta, reference) {
                 Some(stat) => stat,
                 None => {
                     let archive = match root.open(file) {
@@ -690,6 +696,16 @@ fn plugins_dir_fingerprint(
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     entries.hash(&mut hasher);
     Ok(hasher.finish())
+}
+
+/// The fingerprint judged at the caller's current clock reading.
+#[cfg(test)]
+fn plugins_dir_fingerprint(
+    dir: &Path,
+    is_tarball: &dyn Fn(&str) -> bool,
+    max_bytes: u64,
+) -> std::io::Result<u64> {
+    plugins_dir_fingerprint_at(dir, is_tarball, max_bytes, busbar_kernel::store::now())
 }
 
 pub fn auth_modules_compiled_in() -> Vec<&'static str> {

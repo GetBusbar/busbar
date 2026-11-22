@@ -395,6 +395,31 @@ async fn a_credential_route_of_a_mounted_plane_is_never_served_unbound() {
     }
 }
 
+/// The data path refuses a route whose effective auth (the operator's choice) is not the route's own
+/// (`NativeDataRoute::admits`, kernel auth/native_data.rs:319): it is not mounted, never served under
+/// a class set its plane did not declare. The same route with `effective == auth` is mounted.
+#[tokio::test]
+async fn a_route_whose_effective_auth_is_not_its_own_is_not_mounted() {
+    let app = crate::root::min3_auth::tests::physical_app().await;
+    let bound = seat(driver(None, Some(MOUNT)), Some(PUBLIC_URL), None);
+    let own = bound
+        .driver
+        .routes()
+        .data
+        .iter()
+        .find(|mounted| mounted.auth == AUTH_PRINCIPAL)
+        .expect("a principal route")
+        .clone();
+    assert_eq!(own.effective, own.auth);
+    assert_eq!(NativeDataRoute::admits(&app, &bound, &own, false), Ok(()));
+    let mut changed = own;
+    changed.effective = AUTH_PUBLIC;
+    assert_eq!(
+        NativeDataRoute::admits(&app, &bound, &changed, false),
+        Err("the operator's auth choice for this route is not the route's own")
+    );
+}
+
 /// CORE-SERVE-PRM: the resource a stated mount binds the seat to has its RFC 9728 document served by
 /// core, public, at `/.well-known/oauth-protected-resource<mount>`, with no route of the plane's for
 /// it; core's issuer is named only where a credential route of the seat is bound under `keys`. With no
