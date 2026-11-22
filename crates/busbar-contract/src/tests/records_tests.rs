@@ -630,3 +630,58 @@ fn key_row_new_metadata_is_omitted_while_default_and_round_trips() {
         crate::json::from_value(&crate::json::to_value(&rotated).unwrap()).unwrap();
     assert_eq!(back, rotated);
 }
+
+/// A key with EVERY field set to a non-default value, so every optional field is emitted.
+fn every_field_key() -> VirtualKey {
+    VirtualKey {
+        id: "vk_all".to_string(),
+        generation_hash: "generation".to_string(),
+        name: "all".to_string(),
+        allowed_scopes: Some(vec![
+            ScopeRef::pool("p"),
+            ScopeRef {
+                kind: "agent".to_string(),
+                value: "worker".to_string(),
+            },
+        ]),
+        enabled: true,
+        created_at: 1,
+        group: Some("growth".to_string()),
+        labels: std::collections::BTreeMap::from([("team".to_string(), "growth".to_string())]),
+        expires_at: Some(2),
+        deleted_at: Some(3),
+        revision: 4,
+        idp_subject: Some("subject".to_string()),
+        binding_mode: Some("both".to_string()),
+        minted_by: Some("admin".to_string()),
+        idp_provider: Some("provider".to_string()),
+        rotated_at: Some(5),
+        rotation_count: 6,
+        migrated_from: Some("1.5.5".to_string()),
+        admin: Some(AdminGrant {
+            scope: "full".to_string(),
+            verbs: vec!["keys.read".to_string()],
+        }),
+    }
+}
+
+/// `KEY_FIELDS` is the list a decoder checks a stored row against, so it must name exactly the
+/// fields the wire emits: a field added to `VirtualKey` but not to the list is refused on read.
+#[test]
+fn key_fields_name_every_emitted_field() {
+    let json = crate::json::to_string(&every_field_key()).unwrap();
+    let emitted: std::collections::BTreeMap<String, crate::json::Value> =
+        crate::json::parse_str(&json).unwrap();
+    let emitted: std::collections::BTreeSet<&str> = emitted.keys().map(String::as_str).collect();
+    let mut expected: std::collections::BTreeSet<&str> = KEY_FIELDS.iter().copied().collect();
+    expected.insert("allowed_agents");
+    assert_eq!(
+        emitted, expected,
+        "wire fields vs KEY_FIELDS + scope kinds: {json}"
+    );
+    assert_eq!(
+        expected.len(),
+        KEY_FIELDS.len() + 1,
+        "KEY_FIELDS lists a field twice or lists a scope-kind field other than allowed_pools"
+    );
+}
