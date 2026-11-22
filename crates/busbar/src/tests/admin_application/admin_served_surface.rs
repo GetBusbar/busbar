@@ -293,10 +293,10 @@ async fn serve(tag: &str, shape: Shape) -> Served {
         app.config_path = Some(config_path);
         app.providers_path = Some(providers_path);
     }
-    if shape.no_governance {
-        app.governance = None;
-    }
     let served = prepared.serve(app).await;
+    if shape.no_governance {
+        served.edit_app(|app| app.governance = None).await;
+    }
     let (addr, handle, kept) = served.into_parts();
     Served {
         addr,

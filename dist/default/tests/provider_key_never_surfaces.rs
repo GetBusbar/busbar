@@ -312,7 +312,8 @@ fn a_provider_key_never_appears_in_logs_errors_or_stats() {
 
     let mut attempt = 0;
     let scrape = loop {
-        let (status, headers, text) = http_request(&data, "GET", "/metrics", None, Some(&token));
+        let (status, headers, text) =
+            http_request(&admin, "GET", "/metrics", None, Some(ADMIN_TOKEN));
         if status != 503 || attempt >= 200 {
             break (status, headers, text);
         }
