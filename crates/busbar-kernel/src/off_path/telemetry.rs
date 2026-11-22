@@ -19,7 +19,7 @@ use crate::telemetry::{
     POOL_LABEL_UNRESOLVED, PRODUCER_DRIVE, REASONS, RESPONSE_READY,
 };
 
-/// The process's translation slot table: one slot per ordered pair of the model plane's declared
+/// The process's translation slot table: one slot per ordered pair of the translating plane's declared
 /// wire formats. Built once per process, on the first translation.
 pub(crate) fn translation_slots() -> Vec<(&'static str, &'static str, CounterSlot)> {
     let mut v = Vec::new();

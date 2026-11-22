@@ -1244,7 +1244,7 @@ fn a_provider_model_is_billed_under_its_model_name_and_a_model_the_card_does_not
 }
 
 /// OWED-095 P095-46 (PROOF-093-G rows 24/25): the per-attempt cap a pool member is staged with, as the
-/// native provider catalog resolves it (`off_path::plane_provider_catalog::add_pool`; the root copies
+/// native provider catalog resolves it (`off_path::plane_provider_catalog::add_member_set`; the root copies
 /// it onto the walked member, `root::plane_seats::extend_catalog`).
 /// OPERATOR-EGRESS (DECISIONS-LOG 19 Nov 20:39, SECURITY): the far end of an operator egress is the
 /// instance's own pool narrowed to the ONE member the plane names, when an operator may reach it,

@@ -13,7 +13,7 @@ use crate::export::plugin::{
     axis, Admission, Exports, PluginSink, Served, Unopened, MAX_INFLIGHT_PLUGIN_DELIVERIES,
 };
 use crate::export::projection::{
-    produced_fields, stream_produced, Member, Projection, FIELDS, PRODUCED_STREAMS,
+    produced_fields, stream_produced, Member, Projection, FIELDS, PRODUCED_FLOWS,
 };
 use crate::limits::admission::AdmissionGate;
 use crate::plugin_routes::{PluginHttpDispatch, RouteDecl, RouteKind};
@@ -56,7 +56,7 @@ pub fn configuration_capabilities() -> serde_json::Value {
             "privacy": "added timing fields contain generated identity, destination index, fixed outcomes and timings only; no body, headers, prompt, credential or provider error text; other span attributes retain the existing exporter policy",
             "metrics": "existing producer_drive and response_ready cumulative distributions are unchanged"
         },
-        "streams": PRODUCED_STREAMS.iter().map(|stream| {
+        "streams": PRODUCED_FLOWS.iter().map(|stream| {
             let produced = produced_fields(*stream);
             serde_json::json!({
                 "name": stream.as_token(),
@@ -141,7 +141,7 @@ pub(crate) fn resolve_projection(
     let subscribed: Vec<ExportStream> = match stream_tokens {
         None => {
             let produced: Vec<ExportStream> = module_carries
-                .unwrap_or(PRODUCED_STREAMS)
+                .unwrap_or(PRODUCED_FLOWS)
                 .iter()
                 .copied()
                 .filter(|s| stream_produced(*s))
@@ -154,7 +154,7 @@ pub(crate) fn resolve_projection(
                          deliver nothing while reporting success. The streams this release \
                          produces are: {}.",
                         tokens(module_carries.unwrap_or(&[])),
-                        tokens(PRODUCED_STREAMS)
+                        tokens(PRODUCED_FLOWS)
                     ))
                     .into(),
                 );
@@ -207,7 +207,7 @@ pub(crate) fn resolve_projection(
                          reporting success. It arrives in a later release. The streams this \
                          release produces are: {}.",
                         stream.as_token(),
-                        tokens(PRODUCED_STREAMS)
+                        tokens(PRODUCED_FLOWS)
                     ))
                         .into(),
                     );
@@ -536,7 +536,7 @@ pub(crate) fn probe(
             (streams, vec![format!("export.{name}.settings: {e}")], None)
         }
     };
-    let streams = streams.map(|b| declared_streams(&b));
+    let streams = streams.map(|b| declared_flows(&b));
     let recorder = honoured(module, recorder, settings, read).unwrap_or_else(|e| {
         problems.push(format!("export.{name}.settings: {e}"));
         None
@@ -614,7 +614,7 @@ pub(crate) fn sink_settings_with_resolver(
 }
 
 /// The flows a sink declares, held for config resolution.
-pub(crate) fn declared_streams(bytes: &[u8]) -> Vec<ExportStream> {
+pub(crate) fn declared_flows(bytes: &[u8]) -> Vec<ExportStream> {
     bytes
         .iter()
         .filter_map(|&b| ExportStream::ALL.get(usize::from(b)).copied())
@@ -780,7 +780,7 @@ pub(crate) fn definition_requires_restart(
     let desired = resolve_projection(
         name,
         module,
-        Some(&declared_streams(streams)),
+        Some(&declared_flows(streams)),
         def.streams.as_deref(),
         def.fields.as_deref(),
         false,
@@ -836,7 +836,7 @@ fn open_with(
         let projection = resolve_projection(
             name,
             module,
-            Some(&declared_streams(sink.streams())),
+            Some(&declared_flows(sink.streams())),
             def.streams.as_deref(),
             def.fields.as_deref(),
             false,

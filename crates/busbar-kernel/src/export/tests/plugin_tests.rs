@@ -996,7 +996,7 @@ fn export_restart_metadata_compares_boot_membership_module_and_effective_project
     let projection = resolve_projection(
         "sink",
         "neutral-sink",
-        Some(&declared_streams(&streams)),
+        Some(&declared_flows(&streams)),
         desired.streams.as_deref(),
         None,
         false,
@@ -1048,7 +1048,7 @@ fn export_restart_metadata_compares_boot_membership_module_and_effective_project
     let events_projection = resolve_projection(
         "sink",
         "neutral-sink",
-        Some(&declared_streams(&streams)),
+        Some(&declared_flows(&streams)),
         narrowed.streams.as_deref(),
         None,
         false,
@@ -1064,7 +1064,7 @@ fn export_restart_metadata_compares_boot_membership_module_and_effective_project
     let narrow_projection = resolve_projection(
         "sink",
         "neutral-sink",
-        Some(&declared_streams(&streams)),
+        Some(&declared_flows(&streams)),
         narrowed.streams.as_deref(),
         narrowed.fields.as_deref(),
         false,

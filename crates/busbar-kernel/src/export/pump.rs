@@ -531,7 +531,7 @@ impl Shared {
 /// One export instance on the MIN-3 path, as the kernel's export lane drives it.
 pub struct PortDoor {
     shared: Arc<Shared>,
-    streams: Vec<u8>,
+    flows: Vec<u8>,
     routes: Vec<Route>,
     public_routes: Vec<String>,
     pump: Mutex<Option<std::thread::JoinHandle<()>>>,
@@ -541,7 +541,7 @@ impl std::fmt::Debug for PortDoor {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PortDoor")
             .field("instance", &self.shared.label)
-            .field("streams", &self.streams)
+            .field("flows", &self.flows)
             .finish_non_exhaustive()
     }
 }
@@ -552,7 +552,7 @@ impl std::fmt::Debug for PortDoor {
 pub(crate) struct DoorParts {
     pub(crate) label: Box<str>,
     pub(crate) timeout: Duration,
-    pub(crate) streams: Vec<u8>,
+    pub(crate) flows: Vec<u8>,
     pub(crate) routes: Vec<Route>,
     pub(crate) public_routes: Vec<String>,
 }
@@ -633,7 +633,7 @@ impl PortDoor {
         let DoorParts {
             label,
             timeout,
-            streams,
+            flows,
             routes,
             public_routes,
         } = parts;
@@ -660,7 +660,7 @@ impl PortDoor {
         });
         Arc::new(Self {
             shared,
-            streams,
+            flows,
             routes,
             public_routes,
             pump: Mutex::new(None),
@@ -805,7 +805,7 @@ impl ExportCalls for PortDoor {
     }
 
     fn streams(&self) -> &[u8] {
-        &self.streams
+        &self.flows
     }
 
     /// Core mounts these immutable D_SCOPE paths and supplies each scope's snapshot.
@@ -861,7 +861,7 @@ impl ExportCalls for PortDoor {
     }
 
     fn deliver(&self, stream: u8, line: Vec<u8>, hold: Box<dyn Send>) -> Queued {
-        if !self.streams.contains(&stream) {
+        if !self.flows.contains(&stream) {
             self.shed(ExportLossKind::CaptureRefused);
             return Queued::Shed;
         }

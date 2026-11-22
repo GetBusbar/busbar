@@ -1024,15 +1024,18 @@ async fn each_catalog_walk_selects_its_own_pool_gates_and_an_unwalked_pool_refus
     let inputs =
         Inputs::capture_walking(&cfg, "seat".into(), Some("seat".into()), Some(&catalog)).unwrap();
     assert!(
-        inputs.walks_pool("e2e"),
+        inputs.walks_member_set("e2e"),
         "the catalog pool runs its own hooks"
     );
     assert!(
-        inputs.walks_pool("seat"),
+        inputs.walks_member_set("seat"),
         "the registration pool runs its own hooks"
     );
-    assert!(!inputs.walks_pool("model"), "a direct model is no pool");
-    assert!(!inputs.walks_pool("foreign"));
+    assert!(
+        !inputs.walks_member_set("model"),
+        "a direct model is no pool"
+    );
+    assert!(!inputs.walks_member_set("foreign"));
     let governance = Arc::new(
         GovState::new_with_core(crate::real_store::core().await, None, None)
             .await

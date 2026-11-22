@@ -1718,7 +1718,7 @@ pub(crate) fn compose(
             Some(Arc::clone(&registration)),
         )
         .and_then(|routes| routes.with_registrations(Arc::clone(upstreams)))
-        .and_then(|routes| routes.with_section_pools(sections.as_ref().clone()))
+        .and_then(|routes| routes.with_section_member_sets(sections.as_ref().clone()))
         .map_err(|_| format!("plane {instance}: inconsistent request routing inventory"))?,
     );
     // Held HTTP channels receive only the registration domain, before model destinations join egress.
