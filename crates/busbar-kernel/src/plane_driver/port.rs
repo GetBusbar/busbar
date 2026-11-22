@@ -181,6 +181,9 @@ pub struct PortSeat {
     /// Actual admitted image metadata retained by the same read that opened this seat.
     pub image: Arc<super::image_identity::PlaneImageIdentity>,
     pub instance: String,
+    /// The instance's own lane, `<instance><PLANE_LANE_SEP>` ([`PortSeat::instance_lane`]), built
+    /// once with the seat: the shared text a unit this seat bills reads as its pool and first lane.
+    pub lane: busbar_contract::kept::Text,
     /// Exact catalog and registration request domains retained by this serving generation.
     pub request_routes: Arc<super::request_admission::RequestRoutes>,
     /// The same stable instance capacity used by this seat's channel driver.

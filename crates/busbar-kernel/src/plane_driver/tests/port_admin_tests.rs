@@ -368,6 +368,7 @@ mod admitted {
                 .unwrap(),
             ),
             instance: "admin-plane".into(),
+            lane: PortSeat::instance_lane("admin-plane"),
             request_routes: Arc::new(
                 crate::plane_driver::request_admission::RequestRoutes::new(
                     "admin-plane",

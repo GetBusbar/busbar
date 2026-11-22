@@ -32,6 +32,7 @@ use crate::cost::CostModel;
 use crate::door::UnitKeyMint;
 use crate::governance::{GovState, WINDOW_TOTAL};
 use crate::plane_driver::cancel::{CancelBill, Checkpoint, MoneySeam, OpenUnitEvidence};
+use crate::plane_driver::port::PortSeat;
 use crate::plane_driver::port_intents::{IntentHost, Looked, Resolver, WorkOutcome};
 use crate::plane_driver::port_money::PortMoney;
 use crate::plane_driver::port_serve::{run_session, Books, Drive, Ran, UnitBooks};
@@ -249,7 +250,7 @@ fn open(r: &Rig) -> (PortMoney, UnitCtx) {
     let unit = r
         .billing
         .open(Admit {
-            instance: "tools",
+            lane: PortSeat::instance_lane("tools"),
             classes: classes(),
             key: key(),
             cost: Arc::clone(&r.cost),

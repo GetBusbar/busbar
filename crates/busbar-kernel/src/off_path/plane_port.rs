@@ -16,7 +16,7 @@ use tracing::metadata::Kind;
 use tracing::Metadata;
 
 use crate::host_services::KernelServices;
-use crate::plane_driver::port::PortDriver;
+use crate::plane_driver::port::{PortDriver, PortSeat};
 use crate::plane_driver::port_auth::NoTickets;
 use crate::plane_driver::port_routes::{plan, Mounted, PortRoutes, RouteRefused};
 use crate::plane_driver::timing::{
@@ -72,6 +72,20 @@ impl PortDriver {
             hooks: None,
             spans,
         })
+    }
+}
+
+impl PortSeat {
+    /// A plane instance's own lane, `<instance><PLANE_LANE_SEP>`: spelled once as its seat is
+    /// built, the shared text every unit the seat bills reads as its pool and first lane
+    /// ([`PortSeat::lane`]) rather than each unit spelling its own.
+    #[must_use]
+    pub fn instance_lane(instance: &str) -> busbar_contract::kept::Text {
+        let sep = crate::governance::PLANE_LANE_SEP;
+        let mut lane = String::with_capacity(instance.len() + sep.len_utf8());
+        lane.push_str(instance);
+        lane.push(sep);
+        busbar_contract::kept::Text::from(Arc::<str>::from(lane))
     }
 }
 
