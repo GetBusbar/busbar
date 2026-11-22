@@ -53,7 +53,8 @@ async fn served() -> (
     let operator_token = directory.join("operator-token");
     std::fs::write(&signing_key, hex::encode([7u8; 32])).expect("write the test signing input");
     std::fs::write(&operator_token, "admintok").expect("write the test operator input");
-    let plugins = crate::root::test_plugins::trusted_config(&directory);
+    let plugins =
+        crate::root::test_plugins::trusted_config_admitting(&directory, &["artifact-cas-target"]);
     let operator = crate::distribution::rig::native_admin::bind_operator(&plugins);
     let mut document = json::json!({
         "providers": {},
@@ -314,41 +315,35 @@ async fn restart_if_match_is_checked_at_serialized_admission_without_stale_drain
     let url = format!("http://{addr}/api/v1/admin/restart");
     let version = handle.load().config_version;
     let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
-    let (release_tx, release_rx) = std::sync::mpsc::channel();
-    let writer_handle = handle.clone();
-    let writer = tokio::spawn(async move {
-        busbar_kernel::config::transaction::config_transaction(&writer_handle, move |txn| {
-            let mut next = (**txn.app()).clone();
-            next.config_version += 1;
-            Ok::<_, busbar_core_admin::v1::contract::AdminError>(txn.commit(
-                Arc::new(next),
-                move || {
-                    entered_tx.send(()).unwrap();
-                    release_rx.recv().unwrap();
-                    Ok(())
-                },
-                (),
-            ))
-        })
-        .await
-        .unwrap();
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+    // The served deployment's next generation, built as an admin apply builds it; its commit
+    // holds the configuration transaction open until the test releases it.
+    let publish = kept.publish_variant_persisting(|_| {}, async move {
+        entered_tx
+            .send(())
+            .map_err(|()| "the test went away".to_owned())?;
+        release_rx.await.map_err(|error| error.to_string())
     });
-    entered_rx.await.unwrap();
-    let request = client
-        .post(&url)
-        .bearer_auth(TOKEN)
-        .header("If-Match", format!("\"{version}\""))
-        .json(&json::json!({"confirm":true}))
-        .send();
-    tokio::pin!(request);
-    assert!(
-        tokio::time::timeout(std::time::Duration::from_millis(50), &mut request)
-            .await
-            .is_err()
-    );
-    release_tx.send(()).unwrap();
-    writer.await.unwrap();
-    let stale = body(request.await.unwrap(), 409).await;
+    let held = async {
+        entered_rx.await.unwrap();
+        let mut request = tokio::spawn(
+            client
+                .post(&url)
+                .bearer_auth(TOKEN)
+                .header("If-Match", format!("\"{version}\""))
+                .json(&json::json!({"confirm":true}))
+                .send(),
+        );
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(50), &mut request)
+                .await
+                .is_err()
+        );
+        release_tx.send(()).unwrap();
+        request
+    };
+    let (_published, request) = tokio::join!(publish, held);
+    let stale = body(request.await.unwrap().unwrap(), 409).await;
     assert_eq!(stale["error"]["code"], "version_conflict");
     assert_eq!(*receiver.borrow(), ShutdownIntent::Serving);
     assert!(!receiver.has_changed().unwrap());
