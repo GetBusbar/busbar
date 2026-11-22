@@ -250,6 +250,15 @@ impl RootRules for Reader {
             }
         })
     }
+    /// A runtime candidate is prepared by the explicit policy's own producer (the native factory
+    /// of the rules the caller carries); this reader only owns the opened bootstrap view.
+    fn prepare_candidate<'a>(
+        &'a self,
+        cfg: &'a RootCfg,
+        plugins: &'a PluginsCfg,
+    ) -> BoxFut<'a, Result<Option<busbar_kernel::appbuild::CandidatePreparation>, String>> {
+        self.policy.prepare_candidate(cfg, plugins)
+    }
     fn check(&self, cfg: &RootCfg) -> Result<(), String> {
         self.policy.check(cfg)
     }
