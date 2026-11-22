@@ -1782,7 +1782,7 @@ pub fn resolve_export_in(
             errors,
         );
 
-        if crate::export::plugin::one_instance(module) {
+        if let Some(stated) = crate::export::plugin::one_instance(module, out.read.get()) {
             if seen_once.contains(&module) {
                 if !refused.contains(&module) {
                     refused.push(module);
@@ -1792,7 +1792,7 @@ pub fn resolve_export_in(
                         .map(|(n, d)| (n.clone(), d.settings.clone()))
                         .collect();
                     errors.extend(crate::export::plugin::check_one_instance(
-                        module, &instances,
+                        module, &instances, stated,
                     ));
                 }
                 continue;
