@@ -96,7 +96,7 @@ async fn mode_refused_exchange_leaves_its_verified_identitys_replay_claim_unclai
             }
             Err(error) => error,
         };
-        let response = refusal(&error);
+        let response = refusal(&error, true);
         assert_eq!(response.status(), axum::http::StatusCode::FORBIDDEN);
     }
     assert!(gov.all_keys_async().await.unwrap().is_empty());
@@ -112,9 +112,10 @@ async fn mode_refused_exchange_leaves_its_verified_identitys_replay_claim_unclai
 
 #[tokio::test]
 async fn dpop_refusal_names_the_sender_constraint() {
-    let response = refusal(&ExchangeError::SenderConstraint(
-        crate::auth::dpop::Refusal::Unverifiable,
-    ));
+    let response = refusal(
+        &ExchangeError::SenderConstraint(crate::auth::dpop::Refusal::Unverifiable),
+        true,
+    );
     let status = response.status().as_u16();
     let bytes = axum::body::to_bytes(response.into_body(), 1024)
         .await
@@ -157,7 +158,7 @@ async fn exchange_answers_a_held_subject_403_with_a_coded_body() {
             "your account is on hold; ask your Busbar administrator",
         ),
     ] {
-        let response = refusal(&ExchangeError::Held(reason));
+        let response = refusal(&ExchangeError::Held(reason), true);
         let status = response.status().as_u16();
         let bytes = axum::body::to_bytes(response.into_body(), 4096)
             .await
@@ -184,7 +185,7 @@ async fn exchange_verifier_outcome_projection_preserves_failed_and_faulted_503()
     // A data chain whose verifier failed, faulted or was full answers `Unavailable`
     // (`native_data::judge_head`): never a denial.
     for unavailable in [DataRefused::Unavailable, DataRefused::Capacity] {
-        let response = judged_refusal(unavailable);
+        let response = judged_refusal(unavailable, true);
         assert_eq!(
             (
                 response.status().as_u16(),
@@ -198,9 +199,60 @@ async fn exchange_verifier_outcome_projection_preserves_failed_and_faulted_503()
         );
     }
     assert_eq!(
-        judged_refusal(DataRefused::Credential).status().as_u16(),
+        judged_refusal(DataRefused::Credential, true)
+            .status()
+            .as_u16(),
         401,
         "an unverified exchange is the one 401"
+    );
+}
+
+/// Route table R06 (`POST /auth/token`): an exchange nobody verified is answered with the one
+/// unverified answer every route and no route gives: the same status, content type and bytes, and
+/// a `WWW-Authenticate` (RFC 9110 section 15.5.2), with RFC 6750's `error="invalid_token"` only
+/// when a credential was presented. A sender-constraint 401 keeps its RFC 9449 body and states the
+/// challenge too.
+#[tokio::test]
+async fn an_unverified_exchange_is_the_one_unverified_answer() {
+    for presented in [false, true] {
+        let core = crate::auth::core_answer::unverified(presented, None);
+        for response in [
+            refusal(&ExchangeError::Unauthorized, presented),
+            judged_refusal(DataRefused::Credential, presented),
+            judged_refusal(DataRefused::Policy, presented),
+        ] {
+            assert_eq!(response.status().as_u16(), core.status, "{presented}");
+            for (name, value) in &core.fields {
+                let name = std::str::from_utf8(name).unwrap();
+                assert_eq!(
+                    response.headers().get(name).map(|v| v.as_bytes().to_vec()),
+                    Some(value.clone()),
+                    "{name} ({presented})"
+                );
+            }
+            let bytes = axum::body::to_bytes(response.into_body(), 1024)
+                .await
+                .unwrap();
+            assert_eq!(bytes.as_ref(), core.body.as_slice(), "{presented}");
+        }
+    }
+    let absent = refusal(&ExchangeError::Unauthorized, false);
+    assert_eq!(
+        absent.headers().get("www-authenticate").unwrap(),
+        crate::auth::core_answer::GENERIC_CHALLENGE
+    );
+    let rejected = refusal(&ExchangeError::Unauthorized, true);
+    assert_eq!(
+        rejected.headers().get("www-authenticate").unwrap(),
+        "Bearer error=\"invalid_token\""
+    );
+    let bound = refusal(
+        &ExchangeError::SenderConstraint(crate::auth::dpop::Refusal::Unverifiable),
+        true,
+    );
+    assert_eq!(
+        bound.headers().get("www-authenticate").unwrap(),
+        "Bearer error=\"invalid_token\""
     );
 }
 

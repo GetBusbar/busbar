@@ -20,7 +20,6 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use busbar_contract::abi::sdk::store::v4::slot::{SlotRow, Verdict};
 use busbar_contract::persistence::{
     control, Address, BackendInfo, Call, ClockObservation, CommitKey, DatasetId, Decision,
     Durability, ExpectedValue, Failure, Mutation, Page, PersistenceBackend, PreparedCandidate,
@@ -30,6 +29,40 @@ use busbar_contract::Secret;
 
 /// The product's physical layout version (the store SDK's slot layout).
 const PHYSICAL_VERSION: u32 = busbar_contract::persistence::PHYSICAL_VERSION;
+
+/// One evaluated verdict, as a slot row records it.
+#[derive(Clone, Copy)]
+enum Verdict {
+    Applied,
+    Conflict,
+    TimeGuard,
+}
+
+/// One (writer, slot) row: the last evaluated sequence, its fingerprint, verdict and serialization
+/// time (STORE-TRANSACTIONS §2.5).
+#[derive(Clone, Copy)]
+pub(super) struct SlotRow {
+    seq: u64,
+    fp: [u8; 32],
+    verdict: Verdict,
+    observed: u64,
+}
+
+impl SlotRow {
+    /// The recorded answer an equal-sequence replay returns, at its original time.
+    fn replay(&self, authority: [u8; 16]) -> Decision {
+        match self.verdict {
+            Verdict::Applied => Decision::Applied(Secret::default()),
+            Verdict::Conflict => Decision::ConditionConflict,
+            Verdict::TimeGuard => Decision::TimeGuardFailed {
+                observed_at: ClockObservation {
+                    authority,
+                    unix_seconds: self.observed,
+                },
+            },
+        }
+    }
+}
 
 fn now() -> u64 {
     std::time::SystemTime::now()
@@ -142,7 +175,7 @@ impl MemoryBackend {
                 }
                 if seq == row.seq {
                     return Ok(if row.fp == prepared.fingerprint() {
-                        row.replay(self.info.clock_authority).0
+                        row.replay(self.info.clock_authority)
                     } else {
                         Decision::OpIdConflict
                     });
