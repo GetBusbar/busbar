@@ -340,11 +340,6 @@ impl LaneRuntime for HealthState {
         self.record_failure_for(pool, lane, now_time, cfg, retry_after)
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    fn record_hard_down(&self, lane: usize, reason: &str) {
-        self.record_hard_down_for("", lane, reason);
-    }
-
     fn record_hard_down_all_cells(&self, lane: usize, reason: &str, now: u64) -> bool {
         let ls = self.get_lane(lane);
 
