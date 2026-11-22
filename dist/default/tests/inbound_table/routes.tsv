@@ -149,5 +149,5 @@ V97	POST /model/{model}/converse-stream	data	POST /model/test-model/converse-str
 V98	POST /model/{model}/invoke	data	POST /model/test-model/invoke	bedrock-invoke	answers	Bedrock InvokeModel (v1.5.5 catch-all; plane-llm id::BEDROCK)
 
 grant_row	method	path	body	no_allowed_member	agents_star	agents_empty	note
-G01	POST	/agents/billing	a2a-send	403	200	403	deny by default: a key reaches only the kinds it is granted; [] is none
+G01	POST	/a2a/agents/billing	a2a-send	403	200	403	deny by default: a key reaches only the kinds it is granted; [] is none
 G02	POST	/a2a	a2a-send	403	200	403	
