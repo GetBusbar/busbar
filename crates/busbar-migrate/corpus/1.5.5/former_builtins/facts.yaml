@@ -3,6 +3,8 @@ env:
   TWILIO_AUTH_TOKEN: "corpus-twilio-auth-token"
   MOCK_KEY: "corpus-mock-key"
   REQ_LOG_URL: "https://hooks.example/in"
-# 1.6.0 links none of these exporters or the webhook-signature module: until the plugin answering
-# each word is installed, the shipped binary refuses the section naming the word (UD-36).
-real_binary_refuses: [BUSBAR-3131]
+# The migration keeps the four exporters as written and writes `uninstalled: { accept: skip }` for
+# each, so the shipped binary does not refuse them (no BUSBAR-3131). It refuses the config for the
+# `keys` verifier in auth.chain with no auth.signing_key and no admin credential (BUSBAR-3115, as
+# for the fleet case): 1.6.0 no longer auto-generates the key, and the migration cannot invent a secret.
+real_binary_refuses: [BUSBAR-3115]
