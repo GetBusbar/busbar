@@ -130,7 +130,9 @@ fn sweep_bucket(b: &mut Bucket, at: u64, now: SystemTime) -> Swap<u64> {
         b.client_barrier = None;
         n += 1;
     }
-    n += lapse(&mut b.consent_barriers, |t| now < t.until);
+    let barriers = b.consent_barriers.len();
+    b.consent_barriers.retain(|_, t| now < t.until);
+    n += (barriers - b.consent_barriers.len()) as u64;
 
     if b.client.as_ref().is_some_and(|c| c.registration.is_some())
         && b.idle()
