@@ -45,7 +45,7 @@ pub(crate) fn refuse_empty_boot_chain(app: &App) -> Result<(), String> {
 /// door-era row answered it. A position whose definition carries a credential and has no opened
 /// instance refuses the candidate, so no admin request is ever judged while its configured
 /// instance is unopened.
-pub(crate) fn install(app: &mut App,auth: Arc<AuthSet>, epoch: u64) -> Result<(), String> {
+pub(crate) fn install(app: &mut App, auth: Arc<AuthSet>, epoch: u64) -> Result<(), String> {
     let mut chains = BTreeMap::new();
     let mut unset = BTreeSet::new();
     for name in &app.admin_chain {
