@@ -99,6 +99,15 @@ pub(crate) fn providers_path(env: impl Fn(&str) -> Option<OsString>) -> Option<S
         .map(|v| v.to_string_lossy().into_owned())
 }
 
+/// The names of the retired variables that carry an upstream protocol flag, in table order. The
+/// admin config tree reports them as process inputs.
+pub(crate) fn upstream_flag_names() -> impl Iterator<Item = &'static str> {
+    RETIRED_LAUNCH_ENV
+        .iter()
+        .filter(|r| r.carry == Carry::UpstreamFlag)
+        .map(|r| r.name)
+}
+
 /// The upstream protocol flags with a launcher's retired variables applied over the configured
 /// values, as 1.5.5 applied them (`0` or empty is off, anything else on): `(http1_only,
 /// h2_prior_knowledge)`.
