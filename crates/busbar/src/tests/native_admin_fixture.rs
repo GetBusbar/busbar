@@ -320,6 +320,17 @@ impl Kept {
         &self,
         edit: impl FnOnce(&mut busbar_kernel::state::App) + Send + 'static,
     ) -> Arc<busbar_kernel::state::App> {
+        self.publish_variant_persisting(edit, async { Ok(()) })
+            .await
+    }
+
+    /// [`Self::publish_variant`] whose commit awaits `persist` before it publishes: a test holds
+    /// the configuration transaction open there and releases it when its assertion is made.
+    pub(crate) async fn publish_variant_persisting(
+        &self,
+        edit: impl FnOnce(&mut busbar_kernel::state::App) + Send + 'static,
+        persist: impl std::future::Future<Output = Result<(), String>> + Send + 'static,
+    ) -> Arc<busbar_kernel::state::App> {
         use busbar_kernel::config::transaction::{Outcome, TxnError};
         let published: Result<Arc<busbar_kernel::state::App>, TxnError> =
             busbar_kernel::config::transaction::config_reload_transaction(&self.app, |txn| {
@@ -347,7 +358,7 @@ impl Kept {
                     let value = Arc::clone(&next);
                     Ok(Outcome::commit_rates_async_then(
                         next,
-                        async { Ok(()) },
+                        persist,
                         limits,
                         "served admin fixture variant".to_owned(),
                         // A document with a signing key yields the governance credential rotation
