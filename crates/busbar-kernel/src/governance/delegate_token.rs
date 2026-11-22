@@ -25,6 +25,15 @@ use busbar_contract::crypto::{self, HmacSha256Key, RngError};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+/// Whether `token` is one of core's own signed credentials: a stored key's `bbk_` token or a
+/// delegated `bbd_` token. Every carrier and bearer classifier asks this one question, so a
+/// delegate is judged by the `keys` member exactly where a stored key is, and never handed to
+/// another verifier or exchanged.
+#[must_use]
+pub fn is_core_signed(token: &str) -> bool {
+    token.starts_with(super::signing::TOKEN_PREFIX) || token.starts_with(DELEGATE_TOKEN_PREFIX)
+}
+
 /// The prefix of a delegated token. Distinct from the stored key's `bbk_`.
 pub const DELEGATE_TOKEN_PREFIX: &str = "bbd_";
 
@@ -358,6 +367,13 @@ impl DelegateKeyset {
             return Err(DelegateVerifyError::AudienceMismatch);
         }
         Ok(claims)
+    }
+
+    /// The verifying key `kid` names in this keyset, as bytes: what a retained proof compares to
+    /// learn that the key which verified it is still trusted after a keyset change.
+    #[must_use]
+    pub(crate) fn verifying_key_bytes(&self, kid: &str) -> Option<[u8; 32]> {
+        self.entry(kid).map(|entry| entry.verifying.to_bytes())
     }
 
     /// A fresh token id for root `sub` expiring at `exp`, MACed under the current key:
