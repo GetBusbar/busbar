@@ -40,8 +40,9 @@ mod e2e_support;
 use busbar_contract::json::{json, JsonValueTrait as _, Value};
 use busbar_plugin_loader::sign::{seal_test_artifact, Manifest, FIRST_PARTY_PUBLISHER};
 use common::plugins;
+use common::upstream::{Answer, Responder};
 use e2e_support::{
-    abstain, bearer, send, Deployment, Node, Reply, Scripted, ADMIN_TOKEN, WEBREQUEST_HOOK_IMAGE,
+    abstain, bearer, send, Deployment, Node, Reply, ADMIN_TOKEN, WEBREQUEST_HOOK_IMAGE,
 };
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -374,8 +375,17 @@ const GROUP: &str = "c94-probe-group";
 /// The host every settings attempt adds to `security.blocked_metadata_hosts`.
 const PROBE_HOST: &str = "c94-probe.metadata.example";
 
-fn c94_node(tag: &str, locked: bool) -> Node {
-    let deployment = Deployment::new(tag).staged_image("hook", WEBREQUEST_HOOK_IMAGE);
+fn c94_node(tag: &str, locked: bool, gate: &Responder) -> Node {
+    // The admin API takes no `insecure_transport` (a plaintext acceptance is the base config file's
+    // alone), so the gate is served over TLS and the base file trusts its private CA for the
+    // loopback address alone.
+    let ca = gate.ca_pem.as_ref().expect("the c94 gate is served over TLS");
+    let deployment = Deployment::new(tag)
+        .staged_image("hook", WEBREQUEST_HOOK_IMAGE)
+        .section(&format!(
+            "outbound:\n  tls:\n    destinations:\n      - match: \"127.0.0.1\"\n        trust_anchors: [{ca}]\n",
+            ca = json!(ca),
+        ));
     let deployment = if locked {
         deployment.section("config:\n  locked: true\n")
     } else {
@@ -389,7 +399,7 @@ fn c94_node(tag: &str, locked: bool) -> Node {
 /// root setting, the admin chain plus `keys`, one webrequest gate, one empty group.
 fn config_mutations(
     node: &Node,
-    gate: &Scripted,
+    gate: &Responder,
 ) -> Vec<(&'static str, &'static str, &'static str, Value)> {
     let booted: Value = busbar_contract::yaml::from_str(&read(&node.config_path()))
         .expect("the booted config.yaml parses");
@@ -418,7 +428,7 @@ fn config_mutations(
                     "prompt": "ro",
                     "timeout_ms": 2000,
                     "on_error": "reject",
-                    "settings": { "url": gate.url("/decide") }
+                    "settings": { "url": format!("{}/decide", gate.url()) }
                 }
             }),
         ),
@@ -502,9 +512,19 @@ fn reads(node: &Node, when: &str) -> Reads {
 /// unchanged, every read still answers, and it still mints a key and reloads as the page says.
 #[test]
 fn e2e_boot_refusals_promised_c94_locked_refuses_admin_config_mutations_changes_nothing() {
-    let gate = Scripted::start(200, &abstain());
+    let abstain = busbar_contract::json::parse_foreign(
+        &busbar_contract::json::to_vec(&abstain()).expect("the abstain answer is JSON"),
+    )
+    .expect("the abstain answer reads as the responder's body");
+    let gate = Responder::start_tls(std::collections::BTreeMap::from([(
+        String::new(),
+        Answer::Http {
+            status: 200,
+            body: abstain,
+        },
+    )]));
 
-    let open = c94_node("c94-open", false);
+    let open = c94_node("c94-open", false, &gate);
     for (verb, method, path, body) in config_mutations(&open, &gate) {
         // An unlocked node refusing these bodies is an open fault another card proves: admin auth
         // (BUSBAR-8107 though the new chain keeps admin-tokens) is ADMIN-AUTH-GUARD, groups
@@ -539,7 +559,7 @@ fn e2e_boot_refusals_promised_c94_locked_refuses_admin_config_mutations_changes_
     }
     drop(open);
 
-    let locked = c94_node("c94-locked", true);
+    let locked = c94_node("c94-locked", true, &gate);
     let before = reads(&locked, "before");
     assert!(
         before.etag.is_some(),
