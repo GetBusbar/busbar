@@ -79,7 +79,7 @@ const DATA_ALLOW: [(&str, &str, &str); 20] = [
     (
         "crates/busbar-kernel/src/plane_driver/port_hooks/call.rs",
         "prepare",
-        "a hook call on a hook-enabled route runs on its generation's bounded hook pool; never a plain request",
+        "a hook call on a hook-enabled route runs on its generation's bounded hook workers; never a plain request",
     ),
     (
         "crates/busbar/src/root/serve.rs",
