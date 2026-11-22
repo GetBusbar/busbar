@@ -18,15 +18,15 @@ use busbar_kernel::config::{deploy_from_yaml_str, EnvSubst, Grammar};
 #[path = "common/pools_block.rs"]
 mod pools_block;
 
-/// The llm plane's instance name.
-const LLM: &str = "llm";
+/// The models plane's instance name.
+const LLM: &str = "models";
 
-/// The grammar of a read admitting the llm plane, its block keyed `pools:`.
+/// The grammar of a read admitting the models plane, its block keyed `pools:`.
 fn pools_grammar() -> Grammar {
     pools_block::with_planes(Grammar::empty(), &[(pools_block::POOLS, LLM)])
 }
 
-/// The member `name` of the llm plane's block, read with core's member grammar.
+/// The member `name` of the models plane's block, read with core's member grammar.
 fn pools_model(
     deploy: &busbar_kernel::config::DeployCfg,
     name: &str,
