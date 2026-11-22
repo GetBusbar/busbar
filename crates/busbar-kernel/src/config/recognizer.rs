@@ -32,6 +32,12 @@ fn intern(name: &str) -> &'static str {
     leaked
 }
 
+/// [`Grammar::section_key_of`] as a process-lifetime name: the configured-sections set
+/// (`RootCfg::plane_sections`) holds section keys, the names `PlaneDecl::config_section` states.
+pub(crate) fn section_key_static(grammar: &Grammar, instance: &str) -> &'static str {
+    intern(grammar.section_key_of(instance))
+}
+
 /// The top-level key of a plane instance's section: the root term the plane states, else its
 /// instance name. A term that is a core section's key yields the instance name (a plane cannot take
 /// a core key; ROOT-TERM-CUT: `pools` is no core key, so it is the llm plane's root term).
@@ -45,12 +51,14 @@ pub fn section_key<'a>(root_term: Option<&'a str>, instance: &'a str) -> &'a str
 /// The admitted plane sections one read recognizes: each top-level key, with the instance it is
 /// the section of; each instance's declared registration pointers ([`Grammar::registration_paths_of`]);
 /// and the top-level sections the admitted planes require ([`Grammar::required_sections_of`]), each
-/// once, in instance order.
+/// once, in instance order; and the one root section the linked crypto backend owns
+/// ([`busbar_contract::crypto::CONFIG_SECTION`]), if it names one.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct SectionNames(
     BTreeMap<&'static str, &'static str>,
     BTreeMap<&'static str, Vec<String>>,
     Vec<&'static str>,
+    Option<&'static str>,
 );
 
 impl SectionNames {
@@ -86,7 +94,22 @@ impl SectionNames {
                     }
                     required
                 }),
+            None,
         )
+        .with_backend_section(busbar_contract::crypto::CONFIG_SECTION)
+    }
+
+    /// These names with `section` as the crypto backend's root section: [`Self::of`] passes the
+    /// linked backend's [`busbar_contract::crypto::CONFIG_SECTION`].
+    pub(crate) fn with_backend_section(mut self, section: Option<&'static str>) -> Self {
+        self.3 = section;
+        self
+    }
+
+    /// The root section the crypto backend owns, if it names one: read raw by the pre-pass and
+    /// handed, unread by core, to [`busbar_contract::crypto::accept_section`].
+    pub(crate) fn backend_section(&self) -> Option<&'static str> {
+        self.3
     }
 
     /// The top-level sections the admitted planes require a document to carry, each once.

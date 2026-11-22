@@ -1824,6 +1824,11 @@ pub(crate) fn operations(
         if let Some(verb) = crate::admin_codec::verbs::name_at(http_method.as_str(), &path) {
             op["x-busbar-verb"] = json!(verb);
         }
+        if let Some(action) =
+            crate::admin_codec::verbs::audit_action_at(http_method.as_str(), &path)
+        {
+            op["x-busbar-audit-action"] = json!(action);
+        }
         if !doc.query.is_empty() {
             op["parameters"] = Value::Array(doc.query);
         }
