@@ -62,7 +62,7 @@ fn resolved(sections: &str) -> RootCfg {
         .iter_mut()
         .find(|entry| busbar_kernel::config::names_operator(&entry.module))
         .expect("the actual operator module");
-    operator.settings = busbar_contract::json::from_value(&serde_json::json!({
+    operator.settings = busbar_contract::json::from_value(&busbar_contract::json::json!({
         "sha256": plugins::sha256(
             &std::fs::read(&operator_token).expect("read the actual operator input"),
         ),
