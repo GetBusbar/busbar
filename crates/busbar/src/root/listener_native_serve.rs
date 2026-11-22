@@ -267,7 +267,7 @@ async fn accepted(
     >,
     node: Arc<Node>,
     core: Arc<CoreAudit>,
-    stopped: watch::Receiver<bool>,
+    mut stopped: watch::Receiver<bool>,
     holders: Arc<ReadHolders>,
 ) -> Result<(), InputError> {
     // The original connector connection permit lives through every terminal join.
@@ -275,10 +275,25 @@ async fn accepted(
     let listener = Arc::clone(&native);
     let ended = async {
         let stream = tokio::net::TcpStream::from_std(admitted.stream).map_err(InputError::Io)?;
-        // The handshake's future (TLS state included) is boxed and let go once the connection is
-        // open: the task holds the largest state of this block for the connection's whole life,
-        // and an idle connection must not hold the accept's.
-        let opened = Box::pin(native.accepted(stream, security.as_deref())).await?;
+        let opened = match security.as_deref() {
+            // A plain connection is made at its peer's first byte, not at accept: an accepted
+            // connection that has sent nothing holds its socket and this wait, nothing of its
+            // session. Its opening reading is the accept's, so its first head is due as before.
+            None => {
+                let accepted_at = std::time::Instant::now();
+                if !native
+                    .first_byte(&stream, accepted_at, &mut stopped)
+                    .await?
+                {
+                    return Ok(());
+                }
+                native.plain(stream, accepted_at)?
+            }
+            // The handshake's future (TLS state included) is boxed and let go once the connection
+            // is open: the task holds the largest state of this block for the connection's whole
+            // life, and an idle connection must not hold the accept's.
+            Some(security) => Box::pin(native.accepted(stream, Some(security))).await?,
+        };
         Box::pin(supervise(opened, native, node, core, stopped, holders)?).await
     }
     .await;
