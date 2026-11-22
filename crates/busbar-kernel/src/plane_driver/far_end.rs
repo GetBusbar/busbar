@@ -2412,7 +2412,9 @@ impl EgressFarEnd<'_> {
         }
 
         // The sealed-fields line, written straight into its value in the head's own slot: the
-        // credential's own names (lower-cased), then the native credential's, comma-joined.
+        // credential's own names (lower-cased), then the native credential's, comma-joined. The
+        // slot is opened by the first name; the name iterator (its closures) ends with the loop, so
+        // the send future never holds it across an await.
         let auth_names = auth
             .iter()
             .filter(|f| !f.query)
@@ -2420,16 +2422,21 @@ impl EgressFarEnd<'_> {
         let native_sealed = native_names
             .iter()
             .map(|n| std::borrow::Cow::Borrowed(n.as_str()));
-        let mut names = auth_names.chain(native_sealed).peekable();
-        if names.peek().is_some() {
-            let (field, sealed) = head.push_slot();
-            field.push_str(busbar_contract::conn::SEALED_FIELDS_FIELD);
-            for (at, name) in names.enumerate() {
-                if at > 0 {
-                    sealed.push(b',');
+        let mut sealed: Option<&mut Vec<u8>> = None;
+        for name in auth_names.chain(native_sealed) {
+            let line = match sealed.take() {
+                Some(line) => {
+                    line.push(b',');
+                    line
                 }
-                sealed.extend(name.bytes().map(|b| b.to_ascii_lowercase()));
-            }
+                None => {
+                    let (field, line) = head.push_slot();
+                    field.push_str(busbar_contract::conn::SEALED_FIELDS_FIELD);
+                    line
+                }
+            };
+            line.extend(name.bytes().map(|b| b.to_ascii_lowercase()));
+            sealed = Some(line);
         }
         let require_secure =
             protected || auth.iter().any(|f| f.require_secure) || native_requires_secure;
