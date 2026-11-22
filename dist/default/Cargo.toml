@@ -647,7 +647,7 @@ busbar-transport-http = { git = "https://github.com/GetBusbar/busbar-transport-h
 # THE OUTBOUND HEADER STYLES (kind: auth): the logic crate the root links on its `auths` axis
 # (row `auth-header`), pulled at a pinned rev (P5; OWNER Q99 keep the split). The pin ranks
 # 1.5.5's `bearer` and `api-key` first (arch-audit u29 F1, busbar-auth-header #35).
-busbar-auth-header = { git = "https://github.com/GetBusbar/busbar-auth-header", rev = "c3d46096a6455b9d30f848c050c3a6fcef5fc268" }
+busbar-auth-header = { git = "https://github.com/GetBusbar/busbar-auth-header", rev = "85b050f77084cd9f808c98d5082afcd231f86090" }
 # THE OAUTH MINTING STYLES (kind: auth): the logic crate the root links on its `auths` axis (feature
 # `auth-oauth`; P2 D1: the kernel's own minting copies are deleted). One pin: the lane pin over predev's
 # rev that names the connection table's credential-unavailable cause in its exhaustive maps, plus the
@@ -703,13 +703,13 @@ busbar-plane-decisions = { git = "https://github.com/GetBusbar/busbar-plane-deci
 # the line pin 51d391a) states W_SIGHT on its connect FORWARD: the operator's sighting fetch of the agent's card.
 busbar-plane-a2a = { git = "https://github.com/GetBusbar/busbar-plane-a2a", rev = "d805ff312bcde71f8787d8411e0954de7c09c8a2" }
 # Published MIN-3 streaming implementation and its matching dropped-in artifact.
-busbar-plane-streaming = { git = "https://github.com/GetBusbar/busbar-plane-streaming", rev = "bfd20e015511d96e88b94e8d3a45e45137a6640c" }
+busbar-plane-streaming = { git = "https://github.com/GetBusbar/busbar-plane-streaming", rev = "9d6bad27a75a2450c6e759f4b9e5473895db6067" }
 # Its cdylib twin, at the SAME rev: the voice conformance harness builds it in THIS workspace
 # (`cargo build -p busbar-plane-streaming-plugin`), so the dropped door is compiled against the host's
 # busbar-contract through the [patch] below, exactly as the linked row is. Built from the plane's own
 # lock it carried the plane repo's busbar pin, whose plane ops table is not the host's, and every
 # leg's dropped half was refused at load (TableSlots { door: 16, host: 17 }).
-busbar-plane-streaming-plugin = { git = "https://github.com/GetBusbar/busbar-plane-streaming", rev = "bfd20e015511d96e88b94e8d3a45e45137a6640c" }
+busbar-plane-streaming-plugin = { git = "https://github.com/GetBusbar/busbar-plane-streaming", rev = "9d6bad27a75a2450c6e759f4b9e5473895db6067" }
 arc-swap = "1"
 foldhash = "0.2"
 async-trait = "0.1"

@@ -110,6 +110,7 @@ async fn serve(name: &str) -> Served {
         "auth": { "chain": [], "admin_auth": [operator.as_str()],
                   "signing_key": { "file": shown(&signing_key) } },
         "store": { "module": module.as_str(), "settings": settings },
+        "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture listener" },
         "advanced": {  },
         "groups": { "team": { "limits": [{ "budget": 20000, "per": "month" }] } },
         "identity-providers": {},
