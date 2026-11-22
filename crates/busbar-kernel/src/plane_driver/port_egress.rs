@@ -1305,6 +1305,35 @@ impl<'s, 'w, F: FarEnd + Send> UpSend for WalkSend<'s, 'w, F> {
         opened.rest.queued = queued;
         Ok(opened)
     }
+
+    /// The attempt's further exchange goes to the member whose reply just ended, through the far end's
+    /// follow-up: it re-admits the exchange on that member (its breaker, its allow-list, the walk's own
+    /// call) and re-derives the member's credential; nothing of the earlier exchange is replayed. It is the
+    /// same attempt: no attempt opens for it. Messages ride only exchange 0's relay, and a sighting fetch is
+    /// one plain request per exchange, as for [`Self::open`].
+    async fn open_further<'a>(
+        &'a mut self,
+        _member: &'a Candidate,
+        exchange: UpExchange,
+    ) -> Result<UpOpen<Chunks<'a, F>>, SendFailed> {
+        let s = self.0;
+        if s.request_walk.is_some() && !s.admitted.get().is_some_and(AdmittedRequest::is_live) {
+            return Err(SendFailed);
+        }
+        let far = s.far.get().ok_or(SendFailed)?;
+        if !exchange.msgs.is_empty() || (s.sight.get() && !sighting_fetch(&exchange)) {
+            tracing::warn!(
+                "a further exchange carries messages or is not a plain sighting fetch; it is not sent"
+            );
+            return Err(SendFailed);
+        }
+        let request = s.request(exchange).ok_or(SendFailed)?;
+        if !far.followup(s.token, request).await {
+            failed_over(far, s.token, Some(&s.attempt));
+            return Err(SendFailed);
+        }
+        read_open(far, s.token, Some(&s.attempt)).await
+    }
 }
 
 /// The affinity key as the walk's sticky-routing number: the sanctioned hasher (foldhash, ruling 311) under its
