@@ -41,6 +41,7 @@ mod upgrade {
             .current_dir(&dir)
             .arg("--validate")
             .env("MOCK_KEY", "test-key-value")
+            .env("BUSBAR_ADMIN_TOKEN", "former-exporters-operator-token")
             .env(
                 "BUSBAR_SIGNING_KEY",
                 "0000000000000000000000000000000000000000000000000000000000000001",
