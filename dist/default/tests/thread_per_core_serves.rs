@@ -50,6 +50,7 @@ listen_insecure_transport: {{accept: [plaintext], reason: "loopback test listene
 admin_listen: "127.0.0.1:{admin_port}"
 store: {{module: memory}}
 admin_require_mtls: false
+log: debug
 auth:
   chain: [anonymous]
   role_bindings:
@@ -83,7 +84,8 @@ fn thread_per_core_boots_and_serves_healthz() {
             .env("BUSBAR_CONFIG", dir.join("config.yaml"))
             .env_remove("BUSBAR_PROVIDERS")
             .env("MOCK_KEY", "x")
-            .env("RUST_LOG", "debug")
+            .arg("--log")
+            .arg("debug")
             .stdout(log)
             .stderr(log_err)
             .spawn()

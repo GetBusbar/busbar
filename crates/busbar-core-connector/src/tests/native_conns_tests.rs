@@ -24,7 +24,7 @@ use busbar_ports::PortError;
 
 use super::native_conns::Idle;
 use super::native_dial::{locate, NativeCarrier, NativeConnection, NativeDial};
-use super::pool::{PoolKey, PoolPosture};
+use super::reuse::{ReuseKey, ReusePosture};
 use crate::{Connector, Judged, Verdict};
 
 const OWNER: InstanceId = InstanceId(7);
@@ -294,10 +294,10 @@ async fn connected(addr: SocketAddr) -> NativeConnection {
 }
 
 /// A key as one connector's pools seal it (one hasher for every key, as in a connector).
-fn key(owner: u64) -> PoolKey {
-    static POOLS: std::sync::OnceLock<crate::pool::Pools> = std::sync::OnceLock::new();
-    let pools = POOLS.get_or_init(|| crate::pool::Pools::new(PoolPosture::NONE));
-    pools.keyed(PoolKey {
+fn key(owner: u64) -> ReuseKey {
+    static POOLS: std::sync::OnceLock<crate::reuse::ReuseSets> = std::sync::OnceLock::new();
+    let reuse_sets = POOLS.get_or_init(|| crate::reuse::ReuseSets::new(ReusePosture::NONE));
+    reuse_sets.keyed(ReuseKey {
         owner: InstanceId(owner),
         need: NEED,
         door: 1,
@@ -313,7 +313,7 @@ fn key(owner: u64) -> PoolKey {
     })
 }
 
-const POSTURE: PoolPosture = PoolPosture {
+const POSTURE: ReusePosture = ReusePosture {
     max_idle_per_host: 2,
     idle_timeout: Duration::from_secs(60),
 };
@@ -392,7 +392,7 @@ async fn an_idle_connection_past_the_posture_timeout_is_closed_not_lent() {
     // The stated figure is the deployment's, divided across the cores (v1.5.5's rule), at least one per core.
     assert_eq!(
         kept,
-        crate::outbound::lend::idle_bound(POSTURE.max_idle_per_host, super::pool::shard_count())
+        crate::outbound::lend::idle_bound(POSTURE.max_idle_per_host, super::reuse::shard_count())
     );
 }
 
@@ -420,7 +420,7 @@ mod pool_posture_and_joins {
 
     /// A connector keeping lines under `posture`, judging loopback literals, carrying `http`, with `NEED`
     /// declared for each of `owners`.
-    fn pooled(posture: PoolPosture, owners: &[InstanceId]) -> Connector {
+    fn pooled(posture: ReusePosture, owners: &[InstanceId]) -> Connector {
         let c = connector().pooling(posture);
         c.carry_natively(vec![carrier(CARRIER_HTTP)], storage())
             .expect("the carriers");
@@ -571,7 +571,7 @@ mod pool_posture_and_joins {
     }
 
     /// What hashing `key` hands a map's hasher.
-    fn handed(key: &PoolKey) -> Vec<Vec<u8>> {
+    fn handed(key: &ReuseKey) -> Vec<Vec<u8>> {
         let mut handed = Handed::default();
         std::hash::Hash::hash(key, &mut handed);
         handed.0
@@ -579,8 +579,8 @@ mod pool_posture_and_joins {
 
     #[test]
     fn pool_key_hashed_once() {
-        let pools = crate::pool::Pools::new(PoolPosture::NONE);
-        let key = pools.keyed(unsealed());
+        let reuse_sets = crate::reuse::ReuseSets::new(ReusePosture::NONE);
+        let key = reuse_sets.keyed(unsealed());
         assert_eq!(
             handed(&key),
             vec![key.hash.to_ne_bytes().to_vec()],
@@ -588,8 +588,8 @@ mod pool_posture_and_joins {
         );
         // The seal is the fields' hash, made once by `keyed`: the same fields seal alike, whatever the key held.
         assert_eq!(
-            pools
-                .keyed(PoolKey {
+            reuse_sets
+                .keyed(ReuseKey {
                     hash: 0x5eed,
                     ..unsealed()
                 })
@@ -599,7 +599,7 @@ mod pool_posture_and_joins {
         );
         // A field that differs after the seal never reaches the map's hash (only `keyed` hashes fields); `Eq`
         // still tells the two keys apart.
-        let moved = PoolKey {
+        let moved = ReuseKey {
             authority: "127.0.0.1:2".into(),
             ..key.clone()
         };
@@ -607,90 +607,90 @@ mod pool_posture_and_joins {
         assert_ne!(moved, key);
         // Every field is in the seal.
         let trust = || {
-            Some(crate::pool::Same::of(Arc::new(
+            Some(crate::reuse::Same::of(Arc::new(
                 crate::tls::client::build_client_config(
                     &busbar_contract::transport::trust::EgressTrust::default(),
                 )
                 .expect("a client config"),
             )))
         };
-        let sealed = Some(crate::pool::Same::of(Arc::new(
+        let sealed = Some(crate::reuse::Same::of(Arc::new(
             crate::tls::client::Sealed::default(),
         )));
         let others = [
             (
                 "owner",
-                PoolKey {
+                ReuseKey {
                     owner: NEIGHBOUR,
                     ..unsealed()
                 },
             ),
             (
                 "need",
-                PoolKey {
+                ReuseKey {
                     need: NeedId(4),
                     ..unsealed()
                 },
             ),
             (
                 "door",
-                PoolKey {
+                ReuseKey {
                     door: 2,
                     ..unsealed()
                 },
             ),
             (
                 "authority",
-                PoolKey {
+                ReuseKey {
                     authority: "127.0.0.1:2".into(),
                     ..unsealed()
                 },
             ),
             (
                 "secure",
-                PoolKey {
+                ReuseKey {
                     secure: true,
                     ..unsealed()
                 },
             ),
             (
                 "name",
-                PoolKey {
+                ReuseKey {
                     name: Some("api.example".into()),
                     ..unsealed()
                 },
             ),
             (
                 "class",
-                PoolKey {
+                ReuseKey {
                     class: (1, 0),
                     ..unsealed()
                 },
             ),
             (
                 "reach",
-                PoolKey {
+                ReuseKey {
                     reach: true,
                     ..unsealed()
                 },
             ),
             (
                 "anchored_as",
-                PoolKey {
+                ReuseKey {
                     anchored_as: Some("member".into()),
                     ..unsealed()
                 },
             ),
             (
                 "trust",
-                PoolKey {
+                ReuseKey {
                     trust: trust(),
                     ..unsealed()
                 },
             ),
             (
                 "sealed",
-                PoolKey {
+                ReuseKey {
                     sealed,
                     ..unsealed()
                 },
@@ -698,7 +698,7 @@ mod pool_posture_and_joins {
         ];
         for (field, other) in others {
             assert_ne!(
-                pools.keyed(other).hash,
+                reuse_sets.keyed(other).hash,
                 key.hash,
                 "the {field} is hashed into the seal"
             );
@@ -709,7 +709,7 @@ mod pool_posture_and_joins {
     async fn recovered_pooling_can_enable_reuse_after_bootstrap_disabled_it() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
-        let c = pooled(PoolPosture::NONE, &[OWNER]);
+        let c = pooled(ReusePosture::NONE, &[OWNER]);
         let conn = open_landed(&c, OWNER, addr).await;
         let (mut bootstrap_far, _) = listener.accept().unwrap();
         answered_and_closed(&c, OWNER, conn);
@@ -760,7 +760,7 @@ mod pool_posture_and_joins {
         answered_and_closed(&c, OWNER, idle);
         assert_eq!(kept_for(&c, OWNER), 1);
 
-        let recovered = PoolPosture {
+        let recovered = ReusePosture {
             max_idle_per_host: 4,
             idle_timeout: Duration::from_secs(30),
         };
@@ -797,7 +797,7 @@ mod pool_posture_and_joins {
 
     #[tokio::test]
     async fn recovered_idle_timeout_applies_to_newly_completed_exchanges() {
-        let brief = PoolPosture {
+        let brief = ReusePosture {
             max_idle_per_host: POSTURE.max_idle_per_host,
             idle_timeout: Duration::from_millis(300),
         };
@@ -865,7 +865,7 @@ mod pool_posture_and_joins {
                     .iter()
                     .all(|core| core.map.try_lock().is_ok() && core.in_use.try_lock().is_ok())
             });
-            let posture_free = c.pools.posture.try_write().is_ok();
+            let posture_free = c.reuse_sets.posture.try_write().is_ok();
             self.free.lock().unwrap().push(cores_free && posture_free);
         }
     }
@@ -981,16 +981,16 @@ mod pool_posture_and_joins {
         // Kept as the connection table's close keeps a completed exchange's line: on the open's core, under the
         // connector's posture.
         c.native_idle.put(
-            c.pools.shard(),
-            c.pools.keyed(unsealed()),
+            c.reuse_sets.shard(),
+            c.reuse_sets.keyed(unsealed()),
             conn,
             Instant::now(),
-            c.pools.posture(),
+            c.reuse_sets.posture(),
         );
         assert_eq!(kept_for(&c, OWNER), 1);
         assert!(free.lock().unwrap().is_empty(), "nothing is closed yet");
 
-        c.finalize_boot_metadata(&[], PoolPosture::NONE);
+        c.finalize_boot_metadata(&[], ReusePosture::NONE);
         assert_eq!(
             kept_for(&c, OWNER),
             0,
@@ -999,7 +999,7 @@ mod pool_posture_and_joins {
         assert_eq!(
             *free.lock().unwrap(),
             vec![true],
-            "the idle line was closed once, with every pool lock free"
+            "the idle line was closed once, with every reuse set lock free"
         );
     }
 
@@ -1234,7 +1234,7 @@ mod declare_open_refusals {
             None,
             Arc::new(|_, _| {}),
         )
-        .pooling(PoolPosture::NONE);
+        .pooling(ReusePosture::NONE);
         connector
             .carry_natively(vec![carrier(CARRIER_HTTP)], storage())
             .expect("the hand-over");
@@ -2307,14 +2307,14 @@ impl busbar_contract::auth_calls::OutboundAuth for Unasked {
     fn fields_now(
         &self,
         _: u64,
-        _: &busbar_contract::auth_calls::FieldsRequest,
+        _: &busbar_contract::auth_calls::FieldsRequest<'_>,
     ) -> Option<busbar_contract::auth_calls::Fields> {
         None
     }
     fn fields(
         &self,
         _: u64,
-        _: busbar_contract::auth_calls::FieldsRequest,
+        _: &busbar_contract::auth_calls::FieldsRequest<'_>,
         _: u64,
     ) -> Box<dyn busbar_contract::auth_calls::Fielding> {
         Box::new(Unanswered)
@@ -2393,8 +2393,8 @@ fn a_request_naming_no_member_gets_no_binding_even_from_the_one_member_at_its_or
 }
 
 /// A key with every field fixed but the ones a test varies, before the pools seal it.
-fn unsealed() -> PoolKey {
-    PoolKey {
+fn unsealed() -> ReuseKey {
+    ReuseKey {
         owner: OWNER,
         need: NEED,
         door: 1,
@@ -2411,8 +2411,8 @@ fn unsealed() -> PoolKey {
 }
 
 /// `key` sealed by `pools`, then forced onto `like`'s hash: only `Eq` tells the two apart.
-fn colliding(pools: &crate::pool::Pools, key: PoolKey, like: &PoolKey) -> PoolKey {
-    let mut key = pools.keyed(key);
+fn colliding(reuse_sets: &crate::reuse::ReuseSets, key: ReuseKey, like: &ReuseKey) -> ReuseKey {
+    let mut key = reuse_sets.keyed(key);
     key.hash = like.hash;
     key
 }
@@ -2421,8 +2421,8 @@ fn colliding(pools: &crate::pool::Pools, key: PoolKey, like: &PoolKey) -> PoolKe
 async fn a_pooled_line_is_never_lent_to_another_need_or_instance() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
-    let pools = crate::pool::Pools::new(PoolPosture::NONE);
-    let trusted = |config: rustls::ClientConfig| Some(crate::pool::Same::of(Arc::new(config)));
+    let reuse_sets = crate::reuse::ReuseSets::new(ReusePosture::NONE);
+    let trusted = |config: rustls::ClientConfig| Some(crate::reuse::Same::of(Arc::new(config)));
     let config = || {
         crate::tls::client::build_client_config(
             &busbar_contract::transport::trust::EgressTrust::default(),
@@ -2430,41 +2430,41 @@ async fn a_pooled_line_is_never_lent_to_another_need_or_instance() {
         .expect("a client config")
     };
     let sealed = || {
-        Some(crate::pool::Same::of(Arc::new(
+        Some(crate::reuse::Same::of(Arc::new(
             crate::tls::client::Sealed::default(),
         )))
     };
-    let base = PoolKey {
+    let base = ReuseKey {
         trust: trusted(config()),
         sealed: sealed(),
         ..unsealed()
     };
-    let lined = pools.keyed(base.clone());
+    let lined = reuse_sets.keyed(base.clone());
     let others = [
         (
             "another need",
-            PoolKey {
+            ReuseKey {
                 need: NeedId(4),
                 ..base.clone()
             },
         ),
         (
             "another instance",
-            PoolKey {
+            ReuseKey {
                 owner: InstanceId(8),
                 ..base.clone()
             },
         ),
         (
             "another trust",
-            PoolKey {
+            ReuseKey {
                 trust: trusted(config()),
                 ..base.clone()
             },
         ),
         (
             "another seal",
-            PoolKey {
+            ReuseKey {
                 sealed: sealed(),
                 ..base.clone()
             },
@@ -2472,7 +2472,7 @@ async fn a_pooled_line_is_never_lent_to_another_need_or_instance() {
     ];
     let mut far_ends = Vec::new();
     for (what, other) in others {
-        let other = colliding(&pools, other, &lined);
+        let other = colliding(&reuse_sets, other, &lined);
         let idle = Idle::default();
         let now = Instant::now();
         idle.put(0, lined.clone(), connected(addr).await, now, POSTURE);
@@ -2499,11 +2499,11 @@ async fn a_pooled_line_is_never_lent_to_another_need_or_instance() {
 async fn pool_key_collision_never_lends() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
-    let pools = crate::pool::Pools::new(PoolPosture::NONE);
-    let first = pools.keyed(unsealed());
+    let reuse_sets = crate::reuse::ReuseSets::new(ReusePosture::NONE);
+    let first = reuse_sets.keyed(unsealed());
     let second = colliding(
-        &pools,
-        PoolKey {
+        &reuse_sets,
+        ReuseKey {
             authority: "127.0.0.1:2".into(),
             ..unsealed()
         },
@@ -2828,7 +2828,7 @@ mod anchor_seals {
     /// `OWNER`'s plaintext need (`NEED` is its secure one).
     const PLAIN: NeedId = NeedId(4);
 
-    const POOLED: PoolPosture = PoolPosture {
+    const POOLED: ReusePosture = ReusePosture {
         max_idle_per_host: 8,
         idle_timeout: Duration::from_secs(60),
     };
@@ -3067,7 +3067,7 @@ mod anchor_seals {
     /// A connector trusting `trust` (with its policy known when `known`: member roots can be sealed
     /// on it; otherwise its client config is opaque), keeping lines under `posture`, carrying http
     /// natively, with `OWNER`'s secure `NEED` and plaintext `PLAIN` declared.
-    fn anchoring(trust: EgressTrust, known: bool, posture: PoolPosture) -> Connector {
+    fn anchoring(trust: EgressTrust, known: bool, posture: ReusePosture) -> Connector {
         let c = if known {
             Connector::serving_with_trust(Arc::new(named_loopback), trust, Arc::new(|_, _| {}))
                 .expect("a usable trust")
@@ -3167,7 +3167,7 @@ mod anchor_seals {
         let pki = Pki::new();
         let leaf = pki.leaf("localhost");
         let far = tls_far_end(&leaf, None);
-        let c = anchoring(pki.trust(), false, PoolPosture::NONE);
+        let c = anchoring(pki.trust(), false, ReusePosture::NONE);
         assert_eq!(
             DeclaredConns::prepare_request(&c, OWNER, NEED, &desc(&far.target), 0),
             Err(ConnError::Refused),
@@ -3214,7 +3214,7 @@ mod anchor_seals {
         let pki = Pki::new();
         let leaf = pki.leaf("localhost");
         let far = tls_far_end(&leaf, None);
-        let c = anchoring(pki.trust(), false, PoolPosture::NONE);
+        let c = anchoring(pki.trust(), false, ReusePosture::NONE);
         let anchors = Anchors {
             key_pin: Some(format!(" {} ", leaf.pin)),
             ..Anchors::default()
@@ -3254,7 +3254,7 @@ mod anchor_seals {
         let planner = pki.leaf("planner.client");
         let auditor = pki.leaf("auditor.client");
         let far = tls_far_end(&server, Some(&pki));
-        let c = anchoring(pki.trust(), false, PoolPosture::NONE);
+        let c = anchoring(pki.trust(), false, ReusePosture::NONE);
         c.anchor(
             OWNER,
             NEED,
@@ -3310,7 +3310,7 @@ mod anchor_seals {
         let pki = Pki::new();
         let leaf = pki.leaf("localhost");
         let plain = plain_far_end();
-        let c = anchoring(pki.trust(), false, PoolPosture::NONE);
+        let c = anchoring(pki.trust(), false, ReusePosture::NONE);
 
         // Control: unsealed, the plaintext open (its opener accepting plaintext) is dialled.
         let conn = open_as(&c, (OWNER, PLAIN), &plain.target, "").expect("opens");
@@ -3449,7 +3449,7 @@ mod anchor_seals {
         let member = Pki::new();
         let leaf = member.leaf("localhost");
         let far = tls_far_end(&leaf, None);
-        let c = anchoring(base.trust(), true, PoolPosture::NONE);
+        let c = anchoring(base.trust(), true, ReusePosture::NONE);
         c.anchor(
             OWNER,
             NEED,
@@ -3498,7 +3498,7 @@ mod anchor_seals {
         let secure = "https://localhost:443/v1";
 
         // An opaque base (a client config whose policy is not known) cannot carry a member root.
-        let opaque = anchoring(pki.trust(), false, PoolPosture::NONE);
+        let opaque = anchoring(pki.trust(), false, ReusePosture::NONE);
         for member in ["member", ""] {
             assert_eq!(
                 opaque.anchor(OWNER, NEED, member, secure, &roots),
@@ -3507,7 +3507,7 @@ mod anchor_seals {
             );
         }
 
-        let c = anchoring(pki.trust(), true, PoolPosture::NONE);
+        let c = anchoring(pki.trust(), true, ReusePosture::NONE);
         // A target that names no locatable authority (the (None, false) arm).
         for target in ["localhost:443", "gopher://localhost/x", ""] {
             assert_eq!(
@@ -3539,7 +3539,7 @@ mod anchor_seals {
         let server = pki.leaf("localhost");
         let planner = pki.leaf("planner.client");
         let far = tls_far_end(&server, Some(&pki));
-        let c = anchoring(pki.trust(), false, PoolPosture::NONE);
+        let c = anchoring(pki.trust(), false, ReusePosture::NONE);
         c.anchor(OWNER, NEED, "bare", &far.target, &Anchors::default())
             .expect("sealed");
         c.anchor(
@@ -3581,7 +3581,7 @@ mod anchor_seals {
         let server = pki.leaf("localhost");
         let planner = pki.leaf("planner.client");
         let far = tls_far_end(&server, Some(&pki));
-        let c = anchoring(pki.trust(), false, PoolPosture::NONE);
+        let c = anchoring(pki.trust(), false, ReusePosture::NONE);
         c.anchor(
             OWNER,
             NEED,
@@ -3754,7 +3754,7 @@ mod the_deployments_one_guard {
         .expect("the deployment's guard builds");
         let connector =
             Connector::serving(crate::process::judge(dest, &[]), None, Arc::new(|_, _| {}))
-                .pooling(PoolPosture::NONE);
+                .pooling(ReusePosture::NONE);
         connector
             .carry_natively(vec![carrier(CARRIER_HTTP)], storage())
             .expect("the hand-over");
@@ -4354,7 +4354,7 @@ mod dial_and_request_bounds {
             tls,
             Arc::new(|_, _| {}),
         )
-        .pooling(PoolPosture::NONE);
+        .pooling(ReusePosture::NONE);
         connector
             .carry_natively(vec![carrier(CARRIER_HTTP)], storage())
             .expect("the hand-over");

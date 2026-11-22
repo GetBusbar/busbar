@@ -52,9 +52,12 @@ identity-providers:
     module: admin-tokens
     token: {{ env: BUSBAR_ADMIN_TOKEN }}
 auth:
-  chain: []
+  chain: [anonymous]
   admin_auth:
     - admin-tokens
+  role_bindings:
+    anonymous:
+      "*": {{ allowed_pools: [test-model] }}
 providers:
   mock:
     api_key: {{ env: MOCK_KEY }}
@@ -83,7 +86,7 @@ fn boot(dir: &Path) -> Reap {
             .env_remove("BUSBAR_PROVIDERS")
             .env("MOCK_KEY", "x")
             .env("BUSBAR_ADMIN_TOKEN", ADMIN_TOKEN)
-            .env("RUST_LOG", "debug")
+            .args(["--log", "debug"])
             .stdout(log.try_clone().unwrap())
             .stderr(log)
             .spawn()

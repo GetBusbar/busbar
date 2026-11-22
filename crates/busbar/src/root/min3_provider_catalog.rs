@@ -294,6 +294,8 @@ pub(crate) fn prepare(
                 resource: target.resource.clone(),
                 ..UpstreamCfg::default()
             },
+            // A URL and nothing else: no secret reference to read, so no shorthand grammar.
+            &busbar_contract::secret_ref::Sugars::default(),
             &busbar_kernel::plugin_config::upstream_anchor,
         )
         .map_err(|why| {

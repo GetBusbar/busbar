@@ -24,16 +24,29 @@ fn patch(path: &str, value: Value) -> Value {
 async fn put(
     client: &reqwest::Client,
     endpoint: &str,
-    version: u64,
+    etag: &str,
     body: &Value,
 ) -> reqwest::Response {
     client
         .put(endpoint)
-        .header("If-Match", format!("\"{version}\""))
+        .header("If-Match", etag)
         .json(body)
         .send()
         .await
         .expect("the actual admin endpoint responds")
+}
+
+/// The config ETag the endpoint serves now: every config write must send it back in `If-Match`.
+async fn current_etag(client: &reqwest::Client, endpoint: &str) -> String {
+    let response = client.get(endpoint).send().await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    response
+        .headers()
+        .get("etag")
+        .expect("a config read carries its ETag")
+        .to_str()
+        .unwrap()
+        .to_owned()
 }
 
 async fn get(client: &reqwest::Client, endpoint: &str) -> Value {
@@ -292,7 +305,7 @@ async fn document_patch_is_durable_conditional_and_preserves_hidden_base_configu
     let client = crate::root::test_plugins::operator_client();
     let endpoint = format!("http://{addr}/api/v1/admin/config/settings");
     let before = get(&client, &endpoint).await;
-    let initial_version = before["config_version"].as_u64().unwrap();
+    let initial_etag = current_etag(&client, &endpoint).await;
     assert_eq!(configured_cap(&before), BASE_CAP);
     assert_eq!(before["settings"], json::json!({}));
     assert!(!json::to_string(&before)
@@ -321,7 +334,7 @@ async fn document_patch_is_durable_conditional_and_preserves_hidden_base_configu
             vec![patch("/pools/work/hooks", json::json!(["weighted"]))]
         };
         for request in requests {
-            let response = put(&client, &endpoint, initial_version, &request).await;
+            let response = put(&client, &endpoint, &initial_etag, &request).await;
             let status = response.status();
             let text = response.text().await.unwrap();
             assert_eq!(
@@ -343,7 +356,7 @@ async fn document_patch_is_durable_conditional_and_preserves_hidden_base_configu
         let response = put(
             &client,
             &endpoint,
-            handle.load().config_version,
+            &current_etag(&client, &endpoint).await,
             &patch("/pools/work/hooks", json::json!(["weighted"])),
         )
         .await;
@@ -389,7 +402,7 @@ async fn document_patch_is_durable_conditional_and_preserves_hidden_base_configu
         let response = put(
             &client,
             &endpoint,
-            initial_version,
+            &initial_etag,
             &patch("/pools/work/members/0/weight", json::json!(19)),
         )
         .await;
@@ -412,7 +425,7 @@ async fn document_patch_is_durable_conditional_and_preserves_hidden_base_configu
             let response = put(
                 &client,
                 &endpoint,
-                handle.load().config_version,
+                &current_etag(&client, &endpoint).await,
                 &patch("/pools/work/members/0/weight", json::json!(weight)),
             )
             .await;
@@ -474,7 +487,13 @@ async fn document_patch_is_durable_conditional_and_preserves_hidden_base_configu
                 vec!["b", "c", "d"],
             ),
         ] {
-            let response = put(&client, &endpoint, handle.load().config_version, &request).await;
+            let response = put(
+                &client,
+                &endpoint,
+                &current_etag(&client, &endpoint).await,
+                &request,
+            )
+            .await;
             let status = response.status();
             let etag = response
                 .headers()
@@ -485,10 +504,7 @@ async fn document_patch_is_durable_conditional_and_preserves_hidden_base_configu
                 .to_owned();
             let body = json::parse_value(&response.bytes().await.unwrap()).unwrap();
             assert_eq!(status, StatusCode::OK, "sequence response: {body}");
-            assert_eq!(
-                etag,
-                format!("\"{}\"", body["config_version"].as_u64().unwrap())
-            );
+            assert_eq!(etag, current_etag(&client, &endpoint).await);
             assert_eq!(
                 body["configuration"]["config_version"],
                 body["config_version"]
@@ -506,7 +522,7 @@ async fn document_patch_is_durable_conditional_and_preserves_hidden_base_configu
         let stale = put(
             &client,
             &endpoint,
-            initial_version,
+            &initial_etag,
             &patch("/pools/work/members/0/weight", json::json!(12)),
         )
         .await;
@@ -514,7 +530,7 @@ async fn document_patch_is_durable_conditional_and_preserves_hidden_base_configu
         let invalid = put(
             &client,
             &endpoint,
-            stable.config_version,
+            &current_etag(&client, &endpoint).await,
             &json::json!({"document_patch": {"set": {
                 "/pools/work/members/-": {"model": "a"}, "/pools/work/members/99/weight": 13,
             }}}),
@@ -573,7 +589,7 @@ async fn document_patch_is_durable_conditional_and_preserves_hidden_base_configu
     let request = json::json!({"document_patch": {
         "set": {"/limits/request_body_max_bytes": 5000123, "/listen": "127.0.0.1:19093"}, "remove": [],
     }, "providers_patch": {"set": {"/spare/base_url": "https://patched.example.com"}}});
-    let response = put(&client, &endpoint, initial_version, &request).await;
+    let response = put(&client, &endpoint, &initial_etag, &request).await;
     assert_eq!(response.status(), StatusCode::OK);
     let body = json::parse_value(&response.bytes().await.unwrap()).unwrap();
     assert_eq!(body["persisted"], true);
@@ -688,7 +704,7 @@ async fn document_patch_is_durable_conditional_and_preserves_hidden_base_configu
     let move_catalog = put(
         &client,
         &endpoint,
-        handle.load().config_version,
+        &current_etag(&client, &endpoint).await,
         &json::json!({
             "document_patch": {"set": {"/providers_file": "alternate-providers.yaml"}},
             "reset_providers_paths": ["/spare/base_url"],
@@ -737,7 +753,7 @@ async fn document_patch_is_durable_conditional_and_preserves_hidden_base_configu
         let stale = put(
             &client,
             &endpoint,
-            initial_version,
+            &initial_etag,
             &patch("/limits/request_body_max_bytes", json::json!(7_000_123)),
         )
         .await;
@@ -750,7 +766,13 @@ async fn document_patch_is_durable_conditional_and_preserves_hidden_base_configu
             json::json!({"document_patch": {"set": {"/routing/default_policy_timeout_ms": 13}},
             "providers_patch": {"remove": ["/spare/protocol"]}}),
         ] {
-            let response = put(&client, &endpoint, stable.config_version, &invalid).await;
+            let response = put(
+                &client,
+                &endpoint,
+                &current_etag(&client, &endpoint).await,
+                &invalid,
+            )
+            .await;
             assert_eq!(response.status(), StatusCode::BAD_REQUEST);
             assert!(Arc::ptr_eq(&stable, &handle.load()));
             assert_eq!(overlay.read_bytes_async().await.unwrap(), stable_bytes);
@@ -766,7 +788,7 @@ async fn document_patch_is_durable_conditional_and_preserves_hidden_base_configu
         let typed = put(
             &client,
             &endpoint,
-            stable.config_version,
+            &current_etag(&client, &endpoint).await,
             &json::json!({
                 "limits": {"request_body_max_bytes": TYPED_CAP},
             }),
@@ -779,7 +801,7 @@ async fn document_patch_is_durable_conditional_and_preserves_hidden_base_configu
         let conflict = put(
             &client,
             &endpoint,
-            typed_generation.config_version,
+            &current_etag(&client, &endpoint).await,
             &patch("/limits/request_body_max_bytes", json::json!(8_000_123)),
         )
         .await;
@@ -792,7 +814,7 @@ async fn document_patch_is_durable_conditional_and_preserves_hidden_base_configu
         let lock = put(
             &client,
             &endpoint,
-            typed_generation.config_version,
+            &current_etag(&client, &endpoint).await,
             &patch("/config/locked", json::json!(true)),
         )
         .await;
@@ -803,7 +825,7 @@ async fn document_patch_is_durable_conditional_and_preserves_hidden_base_configu
         let refused = put(
             &client,
             &endpoint,
-            locked.config_version,
+            &current_etag(&client, &endpoint).await,
             &patch("/routing/default_policy_timeout_ms", json::json!(3)),
         )
         .await;
@@ -914,6 +936,12 @@ pub(super) async fn ephemeral_admin(
         + 'static,
 ) -> EphemeralAdmin {
     configured_admin(tag, rules, true).await
+}
+
+/// [`ephemeral_admin`] over a caller-prepared `directory`, so the caller can stage more signed plugin
+/// archives before the fixture trusts the directory's archives.
+pub(super) async fn ephemeral_admin_in_directory(directory: std::path::PathBuf) -> EphemeralAdmin {
+    configured_admin_in_directory(directory, |rules| rules, true).await
 }
 
 pub(super) async fn durable_admin(tag: &str) -> EphemeralAdmin {
@@ -1066,13 +1094,33 @@ async fn test_admin_v1_config_document_live_edit_not_blamed_for_config_yaml_expo
     if ran_in_child(CHILD, WITNESS) {
         return;
     }
-    let fixture = ephemeral_admin("admin-document-ephemeral-export", |rules| rules).await;
+    // The export the config.yaml edit adds is the real file exporter image, staged and signed beside
+    // the fixture's Store so the reload admits it like any installed export plugin.
+    const EXPORT_IMAGE: &str = "BUSBAR_TEST_EXPORT_FILE_CDYLIB";
+    let export_image = std::path::PathBuf::from(std::env::var_os(EXPORT_IMAGE).unwrap_or_else(|| {
+        panic!("{EXPORT_IMAGE} is unset: it names the Export image under test (. scripts/test-libs.sh && test_libs); this test never skips")
+    }));
+    let directory = plugins::scratch("admin-document-ephemeral-export");
+    let export_manifest =
+        plugins::native_manifest("export", &export_image, plugins::FIXTURE_PUBLISHER);
+    let export_module = export_manifest.name.clone();
+    let export_archive = plugins::signed(
+        &plugins::key(0x5a),
+        export_manifest,
+        &std::fs::read(&export_image).unwrap(),
+    );
+    std::fs::write(
+        directory.join(format!("{export_module}.tar.gz")),
+        export_archive,
+    )
+    .unwrap();
+    let fixture = ephemeral_admin_in_directory(directory).await;
     let client = crate::root::test_plugins::operator_client();
     let addr = fixture.addr;
     let endpoint = format!("http://{addr}/api/v1/admin/config/settings");
     let mut document = fixture.document.clone();
     document["export"] = serde_json::json!({"x": {
-        "module": "request-log-file",
+        "module": export_module,
         "settings": {"path": fixture.directory.join("x.jsonl").to_string_lossy()},
     }});
     std::fs::write(
@@ -1091,7 +1139,7 @@ async fn test_admin_v1_config_document_live_edit_not_blamed_for_config_yaml_expo
     let response = put(
         &client,
         &endpoint,
-        fixture.handle.load().config_version,
+        &current_etag(&client, &endpoint).await,
         &patch("/limits/request_body_max_bytes", json::json!(1_048_576)),
     )
     .await;
@@ -1227,7 +1275,13 @@ async fn test_admin_v1_config_settings_unopened_plane_write_refused_on_ephemeral
         ),
     ] {
         let before = fixture.handle.load();
-        let response = put(&client, &endpoint, before.config_version, &body).await;
+        let response = put(
+            &client,
+            &endpoint,
+            &current_etag(&client, &endpoint).await,
+            &body,
+        )
+        .await;
         let status = response.status();
         let refusal = json::parse_value(&response.bytes().await.unwrap()).unwrap();
         assert_eq!(
@@ -1256,7 +1310,7 @@ async fn test_admin_v1_config_settings_unopened_plane_write_refused_on_ephemeral
     let response = put(
         &client,
         &endpoint,
-        fixture.handle.load().config_version,
+        &current_etag(&client, &endpoint).await,
         &patch(
             "/limits/request_body_max_bytes",
             json::json!(PLANE_MARKER + 1),

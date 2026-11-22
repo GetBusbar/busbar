@@ -7,7 +7,7 @@
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OpRefused {
     /// The same `op_id` arrived with different value fields: REFUSED with
-    /// [`DIAG_OPID_CONFLICT`](crate::abi::store::DIAG_OPID_CONFLICT), nothing applied.
+    /// [`DIAG_OPID_CONFLICT`](crate::host_records::DIAG_OPID_CONFLICT), nothing applied.
     Conflict,
     /// The write could not be applied (a fork at a used `seq`, a backend error): FAILED with this
     /// text, nothing applied, nothing recorded under the `op_id`. A host cannot tell a backend error

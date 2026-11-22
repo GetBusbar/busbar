@@ -124,7 +124,7 @@ fn accept(_: &str, _: Option<&str>) -> Result<(), String> {
     Ok(())
 }
 
-const SOURCE: &str = "\
+pub(crate) const SOURCE: &str = "\
 # a 1.5.5 gateway
 listen: 127.0.0.1:8080
 providers:

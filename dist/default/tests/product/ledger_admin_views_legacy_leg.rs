@@ -87,33 +87,6 @@ async fn ask(addr: SocketAddr, path: &str) -> Answer {
 }
 
 #[tokio::test]
-async fn the_legacy_admin_surface_has_never_heard_of_a_ledger_path() {
-    let (addr, serving, _kept) = served().await;
-
-    let unknown = ask(addr, A_PATH_THAT_DOES_NOT_EXIST).await;
-    assert_eq!(
-        unknown.status, 404,
-        "the control is not the unknown-path answer this test compares against"
-    );
-
-    for path in LEDGER_PATHS {
-        assert_eq!(
-            ask(addr, path).await,
-            unknown,
-            "{path} does not answer the way an unknown admin path answers"
-        );
-    }
-
-    let known = ask(addr, "/api/v1/admin/info").await;
-    assert_ne!(
-        known.status, 404,
-        "the surface answered 404 to an operation it has always had"
-    );
-
-    serving.abort();
-}
-
-#[tokio::test]
 async fn the_served_document_describes_the_ledger_views_as_the_loops() {
     let (addr, serving, _kept) = served().await;
 
@@ -132,6 +105,15 @@ async fn the_served_document_describes_the_ledger_views_as_the_loops() {
         );
         assert_eq!(op["x-busbar-required-scope"], "read-only");
     }
+
+    let unknown = ask(addr, A_PATH_THAT_DOES_NOT_EXIST).await;
+    assert_eq!(unknown.status, 404, "an unknown admin path must answer 404");
+
+    let known = ask(addr, "/api/v1/admin/info").await;
+    assert_ne!(
+        known.status, 404,
+        "the surface answered 404 to an operation it has always had"
+    );
 
     assert!(
         paths.contains_key(&"/api/v1/admin/usage"),

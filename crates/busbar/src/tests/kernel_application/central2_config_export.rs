@@ -2,46 +2,57 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 use busbar_kernel::config::*;
 
+/// `document` read as the boot reads config.yaml with the export images installed: the exporters a
+/// configuration names are separately built plugins, so the read is admitted over a plugins
+/// directory that holds them, and exporters answer from that read's admitted images.
+fn read_with_exporters(tag: &str, document: serde_json::Value) -> Result<DeployCfg, Vec<String>> {
+    let directory = crate::root::test_plugins::scratch(tag);
+    crate::root::test_plugins::stage(
+        &directory,
+        &[
+            crate::root::test_plugins::PROMETHEUS_IMAGE,
+            crate::root::test_plugins::WEBHOOK_IMAGE,
+        ],
+    );
+    crate::distribution::config_validation_application::boot_read_under(
+        document,
+        &crate::root::test_plugins::trusted_config(&directory),
+    )
+}
+
 #[test]
 fn test_limits_set_value_overrides_default() {
-    crate::dist_root_install::install();
-    let yaml = r#"
-listen: "0.0.0.0:8080"
-providers:
-  acme:
-    api_key: { env: ACME_KEY }
-pools:
-  models:
-    widget:
-      provider: acme
-      max_concurrent: 10
-limits:
-  upstream_request_timeout_secs: 42
-  max_inbound_concurrent: 256
-  request_body_max_bytes: 1048576
-  pool_idle_timeout_secs: 77
-export:
-  metrics:
-    module: prometheus
-    settings:
-      buffer_seconds: 30
-      key_gauge_limit: 9
-advanced:
-  rate_sweep_interval: 64
-  usage_flush_interval_ms: 5
-health:
-  default_probe_interval_secs: 7
-routing:
-  default_policy_timeout_ms: 99
-"#;
-    let deploy: DeployCfg =
-        busbar_kernel::config::deploy_from_yaml_str(yaml, &crate::root::boot::axis_test_grammar())
-            .expect("limits override must parse");
+    const CHILD: &str = "BUSBAR_CENTRAL2_EXPORT_LIMITS_5B1E";
+    const WITNESS: &str = "actual root case test_limits_set_value_overrides_default completed";
+    isolated!(CHILD, WITNESS);
+    let deploy: DeployCfg = read_with_exporters(
+        "central2-export-limits",
+        serde_json::json!({
+            "listen": "0.0.0.0:8080",
+            "providers": { "acme": { "api_key": { "env": "ACME_KEY" } } },
+            "pools": { "models": { "widget": { "provider": "acme", "max_concurrent": 10 } } },
+            "limits": {
+                "upstream_request_timeout_secs": 42,
+                "max_inbound_concurrent": 256,
+                "request_body_max_bytes": 1048576,
+                "pool_idle_timeout_secs": 77
+            },
+            "export": { "metrics": { "module": "prometheus", "settings": { "buffer_seconds": 30, "key_gauge_limit": 9 } } },
+            "advanced": { "rate_sweep_interval": 64, "usage_flush_interval_ms": 5 },
+            "health": { "default_probe_interval_secs": 7 },
+            "routing": { "default_policy_timeout_ms": 99 }
+        }),
+    )
+    .expect("limits override must parse");
     let l = LimitsResolved::from_sections(
         &deploy.limits,
         &deploy.advanced,
         &deploy.outbound,
-        &busbar_kernel::config::resolve_export(&deploy.export, &mut Vec::new()),
+        &busbar_kernel::config::resolve_export_in(
+            &deploy.export,
+            &mut Vec::new(),
+            ExportRead(deploy.grammar.read_context()),
+        ),
         &deploy.health,
         &deploy.routing,
     );
@@ -57,18 +68,32 @@ routing:
     assert_eq!(l.pool_max_idle_per_host, DEFAULT_POOL_MAX_IDLE_PER_HOST);
     assert_eq!(l.default_probe_timeout_secs, DEFAULT_PROBE_TIMEOUT_SECS);
     assert_eq!(l.hard_down_cooldown_secs, DEFAULT_HARD_DOWN_COOLDOWN_SECS);
+    println!("{WITNESS}");
 }
 
 #[test]
 fn export_named_map_allows_two_instances_of_one_module() {
-    crate::dist_root_install::install();
+    const CHILD: &str = "BUSBAR_CENTRAL2_EXPORT_NAMED_7C3A";
+    const WITNESS: &str =
+        "actual root case export_named_map_allows_two_instances_of_one_module completed";
+    isolated!(CHILD, WITNESS);
+    let boot = read_with_exporters(
+        "central2-export-named",
+        serde_json::json!({
+            "listen": "0.0.0.0:8080",
+            "providers": { "acme": { "api_key": { "env": "ACME_KEY" } } },
+            "pools": { "models": { "widget": { "provider": "acme", "max_concurrent": 10 } } }
+        }),
+    )
+    .expect("the minimal document parses under the boot's read");
+    let read = ExportRead(boot.grammar.read_context());
     let defs: busbar_kernel::config::ExportDefs = busbar_contract::yaml::from_str(
         "req-log:  { module: request-log-webhook, settings: { url: \"https://logs.example.com/a\" } }\n\
          req-siem: { module: request-log-webhook, settings: { url: \"https://siem.internal/b\", delivery_timeout_secs: 9 } }\n",
     )
     .expect("two instances of one module parse");
     let mut errors = Vec::new();
-    let export = busbar_kernel::config::resolve_export(&defs, &mut errors);
+    let export = busbar_kernel::config::resolve_export_in(&defs, &mut errors, read.clone());
     assert!(errors.is_empty(), "{errors:?}");
     assert_eq!(export.plugins.len(), 2);
     assert_eq!(export.plugins[0].name, "req-log");
@@ -102,7 +127,7 @@ fn export_named_map_allows_two_instances_of_one_module() {
     )
     .expect("parses");
     let mut errors = Vec::new();
-    let export = busbar_kernel::config::resolve_export(&defs, &mut errors);
+    let export = busbar_kernel::config::resolve_export_in(&defs, &mut errors, read.clone());
     assert_eq!(
         errors,
         ["export.two: a second `module: prometheus` instance (already defined as 'one'). Prometheus serves the ONE well-known /metrics route, so a second instance could only be silently ignored — keep a single instance."],
@@ -117,11 +142,12 @@ fn export_named_map_allows_two_instances_of_one_module() {
     let defs: busbar_kernel::config::ExportDefs =
         busbar_contract::yaml::from_str("x: { module: nope }\n").expect("parses");
     let mut errors = Vec::new();
-    let _ = busbar_kernel::config::resolve_export(&defs, &mut errors);
+    let _ = busbar_kernel::config::resolve_export_in(&defs, &mut errors, read.clone());
     assert!(
         errors
             .iter()
             .any(|e| e.starts_with("export.x.module: unknown exporter 'nope'")),
         "an unknown export module is refused by name, never with an empty list; got {errors:?}"
     );
+    println!("{WITNESS}");
 }

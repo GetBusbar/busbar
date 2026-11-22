@@ -168,7 +168,7 @@ fn boot_refuses_a_whitespace_only_env_secret_before_binding() {
     );
     assert!(
         stderr.contains(
-            "provider 'mock' api_key (secret module 'busbar-secret-env') did not resolve"
+            "provider 'mock' api_key (secret module 'env') did not resolve"
         ),
         "names the provider and the module: {stderr}"
     );

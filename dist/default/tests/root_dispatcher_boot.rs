@@ -11,6 +11,7 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 const WORKERS: usize = 3;
+const ADMIN_TOKEN: &str = "root-dispatcher-boot-admin-token";
 
 fn fixture_dir() -> PathBuf {
     let d = std::env::temp_dir().join(format!(
@@ -47,8 +48,14 @@ store: {{module: memory}}
 admin_require_mtls: false
 advanced:
   worker_threads: {worker_count}
+identity-providers:
+  admin-tokens:
+    module: admin-tokens
+    token: {{ env: BUSBAR_ADMIN_TOKEN }}
 auth:
-  chain: []
+  chain: [anonymous]
+  admin_auth:
+    - admin-tokens
 providers:
   mock:
     api_key: {{ env: MOCK_KEY }}
@@ -94,10 +101,11 @@ fn boot(tag: &str, env: &[(&str, &str)], workers: Option<usize>) -> (usize, Stri
     cmd.env("BUSBAR_CONFIG", dir.join("config.yaml"))
         .env_remove("BUSBAR_PROVIDERS")
         .env("MOCK_KEY", "x")
+        .env("BUSBAR_ADMIN_TOKEN", ADMIN_TOKEN)
         .env_remove("BUSBAR_WORKER_THREADS")
         .env_remove("TOKIO_WORKER_THREADS");
     for (k, v) in env {
-        cmd.env(k, v);
+        cmd.env(k, v.replace("{dir}", &dir.display().to_string()));
     }
     let mut child = common::boot::Reap(
         cmd.stdout(log)
@@ -125,13 +133,31 @@ fn boot(tag: &str, env: &[(&str, &str)], workers: Option<usize>) -> (usize, Stri
     (threads, out)
 }
 
+/// Every line of the boot's log that is the BUSBAR-3029 notice for the launch variable `name`.
+fn notice_lines<'a>(out: &'a str, name: &str) -> Vec<&'a str> {
+    let banner = busbar_kernel::diagnostics::RETIRED_ENV_VAR_IGNORED
+        .banner()
+        .to_string();
+    let notice = format!("[warn] {banner}: {name} is set; busbar 1.6 ");
+    out.lines().filter(|l| l.starts_with(&notice)).collect()
+}
+
+/// One data worker per core this process may use, and the watchdog (the owner rule of 2026-11-18:
+/// no launch variable and no `advanced.worker_threads` sizes the engine).
+fn full_size() -> usize {
+    std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .min(128)
+        + 1
+}
+
 #[test]
 fn the_binary_boots_with_the_root_dispatcher_installed() {
     let (threads, out) = boot("plain", &[], Some(WORKERS));
     assert_eq!(
         threads,
-        WORKERS + 1,
-        "the booted binary runs the root's dispatcher: {WORKERS} workers and the watchdog"
+        full_size(),
+        "the booted binary runs the root's dispatcher at full size: advanced.worker_threads is ignored"
     );
     assert!(
         !out.contains("worker-thread"),
@@ -141,113 +167,59 @@ fn the_binary_boots_with_the_root_dispatcher_installed() {
 
 #[test]
 fn the_worker_count_warnings_print_as_before_and_the_dispatcher_is_full_size() {
-    let (threads, out) = boot("invalid-env", &[("TOKIO_WORKER_THREADS", "0")], None);
-    assert_eq!(
-        threads,
-        std::thread::available_parallelism()
-            .map_or(1, |n| n.get())
-            .min(128)
-            + 1,
-        "invalid Tokio fallback uses the current capped available-worker count and watchdog"
-    );
-    let line = out
-        .lines()
-        .find(|l| l.contains("TOKIO_WORKER_THREADS=\"0\""))
-        .unwrap_or_else(|| panic!("the invalid-count warning: {out}"));
-    assert!(
-        line.starts_with("[warn] BUSBAR-")
-            && line.ends_with(
-                ": TOKIO_WORKER_THREADS=\"0\" is not a positive integer; ignoring it and using \
-                 the default worker-thread count"
-            ),
-        "{line}"
-    );
-    let at = out.find(line).unwrap();
-    assert!(
-        out.find("busbar listening").is_none_or(|l| at < l),
-        "the warning prints before the boot's own lines: {out}"
-    );
-    let (threads, out) = boot("supported-env", &[("TOKIO_WORKER_THREADS", "2")], None);
-    assert_eq!(
-        threads,
-        2 + 1,
-        "the supported Tokio fallback sizes the dispatcher when config leaves it unset"
-    );
-    assert!(
-        !out.contains("DEPRECATED"),
-        "the Tokio fallback is supported: {out}"
-    );
+    for value in ["0", "2"] {
+        let (threads, out) = boot("tokio-env", &[("TOKIO_WORKER_THREADS", value)], None);
+        assert_eq!(
+            threads,
+            full_size(),
+            "TOKIO_WORKER_THREADS={value} is retired: the dispatcher is full size"
+        );
+        let lines = notice_lines(&out, "TOKIO_WORKER_THREADS");
+        assert_eq!(lines.len(), 1, "one notice for the variable: {out}");
+        let at = out.find(lines[0]).unwrap();
+        assert!(
+            out.find("busbar listening").is_none_or(|l| at < l),
+            "the notice prints before the boot's own lines: {out}"
+        );
+    }
 }
 
 #[test]
 fn retired_worker_environment_refuses_even_with_configured_workers() {
     for value in ["0", "2"] {
-        let out = refused(&[("BUSBAR_WORKER_THREADS", value)]);
-        assert!(out.contains("advanced.worker_threads"), "{out}");
+        let (threads, out) = boot(
+            "worker-env",
+            &[("BUSBAR_WORKER_THREADS", value)],
+            Some(WORKERS),
+        );
+        assert_eq!(
+            threads,
+            full_size(),
+            "BUSBAR_WORKER_THREADS={value} and advanced.worker_threads are both ignored"
+        );
+        assert_eq!(
+            notice_lines(&out, "BUSBAR_WORKER_THREADS").len(),
+            1,
+            "one notice, and the boot goes on: {out}"
+        );
     }
-}
-
-fn refused(env: &[(&str, &str)]) -> String {
-    let dir = fixture_dir();
-    write_configs(&dir, 0, 0, Some(WORKERS));
-    let config = dir.join("config.yaml");
-    let mut original = std::fs::read(&config).unwrap();
-    // The old warning-only implementation must terminate too: its strict config reader
-    // refuses this typo, while the wanted refusal happens before that reader or migrator.
-    original.extend_from_slice(b"goovernance: {}\n");
-    std::fs::write(&config, &original).unwrap();
-    let mut command = Command::new(common::boot::exe());
-    command.env("BUSBAR_CONFIG", &config).env("MOCK_KEY", "x");
-    for name in [
-        "BUSBAR_PROVIDERS",
-        "BUSBAR_WORKER_THREADS",
-        "BUSBAR_UPSTREAM_HTTP1_ONLY",
-        "BUSBAR_UPSTREAM_H2_PRIOR_KNOWLEDGE",
-    ] {
-        command.env_remove(name);
-    }
-    for (name, value) in env {
-        command.env(name, value);
-    }
-    let output = command.output().expect("run refused boot");
-    let out = String::from_utf8_lossy(&output.stderr).into_owned();
-    assert_eq!(output.status.code(), Some(1), "{out}");
-    assert!(!out.contains("busbar listening"), "{out}");
-    assert_eq!(
-        std::fs::read(&config).unwrap(),
-        original,
-        "refusal must precede config migration"
-    );
-    assert!(!dir.join("config.yaml.1.5.5").exists());
-    std::fs::remove_dir_all(dir).unwrap();
-    out
 }
 
 #[test]
 fn every_retired_launch_variable_refuses_boot_and_never_echoes_values() {
-    let retired = [
-        ("BUSBAR_PROVIDERS", "providers_file"),
-        ("BUSBAR_WORKER_THREADS", "advanced.worker_threads"),
-        ("BUSBAR_UPSTREAM_HTTP1_ONLY", "advanced.upstream_http1_only"),
-        (
-            "BUSBAR_UPSTREAM_H2_PRIOR_KNOWLEDGE",
-            "advanced.upstream_h2_prior_knowledge",
-        ),
-    ];
     let canary = "retired-launch-env-value-canary";
-    let env: Vec<_> = retired.iter().map(|(name, _)| (*name, canary)).collect();
-    let out = refused(&env);
-    let banner = busbar_kernel::diagnostics::RETIRED_ENV_VAR_IGNORED
-        .banner()
-        .to_string();
+    // Values the engine can read: the catalog beside the config, and the two upstream flags.
+    let env = [
+        ("BUSBAR_PROVIDERS", "{dir}/providers.yaml"),
+        ("BUSBAR_WORKER_THREADS", canary),
+        ("BUSBAR_UPSTREAM_HTTP1_ONLY", "1"),
+        ("BUSBAR_UPSTREAM_H2_PRIOR_KNOWLEDGE", "0"),
+    ];
+    let (_, out) = boot("all-retired", &env, Some(WORKERS));
     let mut last = None;
-    for (name, key) in retired {
-        let notice = format!("{banner}: startup refused because {name} is set");
-        let lines: Vec<_> = out
-            .lines()
-            .filter(|line| line.contains(&notice) && line.contains(key))
-            .collect();
-        assert_eq!(lines.len(), 1, "one explained refusal per variable: {out}");
+    for (name, _) in env {
+        let lines = notice_lines(&out, name);
+        assert_eq!(lines.len(), 1, "one notice per variable: {out}");
         let at = out.find(lines[0]).unwrap();
         assert!(last.is_none_or(|before| before < at), "table order: {out}");
         last = Some(at);

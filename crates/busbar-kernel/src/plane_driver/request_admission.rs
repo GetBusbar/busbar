@@ -30,6 +30,7 @@ pub use crate::off_path::plane_request_admission::{
 pub use sections::{DeclaredGroup, SectionPool};
 #[path = "request_current.rs"]
 mod current;
+pub(crate) use current::AdmittedScope;
 
 const REGISTERED: u8 = 0;
 const RESOLVING: u8 = 1;
@@ -157,13 +158,13 @@ enum Held<'r> {
 
 /// Immutable route metadata from root's selected generation. It grants no unit authority.
 pub struct RequestRoutes {
-    identity: Arc<()>,
-    instance: String,
+    pub(crate) identity: Arc<()>,
+    pub(crate) instance: String,
     scope_kind: Option<Arc<str>>,
-    catalog: Option<Arc<CatalogPlan>>,
-    registration: Option<Arc<SeatPool>>,
+    pub(crate) catalog: Option<Arc<CatalogPlan>>,
+    pub(crate) registration: Option<Arc<SeatPool>>,
     registrations: Option<Arc<crate::upstreams::ConfiguredUpstreams>>,
-    section_pools: BTreeMap<String, SectionPool>,
+    pub(crate) section_pools: BTreeMap<String, SectionPool>,
     /// The catalog's walks, in `catalog.pools()` order, each with its members' qualified names.
     catalog_lanes: Vec<WalkLanes>,
     /// The registration pool with its members' qualified names.
@@ -173,7 +174,7 @@ pub struct RequestRoutes {
     member_lanes: Vec<Arc<[Text]>>,
     /// The section pools, in `section_pools` order, each with its members' qualified names
     /// (index for index with the pool's `members`).
-    section_lanes: Vec<WalkLanes>,
+    pub(crate) section_lanes: Vec<WalkLanes>,
 }
 impl RequestRoutes {
     pub fn new(
@@ -240,12 +241,33 @@ impl RequestRoutes {
         selection: Option<&SelectedResources>,
         domain: &RequestDomain,
     ) -> MemberGrants {
+        self.member_walk_grants(key, selection, self.walked_member(domain.name()))
+    }
+
+    /// The registered member `name` walks on its own, by its index in the registration walk.
+    fn walked_member(&self, name: &str) -> Option<usize> {
+        match self.held(name) {
+            Some(Held::Member(at)) => Some(at),
+            _ => None,
+        }
+    }
+
+    /// [`Self::walk_grants`] for a domain already resolved: `member` is the registered member it
+    /// walks on its own ([`Self::walked_member`]), judged on that member's own name.
+    fn member_walk_grants(
+        &self,
+        key: &VirtualKey,
+        selection: Option<&SelectedResources>,
+        member: Option<usize>,
+    ) -> MemberGrants {
         let mut grants = self.member_grants(key, selection);
-        if let (Some(Held::Member(at)), Some((walk, _))) =
-            (self.held(domain.name()), &self.registration_lanes)
-        {
+        let named = member.and_then(|at| {
+            let registration = self.registration.as_ref()?;
+            Some((at, &*registration.members.get(at)?.upstream))
+        });
+        if let (Some((at, name)), Some((walk, _))) = (named, &self.registration_lanes) {
             let lanes = &self.member_lanes[at];
-            let reached = self.scope_admits(key, selection, domain.name())
+            let reached = self.scope_admits(key, selection, name)
                 && lanes.iter().all(|lane| {
                     selection.is_none_or(|selected| selected.grants_member(walk, lane))
                 });
@@ -609,10 +631,10 @@ impl RequestAllocation {
             let walked = |name: &str| {
                 asked.name() == name || hops.iter().any(|(domain, _)| domain.name() == name)
             };
-            if walked(&to) {
+            if walked(&*to) {
                 break;
             }
-            let Ok((next, next_walk)) = routes.resolve(Some(&to)) else {
+            let Ok((next, next_walk)) = routes.resolve(Some(&*to)) else {
                 break;
             };
             if walked(next.name())

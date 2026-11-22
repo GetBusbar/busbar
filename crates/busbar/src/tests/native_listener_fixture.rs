@@ -392,7 +392,7 @@ where
         images.clone(),
         &cfg,
         guard.clone(),
-        false,
+        None,
     )
     .await
     .expect("admit the signed application Store")
@@ -829,6 +829,9 @@ pub(crate) const MODEL: &str = "fixture-model";
 pub(crate) const POOL: &str = "fixture";
 /// The serving fixture's one pool ([`with_native_fixture_serving`]): a request names it.
 pub(crate) const SERVING_POOL: &str = "served";
+/// The serving fixture's second pool over the same model: its own breaker cell, so a bench the
+/// first pool's lane earned does not reach it (`docs/circuit-breaker.md`: one cell per pool and lane).
+pub(crate) const SECOND_SERVING_POOL: &str = "served-apart";
 
 /// A test's card entry `units` (class -> rate) completed with every other open class the linked
 /// llm plane image declares (`D_USAGE_CLASS`), each at an explicit 0. A present card prices every
@@ -924,8 +927,8 @@ pub(crate) fn plane_deployment(upstream: &ScriptedUpstream) -> Deployment {
 /// The fixture serving one configured instance of the linked LLM plane (OpenAI dialect): the
 /// provider at the loopback `upstream` URL and `model` on it, priced by `card`, with the `keys`
 /// data chain over a configured signing key (`auth.signing_key: { file: .. }`, the documented
-/// reference) so [`NativeFixture::mint`] keys are verified, and one pool [`SERVING_POOL`] over
-/// `model`: a request names the pool, as callers address the gateway. Served and billed as
+/// reference) so [`NativeFixture::mint`] keys are verified, and two pools ([`SERVING_POOL`],
+/// [`SECOND_SERVING_POOL`]) over `model`: a request names the pool, as callers address the gateway. Served and billed as
 /// production composes it ([`served_over`]).
 pub(crate) async fn with_native_fixture_serving<F, Fut>(
     card: RateCard,
@@ -939,29 +942,151 @@ pub(crate) async fn with_native_fixture_serving<F, Fut>(
     if !in_own_process() {
         return;
     }
+    let (keys, auth) = keyed_auth();
+    let deployment = llm_deployment(
+        card,
+        model,
+        upstream,
+        &auth,
+        &format!(
+            "  {SERVING_POOL}:\n    members:\n      - {{ model: {model} }}\n  \
+             {SECOND_SERVING_POOL}:\n    members:\n      - {{ model: {model} }}\n"
+        ),
+    );
+    with_native_fixture(deployment, exercise).await;
+    std::fs::remove_dir_all(&keys).expect("remove the signing key's directory");
+}
+
+/// The keyed data chain of the serving fixtures: a scratch directory holding the signing key, and
+/// the deployment's `identity-providers:` and `auth:` sections for the `keys` chain over it
+/// (`auth.signing_key: { file: .. }`, the documented reference), so [`NativeFixture::mint`] keys
+/// are verified. The caller removes the directory once the fixture returned.
+fn keyed_auth() -> (std::path::PathBuf, String) {
     let keys = root::test_plugins::scratch("native-listener-fixture-signing-key");
     let signing_key = keys.join("signing-key");
     // A 32-byte key, hex, the form `--generate-signing-key` writes (the test key the SECREF-BOOT
     // fixture uses).
     std::fs::write(&signing_key, hex::encode([0x5a_u8; 32])).expect("write the signing key");
-    let deployment = llm_deployment(
-        card,
-        model,
-        upstream,
-        // `keys` on the data chain needs an admin credential that can mint (BUSBAR-3115): the
-        // first-party operator credential, named in `auth.admin_auth` with its 1.6 settings.
-        &format!(
-            "identity-providers:\n  {operator}: {{ module: {operator}, settings: {{ sha256: \
-             {digest:?} }} }}\nauth:\n  chain: [keys]\n  admin_auth: [{operator}]\n  \
-             signing_key: {{ file: {key:?} }}\n",
-            operator = busbar_kernel::test_hooks::operator::PROVIDER,
-            digest = busbar_kernel::test_hooks::operator::SETTINGS_SHA256,
-            key = signing_key.display().to_string()
-        ),
-        &format!("  {SERVING_POOL}:\n    members:\n      - {{ model: {model} }}\n"),
+    // `keys` on the data chain needs an admin credential that can mint (BUSBAR-3115): the
+    // first-party operator credential, named in `auth.admin_auth` with its 1.6 settings.
+    let auth = format!(
+        "identity-providers:\n  {operator}: {{ module: {operator}, settings: {{ sha256: \
+         {digest:?} }} }}\nauth:\n  chain: [keys]\n  admin_auth: [{operator}]\n  \
+         signing_key: {{ file: {key:?} }}\n",
+        operator = busbar_kernel::test_hooks::operator::PROVIDER,
+        digest = busbar_kernel::test_hooks::operator::SETTINGS_SHA256,
+        key = signing_key.display().to_string()
     );
-    with_native_fixture(deployment, exercise).await;
+    (keys, auth)
+}
+
+/// The fixture booting `config`, a whole `config.yaml` as an operator or an upgrade wrote it, over
+/// its provider `catalog`. Every section the document states boots as written, its prices
+/// included, except the ones the fixture owns: the staged application Store and its plugin policy
+/// stand in for the document's `store:` and `plugins:` (the money book lives in that Store), and
+/// the keyed data chain of [`with_native_fixture_serving`] ([`keyed_auth`]) stands in for its
+/// `identity-providers:` and `auth:`, so a [`NativeFixture::mint_key`] key is the account a
+/// request is charged to. The llm plane's `rate_card:` and `fees:` are read out of the document's
+/// block into the [`RateCard`] the fixture writes back figure for figure, so
+/// [`NativeFixture::rate_card`] and [`NativeFixture::per_request_fee`] are the document's own.
+pub(crate) async fn with_native_fixture_from_config<F, Fut>(
+    config: &str,
+    catalog: &str,
+    exercise: F,
+) where
+    F: FnOnce(NativeFixture) -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    if !in_own_process() {
+        return;
+    }
+    let (keys, auth) = keyed_auth();
+    with_native_fixture(configured(config, catalog, &auth), exercise).await;
     std::fs::remove_dir_all(&keys).expect("remove the signing key's directory");
+}
+
+/// The [`Deployment`] of [`with_native_fixture_from_config`]: `config` with the fixture's own
+/// sections taken out and `auth` (YAML sections) written in, its llm card lifted into the
+/// [`RateCard`].
+fn configured(config: &str, catalog: &str, auth: &str) -> Deployment {
+    use busbar_contract::yaml::{MappingExt as _, Value, ValueExt as _};
+    let Value::Map(mut document) =
+        busbar_contract::yaml::from_str::<Value>(config).expect("the config is YAML")
+    else {
+        panic!("the config is a mapping:\n{config}");
+    };
+    for owned in ["store", "plugins", "identity-providers", "auth"] {
+        document.remove_key(owned);
+    }
+    let Value::Map(auth) =
+        busbar_contract::yaml::from_str::<Value>(auth).expect("the auth is YAML")
+    else {
+        panic!("the auth sections are a mapping:\n{auth}");
+    };
+    for (section, value) in auth {
+        document.insert_key(section, value);
+    }
+    let (lanes, per_request_fee) = match document.get_key_mut(LLM_TERM) {
+        Some(Value::Map(block)) => {
+            let lanes = block.remove_key("rate_card").map_or_else(
+                || busbar_contract::json::json!({}),
+                |lanes| {
+                    busbar_contract::json::to_value(&lanes).expect("the document's card is JSON")
+                },
+            );
+            let fees = block.remove_key("fees").unwrap_or(Value::Null);
+            assert!(
+                fees.as_mapping().is_none_or(|fees| fees
+                    .iter()
+                    .all(|(name, _)| name.as_str() == Some("per_request"))),
+                "the llm plane's fees are its per-request fee alone: {fees:?}"
+            );
+            let fee = fees.at("per_request");
+            let fee = if fee.is_null() {
+                0
+            } else {
+                fee.as_i64()
+                    .unwrap_or_else(|| panic!("the per-request fee is whole cents: {fee:?}"))
+            };
+            (lanes, fee)
+        }
+        None => (busbar_contract::json::json!({}), 0),
+        Some(other) => panic!("the llm plane's `{LLM_TERM}:` block is a mapping: {other:?}"),
+    };
+    Deployment {
+        card: RateCard {
+            lanes,
+            per_request_fee,
+        },
+        sections: busbar_contract::yaml::to_string(&Value::Map(document))
+            .expect("the configured sections write"),
+        catalog: catalog.to_owned(),
+    }
+}
+
+/// The key's whole-life bucket as the money book holds it, once every pending budget is
+/// flushed: its admission count, its token count and its spend (cents, the flat fee included).
+pub(crate) async fn charged(
+    fixture: &NativeFixture,
+    key: &str,
+) -> (u64, busbar_contract::Count, i64) {
+    let app = fixture.app.load();
+    let governance = app
+        .governance
+        .as_ref()
+        .expect("the App governs its money on the application Store");
+    governance.flush_budgets().await;
+    let usage = governance
+        .derived_bucket_usage_async(
+            &app.cost,
+            key,
+            busbar_kernel::governance::WINDOW_TOTAL,
+            true,
+            busbar_kernel::store::now(),
+        )
+        .await
+        .expect("the key's bucket reads");
+    (usage.requests, usage.tokens, usage.spend_cents)
 }
 
 /// The chat answer the scripted upstream gives every call.
@@ -1305,6 +1430,165 @@ async fn native_listener_fixture_gives_back_every_finished_calls_admission_promp
             fixture.node.native_open_unit_count(),
             0,
             "their money closed"
+        );
+
+        shutdown_tx.send(()).expect("signal the listener to stop");
+        tokio::time::timeout(Duration::from_secs(2), serving)
+            .await
+            .expect("the listener stops once shutdown fires")
+            .expect("the listener task joins");
+    })
+    .await;
+}
+
+/// A loopback upstream that holds its one session open: on the POST it signals `arrived`, then
+/// answers [`CHAT_ANSWER`] only once the test sends on `release`.
+struct HeldUpstream {
+    port: u16,
+    arrived: std::sync::mpsc::Receiver<()>,
+    release: std::sync::mpsc::Sender<()>,
+}
+
+impl HeldUpstream {
+    fn start() -> Self {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind the held upstream");
+        let port = listener.local_addr().expect("its address").port();
+        let (arrived_tx, arrived) = std::sync::mpsc::channel();
+        let (release, release_rx) = std::sync::mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            let Some(mut conn) = listener.incoming().flatten().next() else {
+                return;
+            };
+            let Some((head, _)) = crate::test_common::upstream::read_request(&mut conn) else {
+                return;
+            };
+            if head.starts_with("POST ") && arrived_tx.send(()).is_ok() && release_rx.recv().is_ok()
+            {
+                crate::test_common::upstream::respond(&mut conn, 200, CHAT_ANSWER);
+            }
+        });
+        Self {
+            port,
+            arrived,
+            release,
+        }
+    }
+}
+
+/// Every line the process's subscriber writes, kept for the test to read and echoed to stderr.
+#[derive(Clone, Default)]
+struct Captured(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for Captured {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        // Echoed, so a failing child still prints every line it logged.
+        std::io::Write::write_all(&mut std::io::stderr(), bytes)?;
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// LEDGER M-13, the session-unit half (cut-root SWEEP:463, the cut
+/// `a_session_terminal_stage_refusal_fails_finish`), end to end through the fixture: a session
+/// unit is admitted and its upstream session held open; the journal then stops staging, and the
+/// session ends. Its terminal stage is refused, so its finish fails (the connection ends with the
+/// terminal-stage failure), no audit line is sealed, the audit chain does not advance, and the
+/// unit is never retired as finished: its custody stays on the Node for the pulse.
+#[tokio::test]
+async fn a_session_terminal_stage_refusal_fails_finish() {
+    if !in_own_process() {
+        return;
+    }
+    let captured = Captured::default();
+    let lines = captured.clone();
+    tracing_subscriber::fmt()
+        .with_writer(move || lines.clone())
+        .with_ansi(false)
+        .init();
+    let upstream = HeldUpstream::start();
+    let deployment = plane_deployment(&ScriptedUpstream {
+        port: upstream.port,
+        posts: Arc::default(),
+    });
+    with_native_fixture(deployment, |fixture| async move {
+        let (shutdown_tx, shutdown_rx) = tokio::sync::broadcast::channel::<()>(1);
+        let (addr, serving) = fixture.spawn(recv_shutdown(shutdown_rx));
+        let before = sealed(&fixture).len();
+        let next_seq = || {
+            fixture
+                .book
+                .durability
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .record
+                .next_seq()
+        };
+        let chain = next_seq();
+        let call = tokio::spawn(chat(addr, POOL));
+        let HeldUpstream {
+            arrived, release, ..
+        } = upstream;
+        tokio::task::spawn_blocking(move || arrived.recv_timeout(STEP))
+            .await
+            .expect("the arrival wait joins")
+            .expect("the session reaches its upstream and is held open");
+        assert_ne!(
+            fixture.node.native_pending(),
+            0,
+            "the session unit is installed on the node while its session is open"
+        );
+
+        fixture
+            .book
+            .runtime_journal
+            .stop_staging()
+            .expect("the journal stops staging");
+        release.send(()).expect("release the held session");
+        let (status, body) = call.await.expect("the call joins");
+        assert_eq!(
+            status, 200,
+            "the answer was delivered before its end: {body}"
+        );
+
+        assert!(
+            sealed_since(&fixture, before).await.is_empty(),
+            "a refused terminal stage seals no line"
+        );
+        assert_eq!(
+            next_seq(),
+            chain,
+            "a refused terminal stage does not advance the chain"
+        );
+        assert_ne!(
+            fixture.node.native_pending() + fixture.node.terminal_pending(),
+            0,
+            "a unit whose terminal stage was refused is not retired as finished"
+        );
+        let failed = tokio::time::timeout(STEP, async {
+            loop {
+                let text = String::from_utf8_lossy(
+                    &captured
+                        .0
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner),
+                )
+                .into_owned();
+                if text.contains("native unit terminal stage refused") {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await;
+        assert!(
+            failed.is_ok(),
+            "the session unit's finish fails with its refused terminal stage"
         );
 
         shutdown_tx.send(()).expect("signal the listener to stop");

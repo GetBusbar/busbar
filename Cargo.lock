@@ -809,6 +809,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "busbar-release-tools"
+version = "1.6.0"
+dependencies = [
+ "busbar-json",
+]
+
+[[package]]
 name = "busbar-seal"
 version = "1.6.0"
 

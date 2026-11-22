@@ -7,6 +7,9 @@ All notable changes to Busbar are documented here. The format is based on
 
 ## [1.6.0], unreleased
 
+- **Planes are named by their noun: `models`, `tools`, `agents`, `streams`, `decisions`.**
+  1.6.0 Changed: the plane keys (and aliases) `llm`, `mcp`, `a2a`, `streaming` and `decision` are now `models`, `tools`, `agents`, `streams` and `decisions`, and the plane repositories and crates follow (`busbar-plane-models`, `busbar-plane-tools`, `busbar-plane-agents`, `busbar-plane-streams`). The key is the value of the `plane` label on `busbar_plane_requests_total` / `busbar_plane_request_duration_seconds`. Unchanged: every config section (`pools:` and `models:` stay the models plane's, `tools:`, `mcp:`, `agents:`, `agent_push:`, `streams:`, `decisions:`), the dialect labels (`mcp`, `a2a`, `ag-ui`, `openai_realtime`), the mount paths (`/mcp`, `/a2a`, `/v1/realtime`) and the diagnostic codes. **Upgrading from 1.5.5 needs nothing:** 1.5.5 had only the models plane, and its lanes and metering rows never carried the plane key. **1.6.0-dev testers wipe their stores:** the tools, agents, streams and decisions planes' lanes, fee lanes, plane rate cards, metering rows and plane-owned records carry the plane key, so a store written by an earlier 1.6.0-dev build holds them under the old key; there is no migration for 1.6.0-dev data.
+
 - **busbar-crypto-backend API 4 also lets a backend own one root config section (CONFIG_SECTION, accept_section).**
   1.6.0 Changed: a backend crate swapped in for `busbar-crypto-backend` states `CONFIG_SECTION` (`None`, or the one top-level key it owns) and `accept_section`, which judges that block before any listener binds, on `--validate` and on reload; a refusal is `Error::SelfTest(code)`, shown verbatim. The software backend owns no section, so the default build's config schema is unchanged and an unknown top-level key is refused as before. The unreleased `backend 4` line of `ci/crypto-api.pin` is re-pinned.
 
@@ -1038,7 +1041,7 @@ runs the other way: Anthropic's published stream-event union has no `ping` membe
 docs say `ping` events occur and real Anthropic streams carry them. Busbar keeps emitting
 `event: ping` in cross-protocol Anthropic streams — a client that cannot take it is not an
 Anthropic client — and the gate judges the stream against both of Anthropic's documents: the
-published union plus the `ping` and in-stream `error` events the streaming guide documents. See [Protocols and translation](https://github.com/GetBusbar/busbar-plane-llm/blob/main/docs/protocols.md#spec-fidelity) and
+published union plus the `ping` and in-stream `error` events the streaming guide documents. See [Protocols and translation](https://github.com/GetBusbar/busbar-plane-models/blob/main/docs/protocols.md#spec-fidelity) and
 `testing/llm-conformance/README.md`.
 
 Three request fields now cross between dialects that 1.5.5 dropped on every crossing: Gemini's
@@ -1242,7 +1245,7 @@ each dialect translates, field by field, is listed in the generated
   otherwise) so a running binary identifies which one it is. See "Running on 64-bit ARM" in
   [the operations guide](docs/operations.md).
 - **MCP and A2A traffic is on `/metrics`** as `busbar_plane_requests_total` and
-  `busbar_plane_request_duration_seconds`, labelled `plane` (`mcp` / `a2a`), `ingress_protocol` and
+  `busbar_plane_request_duration_seconds`, labelled `plane` (`tools` / `agents`), `ingress_protocol` and
   `pool`; the counter also carries `outcome`, with the same vocabulary as model traffic (`ok`,
   `exhausted`, `client_error`, `error`). Refusals issued before the handler runs are included. The model-plane
   families `busbar_requests_total` / `busbar_request_duration_seconds` are byte-identical to 1.5.5

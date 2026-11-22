@@ -20,25 +20,8 @@ pub struct SectionPool {
 }
 
 impl RequestRoutes {
-    /// Root lends the seat's section pools before publishing its routes. A name that aliases the
-    /// registration pool or a catalog selector, an empty pool, a member that is not one of the
-    /// seat's walked registrations, or a fallback outside the section refuses.
-    pub fn with_section_pools(
-        mut self,
-        pools: BTreeMap<String, SectionPool>,
-    ) -> Result<Self, AdmissionError> {
-        let section_lanes = crate::off_path::plane_request_admission::section_lanes(
-            &self.instance,
-            self.registration.as_deref(),
-            self.catalog.as_deref(),
-            &pools,
-        )?;
-        // A consuming builder cannot preserve a seal that was previously minted from this object.
-        self.identity = Arc::new(());
-        self.section_lanes = section_lanes;
-        self.section_pools = pools;
-        Ok(self)
-    }
+    // Root lends the seat's section pools once per generation, off the request path
+    // (`off_path::plane_request_admission`, `RequestRoutes::with_section_pools`).
 
     /// R5 gates a pool on its members only for the core kind `pool` (errata §2.3 R5).
     fn member_gated(&self, pool: &SectionPool) -> bool {

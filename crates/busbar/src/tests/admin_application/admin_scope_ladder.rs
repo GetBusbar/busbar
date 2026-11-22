@@ -125,6 +125,9 @@ async fn test_admin_v1_scope_ladder_e2e_with_group_mapped_principals() {
         "outbound": { "block_private_addresses": false },
         "identity-providers": {},
     });
+    document["plugins"] = crate::root::test_plugins::config_document(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
     document["identity-providers"][operator] = json::json!({
         "module": operator, "settings": { "sha256": crate::root::test_plugins::sha256(&std::fs::read(&operator_token).unwrap()) },
     });
@@ -147,11 +150,18 @@ async fn test_admin_v1_scope_ladder_e2e_with_group_mapped_principals() {
         },
         "other-module": { "sneaky": { "admin_scope": "full" } },
     });
+    // A file-backed busbar publishes a hook write as a fresh configuration generation built from
+    // the disk document; without the files the write would be a copy of the serving generation.
+    let config_path = directory.join("config.json");
+    let providers_path = directory.join("providers.json");
+    std::fs::write(&config_path, json::to_vec_pretty(&document).unwrap()).unwrap();
+    std::fs::write(&providers_path, b"{}").unwrap();
     let (app, prepared) = crate::distribution::rig::native_admin::prepare(
         crate::distribution::rig::native_admin::AdminServing::new(
             document,
             crate::root::test_plugins::trusted_config(&directory),
-        ),
+        )
+        .config_paths(Some(config_path), Some(providers_path)),
     )
     .await;
     assert!(
@@ -167,7 +177,7 @@ async fn test_admin_v1_scope_ladder_e2e_with_group_mapped_principals() {
     };
     let hook_body = json::json!({
         "name": "scoped-hook",
-        "config": {"kind": "tap", "module": "webrequest", "settings": {"url": "http://127.0.0.1:1/"}}
+        "config": {"kind": "tap", "module": "webrequest", "settings": {"url": "https://127.0.0.1:1/"}}
     })
     .to_string();
     let key_body = json::json!({"name": "k"}).to_string();
@@ -213,7 +223,9 @@ async fn test_admin_v1_scope_ladder_e2e_with_group_mapped_principals() {
     .send()
     .await
     .unwrap();
-    assert_eq!(r.status().as_u16(), 201, "full registers hooks");
+    let status = r.status().as_u16();
+    let body = r.text().await.unwrap();
+    assert_eq!(status, 201, "full registers hooks: {body}");
     let r = with(
         &admins_token,
         client.post(format!("http://{addr}/api/v1/admin/keys")),

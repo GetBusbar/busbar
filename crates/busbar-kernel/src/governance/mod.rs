@@ -266,10 +266,9 @@ impl BudgetCell {
     }
 
     // `mutate` runs its closure on the cell and, when a correction branch exists, once more on
-    // the branch's copy, so the delta cannot move into the closure. It is converted here, once,
-    // by moving its names; the branch's run gets a copy made only when a branch exists.
-    fn park(&mut self, window: u64, delta: UsageDelta) {
-        let exact = ExactUsageDelta::from_signed_owned(delta);
+    // the branch's copy, so the debt cannot move into the closure: the branch's run gets a copy
+    // made only when a branch exists. The debt arrives exact, as its caller built it.
+    fn park(&mut self, window: u64, exact: ExactUsageDelta) {
         let mut branch_copy = self.correction.is_some().then(|| exact.clone());
         let mut first = Some(exact);
         self.mutate(|cell| {
@@ -279,8 +278,7 @@ impl BudgetCell {
         });
     }
 
-    fn park_eras(&mut self, window: u64, delta: UsageDelta) {
-        let exact = ExactUsageDelta::from_signed_owned(delta);
+    fn park_eras(&mut self, window: u64, exact: ExactUsageDelta) {
         let mut branch_copy = self.correction.is_some().then(|| exact.clone());
         let mut first = Some(exact);
         self.mutate(|cell| {
@@ -515,6 +513,7 @@ pub(crate) fn era_model(era: RawRateEra, model: &str) -> String {
     era_text(format_args!("{}{ERA_MODEL_SEP}{model}", EraTag(era)))
 }
 
+#[cfg(test)]
 fn dated_delta(delta: &UsageDelta, era: RawRateEra) -> UsageDelta {
     crate::off_path::governance::state::mod_dated_delta(delta, era)
 }
@@ -640,7 +639,8 @@ use crate::off_path::governance::test_recorders::whole_counts;
 
 /// Why an admission was refused by the group limit chain - carried to ingress so the rejection
 /// NAMES the exact blocking bucket (group + metric + window). Built only on the rejection path
-/// (cold), so the owned Strings are off the admit hot path.
+/// (cold). Every name is the cost model's shared text, or the key's own name for a refusal that
+/// names the key's bucket or group: a refusal copies no configured name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LimitBlocked {
     /// A specific limit bucket blocked: the owning group, the metric (`requests` | `tokens` |
@@ -649,22 +649,22 @@ pub enum LimitBlocked {
     /// traffic is capped), and - for a windowed limit - the seconds until its window rolls
     /// (`None` for `total`, which never rolls).
     Limit {
-        group: String,
+        group: Text,
         metric: &'static str,
         window: Option<&'static str>,
-        scope: Option<String>,
+        scope: Option<Text>,
         /// For a BUDGET block whose limit declared `on_exhaust: downgrade`: the pool ingress
         /// should re-admit + dispatch through instead of refusing. `None` = block.
-        downgrade_to: Option<String>,
+        downgrade_to: Option<Text>,
         retry_after: Option<u64>,
     },
     /// A group in the chain is FROZEN (`enabled: false`): every request charging through it is
     /// rejected while its history is kept.
-    Disabled(String),
+    Disabled(Text),
     /// The key names a `group` that does not exist in this node's config - FAIL-CLOSED
     /// (mint and boot validate this; it can only arise from a shared durable store whose keys
     /// reference a group another node's config no longer has).
-    MissingGroup(String),
+    MissingGroup(Text),
     /// The gateway is shutting down: governed admission closed at the drain's request cut.
     Draining,
     /// The terminal backlog (finished units awaiting settlement) reached its cap.
@@ -790,7 +790,8 @@ pub struct GovState {
 
     caches: Arc<RwLock<GovCaches>>,
 
-    concurrent: RwLock<HashMap<String, Arc<std::sync::atomic::AtomicI64>>>,
+    /// The in-flight gauges, keyed by the cost model's shared group name.
+    concurrent: RwLock<HashMap<Text, Arc<std::sync::atomic::AtomicI64>>>,
 
     /// The budget cells, keyed by the bucket's name as shared text: a charge, a flush flight and
     /// a fee capture name their bucket by sharing this key.
@@ -1611,7 +1612,7 @@ impl MeterKeyRef<'_> {
 /// copied only when its cell is first created.
 enum PendingKey<'a> {
     Owned(MeterIdentity),
-    Probe(&'a MeterIdentity),
+    Probe(&'a mut MeterIdentity),
 }
 
 impl PendingKey<'_> {
@@ -1620,6 +1621,20 @@ impl PendingKey<'_> {
             Self::Owned(key) => key,
             Self::Probe(key) => key,
         }
+    }
+
+    /// Make this key its bucket's overflow sentinel in the key's own storage: the fixed key id
+    /// and labels, no group, the bucket, price date and version kept. A lookup by it then finds
+    /// the sentinel cell, and an owned key is made only when that cell is first created.
+    fn become_overflow_sentinel(&mut self) {
+        let key = match self {
+            Self::Owned(key) => key,
+            Self::Probe(key) => &mut **key,
+        };
+        busbar_contract::kept::set_text(&mut key.0, METERING_OVERFLOW_KEY_ID);
+        busbar_contract::kept::set_text(&mut key.2, METERING_OVERFLOW_LABEL);
+        busbar_contract::kept::set_text(&mut key.3, METERING_OVERFLOW_LABEL);
+        key.5.clear();
     }
 
     fn into_key(self) -> MeterIdentity {
@@ -1635,7 +1650,7 @@ impl PendingKey<'_> {
 
 fn accrue_pending_checked(
     pending: &mut HashMap<MeterIdentity, MeterCounts>,
-    key: PendingKey<'_>,
+    mut key: PendingKey<'_>,
     add: MeterCounts,
     cap: usize,
     coalesced: &Coalesced,
@@ -1652,17 +1667,18 @@ fn accrue_pending_checked(
         pending.insert(key.into_key(), add);
         return Ok(());
     }
-    let key = key.get();
-
     // The accumulator is at cap (a store outage): coalesce into the bucket's overflow sentinel.
-    if key.role.is_some() {
+    if key.get().role.is_some() {
         return Err(CountError::OutOfRange);
     }
-    let sentinel: MeterIdentity =
-        crate::cold::governance::state::mod_overflow_sentinel(&key.common).into();
-    pending.entry(sentinel).or_default().try_merge(&add)?;
+    let bucket = key.get().1;
+    key.become_overflow_sentinel();
+    match pending.get_mut(key.get()) {
+        Some(cell) => cell.try_merge(&add)?,
+        None => pending.entry(key.into_key()).or_default().try_merge(&add)?,
+    }
     metrics::counter!(crate::snapshot::METERING_PENDING_COALESCED_TOTAL).increment(1);
-    coalesced.note(key.1);
+    coalesced.note(bucket);
     Ok(())
 }
 
@@ -1807,7 +1823,7 @@ impl PendingMetering {
         units: impl Iterator<Item = (&'u String, Count)> + Clone,
     ) -> Result<(), CountError> {
         self.with_probe(key, |map, probe| {
-            if let Some(cell) = map.get_mut(probe) {
+            if let Some(cell) = map.get_mut(&*probe) {
                 return cell.try_merge_units(units);
             }
             let mut first = MeterCounts::default();
@@ -1827,7 +1843,7 @@ impl PendingMetering {
     fn with_probe<R>(
         &self,
         key: MeterKeyRef<'_>,
-        accrue: impl FnOnce(&mut HashMap<MeterIdentity, MeterCounts>, &MeterIdentity) -> R,
+        accrue: impl FnOnce(&mut HashMap<MeterIdentity, MeterCounts>, &mut MeterIdentity) -> R,
     ) -> R {
         thread_local! {
             static PROBE: std::cell::RefCell<MeterIdentity> = const {
@@ -1849,7 +1865,7 @@ impl PendingMetering {
                 .shard_for(key.key_id)
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            accrue(&mut map, &probe)
+            accrue(&mut map, &mut probe)
         })
     }
 

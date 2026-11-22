@@ -19,7 +19,7 @@ use crate::governance::PLANE_LANE_SEP;
 use crate::plane_driver::port_egress::SeatPool;
 use crate::plane_driver::provider_catalog::CatalogPlan;
 use crate::plane_driver::request_admission::{
-    AdmissionError, DeclaredGroup, SectionPool, WalkLanes,
+    AdmissionError, DeclaredGroup, RequestRoutes, SectionPool, WalkLanes,
 };
 
 /// A seat's route lanes ([`route_lanes`]): the catalog's walks, the registration walk, and each
@@ -82,11 +82,34 @@ pub(crate) fn route_lanes(
     Ok((catalog_lanes, registration_lanes, member_lanes))
 }
 
+impl RequestRoutes {
+    /// Root lends the seat's section pools before publishing its routes, once per generation. A
+    /// name that aliases the registration pool or a catalog selector, an empty pool, a member that
+    /// is not one of the seat's walked registrations, or a fallback outside the section refuses
+    /// ([`section_lanes`]).
+    pub fn with_section_pools(
+        mut self,
+        pools: BTreeMap<String, SectionPool>,
+    ) -> Result<Self, AdmissionError> {
+        let section_lanes = section_lanes(
+            &self.instance,
+            self.registration.as_deref(),
+            self.catalog.as_deref(),
+            &pools,
+        )?;
+        // A consuming builder cannot preserve a seal that was previously minted from this object.
+        self.identity = Arc::new(());
+        self.section_lanes = section_lanes;
+        self.section_pools = pools;
+        Ok(self)
+    }
+}
+
 /// THE SEAT'S SECTION POOL LANES, checked and made once per generation for
-/// `RequestRoutes::with_section_pools`, pool for pool in `pools` order. A name that aliases the
+/// [`RequestRoutes::with_section_pools`], pool for pool in `pools` order. A name that aliases the
 /// instance, the registration pool or a catalog selector, an empty pool, a member that is not one
 /// of the seat's walked registrations, or a fallback outside the section refuses.
-pub(crate) fn section_lanes(
+fn section_lanes(
     instance: &str,
     registration: Option<&SeatPool>,
     catalog: Option<&CatalogPlan>,
