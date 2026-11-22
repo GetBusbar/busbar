@@ -990,7 +990,6 @@ pub struct AppHandle {
 
     appliers: std::sync::Mutex<Vec<SharedApplier>>,
 
-    door_refuser: std::sync::OnceLock<busbar_kernel::plane_routes::PlaneRefuseByPathFn>,
     /// The read-only trust handle over the serving kernel (TRUST-ADMIN-PRODUCER-DESIGN r3 §2.1):
     /// what the `core/trust` reads borrow. Set once, by value, before the handle is shared.
     trust: Option<busbar_kernel::trust::TrustReadout>,
@@ -1022,7 +1021,6 @@ impl AppHandle {
             snapshot_host: std::sync::Mutex::new(None),
             attach: std::sync::OnceLock::new(),
             appliers: std::sync::Mutex::new(Vec::new()),
-            door_refuser: std::sync::OnceLock::new(),
             trust: None,
             probes: std::sync::OnceLock::new(),
             created_ms: crate::store::now_ms(),
@@ -1103,17 +1101,6 @@ impl AppHandle {
             return Err(crate::config::transaction::PUBLICATION_CLOSED.into());
         }
         Ok(())
-    }
-
-    pub fn bind_door_refuser(&self, refuser: busbar_kernel::plane_routes::PlaneRefuseByPathFn) {
-        let _first = self.door_refuser.set(refuser);
-    }
-
-    pub fn door_refusal(
-        &self,
-        refusal: &busbar_kernel::plane_routes::KernelRefusal<'_>,
-    ) -> Option<axum::response::Response> {
-        self.door_refuser.get().and_then(|refuse| refuse(refusal))
     }
 
     pub fn on_apply(&self, applier: Applier) {
