@@ -5,12 +5,15 @@ use busbar_contract::json::JsonValueTrait as _;
 use std::sync::Arc;
 
 use busbar_kernel as kernel;
-use busbar_kernel::plane_driver::door::DoorSection;
-use busbar_kernel::plane_driver::registry::BuildCtx;
 
 use crate::root::test_plugins as plugins;
 
-async fn lane_less_app(opening: Option<bool>) -> Arc<kernel::state::App> {
+/// The product deployment with the actual store and, when given, a `decisions` section, read
+/// through the real parse and resolve. A described plane has no runtime refused state: a section
+/// it refuses refuses the configuration, so the read is the judgement.
+fn read_deployment(
+    decisions: Option<serde_json::Value>,
+) -> (std::path::PathBuf, Result<kernel::config::RootCfg, String>) {
     crate::dist_root_install::install();
     let library_path = crate::root::test_plugins::application_store_library();
     let module = crate::root::test_plugins::native_image(&library_path).name;
@@ -31,22 +34,32 @@ async fn lane_less_app(opening: Option<bool>) -> Arc<kernel::state::App> {
     );
     // 1.6.0 always needs an admin credential: bind the linked operator before the read.
     crate::root::test_plugins::bind_operator();
-    let deploy = kernel::config::deploy_from_deserializer(
-        serde_json::json!({
-            "providers": {},
-            "auth": crate::root::test_plugins::operator_auth(), "identity-providers": crate::root::test_plugins::operator_identity_providers(),
-            "store": { "module": module, "settings": settings },
-            "advanced": {  },
-        }),
-        &crate::root::boot::axis_test_grammar(),
-    )
-    .expect("the product deployment parses");
-    let config = kernel::config::resolve(&deploy, &Default::default())
-        .expect("the product deployment resolves");
+    let mut document = serde_json::json!({
+        "providers": {},
+        "auth": crate::root::test_plugins::operator_auth(), "identity-providers": crate::root::test_plugins::operator_identity_providers(),
+        "store": { "module": module, "settings": settings },
+        "advanced": {  },
+    });
+    if let Some(section) = decisions {
+        document["decisions"] = section;
+    }
+    let read =
+        kernel::config::deploy_from_deserializer(document, &crate::root::boot::axis_test_grammar())
+            .map_err(|e| e.to_string())
+            .and_then(|deploy| {
+                kernel::config::resolve(&deploy, &Default::default())
+                    .map_err(|errors| errors.join("; "))
+            });
+    (directory, read)
+}
+
+async fn lane_less_app(decisions: Option<serde_json::Value>) -> Arc<kernel::state::App> {
+    let (directory, read) = read_deployment(decisions);
+    let config = read.expect("the product deployment parses and resolves");
     let plugin_config = crate::root::test_plugins::trusted_config(&directory);
     let rules =
         Arc::new(crate::root::door_steps::Rules::default()) as Arc<dyn kernel::appbuild::RootRules>;
-    let (mut app, rotate, limits) = crate::root::real_store::build_app(
+    let (app, rotate, limits) = crate::root::real_store::build_app(
         crate::root::test_plugins::plaintext_listeners(config),
         plugin_config,
         None,
@@ -86,45 +99,12 @@ async fn lane_less_app(opening: Option<bool>) -> Arc<kernel::state::App> {
         0,
         "no model lane may mask the plane's readiness"
     );
-    if let Some(should_open) = opening {
-        let decl = kernel::plane_driver::registry::plane_decl_for_config_section("decisions")
-            .expect("the actual decisions plane is installed");
-        let section = DoorSection::new(
-            decl.door,
-            decl.config_section,
-            busbar_contract::yaml::from_str(if should_open {
-                "models: {}"
-            } else {
-                "models: []"
-            })
-            .expect("the section data is YAML"),
-        );
-        let section_defs = section.as_defs();
-        let slot = (decl.build)(
-            decl,
-            &BuildCtx {
-                endpoint_slot: None,
-                plane_defs: &section_defs,
-                public_url: None,
-                prior: None,
-                providers: None,
-            },
-        )
-        .expect("the configured actual door produces its generation slot");
-        assert_eq!(
-            kernel::plane_driver::door::opened(slot.as_ref()),
-            should_open,
-            "the real door must judge the control before healthz is queried"
-        );
-        app.plane_sections = Some([decl.config_section].into_iter().collect());
-        app.plane_slots.insert(decl.key, slot);
-    }
     Arc::new(app)
 }
 
-async fn lane_less_healthz(opening: Option<bool>) -> (u16, Vec<u8>) {
+async fn lane_less_healthz(decisions: Option<serde_json::Value>) -> (u16, Vec<u8>) {
     let resp =
-        kernel::endpoints::healthz(kernel::state::CurrentApp(lane_less_app(opening).await)).await;
+        kernel::endpoints::healthz(kernel::state::CurrentApp(lane_less_app(decisions).await)).await;
     let status = resp.status().as_u16();
     let body = axum::body::to_bytes(resp.into_body(), 1024).await.unwrap();
     (status, body.to_vec())
@@ -133,26 +113,22 @@ async fn lane_less_healthz(opening: Option<bool>) -> (u16, Vec<u8>) {
 #[tokio::test]
 async fn healthz_with_no_model_lane_is_ready_when_a_configured_plane_opened() {
     assert_eq!(
-        lane_less_healthz(Some(true)).await,
+        lane_less_healthz(Some(serde_json::json!({ "models": {} }))).await,
         (200, b"ok".to_vec()),
-        "a lane-less deployment whose configured plane opened this generation is ready"
+        "a lane-less deployment whose configured plane's section was admitted is ready"
     );
 }
 
 #[tokio::test]
 async fn healthz_with_no_model_lane_is_unready_when_the_planes_open_refused() {
-    // The plane list is the admitted images' rows, published by the start stage: install first.
-    crate::dist_root_install::install();
-    let key = kernel::plane_driver::registry::plane_decl_for_config_section("decisions")
-        .expect("the actual decisions plane is installed")
-        .key;
-    assert_eq!(
-        lane_less_healthz(Some(false)).await,
-        (
-            503,
-            format!("plane '{key}' configured but not open").into_bytes()
-        ),
-        "a plane that is configured but did not open makes health 503 and names the plane"
+    // A described plane has no runtime refused state: a section it refuses refuses the
+    // configuration, so the deployment never starts and no health answer exists to be 200.
+    let (_directory, read) = read_deployment(Some(serde_json::json!({ "models": [] })));
+    let refusal =
+        read.expect_err("a decisions section the plane refuses refuses the configuration");
+    assert!(
+        refusal.contains("decisions"),
+        "the refusal names the plane's section: {refusal}"
     );
 }
 
@@ -167,7 +143,7 @@ async fn healthz_of_an_admin_only_engine_is_ready() {
 
 #[tokio::test]
 async fn readiness_requires_its_root_state_and_present_configured_plane() {
-    let mut app = lane_less_app(Some(true)).await;
+    let app = lane_less_app(Some(serde_json::json!({ "models": {} }))).await;
     let missing = kernel::endpoints::readyz(kernel::state::CurrentApp(app.clone()), None).await;
     assert_eq!(missing.status(), 503);
     let core = app
@@ -193,17 +169,11 @@ async fn readiness_requires_its_root_state_and_present_configured_plane() {
     )
     .await;
     assert_eq!(response.status(), 200);
-    let decl = kernel::plane_driver::registry::plane_decl_for_config_section("decisions").unwrap();
-    Arc::get_mut(&mut app).unwrap().plane_slots.remove(decl.key);
-    let response = kernel::endpoints::readyz(
-        kernel::state::CurrentApp(app),
-        Some(axum::Extension(probes)),
-    )
-    .await;
-    assert_eq!(
-        response.status(),
-        503,
-        "a configured plane without a slot cannot be ready"
+    assert!(
+        app.plane_sections
+            .as_ref()
+            .is_some_and(|sections| sections.contains("decisions")),
+        "the configuration read records the decisions plane as configured"
     );
 }
 

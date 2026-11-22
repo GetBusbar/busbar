@@ -116,19 +116,16 @@ fn proto_b() -> &'static str {
 
 #[test]
 fn test_validate_rejects_bad_protocol() {
-    let mut providers = HashMap::new();
-    let bad = make_provider("nope", "https://api.example.com", "API_KEY");
-    providers.insert("bad".to_string(), bad);
-
-    let ok = make_provider(
-        proto_a(),
-        "https://api.vendor-a.example.com",
-        "VENDOR_A_KEY",
-    );
-    providers.insert("good".to_string(), ok);
-
-    let cfg = make_root_cfg(providers);
-    let errs = validate(&cfg).expect_err("unknown protocol must fail validation");
+    // KA-F34 (D62): the protocol is judged at resolve, against the planes the read admitted, for
+    // every provider a model reaches.
+    let errs = Doc::new()
+        .provider("bad", "nope", "https://api.example.com")
+        .provider("good", proto_a(), "https://api.vendor-a.example.com")
+        .model("bad_model", make_model("bad", 10))
+        .model("good_model", make_model("good", 10))
+        .read()
+        .err()
+        .expect("unknown protocol must fail resolve");
     assert!(
         errs.iter()
             .any(|e| e.contains("unknown protocol 'nope'") && e.contains("'bad'")),
@@ -157,16 +154,18 @@ fn test_validate_rejects_bad_protocol() {
 
 #[test]
 fn test_error_map_invalid_class_message_lists_full_valid_set() {
-    let mut providers = HashMap::new();
-    let mut p = make_provider(proto_a(), "https://api.example.com", "API_KEY");
-
-    p.error_map.clear();
-    p.error_map
-        .insert("429".to_string(), "not_a_class".to_string());
-    providers.insert("bad".to_string(), p);
-
-    let cfg = make_root_cfg(providers);
-    let errs = validate(&cfg).expect_err("invalid StatusClass must fail validation");
+    // KA-F34 (D62): the class words are judged at resolve, for every provider a model reaches.
+    let errs = Doc::new()
+        .provider_mapping(
+            "bad",
+            proto_a(),
+            "https://api.example.com",
+            ("429", "not_a_class"),
+        )
+        .model("bad_model", make_model("bad", 10))
+        .read()
+        .err()
+        .expect("invalid StatusClass must fail resolve");
 
     let msg = errs
         .iter()

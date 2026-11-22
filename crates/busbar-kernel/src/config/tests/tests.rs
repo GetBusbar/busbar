@@ -139,6 +139,7 @@ pub(crate) fn base_deploy() -> DeployCfg {
         plane_reserved: Default::default(),
         plane_registration_hooks: Default::default(),
         instance_sections: Default::default(),
+        backend_section: None,
         store: None,
         secrets: Default::default(),
         advanced: AdvancedCfg::default(),
@@ -1551,6 +1552,7 @@ fn test_debug_of_full_config_never_shows_resolved_secrets() {
         signing_key: Some(crate::config::secret::descriptor_reference(
             "BUSBAR_T_DEBUG_SECRET",
         )),
+        signing_keys_verify_only: Vec::new(),
         chain: vec![KEYS_MODULE.to_string()],
         admin_auth: vec![crate::config::operator_provider().to_string()],
         role_bindings: RoleBindings::new(),
@@ -2856,7 +2858,8 @@ fn auth_refusals_describe_the_current_schema_and_source_location() {
         assert_eq!(
             message,
             format!(
-                "auth.bogus_key: unknown field `bogus_key`, expected one of `unknown_key_refresh_s`, `require_if_match`, `signing_key`, `chain`, \
+                "auth.bogus_key: unknown field `bogus_key`, expected one of `unknown_key_refresh_s`, `require_if_match`, `signing_key`, `signing_keys_verify_only`, \
+                 `chain`, \
                  `admin_auth`, `role_bindings`, `key_ttl`, `policy`, `login_limits`, `verdict_cache`, `outbound`, `one_time_tokens` at line {line} \
                  column 3"
             )
