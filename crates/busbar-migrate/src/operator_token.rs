@@ -160,6 +160,18 @@ pub(crate) fn judge_operator_tokens(text: &str, facts: &Facts) -> Result<String,
     rewrite_operator_tokens(text, facts, &|_| Ok(VALIDATE_DIGEST.to_owned()))
 }
 
+/// The names of the operator definitions of `text` that carry a 1.5.5 `token:`.
+///
+/// # Errors
+/// As [`operator_tokens`].
+pub(crate) fn operator_definitions(text: &str, facts: &Facts) -> Result<Vec<String>, Refusal> {
+    let template = Template::read(text, facts.env, "config.yaml")?;
+    Ok(operator_tokens(template.resolved(), &facts.operator)?
+        .into_iter()
+        .map(|(name, _)| name.to_owned())
+        .collect())
+}
+
 /// The one rewrite: each operator `token:` is replaced, at its position, by the digest `digest_of`
 /// gives for its reference.
 fn rewrite_operator_tokens(

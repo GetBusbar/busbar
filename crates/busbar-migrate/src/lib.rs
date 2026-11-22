@@ -466,7 +466,7 @@ impl Plan {
     #[inline(never)]
     pub fn planned_judged(&self) -> Result<Option<String>, Refusal> {
         entered!(other);
-        let judged = admin_token::judge_operator_tokens(&self.planned, &self.facts)?;
+        let judged = operator_token::judge_operator_tokens(&self.planned, &self.facts)?;
         Ok((judged != self.planned).then_some(judged))
     }
 
@@ -808,11 +808,22 @@ fn rerun(plan: &Plan, settled: &[Settled], check: Check<'_>) -> Result<Rerun, Re
             )
         )));
     }
-    let applied = apply_settled(&again.text, &plan.path, settled, false, plan.facts.env)?;
-    applied.text().clone_into(&mut again.text);
-    // The 1.5.5 operator token resolves only now that the secret instances
-    // are open; the written document carries its digest, never the reference.
+    // ADMIN-TOKEN-MIGRATE: the 1.5.5 operator token resolves only now that the secret instances
+    // are open; the written document carries its digest, never the reference. The digest goes in
+    // first: the operator instance opened over the strict read's placeholder digest, so its settled
+    // bag is not the credential and is never filed over the real one.
+    let operators = operator_token::operator_definitions(&again.text, &plan.facts)?;
     again.text = operator_token::digest_operator_tokens(&again.text, &plan.facts)?;
+    let kept: Vec<Settled> = settled
+        .iter()
+        .filter(|answer| match answer.path.as_slice() {
+            [section, name] => !(section == "identity-providers" && operators.contains(name)),
+            _ => true,
+        })
+        .cloned()
+        .collect();
+    let applied = apply_settled(&again.text, &plan.path, &kept, false, plan.facts.env)?;
+    applied.text().clone_into(&mut again.text);
     judge(&again, &plan.facts, check)?;
     Ok(Rerun::Ready(Box::new(Ready {
         now,
