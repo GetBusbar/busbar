@@ -674,9 +674,9 @@ fn allocator_summary(stats: &str) -> String {
             };
             continue;
         }
-        if let Some(columns) = columns {
+        if let Some(row) = columns {
             if first.parse::<u64>().is_ok() {
-                let [size, allocated, nmalloc, held] = columns.map(|i| *words.get(i).unwrap_or(&"?"));
+                let [size, allocated, nmalloc, held] = row.map(|i| *words.get(i).unwrap_or(&"?"));
                 if nmalloc != "0" {
                     classes.push(format!("{size}:{allocated}/{nmalloc}/{held}"));
                 }
@@ -687,7 +687,9 @@ fn allocator_summary(stats: &str) -> String {
             }
             columns = None;
         }
-        if ALLOCATOR_TOTALS.contains(&first) && words.get(1).is_some_and(|word| word.parse::<u64>().is_ok()) {
+        if ALLOCATOR_TOTALS.contains(&first)
+            && words.get(1).is_some_and(|word| word.parse::<u64>().is_ok())
+        {
             totals.push(format!("{first} {}", words.get(1).unwrap_or(&"?")));
         }
     }
