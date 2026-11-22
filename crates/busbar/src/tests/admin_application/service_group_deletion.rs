@@ -76,17 +76,15 @@ async fn build_without_group_removes_leaf() {
         "advanced": {  },
     });
     document["identity-providers"][operator] = serde_json::json!({"module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) }});
-    document["plugins"] = crate::root::test_plugins::trusted_config_document(&directory);
+    document["plugins"] =
+        serde_json::to_value(crate::root::test_plugins::trusted_config_document(&directory))
+            .unwrap();
     // The disk base holds no groups: the tree under test lives in the overlay persisted below.
     let mut disk = document.clone();
     disk["groups"] = serde_json::json!({});
     let config_path = directory.join("config.json");
     let providers_path = directory.join("providers.json");
-    std::fs::write(
-        &config_path,
-        busbar_contract::json::to_string(&disk).unwrap(),
-    )
-    .unwrap();
+    std::fs::write(&config_path, serde_json::to_string(&disk).unwrap()).unwrap();
     std::fs::write(&providers_path, b"{}").unwrap();
     let (mut app, prepared) = crate::distribution::rig::native_admin::prepare(
         crate::distribution::rig::native_admin::AdminServing::new(
