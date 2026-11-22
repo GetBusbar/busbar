@@ -271,7 +271,10 @@ async fn accepted(
     let listener = Arc::clone(&native);
     let ended = async {
         let stream = tokio::net::TcpStream::from_std(admitted.stream).map_err(InputError::Io)?;
-        let opened = native.accepted(stream, security.as_deref()).await?;
+        // The handshake's future (TLS state included) is boxed and let go once the connection is
+        // open: the task holds the largest state of this block for the connection's whole life,
+        // and an idle connection must not hold the accept's.
+        let opened = Box::pin(native.accepted(stream, security.as_deref())).await?;
         Box::pin(supervise(opened, native, node, core, stopped, holders)).await
     }
     .await;
