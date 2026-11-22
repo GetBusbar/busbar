@@ -378,7 +378,7 @@ async fn catalog_allocated(collision: bool, rotated: bool) -> (CatalogSeat, Stri
                 min3_provider_catalog::Allocation {
                     destination: busbar_contract::dest::DestinationId::new(100 + i as u64),
                     need: NeedId(100 + i as u32),
-                    websocket: NeedId(200 + i as u32),
+                    upgrade_need: NeedId(200 + i as u32),
                     upstream: format!("catalog-{i}").into(),
                 },
             )

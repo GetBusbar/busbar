@@ -24,8 +24,8 @@ use super::serve::{ChainAuth, Served};
 pub(crate) struct NativeListenerPlan {
     needs: ListenerNeeds,
     suppliers: BTreeMap<String, ServedTransport>,
-    /// The admitted instance declaring D_PROTOCOL `websocket` (§12.27's upgrade target), if any.
-    websocket: Option<ServedTransport>,
+    /// The admitted instance declaring [`UPGRADE_PROTOCOL`] (§12.27's upgrade target), if any.
+    upgrade_target: Option<ServedTransport>,
 }
 
 /// The protocol a ROUTE_UPGRADE route is handed to (§12.27).
@@ -68,7 +68,7 @@ impl NativeListenerPlan {
         Ok(Self {
             needs,
             suppliers,
-            websocket: framers.for_protocol(UPGRADE_PROTOCOL),
+            upgrade_target: framers.for_protocol(UPGRADE_PROTOCOL),
         })
     }
 
@@ -89,14 +89,14 @@ impl NativeListenerPlan {
     ) -> Result<NativeSlots, String> {
         // §12.27: every upgrade route is mounted (auth on the head, then 400/501 before any 101).
         // Handing one over is the connection supervisor's adopt step (`listener_native_handover.rs`,
-        // owner decision 18): a candidate with upgrade routes and an admitted websocket instance is
+        // owner decision 18): a candidate with upgrade routes and an admitted upgrade target is
         // served, and with no such instance every authorized upgrade request is answered 501.
         upgrades_honoured(
             served
                 .ports
                 .iter()
                 .any(|seat| !seat.driver.routes().upgrade.is_empty()),
-            self.websocket.as_ref(),
+            self.upgrade_target.as_ref(),
         )?;
         let mut slots = BTreeMap::new();
         for (name, supplier) in &self.suppliers {
@@ -186,7 +186,7 @@ impl NativeListenerPlan {
                     guests,
                     mounts,
                     owners,
-                    self.websocket.clone(),
+                    self.upgrade_target.clone(),
                 )?
             };
             slots.insert(name.clone(), slot);
@@ -204,10 +204,13 @@ impl NativeListenerPlan {
 }
 
 /// Upgrade routes are served only where every answer they can give is honest: with no admitted
-/// websocket instance each authorized upgrade request is answered 501; with one, it would have to
+/// upgrade target each authorized upgrade request is answered 501; with one, it would have to
 /// be handed over, which the listener does (the hand-over is linked: owner decision 18). Kept as
 /// the one place a candidate's upgrade routes are judged against its transports.
-fn upgrades_honoured(_upgrades: bool, _websocket: Option<&ServedTransport>) -> Result<(), String> {
+fn upgrades_honoured(
+    _upgrades: bool,
+    _upgrade_target: Option<&ServedTransport>,
+) -> Result<(), String> {
     Ok(())
 }
 
@@ -476,7 +479,7 @@ fn route_chains(
     // AUTH-KEYS-AWS-CHAIN: the data chain's built-in `keys` is a reader too: it reads a core key
     // from its carriers (`authorization`, as a Bearer, unless the operator names others). A route
     // stating one of them as its credential header is judged by `keys` beside the instances that
-    // read it, so `auth.chain: [keys, aws]` admits a Bearer key on the Bedrock routes as 1.5.5 did.
+    // read it, so `auth.chain: [keys, aws]` admits a Bearer key on the routes stating that header as 1.5.5 did.
     // Only where the operator named `keys` in the data chain: a chain without it never judges a
     // core token on any route.
     let key_carriers: Vec<Box<str>> = owners.auth.key_carriers().names().map(Box::from).collect();
