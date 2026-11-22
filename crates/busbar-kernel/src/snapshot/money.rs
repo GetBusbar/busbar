@@ -40,6 +40,9 @@ pub(super) async fn refresh_governance_gauges(
     cost: &crate::cost::CostModel,
     now: u64,
 ) -> Result<(), &'static str> {
+    // The member label is the word the fallback plane states (D287), read once per scrape; no word,
+    // no such label.
+    let member_label = crate::telemetry::MetricWords::of_fallback().member;
     // The admission gate first: in memory, so a store outage below never hides it.
     let gate = gov.admissions();
     set_gauge(metrics::gauge!(UNIT_CHECKPOINTS_TERMINAL), gate.terminal());
@@ -108,7 +111,9 @@ pub(super) async fn refresh_governance_gauges(
                 let mut series = Vec::with_capacity(labels.len() + 3);
                 series.push(metrics::Label::new("bucket", key.id.clone()));
                 series.extend(labels.iter().cloned());
-                series.push(metrics::Label::new("model", member.clone()));
+                if let Some(word) = member_label {
+                    series.push(metrics::Label::new(word, member.clone()));
+                }
                 series.push(metrics::Label::new("tier", tier));
                 set_count_gauge(metrics::gauge!(BUCKET_TOKENS, series), v);
             }
@@ -132,14 +137,16 @@ pub(super) async fn refresh_governance_gauges(
         }
     };
     for ((group, bucket), view) in buckets.into_iter().zip(views) {
-        let dims = |extra: &[(&'static str, String)]| -> Vec<metrics::Label> {
+        let dims = |extra: &[(Option<&'static str>, String)]| -> Vec<metrics::Label> {
             let mut labels = vec![
                 metrics::Label::new("bucket", bucket.bucket_id.clone()),
                 metrics::Label::new("group", group.name.clone()),
                 metrics::Label::new("window", bucket.window),
             ];
             for (k, v) in extra {
-                labels.push(metrics::Label::new(*k, v.clone()));
+                if let Some(k) = k {
+                    labels.push(metrics::Label::new(*k, v.clone()));
+                }
             }
             labels
         };
@@ -161,7 +168,7 @@ pub(super) async fn refresh_governance_gauges(
                 set_count_gauge(
                     metrics::gauge!(
                         BUCKET_TOKENS,
-                        dims(&[("model", member.clone()), ("tier", tier)])
+                        dims(&[(member_label, member.clone()), (Some("tier"), tier)])
                     ),
                     v,
                 );
