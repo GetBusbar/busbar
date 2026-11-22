@@ -994,14 +994,19 @@ pub(crate) struct RegistrationLibrary {
     deployed: busbar_contract::json::Map,
     /// Every admitted plane instance: (its config block, its D_DIALECT words).
     planes: Vec<(String, Vec<String>)>,
+    /// The grammar of the read the registrations belong to: each one's `auth:` secret reference is read under it,
+    /// so a shorthand an admitted secret module declares reads there as it reads in the rest of the document.
+    sugars: Sugars,
 }
 
 impl RegistrationLibrary {
-    /// The library over the load's resolved providers and the admitted plane `instances` of `registry`.
+    /// The library over the load's resolved providers and the admitted plane `instances` of `registry`, its
+    /// registrations read under `sugars` (the load's grammar).
     pub(crate) fn of(
         registry: &MinRegistry,
         instances: &[Configured],
         providers: &busbar_kernel::config::ResolvedProviders,
+        sugars: Sugars,
     ) -> Result<Self, String> {
         let planes = instances
             .iter()
@@ -1016,13 +1021,15 @@ impl RegistrationLibrary {
                 ))
             })
             .collect::<Result<Vec<_>, String>>()?;
-        Self::new(providers, planes)
+        Self::new(providers, planes).map(|library| Self { sugars, ..library })
     }
 
     /// The library over `providers` (the operator's entries merged with the catalog's) and `planes` (each admitted
     /// plane's block and dialect words). The entry is written in the library's grammar: `url` (the resolved
     /// `base_url`), the credential reference only when the operator wrote one (`api_key: none` states none), the
     /// auth style word, and every other key the entry carries, opaque, for the owning plane to judge.
+    /// Its registrations are read under no shorthand grammar (canonical references only); [`Self::of`] carries the
+    /// load's.
     pub(crate) fn new(
         providers: &busbar_kernel::config::ResolvedProviders,
         planes: Vec<(String, Vec<String>)>,
@@ -1080,7 +1087,11 @@ impl RegistrationLibrary {
             }
             deployed.insert(name, Value::from(entry));
         }
-        Ok(Self { deployed, planes })
+        Ok(Self {
+            deployed,
+            planes,
+            sugars: Sugars::default(),
+        })
     }
 
     /// Plane instance `instance`'s registrations at `pointers` in its `authored` block (written under `block`),
@@ -1112,14 +1123,25 @@ impl RegistrationLibrary {
             })
             .collect();
         let anchor = &busbar_kernel::plugin_config::upstream_anchor;
+        let shipped = busbar_contract::json::Map::new();
         let Some(plane) = admitted
             .iter()
             .find(|one| one.block == block && !one.dialects.is_empty())
             .copied()
         else {
-            return busbar_kernel::upstreams::declared(instance, authored, pointers, anchor);
+            return busbar_kernel::upstreams::declared_with_library(
+                instance,
+                authored,
+                pointers,
+                &Library {
+                    shipped: &shipped,
+                    deployed: &shipped,
+                },
+                None,
+                &self.sugars,
+                anchor,
+            );
         };
-        let shipped = busbar_contract::json::Map::new();
         busbar_kernel::upstreams::declared_with_library(
             instance,
             authored,
@@ -1132,6 +1154,7 @@ impl RegistrationLibrary {
                 plane,
                 admitted: &admitted,
             }),
+            &self.sugars,
             anchor,
         )
     }
@@ -2459,7 +2482,7 @@ pub(crate) async fn prepare_bootstrap(
     file_images: super::boot::images::FileImages,
     cfg: &RootCfg,
     guard: Guard,
-    stdio: bool,
+    stdio: Option<&std::collections::BTreeMap<&'static str, busbar_contract::yaml::Value>>,
 ) -> Result<Option<(BootstrapReady, Startup)>, String> {
     let protected_images = Arc::new(file_images.protect(cfg)?);
     let protected_instances = Arc::new(super::boot::inputs::BootInstances::capture(cfg));
@@ -2484,9 +2507,11 @@ pub(crate) async fn prepare_bootstrap(
         .map(|(identity, alias)| PlaneImage { identity, alias })
         .collect();
     // WP1-GAP r3 §1.3, A-C4, B1: `--stdio` is judged over the admitted planes' describe here, before
-    // `build` and the boot plan open any instance, so a refusal leaves the Store untouched.
-    if stdio {
-        stdio_line_plane(&images, &planes, &cfg.instance_sections())?;
+    // `build` and the boot plan open any instance, so a refusal leaves the Store untouched. The
+    // planes it chooses among are the ones the document writes (LAW 7): `cfg` is the Store bootstrap
+    // projection, which carries no plane section, so the caller hands the document's own.
+    if let Some(sections) = stdio {
+        stdio_line_plane(&images, &planes, sections)?;
     }
     let built = build(process, guard, cfg, images)?;
     if let Some(store) = cfg.store.as_ref() {
@@ -2702,12 +2727,28 @@ fn prepare_serving_owned(
     if !converting {
         instances.extend(transports::configured(cfg, &registry, &transports)?);
     }
-    let library = RegistrationLibrary::of(&registry, &instances, &cfg.providers)?;
+    let library = RegistrationLibrary::of(&registry, &instances, &cfg.providers, sugars.clone())?;
     let mut declared = if converting {
         Default::default()
     } else {
         declared_planes(&registry, &mut instances, &library)?
     };
+    // The registrations' secret references resolve before anything serves, as `--validate` judges them
+    // (`plane_refusals`): an unset `env:`, a missing `file:` or an undeclared secret instance refuses
+    // the boot, never a member served with a credential it cannot read.
+    for split in declared.values() {
+        let owned = split.secret_refs();
+        let unresolved = busbar_kernel::config_validate::unresolved_refs(
+            owned.iter().map(|(what, r)| (what.clone(), r)),
+            &super::native_secrets::NATIVE,
+        );
+        if !unresolved.is_empty() {
+            return Err(format!(
+                "a registration's secret reference did not resolve: {}",
+                unresolved.join("; ")
+            ));
+        }
+    }
     // Each registration's `auth:` is bound before any seat composes over its table, and the
     // implicit instance its form needs is opened with the operator's: its credential stays a
     // reference the instance resolves through custody; the plane's bag never held it.
@@ -3293,7 +3334,7 @@ pub(super) async fn finish_with_store(
                     Arc::clone(&built.binder),
                     super::linked::disk_lane(),
                 ));
-                let door = busbar_plugin_loader::export_pump::PortDoor::prepare(
+                let door = busbar_kernel::export::pump::PortDoor::prepare(
                     &instance.name,
                     Arc::clone(port),
                     disk,
@@ -4069,7 +4110,12 @@ impl ValidateOpened {
             Ok(instances) => instances,
             Err(refused) => return vec![refused],
         };
-        let library = match RegistrationLibrary::of(registry, &instances, &cfg.providers) {
+        let library = match RegistrationLibrary::of(
+            registry,
+            &instances,
+            &cfg.providers,
+            grammar.sugars.clone(),
+        ) {
             Ok(library) => library,
             Err(refused) => return vec![refused],
         };

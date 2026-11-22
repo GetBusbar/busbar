@@ -176,10 +176,15 @@ async fn a_line_session_returns_every_line_buffer_when_it_ends() {
     let region = stats_alloc::Region::new(&crate::GLOBAL);
     assert_eq!(session().await, 0);
     let change = region.change();
-    let held = change.bytes_allocated as isize + change.bytes_reallocated
-        - change.bytes_deallocated as isize;
+    // `StatsAlloc::realloc` already books its size change into `bytes_allocated` or
+    // `bytes_deallocated`; `bytes_reallocated` is that same net change again, so adding it
+    // would count every grown buffer twice.
+    let held = change.bytes_allocated as isize - change.bytes_deallocated as isize;
     assert!(change.allocations > 0, "the session allocated its lines");
-    assert_eq!(held, 0, "bytes still held once the line session ended");
+    assert_eq!(
+        held, 0,
+        "bytes still held once the line session ended: {change:?}"
+    );
 }
 
 async fn shutdown_result(serve: impl std::future::Future<Output = i32>) -> i32 {
