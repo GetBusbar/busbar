@@ -763,7 +763,8 @@ async fn run(
         // kernel's sides, then 2a, 2b, the deployment point, 2c. A Store with no admitted MIN-3 image stops the boot.
         let conversion_images = file_images.clone();
         let (bootstrap_ready, store_admission) = root::min3_boot::prepare_bootstrap(
-            process_io.handle(), &plugin_process, file_images, &base_cfg, boot_guard.clone(), root::cli::argv().stdio,
+            process_io.handle(), &plugin_process, file_images, &base_cfg, boot_guard.clone(),
+            root::cli::argv().stdio.then_some(&deploy.instance_sections),
         ).await.unwrap_or_else(|error| die(store_boot_refusal(principal_transition.is_some(), error)))
             .unwrap_or_else(|| die("the configured Store has no admitted MIN-3 instance"));
         if bootstrap_ready.converting() {
