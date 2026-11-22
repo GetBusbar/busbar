@@ -21,10 +21,10 @@
 //! - an entry whose value changes kind: the entry re-emitted in place;
 //! - a key renamed in place (the planned mapping holds a new key at its position, with the same
 //!   value, or the key is a block sequence item's first key): the key's span replaced, so a block
-//!   sequence item's first key (`- model: x`) keeps its line; any other removed key beside a new
+//!   sequence item's first key (`- name: x`) keeps its line; any other removed key beside a new
 //!   one at its position is a removal and an addition;
 //! - any edit inside a flow collection, including a flow item of a block sequence
-//!   (`- {model: x}`): that collection re-emitted in flow style, every unchanged scalar and key
+//!   (`- {name: x}`): that collection re-emitted in flow style, every unchanged scalar and key
 //!   copied from its source slice.
 //!
 //! Everything else is copied. An edit the writer cannot place refuses VERIFY naming the path.
@@ -589,12 +589,12 @@ impl Writer<'_> {
             match now.get_key(key) {
                 // A key renamed in place (the planned tree holds a new key at its position): the
                 // key's text is replaced where it is written, so a renamed first key of a block
-                // sequence item (`- model: x`) keeps its line, and its value is edited as kept.
+                // sequence item (`- name: x`) keeps its line, and its value is edited as kept.
                 // Only a key that keeps its value, or one that starts no line of its own (a block
                 // sequence item's first key, which cannot be removed alone), is renamed: a key the
                 // chain removes while it adds another with a different value at the same position
-                // (root `models:` moved into a plane block, `tools.authorization_servers` moved
-                // under `tools.resource`) is a removal and an addition, each placed on its lines.
+                // (a legacy root moved into a plane block, or a plane key moved under another of the
+                // same block) is a removal and an addition, each placed on its lines.
                 None if now.get(i).is_some_and(|(new, new_value)| {
                     !was.contains_key(new)
                         && (yaml::same_tree(value, new_value) || !self.line_leading(starts[i]))
@@ -693,8 +693,8 @@ impl Writer<'_> {
                     continue;
                 }
                 path.push(i.to_string());
-                // A scalar item is edited at its span; a flow item (`- {model: x}`) is re-emitted
-                // in flow style at its own offset; a block mapping item (`- model: x`) is edited
+                // A scalar item is edited at its span; a flow item (`- {name: x}`) is re-emitted
+                // in flow style at its own offset; a block mapping item (`- name: x`) is edited
                 // by its entries, its first key's line kept (block_map refuses an edit that would
                 // remove or re-emit that line). A block sequence item is not placed.
                 let flow_item = !is_scalar(value) && self.is_flow(starts[i]);
