@@ -1001,6 +1001,12 @@ pub struct DeployCfg {
     /// read over the ABI; core's view of a section is [`DeployCfg::core_sections`].
     #[serde(skip)]
     pub instance_sections: std::collections::BTreeMap<&'static str, busbar_contract::yaml::Value>,
+    /// The linked crypto backend's own root section ([`busbar_contract::crypto::CONFIG_SECTION`])
+    /// as written, raw; `None` when absent. Core never reads it: [`resolve`] hands it, as JSON
+    /// text, to [`busbar_contract::crypto::accept_section`]. A backend that owns no section never
+    /// gets one here, so the key is refused as any unknown key.
+    #[serde(skip)]
+    pub backend_section: Option<busbar_contract::yaml::Value>,
     /// The durable store as `{ module, settings }`. Absent = no store (UD-09, config is literal).
     #[serde(default)]
     pub store: Option<StoreCfg>,
@@ -1902,6 +1908,7 @@ pub fn resolve_with_provider_planes(
     planes: &[crate::plane_driver::provider_catalog::ProviderPlane],
 ) -> Result<ResolvedConfig, Vec<String>> {
     let mut errors = Vec::new();
+    accept_backend_section(deploy.backend_section.as_ref(), &mut errors);
     // Boot and every configuration apply resolve here, so this is where a converted value is said.
     if let (_, Some(note)) =
         limits::effective_usage_flush_interval_ms(deploy.advanced.usage_flush_interval_ms)
@@ -2236,7 +2243,11 @@ pub fn resolve_with_provider_planes(
     // The generation carries core's view of each section; a plane is handed its bag of it
     // (`prepass::plane_bag`).
     for (&section, value) in core_sections.iter().filter(|(_, v)| !v.is_null()) {
-        plane_sections.insert(section);
+        // The configured-sections set holds section keys (root terms): every reader compares it
+        // with `PlaneDecl::config_section`. The instance name keys the bag below.
+        plane_sections.insert(deploy.grammar.get().map_or(section, |grammar| {
+            recognizer::section_key_static(grammar, section)
+        }));
         let raw: std::sync::Arc<dyn std::any::Any + Send + Sync> =
             std::sync::Arc::new((section, value.clone()));
         endpoint_resources.insert(section, raw);
@@ -2292,6 +2303,24 @@ pub fn resolve_with_provider_planes(
         let Some(provider) = resolved_providers.get(name) else {
             continue;
         };
+        // Every error_map class word is a StatusClass the engine can act on; any other word is
+        // refused here, naming the valid set (the refusal validate carried before KA-F34).
+        for (code, class) in provider.error_map() {
+            if busbar_contract::upstream::StatusClass::parse(class).is_none() {
+                let valid = busbar_contract::upstream::StatusClass::ALL
+                    .iter()
+                    .map(|c| c.token())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                errors.push(
+                    coded::config_provider_invalid(format!(
+                        "provider '{name}' error_map code '{code}': invalid StatusClass \
+                         '{class}', must be one of: {valid}"
+                    ))
+                    .into(),
+                );
+            }
+        }
         // An absent protocol is refused by the catalog as a missing core field.
         if provider.dialect().is_empty() {
             continue;
@@ -2380,6 +2409,26 @@ pub fn resolve_with_provider_planes(
         })
     } else {
         Err(errors)
+    }
+}
+
+/// The linked crypto backend judges its own root section, or its absence, wherever a configuration
+/// is resolved: boot (before any listener binds), `--validate` and every reload candidate. Core
+/// never reads the block; the backend's refusal (a `SelfTest` code verbatim) joins `errors` under
+/// the section's name, so that boot, validation or reload fails. A backend that owns no section is
+/// handed `None`.
+fn accept_backend_section(block: Option<&busbar_contract::yaml::Value>, errors: &mut Vec<String>) {
+    let section =
+        busbar_contract::crypto::CONFIG_SECTION.unwrap_or(busbar_contract::crypto::BACKEND);
+    let text = match block.map(serde_json::to_string).transpose() {
+        Ok(text) => text,
+        Err(error) => {
+            errors.push(coded::config_section_invalid(format!("{section}: {error}")).into());
+            return;
+        }
+    };
+    if let Err(refused) = busbar_contract::crypto::accept_section(text.as_deref()) {
+        errors.push(coded::config_section_invalid(format!("{section}: {refused}")).into());
     }
 }
 

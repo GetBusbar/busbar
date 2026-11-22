@@ -589,32 +589,6 @@ async fn in_own_process(name: &str) -> bool {
     false
 }
 
-/// Stage the separately built image `variable` names (`scripts/test-libs.sh`) under `directory` as
-/// a fixture-signed `kind` archive, as an operator drops it in; its stamp names the module. Unset
-/// is a failure naming the variable, never a skip.
-fn stage_dropped_in(directory: &std::path::Path, kind: &str, variable: &str) -> String {
-    let path = std::path::PathBuf::from(std::env::var_os(variable).unwrap_or_else(|| {
-        panic!("{variable} is unset: it names the image under test (. scripts/test-libs.sh && test_libs); this test never skips")
-    }));
-    assert!(
-        path.is_absolute() && path.is_file(),
-        "{variable} must name an existing image file, got {}",
-        path.display()
-    );
-    let manifest = crate::root::test_plugins::native_manifest(
-        kind,
-        &path,
-        crate::root::test_plugins::FIXTURE_PUBLISHER,
-    );
-    let module = manifest.name.clone();
-    let bytes = std::fs::read(&path).expect("read the separately built image");
-    let archive =
-        crate::root::test_plugins::signed(&crate::root::test_plugins::key(0x5a), manifest, &bytes);
-    std::fs::write(directory.join(format!("{module}.tar.gz")), archive)
-        .expect("stage the signed archive");
-    module
-}
-
 /// OWED-095 P095-19 E:44 (cut-root/TESTS.tsv:127), SECURITY. The two dropped-in export images a
 /// 1.5.5 deployment's otlp and request-log-webhook sinks become declare, to the registry the
 /// configuration is validated against (the root's registry build over the operator's `plugins:`,
@@ -634,8 +608,16 @@ async fn the_export_sinks_declare_url_reference_capable_and_the_auth_header_valu
     }
     crate::dist_root_install::install();
     let directory = crate::root::test_plugins::scratch("export-sink-declarations");
-    let otlp = stage_dropped_in(&directory, "export", "BUSBAR_TEST_EXPORT_OTLP_CDYLIB");
-    let webhook = stage_dropped_in(&directory, "export", "BUSBAR_TEST_EXPORT_WEBHOOK_CDYLIB");
+    let otlp = crate::root::test_plugins::stage_dropped_in(
+        &directory,
+        "export",
+        "BUSBAR_TEST_EXPORT_OTLP_CDYLIB",
+    );
+    let webhook = crate::root::test_plugins::stage_dropped_in(
+        &directory,
+        "export",
+        "BUSBAR_TEST_EXPORT_WEBHOOK_CDYLIB",
+    );
     let plugins = crate::root::test_plugins::trusted_config(&directory);
     // The start stage describes the operator's images before any configuration is read
     // (`register_root` -> `boot::images::publish_start`; no instance opens): a native image's

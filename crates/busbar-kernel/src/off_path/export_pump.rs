@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Off-path code of `crate::export_pump`: what a pump instance builds once, when its candidate is
+//! Off-path code of `crate::export::pump`: what a pump instance builds once, when its candidate is
 //! prepared (the door itself, the stream list its mask names, the routes its scopes mount), never
 //! per delivery.
 
@@ -15,7 +15,7 @@ use busbar_plugin_abi::host_side::caller::InstanceLimits;
 use busbar_plugin_abi::kinds::export::export as x;
 use busbar_ports::export::{ExportPort, ScopeInfo};
 
-use crate::export_pump::{DestAppend, DoorParts, PortDoor, DEFAULT_DELIVER_TIMEOUT};
+use crate::export::pump::{DestAppend, DoorParts, PortDoor, DEFAULT_DELIVER_TIMEOUT};
 
 /// The streams of a D_STREAMS mask, ascending (`ExportStream::ALL` order).
 #[must_use]
@@ -47,7 +47,7 @@ pub(crate) fn public_routes(scopes: &[ScopeInfo]) -> Vec<String> {
 
 /// A pump instance's construction, off the request path: [`PortDoor::prepare`] once per candidate,
 /// when root's boot walk opens its export instance (`min3_boot`), and [`PortDoor::open`] the same
-/// then its start. The per-delivery path stays in `crate::export_pump`.
+/// then its start. The per-delivery path stays in `crate::export::pump`.
 impl PortDoor {
     /// Starts the instance's pump over `port`. `label` is the operator's instance name; `limits` its
     /// `limits` (only `timeout_ms` is read here: the per-delivery deadline, 0 = [`DEFAULT_DELIVER_TIMEOUT`]);
