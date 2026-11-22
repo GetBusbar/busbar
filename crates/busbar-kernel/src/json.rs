@@ -45,16 +45,6 @@ fn refused(message: &str) -> sonic_rs::Error {
 }
 
 #[inline]
-pub fn to_vec<T: serde::Serialize>(value: &T) -> Result<Vec<u8>, sonic_rs::Error> {
-    sonic_rs::to_vec(value)
-}
-
-#[inline]
-pub fn to_string<T: serde::Serialize>(value: &T) -> Result<String, sonic_rs::Error> {
-    sonic_rs::to_string(value)
-}
-
-#[inline]
 pub fn parse_err_log(bytes_len: usize) -> String {
     crate::cold::host::json_parse_err_log(bytes_len)
 }
