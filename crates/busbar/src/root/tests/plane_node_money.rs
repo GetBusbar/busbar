@@ -98,7 +98,6 @@ fn concurrent_unit_ends_land_their_money_while_the_book_is_held() {
                         lane: "m".into(),
                         classes: Arc::from(vec!["input".to_string()]),
                         arrived: EPOCH,
-                        mode: busbar_kernel::config::groups::ExhaustionMode::FinishUnit,
                         fee: FeeRefund::CallerStatus,
                         charge: Default::default(),
                     },

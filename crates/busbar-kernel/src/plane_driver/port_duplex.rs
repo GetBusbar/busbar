@@ -140,6 +140,9 @@ struct CallerEnd {
     /// The session reached its limit: the plane session is told the caller is gone, and nothing more is
     /// written for it.
     limited: bool,
+    /// The session cut at its limit is writing its plane's last messages (D_ENDING, `P_ENDING`
+    /// END_DEADLINE): the caller's side takes them until it is cut again.
+    last_words: bool,
     /// Why the session ends, when the end is not the plane's own orderly one.
     cause: Option<Ending>,
 }
@@ -182,23 +185,36 @@ impl ClientMessages {
         &self.limit
     }
 
-    /// Whether the session's limit has passed (while this side holds it).
+    /// Whether the session's limit has passed (while this side holds it), and its plane's last messages
+    /// are not being written ([`Self::last_words`]).
     #[must_use]
     pub fn past_limit(&self) -> bool {
-        self.limit
-            .at()
-            .is_some_and(|until| tokio::time::Instant::now() >= until)
+        let writing_last = self.end().last_words;
+        !writing_last
+            && self
+                .limit
+                .at()
+                .is_some_and(|until| tokio::time::Instant::now() >= until)
     }
 
-    /// Whether the session was cut at its limit.
+    /// Whether the session was cut at its limit (and is not writing its plane's last messages).
     #[must_use]
     pub fn limited(&self) -> bool {
-        self.end().limited
+        let end = self.end();
+        end.limited && !end.last_words
     }
 
     /// The session is cut at its limit: the caller is gone from here on.
     pub fn cut(&self) {
-        self.end().limited = true;
+        let mut end = self.end();
+        end.limited = true;
+        end.last_words = false;
+    }
+
+    /// The session cut at its limit writes its plane's last messages (the answer to `P_ENDING`,
+    /// END_DEADLINE): the caller's side takes them until [`Self::cut`] ends it again.
+    fn last_words(&self) {
+        self.end().last_words = true;
     }
 
     /// Why the session ends, when the end is not the plane's own orderly one.
@@ -509,6 +525,28 @@ async fn budget_end<K: Calls + ?Sized, R: UpChunks>(
     super::port_session::within_budget(effects)
 }
 
+/// A message session cut at its limit ends here: its plane (D_ENDING) is told why (`P_ENDING`,
+/// END_DEADLINE) and its last messages are written to the caller; then the cut stands and the caller is
+/// gone, as at any limit.
+///
+/// # Errors
+/// The plane's last answer broke the relay's rules.
+async fn deadline_end<K: Calls + ?Sized, R: UpChunks>(
+    task: &mut Task<'_, K>,
+    relay: &mut Relay<'_, R>,
+    effects: &dyn Effects,
+) -> Result<(), SessionError> {
+    let client = relay.client;
+    client.last_words();
+    let applied = match task.ending(busbar_plugin_abi::plane::END_DEADLINE, effects) {
+        Some(last) => relay.apply(task, last).await,
+        None => Ok(()),
+    };
+    client.cut();
+    relay.gone = true;
+    applied
+}
+
 /// Relays one committed upgrade session to its end (see the module docs). `asked` is what the answers up to
 /// and including the commit asked of the message exchange; their client items (the 101 among them) were
 /// already handed out by the caller. `queued` are the messages the `upstream` answer wrote for the far end
@@ -573,6 +611,13 @@ pub(super) async fn relay<K: Calls + ?Sized, R: UpChunks>(
                 }
                 Event::Client(ClientEvent::Gone) => {
                     relay.client_open = false;
+                    if client.limited() && task.told_why_it_ends() {
+                        // The engine cut the caller at the session's limit (a finishing session is still
+                        // bounded by it): a D_ENDING plane is told why and its last messages are written
+                        // before the cut stands. Nothing else is called on the session but its end.
+                        deadline_end(task, &mut relay, effects).await?;
+                        continue;
+                    }
                     relay.gone = true;
                     task.piece(FROM_CORE, 0, P_CLIENT_GONE, &[], effects)?
                 }
