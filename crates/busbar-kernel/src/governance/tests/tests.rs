@@ -1736,6 +1736,7 @@ async fn test_budget_sweep_is_window_agnostic_across_cotenants() {
         fee_sequence: 0,
         fee_captured: 0,
         fee_obligations: 0,
+        fee_deferred: Default::default(),
     };
 
     {
@@ -1814,6 +1815,7 @@ async fn test_budget_sweep_staleness_boundary_is_exact() {
         fee_sequence: 0,
         fee_captured: 0,
         fee_obligations: 0,
+        fee_deferred: Default::default(),
     };
 
     {
@@ -3392,6 +3394,7 @@ async fn test_budget_sweep_evicts_idle_attribution_cells_but_never_group_caps() 
         fee_sequence: 0,
         fee_captured: 0,
         fee_obligations: 0,
+        fee_deferred: Default::default(),
     };
 
     {
@@ -4556,6 +4559,7 @@ async fn test_budget_sweep_only_exempts_group_cells_that_still_enforce_a_cap() {
         fee_sequence: 0,
         fee_captured: 0,
         fee_obligations: 0,
+        fee_deferred: Default::default(),
     };
     {
         let mut map = gov.budget.write("survivor3");
@@ -4624,6 +4628,7 @@ async fn test_reclaim_group_cells_drops_every_window_and_scope_of_that_group() {
         fee_sequence: 0,
         fee_captured: 0,
         fee_obligations: 0,
+        fee_deferred: Default::default(),
     };
 
     for id in [
@@ -4782,6 +4787,7 @@ async fn test_sweep_exemption_survives_a_group_name_containing_the_id_delimiters
         fee_sequence: 0,
         fee_captured: 0,
         fee_obligations: 0,
+        fee_deferred: Default::default(),
     };
     {
         let mut map = gov.budget.write("survivor-delim");
@@ -4836,6 +4842,7 @@ async fn test_reclaim_group_cells_never_takes_a_longer_name_that_shares_the_at_p
         fee_sequence: 0,
         fee_captured: 0,
         fee_obligations: 0,
+        fee_deferred: Default::default(),
     };
     for (id, owner) in [
         ("group:user:alice@total", "user:alice"),
