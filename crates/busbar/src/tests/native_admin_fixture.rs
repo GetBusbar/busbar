@@ -124,7 +124,7 @@ impl AdminServing {
         self
     }
 
-    /// Bind no money book at preparation: the test binds the rate-card history (`ROOT_CARD`)
+    /// Bind no money book at preparation: the test binds the rate-card history (`ROOT_RATE_CARD`)
     /// itself, and [`Prepared::serve`] then binds the book over that kept history
     /// (`boot::book_over_kept_prices`) and confirms the limits.
     #[must_use]

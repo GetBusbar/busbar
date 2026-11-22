@@ -86,7 +86,7 @@ pub(crate) async fn adjust_request(
     scope: busbar_contract::authz::Scope,
     actor: &str,
     store: Option<&super::super::bound::ReplayStore>,
-    pool_known: &(dyn Fn(&str) -> bool + Sync),
+    member_group_known: &(dyn Fn(&str) -> bool + Sync),
     adjuster: &UsageAdjuster,
 ) -> Result<AdminAnswer, GovernanceError> {
     if scope != busbar_contract::authz::Scope::Full {
@@ -99,7 +99,7 @@ pub(crate) async fn adjust_request(
         .map(|(_, value)| value)
         .collect();
     let Some(action) = keys.first() else {
-        return adjust_effect(body, scope, pool_known, adjuster).await;
+        return adjust_effect(body, scope, member_group_known, adjuster).await;
     };
     let Ok(action) = std::str::from_utf8(action) else {
         return Err(GovernanceError::Validation);
@@ -129,7 +129,7 @@ pub(crate) async fn adjust_request(
     if let Some(receipt) = read(&store, &operation_id).await? {
         return replay(receipt);
     }
-    let mut correction = parse_correction(body, pool_known, true)?;
+    let mut correction = parse_correction(body, member_group_known, true)?;
     correction.action_id = Some(operation_id.clone());
     let doc: serde_json::Value =
         serde_json::from_slice(body).map_err(|_| GovernanceError::Validation)?;

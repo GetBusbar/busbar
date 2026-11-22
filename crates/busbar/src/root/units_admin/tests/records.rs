@@ -439,7 +439,7 @@ async fn records_survive_ring() {
 
 fn card(output: f64) -> busbar_kernel_ledger::cost::RateCard {
     use busbar_kernel_ledger::cost::representable_nano_rate;
-    crate::root::kernel::card_from_config(
+    crate::root::kernel::rate_card_from_config(
         [(
             "lane",
             busbar_contract::billing::RawTierRates {

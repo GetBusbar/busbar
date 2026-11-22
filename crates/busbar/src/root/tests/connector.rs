@@ -201,7 +201,7 @@ async fn metadata_stays_refused_across_reload() {
     .await
     .expect("the reload builds");
     limits.stage_boot();
-    crate::root::kernel::ROOT_CARD
+    crate::root::kernel::ROOT_RATE_CARD
         .keep_in_store(
             app.governance
                 .as_ref()
@@ -211,7 +211,7 @@ async fn metadata_stays_refused_across_reload() {
             122,
         )
         .expect("native rate history attaches");
-    crate::root::kernel::ROOT_CARD
+    crate::root::kernel::ROOT_RATE_CARD
         .boot_in_store(None)
         .await
         .expect("the actual configured Store boots its rate history");
@@ -271,7 +271,7 @@ async fn provider_configuration_never_grants_global_hostname_authority_across_re
     .await
     .expect("the reload builds");
     limits.stage_boot();
-    crate::root::kernel::ROOT_CARD
+    crate::root::kernel::ROOT_RATE_CARD
         .keep_in_store(
             app.governance
                 .as_ref()
@@ -281,7 +281,7 @@ async fn provider_configuration_never_grants_global_hostname_authority_across_re
             122,
         )
         .expect("native rate history attaches");
-    crate::root::kernel::ROOT_CARD
+    crate::root::kernel::ROOT_RATE_CARD
         .boot_in_store(None)
         .await
         .expect("the actual configured Store boots its rate history");

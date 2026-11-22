@@ -222,8 +222,8 @@ async fn one_recorded_usage_is_one_number_on_every_surface() {
         )]),
         ..Default::default()
     };
-    crate::root::kernel::ROOT_CARD
-        .card_store()
+    crate::root::kernel::ROOT_RATE_CARD
+        .rate_card_store()
         .expect("the actual Store-backed rate history is loaded")
         .amend(
             edit_ms,

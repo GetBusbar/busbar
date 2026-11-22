@@ -486,7 +486,7 @@ async fn the_boot_book_ships_its_records_to_the_configured_store() {
     use busbar_kernel_wal::RecordClass;
     let dir = BookDir::new("ships");
     let fixture = root::durability::tests::NativeFixture::new(7).await;
-    root::kernel::ROOT_CARD
+    root::kernel::ROOT_RATE_CARD
         .keep_in_store(fixture.core.clone(), 7)
         .expect("the price owner binds the journal's actual configured CoreStore");
     let token = root::kernel::new_kernel().durability_token();
@@ -525,7 +525,7 @@ async fn the_boot_book_ships_its_records_to_the_configured_store() {
 async fn no_configured_directory_still_opens_nothing_and_writes_nothing() {
     let unnamed = BookDir::new("unnamed");
     let fixture = root::durability::tests::NativeFixture::new(7).await;
-    root::kernel::ROOT_CARD
+    root::kernel::ROOT_RATE_CARD
         .keep_in_store(fixture.core.clone(), 7)
         .expect("the price owner binds the journal's actual configured CoreStore");
     let token = root::kernel::new_kernel().durability_token();
@@ -596,10 +596,10 @@ async fn the_boot_book_binds_the_store_keyset_and_refuses_a_mismatched_store_key
     let dir = BookDir::new("keyset");
     let core = crate::root::real_store::core().await;
     let identity = BootIdentity::new(core.clone()).unwrap();
-    root::kernel::ROOT_CARD
+    root::kernel::ROOT_RATE_CARD
         .keep_in_store(core.clone(), 7)
         .expect("native card owner");
-    root::kernel::ROOT_CARD.card_applied(&Default::default(), "keyset fixture");
+    root::kernel::ROOT_RATE_CARD.rate_card_applied(&Default::default(), "keyset fixture");
     let budget = BufferBudget {
         records: 65536,
         bytes: 64 * 1024 * 1024,

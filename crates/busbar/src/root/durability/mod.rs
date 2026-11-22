@@ -341,7 +341,7 @@ pub(crate) struct ClaimKey {
     pub bucket: String,
     /// The dimension's tag and its class name (empty but for a class dimension).
     pub dimension: (u64, String),
-    /// The scope's tag and its pool name (empty but for a pool scope).
+    /// The scope's tag and its member group name (empty but for a member group scope).
     pub scope: (u64, String),
 }
 

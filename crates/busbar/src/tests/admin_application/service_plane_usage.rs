@@ -284,8 +284,8 @@ async fn read(
 ) -> UsageRead {
     // A booted deployment ([`app`]) already keeps its rate-card history in the Store; an unbooked
     // one ([`app_unbooked`]) has the Store bound for it here, with nothing booted into it.
-    if !crate::root::kernel::ROOT_CARD.keeps_store() {
-        crate::root::kernel::ROOT_CARD
+    if !crate::root::kernel::ROOT_RATE_CARD.keeps_store() {
+        crate::root::kernel::ROOT_RATE_CARD
             .keep_in_store(prepared.core(), busbar_kernel::door::op_id().counter())
             .expect("the actual Store binds the rate-card history");
     }
@@ -385,7 +385,7 @@ async fn with_no_history_source_the_read_is_the_previous_release_to_the_byte() {
     )]);
     let (app, prepared) =
         app_unbooked(CostModel::resolve_parts(Some(&rates), 3, &BTreeMap::new())).await;
-    assert!(crate::root::kernel::ROOT_CARD.history().is_none());
+    assert!(crate::root::kernel::ROOT_RATE_CARD.history().is_none());
     let gov = app.governance.as_ref().unwrap();
     let now = busbar_kernel::store::now();
     let usage = busbar_contract::billing::TokenUsage {
@@ -424,13 +424,13 @@ async fn an_old_served_entry_prices_both_the_row_and_its_itemized_classes() {
     let old_cost = carded_cost(OLD_CALL_MICROS, OLD_REQUEST_MINOR, 0);
     let new_cost = carded_cost(NEW_CALL_MICROS, NEW_REQUEST_MINOR, 0);
     let (app, prepared) = app_unbooked(new_cost).await;
-    assert!(crate::root::kernel::ROOT_CARD.history().is_none());
-    crate::root::kernel::ROOT_CARD.apply(app.cost.card().clone(), 0);
-    crate::root::kernel::ROOT_CARD.apply(old_cost.card().clone(), old_era);
-    let history = crate::root::kernel::ROOT_CARD.history().unwrap();
+    assert!(crate::root::kernel::ROOT_RATE_CARD.history().is_none());
+    crate::root::kernel::ROOT_RATE_CARD.apply(app.cost.card().clone(), 0);
+    crate::root::kernel::ROOT_RATE_CARD.apply(old_cost.card().clone(), old_era);
+    let history = crate::root::kernel::ROOT_RATE_CARD.history().unwrap();
     let old_seq = history.head_key().expect("the appended entry has a key");
     let old_version = history.entries()[1].id().metering_version();
-    crate::root::kernel::ROOT_CARD.apply(app.cost.card().clone(), activated);
+    crate::root::kernel::ROOT_RATE_CARD.apply(app.cost.card().clone(), activated);
     app.governance
         .as_ref()
         .unwrap()

@@ -356,7 +356,7 @@ pub(super) async fn recover(
         },
         correlation_label: None,
         // A recovered unit ran in a predecessor process: its nonce is not this one's, so none is
-        // sealed (no unit id), and its pool was not checkpointed.
+        // sealed (no unit id), and its member group was not checkpointed.
         unit: busbar_kernel_audit::UnitFacts {
             billing,
             boot_nonce,

@@ -94,7 +94,7 @@ async fn each_app_generation_constructs_its_own_credential_read() {
         .await
         .expect("the production root builds the credential generation");
         limits.stage_boot();
-        let _ = crate::root::kernel::ROOT_CARD.keep_in_store(
+        let _ = crate::root::kernel::ROOT_RATE_CARD.keep_in_store(
             app.governance
                 .as_ref()
                 .expect("the actual deployment configured governance")
@@ -102,7 +102,7 @@ async fn each_app_generation_constructs_its_own_credential_read() {
                 .expect("the actual configured Store exposes its rate-history slots"),
             123,
         );
-        crate::root::kernel::ROOT_CARD
+        crate::root::kernel::ROOT_RATE_CARD
             .boot_in_store(None)
             .await
             .expect("the actual configured Store boots its rate history");
@@ -156,7 +156,7 @@ async fn each_app_generation_constructs_its_own_credential_read() {
             .await
             .expect("the production root builds the credential generation");
             limits.stage_boot();
-            let _ = crate::root::kernel::ROOT_CARD.keep_in_store(
+            let _ = crate::root::kernel::ROOT_RATE_CARD.keep_in_store(
                 app.governance
                     .as_ref()
                     .expect("the actual deployment configured governance")
@@ -164,7 +164,7 @@ async fn each_app_generation_constructs_its_own_credential_read() {
                     .expect("the actual configured Store exposes its rate-history slots"),
                 123,
             );
-            crate::root::kernel::ROOT_CARD
+            crate::root::kernel::ROOT_RATE_CARD
                 .boot_in_store(None)
                 .await
                 .expect("the actual configured Store boots its rate history");
@@ -270,7 +270,7 @@ async fn absent_custody_stays_refused_and_complete_custody_retains_no_app_owner(
         .await
         .expect("the production root builds the credential generation");
         limits.stage_boot();
-        let _ = crate::root::kernel::ROOT_CARD.keep_in_store(
+        let _ = crate::root::kernel::ROOT_RATE_CARD.keep_in_store(
             app.governance
                 .as_ref()
                 .expect("the actual deployment configured governance")
@@ -278,7 +278,7 @@ async fn absent_custody_stays_refused_and_complete_custody_retains_no_app_owner(
                 .expect("the actual configured Store exposes its rate-history slots"),
             123,
         );
-        crate::root::kernel::ROOT_CARD
+        crate::root::kernel::ROOT_RATE_CARD
             .boot_in_store(None)
             .await
             .expect("the actual configured Store boots its rate history");

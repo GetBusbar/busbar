@@ -125,10 +125,10 @@ async fn mint_failure_after_the_provision_commit_still_records_the_committed_gro
     .expect("the actual product builds the provision deployment");
 
     limits.stage_boot();
-    crate::root::kernel::ROOT_CARD
+    crate::root::kernel::ROOT_RATE_CARD
         .keep_in_store(core, 101)
         .expect("native rate history binding");
-    crate::root::kernel::ROOT_CARD
+    crate::root::kernel::ROOT_RATE_CARD
         .boot_in_store(None)
         .await
         .expect("the actual rate-card Store boots before activation");

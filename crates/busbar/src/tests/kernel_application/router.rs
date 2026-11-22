@@ -56,8 +56,8 @@ async fn a_door_route_installed_at_construction_is_answered_ahead_of_the_fallbac
     .await
     .expect("the actual product builds the door deployment");
     limits.stage_boot();
-    if !crate::root::kernel::ROOT_CARD.keeps_store() {
-        crate::root::kernel::ROOT_CARD
+    if !crate::root::kernel::ROOT_RATE_CARD.keeps_store() {
+        crate::root::kernel::ROOT_RATE_CARD
             .keep_in_store(
                 app.governance
                     .as_ref()
@@ -68,7 +68,7 @@ async fn a_door_route_installed_at_construction_is_answered_ahead_of_the_fallbac
             )
             .expect("the native rate-card Store binds");
     };
-    crate::root::kernel::ROOT_CARD
+    crate::root::kernel::ROOT_RATE_CARD
         .boot_in_store(None)
         .await
         .expect("the configured product Store boots its rate-card history");

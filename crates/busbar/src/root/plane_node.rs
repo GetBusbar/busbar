@@ -132,7 +132,7 @@ pub(crate) struct Node {
     pub(in crate::root) clock: Arc<dyn busbar_kernel::Clock>,
 
     /// Where a native unit pins the rate-card history it is admitted under: the process's one
-    /// history (`ROOT_CARD`), read once at the unit's open. Its record's card entry and policy
+    /// history (`ROOT_RATE_CARD`), read once at the unit's open. Its record's card entry and policy
     /// generation are the ones in force at its arrival on that snapshot.
     cards: CardSource,
 
@@ -193,7 +193,7 @@ impl Node {
             mono: AtomicU64::new(0),
             native_money: Mutex::new(Vec::new()),
             clock: Arc::new(busbar_kernel::WallClock),
-            cards: Arc::new(|| crate::root::kernel::ROOT_CARD.pin()),
+            cards: Arc::new(|| crate::root::kernel::ROOT_RATE_CARD.pin()),
         }
     }
 
@@ -490,7 +490,7 @@ impl Node {
         admission: &busbar_kernel::plane_driver::request_admission::AdmittedRequest,
     ) -> Result<AuditInputs, &'static str> {
         let registered = self.checked_arrived()?;
-        let card = crate::root::kernel::ROOT_CARD.pin();
+        let card = crate::root::kernel::ROOT_RATE_CARD.pin();
         Ok(AuditInputs {
             subject: Subject::PrincipalId(Text::from(Arc::<str>::from(
                 admission.key().id.as_str(),
@@ -1747,13 +1747,13 @@ pub(crate) fn node() -> Arc<Node> {
 
 #[cfg(any(test, distribution_root))]
 pub(crate) fn bind_book(book: Arc<Mutex<crate::root::durability::Durability>>) {
-    bind_node_book(&NODE, &crate::root::kernel::ROOT_CARD, book);
+    bind_node_book(&NODE, &crate::root::kernel::ROOT_RATE_CARD, book);
 }
 
 #[cfg(any(test, distribution_root))]
 pub(crate) const ROOT_UNIT: crate::root::linked::RootUnit = crate::root::linked::RootUnit {
     seal: None,
-    on_config: Some(|_| crate::root::kernel::install_card_repricer()),
+    on_config: Some(|_| crate::root::kernel::install_rate_card_repricer()),
     #[cfg(test)]
     opens_book: true,
     on_book: Some(|ctx| bind_book(Arc::clone(&ctx.book.durability))),

@@ -23,10 +23,10 @@ fn card(input: f64, fee: i64) -> CardFields {
 
 #[test]
 fn the_journals_cards_migrate_under_time_keys_and_collapse_duplicates() {
-    use crate::root::kernel::{card_from_raw, PriceTableApplied, PriceTableForm};
+    use crate::root::kernel::{rate_card_from_raw, PriceTableApplied, PriceTableForm};
     let applied = |card: &CardFields, from: u64, at: u64| {
         let rates = card.rates();
-        let built = card_from_raw(&rates.raw());
+        let built = rate_card_from_raw(&rates.raw());
         PriceTableApplied {
             effective_from: from,
             appended_at: at,
@@ -101,12 +101,12 @@ fn the_journals_cards_migrate_under_time_keys_and_collapse_duplicates() {
 fn the_migration_prices_every_instant_as_devs_rebuild_did_with_a_refused_correction() {
     for keyed in [false, true] {
         use crate::root::kernel::{
-            card_from_raw, CorrectionBase, PriceTableApplied, PriceTableForm, RootHistory,
+            rate_card_from_raw, CorrectionBase, PriceTableApplied, PriceTableForm, RootHistory,
         };
         use crate::root::units_admin::{amendment_body, AmendmentRecord};
         let applied = |card: &CardFields, from: u64, at: u64| {
             let rates = card.rates();
-            let built = card_from_raw(&rates.raw());
+            let built = rate_card_from_raw(&rates.raw());
             PriceTableApplied {
                 effective_from: from,
                 appended_at: at,
@@ -139,12 +139,12 @@ fn the_migration_prices_every_instant_as_devs_rebuild_did_with_a_refused_correct
             sealed_over: Some(if keyed {
                 CorrectionBase::Key {
                     key: EntryKey::new(5_000, [0; 8], 1),
-                    card_digest: digest,
+                    rate_card_digest: digest,
                 }
             } else {
                 CorrectionBase::LegacyOrdinal {
                     seq: busbar_kernel_ledger::cost::HistorySeq(seq),
-                    card_digest: digest,
+                    rate_card_digest: digest,
                 }
             }),
             sealed_fee: 3,
@@ -208,7 +208,7 @@ fn the_migration_prices_every_instant_as_devs_rebuild_did_with_a_refused_correct
 }
 
 fn same_timestamp_chain(sequences: &[u64]) -> Chain {
-    use crate::root::kernel::{card_from_raw, PriceTableApplied, PriceTableForm};
+    use crate::root::kernel::{rate_card_from_raw, PriceTableApplied, PriceTableForm};
     let records = sequences
         .iter()
         .enumerate()
@@ -219,7 +219,7 @@ fn same_timestamp_chain(sequences: &[u64]) -> Chain {
                 effective_from: u64::try_from(index).unwrap() * 100,
                 appended_at: 1_000,
                 policy_epoch: 0,
-                form: PriceTableForm::of(&rates.raw(), &card_from_raw(&rates.raw())),
+                form: PriceTableForm::of(&rates.raw(), &rate_card_from_raw(&rates.raw())),
             };
             busbar_kernel_wal::JournalRecord {
                 class: busbar_kernel_wal::RecordClass::Policy,

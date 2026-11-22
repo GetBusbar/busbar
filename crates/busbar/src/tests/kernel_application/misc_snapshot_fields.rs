@@ -53,10 +53,10 @@ async fn the_actual_builder_wires_the_snapshot_ownership_fields() {
         crate::root::real_store::build_app_reading(config, plugin_config, (None, None), &rules)
             .await
             .expect("the actual product builds the host deployment");
-    if !crate::root::kernel::ROOT_CARD.keeps_store() {
+    if !crate::root::kernel::ROOT_RATE_CARD.keeps_store() {
         limits.stage_boot();
-        if !crate::root::kernel::ROOT_CARD.keeps_store() {
-            crate::root::kernel::ROOT_CARD
+        if !crate::root::kernel::ROOT_RATE_CARD.keeps_store() {
+            crate::root::kernel::ROOT_RATE_CARD
                 .keep_in_store(
                     app.governance
                         .as_ref()
@@ -67,7 +67,7 @@ async fn the_actual_builder_wires_the_snapshot_ownership_fields() {
                 )
                 .expect("the native rate-card Store binds");
         };
-        crate::root::kernel::ROOT_CARD
+        crate::root::kernel::ROOT_RATE_CARD
             .boot_in_store(None)
             .await
             .expect("the configured Store boots its initial rate history");

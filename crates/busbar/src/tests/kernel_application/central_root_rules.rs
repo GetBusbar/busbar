@@ -192,8 +192,8 @@ async fn a_completed_candidate_refusal_is_returned_before_a_reload_can_replace_t
     .await
     .expect("the original generation builds");
     limits.stage_boot();
-    if !crate::root::kernel::ROOT_CARD.keeps_store() {
-        crate::root::kernel::ROOT_CARD
+    if !crate::root::kernel::ROOT_RATE_CARD.keeps_store() {
+        crate::root::kernel::ROOT_RATE_CARD
             .keep_in_store(
                 prior
                     .governance
@@ -205,7 +205,7 @@ async fn a_completed_candidate_refusal_is_returned_before_a_reload_can_replace_t
             )
             .expect("the native rate-card Store binds");
     };
-    crate::root::kernel::ROOT_CARD
+    crate::root::kernel::ROOT_RATE_CARD
         .boot_in_store(None)
         .await
         .expect("the configured product Store boots its rate-card history");
@@ -318,8 +318,8 @@ async fn a_kept_build_raises_its_destinations_to_the_rules_it_was_judged_by() {
     .await
     .expect("the configuration builds");
     limits.stage_boot();
-    if !crate::root::kernel::ROOT_CARD.keeps_store() {
-        crate::root::kernel::ROOT_CARD
+    if !crate::root::kernel::ROOT_RATE_CARD.keeps_store() {
+        crate::root::kernel::ROOT_RATE_CARD
             .keep_in_store(
                 app.governance
                     .as_ref()
@@ -330,7 +330,7 @@ async fn a_kept_build_raises_its_destinations_to_the_rules_it_was_judged_by() {
             )
             .expect("the native rate-card Store binds");
     };
-    crate::root::kernel::ROOT_CARD
+    crate::root::kernel::ROOT_RATE_CARD
         .boot_in_store(None)
         .await
         .expect("the configured product Store boots its rate-card history");

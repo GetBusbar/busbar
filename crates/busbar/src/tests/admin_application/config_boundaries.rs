@@ -56,10 +56,10 @@ async fn hook_register_and_replace_refuse_oversized_timeouts_without_swapping() 
         .expect("actual governance")
         .core_store_handle()
         .expect("actual boot Store calls");
-    crate::root::kernel::ROOT_CARD
+    crate::root::kernel::ROOT_RATE_CARD
         .keep_in_store(boot_calls, 101)
         .expect("actual rate history binds once");
-    crate::root::kernel::ROOT_CARD
+    crate::root::kernel::ROOT_RATE_CARD
         .boot_in_store(None)
         .await
         .expect("the actual rate history boots before rates are committed");
@@ -160,10 +160,10 @@ async fn reload_refuses_env_policy_injection_without_publishing() {
         .expect("actual governance")
         .core_store_handle()
         .expect("actual boot Store calls");
-    crate::root::kernel::ROOT_CARD
+    crate::root::kernel::ROOT_RATE_CARD
         .keep_in_store(boot_calls, 101)
         .expect("actual rate history binds once");
-    crate::root::kernel::ROOT_CARD
+    crate::root::kernel::ROOT_RATE_CARD
         .boot_in_store(None)
         .await
         .expect("the actual rate history boots before rates are committed");

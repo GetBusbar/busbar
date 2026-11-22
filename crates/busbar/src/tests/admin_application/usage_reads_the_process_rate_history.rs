@@ -175,7 +175,7 @@ async fn the_usage_read_prices_through_the_kernels_rate_dater() {
     isolated!(CHILD, WITNESS, witness = "usage");
     crate::dist_root_install::install();
     assert!(
-        crate::root::kernel::ROOT_CARD.history().is_none(),
+        crate::root::kernel::ROOT_RATE_CARD.history().is_none(),
         "the isolated product process starts without a dated card"
     );
 
@@ -222,7 +222,7 @@ async fn the_usage_read_prices_through_the_kernels_rate_dater() {
     )
     .await;
     let served = prepared.serve(app).await;
-    let dated_key = crate::root::kernel::ROOT_CARD
+    let dated_key = crate::root::kernel::ROOT_RATE_CARD
         .history()
         .expect("the actual Store-backed dated history is loaded")
         .head_key()
@@ -239,7 +239,7 @@ async fn the_usage_read_prices_through_the_kernels_rate_dater() {
         )
         .await;
     assert_ne!(
-        crate::root::kernel::ROOT_CARD.history().unwrap().head_key(),
+        crate::root::kernel::ROOT_RATE_CARD.history().unwrap().head_key(),
         Some(dated_key),
         "the current rate has its own entry; the old bucket must still price through the earlier card"
     );

@@ -91,8 +91,8 @@ async fn a_view_that_will_not_serialize_is_not_answered_as_applied() {
     .await
     .expect("the actual product builds the swap deployment");
     limits.stage_boot();
-    if !crate::root::kernel::ROOT_CARD.keeps_store() {
-        crate::root::kernel::ROOT_CARD
+    if !crate::root::kernel::ROOT_RATE_CARD.keeps_store() {
+        crate::root::kernel::ROOT_RATE_CARD
             .keep_in_store(
                 app.governance
                     .as_ref()
@@ -103,7 +103,7 @@ async fn a_view_that_will_not_serialize_is_not_answered_as_applied() {
             )
             .expect("the native rate-card Store binds");
     };
-    crate::root::kernel::ROOT_CARD
+    crate::root::kernel::ROOT_RATE_CARD
         .boot_in_store(None)
         .await
         .expect("the configured Store boots its rate-card history");

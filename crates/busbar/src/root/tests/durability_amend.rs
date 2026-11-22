@@ -137,10 +137,10 @@ async fn application(core: Arc<CoreStore>) -> Arc<busbar_kernel::state::App> {
     .await
     .expect("the product builds the amendment deployment over its actual store");
     limits.stage_boot();
-    crate::root::kernel::ROOT_CARD
+    crate::root::kernel::ROOT_RATE_CARD
         .keep_in_store(core, STORE_NODE)
         .expect("native price authority");
-    crate::root::kernel::ROOT_CARD
+    crate::root::kernel::ROOT_RATE_CARD
         .boot_in_store(None)
         .await
         .expect("the amendment Store boots its rate-card history");

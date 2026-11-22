@@ -13,7 +13,7 @@ async fn the_actual_rate_holder_preserves_every_tier_unit_fee_and_present_empty_
         "the actual root installs its real rate holder"
     );
     assert!(
-        crate::root::kernel::ROOT_CARD.history().is_none(),
+        crate::root::kernel::ROOT_RATE_CARD.history().is_none(),
         "the isolated actual holder starts without a card"
     );
     let fast = RawTierRates {
@@ -39,21 +39,24 @@ async fn the_actual_rate_holder_preserves_every_tier_unit_fee_and_present_empty_
     };
     rates_applied(&raw);
     assert!(
-        crate::root::kernel::ROOT_CARD.history().is_none(),
+        crate::root::kernel::ROOT_RATE_CARD.history().is_none(),
         "a raw notification cannot publish unconfirmed prices"
     );
-    let fields =
-        crate::root::kernel::PriceTableForm::of(&raw, &crate::root::kernel::card_from_raw(&raw))
-            .to_fields();
-    crate::root::kernel::ROOT_CARD.card_applied(&fields, "actual rate-holder boot witness");
-    crate::root::kernel::ROOT_CARD
+    let fields = crate::root::kernel::PriceTableForm::of(
+        &raw,
+        &crate::root::kernel::rate_card_from_raw(&raw),
+    )
+    .to_fields();
+    crate::root::kernel::ROOT_RATE_CARD
+        .rate_card_applied(&fields, "actual rate-holder boot witness");
+    crate::root::kernel::ROOT_RATE_CARD
         .keep_in_store(crate::root::real_store::core().await, 7)
         .expect("the actual native Store binds the rate holder");
-    crate::root::kernel::ROOT_CARD
+    crate::root::kernel::ROOT_RATE_CARD
         .boot_bound_store()
         .await
         .expect("native boot confirms the first card activation");
-    let history = crate::root::kernel::ROOT_CARD
+    let history = crate::root::kernel::ROOT_RATE_CARD
         .history()
         .expect("the actual apply publishes its card");
     assert_eq!(
@@ -109,9 +112,11 @@ async fn the_actual_rate_holder_preserves_every_tier_unit_fee_and_present_empty_
         present: true,
         plane_fees: &Default::default(),
     };
-    let fields =
-        crate::root::kernel::PriceTableForm::of(&raw, &crate::root::kernel::card_from_raw(&raw))
-            .to_fields();
+    let fields = crate::root::kernel::PriceTableForm::of(
+        &raw,
+        &crate::root::kernel::rate_card_from_raw(&raw),
+    )
+    .to_fields();
     busbar_kernel::rate_apply::prepare_with_origin(
         &fields,
         &raw,
@@ -123,7 +128,7 @@ async fn the_actual_rate_holder_preserves_every_tier_unit_fee_and_present_empty_
     .await
     .expect("the native Store confirms activation")
     .commit();
-    let history = crate::root::kernel::ROOT_CARD
+    let history = crate::root::kernel::ROOT_RATE_CARD
         .history()
         .expect("the empty apply is carried");
     assert_eq!(history.len(), 2, "both actual applies are delivered once");
