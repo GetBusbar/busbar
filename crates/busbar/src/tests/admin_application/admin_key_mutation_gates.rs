@@ -5,15 +5,21 @@ use busbar_contract::json::JsonContainerTrait as _;
 use busbar_contract::json::{self, JsonValueTrait as _};
 use busbar_contract::persistence::*;
 use busbar_kernel::governance::NewKeySpec;
-use std::collections::HashSet;
 use std::sync::Arc;
 
-struct GatedKeyStore {
-    inner: Arc<dyn PersistenceBackend>,
+/// The rendezvous a [`GatedKeyStore`] holds the first key mutation after it is armed at: entered,
+/// parked until released, and its id reported once it landed.
+struct KeyGate {
+    armed: std::sync::atomic::AtomicBool,
     entered: tokio::sync::mpsc::Sender<()>,
     release: std::sync::Mutex<Option<std::sync::mpsc::Receiver<()>>>,
     landed: tokio::sync::mpsc::Sender<String>,
-    fired: std::sync::atomic::AtomicBool,
+}
+
+/// The served Store's backend with its first key mutation after arming parked at a [`KeyGate`].
+struct GatedKeyStore {
+    inner: Arc<dyn PersistenceBackend>,
+    gate: Arc<KeyGate>,
 }
 impl PersistenceBackend for GatedKeyStore {
     fn info(&self) -> BackendInfo {
@@ -35,7 +41,10 @@ impl PersistenceBackend for GatedKeyStore {
     ) -> Call<'_, Decision> {
         Box::pin(async move {
             let gated = key_mutation(&candidate)
-                && !self.fired.swap(true, std::sync::atomic::Ordering::SeqCst);
+                && self
+                    .gate
+                    .armed
+                    .swap(false, std::sync::atomic::Ordering::SeqCst);
             let id = candidate.candidate().mutations.iter().find_map(|mutation| {
                 let Mutation::Put { address, value } = mutation else {
                     return None;
@@ -47,8 +56,8 @@ impl PersistenceBackend for GatedKeyStore {
                 row["record"]["id"].as_str().map(str::to_string)
             });
             if gated {
-                let _ = self.entered.try_send(());
-                let receiver = self.release.lock().unwrap().take();
+                let _ = self.gate.entered.try_send(());
+                let receiver = self.gate.release.lock().unwrap().take();
                 if let Some(receiver) = receiver {
                     while matches!(
                         receiver.try_recv(),
@@ -61,7 +70,7 @@ impl PersistenceBackend for GatedKeyStore {
             let answer = self.inner.commit(candidate, key).await;
             if gated && matches!(answer, Ok(Decision::Applied(_))) {
                 if let Some(id) = id {
-                    let _ = self.landed.try_send(id);
+                    let _ = self.gate.landed.try_send(id);
                 }
             }
             answer
@@ -69,11 +78,18 @@ impl PersistenceBackend for GatedKeyStore {
     }
 }
 
-struct SlowNthPutKeyStore {
-    inner: Arc<dyn PersistenceBackend>,
+/// The key mutations a [`SlowNthPutKeyStore`] counts once armed, and the one it delays.
+struct SlowNthPut {
+    armed: std::sync::atomic::AtomicBool,
     delay: std::time::Duration,
     calls: std::sync::atomic::AtomicUsize,
     slow_on_call: usize,
+}
+
+/// The served Store's backend with the [`SlowNthPut`]'s nth key mutation after arming delayed.
+struct SlowNthPutKeyStore {
+    inner: Arc<dyn PersistenceBackend>,
+    slow: Arc<SlowNthPut>,
 }
 impl PersistenceBackend for SlowNthPutKeyStore {
     fn info(&self) -> BackendInfo {
@@ -94,10 +110,14 @@ impl PersistenceBackend for SlowNthPutKeyStore {
         key: busbar_contract::persistence::CommitKey,
     ) -> Call<'_, Decision> {
         Box::pin(async move {
-            if key_mutation(&candidate) {
-                let n = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                if n == self.slow_on_call {
-                    tokio::time::sleep(self.delay).await;
+            if key_mutation(&candidate) && self.slow.armed.load(std::sync::atomic::Ordering::SeqCst)
+            {
+                let n = self
+                    .slow
+                    .calls
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if n == self.slow.slow_on_call {
+                    tokio::time::sleep(self.slow.delay).await;
                 }
             }
             self.inner.commit(candidate, key).await
@@ -105,11 +125,17 @@ impl PersistenceBackend for SlowNthPutKeyStore {
     }
 }
 
-struct BarrierStore {
-    inner: Arc<dyn PersistenceBackend>,
+/// The rendezvous a [`BarrierStore`] parks the first key mutation after it is armed at.
+struct Barrier {
     armed: std::sync::atomic::AtomicBool,
     entered: std::sync::mpsc::SyncSender<()>,
     release: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+}
+
+/// The served Store's backend with its first key mutation after arming parked at a [`Barrier`].
+struct BarrierStore {
+    inner: Arc<dyn PersistenceBackend>,
+    barrier: Arc<Barrier>,
 }
 
 impl PersistenceBackend for BarrierStore {
@@ -132,11 +158,14 @@ impl PersistenceBackend for BarrierStore {
     ) -> Call<'_, Decision> {
         Box::pin(async move {
             if key_mutation(&candidate)
-                && self.armed.swap(false, std::sync::atomic::Ordering::SeqCst)
+                && self
+                    .barrier
+                    .armed
+                    .swap(false, std::sync::atomic::Ordering::SeqCst)
             {
-                let _ = self.entered.send(());
+                let _ = self.barrier.entered.send(());
                 loop {
-                    let result = self.release.lock().unwrap().try_recv();
+                    let result = self.barrier.release.lock().unwrap().try_recv();
                     match result {
                         Ok(()) => break,
                         Err(std::sync::mpsc::TryRecvError::Empty) => {
@@ -169,7 +198,8 @@ async fn an_idempotency_key_survives_a_client_disconnect_mid_mint() {
     let operator_token = directory.join("operator-token");
     std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the test signing input");
     std::fs::write(&operator_token, "admintok").expect("write the test operator input");
-    let operator = crate::root::test_plugins::bind_operator();
+    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
+    let operator = crate::distribution::rig::native_admin::bind_operator(&plugin_config);
     let mut document = json::json!({
         "providers": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
@@ -180,64 +210,28 @@ async fn an_idempotency_key_survives_a_client_disconnect_mid_mint() {
     document["identity-providers"][operator] = json::json!({
         "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) },
     });
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        &document,
-        &crate::root::boot::axis_test_grammar(),
-    )
-    .expect("the actual admin deployment parses");
-    let config = busbar_kernel::config::resolve(&deploy, &Default::default())
-        .expect("the actual admin deployment resolves");
-    let rules = Arc::new(crate::root::door_steps::Rules::default())
-        as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-    let crate::root::min3_boot::fixture::Fixture {
-        backend: anchor,
-        rules,
-        owners: _owners,
-    } = crate::root::min3_boot::fixture::open(&config, &plugin_config, rules.clone())
-        .await
-        .expect("the actual Store opens the configuration authority");
-    let inner = anchor.clone();
     let (entered_tx, mut entered_rx) = tokio::sync::mpsc::channel::<()>(1);
     let (landed_tx, mut landed_rx) = tokio::sync::mpsc::channel::<String>(1);
     let (release_tx, release_rx) = std::sync::mpsc::sync_channel::<()>(1);
-    let gated_store: Arc<dyn PersistenceBackend> = Arc::new(GatedKeyStore {
-        inner,
+    let gate = Arc::new(KeyGate {
+        armed: std::sync::atomic::AtomicBool::new(false),
         entered: entered_tx,
         release: std::sync::Mutex::new(Some(release_rx)),
         landed: landed_tx,
-        fired: std::sync::atomic::AtomicBool::new(false),
     });
-    let anchor = crate::root::real_store::core_over(gated_store.clone()).await;
-    let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(anchor.clone())
-        .expect("the actual Store supports conditional configuration records");
-    let (app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        Some(overlay),
-        HashSet::new(),
-        HashSet::new(),
-        (None, None),
-        None,
-        &rules,
-        Some(anchor),
-        true,
+    let decorating = Arc::clone(&gate);
+    let served = crate::distribution::rig::native_admin::serve(
+        crate::distribution::rig::native_admin::AdminServing::new(document, plugin_config)
+            .decorate_store(move |inner| {
+                Arc::new(GatedKeyStore {
+                    inner,
+                    gate: Arc::clone(&decorating),
+                })
+            }),
     )
-    .await
-    .expect("the real root composes the configured Store and admin application");
-    limits.stage_boot();
-    let _book = crate::root::boot::book(&app, &module)
-        .await
-        .expect("the actual Store binds rate-card history and usage recovery before activation");
-    limits.keep().await.expect("the actual limits commit");
-    if let Some(rotate) = rotate {
-        rotate.await;
-    }
-    let router =
-        busbar_kernel::build_router(crate::root::real_store::hydrated(Arc::new(app)).await);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let handle = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    .await;
+    let addr = served.addr;
+    gate.armed.store(true, std::sync::atomic::Ordering::SeqCst);
 
     let keys_url = format!("http://{addr}/api/v1/admin/keys");
     let post = |client: &reqwest::Client, url: &str| {
@@ -358,9 +352,7 @@ async fn an_idempotency_key_survives_a_client_disconnect_mid_mint() {
         "the one retained key must be the first committed key"
     );
 
-    handle.abort();
-    handle.abort();
-    let _ = handle.await;
+    served.stop().await;
     println!("{WITNESS}");
 }
 
@@ -381,7 +373,8 @@ async fn test_admin_v1_rotate_idempotency_in_flight_is_not_replayed_as_complete(
     let operator_token = directory.join("operator-token");
     std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the test signing input");
     std::fs::write(&operator_token, "admintok").expect("write the test operator input");
-    let operator = crate::root::test_plugins::bind_operator();
+    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
+    let operator = crate::distribution::rig::native_admin::bind_operator(&plugin_config);
     let mut document = json::json!({
         "providers": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
@@ -392,61 +385,25 @@ async fn test_admin_v1_rotate_idempotency_in_flight_is_not_replayed_as_complete(
     document["identity-providers"][operator] = json::json!({
         "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) },
     });
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        &document,
-        &crate::root::boot::axis_test_grammar(),
-    )
-    .expect("the actual admin deployment parses");
-    let config = busbar_kernel::config::resolve(&deploy, &Default::default())
-        .expect("the actual admin deployment resolves");
-    let rules = Arc::new(crate::root::door_steps::Rules::default())
-        as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-    let crate::root::min3_boot::fixture::Fixture {
-        backend: anchor,
-        rules,
-        owners: _owners,
-    } = crate::root::min3_boot::fixture::open(&config, &plugin_config, rules.clone())
-        .await
-        .expect("the actual Store opens the configuration authority");
-    let inner = anchor.clone();
-
-    let slow_store: Arc<dyn PersistenceBackend> = Arc::new(SlowNthPutKeyStore {
-        inner,
+    let slow = Arc::new(SlowNthPut {
+        armed: std::sync::atomic::AtomicBool::new(false),
         delay: std::time::Duration::from_millis(500),
         calls: std::sync::atomic::AtomicUsize::new(0),
         slow_on_call: 1,
     });
-    let anchor = crate::root::real_store::core_over(slow_store.clone()).await;
-    let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(anchor.clone())
-        .expect("the actual Store supports conditional configuration records");
-    let (app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        Some(overlay),
-        HashSet::new(),
-        HashSet::new(),
-        (None, None),
-        None,
-        &rules,
-        Some(anchor),
-        true,
+    let decorating = Arc::clone(&slow);
+    let served = crate::distribution::rig::native_admin::serve(
+        crate::distribution::rig::native_admin::AdminServing::new(document, plugin_config)
+            .decorate_store(move |inner| {
+                Arc::new(SlowNthPutKeyStore {
+                    inner,
+                    slow: Arc::clone(&decorating),
+                })
+            }),
     )
-    .await
-    .expect("the real root composes the configured Store and admin application");
-    limits.stage_boot();
-    let _book = crate::root::boot::book(&app, &module)
-        .await
-        .expect("the actual Store binds rate-card history and usage recovery before activation");
-    limits.keep().await.expect("the actual limits commit");
-    if let Some(rotate) = rotate {
-        rotate.await;
-    }
-    let router =
-        busbar_kernel::build_router(crate::root::real_store::hydrated(Arc::new(app)).await);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let handle = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    .await;
+    let addr = served.addr;
+    slow.armed.store(true, std::sync::atomic::Ordering::SeqCst);
     let client = reqwest::Client::new();
 
     let keys_url = format!("http://{addr}/api/v1/admin/keys");
@@ -502,9 +459,7 @@ async fn test_admin_v1_rotate_idempotency_in_flight_is_not_replayed_as_complete(
         "the reserving (first) rotation itself must still succeed"
     );
 
-    handle.abort();
-    handle.abort();
-    let _ = handle.await;
+    served.stop().await;
     println!("{WITNESS}");
 }
 
@@ -526,7 +481,8 @@ async fn test_patch_interleaved_with_delete_never_resurrects_key() {
     let operator_token = directory.join("operator-token");
     std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the test signing input");
     std::fs::write(&operator_token, "admintok").expect("write the test operator input");
-    let operator = crate::root::test_plugins::bind_operator();
+    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
+    let operator = crate::distribution::rig::native_admin::bind_operator(&plugin_config);
     let mut document = json::json!({
         "providers": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
@@ -537,57 +493,26 @@ async fn test_patch_interleaved_with_delete_never_resurrects_key() {
     document["identity-providers"][operator] = json::json!({
         "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) },
     });
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        &document,
-        &crate::root::boot::axis_test_grammar(),
-    )
-    .expect("the actual admin deployment parses");
-    let config = busbar_kernel::config::resolve(&deploy, &Default::default())
-        .expect("the actual admin deployment resolves");
-    let rules = Arc::new(crate::root::door_steps::Rules::default())
-        as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-    let crate::root::min3_boot::fixture::Fixture {
-        backend: anchor,
-        rules,
-        owners: _owners,
-    } = crate::root::min3_boot::fixture::open(&config, &plugin_config, rules.clone())
-        .await
-        .expect("the actual Store opens the configuration authority");
     let (entered_tx, entered_rx) = std::sync::mpsc::sync_channel::<()>(1);
     let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
-    let store = Arc::new(BarrierStore {
-        inner: anchor.clone(),
+    let barrier = Arc::new(Barrier {
         armed: std::sync::atomic::AtomicBool::new(false),
         entered: entered_tx,
         release: std::sync::Mutex::new(release_rx),
     });
-    let anchor = crate::root::real_store::core_over(store.clone()).await;
-    let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(anchor.clone())
-        .expect("the actual Store supports conditional configuration records");
-    let (app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        Some(overlay),
-        HashSet::new(),
-        HashSet::new(),
-        (None, None),
-        None,
-        &rules,
-        Some(anchor),
-        true,
+    let decorating = Arc::clone(&barrier);
+    let served = crate::distribution::rig::native_admin::serve(
+        crate::distribution::rig::native_admin::AdminServing::new(document, plugin_config)
+            .decorate_store(move |inner| {
+                Arc::new(BarrierStore {
+                    inner,
+                    barrier: Arc::clone(&decorating),
+                })
+            }),
     )
-    .await
-    .expect("the real root composes the configured Store and admin application");
-    limits.stage_boot();
-    let _book = crate::root::boot::book(&app, &module)
-        .await
-        .expect("the actual Store binds rate-card history and usage recovery before activation");
-    limits.keep().await.expect("the actual limits commit");
-    if let Some(rotate) = rotate {
-        rotate.await;
-    }
-    let gov = app
+    .await;
+    let gov = served
+        .current()
         .governance
         .as_ref()
         .expect("the actual root opened governance")
@@ -606,15 +531,13 @@ async fn test_patch_interleaved_with_delete_never_resurrects_key() {
         )
         .await
         .unwrap();
-    let router =
-        busbar_kernel::build_router(crate::root::real_store::hydrated(Arc::new(app)).await);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let handle = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let addr = served.addr;
 
     let key_url = format!("http://{addr}/api/v1/admin/keys/{}", key.id);
 
-    store.armed.store(true, std::sync::atomic::Ordering::SeqCst);
+    barrier
+        .armed
+        .store(true, std::sync::atomic::Ordering::SeqCst);
 
     let patch_url = key_url.clone();
     let patch_task = tokio::spawn(async move {
@@ -668,9 +591,7 @@ async fn test_patch_interleaved_with_delete_never_resurrects_key() {
         0,
         "a PATCH must never resurrect a key a concurrent DELETE revoked: {listed}"
     );
-    handle.abort();
-    handle.abort();
-    let _ = handle.await;
+    served.stop().await;
     println!("{WITNESS}");
 }
 
@@ -692,7 +613,8 @@ async fn test_rotate_interleaved_with_delete_never_resurrects_key() {
     let operator_token = directory.join("operator-token");
     std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the test signing input");
     std::fs::write(&operator_token, "admintok").expect("write the test operator input");
-    let operator = crate::root::test_plugins::bind_operator();
+    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
+    let operator = crate::distribution::rig::native_admin::bind_operator(&plugin_config);
     let mut document = json::json!({
         "providers": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
@@ -703,57 +625,26 @@ async fn test_rotate_interleaved_with_delete_never_resurrects_key() {
     document["identity-providers"][operator] = json::json!({
         "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) },
     });
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        &document,
-        &crate::root::boot::axis_test_grammar(),
-    )
-    .expect("the actual admin deployment parses");
-    let config = busbar_kernel::config::resolve(&deploy, &Default::default())
-        .expect("the actual admin deployment resolves");
-    let rules = Arc::new(crate::root::door_steps::Rules::default())
-        as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-    let crate::root::min3_boot::fixture::Fixture {
-        backend: anchor,
-        rules,
-        owners: _owners,
-    } = crate::root::min3_boot::fixture::open(&config, &plugin_config, rules.clone())
-        .await
-        .expect("the actual Store opens the configuration authority");
     let (entered_tx, entered_rx) = std::sync::mpsc::sync_channel::<()>(1);
     let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
-    let store = Arc::new(BarrierStore {
-        inner: anchor.clone(),
+    let barrier = Arc::new(Barrier {
         armed: std::sync::atomic::AtomicBool::new(false),
         entered: entered_tx,
         release: std::sync::Mutex::new(release_rx),
     });
-    let anchor = crate::root::real_store::core_over(store.clone()).await;
-    let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(anchor.clone())
-        .expect("the actual Store supports conditional configuration records");
-    let (app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        Some(overlay),
-        HashSet::new(),
-        HashSet::new(),
-        (None, None),
-        None,
-        &rules,
-        Some(anchor),
-        true,
+    let decorating = Arc::clone(&barrier);
+    let served = crate::distribution::rig::native_admin::serve(
+        crate::distribution::rig::native_admin::AdminServing::new(document, plugin_config)
+            .decorate_store(move |inner| {
+                Arc::new(BarrierStore {
+                    inner,
+                    barrier: Arc::clone(&decorating),
+                })
+            }),
     )
-    .await
-    .expect("the real root composes the configured Store and admin application");
-    limits.stage_boot();
-    let _book = crate::root::boot::book(&app, &module)
-        .await
-        .expect("the actual Store binds rate-card history and usage recovery before activation");
-    limits.keep().await.expect("the actual limits commit");
-    if let Some(rotate) = rotate {
-        rotate.await;
-    }
-    let gov = app
+    .await;
+    let gov = served
+        .current()
         .governance
         .as_ref()
         .expect("the actual root opened governance")
@@ -772,13 +663,11 @@ async fn test_rotate_interleaved_with_delete_never_resurrects_key() {
         )
         .await
         .unwrap();
-    let router =
-        busbar_kernel::build_router(crate::root::real_store::hydrated(Arc::new(app)).await);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let handle = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let addr = served.addr;
 
-    store.armed.store(true, std::sync::atomic::Ordering::SeqCst);
+    barrier
+        .armed
+        .store(true, std::sync::atomic::Ordering::SeqCst);
 
     let rotate_url = format!("http://{addr}/api/v1/admin/keys/{}/rotate", key.id);
     let rotate_task = tokio::spawn(async move {
@@ -831,9 +720,7 @@ async fn test_rotate_interleaved_with_delete_never_resurrects_key() {
         0,
         "rotate must never resurrect a key a concurrent DELETE revoked: {listed}"
     );
-    handle.abort();
-    handle.abort();
-    let _ = handle.await;
+    served.stop().await;
     println!("{WITNESS}");
 }
 
@@ -855,7 +742,8 @@ async fn test_cancelled_patch_keeps_gate_held_for_full_store_mutation() {
     let operator_token = directory.join("operator-token");
     std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the test signing input");
     std::fs::write(&operator_token, "admintok").expect("write the test operator input");
-    let operator = crate::root::test_plugins::bind_operator();
+    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
+    let operator = crate::distribution::rig::native_admin::bind_operator(&plugin_config);
     let mut document = json::json!({
         "providers": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
@@ -866,57 +754,26 @@ async fn test_cancelled_patch_keeps_gate_held_for_full_store_mutation() {
     document["identity-providers"][operator] = json::json!({
         "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) },
     });
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        &document,
-        &crate::root::boot::axis_test_grammar(),
-    )
-    .expect("the actual admin deployment parses");
-    let config = busbar_kernel::config::resolve(&deploy, &Default::default())
-        .expect("the actual admin deployment resolves");
-    let rules = Arc::new(crate::root::door_steps::Rules::default())
-        as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-    let crate::root::min3_boot::fixture::Fixture {
-        backend: anchor,
-        rules,
-        owners: _owners,
-    } = crate::root::min3_boot::fixture::open(&config, &plugin_config, rules.clone())
-        .await
-        .expect("the actual Store opens the configuration authority");
     let (entered_tx, entered_rx) = std::sync::mpsc::sync_channel::<()>(1);
     let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
-    let store = Arc::new(BarrierStore {
-        inner: anchor.clone(),
+    let barrier = Arc::new(Barrier {
         armed: std::sync::atomic::AtomicBool::new(false),
         entered: entered_tx,
         release: std::sync::Mutex::new(release_rx),
     });
-    let anchor = crate::root::real_store::core_over(store.clone()).await;
-    let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(anchor.clone())
-        .expect("the actual Store supports conditional configuration records");
-    let (app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        Some(overlay),
-        HashSet::new(),
-        HashSet::new(),
-        (None, None),
-        None,
-        &rules,
-        Some(anchor),
-        true,
+    let decorating = Arc::clone(&barrier);
+    let served = crate::distribution::rig::native_admin::serve(
+        crate::distribution::rig::native_admin::AdminServing::new(document, plugin_config)
+            .decorate_store(move |inner| {
+                Arc::new(BarrierStore {
+                    inner,
+                    barrier: Arc::clone(&decorating),
+                })
+            }),
     )
-    .await
-    .expect("the real root composes the configured Store and admin application");
-    limits.stage_boot();
-    let _book = crate::root::boot::book(&app, &module)
-        .await
-        .expect("the actual Store binds rate-card history and usage recovery before activation");
-    limits.keep().await.expect("the actual limits commit");
-    if let Some(rotate) = rotate {
-        rotate.await;
-    }
-    let gov = app
+    .await;
+    let gov = served
+        .current()
         .governance
         .as_ref()
         .expect("the actual root opened governance")
@@ -935,15 +792,13 @@ async fn test_cancelled_patch_keeps_gate_held_for_full_store_mutation() {
         )
         .await
         .unwrap();
-    let router =
-        busbar_kernel::build_router(crate::root::real_store::hydrated(Arc::new(app)).await);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let handle = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let addr = served.addr;
 
     let key_url = format!("http://{addr}/api/v1/admin/keys/{}", key.id);
 
-    store.armed.store(true, std::sync::atomic::Ordering::SeqCst);
+    barrier
+        .armed
+        .store(true, std::sync::atomic::Ordering::SeqCst);
 
     let patch_url = key_url.clone();
     let patch_task = tokio::spawn(async move {
@@ -995,9 +850,7 @@ async fn test_cancelled_patch_keeps_gate_held_for_full_store_mutation() {
         del_status, 204,
         "the DELETE runs after the gate frees and revokes the (now-present) key"
     );
-    handle.abort();
-    handle.abort();
-    let _ = handle.await;
+    served.stop().await;
     println!("{WITNESS}");
 }
 
@@ -1018,7 +871,8 @@ async fn a_delete_of_another_key_is_not_held_behind_a_patch_parked_in_the_store(
     let operator_token = directory.join("operator-token");
     std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the test signing input");
     std::fs::write(&operator_token, "admintok").expect("write the test operator input");
-    let operator = crate::root::test_plugins::bind_operator();
+    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
+    let operator = crate::distribution::rig::native_admin::bind_operator(&plugin_config);
     let mut document = json::json!({
         "providers": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
@@ -1029,57 +883,26 @@ async fn a_delete_of_another_key_is_not_held_behind_a_patch_parked_in_the_store(
     document["identity-providers"][operator] = json::json!({
         "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) },
     });
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        &document,
-        &crate::root::boot::axis_test_grammar(),
-    )
-    .expect("the actual admin deployment parses");
-    let config = busbar_kernel::config::resolve(&deploy, &Default::default())
-        .expect("the actual admin deployment resolves");
-    let rules = Arc::new(crate::root::door_steps::Rules::default())
-        as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-    let crate::root::min3_boot::fixture::Fixture {
-        backend: anchor,
-        rules,
-        owners: _owners,
-    } = crate::root::min3_boot::fixture::open(&config, &plugin_config, rules.clone())
-        .await
-        .expect("the actual Store opens the configuration authority");
     let (entered_tx, entered_rx) = std::sync::mpsc::sync_channel::<()>(1);
     let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
-    let store = Arc::new(BarrierStore {
-        inner: anchor.clone(),
+    let barrier = Arc::new(Barrier {
         armed: std::sync::atomic::AtomicBool::new(false),
         entered: entered_tx,
         release: std::sync::Mutex::new(release_rx),
     });
-    let anchor = crate::root::real_store::core_over(store.clone()).await;
-    let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(anchor.clone())
-        .expect("the actual Store supports conditional configuration records");
-    let (app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        Some(overlay),
-        HashSet::new(),
-        HashSet::new(),
-        (None, None),
-        None,
-        &rules,
-        Some(anchor),
-        true,
+    let decorating = Arc::clone(&barrier);
+    let served = crate::distribution::rig::native_admin::serve(
+        crate::distribution::rig::native_admin::AdminServing::new(document, plugin_config)
+            .decorate_store(move |inner| {
+                Arc::new(BarrierStore {
+                    inner,
+                    barrier: Arc::clone(&decorating),
+                })
+            }),
     )
-    .await
-    .expect("the real root composes the configured Store and admin application");
-    limits.stage_boot();
-    let _book = crate::root::boot::book(&app, &module)
-        .await
-        .expect("the actual Store binds rate-card history and usage recovery before activation");
-    limits.keep().await.expect("the actual limits commit");
-    if let Some(rotate) = rotate {
-        rotate.await;
-    }
-    let gov = app
+    .await;
+    let gov = served
+        .current()
         .governance
         .as_ref()
         .expect("the actual root opened governance")
@@ -1098,15 +921,13 @@ async fn a_delete_of_another_key_is_not_held_behind_a_patch_parked_in_the_store(
         .0
     };
     let (parked_key, other_key) = (mint("parked").await, mint("other").await);
-    let router =
-        busbar_kernel::build_router(crate::root::real_store::hydrated(Arc::new(app)).await);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let handle = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let addr = served.addr;
 
     let url = |id: &str| format!("http://{addr}/api/v1/admin/keys/{id}");
 
-    store.armed.store(true, std::sync::atomic::Ordering::SeqCst);
+    barrier
+        .armed
+        .store(true, std::sync::atomic::Ordering::SeqCst);
     let patch_url = url(&parked_key.id);
     let patch_task = tokio::spawn(async move {
         reqwest::Client::new()
@@ -1143,9 +964,7 @@ async fn a_delete_of_another_key_is_not_held_behind_a_patch_parked_in_the_store(
         .as_u16();
     assert_eq!(delete_status, 204);
     assert_eq!(patch_status, 200);
-    handle.abort();
-    handle.abort();
-    let _ = handle.await;
+    served.stop().await;
     println!("{WITNESS}");
 }
 
