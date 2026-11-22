@@ -76,7 +76,7 @@ fn first_attempt(node: &Node) -> (Pick, Vec<Opened>) {
     let subscriber = tracing_subscriber::registry().with(log.clone());
     let egress = node.egress();
     let picked = tracing::subscriber::with_default(subscriber, || {
-        node.rt.block_on(async {
+        node.run(async {
             let token = Pass::<busbar_contract::caps::Route>::mint(&crate::seal::acquire());
             let far = egress.unit(node.unit_route("primary"));
             let picked = far.member(&token, 1).await;

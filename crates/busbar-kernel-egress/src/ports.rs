@@ -341,57 +341,6 @@ pub struct StatedLabels {
     pub lane: Option<String>,
 }
 
-/// `// contract:` the counters the walk moves. Every method is an observation and none may fail,
-pub trait Telemetry: Send + Sync {
-    /// One upstream attempt was started against this member.
-    fn upstream_attempt(&self, pool: &str, destination: DestinationId);
-
-    /// A served attempt's time to the upstream's response head, in milliseconds (the destination's
-    fn upstream_latency(&self, _destination: DestinationId, _ms: f64) {}
-
-    /// One attempt failed, with the disposition label the previous release used.
-    fn upstream_failure(&self, pool: &str, destination: DestinationId, disposition: &'static str);
-
-    /// [`Telemetry::upstream_attempt`] for an attempt whose plane stated its counter labels
-    fn upstream_attempt_stated(
-        &self,
-        pool: &str,
-        destination: DestinationId,
-        stated: Option<&StatedLabels>,
-    ) {
-        let _ = stated;
-        self.upstream_attempt(pool, destination);
-    }
-
-    /// [`Telemetry::upstream_failure`] for an attempt whose plane stated its counter labels, as
-    fn upstream_failure_stated(
-        &self,
-        pool: &str,
-        destination: DestinationId,
-        disposition: &'static str,
-        stated: Option<&StatedLabels>,
-    ) {
-        let _ = stated;
-        self.upstream_failure(pool, destination, disposition);
-    }
-
-    /// One attempt failed over to the next candidate, with the reason label.
-    fn failover(&self, pool: &str, reason: &'static str);
-
-    /// A cell tripped, freshly.
-    fn breaker_trip(&self, pool: &str, destination: DestinationId);
-
-    /// A definitive (auth/billing) answer tripped the destination hard-down, freshly: counted as a
-    /// trip unless the port also names it.
-    fn breaker_hard_down(&self, pool: &str, destination: DestinationId) {
-        self.breaker_trip(pool, destination);
-    }
-
-    /// A request parked in the wait terminal, or left it: the change, and the pool's depth after it
-    /// (counted by the pool itself, [`crate::pool::QueueDepth`]).
-    fn queued(&self, pool: &str, delta: i64, depth: i64);
-}
-
 /// The disposition labels, verbatim.
 pub mod disposition {
     use busbar_contract::upstream::Disposition;

@@ -13,7 +13,7 @@ use foldhash::HashMap;
 
 use crate::exhaustion::{least_bad, retry_after_secs};
 use crate::pool::{Member, OnExhausted, Pool};
-use crate::ports::{Breaker, DestinationId, MemberPermits, Permit, Telemetry, Unavailable};
+use crate::ports::{Breaker, DestinationId, MemberPermits, Permit, Unavailable};
 use crate::select::{pick_among, PickInput, RequestCtx};
 use crate::wire::Shed;
 
@@ -25,8 +25,6 @@ pub struct WalkPorts<'p> {
     pub capacity: &'p MemberPermits,
     /// The host clock: the walk's waits sleep on it; the walk reads it only as the wake of a wait.
     pub clock: &'p HostClock,
-    /// The counters.
-    pub telemetry: &'p dyn Telemetry,
     /// The pools, by name. The key is shared text, made once when the pools are built: a walk
     /// that names a pool (its phase, its visited set) shares the key and copies no name.
     pub pools: &'p HashMap<Text, Pool>,
@@ -595,11 +593,18 @@ impl Walk {
 }
 
 impl<'p> Parked<'p> {
+    /// The pool this wait parked in, as the walk names it.
+    #[must_use]
+    pub fn pool(&self) -> &'p str {
+        let pool: &'p Pool = self.pool;
+        &pool.name
+    }
+
     /// THE BOUNDED WAIT for a slot on a member passed over AT CAPACITY, then the breaker re-asked
+    /// The caller holds the waiter's place in the node's depth across it: the walk counts nothing.
     pub async fn wait(mut self, ports: &WalkPorts<'_>) -> Waited<'p> {
         let pool = self.pool;
         let members = pool.admissible_members();
-        let _parked = QueuedGuard::park(ports.telemetry, pool);
         let mut at = self.at;
         let won = loop {
             if self.waiting.is_empty() {
@@ -666,27 +671,6 @@ struct PickAt<'s> {
     shape: Option<&'s dyn Shape>,
     primary: bool,
     now: u64,
-}
-
-/// One parked waiter's place in the depth gauge, given back on drop. The increment and the
-struct QueuedGuard<'a> {
-    telemetry: &'a dyn Telemetry,
-    pool: &'a Pool,
-}
-
-impl<'a> QueuedGuard<'a> {
-    /// Count one waiter in.
-    fn park(telemetry: &'a dyn Telemetry, pool: &'a Pool) -> Self {
-        telemetry.queued(&pool.name, 1, pool.queued.change(1));
-        Self { telemetry, pool }
-    }
-}
-
-impl Drop for QueuedGuard<'_> {
-    fn drop(&mut self) {
-        self.telemetry
-            .queued(&self.pool.name, -1, self.pool.queued.change(-1));
-    }
 }
 
 /// The shed for `pool`: refuse, with the wait its `members` justify (the ones the unit's hooks
