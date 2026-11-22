@@ -203,13 +203,19 @@ speaks. Only **reject** applies; a refusal is answered in the caller's dialect a
 as a request-stage reject is. An output gate costs nothing where none is attached: no response is
 held and nothing is projected.
 
-**Where it can be attached.** A plane screens its output only once it states that output to core.
-In this build no plane does yet, so attaching an output gate (to `pools.hooks:`, a section's
-`hooks:` or a pool, server or agent) is refused at startup, naming the hook: a configured output
-gate is never silently inert. Each plane lists support on its own page when it ships it. How a
-block lands then depends on the kind of answer:
+**Where it can be attached.** A plane screens its output only once it states that output to core
+(it declares the type of its output document). Attaching an output gate (to `pools.hooks:`, a
+section's `hooks:` or a pool, server or agent) where the serving plane states none is refused at
+startup, naming the hook: a configured output gate is never silently inert. Each plane lists support
+on its own page when it ships it. How a block lands then depends on the kind of answer:
 
 - **A request/response answer** is held until it is complete, screened, then released or refused.
+  Every output gate the request selects runs at once and sees the stage `output` (`S_STAGE = 4`) with
+  the plane's output document as its content (to a gate granted `prompt: ro`); any reject wins, at
+  the rejecting gate's status, and a gate that fails, times out or cannot be shown the document it
+  was granted blocks. Nothing of a blocked answer reaches the caller; the usage the upstream stated
+  is still billed (the upstream cost was incurred), and the response stage reports
+  `rejected_by_gate`.
 - **A streamed answer** is released in bounded windows, each screened before it is sent; a block
   ends the stream with the dialect's error event. What was released before the block stays released.
 - **A realtime voice session** is screened on its text: text deltas, transcripts and tool calls (a

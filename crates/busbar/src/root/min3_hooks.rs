@@ -3,7 +3,7 @@
 
 //! Native hook inputs are opened in the typed plan and frozen before a plane driver is shared.
 use super::*;
-use busbar_kernel::plane_driver::native_hook_bindings::{Inputs, OpenedHook};
+use busbar_kernel::plane_driver::native_hook_bindings::{Inputs, OpenedHook, SeatPlane};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[cfg(test)]
@@ -181,8 +181,13 @@ impl Environment {
             .chain(driver.routes().recovery.iter())
             .map(|route| route.route)
             .collect();
+        // OUTPUT-GATE: an output gate attaches only where the plane states its output document.
+        let plane = driver.port();
         let bindings = inputs.bind(
-            routes,
+            SeatPlane {
+                routes,
+                output: plane.output_content_type(),
+            },
             &ports,
             &words,
             Arc::clone(&self.governance),

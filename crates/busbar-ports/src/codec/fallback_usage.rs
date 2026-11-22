@@ -23,6 +23,8 @@ pub struct Declaration<'a> {
     project_keys: &'a [Box<str>],
     /// D_CONTENT_TYPE: the type of the plane's CONTENT; `None` = the plane states no CONTENT.
     content_type: Option<&'a str>,
+    /// D_OUTPUT_CONTENT_TYPE: the type of the plane's OUTPUT; `None` = the plane states no OUTPUT.
+    output_content_type: Option<&'a str>,
     /// D_WANT_KEY*: the only capacity names a W_NEEDS may state.
     want_keys: &'a [Box<str>],
 }
@@ -52,6 +54,7 @@ impl<'a> Declaration<'a> {
             attempt_classes: &[],
             project_keys: &[],
             content_type: None,
+            output_content_type: None,
             want_keys: &[],
         }
     }
@@ -92,6 +95,7 @@ impl<'a> Declaration<'a> {
             attempt_classes,
             project_keys: &[],
             content_type: None,
+            output_content_type: None,
             want_keys: &[],
         })
     }
@@ -126,6 +130,21 @@ impl<'a> Declaration<'a> {
     /// Whether `key` is a PROJECT_FIELD name this plane declared.
     pub fn is_project_key(self, key: &str) -> bool {
         self.project_keys.iter().any(|declared| &**declared == key)
+    }
+
+    /// The same declaration with the type of the output document the plane declared (D_OUTPUT_CONTENT_TYPE,
+    /// OUTPUT-GATE): the only type its OUTPUT may carry.
+    #[must_use]
+    pub const fn with_output(self, output_content_type: Option<&'a str>) -> Self {
+        Self {
+            output_content_type,
+            ..self
+        }
+    }
+
+    /// The type of this plane's OUTPUT (D_OUTPUT_CONTENT_TYPE); `None` = it states none.
+    pub const fn output_content_type(self) -> Option<&'a str> {
+        self.output_content_type
     }
 
     /// The type of this plane's CONTENT (D_CONTENT_TYPE); `None` = it states none.

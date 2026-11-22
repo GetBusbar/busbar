@@ -101,6 +101,7 @@ impl Stage {
             quantities: &self.quantities,
             stage,
             context: &self.context,
+            output: None,
         }
     }
     /// The response stage, as v1.5.5 gave it: the status the client was answered and the outcome
@@ -122,6 +123,73 @@ impl Stage {
         facts.push((abi::S_STATUS, FactVal::U(status.into())));
         facts.push((abi::S_OUTCOME, FactVal::Text(outcome.into())));
         self.taps(&self.selected.taps.response, facts, granted);
+    }
+    /// OUTPUT-GATE (pm/OUTPUT-GATE-DESIGN.md sections 2.3, 3, 4): the unit's output gates, all at once at
+    /// POINT_ROUTE with `S_STAGE = STAGE_OUTPUT`, on the output document its plane stated with the answered
+    /// attempt's END (lent as CONTENT of its declared type only to a call granted `prompt: ro`). A REJECT wins,
+    /// at the rejecting gate's own status (the first in priority order); only REJECT and ABSTAIN are verbs here,
+    /// so a restrict, an order or a rewrite allows. A gate that fails, times out or cannot be lent the document
+    /// it was granted refuses: `on_error: reject` is the only terminal an output gate may state. The response
+    /// taps are told `rejected_by_gate`, and the calls' records reach the unit's journal.
+    async fn screen_output(
+        &self,
+        output: Option<(Arc<str>, busbar_contract::secure::SecureVec)>,
+        route: u32,
+        refusals: &dyn crate::refusal::RefusalMap,
+    ) -> Result<(), SessionError> {
+        let output = output.map(|(content_type, document)| call::Output {
+            document: Arc::new(document),
+            content_type,
+        });
+        let mut facts = call::StageFacts::new();
+        facts.push((abi::S_STAGE, FactVal::U(abi::STAGE_OUTPUT)));
+        let facts = Arc::new(facts);
+        let mut input = self.input(Some(&facts), None);
+        input.output = output.as_ref();
+        let results = futures::future::join_all(self.selected.output.iter().map(|gate| {
+            let input = &input;
+            async move {
+                let mut records =
+                    smallvec::SmallVec::<[busbar_kernel_audit::record::HookApplied; 2]>::new();
+                let result = call::chain(gate, abi::POINT_ROUTE, input, &mut records).await;
+                (result, records)
+            }
+        }))
+        .await;
+        let mut ran = Vec::with_capacity(results.len());
+        let mut verdict = Ok(());
+        let mut rejecting = false;
+        for (outcome, records) in results {
+            ran.extend(records);
+            if rejecting {
+                continue;
+            }
+            match outcome {
+                Ok((called, answer)) if answer.verb == abi::VERB_REJECT => {
+                    crate::diag_debug!(
+                        crate::diagnostics::DECISION_GATE_REJECTED,
+                        hook = &*called.name,
+                        pool = &*self.scope.pool,
+                        "an output gate rejected what the upstream answered"
+                    );
+                    rejecting = true;
+                    verdict = Err(rejected(
+                        &called,
+                        &answer,
+                        route,
+                        refusals,
+                        self.selected.counters.as_deref(),
+                    ));
+                }
+                Ok(_) => {}
+                Err(_) => verdict = Err(unavailable()),
+            }
+        }
+        self.report(&ran);
+        if let Err(SessionError::HookRefused(refusal)) = &verdict {
+            self.response_tap(refusal.status, true, None);
+        }
+        verdict
     }
     /// The authority to tell the response taps how the request ended if its money refuses it.
     /// Taken while the request still allows its hooks, before the money is asked: a money
@@ -268,13 +336,23 @@ pub(crate) struct Observed<'a> {
     pub(crate) inner: &'a dyn Effects,
     pub(crate) stage: Stage,
     responded: Owned<bool>,
+    /// The request's route and the refusals it is refused with: what an output gate's REJECT is served as.
+    route: u32,
+    refusals: &'a dyn crate::refusal::RefusalMap,
 }
 impl<'a> Observed<'a> {
-    pub(crate) fn new(inner: &'a dyn Effects, stage: Stage) -> Self {
+    pub(crate) fn new(
+        inner: &'a dyn Effects,
+        stage: Stage,
+        route: u32,
+        refusals: &'a dyn crate::refusal::RefusalMap,
+    ) -> Self {
         Self {
             inner,
             stage,
             responded: Owned::new(false),
+            route,
+            refusals,
         }
     }
 }
@@ -330,6 +408,23 @@ impl Effects for Observed<'_> {
             self.stage.response_tap(status, false, None);
         }
         self.inner.response(status);
+    }
+    fn screen_output<'s>(
+        &'s self,
+        output: Option<(Arc<str>, busbar_contract::secure::SecureVec)>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), SessionError>> + Send + 's>>
+    {
+        Box::pin(async move {
+            let verdict = self
+                .stage
+                .screen_output(output, self.route, self.refusals)
+                .await;
+            if verdict.is_err() {
+                // The refusal's own completion was told to the response taps: the held answer is not one.
+                self.responded.set(true);
+            }
+            verdict
+        })
     }
 }
 
@@ -667,8 +762,13 @@ pub(crate) async fn enforce<K: Calls + ?Sized, M: Members, S: UpSend>(
         stage.response_tap(refusal.status, true, None);
     }
     result?;
-    // Request content is no longer needed by the synchronous runtime after its request taps own it.
-    stage.projection.shape();
+    // Request content is no longer needed by the synchronous runtime after its request taps own it. A
+    // unit with an output gate keeps the end user for it (lent only to a call granted `user`).
+    if stage.selected.output.is_empty() {
+        stage.projection.shape();
+    } else {
+        stage.projection.unlend();
+    }
     Ok(stage)
 }
 
@@ -1029,7 +1129,13 @@ mod tests {
             no_unit: false,
         };
         let quiet = Quiet;
-        Observed::new(&quiet, stage).routing(1, "member-a", Some(2), Some("upstream_5xx"));
+        let refusals = crate::refusal::CoreRefusals::new();
+        Observed::new(&quiet, stage, 7, &refusals).routing(
+            1,
+            "member-a",
+            Some(2),
+            Some("upstream_5xx"),
+        );
         let signals = tokio::time::timeout(std::time::Duration::from_secs(1), received.recv())
             .await
             .expect("the routing tap fires")
@@ -1038,6 +1144,149 @@ mod tests {
         assert!(
             signals.contains(&(abi::S_STAGE_MEMBER, FactVal::Text("member-a".into()))),
             "the routing tap names the attempt's member: {signals:?}"
+        );
+    }
+
+    /// OUTPUT-GATE (pm/OUTPUT-GATE-DESIGN.md sections 2.3, 3, 4, 5): a unit whose selection holds output gates
+    /// holds its answer and runs them all at POINT_ROUTE with `S_STAGE = STAGE_OUTPUT` on the output document its
+    /// plane stated, lent as CONTENT of its declared type only to a call granted `prompt: ro`. A REJECT wins at
+    /// the gate's status; a gate granted the content that cannot be lent it (the plane stated none) refuses. A
+    /// unit without an output gate holds nothing and calls no gate.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn output_gates_screen_the_answered_output_and_a_reject_wins() {
+        use super::{Observed, Stage};
+        use crate::config::{PromptAccess, UserAccess};
+        use crate::plane_driver::port_hooks::tests::{configured, Fixture};
+        use crate::plane_driver::port_hooks::{Candidates, Projection};
+        use crate::plane_driver::port_session::{Effects, SessionError};
+        use busbar_plugin_abi::kinds::hook::hook as abi;
+        use busbar_ports::hook::{HookAnswer, HookCall, HookPort, HookView};
+        use busbar_ports::{CallCx, FactRef};
+        use std::sync::{Arc, Mutex};
+
+        type Seen = Mutex<Vec<(Option<u64>, Option<Vec<u8>>, Option<String>)>>;
+        /// A gate that keeps what it was shown (S_STAGE, the content and its type) and answers `verb`.
+        struct Gate(u32, Arc<Seen>);
+        impl HookPort for Gate {
+            fn points(&self) -> u32 {
+                1 << abi::POINT_ROUTE
+            }
+            fn facts(&self) -> u64 {
+                abi::FB_WANTS_PROMPT
+            }
+            fn on<'a>(&'a self, _: CallCx, _: u32, view: &'a HookView<'a>) -> HookCall<'a> {
+                let stage = view.signals.iter().find_map(|(key, value)| match value {
+                    FactRef::U(n) if *key == abi::S_STAGE => Some(*n),
+                    _ => None,
+                });
+                self.1.lock().unwrap().push((
+                    stage,
+                    view.conversation.map(<[u8]>::to_vec),
+                    view.content_type.map(str::to_owned),
+                ));
+                HookCall::Done(Ok(HookAnswer {
+                    verb: self.0,
+                    reject_status: Some(451),
+                    order: Vec::new(),
+                    restrict: Vec::new(),
+                    message: None,
+                    rewrite: None,
+                }))
+            }
+        }
+        struct Quiet;
+        impl Effects for Quiet {
+            fn emit(&self, _: u64, _: &[u8]) {}
+        }
+        let fixture = Fixture::new();
+        let stage = |output: Vec<Arc<super::super::Call>>| {
+            let mut selected = fixture.selected.clone();
+            selected.output = output.into();
+            Stage {
+                selected: Arc::new(selected),
+                projection: Projection::default(),
+                candidates: Candidates::new(Vec::new()),
+                quantities: Arc::default(),
+                scope: Arc::default(),
+                dialect: Arc::from("test"),
+                principal: None,
+                request_id: 7,
+                context: fixture.context.clone(),
+                journal: None,
+                unit: busbar_contract::UnitKey::new(7),
+                early: None,
+                held: None,
+                no_unit: false,
+            }
+        };
+        let document = || {
+            Some((
+                Arc::<str>::from("chat1.out"),
+                busbar_contract::secure::SecureVec::from(&b"{\"text\":\"hi\"}"[..]),
+            ))
+        };
+        let quiet = Quiet;
+        let refusals = crate::refusal::CoreRefusals::new();
+
+        // Zero cost: no output gate, nothing held, nothing called.
+        let bare = Observed::new(&quiet, stage(Vec::new()), 7, &refusals);
+        assert!(!bare.screens_output());
+
+        let allowed = Arc::new(Seen::default());
+        let rejected = Arc::new(Seen::default());
+        let allow = configured(
+            Arc::new(Gate(abi::VERB_ABSTAIN, allowed.clone())),
+            PromptAccess::Ro,
+            UserAccess::No,
+        );
+        let reject = configured(
+            Arc::new(Gate(abi::VERB_REJECT, rejected.clone())),
+            PromptAccess::No,
+            UserAccess::No,
+        );
+        let screening = Observed::new(&quiet, stage(vec![allow.clone()]), 7, &refusals);
+        assert!(
+            screening.screens_output(),
+            "an output gate holds the answer"
+        );
+        screening
+            .screen_output(document())
+            .await
+            .expect("every output gate allowed");
+        let output = Some(abi::STAGE_OUTPUT);
+        assert_eq!(
+            *allowed.lock().unwrap(),
+            [(
+                output,
+                Some(b"{\"text\":\"hi\"}".to_vec()),
+                Some("chat1.out".to_owned())
+            )],
+            "a gate granted the content is lent the output document, typed"
+        );
+
+        allowed.lock().unwrap().clear();
+        let both = Observed::new(&quiet, stage(vec![allow.clone(), reject]), 7, &refusals);
+        let Err(SessionError::HookRefused(refusal)) = both.screen_output(document()).await else {
+            panic!("a REJECT refuses the held answer");
+        };
+        assert_eq!(refusal.status, 451);
+        assert_eq!(allowed.lock().unwrap().len(), 1, "every gate ran");
+        assert_eq!(
+            *rejected.lock().unwrap(),
+            [(output, None, None)],
+            "a gate not granted the content sees the shape only"
+        );
+
+        // The plane stated no output document: a gate granted it cannot decide, and refuses.
+        allowed.lock().unwrap().clear();
+        let unstated = Observed::new(&quiet, stage(vec![allow]), 7, &refusals);
+        assert!(matches!(
+            unstated.screen_output(None).await,
+            Err(SessionError::HookRefused(refusal)) if refusal.status == 503
+        ));
+        assert!(
+            allowed.lock().unwrap().is_empty(),
+            "nothing reached the hook"
         );
     }
 
