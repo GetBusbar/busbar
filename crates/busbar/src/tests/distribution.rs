@@ -273,6 +273,9 @@ mod service_group_usage;
 #[path = "kernel_application/misc_ingress_terminal.rs"]
 mod misc_ingress_terminal;
 
+#[path = "kernel_application/plane_pool_health.rs"]
+mod plane_pool_health;
+
 #[path = "kernel_application/misc_router_door.rs"]
 mod misc_router_door;
 

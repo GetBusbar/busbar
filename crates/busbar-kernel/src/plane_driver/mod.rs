@@ -70,7 +70,7 @@ pub use far_end::{
 pub use hooks::{CallerKey, CandidateFacts, Constraint, HookJournal, HookRead, HooksRan, Restrict};
 pub use host::{
     engine_host, engine_host_from_handle, live_standing, policy_standing, standing_over,
-    EngineHost, EngineHostImpl,
+    EngineHost, EngineHostImpl, LivePools,
 };
 pub use money::{
     EndPost, FeeRefund, MeasurementRequestGuard, MeasurementRequestState, ObservationPolicy,

@@ -39,7 +39,7 @@ use busbar_kernel::plane_driver::port_intents::{
 };
 use busbar_kernel::plane_driver::port_observations::ObsCustody;
 use busbar_kernel::plane_driver::port_serve::TicketGate;
-use busbar_kernel::plane_driver::port_services::Services;
+use busbar_kernel::plane_driver::port_services::{PoolHealthRead, Services};
 use busbar_kernel::plane_driver::port_work::{Binder as WorkBinder, StoreWork};
 use busbar_kernel::plane_grants::{
     SealedTickets, TicketAdmitted, TicketDenied, TicketMint, Tickets,
@@ -216,13 +216,15 @@ mod entitle;
 /// serving generation's standing re-check ([`entitle::install`]), and without one it answers no. CONNECT is the
 /// seat's caller connections ([`Steps::caller_connections`]), `None` without them. SIGN and RENDEZVOUS have no
 /// production owner at boot yet (no host signing key or media carrier is built here), so each answers its
-/// fail-closed value.
+/// fail-closed value. POOL_HEALTH is the serving kernel's reader of the published App's lanes
+/// ([`KernelServices::plane_pools`]); `None` answers `R_UNSUPPORTED` to every POOL_HEALTH.
 fn plane_services(
     observations: &ObsCustody,
     tickets: Arc<dyn Tickets>,
     judge: Option<Arc<dyn DestJudge>>,
     trust: Option<Arc<CoreTrustBook>>,
     connections: Option<Arc<StoreConnections<Records>>>,
+    pools: Option<Arc<dyn PoolHealthRead>>,
 ) -> Services {
     Services {
         judge: Some(judge.map_or_else(PlaneJudge::unavailable, PlaneJudge::new)),
@@ -230,6 +232,7 @@ fn plane_services(
         observations: Some(Arc::new(observations.clone())),
         trust,
         connections,
+        pools,
         ..Services::default()
     }
 }
@@ -1907,6 +1910,7 @@ impl Steps<'_> {
             .services
             .as_ref()
             .and_then(|s| s.installed_dest_judge());
+        let pools: Arc<dyn PoolHealthRead> = services.plane_pools();
         let intents = KernelIntents::new(
             Arc::new(self.shared.records.clone()),
             self.shared.push.clone(),
@@ -1915,6 +1919,15 @@ impl Steps<'_> {
         )
         .with_work(Arc::new(DurableDecider::new(work, recovers)))
         .with_retain_max(driver.retain_max())
+        // POOL_HEALTH is answered only on the instance's operator admin routes.
+        .with_admin_routes(
+            driver
+                .routes()
+                .admin
+                .iter()
+                .map(|route| route.route)
+                .collect(),
+        )
         .with_services(entitle::install(
             plane_services(
                 &self.shared.observations,
@@ -1922,6 +1935,7 @@ impl Steps<'_> {
                 judge,
                 self.trust.clone(),
                 connections,
+                Some(pools),
             ),
             services.standing(),
         ));

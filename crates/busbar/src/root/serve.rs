@@ -35,7 +35,11 @@ pub(crate) fn compose_next(
     core: Arc<busbar_kernel::persistence::facade::CoreStore>,
     trust: &KernelServices,
 ) -> Arc<Services> {
-    Services::serving(Arc::new(kernel(dest, app, core).sharing_trust_book(trust)))
+    Services::serving(Arc::new(
+        kernel(dest, app, core)
+            .sharing_trust_book(trust)
+            .sharing_plane_pools(trust),
+    ))
 }
 
 fn kernel(
