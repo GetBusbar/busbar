@@ -5,8 +5,9 @@
 //! Suites (`scenarios/suites.yaml`) are named lists of scenarios.
 //!
 //! Placeholders are `{NAME}` tokens: `{LISTEN}`, `{ADMIN}` (host:port), `{MOCK}` (the mock's
-//! base URL), `{MOCK_ADDR}`, `{WORK}`, `{CARD_ISSUER_KEY}`, `{MCP_SCHEMA_HASH}`, every variable a
-//! setup step saves (`{KEY}`, `{AT}`, ...), every docker service's `{<VAR>}` host port, and
+//! base URL), `{MOCK_ADDR}`, `{WORK}`, every variable `far-ends.yaml` states (`{SIGNER_KEY}`,
+//! ...), every variable a setup step saves (`{KEY}`, `{AT}`, ...), every docker service's
+//! `{<VAR>}` host port, and
 //! `{PAD}` (a request body's `pad` bytes of filler).
 
 use crate::driver::{Proto, Req, Shape};
@@ -267,7 +268,7 @@ pub type Suites = BTreeMap<String, Vec<String>>;
 /// Read scenario YAML with core's pins (busbar_contract::yaml::options), so a scenario means what
 /// busbar 1.5.5 read: `yes`/`no`/`on`/`off` and leading-zero numbers stay strings, `<<` is a
 /// literal key, duplicate keys are refused.
-fn yaml<T: serde::de::DeserializeOwned>(text: &str) -> Result<T, serde_saphyr::Error> {
+pub(crate) fn yaml<T: serde::de::DeserializeOwned>(text: &str) -> Result<T, serde_saphyr::Error> {
     use serde_saphyr::{DuplicateKeyPolicy, MergeKeyPolicy, NonFiniteFloatPolicy};
     let options = serde_saphyr::options! {
         duplicate_keys: DuplicateKeyPolicy::Error,

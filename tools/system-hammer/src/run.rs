@@ -6,7 +6,7 @@
 
 use crate::driver::{self, pct_us, Outcome, Plan, Proto, Shape};
 use crate::gateway::{self, BootSpec, Gateway};
-use crate::mock::{self, Mock};
+use crate::mock::Mock;
 use crate::procstat;
 use crate::scenario::{self, CaseSpec, Listener, ReqSpec, Scenario, Step};
 use serde::Serialize;
@@ -649,8 +649,8 @@ pub fn run_scenario(env: &Env, s: &Scenario, log: &mut dyn FnMut(&str)) -> Vec<C
         sonic_rs::to_string(&mock.cert_pem).unwrap_or_default(),
     );
     vars.insert("WORK".into(), work.display().to_string());
-    vars.insert("CARD_ISSUER_KEY".into(), mock::card_issuer_key());
-    vars.insert("MCP_SCHEMA_HASH".into(), mock::MCP_PING_SCHEMA_HASH.into());
+    // The far ends' own variables (`far-ends.yaml`), the signing key's included.
+    vars.extend(mock.vars.iter().cloned());
     vars.insert("ADMIN_TOKEN".into(), token.clone());
     vars.insert("FREE_PORT_A".into(), ports.ports[2].to_string());
     vars.insert("FREE_PORT_B".into(), ports.ports[3].to_string());
