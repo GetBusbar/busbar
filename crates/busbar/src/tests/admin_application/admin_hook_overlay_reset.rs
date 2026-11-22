@@ -174,7 +174,7 @@ async fn test_admin_v1_overlay_reset_hooks_reverts_to_base() {
         .body(
             json::json!({
                 "name": "runtime_gate",
-                "config": {"kind": "gate", "module": "webrequest", "settings": {"url":"http://127.0.0.1:1/"}, "global": true}
+                "config": {"kind": "gate", "module": "webrequest", "insecure_transport": {"accept": "plaintext", "reason": "test fixture webrequest hook on loopback"}, "settings": {"url":"http://127.0.0.1:1/"}, "global": true}
             })
             .to_string(),
         )
