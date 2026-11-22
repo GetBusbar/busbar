@@ -291,8 +291,9 @@ takes yours, bound by `providers.<name>.auth: <instance>`, an `identity-provider
 identity-providers:
   gh:
     module: auth-header
-    style: bearer
-    credential: { env: GITHUB_TOKEN }   # the secret lives on the instance
+    settings:
+      style: bearer
+      credential: { env: GITHUB_TOKEN }   # the secret lives on the instance
 providers:
   microsoft-learn-mcp:
     api_key: none                 # this server takes no credential
