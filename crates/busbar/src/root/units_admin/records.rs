@@ -332,7 +332,7 @@ pub(crate) fn project(record: &AuditRecord, planes: Planes<'_>) -> (UnitRecord, 
         None => (None, None, ""),
     };
     let declared = instance.and_then(planes);
-    let [group, pool, provider] = if v7 {
+    let [group, named_member, provider] = if v7 {
         record.unit.attributed()
     } else {
         [None, None, None]
@@ -343,7 +343,7 @@ pub(crate) fn project(record: &AuditRecord, planes: Planes<'_>) -> (UnitRecord, 
         .billing
         .as_ref()
         .map(|b| b.facts().request_pool.clone())
-        .or_else(|| pool.map(str::to_string));
+        .or_else(|| named_member.map(str::to_string));
     let mut classes = BTreeMap::new();
     for line in &record.usage.lines {
         classes.insert(line.class.as_str().to_string(), line.quantity);
@@ -538,7 +538,8 @@ pub(crate) fn price(
     let day_start = record.arrived_at_ms / 1_000 / 86_400 * 86_400;
     let wall_at =
         busbar_core_admin::v1::service::row_priced_at_ms(day_start, entry.effective_from());
-    let Some((priced_by, card)) = price_era(view, Some(key.id()), entry.effective_from(), wall_at)
+    let Some((priced_by, rate_card)) =
+        price_era(view, Some(key.id()), entry.effective_from(), wall_at)
     else {
         return;
     };
@@ -549,7 +550,7 @@ pub(crate) fn price(
         input.classes,
     );
     let Some(nanos) = row
-        .exact_at_card_seq(priced_by, card)
+        .exact_at_card_seq(priced_by, rate_card)
         .ok()
         .and_then(|exact| nanos_of_exact(exact).ok())
     else {
@@ -654,7 +655,7 @@ fn billing_projection(facts: &signed::BillingFacts) -> wire::UnitBilling {
     }
 }
 
-fn selected_card<'v>(
+fn selected_rate_card<'v>(
     view: &'v busbar_kernel_ledger::cost::HistoryView<'_>,
     era: signed::BillingEra,
     arrived: u64,
@@ -691,11 +692,12 @@ fn price_selected(
         if counts.is_empty() {
             continue;
         }
-        let Some((key, card)) = selected_card(view, facts.era, record.arrived_at_ms) else {
+        let Some((key, rate_card)) = selected_rate_card(view, facts.era, record.arrived_at_ms)
+        else {
             complete = false;
             continue;
         };
-        let mut tally = Tally::at_card_seq(key, card);
+        let mut tally = Tally::at_card_seq(key, rate_card);
         let exact = tally
             .row(&p.lane, 0, STANDARD_TIER_BP, counts, zero)
             .and_then(|()| tally.exact());
@@ -708,8 +710,10 @@ fn price_selected(
         keys.insert(key.hex());
     }
     if facts.fee.state == signed::FeeState::Charged {
-        if let Some((key, card)) = selected_card(view, facts.fee.era, record.arrived_at_ms) {
-            let mut tally = Tally::at_card_seq(key, card);
+        if let Some((key, rate_card)) =
+            selected_rate_card(view, facts.fee.era, record.arrived_at_ms)
+        {
+            let mut tally = Tally::at_card_seq(key, rate_card);
             let one = busbar_contract::Count::from(1u64);
             let fee = match &facts.fee.lane {
                 Some(lane) => tally.lane_fee(lane, 0, STANDARD_TIER_BP, one),

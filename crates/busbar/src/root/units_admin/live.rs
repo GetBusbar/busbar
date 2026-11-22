@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! THE NODE'S LIVE STREAMS (owner rule 41): `GET /audit/stream` serves the rows `GET /audit` serves
+//! THE NODE'S LIVE ROUTES (owner rule 41): `GET /audit/stream` serves the rows `GET /audit` serves
 //! and `GET /records/stream` the records `GET /records` serves, each as a `text/event-stream`
 //! answer that follows its chain as it grows. The admin chain has judged the caller with the read's
 //! own grant before this runs.
@@ -15,8 +15,8 @@
 //! slow: the producer queues the closing `close` event (`reason: slow_reader`) and ends, and the
 //! reader resumes from the last event it took. The same closing event ends the stream when the
 //! node starts to drain (`draining`), when the chain does not answer (`unavailable`), or when the
-//! stream's position is no longer retained (`cursor_expired`). Nothing is registered anywhere: a
-//! stream is its task, its queue and its body.
+//! position of the stream is no longer retained (`cursor_expired`). Nothing is registered
+//! anywhere: a stream is its task, its queue and its body.
 
 use std::convert::Infallible;
 use std::future::Future;
@@ -354,7 +354,7 @@ impl Feed for RecordsFeed {
 }
 
 /// `GET /records/stream`: the query `GET /records` takes (its `cursor` is where to start when no
-/// `Last-Event-ID` is sent; `wait` is the stream's own and is refused), refused as `GET /records`
+/// `Last-Event-ID` is sent; `wait` belongs to the stream and is refused), refused as `GET /records`
 /// refuses it.
 pub(crate) async fn records_stream(
     view: Arc<dyn AuditView>,
@@ -422,7 +422,7 @@ pub(crate) async fn records_stream(
                 410,
                 "invalid_request",
                 Some("cursor_expired"),
-                "the stream's position is no longer retained",
+                "the position of the stream is no longer retained",
                 &json::json!({"oldest_available": oldest}),
             );
         }
@@ -597,7 +597,7 @@ pub(crate) async fn audit_stream(
             return refused(
                 400,
                 Some("cursor_mismatch"),
-                "the `Last-Event-ID` is a position of another chain than the stream's",
+                "the `Last-Event-ID` is a position of another chain than the stream reads",
                 &json::json!({}),
             )
         }
@@ -640,10 +640,10 @@ pub(crate) async fn audit_stream(
 }
 
 // ------------------------------------------------------------------------------------------------
-// The node's streams
+// The node's live routes
 // ------------------------------------------------------------------------------------------------
 
-/// The node's two streams, over its own sealed chain and the plane declarations it serves.
+/// The node's two live routes, over its own sealed chain and the plane declarations it serves.
 pub(crate) struct NodeLive {
     audit: Arc<dyn AuditView>,
     planes: PlaneLookup,
@@ -672,7 +672,7 @@ impl LiveStreams for NodeLive {
     }
 }
 
-/// The request extension that serves this node's streams on its admin router.
+/// The request extension that serves the live routes of this node on its admin router.
 pub(crate) fn node_live(audit: Arc<dyn AuditView>, planes: PlaneLookup) -> Live {
     Live(Arc::new(NodeLive { audit, planes }))
 }
