@@ -214,6 +214,9 @@ pub(crate) fn compose_native(
     };
     let node = crate::root::plane_node::node();
     let post = Arc::new(crate::root::plane_node::NodeEndPost::new(Arc::clone(&node)));
+    // The seats' walks report each dispatch to this generation's post, so a served unit's record
+    // names the lane its walk dialled (as a reloaded generation's post does, `min3_candidate`).
+    native.seat_journal.bind(&post);
     let billing = busbar_kernel::plane_driver::port_billing::PortBilling::new(
         native_money(
             &node,
