@@ -36,10 +36,11 @@ use busbar_contract::abi::host::conn::connector::{
 };
 use busbar_contract::abi::mechanism::rendering::{ReadBlob, ReadNeed};
 use busbar_contract::conn::{
-    ConnId, DeclaredConns, InstanceId, NeedId, OpenDesc, OwnedHead, PieceKind, PollConns,
+    ConnError, ConnId, DeclaredConns, InstanceId, NeedId, OpenDesc, OwnedHead, PieceKind, PollConns,
 };
 use busbar_contract::secret_ref::SecretRef;
 use busbar_contract::services::Caller;
+use busbar_contract::transport::trust::Anchors;
 use busbar_contract::transport::wire::WireStatusClass;
 use busbar_core_connector::child_job::ContainedChild;
 use busbar_kernel::auth_bindings::native::NativeCredential;
@@ -91,10 +92,28 @@ const INSECURE_REFUSED: &str = "egress.insecure_transport_refused";
 /// The audit action of a stdio channel that tripped (IF §12.19: the fifth child end inside 60 s).
 pub(crate) const CHILD_TRIPPED: &str = "upstream_child_tripped";
 
-/// The connection table core's own upstream exchanges ride (the process's connector).
+/// Declare a member's need on the table: `(owner, need, spec, target, trust)`, the connector's `declare`.
+pub(crate) type DeclareFn = Arc<
+    dyn Fn(InstanceId, NeedId, &ReadNeed, Option<&str>, Option<&str>) -> Result<(), ConnError>
+        + Send
+        + Sync,
+>;
+
+/// Seal the trust anchors of a declared need: `(owner, need, member, target, anchors)`, the connector's
+/// `anchor`.
+pub(crate) type AnchorFn =
+    Arc<dyn Fn(InstanceId, NeedId, &str, &str, &Anchors) -> Result<(), ConnError> + Send + Sync>;
+
+/// The connection table core's own upstream exchanges ride (the process's connector). The seat's
+/// declaring calls are plain closures over the one connector, not a trait; `conns` is the connector's
+/// connection calls the seat's walk and its held requests ride.
 #[derive(Clone)]
 pub(crate) struct ConnTable {
-    pub(crate) declared: Arc<dyn DeclaredConns>,
+    /// The connector's `declare`.
+    pub(crate) declare: DeclareFn,
+    /// The connector's `anchor`.
+    pub(crate) anchor: AnchorFn,
+    /// The connector's connection calls (the kernel walk's table, R42-S5-S2-S2).
     pub(crate) conns: Arc<dyn PollConns>,
 }
 
@@ -102,8 +121,27 @@ impl ConnTable {
     /// The installed connector's table; `None` before the connector is built (a seat then walks nothing).
     pub(crate) fn installed() -> Option<Self> {
         let connector = super::connector::installed()?;
+        let (declaring, anchoring) = (Arc::clone(connector), Arc::clone(connector));
         Some(Self {
-            declared: Arc::clone(connector) as Arc<dyn DeclaredConns>,
+            // By path: the connector's inherent two-argument `declare` would shadow the table's.
+            declare: Arc::new(
+                move |owner: InstanceId,
+                      need: NeedId,
+                      spec: &ReadNeed,
+                      target: Option<&str>,
+                      trust: Option<&str>| {
+                    DeclaredConns::declare(&*declaring, owner, need, spec, target, trust)
+                },
+            ),
+            anchor: Arc::new(
+                move |owner: InstanceId,
+                      need: NeedId,
+                      member: &str,
+                      target: &str,
+                      anchors: &Anchors| {
+                    PollConns::anchor(&*anchoring, owner, need, member, target, anchors)
+                },
+            ),
             conns: Arc::clone(connector) as Arc<dyn PollConns>,
         })
     }
@@ -1371,9 +1409,7 @@ fn egress_of(
     stated_ceiling_secs: u64,
 ) -> Result<busbar_kernel::plane_driver::Egress, String> {
     for member in &pool.members {
-        table
-            .declared
-            .declare(owner, member.need, &upstream_need(&member.url), None, None)
+        (table.declare)(owner, member.need, &upstream_need(&member.url), None, None)
             .map_err(|refused| {
                 format!(
                     "upstream `{}` of plane `{instance}` cannot be reached: the connection table refused its \
@@ -1382,16 +1418,20 @@ fn egress_of(
                 )
             })?;
         if let Some(route) = pool.routes.get(&member.destination) {
-            table
-                    .conns
-                    .anchor(owner, member.need, &route.provider, &route.base_url, &route.anchors)
-                    .map_err(|refused| {
-                        format!(
-                            "upstream `{}` of plane `{instance}`: its trust anchors could not be sealed \
+            (table.anchor)(
+                owner,
+                member.need,
+                &route.provider,
+                &route.base_url,
+                &route.anchors,
+            )
+            .map_err(|refused| {
+                format!(
+                    "upstream `{}` of plane `{instance}`: its trust anchors could not be sealed \
                              ({refused:?})",
-                            member.upstream
-                        )
-                    })?;
+                    member.upstream
+                )
+            })?;
             // Every need the member rides (its WebSocket spelling) is declared over its own scheme and
             // held to the member's anchors and private reach exactly as its own need is.
             for (need, _) in &route.rides {
@@ -1399,9 +1439,7 @@ fn egress_of(
                     .ride(need.0.checked_add(1).ok_or("ride need IDs exhausted")?)
                     .ok_or("a member's ride has no base URL")?
                     .base_url;
-                table
-                    .declared
-                    .declare(owner, *need, &upstream_need(base_url), None, None)
+                (table.declare)(owner, *need, &upstream_need(base_url), None, None)
                     .map_err(|refused| {
                         format!(
                             "upstream `{}` of plane `{instance}` cannot be reached over its WebSocket \
@@ -1409,9 +1447,7 @@ fn egress_of(
                             member.upstream
                         )
                     })?;
-                table
-                    .conns
-                    .anchor(owner, *need, &route.provider, base_url, route.anchors_for(*need))
+                (table.anchor)(owner, *need, &route.provider, base_url, route.anchors_for(*need))
                     .map_err(|refused| {
                         format!(
                             "upstream `{}` of plane `{instance}`: its trust anchors could not be sealed \
