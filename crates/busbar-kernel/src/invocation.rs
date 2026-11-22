@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! Complete serving ownership, lent to operations rather than plugin instances.
-use super::{Caller, KernelServices, Nest, NestAsk, NestDone, NestRoute, NEST_NO_UNIT};
+use super::{Caller, KernelServices, Nest, NestDone, NestRoute, NEST_NO_UNIT};
 use std::sync::Arc;
 
 /// The lifetime of one actually opened native plane's execution admission. This confers no
@@ -319,30 +319,6 @@ impl InvocationContext {
                 .is_some_and(|record| Arc::ptr_eq(&record, &self.record))
     }
 
-    pub fn nest(&self, caller: &Caller, ask: NestAsk, done: NestDone) -> Result<(), &'static str> {
-        if self.data_gate.is_some() || !self.accepts(caller) || !self.effects_allowed() {
-            return Err(NEST_NO_UNIT);
-        }
-        let retained = self.clone();
-        self.generation.core.dispatch_child(
-            self.clone(),
-            &self.generation.route,
-            Nest {
-                parent: self.unit,
-                depth: self.record.depth.saturating_add(1),
-                principal: self.record.principal.clone(),
-                ask,
-                ancestry: self.generation.core.units().child_ancestry(self.unit),
-                constraints: None,
-            },
-            Box::new(move |reply| {
-                let _context = retained;
-                done(reply);
-            }),
-        );
-        Ok(())
-    }
-
     /// The parent core binds to one call of hook `hook`, which holds the `child_dispatch` grant
     /// `grant`, made for this unit (DESIGN-REFINE section 23, [`crate::hook_child::serving`]):
     /// the unit, its depth, the principal and ancestry core recorded for it, the unit's one set
@@ -371,10 +347,11 @@ impl InvocationContext {
         }))
     }
 
-    /// Run a hook's child, `nest` as the CHILD step built it, as this unit's own nested unit,
-    /// under the same conditions as any other ([`Self::nest`]): the unit is live, may take
-    /// effects, and is no descriptor-only DATA admission. The child's grant, deadline and
-    /// cancellation ride in `nest`. `done` is called exactly once with the child's reply.
+    /// Run a hook's child, `nest` as the CHILD step built it, as this unit's own nested unit.
+    /// The unit must be live, may take effects, and is no descriptor-only DATA admission;
+    /// otherwise the child is refused with [`NEST_NO_UNIT`] before the root sees it. The
+    /// child's grant, deadline and cancellation ride in `nest`. `done` is called exactly once
+    /// with the child's reply.
     pub fn nest_child(&self, nest: Nest, done: NestDone) {
         if self.data_gate.is_some() || !self.is_live() || !self.effects_allowed() {
             done(super::NestReply::Unserved(NEST_NO_UNIT));
@@ -390,5 +367,21 @@ impl InvocationContext {
                 done(reply);
             }),
         );
+    }
+}
+
+#[cfg(test)]
+impl InvocationContext {
+    /// The plain nest of this unit, with no hook authority: one level deeper, under the
+    /// principal and ancestry core recorded for the unit. Tests hand it to [`Self::nest_child`].
+    pub(crate) fn plane_nest(&self, ask: super::NestAsk) -> Nest {
+        Nest {
+            parent: self.unit,
+            depth: self.record.depth.saturating_add(1),
+            principal: self.record.principal.clone(),
+            ask,
+            ancestry: self.generation.core.units().child_ancestry(self.unit),
+            constraints: None,
+        }
     }
 }

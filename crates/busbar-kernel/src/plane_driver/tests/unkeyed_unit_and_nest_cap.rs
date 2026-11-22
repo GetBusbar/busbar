@@ -296,26 +296,23 @@ impl NestRoute for NestsAgain {
         let child =
             InvocationContext::new(Arc::clone(context.generation()), self.caller.clone(), child)
                 .expect("the admitted child unit is in flight");
-        child
-            .nest(
-                &self.caller,
-                ask(),
-                Box::new(move |reply| {
-                    let body = match reply {
-                        NestReply::Answered { status, body, .. } => {
-                            [format!("nested:{status}:").into_bytes(), body].concat()
-                        }
-                        NestReply::Unserved(why) => format!("nest-refused:{why}").into_bytes(),
-                        NestReply::Failed(why) => format!("nest-failed:{why}").into_bytes(),
-                    };
-                    done(NestReply::Answered {
-                        status: 200,
-                        fields: Vec::new(),
-                        body,
-                    });
-                }),
-            )
-            .expect("the child unit may nest");
+        child.nest_child(
+            child.plane_nest(ask()),
+            Box::new(move |reply| {
+                let body = match reply {
+                    NestReply::Answered { status, body, .. } => {
+                        [format!("nested:{status}:").into_bytes(), body].concat()
+                    }
+                    NestReply::Unserved(why) => format!("nest-refused:{why}").into_bytes(),
+                    NestReply::Failed(why) => format!("nest-failed:{why}").into_bytes(),
+                };
+                done(NestReply::Answered {
+                    status: 200,
+                    fields: Vec::new(),
+                    body,
+                });
+            }),
+        );
     }
 }
 
@@ -347,14 +344,12 @@ fn a_nest_past_the_depth_cap_is_refused() {
 
     let answer: Arc<Mutex<Option<NestReply>>> = Arc::default();
     let slot = Arc::clone(&answer);
-    InvocationContext::new(generation, caller.clone(), 1)
-        .expect("the caller's unit is in flight")
-        .nest(
-            &caller,
-            ask(),
-            Box::new(move |reply| *slot.lock().unwrap() = Some(reply)),
-        )
-        .expect("the caller's unit may nest");
+    let context = InvocationContext::new(generation, caller.clone(), 1)
+        .expect("the caller's unit is in flight");
+    context.nest_child(
+        context.plane_nest(ask()),
+        Box::new(move |reply| *slot.lock().unwrap() = Some(reply)),
+    );
 
     let deep = NEST_DEPTH_MAX as usize;
     let answered = answer.lock().unwrap().take().expect("answered");
