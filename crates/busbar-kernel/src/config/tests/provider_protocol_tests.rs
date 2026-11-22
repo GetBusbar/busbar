@@ -10,11 +10,11 @@
 use crate::config::{self, providers};
 use crate::plane_driver::provider_catalog::ProviderPlane;
 
-/// The one admitted provider plane (`llm`), stating `dialects` in its description.
+/// The one admitted provider plane (`models`), stating `dialects` in its description.
 fn plane_declaring(dialects: &[&str]) -> ProviderPlane {
     ProviderPlane {
-        instance: "llm".into(),
-        image: "busbar-plane-llm".into(),
+        instance: "models".into(),
+        image: "busbar-plane-models".into(),
         dialects: dialects.iter().map(|d| (*d).to_owned()).collect(),
         schema: r#"{"type":"object","additionalProperties":false}"#.into(),
         member_paths: vec!["/models/*".into()],
@@ -67,7 +67,7 @@ fn a_protocol_no_admitted_plane_declares_is_refused_naming_the_supported_ones() 
 #[test]
 fn the_supported_set_is_what_the_admitted_planes_declare() {
     let mut second = plane_declaring(&["openai", "responses"]);
-    second.instance = "llm-2".into();
+    second.instance = "models-2".into();
     let planes = [plane_declaring(&["anthropic", "openai"]), second];
     let supported = super::supported_provider_dialects(&planes);
     assert_eq!(supported, ["anthropic", "openai", "responses"]);
