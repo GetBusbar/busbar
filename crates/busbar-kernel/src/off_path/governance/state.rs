@@ -677,7 +677,7 @@ impl crate::governance::revocation::RevocationSync {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(sub);
-        for (cut, _) in watching.into_iter().flat_map(|listed| listed.into_values()) {
+        for (cut, ..) in watching.into_iter().flat_map(|listed| listed.into_values()) {
             if let Some(cut) = cut.upgrade() {
                 cut.fire(sub, crate::governance::revocation::CutReason::Revoked);
             }
