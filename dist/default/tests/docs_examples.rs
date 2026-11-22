@@ -107,10 +107,18 @@ fn run_validate(config_path: &Path, providers_path: &Path) -> (i32, String, Stri
 
     let mut cmd = Command::new(common::boot::exe());
 
-    cmd.arg("--validate")
-        .arg("--providers")
-        .arg(providers_path)
-        .env("BUSBAR_CONFIG", effective);
+    cmd.arg("--validate").env("BUSBAR_CONFIG", effective);
+    // `--providers` is a 1.6 flag: a stamped document takes it; a 1.5.x one is upgraded from the
+    // catalog 1.5.5 read (BUSBAR_PROVIDERS) and refuses the flag.
+    let stamped = std::fs::read_to_string(effective)
+        .unwrap_or_default()
+        .lines()
+        .any(|line| line.starts_with("config_version:"));
+    if stamped {
+        cmd.arg("--providers").arg(providers_path);
+    } else {
+        cmd.env("BUSBAR_PROVIDERS", providers_path);
+    }
     for name in &referenced {
         cmd.env(
             name,
@@ -158,7 +166,7 @@ fn known_protocols() -> Vec<String> {
     let config = dir.join("config.yaml");
     std::fs::write(
         &config,
-        "listen: \"127.0.0.1:0\"\nstore: {module: memory}\nproviders:\n  probe:\n    api_key: { env: \
+        "config_version: 1\nlisten: \"127.0.0.1:0\"\nstore: {module: memory}\nproviders:\n  probe:\n    api_key: { env: \
          PROBE_KEY }\nmodels:\n  probe-model:\n    provider: probe\n",
     )
     .unwrap();
