@@ -784,7 +784,7 @@ async fn run(
             // here as well.
             let provider_planes = root::min3_provider_plan::descriptors(&conversion_images)
                 .unwrap_or_else(|error| die(error));
-            let converting = tracing::subscriber::with_default(
+            let mut converting = tracing::subscriber::with_default(
                 tracing::subscriber::NoSubscriber::default(),
                 || config::resolve_with_provider_planes(&deploy, &defs, &provider_planes),
             )
@@ -799,6 +799,17 @@ async fn run(
             let offline_rules = |c: &config::RootCfg| {
                 root::door_steps::offline_root_rules(c).map_err(|errors| errors.join("\n  - "))
             };
+            // A 1.5.5 operator `token:` is the reference step 5 replaces by its digest
+            // (`settings: {sha256}`) once the secret instances are open; the document judged here
+            // is the one step 5 writes, so the reference stands aside for this judgment and is
+            // put back for the conversion, which resolves it.
+            let upgrade_tokens: Vec<(usize, busbar_contract::secret_ref::SecretRef)> = converting
+                .config
+                .identity_providers
+                .values_mut()
+                .enumerate()
+                .filter_map(|(at, def)| def.token.take().map(|token| (at, token)))
+                .collect();
             config_validate::check(
                 &converting.config,
                 config_validate::Check {
@@ -819,7 +830,12 @@ async fn run(
                 | config_validate::Refusal::Plugins(e)
                 | config_validate::Refusal::Unresolved(e) => die(e),
             });
-            let conversion = root::min3_boot::prepare_serving(
+            for (at, token) in upgrade_tokens {
+                if let Some((_, def)) = converting.config.identity_providers.get_index_mut(at) {
+                    def.token = Some(token);
+                }
+            }
+            let conversion =root::min3_boot::prepare_serving(
                 bootstrap_ready, &plugin_process, conversion_images, &converting.config,
                 &converting.catalogs, boot_guard,
             ).await.unwrap_or_else(|error| die(error));
