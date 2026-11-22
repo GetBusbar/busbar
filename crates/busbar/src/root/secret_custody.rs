@@ -6,6 +6,7 @@
 //! configured secret instance; custody reaches it through its `SecretPort` and hands the plugin the
 //! reference's `settings` only, never its `module` (I2).
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Instant;
 
@@ -118,24 +119,48 @@ pub(crate) struct BootSecrets {
     /// The runtime the prefix was built on, which the rotation poll re-reads its sources on (#142). None off
     /// any runtime (a unit test's prefix): such a prefix is not kept in the refresher.
     runtime: Option<tokio::runtime::Handle>,
+    /// This prefix itself, so a poll's rotation task owns what it re-reads.
+    me: Weak<Self>,
+    /// A rotation task is running: a poll that finds one still running starts no second.
+    rotating: AtomicBool,
 }
 
-/// THE ROTATION POLL'S DRIVER (#142, BUSBAR-8028): the host's one refresher re-reads every unleased value this
-/// prefix's custody has handed an instance, once a [`ROTATION_POLL`], on its own thread (off every request
-/// path), so a rotated `{file:}` secret reaches the instance's next request with no reload. The prefix is kept
-/// as a `Weak`: it leaves the refresher with the last instance that captured it.
+/// Clears [`BootSecrets::rotating`] when its rotation task ends, finished or dropped with its runtime.
+struct Rotating(Arc<BootSecrets>);
+
+impl Drop for Rotating {
+    fn drop(&mut self) {
+        self.0.rotating.store(false, Ordering::Release);
+    }
+}
+
+/// THE ROTATION POLL'S DRIVER (#142, BUSBAR-8028): the host's one refresher starts, once a [`ROTATION_POLL`],
+/// a task on the prefix's runtime that re-reads every unleased value this prefix's custody has handed an
+/// instance (off every request path; the task awaits its sources, no thread waits on it), so a rotated
+/// `{file:}` secret reaches the instance's next request with no reload. One rotation runs at a time. The
+/// prefix is kept as a `Weak`: it leaves the refresher with the last instance that captured it.
 impl busbar_kernel::refresh::Refreshable for BootSecrets {
     fn refresh(&self, now: Instant) -> Instant {
         // A draining process re-reads nothing: its runtime may already be stopping.
-        if let Some(runtime) = self
-            .runtime
-            .as_ref()
-            .filter(|_| !busbar_kernel::refresh::stopping())
-        {
-            runtime.block_on(self.custody.rotate(
-                super::min3_boot::CORE_SECRET_DEADLINE,
-                &busbar_kernel::refresh::HOST_REPORT,
-            ));
+        if let (Some(runtime), Some(prefix)) = (
+            self.runtime
+                .as_ref()
+                .filter(|_| !busbar_kernel::refresh::stopping()),
+            self.me.upgrade(),
+        ) {
+            if !self.rotating.swap(true, Ordering::Acquire) {
+                let rotation = Rotating(prefix);
+                runtime.spawn(async move {
+                    rotation
+                        .0
+                        .custody
+                        .rotate(
+                            super::min3_boot::CORE_SECRET_DEADLINE,
+                            &busbar_kernel::refresh::HOST_REPORT,
+                        )
+                        .await;
+                });
+            }
         }
         now + ROTATION_POLL
     }
@@ -221,12 +246,14 @@ impl BootSecrets {
         });
         let runtime = tokio::runtime::Handle::try_current().ok();
         let polled = runtime.is_some();
-        let prefix = Arc::new(Self {
+        let prefix = Arc::new_cyclic(|me| Self {
             view,
             binder,
             slots,
             custody,
             runtime,
+            me: Weak::clone(me),
+            rotating: AtomicBool::new(false),
         });
         if polled {
             let kept = Arc::downgrade(&prefix) as Weak<dyn busbar_kernel::refresh::Refreshable>;
