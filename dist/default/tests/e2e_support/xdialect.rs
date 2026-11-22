@@ -2391,7 +2391,7 @@ impl<'t> Matrix<'t> {
         let n = self.keys.fetch_add(1, Ordering::Relaxed);
         let name = format!("xdialect-{}-{n}", self.plane);
         if sigv4 {
-            let (key, akid, secret) = super::mint_aws(&self.node, &name)?;
+            let (key, akid, secret) = super::mint_aws(&self.node, &name, (self.grant_field(), json!(["*"])))?;
             Ok((key, Some((akid, secret))))
         } else {
             // Key access is deny by default: the key holds every item of the plane under test.
