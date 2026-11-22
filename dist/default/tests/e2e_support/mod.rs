@@ -391,6 +391,18 @@ impl Deployment {
         self.provider(name, protocol, base_url)
     }
 
+    /// A provider that takes no credential (`keyless_provider`) and that only a plane other than llm
+    /// reaches (`non_llm_provider`): no llm-plane `error_map`, and `api_key: none`.
+    pub fn keyless_non_llm_provider(
+        mut self,
+        name: &str,
+        protocol: &str,
+        base_url: &str,
+    ) -> Deployment {
+        self.keyless.push(name.to_owned());
+        self.non_llm_provider(name, protocol, base_url)
+    }
+
     /// One more key of provider `name`'s `providers.<name>` entry in config.yaml, as one flow-YAML line
     /// (`insecure_transport: { accept: plaintext, reason: "..." }`): what the operator's document states for it.
     pub fn provider_key(mut self, name: &str, line: &str) -> Deployment {
