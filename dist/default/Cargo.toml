@@ -699,9 +699,10 @@ busbar-plane-mcp = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-mcp
 # Published MIN-3 decisions implementation, linked through its PLUGIN header. 096aaef states its members
 # at D_UPSTREAM_PATH /models/* (ROOT-TERM-CUT G4, CM-1): `decisions.models` routes through the provider catalog.
 busbar-plane-decisions = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-decisions", rev = "2c8bb0839f676c9921c9a5ee802ac026e552b4ba" }
-# Published MIN-3 A2A implementation, linked through its PLUGIN header. 1cf5f98 (card/A2A-CONNECT-SIGHT on
-# the line pin 51d391a) states W_SIGHT on its connect FORWARD: the operator's sighting fetch of the agent's card.
-busbar-plane-a2a = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-a2a", rev = "1cf5f9894f42f0f539d869238add3d29d36aea1c" }
+# Published MIN-3 A2A implementation, linked through its PLUGIN header. ca9ad12 (card/PLUGIN-PINS-TO-DEV: plane
+# dev merged with 1cf5f98) states W_SIGHT on its connect FORWARD (the operator's sighting fetch of the agent's
+# card) and serves a fronted agent's rewritten card at GET /a2a/agents/{id} (serve_card, e36698d).
+busbar-plane-a2a = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-a2a", rev = "ca9ad123227cd0d95cb6603a29028e9ed8648a9c" }
 # Published MIN-3 streaming implementation and its matching dropped-in artifact.
 busbar-plane-streaming = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-streaming", rev = "5f648f33584bdec801266b2c7f92ca1f6d3cf91d" }
 # Its cdylib twin, at the SAME rev: the voice conformance harness builds it in THIS workspace
