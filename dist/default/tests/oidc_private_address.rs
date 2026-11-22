@@ -417,6 +417,7 @@ impl OidcRig {
             limits: InstanceLimits::default(),
             public_url: None,
             caller_upstreams: &[],
+            route_auth: None,
             store_migration: None,
         };
         let opened = self.runtime.block_on(async {
@@ -442,6 +443,7 @@ impl OidcRig {
             limits: InstanceLimits::default(),
             public_url: None,
             caller_upstreams: &[],
+            route_auth: None,
             store_migration: None,
         };
         self.runtime

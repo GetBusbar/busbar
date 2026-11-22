@@ -550,21 +550,30 @@ async fn mint(addr: std::net::SocketAddr, name: &str, group: Option<&str>) -> St
         Some(g) => json::json!({"name": name, "group": g}),
         None => json::json!({"name": name}),
     };
-    crate::root::test_plugins::operator_client()
+    let response = crate::root::test_plugins::operator_client()
         .post(format!("http://{addr}/api/v1/admin/keys"))
         .json(&body)
         .send()
         .await
-        .unwrap()
-        .status()
+        .unwrap();
+    status_with_body(response).await
 }
 async fn delete_team(addr: std::net::SocketAddr) -> StatusCode {
-    crate::root::test_plugins::operator_client()
+    let response = crate::root::test_plugins::operator_client()
         .delete(format!("http://{addr}/api/v1/admin/groups/team"))
         .send()
         .await
-        .unwrap()
-        .status()
+        .unwrap();
+    status_with_body(response).await
+}
+/// The status, with the body printed when the write is not a success: the isolated child's
+/// stdout is the failure message the parent reports.
+async fn status_with_body(response: reqwest::Response) -> StatusCode {
+    let status = response.status();
+    if !status.is_success() {
+        println!("{status}: {}", response.text().await.unwrap_or_default());
+    }
+    status
 }
 fn spawn_liveness_probe() -> (
     Arc<AtomicBool>,

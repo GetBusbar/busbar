@@ -35,6 +35,8 @@ pools:
 
 rate_card:
   sonnet: { input_utok: 3, output_utok: 15, cache_read_utok: 0.3 }   # list price
+  sonnet-batch: { input_utok: 3, output_utok: 15, cache_read_utok: 0.3 }   # the same lane, the same price
+  gpt-4o: { input_utok: 2.5, output_utok: 10 }
 
 store:
   module: memory   # a trial node: nothing persists

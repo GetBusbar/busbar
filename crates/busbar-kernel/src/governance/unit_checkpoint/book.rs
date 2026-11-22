@@ -29,7 +29,7 @@ pub(crate) struct PendingBook {
     audit_misses: AtomicU64,
     /// The number of `ended` entries: the admission gate's terminal backlog (SHUTDOWN-HANG
     /// F4a). Changed only under `inner`, by the methods that change an entry's `ended`.
-    terminal: Arc<AtomicU64>,
+    terminal: Arc<crate::governance::drain::Backlog>,
 }
 
 #[derive(Default)]
@@ -252,7 +252,7 @@ impl PendingBook {
     }
 
     /// The terminal-backlog counter the admission gate reads without the lock.
-    pub(super) fn terminal_counter(&self) -> Arc<AtomicU64> {
+    pub(super) fn terminal_counter(&self) -> Arc<crate::governance::drain::Backlog> {
         Arc::clone(&self.terminal)
     }
 
@@ -335,7 +335,7 @@ impl PendingBook {
         assert_eq!(inner.audit_seqs, audit_seqs, "audit line index");
         let ended = inner.entries.values().filter(|e| e.snapshot.ended).count();
         assert_eq!(
-            self.terminal.load(Ordering::Relaxed),
+            self.terminal.count(),
             u64::try_from(ended).unwrap_or(u64::MAX),
             "terminal mirror"
         );
@@ -346,7 +346,7 @@ pub(crate) struct PendingGuard<'a> {
     pub(crate) inner: MutexGuard<'a, Inner>,
     blocked: &'a RecoveredTargets,
     audit_misses: &'a AtomicU64,
-    terminal: &'a AtomicU64,
+    terminal: &'a crate::governance::drain::Backlog,
 }
 
 impl PendingGuard<'_> {
@@ -375,14 +375,14 @@ impl PendingGuard<'_> {
         }
         let unit = entry.snapshot.unit;
         if entry.snapshot.ended {
-            self.terminal.fetch_add(1, Ordering::Relaxed);
+            self.terminal.rise();
         }
         self.inner.note_audit_seq(entry.audit_seq());
         let old = self.inner.entries.insert(id, entry);
         if let Some(old) = &old {
             self.inner.forget_audit_seq(old.audit_seq());
             if old.snapshot.ended {
-                self.terminal.fetch_sub(1, Ordering::Relaxed);
+                self.terminal.fall();
             }
             self.inner.by_unit.remove(&(old.snapshot.unit, id));
             if old.recovered {
@@ -397,7 +397,7 @@ impl PendingGuard<'_> {
         let old = self.inner.entries.remove(id)?;
         self.inner.forget_audit_seq(old.audit_seq());
         if old.snapshot.ended {
-            self.terminal.fetch_sub(1, Ordering::Relaxed);
+            self.terminal.fall();
         }
         self.inner.by_unit.remove(&(old.snapshot.unit, *id));
         if old.recovered {
@@ -487,7 +487,7 @@ pub(crate) struct PendingEdit<'a> {
     entry: &'a mut Pending,
     by_unit: &'a mut Counted<BTreeSet<(u64, Id)>>,
     blocked: &'a RecoveredTargets,
-    terminal: &'a AtomicU64,
+    terminal: &'a crate::governance::drain::Backlog,
 }
 
 impl PendingEdit<'_> {
@@ -589,10 +589,10 @@ impl PendingEdit<'_> {
         }
         match (self.entry.snapshot.ended, snapshot.ended) {
             (false, true) => {
-                self.terminal.fetch_add(1, Ordering::Relaxed);
+                self.terminal.rise();
             }
             (true, false) => {
-                self.terminal.fetch_sub(1, Ordering::Relaxed);
+                self.terminal.fall();
             }
             _ => {}
         }

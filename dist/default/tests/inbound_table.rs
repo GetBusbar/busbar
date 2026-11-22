@@ -8,7 +8,9 @@
 //!
 //! - every v1.5.5 route answers something other than 401 to a valid key;
 //! - an unverified caller receives the same answer on every route and on none (status, body
-//!   bytes; only `WWW-Authenticate` is a route's own, where the table says `+challenge`);
+//!   bytes; only `WWW-Authenticate` is a route's own, where the table says `+challenge`), save
+//!   where the route's plane states a refusal envelope: there the refusal wears that dialect's
+//!   documented 4xx (Bedrock 403), still decided before any dial;
 //! - a verified caller on an unknown path is told 404, on a wrong method 405 with `Allow`;
 //! - a restricted key is refused 403 where the route judges a grant, and only there;
 //! - no "is not served" line in the boot log gives the engine's own reason.

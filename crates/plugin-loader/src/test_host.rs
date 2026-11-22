@@ -193,8 +193,8 @@ impl busbar_ports::binder::ConfigBinder for PlainBinder {
         &self,
         _instance: u64,
         bound: &[u8],
-    ) -> Result<Vec<u8>, busbar_ports::binder::BindError> {
-        Ok(bound.to_vec())
+    ) -> Result<busbar_contract::secure::SecureVec, busbar_ports::binder::BindError> {
+        Ok(busbar_contract::secure::SecureVec::from(bound))
     }
     fn secret(
         &self,

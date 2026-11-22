@@ -7,12 +7,14 @@ use axum::http::StatusCode;
 use serde_json::{json, Value};
 
 async fn describe(fixture: &super::config_document_patch::EphemeralAdmin) -> Value {
-    let response = reqwest::get(format!(
-        "http://{}/api/v1/admin/kinds/store/instances/store",
-        fixture.addr
-    ))
-    .await
-    .unwrap();
+    let response = crate::root::test_plugins::operator_client()
+        .get(format!(
+            "http://{}/api/v1/admin/kinds/store/instances/store",
+            fixture.addr
+        ))
+        .send()
+        .await
+        .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     response.json().await.unwrap()
 }
@@ -97,7 +99,7 @@ async fn instance_settings_survives_a_cold_sqlite_reopen() {
         fixture.retain_files_for_restart();
         let description = describe(&fixture).await;
         let action = &description["actions"][0];
-        let client = reqwest::Client::new();
+        let client = crate::root::test_plugins::operator_client();
         let endpoint = format!(
             "http://{}{}",
             fixture.addr,
@@ -203,7 +205,7 @@ async fn instance_settings_uses_one_config_transaction_and_retains_exact_replay(
         return;
     }
     let fixture = super::config_document_patch::durable_admin("instance-settings-replay").await;
-    let client = reqwest::Client::new();
+    let client = crate::root::test_plugins::operator_client();
     let before = fixture.handle.load();
     let description = describe(&fixture).await;
     assert_eq!(description["management"]["available"], true);
@@ -395,7 +397,7 @@ async fn instance_settings_cannot_overwrite_a_higher_priority_typed_overlay() {
         return;
     }
     let fixture = super::config_document_patch::durable_admin("instance-settings-precedence").await;
-    let client = reqwest::Client::new();
+    let client = crate::root::test_plugins::operator_client();
     let endpoint = format!("http://{}/api/v1/admin/config/settings", fixture.addr);
     let before = describe(&fixture).await;
     let typed = client
@@ -446,7 +448,7 @@ async fn instance_settings_refuses_target_confusion_and_source_drift_without_sto
         return;
     }
     let fixture = super::config_document_patch::durable_admin("instance-settings-source").await;
-    let client = reqwest::Client::new();
+    let client = crate::root::test_plugins::operator_client();
     let description = describe(&fixture).await;
     let action = &description["actions"][0];
     let endpoint = format!("http://{}/api/v1/admin/config/settings", fixture.addr);

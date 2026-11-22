@@ -35,7 +35,14 @@ impl ServingFixture {
         }
         let configured =
             super::super::transports::configured(cfg, &built.registry, &[identity.to_owned()])?;
-        let specs = specifications(&configured, cfg.public_url.as_deref(), false);
+        // No plane opens here with route auth facts written.
+        let no_route_auth = std::collections::BTreeMap::new();
+        let specs = specifications(
+            &configured,
+            cfg.public_url.as_deref(),
+            &no_route_auth,
+            false,
+        );
         let (_, spec) = specs
             .first()
             .ok_or("transport fixture lost its specification")?;
