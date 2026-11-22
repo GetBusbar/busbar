@@ -2279,6 +2279,14 @@ impl NativeDataPending {
     pub fn admitted_key(&self) -> &Arc<VirtualKey> {
         &self.key
     }
+    /// Whether the principal was admitted on a delegated `bbd_` token: its admitted key is an
+    /// effective key whose id names the root, so no recoverable work is opened for it (a recovery
+    /// binding re-reads the root's row by that id).
+    pub fn delegated(&self) -> bool {
+        self.prepared
+            .core_key()
+            .is_some_and(super::native_keys::CoreKey::delegated)
+    }
     pub(crate) fn pending(&self) -> &Arc<Pending> {
         &self.pending
     }
