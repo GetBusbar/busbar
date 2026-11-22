@@ -310,6 +310,10 @@ pub struct Egress {
     pub stated_ceiling_secs: u64,
 
     pub error_body_max: usize,
+
+    /// The request body limit (`limits.request_body_max_bytes`): it bounds what an open-body attempt writes
+    /// before its head (the opening and the `upstream` answer's queued messages).
+    pub request_body_max: usize,
 }
 
 /// What one unit's walk is told at its start.
@@ -686,6 +690,18 @@ struct Live {
     /// The attempt rides the member's WebSocket transport: after its 101 the body pieces are message
     /// pieces ([`FarPiece::message`]) and the engine's close is a frame ([`FarEnd::close`]).
     messages: bool,
+
+    /// The attempt opened its request body (`OutboundRequest::open_body`): a write before its head is more
+    /// of that body, and only an orderly close ends it ([`FarEnd::close`]).
+    open_body: bool,
+
+    /// No more of the open body is written: its end was handed over, or the far end answered a failing head.
+    /// A body that was never ended is reset when the attempt retires (no end of it is ever sent).
+    body_shut: bool,
+
+    /// What the request body limit (`Egress::request_body_max`) leaves for the writes before the head, the
+    /// opening counted: a write past it is refused, and the attempt fails on its head read.
+    open_left: usize,
 
     unjudged: Option<Unjudged>,
 
@@ -1634,6 +1650,9 @@ impl EgressFarEnd<'_> {
             error_left: None,
             need: None,
             messages: false,
+            open_body: false,
+            body_shut: false,
+            open_left: 0,
             unjudged: None,
             failing: None,
             stated: None,
@@ -1855,6 +1874,19 @@ impl EgressFarEnd<'_> {
             text: "native outbound input is invalid".into(),
             error: None,
         };
+        // An open body is not known when the head is signed: a style that signs over the body is refused (core
+        // never signs over part of a body), and no other style is handed a body hash.
+        if request.open_body && binding.needs_body_hash() {
+            tracing::warn!(
+                "the member's outbound auth style signs the request body, which is open; the attempt is not sent"
+            );
+            return Err(busbar_ports::PortError::Refused {
+                code: busbar_plugin_abi::fail::refused::R_POLICY,
+                text: "an outbound style that signs the body cannot sign an open request body"
+                    .into(),
+                error: None,
+            });
+        }
         let method = std::str::from_utf8(&request.verb).map_err(|_| invalid())?;
         let scope = if binding.scoped() {
             scope
@@ -1926,7 +1958,9 @@ impl EgressFarEnd<'_> {
             method,
             url,
             headers: &headers,
-            body_sha256: Some(busbar_contract::crypto::sha256(&request.body)),
+            // An open body is not known when the head is signed: no body hash is handed over for it.
+            body_sha256: (!request.open_body)
+                .then(|| busbar_contract::crypto::sha256(&request.body)),
             caller_cred: &[],
             scope,
             caller_grant: None,
@@ -2481,6 +2515,18 @@ impl EgressFarEnd<'_> {
             return false;
         }
 
+        // An open body's writes before its head (the opening, then the `upstream` answer's queued messages)
+        // are bounded by the request body limit: an opening past it is not sent.
+        let open_left = e.request_body_max.checked_sub(request.body.len());
+        if request.open_body && open_left.is_none() {
+            tracing::warn!(
+                "an open request body's opening is larger than the request body limit; the attempt is not sent"
+            );
+            self.lock().unsent = Some(RefusalCode::UnsentOpenRefused);
+            self.settle_attempt(&record);
+            return false;
+        }
+
         // The head built above is the one the open sends: it moves into the connection, which
         // keeps it for the dial (and wipes it) without copying it again.
         if let Some(handoff) = selected.as_mut() {
@@ -2536,6 +2582,9 @@ impl EgressFarEnd<'_> {
                     if let Some(live) = w.live.as_mut() {
                         live.need = Some(ride_named.unwrap_or(request.need));
                         live.messages = websocket;
+                        live.open_body = request.open_body;
+                        live.body_shut = false;
+                        live.open_left = open_left.unwrap_or(0);
                         live.conn = Some(conn);
                         live.anchor_ms = now_ms;
                         live.anchor_us = now_us;
@@ -2572,8 +2621,25 @@ impl EgressFarEnd<'_> {
 
     async fn write_frame(&self, body: Vec<u8>, text: bool) -> bool {
         let conn = {
-            let w = self.lock();
-            match w.live.as_ref() {
+            let mut w = self.lock();
+            match w.live.as_mut() {
+                // An open body: more of it, until it is shut. Before the head (the `upstream` answer's queued
+                // messages) the writes are bounded by what the request body limit leaves.
+                Some(live) if live.open_body && !live.ended => {
+                    if live.body_shut || body.is_empty() {
+                        None
+                    } else if live.answered {
+                        live.conn
+                    } else if let Some(left) = live.open_left.checked_sub(body.len()) {
+                        live.open_left = left;
+                        live.conn
+                    } else {
+                        tracing::warn!(
+                            "an open request body's writes before its head passed the request body limit"
+                        );
+                        None
+                    }
+                }
                 Some(live) if live.answered && !live.ended => live.conn,
                 _ => None,
             }
@@ -2587,10 +2653,22 @@ impl EgressFarEnd<'_> {
     /// The engine's close of a held WebSocket far end: the connection table's empty write that ends (after
     /// a finished message it is the close frame, `Conns::write`), offered until the connection takes it. The
     /// reads go on to the far end's own close; the attempt is settled by them as any answer's end is.
-    async fn close_messages(&self) -> bool {
+    ///
+    /// An open request body is ended only by an orderly close (the plane's UP_END): the same empty ending
+    /// write is its end (E_END). A close that is not orderly writes nothing: the body is shut and its stream
+    /// is reset when the attempt retires. Either way no more of it is written.
+    async fn close_messages(&self, orderly: bool) -> bool {
         let conn = {
-            let w = self.lock();
-            match w.live.as_ref() {
+            let mut w = self.lock();
+            match w.live.as_mut() {
+                Some(live) if live.open_body && !live.ended => {
+                    let open = !std::mem::replace(&mut live.body_shut, true);
+                    if open && orderly {
+                        live.conn
+                    } else {
+                        None
+                    }
+                }
                 Some(live) if live.messages && live.answered && !live.ended => live.conn,
                 _ => None,
             }
@@ -2639,7 +2717,7 @@ impl EgressFarEnd<'_> {
     async fn next_piece(&self, token: &Pass<Route>) -> Option<FarPiece> {
         let e = self.egress;
         let now = millis_of(e.clock.now());
-        let (conn, answered, wait_ms, target) = {
+        let (conn, answered, open_body, wait_ms, target) = {
             let w = self.lock();
             let live = w.live.as_ref()?;
             if live.ended {
@@ -2654,7 +2732,8 @@ impl EgressFarEnd<'_> {
                 ceiling.saturating_sub(spent)
             };
             let wait = match (live.answered, live.member.attempt_timeout_ms) {
-                (true, _) if self.route.wants_stream => stream_left(),
+                // An open body: its head was the bounded part; what follows is a stream.
+                (true, _) if self.route.wants_stream || live.open_body => stream_left(),
                 (true, _) => remaining.max(1),
 
                 (false, Some(ms)) => attempt_cap_ms(ms, remaining),
@@ -2665,6 +2744,7 @@ impl EgressFarEnd<'_> {
             (
                 conn,
                 live.answered,
+                live.open_body,
                 wait,
                 (live.record.attempt, live.member.destination),
             )
@@ -2682,7 +2762,22 @@ impl EgressFarEnd<'_> {
         let at = clocked(&e.clock);
         let piece = match read {
             Err(_elapsed) if !answered => {
+                if open_body {
+                    tracing::warn!(
+                        "no response head arrived within its budget while the request body was open; the attempt fails"
+                    );
+                }
                 return Some(self.no_answer(token, NoAnswer::Timeout, at));
+            }
+            // The connector refused an open body before a byte of it was sent (its session does not
+            // multiplex): the member is not charged, the walk moves on.
+            Ok(Err(ConnError::Refused)) if !answered && open_body => {
+                tracing::warn!(
+                    "an open request body was refused: the member's session does not multiplex; the walk moves on"
+                );
+                self.lock().unsent = Some(RefusalCode::UnsentOpenRefused);
+                self.settle();
+                return Some(fail_over());
             }
 
             Ok(Err(err)) if !answered && err.is_auth() => {
@@ -2789,6 +2884,13 @@ impl EgressFarEnd<'_> {
         // this one (a redirect's target): it never reaches the plane, whatever the walk does with the
         // answer (docs/security.md, "Redirects are refused, never followed").
         let failing = !matches!(piece.status, Some(WireStatusClass::Success) | None);
+        // A failing head while the request body is open: the body is shut, never ended (its stream is reset
+        // when the attempt retires), and the walk or the plane decides as for a whole body.
+        if failing {
+            if let Some(live) = self.lock().live.as_mut().filter(|live| live.open_body) {
+                live.body_shut = true;
+            }
+        }
         let mut answer = self.first_piece(token, piece, Vec::new(), at);
         // The head is read only for an answer that keeps it.
         if !answer.fail_over {
@@ -3533,8 +3635,12 @@ impl FarEnd for EgressFarEnd<'_> {
         self.write_frame(request.body, request.text)
     }
 
-    fn close<'a>(&'a self, _token: &'a Pass<Route>) -> impl Future<Output = bool> + Send + 'a {
-        self.close_messages()
+    fn close<'a>(
+        &'a self,
+        _token: &'a Pass<Route>,
+        orderly: bool,
+    ) -> impl Future<Output = bool> + Send + 'a {
+        self.close_messages(orderly)
     }
 }
 

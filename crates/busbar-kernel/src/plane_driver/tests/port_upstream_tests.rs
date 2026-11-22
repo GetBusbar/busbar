@@ -1675,6 +1675,7 @@ mod caller_rig {
             stream_ceiling_secs: e.stream_ceiling_secs,
             stated_ceiling_secs: e.stated_ceiling_secs,
             error_body_max: e.error_body_max,
+            request_body_max: e.request_body_max,
         }
     }
 
