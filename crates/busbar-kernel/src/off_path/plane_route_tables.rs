@@ -69,9 +69,9 @@ impl EngineTablesView for ConfigTables {
     fn lane_view(&self, idx: usize) -> Option<LaneView<'_>> {
         self.lanes
             .get(idx)
-            .map(|(model, provider, base_url)| LaneView {
-                model,
-                provider,
+            .map(|(member, route, base_url)| LaneView {
+                member,
+                route,
                 base_url,
             })
     }

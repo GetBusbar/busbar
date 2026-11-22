@@ -48,7 +48,7 @@ fn the_tables_project_the_resolved_sections_in_lane_order() {
     assert_eq!(t.lane_count(), 2);
     let b = t.lane_view(1).expect("lane 1");
     assert_eq!(
-        (b.model, b.provider, b.base_url),
+        (b.member, b.route, b.base_url),
         ("m-b", "pb", "https://pb.invalid")
     );
     assert!(t.lane_view(2).is_none());
