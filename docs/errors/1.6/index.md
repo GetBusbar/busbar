@@ -148,6 +148,7 @@ The thousands digit is the area.
 | [BUSBAR-3409](/docs/1.6/errors/BUSBAR-3409/) | BUSBAR_WORKER_THREADS was not a positive integer and was not captured — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-3410](/docs/1.6/errors/BUSBAR-3410/) | A registration's allow_private was replaced by exact advanced.allow_destinations entries *(retired)* | 1.6.0 |
 | [BUSBAR-3411](/docs/1.6/errors/BUSBAR-3411/) | A retired cloud-metadata carve-out key was removed | 1.6.0 |
+| [BUSBAR-3412](/docs/1.6/errors/BUSBAR-3412/) | A protocol word is declared by two loaded planes | 1.6.0 |
 
 ## 4xxx: Auth & identity
 

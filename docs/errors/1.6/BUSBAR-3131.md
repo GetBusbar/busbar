@@ -25,7 +25,7 @@ Fix the sink the message names; the message lists the valid streams and fields. 
 ```text
 export:
   siem:
-    module: otlp
+    module: <export module>
     streams: [audit]
 ```
 
