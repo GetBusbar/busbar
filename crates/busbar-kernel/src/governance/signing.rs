@@ -336,6 +336,40 @@ impl Audience<'_> {
     }
 }
 
+/// WHICH AUDIENCE A VERIFIED CORE TOKEN MAY CARRY on the route that verifies it. Decided in the
+/// verifier ([`TokenVerifier`] and the delegate keyset), never in a handler, so a route cannot
+/// forget it.
+#[derive(Clone, Copy)]
+pub enum AudienceRule<'a> {
+    /// Exactly this audience: `None` on a plain data route, where a token carrying any audience is
+    /// refused; `Some(x)` on a route bound to `x`, where a token carrying none or another is refused.
+    Exact(Option<&'a str>),
+    /// The delegate surface alone (`/auth/delegate`): a token carrying no audience, or one carrying
+    /// an audience that is one of the issuer's protected resources (the predicate). A delegate keeps
+    /// its caller's audience (X to X), so an audience-bound caller must reach the mint; no other
+    /// route verifies with this rule.
+    Protected(&'a (dyn Fn(&str) -> bool + Sync)),
+}
+
+impl AudienceRule<'_> {
+    /// Whether a token carrying `aud` is admitted under this rule.
+    #[must_use]
+    pub fn admits(self, aud: Option<&str>) -> bool {
+        match (self, aud) {
+            (Self::Exact(expected), aud) => expected == aud,
+            (Self::Protected(_), None) => true,
+            (Self::Protected(protects), Some(aud)) => protects(aud),
+        }
+    }
+}
+
+/// The audience a verify expects: a route's rule, or a ticket's consumer.
+#[derive(Clone, Copy)]
+enum Expected<'a> {
+    Rule(AudienceRule<'a>),
+    Ticket(&'a str),
+}
+
 impl Serialize for Audience<'_> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         match self {
@@ -413,9 +447,12 @@ impl TokenVerifier {
         &self,
         token: &str,
         now: u64,
-        expected_aud: Option<&str>,
+        rule: AudienceRule<'_>,
     ) -> Result<VerifiedToken, VerifyError> {
-        let claims = self.verify(token, now, expected_aud)?;
+        let body = token
+            .strip_prefix(TOKEN_PREFIX)
+            .ok_or(VerifyError::Malformed)?;
+        let claims = self.verify_body_at(body, Some(now), Expected::Rule(rule))?;
         let public_key = self
             .keys
             .get(&claims.kid)
@@ -430,7 +467,11 @@ impl TokenVerifier {
         now: u64,
         expected_aud: Option<&str>,
     ) -> Result<TokenClaims, VerifyError> {
-        self.verify_body_at(body, Some(now), expected_aud.map(Audience::Uri))
+        self.verify_body_at(
+            body,
+            Some(now),
+            Expected::Rule(AudienceRule::Exact(expected_aud)),
+        )
     }
 
     pub(crate) fn verify_ticket_body(
@@ -438,14 +479,14 @@ impl TokenVerifier {
         body: &str,
         consumer: &str,
     ) -> Result<TokenClaims, VerifyError> {
-        self.verify_body_at(body, None, Some(Audience::Ticket(consumer)))
+        self.verify_body_at(body, None, Expected::Ticket(consumer))
     }
 
     fn verify_body_at(
         &self,
         body: &str,
         expiry_clock: Option<u64>,
-        expected_aud: Option<Audience<'_>>,
+        expected: Expected<'_>,
     ) -> Result<TokenClaims, VerifyError> {
         let (payload_b64, sig_b64) = body.split_once('.').ok_or(VerifyError::Malformed)?;
         let payload = URL_SAFE_NO_PAD
@@ -470,12 +511,15 @@ impl TokenVerifier {
             return Err(VerifyError::Expired);
         }
 
-        match (expected_aud, claims.aud.as_deref()) {
-            (None, None) => {}
-
-            (Some(expected), Some(aud)) if expected.matches(aud) => {}
-
-            _ => return Err(VerifyError::AudienceMismatch),
+        let admitted = match expected {
+            Expected::Rule(rule) => rule.admits(claims.aud.as_deref()),
+            Expected::Ticket(consumer) => claims
+                .aud
+                .as_deref()
+                .is_some_and(|aud| Audience::Ticket(consumer).matches(aud)),
+        };
+        if !admitted {
+            return Err(VerifyError::AudienceMismatch);
         }
         Ok(claims)
     }
