@@ -1125,7 +1125,12 @@ fn inbound_table_parses() {
             row.id
         );
         if none.status != 401 {
-            assert_eq!(none.status, good.status, "{}: a public route", row.id);
+            // D160: SIGV4-REFUSE-STATUS renders an unverified Bedrock caller as the dialect's
+            // 403; any other non-401 unverified cell must be the public answer.
+            let bedrock_refusal = none.status == 403 && row.body.starts_with("bedrock-");
+            if !bedrock_refusal {
+                assert_eq!(none.status, good.status, "{}: a public route", row.id);
+            }
         }
     }
 }
