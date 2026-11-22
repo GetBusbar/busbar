@@ -381,9 +381,12 @@ fn main() {
         };
 
     // Retired launch inputs, before migration or any configuration is read: each one set is said
-    // once and converted (read as 1.5.5 read it, or ignored); none refuses the start.
-    for note in root::retired_env::check_launch_env(|n| std::env::var_os(n)) {
-        eprintln!("[warn] {note}");
+    // once and converted (read as 1.5.5 read it, or ignored); none refuses the start. The image the
+    // migration re-executed onto inherits the same environment and has nothing new to say.
+    if std::env::var_os(busbar_migrate::MIGRATED_ENV).is_none() {
+        for note in root::retired_env::check_launch_env(|n| std::env::var_os(n)) {
+            eprintln!("[warn] {note}");
+        }
     }
     // Migrate-on-boot step 1 (MIGRATE-ON-BOOT r42 §3): config.yaml's one field, before anything else
     // reads it. An unstamped config is planned in memory here and written at step 5.
@@ -763,9 +766,15 @@ async fn run(
         // kernel's sides, then 2a, 2b, the deployment point, 2c. A Store with no admitted MIN-3 image stops the boot.
         let conversion_images = file_images.clone();
         let (bootstrap_ready, store_admission) = root::min3_boot::prepare_bootstrap(
-            process_io.handle(), &plugin_process, file_images, &base_cfg, boot_guard.clone(), root::cli::argv().stdio,
+            process_io.handle(), &plugin_process, file_images, &base_cfg, boot_guard.clone(),
+            root::cli::argv().stdio.then_some(&deploy.instance_sections),
         ).await.unwrap_or_else(|error| die(store_boot_refusal(principal_transition.is_some(), error)))
             .unwrap_or_else(|| die("the configured Store has no admitted MIN-3 instance"));
+        // Armed before the converting branch: a refusal while converting (a config error in a
+        // pre-1.6.0 document) exits through `die` and must hand an unpublished first start over.
+        if let Some(admitted) = store_admission.store() {
+            root::exit::arm(&admitted);
+        }
         if bootstrap_ready.converting() {
             // The converting boot opens the deployment's own instances under its full resolved
             // configuration and provider catalogs, so every authored and implicit (provider) auth
@@ -783,6 +792,33 @@ async fn run(
             boot_instances
                 .check(&converting.config)
                 .unwrap_or_else(|error| die(error));
+            // The planned document is judged here as `--validate` and the serving boot judge it,
+            // before any instance opens: an instance settles (and may drop) a setting at open, and
+            // the rewritten document the restarted boot reads no longer holds what it dropped, so
+            // a reference at an undeclared field would be discarded unseen and never refused.
+            let offline_rules = |c: &config::RootCfg| {
+                root::door_steps::offline_root_rules(c).map_err(|errors| errors.join("\n  - "))
+            };
+            config_validate::check(
+                &converting.config,
+                config_validate::Check {
+                    plugins: &deploy.plugins,
+                    unset_env_vars: &[],
+                    root: &offline_rules,
+                    fetch: None,
+                    resolve_builtins: false,
+                    secret_axis: None,
+                },
+            )
+            .map(drop)
+            .unwrap_or_else(|refused| match refused {
+                config_validate::Refusal::Config(errors) => {
+                    die(format!("config validation failed:\n  - {}", errors.join("\n  - ")))
+                }
+                config_validate::Refusal::Root(e)
+                | config_validate::Refusal::Plugins(e)
+                | config_validate::Refusal::Unresolved(e) => die(e),
+            });
             let conversion = root::min3_boot::prepare_serving(
                 bootstrap_ready, &plugin_process, conversion_images, &converting.config,
                 &converting.catalogs, boot_guard,
@@ -799,7 +835,6 @@ async fn run(
             die("unstamped conversion returned without its required restart");
         }
         let anchor_store = store_admission.store().expect("confirmed Store admission");
-        root::exit::arm(&anchor_store);
         // Migrate-on-boot step 4 (MIGRATE-ON-BOOT r42 §3 4a, 4b): the 1.5.5 rows a store's data step
         // left under IMPORT become native records under this admission, sealed and verified, before
         // anything reads them. An empty IMPORT costs one one-row scan.
@@ -1252,6 +1287,7 @@ async fn run(
         overlay: overlay_path,
         deploy,
         definitions: defs,
+        library_join: serving_ready.library_join(),
         base_hook_names,
         base_group_names,
         config_path: config_path.clone(),
@@ -1421,6 +1457,7 @@ async fn run(
     let auth_epoch = app
         .config_generation
         .load(std::sync::atomic::Ordering::Acquire);
+    root::min3_admin_auth::refuse_empty_boot_chain(&app).unwrap_or_else(|error| die(error));
     root::min3_admin_auth::install(&mut app, Arc::clone(&native.auth), auth_epoch)
         .unwrap_or_else(|error| die(error));
     let app = Arc::new(
@@ -1509,7 +1546,7 @@ async fn run(
         &app_handle,
         req_body_max,
         response_headers_cfg.server_timing,
-        root::listener::deferred_dispatch_layer,
+        root::units_admin::live::admin_dispatch_layer,
     )
     .layer(axum::Extension(probes.clone()));
     export::plugin::publish_observers(&app_handle.load()).unwrap_or_else(|e| die(e));
@@ -1723,6 +1760,9 @@ async fn run(
             );
             native_listeners.push((bind, native, native_alpn));
         }
+        // The admin listener binds before any data listener starts answering, so the admin API is
+        // up by the time /healthz is (the sort is stable: the rest keep their plan order).
+        native_listeners.sort_by_key(|(bind, ..)| bind.at != "admin_listen");
         for (bind, native, native_alpn) in native_listeners {
             let addr = bind.listen.to_string();
             #[cfg(unix)]
@@ -1733,6 +1773,7 @@ async fn run(
                     .unwrap_or_else(|error| die(format!("cannot bind {addr}: {error}")));
                 #[cfg(not(unix))]
                 let listener = root::listener::SocketAdmits::new(bind_listener(&addr).await);
+                tracing::debug!(listen = %addr, "admin listening through the connector");
                 admin = Some(Box::pin(serve_listener(
                     listener,
                     native,
@@ -1965,13 +2006,9 @@ fn serve_thread_per_core(
 ) -> Vec<std::thread::JoinHandle<()>> {
     if tls_cfg.is_some() {
         let protocols: Vec<_> = alpn.iter().map(|value| value.as_bytes()).collect();
-        let _ = busbar_core_connector::tls::prepare_for_alpn(
-            &addr,
-            tls_cfg.as_ref(),
-            &secret_resolver,
-            true,
-            &protocols,
-        )
+        let _ = busbar_core_connector::tls::prepare_for_alpn::<
+            busbar_core_connector::raw_progress::TcpCarrier,
+        >(&addr, tls_cfg.as_ref(), &secret_resolver, true, &protocols)
         .unwrap_or_else(|e| die(e.to_string()));
     }
     let core_ids = core_affinity::get_core_ids().unwrap_or_default();
@@ -2030,7 +2067,7 @@ fn serve_thread_per_core(
                         ))
                     });
                     watch.enrol(listener.stopper());
-                    tracing::debug!(listen = %listen, "data listener bound through the connector");
+                    tracing::debug!(listen = %listen, "data door listening through the connector");
                     serve_listener(
                         listener,
                         native,
@@ -2083,13 +2120,9 @@ async fn serve_listener(
         }
         Some(tls) => {
             let protocols: Vec<_> = alpn.iter().map(|value| value.as_bytes()).collect();
-            let security = busbar_core_connector::tls::prepare_for_alpn(
-                &label,
-                Some(&tls),
-                &secret_resolver,
-                true,
-                &protocols,
-            )
+            let security = busbar_core_connector::tls::prepare_for_alpn::<
+                busbar_core_connector::raw_progress::TcpCarrier,
+            >(&label, Some(&tls), &secret_resolver, true, &protocols)
             .unwrap_or_else(|e| die(e.to_string()));
             let mtls = tls.client_ca.is_some();
             if log_at_info {
@@ -2233,6 +2266,11 @@ mod work_budget;
 #[cfg(all(test, distribution_root, unix))]
 #[path = "tests/native_local_money.rs"]
 mod native_local_money;
+
+/// MONEY, UD-90: a migrated 1.5.5 LLM config is charged exactly as 1.5.5 charged it, on the fixture.
+#[cfg(all(test, distribution_root, unix, linked_section_pools))]
+#[path = "tests/migrate_money.rs"]
+mod migrate_money;
 
 /// MONEY, LEDGER M-1, M-2 and the ungrouped key (PROOF-081): what opens no money, on the fixture.
 #[cfg(all(test, distribution_root, unix))]

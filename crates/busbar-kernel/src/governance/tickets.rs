@@ -210,8 +210,11 @@ enum Rows {
     /// A new ticket: nothing is there; its record and its expiry index row are put.
     Mint { original: Secret<Vec<u8>> },
     /// A single-use spend: the record is as it was read, unspent and indexed; the record goes
-    /// and the spent marker is put.
-    Spend { original: Secret<Vec<u8>> },
+    /// and the spent marker is put. Each attempt borrows the record as its condition; the one
+    /// delivery of an applied spend moves it out as the body it hands back.
+    Spend {
+        original: tokio::sync::Mutex<Secret<Vec<u8>>>,
+    },
     /// An expired ticket's rows, each as the purge observed it: all three go.
     Purge {
         active: Option<Secret<Vec<u8>>>,
@@ -502,7 +505,9 @@ impl GovState {
                     .await
             }
             Rows::Spend { original } => {
-                let original = original.expose(&crate::seal::lend()).as_slice();
+                // Uncontended: an attempt runs only under the operation's runner.
+                let held = original.lock().await;
+                let original = held.expose(&crate::seal::lend()).as_slice();
                 let marker = spent_marker(operation.expires_at);
                 store
                     .conditional_rows_timed(
@@ -741,7 +746,9 @@ impl GovState {
                 core: core.clone(),
                 id: ticket_bytes(&id)?,
                 op: request_id(&core).await?,
-                rows: Rows::Spend { original },
+                rows: Rows::Spend {
+                    original: tokio::sync::Mutex::new(original),
+                },
                 time: Some(TimeGuard {
                     not_before: None,
                     before: expires_at.checked_add(1),
@@ -827,14 +834,13 @@ impl GovState {
                 {
                     return None;
                 }
-                // The caller owns the body it is handed: the one copy of it, made here, off the
-                // record the spend kept (its head is nine bytes: checked when the spend was staged).
-                Some((
-                    current,
-                    crate::cold::governance::state::tickets_record_body(
-                        &original.expose(&crate::seal::lend())[9..],
-                    ),
-                ))
+                // The caller owns the body it is handed: the record the spend kept, moved out
+                // (this is its one delivery, under the runner; no attempt reads it again) with its
+                // nine-byte head (checked when the spend was staged) dropped in place.
+                let mut body =
+                    std::mem::take(&mut *original.lock().await).into_exposed(&crate::seal::lend());
+                body.drain(..9);
+                Some((current, body))
             }
             Outcome::ConditionConflict | Outcome::OpIdConflict | Outcome::NoEffect(_) => {
                 operation.delivered.store(true, Ordering::Release);

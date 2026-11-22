@@ -69,8 +69,9 @@ fn the_production_pgo_trainer_configuration_validates() {
 /// entry states only `protocol` and `base_url`, which is all docs/providers.md requires (`error_map`
 /// and `auth` are optional), and the keys come from `config.yaml` `providers.<name>.api_key {env}`.
 /// The catalog is accepted as written. The deployment writes no `auth:` block, the open relay 1.5.5
-/// ran: boot refuses it (BUSBAR-8014, a security refusal the upgrade never writes around) and so
-/// does `--validate`; that is the one refusal, and it names the fix.
+/// ran, and it is a 1.5.5 document: the upgrade migrates it (writes `auth: { chain: [anonymous] }` and the
+/// binding that keeps its reach) and says so in one BUSBAR-8014 line; `--validate` accepts it as boot
+/// upgrades it. BUSBAR-8014 stays a refusal for a 1.6-authored config (decision D67).
 #[cfg(all(unix, linked_section_pools))]
 #[test]
 fn the_published_benchmark_catalog_is_accepted_and_its_open_relay_refused() {
@@ -104,17 +105,20 @@ fn the_published_benchmark_catalog_is_accepted_and_its_open_relay_refused() {
     let stderr = String::from_utf8_lossy(&validated.stderr);
     assert_eq!(
         validated.status.code(),
-        Some(1),
+        Some(0),
         "stdout={stdout} stderr={stderr}"
     );
     assert!(
         !stderr.contains("schema /required") && !stderr.contains("error_map"),
         "the catalog is accepted as written: {stderr}"
     );
-    let refusals: Vec<&str> = stderr.lines().filter(|l| l.starts_with("  - ")).collect();
     assert!(
-        refusals.len() == 1 && refusals[0].contains("BUSBAR-8014"),
-        "the one refusal is the open relay: {stderr}"
+        stdout.contains("BUSBAR-8014") && stdout.contains("ok: config valid"),
+        "the open relay is migrated and says so, never refused: stdout={stdout} stderr={stderr}"
+    );
+    assert!(
+        !stderr.lines().any(|l| l.starts_with("  - ")),
+        "no refusal line: {stderr}"
     );
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -464,6 +468,54 @@ fn commands_after_boot_options_exit_without_starting_the_gateway() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// The real image `variable` names (an admissible MIN-3 cdylib built by CI; unset fails, never skips).
+fn real_image(variable: &str) -> PathBuf {
+    let path = PathBuf::from(std::env::var_os(variable).unwrap_or_else(|| {
+        panic!("{variable} is unset: it names the image under test (. scripts/test-libs.sh && test_libs); this test never skips")
+    }));
+    assert!(
+        path.is_absolute() && path.is_file(),
+        "{variable} names an existing absolute image: {}",
+        path.display()
+    );
+    path
+}
+
+/// Drop the real image `variable` names into `dir/plugins` as an unsigned `kind` tarball, its manifest completed
+/// from the image's stamp as `busbar pack` completes it. `statement_abi`: the manifest also carries a store door
+/// statement of that name and version with that `kind_abi`. Answers the manifest's alias (the module word a
+/// config names).
+fn write_real_image(dir: &Path, kind: &str, variable: &str, statement_abi: Option<u32>) -> String {
+    let library = real_image(variable);
+    let bytes = std::fs::read(&library).expect("the image reads");
+    let mut m = plugins::native_manifest(kind, &library, "acme");
+    if let Some(kind_abi) = statement_abi {
+        use busbar_contract::abi::mechanism::door::Statement;
+        use busbar_contract::abi::mechanism::rendering::render;
+        use busbar_contract::kinds::codes::KindCode;
+        let st = Statement {
+            size: std::mem::size_of::<Statement>() as u32,
+            kind: KindCode::Store as u32,
+            kind_abi,
+            ..busbar_contract::abi::sdk::door::statement(
+                Box::leak(m.name.clone().into_boxed_str()),
+                Box::leak(m.version.clone().into_boxed_str()),
+                4,
+            )
+        };
+        // SAFETY: the Statement names only strings leaked for the process (a test) and no list.
+        let rendering = unsafe { render(&st) }.unwrap();
+        m.statement = Some(hex::encode(&rendering));
+    }
+    let alias = m.alias.clone();
+    std::fs::write(
+        dir.join("plugins").join(format!("{}.tar.gz", m.name)),
+        plugins::seal(m, &bytes),
+    )
+    .unwrap();
+    alias
+}
+
 fn write_tarball(dir: &Path, file: &str, name: &str, alias: &str, lib: &[u8]) {
     let mut m = plugins::manifest("store", name, "acme");
     m.alias = alias.into();
@@ -734,17 +786,11 @@ fn validate_fails_on_sha_mismatch() {
 #[test]
 fn validate_trust_gate_matches_boot() {
     let dir = fixture_dir("trust");
-    write_tarball(
-        &dir,
-        "docstore.tar.gz",
-        "busbar-store-docstore",
-        "docstore",
-        b"lib",
-    );
+    let alias = write_real_image(&dir, "store", "BUSBAR_TEST_SQLITE_CDYLIB", None);
     write_configs(
         &dir,
         &format!(
-            "{}store:\n  module: docstore\n",
+            "{}store:\n  module: {alias}\n",
             plugins_block(&dir, true, false)
         ),
     );
@@ -758,7 +804,7 @@ fn validate_trust_gate_matches_boot() {
     write_configs(
         &dir,
         &format!(
-            "{}store:\n  module: docstore\n",
+            "{}store:\n  module: {alias}\n",
             plugins_block(&dir, true, true)
         ),
     );
@@ -847,12 +893,14 @@ fn the_signing_gate_reference_reaches_the_dropped_in_tarball_past_a_linked_alias
         let out = format!("{stdout}{stderr}");
         if linked {
             assert_eq!(code, 0, "the linked row answers `{name}`: {out}");
+            // The tarball names publisher `busbar` and carries no seal: the first-party verifier
+            // refuses it for the missing release seal (sign.rs first_party_signer_evidence).
             assert!(
                 stdout.contains("0 validated, 1 skipped")
                     && stdout.lines().any(|l| {
                         l.trim_start()
                             .starts_with(&format!("skipped: {name} (p.tar.gz) "))
-                            && l.contains("manifest carries no signature")
+                            && l.contains("Busbar artifacts require a release seal")
                     }),
                 "the loader's verdict names the unsigned tarball under test: {out}"
             );
@@ -1088,14 +1136,13 @@ fn validate_fails_when_a_plugin_is_referenced_but_plugins_are_disabled() {
 #[test]
 fn validate_fails_when_store_module_resolves_to_a_non_store_plugin_kind() {
     let dir = fixture_dir("wrongkind");
-    let mut m = plugins::manifest("hook", "acme-hook-x", "acme");
-    m.alias = "x".into();
-    let bytes = plugins::seal(m, b"real bytes");
-    std::fs::write(dir.join("plugins/x.tar.gz"), bytes).unwrap();
-
+    let alias = write_real_image(&dir, "hook", "BUSBAR_TEST_HOOK_WEBREQUEST_CDYLIB", None);
     write_configs(
         &dir,
-        &format!("{}store:\n  module: x\n", plugins_block(&dir, true, true)),
+        &format!(
+            "{}store:\n  module: {alias}\n",
+            plugins_block(&dir, true, true)
+        ),
     );
     let (code, _stdout, stderr) = run_busbar(&dir, &["--validate"]);
     assert_eq!(code, 1, "a kind mismatch must fail --validate: {stderr}");
@@ -2248,38 +2295,16 @@ fn validate_accepts_an_unreached_entry_in_a_loaded_planes_word() {
 }
 
 #[cfg(linked_section_pools)]
-fn write_stated_store(dir: &Path, name: &str, alias: &str, kind_abi: u32, lib: &[u8]) {
-    use busbar_contract::abi::mechanism::door::Statement;
-    use busbar_contract::abi::mechanism::rendering::render;
-    use busbar_contract::kinds::codes::KindCode;
-    let st = Statement {
-        size: std::mem::size_of::<Statement>() as u32,
-        kind: KindCode::Store as u32,
-        kind_abi,
-        ..busbar_contract::abi::sdk::door::statement("busbar-store-stated", "1.6.0", 4)
-    };
-    // SAFETY: the SDK Statement names only `'static` strings and no list.
-    let rendering = unsafe { render(&st) }.unwrap();
-    let mut m = plugins::manifest("store", name, "acme");
-    m.alias = alias.into();
-    m.statement = Some(hex::encode(&rendering));
-    std::fs::write(
-        dir.join("plugins").join(format!("{name}.tar.gz")),
-        plugins::seal(m, lib),
-    )
-    .unwrap();
-}
-
-#[cfg(linked_section_pools)]
 #[test]
 fn validate_selects_a_dropped_plugin_without_opening_it_and_reports_in_1_5_5s_words() {
     use busbar_contract::kinds::codes::KindCode;
     let dir = fixture_dir("stated");
     let abi = KindCode::Store.abi_version();
-    write_stated_store(&dir, "busbar-store-stated", "stated", abi, b"not a library");
+    let name = plugins::native_image(&real_image("BUSBAR_TEST_SQLITE_CDYLIB")).name;
+    let alias = write_real_image(&dir, "store", "BUSBAR_TEST_SQLITE_CDYLIB", Some(abi));
     for config in [
         format!(
-            "{}store:\n  module: stated\n",
+            "{}store:\n  module: {alias}\n",
             plugins_block(&dir, true, true)
         ),
         plugins_block(&dir, true, true),
@@ -2293,7 +2318,7 @@ fn validate_selects_a_dropped_plugin_without_opening_it_and_reports_in_1_5_5s_wo
         );
         for out in [&stdout, &stderr] {
             assert!(
-                !out.contains("plugin: busbar-store-stated")
+                !out.contains(&format!("plugin: {name}"))
                     && !out.contains("selected as")
                     && !out.contains("not used by this config"),
                 "--validate printed a line 1.5.5 never printed: {out}"
@@ -2309,20 +2334,49 @@ fn validate_refuses_a_selected_plugin_built_for_another_host() {
     use busbar_contract::kinds::codes::KindCode;
     let dir = fixture_dir("stated-abi");
     let abi = KindCode::Store.abi_version() + 1;
-    write_stated_store(&dir, "busbar-store-stated", "stated", abi, b"not a library");
+    let name = plugins::native_image(&real_image("BUSBAR_TEST_SQLITE_CDYLIB")).name;
+    let alias = write_real_image(&dir, "store", "BUSBAR_TEST_SQLITE_CDYLIB", Some(abi));
     write_configs(
         &dir,
         &format!(
-            "{}store:\n  module: stated\n",
+            "{}store:\n  module: {alias}\n",
             plugins_block(&dir, true, true)
         ),
     );
     let (code, _stdout, stderr) = run_busbar(&dir, &["--validate"]);
     assert_eq!(code, 1);
     assert!(
-        stderr.contains("busbar-store-stated")
+        stderr.contains(&name)
             && stderr.contains("rebuild the plugin against the 1.6.0 SDK"),
         "got {stderr}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A dropped image that is not a library does not admit, so boot refuses it and `--validate` reports the same
+/// refusal, naming the plugin: validate matches boot (owner decision D27).
+#[test]
+fn validate_refuses_a_dropped_image_that_is_not_a_library_naming_the_plugin() {
+    let dir = fixture_dir("not-a-library");
+    write_tarball(
+        &dir,
+        "docstore.tar.gz",
+        "busbar-store-docstore",
+        "docstore",
+        b"not a library",
+    );
+    write_configs(
+        &dir,
+        &format!(
+            "{}store:\n  module: docstore\n",
+            plugins_block(&dir, true, true)
+        ),
+    );
+    let (code, _stdout, stderr) = run_busbar(&dir, &["--validate"]);
+    assert_eq!(code, 1, "a non-admitting image refuses: {stderr}");
+    assert!(
+        stderr.contains("busbar-store-docstore"),
+        "names the plugin: {stderr}"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -2465,6 +2519,8 @@ fn validate_and_boot_refuse_a_reference_at_an_undeclared_plugin_field() {
     assert_eq!(code, 1, "--validate must refuse: {all}");
     assert!(refused(&all), "--validate's sentence: {all}");
 
+    let boot_out = dir.join("boot.out");
+    let boot_err = dir.join("boot.err");
     let mut child = Command::new(common::boot::exe())
         .env("MOCK_KEY", "test-key-value")
         .env(
@@ -2473,25 +2529,32 @@ fn validate_and_boot_refuse_a_reference_at_an_undeclared_plugin_field() {
         )
         .env("BUSBAR_CONFIG", dir.join("config.yaml"))
         .env_remove("BUSBAR_PROVIDERS")
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
+        .stdout(std::fs::File::create(&boot_out).expect("boot stdout file"))
+        .stderr(std::fs::File::create(&boot_err).expect("boot stderr file"))
         .spawn()
         .expect("spawn busbar");
+    let boot_text = || {
+        format!(
+            "stdout: {}\nstderr: {}",
+            std::fs::read_to_string(&boot_out).unwrap_or_default(),
+            std::fs::read_to_string(&boot_err).unwrap_or_default()
+        )
+    };
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     while child.try_wait().expect("poll").is_none() {
         if std::time::Instant::now() > deadline {
             let _ = child.kill();
-            panic!("boot did not refuse the undeclared reference: it is still running");
+            let _ = child.wait();
+            panic!(
+                "boot did not refuse the undeclared reference: it is still running\n{}",
+                boot_text()
+            );
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
-    let out = child.wait_with_output().expect("boot output");
-    let all = format!(
-        "{}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert!(!out.status.success(), "boot must refuse: {all}");
+    let status = child.wait().expect("boot status");
+    let all = boot_text();
+    assert!(!status.success(), "boot must refuse: {all}");
     assert!(refused(&all), "boot's sentence: {all}");
     let _ = std::fs::remove_dir_all(&dir);
 }

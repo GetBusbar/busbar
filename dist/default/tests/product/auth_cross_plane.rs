@@ -47,8 +47,9 @@ async fn test_open_door_regardless_of_upstream_creds() {
             ))
             .expect("the fixture provider definition parses"),
         )]);
-        let deploy =
-            crate::distribution::config_validation_application::boot_read(serde_json::json!({
+        let plugin_config = plugins::trusted_config(&directory);
+        let deploy = crate::distribution::config_validation_application::boot_read_under(
+            serde_json::json!({
                 "providers": { "p": { "api_key": { "file": api_key } } },
                 "auth": { "chain": [] },
                 "store": { "module": module, "settings": settings },
@@ -61,8 +62,10 @@ async fn test_open_door_regardless_of_upstream_creds() {
                         ),
                     },
                 },
-            }))
-            .expect("the product deployment parses");
+            }),
+            &plugin_config,
+        )
+        .expect("the product deployment parses");
         let config = busbar_kernel::config::resolve_with_provider_planes(
             &deploy,
             &defs,
@@ -70,21 +73,12 @@ async fn test_open_door_regardless_of_upstream_creds() {
         )
         .expect("the product deployment resolves")
         .config;
-        let plugin_config = plugins::trusted_config(&directory);
         let rules = Arc::new(crate::root::door_steps::Rules::default())
             as Arc<dyn busbar_kernel::appbuild::RootRules>;
-        let (app, rotate, limits) = crate::root::real_store::build_app(
-            crate::root::test_plugins::plaintext_listeners(config),
-            plugin_config,
-            None,
-            Default::default(),
-            Default::default(),
-            (None, None),
-            None,
-            &rules,
-        )
-        .await
-        .expect("the actual product builds the door deployment");
+        let (app, rotate, limits) =
+            crate::root::real_store::build_boot_generation(config, plugin_config, &rules)
+                .await
+                .expect("the actual product builds the door deployment");
 
         assert!(app.auth.is_open(), "an empty chain is the open relay");
         assert_eq!(app.upstream_creds(), upstream_creds);

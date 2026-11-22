@@ -194,16 +194,18 @@ pub trait ExportCalls: Send + Sync {
     fn scrape(&self, families: &[Family]) -> Result<Vec<u8>, String>;
 
     /// Render the HOOK `families` (`/metrics/hooks`) as this instance's exposition text, through
-    fn scrape_hooks(&self, families: &[Family]) -> Result<Vec<u8>, String> {
+    fn scrape_hooks(&self, families: &[Family]) -> Result<Vec<u8>, std::borrow::Cow<'static, str>> {
         let _ = families;
-        Err("this instance renders no hook families".to_string())
+        Err(std::borrow::Cow::Borrowed(
+            "this instance renders no hook families",
+        ))
     }
 
     /// Ask the instance for its `status` (what it reports when the host renders its status
     fn status(&self) -> Option<Vec<u8>>;
 
     /// Dispatch one request to the instance's own routes, through `serve`. The host enforced
-    fn serve(&self, req: &ServeRequest<'_>) -> Result<Served, String>;
+    fn serve(&self, req: &ServeRequest<'_>) -> Result<Served, std::borrow::Cow<'static, str>>;
 
     /// The admission this instance stated for its deliveries: whether it takes deliveries this run,
     fn admission(&self) -> Option<(bool, u64, String)> {
@@ -404,10 +406,16 @@ pub trait ExportAxis: Send + Sync {
     /// images' signer alone.
     fn first_party(&self, module: &str, read: Option<&(dyn core::any::Any + Send + Sync)>) -> bool;
 
-    /// Whether `module`'s row states the `one_instance` mark
-    fn one_instance(&self, module: &str) -> bool {
-        let _ = module;
-        false
+    /// The refusal words of `module`'s one-instance declaration, judged under `read` as [`Self::linked`] is:
+    /// `Some` when the module's image states it runs as one instance (the words are the image's own, the
+    /// reason a second instance is refused), `None` when it states none.
+    fn one_instance(
+        &self,
+        module: &str,
+        read: Option<&(dyn core::any::Any + Send + Sync)>,
+    ) -> Option<String> {
+        let _ = (module, read);
+        None
     }
 
     /// The routes `module`'s row declares (its Statement's `routes`), read without opening an

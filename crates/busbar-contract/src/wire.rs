@@ -5,7 +5,7 @@
 
 pub use crate::transport::wire::{
     ArrivalRecord, CertFacts, CloseReason, Conn, ConnHandle, Decode, Direction, DiscardCode,
-    Encode, FrameMeta, Framing, Handoff, RawIo, RawStream, StatusAt, TransportError, Unit0Trigger,
+    Encode, FrameMeta, Framing, Handoff, RawStream, StatusAt, TransportError, Unit0Trigger,
     WireFault, WireStatus, WireStatusClass,
 };
 

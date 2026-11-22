@@ -18,7 +18,7 @@ use crate::plane_driver::port_intents::Namespace;
 use crate::plane_grants::{KeyRefresh, ReplayGuard};
 use busbar_plugin_abi::host_side::caller::{Caller, InstanceLimits};
 use busbar_plugin_abi::types::KindCode;
-use busbar_ports::auth::{AuthIn, AuthPort};
+use busbar_ports::auth::{AuthIn, AuthPort, Responded, Verify, VerifyAnswer};
 use busbar_ports::CallCx;
 use std::sync::Arc;
 
@@ -55,7 +55,11 @@ pub enum NativePreparedAnswer {
 
 /// A retained chain cannot acquire a newer application's authority while verifying a request.
 pub struct NativeChain {
+    /// The verifiers, in configured order: the members that identify. A responder is never one.
     instances: Vec<Arc<AuthInstance>>,
+    /// A4: the responders (D_RESPONDER images), in configured order. They run before the verifiers on every head
+    /// of the chain and answer only a stamp ([`Stamp`]): they never identify and are never verdict-cached.
+    responders: Box<[Arc<AuthInstance>]>,
     policy: ChainPolicy,
     owners: Arc<AuthOwners>,
     data: bool,
@@ -70,6 +74,32 @@ pub struct NativeChain {
     /// setting (operator config, KR-B9), `authorization` alone when it names none. Core keeps no
     /// list of vendor key fields of its own.
     key_carriers: crate::issued::KeyCarriers,
+}
+
+/// A4: what a chain's responders said for one request ([`NativeChain::respond`]): the response fields core writes
+/// onto this request's answer, in chain order, and the status core answers with instead of routing, if a responder
+/// named one. One stamp per request; it holds each responder's answer as decoded (no copy per field).
+#[derive(Debug, Default)]
+pub struct Stamp {
+    answers: smallvec::SmallVec<[Responded; 1]>,
+    status: Option<u16>,
+}
+
+impl Stamp {
+    /// The first `RSP_STATUS` a responder named (200..=299): core answers it, empty body, and routes nothing.
+    pub fn status(&self) -> Option<u16> {
+        self.status
+    }
+
+    /// The stamp's fields, `(lowercase name, value)`, in chain order then in each responder's order.
+    pub fn fields(&self) -> impl Iterator<Item = (&str, &[u8])> {
+        self.answers.iter().flat_map(Responded::fields)
+    }
+
+    /// Whether the stamp writes nothing and names no status.
+    pub fn is_empty(&self) -> bool {
+        self.status.is_none() && self.fields().next().is_none()
+    }
 }
 
 /// The built-in members a data chain names beside its opened instances.
@@ -137,6 +167,7 @@ impl NativeChain {
         Self {
             instances,
             policy,
+            responders: Box::default(),
             owners,
             data: false,
             anonymous: false,
@@ -238,8 +269,15 @@ impl NativeChain {
                 return Err("native data chain has an unsupported or duplicate reservation");
             }
         }
+        // A4: responders run first, in configured order, and are kept apart from the verifiers so no verifier walk,
+        // credential scan or verdict cache ever meets one. A chain of responders alone keeps no verifier: every
+        // caller stays unverified (fail closed, never an open relay).
+        let (responders, instances): (Vec<_>, Vec<_>) = instances
+            .into_iter()
+            .partition(|instance| instance.opened.port.responder().is_some());
         Ok(Self {
             instances,
+            responders: responders.into_boxed_slice(),
             policy: ChainPolicy::new(epoch, Vec::new()),
             owners,
             data: true,
@@ -304,7 +342,7 @@ impl NativeChain {
             chain: Arc::clone(self),
             instance: None,
             request,
-            identity: busbar_ports::auth::Identity::of_subject(&issued.subject),
+            identity: busbar_ports::auth::Identity::of_subject(issued.subject()),
             cx,
             cutoff: None,
             core: None,
@@ -383,13 +421,33 @@ impl NativeChain {
     /// that names `keys` is never bound to a chain without the member, nor the reverse.
     pub fn matches_names(&self, names: &[Box<str>]) -> bool {
         let members = BuiltIn::named(names.iter().map(|name| &**name));
-        let mut opened = names.iter().filter(|name| !BuiltIn::is(name));
+        // Responders and verifiers each keep their configured order; a name is the next of one or the other.
+        let mut responders = self
+            .responders
+            .iter()
+            .map(|r| &*r.opened.who.name)
+            .peekable();
+        let mut verifiers = self
+            .instances
+            .iter()
+            .map(|v| &*v.opened.who.name)
+            .peekable();
+        let opened = names.iter().filter(|name| !BuiltIn::is(name)).all(|name| {
+            if responders.peek() == Some(&&**name) {
+                responders.next();
+                true
+            } else if verifiers.peek() == Some(&&**name) {
+                verifiers.next();
+                true
+            } else {
+                false
+            }
+        });
         members.anonymous == self.anonymous
             && members.keys == self.keys
-            && self.instances.iter().all(|instance| {
-                opened.next().map(|name| &**name) == Some(&*instance.opened.who.name)
-            })
-            && opened.next().is_none()
+            && opened
+            && responders.next().is_none()
+            && verifiers.next().is_none()
     }
 
     /// Existing admin projection over the same concrete preparation loop.
@@ -449,6 +507,37 @@ impl NativeChain {
                     .iter()
                     .any(|header| header.eq_ignore_ascii_case(name))
             })
+    }
+
+    /// Whether the chain has a responder: only then can a head be answered by [`NativeChain::respond`].
+    pub fn has_responders(&self) -> bool {
+        !self.responders.is_empty()
+    }
+
+    /// A4: run the chain's responders on `request`, in configured order, before any verifier: their fields are
+    /// unioned in chain order into one stamp for the request, and the first `RSP_STATUS` ends the walk. A
+    /// responder is asked directly, never through the verdict cache. A responder that passes (`NOT_MINE`), refuses,
+    /// fails or whose answer core cannot read adds nothing: a stamp only ever loosens what a browser may read of
+    /// an answer core would give anyway, so a missing one is the closed outcome.
+    pub async fn respond(&self, cx: CallCx, request: &ChargedRequestSnapshot) -> Stamp {
+        let mut stamp = Stamp::default();
+        for instance in self.responders.iter() {
+            let port = instance.opened.port.as_ref();
+            let said = match request.with_auth_input(|input| port.verify(cx, input, None)) {
+                Ok(Verify::Done(done)) => done,
+                Ok(Verify::Io(io)) => io.await,
+                Err(_) => break,
+            };
+            if let Ok(VerifyAnswer::Responded(answer)) = said {
+                let status = answer.status();
+                stamp.answers.push(answer);
+                if status.is_some() {
+                    stamp.status = status;
+                    break;
+                }
+            }
+        }
+        stamp
     }
 
     pub async fn prepare_snapshot(
