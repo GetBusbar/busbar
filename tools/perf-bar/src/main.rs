@@ -8,20 +8,20 @@
 //! TLS, and a streamed answer.
 //!
 //! ```text
-//! perf-bar stub <port> <threads>
+//! perf-bar stub <port> <threads> <fixture-dir>
 //! perf-bar wait <port> [tls]
 //! perf-bar keep <label> <threads> <n> <warm> <port> <pid> <route> [tls]
 //! perf-bar new  <label> <threads> <n> <warm> <port> <pid> <route> [tls]
 //! perf-bar hold <label> <connections> <port> <pid> <route> [tls]
 //! perf-bar header
 //! perf-bar compare <rows.tsv> <baseline label> <candidate label>
-//! perf-bar run <reps> <server-dir> [<server-dir> ...]        (rows to stdout; see `run`)
+//! perf-bar run <reps> <fixture-dir> <server-dir> [<server-dir> ...]   (rows to stdout; see `run`)
 //! ```
 //! `keep`: each thread opens ONE connection and sends warm+n requests on it. `new`: each thread
 //! sends warm+n requests, each on a NEW connection, and closes it. `hold`: open the connections,
 //! hold them idle, read the server's resident memory before, idle, and after one request on each.
-//! `route`: `healthz` (GET /healthz), `chat` (POST /v1/messages, whole answer) or `stream` (the
-//! same request with `"stream":true`). `tls` is `tls:<ca.pem>:<server name>`. `pid` is the
+//! `route`: `healthz` (GET /healthz, the engine's own) or the path of a request fixture
+//! `<route>.request` (see [`Fixture`]). `tls` is `tls:<ca.pem>:<server name>`. `pid` is the
 //! server's process id: its user plus system CPU time is read from /proc around the timed section
 //! only.
 //!
@@ -44,9 +44,40 @@ use std::time::{Duration, Instant};
 const HEADER: &str = "label\tmode\troute\ttransport\tthreads\tn_per_thread\tmed_ns\tp99_ns\tmean_ns\tfirst_med_ns\tfirst_p99_ns\tconnect_med_ns\tconnect_p99_ns\tserver_cpu_ns_per_req\tnot_200\tclosed_by_server\trss_before_kib\trss_idle_kib\trss_after_one_request_kib\tper_idle_connection_bytes\tper_used_connection_bytes";
 
 const HEALTHZ: &[u8] = b"GET /healthz HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
-const CHAT_BODY: &str =
-    r#"{"model":"test-model","max_tokens":16,"messages":[{"role":"user","content":"hi"}]}"#;
-const STREAM_BODY: &str = r#"{"model":"test-model","max_tokens":16,"messages":[{"role":"user","content":"hi"}],"stream":true}"#;
+
+/// A fixture file: the request a route sends (`<route>.request`) or a reply the stub gives
+/// (`<name>.reply`). The plane under measurement ships them (its `testing/perf` directory): every
+/// protocol shape lives there, perf-bar knows HTTP/1.1 only. The layout is a start line (`POST
+/// /path` for a request, `200 OK` for a reply), header lines `name: value`, one empty line and the
+/// body, its trailing newlines dropped. Lines end in `\n`; perf-bar writes `\r\n` on the wire and
+/// adds `Host` (a request) and `content-length`.
+struct Fixture {
+    start: String,
+    headers: Vec<String>,
+    body: String,
+}
+
+impl Fixture {
+    fn read(path: &std::path::Path) -> Result<Fixture, Fault> {
+        let text = std::fs::read_to_string(path)
+            .map_err(|error| format!("{}: {error}", path.display()))?;
+        let (head, body) = text
+            .split_once("\n\n")
+            .ok_or_else(|| format!("{}: no empty line after the headers", path.display()))?;
+        let mut lines = head.lines();
+        let start = lines
+            .next()
+            .filter(|line| !line.trim().is_empty())
+            .ok_or_else(|| format!("{}: no start line", path.display()))?
+            .trim()
+            .to_owned();
+        Ok(Fixture {
+            start,
+            headers: lines.map(|line| line.trim().to_owned()).collect(),
+            body: body.trim_end_matches('\n').to_owned(),
+        })
+    }
+}
 
 type Fault = Box<dyn std::error::Error + Send + Sync>;
 
@@ -127,22 +158,28 @@ impl Target {
     }
 }
 
-fn request_of(route: &str) -> Result<Vec<u8>, Fault> {
-    let post = |body: &str| {
-        format!(
-            "POST /v1/messages HTTP/1.1\r\nHost: 127.0.0.1\r\ncontent-type: application/json\r\n\
-             anthropic-version: 2023-06-01\r\nx-api-key: k\r\ncontent-length: {}\r\n\r\n{}",
-            body.len(),
-            body
-        )
-        .into_bytes()
-    };
-    match route {
-        "healthz" => Ok(HEALTHZ.to_vec()),
-        "chat" => Ok(post(CHAT_BODY)),
-        "stream" => Ok(post(STREAM_BODY)),
-        other => Err(format!("unknown route {other}: healthz, chat or stream").into()),
+/// A route's name (the row's `route`: `healthz` or the fixture's file stem) and request bytes.
+fn request_of(route: &str) -> Result<(String, Vec<u8>), Fault> {
+    if route == "healthz" {
+        return Ok((route.to_owned(), HEALTHZ.to_vec()));
     }
+    let path = std::path::Path::new(route);
+    let name = path
+        .file_stem()
+        .ok_or_else(|| format!("route {route}: healthz or a <route>.request fixture"))?
+        .to_string_lossy()
+        .into_owned();
+    let fixture = Fixture::read(path)?;
+    let mut request = format!("{} HTTP/1.1\r\nHost: 127.0.0.1\r\n", fixture.start);
+    for header in &fixture.headers {
+        request.push_str(header);
+        request.push_str("\r\n");
+    }
+    request.push_str("content-length: ");
+    request.push_str(&fixture.body.len().to_string());
+    request.push_str("\r\n\r\n");
+    request.push_str(&fixture.body);
+    Ok((name, request.into_bytes()))
 }
 
 fn find(h: &[u8], n: &[u8]) -> Option<usize> {
@@ -261,7 +298,8 @@ fn drive(mode: &str, args: &[String]) -> Result<(), Fault> {
     let (threads, n, warm): (usize, usize, usize) = (threads.parse()?, n.parse()?, warm.parse()?);
     let pid: u32 = pid.parse()?;
     let target = Target::parse(port, rest.first())?;
-    let request = Arc::new(request_of(route)?);
+    let (route, request) = request_of(route)?;
+    let request = Arc::new(request);
     let keep = mode == "keep";
 
     let warmed = Arc::new(Barrier::new(threads + 1));
@@ -391,7 +429,7 @@ fn hold(args: &[String]) -> Result<(), Fault> {
     let connections: usize = connections.parse()?;
     let pid: u32 = pid.parse()?;
     let target = Target::parse(port, rest.first())?;
-    let request = request_of(route)?;
+    let (route, request) = request_of(route)?;
 
     let before = rss_kib(pid);
     let mut held = Vec::with_capacity(connections);
@@ -445,64 +483,111 @@ fn wait(args: &[String]) -> Result<(), Fault> {
 }
 
 /// THE STUB: the baseline's upstream (each thread accepts a connection and serves it to the end;
-/// a request with a body gets an anthropic-shaped message, any other gets `ok`), extended so that
-/// a body saying `"stream":true` gets the same message as a server-sent event stream of
-/// [`STUB_DELTAS`] text pieces, chunked.
-const MESSAGE: &str = r#"{"id":"msg_1","type":"message","role":"assistant","model":"test-model","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":1,"output_tokens":1}}"#;
-const STUB_DELTAS: usize = 16;
-
-fn stream_reply() -> Vec<u8> {
-    let mut out = b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncache-control: no-cache\r\ntransfer-encoding: chunked\r\n\r\n".to_vec();
-    let mut event = |name: &str, data: &str| {
-        let frame = format!("event: {name}\ndata: {data}\n\n");
-        out.extend_from_slice(format!("{:x}\r\n{frame}\r\n", frame.len()).as_bytes());
-    };
-    event(
-        "message_start",
-        r#"{"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","model":"test-model","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":1,"output_tokens":0}}}"#,
-    );
-    event(
-        "content_block_start",
-        r#"{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}"#,
-    );
-    for _ in 0..STUB_DELTAS {
-        event(
-            "content_block_delta",
-            r#"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"ok "}}"#,
-        );
-    }
-    event(
-        "content_block_stop",
-        r#"{"type":"content_block_stop","index":0}"#,
-    );
-    event(
-        "message_delta",
-        r#"{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":16}}"#,
-    );
-    event("message_stop", r#"{"type":"message_stop"}"#);
-    out.extend_from_slice(b"0\r\n\r\n");
-    out
+/// a request with a body gets the reply its fixtures name, any other gets `ok`).
+///
+/// The replies are the `<name>.reply` fixtures (see [`Fixture`]) of the fixture directory, the
+/// plane's upstream shapes. A reply's `match: <text>` lines are the stub's own and never sent:
+/// a body holding any one of them gets that reply. An engine may re-serialise the body it
+/// forwards, so a reply lists every spelling it answers (with and without the space a pretty
+/// writer puts after a colon, say). A reply without `match:` lines answers any other body. With
+/// `transfer-encoding: chunked` the body is a server-sent event list: each event (blocks split
+/// by an empty line) goes out as one chunk; else the body goes out whole with its length.
+struct Reply {
+    matches: Vec<String>,
+    bytes: Vec<u8>,
 }
 
+impl Reply {
+    fn of(fixture: Fixture) -> Reply {
+        let mut head = format!("HTTP/1.1 {}\r\n", fixture.start);
+        let mut matches = Vec::new();
+        let mut chunked = false;
+        for header in fixture.headers {
+            if let Some(text) = header.strip_prefix("match:") {
+                matches.push(text.trim().to_owned());
+                continue;
+            }
+            chunked |= header.eq_ignore_ascii_case("transfer-encoding: chunked");
+            head.push_str(&header);
+            head.push_str("\r\n");
+        }
+        if !chunked {
+            head.push_str("content-length: ");
+            head.push_str(&fixture.body.len().to_string());
+            head.push_str("\r\n\r\n");
+            head.push_str(&fixture.body);
+            return Reply {
+                matches,
+                bytes: head.into_bytes(),
+            };
+        }
+        head.push_str("\r\n");
+        let mut bytes = head.into_bytes();
+        for event in fixture
+            .body
+            .split("\n\n")
+            .map(|event| event.trim_matches('\n'))
+            .filter(|event| !event.is_empty())
+        {
+            // One chunk: the event and the empty line that ends it.
+            bytes.extend_from_slice(format!("{:x}\r\n", event.len() + 2).as_bytes());
+            bytes.extend_from_slice(event.as_bytes());
+            bytes.extend_from_slice(b"\n\n\r\n");
+        }
+        bytes.extend_from_slice(b"0\r\n\r\n");
+        Reply { matches, bytes }
+    }
+
+    fn answers(&self, body: &[u8]) -> bool {
+        self.matches.is_empty()
+            || self
+                .matches
+                .iter()
+                .any(|text| find(body, text.as_bytes()).is_some())
+    }
+}
+
+/// The `*.reply` fixtures of `dir`, the matching ones first, each group in file-name order.
+fn replies_in(dir: &std::path::Path) -> Result<Vec<Reply>, Fault> {
+    let mut paths = Vec::new();
+    for entry in std::fs::read_dir(dir).map_err(|error| format!("{}: {error}", dir.display()))? {
+        let path = entry?.path();
+        if path
+            .extension()
+            .is_some_and(|extension| extension == "reply")
+        {
+            paths.push(path);
+        }
+    }
+    if paths.is_empty() {
+        return Err(format!("{}: no <name>.reply fixture", dir.display()).into());
+    }
+    paths.sort();
+    let mut replies = Vec::with_capacity(paths.len());
+    for path in &paths {
+        replies.push(Reply::of(Fixture::read(path)?));
+    }
+    replies.sort_by_key(|reply| reply.matches.is_empty());
+    Ok(replies)
+}
+
+const PLAIN: &[u8] = b"HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\ncontent-length: 2\r\n\r\nok";
+
 fn stub(args: &[String]) -> Result<(), Fault> {
-    let [port, threads] = args else {
-        return Err("stub <port> <threads>".into());
+    let [port, threads, fixtures] = args else {
+        return Err("stub <port> <threads> <fixture-dir>".into());
     };
     let (port, threads): (u16, usize) = (port.parse()?, threads.parse()?);
+    serve(port, threads, replies_in(std::path::Path::new(fixtures))?)
+}
+
+fn serve(port: u16, threads: usize, replies: Vec<Reply>) -> Result<(), Fault> {
     let listener = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, port))?;
-    let plain =
-        b"HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\ncontent-length: 2\r\n\r\nok".to_vec();
-    let message = format!(
-        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{}",
-        MESSAGE.len(),
-        MESSAGE
-    )
-    .into_bytes();
-    let streamed = stream_reply();
+    let replies = Arc::new(replies);
     let mut handles = Vec::new();
     for _ in 0..threads {
         let listener = listener.try_clone()?;
-        let (plain, message, streamed) = (plain.clone(), message.clone(), streamed.clone());
+        let replies = Arc::clone(&replies);
         handles.push(std::thread::spawn(move || loop {
             let Ok((mut s, _)) = listener.accept() else {
                 continue;
@@ -531,18 +616,14 @@ fn stub(args: &[String]) -> Result<(), Fault> {
                         Ok(n) => have += n,
                     }
                 };
-                // An engine may re-serialise the body it forwards: the flag is matched with or without
-                // the space a pretty writer puts after the colon.
                 let sent = &buf[end - body..end];
-                let wants_stream = body > 0
-                    && (find(sent, br#""stream":true"#).is_some()
-                        || find(sent, br#""stream": true"#).is_some());
-                let reply = if wants_stream {
-                    &streamed
-                } else if body > 0 {
-                    &message
+                let reply = if body > 0 {
+                    replies
+                        .iter()
+                        .find(|reply| reply.answers(sent))
+                        .map_or(PLAIN, |reply| reply.bytes.as_slice())
                 } else {
-                    &plain
+                    PLAIN
                 };
                 if s.write_all(reply).is_err() {
                     break 'conn;
@@ -657,15 +738,18 @@ impl Rendered {
     }
 }
 
-/// THE RUNNER of DONE statement 5: `run <reps> <server-dir> [<server-dir> ...]`, rows to stdout.
+/// THE RUNNER of DONE statement 5: `run <reps> <fixture-dir> <server-dir> [<server-dir> ...]`,
+/// rows to stdout.
 ///
-/// A server directory (`ci/perf/servers/<label>`) describes one engine binary: `bin` (a file
-/// holding the path of its release binary on this machine), `port`, `routes` (the routes it can
-/// serve: `healthz chat stream`; a binary that cannot serve a route yet lists fewer, and the
-/// verdict then reports that route NOT MEASURED), `config.yaml` (a template, see
-/// [`Rendered::render`]), optionally `providers.yaml` and `config-tls.yaml` (when present every
-/// row is measured over TLS as well, with a certificate made for this run). The directory's name
-/// is the row label; the baseline's is `v155`.
+/// The fixture directory is the plane's (its `testing/perf` directory on this machine): the
+/// `<route>.request` of every route but `healthz` and the `<name>.reply` set the stub answers
+/// with (see [`Fixture`] and [`Reply`]). A server directory (`ci/perf/servers/<label>`) describes
+/// one engine binary: `bin` (a file holding the path of its release binary on this machine),
+/// `port`, `routes` (the routes it can serve, by fixture name, `healthz` included; a binary that
+/// cannot serve a route yet lists fewer, and the verdict then reports that route NOT MEASURED),
+/// `config.yaml` (a template, see [`Rendered::render`]), optionally `providers.yaml` and
+/// `config-tls.yaml` (when present every row is measured over TLS as well, with a certificate
+/// made for this run). The directory's name is the row label; the baseline's is `v155`.
 ///
 /// The method and the counts are the v1.5.5 baseline's (perf-155, 18 Nov 2026): loopback, a fresh
 /// engine per (route, transport, client thread count), kept-alive then new-connection; per client
@@ -674,12 +758,15 @@ impl Rendered {
 /// connections held for the memory figures. `SMOKE=1` divides every count by 100 for a rehearsal
 /// whose numbers mean nothing.
 fn run(args: &[String]) -> Result<(), Fault> {
-    let [reps, dirs @ ..] = args else {
-        return Err("run <reps> <server-dir> [<server-dir> ...]".into());
+    let usage = "run <reps> <fixture-dir> <server-dir> [<server-dir> ...]";
+    let [reps, fixtures, dirs @ ..] = args else {
+        return Err(usage.into());
     };
     if dirs.is_empty() {
-        return Err("run <reps> <server-dir> [<server-dir> ...]".into());
+        return Err(usage.into());
     }
+    let fixtures = std::path::Path::new(fixtures);
+    let replies = replies_in(fixtures)?;
     let reps: usize = reps.parse()?;
     let smoke = std::env::var("SMOKE").as_deref() == Ok("1");
     let div = if smoke { 100 } else { 1 };
@@ -786,9 +873,9 @@ fn run(args: &[String]) -> Result<(), Fault> {
         );
     }
 
-    let stub_port = rendered.stub_port.to_string();
+    let stub_port = rendered.stub_port;
     std::thread::spawn(move || {
-        if let Err(fault) = stub(&[stub_port, "64".to_owned()]) {
+        if let Err(fault) = serve(stub_port, 64, replies) {
             eprintln!("perf-bar: the stub ended: {fault}");
         }
     });
@@ -821,6 +908,14 @@ fn run(args: &[String]) -> Result<(), Fault> {
                 .map_err(|error| format!("{}/routes: {error}", dir.display()))?;
             let word = |n: usize| n.to_string();
             for route in routes.split_whitespace() {
+                let route = if route == "healthz" {
+                    route.to_owned()
+                } else {
+                    fixtures
+                        .join(format!("{route}.request"))
+                        .display()
+                        .to_string()
+                };
                 for (threads, keep_n, new_n) in [(1usize, keep_1, new_1), (8, keep_8, new_8)] {
                     let engine = up(dir, config, tls)?;
                     for (mode, n) in [("keep", keep_n), ("new", new_n)] {
@@ -831,7 +926,7 @@ fn run(args: &[String]) -> Result<(), Fault> {
                             word(n / 10),
                             engine.port.clone(),
                             engine.child.id().to_string(),
-                            route.to_owned(),
+                            route.clone(),
                         ];
                         asked.extend(tls.cloned());
                         drive(mode, &asked)?;
