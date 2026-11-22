@@ -28,7 +28,9 @@ pub struct IssuerBuild {
     /// The deployment's own public origin (`public_url`), the owner's only identity. Absent: no
     /// identity, so nothing is issued.
     pub public_url: Option<String>,
-    /// The audiences core configured on routes: the only resources a grant may name.
+    /// The route audiences the operator WROTE. They are not yet the resources a grant may name:
+    /// those are settled once, after the planes have opened and settled theirs
+    /// ([`IssuerSeam::settle`]).
     pub resources: Vec<String>,
     /// The handle of the previous generation, for the owner to carry its state over a reload.
     pub prior: Option<IssuerHandle>,
@@ -44,6 +46,9 @@ pub struct IssuerBuild {
 
 type IssuerBuildFn =
     fn(IssuerBuild) -> Pin<Box<dyn Future<Output = Result<IssuerHandle, String>> + Send>>;
+
+type IssuerSettleFn =
+    fn(&IssuerHandle, Vec<String>) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send>>;
 
 type IssuerCheckFn = fn(&busbar_contract::yaml::Value) -> Result<Vec<(String, SecretRef)>, String>;
 
@@ -106,6 +111,14 @@ pub struct IssuerSeam {
     /// naming the key. A refusal refuses boot or the apply; it is never a dormant handle.
     pub build: IssuerBuildFn,
 
+    /// Settle a built generation, exactly once, with its protected resources: the route audiences
+    /// written AND settled by the plane instances that serve HTTP routes, known only after the
+    /// planes opened. Until it is settled a generation fails closed: it issues nothing and admits
+    /// nothing; it may publish its identity and key set (metadata, JWKS), which a token verifier
+    /// opened before the planes reads. A second settlement naming other resources is refused; one naming the same is a
+    /// no-op. A refusal refuses boot or the apply.
+    pub settle: IssuerSettleFn,
+
     /// The owner's public routes on the data listener. Mounted at fixed paths on every boot; each
     /// handler reads the current generation's handle and answers as no route while it serves nothing.
     pub mount: fn(CoreRouter) -> CoreRouter,
@@ -141,6 +154,15 @@ pub fn install(seam: IssuerSeam) {
 
 pub fn seam() -> Option<&'static IssuerSeam> {
     SEAM.get()
+}
+
+/// Settle the generation `handle` with its protected resources ([`IssuerSeam::settle`]). Nothing to
+/// settle when this build links no owner or built no handle.
+pub async fn settle(handle: Option<&IssuerHandle>, resources: Vec<String>) -> Result<(), String> {
+    match (SEAM.get(), handle) {
+        (Some(seam), Some(handle)) => (seam.settle)(handle, resources).await,
+        _ => Ok(()),
+    }
 }
 
 /// The installed owner's raw user-input grammar, absent when this build links no owner.
