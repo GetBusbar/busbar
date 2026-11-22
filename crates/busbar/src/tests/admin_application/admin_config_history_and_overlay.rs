@@ -660,7 +660,7 @@ async fn test_admin_v1_config_apply_preserves_the_persisted_overlay() {
         .post(format!("http://{addr}/api/v1/admin/config/apply"))
         .header("authorization", "Bearer admintok")
         .header("content-type", "application/json")
-        .body(json::json!({"config": {"providers": {}, "store": {"module": module, "settings": settings}, "plugins": crate::root::test_plugins::config_document(&crate::root::test_plugins::trusted_config(&directory))}}).to_string())
+        .body(json::json!({"config": {"providers": {}, "listen_insecure_transport": {"accept": ["plaintext"], "reason": "test fixture data listener"}, "auth": auth, "identity-providers": identity_providers, "store": {"module": module, "settings": settings}, "plugins":crate::root::test_plugins::config_document(&crate::root::test_plugins::trusted_config(&directory))}}).to_string())
         .send()
         .await
         .unwrap();
