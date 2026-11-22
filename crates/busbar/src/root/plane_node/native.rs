@@ -651,9 +651,20 @@ impl Node {
         let Some(durability) = self.book.get().cloned() else {
             return 0;
         };
+        // Stage every candidate's terminal and audit line first (synchronous, under the entry
+        // lock): the journal then holds the whole pulse as pending runs, and the first confirm
+        // commits them as ONE group instead of one commit per entry.
+        let mut staged = [None; NATIVE_PULSE_CANDIDATES];
+        for (slot, candidate) in staged.iter_mut().zip(candidates) {
+            if let Some((class, key, call)) = candidate {
+                if self.stage_native(&durability, class, key, call) {
+                    *slot = Some((class, key, call));
+                }
+            }
+        }
         let mut retired = 0;
-        for (class, key, call) in candidates.into_iter().flatten() {
-            if self.advance_native(&durability, class, key, call).await {
+        for (class, key, call) in staged.into_iter().flatten() {
+            if self.advance_native(class, key, call).await {
                 retired += 1;
             }
         }
@@ -751,16 +762,28 @@ impl Node {
         true
     }
 
-    /// Advance one original entry. Every failure leaves it installed with its exact custody;
-    /// it is rejoined by class, key and original call after each unlocked step.
-    async fn advance_native(
+    /// Money transfer, frozen inputs and journal stage of one original entry: synchronous, under
+    /// its entry lock. `true` once the entry's audit line is staged.
+    fn stage_native(
         &self,
         durability: &Arc<std::sync::Mutex<crate::root::durability::Durability>>,
         class: AdmissionClass,
         key: UnitKey,
         call: CallId,
     ) -> bool {
-        // Money transfer, frozen inputs and journal stage: synchronous, under the entry lock.
+        let mut guard = self
+            .lost
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(native) = native_mut(&mut guard, class, key, call) else {
+            return false;
+        };
+        self.stage_terminal(durability, native, key)
+    }
+
+    /// Advance one STAGED original entry. Every failure leaves it installed with its exact
+    /// custody; it is rejoined by class, key and original call after each unlocked step.
+    async fn advance_native(&self, class: AdmissionClass, key: UnitKey, call: CallId) -> bool {
         let unconfirmed = {
             let mut guard = self
                 .lost
@@ -769,9 +792,6 @@ impl Node {
             let Some(native) = native_mut(&mut guard, class, key, call) else {
                 return false;
             };
-            if !self.stage_terminal(durability, native, key) {
-                return false;
-            }
             if native.journal_confirmed {
                 None
             } else {
