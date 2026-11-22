@@ -768,8 +768,40 @@ pub struct RateEntryCfg {
     pub cache_read_utok: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_write_utok: Option<f64>,
-    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "std::collections::BTreeMap::is_empty",
+        deserialize_with = "units_by_class"
+    )]
     pub units: std::collections::BTreeMap<String, UnitRate>,
+}
+
+/// `units:` as written, each rate read under its class: a rate the card cannot hold is refused
+/// naming the class it prices (`units.<class>: ...`), on every path that reads a lane.
+fn units_by_class<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<std::collections::BTreeMap<String, UnitRate>, D::Error> {
+    struct ByClass;
+    impl<'de> serde::de::Visitor<'de> for ByClass {
+        type Value = std::collections::BTreeMap<String, UnitRate>;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a map from a meter class to its rate")
+        }
+        fn visit_map<A: serde::de::MapAccess<'de>>(
+            self,
+            mut map: A,
+        ) -> Result<Self::Value, A::Error> {
+            let mut units = std::collections::BTreeMap::new();
+            while let Some(class) = map.next_key::<String>()? {
+                let rate = map.next_value::<UnitRate>().map_err(|e| {
+                    <A::Error as serde::de::Error>::custom(format_args!("units.{class}: {e}"))
+                })?;
+                units.insert(class, rate);
+            }
+            Ok(units)
+        }
+    }
+    d.deserialize_map(ByClass)
 }
 
 impl RateEntryCfg {
