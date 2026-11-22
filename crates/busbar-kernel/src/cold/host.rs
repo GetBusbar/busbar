@@ -20,19 +20,6 @@ pub(crate) fn services_demotion_key(instance: &str, counterparty: &str) -> Strin
     )
 }
 
-// --- host_records: first-sight paths of crate::host_records ---
-
-/// `host_records::PendingRecords::enqueue`: a key's first unacknowledged write, keyed once (a
-/// later write to the same key replaces its queued bytes in place).
-#[cold]
-pub(crate) fn records_first_queued(
-    keys: &mut std::collections::BTreeMap<Vec<u8>, crate::host_records::Queued>,
-    key: &[u8],
-    queued: crate::host_records::Queued,
-) {
-    keys.insert(key.to_vec(), queued);
-}
-
 // --- export::delivery: first-sight paths of crate::export::delivery ---
 
 /// `export::delivery::count_custody`: the first custody answer of `level` an instance's `stream`
