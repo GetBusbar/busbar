@@ -2352,7 +2352,13 @@ impl<'t> Matrix<'t> {
             };
         }
         for (name, protocol, far_end) in &plan.providers {
-            deployment = deployment.keyless_provider(name, protocol, &base(far_end));
+            // Only the llm plane's own providers carry its `error_map`; every other plane's
+            // members are its own and the llm plane owns no such key for them.
+            deployment = if plane == "llm" {
+                deployment.keyless_provider(name, protocol, &base(far_end))
+            } else {
+                deployment.non_llm_keyless_provider(name, protocol, &base(far_end))
+            };
         }
         let mut config = plan.config.clone();
         for dialect in far_ends.keys() {

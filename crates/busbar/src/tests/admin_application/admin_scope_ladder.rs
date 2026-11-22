@@ -216,7 +216,9 @@ async fn test_admin_v1_scope_ladder_e2e_with_group_mapped_principals() {
     .send()
     .await
     .unwrap();
-    assert_eq!(r.status().as_u16(), 201, "full registers hooks");
+    let status = r.status().as_u16();
+    let body = r.text().await.unwrap();
+    assert_eq!(status, 201, "full registers hooks: {body}");
     let r = with(
         &admins_token,
         client.post(format!("http://{addr}/api/v1/admin/keys")),
