@@ -29,7 +29,7 @@ pub const EGRESS_OPEN_WEB: u32 = 3;
 pub const EGRESS_LOOPBACK_ALLOWED: u32 = 4;
 
 /// ONE NEED, declared once per direction: which transport claim carries it and which auth style
-/// guards it. Opaque bytes to the kernel: the claiming transport validates `details`.
+/// guards it. Its `details` are reserved and always zero.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct Need {
@@ -59,7 +59,10 @@ pub struct Need {
     /// trust store replaces it. The client-identity shape `{cert, key}` (the key a sealed secret
     /// reference) and a far-end key pin are RESERVED for every outbound need.
     pub trust_from: AbiStr,
-    /// The need's details, validated only by the claiming transport.
+    /// RESERVED: always the zero blob ([`Blob::ABSENT`], what [`Need::ZERO`] and [`Need::EMPTY`]
+    /// hold). No transport reads it; a plugin whose Statement states details (bytes, a format or
+    /// flags) on any need is refused when its needs are admitted. The field keeps its place so
+    /// the layout does not move.
     pub details: Blob,
     /// Under [`KEEP_NAMED`]: the far end's RESPONSE head fields the plugin reads (lower-case
     /// names), for an outbound need: the kernel copies ONLY these into the answer's head it hands
