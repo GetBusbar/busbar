@@ -36,53 +36,6 @@ mod alloc_gate_instrument;
 
 pub mod canary;
 
-/// DIAGNOSTIC (RSS-PER-CALL, removed before landing): the live heap each phase of the unit
-/// checkpoint flush leaves behind, read through the test binary's counting allocator.
-#[cfg(feature = "test-support")]
-pub mod heap_probe {
-    use std::sync::atomic::{AtomicI64, Ordering};
-    use std::sync::OnceLock;
-
-    /// The test binary's live heap reading.
-    pub static READ: OnceLock<fn() -> i128> = OnceLock::new();
-    /// The phases, in the order of [`BY`].
-    pub const PHASES: [&str; 9] = [
-        "memory",
-        "items",
-        "P",
-        "T",
-        "V",
-        "R.refresh",
-        "R.remove",
-        "R.confirm",
-        "R.forget",
-    ];
-    static BY: [AtomicI64; 9] = [const { AtomicI64::new(0) }; 9];
-
-    #[must_use]
-    pub fn at() -> i128 {
-        READ.get().map_or(0, |read| read())
-    }
-
-    /// Adds the heap grown since `from` to `phase` and returns the reading now.
-    pub fn add(phase: usize, from: i128) -> i128 {
-        let now = at();
-        if let Some(by) = BY.get(phase) {
-            by.fetch_add(i64::try_from(now - from).unwrap_or(0), Ordering::Relaxed);
-        }
-        now
-    }
-
-    /// Every phase's sum since the last take, and zero after.
-    #[must_use]
-    pub fn take() -> Vec<(&'static str, i64)> {
-        PHASES
-            .iter()
-            .zip(BY.iter())
-            .map(|(name, by)| (*name, by.swap(0, Ordering::Relaxed)))
-            .collect()
-    }
-}
 // busbar:request-path
 #[cfg_attr(
     not(test),
