@@ -62,12 +62,19 @@ impl PersistenceBackend for OverlayReads {
     }
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn list_named_defs_reads_the_overlay_off_the_async_worker() {
-    const CHILD: &str = "BUSBAR_NAMED_DEFS_BOOT_01";
-    const WITNESS: &str =
-        "actual root case list_named_defs_reads_the_overlay_off_the_async_worker completed";
-    isolated!(CHILD, WITNESS);
+/// The named-defs deployment served as the product serves it (`native_admin::prepare` and
+/// `serve`): its admin listener judges the operator credential through the native admin authority
+/// over the deployment's opened auth instances, and its configuration overlay is read through
+/// `OverlayReads` over a native test Store, as the served faulted-overlay tests read theirs.
+struct NamedDefs {
+    addr: std::net::SocketAddr,
+    server: tokio::task::JoinHandle<()>,
+    faults: Arc<OverlayReads>,
+    overlay: Arc<busbar_kernel::config::overlay::OverlayStore>,
+    _kept: crate::distribution::rig::native_admin::Kept,
+}
+
+async fn serve_named_defs() -> NamedDefs {
     crate::dist_root_install::install();
     let library_path = crate::root::test_plugins::application_store_library();
     let module = crate::root::test_plugins::native_image(&library_path).name;
@@ -104,55 +111,46 @@ async fn list_named_defs_reads_the_overlay_off_the_async_worker() {
         "advanced": {  },
     });
     document["identity-providers"][operator] = serde_json::json!({"module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) }});
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        document,
-        &crate::root::boot::axis_test_grammar(),
-    )
-    .expect("the product deployment parses");
-    let config = busbar_kernel::config::resolve(&deploy, &Default::default())
-        .expect("the product deployment resolves");
-    let rules = Arc::new(crate::root::door_steps::Rules::default())
-        as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let crate::root::min3_boot::fixture::Fixture {
-        backend: actual,
-        rules,
-        owners: _owners,
-    } = crate::root::min3_boot::fixture::open(&config, &plugin_config, rules.clone())
-        .await
-        .expect("the configured native backend opens");
     let faults = Arc::new(OverlayReads {
-        actual,
+        actual: crate::root::real_store::native_backend().await,
         fail: AtomicBool::new(false),
         started: AtomicBool::new(false),
         gate: std::sync::Mutex::new(None),
         entered: tokio::sync::Notify::new(),
     });
     let core = crate::root::real_store::core_over(faults.clone()).await;
-    let (mut app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        None,
-        Default::default(),
-        Default::default(),
-        (None, None),
-        None,
-        &rules,
-        Some(core.clone()),
-        false,
-    )
-    .await
-    .expect("the actual product builds the swap deployment");
-    limits.stage_boot();
-    let _book = crate::root::boot::book(&app, &module)
-        .await
-        .expect("the actual Store binds the node book and rate history before activation");
-    limits.keep().await.expect("the product limits commit");
-    if let Some(rotate) = rotate {
-        rotate.await;
-    }
-    let backend = busbar_kernel::config::overlay::OverlayStore::from_core(core)
+    let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(core)
         .expect("actual Store overlay");
-    app.overlay_path = Some(backend.clone());
+    let carried = overlay.clone();
+    let (app, prepared) = crate::distribution::rig::native_admin::prepare(
+        crate::distribution::rig::native_admin::AdminServing::new(document, plugin_config)
+            .without_overlay()
+            .edit(move |app| app.overlay_path = Some(carried)),
+    )
+    .await;
+    let (addr, server, kept) = prepared.serve(app).await.into_parts();
+    NamedDefs {
+        addr,
+        server,
+        faults,
+        overlay,
+        _kept: kept,
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn list_named_defs_reads_the_overlay_off_the_async_worker() {
+    const CHILD: &str = "BUSBAR_NAMED_DEFS_BOOT_01";
+    const WITNESS: &str =
+        "actual root case list_named_defs_reads_the_overlay_off_the_async_worker completed";
+    isolated!(CHILD, WITNESS);
+    let NamedDefs {
+        addr,
+        server,
+        faults,
+        overlay: _overlay,
+        _kept,
+    } = serve_named_defs().await;
     let (release, gate) = tokio::sync::oneshot::channel::<()>();
     *faults.gate.lock().unwrap() = Some(gate);
     let (done, finished) = std::sync::mpsc::channel::<()>();
@@ -169,10 +167,6 @@ async fn list_named_defs_reads_the_overlay_off_the_async_worker() {
         waiting.entered.notified().await;
         let _ = done.send(());
     });
-    let router = busbar_kernel::build_router(Arc::new(app));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     let client = reqwest::Client::new();
     let root = busbar_kernel::config::named_map::NamedMapSection::Export.path_root();
     let response = client
@@ -200,91 +194,13 @@ async fn get_named_def_reads_the_overlay_off_the_async_worker() {
     const WITNESS: &str =
         "actual root case get_named_def_reads_the_overlay_off_the_async_worker completed";
     isolated!(CHILD, WITNESS);
-    crate::dist_root_install::install();
-    let library_path = crate::root::test_plugins::application_store_library();
-    let module = crate::root::test_plugins::native_image(&library_path).name;
-    let manifest = crate::root::test_plugins::native_manifest(
-        "store",
-        &library_path,
-        crate::root::test_plugins::FIXTURE_PUBLISHER,
-    );
-    let library = std::fs::read(library_path).expect("the actual store library reads");
-    let directory = plugins::scratch(&format!(
-        "admin-service-named-defs-{}",
-        busbar_kernel::door::op_id().counter()
-    ));
-    let archive = plugins::signed(&crate::dist_root_install::release_key(), manifest, &library);
-    std::fs::write(directory.join("store.tar.gz"), archive)
-        .expect("stage the actual store archive");
-    let settings = crate::root::test_plugins::application_store_settings(&directory);
-    assert!(
-        settings.is_object(),
-        "the actual store settings are an object"
-    );
-    let operator_token = directory.join("operator-token");
-    let signing_key = directory.join("signing-key");
-    std::fs::write(&operator_token, "admintok").unwrap();
-    std::fs::write(&signing_key, hex::encode([9u8; 32])).unwrap();
-    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-    let operator = crate::distribution::rig::native_admin::bind_operator(&plugin_config);
-    let mut document = serde_json::json!({
-        "providers": {},
-        "groups": {},
-        "auth": { "chain": [], "admin_auth": [operator], "signing_key": {"file": signing_key} },
-        "identity-providers": {},
-        "store": { "module": module, "settings": settings },
-        "advanced": {  },
-    });
-    document["identity-providers"][operator] = serde_json::json!({"module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) }});
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        document,
-        &crate::root::boot::axis_test_grammar(),
-    )
-    .expect("the product deployment parses");
-    let config = busbar_kernel::config::resolve(&deploy, &Default::default())
-        .expect("the product deployment resolves");
-    let rules = Arc::new(crate::root::door_steps::Rules::default())
-        as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let crate::root::min3_boot::fixture::Fixture {
-        backend: actual,
-        rules,
-        owners: _owners,
-    } = crate::root::min3_boot::fixture::open(&config, &plugin_config, rules.clone())
-        .await
-        .expect("the configured native backend opens");
-    let faults = Arc::new(OverlayReads {
-        actual,
-        fail: AtomicBool::new(false),
-        started: AtomicBool::new(false),
-        gate: std::sync::Mutex::new(None),
-        entered: tokio::sync::Notify::new(),
-    });
-    let core = crate::root::real_store::core_over(faults.clone()).await;
-    let (mut app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        None,
-        Default::default(),
-        Default::default(),
-        (None, None),
-        None,
-        &rules,
-        Some(core.clone()),
-        false,
-    )
-    .await
-    .expect("the actual product builds the swap deployment");
-    limits.stage_boot();
-    let _book = crate::root::boot::book(&app, &module)
-        .await
-        .expect("the actual Store binds the node book and rate history before activation");
-    limits.keep().await.expect("the product limits commit");
-    if let Some(rotate) = rotate {
-        rotate.await;
-    }
-    let backend = busbar_kernel::config::overlay::OverlayStore::from_core(core)
-        .expect("actual Store overlay");
-    app.overlay_path = Some(backend.clone());
+    let NamedDefs {
+        addr,
+        server,
+        faults,
+        overlay: _overlay,
+        _kept,
+    } = serve_named_defs().await;
     let (release, gate) = tokio::sync::oneshot::channel::<()>();
     *faults.gate.lock().unwrap() = Some(gate);
     let (done, finished) = std::sync::mpsc::channel::<()>();
@@ -301,10 +217,6 @@ async fn get_named_def_reads_the_overlay_off_the_async_worker() {
         waiting.entered.notified().await;
         let _ = done.send(());
     });
-    let router = busbar_kernel::build_router(Arc::new(app));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     let client = reqwest::Client::new();
     let root = busbar_kernel::config::named_map::NamedMapSection::Export.path_root();
     let response = client
@@ -332,103 +244,21 @@ async fn named_defs_still_flag_an_unparseable_overlay_entry() {
     const WITNESS: &str =
         "actual root case named_defs_still_flag_an_unparseable_overlay_entry completed";
     isolated!(CHILD, WITNESS);
-    crate::dist_root_install::install();
-    let library_path = crate::root::test_plugins::application_store_library();
-    let module = crate::root::test_plugins::native_image(&library_path).name;
-    let manifest = crate::root::test_plugins::native_manifest(
-        "store",
-        &library_path,
-        crate::root::test_plugins::FIXTURE_PUBLISHER,
-    );
-    let library = std::fs::read(library_path).expect("the actual store library reads");
-    let directory = plugins::scratch(&format!(
-        "admin-service-named-defs-{}",
-        busbar_kernel::door::op_id().counter()
-    ));
-    let archive = plugins::signed(&crate::dist_root_install::release_key(), manifest, &library);
-    std::fs::write(directory.join("store.tar.gz"), archive)
-        .expect("stage the actual store archive");
-    let settings = crate::root::test_plugins::application_store_settings(&directory);
-    assert!(
-        settings.is_object(),
-        "the actual store settings are an object"
-    );
-    let operator_token = directory.join("operator-token");
-    let signing_key = directory.join("signing-key");
-    std::fs::write(&operator_token, "admintok").unwrap();
-    std::fs::write(&signing_key, hex::encode([9u8; 32])).unwrap();
-    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-    let operator = crate::distribution::rig::native_admin::bind_operator(&plugin_config);
-    let mut document = serde_json::json!({
-        "providers": {},
-        "groups": {},
-        "auth": { "chain": [], "admin_auth": [operator], "signing_key": {"file": signing_key} },
-        "identity-providers": {},
-        "store": { "module": module, "settings": settings },
-        "advanced": {  },
-    });
-    document["identity-providers"][operator] = serde_json::json!({"module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) }});
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        document,
-        &crate::root::boot::axis_test_grammar(),
-    )
-    .expect("the product deployment parses");
-    let config = busbar_kernel::config::resolve(&deploy, &Default::default())
-        .expect("the product deployment resolves");
-    let rules = Arc::new(crate::root::door_steps::Rules::default())
-        as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let crate::root::min3_boot::fixture::Fixture {
-        backend: actual,
-        rules,
-        owners: _owners,
-    } = crate::root::min3_boot::fixture::open(&config, &plugin_config, rules.clone())
-        .await
-        .expect("the configured native backend opens");
-    let faults = Arc::new(OverlayReads {
-        actual,
-        fail: AtomicBool::new(false),
-        started: AtomicBool::new(false),
-        gate: std::sync::Mutex::new(None),
-        entered: tokio::sync::Notify::new(),
-    });
-    let core = crate::root::real_store::core_over(faults.clone()).await;
-    let (mut app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        None,
-        Default::default(),
-        Default::default(),
-        (None, None),
-        None,
-        &rules,
-        Some(core.clone()),
-        false,
-    )
-    .await
-    .expect("the actual product builds the swap deployment");
-    limits.stage_boot();
-    let _book = crate::root::boot::book(&app, &module)
-        .await
-        .expect("the actual Store binds the node book and rate history before activation");
-    limits.keep().await.expect("the product limits commit");
-    if let Some(rotate) = rotate {
-        rotate.await;
-    }
-    let backend = busbar_kernel::config::overlay::OverlayStore::from_core(core)
-        .expect("actual Store overlay");
-    app.overlay_path = Some(backend.clone());
+    let NamedDefs {
+        addr,
+        server,
+        faults: _faults,
+        overlay,
+        _kept,
+    } = serve_named_defs().await;
     busbar_kernel::config::overlay::persist_named_map_async(
-        Some(&backend),
+        Some(&overlay),
         busbar_kernel::config::named_map::NamedMapSection::Export,
         "broken",
         Some(&serde_json::json!({"no_such_field": true})),
     )
     .await
     .expect("the actual Store retains the unparseable definition");
-    let router = busbar_kernel::build_router(Arc::new(app));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     let client = reqwest::Client::new();
     let root = busbar_kernel::config::named_map::NamedMapSection::Export.path_root();
     let response = client
@@ -468,96 +298,14 @@ async fn named_defs_propagate_store_overlay_read_failures() {
     const WITNESS: &str =
         "actual root case named_defs_propagate_store_overlay_read_failures completed";
     isolated!(CHILD, WITNESS);
-    crate::dist_root_install::install();
-    let library_path = crate::root::test_plugins::application_store_library();
-    let module = crate::root::test_plugins::native_image(&library_path).name;
-    let manifest = crate::root::test_plugins::native_manifest(
-        "store",
-        &library_path,
-        crate::root::test_plugins::FIXTURE_PUBLISHER,
-    );
-    let library = std::fs::read(library_path).expect("the actual store library reads");
-    let directory = plugins::scratch(&format!(
-        "admin-service-named-defs-{}",
-        busbar_kernel::door::op_id().counter()
-    ));
-    let archive = plugins::signed(&crate::dist_root_install::release_key(), manifest, &library);
-    std::fs::write(directory.join("store.tar.gz"), archive)
-        .expect("stage the actual store archive");
-    let settings = crate::root::test_plugins::application_store_settings(&directory);
-    assert!(
-        settings.is_object(),
-        "the actual store settings are an object"
-    );
-    let operator_token = directory.join("operator-token");
-    let signing_key = directory.join("signing-key");
-    std::fs::write(&operator_token, "admintok").unwrap();
-    std::fs::write(&signing_key, hex::encode([9u8; 32])).unwrap();
-    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-    let operator = crate::distribution::rig::native_admin::bind_operator(&plugin_config);
-    let mut document = serde_json::json!({
-        "providers": {},
-        "groups": {},
-        "auth": { "chain": [], "admin_auth": [operator], "signing_key": {"file": signing_key} },
-        "identity-providers": {},
-        "store": { "module": module, "settings": settings },
-        "advanced": {  },
-    });
-    document["identity-providers"][operator] = serde_json::json!({"module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) }});
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        document,
-        &crate::root::boot::axis_test_grammar(),
-    )
-    .expect("the product deployment parses");
-    let config = busbar_kernel::config::resolve(&deploy, &Default::default())
-        .expect("the product deployment resolves");
-    let rules = Arc::new(crate::root::door_steps::Rules::default())
-        as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let crate::root::min3_boot::fixture::Fixture {
-        backend: actual,
-        rules,
-        owners: _owners,
-    } = crate::root::min3_boot::fixture::open(&config, &plugin_config, rules.clone())
-        .await
-        .expect("the configured native backend opens");
-    let faults = Arc::new(OverlayReads {
-        actual,
-        fail: AtomicBool::new(false),
-        started: AtomicBool::new(false),
-        gate: std::sync::Mutex::new(None),
-        entered: tokio::sync::Notify::new(),
-    });
-    let core = crate::root::real_store::core_over(faults.clone()).await;
-    let (mut app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        None,
-        Default::default(),
-        Default::default(),
-        (None, None),
-        None,
-        &rules,
-        Some(core.clone()),
-        false,
-    )
-    .await
-    .expect("the actual product builds the swap deployment");
-    limits.stage_boot();
-    let _book = crate::root::boot::book(&app, &module)
-        .await
-        .expect("the actual Store binds the node book and rate history before activation");
-    limits.keep().await.expect("the product limits commit");
-    if let Some(rotate) = rotate {
-        rotate.await;
-    }
-    let backend = busbar_kernel::config::overlay::OverlayStore::from_core(core)
-        .expect("actual Store overlay");
-    app.overlay_path = Some(backend.clone());
+    let NamedDefs {
+        addr,
+        server,
+        faults,
+        overlay: _overlay,
+        _kept,
+    } = serve_named_defs().await;
     faults.fail.store(true, Ordering::SeqCst);
-    let router = busbar_kernel::build_router(Arc::new(app));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     let client = reqwest::Client::new();
     let root = busbar_kernel::config::named_map::NamedMapSection::Export.path_root();
     for suffix in ["", "/absent"] {
