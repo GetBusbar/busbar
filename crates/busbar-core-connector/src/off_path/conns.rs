@@ -495,7 +495,7 @@ pub(crate) fn forget_owned<K: Eq + Hash, V>(map: &mut HashMap<K, V>, owned: impl
     map.retain(|k, _| !owned(k));
 }
 
-/// An owned copy of an optional name (a dialled connection's pool key), once, as the connection is
+/// An owned copy of an optional name (a dialled connection's reuse set key), once, as the connection is
 /// dialled.
 pub(crate) fn owned_name(name: Option<&str>) -> Option<String> {
     name.map(str::to_owned)
@@ -629,7 +629,7 @@ impl crate::conns::native_conns::Idle {
     /// stand by every later one (no allocation after the first).
     pub(crate) fn made_cores(&self) -> &[crate::conns::native_conns::CoreIdle] {
         self.cores.get_or_init(|| {
-            let count = crate::pool::shard_count().max(1);
+            let count = crate::reuse::shard_count().max(1);
             let mut cores = Vec::with_capacity(count);
             cores.resize_with(count, crate::conns::native_conns::CoreIdle::default);
             cores.into_boxed_slice()
@@ -643,7 +643,7 @@ pub(crate) fn sweep_native_idle(
     core: &crate::conns::native_conns::CoreIdle,
     epoch: std::time::Instant,
     now: std::time::Instant,
-    posture: crate::pool::PoolPosture,
+    posture: crate::reuse::ReusePosture,
 ) {
     let mut spent = Vec::new();
     let mut oldest = None::<std::time::Instant>;
