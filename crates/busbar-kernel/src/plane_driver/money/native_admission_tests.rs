@@ -66,7 +66,13 @@ async fn fixture() -> (Arc<GovState>, PlaneMoney, UnitMoney) {
 fn pending(gov: &Arc<GovState>, unit: &UnitMoney) -> PendingAdmission {
     let plan = unit.cost.plan_chain(&unit.key).unwrap();
     let grant = gov
-        .try_admit_planned(&unit.cost, &unit.key, &unit.pool, unit.arrived, Some(&plan))
+        .try_admit_planned(
+            &unit.cost,
+            &unit.key,
+            &unit.member_set,
+            unit.arrived,
+            Some(&plan),
+        )
         .unwrap();
     PendingAdmission::new(gov.clone(), unit.clone(), grant)
 }
@@ -274,7 +280,7 @@ async fn attempt_owned_scope_class_refuses_before_paid_observation_create_or_att
             unread: None,
             partitions: Some(PartitionedUsageV1 {
                 version: 1,
-                request_pool: unit.pool.as_str().into(),
+                request_pool: unit.member_set.as_str().into(),
                 routing_generation: 0,
                 attempt_limit: 1,
                 declared_classes: BTreeSet::from(["tokens.in".into()]),

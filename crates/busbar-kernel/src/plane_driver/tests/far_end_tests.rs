@@ -2929,12 +2929,12 @@ async fn the_hooks_constraint_orders_and_restricts_the_pick() {
     let far = r.egress.unit(route()).described(described);
     let candidates = shown(&far, &t).expect("the walk names its pool's members");
     assert_eq!(
-        far.scope(&t).map(|scope| scope.pool),
+        far.scope(&t).map(|scope| scope.member_set),
         Some(Text::fixed(POOL))
     );
     let names: Vec<(usize, &str, &str)> = candidates
         .iter()
-        .map(|c| (c.idx, c.model.as_str(), c.provider.as_str()))
+        .map(|c| (c.idx, c.wire_name.as_str(), c.provider.as_str()))
         .collect();
     assert_eq!(names, [(0, "m0", "p0"), (1, "m1", "p1"), (2, "m2", "p2")]);
     assert_eq!(&candidates[2].tags[..], ["baa"]);

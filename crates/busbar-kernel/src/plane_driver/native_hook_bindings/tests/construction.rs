@@ -266,7 +266,7 @@ fn fixture_tables(
 ) -> Result<WalkTables, String> {
     let walks = pool
         .map(|config| WalkBinding::Registration {
-            pool: "fixture-pool".into(),
+            member_set: "fixture-pool".into(),
             config: config.clone(),
         })
         .into_iter()
@@ -677,7 +677,7 @@ fn typed_walk_tables_keep_named_pools_direct_models_and_registration_distinct() 
                 name: "shared".into(),
             },
             WalkBinding::Registration {
-                pool: "shared".into(),
+                member_set: "shared".into(),
                 config: pool("registration"),
             },
         ],
@@ -781,7 +781,7 @@ fn typed_walk_plan_refuses_duplicate_or_empty_authority() {
             config: Default::default(),
         }],
         vec![WalkBinding::Registration {
-            pool: String::new(),
+            member_set: String::new(),
             config: Default::default(),
         }],
         vec![
@@ -1024,15 +1024,18 @@ async fn each_catalog_walk_selects_its_own_pool_gates_and_an_unwalked_pool_refus
     let inputs =
         Inputs::capture_walking(&cfg, "seat".into(), Some("seat".into()), Some(&catalog)).unwrap();
     assert!(
-        inputs.walks_pool("e2e"),
+        inputs.walks_member_set("e2e"),
         "the catalog pool runs its own hooks"
     );
     assert!(
-        inputs.walks_pool("seat"),
+        inputs.walks_member_set("seat"),
         "the registration pool runs its own hooks"
     );
-    assert!(!inputs.walks_pool("model"), "a direct model is no pool");
-    assert!(!inputs.walks_pool("foreign"));
+    assert!(
+        !inputs.walks_member_set("model"),
+        "a direct model is no pool"
+    );
+    assert!(!inputs.walks_member_set("foreign"));
     let governance = Arc::new(
         GovState::new_with_core(crate::real_store::core().await, None, None)
             .await
@@ -1055,7 +1058,7 @@ async fn each_catalog_walk_selects_its_own_pool_gates_and_an_unwalked_pool_refus
     let select = |pool: &str| {
         bound.select(&Selection {
             route: 17,
-            pool,
+            member_set: pool,
             container: "",
             dialect: "openai",
             principal: None,

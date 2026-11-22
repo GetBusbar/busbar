@@ -402,7 +402,7 @@ impl SelectedWalkAttempt {
         &self.target
     }
     pub(crate) fn pool(&self) -> &str {
-        &self.target.pool
+        &self.target.member_set
     }
     pub(crate) fn qualified_member(&self) -> &str {
         &self.target.qualified_member
@@ -653,7 +653,7 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
         if far
             .scope(self.0.token)
             .as_ref()
-            .is_none_or(|scope| scope.pool != key)
+            .is_none_or(|scope| scope.member_set != key)
         {
             return false;
         }
@@ -671,7 +671,7 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
             || far
                 .scope(self.0.token)
                 .as_ref()
-                .is_none_or(|scope| Some(scope.pool.as_str()) != request.walk_key())
+                .is_none_or(|scope| Some(scope.member_set.as_str()) != request.walk_key())
         {
             return false;
         }
@@ -749,7 +749,7 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
                     // The plane's candidate states its pool and member as its own text, and whether
                     // this attempt presents the caller's own credential (TGT_CALLER_OWNED).
                     let candidate = Candidate {
-                        pool: pool.as_str().into(),
+                        member_set: pool.as_str().into(),
                         upstream: String::from_utf8_lossy(operator_name(name.as_bytes())).into(),
                         qualified_member: name.as_str().into(),
                         identity: target.identity,
@@ -1656,7 +1656,7 @@ impl ProbeSender {
         exchange: UpExchange,
     ) -> Result<UpReply, SendFailed> {
         self.read = None;
-        if member.pool.as_ref() != self.selected.pool
+        if member.member_set.as_ref() != self.selected.pool
             || member.qualified_member.as_ref() != self.selected.qualified_member
         {
             return Err(SendFailed);
@@ -1718,7 +1718,7 @@ impl ProbeFar for EgressProbes {
         let selected = self.members.get(member)?;
         let target = (self.targets)(&selected.pool, &selected.qualified_member)?;
         Some(Candidate {
-            pool: selected.pool.clone().into(),
+            member_set: selected.pool.clone().into(),
             qualified_member: selected.qualified_member.clone().into(),
             identity: target.identity,
             resource: target.resource,
