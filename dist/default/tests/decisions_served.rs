@@ -217,6 +217,9 @@ fn a_booted_busbar_serves_post_v1_systemone() {
         Some(REQUEST),
         Some(&token),
     );
+    // What this key is listed on this boot (the names admission approves its call of): read
+    // beside the minted record when the call is refused, so a refusal says which walk it lacks.
+    let listed = http_request(&data_addr, "GET", "/v1/models", None, Some(&token));
     let _ = Command::new("kill")
         .arg("-TERM")
         .arg(child.id().to_string())
@@ -241,7 +244,9 @@ fn a_booted_busbar_serves_post_v1_systemone() {
     assert_eq!(
         served,
         (200, SUCCESS.to_string()),
-        "the caller receives the far end's 200 bytes; the served config.yaml:\n{served_config}"
+        "the caller receives the far end's 200 bytes; the minted key: {}\nthe key's \
+         GET /v1/models: {listed:?}\nthe served config.yaml:\n{served_config}",
+        minted.replace(token.as_str(), "<token>")
     );
     assert_eq!(seen.len(), 1, "exactly one request reached the far end");
     let (head, body) = &seen[0];
