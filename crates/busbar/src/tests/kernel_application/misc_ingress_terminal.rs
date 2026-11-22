@@ -13,7 +13,7 @@ use kernel::state::App;
 
 use crate::root::test_plugins as plugins;
 
-async fn deployment(pool: &str) -> Arc<App> {
+pub(super) async fn deployment(pool: &str) -> Arc<App> {
     crate::dist_root_install::install();
     let library_path = crate::root::test_plugins::application_store_library();
     let module = crate::root::test_plugins::native_image(&library_path).name;

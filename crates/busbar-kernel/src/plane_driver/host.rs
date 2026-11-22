@@ -103,6 +103,55 @@ pub fn live_standing(handle: Arc<crate::state::AppHandle>) -> crate::host_servic
     })
 }
 
+/// POOL_HEALTH's reader over the SERVING generation ([`super::port_services::PoolHealthRead`]). Plane seats are
+/// built before the first App is published and outlive the generations an in-place edit derives, so the reader
+/// is bound late, once, to the process's [`AppHandle`](crate::state::AppHandle) and asks it for the current App on
+/// every read: never a generation it was built beside. It holds the handle weakly (the handle's App holds the
+/// seats that hold this reader). Unbound, or once the handle is gone, every read is `R_UNSUPPORTED`.
+#[derive(Default)]
+pub struct LivePools {
+    handle: std::sync::OnceLock<std::sync::Weak<crate::state::AppHandle>>,
+}
+
+impl LivePools {
+    /// Bind the reader to the process's handle. A second bind keeps the first handle.
+    pub fn bind(&self, handle: &Arc<crate::state::AppHandle>) {
+        let _ = self.handle.set(Arc::downgrade(handle));
+    }
+}
+
+impl super::port_services::PoolHealthRead for LivePools {
+    fn pool_health(&self, pool: &str) -> Result<super::port_intents::PoolHealth, u32> {
+        let handle = self
+            .handle
+            .get()
+            .and_then(std::sync::Weak::upgrade)
+            .ok_or(busbar_plugin_abi::fail::refused::R_UNSUPPORTED)?;
+        pool_health_in(&handle.load(), pool)
+    }
+}
+
+/// `pool`'s health in `app`, as the admin pool listing reads its members (core-admin `pool_detail`): usable when
+/// any member is ready in the pool, the members' inflight calls and breaker trips summed, all at one clock
+/// reading. `R_NOT_FOUND`: `app` configures no such pool.
+fn pool_health_in(app: &App, pool: &str) -> Result<super::port_intents::PoolHealth, u32> {
+    let view = app.engine_tables_view();
+    if !view.pool_exists(pool) {
+        return Err(busbar_plugin_abi::fail::refused::R_NOT_FOUND);
+    }
+    let now = crate::store::now();
+    let mut health = super::port_intents::PoolHealth::default();
+    for (idx, _weight) in view.pool_members(pool) {
+        let snap = app.store.snapshot(idx, now);
+        health.usable |= app.store.ready_in(pool, idx, now);
+        health.inflight = health
+            .inflight
+            .saturating_add(u64::try_from(snap.inflight).unwrap_or(0));
+        health.trip_count = health.trip_count.saturating_add(snap.trips);
+    }
+    Ok(health)
+}
+
 #[must_use]
 pub fn standing_over(app: Arc<App>) -> crate::host_services::Standing {
     Arc::new(move |admitted, now| standing_in(&app, admitted, now))

@@ -166,6 +166,7 @@ fn seat_services() -> Services {
         None,
         None,
         None,
+        None,
     )
 }
 

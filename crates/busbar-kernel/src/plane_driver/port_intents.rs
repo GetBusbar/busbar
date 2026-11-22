@@ -2137,6 +2137,8 @@ pub struct KernelIntents<R: PluginRecords> {
     who: Namespace,
     /// D_RETAIN_MAX: how many LK_RETAIN records this instance keeps; 0 = the plane states none.
     retain_max: u64,
+    /// The instance's ROUTE_ADMIN route ids: POOL_HEALTH is answered only on one of them.
+    admin_routes: Box<[u32]>,
 }
 
 /// Decides WORK intents (§12.24).
@@ -2296,6 +2298,7 @@ impl<R: PluginRecords> KernelIntents<R> {
             services: Services::default(),
             who,
             retain_max: 0,
+            admin_routes: Box::default(),
         }
     }
 
@@ -2318,6 +2321,14 @@ impl<R: PluginRecords> KernelIntents<R> {
     #[must_use]
     pub fn with_retain_max(mut self, max: u64) -> Self {
         self.retain_max = max;
+        self
+    }
+
+    /// The instance's ROUTE_ADMIN route ids (the operator's admin routes): POOL_HEALTH stated on any other route
+    /// is `R_DENIED`. None (the default): every POOL_HEALTH is denied.
+    #[must_use]
+    pub fn with_admin_routes(mut self, routes: Box<[u32]>) -> Self {
+        self.admin_routes = routes;
         self
     }
 }
@@ -2573,6 +2584,17 @@ impl<R: PluginRecords> IntentHost for KernelIntents<R> {
             return SIGNED_MALFORMED_ROOT;
         };
         book.verify(&self.who.caller(), party, payload, signatures, named)
+    }
+
+    fn pool_health(&self, route: u32, pool: &str) -> Result<PoolHealth, u32> {
+        if !self.admin_routes.contains(&route) {
+            return Err(R_DENIED);
+        }
+        self.services
+            .pools
+            .as_ref()
+            .ok_or(R_UNSUPPORTED)?
+            .pool_health(pool)
     }
 
     fn rendezvous_accept<'a>(
