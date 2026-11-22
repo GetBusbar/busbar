@@ -15,7 +15,7 @@
     {
       "repo": "busbar-auth-header",
       "url": "https://github.com/GetBusbar/busbar-auth-header",
-      "commit": "213714da7a6aedcf172e4267901e819b9e0a934e",
+      "commit": "e76690db31e9067e157610744fa06aa133bfb9c4",
       "package": "busbar-auth-header-plugin",
       "kind": "auth",
       "alias": "header",

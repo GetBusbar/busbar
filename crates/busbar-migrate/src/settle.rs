@@ -89,6 +89,22 @@ pub struct SecretFile {
 }
 
 impl SecretFile {
+    /// The file a step lifts `bytes` to: the slot `pointer` of `instance`, beside `config` (the
+    /// directory [`apply_settled`] lifts into, named as it names a lift).
+    ///
+    /// # Errors
+    /// CONFIG when that path is not UTF-8 (it could not be referenced).
+    pub(crate) fn lifted(
+        config: &Path,
+        instance: &[String],
+        pointer: &str,
+        bytes: Vec<u8>,
+    ) -> Result<Self, Refusal> {
+        let dir = lift_dir(config);
+        let path = secret_path(&dir, instance, pointer)?;
+        Ok(Self { path, bytes })
+    }
+
     /// Where the file is written.
     #[must_use]
     pub fn path(&self) -> &Path {
@@ -216,7 +232,17 @@ fn pointer_mut<'v>(root: &'v mut Value, pointer: &str) -> Option<&'v mut Value> 
     Some(at)
 }
 
-/// The directory beside config.yaml that lifted secrets are written in.
+/// The directory beside `config` (config.yaml) that lifted secrets are written in, absolute.
+fn lift_dir(config: &Path) -> PathBuf {
+    match config.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => {
+            std::path::absolute(parent).unwrap_or_else(|_| parent.to_path_buf())
+        }
+        _ => std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+    }
+}
+
+/// The file, in `dir`, a lifted secret is written to.
 fn secret_path(dir: &Path, instance: &[String], pointer: &str) -> Result<PathBuf, Refusal> {
     let digest = busbar_contract::crypto::sha256(pointer.as_bytes());
     let tag: String = digest[..6]
@@ -710,12 +736,7 @@ pub fn apply_settled(
     }
     let template = Template::read(text, env, "config.yaml")?;
     let mut after = template.tree().clone();
-    let dir = match config.parent() {
-        Some(parent) if !parent.as_os_str().is_empty() => {
-            std::path::absolute(parent).unwrap_or_else(|_| parent.to_path_buf())
-        }
-        _ => std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
-    };
+    let dir = lift_dir(config);
     let Value::Map(root) = &mut after else {
         return Ok(Applied {
             text: text.to_owned(),
