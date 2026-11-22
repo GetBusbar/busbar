@@ -150,10 +150,10 @@ impl Served {
         })
     }
 
-    /// `body` with its `{store}`, `{plugins}` and `{identity-providers}` placeholders replaced by
-    /// those sections of the document this root was started from.
+    /// `body` with its `{store}` and `{plugins}` placeholders replaced by those sections of the
+    /// document this root was started from.
     fn filled(&self, body: &str) -> String {
-        ["store", "plugins", "identity-providers"].into_iter().fold(
+        ["store", "plugins"].into_iter().fold(
             body.to_string(),
             |body, section| {
                 body.replace(
@@ -661,8 +661,8 @@ fn surface_cases() -> Vec<Case> {
         // configuration documents (the operator's definition is file policy)
         c!("admin_auth_lockout", "PUT", "/admin-auth", "/admin-auth", None, Some(r#"{"admin_auth":["keys"]}"#), CONFLICT, TERMINAL, "lockout_self"),
         c!("apply_invalid_config", "POST", "/config/apply", "/config/apply", None, Some(r#"{"config":{"not_a_config_key":true,"providers":{},"store":{store},"plugins":{plugins}},"providers":{}}"#), BAD, INVALID, "invalid_config"),
-        c!("apply_operator_file_policy", "POST", "/config/apply", "/config/apply", None, Some(r#"{"config":{"providers":{},"store":{store},"plugins":{plugins},"identity-providers":{identity-providers}},"providers":{}}"#), CONFLICT, TERMINAL, "operator_file_policy"),
-        c!("validate_operator_file_policy", "POST", "/config/validate", "/config/validate", None, Some(r#"{"config":{"providers":{},"store":{store},"plugins":{plugins},"identity-providers":{identity-providers}},"providers":{}}"#), CONFLICT, TERMINAL, "operator_file_policy"),
+        c!("apply_operator_file_policy", "POST", "/config/apply", "/config/apply", None, Some(r#"{"config":{"providers":{},"store":{store},"plugins":{plugins},"identity-providers":{}},"providers":{}}"#), CONFLICT, TERMINAL, "operator_file_policy"),
+        c!("validate_operator_file_policy", "POST", "/config/validate", "/config/validate", None, Some(r#"{"config":{"providers":{},"store":{store},"plugins":{plugins},"identity-providers":{}},"providers":{}}"#), CONFLICT, TERMINAL, "operator_file_policy"),
         c!("settings_operator_file_policy", "PUT", "/config/settings", "/config/settings", None, Some(r#"{"document_patch":{"set":{"/plugins/dir":"/srv/elsewhere"}}}"#), CONFLICT, TERMINAL, "operator_file_policy"),
         c!("tree_bad_view", "GET", "/config/tree", "/config/tree?view=bogus", None, None, BAD, INVALID, "invalid_query_value"),
         c!("tree_unknown_section", "GET", "/config/tree", "/config/tree?section=no_such_section", None, None, MISSING, NOT_FOUND, "unknown_resource"),
@@ -1843,8 +1843,9 @@ static PROBE: PlaneDecl = PlaneDecl {
     door: None,
 };
 
-/// Serve an actual root of `shape` whose plane list holds [`PROBE`], its section configured.
-async fn serve_probe(tag: &str, shape: Shape) -> Served {
+/// Install the root and publish [`PROBE`], so its section is a named-map section in this process:
+/// the roots that serve it and the process that reads the served taxonomy of its routes both need it.
+fn publish_probe() {
     crate::dist_root_install::install();
     busbar_kernel::plane_driver::registry::publish_planes(&[&PROBE]);
     assert!(
@@ -1853,6 +1854,11 @@ async fn serve_probe(tag: &str, shape: Shape) -> Served {
             .any(|s| s.key() == PROBE_SECTION),
         "the published plane's named-definition list is a named-map section"
     );
+}
+
+/// Serve an actual root of `shape` whose plane list holds [`PROBE`], its section configured.
+async fn serve_probe(tag: &str, shape: Shape) -> Served {
+    publish_probe();
     serve(
         tag,
         Shape {
@@ -2094,6 +2100,7 @@ async fn named_map_error_surface_answers_its_declared_taxonomy() {
                 )
             })
             .collect();
+    publish_probe();
     let mut failures = Vec::new();
     for (_, case) in named_map_cases() {
         let Some(answer) = answers.get(case.label) else {
