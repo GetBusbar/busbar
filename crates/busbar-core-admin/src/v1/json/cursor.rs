@@ -87,6 +87,24 @@ fn decode(raw: &str) -> Option<(&str, &str, String)> {
     Some((op, filter, key))
 }
 
+/// The cursor codec for the engine fuzz harness (`fuzz/`; feature `fuzz`, off by default: no
+/// shipped build holds it). It adds no logic: [`window`] reads a client's `cursor` through the same
+/// `decode`, and list pages mint theirs with the same `encode`.
+#[cfg(feature = "fuzz")]
+pub mod fuzz_entry {
+    /// The operation, filter digest and sort key a client `cursor` names, if it is well formed.
+    #[must_use]
+    pub fn decode(raw: &str) -> Option<(&str, &str, String)> {
+        super::decode(raw)
+    }
+
+    /// The cursor a page of operation `op` under filter digest `filter` mints after `last_key`.
+    #[must_use]
+    pub fn encode(op: &str, filter: &str, last_key: &str) -> String {
+        super::encode(op, filter, last_key)
+    }
+}
+
 fn mismatch() -> Response {
     err_json_cond(
         &AdminError::Validation(
