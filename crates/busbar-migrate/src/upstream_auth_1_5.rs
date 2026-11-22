@@ -364,9 +364,11 @@ fn convert(root: &mut Pairs, name: &str, report: &mut Vec<String>) -> Result<(),
     Ok(())
 }
 
-/// Whether the registration is reached by spawning a child (`transport: stdio`).
+/// Whether the registration is reached by spawning a child (1.5.5 `transport: stdio`): it names the
+/// `command:` core spawns, the one rule core reads a child upstream by (busbar-kernel
+/// `upstreams::declared`), so this step refuses exactly the registrations core would.
 fn spawns_child(def: &Value) -> bool {
-    def.get("transport").and_then(Value::as_str) == Some("stdio")
+    stated(def.get("command")).is_some()
 }
 
 /// A URL the plane called secure: https (or, for a redirect, plaintext http to a loopback host),
