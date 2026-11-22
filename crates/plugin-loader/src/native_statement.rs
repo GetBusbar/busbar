@@ -16,7 +16,9 @@
 //! Statement's schema is authoritative (`Manifest::settings_schema_text`), so the rendering
 //! carries it.
 
-use busbar_artifact_metadata::rendering::{write, Read, ReadBlob};
+//! The rendering itself is [`crate::sign::native_statement`]: pack signs it, manifest validation
+//! and admission rebuild it and compare byte for byte.
+
 use busbar_plugin_abi::stamp::Stamp;
 
 use crate::instance::Described;
@@ -36,49 +38,8 @@ pub fn render(stamp: &Stamp, described: &Described) -> Result<Vec<u8>, String> {
             stamp.kind
         ));
     }
-    let settings_schema = match described.schema.as_deref() {
-        Some(schema) => ReadBlob {
-            fmt: busbar_artifact_metadata::BLOB_JSON,
-            flags: 0,
-            bytes: schema.as_bytes().to_vec(),
-        },
-        None => absent(),
-    };
-    let stated = Read {
-        mechanism_version: busbar_artifact_metadata::versions::MECHANISM.raw(),
-        kind,
-        kind_abi: stamp.kind_abi,
-        max_inflight: 0,
-        name: crate::scan::text(&stamp.name).to_owned(),
-        version: crate::scan::text(&stamp.version).to_owned(),
-        families: Vec::new(),
-        diag_ids: Vec::new(),
-        kind_tail_size: 0,
-        kind_tail: Vec::new(),
-        extensions: absent(),
-        secret_refs: Vec::new(),
-        settings_schema,
-        marks: 0,
-        mark_words: Vec::new(),
-        rewrites: Vec::new(),
-        sections: Vec::new(),
-        needs: Vec::new(),
-        target_from: String::new(),
-        trust_from: String::new(),
-        answers: Vec::new(),
-        claims: Vec::new(),
-        measurement_classes: Vec::new(),
-    };
-    write(&stated).map_err(|e| format!("native Statement {} does not render", e.what))
-}
-
-/// A blob the image does not state.
-fn absent() -> ReadBlob {
-    ReadBlob {
-        fmt: busbar_contract::abi::mechanism::call::BLOB_ABSENT,
-        flags: 0,
-        bytes: Vec::new(),
-    }
+    let schema = described.schema.as_deref().unwrap_or_default();
+    crate::sign::native_statement(stamp, schema.as_bytes())
 }
 
 #[cfg(test)]

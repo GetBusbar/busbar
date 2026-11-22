@@ -17,3 +17,5 @@ pub mod settings_schema;
 pub mod versions;
 /// A public JSON blob's wire format.
 pub const BLOB_JSON: u32 = 1;
+/// An absent blob's wire format (the mechanism ABI's `BLOB_ABSENT`).
+pub const BLOB_ABSENT: u32 = 0;
