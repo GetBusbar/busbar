@@ -1327,14 +1327,15 @@ pub struct HttpIn {
 /// `cookie`), and, until each is declared by the reader that takes it ([`declare_carriers`]), the fields of core's
 /// `keys` reader (`x-api-key`, `x-goog-api-key`: its configured `issued::KeyCarriers`), the vendor key fields a
 /// client may present (`api-key`, `x-amz-security-token`), the 1.5 admin carrier an old client may still send its
-/// secret in (`x-admin-token`) and the proof of possession core judges itself (the owner's, `auth::sender::proof_field`). Every
-/// carrier an admitted instance declares is withheld beside these. A plane is
+/// secret in (`x-admin-token`). Core names no proof of possession here: the field one travels in is the issuer
+/// owner's ([`crate::issuer::seam::proof_field`]), withheld beside these when a build links one
+/// ([`is_withheld_by_core`]). Every carrier an admitted instance declares is withheld beside these. A plane is
 /// never lent one of them, whatever the route's chain read (an anonymous chain reads none): the plane builds every
 /// upstream request from what it is lent, so a credential the client presented to Busbar never reaches an upstream
 /// through it. The upstream gets the credential core seals for it; a caller's own credential reaches an upstream only
 /// through core's configured passthrough (`upstream_credentials: passthrough`, the lent `auth::CallerCredential`),
 /// never through the plane.
-pub const CLIENT_CREDENTIAL_FIELDS: [&str; 9] = [
+pub const CLIENT_CREDENTIAL_FIELDS: [&str; 8] = [
     "authorization",
     "proxy-authorization",
     "cookie",
@@ -1343,8 +1344,18 @@ pub const CLIENT_CREDENTIAL_FIELDS: [&str; 9] = [
     "x-goog-api-key",
     "x-amz-security-token",
     "x-admin-token",
-    "dpop",
 ];
+
+/// Whether `name` is a head field core withholds whatever is admitted: one of [`CLIENT_CREDENTIAL_FIELDS`] or the
+/// field the issuer owner carries a proof of possession in ([`crate::issuer::seam::proof_field`]; a proof binds
+/// the caller's credential, so it is the caller's too). A build that links no owner reads no proof, so names none.
+#[must_use]
+pub fn is_withheld_by_core(name: &str) -> bool {
+    CLIENT_CREDENTIAL_FIELDS
+        .iter()
+        .any(|field| field.eq_ignore_ascii_case(name))
+        || crate::issuer::seam::proof_field().is_some_and(|field| field.eq_ignore_ascii_case(name))
+}
 
 /// The credential carriers every admitted auth instance declares (its `D_CRED_HEADER*`), lowercase and once each,
 /// beside core's own fields: a head field a client's credential travels in whichever route's chain judged the
@@ -1388,13 +1399,12 @@ pub fn declare_auth_carriers(port: &dyn busbar_ports::auth::AuthPort) {
     );
 }
 
-/// Whether `name` is a head field a client's credential travels in: one of [`CLIENT_CREDENTIAL_FIELDS`] or a
-/// carrier an admitted auth instance declared ([`declare_carriers`]).
+/// Whether `name` is a head field a client's credential travels in: one core withholds whatever is admitted
+/// ([`is_withheld_by_core`]: [`CLIENT_CREDENTIAL_FIELDS`] and the owner's proof field) or a carrier an admitted
+/// auth instance declared ([`declare_carriers`]).
 #[must_use]
 pub fn is_client_credential(name: &str) -> bool {
-    CLIENT_CREDENTIAL_FIELDS
-        .iter()
-        .any(|field| field.eq_ignore_ascii_case(name))
+    is_withheld_by_core(name)
         || DECLARED_CARRIERS
             .load()
             .iter()

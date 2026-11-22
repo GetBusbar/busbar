@@ -1696,9 +1696,9 @@ diagnostics! {
 
     /// A key-bound token or a proof-of-possession presentation was refused. Emitted per refusal by `auth::sender`, never with the token.
     AUTH_SENDER_CONSTRAINT_REFUSED = 4032, Auth, Actionable, "auth-sender-constraint-refused", "1.6.0", false,
-        "Sender-constrained (DPoP) credential refused",
-        "A DPoP-bound token or DPoP presentation was refused because its sender constraint was not met or cannot be verified here",
-        "Have the client present a DPoP proof (with `oauth_as` configured) or an unbound token; if the IdP binds tokens for bearer-only clients, change the IdP client";
+        "Sender-constrained credential refused",
+        "A key-bound token or a proof-of-possession presentation was refused because its sender constraint was not met or cannot be verified here",
+        "Have the client present its key-bound token with the proof of possession the refusal names (an issuer that verifies such proofs must be configured) or an unbound token; if the IdP binds tokens for bearer-only clients, change the IdP client";
 
     /// A login-limits setting is out of range or malformed; boot refuses.
     CONFIG_LOGIN_LIMITS_INVALID = 3133, Config, Fatal, "config-login-limits-invalid", "1.6.0", false,

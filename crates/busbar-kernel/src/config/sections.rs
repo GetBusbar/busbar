@@ -723,10 +723,6 @@ pub struct ConfigMgmtCfg {
 /// How many request headers `records.labels` may name (ADMIN-API-1.6 §3.5).
 pub const RECORDS_LABELS_MAX: usize = 8;
 
-/// Request headers that carry a credential: never a label, since a label is sealed into the audit
-/// chain and published with it. The one list of core's client credential fields, never a copy.
-const RECORDS_LABELS_REFUSED: &[&str] = &crate::plane_driver::port::CLIENT_CREDENTIAL_FIELDS;
-
 /// `records.user` (ADMIN-API-1.6 §3.5): what a unit's record keeps of the end user the plane
 /// projected. `off` (the default) keeps nothing.
 #[derive(Debug, Deserialize, Clone, Copy, Default, PartialEq, Eq)]
@@ -800,10 +796,10 @@ impl TryFrom<RecordsDoc> for RecordsCfg {
             {
                 return Err(format!("records.labels names `{name}` twice"));
             }
-            if RECORDS_LABELS_REFUSED
-                .iter()
-                .any(|refused| refused.eq_ignore_ascii_case(name))
-            {
+            // A request header that carries a credential is never a label, since a label is sealed
+            // into the audit chain and published with it: core's own withheld fields and the
+            // owner's proof field, the one test the plane port withholds by, never a copy.
+            if crate::plane_driver::port::is_withheld_by_core(name) {
                 return Err(format!(
                     "records.labels: `{name}` carries a credential and is never sealed into a record"
                 ));
