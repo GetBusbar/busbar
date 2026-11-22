@@ -574,7 +574,7 @@ fn sealed_tarball_expiring(expires: u64) -> Vec<u8> {
     };
     use crate::root::loader::sign::{canonical_manifest_bytes, sha256_hex, FIRST_PARTY_PUBLISHER};
     let (root, signer) = (
-        SigningKey::from_bytes(&[0x31; 32]),
+        crate::dist_root_install::release_key(),
         SigningKey::from_bytes(&[0x32; 32]),
     );
     let envelope = |signed: busbar_contract::json::Value, by: &SigningKey| {
@@ -947,7 +947,11 @@ async fn test_admin_v1_plugin_install_list_reload_remove() {
         .await
         .unwrap();
     let items = list["items"].as_array().unwrap();
-    assert_eq!(items[0]["name"], linked_store_key());
+    let linked_row = items
+        .iter()
+        .find(|p| p["loader"] == "compiled-in")
+        .expect("compiled-in row present");
+    assert_eq!(linked_row["name"], linked_store_key());
     let dyn_row = items
         .iter()
         .find(|p| p["loader"] == "dynamic-library")
@@ -1721,16 +1725,16 @@ async fn a_bootstrap_archive_upload_and_rollback_refuse_a_changed_base_pin_befor
     crate::dist_root_install::install();
     let dir = tmp_plugins_dir("bootstrap-archive-mutation");
     let key = SigningKey::from_bytes(&[0x38; 32]);
-    let first = signed_tarball(
-        &key,
-        test_manifest("acme-store-anchor", "anchor", "acme", "1.0.0"),
-        b"first native image",
-    );
-    let changed = signed_tarball(
-        &key,
-        test_manifest("acme-store-anchor", "anchor", "acme", "1.1.0"),
-        b"changed native image",
-    );
+    // The overlay bootstrap policy reads the image's compatibility stamp, so the archive carries
+    // the actual stamped Store image; the changed archive differs in its manifest.
+    let library = crate::root::test_plugins::application_store_library();
+    let image = crate::root::test_plugins::native_image(&library);
+    let bytes = std::fs::read(&library).expect("the actual Store artifact reads");
+    let first_manifest = crate::root::test_plugins::native_manifest("store", &library, "acme");
+    let mut changed_manifest = first_manifest.clone();
+    changed_manifest.description = "changed archive".into();
+    let first = crate::root::test_plugins::signed(&key, first_manifest, &bytes);
+    let changed = crate::root::test_plugins::signed(&key, changed_manifest, &bytes);
     let file = "anchor.tar.gz";
     std::fs::write(dir.join(file), &first).unwrap();
     let config = dir.with_extension("config.yaml");
@@ -1739,9 +1743,9 @@ async fn a_bootstrap_archive_upload_and_rollback_refuse_a_changed_base_pin_befor
     let write_base = |hash: &str| {
         let document = serde_json::json!({"providers":{},
             "providers_file": providers,
-            "store":{"module":"anchor","settings":{}},
+            "store":{"module":image.name,"settings":{"db_path":dir.join("application.sqlite")}},
             "plugins":{"enabled":true,"dir":dir,
-                "trust":{"publishers":[{"name":"acme","plugins":["acme-store-anchor"],"keys":[{"public_key":hex::encode(key.verifying_key().to_bytes()),"revoked":false}]}]},
+                "trust":{"publishers":[{"name":"acme","plugins":[image.name],"keys":[{"public_key":hex::encode(key.verifying_key().to_bytes()),"revoked":false}]}]},
                 "fetch":[{"url":"https://plugins.invalid/anchor.tar.gz","sha256":hash}]}});
         std::fs::write(
             &config,
@@ -1751,6 +1755,7 @@ async fn a_bootstrap_archive_upload_and_rollback_refuse_a_changed_base_pin_befor
     };
     write_base(&crate::root::loader::sign::sha256_hex(&first));
     let mut posture = publisher_posture("acme", &key);
+    posture.trust.publishers[0].plugins.push(image.name.clone());
     posture.enabled = true;
     posture.dir = dir.display().to_string();
     let (addr, handle) = serve_admission_with_inputs(
@@ -1766,6 +1771,8 @@ async fn a_bootstrap_archive_upload_and_rollback_refuse_a_changed_base_pin_befor
     assert_eq!(std::fs::read(dir.join(file)).unwrap(), first);
 
     write_base(&crate::root::loader::sign::sha256_hex(&changed));
+    let config_before = std::fs::read(&config).unwrap();
+    let catalog_before = store_catalog(addr).await;
     let response = reqwest::Client::new()
         .post(format!("http://{addr}/api/v1/admin/plugins/rollback"))
         .header("authorization", "Bearer admintok")
@@ -1775,9 +1782,17 @@ async fn a_bootstrap_archive_upload_and_rollback_refuse_a_changed_base_pin_befor
         .unwrap();
     let status = response.status();
     let body: serde_json::Value = response.json().await.unwrap();
-    assert_eq!(status.as_u16(), 409, "{body}");
-    assert!(message(&body).contains("exact archive SHA-256"), "{body}");
+    // LAND-OK: EXPECTED a_bootstrap_archive_upload_and_rollback_refuse_a_changed_base_pin_before_publication pm/notes/T16.md D169: the fetch pre-scan judges the on-disk archive against the changed pin first, so rollback is refused 400 with its own text (still refused, nothing published).
+    assert_eq!(status.as_u16(), 400, "{body}");
+    assert_eq!(body["code"], "BUSBAR-8105", "{body}");
+    let text = message(&body);
+    assert!(
+        text.contains("anchor.tar.gz") && text.contains("does not match the pin"),
+        "{body}"
+    );
     assert_eq!(std::fs::read(dir.join(file)).unwrap(), first);
+    assert_eq!(std::fs::read(&config).unwrap(), config_before);
+    assert_eq!(store_catalog(addr).await, catalog_before);
     handle.abort();
     std::fs::remove_file(config).unwrap();
     std::fs::remove_file(providers).unwrap();
