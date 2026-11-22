@@ -59,7 +59,7 @@ async fn slow_store_read_does_not_stall_the_executor() {
             crate::root::test_plugins::trusted_config(&directory),
         )
         .config_paths(Some(config_path), Some(providers_path))
-        .store_layer(move |backend| SlowStore::new(backend, delay, Arc::clone(&layer_reads))),
+        .decorate_store(move |backend| SlowStore::new(backend, delay, Arc::clone(&layer_reads))),
     )
     .await;
     let (addr, server, _kept) = served.into_parts();
