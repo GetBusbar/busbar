@@ -122,7 +122,7 @@ impl NativeRequestMoney {
         if !self.request.accepts_walk(selected.walk())
             || !member_granted(
                 self.request.member_grants(),
-                selected.pool(),
+                selected.member_set(),
                 selected.qualified_member(),
             )
             || selected.target() != prepared.target()
@@ -200,7 +200,11 @@ impl NativeRequestMoney {
             // own: both shared. The walk's names are learned with this attempt: one shared text
             // each, made here, shared by every later copy of the checkpoint.
             instance: self.request.context().instance_name(),
-            selected_pool: partition_pool(&self.request, &parts.request_pool, selected.pool()),
+            selected_pool: partition_pool(
+                &self.request,
+                &parts.request_pool,
+                selected.member_set(),
+            ),
             resource: selected.resource().map(shared_name),
             usage: UsagePartition {
                 lane: shared_name(selected.qualified_member()),

@@ -357,7 +357,7 @@ impl IntentHost for Store {
 
 fn candidate() -> Candidate {
     Candidate {
-        pool: "pool".into(),
+        member_set: "pool".into(),
         qualified_member: "fixture-member".into(),
         identity: crate::plane_driver::port_upstream::TargetIdentity::Registration,
         resource: None,

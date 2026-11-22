@@ -20,7 +20,7 @@ impl RequestRoutes {
             && self.allows_current_pair(
                 request,
                 current_key,
-                selection.pool(),
+                selection.member_set(),
                 selection.qualified_member(),
             )
     }

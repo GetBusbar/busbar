@@ -180,7 +180,7 @@ pub fn target_flags(stated: u32, caller_owned: bool) -> u32 {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Candidate {
     /// Exact member set and member returned by the admitted walk, before display-name conversion.
-    pub pool: Box<str>,
+    pub member_set: Box<str>,
     pub qualified_member: Box<str>,
     pub identity: TargetIdentity,
     /// Frozen configured rate-resource label; descriptive data, never admission authority.
@@ -204,7 +204,7 @@ impl Candidate {
     /// re-resolution of the same target is asked for beside [`Self::qualified_member`].
     #[must_use]
     pub fn walked(&self) -> &str {
-        &self.pool
+        &self.member_set
     }
 
     /// Runs `f` over the [`TargetIn`] of attempt `attempt` (from 1) to this member.

@@ -170,7 +170,7 @@ impl SeatMemberSet {
             .iter()
             .map(|member| ProbeTarget {
                 destination: member.destination,
-                pool: self.pool.clone(),
+                member_set: self.pool.clone(),
                 qualified_member: format!(
                     "{}{}{}",
                     self.pool,
@@ -247,7 +247,7 @@ impl crate::plane_driver::port_egress::PortEgress {
     /// reach: one that does not relay a caller's own credential. An operator egress has no caller,
     /// and busbar never substitutes its own credential for one.
     pub(crate) fn operator_reachable(&self, named: &str) -> bool {
-        self.egress.pools.get(self.pool.as_str()).is_some_and(|pool| {
+        self.egress.member_sets.get(self.pool.as_str()).is_some_and(|pool| {
             pool.members.iter().any(|member| {
                 crate::plane_driver::port_egress::operator_name(member.name.as_bytes()) == named.as_bytes()
                     && !member.passthrough

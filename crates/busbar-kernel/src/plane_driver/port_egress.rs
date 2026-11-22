@@ -401,8 +401,8 @@ impl SelectedWalkAttempt {
     pub(crate) fn target(&self) -> &Candidate {
         &self.target
     }
-    pub(crate) fn pool(&self) -> &str {
-        &self.target.pool
+    pub(crate) fn member_set(&self) -> &str {
+        &self.target.member_set
     }
     pub(crate) fn qualified_member(&self) -> &str {
         &self.target.qualified_member
@@ -749,7 +749,7 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
                     // The plane's candidate states its pool and member as its own text, and whether
                     // this attempt presents the caller's own credential (TGT_CALLER_OWNED).
                     let candidate = Candidate {
-                        pool: pool.as_str().into(),
+                        member_set: pool.as_str().into(),
                         upstream: String::from_utf8_lossy(operator_name(name.as_bytes())).into(),
                         qualified_member: name.as_str().into(),
                         identity: target.identity,
@@ -1315,7 +1315,7 @@ fn affinity_of(key: &str) -> u64 {
 
 /// The route one session walks under, from what the plane wanted (§8.6).
 pub(crate) fn route_of(
-    pool: Text,
+    member_set: Text,
     unit: busbar_contract::UnitKey,
     accept: Accept,
     wants: &Wants,
@@ -1323,7 +1323,7 @@ pub(crate) fn route_of(
     UnitRoute {
         allowed_member: wants.upstream.as_deref().map(str::to_owned),
         unit,
-        pool,
+        member_set,
         affinity: wants.sticky.as_deref().map(affinity_of),
         wants_stream: wants.stream,
         accept,
@@ -1356,7 +1356,7 @@ impl std::fmt::Debug for SeatMember {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProbeTarget {
     pub destination: DestinationId,
-    pub pool: String,
+    pub member_set: String,
     pub qualified_member: String,
 }
 
@@ -1460,8 +1460,8 @@ impl PortEgress {
             // The bound member, named by the pool's own shared texts: no name is copied.
             let named = self
                 .egress
-                .pools
-                .get(route.pool.as_str())
+                .member_sets
+                .get(route.member_set.as_str())
                 .and_then(|pool| {
                     pool.admissible_members().iter().find(|m| {
                         super::route::operator_name(m.name.as_bytes()) == member.as_bytes()
@@ -1469,7 +1469,7 @@ impl PortEgress {
                 })
                 .map(|m| m.name.clone());
             route.bound = Some(super::far_end::Bound {
-                member_set: route.pool.clone(),
+                member_set: route.member_set.clone(),
                 member: named,
             });
         }
@@ -1509,7 +1509,7 @@ impl PortUpstream for PortEgress {
         let mut down = None;
         for member in self
             .egress
-            .pools
+            .member_sets
             .values()
             .flat_map(|pool| pool.members.iter())
         {
@@ -1549,7 +1549,7 @@ impl PortUpstream for PortEgress {
         !member.is_empty()
             && self
                 .egress
-                .pools
+                .member_sets
                 .get(self.pool.as_str())
                 .is_some_and(|pool| {
                     pool.members
@@ -1656,7 +1656,7 @@ impl ProbeSender {
         exchange: UpExchange,
     ) -> Result<UpReply, SendFailed> {
         self.read = None;
-        if member.pool.as_ref() != self.selected.pool
+        if member.member_set.as_ref() != self.selected.member_set
             || member.qualified_member.as_ref() != self.selected.qualified_member
         {
             return Err(SendFailed);
@@ -1664,7 +1664,7 @@ impl ProbeSender {
         let far = self
             .egress
             .probe_selected(
-                &self.selected.pool,
+                &self.selected.member_set,
                 &self.selected.qualified_member,
                 self.selected.destination,
                 self.timeout,
@@ -1716,9 +1716,9 @@ impl ProbeFar for EgressProbes {
 
     fn candidate(&self, member: usize) -> Option<Candidate> {
         let selected = self.members.get(member)?;
-        let target = (self.targets)(&selected.pool, &selected.qualified_member)?;
+        let target = (self.targets)(&selected.member_set, &selected.qualified_member)?;
         Some(Candidate {
-            pool: selected.pool.clone().into(),
+            member_set: selected.member_set.clone().into(),
             qualified_member: selected.qualified_member.clone().into(),
             identity: target.identity,
             resource: target.resource,
@@ -1737,7 +1737,7 @@ impl ProbeFar for EgressProbes {
         let selected = self.members.get(member)?;
         // A member that relays the caller's own credential is never probed.
         self.egress.probe_selected(
-            &selected.pool,
+            &selected.member_set,
             &selected.qualified_member,
             selected.destination,
             timeout,

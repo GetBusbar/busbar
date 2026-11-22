@@ -543,7 +543,7 @@ fn walk(names: &[&str]) -> Walk {
         queue: names
             .iter()
             .map(|name| Candidate {
-                pool: "pool".into(),
+                member_set: "pool".into(),
                 qualified_member: "fixture-member".into(),
                 identity: TargetIdentity::Registration,
                 resource: None,

@@ -157,7 +157,7 @@ impl ProbeFar for Members {
 
     fn candidate(&self, member: usize) -> Option<Candidate> {
         (member < 2).then(|| Candidate {
-            pool: "pool".into(),
+            member_set: "pool".into(),
             qualified_member: "fixture-member".into(),
             identity: crate::plane_driver::port_upstream::TargetIdentity::Registration,
             resource: None,
@@ -319,7 +319,7 @@ async fn a_probe_writes_no_dispatch_record() {
         );
         let far = walk.probes(vec![Selected {
             destination: DestinationId::new(1),
-            pool: "p".into(),
+            member_set: "p".into(),
             qualified_member: "m0".into(),
         }]);
         let plane = Arc::new(plane_ok());

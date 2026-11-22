@@ -345,7 +345,7 @@ fn req() -> PlaneIn<'static> {
 
 fn candidate(name: &str) -> Candidate {
     Candidate {
-        pool: "pool".into(),
+        member_set: "pool".into(),
         qualified_member: "fixture-member".into(),
         identity: crate::plane_driver::port_upstream::TargetIdentity::Registration,
         resource: None,
@@ -1657,7 +1657,7 @@ mod caller_rig {
     /// `upstream_credentials: passthrough`; otherwise it presents its own configured credential.
     pub(super) fn egress(rig: &ProbeEgress, caller_owned: bool) -> Egress {
         let e = &rig.egress;
-        let mut pools = e.pools.clone();
+        let mut pools = e.member_sets.clone();
         pools.get_mut(POOL).unwrap().members[0].passthrough = caller_owned;
         Egress {
             caller: e.caller,
@@ -1670,7 +1670,7 @@ mod caller_rig {
             clock: e.clock.clone(),
             journal: Arc::clone(&e.journal),
             telemetry: Arc::clone(&e.telemetry),
-            pools,
+            member_sets: pools,
             routes: e.routes.clone(),
             stream_ceiling_secs: e.stream_ceiling_secs,
             stated_ceiling_secs: e.stated_ceiling_secs,
@@ -1681,7 +1681,7 @@ mod caller_rig {
     /// One unit's route over the pool, carrying the caller's verified key.
     pub(super) fn route() -> UnitRoute {
         UnitRoute {
-            pool: POOL.into(),
+            member_set: POOL.into(),
             caller_credential: Some(crate::auth::CallerCredential::adopted(
                 busbar_contract::Secret::new(b"caller-key".to_vec()),
             )),

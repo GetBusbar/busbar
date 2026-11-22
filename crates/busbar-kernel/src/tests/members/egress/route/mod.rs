@@ -173,7 +173,7 @@ impl Node {
             clock: self.clock.host.clone(),
             journal: self.journal.clone(),
             telemetry: self.telemetry.clone(),
-            pools: self.timed_pools(),
+            member_sets: self.timed_pools(),
             routes: self
                 .lanes
                 .iter()
@@ -205,7 +205,7 @@ impl Node {
 
     pub fn unit_route(&self, pool: &str) -> UnitRoute {
         UnitRoute {
-            pool: pool.into(),
+            member_set: pool.into(),
             affinity: self.affinity,
             wants_stream: self.wants_stream,
             ..UnitRoute::default()

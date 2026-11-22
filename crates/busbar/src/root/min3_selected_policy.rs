@@ -143,7 +143,7 @@ fn registration_targets(
             Ok(CapturedTarget {
                 instance: instance.into(),
                 kind: SelectedTargetKind::Registration,
-                pool: member.pool,
+                pool: member.member_set,
                 member: member.qualified_member,
                 resource: definition.resource.clone(),
                 attempt_accounting,
