@@ -7,7 +7,6 @@
 //! same registration lanes, judged by the same grant rule on the name the plane forwarded. No walk
 //! comes from a core model catalog.
 use super::*;
-use crate::config::groups::ExhaustionMode;
 use crate::governance::GovState;
 use crate::plane_driver::{EndPost, PlaneMoney};
 
@@ -36,7 +35,6 @@ fn admitted(receipt: RequestPoolReceipt) -> AdmittedRequest {
             receipt.begin().unwrap(),
             Arc::from([]),
             crate::plane_driver::money::FeeRefund::CallerStatus,
-            ExhaustionMode::FinishUnit,
         )
         .unwrap()
 }

@@ -65,7 +65,6 @@ async fn a_native_unit_open_at_exit_is_reported_once_and_an_ended_one_is_not() {
                 lane: "m".into(),
                 classes: Arc::from(vec!["input".to_string()]),
                 arrived: ARRIVED,
-                mode: busbar_kernel::config::groups::ExhaustionMode::FinishUnit,
                 fee: FeeRefund::CallerStatus,
                 charge: Default::default(),
             },

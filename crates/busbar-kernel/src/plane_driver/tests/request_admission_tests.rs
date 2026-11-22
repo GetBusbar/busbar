@@ -376,7 +376,7 @@ fn a_member_scope_is_no_pool_grant_on_the_catalog_seat() {
 
 #[test]
 fn real_admission_view_keeps_selected_pool_and_rejects_retired_authority() {
-    use crate::config::groups::{ExhaustionMode, GroupCfg};
+    use crate::config::groups::GroupCfg;
     use crate::governance::{AdmissionViewUnavailable, GovState};
     use crate::plane_driver::{EndPost, PlaneMoney, UnitEnd};
     use crate::teller::{Ended, UnitCtx};
@@ -417,7 +417,6 @@ fn real_admission_view_keeps_selected_pool_and_rejects_retired_authority() {
             receipt.begin().unwrap(),
             Arc::from([]),
             super::super::money::FeeRefund::CallerStatus,
-            ExhaustionMode::FinishUnit,
         )
         .unwrap();
     assert!(ctx.effects_allowed());

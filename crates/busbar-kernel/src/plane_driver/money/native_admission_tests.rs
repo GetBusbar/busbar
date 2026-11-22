@@ -57,7 +57,6 @@ async fn fixture() -> (Arc<GovState>, PlaneMoney, UnitMoney) {
         lane: "m".into(),
         classes: Arc::from(Vec::<String>::new()),
         arrived: NOW,
-        mode: ExhaustionMode::FinishUnit,
         fee: FeeRefund::CallerStatus,
         charge: Default::default(),
     };
