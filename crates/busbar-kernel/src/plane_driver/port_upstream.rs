@@ -466,6 +466,20 @@ pub trait UpSend: Send {
         exchange: UpExchange,
     ) -> impl Future<Output = Result<UpOpen<Self::Rest<'a>>, SendFailed>> + Send + 'a;
 
+    /// A further exchange the plane opened (UP_NEW, id other than 0) on `member`, the member whose reply to the
+    /// exchange before it completed: the carrier re-admits it there (same member, same verified destination,
+    /// credentials derived again) and never on another. The reply's head and a reader for the rest, as
+    /// [`Self::open`]. A carrier with no such exchange sends none (the default): the plane is told
+    /// `P_ERROR` on that exchange ([`follow`]).
+    fn follow<'a>(
+        &'a mut self,
+        member: &'a Candidate,
+        exchange: UpExchange,
+    ) -> impl Future<Output = Result<UpOpen<Self::Rest<'a>>, SendFailed>> + Send + 'a {
+        drop((member, exchange));
+        std::future::ready(Err(SendFailed))
+    }
+
     /// The carrier's own reading of the reply it last opened, by the request path's table: a probe's finding
     /// where the plane states no reading of the answer ([`probe_member`]). `None` (the default) = it keeps none.
     fn reading(&self) -> Option<Outcome> {
@@ -539,6 +553,11 @@ struct Fed {
     /// The needs the answers stated beside their verdict (W_NEEDS): raised for the later members when the
     /// attempt failed FC_RETRY_ELSEWHERE.
     needs: Vec<Need>,
+    /// The exchange whose reply is being fed: 0, then each further exchange the plane opened.
+    exchange: u32,
+    /// The further exchanges the answers opened (UP_NEW, ids other than 0), in the order they began, not yet
+    /// sent: each is sent on the member in hand once the reply before it ended ([`follow`]).
+    opened: Vec<UpExchange>,
 }
 
 fn failing(attempt: Option<&AttemptItem>) -> bool {
@@ -557,6 +576,13 @@ fn take<K: Calls + ?Sized>(
         fed.asked.take(&mut answer);
     }
     fed.client.extend(answer.client);
+    // Exchange 0 is the one the attempt sent; every other the answer opened is sent after the reply in hand.
+    fed.opened.extend(
+        answer
+            .exchanges
+            .into_iter()
+            .filter(|exchange| exchange.id != 0),
+    );
     fed.needs.extend(
         answer
             .facts
@@ -582,7 +608,7 @@ async fn step<K: Calls + ?Sized>(
     resolver: Option<&Resolver<'_>>,
     effects: &dyn Effects,
 ) -> Result<bool, SessionError> {
-    let answer = task.piece(FROM_UPSTREAM, 0, flags, bytes, effects)?;
+    let answer = task.piece(FROM_UPSTREAM, fed.exchange, flags, bytes, effects)?;
     match resolver {
         Some(resolver) if !answer.intents.is_empty() => {
             for answer in task.resolve(answer, resolver, effects).await? {
@@ -605,24 +631,86 @@ async fn step<K: Calls + ?Sized>(
     Ok(true)
 }
 
-/// Feeds the reply to exchange 0 as `piece(FROM_UPSTREAM)`: HEAD, then BODY and TRAILERS as they arrive, END.
-/// Stops at the first failing verdict. A reply cut after the client's response began is `P_ERROR` (one REFUSAL
-/// to render in-stream); cut before, the member fails over.
+/// Feeds the reply to exchange 0 ([`feed_on`]).
 async fn feed<K: Calls + ?Sized, R: UpChunks>(
     task: &mut Task<'_, K>,
-    mut reply: UpOpen<R>,
+    reply: UpOpen<R>,
     resolver: Option<&Resolver<'_>>,
     effects: &dyn Effects,
 ) -> Result<Fed, SessionError> {
     let mut fed = Fed::default();
+    feed_on(task, &mut fed, reply, resolver, effects).await?;
+    Ok(fed)
+}
+
+/// Sends the further exchanges the plane opened (UP_NEW: an exchange on the session's current target, IF
+/// plane.rs `UpNew`) on the member in hand, each once the reply before it ended, and feeds each reply into the
+/// same attempt as `piece(FROM_UPSTREAM, <its id>)`. The far end re-admits each one on the member whose response
+/// completed ([`UpSend::follow`]): same member, same verified destination, under the request's admitted unit. One
+/// it does not send is that exchange's `P_ERROR` (one REFUSAL), and the plane's answer decides the attempt.
+/// Stops at a failing verdict, a reply cut before the client's response began, or a client gone.
+async fn follow<K: Calls + ?Sized, S: UpSend>(
+    task: &mut Task<'_, K>,
+    fed: &mut Fed,
+    member: &Candidate,
+    send: &mut S,
+    resolver: &Resolver<'_>,
+    effects: &dyn Effects,
+) -> Result<(), SessionError> {
+    let mut at = 0;
+    while at < fed.opened.len() {
+        if fed.broken || fed.gone || failing(fed.attempt.as_ref()) {
+            return Ok(());
+        }
+        // Taken out, not copied: the answers fed below may open more, appended behind it.
+        let exchange = std::mem::take(&mut fed.opened[at]);
+        at += 1;
+        fed.exchange = exchange.id;
+        match send.follow(member, exchange).await {
+            Ok(reply) => feed_on(task, fed, reply, Some(resolver), effects).await?,
+            Err(SendFailed) => {
+                let mut refusal = Reply::new();
+                encode_refusal(
+                    &mut refusal,
+                    502,
+                    R_NO_ROUTE,
+                    "the upstream did not take a further exchange",
+                )
+                .map_err(|_| SessionError::Encode)?;
+                step(
+                    task,
+                    fed,
+                    P_ERROR,
+                    refusal.as_bytes(),
+                    Some(resolver),
+                    effects,
+                )
+                .await?;
+            }
+        }
+    }
+    fed.opened.clear();
+    Ok(())
+}
+
+/// Feeds the reply to the exchange in hand (`fed.exchange`) as `piece(FROM_UPSTREAM)`: HEAD, then BODY and
+/// TRAILERS as they arrive, END. Stops at the first failing verdict. A reply cut after the client's response
+/// began is `P_ERROR` (one REFUSAL to render in-stream); cut before, the member fails over.
+async fn feed_on<K: Calls + ?Sized, R: UpChunks>(
+    task: &mut Task<'_, K>,
+    fed: &mut Fed,
+    mut reply: UpOpen<R>,
+    resolver: Option<&Resolver<'_>>,
+    effects: &dyn Effects,
+) -> Result<(), SessionError> {
     let head = head_piece(reply.status, &reply.headers)?;
     // An upgrade request's session (its client side takes messages): a 101 for the caller in the answer to
     // the far end's handshake answer commits the session to the relay.
     let caller = effects.client().and_then(|sink| sink.messages());
-    if !step(task, &mut fed, P_HEAD, head.as_bytes(), resolver, effects).await? {
+    if !step(task, fed, P_HEAD, head.as_bytes(), resolver, effects).await? {
         // A failing verdict (the far end refused the handshake: the walk moves on), or the caller went
         // away as its 101 was handed over. Nothing was relayed; the far end is closed by its drop.
-        return Ok(fed);
+        return Ok(());
     }
     // The unit reached its spend ceiling with the HEAD piece: nothing more is relayed or fed.
     within_budget(effects)?;
@@ -633,7 +721,7 @@ async fn feed<K: Calls + ?Sized, R: UpChunks>(
             super::port_duplex::relay(task, &mut reply.rest, caller, asked, effects).await?;
         fed.began = true;
         fed.gone = relayed.gone;
-        return Ok(fed);
+        return Ok(());
     }
     // The client side's core-decided end (its key revoked, disabled, rotated or expired, a drain):
     // a far end that holds its reply open is let go at the cut, as for a client gone, and not only
@@ -647,7 +735,7 @@ async fn feed<K: Calls + ?Sized, R: UpChunks>(
                 biased;
                 () = cut.cancelled() => {
                     fed.gone = true;
-                    return Ok(fed);
+                    return Ok(());
                 }
                 next = reply.rest.next() => next,
             },
@@ -655,32 +743,21 @@ async fn feed<K: Calls + ?Sized, R: UpChunks>(
         };
         match next {
             Ok(Some(Chunk::Body(bytes))) => {
-                if !bytes.is_empty()
-                    && !step(task, &mut fed, P_BODY, &bytes, resolver, effects).await?
-                {
-                    return Ok(fed);
+                if !bytes.is_empty() && !step(task, fed, P_BODY, &bytes, resolver, effects).await? {
+                    return Ok(());
                 }
                 within_budget(effects)?;
             }
             Ok(Some(Chunk::Trailers(block))) => {
                 let bytes = trailer_piece(&block)?;
-                if !step(
-                    task,
-                    &mut fed,
-                    P_TRAILERS,
-                    bytes.as_bytes(),
-                    resolver,
-                    effects,
-                )
-                .await?
-                {
-                    return Ok(fed);
+                if !step(task, fed, P_TRAILERS, bytes.as_bytes(), resolver, effects).await? {
+                    return Ok(());
                 }
                 within_budget(effects)?;
             }
             Ok(None) => {
-                step(task, &mut fed, P_END, &[], resolver, effects).await?;
-                return Ok(fed);
+                step(task, fed, P_END, &[], resolver, effects).await?;
+                return Ok(());
             }
             Err(SendFailed) => {
                 if fed.began {
@@ -692,19 +769,11 @@ async fn feed<K: Calls + ?Sized, R: UpChunks>(
                         "the upstream failed before its reply ended",
                     )
                     .map_err(|_| SessionError::Encode)?;
-                    step(
-                        task,
-                        &mut fed,
-                        P_ERROR,
-                        refusal.as_bytes(),
-                        resolver,
-                        effects,
-                    )
-                    .await?;
+                    step(task, fed, P_ERROR, refusal.as_bytes(), resolver, effects).await?;
                 } else {
                     fed.broken = true;
                 }
-                return Ok(fed);
+                return Ok(());
             }
         }
     }
@@ -888,6 +957,8 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
             routed(effects, Some(&*member.upstream));
             feed(task, reply, Some(resolver), effects).await?
         };
+        // The exchanges the plane opened beside exchange 0 belong to this attempt, on this member.
+        follow(task, &mut fed, &member, send, resolver, effects).await?;
         if fed.broken {
             routed(effects, None);
             task.finish_attempt()?;
