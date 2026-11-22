@@ -309,6 +309,37 @@ fn scope_kind_pool_judges_allowed_pools_as_v155_did() {
     }
 }
 
+/// I17 (verification): a direct route (`ROUTE_DIRECT`) to a name that is no configured entry is
+/// refused as an unknown route, even for a key that grants every pool. It goes through
+/// `RequestAllocation::forward`, the call the plane door makes (`port_admission`). Every
+/// forwarded name resolves through `RequestRoutes::held`, so the key's wildcard grant
+/// (`granted_known`) never reaches an uncatalogued name.
+#[test]
+fn a_direct_route_to_an_unconfigured_name_is_refused_for_a_key_that_grants_every_pool() {
+    let routes = catalog_routes();
+    for (unit, selector) in [(60, "unconfigured-model"), (61, "wire-unconfigured")] {
+        let (ctx, _lease) = context(unit);
+        let walk = RequestWalk::new(&ctx).unwrap();
+        assert!(
+            matches!(
+                allocation(ctx).forward(&routes, &walk, Some(selector)),
+                Err(AdmissionError::Route)
+            ),
+            "the unconfigured direct name {selector:?} is refused as an unknown route"
+        );
+    }
+    let (ctx, _lease) = context(62);
+    let walk = RequestWalk::new(&ctx).unwrap();
+    assert!(
+        allocation(ctx).forward(&routes, &walk, Some("m")).is_ok(),
+        "the configured direct model is admitted for the same key"
+    );
+    assert!(!routes
+        .listed_for(&every_scope_key("payer"))
+        .iter()
+        .any(|name| name == "unconfigured-model"));
+}
+
 #[test]
 fn pool_grant_cannot_be_used_for_direct_model_or_another_pool() {
     let routes = catalog_routes();
