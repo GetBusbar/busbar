@@ -603,11 +603,7 @@ impl NativeDataRoute {
     /// refused 403 before the plane is asked anything.
     pub(crate) fn holds_scope(&self, key: &VirtualKey) -> bool {
         super::native_keys::holds_record_scope(&self.record, key)
-            || self
-                .owners
-                .listing_kinds
-                .iter()
-                .any(|kind| crate::plane_grants::grant::holds_kind(key, kind))
+            || crate::plane_grants::grant::holds_any_kind(key, &self.owners.listing_kinds)
     }
 
     /// The `WWW-Authenticate` text of this route's 401: its record's challenge with the plane
