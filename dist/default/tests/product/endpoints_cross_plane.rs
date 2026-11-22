@@ -52,12 +52,17 @@ fn vkey(allowed_pools: &[&str]) -> Arc<VirtualKey> {
     })
 }
 
-/// Reads `document` as boot reads it (the linked grammar and provider planes, bound operator) and
-/// resolves it, so the config carries the provider catalogs the llm plane's models and pools are
-/// served from: an unprepared read resolves no catalogs and `/stats` and `/v1/models` see no lanes.
-fn resolve_product(document: serde_json::Value) -> busbar_kernel::config::RootCfg {
-    let deploy = crate::distribution::config_validation_application::boot_read(document)
-        .expect("the product deployment parses");
+/// Reads `document` as boot reads it (the linked grammar and provider planes, bound operator, under
+/// the `plugins` policy the app is then built under) and resolves it, so the config carries the
+/// provider catalogs the llm plane's models and pools are served from: an unprepared read
+/// resolves no catalogs and `/stats` and `/v1/models` see no lanes.
+fn resolve_product(
+    document: serde_json::Value,
+    plugins: &busbar_kernel::config::PluginsCfg,
+) -> busbar_kernel::config::RootCfg {
+    let deploy =
+        crate::distribution::config_validation_application::boot_read_under(document, plugins)
+            .expect("the product deployment parses");
     let protocol = crate::distribution::config_validation_application::proto_a();
     busbar_kernel::config::resolve_with_provider_planes(
         &deploy,
@@ -117,8 +122,8 @@ pools:
     document["store"] = serde_json::json!({"module": module, "settings": settings});
     document["auth"] = serde_json::json!({"chain": []});
     document["advanced"] = serde_json::json!({});
-    let config = resolve_product(document);
     let plugin_config = plugins::trusted_config(&directory);
+    let config = resolve_product(document, &plugin_config);
     let rules = Arc::new(crate::root::door_steps::Rules::default())
         as Arc<dyn busbar_kernel::appbuild::RootRules>;
     let (app, rotate, limits) = crate::root::real_store::build_app(
@@ -248,8 +253,8 @@ pools:
     document["store"] = serde_json::json!({"module": module, "settings": settings});
     document["auth"] = serde_json::json!({"chain": []});
     document["advanced"] = serde_json::json!({});
-    let config = resolve_product(document);
     let plugin_config = plugins::trusted_config(&directory);
+    let config = resolve_product(document, &plugin_config);
     let rules = Arc::new(crate::root::door_steps::Rules::default())
         as Arc<dyn busbar_kernel::appbuild::RootRules>;
     let (app, rotate, limits) = crate::root::real_store::build_app(
@@ -376,8 +381,8 @@ pools:
     document["store"] = serde_json::json!({"module": module, "settings": settings});
     document["auth"] = serde_json::json!({"chain": []});
     document["advanced"] = serde_json::json!({});
-    let config = resolve_product(document);
     let plugin_config = plugins::trusted_config(&directory);
+    let config = resolve_product(document, &plugin_config);
     let rules = Arc::new(crate::root::door_steps::Rules::default())
         as Arc<dyn busbar_kernel::appbuild::RootRules>;
     let (app, rotate, limits) = crate::root::real_store::build_app(
@@ -467,8 +472,8 @@ pools:
     document["store"] = serde_json::json!({"module": module, "settings": settings});
     document["auth"] = serde_json::json!({"chain": []});
     document["advanced"] = serde_json::json!({});
-    let config = resolve_product(document);
     let plugin_config = plugins::trusted_config(&directory);
+    let config = resolve_product(document, &plugin_config);
     let rules = Arc::new(crate::root::door_steps::Rules::default())
         as Arc<dyn busbar_kernel::appbuild::RootRules>;
     let (app, rotate, limits) = crate::root::real_store::build_app(
@@ -810,8 +815,8 @@ pools:
     document["store"] = serde_json::json!({"module": module, "settings": settings});
     document["auth"] = serde_json::json!({"chain": []});
     document["advanced"] = serde_json::json!({});
-    let config = resolve_product(document);
     let plugin_config = plugins::trusted_config(&directory);
+    let config = resolve_product(document, &plugin_config);
     let rules = Arc::new(crate::root::door_steps::Rules::default())
         as Arc<dyn busbar_kernel::appbuild::RootRules>;
     let (app, rotate, limits) = crate::root::real_store::build_app(
