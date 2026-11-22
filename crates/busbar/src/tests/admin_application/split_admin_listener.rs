@@ -94,7 +94,7 @@ async fn split_admin_listener_no_double_exposure() {
     if let Some(rotate) = rotate {
         rotate.await;
     }
-    let (data_router, admin_router, _handle) = busbar_kernel::build_split_routers_with_limits(
+    let (data_router, admin_router, _handle) = busbar_core_admin::build_split_routers_with_limits(
         Arc::new(app),
         busbar_kernel_egress::upstream::max_translate_body_bytes(),
         busbar_kernel::config::DEFAULT_MAX_INBOUND_CONCURRENT,
