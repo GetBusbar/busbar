@@ -4,7 +4,7 @@
 use std::sync::{Arc, OnceLock};
 
 use busbar_contract::transport::TransportSettings;
-use busbar_core_connector::pool::PoolPosture;
+use busbar_core_connector::reuse::ReusePosture;
 use busbar_core_connector::{process, Connector};
 use busbar_kernel::config::{Destinations, RootCfg};
 use busbar_kernel::host_services::DestJudge;
@@ -112,8 +112,8 @@ pub(crate) fn guard_for(d: &Destinations) -> Result<Arc<process::GuardJudge>, St
 }
 
 #[must_use]
-pub(crate) fn pool_posture(settings: &TransportSettings) -> PoolPosture {
-    PoolPosture {
+pub(crate) fn pool_posture(settings: &TransportSettings) -> ReusePosture {
+    ReusePosture {
         max_idle_per_host: settings.pool_max_idle_per_host,
         idle_timeout: std::time::Duration::from_secs(settings.pool_idle_timeout_secs),
     }
