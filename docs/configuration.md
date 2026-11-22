@@ -847,6 +847,8 @@ Three steps; no delegate fails in any step, including a fleet that is mid-rollou
 
 Dropping the old key at once (emergency rotation) invalidates every live delegated token. Rotating `auth.signing_key` still revokes every stored `bbk_` key.
 
+After a signing-key compromise, do NOT keep the old key in `auth.signing_keys_verify_only`: a verify-only key still verifies every delegated token signed with it, so whoever holds the leaked key could mint delegates the fleet accepts until you remove it. Rotate as an emergency rotation instead: put the new key in `auth.signing_key`, leave the old one out of `auth.signing_keys_verify_only` on every node, and have callers mint new delegates.
+
 #### `auth.role_bindings`: provider-scoped role policy
 
 A role asserted by an identity provider earns exactly what the binding under THAT provider NAME
