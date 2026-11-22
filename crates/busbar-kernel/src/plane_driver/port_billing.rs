@@ -11,7 +11,7 @@
 //! The same shape as the old driver's admission with what a port session does not know yet left out, each a
 //! stated simplification (the smallest design consistent with the old behaviour; PLANE-DRIVER.md):
 //! the unit is admitted before the session runs, so there is no EXPECT estimate (admission charges the request
-//! fee and takes its concurrency hold; usage is settled from what the plane reports); its pool and lane are the
+//! fee and takes its concurrency hold; usage is settled from what the plane reports); its member set and lane are the
 //! plane-qualified instance name (the serving member's lane is not known until the egress walk is ported); and
 //! the instance names no fee units, so no flat-fee refund rule applies.
 //!
@@ -41,8 +41,8 @@ use crate::teller::UnitCtx;
 
 /// What admitting one request needs.
 pub struct Admit {
-    /// The serving seat's instance lane ([`super::port::PortSeat::lane`]): the unit's pool and
-    /// its first lane, shared with the seat and never spelled per request.
+    /// The serving seat's instance lane ([`super::port::PortSeat::lane`]): the unit's member set
+    /// and its first lane, shared with the seat and never spelled per request.
     pub lane: busbar_contract::kept::Text,
     /// The instance's declared usage classes, in its Statement's order: a count's class indexes them.
     pub classes: Arc<[String]>,
@@ -248,7 +248,7 @@ impl PortBilling {
             mode,
             arrived,
         } = admit;
-        // The seat's instance lane is the unit's pool and its first lane: the lane shares it.
+        // The seat's instance lane is the unit's member set and its first lane: the lane shares it.
         let pool = String::from(lane.as_str());
         let grant = self.gov.try_admit(&cost, &key, &pool, arrived)?;
         let unit = self.keys.mint();
