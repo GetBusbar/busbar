@@ -1702,6 +1702,7 @@ async fn rollback_reads_the_target_and_merges_pins() {
     );
     let mut document = serde_json::json!({
         "providers": {},
+        "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture data listener" },
         "groups": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": {"file": signing_key} },
         "identity-providers": {},

@@ -2290,6 +2290,11 @@ where
                 return Outcome::PeerClosed;
             }
         }
+        // The far end is gone with an answer still open: its owner is told to stop it now (hyper's
+        // default: no half-close), whether or not the owner ever writes again.
+        if eof {
+            io.ledger().caller_eof();
+        }
         if !feeds_open && task.idle() && !eof && !io.ledger().has_responses() {
             return close_by_core(
                 conn,
