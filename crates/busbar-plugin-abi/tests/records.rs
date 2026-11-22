@@ -153,6 +153,7 @@ fn the_reader_hands_every_tag_through_for_the_decoder_to_judge() {
         tag::REC_PUT,
         tag::REC_DEL,
         tag::ENDPOINT,
+        tag::BOOT_LINE,
     ];
     let count = generic.len();
     assert!(generic.iter().all(|&t| t != 0 && t != 0x000A && t < 0x0100));

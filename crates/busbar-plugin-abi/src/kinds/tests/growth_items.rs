@@ -527,5 +527,48 @@ fn common_formats() {
     assert!(!tag::RETIRED.contains(&tag::D_FORMATS));
     assert_eq!(size_of::<FormatsRec>(), 24);
     assert_eq!(FMT_CHECK_SETTLES, 2);
-    assert_eq!(FMT_KNOWN, FMT_CHECK_SETTLES);
+    assert_eq!(FMT_KNOWN, FMT_CHECK_SETTLES | crate::records::FMT_NARRATES);
+}
+
+/// D295: `BOOT_LINE` is a common answer tag with its frozen number, distinct from every other common tag and
+/// from every retired one; its body is the 8-byte BootLineRec; `FMT_NARRATES` is flags bit 2 and `OPEN_NARRATE`
+/// is open flag bit 1, beside `OPEN_DRY_RUN`.
+#[test]
+fn common_boot_line() {
+    use crate::plugin::{OPEN_DRY_RUN, OPEN_NARRATE};
+    use crate::records::{
+        BOOT_LINE_INFO, BOOT_LINE_STDERR, BootLineRec, FMT_CHECK_SETTLES, FMT_KNOWN, FMT_NARRATES,
+        tag,
+    };
+    assert_eq!(tag::BOOT_LINE, 0x0076);
+    for other in [
+        tag::TEXT,
+        tag::FAIL,
+        tag::TOKEN,
+        tag::NEED,
+        tag::NEED_RES,
+        tag::FACT,
+        tag::FACT_TEXT,
+        tag::PAIR,
+        tag::INSTANCE,
+        tag::CONFIG,
+        tag::CORE_CFG,
+        tag::ERROR,
+        tag::D_FORMATS,
+        tag::METRIC,
+        tag::REC_PRED,
+        tag::REC_PUT,
+        tag::REC_DEL,
+        tag::ENDPOINT,
+    ] {
+        assert_ne!(other, tag::BOOT_LINE, "{other:#06x} is not BOOT_LINE");
+    }
+    assert!(!tag::RETIRED.contains(&tag::BOOT_LINE));
+    assert_eq!(size_of::<BootLineRec>(), 8);
+    assert_eq!((BOOT_LINE_STDERR, BOOT_LINE_INFO), (1, 2));
+    assert_eq!(FMT_NARRATES, 4);
+    assert_eq!(FMT_KNOWN & FMT_NARRATES, FMT_NARRATES);
+    assert_eq!(FMT_NARRATES & FMT_CHECK_SETTLES, 0);
+    assert_eq!(OPEN_NARRATE, 2);
+    assert_eq!(OPEN_NARRATE & OPEN_DRY_RUN, 0);
 }

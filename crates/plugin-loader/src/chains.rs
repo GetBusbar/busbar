@@ -1113,13 +1113,15 @@ impl Registry {
         declared.min(core).max(MAX_OUT_FLOOR)
     }
 
-    /// One `open` entry chain of kind `K` (flags: 0, or DRY_RUN) through the driver, Image-owned.
+    /// One `open` entry chain of kind `K` (flags: 0, DRY_RUN, or DRY_RUN | NARRATE) over `request` through the
+    /// driver, Image-owned.
     async fn run_open<K: Kind, N: Needs>(
         &self,
         s: &InstanceSpec<'_>,
         p: &Prepared,
         lease: &SlotLease,
         flags: u32,
+        request: &[u8],
         needs: &N,
     ) -> Result<busbar_plugin_abi::host_side::driver::Finished<K>, OpenError> {
         let max_out = self.max_out_of(&p.described);
@@ -1163,16 +1165,14 @@ impl Registry {
                 slot: lease.slot(),
             },
             flags,
-            p.bound.as_slice(),
+            request,
         );
-        let req = Pool::global()
-            .acquire_with(max_out, p.bound.as_slice())
-            .map_err(|_| {
-                plan_error(format!(
-                    "{}: the bound config is larger than the plugin's max_out ({max_out})",
-                    s.name
-                ))
-            })?;
+        let req = Pool::global().acquire_with(max_out, request).map_err(|_| {
+            plan_error(format!(
+                "{}: the bound config is larger than the plugin's max_out ({max_out})",
+                s.name
+            ))
+        })?;
         drv.run::<K, _>(ENTRY_OPEN, max_out, req, move |req, out| {
             if flags & busbar_plugin_abi::plugin::OPEN_DRY_RUN != 0 {
                 let (answer, attempted) = check_host::run(|host| {
@@ -1241,6 +1241,7 @@ impl Registry {
                 &p,
                 &lease,
                 busbar_plugin_abi::plugin::OPEN_DRY_RUN,
+                p.bound.as_slice(),
                 &DeniedNeeds,
             )
             .await?;
@@ -1267,7 +1268,9 @@ impl Registry {
         }
         self.freeze_check_answer(s, id, check_answer.records().rest())?;
         drop(checked);
-        let finished = self.run_open::<K, N>(s, &p, &lease, 0, &**needs).await;
+        let finished = self
+            .run_open::<K, N>(s, &p, &lease, 0, p.bound.as_slice(), &**needs)
+            .await;
         if kind == KindCode::Store
             && s.store_migration
                 .as_ref()
@@ -1487,6 +1490,7 @@ impl Registry {
                 &p,
                 &lease,
                 busbar_plugin_abi::plugin::OPEN_DRY_RUN,
+                p.bound.as_slice(),
                 &DeniedNeeds,
             )
             .await?;
@@ -1496,6 +1500,84 @@ impl Registry {
         let answer = finished.answer.answer();
         if answer.status == Status::OK {
             return self.freeze_check_answer(s, p.id, answer.records().rest());
+        }
+        let latch = AtomicBool::new(false);
+        Err(
+            match port_error(&lease.record().scrub, p.errors, &latch, &answer) {
+                Some(e) => open_error(e),
+                None => OpenError::Call(CallError::Fault(FaultReason::BadStatus(answer.status.0))),
+            },
+        )
+    }
+
+    /// D295, the `narrate` chain: the same bind as `check`, an `open` entry with `OPEN_DRY_RUN | OPEN_NARRATE`
+    /// over one CONFIG record (the bound bag) and one PAIR per lane (name, base URL without userinfo), never an
+    /// instance, no I/O. Only an image stating `FMT_NARRATES` is called; any other narrates nothing.
+    pub(crate) async fn narrate_plane<K: Kind>(
+        &self,
+        s: &InstanceSpec<'_>,
+        refs: &dyn RefSource,
+        lanes: &[busbar_plugin_abi::plugin::Lane<'_>],
+    ) -> Result<Vec<crate::instance::BootLine>, OpenError> {
+        let module = self
+            .resolve_module(s.identity)
+            .map_or(s.identity, |(identity, _, _)| identity);
+        if !self.narrates(module) {
+            return Ok(Vec::new());
+        }
+        let reserved = self.reserve(s)?;
+        let lease = reserved.lease;
+        let p = self
+            .prepare_with_id(
+                s,
+                K::CODE,
+                reserved.id,
+                lease.slot(),
+                refs,
+                Vec::new(),
+                Secrets::Handles,
+            )
+            .await?;
+        let mut request = Reply::new();
+        let written = request.put(tag::CONFIG, p.bound.as_slice()).and_then(|()| {
+            lanes.iter().try_for_each(|lane| {
+                let (scheme, rest) = crate::instance::without_userinfo(lane.base_url);
+                let name_len =
+                    u32::try_from(lane.name.len()).map_err(|_| busbar_plugin_abi::records::Full)?;
+                let head = busbar_plugin_abi::records::PairRec { name_len, _r: 0 };
+                request.put_parts(
+                    tag::PAIR,
+                    &[
+                        zerocopy::IntoBytes::as_bytes(&head),
+                        lane.name.as_bytes(),
+                        scheme.as_bytes(),
+                        rest.as_bytes(),
+                    ],
+                )
+            })
+        });
+        if written.is_err() {
+            return Err(plan_error(format!(
+                "{}: the narrate request does not fit a record buffer",
+                s.name
+            )));
+        }
+        let finished = self
+            .run_open::<K, DeniedNeeds>(
+                s,
+                &p,
+                &lease,
+                busbar_plugin_abi::plugin::OPEN_DRY_RUN | busbar_plugin_abi::plugin::OPEN_NARRATE,
+                request.as_bytes(),
+                &DeniedNeeds,
+            )
+            .await?;
+        if !lease.is_live() {
+            return Err(OpenError::Call(CallError::Quarantined));
+        }
+        let answer = finished.answer.answer();
+        if answer.status == Status::OK {
+            return crate::instance::decode_boot_lines(answer.records().rest(), s.name);
         }
         let latch = AtomicBool::new(false);
         Err(
