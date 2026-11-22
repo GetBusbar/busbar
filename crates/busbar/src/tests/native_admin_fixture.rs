@@ -715,7 +715,7 @@ pub(crate) async fn prepare(serving: AdminServing) -> (busbar_kernel::state::App
         images.clone(),
         &cfg,
         guard.clone(),
-        false,
+        None,
         move |backend| match &store_decorator {
             Some(decorate) => decorate(backend),
             None => backend,
