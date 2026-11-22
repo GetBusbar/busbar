@@ -1711,6 +1711,15 @@ impl<'h> Resolver<'h> {
             let outcome = if self.subject.is_none() {
                 // §12.24: no verified principal (the anonymous one is none), no row to bind.
                 WorkOutcome::refused(R_DENIED)
+            } else if self.delegated && *op == WORK_OPEN {
+                // A delegate's subject names the root key: the binding the host would capture,
+                // and the row recovery would restore, are the root's.
+                tracing::info!(
+                    route = self.route,
+                    "{}",
+                    crate::host_work::DELEGATED_OPENS_NO_WORK
+                );
+                WorkOutcome::refused(R_DENIED)
             } else {
                 self.host.work(&asked).await
             };
