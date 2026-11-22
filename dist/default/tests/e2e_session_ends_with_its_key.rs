@@ -637,14 +637,15 @@ fn key_claims(key: &Key) -> Value {
 }
 
 /// A delegate of `root`, expiring at `exp` (Unix seconds), signed by the node's own delegate key
-/// and scoped to the pool `e2e` and the session's model: the same reach `mint` grants. It is
-/// presented as the root's key id (spend, records and every cut are the root's) with the `bbd_`
-/// token.
+/// and scoped to the pool `e2e` and the session's model: the same reach `mint` grants. The
+/// session's model is named under the kind the socket door walks, the streams plane's root term
+/// `streams` (what `allowed_streams` grants), not the plane's name. It is presented as the root's
+/// key id (spend, records and every cut are the root's) with the `bbd_` token.
 fn delegate_of(node: &Node, root: &Key, exp: u64) -> Key {
     let keyset = DelegateKeyset::new(&signing_secret(node), &[]).expect("the delegate keyset");
     let claims = key_claims(root);
     let sub = claims["sub"].as_str().expect("the key names its subject");
-    let sc: DelegateScopes = [("pool", "e2e"), ("streaming", "test-model")]
+    let sc: DelegateScopes = [("pool", "e2e"), ("streams", "test-model")]
         .into_iter()
         .map(|(kind, scope)| (kind.to_owned(), vec![scope.to_owned()]))
         .collect();
