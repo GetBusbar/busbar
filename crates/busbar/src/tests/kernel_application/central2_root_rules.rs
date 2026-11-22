@@ -79,12 +79,12 @@ async fn boot_builds_a_pool_of_nine_unbounded_lanes_without_overflowing_its_bann
         .expect("actual governance")
         .core_store_handle()
         .expect("actual Store calls");
-    if !crate::root::kernel::ROOT_CARD.keeps_store() {
-        crate::root::kernel::ROOT_CARD
+    if !crate::root::kernel::ROOT_RATE_CARD.keeps_store() {
+        crate::root::kernel::ROOT_RATE_CARD
             .keep_in_store(calls, 107)
             .expect("the native rate-card Store binds");
     };
-    crate::root::kernel::ROOT_CARD
+    crate::root::kernel::ROOT_RATE_CARD
         .boot_in_store(None)
         .await
         .expect("the actual card history boots");

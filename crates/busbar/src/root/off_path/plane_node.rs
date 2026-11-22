@@ -105,7 +105,7 @@ impl Node {
         to_ms: u64,
         mono: u64,
     ) -> AuditInputs {
-        let card = crate::root::kernel::ROOT_CARD.pin();
+        let card = crate::root::kernel::ROOT_RATE_CARD.pin();
         AuditInputs {
             subject: Subject::Aggregate,
             what: What {
