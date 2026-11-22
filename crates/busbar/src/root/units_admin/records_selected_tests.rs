@@ -8,7 +8,7 @@ use busbar_kernel_ledger::cost::{Author, History, PriceEntryDraft, RateCard};
 fn line(era: signed::BillingEra) -> AuditRecord {
     let billing = signed::PartitionedBillingV1::new(signed::BillingFacts {
         revision: 1,
-        request_pool: "p\u{1f}original".into(),
+        request_member_group: "p\u{1f}original".into(),
         routing_generation: 3,
         era,
         session_origin: signed::SessionOrigin {
@@ -36,7 +36,7 @@ fn line(era: signed::BillingEra) -> AuditRecord {
                 instance: "p".into(),
                 lane: "p\u{1f}model".into(),
                 provider: Some("actual-provider".into()),
-                selected_pool: Some("p\u{1f}selected".into()),
+                selected_member_group: Some("p\u{1f}selected".into()),
                 resource: None,
                 transport: Some(signed::Transport::Committed),
                 finality: signed::Finality::Unknown,

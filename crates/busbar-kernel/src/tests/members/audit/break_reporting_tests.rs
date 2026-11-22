@@ -221,7 +221,7 @@ fn legacy_correction(
     amends: &str,
     subject: busbar_kernel_audit::record::Subject,
     lane: &str,
-    card_epoch_ms: u64,
+    rate_card_epoch_ms: u64,
     was: busbar_kernel_audit::amend::ClassCounts,
     now: busbar_kernel_audit::amend::ClassCounts,
     authorised_by: &str,
@@ -232,12 +232,12 @@ fn legacy_correction(
         amends_hash: amends.to_string(),
         subject,
         lane: lane.to_string(),
-        card_epoch_ms,
+        rate_card_epoch_ms,
         was,
         now,
         authorised_by: authorised_by.to_string(),
         reason: reason.to_string(),
         wall,
-        pool: None,
+        member_group: None,
     })
 }
