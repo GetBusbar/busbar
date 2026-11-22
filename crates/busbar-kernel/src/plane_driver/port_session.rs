@@ -1545,8 +1545,13 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             if req.request_id != data.binding().invocation().request_id().get() {
                 return Err(not_driven("the plane input names another request"));
             }
-            if req.auth != busbar_plugin_abi::plane::AUTH_PRINCIPAL {
-                return Err(not_driven("the plane input is not a principal's"));
+            // The class the admission handed the plane: a ticket's where a core ticket admitted the
+            // request, else a principal's.
+            if req.auth != data.auth_class() {
+                return Err(not_driven("the plane input is not the admission's class"));
+            }
+            if req.ticket_record != data.ticket_record() {
+                return Err(not_driven("the plane input carries another ticket record"));
             }
             if req.identity != data.identity().identity_records() {
                 return Err(not_driven("the plane input carries another identity"));
