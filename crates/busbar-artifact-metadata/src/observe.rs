@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 /// on a series the host itself emits is refused at open rather than merged into the host's.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct SeriesDecl {
-    /// The series name exactly as it renders (Prometheus charset).
+    /// The series name exactly as it renders (the text exposition format's charset).
     pub name: String,
     /// `counter` | `gauge` | `histogram` — the same tokens a `PluginMetric`'s `type` carries. An
     /// entry of another type under this name is not the declared series and is not granted.

@@ -16,7 +16,7 @@
 //!
 //! The rule that keeps the manifests honest is the `busbar-seal` row of `deny.toml`
 //! (`wrappers = ["busbar-contract", "busbar-kernel"]`, cargo-deny's bans) and the test
-//! `only_the_named_crates_may_depend_on_the_seal_and_the_kernel` in `tools/ci-checks`, which walks
+//! `only_the_named_crates_may_depend_on_the_seal_and_the_kernel` in the `busbar-ci-checks` crate, which walks
 //! every manifest in the repository and fails if any other one names this crate, or if the row
 //! changes. Every other crate cannot mint: the compiler refuses the name (`busbar-ports` holds the
 //! `compile_fail` fixture).
