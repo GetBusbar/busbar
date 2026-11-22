@@ -66,7 +66,6 @@ async fn build_product(
     busbar_kernel::InstalledLimits,
     impl Sized,
 ) {
-    use busbar_kernel::limits::process_admission::ProcessAdmission;
     document["plugins"] =
         serde_json::to_value(crate::root::test_plugins::config_document(&plugins))
             .expect("the plugin policy serializes");
@@ -101,10 +100,13 @@ async fn build_product(
     };
     let (cfg, catalogs) = resolve();
     let guard = crate::root::connector::dest_judge(&cfg).guard().clone();
-    let budget = ProcessAdmission::new(cfg.limits.max_inbound_concurrent);
-    crate::root::plane_node::node().rebind_terminal_storage(&budget);
+    // The boot's own I/O executor (`process_io.handle()` in `main.rs`), not the test's runtime:
+    // the Store's work runs on it, so it neither waits on the one thread of a current-thread test
+    // runtime nor ends with the test that first built the shared topology App. These tests drive
+    // no listener, so the process node's terminal book is not rebound here.
+    crate::root::connector::install_io_reactor();
     let (bootstrap, startup) = crate::root::min3_boot::prepare_bootstrap(
-        tokio::runtime::Handle::current(),
+        crate::root::connector::io_reactor(),
         process,
         images.clone(),
         &cfg,
