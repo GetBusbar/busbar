@@ -126,7 +126,7 @@ pub struct NativeDataRoute {
     /// audience must state this one.
     audience: Option<Arc<str>>,
     /// Core's public URL as the route's plane instance is given it (`PortSeat::public_url`), kept
-    /// at bind: the origin a DPoP proof's `htu` names ([`Self::proof_url`]).
+    /// at bind: the origin a proof of possession names ([`Self::proof_url`]).
     public_url: Option<Arc<str>>,
     challenge: Option<Box<str>>,
     record: RouteRecord,
@@ -276,8 +276,8 @@ impl NativeDataRoute {
     /// token core itself signed is verified by the chain's
     /// built-in member `keys` (`native_keys::judge`) where the chain names it, and refused by
     /// [`refuse_bound_carriers`] where it does not; it is never accepted unverified. A
-    /// DPoP-bound token is admitted only with its proof of possession proven for the request
-    /// (`native_dpop::judge`, in [`Self::prepare`]); unproven it is refused. A route with a hook bound is
+    /// key-bound token is admitted only with its proof of possession proven for the request
+    /// (`native_sender::judge`, in [`Self::prepare`]); unproven it is refused. A route with a hook bound is
     /// admitted exactly where its hooks run ([`Self::hooks_run`]): a route that selects no
     /// resource and verifies every caller by its chain, whether or not it opens a unit, and a
     /// catalog. Any other stays unmounted and says so; serving it unhooked would skip a policy
@@ -561,7 +561,7 @@ impl NativeDataRoute {
         }))
     }
 
-    /// The URL whose origin a DPoP proof on this route must name (RFC 9449 s4.3 (9)): where the
+    /// The URL whose origin a proof of possession on this route must name (RFC 9449 s4.3 (9)): where the
     /// request was received, core's public URL. An audience (RFC 8707) names the resource, and its
     /// origin can differ; it is stated only where no public URL is configured.
     pub(crate) fn proof_url(&self) -> Option<&str> {
@@ -1026,10 +1026,10 @@ pub(crate) fn refuse_foreign_audience(
 
 /// The restrictive scan of every credential carrier a native route reads (`authorization`, the
 /// chain's own headers and the route's `D_ROUTE_CRED_HEADER`), before any verifier runs: a
-/// DPoP-bound or core-signed token is refused on these routes. Every occurrence is scanned, not a
+/// key-bound or core-signed token is refused on these routes. Every occurrence is scanned, not a
 /// decoy first bearer. The upgrade route, the unrouted judgement, a keyed core route, and a DATA
-/// route whose chain does not name `keys` run this scan on a head with no proven DPoP
-/// presentation ([`judge_sender`]); a DATA route whose chain names `keys`
+/// route whose chain does not name `keys` run this scan on a head with no proven
+/// proof-of-possession presentation ([`judge_sender`]); a DATA route whose chain names `keys`
 /// runs [`refuse_sender_bound`] and hands a core-signed token to core's own verifier
 /// (`native_keys::judge`), never to an instance.
 pub(crate) fn refuse_bound_carriers(
@@ -1040,10 +1040,10 @@ pub(crate) fn refuse_bound_carriers(
     scan_bound_carriers(snapshot, chain, cred_header, true)
 }
 
-/// The sender constraint of one request (RFC 9449, `native_dpop::judge`), judged the one way at
+/// The sender constraint of one request (`native_sender::judge`), judged the one way at
 /// every native site a chain verifies a head on: a plane's data and upgrade routes, the unrouted
-/// judgement and a keyed core route. A bound token presented as a bearer is refused; a DPoP
-/// presentation goes on only when its proof of possession is proven for this request at
+/// judgement and a keyed core route. A bound token presented as a bearer is refused; a
+/// proof-of-possession presentation goes on only when its proof of possession is proven for this request at
 /// `proof_url` (the origin of the URL the request was received at, and the path as received), and
 /// then as the head's one credential, restated as a bearer; an unbound head is scanned by
 /// [`refuse_sender_bound`] where `core_tokens_verified` (the caller hands a core-signed token to
@@ -1065,9 +1065,9 @@ pub(crate) async fn judge_sender(
     ),
     DataRefused,
 > {
-    match super::native_dpop::judge(app, snapshot, chain, cred_header, proof_url).await? {
-        super::native_dpop::Sender::Proven(proven, issued) => Ok((proven, Some(issued))),
-        super::native_dpop::Sender::Unconstrained(snapshot) => {
+    match super::native_sender::judge(app, snapshot, chain, cred_header, proof_url).await? {
+        super::native_sender::Sender::Proven(proven, issued) => Ok((proven, Some(issued))),
+        super::native_sender::Sender::Unconstrained(snapshot) => {
             if core_tokens_verified {
                 refuse_sender_bound(&snapshot, chain, cred_header)?;
             } else {
@@ -1089,8 +1089,8 @@ pub(crate) enum CoreJudged {
 
 /// Core's own credentials on a head, judged by core alone and before any chain instance, on a
 /// route bound to `audience` (none on a core route or no route): a core-signed token
-/// (`native_keys::judge`), then a credential core's issuer issued, either the grant of a DPoP
-/// presentation already proven (`proven`, [`judge_sender`]) or a bearer the issuer answers for
+/// (`native_keys::judge`), then a credential core's issuer issued, either the grant of a
+/// proof-of-possession presentation already proven (`proven`, [`judge_sender`]) or a bearer the issuer answers for
 /// (`native_keys::issued`). Such a credential is admitted only by the built-in member `keys`, for
 /// exactly the route's audience (`native_keys::admit_issued`); otherwise it is the one 401 (or 503
 /// when the issuer cannot answer). It is never handed to a chain instance.
@@ -1134,8 +1134,8 @@ pub(crate) async fn judge_by_core(
 }
 
 /// [`refuse_bound_carriers`] without its refusal of a core-signed token: every sender-constrained
-/// presentation (the `DPoP` scheme, a token carrying `cnf.jkt`) is still refused, on every
-/// occurrence of every carrier. Only a data route's preparation proves a DPoP proof (`native_dpop`);
+/// presentation (the owner's proof scheme, a token bound to a key) is still refused, on every
+/// occurrence of every carrier. Only a data route's preparation proves a proof (`native_sender`);
 /// a presentation that reaches this check unproven is never accepted.
 pub(crate) fn refuse_sender_bound(
     snapshot: &crate::inbound::request_snapshot::ChargedRequestSnapshot,
@@ -1166,7 +1166,9 @@ fn scan_bound_carriers(
                     let Some((scheme, token)) = value.split_once(' ') else {
                         continue;
                     };
-                    if scheme.eq_ignore_ascii_case("DPoP") {
+                    if crate::issuer::seam::proof_scheme()
+                        .is_some_and(|proof| scheme.eq_ignore_ascii_case(proof))
+                    {
                         return Err(DataRefused::Credential);
                     }
                     if !scheme.eq_ignore_ascii_case("Bearer") {
@@ -1180,7 +1182,7 @@ fn scan_bound_carriers(
                 } else {
                     continue;
                 };
-                if super::dpop::is_dpop_bound(token)
+                if crate::issuer::seam::bound(token)
                     || (refuse_core_signed
                         && token.starts_with(crate::governance::signing::TOKEN_PREFIX))
                 {
@@ -1646,7 +1648,7 @@ pub async fn judge_unrouted(
     let Ok(snapshot) = binding.snapshot() else {
         return (Some(Verified::Unavailable), None);
     };
-    // A DPoP proof here names core's public URL: no plane's route matched.
+    // A proof of possession here names core's public URL: no plane's route matched.
     let (snapshot, proven) = match judge_sender(
         app,
         snapshot,
@@ -2329,7 +2331,7 @@ pub async fn verify_core_key(
         return Err(DataRefused::Binding);
     }
     let snapshot = binding.snapshot().map_err(|_| DataRefused::Capacity)?;
-    // A core route's DPoP proof names core's public URL.
+    // A core route's proof of possession names core's public URL.
     let app = binding.app();
     let (snapshot, proven) = judge_sender(
         app,
@@ -2384,7 +2386,7 @@ pub async fn verify_core_key(
 /// The data chain's judgement of a head no route carries (BA-F-9, the head-only judgement): a
 /// line session's credential and the token exchange's are judged here, by the same steps a
 /// plane's principal route runs before its key policy ([`NativeDataRoute::prepare`]): the sender
-/// constraint (a DPoP presentation is proven only at `proof_url`, the URL the head was received
+/// constraint (a proof-of-possession presentation is proven only at `proof_url`, the URL the head was received
 /// at; with none, as on a line session, every sender-constrained presentation is refused), the
 /// audience the head is bound to, core's own judgement of its own credentials ([`judge_by_core`]:
 /// a core-signed token, a credential core's issuer issued), then the chain's instances and their
