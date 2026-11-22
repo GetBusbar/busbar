@@ -328,6 +328,23 @@ pub(super) async fn prepare(
                 | Admission::SignedIngress
         )
     );
+    // A4 design 3: the listener data chain's responders run once per request, before any verifier and
+    // before any route decision, on every route class that carries their stamp. An answer made at the
+    // gate (full, draining) is made before the chain runs and carries none.
+    let at_gate = matches!(
+        ready.refused,
+        Some(
+            busbar_kernel::auth::admission_table::Refusal::GatewayFull
+                | busbar_kernel::auth::admission_table::Refusal::Draining
+        )
+    );
+    let responded = match (native.select)(binding.app(), &native.slot)
+        .and_then(|slot| slot.data_chain())
+        .filter(|_| !at_gate && answer::stamps(&binding))
+    {
+        Some(chain) => answer::respond(&binding, &chain).await?,
+        None => None,
+    };
     let work = async {
         let (response, authority, settlement): Answered =
             match (binding.route().target(), admission) {
@@ -343,6 +360,16 @@ pub(super) async fn prepare(
                 {
                     let refusal = ready.refused.ok_or(InputError::Invalid)?;
                     let response = answer::core(&binding, refusal, false, "", None)?;
+                    let owner = ready.request.refuse_at_gate()?;
+                    (response, ResponseAuthority::Gate(owner), None)
+                }
+                // A4 design 3: a responder named a status on a routed head (a browser's preflight
+                // from an allowed origin): core answers it before the route is served, with no unit,
+                // no money and no plane. A head no route matched is answered the same way by
+                // `unrouted::prepare`, which reads the same stamp, before 404 or 405 is decided.
+                (target, _) if !matches!(target, RouteTarget::Unrouted) && responded.is_some() => {
+                    let status = responded.ok_or(InputError::Invalid)?;
+                    let response = answer::responded(&binding, status)?;
                     let owner = ready.request.refuse_at_gate()?;
                     (response, ResponseAuthority::Gate(owner), None)
                 }
@@ -370,8 +397,17 @@ pub(super) async fn prepare(
                     (response, ResponseAuthority::Gate(owner), None)
                 }
                 // A core route's request trailers have no custody to answer under yet: the
-                // request ends as it did before (the connection is stopped).
-                (RouteTarget::Core(_), _) if ready.refused.is_some() => {
+                // request ends as it did before (the connection is stopped). An admin head the
+                // surface serves nothing at (row 4, ended on its head without its body) goes on to
+                // the admin route below: its caller is judged there and the surface answers it.
+                (RouteTarget::Core(auth), _)
+                    if ready.refused.is_some()
+                        && !(matches!(auth, RouteAuth::Admin)
+                            && matches!(
+                                ready.refused,
+                                Some(busbar_kernel::auth::admission_table::Refusal::NoRoute)
+                            )) =>
+                {
                     return Err(InputError::Trailers.into())
                 }
                 (RouteTarget::Plane(_), Some(admission)) => {
