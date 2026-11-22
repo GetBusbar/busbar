@@ -48,59 +48,22 @@ async fn slow_store_read_does_not_stall_the_executor() {
     std::fs::write(&signing_path, [7_u8; 32]).unwrap();
     document["auth"]["signing_key"] = serde_json::json!({"file": signing_path});
     let (config_path, providers_path) = disk_base(&directory, &document);
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        document.clone(),
-        &crate::root::boot::axis_test_grammar(),
-    )
-    .expect("the product deployment parses");
-    let config = busbar_kernel::config::resolve(&deploy, &Default::default())
-        .expect("the product deployment resolves");
-    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-    let rules = Arc::new(crate::root::door_steps::Rules::default())
-        as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let crate::root::min3_boot::fixture::Fixture {
-        backend,
-        rules,
-        owners: _owners,
-    } = crate::root::min3_boot::fixture::open(&config, &plugin_config, rules.clone())
-        .await
-        .expect("configured native backend");
+    // The delayed Store enters at the Store open, so the served deployment (its native admin
+    // authority, the operator credential, the configuration lock) reads keys through it.
     let delay = Duration::from_millis(400);
-    let probe_store = SlowStore::new(backend, delay);
-    let core = crate::root::real_store::core_over(probe_store.clone()).await;
-    let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(core.clone()).unwrap();
-    let (app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        Some(overlay),
-        Default::default(),
-        Default::default(),
-        (Some(config_path), Some(providers_path)),
-        None,
-        &rules,
-        Some(core),
-        false,
+    let reads = Arc::new(AtomicU64::new(0));
+    let layer_reads = Arc::clone(&reads);
+    let served = crate::distribution::rig::native_admin::serve(
+        crate::distribution::rig::native_admin::AdminServing::new(
+            document,
+            crate::root::test_plugins::trusted_config(&directory),
+        )
+        .config_paths(Some(config_path), Some(providers_path))
+        .store_layer(move |backend| SlowStore::new(backend, delay, Arc::clone(&layer_reads))),
     )
-    .await
-    .expect("actual composition over native delayed backend");
-    limits.stage_boot();
-    let _book = crate::root::boot::book(&app, &module)
-        .await
-        .expect("actual rate history boots");
-    limits.keep().await.expect("limits commit");
-    if let Some(rotate) = rotate {
-        rotate.await;
-    }
-    let (_data, admin, _handle) = busbar_kernel::build_split_routers_with_limits(
-        crate::root::real_store::hydrated(Arc::new(app)).await,
-        1 << 20,
-        0,
-        false,
-    );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, admin).await });
-    let reads_before = probe_store.reads.load(Ordering::SeqCst);
+    .await;
+    let (addr, server, _kept) = served.into_parts();
+    let reads_before = reads.load(Ordering::SeqCst);
     let (stop, worst, probe) = spawn_liveness_probe();
 
     tokio::time::sleep(Duration::from_millis(20)).await;
@@ -116,7 +79,7 @@ async fn slow_store_read_does_not_stall_the_executor() {
         "no keys are bound, so the delete succeeds"
     );
     assert!(
-        probe_store.reads.load(Ordering::SeqCst) >= 1,
+        reads.load(Ordering::SeqCst) >= 1,
         "the test must actually have gone through the slow `list_keys` it is measuring"
     );
     assert!(ticks > 0, "the probe must have run");
@@ -129,7 +92,7 @@ async fn slow_store_read_does_not_stall_the_executor() {
         delay.as_millis()
     );
     assert!(
-        probe_store.reads.load(Ordering::SeqCst) > reads_before,
+        reads.load(Ordering::SeqCst) > reads_before,
         "the measured delete actually reached the delayed Store"
     );
     server.abort();
@@ -603,14 +566,19 @@ fn spawn_liveness_probe() -> (
 struct SlowStore {
     inner: Arc<dyn PersistenceBackend>,
     delay: Duration,
-    reads: AtomicU64,
+    reads: Arc<AtomicU64>,
 }
 impl SlowStore {
-    fn new(inner: Arc<dyn PersistenceBackend>, delay: Duration) -> Arc<Self> {
+    /// `inner` with every key scan of the identity namespace delayed by `delay`, counted in `reads`.
+    fn new(
+        inner: Arc<dyn PersistenceBackend>,
+        delay: Duration,
+        reads: Arc<AtomicU64>,
+    ) -> Arc<dyn PersistenceBackend> {
         Arc::new(Self {
             inner,
             delay,
-            reads: AtomicU64::new(0),
+            reads,
         })
     }
 }
