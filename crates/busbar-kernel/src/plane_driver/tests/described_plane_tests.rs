@@ -22,6 +22,7 @@ fn a_described_plane_s_row_is_built_from_its_describe_alone() {
         legacy: false,
         required_sections: &["providers"],
         record_attributes: &[("member", Served), ("group", Named)],
+        dialects: &[],
     });
     assert_eq!(decl.key, "probe-instance");
     assert_eq!(decl.config_section, "widgets");
@@ -88,6 +89,7 @@ fn the_plane_declaring_legacy_names_is_the_fallback_and_a_kindless_one_is_named_
         legacy: true,
         required_sections: &[],
         record_attributes: &[],
+        dialects: &[],
     });
     assert!(decl.fallback);
     assert!(decl.required_config_sections.is_empty());
