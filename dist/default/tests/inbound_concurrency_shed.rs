@@ -27,7 +27,8 @@ const CAP: usize = 2;
 const OPERATOR_RESERVE: usize = 1;
 const DATA_ADMITTED: usize = CAP - OPERATOR_RESERVE;
 
-const SHED_BODY: &str = r#"{"error":{"type":"rate_limit_error","message":"The gateway is at capacity. Please retry shortly.","param":null,"code":null}}"#;
+// LAND-OK: EXPECTED inbound_cap_sheds_the_excess_and_serves_the_admitted D260 (row 1 is answered by core before any plane runs: core envelope)
+const SHED_BODY: &str = r#"{"error":{"code":"unavailable","message":"The gateway is at capacity. Please retry shortly."}}"#;
 
 #[test]
 fn inbound_cap_sheds_the_excess_and_serves_the_admitted() {
@@ -152,7 +153,7 @@ fn inbound_cap_sheds_the_excess_and_serves_the_admitted() {
         assert_eq!(
             json::parse_value(r.body.as_bytes()).expect("valid refusal JSON"),
             json::parse_value(SHED_BODY.as_bytes()).unwrap(),
-            "the selected plane renders the complete native refusal envelope"
+            "core renders the complete row-1 refusal envelope"
         );
     }
 
