@@ -621,9 +621,10 @@ busbar-store-sqlite = { git = "https://github.com/GetBusbar/busbar-store-sqlite"
 busbar-store-postgres = { git = "https://github.com/GetBusbar/busbar-store-postgres", rev = "e4ee93a294878de795b8a5ced4bee7eb0dc9fc16" }
 # Published MIN-3 LLM implementation, linked through its PLUGIN header. 8ca02fb (line/all) states its root term
 # `pools`, its legacy classes (D_LEGACY_CLASS), adopted roots and its member and group paths (NEEDS 780).
-# d158580 (card/T33-S1) states the section it requires, `providers` (D_REQUIRES_SECTION). 35636b1
-# (card/OUTPUT-GATE-S2-S2) adds the models OUTPUT document under RQ_OUTPUT (D_OUTPUT_CONTENT_TYPE).
-busbar-plane-llm = { git = "https://github.com/GetBusbar/busbar-plane-llm", rev = "35636b115f9b673700c696c7a4c94cf483af4d46" }
+# d158580 (card/T33-S1) states the section it requires, `providers` (D_REQUIRES_SECTION). 1ee6397
+# (card/OUTPUT-GATE-S2-S2) adds the models OUTPUT document under RQ_OUTPUT (D_OUTPUT_CONTENT_TYPE), a
+# same-dialect relayed answer's too.
+busbar-plane-llm = { git = "https://github.com/GetBusbar/busbar-plane-llm", rev = "5af9e20ba342f0e7605fd3ea28e7f8b38f20b9e3" }
 # ── External plugin crates: ONE pin each (ONE HOME PER FACT); members use `workspace = true` ──
 busbar-auth-admin-tokens = { git = "https://github.com/GetBusbar/busbar-auth-admin-tokens", rev = "46414579bd5d01c0b98e0e2e87cb5ab2e4f4b071" }
 busbar-auth-admin-tokens-plugin = { git = "https://github.com/GetBusbar/busbar-auth-admin-tokens", rev = "46414579bd5d01c0b98e0e2e87cb5ab2e4f4b071" }
