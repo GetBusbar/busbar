@@ -482,30 +482,20 @@ fn real_image(variable: &str) -> PathBuf {
 }
 
 /// Drop the real image `variable` names into `dir/plugins` as an unsigned `kind` tarball, its manifest completed
-/// from the image's stamp as `busbar pack` completes it. `statement_abi`: the manifest also carries a store door
-/// statement of that name and version with that `kind_abi`. Answers the manifest's alias (the module word a
+/// from the image's stamp as `busbar pack` completes it. `manifest_abi`: the manifest declares that ABI instead of the
+/// stamp's (a pack built for another host). Answers the manifest's alias (the module word a
 /// config names).
-fn write_real_image(dir: &Path, kind: &str, variable: &str, statement_abi: Option<u32>) -> String {
+/// The archive file name [`write_real_image`] drops for the image `variable` names.
+fn image_archive(variable: &str) -> String {
+    format!("{}.tar.gz", plugins::native_image(&real_image(variable)).name)
+}
+
+fn write_real_image(dir: &Path, kind: &str, variable: &str, manifest_abi: Option<u32>) -> String {
     let library = real_image(variable);
     let bytes = std::fs::read(&library).expect("the image reads");
     let mut m = plugins::native_manifest(kind, &library, "acme");
-    if let Some(kind_abi) = statement_abi {
-        use busbar_contract::abi::mechanism::door::Statement;
-        use busbar_contract::abi::mechanism::rendering::render;
-        use busbar_contract::kinds::codes::KindCode;
-        let st = Statement {
-            size: std::mem::size_of::<Statement>() as u32,
-            kind: KindCode::Store as u32,
-            kind_abi,
-            ..busbar_contract::abi::sdk::door::statement(
-                Box::leak(m.name.clone().into_boxed_str()),
-                Box::leak(m.version.clone().into_boxed_str()),
-                4,
-            )
-        };
-        // SAFETY: the Statement names only strings leaked for the process (a test) and no list.
-        let rendering = unsafe { render(&st) }.unwrap();
-        m.statement = Some(hex::encode(&rendering));
+    if let Some(abi) = manifest_abi {
+        m.abi_version = abi;
     }
     let alias = m.alias.clone();
     std::fs::write(
@@ -520,6 +510,17 @@ fn write_tarball(dir: &Path, file: &str, name: &str, alias: &str, lib: &[u8]) {
     let mut m = plugins::manifest("store", name, "acme");
     m.alias = alias.into();
     std::fs::write(dir.join("plugins").join(file), plugins::seal(m, lib)).unwrap();
+}
+
+/// [`plugins_block`] with the operator's base `plugins.fetch` pin of the archive `file` already dropped in `dir/plugins`:
+/// a native Store bootstrap dependency loads only against its exact archive SHA-256.
+fn pinned_plugins_block(dir: &Path, allow_untrusted: bool, file: &str) -> String {
+    let archive = std::fs::read(dir.join("plugins").join(file)).expect("the dropped archive reads");
+    format!(
+        "{}  fetch:\n    - url: https://fixtures.example/{file}\n      sha256: \"{}\"\n",
+        plugins_block(dir, true, allow_untrusted),
+        plugins::sha256(&archive)
+    )
 }
 
 fn plugins_block(dir: &Path, enabled: bool, allow_untrusted: bool) -> String {
@@ -791,7 +792,7 @@ fn validate_trust_gate_matches_boot() {
         &dir,
         &format!(
             "{}store:\n  module: {alias}\n",
-            plugins_block(&dir, true, false)
+            pinned_plugins_block(&dir, false, &image_archive("BUSBAR_TEST_SQLITE_CDYLIB"))
         ),
     );
     let (code, _stdout, stderr) = run_busbar(&dir, &["--validate"]);
@@ -805,7 +806,7 @@ fn validate_trust_gate_matches_boot() {
         &dir,
         &format!(
             "{}store:\n  module: {alias}\n",
-            plugins_block(&dir, true, true)
+            pinned_plugins_block(&dir, true, &image_archive("BUSBAR_TEST_SQLITE_CDYLIB"))
         ),
     );
     let (code, stdout, stderr) = run_busbar(&dir, &["--validate"]);
@@ -1141,7 +1142,7 @@ fn validate_fails_when_store_module_resolves_to_a_non_store_plugin_kind() {
         &dir,
         &format!(
             "{}store:\n  module: {alias}\n",
-            plugins_block(&dir, true, true)
+            pinned_plugins_block(&dir, true, &image_archive("BUSBAR_TEST_HOOK_WEBREQUEST_CDYLIB"))
         ),
     );
     let (code, _stdout, stderr) = run_busbar(&dir, &["--validate"]);
@@ -2297,17 +2298,15 @@ fn validate_accepts_an_unreached_entry_in_a_loaded_planes_word() {
 #[cfg(linked_section_pools)]
 #[test]
 fn validate_selects_a_dropped_plugin_without_opening_it_and_reports_in_1_5_5s_words() {
-    use busbar_contract::kinds::codes::KindCode;
     let dir = fixture_dir("stated");
-    let abi = KindCode::Store.abi_version();
     let name = plugins::native_image(&real_image("BUSBAR_TEST_SQLITE_CDYLIB")).name;
-    let alias = write_real_image(&dir, "store", "BUSBAR_TEST_SQLITE_CDYLIB", Some(abi));
+    let alias = write_real_image(&dir, "store", "BUSBAR_TEST_SQLITE_CDYLIB", None);
     for config in [
         format!(
             "{}store:\n  module: {alias}\n",
-            plugins_block(&dir, true, true)
+            pinned_plugins_block(&dir, true, &image_archive("BUSBAR_TEST_SQLITE_CDYLIB"))
         ),
-        plugins_block(&dir, true, true),
+        pinned_plugins_block(&dir, true, &image_archive("BUSBAR_TEST_SQLITE_CDYLIB")),
     ] {
         write_configs(&dir, &config);
         let (code, stdout, stderr) = run_busbar(&dir, &["--validate"]);
@@ -2340,7 +2339,7 @@ fn validate_refuses_a_selected_plugin_built_for_another_host() {
         &dir,
         &format!(
             "{}store:\n  module: {alias}\n",
-            plugins_block(&dir, true, true)
+            pinned_plugins_block(&dir, true, &image_archive("BUSBAR_TEST_SQLITE_CDYLIB"))
         ),
     );
     let (code, _stdout, stderr) = run_busbar(&dir, &["--validate"]);
@@ -2910,4 +2909,132 @@ fn validate_refuses_an_unmigrated_jwt_bearer_filename_credential() {
             && out.contains("api_key: {file: <path>}"),
         "the historical filename credential requires an explicit JSON file reference: {out}"
     );
+}
+
+/// The four side-by-side examples of docs/configuration.md "The connection library (`providers:`)":
+/// an llm model, an MCP server, an A2A agent and a decisions model, each a catalog entry plus the
+/// operator's `providers:` line plus the registration that references it. Each is the document the
+/// docs print, and each must pass `--validate`.
+#[cfg(all(
+    linked_section_pools,
+    linked_section_tools,
+    linked_section_agents,
+    linked_section_decisions
+))]
+#[test]
+fn the_documented_library_examples_validate() {
+    const LLM: (&str, &str) = (
+        r#"anthropic:
+  protocol: anthropic
+  base_url: https://api.anthropic.com
+  error_map: {}
+"#,
+        r#"providers:
+  anthropic:
+    api_key: { env: MOCK_KEY }
+pools:
+  models:
+    claude-sonnet:
+      provider: anthropic
+      max_concurrent: 20
+  balanced:
+    members: [{ model: claude-sonnet }]
+"#,
+    );
+    const MCP: (&str, &str) = (
+        r#"microsoft-learn-mcp:
+  protocol: mcp
+  url: https://learn.microsoft.com/api/mcp
+"#,
+        r#"providers:
+  microsoft-learn-mcp:
+    api_key: none
+tools:
+  format: 2
+  resource: { authorization_servers: ["https://auth.internal.example"] }
+  servers:
+    learn:
+      provider: microsoft-learn-mcp
+      pin: { mechanism: unpinned }
+"#,
+    );
+    const A2A: (&str, &str) = (
+        r#"planner-a2a:
+  protocol: a2a
+  url: https://planner.vendor.example/a2a
+"#,
+        r#"providers:
+  planner-a2a:
+    api_key: none
+agents:
+  format: 2
+  agents:
+    planner:
+      provider: planner-a2a
+      pin: { mechanism: jws_issuer_key }
+trust:
+  agents:
+    planner:
+      root: { mechanism: jws_issuer_key, key: "MCowBQYDK2VwAyEAwaeFsg2AcaNLErUxrLhnt8SnYLoWai+5JzdzFCWRelI=" }
+"#,
+    );
+    const DECISIONS: (&str, &str) = (
+        r#"typesafe:
+  protocol: jev
+  base_url: https://api.typesafe.ai
+"#,
+        r#"providers:
+  typesafe:
+    api_key: { env: MOCK_KEY }
+decisions:
+  catalog:
+    classifier: { description: "Ticket classifier", release_date: "2026-11-19" }
+  models:
+    classifier:
+      provider: typesafe
+      upstream_model: classifier-v1
+  rate_card:
+    classifier: { units: { decision: 1, request: 0, input_tokens: 0, output_tokens: 0 } }
+"#,
+    );
+    for (name, (catalog, sections)) in [
+        ("llm", LLM),
+        ("mcp", MCP),
+        ("a2a", A2A),
+        ("decisions", DECISIONS),
+    ] {
+        let dir = fixture_dir(&format!("library-{name}"));
+        let signing = common::chat_spend::signing_key(&dir);
+        std::fs::write(dir.join("providers.yaml"), catalog).unwrap();
+        std::fs::write(
+            dir.join("config.yaml"),
+            format!(
+                r#"listen: "127.0.0.1:0"
+admin_listen: "127.0.0.1:0"
+listen_insecure_transport: {{ accept: [plaintext], reason: "loopback test node" }}
+admin_listen_insecure_transport: {{ accept: [plaintext], reason: "loopback test node" }}
+admin_require_mtls: false
+store: {{module: memory}}
+public_url: "http://127.0.0.1:8080"
+identity-providers:
+  admin-tokens:
+    module: admin-tokens
+    settings: {{ sha256: "4606f820976e47173f48635169edd849304753124fea1ce83b559cf0163ebbb9" }}
+auth:
+  chain: [keys]
+  signing_key: {{ file: "{signing}" }}
+  admin_auth: [admin-tokens]
+{sections}"#,
+                signing = signing.display(),
+            ),
+        )
+        .unwrap();
+        let (code, stdout, stderr) = run_busbar(&dir, &["--validate"]);
+        assert_eq!(
+            code, 0,
+            "the documented {name} example must validate: stdout={stdout} stderr={stderr}"
+        );
+        assert!(stdout.contains("ok: config valid"), "{name}: {stdout}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

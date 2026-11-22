@@ -43,7 +43,7 @@ impl<'a> Input<'a> {
 }
 
 /// How many candidates, tags and cost terms per candidate, and budget buckets one hook view lays
-/// out in the call's own frame; a larger pool spills to the heap.
+/// out in the call's own frame; a larger member set spills to the heap.
 const CANDIDATES_INLINE: usize = 8;
 const TAGS_INLINE: usize = 4;
 const TERMS_INLINE: usize = 4;
@@ -374,7 +374,7 @@ async fn invoke(
                         rec.error_rate_ppm = ppm(value);
                     }
                 }
-                // The member's breaker in the pool, whenever the lane has one.
+                // The member's breaker in the member set, whenever the lane has one.
                 if breaker_wanted {
                     if let Some(code) = facts.breaker_state.and_then(breaker_code) {
                         rec.flags |= abi::C_HAS_BREAKER;
@@ -478,7 +478,7 @@ pub(super) fn record(call: &Call, answer: Option<&HookAnswer>) -> HookApplied {
 
 /// The keys inside a fault window: the first fault of a window warns, the rest log at debug, and
 /// the key's next good answer closes it. A key is two configured names (a hook and `""`, or a
-/// policy and its pool), so the list stays as small as the config and no key is built per
+/// policy and its member set), so the list stays as small as the config and no key is built per
 /// request; `any` keeps the good path to one relaxed load while no window is open.
 pub(super) struct Windows {
     any: std::sync::atomic::AtomicBool,
@@ -527,7 +527,7 @@ impl Windows {
     }
 }
 
-/// The routing hooks (gates and pool policies, and their fallbacks) inside a fault window.
+/// The routing hooks (gates and member set policies, and their fallbacks) inside a fault window.
 static ROUTE_FAULTS: Windows = Windows::new();
 
 /// A routing hook that failed or timed out (BUSBAR-5005/5006 for the hook itself, 5008/5009 for
