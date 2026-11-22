@@ -392,7 +392,7 @@ where
         images.clone(),
         &cfg,
         guard.clone(),
-        false,
+        None,
     )
     .await
     .expect("admit the signed application Store")

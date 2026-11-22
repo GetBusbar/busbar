@@ -6,7 +6,7 @@
 **`v2` is `v1` less three priced fields. `v1` was never published as a page; this page is the oldest, and it is verify-only (records this build seals are link lines, [`audit-link-v1`](audit-link-v1.md) or, for a unit carrying selected billing, [`audit-link-v2`](audit-link-v2.md); [`v7`](audit-chain-digest-v7.md) is the newest per-record-signed recipe and is also verify-only).** A record stores COUNTS
 and the inputs a price is computed from — the tier, the fee count, the rate card version — never a
 priced figure: money is computed when it is read, from the counts and the rate card in force. So
-`v2` drops `pre_tier`, `priced` and `hooks[].priced_delta` from the `v1` field order and changes
+`v2` drops `pre_tier`, `priced` and the `priced_delta` of each entry in `hooks` from the `v1` field order and changes
 nothing else: no field is renamed, reordered or re-framed, and the signature domain is unchanged. A
 body naming `v2` is checked by this page.
 
