@@ -79,7 +79,7 @@ pub(crate) enum Reason {
     Cancelled,
     /// The transport failed the message (`END_FAILED`).
     Protocol,
-    /// The transport broke a rule of the output model; the session was ended for it.
+    /// The transport broke a rule of the output rules; the session was ended for it.
     TransportFault,
     /// The engine was shutting down.
     Shutdown,
@@ -152,7 +152,7 @@ pub(crate) enum Role {
     Attempt,
 }
 
-/// A rule of the output model the transport broke. Every one is FAULT BadRecords: nothing of the
+/// A rule of the output rules the transport broke. Every one is FAULT BadRecords: nothing of the
 /// answer that carried it is written, the session ends, the plugin is charged.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Breach {
@@ -194,7 +194,7 @@ const NEVER: u64 = u64::MAX;
 /// count the socket can report, so nothing in an open run reads as accepted.
 const IN_RUN: u64 = u64::MAX - 1;
 
-/// What the engine asked of a stream's output.
+/// What the engine asked of a stream output.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Asked {
     /// Nothing that ends it.
@@ -210,14 +210,14 @@ enum Asked {
 struct Entry {
     stream: u64,
     role: Role,
-    /// The queue position before the stream's first byte.
+    /// The queue position before the stream first byte.
     first_start: u64,
-    /// The queue position before the stream's first payload byte, where the run that carried it
+    /// The queue position before the stream first payload byte, where the run that carried it
     /// went into the queue byte for byte; `NEVER` where it did not (`first_body_end` judges then).
     first_body_start: u64,
-    /// The queue position after the run that carried the stream's first payload part.
+    /// The queue position after the run that carried the stream first payload part.
     first_body_end: u64,
-    /// The queue position after the stream's last byte so far; at an end mark, the mark's position.
+    /// The queue position after the stream last byte so far; at an end mark, the mark's position.
     last_end: u64,
     /// Payload bytes the transport made.
     payload: u64,
@@ -666,11 +666,11 @@ impl Ledger {
     }
 
     /// Messages in flight.
-    pub(crate) fn open_streams(&self) -> usize {
+    pub(crate) fn open_lanes(&self) -> usize {
         self.entries.len()
     }
 
-    /// The queue position after `stream`'s last byte (what the per-stream write bound reads).
+    /// The queue position after `stream` last byte (what the per-stream write bound reads).
     pub(crate) fn last_end(&self, stream: u64) -> Option<u64> {
         self.entries
             .iter()
@@ -870,7 +870,7 @@ mod tests {
                 body_bytes: 100
             })
         );
-        assert_eq!(ledger.open_streams(), 0);
+        assert_eq!(ledger.open_lanes(), 0);
     }
 
     #[test]
