@@ -2011,6 +2011,26 @@ pub fn resolve_with_provider_planes(
     // The section `hooks` is core's word, lifted off the plane's bag: judged from core's view.
     let core_sections = deploy.core_sections();
     for (instance, written) in &core_sections {
+        // `models` is the uniform member map (name -> entry) every plane's catalog and door read
+        // as a mapping: any other shape would be silently read as "no members", never refused.
+        if busbar_contract::yaml::ValueExt::get(
+            written,
+            busbar_contract::section::RESERVED_MODELS_KEY,
+        )
+        .is_some_and(|models| !models.is_null() && models.as_mapping().is_none())
+        {
+            let section = deploy
+                .grammar
+                .get()
+                .map_or(*instance, |grammar| grammar.section_key_of(instance));
+            errors.push(
+                coded::config_section_invalid(format!(
+                    "`{section}.{}:` must be a map of member name to entry",
+                    busbar_contract::section::RESERVED_MODELS_KEY
+                ))
+                .into(),
+            );
+        }
         let Some(listed) = busbar_contract::yaml::ValueExt::get(written, "hooks") else {
             continue;
         };
