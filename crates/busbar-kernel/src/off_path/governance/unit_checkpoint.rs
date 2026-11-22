@@ -422,3 +422,29 @@ fn same_checkpoint_cell(a: Option<&BudgetCell>, b: Option<&BudgetCell>) -> bool 
         _ => false,
     }
 }
+
+/// The sink's default flush-batch phase P: each snapshot persisted alone, a result per snapshot
+/// in order, so one failure never fails its siblings. Called only by the flusher's batch.
+pub(crate) async fn persist_each<S: UnitCheckpointSink + ?Sized>(
+    sink: &S,
+    snapshots: &[UnitCheckpoint],
+) -> Vec<RecordStoreResult<()>> {
+    let mut out = Vec::with_capacity(snapshots.len());
+    for snapshot in snapshots {
+        out.push(sink.persist(snapshot).await);
+    }
+    out
+}
+
+/// The sink's default flush-batch phase R: each removal alone (the audit hint is dropped: the
+/// cold lookup), a result per item in order. Called only by the flusher's batch.
+pub(crate) async fn remove_each<S: UnitCheckpointSink + ?Sized>(
+    sink: &S,
+    items: &[UnitRemoval<'_>],
+) -> Vec<RecordStoreResult<()>> {
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        out.push(sink.remove(item.snapshot).await);
+    }
+    out
+}

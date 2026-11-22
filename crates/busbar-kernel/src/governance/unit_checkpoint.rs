@@ -171,20 +171,13 @@ pub trait UnitCheckpointSink: Send + Sync {
         Ok(())
     }
     /// One flush batch's phase P, a result per snapshot so one failure never fails its siblings.
+    /// The default persists each snapshot alone (off the request path: the flusher's batch).
     async fn persist_batch(&self, snapshots: &[UnitCheckpoint]) -> Vec<RecordStoreResult<()>> {
-        let mut out = Vec::with_capacity(snapshots.len());
-        for snapshot in snapshots {
-            out.push(self.persist(snapshot).await);
-        }
-        out
+        crate::off_path::governance::unit_checkpoint::persist_each(self, snapshots).await
     }
     /// One flush batch's phase R. The default drops the audit hint (the cold lookup).
     async fn remove_batch(&self, items: &[UnitRemoval<'_>]) -> Vec<RecordStoreResult<()>> {
-        let mut out = Vec::with_capacity(items.len());
-        for item in items {
-            out.push(self.remove(item.snapshot).await);
-        }
-        out
+        crate::off_path::governance::unit_checkpoint::remove_each(self, items).await
     }
 }
 
