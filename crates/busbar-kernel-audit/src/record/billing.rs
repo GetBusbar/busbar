@@ -114,8 +114,8 @@ pub struct BillingPartition {
     pub lane: String,
     /// Actual configured provider, never the plane as a substitute.
     pub provider: Option<String>,
-    /// Selected target pool; absent for a session.
-    pub selected_pool: Option<String>,
+    /// Selected target member group; absent for a session.
+    pub selected_member_group: Option<String>,
     /// Canonical resource identity; never a secret.
     pub resource: Option<String>,
     /// Transport disposition; absent only for a session.
@@ -152,7 +152,7 @@ pub struct LogicalFee {
     pub state: FeeState,
     /// Original fee lane; None means the flat fee base.
     pub lane: Option<String>,
-    /// Original fee era, independent of usage and arrival-card identities.
+    /// Original fee era, independent of usage and arrival rate-card identities.
     pub era: BillingEra,
 }
 /// Terminal monetary disposition, copied from the validated complete snapshot.
@@ -172,8 +172,8 @@ pub enum BillingDisposition {
 pub struct BillingFacts {
     /// Accepted snapshot revision.
     pub revision: u64,
-    /// Original admitted request pool.
-    pub request_pool: String,
+    /// Original admitted request member group.
+    pub request_member_group: String,
     /// Existing routing generation, qualified by the record's original node/incarnation.
     pub routing_generation: u64,
     /// Exact original usage era.
@@ -257,7 +257,7 @@ impl BillingClass {
 impl PartitionedBillingV1 {
     /// Validate the bounded complete input before it can enter a linked record.
     pub fn new(facts: BillingFacts) -> Result<Self, BillingError> {
-        if !identity(&facts.request_pool)
+        if !identity(&facts.request_member_group)
             || !lane(&facts.session_origin.instance, &facts.session_origin.lane)
             || !facts.session_origin.lane.ends_with('\u{1f}')
             || facts.session_origin.provider.is_some()
@@ -276,7 +276,7 @@ impl PartitionedBillingV1 {
         for (index, p) in facts.partitions.iter().enumerate() {
             if !lane(&p.instance, &p.lane)
                 || !optional(&p.provider)
-                || !optional(&p.selected_pool)
+                || !optional(&p.selected_member_group)
                 || !optional(&p.resource)
                 || p.classes.len() > CLASSES
                 || p.classes
@@ -290,7 +290,7 @@ impl PartitionedBillingV1 {
                     if index != 0
                         || p.kind != TargetKind::Session
                         || p.transport.is_some()
-                        || p.selected_pool.is_some()
+                        || p.selected_member_group.is_some()
                         || p.resource.is_some()
                         || p.instance != facts.session_origin.instance
                         || p.lane != facts.session_origin.lane
@@ -307,7 +307,7 @@ impl PartitionedBillingV1 {
                     attempts += 1;
                     if preparation <= previous
                         || p.kind == TargetKind::Session
-                        || p.selected_pool.is_none()
+                        || p.selected_member_group.is_none()
                         || p.transport.is_none()
                     {
                         return Err(BillingError);
@@ -359,7 +359,7 @@ impl PartitionedBillingV1 {
         let b = &self.0;
         f.num("billing_version", 1);
         f.num("billing_revision", b.revision);
-        f.text("billing_request_pool", &b.request_pool);
+        f.text("billing_request_pool", &b.request_member_group);
         f.num("billing_routing_generation", b.routing_generation);
         era(
             f,
@@ -455,7 +455,7 @@ impl PartitionedBillingV1 {
                 f,
                 "billing_partitions[].selected_pool_present",
                 "billing_partitions[].selected_pool",
-                p.selected_pool.as_deref(),
+                p.selected_member_group.as_deref(),
             );
             opt_text(
                 f,
@@ -673,7 +673,7 @@ impl PartitionedBillingV1 {
             return None;
         }
         let revision = r.num()?;
-        let request_pool = text(r)?;
+        let request_member_group = text(r)?;
         let routing_generation = r.num()?;
         let era = read_era(r)?;
         let session_origin = SessionOrigin {
@@ -733,7 +733,7 @@ impl PartitionedBillingV1 {
             let instance = text(r)?;
             let lane = text(r)?;
             let provider = read_opt_text(r)?;
-            let selected_pool = read_opt_text(r)?;
+            let selected_member_group = read_opt_text(r)?;
             let resource = read_opt_text(r)?;
             let transport = text(r)?;
             let transport = if transport.is_empty() {
@@ -753,7 +753,7 @@ impl PartitionedBillingV1 {
                 instance,
                 lane,
                 provider,
-                selected_pool,
+                selected_member_group,
                 resource,
                 transport,
                 finality,
@@ -790,7 +790,7 @@ impl PartitionedBillingV1 {
         }
         Self::new(BillingFacts {
             revision,
-            request_pool,
+            request_member_group,
             routing_generation,
             era,
             session_origin,

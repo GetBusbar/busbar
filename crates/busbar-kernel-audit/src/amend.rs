@@ -154,11 +154,12 @@ pub struct Adjust {
     pub amends_hash: String,
     /// Whose counts they are.
     pub subject: Subject,
-    /// The lane the counts were recorded on — the key a card entry is written against.
+    /// The lane the counts were recorded on — the key a rate-card entry is written against.
     pub lane: String,
-    /// THE CARD EPOCH: the instant, in milliseconds, whose card the counts price at. A
-    /// correction changes a count, never the card it prices against, so this is carried unchanged.
-    pub card_epoch_ms: u64,
+    /// THE RATE-CARD EPOCH: the instant, in milliseconds, whose rate card the counts price at. A
+    /// correction changes a count, never the rate card it prices against, so this is carried
+    /// unchanged.
+    pub rate_card_epoch_ms: u64,
     /// The counts as recorded, per billable class.
     pub was: ClassCounts,
     /// The counts as corrected, per billable class. Never below zero.
@@ -170,11 +171,11 @@ pub struct Adjust {
     pub reason: String,
     /// When, in unix seconds.
     pub wall: u64,
-    /// The pool the corrected unit was dispatched through: a pool-scoped budget bucket for this
-    /// pool takes the correction too. `None` only on an adjustment sealed before the field existed
-    /// — UNSCOPED, the group-wide buckets alone — and then it is not digested, so that adjustment's
-    /// sealed hash still verifies.
-    pub pool: Option<String>,
+    /// The member group the corrected unit was dispatched through: a budget bucket scoped to this
+    /// member group takes the correction too. `None` only on an adjustment sealed before the field
+    /// existed — UNSCOPED, the group-wide buckets alone — and then it is not digested, so that
+    /// adjustment's sealed hash still verifies.
+    pub member_group: Option<String>,
 }
 
 /// What the amendment is about.
@@ -299,7 +300,7 @@ impl AmendChain {
                 d.text(subject_tag(&a.subject));
                 d.text_fmt(format_args!("{}", SubjectValue(&a.subject)));
                 d.text(&a.lane);
-                d.num(a.card_epoch_ms);
+                d.num(a.rate_card_epoch_ms);
                 for side in [&a.was, &a.now] {
                     d.num(side.len() as u64);
                     for (class, count) in side {
@@ -311,8 +312,8 @@ impl AmendChain {
                 d.text(&a.reason);
                 d.num(a.wall);
 
-                if let Some(pool) = &a.pool {
-                    d.text(pool);
+                if let Some(member_group) = &a.member_group {
+                    d.text(member_group);
                 }
             }
         }
