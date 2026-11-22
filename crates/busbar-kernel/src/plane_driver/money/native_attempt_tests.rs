@@ -275,7 +275,21 @@ fn rate_observation_keeps_peak_and_requires_reported_coverage_including_zero() {
             .into_iter()
             .map(Into::into)
             .collect();
-    let view = super::effective_tokens(&classes, &partition);
+    let mut before = attempt();
+    before.usage.classes.insert(
+        "tokens.in".into(),
+        ClassFacts {
+            reported: Some(Count::from(8)),
+            rate_high_water: Count::from(8),
+            ..Default::default()
+        },
+    );
+    let view = super::effective_tokens(&classes, &before, &partition);
+    // Each class carries the high-water its attempt had already counted before the batch.
+    assert_eq!(view.0[0].counted, Count::from(8));
+    assert_eq!(view.0[1].counted, Count::ZERO);
+    assert_eq!(view.0[2].counted, Count::ZERO);
+    assert_eq!(view.0[3].counted, Count::ZERO);
     assert_eq!(view.0[0].quantity, Some(Count::from(20)));
     assert!(view.0[0].authoritative);
     assert_eq!(view.0[1].quantity, Some(Count::ZERO));

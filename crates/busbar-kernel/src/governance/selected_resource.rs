@@ -122,6 +122,9 @@ pub(crate) struct RateRejected {
 pub(crate) struct EffectiveToken<'a> {
     pub(crate) class: &'a str,
     pub(crate) quantity: Option<Count>,
+    /// The class's rate high-water this attempt has already counted: the attempt's own usage
+    /// facts before this batch. Only the rise above it is new known usage.
+    pub(crate) counted: Count,
     pub(crate) authoritative: bool,
 }
 
@@ -540,12 +543,13 @@ impl SelectedRates {
         kind.map(|kind| RateRefusal { kind })
     }
 
-    /// Reserve over `classes`, the prepared attempt's physical class names. They are shared
-    /// text (the checkpoint's own), so the hold names its classes without copying one.
+    /// Reserve over `classes`, the prepared attempt's physical class names. The list is shared
+    /// (the checkpoint's own), so the hold names its classes without copying one; each class's
+    /// counted high-water lives in the attempt's own usage facts, never in the hold.
     fn reserve_shared(
         self: &Arc<Self>,
         terms: impl IntoIterator<Item = RateTerms, IntoIter: ExactSizeIterator>,
-        classes: &[busbar_contract::kept::Text],
+        classes: &Arc<[busbar_contract::kept::Text]>,
     ) -> Result<RateHold, RateRefusal> {
         if classes.len() > MAX_CLASSES
             || classes.iter().enumerate().any(|(at, class)| {
@@ -597,18 +601,12 @@ impl SelectedRates {
             }
         }
         drop(locks);
-        // At most MAX_CLASSES (checked above): one per physical class, in its order.
-        let mut held = Vec::with_capacity(classes.len());
-        held.extend(classes.iter().map(|class| ClassHighwater {
-            class: class.clone(),
-            amount: Count::ZERO,
-        }));
         Ok(RateHold {
             rates: self.clone(),
             captures,
             minute,
             phase: Phase::Reserved,
-            classes: held,
+            classes: Arc::clone(classes),
             // No class to report is every class reported.
             authoritative: classes.is_empty(),
         })
@@ -727,17 +725,13 @@ enum Phase {
     Finished,
 }
 
-struct ClassHighwater {
-    class: busbar_contract::kept::Text,
-    amount: Count,
-}
-
 struct RateHold {
     rates: Arc<SelectedRates>,
     captures: Captures,
     minute: u64,
     phase: Phase,
-    classes: Vec<ClassHighwater>,
+    /// The prepared attempt's physical classes (its shared list), in declaration order.
+    classes: Arc<[busbar_contract::kept::Text]>,
     /// Whether the last observed view reported every class (kept as each view is observed).
     authoritative: bool,
 }
@@ -777,27 +771,29 @@ impl RateHold {
     }
 
     /// Observe a declaration-aligned view: entry `i` is the hold's class `i`, so each class is
-    /// matched by its position, never searched for.
+    /// matched by its position, never searched for. Each entry carries the high-water its
+    /// attempt has already counted, so only the rise above it is added.
     fn observe(&mut self, view: &EffectiveTokenView<'_>) -> Result<(), RateObservationError> {
         if self.phase != Phase::Committed {
             return Err(RateObservationError::Sealed);
         }
         if view.0.len() != self.classes.len()
-            || view.0.iter().zip(&self.classes).any(|(value, held)| {
-                value.class != held.class.as_ref()
+            || view.0.iter().zip(&*self.classes).any(|(value, class)| {
+                value.class != class.as_ref()
                     || value.quantity.is_some_and(Count::is_negative)
+                    || value.counted.is_negative()
                     || (value.authoritative && value.quantity.is_none())
             })
         {
             return Err(RateObservationError::InvalidView);
         }
-        let delta = Count::total(view.0.iter().zip(&self.classes).map(|(value, held)| {
+        let delta = Count::total(view.0.iter().map(|value| {
             // Both values are nonnegative; subtracting the smaller is exact and cannot overflow.
             value
                 .quantity
                 .unwrap_or(Count::ZERO)
-                .max(held.amount)
-                .checked_sub(held.amount)
+                .max(value.counted)
+                .checked_sub(value.counted)
                 .expect("nonnegative high-water difference")
         }));
         let rates = self.rates.clone();
@@ -810,9 +806,6 @@ impl RateHold {
             }
         };
         SelectedRates::add_known(&self.captures, &mut locks, self.minute, delta)?;
-        for (value, held) in view.0.iter().zip(self.classes.iter_mut()) {
-            held.amount = held.amount.max(value.quantity.unwrap_or(Count::ZERO));
-        }
         self.authoritative = view.0.iter().all(|value| value.authoritative);
         Ok(())
     }
