@@ -350,3 +350,100 @@ fn every_tampering_of_a_v9_chain_is_detected() {
         "a truncated tail no longer ends at the published head"
     );
 }
+
+/// A2 v2 section 9 on the newest sealing recipe: a V9 (link.v2) line with billing evidence and a
+/// records tail carries the delegate tail after the minted-via tail, round-trips through its
+/// journal body, verifies, and any changed tail member breaks its digest. The same line without
+/// the tail frames no delegate field and its body is the delegated body minus that tail.
+#[test]
+fn a_v9_line_with_billing_seals_the_delegate_tail_after_the_minted_via_tail() {
+    use crate::record::AuditChain;
+    let facts_of = || DelegateFacts {
+        id: "dt_child".into(),
+        chain: vec!["dt_root".into(), "dt_parent".into()],
+        exp: 1_700_000_900,
+        audience: None,
+        ceiling: Some(5_000_000),
+        scope_digest: [0x5c; 32],
+    };
+    let seal = |delegate: Option<DelegateFacts>| {
+        let mut line = record(PartitionedBillingV1::new(facts(2)).unwrap());
+        line.unit.records = RecordFacts {
+            user: Some("user".into()),
+            labels: vec![("label".into(), "value".into())],
+        };
+        line.unit.minted_via = Some(MintedVia {
+            issuer: "oauth_as".into(),
+            client: "client-1".into(),
+        });
+        line.unit.delegate = delegate;
+        line.hash = digest_record(&line);
+        line
+    };
+    let plain = seal(None);
+    let delegated = seal(Some(facts_of()));
+    assert_eq!(delegated.recipe, Recipe::V9);
+    assert_ne!(plain.hash, delegated.hash, "the tail cannot be dropped");
+
+    let plain_body = journal_body(&plain).unwrap();
+    let body = journal_body(&delegated).unwrap();
+    assert_eq!(
+        &body[..plain_body.len()],
+        plain_body.as_slice(),
+        "the delegate tail is appended after every tail the line already seals"
+    );
+    let tail = &body[plain_body.len()..];
+    assert_eq!(&tail[..4], 8u32.to_be_bytes().as_slice());
+    assert_eq!(&tail[4..12], b"delegate".as_slice());
+    assert_eq!(
+        from_journal_body(&body, &|_| None).unwrap(),
+        Some(delegated.clone())
+    );
+    assert_eq!(
+        from_journal_body(&plain_body, &|_| None).unwrap(),
+        Some(plain.clone())
+    );
+    assert_eq!(
+        AuditChain::verify_chain(std::slice::from_ref(&delegated)),
+        Ok(())
+    );
+
+    let json = expose::range_body(std::slice::from_ref(&plain), 1, 1);
+    assert!(!json.contains("\"delegate"), "{json}");
+    let json = expose::range_body(std::slice::from_ref(&delegated), 1, 1);
+    assert!(json.contains("\"delegate_id\":\"dt_child\""), "{json}");
+    assert!(
+        json.contains(&format!(
+            "\"delegate_scope_digest\":\"{}\"",
+            "5c".repeat(32)
+        )),
+        "{json}"
+    );
+
+    let tampered: [(&str, fn(&mut DelegateFacts)); 6] = [
+        ("id", |d| d.id.push('x')),
+        ("chain", |d| d.chain.swap(0, 1)),
+        ("exp", |d| d.exp -= 1),
+        ("audience", |d| d.audience = Some("urn:other".into())),
+        ("ceiling", |d| d.ceiling = None),
+        ("scope digest", |d| d.scope_digest[0] ^= 1),
+    ];
+    for (member, tamper) in tampered {
+        let mut forged = delegated.clone();
+        tamper(forged.unit.delegate.as_mut().unwrap());
+        assert_ne!(
+            digest_record(&forged),
+            delegated.hash,
+            "changing the delegate {member} kept the digest"
+        );
+    }
+
+    let mut over = facts_of();
+    over.chain.push("dt_third".into());
+    let mut line = seal(Some(over));
+    line.hash = digest_record(&line);
+    assert!(
+        journal_body(&line).is_err(),
+        "a delegate tail naming more ancestors than a token can hold"
+    );
+}
