@@ -40,6 +40,7 @@ pub(crate) fn text_cut_latch(
 
 // Sections as submodules (cold/<section>.rs), so the slices that fill them do not collide.
 pub(crate) mod auth;
+pub(crate) mod export_pump;
 pub(crate) mod far_end;
 pub(crate) mod governance;
 pub(crate) mod host;

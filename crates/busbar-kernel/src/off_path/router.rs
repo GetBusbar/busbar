@@ -269,7 +269,10 @@ pub(crate) async fn admin_response(
     next: axum::middleware::Next,
 ) -> axum::response::Response {
     use axum::http::{header::CONTENT_TYPE, StatusCode};
-    let request_id = crate::admin::gate::request_id_of(handle.load().next_request_id());
+    // A request an outer admin boundary already named (the root's admin unit dispatching here)
+    // keeps that id: one request, one id on every row and envelope it causes.
+    let request_id = crate::admin::gate::request_id_in_scope()
+        .unwrap_or_else(|| crate::admin::gate::request_id_of(handle.load().next_request_id()));
     // ADMIN-API-1.6-ONE-MODEL section 7: the caller's own id and trace ride beside the minted id.
     // The admin span is the child of the caller's span; with no randomness it has no id to name,
     // and the answer then carries no traceparent.
