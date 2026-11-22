@@ -622,6 +622,9 @@ fn disk_base(
     ))
     .unwrap();
     on_disk["plugins"] = serde_json::from_slice(&plugins).unwrap();
+    // A generation built from this file goes through the real loader, which refuses an empty
+    // `auth.chain`: the file names the verifier of core-signed tokens, as a deployment does.
+    on_disk["auth"]["chain"] = serde_json::json!(["keys"]);
     // The listeners serve plaintext as the served fixture does (`plaintext_listeners`): a
     // configuration generation built from this file must state that acceptance itself.
     let plaintext = serde_json::json!({"accept": ["plaintext"], "reason": "test fixture listener"});
