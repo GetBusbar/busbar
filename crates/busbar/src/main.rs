@@ -1429,6 +1429,7 @@ async fn run(
     let auth_epoch = app
         .config_generation
         .load(std::sync::atomic::Ordering::Acquire);
+    root::min3_admin_auth::refuse_empty_boot_chain(&app).unwrap_or_else(|error| die(error));
     root::min3_admin_auth::install(&mut app, Arc::clone(&native.auth), auth_epoch)
         .unwrap_or_else(|error| die(error));
     let app = Arc::new(
