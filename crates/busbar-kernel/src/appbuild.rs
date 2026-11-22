@@ -428,7 +428,19 @@ impl RawDocuments<'_> {
         self,
         read: Arc<config::grammar::PreparedConfigRead>,
     ) -> Result<LoadedConfig, String> {
-        read.check_plugins(&self.plugins_block()?)?;
+        self.typed_prepared_pinned(read, &std::collections::BTreeMap::new())
+    }
+
+    /// [`Self::typed_prepared`] where the read was admitted under the Store's version pins: the
+    /// document's own `plugins:` block is held to the same pins before it is compared.
+    pub fn typed_prepared_pinned(
+        self,
+        read: Arc<config::grammar::PreparedConfigRead>,
+        pins: &std::collections::BTreeMap<String, String>,
+    ) -> Result<LoadedConfig, String> {
+        let mut block = self.plugins_block()?;
+        config::overlay::apply_plugin_versions(&mut block, pins);
+        read.check_plugins(&block)?;
         let mut loaded = self.typed(read.grammar())?;
         read.attach(&mut loaded.deploy)?;
         Ok(loaded)
@@ -880,6 +892,17 @@ pub async fn read_disk_candidate(
 }
 
 impl DiskRead {
+    /// The Store's `plugin_versions` pins this read's candidate was judged with (folded into
+    /// [`DiskRead::candidate`]'s `plugins`, absent from the typed read's own block): its phase 1
+    /// admits under them, as boot's does. Empty when `config.yaml` is locked or the Store has none.
+    pub fn pins(&self) -> &std::collections::BTreeMap<String, String> {
+        static NO_PINS: std::collections::BTreeMap<String, String> =
+            std::collections::BTreeMap::new();
+        self.doc
+            .as_ref()
+            .map_or(&NO_PINS, |doc| &doc.plugin_versions)
+    }
+
     /// Carry the exact admission through the second document read. Changed plugin inputs refuse.
     pub fn typed_prepared(
         self,
@@ -947,7 +970,11 @@ impl DiskRead {
             },
         )?;
         let mut loaded = match read {
-            Some(read) => raw.typed_prepared(read)?,
+            Some(read) => {
+                let none = std::collections::BTreeMap::new();
+                let pins = doc.as_ref().map_or(&none, |doc| &doc.plugin_versions);
+                raw.typed_prepared_pinned(read, pins)?
+            }
             None => raw.typed(grammar)?,
         };
         // A stored patch from an earlier binary that moves the operator credential is refused at
@@ -2046,10 +2073,11 @@ async fn build_app_native(
 
     admitted_pin(&cfg, plugin_registry.as_ref())?;
 
-    // The protected resources are the settled route audiences of the plane instances whose admitted
-    // images serve HTTP routes (r3 section 2.3; `<term>.routes.<id>.audience`, D6, CC-53): the same
-    // audiences the seats are bound to. The grammar carries the HTTP judgement. Taken here, while
-    // `cfg` is whole.
+    // The WRITTEN route audiences of the plane instances whose admitted images serve HTTP routes
+    // (r3 section 2.3; `<term>.routes.<id>.audience`, D6). The issuer's protected resources also
+    // hold the audiences the planes settle (CC-53), known only after they open: the native
+    // completion settles the issuer with both (`issuer::seam::settle`). Taken here, while `cfg` is
+    // whole.
     let protected_resources: Vec<String> =
         config::recognizer::plane_audiences(&cfg.min3.route_audiences, |instance| {
             cfg.grammar()
@@ -2377,6 +2405,11 @@ async fn build_app_native(
                     None => gs,
                 };
                 let gs = if storeless { gs.names_no_store() } else { gs };
+                // BUDGET-FLEET-CAP: a store that is not one process's own memory may be shared
+                // by several nodes, so its hard caps are enforced across the fleet.
+                if !ephemeral {
+                    gs.enable_fleet_caps();
+                }
                 gs.install_transition_self_holds(transition_holds);
                 let gs = Arc::new(gs);
 
@@ -2441,6 +2474,7 @@ async fn build_app_native(
 
     let admin_modules = crate::auth::AdminAuthChain::build_on(
         &auth_cfg,
+        &cfg.identity_providers,
         plugin_registry.as_ref(),
         &secret_resolver,
     )
@@ -2786,6 +2820,7 @@ async fn build_app_native(
     // initial default with its actual CLI/env provenance; subsequent generations inherit it.
     if let Some(prior) = prior {
         app.providers_override.clone_from(&prior.providers_override);
+        app.retired_launch_env.clone_from(&prior.retired_launch_env);
     }
     app.config_pending_restart = prior
         .map(|app| app.config_pending_restart.clone())

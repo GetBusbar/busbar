@@ -91,6 +91,9 @@ pub struct BreakerCell {
     breaker_state: AtomicU64,
     streak: AtomicU32,
     cooldown_until: AtomicU64,
+    /// Unix seconds this cell last began suppressing (see [`Self::suppressed_since`]); 0 when
+    /// unknown: never suppressed here, or restored suppressed from a snapshot.
+    suppressed_since: AtomicU64,
     probe_in_flight: AtomicBool,
     /// Monotonic single-flight probe generation, bumped each time a probe is WON (an Open→HalfOpen
     probe_epoch: AtomicU64,
@@ -114,6 +117,7 @@ impl BreakerCell {
             breaker_state: AtomicU64::new(ST_CLOSED),
             streak: AtomicU32::new(0),
             cooldown_until: AtomicU64::new(0),
+            suppressed_since: AtomicU64::new(0),
             probe_in_flight: AtomicBool::new(false),
             probe_epoch: AtomicU64::new(0),
             err: AtomicU64::new(0),
@@ -140,6 +144,29 @@ impl BreakerCell {
     /// The single-flight probe generation — the owner token the last probe winner holds.
     pub fn probe_epoch(&self) -> u64 {
         self.probe_epoch.load(Ordering::Acquire)
+    }
+
+    /// Unix seconds this cell began its current suppression (Open, HalfOpen, or Closed inside a
+    /// soft cooldown), as `suppressed_at` recorded it; 0 = unknown (restored suppressed from a
+    /// snapshot, which does not carry it). Meaningful only while the cell suppresses.
+    pub fn suppressed_since(&self) -> u64 {
+        self.suppressed_since.load(Ordering::Acquire)
+    }
+
+    /// Take `from`'s suppression start, for a cell created carrying `from`'s state.
+    pub fn carry_suppressed_since(&self, from: &BreakerCell) {
+        self.suppressed_since
+            .store(from.suppressed_since(), Ordering::Release);
+    }
+
+    /// Under `transition_lock`, before arming a suppression at `now`: a cell not suppressing at
+    /// `now` (Closed, its cooldown elapsed) begins one now; one already suppressing keeps its start.
+    fn suppress_locked(&self, now: u64) {
+        if self.breaker_state.load(Ordering::Acquire) == ST_CLOSED
+            && self.cooldown_until.load(Ordering::Acquire) <= now
+        {
+            self.suppressed_since.store(now, Ordering::Release);
+        }
     }
 
     /// Whether a won recovery probe is still outstanding on this cell.
@@ -185,6 +212,7 @@ impl BreakerCell {
         };
         self.cooldown_until
             .store(snap.cooldown_until, Ordering::Release);
+        self.suppressed_since.store(0, Ordering::Release);
         self.breaker_state.store(state, Ordering::Release);
         self.probe_in_flight.store(false, Ordering::Release);
         self.streak.store(snap.streak, Ordering::Relaxed);
@@ -436,6 +464,7 @@ impl BreakerCell {
             max_honored_retry_after_secs,
         );
 
+        self.suppress_locked(now_time);
         self.cooldown_until
             .fetch_max(now_time.saturating_add(duration), Ordering::Release);
         self.breaker_state.store(ST_OPEN, Ordering::Release);
@@ -461,6 +490,7 @@ impl BreakerCell {
 
         lock_recover(&self.outcome_window).clear();
         self.cooldown_until.store(0, Ordering::Release);
+        self.suppressed_since.store(0, Ordering::Release);
         self.breaker_state.store(ST_CLOSED, Ordering::Release);
         self.probe_in_flight.store(false, Ordering::Release);
     }
@@ -549,6 +579,7 @@ impl BreakerCell {
                 } else if !cfg.bench_below_trip_threshold {
                     if cfg.honor_retry_after {
                         if let Some(asked) = retry_after {
+                            self.suppress_locked(now_time);
                             self.cooldown_until.fetch_max(
                                 now_time.saturating_add(asked.min(max_honored_retry_after_secs)),
                                 Ordering::Release,
@@ -563,6 +594,7 @@ impl BreakerCell {
                         retry_after,
                         max_honored_retry_after_secs,
                     );
+                    self.suppress_locked(now_time);
                     self.cooldown_until
                         .fetch_max(now_time.saturating_add(duration), Ordering::Release);
                     FailureEffect::Benched
@@ -610,6 +642,7 @@ impl BreakerCell {
     pub fn hard_down(&self, now_time: u64, hard_down_cooldown_secs: u64) -> bool {
         let _tx = lock_recover(&self.transition_lock);
         let was_closed = self.breaker_state.load(Ordering::Acquire) == ST_CLOSED;
+        self.suppress_locked(now_time);
         self.cooldown_until.store(
             now_time.saturating_add(hard_down_cooldown_secs),
             Ordering::Release,

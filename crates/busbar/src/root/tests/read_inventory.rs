@@ -127,6 +127,7 @@ async fn check_retained(process: &ProcessResources, files: &FileImages) {
             limits: Default::default(),
             public_url: None,
             caller_upstreams: &[],
+            route_auth: None,
         })
         .await
         .unwrap();
