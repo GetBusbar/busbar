@@ -7,8 +7,7 @@ use crate::off_path::router::base_data_router_scoped;
 pub(crate) use crate::off_path::router::project_auth_scope_caps;
 use crate::{auth, limits, state};
 
-/// The response header [`ServerTiming`] writes (lower-case, as a static header name).
-pub const HEADER_SERVER_TIMING: &str = "server-timing";
+pub(crate) const HEADER_SERVER_TIMING: &str = "server-timing";
 
 /// The [`UPSTREAM_RTT_US`] value of a request that dispatched no upstream call: its
 /// `Server-Timing` reports the full processing time.
@@ -40,20 +39,33 @@ pub(crate) fn record_upstream_rtt(slot: &std::sync::atomic::AtomicU64, rtt: std:
     slot.store(us, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// Run one upstream exchange (its dial through its answer's head) and record its round trip when
+/// `Server-Timing` is measuring this request. Off, or outside a measured request, it reads no
+/// clock and adds nothing around `exchange`.
+pub(crate) async fn timed_upstream<F: std::future::Future>(exchange: F) -> F::Output {
+    let Some(slot) = upstream_rtt_slot() else {
+        return exchange.await;
+    };
+    let started = crate::store::monotonic_ns();
+    let out = exchange.await;
+    let rtt_ns = crate::store::monotonic_ns().saturating_sub(started);
+    record_upstream_rtt(&slot, std::time::Duration::from_nanos(rtt_ns));
+    out
+}
+
 static SERVER_TIMING_ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 
 /// Set once at boot from `advanced.response_headers.server_timing` (restart-to-apply), for the
-/// request paths that do not run through a router this module composes: the native data listener
-/// serves a plane's arrival straight to the plane, and asks [`ServerTiming::start`] per request.
+/// request paths that do not run through a router this module composes: the framed listener serves
+/// a plane's arrival straight to the plane, and asks [`ServerTiming::start`] per request.
 pub fn configure_server_timing(enabled: bool) {
     let _ = SERVER_TIMING_ENABLED.set(enabled);
 }
 
 /// One request's `Server-Timing: busbar;dur=<ms>` measurement: Busbar's OWN added latency, the
 /// request's wall-clock MINUS the upstream round trip the forward path recorded while it ran
-/// [`ServerTiming::measure`] (each egress attempt's `plane_driver::timing::AttemptTiming`). A
-/// request that dispatched no upstream call reports its full processing time. W3C `dur` is
-/// milliseconds, written at µs precision.
+/// [`ServerTiming::measure`] (`PlaneUnits::attempts`). A request that dispatched no upstream call
+/// reports its full processing time. W3C `dur` is milliseconds, written at µs precision.
 #[derive(Debug, Clone)]
 pub struct ServerTiming {
     /// The request's one start reading of the node's monotonic clock, in nanoseconds.
@@ -62,27 +74,34 @@ pub struct ServerTiming {
 }
 
 impl ServerTiming {
-    /// The measurement of a request that arrived at `arrival_ns` (its one reading of the node's
-    /// monotonic clock, `store::monotonic_ns`), or `None` when the header is off
-    /// ([`configure_server_timing`]): nothing allocated, no clock read.
-    #[must_use]
-    pub fn start(arrival_ns: u64) -> Option<Self> {
-        SERVER_TIMING_ENABLED
-            .get()
-            .copied()
-            .unwrap_or(false)
-            .then(|| Self::at(arrival_ns))
+    fn now() -> Self {
+        Self::arrived_at(crate::store::monotonic_ns())
     }
 
-    fn at(start_ns: u64) -> Self {
+    fn arrived_at(start_ns: u64) -> Self {
         Self {
             start_ns,
             upstream_us: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(NO_UPSTREAM_RTT)),
         }
     }
 
-    fn now() -> Self {
-        Self::at(crate::store::monotonic_ns())
+    /// The measurement of a request a listener serves straight to its plane (no router of this
+    /// module in front of it), started from the arrival reading the request already carries.
+    /// `None` when `Server-Timing` is off: such a request records nothing and stamps nothing.
+    #[must_use]
+    pub fn for_arrival(arrived_ns: u64) -> Option<Self> {
+        SERVER_TIMING_ENABLED
+            .get()
+            .copied()
+            .unwrap_or(false)
+            .then(|| Self::arrived_at(arrived_ns))
+    }
+
+    /// Stamp `Server-Timing: busbar;dur=<ms>` as of now on a response head.
+    pub fn stamp(&self, headers: &mut axum::http::HeaderMap) {
+        if let Ok(v) = axum::http::HeaderValue::from_str(self.value().as_str()) {
+            headers.insert(axum::http::HeaderName::from_static(HEADER_SERVER_TIMING), v);
+        }
     }
 
     /// Serve the request under this measurement, so its forward path records its round trip here.
@@ -92,7 +111,7 @@ impl ServerTiming {
 
     /// The header's value as of now: `busbar;dur=<ms>`, written on the stack.
     #[must_use]
-    pub fn value(&self) -> ServerTimingValue {
+    pub(crate) fn value(&self) -> ServerTimingValue {
         let total_us = crate::store::monotonic_ns().saturating_sub(self.start_ns) / 1000;
         let upstream_us = self.upstream_us.load(std::sync::atomic::Ordering::Relaxed);
         let mut value = ServerTimingValue::default();
@@ -111,7 +130,7 @@ impl ServerTiming {
 /// A `Server-Timing` header value, written into a fixed stack buffer so a measured response
 /// allocates no string for it.
 #[derive(Clone, Copy)]
-pub struct ServerTimingValue {
+pub(crate) struct ServerTimingValue {
     bytes: [u8; 64],
     len: usize,
 }
@@ -128,7 +147,7 @@ impl Default for ServerTimingValue {
 impl ServerTimingValue {
     /// The value's text.
     #[must_use]
-    pub fn as_str(&self) -> &str {
+    pub(crate) fn as_str(&self) -> &str {
         std::str::from_utf8(&self.bytes[..self.len]).unwrap_or_default()
     }
 }
@@ -355,10 +374,7 @@ pub(crate) async fn server_timing(
 ) -> axum::response::Response {
     let timing = ServerTiming::now();
     let mut resp = timing.measure(next.run(req)).await;
-    if let Ok(v) = axum::http::HeaderValue::from_str(timing.value().as_str()) {
-        resp.headers_mut()
-            .insert(axum::http::HeaderName::from_static(HEADER_SERVER_TIMING), v);
-    }
+    timing.stamp(resp.headers_mut());
     resp
 }
 
