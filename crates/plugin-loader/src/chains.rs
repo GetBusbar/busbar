@@ -1148,7 +1148,7 @@ impl Registry {
         }
         if flags & busbar_plugin_abi::plugin::OPEN_DRY_RUN != 0
             || (K::CODE == KindCode::Store
-                && p.described.facts & busbar_plugin_abi::kinds::store::F_BLOCKING_FILE != 0)
+                && p.described.facts & busbar_plugin_abi::kinds::store::store::F_BLOCKING_FILE != 0)
         {
             drv = drv.with_row(NeedRow::EMPTY);
         }

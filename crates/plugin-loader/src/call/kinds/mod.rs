@@ -629,7 +629,7 @@ mod against_the_contract {
             busbar_plugin_abi::secret::pack::resolve(at, Bytes::new(bytes), |call| cross(call));
         });
         check(&Frame::new((), [], []), |at, cross| {
-            busbar_plugin_abi::kinds::store::pack::info(at, |call| cross(call));
+            busbar_plugin_abi::kinds::store::store::pack::info(at, |call| cross(call));
         });
     }
 }
