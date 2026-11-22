@@ -325,6 +325,14 @@ impl Riding<'_> {
         }
     }
 
+    /// `NativeConnection::multiplexes`.
+    pub(super) fn multiplexes(&self) -> bool {
+        match self {
+            Self::Alone(conn) => conn.multiplexes(),
+            Self::Shared(shared) => shared.with(|conn| conn.multiplexes()),
+        }
+    }
+
     /// The exchange's answer was read to its end: its stream is forgotten. Shared, the connection
     /// stays for the others and one waiting reader takes over the driving.
     pub(super) fn finish(&mut self, stream: u64) {
