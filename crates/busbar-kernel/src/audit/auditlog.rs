@@ -1131,6 +1131,8 @@ pub struct AuditRequest {
     confirmations: Mutex<Vec<Arc<AtomicBool>>>,
     context: Mutex<RequestAudit>,
     failed: AtomicBool,
+    /// The request has written an audit row (or tried to: an enqueue that failed fails the request).
+    recorded: AtomicBool,
 }
 
 tokio::task_local! {
@@ -1275,6 +1277,18 @@ pub fn emit_row_at(mut row: AuditRowInput, at_ms: u64) {
     drain_pending_audit();
     enqueue_pending_audit(ADMIN_LOG, suffix, EventOrigin::Mutation);
     drain_pending_audit();
+}
+
+fn note_request_row() {
+    if let Some(request) = current_request() {
+        request.recorded.store(true, Ordering::Release);
+    }
+}
+
+/// Whether the request in flight has written an admin audit row: a write that wrote none records
+/// its one row before it answers (one row per authorized write, docs/admin-api.md "Audit").
+pub fn request_recorded_row() -> bool {
+    current_request().is_some_and(|request| request.recorded.load(Ordering::Acquire))
 }
 
 fn request_failed() {
@@ -1587,6 +1601,7 @@ fn pending_audit(
     suffix: Vec<u8>,
     origin: EventOrigin,
 ) -> RecordStoreResult<PendingAudit> {
+    note_request_row();
     let mut operation = [0; 16];
     busbar_contract::crypto::fill(&mut operation).map_err(|error| {
         request_failed();
