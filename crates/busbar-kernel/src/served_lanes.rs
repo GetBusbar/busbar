@@ -13,19 +13,29 @@ use crate::plane_driver::port_egress::LaneBreaker;
 use crate::state::App;
 
 /// One breaker reading of a lane or of one pool's cell of it, folded over every member that
-/// serves it (best case across members).
+/// serves it (best case across members). A lane's member is usable while no cell of it is
+/// suppressed; a cell's while that cell admits a request now.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ServedBreaker {
-    /// Some member is one its breaker does not suppress.
+    /// Some member is usable.
     pub usable: bool,
     /// The longest cooldown any member has left, in whole seconds.
     pub cooldown_remaining_s: u64,
+    /// Some suppressed member's stated hard-down gave a reason.
+    pub hard_down: bool,
 }
 
 impl ServedBreaker {
-    fn fold(&mut self, lane: &LaneBreaker<'_>) {
-        self.usable |= lane.suppressed_since.is_none();
+    fn fold(&mut self, usable: bool, lane: &LaneBreaker<'_>) {
+        self.usable |= usable;
         self.cooldown_remaining_s = self.cooldown_remaining_s.max(lane.cooldown_remaining_s);
+        self.hard_down |= lane.reason.is_some();
+    }
+
+    /// Dead: no member is usable and a hard-down stated why.
+    #[must_use]
+    pub fn dead(self) -> bool {
+        !self.usable && self.hard_down
     }
 
     /// The breaker state the reading amounts to at `t`: closed while usable, open while a
@@ -102,10 +112,10 @@ impl<'s> ServedLanes<'s> {
                         .cells
                         .entry((lane.pool, lane.model, lane.provider))
                         .or_default()
-                        .fold(&lane);
+                        .fold(lane.ready, &lane);
                 }
                 let held = served.lanes.entry((lane.model, lane.provider)).or_default();
-                held.breaker.fold(&lane);
+                held.breaker.fold(lane.suppressed_since.is_none(), &lane);
                 if held.reason.is_none() {
                     held.reason = lane.reason;
                 }
