@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! THE PER-WORKER POOLS (`BUSBAR-1.6.0.md` THE DESIGN, connections: the connector owns "per-worker
+//! THE PER-WORKER REUSE SETS (`BUSBAR-1.6.0.md` THE DESIGN, connections: the connector owns "per-worker
 
 use std::hash::{BuildHasher, Hash, Hasher};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -12,9 +12,9 @@ use busbar_contract::conn::{InstanceId, NeedId};
 
 use crate::tls::client::Sealed;
 
-/// The deployment's pool posture.
+/// The deployment's reuse set posture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PoolPosture {
+pub struct ReusePosture {
     /// The per-host idle budget, across every shard (`limits.pool_max_idle_per_host`); `0` keeps
     /// nothing, so every open dials.
     pub max_idle_per_host: usize,
@@ -22,7 +22,7 @@ pub struct PoolPosture {
     pub idle_timeout: Duration,
 }
 
-impl PoolPosture {
+impl ReusePosture {
     /// No pooling: every open dials, every close closes.
     pub const NONE: Self = Self {
         max_idle_per_host: 0,
@@ -30,7 +30,7 @@ impl PoolPosture {
     };
 }
 
-impl Default for PoolPosture {
+impl Default for ReusePosture {
     fn default() -> Self {
         Self::NONE
     }
@@ -38,10 +38,10 @@ impl Default for PoolPosture {
 
 /// What a pooled connection was dialled for; an open reuses it only for the same.
 ///
-/// Built with `hash: 0` and sealed by [`Pools::keyed`], which hashes every field once; the map
+/// Built with `hash: 0` and sealed by [`ReuseSets::keyed`], which hashes every field once; the map
 /// then hashes only that `u64`. Two keys are the same only when every field is.
 #[derive(Debug, Clone)]
-pub(crate) struct PoolKey {
+pub(crate) struct ReuseKey {
     /// The instance whose open dialled it: a line is never lent to another instance.
     pub(crate) owner: InstanceId,
     /// The need it was dialled on, under that need's own trust: never lent to another need.
@@ -69,16 +69,16 @@ pub(crate) struct PoolKey {
     /// The seal of trust anchors the dial was held to (`None`: none): a line verified under one
     /// seal is never lent to an open held to another, even of the same destination sealed again.
     pub(crate) sealed: Option<Same<Sealed>>,
-    /// Every other field, hashed once by [`Pools::keyed`] with the pools' own `RandomState`.
+    /// Every other field, hashed once by [`ReuseSets::keyed`] with the reuse sets' own `RandomState`.
     pub(crate) hash: u64,
 }
 
-/// Every field of a key but its `hash`: what [`Pools::keyed`] hashes, once per key.
-struct Fields<'a>(&'a PoolKey);
+/// Every field of a key but its `hash`: what [`ReuseSets::keyed`] hashes, once per key.
+struct Fields<'a>(&'a ReuseKey);
 
 impl Hash for Fields<'_> {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        let PoolKey {
+        let ReuseKey {
             owner,
             need,
             door,
@@ -106,9 +106,9 @@ impl Hash for Fields<'_> {
     }
 }
 
-/// A lookup hashes only the key's `hash` (its fields were hashed once, by [`Pools::keyed`]); the
+/// A lookup hashes only the key's `hash` (its fields were hashed once, by [`ReuseSets::keyed`]); the
 /// map's own SipHash runs over that one `u64`.
-impl Hash for PoolKey {
+impl Hash for ReuseKey {
     fn hash<H: Hasher>(&self, state: &mut H) {
         state.write_u64(self.hash);
     }
@@ -116,9 +116,9 @@ impl Hash for PoolKey {
 
 /// Every field, not the hash alone: two keys whose hashes collide are still two keys, and a line
 /// is never lent across them.
-impl PartialEq for PoolKey {
+impl PartialEq for ReuseKey {
     fn eq(&self, other: &Self) -> bool {
-        let PoolKey {
+        let ReuseKey {
             owner,
             need,
             door,
@@ -147,7 +147,7 @@ impl PartialEq for PoolKey {
     }
 }
 
-impl Eq for PoolKey {}
+impl Eq for ReuseKey {}
 
 /// One trust a dial was held to (a client config, a seal of anchors), by identity: two are the
 /// same only when they are one. The key holds it, so its address is never reused while a line
@@ -201,18 +201,18 @@ impl<T> std::hash::Hash for Same<T> {
     }
 }
 
-/// The pools, one per shard.
-pub(crate) struct Pools {
-    pub(crate) posture: RwLock<PoolPosture>,
-    /// How many shards ([`shard_count`], read once as the pools are made).
+/// The reuse sets, one per shard.
+pub(crate) struct ReuseSets {
+    pub(crate) posture: RwLock<ReusePosture>,
+    /// How many shards ([`shard_count`], read once as the reuse sets are made).
     pub(crate) shards: usize,
     /// The process's key hasher: [`Self::keyed`] hashes each key's fields with it once.
     pub(crate) keys: foldhash::fast::RandomState,
 }
 
-impl std::fmt::Debug for Pools {
+impl std::fmt::Debug for ReuseSets {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Pools")
+        f.debug_struct("ReuseSets")
             .field("posture", &self.posture())
             .field("shards", &self.shards)
             .finish_non_exhaustive()
@@ -227,16 +227,16 @@ pub(crate) fn shard_count() -> usize {
         .min(16)
 }
 
-impl Pools {
-    /// `key` sealed for the pools: its fields hashed once, here, into its `hash`.
-    pub(crate) fn keyed(&self, mut key: PoolKey) -> PoolKey {
+impl ReuseSets {
+    /// `key` sealed for the reuse sets: its fields hashed once, here, into its `hash`.
+    pub(crate) fn keyed(&self, mut key: ReuseKey) -> ReuseKey {
         key.hash = self.keys.hash_one(Fields(&key));
         key
     }
 
     /// The applied posture, copied before any connection or plugin is driven.
-    pub(crate) fn posture(&self) -> PoolPosture {
-        *self.posture.read().expect("pool posture")
+    pub(crate) fn posture(&self) -> ReusePosture {
+        *self.posture.read().expect("reuse posture")
     }
     /// The calling thread's shard: assigned on its first use and kept (1.5.5's `get`).
     pub(crate) fn shard(&self) -> usize {
