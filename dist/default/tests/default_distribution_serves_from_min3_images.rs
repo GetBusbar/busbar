@@ -155,7 +155,9 @@ impl Node {
     }
 
     /// Mint a data-plane key through the admin API (the `keys` verifier's credential). `audience`: a plane that binds
-    /// one (MCP, its `canonical_uri`) admits only a key minted for exactly that audience.
+    /// one (MCP, its `canonical_uri`) admits only a key minted for exactly that audience. Grants are deny by default
+    /// (docs/configuration.md, the grant rule): the key is granted every kind of every linked plane, so a request
+    /// proves the plane's answer and, at MCP, the audience, never a missing grant.
     fn mint(&self, name: &str, audience: Option<&str>) -> String {
         let audience = audience
             .map(|uri| format!(r#","audience":"{uri}""#))
@@ -165,7 +167,10 @@ impl Node {
             "POST",
             "/api/v1/admin/keys",
             &format!("Authorization: Bearer {ADMIN_TOKEN}\r\n"),
-            format!(r#"{{"name":"{name}"{audience}}}"#).as_bytes(),
+            format!(
+                r#"{{"name":"{name}","allowed_pools":["*"],"allowed_tools":["*"],"allowed_agents":["*"],"allowed_decisions":["*"],"allowed_streams":["*"]{audience}}}"#
+            )
+            .as_bytes(),
         );
         assert!(
             (200..300).contains(&status),
@@ -709,7 +714,13 @@ fn each_linked_plane_answers_one_keyed_request_or_states_its_refusal() {
     let chat = format!(r#"{{"model":"{MODEL}","messages":[{{"role":"user","content":"ping"}}]}}"#);
     let decide = format!(r#"{{"model":"{MODEL}","state":{{"amount":7}}}}"#);
     let mint_session = format!(r#"{{"session":{{"type":"realtime","model":"{MODEL}"}}}}"#);
-    let (key, mcp_key) = (key.as_str(), mcp_key.as_str());
+    // A2A states its mount, so it is one protected resource too: its audience is `<public_url>/a2a` (RFC 8707),
+    // and a key bound to none is refused there as at MCP.
+    let a2a_key = node.mint(
+        "min3-planes-a2a",
+        Some(&format!("http://127.0.0.1:{}/a2a", node.data)),
+    );
+    let (key, mcp_key, a2a_key) = (key.as_str(), mcp_key.as_str(), a2a_key.as_str());
     let planes: [(&str, &str, &str, &str, String); 5] = [
         ("llm", "/v1/chat/completions", key, "", chat),
         (
@@ -722,7 +733,7 @@ fn each_linked_plane_answers_one_keyed_request_or_states_its_refusal() {
         (
             "a2a",
             "/a2a",
-            key,
+            a2a_key,
             "",
             r#"{"jsonrpc":"2.0","id":1,"method":"message/send","params":{"message":{"role":"user","parts":[{"kind":"text","text":"hi"}],"messageId":"m1"}}}"#.to_owned(),
         ),
