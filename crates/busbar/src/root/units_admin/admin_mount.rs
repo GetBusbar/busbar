@@ -286,21 +286,10 @@ impl AdminNode {
                 decide(&self.units, &mut walk).await
             };
         let facts = audit(&walk, &ended);
-        let mut answer = walk
+        let answer = walk
             .answer
             .take()
             .unwrap_or_else(|| refused_answer(ended, &walk.request));
-        // The answer names the request its rows carry, whoever answered it (section 7).
-        if let Some(request_id) = busbar_kernel::admin::gate::request_id_in_scope() {
-            let header = busbar_kernel::admin::gate::HEADER_REQUEST_ID;
-            if !answer
-                .headers
-                .iter()
-                .any(|(name, _)| name.eq_ignore_ascii_case(header))
-            {
-                answer.headers.push((header.to_string(), request_id));
-            }
-        }
 
         let record = self
             .seal(key, arrived_at, mono, walk.principal.as_ref(), facts, ended)
@@ -1343,7 +1332,17 @@ pub(crate) fn mount(
                     RetainedAnswer::NativeFailed(unavailable_answer())
                 });
 
-                let response = answer.into_response();
+                let mut response = answer.into_response();
+                // The wire answer names the request its rows carry, whoever answered it
+                // (section 7): the unit's id, which the admin router it dispatched to kept.
+                if let Ok(request_id) = axum::http::HeaderValue::from_str(
+                    &busbar_kernel::admin::gate::request_id_of(unit),
+                ) {
+                    response
+                        .headers_mut()
+                        .entry(busbar_kernel::admin::gate::HEADER_REQUEST_ID)
+                        .or_insert(request_id);
+                }
 
                 drop(exit);
                 response
