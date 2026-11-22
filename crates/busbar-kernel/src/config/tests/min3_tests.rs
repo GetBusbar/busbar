@@ -651,7 +651,11 @@ fn parsed_registrations(yaml: &str) -> Result<BTreeMap<Box<str>, UpstreamCfg>, V
     let mut out = BTreeMap::new();
     let mut refused = Vec::new();
     for (name, entry) in section.as_object().unwrap() {
-        match parse_upstream_entry(&format!("upstreams.{name}"), entry) {
+        match parse_upstream_entry(
+            &format!("upstreams.{name}"),
+            entry,
+            &busbar_contract::secret_ref::Sugars::default(),
+        ) {
             Ok(cfg) => {
                 out.insert(Box::<str>::from(name), cfg);
             }
