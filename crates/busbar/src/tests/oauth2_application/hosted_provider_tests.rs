@@ -182,9 +182,18 @@ async fn api_json_path_stays_json_not_html() {
         "the API path must NOT return the styled HTML error card: {body}"
     );
     let json: json::Value = json::parse_value(body.as_bytes()).expect("API error is JSON");
-    assert!(
-        json.get("error").and_then(|e| e.as_str()).is_some(),
-        "the API keeps the {{\"error\":…}} shape: {body}"
+    let error = json.get("error");
+    assert_eq!(
+        error.and_then(|e| e.get("code")).and_then(|c| c.as_str()),
+        Some("authentication_required"),
+        "the API keeps the {{\"error\":{{\"code\",\"message\"}}}} envelope: {body}"
+    );
+    assert_eq!(
+        error
+            .and_then(|e| e.get("message"))
+            .and_then(|m| m.as_str()),
+        Some("authentication required"),
+        "the API keeps the {{\"error\":{{\"code\",\"message\"}}}} envelope: {body}"
     );
     handle.abort();
 }
