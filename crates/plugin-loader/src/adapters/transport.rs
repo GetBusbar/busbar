@@ -177,7 +177,7 @@ impl TransportAdapter {
                 instance = %inst.name,
                 rule = ?breach.rule,
                 stream = breach.stream,
-                "transport_fault: the session broke a rule of the output model; nothing of that answer is written"
+                "transport_fault: the session broke a rule of the output rules; nothing of that answer is written"
             );
         }
         self.proxy.instance().quarantine();
@@ -584,7 +584,7 @@ pub enum Bad {
     Rec(RecErr),
     Tag(u16),
     Token,
-    /// A breach of the output model, with the rule and the stream the record named.
+    /// A breach of the output rules, with the rule and the stream the record named.
     Wire(Breach),
 }
 
@@ -600,7 +600,7 @@ impl Bad {
             Bad::Rec(e) => FaultReason::BadRecords(e),
             Bad::Tag(t) => FaultReason::UnknownTag(t),
             Bad::Token => FaultReason::MissingToken,
-            // Every breach of the output model is FAULT BadRecords for the whole answer; the rule and
+            // Every breach of the output rules is FAULT BadRecords for the whole answer; the rule and
             // the stream go to the audit line (`TransportAdapter::fault`).
             Bad::Wire(_) => FaultReason::BadRecords(RecErr::Size),
         }
@@ -611,7 +611,7 @@ impl Bad {
 const GRAMMAR: Bad = Bad::Rec(RecErr::Size);
 
 /// The whole answer is checked first, then handed to `sink`; a bad answer gives the sink nothing.
-/// `wire` is the session's one validator of the output model (rules L1 to L7 and L9): every record of
+/// `wire` is the session's one validator of the output rules (rules L1 to L7 and L9): every record of
 /// the answer passes through it, in order, in the checking pass. A breach leaves `wire` mid-answer,
 /// which is right: a breach ends the session.
 pub fn decode(
@@ -660,7 +660,7 @@ fn walk(
             return Err(GRAMMAR);
         }
         let out = match rec.tag {
-            // The one output model. The record was judged by the session's validator in the checking
+            // The one set of output rules. The record was judged by the session's validator in the checking
             // pass (rules L1 to L7 and L9); here it is only read for the engine's writer.
             tag::WIRE_PART => {
                 let (part, bytes) = rec.pod_tail::<t::WirePart>()?;
@@ -696,7 +696,7 @@ fn walk(
                 reserved(s._r)?;
                 bits(s.flags, t::S_MULTIPLEX)?;
                 let multiplex = s.flags & t::S_MULTIPLEX != 0;
-                // The two windows are stated exactly when the session carries several streams.
+                // The two windows are stated exactly when the session carries several lanes.
                 let windows = (s.stream_window != 0, s.conn_window != 0);
                 if windows != (multiplex, multiplex) {
                     return Err(GRAMMAR);
@@ -709,7 +709,7 @@ fn walk(
                 }
             }
             // The answer of an `emit` whose pieces include E_HEAD on stream 0 when the session can
-            // carry no more streams now: alone in its answer, nothing was taken.
+            // carry no more lanes now: alone in its answer, nothing was taken.
             tag::STREAM_BUSY => {
                 empty(&rec)?;
                 if seen || !call.opens_a_stream() {
@@ -722,7 +722,7 @@ fn walk(
                 }
                 TransportOut::StreamBusy
             }
-            // The session will open no further stream; the streams it carries go on.
+            // The session will open no further stream; the lanes it carries go on.
             tag::NO_NEW_STREAMS => {
                 empty(&rec)?;
                 TransportOut::NoNewStreams
@@ -1166,7 +1166,7 @@ mod tests {
         );
     }
 
-    /// Each rule of the output model the engine checks: the whole answer is refused, a valid prefix
+    /// Each rule of the output rules the engine checks: the whole answer is refused, a valid prefix
     /// never reaches the sink, and the breach names its rule.
     #[test]
     fn a_breach_of_the_output_model_gives_the_sink_nothing_and_names_its_rule() {
@@ -1250,7 +1250,7 @@ mod tests {
     }
 
     /// `begin` states what the session is, exactly once and first; the windows are stated exactly when
-    /// the session carries several streams.
+    /// the session carries several lanes.
     #[test]
     fn begin_states_the_session_once_and_first() {
         let session = |flags: u32, stream_window: u32, conn_window: u32| {

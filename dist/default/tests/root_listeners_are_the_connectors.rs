@@ -86,7 +86,7 @@ fn boot(dir: &Path) -> Reap {
             .env_remove("BUSBAR_PROVIDERS")
             .env("MOCK_KEY", "x")
             .env("BUSBAR_ADMIN_TOKEN", ADMIN_TOKEN)
-            .env("RUST_LOG", "debug")
+            .args(["--log", "debug"])
             .stdout(log.try_clone().unwrap())
             .stderr(log)
             .spawn()

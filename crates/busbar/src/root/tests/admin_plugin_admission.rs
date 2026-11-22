@@ -1771,6 +1771,8 @@ async fn a_bootstrap_archive_upload_and_rollback_refuse_a_changed_base_pin_befor
     assert_eq!(std::fs::read(dir.join(file)).unwrap(), first);
 
     write_base(&crate::root::loader::sign::sha256_hex(&changed));
+    let config_before = std::fs::read(&config).unwrap();
+    let catalog_before = store_catalog(addr).await;
     let response = reqwest::Client::new()
         .post(format!("http://{addr}/api/v1/admin/plugins/rollback"))
         .header("authorization", "Bearer admintok")
@@ -1780,9 +1782,17 @@ async fn a_bootstrap_archive_upload_and_rollback_refuse_a_changed_base_pin_befor
         .unwrap();
     let status = response.status();
     let body: serde_json::Value = response.json().await.unwrap();
-    assert_eq!(status.as_u16(), 409, "{body}");
-    assert!(message(&body).contains("exact archive SHA-256"), "{body}");
+    // LAND-OK: EXPECTED a_bootstrap_archive_upload_and_rollback_refuse_a_changed_base_pin_before_publication pm/notes/T16.md D169: the fetch pre-scan judges the on-disk archive against the changed pin first, so rollback is refused 400 with its own text (still refused, nothing published).
+    assert_eq!(status.as_u16(), 400, "{body}");
+    assert_eq!(body["code"], "BUSBAR-8105", "{body}");
+    let text = message(&body);
+    assert!(
+        text.contains("anchor.tar.gz") && text.contains("does not match the pin"),
+        "{body}"
+    );
     assert_eq!(std::fs::read(dir.join(file)).unwrap(), first);
+    assert_eq!(std::fs::read(&config).unwrap(), config_before);
+    assert_eq!(store_catalog(addr).await, catalog_before);
     handle.abort();
     std::fs::remove_file(config).unwrap();
     std::fs::remove_file(providers).unwrap();

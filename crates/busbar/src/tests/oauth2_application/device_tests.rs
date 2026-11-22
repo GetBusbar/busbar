@@ -381,7 +381,7 @@ async fn device_forms_refuse_missing_forged_replayed_and_cross_origin_csrf_and_a
 
 #[tokio::test]
 async fn the_browser_device_routes_require_admin_and_public_registration_keeps_its_grant_policy() {
-    let (origin, admin, _app) = super::consent_tests::serve_at(&["read"], true).await;
+    let (origin, admin, _app) = super::consent_tests::serve_at(&["read"]).await;
     let client = super::client();
     for method in [reqwest::Method::GET, reqwest::Method::POST] {
         let response = client
