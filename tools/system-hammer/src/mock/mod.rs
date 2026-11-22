@@ -524,18 +524,19 @@ mod tests {
     #[test]
     fn a2a_body_echoes_the_id() {
         let fe = far_ends();
-        for path in ["/", "/a2a"] {
-            let v = parse(&rpc(&fe, path, "message/send", &sonic_rs::json!("a-1")).unwrap());
-            assert_eq!(v["id"], "a-1");
-            assert_eq!(
-                v["result"]["task"]["status"]["state"],
-                "TASK_STATE_COMPLETED"
-            );
-            assert_eq!(
-                v["result"]["task"]["artifacts"][0]["parts"][0]["text"],
-                "ping"
-            );
-        }
+        let v = parse(&rpc(&fe, "/", "message/send", &sonic_rs::json!("a-1")).unwrap());
+        assert_eq!(v["id"], "a-1");
+        assert_eq!(
+            v["result"]["task"]["status"]["state"],
+            "TASK_STATE_COMPLETED"
+        );
+        assert_eq!(
+            v["result"]["task"]["artifacts"][0]["parts"][0]["text"],
+            "ping"
+        );
+        // The A2A far end answers the same body on its /a2a path.
+        let a2a = parse(&rpc(&fe, "/a2a", "message/send", &sonic_rs::json!("a-1")).unwrap());
+        assert_eq!(a2a, v);
     }
 
     #[test]
