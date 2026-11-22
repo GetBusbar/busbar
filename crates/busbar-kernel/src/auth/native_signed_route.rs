@@ -221,7 +221,7 @@ impl NativeSignedRoute {
             mounted,
             SignedOffer {
                 hooked: seat.driver.has_hooks(mounted.route),
-                public_url: seat.public_url(),
+                public_url: seat.challenge_base(),
                 members,
                 cap,
             },
@@ -259,7 +259,7 @@ impl NativeSignedRoute {
             return Err(SignedUnmounted::Binding);
         }
         // `offered` refused a challenge that cannot be resolved.
-        let Ok(challenge) = mounted.record.mounted_challenge(seat.public_url()) else {
+        let Ok(challenge) = mounted.record.mounted_challenge(seat.challenge_base()) else {
             return Err(SignedUnmounted::Table(
                 NotMounted::NoPublicUrlForItsChallenge,
             ));
