@@ -475,28 +475,20 @@ pub struct Redeemed {
     pub key: Arc<VirtualKey>,
 }
 
-/// The door of bound tickets: what [`NativeTicketVerifier`] redeems through.
-pub trait Redeem: Send + Sync {
-    /// Pure: the credential holds core's ticket marker.
-    fn is_ticket(&self, credential: &str) -> bool;
-    fn redeem<'a>(
-        &'a self,
-        plane: &'a Caller<'_>,
-        door: &'a str,
-        credential: &'a str,
-        now_s: u64,
-    ) -> BoxFut<'a, Result<Redeemed, TicketDenied>>;
-}
-
 /// Core's ticket store with the issuer bound into every ticket it mints. It is a [`Tickets`], so
 /// it stands wherever the plain store stood: a plane's MINT goes through [`IssuerBound::mint`]
 /// and no door can redeem a ticket around the issuer check.
-pub struct IssuerBound<T> {
-    inner: T,
+pub struct IssuerBound<T: ?Sized> {
     issuers: Arc<Issuers>,
     standing: Standing,
     clock: fn() -> u64,
+    /// Last, so a bound store of any kind is one [`TicketDoor`].
+    inner: T,
 }
+
+/// The door of bound tickets: what [`NativeTicketVerifier`] redeems through. One type, whatever
+/// store is bound inside: a bound store of any kind coerces to it.
+pub type TicketDoor = IssuerBound<dyn Tickets>;
 
 impl<T: Tickets> IssuerBound<T> {
     /// `inner`: the sealed store. `issuers`: the principals being served. `standing`: a key as
@@ -509,8 +501,12 @@ impl<T: Tickets> IssuerBound<T> {
             clock,
         }
     }
+}
 
-    async fn redeem_bound(
+impl<T: Tickets + ?Sized> IssuerBound<T> {
+    /// Redeem `credential` at `door`: the seal, the row, the door and expiry, then the issuer as
+    /// it stands now.
+    pub async fn redeem(
         &self,
         plane: &Caller<'_>,
         door: &str,
@@ -576,7 +572,7 @@ impl<T: Tickets> IssuerBound<T> {
     }
 }
 
-impl<T: Tickets> Tickets for IssuerBound<T> {
+impl<T: Tickets + ?Sized> Tickets for IssuerBound<T> {
     fn mint<'a>(
         &'a self,
         who: &'a Caller<'_>,
@@ -672,30 +668,12 @@ impl<T: Tickets> Tickets for IssuerBound<T> {
         now_s: u64,
     ) -> BoxFut<'a, Result<TicketAdmitted, TicketDenied>> {
         Box::pin(async move {
-            let redeemed = self
-                .redeem_bound(plane, audience, credential, now_s)
-                .await?;
+            let redeemed = self.redeem(plane, audience, credential, now_s).await?;
             Ok(TicketAdmitted {
                 identity: redeemed.identity,
                 record: redeemed.record,
             })
         })
-    }
-}
-
-impl<T: Tickets> Redeem for IssuerBound<T> {
-    fn is_ticket(&self, credential: &str) -> bool {
-        self.inner.is_ticket(credential)
-    }
-
-    fn redeem<'a>(
-        &'a self,
-        plane: &'a Caller<'_>,
-        door: &'a str,
-        credential: &'a str,
-        now_s: u64,
-    ) -> BoxFut<'a, Result<Redeemed, TicketDenied>> {
-        Box::pin(async move { self.redeem_bound(plane, door, credential, now_s).await })
     }
 }
 
@@ -726,7 +704,7 @@ impl std::fmt::Debug for Presented<'_> {
 /// What `headers` present to `door`. Every `authorization` line is read, not the first.
 pub fn presented<'a>(
     headers: impl Iterator<Item = (&'a str, &'a [u8])>,
-    door: &dyn Redeem,
+    door: &TicketDoor,
 ) -> Presented<'a> {
     let mut lines = 0usize;
     let mut ticket = None;
@@ -883,7 +861,7 @@ impl TicketJudged {
 
 /// The ticket verifier of one plane instance's ticket routes.
 pub struct NativeTicketVerifier {
-    door: Arc<dyn Redeem>,
+    door: Arc<TicketDoor>,
     who: Namespace,
     /// The audience this instance's ticket routes redeem under.
     audience: Box<str>,
@@ -892,7 +870,7 @@ pub struct NativeTicketVerifier {
 impl NativeTicketVerifier {
     /// `door`: the bound store. `who`: the plane instance (a ticket another instance minted does
     /// not open). `audience`: what a ticket must have been minted for to open these routes.
-    pub fn new(door: Arc<dyn Redeem>, who: Namespace, audience: &str) -> Self {
+    pub fn new(door: Arc<TicketDoor>, who: Namespace, audience: &str) -> Self {
         Self {
             door,
             who,
@@ -973,7 +951,7 @@ pub struct TicketDesk {
 impl TicketDesk {
     /// `door`: the bound store. `who`: the plane instance. `issuers`: the book the same store
     /// mints from. The audience is [`TICKET_DOOR`], and no other.
-    pub fn new(door: Arc<dyn Redeem>, who: Namespace, issuers: Arc<Issuers>) -> Arc<Self> {
+    pub fn new(door: Arc<TicketDoor>, who: Namespace, issuers: Arc<Issuers>) -> Arc<Self> {
         Arc::new(Self {
             verifier: NativeTicketVerifier::new(door, who, TICKET_DOOR),
             issuers,
