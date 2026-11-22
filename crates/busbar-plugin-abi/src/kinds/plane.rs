@@ -872,6 +872,12 @@ crate::kind! {
             PROJECT_FIELD = 0x015B;
             /// 1.6 growth, `request` answer under RQ_PROJECT: the content document (≤ 4 MiB) of D_CONTENT_TYPE.
             CONTENT = 0x015C;
+            /// OUTPUT-GATE, `piece` answer of a unit whose request carried RQ_OUTPUT: the output document
+            /// (≤ 4 MiB) of D_OUTPUT_CONTENT_TYPE, stated once, in the answer that carries the to-client END
+            /// of the answered attempt. Core holds that attempt's to-client records until END, gates this
+            /// document, then releases them or renders the refusal. A plane that declared no output type
+            /// states none.
+            OUTPUT = 0x0176;
             /// 1.6 growth, describe: a legacy name of one of this plane's classes, for migrate. Nested, in order:
             /// LG_FROM (TEXT ≤ 64: a 1.5.5 column, rate-card field or API member name) and LG_CLASS (TEXT: one of
             /// this plane's D_USAGE_CLASS names). At most 64. An unqualified 1.5.5 lane belongs to the one plane
@@ -932,6 +938,12 @@ crate::kind! {
             /// reads a caller's credential is not mounted: it is never served unbound. Absent: the plane
             /// states no resource. A describe written without it still loads.
             D_MOUNT = 0x01B4;
+            /// OUTPUT-GATE, describe: the name of the output document this plane states as OUTPUT (TEXT,
+            /// `[a-z0-9][a-z0-9.+-]{0,63}`; at most one): what its unit answered (assistant text, refusal
+            /// text, tool calls; a tool result; task messages and artifacts), built from its IR, never from
+            /// dialect bytes. Absent: the plane cannot state its output, and an output gate attached to a
+            /// scope it serves is refused at load. A describe written without it still loads.
+            D_OUTPUT_CONTENT_TYPE = 0x01B5;
             /// 1.6 growth, describe: RFC 6901 pointer (same grammar and rules as D_UPSTREAM_PATH) to this plane's
             /// member groups. Core applies its group settings (breaker, on_exhausted, affinity, gates, tier) there
             /// and names no group key of its own. At most four.
@@ -1010,6 +1022,10 @@ crate::kind! {
             RQ_PROJECT: u32 = 1;
             RQ_RECOVERY: u32 = 2;
             RQ_AFFINITY: u32 = 4;
+        /// OUTPUT-GATE: RQ_OUTPUT = the unit's frozen hook selection holds an output gate: keep the IR facts
+        /// of what the upstream answers and state OUTPUT with the to-client END. Never set when no output
+        /// gate is selected (that unit is today's path, byte for byte).
+            RQ_OUTPUT: u32 = 8;
         /// RouteRec.flags: ROUTE_CATALOG = a model listing; core answers it with render(RENDER_CATALOG).
         /// Round 8: ROUTE_ADMIN = an admin verb. Core mounts it on the **admin router** (`admin_listen`) at
         /// `<this instance's admin mount>` + the path pattern, never on the data listener, behind the existing

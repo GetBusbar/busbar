@@ -494,6 +494,12 @@ pub trait PlanePort: Send + Sync + 'static {
     fn refusal_envelope(&self, _route: u32) -> bool {
         false
     }
+    /// D_OUTPUT_CONTENT_TYPE (OUTPUT-GATE): the name of the output document the plane states as OUTPUT
+    /// under RQ_OUTPUT. `None`: it cannot state its output, and core refuses at load an output gate
+    /// attached where it serves. Additive: a port that predates the item states none.
+    fn output_content_type(&self) -> Option<&str> {
+        None
+    }
     /// D_ADMIN_OPENAPI: the OpenAPI fragment of the plane's ROUTE_ADMIN routes (round 8), for the admin document.
     fn admin_openapi(&self) -> Option<&str>;
     /// Charges this plane's image for a once rule core found one of its answers to break (IF §8.6: handled
