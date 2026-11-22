@@ -142,6 +142,13 @@ async fn test_admin_v1_config_versions_rollback_and_diff() {
         "advanced": {  },
         "identity-providers": {},
     });
+    // The admin hook wire takes no `insecure_transport` (a plaintext acceptance is the base file's
+    // alone), so the hook is served over TLS and the base file trusts that far end's private CA.
+    let hook_far_end = crate::test_common::upstream::Responder::start_tls(Default::default());
+    document["outbound"] = json::json!({"tls": {"destinations": [{
+        "match": "127.0.0.1",
+        "trust_anchors": [hook_far_end.ca_pem.clone().expect("the far end serves TLS")],
+    }]}});
     document["plugins"] = crate::root::test_plugins::config_document(
         &crate::root::test_plugins::trusted_config(&directory),
     );
@@ -172,7 +179,7 @@ async fn test_admin_v1_config_versions_rollback_and_diff() {
 
     let body = json::json!({
         "name": "rbk",
-        "config": {"kind": "tap", "module": "webrequest", "settings": {"url":"https://127.0.0.1:1/"}}
+        "config": {"kind": "tap", "module": "webrequest", "settings": {"url": hook_far_end.url()}}
     });
     let created = admin(client.post(format!("http://{addr}/api/v1/admin/hooks")))
         .header("content-type", "application/json")
@@ -367,6 +374,13 @@ async fn test_admin_v1_config_plane_golden_path() {
         "advanced": {  },
         "identity-providers": {},
     });
+    // The admin hook wire takes no `insecure_transport` (a plaintext acceptance is the base file's
+    // alone), so the hook is served over TLS and the base file trusts that far end's private CA.
+    let hook_far_end = crate::test_common::upstream::Responder::start_tls(Default::default());
+    document["outbound"] = json::json!({"tls": {"destinations": [{
+        "match": "127.0.0.1",
+        "trust_anchors": [hook_far_end.ca_pem.clone().expect("the far end serves TLS")],
+    }]}});
     document["plugins"] = crate::root::test_plugins::config_document(
         &crate::root::test_plugins::trusted_config(&directory),
     );
@@ -434,7 +448,7 @@ async fn test_admin_v1_config_plane_golden_path() {
         .header("content-type", "application/json")
         .body(
             json::json!({"name": name, "config":
-                    {"kind": "gate", "module": "webrequest", "settings": {"url":"https://127.0.0.1:1/"}, "global": true}})
+                    {"kind": "gate", "module": "webrequest", "settings": {"url": hook_far_end.url()}, "global": true}})
             .to_string(),
         )
         .send()
