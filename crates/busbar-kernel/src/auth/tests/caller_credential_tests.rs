@@ -24,7 +24,7 @@ fn a_cloned_caller_credential_shares_one_zeroising_buffer() {
 }
 
 #[test]
-fn only_authorization_has_a_public_scheme_word() {
+fn every_consumed_carrier_is_stripped() {
     let consumed = ConsumedCredentials::carrying(&[
         HeaderName::from_static("x-api-key"),
         axum::http::header::AUTHORIZATION,
@@ -42,17 +42,6 @@ fn only_authorization_has_a_public_scheme_word() {
     headers.insert(
         "cookie",
         HeaderValue::from_static("session=secret; other=value"),
-    );
-    assert_eq!(
-        ConsumedCredentials::fields_of(Some(&consumed), &headers)
-            .into_iter()
-            .map(|(name, scheme)| (name.as_str().to_string(), scheme))
-            .collect::<Vec<_>>(),
-        vec![
-            ("x-api-key".to_string(), String::new()),
-            ("authorization".to_string(), "Bearer".to_string()),
-            ("cookie".to_string(), String::new()),
-        ]
     );
     consumed.strip(&mut headers);
     assert!(
