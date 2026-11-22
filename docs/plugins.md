@@ -327,6 +327,21 @@ For the enterprise plugins this means:
 
 These are product limits, not configuration options: there is no setting that turns them on. 1.6.0 declines all four.
 
+### An open request body on a held stream (plane record `UP_OPEN`, 0x0177)
+
+A plane that holds a message session can ask core to keep the far end's request body open: it writes the
+empty record `UP_OPEN` (0x0177) in exchange 0's `upstream` answer, on a far end whose carrier has no
+messages of its own (not a WebSocket far end). Anywhere else the record is a fault (BadRecords). Core then
+sends the request head with no body length (no `content-length`), the answer's opening `UP_BODY` as the
+body's first bytes without its end, and each later `UP_MSG` as more of the body (HTTP/2 DATA frames), in
+order. The body rides only a session that multiplexes (HTTP/2); on HTTP/1.1 the attempt fails before a
+request byte is sent and the walk moves on.
+
+**Only `UP_END` ends cleanly.** `UP_END` alone gives the body its end (END_STREAM). `UP_CUT`, a FINISH
+without `UP_END`, the caller going away, an error, and every budget, ceiling or drain-window cut reset the
+stream (RST_STREAM) and never end it, even when the far end has already finished its answer. A plane that
+wants the far end to see a complete body must write `UP_END`.
+
 ## Hook plugins (`kind: hook`)
 
 Hook plugins load over the same signed memory ABI as every other kind. They are in-process dlopen

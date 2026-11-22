@@ -1048,11 +1048,22 @@ impl NativeConnection {
 
     /// Core is done with `stream` before its end (the caller went away): `emit(stream, E_RESET)` and forget it.
     pub fn reset(&mut self, stream: u64) {
+        self.reset_stream(stream, false);
+    }
+
+    /// Core cuts `stream` while its request body is still open (an open body never given its end): the framer
+    /// still holds the stream even when its answer is over, so it is reset (`emit(stream, E_RESET)`) all the
+    /// same and never ended (no E_END), then forgotten.
+    pub fn cut(&mut self, stream: u64) {
+        self.reset_stream(stream, true);
+    }
+
+    fn reset_stream(&mut self, stream: u64, body_open: bool) {
         self.drive();
         let Some(at) = self.lanes.iter().position(|one| one.id == stream) else {
             return;
         };
-        let over = self.lanes[at].over;
+        let over = self.lanes[at].over && !body_open;
         self.lanes.swap_remove(at);
         if !over && self.session.as_ref().is_some_and(TransportConn::is_live) {
             // Code 0: core's own cancel, no wire code (the framer maps it to its protocol's cancel). Only this
