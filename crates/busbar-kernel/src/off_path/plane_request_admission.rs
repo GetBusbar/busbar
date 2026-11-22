@@ -3,12 +3,12 @@
 
 //! `plane_driver::request_admission`'s off-path code: a seat's route lanes, built once per
 //! generation as root composes the seat's routes (`busbar::root::plane_seats`,
-//! [`RequestRoutes::new`] and [`RequestRoutes::with_section_pools`]), and the one reader of a
+//! [`RequestRoutes::new`] and [`RequestRoutes::with_section_member_sets`]), and the one reader of a
 //! plane's member groups, run at config load and validation. None of it runs per request: the
 //! request path only reads the lanes these built.
 //!
 //! [`RequestRoutes::new`]: crate::plane_driver::request_admission::RequestRoutes::new
-//! [`RequestRoutes::with_section_pools`]: crate::plane_driver::request_admission::RequestRoutes::with_section_pools
+//! [`RequestRoutes::with_section_member_sets`]: crate::plane_driver::request_admission::RequestRoutes::with_section_member_sets
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -64,8 +64,8 @@ pub(crate) fn route_lanes(
     let catalog_lanes = catalog.map_or_else(Vec::new, |plan| {
         plan.pools()
             .iter()
-            .map(|(walk, pool)| {
-                let members = pool.config.members.iter().map(|member| member.name());
+            .map(|(walk, set)| {
+                let members = set.config.members.iter().map(|member| member.name());
                 (shared(walk), lanes_of(instance, members))
             })
             .collect()
@@ -87,42 +87,42 @@ impl RequestRoutes {
     /// name that aliases the registration member set or a catalog selector, an empty member set, a member that
     /// is not one of the seat's walked registrations, or a fallback outside the section refuses
     /// ([`section_lanes`]).
-    pub fn with_section_pools(
+    pub fn with_section_member_sets(
         mut self,
-        pools: BTreeMap<String, SectionPool>,
+        sets: BTreeMap<String, SectionPool>,
     ) -> Result<Self, AdmissionError> {
         let section_lanes = section_lanes(
             &self.instance,
             self.registration.as_deref(),
             self.catalog.as_deref(),
-            &pools,
+            &sets,
         )?;
         // A consuming builder cannot preserve a seal that was previously minted from this object.
         self.identity = Arc::new(());
         self.section_lanes = section_lanes;
-        self.section_pools = pools;
+        self.section_pools = sets;
         Ok(self)
     }
 }
 
 /// THE SEAT'S SECTION MEMBER SET LANES, checked and made once per generation for
-/// [`RequestRoutes::with_section_pools`], member set for member set in `pools` order. A name that aliases the
+/// [`RequestRoutes::with_section_member_sets`], member set for member set in `sets` order. A name that aliases the
 /// instance, the registration member set or a catalog selector, an empty member set, a member that is not one
 /// of the seat's walked registrations, or a fallback outside the section refuses.
 fn section_lanes(
     instance: &str,
     registration: Option<&SeatPool>,
     catalog: Option<&CatalogPlan>,
-    pools: &BTreeMap<String, SectionPool>,
+    sets: &BTreeMap<String, SectionPool>,
 ) -> Result<Vec<WalkLanes>, AdmissionError> {
-    for (name, pool) in pools {
+    for (name, set) in sets {
         if name.is_empty()
             || name.chars().any(char::is_control)
             || *name == instance
             || registration.is_some_and(|registration| registration.pool == *name)
             || catalog.is_some_and(|catalog| catalog.select(name).is_some())
-            || pool.members.is_empty()
-            || pool.members.iter().any(|member| {
+            || set.members.is_empty()
+            || set.members.iter().any(|member| {
                 !registration.is_some_and(|registration| {
                     registration
                         .members
@@ -130,18 +130,18 @@ fn section_lanes(
                         .any(|walked| &*walked.upstream == member)
                 })
             })
-            || pool
+            || set
                 .fallback
                 .as_ref()
-                .is_some_and(|fallback| fallback == name || !pools.contains_key(fallback))
+                .is_some_and(|fallback| fallback == name || !sets.contains_key(fallback))
         {
             return Err(AdmissionError::Route);
         }
     }
-    Ok(pools
+    Ok(sets
         .iter()
-        .map(|(name, pool)| {
-            let members = pool.members.iter().map(String::as_str);
+        .map(|(name, set)| {
+            let members = set.members.iter().map(String::as_str);
             (shared(name), lanes_of(instance, members))
         })
         .collect())
