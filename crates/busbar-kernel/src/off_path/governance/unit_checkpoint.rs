@@ -9,6 +9,8 @@
 //! attach stays beside the sink slot it fills (`governance::unit_checkpoint`), where the frozen
 //! late-binding seam (W3.11) is counted.
 
+use std::collections::BTreeMap;
+
 use crate::governance::recovery::{RecoveryEvent, RecoveryState};
 use crate::governance::unit_checkpoint::book::{Pending, PendingGuard};
 use crate::governance::unit_checkpoint::{
@@ -19,6 +21,45 @@ use crate::governance::{
 };
 
 impl GovState {
+    /// The sink's boot replay, for `attach_unit_checkpoint_sink`: every unit the Store holds,
+    /// validated, a selected running unit advanced to its recovered terminal, and its audit
+    /// rebuilt, with the revision each unit had on the Store. Off the request path: called once,
+    /// at the sink's boot attach.
+    pub(crate) async fn replay_unit_checkpoints(
+        &self,
+        sink: &dyn UnitCheckpointSink,
+    ) -> RecordStoreResult<(Vec<UnitCheckpoint>, BTreeMap<[u8; 16], u64>)> {
+        let mut recovered = sink.replay().await?;
+        let persisted_versions: BTreeMap<_, _> = recovered
+            .iter()
+            .map(|snapshot| (snapshot.id, snapshot.revision))
+            .collect();
+        for snapshot in &mut recovered {
+            snapshot.validate()?;
+            if let Some(partitions) = &mut snapshot.partitions {
+                if !snapshot.ended || partitions.fee.pending() {
+                    partitions.recover_running();
+                    snapshot.ended = true;
+                    snapshot.revision = snapshot
+                        .revision
+                        .checked_add(1)
+                        .ok_or_else(|| error("unit checkpoint revision exhausted"))?;
+                }
+            }
+            if snapshot.partitions.is_some() && snapshot.terminal.is_none() {
+                snapshot.terminal = Some(self.unit_terminal_events(snapshot)?);
+                snapshot.revision = snapshot
+                    .revision
+                    .checked_add(1)
+                    .ok_or_else(|| error("unit checkpoint revision exhausted"))?;
+                snapshot.validate()?;
+            }
+            self.validate_selected_terminal(snapshot)?;
+            sink.recover_audit(snapshot).await?;
+        }
+        Ok((recovered, persisted_versions))
+    }
+
     /// One batch through the phases (SHUTDOWN-HANG F3.3): P for every item that moved, then T
     /// (every terminal operation selected before any is driven), then V-K2 (each operation driven
     /// to Settled), then R (one removal per settled unit, carrying its audit hint). Per-item order
