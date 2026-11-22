@@ -32,6 +32,12 @@ fn intern(name: &str) -> &'static str {
     leaked
 }
 
+/// [`Grammar::section_key_of`] as a process-lifetime name: the configured-sections set
+/// (`RootCfg::plane_sections`) holds section keys, the names `PlaneDecl::config_section` states.
+pub(crate) fn section_key_static(grammar: &Grammar, instance: &str) -> &'static str {
+    intern(grammar.section_key_of(instance))
+}
+
 /// The top-level key of a plane instance's section: the root term the plane states, else its
 /// instance name. A term that is a core section's key yields the instance name (a plane cannot take
 /// a core key; ROOT-TERM-CUT: `pools` is no core key, so it is the llm plane's root term).
