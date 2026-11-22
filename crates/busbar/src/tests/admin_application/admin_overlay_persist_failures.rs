@@ -101,16 +101,16 @@ async fn test_admin_v1_config_settings_persist_failure_does_not_install_limits()
     let providers_path = dir.join("providers.json");
     std::fs::write(&providers_path, json::to_vec_pretty(&definitions).unwrap()).unwrap();
     std::fs::write(&config_path, json::to_vec_pretty(&document).unwrap()).unwrap();
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        &document,
-        &crate::root::boot::axis_test_grammar(),
-    )
-    .expect("the actual admin deployment parses");
+    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
+    let read = crate::root::boot::axis_test_read(&plugin_config);
+    let mut deploy = busbar_kernel::config::deploy_from_deserializer(&document, read.grammar())
+        .expect("the actual admin deployment parses");
+    read.attach(&mut deploy)
+        .expect("the document was parsed under the admitted read");
     let config = busbar_kernel::config::resolve(&deploy, &definitions)
         .expect("the actual admin deployment resolves");
     let rules = Arc::new(crate::root::door_steps::Rules::default())
         as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
     let crate::root::min3_boot::fixture::Fixture {
         backend: anchor,
         rules,
