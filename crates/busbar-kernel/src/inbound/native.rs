@@ -524,6 +524,7 @@ impl PhysicalConnection {
             body: OnceLock::new(),
             snapshot: Mutex::new(None),
             bound: self.listener.bound.clone(),
+            stamp: OnceLock::new(),
         });
         Ok((
             PhysicalRequest {
@@ -666,6 +667,9 @@ pub struct RequestBinding {
     snapshot: Mutex<Option<Arc<ChargedRequestSnapshot>>>,
     /// The listener's bound router slot ([`RequestBinding::prepared_router`] reads it).
     bound: Arc<BoundSlot>,
+    /// A4: what the listener data chain's responders said for this request, written once when they ran
+    /// ([`RequestBinding::respond`]); delivery writes its fields onto the answer's head.
+    stamp: OnceLock<crate::auth::native_chain::Stamp>,
 }
 
 struct PhysicalBody {
@@ -781,6 +785,36 @@ impl RequestBinding {
     }
     pub fn body(&self) -> Option<&[u8]> {
         self.body.get().map(|body| body.bytes.as_slice())
+    }
+
+    /// A4: the stamp the listener data chain's responders gave this request, once they ran. `None` when
+    /// they did not run for it (no responder in the chain, a route class core keeps for itself, or an answer
+    /// made before the chain runs): such an answer carries no stamp.
+    pub fn stamp(&self) -> Option<&crate::auth::native_chain::Stamp> {
+        self.stamp.get()
+    }
+
+    /// A4 design 3: run `chain`'s responders on this request, once per request, before any verifier judges
+    /// it or any route is decided, and keep their stamp on the binding. A second call reads the first one's
+    /// stamp and asks nobody again. Answers the status a responder named (200..=299) for core to answer
+    /// instead of routing. A request whose head core cannot read is asked of nobody and carries no stamp
+    /// (the closed outcome: a stamp only loosens what a browser may read).
+    pub async fn respond(
+        &self,
+        chain: &crate::auth::native_chain::NativeChain,
+        cx: busbar_ports::CallCx,
+    ) -> Option<u16> {
+        if let Some(stamp) = self.stamp.get() {
+            return stamp.status();
+        }
+        if !chain.has_responders() {
+            return None;
+        }
+        let snapshot = self.snapshot().ok()?;
+        let said = chain.respond(cx, &snapshot).await;
+        // Two runs for one request cannot both write: the first one written is the request's stamp.
+        let _ = self.stamp.set(said);
+        self.stamp.get().and_then(|stamp| stamp.status())
     }
     /// Capture the original physical facts once. Shared budget lineage alone cannot attest
     /// a caller's fields, so no external snapshot can be attached to this binding.
