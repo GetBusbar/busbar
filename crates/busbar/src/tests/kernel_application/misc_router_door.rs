@@ -137,18 +137,11 @@ async fn without_the_install_the_same_path_is_the_fallbacks() {
     assert!(!body.starts_with("door "), "{body}");
 }
 
+// A plane line is admitted by the native data listener's chain alone (BA-F-9, ONE-AUTHN); this
+// router never authenticates one. A plane's exact claim under `/api/` at its own bar is asserted
+// where the listener decides it (`busbar-kernel` `guest_tests`), and a plane lent no consumed
+// credential through the real binary (`dist/default/tests/e2e_x_api_key_caller.rs`).
 const CLAIMED_UNDER_API: &str = "/api/door-route-test/evaluate";
-
-#[tokio::test]
-async fn a_planes_exact_claim_under_the_api_root_is_admitted_at_its_own_bar() {
-    let (code, body) = post(
-        data_router(vec![door_at(CLAIMED_UNDER_API, RouteAuth::Key)]).await,
-        CLAIMED_UNDER_API,
-    )
-    .await;
-    assert_eq!(code, 200, "the claimed path is the plane's: {body}");
-    assert_eq!(body, format!("door {CLAIMED_UNDER_API} piece"));
-}
 
 #[tokio::test]
 async fn an_unclaimed_path_under_the_api_root_stays_behind_the_operator_chain() {
@@ -158,40 +151,4 @@ async fn an_unclaimed_path_under_the_api_root_stays_behind_the_operator_chain() 
     )
     .await;
     assert_eq!(code, 401, "the admin prefix fails closed: {body}");
-}
-
-#[tokio::test]
-async fn a_http_plane_receives_no_consumed_credential() {
-    let spec = PlaneRouteSpec {
-        path: DOOR.into(),
-        method: RouteMethod::Post,
-        auth: RouteAuth::Key,
-        handler: Arc::new(|ctx: PlaneReqCtx| {
-            Box::pin(async move {
-                assert!(!ctx.headers.contains_key("x-api-key"));
-                assert!(!ctx.headers.contains_key("authorization"));
-                let seen: Vec<String> = ctx
-                    .headers
-                    .values()
-                    .map(|v| String::from_utf8_lossy(v.as_bytes()).into_owned())
-                    .collect();
-                axum::response::IntoResponse::into_response(axum::Json(seen))
-            })
-        }),
-    };
-    let router = data_router(vec![spec]).await;
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    let response = reqwest::Client::new()
-        .post(format!("http://{addr}{DOOR}"))
-        .header("x-api-key", "secret-prefix secret-tail")
-        .header("authorization", "Bearer caller-secret")
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(response.status().as_u16(), 200);
-    let seen: Vec<String> = response.json().await.unwrap();
-    server.abort();
-    assert!(!format!("{seen:?}").contains("secret"));
 }
