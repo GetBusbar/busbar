@@ -157,7 +157,7 @@ async fn answered(response: h2::client::ResponseFuture) -> Result<u16, String> {
 fn a_reset_upload_does_not_stall_the_other_streams_of_its_connection() {
     let upstream = Scripted::start(200, &chat_answer(1, 1));
     let node = llm("h2-credit", &upstream, None).boot();
-    let key = node.mint(&json!({ "name": "e2e-h2" }));
+    let key = node.mint(&json!({ "name": "e2e-h2", "allowed_pools": ["*"] }));
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()

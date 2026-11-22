@@ -444,6 +444,20 @@ pub fn resolve(
             if model.upstream_model.as_ref().is_some_and(|m| !name_ok(m)) {
                 errors.push(format!("{at}.upstream_model: invalid model name"));
             }
+            if let Some(ms) = model
+                .attempt_timeout_ms
+                .filter(|ms| *ms > crate::config_validate::MAX_DURATION_MS)
+            {
+                errors.push(
+                    crate::diagnostics::coded::config_pool_members_invalid(format!(
+                        "model '{name}' has attempt_timeout_ms: {ms}, above the maximum of {} ms \
+                         (30 years, the async runtime's own 'never' horizon); a larger duration \
+                         overflows the clock arithmetic it feeds — omit it to disable the cap",
+                        crate::config_validate::MAX_DURATION_MS
+                    ))
+                    .into(),
+                );
+            }
         }
         // A member of a group is served when it is one of the plane's own, through a provider
         // speaking the plane's dialect; each member that is not is refused once, by its cause.

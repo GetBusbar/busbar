@@ -359,6 +359,29 @@ async fn try_build_application(
             .expect("stage the actual auth archive");
         name
     });
+    // The issuer of core credentials serves only what a plane instance that serves HTTP routes
+    // names as its route audience (`<term>.routes.<id>.audience`): a resource-auth deployment
+    // stages the SDK test kit's recording plane image (`scripts/test-libs.sh`, the
+    // `test_recording_plane` row) as any dropped-in plane arrives, and binds its route to this
+    // deployment's public URL below.
+    let recording = resource_auth.then(|| {
+        let image = std::path::PathBuf::from(
+            std::env::var_os("BUSBAR_TEST_PLANE_RECORDING_CDYLIB")
+                .expect("BUSBAR_TEST_PLANE_RECORDING_CDYLIB names the recording plane image"),
+        );
+        let manifest = crate::root::test_plugins::native_manifest(
+            "plane",
+            &image,
+            crate::root::test_plugins::FIXTURE_PUBLISHER,
+        );
+        let alias = manifest.alias.clone();
+        let name = manifest.name.clone();
+        let bytes = std::fs::read(&image).expect("the recording plane image reads");
+        let archive = plugins::signed(&crate::dist_root_install::release_key(), manifest, &bytes);
+        std::fs::write(directory.join(format!("{name}.tar.gz")), archive)
+            .expect("stage the recording plane archive");
+        alias
+    });
     let plugins = crate::root::test_plugins::trusted_config(&directory);
     // 1.6.0 always needs an admin credential: the start stage runs over the staged images (so the
     // dropped-in auth image answers its module word), the operator binds, and it is stated.
@@ -469,11 +492,23 @@ async fn try_build_application(
             "oauth-resource": { "read": {} },
         });
     }
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        document,
-        &crate::root::boot::axis_test_grammar(),
-    )
-    .expect("the product deployment parses");
+    // The recording plane's section: its own settings (where it records and under which phase) and
+    // the route audience core reads, this deployment's public URL.
+    let grammar = match &recording {
+        Some(alias) => {
+            let public_url = document["public_url"].clone();
+            document[alias.as_str()] = serde_json::json!({
+                "capture_to": directory.to_string_lossy(),
+                "phase": "boot",
+                "routes": { "1": { "audience": public_url } },
+            });
+            crate::root::min3_boot::fixture::grammar(&plugins)
+                .expect("the staged images describe the product grammar")
+        }
+        None => crate::root::boot::axis_test_grammar(),
+    };
+    let deploy = busbar_kernel::config::deploy_from_deserializer(document, &grammar)
+        .expect("the product deployment parses");
     let config = busbar_kernel::config::resolve(&deploy, &Default::default())
         .expect("the product deployment resolves");
     // Only construction has occurred: no JWKS or application listener serves yet.
