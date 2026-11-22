@@ -1433,7 +1433,6 @@ tools:
     acme:
       url: https://tools.acme.example/mcp
       tls: { pin_spki: ["sha256:<64 lowercase hex>"] }
-      core_upstream: true
       pin: { mechanism: cert_spki }
       tools_allow:
         search_code: { description: Search the code index. }   # allowed; approved under trust
