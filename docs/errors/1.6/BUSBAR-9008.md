@@ -10,11 +10,11 @@ slug: docs/1.6/errors/BUSBAR-9008
 
 ## What it means
 
-RETIRED. Nothing emits this code. The data-plane worker count is no longer a setting: the engine runs one worker per CPU core the process may use (its CPU affinity and container CPU limit). A configuration carrying `advanced.worker_threads`, or a launcher setting TOKIO_WORKER_THREADS, starts as before and says once that the value is ignored.
+RETIRED. Nothing emits this code. An `advanced.worker_threads` that is not a positive integer is refused when the configuration is read, naming the key. Without it, the engine runs one data worker per CPU core the process may use (its CPU affinity and container CPU limit).
 
 ## How to fix it
 
-Nothing to do. To run fewer workers, lower the container's CPU limit or the process's CPU affinity.
+Nothing emits this code. Set `advanced.worker_threads` to a positive integer, or remove it to run one worker per available CPU core.
 
 ---
 
