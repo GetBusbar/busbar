@@ -31,7 +31,7 @@ use busbar_ports::transport::{
 use busbar_ports::PortError;
 
 use crate::conns::native_dial::NativeCarrier;
-use crate::conns::pool::PoolPosture;
+use crate::conns::reuse::ReusePosture;
 use crate::process::GuardJudge;
 use crate::Connector;
 
@@ -39,7 +39,7 @@ const OWNER: InstanceId = InstanceId(70);
 const NEED: NeedId = NeedId(4);
 
 /// Lines are kept (the deployment's posture: some idle per host, kept long past this test).
-const POSTURE: PoolPosture = PoolPosture {
+const POSTURE: ReusePosture = ReusePosture {
     max_idle_per_host: 2,
     idle_timeout: Duration::from_secs(60),
 };

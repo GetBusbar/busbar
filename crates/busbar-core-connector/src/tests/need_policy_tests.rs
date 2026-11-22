@@ -48,7 +48,7 @@ fn a_unix_dest_needs_the_plaintext_acceptance_for_every_kind() {
 }
 
 /// Test 6: a TLS mode is verified unless the instance accepted `unverified_tls`; only a waived
-/// admission sets the PoolKey `verify` bit; `plaintext` waives nothing.
+/// admission sets the ReuseKey `verify` bit; `plaintext` waives nothing.
 #[test]
 fn only_the_unverified_acceptance_waives_verification() {
     for tls in [TLS_REQUIRED, TLS_MUTUAL, TLS_INBAND] {

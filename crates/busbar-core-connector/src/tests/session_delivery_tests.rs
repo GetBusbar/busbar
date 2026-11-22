@@ -44,7 +44,7 @@ struct Rig<S = Carrier> {
     task: Task,
 }
 
-/// What `begin` states: a session that carries several streams, or one that carries one.
+/// What `begin` states: a session that carries several lanes, or one that carries one.
 fn stated(multiplex: bool) -> Session {
     if multiplex {
         Session::stated(true, 1 << 20, 4 << 20)

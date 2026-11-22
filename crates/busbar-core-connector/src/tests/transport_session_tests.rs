@@ -519,7 +519,7 @@ impl PartialEq for Act {
                     arg: q,
                 },
             ) => a == b && x == y && p == q,
-            (Self::Busy, Self::Busy) | (Self::NoNewStreams, Self::NoNewStreams) => true,
+            (Self::Busy, Self::Busy) | (Self::NoNewLanes, Self::NoNewLanes) => true,
             _ => false,
         }
     }
@@ -984,7 +984,7 @@ fn the_stall_deadline_is_armed_once_at_the_first_stream_full() {
     );
 }
 
-// ---- the session: held streams, stall, refuse, close ----
+// ---- the session: held lanes, stall, refuse, close ----
 
 #[test]
 fn a_held_stream_takes_no_emit_but_a_reset_or_a_refusal() {
@@ -1431,7 +1431,7 @@ fn a_transport_2_answer_is_kept_as_the_drivers_items_in_order() {
             arg: 0
         }
     );
-    assert_eq!(acts[3], Act::NoNewStreams);
+    assert_eq!(acts[3], Act::NoNewLanes);
     assert_eq!(
         acts[4],
         Act::Reset {
@@ -1449,7 +1449,7 @@ fn a_transport_2_answer_is_kept_as_the_drivers_items_in_order() {
     assert!(matches!(driven[0], Item::Part { len: 4, .. }));
     assert!(matches!(driven[1], Item::Sealed(_)));
     assert!(matches!(driven[2], Item::End(_)));
-    assert_eq!(driven[3], Item::NoNewStreams);
+    assert_eq!(driven[3], Item::NoNewLanes);
     assert_eq!(
         driven[4],
         Item::Reset(StreamReset::stated(5, 7, true)),
@@ -2387,7 +2387,7 @@ fn head(stream: u64) -> Inbound {
     }
 }
 
-/// The two streams the scripted framer opens on `open`.
+/// The two lanes the scripted framer opens on `open`.
 fn two_streams(call: &Seen) -> Option<Vec<Out>> {
     match call {
         Seen::Ingest(bytes) if bytes == b"open" => Some(vec![Out::Head(1), Out::Head(3)]),
@@ -3362,8 +3362,7 @@ async fn partial_socket_writes_resume_the_run_where_the_socket_stopped() {
         for record in records {
             acts.part(0, WIRE_CONTROL, record).expect("record");
         }
-        acts.push(Act::NoNewStreams)
-            .expect("a non-byte act between");
+        acts.push(Act::NoNewLanes).expect("a non-byte act between");
         acts.part(0, WIRE_CONTROL, b"|after").expect("record");
         let wire = Arc::new(Mutex::new(Vec::new()));
         let carrier = crate::raw_progress::test_carrier(Partial {
@@ -3845,7 +3844,7 @@ fn pool_cost(rounds: usize) -> ((u64, u64), u64, u64, u64) {
                 ((calls, bytes), most, median(times), median(fills))
             })
             .join()
-            .expect("pool thread")
+            .expect("reuse_set thread")
     })
 }
 
@@ -3973,7 +3972,7 @@ static LATE: [u8; 64] = [7; 64];
 
 /// A framer over a far end that keeps to the windows the session stated (64 a stream, 256 the
 /// connection) and reopens them by the engine's credit and by nothing else, as a multiplexing
-/// transport does. Each byte it ingests is one event of the far end: `O` opens streams 1 and 3,
+/// transport does. Each byte it ingests is one event of the far end: `O` opens lanes 1 and 3,
 /// `L` is a late 64-byte body piece on stream 1, `V` is five body bytes on stream 3. A piece the
 /// far end has no window for is never sent: the framer hands nothing up for it.
 fn windowed(credits: Credits) -> Respond {
@@ -4070,7 +4069,7 @@ async fn a_reset_stream_s_late_body_does_not_close_the_window_of_an_accepted_con
         peer.write_all(b"V").await.unwrap();
         let alive = tokio::time::timeout(Duration::from_secs(2), inbound.recv())
             .await
-            .expect("the connection's window is open for its other streams");
+            .expect("the connection's window is open for its other lanes");
         assert_eq!(
             alive,
             Some(Inbound::Body {

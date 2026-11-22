@@ -442,7 +442,11 @@ async fn an_unclosed_conn_is_released_and_a_never_need_chain_makes_no_call() {
         h.needs.release(&cx);
         assert_eq!(count(&h.effects.closed), closed + 1, "chain {chain}");
     }
-    assert_eq!(h.needs.pool.idle(), 0, "a released conn is never pooled");
+    assert_eq!(
+        h.needs.reuse_set.idle(),
+        0,
+        "a released conn is never pooled"
+    );
     assert_eq!(h.needs.table.chains(), 0);
 
     let before = (h.effects.snapshot(), count(&h.effects.closed));
@@ -451,7 +455,7 @@ async fn an_unclosed_conn_is_released_and_a_never_need_chain_makes_no_call() {
     assert_eq!(h.needs.table.chains(), 0);
 }
 
-// C-EGRESS-CLASS: the stated class is the one judged; two classes on one instance get two PoolKeys;
+// C-EGRESS-CLASS: the stated class is the one judged; two classes on one instance get two ReuseKeys;
 // a class above 4 reaches nothing.
 #[tokio::test]
 async fn stated_classes_are_judged() {
@@ -731,7 +735,7 @@ async fn pooled_ids_through_the_connector() {
     assert_eq!(
         after.flags & open_flag::REUSED,
         0,
-        "a published guard flushes the pool"
+        "a published guard flushes the reuse set"
     );
     let seen = [first.pooled, second.pooled];
     assert!(!seen.contains(&after.pooled), "an id is never repeated");

@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! THE TRANSPORT 2.0 RECORDS THE OUTBOUND PARTS READ, in the layouts the interface revision fixes
-//! (its section E.2: the one output model and the client role's statements).
+//! (its section E.2: the one set of output rules and the client role's statements).
 //!
 //! These are the contract's records, restated here so the parts are written before the contract
 //! crate compiles. When the contract crate is the dependency, each type and number below is
@@ -25,12 +25,12 @@ pub(crate) const WIRE_CONTROL: u32 = 1;
 pub(crate) const END_FLUSH: u32 = 1;
 /// `WIRE_END.how`: complete once the connection is shut down; nothing may follow in the session.
 pub(crate) const END_SHUTDOWN: u32 = 2;
-/// `WIRE_END.how`: the transport failed the stream's output.
+/// `WIRE_END.how`: the transport failed the stream output.
 pub(crate) const END_FAILED: u32 = 3;
 /// `WIRE_END.arg`: a successful end whose protocol carries no body for this message.
 pub(crate) const END_NO_BODY: u32 = 1;
 
-/// `SESSION.flags`: the session carries several streams at once.
+/// `SESSION.flags`: the session carries several lanes at once.
 pub(crate) const S_MULTIPLEX: u32 = 1;
 /// `STREAM_RESET.flags`: the far end guarantees it did not act on the stream.
 pub(crate) const RESET_NOT_PROCESSED: u32 = 1;
@@ -107,7 +107,7 @@ pub struct Session {
     pub(crate) flags: u32,
     /// The most inbound body bytes of one stream the far end may send before credit.
     pub(crate) stream_window: u32,
-    /// The same bound over all the session's streams.
+    /// The same bound over all the session's lanes.
     pub(crate) conn_window: u32,
     /// Reserved, zero.
     pub(crate) _r: u32,
@@ -124,7 +124,7 @@ impl Session {
         }
     }
 
-    /// The session carries several streams at once.
+    /// The session carries several lanes at once.
     pub(crate) const fn multiplexes(&self) -> bool {
         self.flags & S_MULTIPLEX != 0
     }
@@ -172,8 +172,8 @@ pub(crate) enum Out {
     Opened(u64),
     /// `STREAM_BUSY`: the head was not taken; no stream opened, nothing written, nothing kept.
     Busy,
-    /// `NO_NEW_STREAMS`: the far end is closing; open streams finish, none may open.
-    NoNewStreams,
+    /// `NO_NEW_STREAMS`: the far end is closing; open lanes finish, none may open.
+    NoNewLanes,
     /// `WIRE_PART` and the length of its tail.
     Part {
         /// The record's fixed part.
@@ -255,7 +255,7 @@ pub(crate) fn decode(tag: u16, body: &[u8]) -> Decoded<'_> {
             ),
             STREAM_OPENED => (Out::Opened(u64_at(body, 0)?), &[][..]),
             STREAM_BUSY => (Out::Busy, &[][..]),
-            NO_NEW_STREAMS => (Out::NoNewStreams, &[][..]),
+            NO_NEW_STREAMS => (Out::NoNewLanes, &[][..]),
             WIRE_PART => {
                 let part = WirePart {
                     stream: u64_at(body, 0)?,
@@ -457,7 +457,7 @@ mod tests {
         assert_eq!(decode(STREAM_BUSY, &[]), Decoded::Item(Out::Busy, &[]));
         assert_eq!(
             decode(NO_NEW_STREAMS, &[]),
-            Decoded::Item(Out::NoNewStreams, &[])
+            Decoded::Item(Out::NoNewLanes, &[])
         );
         assert_eq!(
             decode(STREAM_OPENED, &3_u64.to_le_bytes()),

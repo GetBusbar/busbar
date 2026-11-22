@@ -18,7 +18,7 @@
 //! the body the opener lent (a shared reference, never a copy); it keeps no read buffer: every piece goes straight
 //! from the connection into the caller's buffer. Reuse of an idle connection is HTTP keep-alive, bounded by the
 //! deployment's `limits.pool_max_idle_per_host` (connections kept per key) and `limits.pool_idle_timeout_secs`
-//! (how long one is kept), the same posture the framed pool holds ([`crate::pool::PoolPosture`]). An idle
+//! (how long one is kept), the same posture the framed reuse set holds ([`crate::reuse::ReusePosture`]). An idle
 //! connection holds its socket, its TLS state and its framer's session: no stream, nothing queued.
 //!
 //! LOCKS: no plugin code runs under a host lock. An entry's exchange is taken out of its slot for the call and put
@@ -36,7 +36,7 @@ use foldhash::{HashMap, HashMapExt as _};
 use super::native_dial::{
     stage, Located, NativeCarrier, NativeConnection, NativeDial, NativeFailure, NativeHead,
 };
-use super::pool::{PoolKey, PoolPosture};
+use super::reuse::{ReuseKey, ReusePosture};
 use super::{class_admits, Answer, Within};
 
 // The open through the operator's proxy (the two judgements, the tunnelled dial).
@@ -298,7 +298,7 @@ pub(crate) struct Exchange {
     pub(crate) refused: Option<NeedRefusal>,
     /// Where the connection goes back to when the exchange ended whole; `None` = it is never kept. Moved into the
     /// idle set with the connection (never copied).
-    pub(crate) key: Option<PoolKey>,
+    pub(crate) key: Option<ReuseKey>,
     /// What it takes to dial this same request again; `None` once it can no longer be sent again.
     pub(crate) reopen: Option<again::Reopen>,
     /// The connection was lent (kept idle, or a stream on one in use), not dialled for this exchange.
@@ -311,7 +311,7 @@ pub(crate) struct Exchange {
     pub(crate) sealed: Option<crate::outbound::seal::Slots>,
     /// What is recorded of each attempt, in order.
     pub(crate) evidence: smallvec::SmallVec<[crate::outbound::redial::Recorded; 2]>,
-    /// A message-framing upstream's states; `None` for an HTTP exchange.
+    /// A message-framing upstream states; `None` for an HTTP exchange.
     pub(crate) upgraded: Option<crate::outbound::upgraded::Upstream>,
     /// A message-framing upstream only: the kind of the message the body piece last read belongs to
     /// (`NativeConnection::message_text` at that read).
@@ -768,7 +768,7 @@ impl Exchange {
                 self.attempt_ended(&failure)
             }
             Poll::Ready(Ok(piece)) => {
-                // A message-framing upstream's body piece is of a message: its kind is the stream's statement
+                // A message-framing upstream body piece is of a message: its kind is the stream statement
                 // at this read.
                 if self.upgraded.is_some() && piece.kind == PieceKind::Body {
                     self.last_text = conn.message_text(stream);
@@ -820,7 +820,7 @@ impl Exchange {
 
     /// The connection for good, as its entry closes: kept for reuse (`Ok`) when its answer was read to its end and
     /// it can carry another exchange; else (`Err`) whatever is left of it, its unfinished stream reset.
-    pub(crate) fn release(self) -> Result<(PoolKey, NativeConnection), Option<NativeConnection>> {
+    pub(crate) fn release(self) -> Result<(ReuseKey, NativeConnection), Option<NativeConnection>> {
         let Self {
             state,
             stream,
@@ -881,11 +881,11 @@ pub(crate) struct CoreIdle {
     /// The core's connections in use that other opens to the same key may ride, with what is known of
     /// each key. Empty until a session states that it multiplexes; a key's entry goes with its last
     /// connection.
-    pub(crate) in_use: Mutex<shared::InUse<PoolKey, Arc<shared::Shared>>>,
+    pub(crate) in_use: Mutex<shared::InUse<ReuseKey, Arc<shared::Shared>>>,
     /// The guard's publication generation every connection in `in_use` was judged under or after; read and
     /// moved on only with `in_use` locked. It never moves back.
     shared_under: AtomicU64,
-    pub(crate) map: Mutex<HashMap<PoolKey, Vec<(Kept, Instant)>>>,
+    pub(crate) map: Mutex<HashMap<ReuseKey, Vec<(Kept, Instant)>>>,
     /// In nanoseconds since [`Idle::epoch`]; `u64::MAX` = none due.
     pub(crate) sweep_due: AtomicU64,
 }
@@ -903,9 +903,9 @@ impl Default for CoreIdle {
 
 impl CoreIdle {
     /// Bring the connections in use (`set`, this core's `in_use`, locked) to generation `now`: a publication
-    /// since they were judged retires them all. They leave the set, the streams riding them finish on their own
+    /// since they were judged retires them all. They leave the set, the lanes riding them finish on their own
     /// handles, and none is lent again.
-    fn shared_current(&self, set: &mut shared::InUse<PoolKey, Arc<shared::Shared>>, now: u64) {
+    fn shared_current(&self, set: &mut shared::InUse<ReuseKey, Arc<shared::Shared>>, now: u64) {
         if self.shared_under.load(Ordering::Relaxed) < now {
             set.sweep(|_| false);
             self.shared_under.store(now, Ordering::Relaxed);
@@ -916,10 +916,10 @@ impl CoreIdle {
 /// THE IDLE NATIVE CONNECTIONS, PER CORE (DESIGN-request-on-one-thread T5): HTTP keep-alive. A connection goes
 /// back to the core that dialled it and is lent only to an open on that core, so no lock is shared between cores and
 /// no socket is polled from another core. The cores' sets are made at the first connection kept (one slot per
-/// worker shard, `pool::shard_count`: the machine's parallelism, at most 16), not at start.
+/// worker shard, `reuse set::shard_count`: the machine's parallelism, at most 16), not at start.
 ///
 /// Bound, per core: `limits.pool_max_idle_per_host` connections per key (the deployment's posture, the figure the
-/// framed pool holds), each for at most `limits.pool_idle_timeout_secs`; an empty key is removed with its list, so
+/// framed reuse set holds), each for at most `limits.pool_idle_timeout_secs`; an empty key is removed with its list, so
 /// nothing is held for a destination with no idle connection.
 pub(crate) struct Idle {
     pub(crate) cores: std::sync::OnceLock<Box<[CoreIdle]>>,
@@ -942,9 +942,9 @@ impl Idle {
     pub(crate) fn lend_stream(
         &self,
         core: usize,
-        key: &PoolKey,
+        key: &ReuseKey,
         now: Instant,
-        posture: PoolPosture,
+        posture: ReusePosture,
         generation: u64,
     ) -> Option<Arc<shared::Shared>> {
         let held = self.core(core)?;
@@ -955,7 +955,7 @@ impl Idle {
 
     /// Share `exchange`'s connection on `core` once its session states that it multiplexes. A connection judged
     /// before the guard's last publication is never shared: it finishes its exchange alone and is never lent.
-    pub(crate) fn share(&self, core: usize, exchange: &mut Exchange, posture: PoolPosture) {
+    pub(crate) fn share(&self, core: usize, exchange: &mut Exchange, posture: ReusePosture) {
         if !matches!(&exchange.state, State::Dialled(conn) if conn.multiplexes()) {
             return;
         }
@@ -990,9 +990,9 @@ impl Idle {
     pub(crate) fn take(
         &self,
         core: usize,
-        key: &PoolKey,
+        key: &ReuseKey,
         now: Instant,
-        posture: PoolPosture,
+        posture: ReusePosture,
     ) -> Option<NativeConnection> {
         let held = self.core(core)?;
         // The lend's one read of the guard's publication generation.
@@ -1030,10 +1030,10 @@ impl Idle {
     pub(crate) fn put(
         &self,
         core: usize,
-        key: PoolKey,
+        key: ReuseKey,
         conn: impl Into<Kept>,
         now: Instant,
-        posture: PoolPosture,
+        posture: ReusePosture,
     ) {
         let conn = conn.into();
         let cores = self.made_cores();
@@ -1128,7 +1128,7 @@ impl super::Connector {
         let (own, anchored_as) =
             own.map_or((None, None), |(sealed, name)| (Some(sealed), Some(name)));
 
-        // The lowered authority keys the anchor books here and the pool below: it is made once,
+        // The lowered authority keys the anchor books here and the reuse set below: it is made once,
         // lent to the books' key and taken back.
         let (anchors, authority) = match own {
             Some(sealed) => (sealed, authority),
@@ -1270,13 +1270,13 @@ impl super::Connector {
             native.egress_class,
             declared_target.is_some() && desc.member.is_empty(),
         );
-        let core = self.pools.shard();
-        let posture = self.pools.posture();
+        let core = self.reuse_sets.shard();
+        let posture = self.reuse_sets.posture();
         // The open's one read of the guard's publication generation, before any lend or judgement: what a dialled
         // connection is recorded as judged under, and what a lent one must have been judged under (or after).
         let generation = crate::guard::generation();
         let key = (posture.max_idle_per_host > 0 && desc.within.is_empty()).then(|| {
-            self.pools.keyed(PoolKey {
+            self.reuse_sets.keyed(ReuseKey {
                 owner: caller,
                 need,
                 door: Arc::as_ptr(&carrier.port).cast::<()>() as usize,
@@ -1286,8 +1286,8 @@ impl super::Connector {
                 class: (judged_class, native.egress_class),
                 reach,
                 anchored_as,
-                trust: tls.clone().map(super::pool::Same::of),
-                sealed: anchors.clone().map(super::pool::Same::of),
+                trust: tls.clone().map(super::reuse::Same::of),
+                sealed: anchors.clone().map(super::reuse::Same::of),
                 hash: 0,
             })
         });
@@ -1465,7 +1465,7 @@ impl super::Connector {
         // A connection whose session states that it multiplexes is shared from here on: later opens to the
         // same key on this core ride it.
         self.native_idle
-            .share(native.core, &mut exchange, self.pools.posture());
+            .share(native.core, &mut exchange, self.reuse_sets.posture());
         native.end(exchange);
         again?;
         match read {
@@ -1515,7 +1515,7 @@ impl super::Connector {
         // A connection whose session states that it multiplexes is shared from here on: later opens to the
         // same key on this core ride it.
         self.native_idle
-            .share(native.core, &mut exchange, self.pools.posture());
+            .share(native.core, &mut exchange, self.reuse_sets.posture());
         native.end(exchange);
         again?;
         wrote
@@ -1552,7 +1552,7 @@ impl super::Connector {
         // A connection whose session states that it multiplexes is shared from here on: later opens to the
         // same key on this core ride it.
         self.native_idle
-            .share(native.core, &mut exchange, self.pools.posture());
+            .share(native.core, &mut exchange, self.reuse_sets.posture());
         native.end(exchange);
         again?;
         landed
@@ -1612,7 +1612,7 @@ impl super::Connector {
                     key,
                     Kept { conn, judged_under },
                     now,
-                    self.pools.posture(),
+                    self.reuse_sets.posture(),
                 );
             }
             Err(Some(conn)) => conn.close(),

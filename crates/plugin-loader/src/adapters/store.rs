@@ -39,7 +39,7 @@ use busbar_ports::PortError;
 /// A store call's chain deadline when the operator set no `limits.timeout_ms` (today's store deadline).
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Core's store lane. No pool of its own: tokio's blocking pool supplies the threads; the per-instance
+/// Core's store lane. No thread set of its own: tokio's blocking threads supply the threads; the per-instance
 /// `limits.max_inflight` (§12.22) bounds how many jobs one store has in flight.
 #[derive(Clone)]
 pub(crate) struct StoreLane {
@@ -51,7 +51,7 @@ impl StoreLane {
         Self { rt }
     }
 
-    /// Runs `job` on a blocking-pool thread and awaits its `JoinHandle`. A panic that escaped the entry wrapper
+    /// Runs `job` on a blocking thread and awaits its `JoinHandle`. A panic that escaped the entry wrapper
     /// (`JoinError`) is `CallError::Fault`. Dropping the returned future detaches the job, which runs to
     /// completion and drops its answer (an unobserved commit, resolved by the kernel's readback).
     pub(crate) fn run<R: Send + 'static>(
