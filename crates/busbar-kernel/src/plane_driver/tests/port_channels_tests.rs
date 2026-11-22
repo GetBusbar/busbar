@@ -531,16 +531,18 @@ fn demux_answers_the_slot_flags_and_tail_and_no_record_is_slot_zero() {
         demux: r.as_bytes().to_vec(),
         tick: Vec::new(),
     };
-    let d = demux(&port, "mcp", b"{}").unwrap().unwrap();
+    let mut tail = Vec::new();
+    let d = demux(&port, "mcp", b"{}", &mut tail).unwrap().unwrap();
     assert_eq!(
-        (d.slot, d.flags, &d.tail[..]),
+        (d.slot, d.flags, &tail[..]),
         (0, DX_OUTSTANDING, &b"fallback"[..])
     );
     let none = FakePort {
         demux: Vec::new(),
         tick: Vec::new(),
     };
-    assert!(demux(&none, "mcp", b"{}").unwrap().is_none());
+    assert!(demux(&none, "mcp", b"{}", &mut tail).unwrap().is_none());
+    assert!(tail.is_empty(), "no DEMUX leaves no tail");
 }
 
 #[test]
