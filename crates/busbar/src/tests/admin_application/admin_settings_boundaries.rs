@@ -27,7 +27,7 @@ async fn test_admin_v1_config_settings_boot_scoped_limits_flagged_reload_to_appl
     let mut document = json::json!({
         "providers": {},
         "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture data listener" },
-        "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
+        "auth": { "chain": ["anonymous"], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
         "identity-providers": {},
@@ -114,7 +114,7 @@ async fn test_admin_v1_config_settings_max_inbound_concurrent_flagged_reload_to_
     let mut document = json::json!({
         "providers": {},
         "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture data listener" },
-        "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
+        "auth": { "chain": ["anonymous"], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
         "identity-providers": {},
@@ -199,7 +199,7 @@ async fn test_admin_v1_config_settings_boot_scoped_observability_flagged_reload_
     let mut document = json::json!({
         "providers": {},
         "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture data listener" },
-        "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
+        "auth": { "chain": ["anonymous"], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
         "identity-providers": {},
