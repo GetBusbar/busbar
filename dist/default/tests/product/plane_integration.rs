@@ -62,11 +62,12 @@ fn resolved(sections: &str) -> RootCfg {
         .iter_mut()
         .find(|entry| busbar_kernel::config::names_operator(&entry.module))
         .expect("the actual operator module");
-    operator.token = Some(crate::root::test_plugins::source_reference(
-        crate::root::native_secrets::linked_for_tests(),
-        busbar_contract::plugin_settings::sugar_words::SUGAR_ROLE_PATH,
-        operator_token.to_string_lossy().into_owned(),
-    ));
+    operator.settings = busbar_contract::json::from_value(&serde_json::json!({
+        "sha256": plugins::sha256(
+            &std::fs::read(&operator_token).expect("read the actual operator input"),
+        ),
+    }))
+    .expect("the operator settings object");
     cfg.auth = Some(auth);
     cfg
 }
