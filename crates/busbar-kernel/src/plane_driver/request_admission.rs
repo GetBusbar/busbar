@@ -136,7 +136,7 @@ fn granted(lanes: &Arc<[Text]>, keep: impl Fn(usize, &Text) -> bool) -> Arc<[Tex
 }
 
 /// The operator name a provider-catalog walk is granted and priced under.
-fn catalog_name(kind: &RouteKind) -> &str {
+pub(crate) fn catalog_name(kind: &RouteKind) -> &str {
     match kind {
         RouteKind::NamedPool(name) | RouteKind::DirectModel(name) => name,
     }
@@ -165,15 +165,33 @@ pub struct RequestRoutes {
     registrations: Option<Arc<crate::upstreams::ConfiguredUpstreams>>,
     pub(crate) section_pools: BTreeMap<String, SectionPool>,
     /// The catalog's walks, in `catalog.pools()` order, each with its members' qualified names.
-    catalog_lanes: Vec<WalkLanes>,
+    pub(crate) catalog_lanes: Vec<WalkLanes>,
     /// The registration pool with its members' qualified names.
-    registration_lanes: Option<WalkLanes>,
+    pub(crate) registration_lanes: Option<WalkLanes>,
     /// Each registered member's own one-lane walk, index for index with the registration pool's
     /// `members`: what a selector naming that member alone walks.
     member_lanes: Vec<Arc<[Text]>>,
+    /// Each registered member's index in the registration pool's `members`, by its operator name
+    /// (the first member holding a name), made with the lanes: [`Self::held`] looks a member up.
+    member_at: BTreeMap<Text, usize>,
     /// The section pools, in `section_pools` order, each with its members' qualified names
     /// (index for index with the pool's `members`).
     pub(crate) section_lanes: Vec<WalkLanes>,
+    /// Every operator name a model listing can show, sorted and once each, with the judgement each
+    /// is listed by ([`Self::listed_for`]); made with the lanes.
+    pub(crate) listed: Vec<ListedName>,
+    /// Whether any walk holds a member ([`Self::walks_any_member`]); made with the lanes.
+    pub(crate) walks_member: bool,
+}
+
+/// An operator name of a seat a model listing can show, and how admission judges a key's call of
+/// it: `scoped` (a catalog walk, the registration walk or a registered member on its own) by the
+/// key's scope, `group` (a member group) by its members' grants. A member may share its name with a
+/// group; the name is then listed when either judgement approves it.
+pub(crate) struct ListedName {
+    pub(crate) name: Text,
+    pub(crate) scoped: bool,
+    pub(crate) group: bool,
 }
 impl RequestRoutes {
     pub fn new(
@@ -182,13 +200,17 @@ impl RequestRoutes {
         catalog: Option<Arc<CatalogPlan>>,
         registration: Option<Arc<SeatPool>>,
     ) -> Result<Self, AdmissionError> {
-        let (catalog_lanes, registration_lanes, member_lanes) =
-            crate::off_path::plane_request_admission::route_lanes(
-                instance,
-                catalog.as_deref(),
-                registration.as_deref(),
-            )?;
-        Ok(Self {
+        let crate::off_path::plane_request_admission::RouteLanes {
+            catalog_lanes,
+            registration_lanes,
+            member_lanes,
+            member_at,
+        } = crate::off_path::plane_request_admission::route_lanes(
+            instance,
+            catalog.as_deref(),
+            registration.as_deref(),
+        )?;
+        let mut routes = Self {
             identity: Arc::new(()),
             instance: instance.into(),
             scope_kind,
@@ -199,8 +221,13 @@ impl RequestRoutes {
             catalog_lanes,
             registration_lanes,
             member_lanes,
+            member_at,
             section_lanes: Vec::new(),
-        })
+            listed: Vec::new(),
+            walks_member: false,
+        };
+        crate::off_path::plane_request_admission::index_names(&mut routes);
+        Ok(routes)
     }
 
     /// Which walk holds the operator name `name`: the one lookup both admission and the
@@ -223,11 +250,8 @@ impl RequestRoutes {
         if self.section_pools.contains_key(name) {
             return Some(Held::Section);
         }
-        registration?
-            .members
-            .iter()
-            .position(|member| &*member.upstream == name)
-            .map(Held::Member)
+        // Empty with no registration walk: no member is held then.
+        self.member_at.get(name).copied().map(Held::Member)
     }
 
     /// The key's grants with the walk resolved for `domain` as that walk reaches it: a member
@@ -263,41 +287,17 @@ impl RequestRoutes {
     /// more. A catalog walk, the registration walk, a member group and a registered member on its
     /// own are each judged on their own name: a pool grant lists the pool and not the members it
     /// routes (a member group gated on its members, R5, is listed when any member is granted).
-    #[must_use]
-    pub fn listed_for(&self, key: &VirtualKey) -> Vec<String> {
-        let mut names: Vec<String> = Vec::new();
-        if let Some(catalog) = &self.catalog {
-            names.extend(
-                catalog
-                    .pools()
-                    .values()
-                    .map(|pool| catalog_name(&pool.kind))
-                    .filter(|name| self.key_admits(key, name))
-                    .map(str::to_owned),
-            );
-        }
-        if let Some(registration) = &self.registration {
-            if self.key_admits(key, &registration.pool) {
-                names.push(registration.pool.clone());
-            }
-            names.extend(
-                registration
-                    .members
-                    .iter()
-                    .map(|member| &*member.upstream)
-                    .filter(|name| self.key_admits(key, name))
-                    .map(str::to_owned),
-            );
-        }
-        names.extend(
-            self.section_pools
-                .keys()
-                .filter(|name| self.section_pool_admits(key, None, name))
-                .cloned(),
-        );
-        names.sort();
-        names.dedup();
-        names
+    ///
+    /// Sorted, each name once, read off the names made with the lanes: the listing builds no
+    /// buffer of its own.
+    pub fn listed_for<'r>(&'r self, key: &'r VirtualKey) -> impl Iterator<Item = String> + 'r {
+        self.listed
+            .iter()
+            .filter(move |listed| {
+                (listed.scoped && self.key_admits(key, &listed.name))
+                    || (listed.group && self.section_pool_admits(key, None, &listed.name))
+            })
+            .map(|listed| listed.name.as_str().to_owned())
     }
 
     /// Whether this seat's one walk holds any member to route to, whichever source lent it (the
@@ -305,10 +305,7 @@ impl RequestRoutes {
     /// catalog its declared members feed).
     #[must_use]
     pub fn walks_any_member(&self) -> bool {
-        let held = |lanes: &Arc<[Text]>| !lanes.is_empty();
-        self.catalog_lanes.iter().any(|(_, lanes)| held(lanes))
-            || self.registration_lanes.iter().any(|(_, lanes)| held(lanes))
-            || self.section_lanes.iter().any(|(_, lanes)| held(lanes))
+        self.walks_member
     }
 
     /// Whether `key` may use the operator domain `name` (K2). A declared kind checks the
@@ -593,17 +590,18 @@ impl RequestAllocation {
         let governance = self.downgrades.as_ref().filter(|_| self.charges)?;
         let selection = self.selection.as_deref();
         // The hops taken, in order: the chain has walked the asked pool and each of theirs, and
-        // the last is where the unit moves. Each pool's qualified name is spelled in one buffer.
+        // the last is where the unit moves. Each pool is read by its plane and its name, never
+        // joined into a qualified name.
         let mut hops = smallvec::SmallVec::<[(RequestDomain, String); 4]>::new();
-        let mut pool = String::new();
         loop {
             let at = hops.last().map_or(asked, |(domain, _)| domain);
-            pool.clear();
-            pool.push_str(&routes.instance);
-            pool.push(PLANE_LANE_SEP);
-            pool.push_str(at.name());
-            let Some(to) = governance.budget_downgrade(&self.cost, &self.key, &pool, self.arrived)
-            else {
+            let Some(to) = governance.budget_downgrade(
+                &self.cost,
+                &self.key,
+                &routes.instance,
+                at.name(),
+                self.arrived,
+            ) else {
                 break;
             };
             let walked = |name: &str| {

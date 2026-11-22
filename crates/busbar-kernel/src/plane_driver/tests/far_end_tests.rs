@@ -673,14 +673,15 @@ fn rig(
             (
                 DestinationId::new(k as u64 + 1),
                 MemberRoute {
-                    ride_anchors: Vec::new(),
+                    ride_anchors: std::collections::BTreeMap::new(),
                     connection_required: false,
                     need: NeedId(0),
                     base_url: format!("https://{host}/v1/"),
                     provider: format!("p{k}").as_str().into(),
                     keep: super::ResponseKeep::default(),
-                    rides: Vec::new(),
-                    spelled: Vec::new(),
+                    rides: std::collections::BTreeMap::new(),
+                    spelled: std::collections::BTreeMap::new(),
+                    websocket: None,
                     accept: None,
                     anchors: Default::default(),
                     auth: Some(AuthBinding::Configured(
@@ -3139,7 +3140,7 @@ async fn a_far_request_opens_on_the_need_it_names() {
         None,
     );
     for route in r.egress.routes.values_mut() {
-        route.rides = vec![(NeedId(3), super::ResponseKeep::default())];
+        route.rides = std::collections::BTreeMap::from([(NeedId(3), super::ResponseKeep::default())]);
     }
     let t = token();
     for (named, opened) in [(4, Some(3)), (0, Some(0)), (1, Some(0)), (9, None)] {
@@ -3170,8 +3171,8 @@ async fn a_far_request_on_a_spelled_need_dials_that_needs_base_url() {
         None,
     );
     for route in r.egress.routes.values_mut() {
-        route.rides = vec![(NeedId(3), super::ResponseKeep::default())];
-        route.spelled = vec![(NeedId(3), "wss://a.test/v1/".to_string())];
+        route.rides = std::collections::BTreeMap::from([(NeedId(3), super::ResponseKeep::default())]);
+        route.spelled = std::collections::BTreeMap::from([(NeedId(3), "wss://a.test/v1/".to_string())]);
     }
     let t = token();
     for (named, dialled) in [(4, "wss://a.test/v1/chat"), (0, "https://a.test/v1/chat")] {
@@ -3999,7 +4000,7 @@ async fn a_member_with_no_route_says_nothing_left() {
 async fn an_unbound_need_says_nothing_left() {
     let mut r = one_member();
     for route in r.egress.routes.values_mut() {
-        route.rides = vec![(NeedId(3), super::ResponseKeep::default())];
+        route.rides = std::collections::BTreeMap::from([(NeedId(3), super::ResponseKeep::default())]);
     }
     let request = OutboundRequest {
         need: 9,

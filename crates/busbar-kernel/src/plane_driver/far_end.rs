@@ -44,6 +44,7 @@
 //! composition root.
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -114,18 +115,22 @@ pub struct MemberRoute {
     /// Every need bound for the member beside [`Self::need`], one per (transport, auth),
     /// each with its keep rule: a far request that names one of
     /// them (`OutboundRequest::need`) opens on it. Empty = the member rides [`Self::need`] alone.
-    pub rides: Vec<(NeedId, ResponseKeep)>,
+    /// Keyed by the need: a far request naming one looks it up.
+    pub rides: BTreeMap<NeedId, ResponseKeep>,
     /// The member's trust anchors: the far end's key pin and
     /// busbar's client identity, sealed into the connector at the egress's composition so every
     /// connection to the member, the walk's and the plane's own, is held to them. Default = none.
     pub anchors: busbar_contract::transport::trust::Anchors,
-    /// Explicit per-need trust for independently declared destinations.
-    pub ride_anchors: Vec<(NeedId, busbar_contract::transport::trust::Anchors)>,
+    /// Explicit per-need trust for independently declared destinations, keyed by the need.
+    pub ride_anchors: BTreeMap<NeedId, busbar_contract::transport::trust::Anchors>,
     /// The base URL a bound need dials, where its transport spells the member's `base_url` in its
     /// own scheme (a framer composed over the base URL's carrier: the same authority and path, read
     /// by that framer); a need not listed dials [`Self::base_url`]. Composed where the route is built
-    /// ([`Self::ride_websocket`]), from core's scheme table.
-    pub spelled: Vec<(NeedId, String)>,
+    /// ([`Self::ride_websocket`]), from core's scheme table. Keyed by the need.
+    pub spelled: BTreeMap<NeedId, String>,
+    /// The need [`Self::ride_websocket`] bound as the member's WebSocket ride, kept as it binds it:
+    /// what [`Self::websocket_ride`] answers before the member's own `base_url`. `None` = none bound.
+    pub websocket: Option<NeedId>,
     /// The member's connection's own `insecure_transport.accept` (`UpstreamDef::insecure_transport`): what
     /// every dial to this member is judged by in place of the unit's ([`UnitRoute::accept`], its plane
     /// section's). `None` = the connection states none, and the unit's acceptance judges the dial.
@@ -145,10 +150,7 @@ pub struct Ride<'a> {
 
 impl MemberRoute {
     pub fn anchors_for(&self, need: NeedId) -> &busbar_contract::transport::trust::Anchors {
-        self.ride_anchors
-            .iter()
-            .find(|(id, _)| *id == need)
-            .map_or(&self.anchors, |(_, anchors)| anchors)
+        self.ride_anchors.get(&need).unwrap_or(&self.anchors)
     }
 
     /// Binds `need` as the member's WebSocket ride when its base URL has a WebSocket spelling
@@ -159,15 +161,17 @@ impl MemberRoute {
     /// its anchors on the connection table as it does the member's own. Answers whether it bound one:
     /// a base URL already in a WebSocket scheme is its own ride, and a need already bound is refused.
     pub fn ride_websocket(&mut self, need: NeedId) -> bool {
-        if need == self.need || self.rides.iter().any(|(bound, _)| *bound == need) {
+        if need == self.need || self.rides.contains_key(&need) {
             return false;
         }
         let Some(spelled) = crate::config_validate::schemes::websocket_spelling(&self.base_url)
         else {
             return false;
         };
-        self.rides.push((need, self.keep.clone()));
-        self.spelled.push((need, spelled));
+        self.rides.insert(need, self.keep.clone());
+        self.spelled.insert(need, spelled);
+        // The first WebSocket ride bound is the one a WebSocket request rides.
+        self.websocket.get_or_insert(need);
         true
     }
 
@@ -184,7 +188,8 @@ impl MemberRoute {
                     == Ok(busbar_plugin_abi::plane::CARRIER_WEBSOCKET)
             })
         }
-        if let Some((need, _)) = self.spelled.iter().find(|(_, url)| websocket(url)) {
+        // [`Self::ride_websocket`] keeps the need it bound with a WebSocket spelling.
+        if let Some(need) = self.websocket {
             return need.0.checked_add(1);
         }
         websocket(&self.base_url).then_some(0)
@@ -195,16 +200,14 @@ impl MemberRoute {
         let (need, keep) = match named.checked_sub(1) {
             Some(index) if self.need.0 != index => self
                 .rides
-                .iter()
-                .find(|(need, _)| need.0 == index)
+                .get_key_value(&NeedId(index))
                 .map(|(need, keep)| (*need, keep))?,
             _ => (self.need, &self.keep),
         };
         let base_url = self
             .spelled
-            .iter()
-            .find(|(n, _)| *n == need)
-            .map_or(self.base_url.as_str(), |(_, url)| url.as_str());
+            .get(&need)
+            .map_or(self.base_url.as_str(), String::as_str);
         Some(Ride {
             need,
             keep,
@@ -272,7 +275,7 @@ pub enum AuthBinding {
     Caller(crate::auth_bindings::native::CallerRouteBinding),
 }
 impl AuthBinding {
-    fn passthrough(&self) -> bool {
+    pub(crate) fn passthrough(&self) -> bool {
         matches!(self, Self::Configured(binding) if binding.passthrough)
     }
 }
@@ -555,26 +558,6 @@ impl Egress {
         }
     }
 
-    #[must_use]
-    pub fn probe(&self, destination: DestinationId, timeout: Duration) -> Option<EgressFarEnd<'_>> {
-        let route = self.routes.get(&destination)?;
-        // A caller-mode member has no credential of its own to probe with: never probed.
-        if matches!(
-            &route.auth,
-            Some(AuthBinding::Native(_) | AuthBinding::Caller(_))
-        ) || route.auth.as_ref().is_some_and(|a| a.passthrough())
-        {
-            return None;
-        }
-        let member = self
-            .pools
-            .values()
-            .flat_map(|p| &p.members)
-            .find(|m| m.destination == destination)?
-            .clone();
-        Some(self.probe_member(Text::EMPTY, member, timeout))
-    }
-
     /// A native probe retains the exact configured pool/member selection. A member whose selected
     /// row takes no credential (a keyless provider, `api_key: none`) is never probed: a probe of it
     /// says nothing about a lane that never authenticates (docs/configuration.md, health).
@@ -612,7 +595,12 @@ impl Egress {
         Some(self.probe_member(name.clone(), member, timeout))
     }
 
-    fn probe_member(&self, pool: Text, member: Member, timeout: Duration) -> EgressFarEnd<'_> {
+    pub(crate) fn probe_member(
+        &self,
+        pool: Text,
+        member: Member,
+        timeout: Duration,
+    ) -> EgressFarEnd<'_> {
         let destination = member.destination;
         let breaker = (self.breaker)();
         let walk = Walk::pinned(timeout.as_secs().max(1), self.clock.now());
