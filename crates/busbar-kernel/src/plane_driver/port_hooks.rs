@@ -215,6 +215,12 @@ impl Projection {
         wipe_field(take_one(&mut self.fields, |(name, _)| {
             &**name == FIELD_END_USER
         }));
+        self.unlend();
+    }
+
+    /// The request's content is let go and its shape kept, the end user with it: what a unit's output gates
+    /// are shown of the request beside the answered output (OUTPUT-GATE, as the request decide showed it).
+    fn unlend(&mut self) {
         self.conversation = None;
         self.content_type = None;
         self.expects.clear();
@@ -490,6 +496,9 @@ pub struct Selected {
     pub reads: HookRead,
     /// The route-policy counters of the selected walk pool; `None` outside a pool walk.
     pub counters: Option<Arc<RouteCounters>>,
+    /// OUTPUT-GATE: the output gates this unit runs on what its upstream answered, in priority order; empty =
+    /// nothing is held and no output is read (shared with the seat's frozen selection).
+    pub output: Arc<[Arc<Call>]>,
 }
 
 /// Selection uses the same configured scope as the native egress walk, never a body field.
