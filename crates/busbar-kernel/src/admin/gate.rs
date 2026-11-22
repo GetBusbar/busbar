@@ -142,6 +142,23 @@ pub fn in_request_scope<T>(id: &str, f: impl FnOnce() -> T) -> T {
     REQUEST_ID.sync_scope(id.to_string(), f)
 }
 
+/// Run `f` as the admin request `id` with its `correlation`, on a blocking worker the request's
+/// task-locals do not follow (`spawn_blocking`). An absent value stays absent.
+pub fn in_request_scope_sync<T>(
+    id: Option<String>,
+    correlation: Option<Correlation>,
+    f: impl FnOnce() -> T,
+) -> T {
+    let f = move || match correlation {
+        Some(correlation) => CORRELATION.sync_scope(correlation, f),
+        None => f(),
+    };
+    match id {
+        Some(id) => REQUEST_ID.sync_scope(id, f),
+        None => f(),
+    }
+}
+
 /// The id of the admin request in flight. Outside a request (a unit test calling a handler
 /// directly) a process-local id is minted, so an envelope always has one.
 #[must_use]

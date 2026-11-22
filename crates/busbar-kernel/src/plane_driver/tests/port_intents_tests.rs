@@ -2544,8 +2544,8 @@ impl DurableWork for Ledger {
 
 fn namespace() -> Namespace {
     Namespace {
-        plugin: "plane-llm".into(),
-        name: "llm".into(),
+        plugin: "plane-models".into(),
+        name: "models".into(),
         instance: 1,
         slot: 0,
     }

@@ -58,6 +58,7 @@ fn library_plane(deployed: &Value, shipped: &Value) -> Result<Declared, Vec<Stri
         &["/servers/*"],
         &library,
         Some(&referrer),
+        &busbar_contract::secret_ref::Sugars::default(),
         &anchor,
     )
 }
