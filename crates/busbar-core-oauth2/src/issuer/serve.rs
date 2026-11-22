@@ -778,7 +778,8 @@ pub(crate) fn seam_judge<'a>(
     presented: Presentation<'a>,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = IssuerVerdict> + Send + 'a>> {
     Box::pin(async move {
-        match handle.downcast_ref::<super::Generation>() {
+        // Not this owner's, or not yet settled with its protected resources: it fails closed.
+        match super::generation_of(handle) {
             None => IssuerVerdict::Unavailable,
             Some(generation) => match &generation.serving {
                 None => IssuerVerdict::NotMine,
