@@ -126,7 +126,22 @@ pub const D_ERRORS: u16 = 0x004C;
     /// Round 32 (TRANSPORT-SECURITY-POLICY §2): `check`'s answer, zero or more: Pod EndpointRec + the dest as
     /// tail (`host:port`, `unix:/abs`, or the FETCH URL). At most 16, dest ≤ 2,048 bytes; anything else INVALID.
     pub const ENDPOINT: u16 = 0x0075;
+    /// D295: the `narrate` answer (`OPEN_DRY_RUN | OPEN_NARRATE`), zero or more, in the order core shows them:
+    /// Pod BootLineRec + the UTF-8 line as tail. Only from an image whose D_FORMATS states FMT_NARRATES and only
+    /// in that answer; core refuses it from any other image.
+    pub const BOOT_LINE: u16 = 0x0076;
 }
+/// BOOT_LINE body: `kind` is `BOOT_LINE_STDERR` or `BOOT_LINE_INFO`; `_r` must be 0.
+#[repr(C)]
+#[derive(Clone, Copy, FromBytes, IntoBytes, Immutable, KnownLayout)]
+pub struct BootLineRec {
+    pub kind: u32,
+    pub _r: u32,
+}
+/// BootLineRec.kind: a line core writes to stderr at boot.
+pub const BOOT_LINE_STDERR: u32 = 1;
+/// BootLineRec.kind: an info event core logs at boot.
+pub const BOOT_LINE_INFO: u32 = 2;
 /// Round 32: op = need op::OPEN | op::FETCH; flags = NeedRec.flags' encoding unchanged (TLS_* bits 0..=3, egress
 /// bits 16..=19); 0x200 stays retired (INVALID).
 #[repr(C)]
@@ -208,8 +223,11 @@ pub struct FormatsRec {
 /// FormatsRec.flags bit 1: `check` (no I/O) also writes the CONFIG and CORE_CFG records `open` would settle for
 /// the same bag, through the same `settled` writers. A check answer from an image without it holds neither.
 pub const FMT_CHECK_SETTLES: u32 = 1 << 1;
+/// FormatsRec.flags bit 2 (D295): the image answers the sessionless `narrate` call (`OPEN_DRY_RUN |
+/// OPEN_NARRATE`) with BOOT_LINE records. Core makes that call only to an image stating it.
+pub const FMT_NARRATES: u32 = 1 << 2;
 /// Every FormatsRec.flags bit this interface knows.
-pub const FMT_KNOWN: u32 = FMT_CHECK_SETTLES;
+pub const FMT_KNOWN: u32 = FMT_CHECK_SETTLES | FMT_NARRATES;
 #[repr(C)]
 #[derive(Clone, Copy, FromBytes, IntoBytes, Immutable, KnownLayout)]
 /// method = exactly one M_ bit of the kind (the ceiling of a sync call of it, and of the first poll of an async
