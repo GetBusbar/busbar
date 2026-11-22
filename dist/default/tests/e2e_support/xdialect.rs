@@ -2377,6 +2377,16 @@ impl<'t> Matrix<'t> {
         }
     }
 
+    /// The key field that grants this plane's resources (`allowed_<root term>`).
+    fn grant_field(&self) -> &'static str {
+        match self.plane.as_str() {
+            "llm" => "allowed_pools",
+            "decisions" => "allowed_decisions",
+            "a2a" => "allowed_agents",
+            other => panic!("XDIALECT {other}: this harness knows no grant field for the plane"),
+        }
+    }
+
     fn mint(&self, sigv4: bool) -> Result<(Key, Option<SigV4Key>), String> {
         let n = self.keys.fetch_add(1, Ordering::Relaxed);
         let name = format!("xdialect-{}-{n}", self.plane);
@@ -2384,7 +2394,10 @@ impl<'t> Matrix<'t> {
             let (key, akid, secret) = super::mint_aws(&self.node, &name)?;
             Ok((key, Some((akid, secret))))
         } else {
-            Ok((self.node.mint(&json!({ "name": name })), None))
+            // Key access is deny by default: the key holds every item of the plane under test.
+            let mut spec = json!({ "name": name });
+            spec[self.grant_field()] = json!(["*"]);
+            Ok((self.node.mint(&spec), None))
         }
     }
 
