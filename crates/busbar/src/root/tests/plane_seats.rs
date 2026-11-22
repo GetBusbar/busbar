@@ -12,11 +12,12 @@ use std::sync::Mutex;
 use std::task::{Context, Poll};
 
 use crate::root::adapters::RetainedBreaker;
-use busbar_contract::conn::{ConnError, ConnId, LocatedTarget};
+use busbar_contract::conn::{ConnError, ConnId, Conns, Piece, PollConns, Ticket};
 use busbar_contract::json::json;
 use busbar_contract::rendering::ReadNeed;
 use busbar_contract::services::Caller;
 use busbar_contract::transport::trust::Anchors;
+use busbar_contract::transport::ConnFacts;
 use busbar_kernel::channels::budget::{ChannelBudget, Claim, UnitBudget};
 use busbar_kernel::channels::carrier::Wires;
 use busbar_kernel::channels::ChannelReq;
@@ -145,6 +146,46 @@ struct Table {
     reached: Mutex<Vec<(NeedId, bool)>>,
 }
 
+impl Conns for Table {
+    fn open(&self, _: InstanceId, _: NeedId, _: &OpenDesc<'_>) -> Result<ConnId, ConnError> {
+        Err(ConnError::Refused)
+    }
+    fn write(
+        &self,
+        _: InstanceId,
+        _: ConnId,
+        _: &[u8],
+        _: bool,
+        _: bool,
+    ) -> Result<usize, ConnError> {
+        Err(ConnError::Refused)
+    }
+    fn read(&self, _: InstanceId, _: ConnId, _: Ticket, _: &mut [u8]) -> Result<Piece, ConnError> {
+        Err(ConnError::Refused)
+    }
+    fn wait(&self, _: InstanceId, _: &[ConnId], _: Ticket) -> Result<usize, ConnError> {
+        Err(ConnError::Refused)
+    }
+    fn facts(&self, _: InstanceId, _: ConnId) -> Result<ConnFacts, ConnError> {
+        Ok(ConnFacts::default())
+    }
+    fn close(&self, _: InstanceId, _: ConnId) -> Result<(), ConnError> {
+        Ok(())
+    }
+}
+
+impl PollConns for Table {
+    fn poll_read(
+        &self,
+        _: InstanceId,
+        _: ConnId,
+        _: &mut Context<'_>,
+        _: &mut [u8],
+    ) -> Poll<Result<Piece, ConnError>> {
+        Poll::Ready(Err(ConnError::Refused))
+    }
+}
+
 impl Table {
     /// The seat's `declare`, recorded.
     fn declare(
@@ -188,8 +229,9 @@ impl Table {
 }
 
 /// The seat's connection table whose declaring calls record into `table` and whose connections ride
-/// `conns`.
-fn table_over(table: &Arc<Table>, conns: Arc<EgressConns>) -> ConnTable {
+/// `conns`, built into the walk's connection calls once, as `ConnTable::installed` builds the
+/// connector's.
+fn table_over(table: &Arc<Table>, conns: Arc<dyn PollConns>) -> ConnTable {
     let (declaring, anchoring) = (Arc::clone(table), Arc::clone(table));
     ConnTable {
         declare: Arc::new(
@@ -210,48 +252,14 @@ fn table_over(table: &Arc<Table>, conns: Arc<EgressConns>) -> ConnTable {
                 anchoring.anchor(owner, need, member, target, anchors)
             },
         ),
-        conns,
+        conns: crate::root::connector::egress_conns(&conns),
     }
 }
 
 /// The seat's connection table that is `table` alone: it records what is declared and anchored and
 /// opens nothing.
 fn over(table: &Arc<Table>) -> ConnTable {
-    table_over(
-        table,
-        opening(Box::new(
-            |_: InstanceId,
-             _: NeedId,
-             _: &OpenDesc<'_>,
-             _: OwnedHead,
-             _: bool,
-             _: Option<&Arc<LocatedTarget>>| { Err(ConnError::Refused) },
-        )),
-    )
-}
-
-/// Connection calls that open by `open_owned` and nothing else: no locate answer (the framer's
-/// defaults), every write and read refused, no cause, kind or close code stated, and a close that
-/// succeeds.
-fn opening(open_owned: busbar_kernel::plane_driver::egress_conns::OpenOwnedFn) -> Arc<EgressConns> {
-    Arc::new(EgressConns {
-        locate_head: Box::new(|_: InstanceId, _: NeedId, _: &str, _: u64| {
-            Ok((busbar_contract::conn::HeadDefaults::default(), None))
-        }),
-        open_owned,
-        write: Box::new(|_: InstanceId, _: ConnId, _: &[u8], _: bool, _: bool| {
-            Err(ConnError::Refused)
-        }),
-        poll_read: Box::new(
-            |_: InstanceId, _: ConnId, _: &mut Context<'_>, _: &mut [u8]| {
-                Poll::Ready(Err(ConnError::Refused))
-            },
-        ),
-        failure_cause: Box::new(|_: InstanceId, _: ConnId| None),
-        message_text: Box::new(|_: InstanceId, _: ConnId| None),
-        close_code: Box::new(|_: InstanceId, _: ConnId| None),
-        close: Box::new(|_: InstanceId, _: ConnId| Ok(())),
-    })
+    table_over(table, Arc::clone(table) as Arc<dyn PollConns>)
 }
 
 /// Every reference resolves to the same value.
@@ -2635,26 +2643,69 @@ mod held_http_credential {
         opened: Mutex<Vec<Opened>>,
     }
 
-    impl HeldTable {
-        /// The held requests' connection calls over this table: each open's head and required
-        /// security recorded, the open refused.
-        fn conns(self: &Arc<Self>) -> Arc<EgressConns> {
-            let table = Arc::clone(self);
-            opening(Box::new(
-                move |_: InstanceId,
-                      _: NeedId,
-                      _: &OpenDesc<'_>,
-                      head: OwnedHead,
-                      require_secure: bool,
-                      _: Option<&Arc<LocatedTarget>>| {
-                    table
-                        .opened
-                        .lock()
-                        .unwrap()
-                        .push((head.into_fields(), require_secure));
-                    Err(ConnError::Refused)
-                },
-            ))
+    impl Conns for HeldTable {
+        fn open(
+            &self,
+            caller: InstanceId,
+            need: NeedId,
+            desc: &OpenDesc<'_>,
+        ) -> Result<ConnId, ConnError> {
+            self.open_with_security(caller, need, desc, false)
+        }
+        fn open_with_security(
+            &self,
+            _: InstanceId,
+            _: NeedId,
+            desc: &OpenDesc<'_>,
+            require_secure: bool,
+        ) -> Result<ConnId, ConnError> {
+            let fields = desc
+                .fields
+                .iter()
+                .map(|(name, value)| ((*name).to_owned(), value.to_vec()))
+                .collect();
+            self.opened.lock().unwrap().push((fields, require_secure));
+            Err(ConnError::Refused)
+        }
+        fn write(
+            &self,
+            _: InstanceId,
+            _: ConnId,
+            _: &[u8],
+            _: bool,
+            _: bool,
+        ) -> Result<usize, ConnError> {
+            Err(ConnError::Refused)
+        }
+        fn read(
+            &self,
+            _: InstanceId,
+            _: ConnId,
+            _: Ticket,
+            _: &mut [u8],
+        ) -> Result<Piece, ConnError> {
+            Err(ConnError::Refused)
+        }
+        fn wait(&self, _: InstanceId, _: &[ConnId], _: Ticket) -> Result<usize, ConnError> {
+            Err(ConnError::Refused)
+        }
+        fn facts(&self, _: InstanceId, _: ConnId) -> Result<ConnFacts, ConnError> {
+            Ok(ConnFacts::default())
+        }
+        fn close(&self, _: InstanceId, _: ConnId) -> Result<(), ConnError> {
+            Ok(())
+        }
+    }
+
+    impl PollConns for HeldTable {
+        fn poll_read(
+            &self,
+            _: InstanceId,
+            _: ConnId,
+            _: &mut Context<'_>,
+            _: &mut [u8],
+        ) -> Poll<Result<Piece, ConnError>> {
+            Poll::Ready(Err(ConnError::Refused))
         }
     }
 
@@ -2833,7 +2884,10 @@ mod held_http_credential {
         UpstreamHttp {
             owner: seat_owner(7),
             instance: Arc::from("mcp"),
-            table: table_over(&Arc::new(Table::default()), table.conns()),
+            table: table_over(
+                &Arc::new(Table::default()),
+                Arc::clone(table) as Arc<dyn PollConns>,
+            ),
             needs: pool
                 .members
                 .iter()
