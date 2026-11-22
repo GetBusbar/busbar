@@ -154,7 +154,8 @@ impl DataSettlement {
         self.ordinary
             .request_terminal(request, end)
             .map_err(|_| InputError::Invalid)?;
-        if !self.node.seal_ended() {
+        // A refused stage fails the finish; the Node entry keeps its custody for the pulse.
+        if !self.node.seal_ended()? {
             let _ = self.billing.drive_ordinary_terminal(&self.ordinary);
         }
         Ok(())
@@ -259,8 +260,9 @@ impl DataSettlement {
             self.node
                 .refused(delivery.key().unit, snapshot, sealed, answered, outcome)?;
             self.export_log(answered, None);
-            // Staged now, as an admitted unit's end is; the Node pulse retries a step that fails.
-            let _ = self.node.seal_ended();
+            // Staged now, as an admitted unit's end is: a refused stage fails the finish, and the
+            // Node pulse retries the same step.
+            self.node.seal_ended()?;
             return Ok(());
         }
         let admitted = self.authority.admitted().ok_or(InputError::Invalid)?;
@@ -1084,39 +1086,43 @@ pub(super) async fn prepare_for(
         // The walk's route step, kept only when the route headers are on (UD-34).
         let seen = crate::root::port_mount::route_seen();
         let client = crate::root::port_mount::seeing(client, seen.as_ref());
-        // `Server-Timing`, only when it is on: measured from the request's arrival reading, the
-        // session served under it so each egress attempt records its upstream round trip.
-        let timing = busbar_kernel::router::ServerTiming::start(mono_ns);
-        let measured = timing.clone();
         let authority = pending.clone();
         let response_source = lease.storage().clone();
+        // `Server-Timing` (off: `None`), timed from the request's arrival reading; the unit's walk
+        // records its upstream round trip into it.
+        let timing = busbar_kernel::router::ServerTiming::for_arrival(mono_ns);
+        let measured = timing.clone();
         let mut work = tokio::spawn(async move {
             let _header_credit = header_credit;
-            let serving = seat.driver.serve_admitted(
-                ServeIn {
-                    request: lease,
-                    admission: None,
-                    invocation: None,
-                    route,
-                    http,
-                    creds: Credentials {
-                        bearer: None,
-                        principal: Principal::Anonymous,
-                        operator: false,
-                        signed: None,
-                    },
-                    audience: seat.audience.as_deref().unwrap_or_default(),
-                    now_s,
-                    unit: None,
-                    upstream: seat.upstream.clone(),
-                    client: Some(client),
-                    carrier: seat.carrier.clone(),
-                    intents: seat.intents.clone(),
-                    models: Vec::new(),
-                    deadline: Some(deadline),
-                },
-                authority,
-            );
+            let serving = async move {
+                seat.driver
+                    .serve_admitted(
+                        ServeIn {
+                            request: lease,
+                            admission: None,
+                            invocation: None,
+                            route,
+                            http,
+                            creds: Credentials {
+                                bearer: None,
+                                principal: Principal::Anonymous,
+                                operator: false,
+                                signed: None,
+                            },
+                            audience: seat.audience.as_deref().unwrap_or_default(),
+                            now_s,
+                            unit: None,
+                            upstream: seat.upstream.clone(),
+                            client: Some(client),
+                            carrier: seat.carrier.clone(),
+                            intents: seat.intents.clone(),
+                            models: Vec::new(),
+                            deadline: Some(deadline),
+                        },
+                        authority,
+                    )
+                    .await
+            };
             let served = match &measured {
                 Some(timing) => timing.measure(serving).await,
                 None => serving.await,
@@ -1154,8 +1160,9 @@ pub(super) async fn prepare_for(
                 ordinary
                     .request_terminal(&admitted.request, end_of(502, ran))
                     .map_err(|_| InputError::Invalid)?;
-                // Transferred and sealed together: the checkpoint never waits on its line.
-                if !native_node.seal_ended() {
+                // Transferred and sealed together: the checkpoint never waits on its line. A refused
+                // stage leaves the reached entry its custody (this path fails below either way).
+                if matches!(native_node.seal_ended(), Ok(false)) {
                     let _ = billing.drive_ordinary_terminal(&ordinary);
                 }
             }
@@ -1233,15 +1240,8 @@ pub(super) async fn prepare_for(
         // Whole, streamed or refused, the answer names its unit (an upstream's own id is replaced).
         crate::root::port_mount::stamp_request_id(response.headers_mut(), unit_id);
         crate::root::port_mount::stamp_route(response.headers_mut(), route, seen.as_deref());
-        // With `Server-Timing` on, the head carries Busbar's own time so far: the request's time
-        // since arrival minus the upstream round trip its attempts recorded.
         if let Some(timing) = &timing {
-            if let Ok(value) = HeaderValue::from_str(timing.value().as_str()) {
-                response.headers_mut().insert(
-                    HeaderName::from_static(busbar_kernel::router::HEADER_SERVER_TIMING),
-                    value,
-                );
-            }
+            timing.stamp(response.headers_mut());
         }
         if output_authority.is_none() && pending.execution().is_none() {
             return Err(InputError::Invalid);
