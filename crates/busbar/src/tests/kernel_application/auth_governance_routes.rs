@@ -443,6 +443,7 @@ async fn ordinary_oidc_chain_keeps_grants_carriers_and_native_refusals() {
     if !in_isolated_root() {
         return;
     }
+    const AUDIENCE: &str = "api://ordinary-governance-routes";
     crate::dist_root_install::install();
     let library_path = crate::root::test_plugins::application_store_library();
     let module = crate::root::test_plugins::native_image(&library_path).name;
@@ -486,7 +487,27 @@ async fn ordinary_oidc_chain_keeps_grants_carriers_and_native_refusals() {
         "advanced": {  },
     });
     let (served, app) = served_session_deployment(document, &directory).await;
-    oidc_chain_keeps_the_principal_over_persisted_keys(app).await;
+
+    let gov = app.governance.as_ref().expect("actual Store governance");
+    let (persisted_id, persisted) = mint(gov, "persisted-keys-do-not-override-chain").await;
+    let token = common::credentials::token_for("static-chain", &["bound"], AUDIENCE);
+    let (principal, context) = session(app.clone(), Some(&token)).await.unwrap();
+    assert_eq!(
+        principal.actor_id(),
+        common::credentials::principal_id("static-chain")
+    );
+    let key = context
+        .key()
+        .expect("the bound OIDC role supplies a governed key");
+    assert_ne!(
+        key.id, persisted_id,
+        "the stored key must not override this principal"
+    );
+    let unbound = common::credentials::token_for("unbound", &["unbound"], AUDIENCE);
+    for token in ["not-the-token", persisted.as_str(), unbound.as_str()] {
+        assert!(session(app.clone(), Some(token)).await.is_err());
+    }
+    assert!(session(app.clone(), None).await.is_err());
     served.stop().await;
     println!(
         "GOVERNANCE_ROOT_COMPLETED:{}",
@@ -520,38 +541,12 @@ async fn served_session_deployment(
     (served, app)
 }
 
-/// An ordinary OIDC data chain admits the bound principal on its own governed key, never a stored
-/// key, and refuses a wrong token, a stored key's secret, an unbound role and no credential.
-async fn oidc_chain_keeps_the_principal_over_persisted_keys(app: Arc<busbar_kernel::state::App>) {
-    let gov = app.governance.as_ref().expect("actual Store governance");
-    let (persisted_id, persisted) = mint(gov, "persisted-keys-do-not-override-chain").await;
-    let token = common::credentials::token_for("static-chain", &["bound"], AUDIENCE);
-    let (principal, context) = session(app.clone(), Some(&token)).await.unwrap();
-    assert_eq!(
-        principal.actor_id(),
-        common::credentials::principal_id("static-chain")
-    );
-    let key = context
-        .key()
-        .expect("the bound OIDC role supplies a governed key");
-    assert_ne!(
-        key.id, persisted_id,
-        "the stored key must not override this principal"
-    );
-    let unbound = common::credentials::token_for("unbound", &["unbound"], AUDIENCE);
-    for token in ["not-the-token", persisted.as_str(), unbound.as_str()] {
-        assert!(session(app.clone(), Some(token)).await.is_err());
-    }
-    assert!(session(app.clone(), None).await.is_err());
-}
-
-const AUDIENCE: &str = "api://ordinary-governance-routes";
-
 #[tokio::test]
 async fn ordinary_oidc_chain_without_operator_ignores_persisted_keys() {
     if !in_isolated_root() {
         return;
     }
+    const AUDIENCE: &str = "api://ordinary-governance-routes";
     crate::dist_root_install::install();
     let library_path = crate::root::test_plugins::application_store_library();
     let module = crate::root::test_plugins::native_image(&library_path).name;
@@ -593,7 +588,27 @@ async fn ordinary_oidc_chain_without_operator_ignores_persisted_keys() {
         "advanced": {  },
     });
     let (served, app) = served_session_deployment(document, &directory).await;
-    oidc_chain_keeps_the_principal_over_persisted_keys(app).await;
+
+    let gov = app.governance.as_ref().expect("actual Store governance");
+    let (persisted_id, persisted) = mint(gov, "persisted-keys-do-not-override-chain").await;
+    let token = common::credentials::token_for("static-chain", &["bound"], AUDIENCE);
+    let (principal, context) = session(app.clone(), Some(&token)).await.unwrap();
+    assert_eq!(
+        principal.actor_id(),
+        common::credentials::principal_id("static-chain")
+    );
+    let key = context
+        .key()
+        .expect("the bound OIDC role supplies a governed key");
+    assert_ne!(
+        key.id, persisted_id,
+        "the stored key must not override this principal"
+    );
+    let unbound = common::credentials::token_for("unbound", &["unbound"], AUDIENCE);
+    for token in ["not-the-token", persisted.as_str(), unbound.as_str()] {
+        assert!(session(app.clone(), Some(token)).await.is_err());
+    }
+    assert!(session(app.clone(), None).await.is_err());
     served.stop().await;
     println!(
         "GOVERNANCE_ROOT_COMPLETED:{}",
