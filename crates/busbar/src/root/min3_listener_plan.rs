@@ -524,12 +524,7 @@ fn route_chains(
                 route.record.who.has(Who::TICKET) && !route.record.who.has(Who::PRINCIPAL)
             };
             let caller = seat.driver.port().route_caller(route.route);
-            let unserved = if matches!(own, Some(None)) && !ticket_alone {
-                // No instance reads the credential header: the first and most specific reason,
-                // whether or not the route is also a signed route nothing binds.
-                let header = route.cred_header.as_deref().unwrap_or_default();
-                Some(unserved_line(&seat.instance, route.route, header))
-            } else if signed_unbound(
+            let unserved = if signed_unbound(
                 caller,
                 &seat.instance,
                 route.route,
@@ -554,6 +549,9 @@ fn route_chains(
                     route.route,
                     &route.pattern,
                 ))
+            } else if matches!(own, Some(None)) && !ticket_alone {
+                let header = route.cred_header.as_deref().unwrap_or_default();
+                Some(unserved_line(&seat.instance, route.route, header))
             } else if super::min3_physical::is_signed_route(route) {
                 // A signed route is the signed class's, never the data path's: it is mounted
                 // exactly where its whole path exists (its own chain covers and bounds the body).

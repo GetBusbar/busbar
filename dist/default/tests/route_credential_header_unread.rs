@@ -2,10 +2,11 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! A PLANE ROUTE NO OPENED AUTH INSTANCE CAN JUDGE IS NOT MOUNTED, AND THE BOOT GOES ON (engine owner's ruling on
-//! IF §12.11 "Route credential header": migrate, never refuse). The default configuration names no auth instance that
-//! reads plane-streaming's `/twilio/{call_id}` credential header (`x-twilio-signature`), so the default binary boots,
-//! logs one line naming the route and the header, and answers a request to that route with the very bytes it answers
-//! a request to no route at all: nothing tells an unauthenticated caller the route exists, and nothing reaches the
+//! IF §12.11 "Route credential header": migrate, never refuse). plane-streaming's `/twilio/{call_id}` is a signed
+//! route (caller class CALLER_SIGNED, no credential header of its own: D6, spec/ARCH-PLAN.md), and the default
+//! configuration binds it to no auth instance (`routes.5.auth_instances`), so the default binary boots, logs one line
+//! naming the route and the binding it lacks, and answers a request to that route with the very bytes it answers a
+//! request to no route at all: nothing tells an unauthenticated caller the route exists, and nothing reaches the
 //! plane.
 
 #![cfg(unix)]
@@ -21,8 +22,8 @@ use std::time::{Duration, Instant};
 
 const PLANE_SECTIONS: &str = include_str!("fixtures/law7_plane_sections.yaml");
 
-const LINE: &str =
-    "route 'streaming/5' is not served: no configured auth instance reads 'x-twilio-signature'";
+const LINE: &str = "route 'streaming/5' (/twilio/{call_id}) is not served: a signed route is served only once \
+                    `routes.5.auth_instances` in its plane's section binds it to its auth instances";
 
 struct Node {
     process: boot::Reap,
