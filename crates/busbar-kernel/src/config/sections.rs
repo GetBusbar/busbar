@@ -40,9 +40,9 @@ pub struct SecurityCfg {
 /// The top-level `store:` block: the durable store as `{ module, settings }` - the same
 /// module/settings shape as every other plugin instance. `settings` is the store module's OWN
 /// config, passed through verbatim (each store module declares and judges its own keys).
-/// Required: exactly one store resolves
-/// from config — a config with no `store:` block is refused
-/// with [`store_required`], and no linked row stands in as a default.
+/// Optional and literal (UD-09): a config with no `store:` block has no store and boots without
+/// one; each feature that keeps records is then refused by name
+/// (`config_validate::storeless_refusals`), and no linked row stands in as a default.
 ///
 /// Read as the map form or the positional `[module, settings]` ([`positional`]); `insecure_transport`
 /// is only ever a key beside `module` (TRANSPORT-SECURITY-POLICY §4), never a third position.
@@ -87,14 +87,13 @@ impl StoreCfg {
     }
 }
 
-/// The refusal of a config with no `store:` block (BUSBAR-3120). 1.6.0 has no absent-store default
-/// (AGREED QM2, owner 2026-11-15T20:54Z): every config names its store. A 1.5.5 config with no block
-/// ran on the store built into 1.5.5, and the one-time upgrade writes that block into it, so only a
-/// config already stamped for 1.6.0 reaches this refusal.
+/// The refusal of a step that opens the configured store when the config names none. Config is literal
+/// (UD-09, owner; RULES D12, G): a config with no `store:` block has no store and boots without one,
+/// so only a caller that must open a store reaches this. A 1.5.5 config with no block ran on the store
+/// built into 1.5.5, and the one-time upgrade writes that block (`store: { module: memory }`) into it.
 pub fn store_required() -> String {
-    "store is required; add a `store:` block with the configured Store module and settings. 1.6.0 \
-     has no default store: a 1.5.5 config.yaml with no `store:` block is upgraded once with the \
-     block 1.5.5 implied, and a config.yaml stamped `config_version: 1` must name its store itself"
+    "this config names no `store:`, so there is no store to open; add a `store:` block with the \
+     Store module and its settings"
         .into()
 }
 
@@ -847,8 +846,40 @@ pub struct RateEntryCfg {
     pub cache_read_utok: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_write_utok: Option<f64>,
-    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "std::collections::BTreeMap::is_empty",
+        deserialize_with = "units_by_class"
+    )]
     pub units: std::collections::BTreeMap<String, UnitRate>,
+}
+
+/// `units:` as written, each rate read under its class: a rate the card cannot hold is refused
+/// naming the class it prices (`units.<class>: ...`), on every path that reads a lane.
+fn units_by_class<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<std::collections::BTreeMap<String, UnitRate>, D::Error> {
+    struct ByClass;
+    impl<'de> serde::de::Visitor<'de> for ByClass {
+        type Value = std::collections::BTreeMap<String, UnitRate>;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a map from a meter class to its rate")
+        }
+        fn visit_map<A: serde::de::MapAccess<'de>>(
+            self,
+            mut map: A,
+        ) -> Result<Self::Value, A::Error> {
+            let mut units = std::collections::BTreeMap::new();
+            while let Some(class) = map.next_key::<String>()? {
+                let rate = map.next_value::<UnitRate>().map_err(|e| {
+                    <A::Error as serde::de::Error>::custom(format_args!("units.{class}: {e}"))
+                })?;
+                units.insert(class, rate);
+            }
+            Ok(units)
+        }
+    }
+    d.deserialize_map(ByClass)
 }
 
 impl RateEntryCfg {

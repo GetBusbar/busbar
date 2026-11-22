@@ -55,6 +55,22 @@ pub(crate) fn install(app: &mut App, auth: Arc<AuthSet>, epoch: u64) -> Result<(
             Arc::new(auth.operator_chain(app, epoch, &[name.as_str()])?),
         );
     }
+    // Every other opened verifier this generation holds is a position `PUT /admin-auth` may name:
+    // its lock-out guard judges the caller under the new chain on this generation, so each gets
+    // its chain here, under its own provider's bindings and ceiling. A request is judged only by
+    // the positions `admin_chain` names; one it does not name is never asked.
+    for (name, instance) in auth.in_opened_order() {
+        if chains.contains_key(name)
+            || unset.contains(name)
+            || instance.opened.methods & busbar_plugin_abi::auth::M_VERIFY == 0
+        {
+            continue;
+        }
+        chains.insert(
+            name.to_owned(),
+            Arc::new(auth.operator_chain(app, epoch, &[name])?),
+        );
+    }
     // The built-in `keys` position is judged by core alone; an admin key it admits is prepared on
     // a chain with no instance. Always installed: whether `keys` judges a request is the live
     // `admin_chain`'s to say (`PUT /admin-auth` may add it without a rebuild).
@@ -81,6 +97,15 @@ pub(crate) fn install(app: &mut App, auth: Arc<AuthSet>, epoch: u64) -> Result<(
     };
     app.native_admin = Some(Arc::new(
         busbar_kernel::auth::native_admin::NativeAdmin::new(chains, unset).with_keys(keys),
+    ));
+    // `POST /auth/cache/flush` revokes what this candidate's chains cached: every opened instance's
+    // partition of the one verdict cache they share, by its identity-provider name.
+    app.native_verdicts = Some(Arc::new(
+        busbar_kernel::auth::verdicts::NativeVerdicts::new(
+            Arc::clone(&auth.owners.cache),
+            auth.in_opened_order()
+                .map(|(name, instance)| (Box::from(name), instance.opened.who.instance)),
+        ),
     ));
     Ok(())
 }

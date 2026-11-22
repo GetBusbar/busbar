@@ -116,6 +116,7 @@ async fn mounted_over(
         inner,
         crate::root::kernel::new_kernel(),
         request_body_max_bytes,
+        std::sync::Arc::new(busbar_core_admin::keys::KeyReplayCache::new()),
         move |dispatch| {
             let mut units = crate::root::kernel::ProductionUnits::admin_only_sharing(
                 dispatch, door, held, None,
@@ -174,6 +175,8 @@ async fn the_real_surface_bare_and_mounted() -> (axum::Router, axum::Router) {
         settings.is_object(),
         "the actual Store settings are an object"
     );
+    // 1.6.0 always needs an admin credential: bind the linked operator before the read.
+    crate::root::test_plugins::bind_operator();
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         serde_json::json!({
             "providers": {},
@@ -370,6 +373,8 @@ async fn the_mounted_live_admin_door_keeps_no_verdict_apart_from_bad_credentials
             settings.is_object(),
             "the actual Store settings are an object"
         );
+        // 1.6.0 always needs an admin credential: bind the linked operator before the read.
+        crate::root::test_plugins::bind_operator();
         let deploy = busbar_kernel::config::deploy_from_deserializer(
             serde_json::json!({
                 "providers": {},
@@ -450,6 +455,7 @@ async fn the_mounted_live_admin_door_keeps_no_verdict_apart_from_bad_credentials
             None,
             None,
             crate::root::adapters::BreakerPolicy::new(),
+            Arc::new(busbar_core_admin::keys::KeyReplayCache::new()),
         )
         .expect("native admin bindings");
         let (status, body, headers) = send(
@@ -682,6 +688,8 @@ async fn every_root_only_mutating_verb_seals_one_durable_row_and_a_read_seals_no
         settings.is_object(),
         "the actual Store settings are an object"
     );
+    // 1.6.0 always needs an admin credential: bind the linked operator before the read.
+    crate::root::test_plugins::bind_operator();
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         serde_json::json!({
             "providers": {},
@@ -822,6 +830,8 @@ async fn a_booted_nodes_recovery_verbs_reach_its_configured_store_through_the_bo
         settings.is_object(),
         "the actual Store settings are an object"
     );
+    // 1.6.0 always needs an admin credential: bind the linked operator before the read.
+    crate::root::test_plugins::bind_operator();
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         serde_json::json!({
             "providers": {},
@@ -874,6 +884,7 @@ async fn a_booted_nodes_recovery_verbs_reach_its_configured_store_through_the_bo
         bare,
         crate::root::kernel::new_kernel(),
         1 << 20,
+        std::sync::Arc::new(busbar_core_admin::keys::KeyReplayCache::new()),
         move |dispatch| {
             let door: crate::root::units_admin::AdminDoorFn =
                 Arc::new(|_: &crate::root::units_admin::AdminRequest| {
@@ -949,6 +960,8 @@ async fn an_unbound_verb_is_not_served_it_answers_the_unmounted_404_and_seals_no
         settings.is_object(),
         "the actual Store settings are an object"
     );
+    // 1.6.0 always needs an admin credential: bind the linked operator before the read.
+    crate::root::test_plugins::bind_operator();
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         serde_json::json!({
             "providers": {},
@@ -1122,6 +1135,7 @@ const A_SERVED_PLANE: busbar_contract::plane::PlaneDeclaration =
         required_config_sections: &[],
         trust_keys: &[],
         served_op_classes: &[],
+        record_attributes: &[],
         caller_credential_refusal: None,
     };
 
@@ -1180,6 +1194,8 @@ async fn a_q71_node_replaying(
         settings.is_object(),
         "the actual Store settings are an object"
     );
+    // 1.6.0 always needs an admin credential: bind the linked operator before the read.
+    crate::root::test_plugins::bind_operator();
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         serde_json::json!({
             "providers": {},
@@ -1382,7 +1398,7 @@ async fn the_trust_verbs_decide_over_the_kernels_trust_book() {
         over_as_json(&node, "GET", "/api/v1/admin/trust", "", op).await,
         (
             200,
-            serde_json::json!({"keys": [row("new", "null", "null")]})
+            serde_json::json!({"items": [row("new", "null", "null")], "next_cursor": null})
         )
     );
     let (status, body) = approve("inst/peer", "null").await;
@@ -1411,7 +1427,7 @@ async fn the_trust_verbs_decide_over_the_kernels_trust_book() {
         over_as_json(&node, "GET", "/api/v1/admin/trust", "", op).await,
         (
             200,
-            serde_json::json!({"keys": [row("drifted", r#""h1""#, r#""h2""#)]})
+            serde_json::json!({"items": [row("drifted", r#""h1""#, r#""h2""#)], "next_cursor": null})
         )
     );
     assert_eq!(

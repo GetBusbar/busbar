@@ -70,7 +70,8 @@ pub type Verdict = u64;
 pub type Judged = Box<dyn FnOnce(Result<SocketAddr, Verdict>) + Send>;
 
 /// Where a pended judgement goes with the name's OTHER admitted addresses, in the resolver's order:
-pub type JudgedAll = Box<dyn FnOnce(Result<SocketAddr, Verdict>, Vec<SocketAddr>) + Send>;
+/// on the pinned address's port, handed over as the resolver's own list (none with a refusal).
+pub type JudgedAll = Box<dyn FnOnce(Result<SocketAddr, Verdict>, Vec<std::net::IpAddr>) + Send>;
 
 /// A need's `egress_class` `0`: the connector's default class (`busbar_contract::abi::host::conn::
 pub const DEFAULT_CLASS: u32 = 0;
@@ -246,7 +247,7 @@ impl DialJudge for LiteralsOnly {
 }
 
 /// THE SCHEME RULE OF A NEED'S EGRESS CLASS (`abi::host::conn::connector`, `EGRESS_*`), held
-fn scheme_admits(egress_class: u32, secure: bool) -> bool {
+pub(crate) fn scheme_admits(egress_class: u32, secure: bool) -> bool {
     egress_class != EGRESS_OPEN_WEB || secure
 }
 
@@ -1033,7 +1034,11 @@ impl Connector {
             let waiting = {
                 let mut a = answering.lock().expect("judgement");
                 a.0 = Some(v);
-                a.2 = also;
+                // The dial's own fall-back list, on the pinned address's port.
+                a.2.clear();
+                if let Ok(at) = v {
+                    a.2.extend(also.into_iter().map(|ip| SocketAddr::new(ip, at.port())));
+                }
                 a.1.take()
             };
             if let Some(w) = waiting {

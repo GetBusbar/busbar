@@ -11,6 +11,7 @@ use busbar_contract::json::{json, Value};
 use crate::governance::{pool_allowed, GovCtx};
 use busbar_kernel::store::now;
 
+use crate::plane_driver::port_egress::LaneHealth;
 use crate::state::App;
 
 pub async fn stats(
@@ -185,10 +186,22 @@ pub fn catalog_names(
     names.into_iter().map(str::to_string).collect()
 }
 
+/// One reason this process is not ready: its catalogued BUSBAR code and the Unix ms its condition
+/// began. `/readyz` is 200 exactly when [`crate::state::AppHandle::readiness`] names none;
+/// `GET /info` states the list.
+#[derive(Clone, Copy, Debug)]
+pub struct NotReady {
+    pub diagnostic: &'static crate::diagnostics::Diagnostic,
+    pub since_ms: u64,
+}
+
 /// Root-owned probe inputs, constructed with the completed durability service before serving.
 pub struct ProbeState {
     journal: Option<std::sync::Arc<crate::persistence::journal::runtime::RuntimeJournal>>,
-    stopping: std::sync::atomic::AtomicBool,
+    /// Unix ms these inputs were bound: when a condition fixed for their lifetime began.
+    bound_ms: u64,
+    /// Unix ms readiness closed for shutdown; 0 while serving.
+    stopping_ms: std::sync::atomic::AtomicU64,
 }
 
 impl ProbeState {
@@ -198,29 +211,76 @@ impl ProbeState {
     ) -> Self {
         Self {
             journal,
-            stopping: std::sync::atomic::AtomicBool::new(false),
+            bound_ms: crate::store::now_ms(),
+            stopping_ms: std::sync::atomic::AtomicU64::new(0),
         }
     }
 
-    /// Readiness closes immediately; this does not stop listeners or acquire admission.
+    /// Readiness closes immediately; this does not stop listeners or acquire admission. The first
+    /// call fixes the time the shutdown began.
     pub fn begin_stopping(&self) {
-        self.stopping
-            .store(true, std::sync::atomic::Ordering::Release);
+        let _first = self.stopping_ms.compare_exchange(
+            0,
+            crate::store::now_ms().max(1),
+            std::sync::atomic::Ordering::AcqRel,
+            std::sync::atomic::Ordering::Acquire,
+        );
     }
 
-    fn permits(&self, app: &App) -> bool {
-        if self.stopping.load(std::sync::atomic::Ordering::Acquire) {
-            return false;
+    /// Every reason this process is not ready on `app`, from the inputs `/readyz` judges.
+    #[must_use]
+    pub fn readiness(&self, app: &App) -> Vec<NotReady> {
+        let mut out = Vec::new();
+        let stopping = self.stopping_ms.load(std::sync::atomic::Ordering::Acquire);
+        if stopping != 0 {
+            out.push(NotReady {
+                diagnostic: &crate::diagnostics::READINESS_STOPPING,
+                since_ms: stopping,
+            });
         }
         if let Some(governance) = &app.governance {
-            let gate = governance.admissions();
-            if self.journal.is_none() || gate.is_closed() || gate.terminal() >= gate.cap() {
-                return false;
+            if self.journal.is_none() {
+                out.push(NotReady {
+                    diagnostic: &crate::diagnostics::READINESS_DURABILITY_ABSENT,
+                    since_ms: self.bound_ms,
+                });
+            }
+            if let Some(since_ms) = governance.admissions().paused_since_ms() {
+                out.push(NotReady {
+                    diagnostic: &crate::diagnostics::GOVERNED_ADMISSION_PAUSED,
+                    since_ms,
+                });
             }
         }
-        self.journal
+        if let Some(since_ms) = self
+            .journal
             .as_ref()
-            .is_none_or(|journal| journal.refuses_money().is_none())
+            .and_then(|journal| journal.refuses_money_since_ms())
+        {
+            out.push(NotReady {
+                diagnostic: &crate::diagnostics::READINESS_JOURNAL_REFUSES_MONEY,
+                since_ms,
+            });
+        }
+        if let Some((_, since_ms)) = first_unopened_plane(app) {
+            out.push(NotReady {
+                diagnostic: &crate::diagnostics::READINESS_PLANE_NOT_OPEN,
+                since_ms,
+            });
+        }
+        if let Some(LaneHealth::DownSince(since)) = seats_usable(app, crate::store::now()) {
+            out.push(NotReady {
+                diagnostic: &crate::diagnostics::READINESS_NO_USABLE_LANES,
+                // A start the breaker does not know (restored suppressed) is no later than the
+                // time these inputs were bound.
+                since_ms: if since == 0 {
+                    self.bound_ms
+                } else {
+                    since.saturating_mul(1000)
+                },
+            });
+        }
+        out
     }
 }
 
@@ -248,9 +308,7 @@ pub async fn readyz(
     crate::state::CurrentApp(app): crate::state::CurrentApp,
     probes: Option<axum::Extension<std::sync::Arc<ProbeState>>>,
 ) -> Response {
-    let ready = probes.is_some_and(|axum::Extension(probes)| probes.permits(&app))
-        && first_unopened_plane(&app).is_none()
-        && seats_usable(&app, now()) != Some(false);
+    let ready = probes.is_some_and(|axum::Extension(probes)| probes.readiness(&app).is_empty());
     if ready {
         (StatusCode::OK, "ok").into_response()
     } else {
@@ -265,10 +323,12 @@ pub async fn readyz(
 /// open. One clock reading per answer.
 pub async fn healthz(crate::state::CurrentApp(app): crate::state::CurrentApp) -> Response {
     match seats_usable(&app, now()) {
-        Some(true) => (StatusCode::OK, "ok").into_response(),
-        Some(false) => (StatusCode::SERVICE_UNAVAILABLE, "no usable lanes").into_response(),
+        Some(LaneHealth::Usable) => (StatusCode::OK, "ok").into_response(),
+        Some(LaneHealth::DownSince(_)) => {
+            (StatusCode::SERVICE_UNAVAILABLE, "no usable lanes").into_response()
+        }
         None => match first_unopened_plane(&app) {
-            Some(key) => (
+            Some((key, _)) => (
                 StatusCode::SERVICE_UNAVAILABLE,
                 format!("plane '{key}' configured but not open"),
             )
@@ -278,32 +338,35 @@ pub async fn healthz(crate::state::CurrentApp(app): crate::state::CurrentApp) ->
     }
 }
 
-/// The lane health of every seat of `app` at `at`: `None` = no seat walks a member; else whether a
-/// member of some seat is usable ([`crate::plane_driver::port_egress::PortUpstream::usable`]).
-fn seats_usable(app: &App, at: u64) -> Option<bool> {
-    let mut walked = false;
-    for usable in app
+/// The lane health of every seat of `app` at `at`: `None` = no seat walks a member; `Usable` = a
+/// member of some seat is usable ([`crate::plane_driver::port_egress::PortUpstream::usable`]);
+/// else down since the last of every seat's members went down.
+fn seats_usable(app: &App, at: u64) -> Option<LaneHealth> {
+    let mut down = None;
+    for health in app
         .port_seats
         .iter()
         .filter_map(|seat| seat.upstream.as_ref()?.usable(at))
     {
-        if usable {
-            return Some(true);
+        match health {
+            LaneHealth::Usable => return Some(LaneHealth::Usable),
+            LaneHealth::DownSince(since) => {
+                down = Some(down.map_or(since, |last: u64| last.max(since)))
+            }
         }
-        walked = true;
     }
-    walked.then_some(false)
+    down.map(LaneHealth::DownSince)
 }
 
-fn first_unopened_plane(app: &crate::state::App) -> Option<String> {
+/// The first configured plane whose door slot did not open, and the Unix ms its refusal began.
+fn first_unopened_plane(app: &crate::state::App) -> Option<(&'static str, u64)> {
     crate::plane_driver::registry::plane_decls()
         .iter()
         .filter(|d| !d.fallback && app.plane_configured(d))
-        .find(|d| {
-            app.plane_slot(d.key)
-                .is_some_and(|slot| !crate::plane_driver::door::opened(slot.as_ref()))
+        .find_map(|d| {
+            let slot = app.plane_slot(d.key)?;
+            crate::plane_driver::door::refused_since_ms(slot.as_ref()).map(|since| (d.key, since))
         })
-        .map(|d| d.key.to_string())
 }
 
 #[cfg(test)]

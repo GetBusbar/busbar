@@ -289,6 +289,7 @@ impl BreakerUnit {
         self.cell_with(pool, destination, |fresh, default| {
             if let Some(default) = default {
                 fresh.restore(inherited(default));
+                fresh.carry_suppressed_since(default);
             }
         })
     }
@@ -388,6 +389,21 @@ impl BreakerUnit {
                 .iter()
                 .chain(d.pools.values())
                 .any(|cell| suppressed(cell, now).is_some())
+        })
+    }
+
+    /// Side-effect-free: when the breaker began suppressing `destination` (Unix seconds), `None`
+    /// while no cell of it suppresses. The earliest start among its suppressing cells; 0 when one
+    /// was restored suppressed from a snapshot (start unknown, see
+    /// [`BreakerCell::suppressed_since`]).
+    pub fn suppressed_since(&self, destination: DestinationId, now: u64) -> Option<u64> {
+        self.read().get(&destination).and_then(|d| {
+            d.default
+                .iter()
+                .chain(d.pools.values())
+                .filter(|cell| suppressed(cell, now).is_some())
+                .map(|cell| cell.suppressed_since())
+                .min()
         })
     }
 

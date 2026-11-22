@@ -174,27 +174,87 @@ impl DrainClock {
 
 const CLOSED: u64 = 1 << 63;
 
+/// The terminal backlog of governed admission, shared by the unit checkpoint book (which counts
+/// its `ended` entries, changed only under its lock) and the admission gate (which caps it): the
+/// count, its cap and the Unix ms the count reached the cap (0 while below it).
+pub(crate) struct Backlog {
+    count: AtomicU64,
+    cap: AtomicU64,
+    full_ms: AtomicU64,
+}
+
+impl Default for Backlog {
+    fn default() -> Self {
+        Self {
+            count: AtomicU64::new(0),
+            cap: AtomicU64::new(MAX_PENDING_CHECKPOINTS),
+            full_ms: AtomicU64::new(0),
+        }
+    }
+}
+
+impl Backlog {
+    /// One more finished unit awaits settlement; reaching the cap fixes when the backlog filled.
+    pub(crate) fn rise(&self) {
+        let count = self.count.fetch_add(1, Ordering::Relaxed).saturating_add(1);
+        if count >= self.cap.load(Ordering::Relaxed) {
+            let _first = self.full_ms.compare_exchange(
+                0,
+                crate::store::now_ms().max(1),
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            );
+        }
+    }
+
+    /// One finished unit settled; falling below the cap clears when the backlog filled.
+    pub(crate) fn fall(&self) {
+        let count = self.count.fetch_sub(1, Ordering::Relaxed).saturating_sub(1);
+        if count < self.cap.load(Ordering::Relaxed) && self.full_ms.load(Ordering::Relaxed) != 0 {
+            self.full_ms.store(0, Ordering::Relaxed);
+        }
+    }
+
+    pub(crate) fn count(&self) -> u64 {
+        self.count.load(Ordering::Relaxed)
+    }
+
+    /// Test seam: a backlog of `count`, its full edge judged as a rise to it would judge it.
+    #[cfg(test)]
+    pub(crate) fn set(&self, count: u64) {
+        self.count.store(count, Ordering::Relaxed);
+        let full = count >= self.cap.load(Ordering::Relaxed);
+        let since = if full {
+            crate::store::now_ms().max(1)
+        } else {
+            0
+        };
+        self.full_ms.store(since, Ordering::Relaxed);
+    }
+}
+
 /// One governed admission gate: a live-admission count that only falls after the unit's terminal
 /// checkpoint is staged, a closed bit set at C1, and a cap on the terminal backlog (finished
 /// units not yet settled). Every `AdmitGrant` passes through `enter`.
 pub struct AdmissionGate {
     /// Bit 63 = closed; bits 0..=62 = live governed admissions.
     word: AtomicU64,
-    /// The number of `ended` entries in the unit checkpoint book; changed only under its lock.
-    terminal: Arc<AtomicU64>,
-    cap: AtomicU64,
+    /// The unit checkpoint book's terminal backlog and its cap.
+    backlog: Arc<Backlog>,
     /// Rising-edge latch for the paused diagnostic.
     full: AtomicBool,
+    /// The Unix ms the gate closed for the drain, 0 while open.
+    closed_ms: AtomicU64,
 }
 
 impl AdmissionGate {
     /// A gate whose terminal backlog is the unit checkpoint book's own mirror.
-    pub(crate) fn over(terminal: Arc<AtomicU64>) -> Self {
+    pub(crate) fn over(backlog: Arc<Backlog>) -> Self {
         Self {
             word: AtomicU64::new(0),
-            terminal,
-            cap: AtomicU64::new(MAX_PENDING_CHECKPOINTS),
+            backlog,
             full: AtomicBool::new(false),
+            closed_ms: AtomicU64::new(0),
         }
     }
 }
@@ -221,8 +281,8 @@ impl AdmissionGate {
         if self.word.load(Ordering::Acquire) & CLOSED != 0 {
             return Err(LimitBlocked::Draining);
         }
-        let backlog = self.terminal.load(Ordering::Relaxed);
-        let cap = self.cap.load(Ordering::Relaxed);
+        let backlog = self.terminal();
+        let cap = self.cap();
         if backlog.saturating_mul(10) < cap.saturating_mul(9)
             && self.full.load(Ordering::Relaxed)
             && self.full.swap(false, Ordering::Relaxed)
@@ -253,8 +313,15 @@ impl AdmissionGate {
             .map_err(|_| LimitBlocked::Draining)
     }
 
-    /// Idempotent. After it, `live()` only falls.
+    /// Idempotent. After it, `live()` only falls. The first call fixes when the drain closed the
+    /// gate, before the closed bit any reader judges by.
     pub fn close(&self) {
+        let _first = self.closed_ms.compare_exchange(
+            0,
+            crate::store::now_ms().max(1),
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        );
         if self.word.fetch_or(CLOSED, Ordering::AcqRel) & CLOSED == 0 {
             crate::diag_warn!(
                 crate::diagnostics::GOVERNED_ADMISSION_PAUSED,
@@ -264,6 +331,16 @@ impl AdmissionGate {
                 "governed admission closed: the gateway is shutting down"
             );
         }
+    }
+
+    /// When governed admission paused: the drain close, else the backlog reaching its cap.
+    /// `None` while governed admission is open.
+    #[must_use]
+    pub fn paused_since_ms(&self) -> Option<u64> {
+        if self.is_closed() {
+            return Some(self.closed_ms.load(Ordering::Acquire));
+        }
+        Some(self.backlog.full_ms.load(Ordering::Relaxed)).filter(|since| *since != 0)
     }
 
     #[must_use]
@@ -278,18 +355,18 @@ impl AdmissionGate {
 
     #[must_use]
     pub fn terminal(&self) -> u64 {
-        self.terminal.load(Ordering::Relaxed)
+        self.backlog.count()
     }
 
     #[must_use]
     pub fn cap(&self) -> u64 {
-        self.cap.load(Ordering::Relaxed)
+        self.backlog.cap.load(Ordering::Relaxed)
     }
 
     /// Test seam: production keeps [`MAX_PENDING_CHECKPOINTS`]. At least 1.
     #[cfg(test)]
     pub fn set_cap(&self, cap: u64) {
-        self.cap.store(cap.max(1), Ordering::Relaxed);
+        self.backlog.cap.store(cap.max(1), Ordering::Relaxed);
     }
 }
 

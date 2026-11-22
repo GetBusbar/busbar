@@ -26,6 +26,7 @@ pub mod named_map;
 pub mod open_refusal;
 pub mod operator_file;
 pub use operator_file::{operator_file_policy, OperatorFileDefs};
+pub mod library_view;
 pub mod readback;
 mod resource_ownership;
 pub use resource_ownership::ResourceOwnership;
@@ -445,8 +446,8 @@ pub struct RootCfg {
     pub rate_card: Option<std::collections::BTreeMap<String, RateEntryCfg>>,
     /// Every other plane's own fees, by plane registry key. See `DeployCfg::plane_fees`.
     pub plane_fees: PlaneFeesMap,
-    /// The `store:` block as configured; `None` = the block was ABSENT, which `--validate` and boot
-    /// refuse ([`store_required`], Q-STORE = (B)).
+    /// The `store:` block as configured; `None` = the block was ABSENT: no store (UD-09, config is
+    /// literal), and every feature that keeps records is refused by name at `--validate` and boot.
     pub store: Option<StoreCfg>,
     /// Module-level `open()` config for `kind: secret` plugins, keyed by module name (the top-level
     /// `secrets:` block). Empty = every secret plugin opens with `{}` (the prior behavior). The
@@ -1000,8 +1001,7 @@ pub struct DeployCfg {
     /// read over the ABI; core's view of a section is [`DeployCfg::core_sections`].
     #[serde(skip)]
     pub instance_sections: std::collections::BTreeMap<&'static str, busbar_contract::yaml::Value>,
-    /// The durable store as `{ module, settings }`. Required: absent is refused at validation
-    /// ([`store_required`], Q-STORE = (B)).
+    /// The durable store as `{ module, settings }`. Absent = no store (UD-09, config is literal).
     #[serde(default)]
     pub store: Option<StoreCfg>,
     /// Module-level `open()` config for `kind: secret` plugins, keyed by module name — the delivery
@@ -1366,7 +1366,7 @@ pub struct PluginsCfg {
 #[derive(Deserialize, Clone, Debug, PartialEq)]
 #[serde(untagged)]
 pub enum PluginFetch {
-    /// `- { github: "org/repo@v1.2.3", sha256?: "…" }`
+    /// `- { github: "org/repo@v1.2.3", sha256?: "…" }` (downloads `https://getbusbar.com/download/repo/v1.2.3/repo.tar.gz`)
     Github(GithubFetch),
     /// `- { url: "https://host/plugin.tar.gz", sha256?: "…" }`
     Url(UrlFetch),
@@ -1444,6 +1444,14 @@ pub struct FetchTarget {
     pub filename: String,
 }
 
+/// Where GetBusbar serves a plugin pack: `https://getbusbar.com/download/<project>/<tag>/<file>`.
+/// The project is the repo name of a `github: "org/repo@tag"` pin. `org` stays in the shorthand so
+/// 1.5.5 configs keep parsing; it is not part of the URL (signature verification is the trust gate).
+#[must_use]
+pub fn plugin_pack_url(project: &str, tag: &str, filename: &str) -> String {
+    format!("https://getbusbar.com/download/{project}/{tag}/{filename}")
+}
+
 fn fetch_target_from(f: &PluginFetch) -> Result<FetchTarget, String> {
     match f {
         PluginFetch::Github(g) => {
@@ -1466,7 +1474,7 @@ fn fetch_target_from(f: &PluginFetch) -> Result<FetchTarget, String> {
                 ));
             }
             let filename = format!("{repo}.tar.gz");
-            let url = format!("https://github.com/{org}/{repo}/releases/download/{tag}/{filename}");
+            let url = plugin_pack_url(repo, tag, &filename);
             Ok(FetchTarget {
                 url,
                 sha256: g.sha256.clone(),
@@ -1860,6 +1868,7 @@ fn hook_cfg_from_def(def: &HookDefCfg) -> Result<HookCfg, String> {
         groups: def.groups.clone(),
         phase: def.phase.clone(),
         child_dispatch: def.child_dispatch.clone(),
+        expose_message: def.expose_message,
     })
 }
 

@@ -214,8 +214,24 @@ fn a_grant_that_does_not_reach_the_endpoint_is_answered_with_the_scope_it_needed
         &answer.body,
         "BUSBAR-8104",
         "forbidden",
-        "scope_insufficient",
+        "insufficient_scope",
         "insufficient scope: this endpoint requires `read-only`",
+    );
+    // Owner rule 42 (RFC 6750 §3.1): the challenge and the body name the scope that would have
+    // sufficed, in the spec's words.
+    assert!(
+        answer.headers.iter().any(|(name, value)| {
+            name.eq_ignore_ascii_case("www-authenticate")
+                && value == r#"Bearer error="insufficient_scope", scope="read-only""#
+        }),
+        "the 403 carries the insufficient_scope challenge: {:?}",
+        answer.headers
+    );
+    let envelope: json::Value = json::parse_value(&answer.body).expect("the envelope is JSON");
+    assert_eq!(
+        envelope["error"]["details"]["required_scope"].as_str(),
+        Some("read-only"),
+        "{envelope}"
     );
 }
 
@@ -254,6 +270,7 @@ async fn a_body_the_wrap_will_not_read_is_refused_rather_than_emptied() {
         inner,
         busbar_kernel::teller::Kernel::new(),
         4,
+        std::sync::Arc::new(busbar_core_admin::keys::KeyReplayCache::new()),
         move |dispatch| {
             units.admin.dispatch = dispatch;
             units
@@ -548,7 +565,7 @@ async fn a_verb_the_allow_list_does_not_name_is_refused_with_the_scope_answer() 
         &refused.body,
         "BUSBAR-8104",
         "forbidden",
-        "scope_insufficient",
+        "insufficient_scope",
         "insufficient scope: this endpoint requires `read-only`",
     );
     let mut mutation = a_request();
@@ -919,7 +936,7 @@ async fn a_caller_the_door_identifies_as_somebody_else_is_answered_with_the_scop
         &refused.body,
         "BUSBAR-8104",
         "forbidden",
-        "scope_insufficient",
+        "insufficient_scope",
         "insufficient scope: this endpoint requires `read-only`",
     );
 }
@@ -2001,8 +2018,7 @@ async fn real_admin_dispatch() -> RouterDispatch {
     crate::dist_root_install::install();
     // The linked operator credential is bound and opened by the app build from its settings: the
     // SHA-256 digest of the fixture admin token (governance holds no operator digest, MR-D).
-    busbar_kernel::preflight::install_operator(crate::root::auth_bindings::operator_binding());
-    let operator = busbar_kernel::config::operator_provider();
+    let operator = crate::root::test_plugins::bind_operator();
     let digest = busbar_contract::redacted::sha256_hex(b"admin-token");
     let library_path = crate::root::test_plugins::application_store_library();
     let module = crate::root::test_plugins::native_image(&library_path).name;
@@ -4533,6 +4549,7 @@ async fn a_unit_this_root_did_not_compose_is_not_sealed_as_an_admin_read() {
         inner,
         busbar_kernel::teller::Kernel::new(),
         1024,
+        std::sync::Arc::new(busbar_core_admin::keys::KeyReplayCache::new()),
         move |dispatch| {
             units.admin.dispatch = dispatch;
             let _ = kept.set(Arc::clone(&units.durability));
@@ -4602,6 +4619,7 @@ async fn a_claimed_length_is_checked_against_the_bytes_not_trusted() {
         inner,
         busbar_kernel::teller::Kernel::new(),
         4,
+        std::sync::Arc::new(busbar_core_admin::keys::KeyReplayCache::new()),
         move |dispatch| {
             units.admin.dispatch = dispatch;
             units

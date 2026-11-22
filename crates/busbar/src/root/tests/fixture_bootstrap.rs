@@ -71,7 +71,9 @@ impl Fixture {
 
     /// Admit the exact backend once, retaining its native image and secret owners for serving.
     pub(crate) async fn admit_serving(self) -> (Admitted, ServingFixture) {
-        let core = crate::root::real_store::core_over(self.backend).await;
+        // Through `started`: a second node over the same dataset waits on a first-start owner that
+        // has not published, so each admitted node publishes its first start.
+        let core = crate::root::real_store::started(self.backend).await;
         let serving = ServingFixture {
             owners: self.owners,
             core: Arc::clone(&core),
@@ -91,12 +93,37 @@ pub(crate) struct ServingFixture {
     core: Arc<busbar_kernel::persistence::facade::CoreStore>,
 }
 
+impl ServingFixture {
+    /// Serving over a Store this fixture's `open` already admitted (`core`, e.g. the new namespace
+    /// a provisioner initialized from the same open), with that open's image and secret owners. A
+    /// second `open(..).admit_serving()` of a Store whose admitted writer is still live never
+    /// admits (startup stays Pending), so a caller that already holds the core uses this.
+    pub(crate) fn over(
+        owners: Arc<Owners>,
+        core: Arc<busbar_kernel::persistence::facade::CoreStore>,
+    ) -> Self {
+        Self { owners, core }
+    }
+}
+
 /// Open the real configured Store over the exact admitted S5 prefix used by its App reader.
 pub(crate) async fn open(
     cfg: &RootCfg,
     plugins: &PluginsCfg,
     policy: Arc<dyn RootRules>,
 ) -> Result<Fixture, String> {
+    open_reader(cfg, plugins, policy)
+        .await
+        .map(|(fixture, _)| fixture)
+}
+
+/// `open`, also returning the typed reader that `Fixture::rules` is, so a test can compare the
+/// policy it wraps with the rules the caller passed.
+pub(crate) async fn open_reader(
+    cfg: &RootCfg,
+    plugins: &PluginsCfg,
+    policy: Arc<dyn RootRules>,
+) -> Result<(Fixture, Arc<Reader>), String> {
     let process = process()?;
     let images = super::super::boot::images::fixture(&process.resources, plugins)?;
     let protected = images.protect(cfg)?;
@@ -107,7 +134,14 @@ pub(crate) async fn open(
         images.images.clone(),
     )?;
     let configured = configured(cfg, &[])?;
-    let specs = specifications(&configured, cfg.public_url.as_deref(), false);
+    // No plane opens here with route auth facts written.
+    let no_route_auth = std::collections::BTreeMap::new();
+    let specs = specifications(
+        &configured,
+        cfg.public_url.as_deref(),
+        &no_route_auth,
+        false,
+    );
     let mut core_modules = busbar_kernel::appbuild::core_secret_modules(cfg);
     core_modules.extend(
         configured
@@ -132,6 +166,7 @@ pub(crate) async fn open(
         secrets: Mutex::new(Arc::clone(&built.secrets)),
         built: &built,
         at_rest: cfg.auth.as_ref().and_then(|auth| auth.signing_key.clone()),
+        storeless: None,
     };
     for (index, phase) in &plan.steps {
         if *phase == busbar_plugin_loader::instance::BootPhase::StoreSecrets {
@@ -159,17 +194,21 @@ pub(crate) async fn open(
         instances: crate::root::boot::inputs::BootInstances::capture(cfg),
         images: protected,
     });
-    Ok(Fixture {
-        owners: Arc::clone(&owners),
-        backend: Arc::new(Backend {
-            inner: backend,
-            _owners: Arc::clone(&owners),
-        }),
-        rules: Arc::new(Reader {
-            owner: ReaderOwner::Boot(owners),
-            policy,
-        }),
-    })
+    let reader = Arc::new(Reader {
+        owner: ReaderOwner::Boot(Arc::clone(&owners)),
+        policy,
+    });
+    Ok((
+        Fixture {
+            owners: Arc::clone(&owners),
+            backend: Arc::new(Backend {
+                inner: backend,
+                _owners: owners,
+            }),
+            rules: reader.clone(),
+        },
+        reader,
+    ))
 }
 
 enum ReaderOwner {
@@ -177,9 +216,16 @@ enum ReaderOwner {
     Carried(Arc<dyn RootRules>),
 }
 
-struct Reader {
+pub(crate) struct Reader {
     owner: ReaderOwner,
     policy: Arc<dyn RootRules>,
+}
+
+impl Reader {
+    /// The caller's rules this reader applies as policy.
+    pub(crate) fn policy(&self) -> &Arc<dyn RootRules> {
+        &self.policy
+    }
 }
 
 /// Carry a prior fixture's opened secret view while applying the candidate's explicit policy.
@@ -228,6 +274,15 @@ impl RootRules for Reader {
                 ReaderOwner::Carried(reader) => reader.secret_resolver(cfg, plugins).await,
             }
         })
+    }
+    /// A runtime candidate is prepared by the explicit policy's own producer (the native factory
+    /// of the rules the caller carries); this reader only owns the opened bootstrap view.
+    fn prepare_candidate<'a>(
+        &'a self,
+        cfg: &'a RootCfg,
+        plugins: &'a PluginsCfg,
+    ) -> BoxFut<'a, Result<Option<busbar_kernel::appbuild::CandidatePreparation>, String>> {
+        self.policy.prepare_candidate(cfg, plugins)
     }
     fn check(&self, cfg: &RootCfg) -> Result<(), String> {
         self.policy.check(cfg)
