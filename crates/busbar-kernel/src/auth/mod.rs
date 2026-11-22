@@ -2806,6 +2806,11 @@ mod plugin_chain_tests;
 #[path = "tests/chain_walk_tests.rs"]
 mod chain_walk_tests;
 
+/// A4: a data chain's responders run apart from its verifiers and stamp the answer.
+#[cfg(test)]
+#[path = "tests/responder_chain_tests.rs"]
+mod responder_chain_tests;
+
 #[cfg(test)]
 #[path = "tests/no_axis_tests.rs"]
 mod no_axis_tests;
