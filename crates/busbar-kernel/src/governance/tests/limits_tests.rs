@@ -1544,6 +1544,9 @@ async fn an_adjust_naming_no_pool_moves_no_pool_bucket() {
 #[path = "ledger_ownership_cases.rs"]
 mod ledger_ownership_cases;
 
+#[path = "fleet_cap_cases.rs"]
+mod fleet_cap_cases;
+
 #[path = "ledger_correction_cases.rs"]
 mod ledger_correction_cases;
 
@@ -1679,11 +1682,11 @@ async fn a_stale_cell_still_owing_the_store_survives_the_sweep_and_is_written() 
         let mut cell = BudgetCell::fresh(window);
         cell.park(
             window,
-            UsageDelta {
+            crate::governance::exact_debt::ExactUsageDelta::from_signed(&UsageDelta {
                 requests: 1,
                 billable_requests: 1,
                 ..UsageDelta::default()
-            },
+            }),
         );
         cell.dirty = true;
         map.insert(owed.into(), cell);

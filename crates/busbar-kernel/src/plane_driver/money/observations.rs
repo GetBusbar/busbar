@@ -453,7 +453,7 @@ impl PlaneMoney {
     pub async fn submit_observation(
         &self,
         unit: UnitKey,
-        observation: &Observation,
+        observation: &Observation<'_>,
         observed_at: u64,
     ) -> Result<Receipt, ObservationRuntimeError> {
         let bound = self
