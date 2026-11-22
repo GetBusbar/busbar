@@ -1806,23 +1806,11 @@ impl EgressFarEnd<'_> {
         defaults: &[(Vec<u8>, Vec<u8>)],
         now: Dialing,
     ) -> Result<crate::auth_bindings::native::NativeCredential, busbar_ports::PortError> {
-        use busbar_plugin_abi::types::{Bytes, Pair, Str};
-        fn pairs(rows: &[(Vec<u8>, Vec<u8>)]) -> impl Iterator<Item = Pair<'_>> {
-            rows.iter().filter_map(|(name, value)| {
-                std::str::from_utf8(name).ok().map(|name| Pair {
-                    name: Str::new(name),
-                    value: Bytes::new(value),
-                })
-            })
-        }
-        // The one list the binding is lent: the request's lines and the transport's defaults are
-        // read in place, and the list is released when the credential call returns.
-        let mut headers = Vec::with_capacity(request.fields.len() + defaults.len());
-        crate::auth::upstream_binding::upstream_head(
-            &mut headers,
-            pairs(&request.fields),
-            pairs(defaults),
-        );
+        // The head the binding is lent: the request's lines and the transport's defaults, read in place.
+        let head = crate::auth::upstream_binding::UpstreamHead {
+            plane: request.fields.as_slice(),
+            defaults,
+        };
         let invalid = || busbar_ports::PortError::Refused {
             code: busbar_plugin_abi::fail::refused::R_POLICY,
             text: "native outbound input is invalid".into(),
@@ -1840,7 +1828,7 @@ impl EgressFarEnd<'_> {
         let input = busbar_ports::auth::UpstreamIn {
             method,
             url,
-            headers: &headers,
+            headers: busbar_ports::auth::Head::Lent(&head),
             body_sha256: binding
                 .needs_body_hash()
                 .then(|| busbar_contract::crypto::sha256(&request.body)),
@@ -1874,21 +1862,10 @@ impl EgressFarEnd<'_> {
         defaults: &[(Vec<u8>, Vec<u8>)],
         now: Dialing,
     ) -> crate::connections::CallerPresented {
-        use busbar_plugin_abi::types::{Bytes, Pair, Str};
-        fn pairs(rows: &[(Vec<u8>, Vec<u8>)]) -> impl Iterator<Item = Pair<'_>> {
-            rows.iter().filter_map(|(name, value)| {
-                std::str::from_utf8(name).ok().map(|name| Pair {
-                    name: Str::new(name),
-                    value: Bytes::new(value),
-                })
-            })
-        }
-        let mut headers = Vec::with_capacity(request.fields.len() + defaults.len());
-        crate::auth::upstream_binding::upstream_head(
-            &mut headers,
-            pairs(&request.fields),
-            pairs(defaults),
-        );
+        let head = crate::auth::upstream_binding::UpstreamHead {
+            plane: request.fields.as_slice(),
+            defaults,
+        };
         let (Ok(method), Ok(scope)) = (
             std::str::from_utf8(&request.verb),
             scope.map(std::str::from_utf8).transpose(),
@@ -1898,7 +1875,7 @@ impl EgressFarEnd<'_> {
         let input = busbar_ports::auth::UpstreamIn {
             method,
             url,
-            headers: &headers,
+            headers: busbar_ports::auth::Head::Lent(&head),
             body_sha256: Some(busbar_contract::crypto::sha256(&request.body)),
             caller_cred: &[],
             scope,

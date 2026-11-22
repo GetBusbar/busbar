@@ -4,6 +4,7 @@
 //! The auth port (IF §11.3) and `IssuedShape` (IF §12.8: it lives in plugin-loader and the kernel re-exports
 //! it). `Identity` keeps the verified answer as record bytes and reads them lazily.
 
+use std::ops::ControlFlow;
 use std::sync::Arc;
 
 use busbar_contract::secure::SecureVec;
@@ -391,6 +392,48 @@ pub enum LoginAnswer {
     Grant(SecureVec),
 }
 
+/// Head lines read where they live, handed out in order (an outbound binding's head, §13 round 22).
+pub trait Lines: Sync {
+    /// Hands each line to `line` in order and stops at the first `Break`, which it answers.
+    fn each(&self, line: &mut dyn FnMut(Pair<'_>) -> ControlFlow<()>) -> ControlFlow<()>;
+}
+
+/// The head an outbound binding is lent: lines already laid out as pairs, or lines read in place (core's
+/// upstream head: the plane's lines, then the transport's defaults), so no list of pairs is built for it.
+#[derive(Clone, Copy)]
+pub enum Head<'a> {
+    /// Lines already laid out as pairs.
+    Pairs(&'a [Pair<'a>]),
+    /// Lines read where they live.
+    Lent(&'a dyn Lines),
+}
+
+impl Default for Head<'_> {
+    fn default() -> Self {
+        Self::Pairs(&[])
+    }
+}
+
+impl<'a> From<&'a [Pair<'a>]> for Head<'a> {
+    fn from(pairs: &'a [Pair<'a>]) -> Self {
+        Self::Pairs(pairs)
+    }
+}
+
+impl Lines for Head<'_> {
+    fn each(&self, line: &mut dyn FnMut(Pair<'_>) -> ControlFlow<()>) -> ControlFlow<()> {
+        match self {
+            Self::Pairs(pairs) => {
+                for pair in *pairs {
+                    line(*pair)?;
+                }
+                ControlFlow::Continue(())
+            }
+            Self::Lent(lines) => lines.each(line),
+        }
+    }
+}
+
 /// caller_cred = the inbound credential header(s) core verified for this request, set only when the route
 /// enables passthrough and the outbound plugin declared FB_PASSTHROUGH (encoded as O_CALLER_CRED*).
 /// scope = the plane's UP_SCOPE for this exchange (O_SCOPE), round 22: Some only for a STYLE_SCOPE binding.
@@ -399,7 +442,7 @@ pub enum LoginAnswer {
 pub struct UpstreamIn<'a> {
     pub method: &'a str,
     pub url: &'a str,
-    pub headers: &'a [Pair<'a>],
+    pub headers: Head<'a>,
     pub body_sha256: Option<[u8; 32]>,
     pub caller_cred: &'a [Pair<'a>],
     pub scope: Option<&'a str>,

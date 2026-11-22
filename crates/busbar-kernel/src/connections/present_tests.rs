@@ -35,7 +35,7 @@ async fn present(grants: &SeatGrants<StoreRecords>, subject: Option<&str>) -> Ca
     let request = UpstreamIn {
         method: "POST",
         url: "https://github.example/mcp",
-        headers: &[],
+        headers: busbar_ports::auth::Head::default(),
         body_sha256: None,
         caller_cred: &[],
         scope: None,
@@ -179,7 +179,7 @@ async fn an_upstream_without_a_caller_connection_is_never_presented() {
     let request = UpstreamIn {
         method: "POST",
         url: "https://plain.example/mcp",
-        headers: &[],
+        headers: busbar_ports::auth::Head::default(),
         body_sha256: None,
         caller_cred: &[],
         scope: None,
