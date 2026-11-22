@@ -45,6 +45,10 @@ async fn served() -> (
 ) {
     let (served, scratch) = served_admin(false).await;
     let (addr, server, kept) = served.into_parts();
+    assert!(
+        !server.is_finished(),
+        "the native admin listener keeps serving after boot"
+    );
     (addr, server, kept, scratch)
 }
 

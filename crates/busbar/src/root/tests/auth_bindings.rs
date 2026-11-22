@@ -369,7 +369,7 @@ fn a_member_that_cannot_be_reached_refuses_the_load_naming_it() {
             plane: "llm",
             image: "llm",
             provider: "p",
-            dialect: None,
+            wire_format: None,
         }];
         let providers = [ProviderView {
             name: "p",

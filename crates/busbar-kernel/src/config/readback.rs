@@ -48,6 +48,16 @@ impl ConfiguredView {
         &self.library
     }
 
+    /// Joins this build's admitted planes and its registrations' references onto the generation's
+    /// library ([`super::library_view::LibraryView::join`]). Every build calls it once its planes'
+    /// registrations are declared: the boot and each apply, so an apply's view carries its own.
+    pub fn join_library(app: &mut crate::state::App, join: &super::library_view::LibraryJoin) {
+        let Some(view) = app.configured_view.as_mut() else {
+            return;
+        };
+        std::sync::Arc::make_mut(view).library.join(join);
+    }
+
     /// Capture source-only public facts while the composition transaction still owns its parsed
     /// documents. Opaque filenames and catalog URL/options remain presence/name projections.
     pub fn capture_documents(

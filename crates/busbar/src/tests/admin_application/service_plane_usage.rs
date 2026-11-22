@@ -77,10 +77,26 @@ fn planes() -> &'static PlaneKeys {
             .find(|row| row.fallback)
             .expect("an actual fallback plane")
             .key;
-        let mut nonfallback = rows.iter().filter(|row| !row.fallback);
-        let fee = nonfallback.next().expect("an actual nonfallback plane").key;
-        let free = nonfallback
-            .next()
+        // The fee plane is the one whose declaration counts `per_request` and ledgers `tool_calls`:
+        // its `fees:` and `rate_card:` are judged against that declaration (BUSBAR-3118), so it is
+        // chosen by what it declares, never by its place in key order.
+        let fee = rows
+            .iter()
+            .find(|row| {
+                !row.fallback
+                    && row
+                        .fee_units
+                        .contains(&busbar_kernel::plane_driver::registry::PER_REQUEST)
+                    && row
+                        .billable_classes
+                        .iter()
+                        .any(|class| class.class == "tool_calls")
+            })
+            .expect("an actual nonfallback plane that counts per_request and ledgers tool_calls")
+            .key;
+        let free = rows
+            .iter()
+            .find(|row| !row.fallback && row.key != fee)
             .expect("a second actual nonfallback plane")
             .key;
         busbar_kernel::plane_driver::registry::publish_planes(&rows);
@@ -486,7 +502,7 @@ async fn serve(pool_calls: usize, plane: &str, calls: usize) -> (i64, i64) {
             gov.try_admit(&app.cost, &key(), &pools_lane, now).is_ok(),
             "a pools call"
         );
-        gov.record_metering(KEY, POOLS_MODEL, planes().pools, None, now);
+        gov.record_metering(KEY, &pools_lane, POOLS_PROVIDER, None, now);
     }
     for _ in 0..calls {
         let pool = format!("{plane}{PLANE_LANE_SEP}srv.read");
@@ -598,7 +614,7 @@ async fn serve_calls_view(prices: fn() -> Prices, calls: &[Call]) -> (i64, Usage
                     &units(&[("input", *input), ("output", *output)]),
                     now,
                 );
-                gov.record_metering(KEY, POOLS_MODEL, planes().pools, None, now);
+                gov.record_metering(KEY, &pools_lane, POOLS_PROVIDER, None, now);
             }
             Call::Rerank { search_units } => {
                 assert!(gov.try_admit(&cost, &key, &pools_lane, now).is_ok());
@@ -611,7 +627,7 @@ async fn serve_calls_view(prices: fn() -> Prices, calls: &[Call]) -> (i64, Usage
                     &units(&[("search_units", *search_units)]),
                     now,
                 );
-                gov.record_metering(KEY, POOLS_MODEL, planes().pools, None, now);
+                gov.record_metering(KEY, &pools_lane, POOLS_PROVIDER, None, now);
             }
             Call::Session => {
                 gov.record_usage(

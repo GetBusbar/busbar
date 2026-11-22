@@ -11,7 +11,7 @@
 
 use crate::governance::recovery::{
     RecoveryAdmin, RecoveryBook, RecoveryError, RecoveryEvent, RecoveryInspection, RecoveryItem,
-    RecoveryResolution, RecoverySelection, RecoveryState,
+    RecoveryKind, RecoveryResolution, RecoverySelection, RecoveryState,
 };
 use crate::governance::{GovState, RecordStoreResult};
 
@@ -243,5 +243,25 @@ impl GovState {
             .values()
             .filter_map(|entry| entry.selected.clone())
             .collect()
+    }
+
+    /// The recovery Store's boot restore, for `attach_recovery_sink` once the book holds its
+    /// replayed selections: verify each selected operation's origin and restore its custody,
+    /// then forget every confirmed one. Off the request path: called once, at boot attach.
+    pub(crate) async fn restore_selected_recoveries(&self) -> RecordStoreResult<()> {
+        for event in self.selected_recovery_events() {
+            self.validate_recovery_origin(&event).await?;
+            match event.kind {
+                RecoveryKind::Correction => self.restore_correction_recovery(&event)?,
+                RecoveryKind::Usage | RecoveryKind::Metering => {
+                    self.restore_raw_recovery(&event)?
+                }
+            }
+        }
+
+        for event in self.selected_recovery_events() {
+            self.forget_confirmed_recovery(event.operation_id);
+        }
+        Ok(())
     }
 }

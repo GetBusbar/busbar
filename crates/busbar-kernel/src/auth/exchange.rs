@@ -124,7 +124,7 @@ pub(crate) async fn exchange(
         SelfMint {
             principal,
             team,
-            granted_scopes: pools,
+            granted_scopes,
             ttl,
         },
         provider,
@@ -150,7 +150,7 @@ pub(crate) async fn exchange(
 
     let provisioner = Arc::new(HandleProvisioner::new(handle.clone(), principal.id.clone()));
     // The provider's name is read off the verdict for the length of this exchange: no copy.
-    let keys = DeterministicEd25519Keys::new(gov, provider, team, pools, provisioner);
+    let keys = DeterministicEd25519Keys::new(gov, provider, team, granted_scopes, provisioner);
     match issue_key(&keys, principal, ttl, false).await {
         Ok(issued) => {
             let base_url = app.public_url.as_deref().unwrap_or("");
@@ -265,7 +265,7 @@ fn presented(
 /// (`core_answer::unverified`): the same status, head fields and bytes. `presented` adds only
 /// RFC 6750's `error="invalid_token"` to its challenge (RFC 9110 section 15.5.2: a 401 carries
 /// `WWW-Authenticate`).
-fn unverified(presented: bool) -> Response {
+pub(super) fn unverified(presented: bool) -> Response {
     let answer = crate::auth::core_answer::unverified(presented, None);
     let Ok(status) = StatusCode::from_u16(answer.status) else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();

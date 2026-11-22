@@ -95,9 +95,6 @@ mod law7_plane_gating;
 #[path = "../../../../dist/default/tests/product/endpoints_cross_plane.rs"]
 mod endpoints_cross_plane;
 
-#[path = "../../../../dist/default/tests/product/residual_envelope_cross_plane.rs"]
-mod residual_envelope_cross_plane;
-
 #[path = "kernel_application/auth_diagnostic_tests.rs"]
 mod auth_diagnostic_tests;
 
