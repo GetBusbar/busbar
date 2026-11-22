@@ -624,7 +624,8 @@ impl RequestAllocation {
             member_set.push_str(&routes.instance);
             member_set.push(PLANE_LANE_SEP);
             member_set.push_str(at.name());
-            let Some(to) = governance.budget_downgrade(&self.cost, &self.key, &member_set, self.arrived)
+            let Some(to) =
+                governance.budget_downgrade(&self.cost, &self.key, &member_set, self.arrived)
             else {
                 break;
             };

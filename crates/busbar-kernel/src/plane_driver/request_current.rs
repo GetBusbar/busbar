@@ -75,7 +75,8 @@ impl RequestRoutes {
                     .section_member_sets
                     .get(name)
                     .and_then(|set| set.fallback.as_deref());
-                return (name.as_str() == selected_member_set || fallback == Some(selected_member_set))
+                return (name.as_str() == selected_member_set
+                    || fallback == Some(selected_member_set))
                     && self.section_walk_admits(current_key, selection, name)
                     && self.section_member_admits(
                         current_key,

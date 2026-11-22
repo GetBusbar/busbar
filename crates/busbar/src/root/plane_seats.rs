@@ -1304,9 +1304,9 @@ fn lifetime_budgets(
             .associations
             .get(pair)
             .ok_or("a model's max_requests has no sealed destination to cap")?;
-        let budget = by_model
-            .entry(target.member.as_str())
-            .or_insert_with(|| retained.carried_budget(target.member.as_str(), target.max_requests));
+        let budget = by_model.entry(target.member.as_str()).or_insert_with(|| {
+            retained.carried_budget(target.member.as_str(), target.max_requests)
+        });
         budgets.push((association.destination, Arc::clone(budget)));
     }
     retained.keep_budgets_of(&by_model.keys().copied().collect());

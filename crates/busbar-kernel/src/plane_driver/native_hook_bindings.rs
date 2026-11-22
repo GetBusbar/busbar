@@ -142,10 +142,18 @@ impl Bindings {
         let mut budget = key.map_or_else(Vec::new, |key| {
             self.governance.budget_state(&self.cost, key, input.now_s)
         });
-        budget.retain(|b| b.pool.as_deref().is_none_or(|p| p == self.billing_member_set));
+        budget.retain(|b| {
+            b.pool
+                .as_deref()
+                .is_none_or(|p| p == self.billing_member_set)
+        });
         let rate_headroom = key.and_then(|key| {
-            self.governance
-                .rate_headroom(&self.cost, key, Some(&self.billing_member_set), input.now_s)
+            self.governance.rate_headroom(
+                &self.cost,
+                key,
+                Some(&self.billing_member_set),
+                input.now_s,
+            )
         });
         let amendments = self.amendments.clone();
         let reads: HookRead = Arc::new(move |names, principal, dialect, access| {
