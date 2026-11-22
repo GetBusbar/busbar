@@ -7,7 +7,7 @@
 //! (`need::http`).
 //!
 //! Nothing is decided here. By the time one of these methods runs, the handler has applied the
-//! transport gate, the pool and the judge: the addresses in a [`Dial`] are the ones the judge
+//! transport gate, the reuse set and the judge: the addresses in a [`Dial`] are the ones the judge
 //! admitted, and every FETCH connection is judged by the [`Admission`] it is handed. No method
 //! retries, follows a redirect or adds a credential of its own.
 
