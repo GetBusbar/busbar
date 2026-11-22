@@ -56,9 +56,9 @@ impl core::fmt::Debug for CredentialHash {
     }
 }
 
-/// Config `auth.verdict_cache.*`, core vocabulary: `default_ttl_s` (300 = auth-oidc's DEFAULT_TTL_SECS; replaces
+/// Config `auth.verdict_cache.*`, core vocabulary: `default_ttl_s` (300 = the OpenID Connect provider's DEFAULT_TTL_SECS; replaces
 /// VerifyBook's DEFAULT_TTL_MS), `max_ttl_s` (3600 = MAX_TTL_SECS, 1..=86_400), `max_entries` per auth instance
-/// (4096 = VerifyBook's MAX_KEYS and auth-oidc's MAX_ENTRIES, 0 = off), `max_identity_bytes` (8192 =
+/// (4096 = VerifyBook's MAX_KEYS and the OpenID Connect provider's MAX_ENTRIES, 0 = off), `max_identity_bytes` (8192 =
 /// MAX_PRINCIPAL_BYTES; a bigger identity is verified afresh every time; replaces VerifyBook's MAX_ENTRY).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct VerdictPolicy {

@@ -61,6 +61,27 @@ pub(crate) fn routed_sections() -> Vec<NamedMapSection> {
         .collect()
 }
 
+/// Whether `rel` (a path under the surface prefix) is one [`routes`] mounts, under any method:
+/// a section's root, one of its items, or an item's settings. Walked where it stands.
+pub(crate) fn serves(rel: &str) -> bool {
+    let mut segments = rel.split('/');
+    if segments.next() != Some("") {
+        return false;
+    }
+    let Some(key) = segments.next() else {
+        return false;
+    };
+    let mounted = NamedMapSection::each()
+        .any(|section| matches!(section, NamedMapSection::Plane(_)) && section.key() == key);
+    mounted
+        && match (segments.next(), segments.next(), segments.next()) {
+            (None, ..) => true,
+            (Some(name), None, _) => !name.is_empty(),
+            (Some(name), Some("settings"), None) => !name.is_empty(),
+            _ => false,
+        }
+}
+
 fn item_path(section: NamedMapSection) -> String {
     format!("{}/{{name}}", section.path_root())
 }
@@ -400,6 +421,12 @@ async fn apply(
         return err_json(&AdminError::Validation(
             busbar_kernel::config::overlay::NO_WRITABLE_OVERLAY_MSG.to_string(),
         ));
+    }
+
+    // The `If-Match` precondition answers before existence: a stale writer is told its version is
+    // stale whether or not the name is there. The transaction re-checks it under the write lock.
+    if let Some(e) = stale_if_match(expected, current.config_version) {
+        return reject(&e, Cond::StaleIfMatch, &actor);
     }
 
     if mutation.requires_existing() && !section_contains(&current, section, &name) {

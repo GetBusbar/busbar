@@ -153,8 +153,14 @@ pub trait Breaker: sealed::Sealed {
 #[derive(Default)]
 struct Destination {
     budget: Option<Arc<LifetimeBudget>>,
+    /// Successes recorded for this destination over its lifetime, whatever pool answered: what
+    /// `/stats` reports as `ok`. Never reset by recovery.
+    ok: AtomicU64,
     default: Option<Arc<BreakerCell>>,
     pools: foldhash::HashMap<Box<str>, Arc<BreakerCell>>,
+    /// What the reading of the destination's last stated hard-down said, in the plane's own
+    /// words ([`BreakerUnit::hard_down_stated`]): core names no protocol.
+    hard_down_reason: Option<Box<str>>,
 }
 
 impl Destination {
@@ -211,6 +217,35 @@ impl BreakerUnit {
             .store(hard_down_cooldown_secs, Ordering::Relaxed);
         self.max_honored_retry_after_secs
             .store(max_honored_retry_after_secs, Ordering::Relaxed);
+    }
+
+    /// Count one success answered by `destination`, in no cell: the destination's lifetime `ok`.
+    pub fn count_ok(&self, destination: DestinationId) {
+        if let Some(d) = self.read().get(&destination) {
+            d.ok.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
+        self.destinations
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(destination)
+            .or_default()
+            .ok
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// `(ok, err)` over `destination`'s lifetime: successes counted by [`Self::observe`] and
+    /// [`Self::count_ok`], errors summed over its cells. `None` for a destination never recorded.
+    pub fn lifetime(&self, destination: DestinationId) -> Option<(u64, u64)> {
+        let read = self.read();
+        let d = read.get(&destination)?;
+        let err = d
+            .default
+            .iter()
+            .chain(d.pools.values())
+            .map(|cell| cell.snapshot().err)
+            .sum();
+        Some((d.ok.load(Ordering::Relaxed), err))
     }
 
     /// The destination map, read. A poisoned lock is recovered: every write under it leaves the map
@@ -367,6 +402,35 @@ impl BreakerUnit {
         self.fan_out(destination, |_, cell| cell.hard_down(now, cooldown))
     }
 
+    /// [`Self::hard_down_all`] on a definitive answer whose reading states `reason`: the reason is
+    /// held on the destination, replacing the one before, for the health read to name
+    /// ([`Self::hard_down_reason`]). A hard-down is rare, so it takes the map's write lock once.
+    pub fn hard_down_stated(
+        &self,
+        destination: DestinationId,
+        reason: Option<&str>,
+        now: u64,
+    ) -> bool {
+        if let Some(reason) = reason {
+            self.destinations
+                .write()
+                .unwrap_or_else(|e| e.into_inner())
+                .entry(destination)
+                .or_default()
+                .hard_down_reason = Some(Box::from(reason));
+        }
+        self.hard_down_all(destination, now)
+    }
+
+    /// The reason the last stated hard-down of `destination` gave, if one did (an off-path read).
+    pub fn hard_down_reason(&self, destination: DestinationId) -> Option<String> {
+        self.read()
+            .get(&destination)?
+            .hard_down_reason
+            .as_deref()
+            .map(str::to_owned)
+    }
+
     /// Run `f` on `destination`'s default cell (created as [`Self::cell`] creates it), then on every
     /// named pool's cell with its pool, in place under the map's read lock: no copy of the cell list
     /// or of a pool name. `f` touches only the cell it is given (and, for a probe, the caller's
@@ -497,6 +561,7 @@ impl Breaker for BreakerUnit {
             Outcome::HardDown => self.hard_down_all(destination, now),
             Outcome::Success => {
                 let _ = self.on_cell(pool, destination, |cell| cell.record_success(now));
+                self.count_ok(destination);
                 false
             }
 
