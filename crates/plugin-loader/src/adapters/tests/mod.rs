@@ -6,6 +6,7 @@
 mod formats;
 mod growth_describe;
 mod head_span;
+mod metric_labels;
 mod mount;
 mod pull_scopes;
 mod requires_section;
