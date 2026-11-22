@@ -89,7 +89,7 @@ fn a_plane_owned_kind_is_its_planes_alone_and_never_a_kernel_kind() {
             !kind.chars().any(char::is_control),
             "{kind} holds no control character"
         );
-        let owned = plane_owned_kind("mcp", kind).expect("fit");
+        let owned = plane_owned_kind("tools", kind).expect("fit");
         assert!(!KERNEL_RECORD_KINDS.contains(&owned.as_str()));
     }
     assert_eq!(plane_owned_kind("a\u{1}b", "c"), None);
