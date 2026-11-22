@@ -672,7 +672,7 @@ impl ClientSink for Seeing {
         self.inner.poll_items(cx, items)
     }
 
-    fn messages(&self) -> Option<&dyn busbar_kernel::plane_driver::port_duplex::ClientMessages> {
+    fn messages(&self) -> Option<&busbar_kernel::plane_driver::port_duplex::ClientMessages> {
         self.inner.messages()
     }
 
