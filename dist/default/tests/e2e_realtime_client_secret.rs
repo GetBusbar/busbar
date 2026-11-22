@@ -49,7 +49,7 @@ fn boot(tag: &str, provider: &Scripted) -> Node {
     const LOOPBACK: &str =
         "insecure_transport: { accept: plaintext, reason: \"loopback scripted upstream\" }\n";
     Deployment::new(tag)
-        .keyless_provider("rt", "openai", &provider.url(""))
+        .keyless_provider("rt", "openai_realtime",&provider.url(""))
         .section(&format!(
             "pools:\n  models:\n    test-model:\n      provider: rt\n    other-model:\n      \
              provider: rt\n  {LOOPBACK}"
