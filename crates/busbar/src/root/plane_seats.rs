@@ -1451,7 +1451,7 @@ fn egress_of(
     }
     Ok(busbar_kernel::plane_driver::Egress {
         caller: owner,
-        conns: Arc::clone(&table.conns),
+        conns: super::connector::egress_conns(&table.conns),
         breaker: busbar_kernel::plane_driver::fixed_breaker(Arc::new(breaker)),
         capacity: Arc::new(super::egress_ports::MemberPermits {
             limits: catalog

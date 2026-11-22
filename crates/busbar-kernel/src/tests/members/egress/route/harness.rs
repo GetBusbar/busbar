@@ -10,12 +10,9 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use busbar_contract::clock::{HostClock, Manual, Reading};
-use busbar_contract::conn::{
-    ConnError, ConnId, Conns, InstanceId, OpenDesc, Piece, PieceKind, PollConns, Ticket,
-};
+use busbar_contract::conn::{ConnError, ConnId, InstanceId, OpenDesc, Piece, PieceKind};
 use busbar_contract::ids::StreamId;
 use busbar_contract::transport::wire::{WireFault, WireStatus, WireStatusClass};
-use busbar_contract::transport::ConnFacts;
 
 use busbar_kernel_egress::ports::{
     disposition, Admit, BoxFut, Breaker, Capacity, Classified, DestinationId, Dispatched,
@@ -775,9 +772,7 @@ impl TestConns {
             .map(|(lane, _)| lane.clone())
             .collect()
     }
-}
 
-impl Conns for TestConns {
     fn open(
         &self,
         _: InstanceId,
@@ -850,29 +845,6 @@ impl Conns for TestConns {
         Ok(ConnId(id))
     }
 
-    fn write(
-        &self,
-        _: InstanceId,
-        _: ConnId,
-        b: &[u8],
-        _: bool,
-        _: bool,
-    ) -> Result<usize, ConnError> {
-        Ok(b.len())
-    }
-
-    fn read(&self, _: InstanceId, _: ConnId, _: Ticket, _: &mut [u8]) -> Result<Piece, ConnError> {
-        Err(ConnError::Pending)
-    }
-
-    fn wait(&self, _: InstanceId, _: &[ConnId], _: Ticket) -> Result<usize, ConnError> {
-        Err(ConnError::Pending)
-    }
-
-    fn facts(&self, _: InstanceId, _: ConnId) -> Result<ConnFacts, ConnError> {
-        Ok(ConnFacts::default())
-    }
-
     fn close(&self, _: InstanceId, conn: ConnId) -> Result<(), ConnError> {
         self.live
             .lock()
@@ -881,16 +853,7 @@ impl Conns for TestConns {
         self.closed.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
-}
 
-impl PollConns for TestConns {
-    fn failure_cause(
-        &self,
-        _: busbar_contract::conn::InstanceId,
-        _: busbar_contract::conn::ConnId,
-    ) -> Option<busbar_contract::conn::ConnCause> {
-        None
-    }
     fn poll_read(
         &self,
         _: InstanceId,
@@ -933,5 +896,53 @@ impl PollConns for TestConns {
         };
         buf[..bytes.len()].copy_from_slice(&bytes);
         Poll::Ready(Ok(piece))
+    }
+
+    /// The walk's connection calls over this table, as the root builds them over the connector.
+    /// The table states no framer defaults, no failure cause, no message kind and no close code,
+    /// and refuses an open that requires connection security; an owned head is lent to the open
+    /// as its fields.
+    pub fn egress_conns(self: &Arc<Self>) -> Arc<crate::plane_driver::EgressConns> {
+        let (open, read, close) = (Arc::clone(self), Arc::clone(self), Arc::clone(self));
+        Arc::new(crate::plane_driver::EgressConns {
+            locate_head: Box::new(
+                |_: InstanceId, _: busbar_contract::conn::NeedId, _: &str, _: u64| {
+                    Ok((busbar_contract::conn::HeadDefaults::default(), None))
+                },
+            ),
+            open_owned: Box::new(
+                move |caller: InstanceId,
+                      need: busbar_contract::conn::NeedId,
+                      desc: &OpenDesc<'_>,
+                      head: busbar_contract::conn::OwnedHead,
+                      require_secure: bool,
+                      _: Option<&Arc<busbar_contract::conn::LocatedTarget>>| {
+                    if require_secure {
+                        return Err(ConnError::AuthRefused);
+                    }
+                    let fields = head.view();
+                    open.open(
+                        caller,
+                        need,
+                        &OpenDesc {
+                            fields: &fields,
+                            ..desc.clone()
+                        },
+                    )
+                },
+            ),
+            write: Box::new(|_: InstanceId, _: ConnId, bytes: &[u8], _: bool, _: bool| {
+                Ok(bytes.len())
+            }),
+            poll_read: Box::new(
+                move |caller: InstanceId, conn: ConnId, cx: &mut Context<'_>, buf: &mut [u8]| {
+                    read.poll_read(caller, conn, cx, buf)
+                },
+            ),
+            failure_cause: Box::new(|_: InstanceId, _: ConnId| None),
+            message_text: Box::new(|_: InstanceId, _: ConnId| None),
+            close_code: Box::new(|_: InstanceId, _: ConnId| None),
+            close: Box::new(move |caller: InstanceId, conn: ConnId| close.close(caller, conn)),
+        })
     }
 }
