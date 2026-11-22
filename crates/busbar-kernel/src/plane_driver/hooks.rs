@@ -68,7 +68,7 @@ pub struct CandidateFacts {
     /// The member's stable index in the member set (what an order names).
     pub idx: usize,
     /// The member's wire name: the operator's shared text, or the member's own name.
-    pub model: Text,
+    pub wire_name: Text,
     /// The member's provider: its route's shared text.
     pub provider: Text,
     /// The member's weight.

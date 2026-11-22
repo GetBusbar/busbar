@@ -159,7 +159,7 @@ pub struct OutboundRequest {
 pub struct RoutedScope {
     /// The member set label (routed-order planes: the global and this member set's hooks): the member set's shared
     /// name.
-    pub pool: busbar_contract::kept::Text,
+    pub member_set: busbar_contract::kept::Text,
     /// The container (gate-first planes: the hooks attached to this entry).
     pub container: busbar_contract::kept::Text,
 }

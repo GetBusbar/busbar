@@ -353,7 +353,7 @@ fn a_word_tier_is_a_label_and_never_a_refusal() {
     );
     let groups = declared_groups(&block, &[], &[])
         .unwrap_or_else(|why| panic!("a word tier is a label, so the group reads: {why}"));
-    assert_eq!(groups["g"].pool.members, ["a", "b", "c"]);
+    assert_eq!(groups["g"].member_set.members, ["a", "b", "c"]);
     assert_eq!(
         groups["g"].tiers,
         [0, 1, 2],

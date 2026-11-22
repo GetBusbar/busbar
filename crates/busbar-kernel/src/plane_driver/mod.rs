@@ -152,8 +152,8 @@ pub struct Decoded {
     pub expected: Vec<UnitCount>,
     /// The entry it routes over: the name inside the plane's own section, opaque
     /// bytes the kernel never parses; `None` = it named none.
-    pub pool: Option<Vec<u8>>,
-    /// What [`Decoded::pool`] names: `ROUTE_POOL` or `ROUTE_DIRECT`, or how the
+    pub member_set: Option<Vec<u8>>,
+    /// What [`Decoded::member_set`] names: `ROUTE_POOL` or `ROUTE_DIRECT`, or how the
     /// unit routes with no entry named (`ROUTE_LOCAL`, `ROUTE_SCOPE`, `ROUTE_SCOPE_LOCAL`).
     pub route: u8,
     /// The `ROUTE_*` flag bits its `arrive` stated (`ROUTE_ONCE`, `ROUTE_SESSION`,

@@ -157,7 +157,7 @@ impl ProbeFar for Members {
 
     fn candidate(&self, member: usize) -> Option<Candidate> {
         (member < 2).then(|| Candidate {
-            pool: "pool".into(),
+            member_set: "pool".into(),
             qualified_member: "fixture-member".into(),
             identity: crate::plane_driver::port_upstream::TargetIdentity::Registration,
             resource: None,

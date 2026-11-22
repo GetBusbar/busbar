@@ -37,7 +37,7 @@ pub struct OpenedHook {
 /// A direct member deliberately has no member set policy to inherit or named-member set gates to execute.
 pub enum WalkBinding {
     Registration {
-        pool: String,
+        member_set: String,
         config: crate::config::PoolCfg,
     },
     NamedMemberSet {
@@ -48,7 +48,7 @@ pub enum WalkBinding {
         name: String,
     },
     /// One walk of the seat's own egress, keyed exactly as its far end reports the walk a unit runs
-    /// under (`RoutedScope.pool`, no container): a provider-catalog member set or direct member. `label` is
+    /// under (`RoutedScope.member_set`, no container): a provider-catalog member set or direct member. `label` is
     /// the operator name the walk's counters carry; `config` is the named member set's own policy and
     /// gates, `None` for a direct member (no member set policy to inherit, no member set gates to run).
     Walk {
@@ -74,7 +74,7 @@ pub struct WalkPlan {
 pub struct SeatScope {
     pub section: String,
     pub routes: Vec<u32>,
-    pub pool: Option<String>,
+    pub member_set: Option<String>,
 }
 
 /// Complete per-seat policy, frozen before the driver or any tick worker is published.
@@ -93,8 +93,8 @@ pub struct Bindings {
 /// Opened ports and candidate services are supplied only at the later binding step.
 pub struct Inputs {
     pub(crate) section: String,
-    /// The registration member set named like the seat (`SeatScope::pool`).
-    pub(crate) pool: Option<String>,
+    /// The registration member set named like the seat (`SeatScope::member_set`).
+    pub(crate) member_set: Option<String>,
     pub(crate) plan: WalkPlan,
     pub(crate) hooks: HookRegistry,
     pub(crate) groups: BTreeMap<String, crate::config::groups::GroupCfg>,
@@ -128,7 +128,7 @@ impl Bindings {
         }
         // A walked member set selects only its own frozen walk (its own gates and policy beside the
         // global and section ones); a member set the seat's tables do not hold refuses, never unscoped.
-        if !input.pool.is_empty() && !self.selections.walks.contains_key(input.pool) {
+        if !input.member_set.is_empty() && !self.selections.walks.contains_key(input.member_set) {
             return Err("native hook member set is outside the configured walk");
         }
         // The checked invocation supplies the exact admitted key used by native billing.
@@ -137,7 +137,7 @@ impl Bindings {
         let group = key.and_then(|k| k.group.as_deref());
         let selected = self
             .selections
-            .scope(input.pool, input.container)?
+            .scope(input.member_set, input.container)?
             .of(group);
         let mut budget = key.map_or_else(Vec::new, |key| {
             self.governance.budget_state(&self.cost, key, input.now_s)
@@ -297,7 +297,7 @@ impl Bindings {
             scope: SeatScope {
                 section: "test".into(),
                 routes,
-                pool: Some(member_set.into()),
+                member_set: Some(member_set.into()),
             },
             billing_member_set: String::new(),
             tables: WalkTables {

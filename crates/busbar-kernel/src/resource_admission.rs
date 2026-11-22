@@ -302,7 +302,7 @@ impl ResourceInventory {
                     add_size(&mut size, value.len(), config_byte_limit)?;
                 }
                 let candidate = Candidate {
-                    pool: forward.pool,
+                    member_set: forward.pool,
                     qualified_member: forward.member,
                     identity: projected.identity,
                     resource: projected.resource,
@@ -662,7 +662,7 @@ impl SelectedResources {
     /// own resolved targets (K2). Selection names the walk; it never widens it.
     pub fn grants_member(&self, pool: &str, member: &str) -> bool {
         self.selected_descriptors().any(|descriptor| {
-            descriptor.candidate.pool.as_ref() == pool
+            descriptor.candidate.member_set.as_ref() == pool
                 && descriptor.candidate.qualified_member.as_ref() == member
         })
     }

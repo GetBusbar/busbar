@@ -124,7 +124,7 @@ impl Lent {
         Self {
             selected: Arc::new(fixture.selected.clone()),
             scope: Arc::new(crate::plane_driver::RoutedScope {
-                pool: Text::fixed("pool"),
+                member_set: Text::fixed("pool"),
                 container: Text::EMPTY,
             }),
             dialect: Arc::from("test"),
@@ -647,7 +647,7 @@ async fn native_cost_terms_price_exact_lanes_and_keep_unpriced_expectations() {
         .map(|(idx, lane)| CandidateView {
             facts: CandidateFacts {
                 idx,
-                model: Text::fixed("same-display-name"),
+                wire_name: Text::fixed("same-display-name"),
                 ..Default::default()
             },
             lane: Text::fixed(lane),
@@ -843,7 +843,7 @@ async fn recs_shown_with(
         signals,
         CandidateFacts {
             idx: 0,
-            model: Text::fixed("m"),
+            wire_name: Text::fixed("m"),
             error_rate,
             breaker_state: Some("open"),
             latency_p95_ms: Some(120),
