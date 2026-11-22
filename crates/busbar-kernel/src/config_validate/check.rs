@@ -107,3 +107,21 @@ pub fn check_with(
 pub fn no_root_rules(_: &RootCfg) -> Result<(), String> {
     Ok(())
 }
+
+/// Only the undeclared-reference judgement, for a document the conversion has yet to rewrite: a
+/// reference held at a field its plugin does not declare is refused here, before an instance
+/// settles (and may drop) that setting at open. The rest of `check` judges the rewritten
+/// document the serving boot reads.
+#[cold]
+#[inline(never)]
+pub fn check_undeclared_references(cfg: &RootCfg, plugins: &PluginsCfg) -> Result<(), String> {
+    let registry = crate::preflight::plugins_preflight(
+        cfg.store.as_ref(),
+        cfg.auth.as_ref(),
+        &cfg.identity_providers,
+        &cfg.hooks,
+        plugins,
+        &cfg.export,
+    )?;
+    super::undeclared_secret_refs(registry.as_ref(), cfg)
+}
