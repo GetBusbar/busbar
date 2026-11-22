@@ -406,12 +406,7 @@ impl RequestRoutes {
     /// the registration walk, confined to it by [`Self::walk_grants`].
     fn resolve(&self, selector: Option<&str>) -> Result<(RequestDomain, String), AdmissionError> {
         let Some(name) = selector else {
-            // An absent selector can choose the explicitly configured registration default only.
-            let registration = self.registration.as_ref().ok_or(AdmissionError::Route)?;
-            return Ok((
-                RequestDomain::Named(registration.pool.clone()),
-                registration.pool.clone(),
-            ));
+            return self.unnamed();
         };
         let walk = match self.held(name).ok_or(AdmissionError::Route)? {
             Held::Catalog(walk, pool) => {
@@ -428,6 +423,35 @@ impl RequestRoutes {
                 .ok_or(AdmissionError::Route)?,
         };
         Ok((RequestDomain::Named(name.into()), walk.into()))
+    }
+
+    /// The walk a request naming no member resolves to: the configured registration default
+    /// when it registers a member; else, on a seat whose provider catalog holds exactly one walk,
+    /// that sole walk, resolved as if the request had named it (a caller that omits `model` can
+    /// select the sole model; several require an explicit name). Nothing else is a default: a
+    /// seat with neither refuses the route.
+    fn unnamed(&self) -> Result<(RequestDomain, String), AdmissionError> {
+        let registered = self
+            .registration_lanes
+            .as_ref()
+            .is_some_and(|(_, lanes)| !lanes.is_empty());
+        let sole = self
+            .catalog
+            .as_ref()
+            .map(|catalog| catalog.pools())
+            .filter(|pools| pools.len() == 1)
+            .and_then(|pools| pools.iter().next());
+        match (registered, sole, self.registration.as_ref()) {
+            (false, Some((walk, pool)), _) => Ok((
+                RequestDomain::Named(catalog_name(&pool.kind).into()),
+                walk.clone(),
+            )),
+            (_, _, Some(registration)) => Ok((
+                RequestDomain::Named(registration.pool.clone()),
+                registration.pool.clone(),
+            )),
+            (_, _, None) => Err(AdmissionError::Route),
+        }
     }
 }
 
