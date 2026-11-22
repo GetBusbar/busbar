@@ -201,11 +201,14 @@ async fn keys_chain_preserves_carriers_disable_revoke_and_metering_controls() {
         enabled_id
     );
 
+    // A request is the llm plane's: its pool is qualified by the plane, so it charges that
+    // plane's own `fees.per_request` (the `pools:` block above), not the flat card fee.
+    let pool = format!("llm{}pa", busbar_kernel::governance::PLANE_LANE_SEP);
     drop(
         gov.try_admit(
             &app.cost,
             context.key().unwrap(),
-            "pa",
+            &pool,
             busbar_kernel::store::now(),
         )
         .unwrap(),
