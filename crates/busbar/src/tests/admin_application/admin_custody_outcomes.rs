@@ -870,7 +870,7 @@ async fn committed_mint_publishes_without_refresh_and_same_idempotency_cannot_mi
     if isolated() {
         return;
     }
-    let (store, _handle, router, _served) = app().await;
+    let (store, _handle, router, served) = app().await;
     store.fail_refresh_after_write.store(true, Ordering::SeqCst);
     let response = mint(router.clone(), "custody:applied-refresh", "applied-refresh").await;
     assert_eq!(response.status(), StatusCode::CREATED);
@@ -909,13 +909,19 @@ async fn committed_mint_publishes_without_refresh_and_same_idempotency_cannot_mi
         .fail_refresh_after_write
         .store(false, Ordering::SeqCst);
 
-    let fresh_cache = Arc::new(busbar_core_admin::keys::KeyReplayCache::new());
-    let retry = mint(
-        router.clone().layer(axum::Extension(fresh_cache)),
-        "custody:applied-refresh",
-        "applied-refresh",
-    )
-    .await;
+    // The served surface's replay answer ages out of its window (a probe one window later sweeps
+    // it): the retry meets no cached answer, only the durable claim.
+    match served.replays().probe(
+        (
+            common::credentials::principal_id("custody:applied-refresh"),
+            create_replay_key("applied-refresh"),
+        ),
+        busbar_kernel::store::now() + busbar_core_admin::idempotency::IDEMPOTENCY_TTL_SECS,
+    ) {
+        busbar_core_admin::idempotency::Probe::Reserved(reservation) => reservation.clear(),
+        _ => panic!("the replay answer aged out of the served cache"),
+    }
+    let retry = mint(router.clone(), "custody:applied-refresh", "applied-refresh").await;
     assert_eq!(retry.status(), StatusCode::CONFLICT);
     let retry = body(retry).await;
     assert_eq!(retry["error"]["code"], "mutation_applied");
