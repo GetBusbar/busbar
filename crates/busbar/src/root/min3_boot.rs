@@ -805,6 +805,14 @@ fn configured_after_store(
         });
     }
     for (name, def) in &cfg.export_defs {
+        // An instance no installed plugin answers to that its `uninstalled` acceptance lets the configuration
+        // skip was left out of `cfg.export.plugins` where the configuration resolved (`resolve_export_in`): it
+        // is not opened and exports nothing.
+        if def.uninstalled.is_some()
+            && !cfg.export.plugins.iter().any(|opened| opened.name == *name)
+        {
+            continue;
+        }
         out.push(Configured {
             kind: KindCode::Export,
             identity: def.module.clone(),
@@ -2186,26 +2194,25 @@ impl Steps<'_> {
     }
 }
 
-/// What stands over the opened Store before core admits it.
-pub(crate) type StoreWrap = Box<
-    dyn FnOnce(
+/// S6 attaches the Store and establishes its deployment identity without constructing serving dependencies.
+#[cfg(test)]
+fn deployment_read(startup: Arc<Mutex<Option<Startup>>>) -> Box<DeploymentRead> {
+    deployment_read_over(startup, |backend| backend)
+}
+
+/// The Store's deployment read admitting the Store over the backend `decorate` returns for the opened one.
+fn deployment_read_over(
+    startup: Arc<Mutex<Option<Startup>>>,
+    decorate: impl Fn(
             busbar_contract::persistence::axis::OpenedBackend,
         ) -> busbar_contract::persistence::axis::OpenedBackend
-        + Send,
->;
-
-/// S6 attaches the Store and establishes its deployment identity without constructing serving dependencies.
-fn deployment_read(
-    startup: Arc<Mutex<Option<Startup>>>,
-    wrap: Option<StoreWrap>,
+        + Send
+        + Sync
+        + 'static,
 ) -> Box<DeploymentRead> {
-    let wrap = Mutex::new(wrap);
     Box::new(
         move |handle: &StoreHandle| -> BoxFut<'static, Result<[u8; 16], String>> {
-            let mut backend = handle.backend.clone();
-            if let Some(wrap) = wrap.lock().unwrap_or_else(PoisonError::into_inner).take() {
-                backend = wrap(backend);
-            }
+            let backend = decorate(handle.backend.clone());
             let startup = Arc::clone(&startup);
             Box::pin(async move {
                 let admitted = super::boot::admit_format(backend, true).await?;
@@ -2499,10 +2506,20 @@ pub(crate) async fn prepare_bootstrap(
     guard: Guard,
     stdio: Option<&std::collections::BTreeMap<&'static str, busbar_contract::yaml::Value>>,
 ) -> Result<Option<(BootstrapReady, Startup)>, String> {
-    prepare_bootstrap_over(runtime, process, file_images, cfg, guard, stdio, None).await
+    prepare_bootstrap_over(
+        runtime,
+        process,
+        file_images,
+        cfg,
+        guard,
+        stdio,
+        |backend| backend,
+    )
+    .await
 }
 
-/// [`prepare_bootstrap`] with `wrap` standing over the opened Store before core admits it.
+/// [`prepare_bootstrap`] admitting the configured Store over the backend `decorate` returns for
+/// the opened one (a test observes or shapes the Store's persistence calls).
 pub(crate) async fn prepare_bootstrap_over(
     runtime: tokio::runtime::Handle,
     process: &busbar_plugin_loader::process::ProcessResources,
@@ -2510,7 +2527,12 @@ pub(crate) async fn prepare_bootstrap_over(
     cfg: &RootCfg,
     guard: Guard,
     stdio: Option<&std::collections::BTreeMap<&'static str, busbar_contract::yaml::Value>>,
-    wrap: Option<StoreWrap>,
+    decorate: impl Fn(
+            busbar_contract::persistence::axis::OpenedBackend,
+        ) -> busbar_contract::persistence::axis::OpenedBackend
+        + Send
+        + Sync
+        + 'static,
 ) -> Result<Option<(BootstrapReady, Startup)>, String> {
     let protected_images = Arc::new(file_images.protect(cfg)?);
     let protected_instances = Arc::new(super::boot::inputs::BootInstances::capture(cfg));
@@ -2577,7 +2599,7 @@ pub(crate) async fn prepare_bootstrap_over(
     core_modules.dedup();
     let core_refs: Vec<&str> = core_modules.iter().map(String::as_str).collect();
     let startup: Arc<Mutex<Option<Startup>>> = Arc::default();
-    let reader = deployment_read(Arc::clone(&startup), wrap);
+    let reader = deployment_read_over(Arc::clone(&startup), decorate);
     let storeless = match cfg.store {
         Some(_) => None,
         None => Some(storeless_startup(&startup).await?),
@@ -3357,7 +3379,7 @@ pub(super) async fn finish_with_store(
                 let instance = instances
                     .get(index as usize)
                     .ok_or("opened export has no configured owner")?;
-                let disk = Arc::new(super::exports::ports::BoundDisk::new(
+                let disk = Arc::new(busbar_kernel::export::pump::BoundDisk::new(
                     instance_id,
                     Arc::clone(&built.binder),
                     super::linked::disk_lane(),
