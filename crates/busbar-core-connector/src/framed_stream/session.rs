@@ -2290,6 +2290,11 @@ where
                 return Outcome::PeerClosed;
             }
         }
+        // The far end is gone with an answer still open: its owner is told to stop it now (hyper's
+        // default: no half-close), whether or not the owner ever writes again.
+        if eof {
+            io.ledger().caller_eof();
+        }
         if !feeds_open && task.idle() && !eof && !io.ledger().has_responses() {
             return close_by_core(
                 conn,
@@ -2581,7 +2586,7 @@ struct Ingested {
 /// keep it if bytes arrived since the previous tick, otherwise ask the connection to let it go
 /// (which it does unless a request is still in flight). So a block lives one to two ticks after its
 /// connection goes quiet; nothing is armed per request and the request path does no timer work.
-fn keep_read_block(bytes_since_last_tick: bool) -> bool {
+pub(crate) fn keep_read_block(bytes_since_last_tick: bool) -> bool {
     bytes_since_last_tick
 }
 
@@ -2591,18 +2596,18 @@ fn keep_read_block(bytes_since_last_tick: bool) -> bool {
 /// for the block back, or when the connection is gone.
 #[derive(Default)]
 pub struct ReadHolders {
-    held: std::sync::Mutex<Vec<Arc<ReadKeep>>>,
+    pub(crate) held: std::sync::Mutex<Vec<Arc<ReadKeep>>>,
 }
 
 /// What the tick and one connection share about its read block.
 #[derive(Default)]
 pub struct ReadKeep {
     /// Bytes arrived since the previous tick (set by each read, taken by the walk).
-    active: std::sync::atomic::AtomicBool,
+    pub(crate) active: std::sync::atomic::AtomicBool,
     /// The walk asked for the block back.
-    release: std::sync::atomic::AtomicBool,
+    pub(crate) release: std::sync::atomic::AtomicBool,
     /// The connection's task, woken to act on `release`.
-    wake: futures::task::AtomicWaker,
+    pub(crate) wake: futures::task::AtomicWaker,
 }
 
 impl std::fmt::Debug for ReadHolders {
@@ -2619,40 +2624,9 @@ impl std::fmt::Debug for ReadKeep {
     }
 }
 
+// The housekeeping tick's walk (`ReadHolders::walk`) runs once per tick, never per request: it is
+// in `off_path::framing`.
 impl ReadHolders {
-    /// THE HOUSEKEEPING TICK'S WALK: each holder is kept or asked to let its block go
-    /// ([`keep_read_block`]); entries of connections that are gone are dropped. No lock is held
-    /// while a connection is woken. Returns how many were asked.
-    pub fn walk(&self) -> usize {
-        let mut held = std::mem::take(
-            &mut *self
-                .held
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        );
-        let mut asked = 0;
-        held.retain(|keep| {
-            if Arc::strong_count(keep) == 1 {
-                return false;
-            }
-            if keep_read_block(keep.active.swap(false, Ordering::AcqRel)) {
-                return true;
-            }
-            keep.release.store(true, Ordering::Release);
-            keep.wake.wake();
-            asked += 1;
-            false
-        });
-        let mut now = self
-            .held
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        // Whoever registered during the walk is kept after the walked list, in one array.
-        held.append(&mut *now);
-        *now = held;
-        asked
-    }
-
     fn hold(&self, keep: &Arc<ReadKeep>) {
         self.held
             .lock()

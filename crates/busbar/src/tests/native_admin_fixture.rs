@@ -38,6 +38,14 @@ use busbar_kernel::limits::process_admission::{AdmissionClass, ProcessAdmission}
 /// assembled over it (what the files it was started from say, a section it serves).
 type Edit = Box<dyn FnOnce(&mut busbar_kernel::state::App)>;
 
+/// A wrapper over the root rules the served App is published with (a test that observes or
+/// shapes one rule's answer while every other rule is the deployment's own).
+type WrapRules = Box<
+    dyn FnOnce(
+        Arc<dyn busbar_kernel::appbuild::RootRules>,
+    ) -> Arc<dyn busbar_kernel::appbuild::RootRules>,
+>;
+
 /// What a test serves: its whole configuration document and plugin policy, and the boot inputs
 /// the production boot derives from the files it was started from.
 pub(crate) struct AdminServing {
@@ -49,7 +57,12 @@ pub(crate) struct AdminServing {
     config_paths: (Option<PathBuf>, Option<PathBuf>),
     providers: Option<std::collections::HashMap<String, busbar_kernel::config::ProviderDef>>,
     book: bool,
+    /// Bind each listener at the address the document configures (`listen`, `admin_listen`)
+    /// instead of a fresh loopback port.
+    configured_binds: bool,
     edits: Vec<Edit>,
+    route_edits: Vec<Edit>,
+    wrap_rules: Option<WrapRules>,
 }
 
 impl AdminServing {
@@ -60,9 +73,11 @@ impl AdminServing {
         document: impl serde::Serialize,
         plugins: busbar_kernel::config::PluginsCfg,
     ) -> Self {
+        let mut document = busbar_contract::json::to_value(&document)
+            .expect("the deployment document is a JSON value");
+        exact_numbers(&mut document);
         Self {
-            document: busbar_contract::json::to_value(&document)
-                .expect("the deployment document is a JSON value"),
+            document,
             plugins,
             overlay: true,
             base_hook_names: HashSet::new(),
@@ -70,7 +85,10 @@ impl AdminServing {
             config_paths: (None, None),
             providers: None,
             book: true,
+            configured_binds: false,
             edits: Vec::new(),
+            route_edits: Vec::new(),
+            wrap_rules: None,
         }
     }
 
@@ -112,6 +130,16 @@ impl AdminServing {
     #[must_use]
     pub(crate) fn without_book(mut self) -> Self {
         self.book = false;
+        self
+    }
+
+    /// Bind each listener at the address the document configures (`listen`, `admin_listen`), as
+    /// the production boot does, instead of a fresh loopback port: for a deployment whose
+    /// configuration publishes its own addresses (`public_url`, the issuer's approval pages on
+    /// `admin_listen`), so what it publishes is where it is reached.
+    #[must_use]
+    pub(crate) fn at_configured_binds(mut self) -> Self {
+        self.configured_binds = true;
         self
     }
 
@@ -158,6 +186,62 @@ impl AdminServing {
         self.edits.push(Box::new(edit));
         self
     }
+
+    /// Apply `edit` to the App once its export routes are assembled (`assemble_routes`, which
+    /// rebuilds the route table from the opened export instances): a route the test states as an
+    /// admitted export instance would declare it.
+    #[must_use]
+    pub(crate) fn edit_routes(
+        mut self,
+        edit: impl FnOnce(&mut busbar_kernel::state::App) + 'static,
+    ) -> Self {
+        self.route_edits.push(Box::new(edit));
+        self
+    }
+
+    /// Publish the served App with its root rules wrapped by `wrap`: [`Prepared::serve`] hands
+    /// it the deployment's own rules (already over the native listeners and candidate factory)
+    /// and installs what it returns. The wrapper must forward every rule it does not shape.
+    #[must_use]
+    pub(crate) fn wrap_rules(
+        mut self,
+        wrap: impl FnOnce(
+                Arc<dyn busbar_kernel::appbuild::RootRules>,
+            ) -> Arc<dyn busbar_kernel::appbuild::RootRules>
+            + 'static,
+    ) -> Self {
+        self.wrap_rules = Some(Box::new(wrap));
+        self
+    }
+}
+
+/// The struct name the old lexeme-keeping JSON library (`arbitrary_precision`, the workspace row)
+/// serializes every number under, with one field of the same name holding the lexeme. A document
+/// built with that library reaches the facade's writer, which keeps only its own token, as this
+/// one-entry map instead of a number.
+const OLD_LEXEME_NUMBER: &str = "$serde_json::private::Number";
+
+/// Every old-library number token map in `value` becomes the number its lexeme spells, exactly
+/// (the facade reads the lexeme), so the deployment reads `budget: 20000` as 20000 whichever
+/// library built the document. No configuration key is spelled like the token.
+fn exact_numbers(value: &mut busbar_contract::json::Value) {
+    use busbar_contract::json::JsonValueMutTrait as _;
+    let lexeme = value
+        .as_object()
+        .filter(|object| object.len() == 1)
+        .and_then(|object| object.get(&OLD_LEXEME_NUMBER))
+        .and_then(|lexeme| lexeme.as_str())
+        .map(str::to_owned);
+    if let Some(lexeme) = lexeme {
+        *value = busbar_contract::json::parse_value(lexeme.as_bytes())
+            .expect("the old library writes a JSON number lexeme");
+    } else if let Some(items) = value.as_array_mut() {
+        items.iter_mut().for_each(exact_numbers);
+    } else if let Some(members) = value.as_object_mut() {
+        members
+            .iter_mut()
+            .for_each(|(_, member)| exact_numbers(member));
+    }
 }
 
 /// The served deployment: its admin listener's address, its data listener's address, the admin
@@ -184,6 +268,8 @@ pub(crate) struct Kept {
     book: Option<crate::root::durability::NodeBook>,
     node: Arc<crate::root::plane_node::Node>,
     workers: Arc<crate::root::min3_candidate::Workers>,
+    /// The key replay cache the admin surface answers mints and rotations from.
+    replays: Arc<busbar_core_admin::keys::KeyReplayCache>,
     _owners: Vec<Box<dyn std::any::Any>>,
     tasks: Vec<tokio::task::JoinHandle<()>>,
     shutdown: tokio::sync::broadcast::Sender<()>,
@@ -202,6 +288,11 @@ impl Kept {
     /// The published App handle (an admin apply publishes its next generation here).
     pub(crate) fn handle(&self) -> &Arc<busbar_kernel::state::AppHandle> {
         &self.app
+    }
+
+    /// The key replay cache the served admin surface answers mints and rotations from.
+    pub(crate) fn replays(&self) -> &Arc<busbar_core_admin::keys::KeyReplayCache> {
+        &self.replays
     }
 
     /// The App currently published.
@@ -313,6 +404,15 @@ impl ServedAdmin {
         (self.addr, self.handle, self.kept)
     }
 
+    /// Edit the App the deployment serves, as a runtime swap of its published handle does: the
+    /// boot completes over the App the document built (its policy, hooks and governance owner
+    /// agree with the document), then this edit replaces what is served.
+    pub(crate) async fn edit_app(&self, edit: impl FnOnce(&mut busbar_kernel::state::App)) {
+        let mut later = (*self.kept.app.load()).clone();
+        edit(&mut later);
+        self.kept.app.swap(Arc::new(later)).await;
+    }
+
     /// Stop serving and join the generation workers.
     pub(crate) async fn stop(self) {
         self.handle.abort();
@@ -337,6 +437,11 @@ pub(crate) struct Prepared {
     /// The limits still to confirm: only when the test binds the rate-card history itself.
     limits: Option<busbar_kernel::InstalledLimits>,
     wrap_admin: Option<Box<dyn FnOnce(axum::Router) -> axum::Router>>,
+    /// The edits applied once the export routes are assembled ([`AdminServing::edit_routes`]).
+    route_edits: Vec<Edit>,
+    /// Bind at the document's configured addresses ([`AdminServing::at_configured_binds`]).
+    configured_binds: bool,
+    wrap_rules: Option<WrapRules>,
 }
 
 /// The deployment's one document as boot read it, its provider catalog and the admitted planes'
@@ -418,6 +523,59 @@ pub(crate) fn bind_operator(plugins: &busbar_kernel::config::PluginsCfg) -> &'st
     })
 }
 
+/// The admin door the served generation answers one `method path` request presenting `bearer`
+/// with, judged as the admin listener judges a request: the request's charged snapshot handed to
+/// the published generation's native admin authority (`admin_verdict_for`). A header-only verdict
+/// (`admin_verdict`) never admits through a native position: it owns no admission to charge.
+pub(crate) async fn admin_door(
+    kept: &Kept,
+    method: &str,
+    path: &str,
+    bearer: &str,
+) -> busbar_kernel::auth::AdminDoor {
+    use busbar_kernel::inbound::request_snapshot::{ChargedRequestSnapshot, SnapshotInput};
+    let value = format!("Bearer {bearer}");
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert(
+        axum::http::header::AUTHORIZATION,
+        axum::http::HeaderValue::from_str(&value).expect("a header value"),
+    );
+    let process = ProcessAdmission::new(2);
+    let lease = process
+        .try_enter(AdmissionClass::Operator)
+        .expect("an operator admission");
+    let request = ChargedRequestSnapshot::capture(
+        SnapshotInput {
+            method,
+            path,
+            query: "",
+            query_present: false,
+            authority: "",
+            headers: std::iter::once(("authorization", value.as_bytes())),
+            peer: "",
+            tls_peer_cert: &[],
+            body: b"",
+            now_s: busbar_kernel::store::now(),
+        },
+        &lease,
+    )
+    .expect("the request snapshot");
+    let app = kept.current();
+    let id = busbar_kernel::state::InvocationId::from_request_id(
+        std::num::NonZeroU64::new(app.next_request_id()).expect("a request id"),
+    );
+    let invocation = busbar_kernel::auth::native_admin::Invocation {
+        handle: Arc::clone(kept.handle()),
+        selected: app,
+        id,
+        cx: busbar_kernel::auth::admin_call_context(id),
+        request,
+    };
+    busbar_kernel::auth::admin_verdict_for(invocation, &headers)
+        .await
+        .door
+}
+
 /// Boot `serving` in the production order and serve it on its native listeners.
 pub(crate) async fn serve(serving: AdminServing) -> ServedAdmin {
     let (app, prepared) = prepare(serving).await;
@@ -436,7 +594,10 @@ pub(crate) async fn prepare(serving: AdminServing) -> (busbar_kernel::state::App
         config_paths,
         providers,
         book,
+        configured_binds,
         edits,
+        route_edits,
+        wrap_rules,
     } = serving;
     // The document states the very plugin policy its Store is admitted under, so the grammar
     // admission gives at open is the one the document was read under (BUSBAR-3170).
@@ -455,6 +616,8 @@ pub(crate) async fn prepare(serving: AdminServing) -> (busbar_kernel::state::App
     }
     crate::dist_root_install::install();
     busbar_core_admin::install();
+    // main stamps the process start once, before the admin surface can answer /info.
+    busbar_core_admin::mark_start();
     // The start stage over the staged plugins and the operator credential's binding, as the
     // production boot runs them before any configuration is read.
     bind_operator(&plugins);
@@ -466,8 +629,18 @@ pub(crate) async fn prepare(serving: AdminServing) -> (busbar_kernel::state::App
     let shared = crate::root::boot::images::process().expect("the process's one loader resources");
     let images = crate::root::boot::images::fixture(process, &plugins)
         .expect("the deployment's admitted images supply its grammar");
-    let deploy = busbar_kernel::config::deploy_from_deserializer(&document, &images.grammar)
+    // The document is typed under the read that holds the admitted images, as the boot types it
+    // (`typed_prepared`): the attached read is what retains the resolved catalogs that the
+    // configuration readback and the routing views are built from.
+    let read = Arc::new(
+        images
+            .prepared_read(&busbar_kernel::config::grammar::PhaseOneIn::of(&plugins))
+            .expect("the admitted images' prepared read"),
+    );
+    let mut deploy = busbar_kernel::config::deploy_from_deserializer(&document, read.grammar())
         .expect("the served admin deployment parses");
+    read.attach(&mut deploy)
+        .expect("the read attaches to the document parsed under it");
     let defs = match providers {
         Some(defs) => defs,
         None => busbar_kernel::config::providers::catalog_from_str("{}\n", &images.grammar)
@@ -542,9 +715,17 @@ pub(crate) async fn prepare(serving: AdminServing) -> (busbar_kernel::state::App
             as Arc<dyn busbar_kernel::host_services::DestJudge>),
         Arc::new(config_rules),
     ));
+    // Boot is a disk read: the built App holds the document's operator definitions as the operator
+    // file-policy reference, as `main` sets it (OPERATOR-FROM-ADMITTED-AUTH §000.1).
+    // Read under the admitted grammar, as boot reads it: that read retains the provider catalogs
+    // the App's lane tables are built from (a merely bound grammar retains none: no lanes).
+    let mut boot_cfg = resolution.resolve_admitted(&plugins, &*rules);
+    boot_cfg.operator_file_defs = Some(Arc::new(busbar_kernel::config::OperatorFileDefs::of(
+        &resolution.deploy.identity_providers,
+    )));
     let (mut app, rotation, limits) =
         busbar_kernel::appbuild::build_boot_app(busbar_kernel::appbuild::BootBuild {
-            cfg: resolution.resolve().0,
+            cfg: boot_cfg,
             judged: None,
             plugins_cfg: plugins.clone(),
             overlay_path: overlay,
@@ -594,6 +775,9 @@ pub(crate) async fn prepare(serving: AdminServing) -> (busbar_kernel::state::App
             book,
             limits,
             wrap_admin: None,
+            route_edits,
+            configured_binds,
+            wrap_rules,
         },
     )
 }
@@ -635,6 +819,9 @@ impl Prepared {
             book,
             limits,
             wrap_admin,
+            route_edits,
+            configured_binds,
+            wrap_rules,
         } = self;
         // A test that bound the rate-card history itself still serves over a money book: the
         // native listener answers nothing without the book's response-intent signer, and the admin
@@ -742,6 +929,9 @@ impl Prepared {
             export_registry,
         )
         .expect("assemble the deployment's routes");
+        for edit in route_edits {
+            edit(&mut app);
+        }
 
         let served = served_over(&native, &app, &node);
         // Every admin apply prepares its next generation through the native candidate factory over
@@ -754,12 +944,19 @@ impl Prepared {
             Arc::clone(&plan),
             Arc::clone(&node),
             Arc::clone(&observers),
+            services
+                .kernel()
+                .expect("the serving kernel the admin trust verbs decide in"),
         );
-        app.root_rules = Arc::new(
+        let native_rules = Arc::new(
             rules
                 .with_native_listeners(Arc::clone(&plan))
                 .with_native_candidate(factory),
         ) as Arc<dyn busbar_kernel::appbuild::RootRules>;
+        app.root_rules = match wrap_rules {
+            Some(wrap) => wrap(native_rules),
+            None => native_rules,
+        };
         let owners = crate::root::min3_physical::SlotOwners {
             auth: Arc::clone(&native.auth),
             epoch,
@@ -805,6 +1002,9 @@ impl Prepared {
         let workers = crate::root::min3_candidate::Workers::start(&handle.load(), workers)
             .expect("start the native generation's workers");
         workers.bind(&handle);
+        // The key replay cache the mounted surface answers mints and rotations from, kept with the
+        // deployment so a test meets the very cache the served surface reads.
+        let replays = Arc::new(busbar_core_admin::keys::KeyReplayCache::new());
         // The node routes mount over the money book, as at boot (none without one).
         let admin_router = match &book {
             Some(book) => crate::root::units_admin::mount_node(
@@ -816,6 +1016,7 @@ impl Prepared {
                 None,
                 admin_trust_decide,
                 crate::root::adapters::BreakerPolicy::new(),
+                Arc::clone(&replays),
             )
             .expect("admit the admin node routes over the Store"),
             None => admin_router,
@@ -889,11 +1090,15 @@ impl Prepared {
                 )
                 .expect("validate the native socket factory"),
             );
-            let listener = busbar_core_connector::listen::Listening::bind_stream(
-                "127.0.0.1:0",
-                crate::ROOT_BIND_LIMITS,
-            )
-            .expect("bind the listener's loopback socket");
+            let at = match (configured_binds, bind.at.as_str()) {
+                (true, "listen") => cfg.listen.as_str(),
+                (true, "admin_listen") => cfg.admin_listen.as_str(),
+                (true, other) => panic!("unsupported native listener slot {other}"),
+                (false, _) => "127.0.0.1:0",
+            };
+            let listener =
+                busbar_core_connector::listen::Listening::bind_stream(at, crate::ROOT_BIND_LIMITS)
+                    .expect("bind the listener's loopback socket");
             let addr = listener.local_addr();
             let task = tokio::spawn(crate::serve_listener(
                 listener,
@@ -929,6 +1134,7 @@ impl Prepared {
                 book,
                 node,
                 workers,
+                replays,
                 _owners: vec![
                     Box::new(exports),
                     Box::new(native),

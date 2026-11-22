@@ -217,8 +217,8 @@ impl ConfigBinder for Custody {
             ref_paths,
         )
     }
-    fn unbind_refs(&self, _instance: u64, bound: &[u8]) -> Result<Vec<u8>, BindError> {
-        Ok(bound.to_vec())
+    fn unbind_refs(&self, _instance: u64, bound: &[u8]) -> Result<SecureVec, BindError> {
+        Ok(SecureVec::from(bound))
     }
     fn secret(&self, _instance: u64, _handle: u32) -> Option<SecretRef> {
         None
@@ -265,6 +265,7 @@ fn spec<'a>(identity: &'a str, config: &'a [u8]) -> InstanceSpec<'a> {
         limits: InstanceLimits::default(),
         public_url: None,
         caller_upstreams: &[],
+        route_auth: None,
     }
 }
 
