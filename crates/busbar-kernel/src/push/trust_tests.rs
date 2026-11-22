@@ -66,7 +66,7 @@ fn tags(recs: &[u8]) -> Vec<u16> {
 fn a_named_ca_is_resolved_for_its_instance_and_taken_out_of_the_tail() {
     let (pem, der) = ca();
     let binder = bound(&pem);
-    let who = crate::push::tests::caller("p", "a2a", 9);
+    let who = crate::push::tests::caller("p", "agents", 9);
     let (kept, anchor) =
         pinned(&binder, &who, &push(&[Some(1)])).expect("the CA is the instance's");
     assert_eq!(anchor.expect("pinned").der, vec![der]);
@@ -80,7 +80,7 @@ fn a_named_ca_is_resolved_for_its_instance_and_taken_out_of_the_tail() {
 #[test]
 fn a_push_naming_no_ca_keeps_the_public_roots() {
     let binder = bound(&ca().0);
-    let who = crate::push::tests::caller("p", "a2a", 9);
+    let who = crate::push::tests::caller("p", "agents", 9);
     let recs = push(&[None]);
     let (kept, anchor) = pinned(&binder, &who, &recs).expect("no CA named");
     assert!(anchor.is_none());
@@ -90,7 +90,7 @@ fn a_push_naming_no_ca_keeps_the_public_roots() {
 #[test]
 fn a_handle_the_instance_does_not_hold_queues_nothing() {
     let binder = bound(&ca().0);
-    let mine = crate::push::tests::caller("p", "a2a", 9);
+    let mine = crate::push::tests::caller("p", "agents", 9);
     let other = crate::push::tests::caller("p", "other", 10);
     for (who, recs) in [
         (&mine, push(&[Some(2)])),

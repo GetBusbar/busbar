@@ -26,7 +26,6 @@ struct Served {
     /// The document written to the operator's file.
     document: Value,
     signing_key: std::path::PathBuf,
-    operator_token: std::path::PathBuf,
     operator: String,
     record_user_key: [u8; 32],
 }
@@ -118,7 +117,8 @@ async fn serve(name: &str) -> Served {
     });
     document["plugins"] = plugins;
     document["identity-providers"][operator.as_str()] = json!({
-        "module": operator.as_str(), "token": { "file": shown(&operator_token) },
+        "module": operator.as_str(),
+        "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) },
     });
     let config_path = directory.join("config.json");
     let providers_path = directory.join("providers.json");
@@ -162,7 +162,6 @@ async fn serve(name: &str) -> Served {
         client: reqwest::Client::new(),
         document,
         signing_key,
-        operator_token,
         operator,
         record_user_key,
     }
@@ -368,30 +367,22 @@ async fn secret_ref_shown_for_references() {
     let tree = s.get("/config/tree?view=declared&layer=base").await;
     assert_eq!(tree.status, 200, "{}", tree.text);
     let sections = &tree.body["layers"]["base"]["sections"];
-    for (at, position, path) in [
-        (
-            "auth.signing_key",
-            &sections["auth"]["signing_key"],
-            &s.signing_key,
-        ),
-        (
-            "identity-providers.<operator>.token",
-            &sections["identity-providers"][s.operator.as_str()]["token"],
-            &s.operator_token,
-        ),
-    ] {
-        assert_eq!(
-            keys(position),
-            vec!["secret_ref".to_owned(), "set".to_owned()],
-            "{at} is a secret position: {position}"
-        );
-        assert_eq!(position["set"].as_bool(), Some(true), "{at}");
-        assert_eq!(
-            position["secret_ref"].as_str(),
-            Some(format!("file:{}", shown(path)).as_str()),
-            "{at} shows the reference text"
-        );
-    }
+    let (at, position, path) = (
+        "auth.signing_key",
+        &sections["auth"]["signing_key"],
+        &s.signing_key,
+    );
+    assert_eq!(
+        keys(position),
+        vec!["secret_ref".to_owned(), "set".to_owned()],
+        "{at} is a secret position: {position}"
+    );
+    assert_eq!(position["set"].as_bool(), Some(true), "{at}");
+    assert_eq!(
+        position["secret_ref"].as_str(),
+        Some(format!("file:{}", shown(path)).as_str()),
+        "{at} shows the reference text"
+    );
     s.finish();
     println!("{WITNESS}");
 }

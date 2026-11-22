@@ -112,10 +112,10 @@ async fn actual_store_queued_effect_rechecks_revoked_provider_and_preserves_comm
     std::fs::write(&operator_token, "admintok").unwrap();
     std::fs::write(&signing_key, hex::encode([9u8; 32])).unwrap();
     let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-    // The start stage over this plugins block, as main runs it before any configuration is read:
-    // the dropped-in admin module is published as a native auth image, so its word answers the
-    // admin chain (the linked-only binding leaves it unresolved).
-    let operator = crate::root::test_plugins::bind_operator_with_plugins(&plugin_config);
+    // The start stage over this plugins block, as main runs it before any configuration is read,
+    // then the deployment served in the production boot order: its published generation carries
+    // the native admin authority the operator's position is judged by.
+    let operator = crate::distribution::rig::native_admin::bind_operator(&plugin_config);
     let mut document = serde_json::json!({
         "providers": {},
         "groups": {},
@@ -125,39 +125,12 @@ async fn actual_store_queued_effect_rechecks_revoked_provider_and_preserves_comm
         "advanced": {  },
     });
     document["identity-providers"][operator] = serde_json::json!({"module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) }});
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        document.clone(),
-        &crate::root::boot::axis_test_grammar(),
+    let served = crate::distribution::rig::native_admin::serve(
+        crate::distribution::rig::native_admin::AdminServing::new(document, plugin_config),
     )
-    .expect("the product deployment parses");
-    let config = busbar_kernel::config::resolve(&deploy, &Default::default())
-        .expect("the product deployment resolves");
-    let rules = Arc::new(crate::root::door_steps::Rules::default())
-        as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let (app, rotate, limits) = crate::root::real_store::build_app(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        None,
-        Default::default(),
-        Default::default(),
-        (None, None),
-        None,
-        &rules,
-    )
-    .await
-    .expect("the actual product builds the swap deployment");
-    limits.stage_boot();
-    let book = crate::root::boot::book(&app, &module)
-        .await
-        .expect("the actual Store binds the node book and rate history before activation");
-    limits.keep().await.expect("the product limits commit");
-    if let Some(rotate) = rotate {
-        rotate.await;
-    }
-
-    let handle = Arc::new(AppHandle::new(
-        crate::root::real_store::hydrated(Arc::new(app)).await,
-    ));
+    .await;
+    let (_addr, _serving, book) = served.into_parts();
+    let handle = Arc::clone(book.handle());
     let original = handle.load();
     let store = Arc::new(
         ScopedStore::host_private(

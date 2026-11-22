@@ -66,7 +66,7 @@ fn key(group: Option<&str>) -> Arc<VirtualKey> {
 
 fn admit<'a>(r: &Rig, group: Option<&str>) -> Admit<'a> {
     Admit {
-        instance: "mcp",
+        instance: "tools",
         classes: Arc::from(vec!["requests".to_string(), "tokens".to_string()]),
         key: key(group),
         cost: Arc::clone(&r.cost),
@@ -1087,7 +1087,7 @@ mod routed {
         let opened = b
             .billing
             .open(Admit {
-                instance: "mcp",
+                instance: "tools",
                 classes: Arc::from(Vec::<String>::new()),
                 key: Arc::clone(&key),
                 cost: Arc::clone(&b.cost),
@@ -1101,7 +1101,7 @@ mod routed {
             .unwrap();
         for (unit, expected) in [
             (admitted(&routed).unit(), format!("seat{SEP}")),
-            (opened.ctx.key, format!("mcp{SEP}")),
+            (opened.ctx.key, format!("tools{SEP}")),
             (child.ctx.key, format!("other{SEP}")),
         ] {
             let (lane, _) = b.money.usage(unit).expect("the unit is open");
