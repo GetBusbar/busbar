@@ -107,6 +107,8 @@ impl Fixture {
         fixture
     }
 
+    /// A 1.6.0 document: no 1.5.5 root (`models:` is `pools.models` in 1.6.0), so each start is a
+    /// first start of this namespace, never a 1.5.5 upgrade boot that converts and restarts.
     fn configure(&self, extra: &str) {
         let auth = if let Some(module) = &self.module {
             format!(
