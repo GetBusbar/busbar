@@ -806,7 +806,9 @@ async fn run(
                     root: &offline_rules,
                     fetch: None,
                     resolve_builtins: false,
-                    secret_axis: None,
+                    // The native secret axis `publish_secrets` set above from this boot's images:
+                    // a linked source (`env`, `file`) is judged as `--validate` judges it.
+                    secret_axis: Some(&root::native_secrets::NATIVE),
                 },
             )
             .map(drop)
