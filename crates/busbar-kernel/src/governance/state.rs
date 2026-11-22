@@ -1096,6 +1096,30 @@ impl GovState {
         states
     }
 
+    /// The least budget remaining over the key's budget limits that apply to `pool` (a unit's member
+    /// set), split by what each limit running dry does to a live session or stream unit. Read like
+    /// [`Self::budget_state`]: the last authoritative read plus the observation liability.
+    pub(crate) fn session_budget_remaining(
+        &self,
+        cost: &crate::cost::CostModel,
+        key: &VirtualKey,
+        now: u64,
+        pool: &str,
+    ) -> admitted_view::SessionRemaining {
+        let Ok(chain) = cost.chain_for(key) else {
+            return admitted_view::SessionRemaining::default();
+        };
+        let buckets = || {
+            chain
+                .iter()
+                .copied()
+                .filter(|bucket| bucket.applies_to_pool(pool))
+        };
+        let mut states = self.ordinary_budget_state_buckets(cost, buckets(), now);
+        self.apply_observation_liability(&mut states);
+        admitted_view::SessionRemaining::of(&states, buckets().map(|bucket| bucket.budget_finish))
+    }
+
     fn apply_observation_liability(
         &self,
         states: &mut [busbar_contract::hooks::BudgetBucketState],
