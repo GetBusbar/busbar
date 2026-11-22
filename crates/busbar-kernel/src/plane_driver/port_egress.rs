@@ -1530,7 +1530,7 @@ impl PortUpstream for PortEgress {
         let sep = crate::governance::PLANE_LANE_SEP;
         let member = self
             .egress
-            .pools
+            .member_sets
             .values()
             .flat_map(|pool| pool.members.iter())
             .find(|member| member.name.as_str().rsplit(sep).next() == Some(model))?;
