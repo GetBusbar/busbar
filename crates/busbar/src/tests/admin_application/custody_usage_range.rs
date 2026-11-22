@@ -138,11 +138,12 @@ impl Fixture {
         let _admitted = gov
             .try_admit(&cost, &key, "", now)
             .expect("the actual enforcement book admits the seeded posting");
-        gov.record_usage_enforced_in_era(
+        gov.record_usage_served_in_era(
             &cost,
             &key,
             "",
             &lane(),
+            None,
             &BTreeMap::from([(UNIT_INPUT.into(), initial)]),
             now,
             raw_era,
@@ -199,25 +200,27 @@ impl Fixture {
 }
 
 fn assert_totals(view: &json::Value, count: u64) {
+    // A class netted to zero is absent from the served view (contract: absent when the row carries none).
+    let count = (count != 0).then_some(count);
     assert_eq!(
         view["total"]["classes"]["input"]["count"].as_u64(),
-        Some(count)
+        count
     );
     assert_eq!(view["total"]["spend_micros"].as_u64(), Some(0));
     assert_eq!(view["by_member"].as_array().unwrap().len(), 1);
     assert_eq!(
         view["by_member"][0]["classes"]["input"]["count"].as_u64(),
-        Some(count)
+        count
     );
     assert_eq!(view["by_key"].as_array().unwrap().len(), 1);
     assert_eq!(
         view["by_key"][0]["classes"]["input"]["count"].as_u64(),
-        Some(count)
+        count
     );
     let json = json::to_value(view).expect("usage wire view");
     assert_eq!(
         json["total"]["classes"]["input"]["count"].as_u64(),
-        Some(count)
+        count
     );
 }
 

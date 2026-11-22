@@ -74,32 +74,6 @@ impl GovState {
         .expect("whole usage accrual exceeds Count range");
     }
 
-    /// Accrues the enforcement book only, for a test that has already written the metering row to
-    /// the ledger itself: the served recorders also meter, which would count the same units twice.
-    pub fn record_usage_enforced_in_era(
-        &self,
-        cost: &crate::cost::CostModel,
-        key: &VirtualKey,
-        pool: &str,
-        model: &str,
-        units: &std::collections::BTreeMap<String, u64>,
-        now: u64,
-        era: RawRateEra,
-    ) {
-        self.record_counts_served_metered(
-            cost,
-            key,
-            None,
-            pool,
-            model,
-            &whole_counts(units),
-            now,
-            era,
-            || Ok(()),
-        )
-        .expect("whole usage accrual exceeds Count range");
-    }
-
     pub fn record_lane_metering(
         &self,
         key_id: &str,
