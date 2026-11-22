@@ -20,47 +20,84 @@ use crate::cost::{
 /// seeding.
 ///
 /// Beside the eras rides their request total, kept up to date as they are charged and refunded, so
-/// [`FeeEras::split`] never walks them.
-#[derive(Clone, Default, PartialEq, Eq)]
-pub struct FeeEras<E = u64>(pub(crate) Vec<(E, u64)>, pub(crate) u64);
+/// [`FeeEras::split`] never walks them, and each era's place in the list, so a charge or a refund
+/// finds its era by one lookup rather than a walk of the eras.
+#[derive(Clone)]
+pub struct FeeEras<E = u64> {
+    eras: Vec<(E, u64)>,
+    total: u64,
+    at: foldhash::HashMap<E, usize>,
+}
+
+impl<E> Default for FeeEras<E> {
+    fn default() -> Self {
+        FeeEras {
+            eras: Vec::new(),
+            total: 0,
+            at: foldhash::HashMap::default(),
+        }
+    }
+}
+
+/// Equal when the dated eras are: the total and the places are derived from them.
+impl<E: PartialEq> PartialEq for FeeEras<E> {
+    fn eq(&self, other: &Self) -> bool {
+        self.eras == other.eras
+    }
+}
+
+impl<E: Eq> Eq for FeeEras<E> {}
 
 /// Spelled as the dated eras alone: the total is derived from them.
 impl<E: std::fmt::Debug> std::fmt::Debug for FeeEras<E> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_tuple("FeeEras").field(&self.0).finish()
+        f.debug_tuple("FeeEras").field(&self.eras).finish()
     }
 }
 
-impl<E: Copy + Eq + Into<RawRateEra> + From<u64>> FeeEras<E> {
+impl<E: Copy + Eq + std::hash::Hash + Into<RawRateEra> + From<u64>> FeeEras<E> {
     /// One request admitted under `era`. Legacy zero is the implicit remainder; a known opening
     pub fn charge(&mut self, era: E) {
-        if era.into() == RawRateEra::legacy(0) {
+        self.add(era, 1);
+    }
+
+    /// `n` requests counted under `era`, merged into the era's entry when it is already recorded
+    /// and appended after the others when it is not. Legacy zero and a zero count record nothing.
+    pub(crate) fn add(&mut self, era: E, n: u64) {
+        if n == 0 || era.into() == RawRateEra::legacy(0) {
             return;
         }
-        match self.0.iter_mut().find(|(e, _)| *e == era) {
-            Some((_, n)) => *n = n.saturating_add(1),
-            None => self.0.push((era, 1)),
+        match self.at.get(&era) {
+            Some(&at) => self.eras[at].1 = self.eras[at].1.saturating_add(n),
+            None => {
+                self.at.insert(era, self.eras.len());
+                self.eras.push((era, n));
+            }
         }
-        self.1 = self.1.saturating_add(1);
+        self.total = self.total.saturating_add(n);
     }
 
     /// One billable request refunded from the era it was ADMITTED under: `era` is the admission's
     pub fn refund(&mut self, era: E) {
-        if let Some((_, n)) = self.0.iter_mut().find(|(e, n)| *e == era && *n > 0) {
+        let Some(&at) = self.at.get(&era) else {
+            return;
+        };
+        let n = &mut self.eras[at].1;
+        if *n > 0 {
             *n -= 1;
-            self.1 = self.1.saturating_sub(1);
+            self.total = self.total.saturating_sub(1);
         }
     }
 
     /// The dated eras and their request counts, as recorded.
     pub fn dated(&self) -> &[(E, u64)] {
-        &self.0
+        &self.eras
     }
 
     /// The fee base per era, given the bucket's billable total: every dated era, then the undated
     pub fn split(&self, billable_total: u64) -> impl Iterator<Item = (E, u64)> + Clone + '_ {
-        let dated = self.1;
-        self.0.iter().copied().chain(std::iter::once((
+        let dated = self.total;
+        self.eras.iter().copied().chain(std::iter::once((
             E::from(0),
             billable_total.saturating_sub(dated),
         )))

@@ -289,11 +289,6 @@ impl PriceEntry {
     pub fn covers(&self, t: u64) -> bool {
         t >= self.effective_from && self.effective_until.is_none_or(|until| t < until)
     }
-
-    /// Whether this entry prices `t`: live, and covering it.
-    fn prices(&self, t: u64) -> bool {
-        !self.voided && self.covers(t)
-    }
 }
 
 /// An entry before it has a number. The number is the history's to assign, never the caller's — a
@@ -331,28 +326,64 @@ impl std::fmt::Debug for History {
     }
 }
 
-/// The history's lookups by an entry's id and by its `effective_from`, kept up to date by the two
-/// mutators, so a lookup is one hash rather than a walk of the entries (and a SHA-256 of each
-/// entry's key along the way). Entries themselves are found by key with a binary search: they are
-/// held in key order.
+/// The history's lookups by an entry's id, by its `effective_from` and by the instants it prices,
+/// kept up to date by the mutators, so a lookup is one hash or one range step rather than a walk of
+/// the entries (and a SHA-256 of each entry's key along the way). Entries themselves are found by
+/// key with a binary search: they are held in key order.
 #[derive(Clone, Default)]
 struct Index {
     /// Every entry's id, to the lowest key carrying it.
     ids: foldhash::HashMap<EntryId, EntryKey>,
     /// Every entry's key by its `effective_from`, in key order.
     eras: foldhash::HashMap<u64, Vec<EntryKey>>,
+    /// Every live entry's key by the instants it prices.
+    live: Cover,
+    /// Every live amendment's key by the instants it prices.
+    amends: Cover,
 }
 
 impl Index {
-    fn add(&mut self, key: EntryKey, effective_from: u64) {
+    fn add(&mut self, key: EntryKey, draft: &PriceEntryDraft) {
         self.ids
             .entry(key.id())
             .and_modify(|lowest| *lowest = (*lowest).min(key))
             .or_insert(key);
-        let keys = self.eras.entry(effective_from).or_default();
+        let keys = self.eras.entry(draft.effective_from).or_default();
         if let Err(at) = keys.binary_search(&key) {
             keys.insert(at, key);
         }
+        self.live
+            .add(key, draft.effective_from, draft.effective_until);
+        if matches!(draft.author, Author::Amend { .. }) {
+            self.amends
+                .add(key, draft.effective_from, draft.effective_until);
+        }
+    }
+
+    /// `entry` was voided: it prices nothing any more.
+    fn void(&mut self, entry: &PriceEntry) {
+        self.live
+            .remove(entry.key, entry.effective_from, entry.effective_until);
+        self.amends
+            .remove(entry.key, entry.effective_from, entry.effective_until);
+    }
+}
+
+/// **WHICH LIVE ENTRIES PRICE AN INSTANT**: the instants cut at every live entry's bounds, each
+/// piece by its first instant to the keys, ascending, of the live entries that price all of it. An
+/// instant before the first piece is priced by nothing. The resolution rule is then one range step
+/// to the piece holding the instant and one binary search for the highest key a view can see. Kept
+/// by the mutators (`off_path::history`), which run on a configuration write, an amendment, a void
+/// or a fleet read, never per request.
+#[derive(Clone, Default)]
+pub(crate) struct Cover(pub(crate) std::collections::BTreeMap<u64, Vec<EntryKey>>);
+
+impl Cover {
+    /// The highest key, at or below `bound`, of the live entries pricing `t`.
+    fn highest(&self, t: u64, bound: EntryKey) -> Option<EntryKey> {
+        let (_, keys) = self.0.range(..=t).next_back()?;
+        let seen = keys.partition_point(|key| *key <= bound);
+        seen.checked_sub(1).map(|at| keys[at])
     }
 }
 
@@ -438,7 +469,7 @@ impl History {
             draft.appended_at.max(head.key.t_ms().saturating_add(1))
         });
         let key = EntryKey::new(t_ms, [0; 8], seq.0 as u32);
-        self.index.add(key, draft.effective_from);
+        self.index.add(key, &draft);
         self.entries.push(PriceEntry {
             seq,
             key,
@@ -459,7 +490,7 @@ impl History {
         match self.entries.binary_search_by(|e| e.key.cmp(&key)) {
             Ok(at) => HistorySeq(at as u64),
             Err(at) => {
-                self.index.add(key, draft.effective_from);
+                self.index.add(key, &draft);
                 self.entries.insert(
                     at,
                     PriceEntry {
@@ -485,7 +516,11 @@ impl History {
     pub fn void(&mut self, key: &EntryKey) -> bool {
         match self.entries.binary_search_by(|e| e.key.cmp(key)) {
             Ok(at) => {
-                self.entries[at].voided = true;
+                let entry = &mut self.entries[at];
+                if !entry.voided {
+                    entry.voided = true;
+                    self.index.void(entry);
+                }
                 true
             }
             Err(_) => false,
@@ -499,10 +534,8 @@ impl History {
 
     /// **THE ANSWER AT `instant`** (seam for the poster): the id and card of the highest-keyed live
     pub fn entry_at(&self, instant: u64) -> Option<(EntryId, &RateCard)> {
-        self.entries
-            .iter()
-            .rev()
-            .find(|entry| entry.prices(instant))
+        self.current()
+            .entry_at(instant)
             .map(|entry| (entry.id(), &entry.card))
     }
 
@@ -609,31 +642,31 @@ impl HistoryView<'_> {
         original: &'v PriceEntry,
         wall_at: u64,
     ) -> (EntryKey, &'v RateCard) {
+        // The highest live amendment this view sees pricing `wall_at`; it applies only when it was
+        // written after the original (key order is write order).
         let entry = self
-            .entries
-            .iter()
-            .rev()
-            .find(|entry| {
-                entry.seq > original.seq
-                    && matches!(entry.author, Author::Amend { .. })
-                    && entry.prices(wall_at)
-            })
+            .bound()
+            .and_then(|bound| self.index.amends.highest(wall_at, bound))
+            .filter(|key| *key > original.key)
+            .and_then(|key| by_key(self.entries, &key))
             .unwrap_or(original);
         (entry.key, &entry.card)
     }
 
+    /// The highest key this view can see, or `None` when it sees nothing.
+    fn bound(&self) -> Option<EntryKey> {
+        self.entries.last().map(PriceEntry::key)
+    }
+
     /// **THE RESOLUTION RULE.** Among the entries this snapshot can see whose interval covers `t`,
     pub fn card_at(&self, t: u64) -> Option<(EntryKey, &RateCard)> {
-        self.entries
-            .iter()
-            .rev()
-            .find(|e| e.prices(t))
-            .map(|e| (e.key, &e.card))
+        self.entry_at(t).map(|e| (e.key, &e.card))
     }
 
     /// The entry this view resolved to at `t`, whole.
     pub fn entry_at(&self, t: u64) -> Option<&PriceEntry> {
-        self.entries.iter().rev().find(|e| e.prices(t))
+        let key = self.index.live.highest(t, self.bound()?)?;
+        by_key(self.entries, &key)
     }
 
     /// **THE ONE ENTRY THAT PRICES EVERY INSTANT OF `[from, until)`** (`until` `None` is open-ended),

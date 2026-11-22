@@ -101,6 +101,19 @@ pub enum PartitionScope {
         dispatch: Option<u32>,
     },
 }
+impl PartitionScope {
+    /// The scope as a record spells it: its name, its preparation ordinal (zero for the session)
+    /// and its dispatch ordinal.
+    fn spelled(self) -> (&'static str, u32, Option<u32>) {
+        match self {
+            PartitionScope::Session => ("session", 0, None),
+            PartitionScope::Attempt {
+                preparation,
+                dispatch,
+            } => ("attempt", preparation, dispatch),
+        }
+    }
+}
 /// One full retained usage partition.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BillingPartition {
@@ -429,13 +442,7 @@ impl PartitionedBillingV1 {
         );
         f.num("billing_partitions_count", b.partitions.len() as u64);
         for p in &b.partitions {
-            let (scope, preparation, dispatch) = match p.scope {
-                PartitionScope::Session => ("session", 0, None),
-                PartitionScope::Attempt {
-                    preparation,
-                    dispatch,
-                } => ("attempt", preparation, dispatch),
-            };
+            let (scope, preparation, dispatch) = p.scope.spelled();
             f.text("billing_partitions[].scope", scope);
             f.num("billing_partitions[].preparation", u64::from(preparation));
             f.num(
