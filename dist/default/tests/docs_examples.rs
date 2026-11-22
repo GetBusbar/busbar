@@ -202,6 +202,13 @@ fn test_shipped_providers_catalog_valid() {
     assert!(defs.len() >= 10, "catalog should be non-trivial");
     let known = known_protocols();
     assert!(!known.is_empty(), "the binary knows at least one protocol");
+    // The pools plane judges its own words (the probe above); the plane that declares the section
+    // `tools` judges `mcp`, and the catalog says an entry does nothing until a loaded plane
+    // declares its word. Where that plane is linked, its word is known.
+    let known: Vec<String> = known
+        .into_iter()
+        .chain(cfg!(linked_section_tools).then(|| "mcp".to_string()))
+        .collect();
     for (name, def) in &defs {
         let protocol = def
             .at("protocol")
@@ -211,9 +218,11 @@ fn test_shipped_providers_catalog_valid() {
             known.iter().any(|k| k == protocol),
             "provider '{name}' names unknown protocol '{protocol}' (known: {known:?})"
         );
+        // `url` is `base_url`'s second spelling (one providers grammar).
         let base_url = def
             .at("base_url")
             .as_str()
+            .or_else(|| def.at("url").as_str())
             .unwrap_or_else(|| panic!("provider '{name}' names a base_url"));
         assert!(
             base_url.starts_with("https://"),
