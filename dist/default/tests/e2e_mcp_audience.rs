@@ -316,6 +316,7 @@ tools:
     pin:
       mechanism: cert_spki
       key: "{pin}"
+    allow_private: true
     verify_ttl: "0s"
     tools_allow:
       {TOOL}:
