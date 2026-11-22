@@ -28,6 +28,12 @@ use std::path::{Path, PathBuf};
 mod absent_store;
 mod admin_token;
 pub use admin_token::Operator;
+
+/// The operator `settings` entry a 1.5.5 `token:` is judged as when no reference is resolved
+/// (`settings: {sha256: <the well-formed digest of no token>}`), the shape
+/// [`Plan::judge_operator_tokens`] gives `--validate`: its key, then its digest.
+pub const JUDGED_OPERATOR_SETTING: (&str, &str) =
+    (admin_token::DIGEST_KEY, admin_token::VALIDATE_DIGEST);
 mod attempt;
 mod body_cap;
 mod catalog;
