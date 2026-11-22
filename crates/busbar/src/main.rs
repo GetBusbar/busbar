@@ -1443,6 +1443,8 @@ async fn run(
         .install_initial(&mut app)
         .unwrap_or_else(|error| die(error));
     app.secret_resolver = Arc::clone(&native.resolver);
+    // `/stats` reads the served path through the breakers these seats record into (D5008).
+    app.breaker_readout = Some(Arc::clone(&native.breakers));
     let auth_epoch = app
         .config_generation
         .load(std::sync::atomic::Ordering::Acquire);
