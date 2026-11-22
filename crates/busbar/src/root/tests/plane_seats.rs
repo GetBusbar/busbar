@@ -2568,7 +2568,7 @@ async fn a_registration_auth_is_selected_by_its_bound_instance_and_never_dialled
                 panic!("a registration row selects its bound instance by name");
             };
             (
-                row.key.pool.to_string(),
+                row.key.member_set.to_string(),
                 row.upstream.to_string(),
                 instance.to_string(),
             )
@@ -2851,7 +2851,7 @@ mod held_http_credential {
             NativeBindingSpec {
                 key: SelectedRouteKey {
                     plane: "mcp".into(),
-                    pool: "mcp".into(),
+                    member_set: "mcp".into(),
                     member: lane("named").into(),
                 },
                 destination: named,
