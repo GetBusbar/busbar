@@ -159,6 +159,13 @@ async fn instance_settings_survives_a_cold_sqlite_reopen() {
             stored.unwrap_or_default(),
         )
         .unwrap();
+        // This process leaves on purpose, as `main` leaves (root/exit.rs, FIRST-START-TAKEOVER
+        // §2.7): armed right after Store admission, it hands its unpublished first start over
+        // while the Store is still open, so the restarted process takes the dataset over at once.
+        crate::root::exit::arm(&fixture.overlay.core_store_handle().unwrap());
+        tokio::task::spawn_blocking(crate::root::exit::hand_over_before_return)
+            .await
+            .unwrap();
     } else {
         assert_eq!(phase, "restart");
         crate::dist_root_install::install();
