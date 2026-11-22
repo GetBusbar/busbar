@@ -3,64 +3,176 @@
 
 use super::*;
 use crate::config::ExportDefCfg;
+use crate::export::pump::{AppendBytes, AppendDenied, DestAppend, PortDoor};
+use busbar_contract::export_calls::{
+    ExportDropReason, ExportLossKind, ExportObservation, ExportObserver,
+};
+use busbar_plugin_abi::host_side::caller::{BoxFut, InstanceLimits};
+use busbar_plugin_abi::kinds::export::export as x;
+use busbar_ports::export::{Custody, ExportPort, FamilyIn, RecorderNeeds, ScopeInfo};
+use busbar_ports::{CallCx, PortError};
 use serde_json::Value;
 
 fn def(module: &str) -> ExportDefCfg {
     serde_json::from_value(serde_json::json!({ "module": module })).expect("a minimal definition")
 }
 
-struct ListenerPolicySink {
-    routes: Vec<Route>,
-    public: Vec<String>,
-    persistent: Vec<String>,
-}
+/// Each render a [`Port`] answered: its label, and whether the crossing held the scrape grant.
+type Renders = Arc<std::sync::Mutex<Vec<(&'static str, bool)>>>;
 
-struct ListenerSentinel {
-    policy: ListenerPolicySink,
+/// The kind-level export port under a real [`PortDoor`]: takes the logs stream, ACKs every line,
+/// and answers each declared scope with its label as the body.
+struct Port {
     label: &'static str,
-    called: Arc<std::sync::Mutex<Vec<(&'static str, bool)>>>,
+    scopes: Vec<ScopeInfo>,
+    renders: Renders,
 }
 
-impl ExportCalls for ListenerSentinel {
-    fn streams(&self) -> &[u8] {
-        &[]
+impl ExportPort for Port {
+    fn streams(&self) -> u32 {
+        1 << ExportStream::Logs as u32
     }
-    fn routes(&self) -> &[Route] {
-        self.policy.routes()
+    fn scopes(&self) -> &[ScopeInfo] {
+        &self.scopes
     }
-    fn public_routes(&self) -> &[String] {
-        self.policy.public_routes()
-    }
-    fn persistent_routes(&self) -> &[String] {
-        self.policy.persistent_routes()
-    }
-    fn deliver(&self, _: u8, _: Vec<u8>, _: Box<dyn Send>) -> Delivered {
-        Delivered::Shed
-    }
-    fn scrape(&self, _: &[busbar_contract::export_calls::Family]) -> Result<Vec<u8>, String> {
-        Err("unused".into())
-    }
-    fn status(&self) -> Option<Vec<u8>> {
+    fn recorder(&self) -> Option<RecorderNeeds> {
         None
     }
-    fn serve(
-        &self,
-        _: &ServeRequest<'_>,
-    ) -> Result<busbar_contract::export_calls::Served, std::borrow::Cow<'static, str>> {
-        let granted = crate::export::scrape::crossing_is_granted();
-        self.called.lock().unwrap().push((self.label, granted));
-        Ok(busbar_contract::export_calls::Served {
-            status: 200,
-            headers: Vec::new(),
-            body: self.label.as_bytes().to_vec(),
+    fn span_records(&self) -> bool {
+        false
+    }
+    fn deliver<'a>(
+        &'a self,
+        _: CallCx,
+        _: u32,
+        _: u64,
+        _: u32,
+        lines: &'a [&'a [u8]],
+    ) -> BoxFut<'a, Result<busbar_ports::export::Delivered, PortError>> {
+        let accepted = lines.len() as u64;
+        Box::pin(async move {
+            Ok(busbar_ports::export::Delivered::Acked {
+                accepted,
+                custody: Custody {
+                    level: x::CUSTODY_ACCEPTED,
+                    recheck_s: 0,
+                },
+            })
         })
+    }
+    fn custody_ceiling(&self) -> Option<u32> {
+        None
+    }
+    fn pending_capacity(&self) -> Option<u64> {
+        None
+    }
+    fn confirm(&self, _: CallCx, _: u64) -> BoxFut<'_, Result<Custody, PortError>> {
+        Box::pin(async {
+            Err(PortError::Refused {
+                code: busbar_plugin_abi::fail::refused::R_UNSUPPORTED,
+                text: "the port does not declare confirm".into(),
+                error: None,
+            })
+        })
+    }
+    fn render(
+        &self,
+        _: u32,
+        _: &[FamilyIn<'_>],
+        sink: &mut dyn FnMut(&str, &[u8]),
+    ) -> Result<(), PortError> {
+        let granted = crate::export::scrape::crossing_is_granted();
+        self.renders.lock().unwrap().push((self.label, granted));
+        sink("text/plain; version=0.0.4", self.label.as_bytes());
+        Ok(())
+    }
+}
+
+/// No destination is bound: the port only ACKs, so the pump never appends.
+struct NoDisk;
+
+impl DestAppend for NoDisk {
+    fn append(&self, _: u32, _: AppendBytes<'_>) -> Result<(), AppendDenied> {
+        Err(AppendDenied::Foreign)
+    }
+}
+
+/// The losses one instance's door reported, in order; custody and held gauges are not losses.
+#[derive(Default)]
+struct Seen {
+    observations: std::sync::Mutex<Vec<ExportLossKind>>,
+    observed: tokio::sync::Notify,
+}
+
+impl ExportObserver for Seen {
+    fn observe(&self, observation: ExportObservation) {
+        let kind = match observation {
+            ExportObservation::Dropped { reason, .. } => ExportLossKind::Dropped(reason),
+            ExportObservation::CaptureRefused => ExportLossKind::CaptureRefused,
+            ExportObservation::IntegrityFailed => ExportLossKind::IntegrityFailed,
+            ExportObservation::Custody { .. } | ExportObservation::Held { .. } => return,
+        };
+        self.observations.lock().unwrap().push(kind);
+        self.observed.notify_one();
+    }
+}
+
+/// The system host clock, as the root builds it.
+fn clock() -> busbar_contract::clock::HostClock {
+    fn sleep(at: std::time::Instant) -> busbar_contract::clock::Sleep {
+        Box::pin(tokio::time::sleep_until(tokio::time::Instant::from_std(at)))
+    }
+    busbar_contract::clock::HostClock::system(sleep)
+}
+
+/// A prepared (unstarted) door over a [`Port`] declaring `scopes`, its losses reported to `seen`.
+fn door_over(
+    label: &'static str,
+    scopes: &[(u32, &str)],
+    renders: &Renders,
+    seen: Arc<Seen>,
+) -> Arc<PortDoor> {
+    let port = Arc::new(Port {
+        label,
+        scopes: scopes
+            .iter()
+            .map(|(scope, path)| ScopeInfo {
+                scope: *scope,
+                path: (*path).into(),
+            })
+            .collect(),
+        renders: Arc::clone(renders),
+    });
+    PortDoor::prepare(
+        label,
+        port,
+        Arc::new(NoDisk),
+        &InstanceLimits::default(),
+        seen,
+        clock(),
+    )
+}
+
+/// A prepared door that declares no scope, and what it reports.
+fn double() -> (Arc<PortDoor>, Arc<Seen>) {
+    let seen = Arc::new(Seen::default());
+    let door = door_over("double", &[], &Renders::default(), Arc::clone(&seen));
+    (door, seen)
+}
+
+fn get(path: &str) -> EndpointRequest {
+    EndpointRequest {
+        method: "GET".into(),
+        path: path.into(),
+        query: String::new(),
+        headers: Vec::new(),
+        body: Vec::new(),
     }
 }
 
 #[test]
 fn an_opened_instance_mounts_only_its_non_public_paths_and_the_scrape_sink_its_public_ones() {
-    use busbar_contract::route::{RouteAuth, RouteMethod};
-    let run = |paths: &[&str], public: &[&str], persistent: &[&str], scrape: bool, opened: bool| {
+    let run = |scopes: &[(u32, &str)], scrape: bool, opened: bool| {
         let cfg = ExportCfg {
             read: Default::default(),
             skipped: Vec::new(),
@@ -76,100 +188,51 @@ fn an_opened_instance_mounts_only_its_non_public_paths_and_the_scrape_sink_its_p
             granted: None,
             name: "tp".into(),
             module: "observer".into(),
-            sink: Arc::new(ListenerSentinel {
-                policy: ListenerPolicySink {
-                    routes: paths
-                        .iter()
-                        .map(|path| Route {
-                            path: (*path).into(),
-                            method: RouteMethod::Get,
-                            auth: RouteAuth::Key,
-                        })
-                        .collect(),
-                    public: public.iter().map(|path| (*path).into()).collect(),
-                    persistent: persistent.iter().map(|path| (*path).into()).collect(),
-                },
-                label: "unused",
-                called: Arc::new(std::sync::Mutex::new(Vec::new())),
-            }),
+            sink: door_over(
+                "unused",
+                scopes,
+                &Renders::default(),
+                Arc::new(Seen::default()),
+            ),
             scrape,
             projection: Projection::for_test(&[ExportStream::Metrics], &[]),
             span_record: false,
-            admission: Admission::of("fixture", None),
+            admission: Admission::of("fixture"),
             started: std::sync::atomic::AtomicBool::new(false),
             reads: None,
         };
         let boot = if opened { vec![sink] } else { Vec::new() };
         project_routes(&cfg, &boot).len()
     };
-    assert_eq!(run(&["/metrics"], &["/metrics"], &[], false, true), 0);
-
-    assert_eq!(
-        run(
-            &["/metrics", "/metrics/hooks"],
-            &["/metrics", "/metrics/hooks"],
-            &["/metrics/hooks"],
-            false,
-            true
-        ),
-        0
-    );
-    assert_eq!(
-        run(
-            &["/metrics", "/exports/tp/private"],
-            &["/metrics"],
-            &["/exports/tp/private"],
-            false,
-            true
-        ),
-        0
-    );
-    assert_eq!(run(&[], &[], &[], false, true), 0);
-    assert_eq!(
-        run(
-            &["/metrics", "/exports/tp/private"],
-            &["/metrics"],
-            &[],
-            false,
-            true
-        ),
-        1
-    );
-    assert_eq!(run(&["/exports/tp/private"], &[], &[], false, true), 1);
-    assert_eq!(
-        run(&["/metrics"], &["/metrics"], &["/metrics"], false, true),
-        0
-    );
-    assert_eq!(run(&["/metrics"], &["/metrics"], &[], true, true), 1);
-    assert_eq!(run(&["/metrics"], &["/metrics"], &[], false, false), 0);
+    let metrics = (x::SCOPE_METRICS, "/metrics");
+    let hooks = (x::SCOPE_HOOKS, "/metrics/hooks");
+    assert_eq!(run(&[metrics], false, true), 0);
+    assert_eq!(run(&[metrics, hooks], false, true), 0);
+    assert_eq!(run(&[], false, true), 0);
+    assert_eq!(run(&[metrics], true, true), 1);
+    assert_eq!(run(&[metrics, hooks], true, true), 2);
+    assert_eq!(run(&[metrics], false, false), 0);
 }
 
 #[test]
 fn replacement_export_cannot_lend_its_grant_to_the_old_named_instance() {
-    use busbar_contract::route::{RouteAuth, RouteMethod};
+    let app = crate::inbound::native::tests::app();
     for old_module in ["third-party", "trusted-observer"] {
-        let called = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let called = Renders::default();
         let sink = |name: &str, module: &str, scrape, label| PluginSink {
             granted: None,
             name: name.into(),
             module: module.into(),
-            sink: Arc::new(ListenerSentinel {
-                policy: ListenerPolicySink {
-                    routes: vec![Route {
-                        path: "/observations".into(),
-                        method: RouteMethod::Get,
-                        auth: RouteAuth::Key,
-                    }],
-                    public: vec!["/observations".into()],
-                    persistent: Vec::new(),
-                },
+            sink: door_over(
                 label,
-                called: Arc::clone(&called),
-            }),
+                &[(x::SCOPE_HOOKS, "/observations")],
+                &called,
+                Arc::new(Seen::default()),
+            ),
             scrape,
             projection: Projection::for_test(&[ExportStream::Metrics], &[]),
             span_record: false,
-            admission: Admission::of("fixture", None),
+            admission: Admission::of("fixture"),
             started: std::sync::atomic::AtomicBool::new(false),
             reads: None,
         };
@@ -193,13 +256,9 @@ fn replacement_export_cannot_lend_its_grant_to_the_old_named_instance() {
             .iter()
             .find(|r| r.route.path == "/observations")
             .unwrap();
-        let reply = route.dispatch.handle_http(&EndpointRequest {
-            method: "GET".into(),
-            path: "/observations".into(),
-            query: String::new(),
-            headers: Vec::new(),
-            body: Vec::new(),
-        });
+        let reply = route
+            .dispatch
+            .handle_http_with_app(&app, &get("/observations"));
         assert_eq!(reply.status, 200);
         assert_eq!(reply.body, b"trusted");
         assert_eq!(
@@ -211,123 +270,13 @@ fn replacement_export_cannot_lend_its_grant_to_the_old_named_instance() {
         called.lock().unwrap().clear();
         let routes = route_decls_from(&cfg, &boot[..1]);
         for route in routes {
-            let _ = route.dispatch.handle_http(&EndpointRequest {
-                method: "GET".into(),
-                path: route.route.path.clone(),
-                query: String::new(),
-                headers: Vec::new(),
-                body: Vec::new(),
-            });
+            let _ = route
+                .dispatch
+                .handle_http_with_app(&app, &get(&route.route.path));
         }
         assert!(
             called.lock().unwrap().is_empty(),
             "an unopened replacement never falls back to the old module"
-        );
-    }
-}
-
-impl ExportCalls for ListenerPolicySink {
-    fn streams(&self) -> &[u8] {
-        &[]
-    }
-    fn routes(&self) -> &[Route] {
-        &self.routes
-    }
-    fn public_routes(&self) -> &[String] {
-        &self.public
-    }
-    fn persistent_routes(&self) -> &[String] {
-        &self.persistent
-    }
-    fn deliver(&self, _: u8, _: Vec<u8>, _: Box<dyn Send>) -> Delivered {
-        Delivered::Shed
-    }
-    fn scrape(&self, _: &[busbar_contract::export_calls::Family]) -> Result<Vec<u8>, String> {
-        Err("unused".into())
-    }
-    fn status(&self) -> Option<Vec<u8>> {
-        None
-    }
-    fn serve(
-        &self,
-        _: &ServeRequest<'_>,
-    ) -> Result<busbar_contract::export_calls::Served, std::borrow::Cow<'static, str>> {
-        Err("unused".into())
-    }
-}
-
-#[test]
-fn declared_listener_policy_preserves_boot_routes_but_removes_config_routes() {
-    use busbar_contract::route::{RouteAuth, RouteMethod};
-    for paths in [
-        ["/metrics", "/metrics/hooks"],
-        ["/observations", "/observations/process"],
-    ] {
-        let sink = PluginSink {
-            granted: None,
-            name: "observer".into(),
-            module: "neutral-observer".into(),
-            sink: Arc::new(ListenerPolicySink {
-                routes: paths
-                    .iter()
-                    .map(|path| Route {
-                        path: (*path).into(),
-                        method: RouteMethod::Get,
-                        auth: RouteAuth::Key,
-                    })
-                    .collect(),
-                public: paths.iter().map(|path| (*path).into()).collect(),
-                persistent: vec![paths[1].into()],
-            }),
-            scrape: true,
-            projection: Projection::for_test(&[ExportStream::Metrics], &[]),
-            span_record: false,
-            admission: Admission::of("fixture", None),
-            started: std::sync::atomic::AtomicBool::new(false),
-            reads: None,
-        };
-        let mut cfg = ExportCfg {
-            read: Default::default(),
-            skipped: Vec::new(),
-            plugins: vec![crate::config::PluginExportSettings {
-                name: "observer".into(),
-                def: def("neutral-observer"),
-                projection: Projection::for_test(&[ExportStream::Metrics], &[]),
-                scrape: true,
-            }],
-            ..ExportCfg::default()
-        };
-        let boot = [sink];
-        let table = crate::plugin_routes::build_route_table(route_decls_from(&cfg, &boot)).unwrap();
-        for path in paths {
-            assert_eq!(
-                table.declared_auth(path, &http::Method::GET),
-                Some(RouteAuth::Key)
-            );
-        }
-        let removed =
-            crate::plugin_routes::build_route_table(route_decls_from(&ExportCfg::default(), &boot))
-                .unwrap();
-        assert_eq!(removed.declared_auth(paths[0], &http::Method::GET), None);
-        assert_eq!(
-            removed.declared_auth(paths[1], &http::Method::GET),
-            Some(RouteAuth::Key)
-        );
-        cfg.plugins[0].scrape = false;
-        let ungranted =
-            crate::plugin_routes::build_route_table(route_decls_from(&cfg, &[])).unwrap();
-        assert!(ungranted.paths().is_empty());
-        let ungranted_boot = [PluginSink {
-            granted: None,
-            scrape: false,
-            ..boot.into_iter().next().unwrap()
-        }];
-        let ungranted =
-            crate::plugin_routes::build_route_table(route_decls_from(&cfg, &ungranted_boot))
-                .unwrap();
-        assert!(
-            ungranted.paths().is_empty(),
-            "metadata cannot grant a snapshot consumer's privileges"
         );
     }
 }
@@ -423,8 +372,7 @@ fn a_plugin_sink_sheds_deliveries_beyond_its_inflight_cap() {
             })
             .collect()
     };
-    let host = Admission::of("k9-tail", None);
-    assert!(host.live);
+    let host = Admission::of("k9-tail");
     let held = fill(&host, MAX_INFLIGHT_PLUGIN_DELIVERIES);
     assert!(
         host.gate.try_enter().is_none(),
@@ -435,27 +383,13 @@ fn a_plugin_sink_sheds_deliveries_beyond_its_inflight_cap() {
         host.gate.try_enter().is_some(),
         "a released slot admits again"
     );
-
-    let stated = Admission::of("k9-tail", Some((true, 3, "webhook".into())));
-    let held = fill(&stated, 3);
-    assert!(
-        stated.gate.try_enter().is_none(),
-        "a stated bound is the cap"
-    );
-    drop(held);
-
-    let zero = Admission::of("k9-tail", Some((true, 0, String::new())));
-    let _held = fill(&zero, MAX_INFLIGHT_PLUGIN_DELIVERIES);
-    assert!(zero.gate.try_enter().is_none());
-
-    assert!(!Admission::of("k9-tail", Some((false, 0, String::new()))).live);
 }
 
 #[test]
 fn default_admission_is_per_instance_and_a_healthy_instance_accepts_a_full_queue() {
     let queue = crate::export::pump::MAX_QUEUED_LINES;
-    let first = Admission::of("k9-tail", None);
-    let second = Admission::of("k9-tail", None);
+    let first = Admission::of("k9-tail");
+    let second = Admission::of("k9-tail");
     let held: Vec<_> = (0..queue)
         .map(|i| {
             first
@@ -470,64 +404,6 @@ fn default_admission_is_per_instance_and_a_healthy_instance_accepts_a_full_queue
         "a second instance of the same module is not starved by the first"
     );
     drop(held);
-}
-
-#[test]
-fn each_plugin_sink_instance_gets_its_own_admission_gate() {
-    let a = Admission::of("request-log-webhook", Some((true, 1, "webhook".into())));
-    let b = Admission::of("request-log-webhook", Some((true, 1, "webhook".into())));
-    let _held = a.gate.try_enter().expect("a admits one");
-    assert!(a.gate.try_enter().is_none(), "a is saturated");
-    assert!(
-        b.gate.try_enter().is_some(),
-        "b is untouched by a's saturation"
-    );
-}
-
-use busbar_contract::export_calls::{ExportDropReason, ExportLossKind};
-
-struct AnsweringSink {
-    answer: Delivered,
-    stated: Option<(bool, u64, String)>,
-    sheds: std::sync::atomic::AtomicU64,
-    observations: std::sync::Mutex<Vec<ExportLossKind>>,
-    observed: tokio::sync::Notify,
-}
-
-impl ExportCalls for AnsweringSink {
-    fn streams(&self) -> &[u8] {
-        &[]
-    }
-    fn routes(&self) -> &[busbar_contract::route::Route] {
-        &[]
-    }
-    fn deliver(&self, _: u8, _: Vec<u8>, _: Box<dyn Send>) -> Delivered {
-        if self.answer == Delivered::Shed {
-            self.shed(ExportLossKind::Dropped(ExportDropReason::QueueFull));
-        }
-        self.answer
-    }
-    fn scrape(&self, _: &[busbar_contract::export_calls::Family]) -> Result<Vec<u8>, String> {
-        Ok(Vec::new())
-    }
-    fn status(&self) -> Option<Vec<u8>> {
-        None
-    }
-    fn serve(
-        &self,
-        _: &busbar_contract::export_calls::ServeRequest<'_>,
-    ) -> Result<busbar_contract::export_calls::Served, std::borrow::Cow<'static, str>> {
-        Err("the double serves nothing".into())
-    }
-    fn admission(&self) -> Option<(bool, u64, String)> {
-        self.stated.clone()
-    }
-    fn shed(&self, kind: ExportLossKind) {
-        self.observations.lock().unwrap().push(kind);
-        self.observed.notify_one();
-        self.sheds
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    }
 }
 
 struct ConfirmRead(Arc<tokio::sync::Notify>);
@@ -546,10 +422,7 @@ impl busbar_kernel_audit::amend::AmendSink for ConfirmRead {
         }))
     }
 }
-async fn opened(
-    module: &str,
-    double: Arc<AnsweringSink>,
-) -> (PluginSink, Arc<tokio::sync::Notify>) {
+async fn opened(module: &str, door: Arc<PortDoor>) -> (PluginSink, Arc<tokio::sync::Notify>) {
     let confirmed = Arc::new(tokio::sync::Notify::new());
     let reads = Arc::new(crate::audit::amend::NodeAmendments::new());
     reads
@@ -565,8 +438,8 @@ async fn opened(
             granted: None,
             name: module.to_string(),
             module: module.into(),
-            admission: Admission::of(module, double.admission()),
-            sink: double,
+            admission: Admission::of(module),
+            sink: door,
             scrape: false,
             projection: Projection::for_test(&[ExportStream::Logs], &[]),
             span_record: false,
@@ -577,14 +450,16 @@ async fn opened(
     )
 }
 
-fn double(answer: Delivered, stated: Option<(bool, u64, String)>) -> Arc<AnsweringSink> {
-    Arc::new(AnsweringSink {
-        answer,
-        stated,
-        sheds: std::sync::atomic::AtomicU64::new(0),
-        observations: std::sync::Mutex::new(Vec::new()),
-        observed: tokio::sync::Notify::new(),
-    })
+/// Hold every admission slot of `s`, as that many deliveries in flight would.
+fn saturate(s: &PluginSink, slots: usize) -> Vec<tokio::sync::OwnedSemaphorePermit> {
+    (0..slots)
+        .map(|i| {
+            s.admission
+                .gate
+                .try_enter()
+                .unwrap_or_else(|| panic!("slot {i} is within the cap"))
+        })
+        .collect()
 }
 
 fn reads_under(s: &PluginSink, op: &str) -> usize {
@@ -634,7 +509,14 @@ fn payload(_: Projection, _: bool) -> Rendered {
 
 #[tokio::test]
 async fn a_shed_line_is_not_audited_as_read_and_a_queued_one_is() {
-    let shedding = double(Delivered::Shed, None);
+    let (shedding, seen) = double();
+    // An unstarted door's queue, full: the next line is the door's own QueueFull drop.
+    for _ in 0..crate::export::pump::MAX_QUEUED_LINES {
+        assert_eq!(
+            shedding.deliver(ExportStream::Logs as u8, Vec::new(), Box::new(())),
+            Delivered::Queued
+        );
+    }
     let (s, _) = opened("q128b-u31-36-shed", Arc::clone(&shedding)).await;
     start_one(&s);
     deliver_event(&s, ExportStream::Logs, "q128b-u31-36-shed", &mut payload);
@@ -643,13 +525,13 @@ async fn a_shed_line_is_not_audited_as_read_and_a_queued_one_is() {
         0,
         "a shed line is no read"
     );
-    assert_eq!(shedding.sheds.load(std::sync::atomic::Ordering::Relaxed), 1);
+    assert_eq!(shedding.dropped(), 1);
     assert_eq!(
-        *shedding.observations.lock().unwrap(),
+        *seen.observations.lock().unwrap(),
         vec![ExportLossKind::Dropped(ExportDropReason::QueueFull)]
     );
 
-    let queueing = double(Delivered::Queued, None);
+    let (queueing, seen) = double();
     let (s, confirmed) = opened("q128b-u31-36-queued", Arc::clone(&queueing)).await;
     start_one(&s);
     deliver_event(&s, ExportStream::Logs, "q128b-u31-36-queued", &mut payload);
@@ -661,30 +543,38 @@ async fn a_shed_line_is_not_audited_as_read_and_a_queued_one_is() {
         1,
         "a queued line is one read"
     );
-    assert_eq!(queueing.sheds.load(std::sync::atomic::Ordering::Relaxed), 0);
+    assert_eq!(queueing.dropped(), 0);
+    assert!(seen.observations.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
 async fn a_delivery_before_start_never_overrides_the_sinks_stated_admission() {
-    let paused = double(Delivered::Queued, Some((false, 1, String::new())));
-    let (s, _) = opened("q128b-u31-37", Arc::clone(&paused)).await;
+    let (paused, seen) = double();
+    let (s, confirmed) = opened("q128b-u31-37", Arc::clone(&paused)).await;
     deliver_event(&s, ExportStream::Logs, "q128b-u31-37-early", &mut payload);
     assert_eq!(
         reads_under(&s, "q128b-u31-37-early"),
         0,
         "nothing is fed before start"
     );
-    assert_eq!(paused.sheds.load(std::sync::atomic::Ordering::Relaxed), 1);
     assert_eq!(
-        *paused.observations.lock().unwrap(),
+        *seen.observations.lock().unwrap(),
         vec![ExportLossKind::CaptureRefused]
     );
     start_one(&s);
     deliver_event(&s, ExportStream::Logs, "q128b-u31-37-late", &mut payload);
+    tokio::time::timeout(std::time::Duration::from_secs(1), confirmed.notified())
+        .await
+        .unwrap();
     assert_eq!(
         reads_under(&s, "q128b-u31-37-late"),
-        0,
-        "the sink stated live: false, and that holds"
+        1,
+        "after start the instance's own admission decides, and it admits"
+    );
+    assert_eq!(
+        *seen.observations.lock().unwrap(),
+        vec![ExportLossKind::CaptureRefused],
+        "the early refusal was the only loss"
     );
 }
 
@@ -1140,11 +1030,11 @@ async fn export_three_sinks_one_commit_per_event() {
             granted: None,
             name: format!("w2-sink-{n}"),
             module: format!("w2-sink-{n}").into(),
-            sink: double(Delivered::Queued, None),
+            sink: double().0,
             scrape: false,
             projection: Projection::for_test(&[ExportStream::Logs], &[]),
             span_record: false,
-            admission: Admission::of("fixture", None),
+            admission: Admission::of("fixture"),
             started: std::sync::atomic::AtomicBool::new(false),
             reads: Some(Arc::clone(&reads)),
         })
@@ -1173,22 +1063,9 @@ async fn export_three_sinks_one_commit_per_event() {
     );
 }
 
-/// W6: ten scrapes inside one STATUS_REFRESH window cross STATUS once, and the next window
-/// crosses again.
-#[test]
-fn scrape_status_crossings_are_once_per_refresh() {
-    let at = std::sync::Mutex::new(None);
-    let start = std::time::Instant::now();
-    let due = (0..10)
-        .filter(|n| status_due(&at, start + std::time::Duration::from_secs(*n)))
-        .count();
-    assert_eq!(due, 1, "ten scrapes in 10 s cross STATUS once");
-    assert!(status_due(&at, start + STATUS_REFRESH));
-}
-
 #[tokio::test]
 async fn failed_export_read_amendment_reports_integrity_without_line_loss() {
-    let sink = double(Delivered::Queued, None);
+    let (sink, seen) = double();
     // An unbound native amendment owner refuses the transfer; queued delivery is independent.
     let journal = Arc::new(crate::audit::amend::NodeAmendments::new());
     Handed {
@@ -1206,31 +1083,31 @@ async fn failed_export_read_amendment_reports_integrity_without_line_loss() {
         permits: Vec::new(),
     }
     .record("export-integrity-refusal");
-    tokio::time::timeout(std::time::Duration::from_secs(1), sink.observed.notified())
+    tokio::time::timeout(std::time::Duration::from_secs(1), seen.observed.notified())
         .await
         .unwrap();
     assert_eq!(
-        *sink.observations.lock().unwrap(),
+        *seen.observations.lock().unwrap(),
         vec![ExportLossKind::IntegrityFailed]
     );
     assert_eq!(
-        sink.answer,
-        Delivered::Queued,
+        sink.dropped(),
+        0,
         "integrity failure does not invent delivery loss"
     );
 }
 
 #[tokio::test]
 async fn saturated_capture_reports_refusal_before_rendering_any_line() {
-    let sink = double(Delivered::Queued, Some((true, 1, String::new())));
-    let (s, _) = opened("capture-full", sink.clone()).await;
+    let (sink, seen) = double();
+    let (s, _) = opened("capture-full", sink).await;
     start_one(&s);
-    let _permit = s.admission.gate.try_enter().unwrap();
+    let _permits = saturate(&s, MAX_INFLIGHT_PLUGIN_DELIVERIES);
     deliver_event(&s, ExportStream::Logs, "capture-full", &mut |_, _| {
         panic!("admission precedes rendering")
     });
     assert_eq!(
-        *sink.observations.lock().unwrap(),
+        *seen.observations.lock().unwrap(),
         vec![ExportLossKind::CaptureRefused]
     );
     assert_eq!(reads_under(&s, "capture-full"), 0);
@@ -1262,12 +1139,12 @@ impl busbar_kernel_audit::amend::AmendSink for HeldCaptureRead {
 
 async fn held_capture() -> (
     Arc<Exports>,
-    Arc<AnsweringSink>,
+    Arc<Seen>,
     tokio::sync::oneshot::Sender<()>,
     Arc<tokio::sync::Notify>,
 ) {
-    let sink = double(Delivered::Queued, Some((true, 1, String::new())));
-    let (mut s, _) = opened("held-capture", sink.clone()).await;
+    let (sink, seen) = double();
+    let (mut s, _) = opened("held-capture", sink).await;
     let entered = Arc::new(tokio::sync::Notify::new());
     let (release, receive) = tokio::sync::oneshot::channel();
     let reads = Arc::new(crate::audit::amend::NodeAmendments::new());
@@ -1288,12 +1165,15 @@ async fn held_capture() -> (
         sinks: vec![s],
         ..Exports::default()
     });
-    (exports, sink, release, entered)
+    (exports, seen, release, entered)
 }
 
 #[tokio::test]
 async fn capture_fence_waits_for_admitted_native_read_and_prevents_late_projection() {
-    let (exports, sink, release, entered) = held_capture().await;
+    let (exports, seen, release, entered) = held_capture().await;
+    // Every other slot of the instance's own gate is in flight: the captured line takes the last.
+    let _others = saturate(&exports.sinks[0], MAX_INFLIGHT_PLUGIN_DELIVERIES - 1);
+    exports.sinks[0].sink.start().unwrap();
     deliver_to(&exports, ExportStream::Logs, "held-capture", payload);
     tokio::time::timeout(std::time::Duration::from_secs(1), entered.notified())
         .await
@@ -1314,18 +1194,26 @@ async fn capture_fence_waits_for_admitted_native_read_and_prevents_late_projecti
         futures::poll!(&mut drain).is_pending(),
         "a queued line still owes its native read receipt"
     );
-    assert!(sink.observations.lock().unwrap().is_empty());
+    assert!(seen.observations.lock().unwrap().is_empty());
     release.send(()).unwrap();
     let report = tokio::time::timeout(std::time::Duration::from_secs(1), drain)
         .await
         .unwrap();
     assert!(!report.interrupted);
+    // The queued line holds its permit until the pump delivers it.
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while exports.sinks[0].sink.delivered() < 1 {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the started pump delivers the queued line");
     assert!(
         exports.sinks[0].admission.gate.try_enter().is_some(),
         "settlement releases the retained permit"
     );
     assert!(
-        sink.observations.lock().unwrap().is_empty(),
+        seen.observations.lock().unwrap().is_empty(),
         "fenced attempts never call the closed observer"
     );
     assert_eq!(reads_under(&exports.sinks[0], "held-capture"), 1);
@@ -1334,7 +1222,7 @@ async fn capture_fence_waits_for_admitted_native_read_and_prevents_late_projecti
 
 #[tokio::test]
 async fn cancelling_capture_drain_does_not_cancel_the_native_read() {
-    let (exports, sink, release, entered) = held_capture().await;
+    let (exports, seen, release, entered) = held_capture().await;
     deliver_to(&exports, ExportStream::Logs, "held-capture", payload);
     tokio::time::timeout(std::time::Duration::from_secs(1), entered.notified())
         .await
@@ -1346,7 +1234,7 @@ async fn cancelling_capture_drain_does_not_cancel_the_native_read() {
         !release.is_closed(),
         "caller timeout must not release accepted read custody"
     );
-    assert!(sink.observations.lock().unwrap().is_empty());
+    assert!(seen.observations.lock().unwrap().is_empty());
     release.send(()).unwrap();
     let report = tokio::time::timeout(std::time::Duration::from_secs(1), exports.drain_capture())
         .await
@@ -1361,15 +1249,15 @@ fn cancelled_capture_producer_reports_integrity_before_quiescence() {
             .enable_all()
             .build()
             .unwrap();
-        let (exports, sink, _release) = runtime.block_on(async {
-            let (exports, sink, release, entered) = held_capture().await;
+        let (exports, seen, _release) = runtime.block_on(async {
+            let (exports, seen, release, entered) = held_capture().await;
             deliver_to(&exports, ExportStream::Logs, "cancelled-capture", payload);
             if poll_first {
                 tokio::time::timeout(std::time::Duration::from_secs(1), entered.notified())
                     .await
                     .unwrap();
             }
-            (exports, sink, release)
+            (exports, seen, release)
         });
         drop(runtime); // Cancels the real task, including destruction before its first poll.
         let report = futures::executor::block_on(exports.drain_capture());
@@ -1378,7 +1266,7 @@ fn cancelled_capture_producer_reports_integrity_before_quiescence() {
             "task destruction is not successful producer settlement"
         );
         assert_eq!(
-            *sink.observations.lock().unwrap(),
+            *seen.observations.lock().unwrap(),
             vec![ExportLossKind::IntegrityFailed]
         );
     }
@@ -1418,9 +1306,9 @@ async fn capture_drain_includes_projection_already_entered_before_fence() {
 
 #[tokio::test]
 async fn projection_panic_after_an_accepted_sink_keeps_integrity_and_incomplete_capture() {
-    let (mut exports, sink, _, _) = held_capture().await;
-    let second = double(Delivered::Queued, None);
-    let (s, _) = opened("second-capture", second.clone()).await;
+    let (mut exports, seen, _, _) = held_capture().await;
+    let (second, second_seen) = double();
+    let (s, _) = opened("second-capture", second).await;
     start_one(&s);
     Arc::get_mut(&mut exports).unwrap().sinks.push(s);
     let mut rendered = 0;
@@ -1438,10 +1326,10 @@ async fn projection_panic_after_an_accepted_sink_keeps_integrity_and_incomplete_
     let report = exports.drain_capture().await;
     assert!(report.interrupted);
     assert_eq!(
-        *sink.observations.lock().unwrap(),
+        *seen.observations.lock().unwrap(),
         vec![ExportLossKind::IntegrityFailed]
     );
-    assert!(second.observations.lock().unwrap().is_empty());
+    assert!(second_seen.observations.lock().unwrap().is_empty());
 }
 
 /// The one module of [`FirstPartyOnly`] the axis says is first party; every other is a third party's.
