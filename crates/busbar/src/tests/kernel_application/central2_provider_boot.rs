@@ -33,7 +33,7 @@ async fn boot_refuses_a_provider_api_key_that_does_not_resolve() {
         settings.is_object(),
         "the actual store settings are an object"
     );
-    let dialect = crate::dist_root_install::provider_dialects()
+    let dialect = crate::dist_root_install::llm_dialects()
         .into_iter()
         .next()
         .expect("the actual distribution declares a provider dialect");
@@ -43,7 +43,8 @@ async fn boot_refuses_a_provider_api_key_that_does_not_resolve() {
     }))
     .expect("the actual provider catalog entry parses");
     // Two models, one per provider, in the llm plane's `pools:` block.
-    let deploy = crate::distribution::config_validation_application::boot_read(serde_json::json!({
+    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
+    let deploy = crate::distribution::config_validation_application::boot_read_under(serde_json::json!({
         "providers": {
             "acme": {"protocol": dialect, "base_url": "https://api.example.com", "api_key": "none"},
             "resolves": {"protocol": dialect, "base_url": "https://api.example.com", "api_key": "none"}
@@ -52,10 +53,10 @@ async fn boot_refuses_a_provider_api_key_that_does_not_resolve() {
             "m-unset": model_for_provider("acme"),
             "m-set": model_for_provider("resolves")
         }},
-        "auth": { "chain": [] },
+        "auth": crate::root::test_plugins::operator_auth(), "identity-providers": crate::root::test_plugins::operator_identity_providers(),
         "store": { "module": module, "settings": settings },
         "advanced": {  },
-    }))
+    }), &plugin_config)
     .expect("the product deployment parses");
     let mut cfg = busbar_kernel::config::resolve(&deploy, &provider_defs)
         .expect("the product deployment resolves");
@@ -71,17 +72,7 @@ async fn boot_refuses_a_provider_api_key_that_does_not_resolve() {
 
     let rules = Arc::new(crate::root::door_steps::Rules::default())
         as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let result = crate::root::real_store::build_app(
-        crate::root::test_plugins::plaintext_listeners(cfg),
-        crate::root::test_plugins::trusted_config(&directory),
-        None,
-        Default::default(),
-        Default::default(),
-        (None, None),
-        None,
-        &rules,
-    )
-    .await;
+    let result = crate::root::real_store::build_boot_generation(cfg, plugin_config, &rules).await;
     let err = result
         .err()
         .expect("an api_key that does not resolve must refuse boot, not degrade to an empty key");
@@ -129,7 +120,7 @@ async fn boot_starts_a_keyless_lane_declared_none() {
         settings.is_object(),
         "the actual store settings are an object"
     );
-    let dialect = crate::dist_root_install::provider_dialects()
+    let dialect = crate::dist_root_install::llm_dialects()
         .into_iter()
         .next()
         .expect("the actual distribution declares a provider dialect");
@@ -137,30 +128,21 @@ async fn boot_starts_a_keyless_lane_declared_none() {
         "acme": {"protocol": dialect, "base_url": "https://api.example.com"}
     }))
     .expect("the actual provider catalog entry parses");
-    let deploy = crate::distribution::config_validation_application::boot_read(serde_json::json!({
+    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
+    let deploy = crate::distribution::config_validation_application::boot_read_under(serde_json::json!({
         "providers": {"acme": {"protocol": dialect, "base_url": "https://api.example.com", "api_key": "none"}},
         "pools": {"models": {"m0": model_for_provider("acme")}},
-        "auth": { "chain": [] },
+        "auth": crate::root::test_plugins::operator_auth(), "identity-providers": crate::root::test_plugins::operator_identity_providers(),
         "store": { "module": module, "settings": settings },
         "advanced": {  },
-    }))
+    }), &plugin_config)
     .expect("the product deployment parses");
     let cfg = busbar_kernel::config::resolve(&deploy, &provider_defs)
         .expect("the product deployment resolves");
 
     let rules = Arc::new(crate::root::door_steps::Rules::default())
         as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let result = crate::root::real_store::build_app(
-        crate::root::test_plugins::plaintext_listeners(cfg),
-        crate::root::test_plugins::trusted_config(&directory),
-        None,
-        Default::default(),
-        Default::default(),
-        (None, None),
-        None,
-        &rules,
-    )
-    .await;
+    let result = crate::root::real_store::build_boot_generation(cfg, plugin_config, &rules).await;
     let (app, rotate, limits) = result.expect("`api_key: none` starts the lane");
     limits.stage_boot();
     if !crate::root::kernel::ROOT_CARD.keeps_store() {

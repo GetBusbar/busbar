@@ -14,10 +14,22 @@ pub(crate) fn refusal_door(
     target: &str,
 ) -> Option<crate::auth::RefusalDoor> {
     let refuse = core_routes.door_refusal(path, method)?;
+    // Copied once, straight into the wiping holder: no plain copy of the target is made.
     Some((
         refuse.clone(),
-        busbar_contract::secure::SecureString::from(target.to_owned()),
+        busbar_contract::secure::SecureString::from(target),
     ))
+}
+
+/// The admin 403 of a request whose scope does not reach `needed`, naming the verb it needed
+/// when its path has one. Spelled only on that refusal.
+#[cold]
+#[inline(never)]
+pub(crate) fn admin_forbidden(
+    needed: busbar_contract::authz::Scope,
+    verb: Option<&str>,
+) -> axum::response::Response {
+    crate::admin::gate::scope_insufficient_for(needed.as_str(), verb)
 }
 
 /// The audit line of the first rate-limited admin mutation in a window: its class and path.

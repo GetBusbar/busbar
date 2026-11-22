@@ -29,6 +29,9 @@ pub struct ConfiguredView {
     /// ([`crate::observability::apply_configured_log`]); its view is the `log` section.
     #[serde(skip)]
     configured_log: Option<String>,
+    /// The generation's connection library (PV-12): every `providers:` entry, deployed or shipped.
+    #[serde(skip)]
+    library: super::library_view::LibraryView,
 }
 
 impl ConfiguredView {
@@ -36,6 +39,13 @@ impl ConfiguredView {
     #[must_use]
     pub fn configured_log(&self) -> Option<&str> {
         self.configured_log.as_deref()
+    }
+
+    /// The generation's connection library: the deployed entries, and once its documents are
+    /// captured, the shipped catalog entries the operator does not state.
+    #[must_use]
+    pub fn library(&self) -> &super::library_view::LibraryView {
+        &self.library
     }
 
     /// Capture source-only public facts while the composition transaction still owns its parsed
@@ -90,6 +100,7 @@ impl ConfiguredView {
         );
         view.sections
             .insert("shutdown".into(), json!(deploy.shutdown));
+        view.library.add_shipped(catalog);
         // Provider protocol options are carried opaquely after resolution. Read only the
         // host's typed authored override here; the catalog's typed protocol is shown separately.
         if let Some(Value::Object(providers)) = view.sections.get_mut("providers") {
@@ -280,6 +291,11 @@ impl ConfiguredView {
                 "shutdown.deregister_delay",
             ],
             configured_log: cfg.log.clone(),
+            library: super::library_view::LibraryView::of_deployed(
+                &cfg.providers,
+                |name| cfg.identity_providers.contains_key(name),
+                &cfg.min3.insecure_transport,
+            ),
         }
     }
 
@@ -314,6 +330,20 @@ impl ConfiguredView {
             )),
         );
     }
+}
+
+/// THE CONFIG DIGEST of `app`'s generation (`GET /info` and `GET /config` `config_digest`): lowercase
+/// hex SHA-256 of the canonical JSON of its [`ConfiguredView`] with the live registries refreshed,
+/// the same projection the settings readback serves. Canonical because every object is key-sorted
+/// and every member's order is fixed by the projection. The view carries a secret only as its
+/// reference or presence, so the digest moves when a section changes and never with a secret
+/// value. `None` when the generation captured no view.
+#[must_use]
+pub fn config_digest(app: &crate::state::App) -> Option<String> {
+    let mut view = ConfiguredView::clone(app.configured_view.as_deref()?);
+    view.refresh_mutable_registries(app);
+    let canonical = serde_json::to_vec(&view).ok()?;
+    Some(hex::encode(crate::hashing::Sha256::digest(&canonical)))
 }
 
 // Each projection names its fields explicitly. New config members remain hidden until reviewed.
@@ -403,7 +433,7 @@ fn hooks_view(
             view["kind"] = json!(def.kind);
             view["timeout_ms"] = json!(def.timeout_ms);
             view["priority"] = json!(def.priority);
-            view["on_error"] = json!(def.on_error);
+            view["on_error"] = json!(def.on_error());
             view["prompt"] = json!(def.prompt);
             view["user"] = json!(def.user);
             (name, view)

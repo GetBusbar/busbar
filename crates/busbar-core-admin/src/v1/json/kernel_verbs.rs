@@ -469,6 +469,21 @@ pub(crate) struct OperationView {
     audit_seq: Option<u64>,
     /// The stored response body; `null` while in flight.
     response: Value,
+    /// What serves once an applied operation has completed, worked out when read; `null` while
+    /// in flight, when rejected, and while an accepted restart is still draining.
+    result: Option<OperationResult>,
+}
+
+/// A completed operation's outcome, so a client never re-reads `GET /info` to learn completion.
+#[cfg(feature = "openapi-schema")]
+#[derive(Serialize, JsonSchema)]
+pub(crate) struct OperationResult {
+    /// The incarnation a restart's new process serves as (the reply's `incarnation_before` is
+    /// the one that drained); `null` for an operation that did not change process.
+    incarnation: Option<String>,
+    /// For a restart, the new process's configuration generation; for any other operation, the
+    /// generation it left.
+    config_generation: u64,
 }
 
 /// Where an idempotent operation stands.
@@ -572,10 +587,10 @@ pub(crate) struct AmendRateHistoryReq {
     /// The start of the corrected window, in the history's instant scale (milliseconds).
     #[serde(rename = "effective_from")]
     _effective_from: u64,
-    /// The end of the corrected window; when present it must lie strictly after
-    /// `effective_from`. Absent or null: open-ended.
-    #[serde(default, rename = "effective_until")]
-    _effective_until: Option<u64>,
+    /// The end of the corrected window. Required: it must lie strictly after
+    /// `effective_from` and not after the request's arrival. Absent or null is refused.
+    #[serde(rename = "effective_until")]
+    _effective_until: u64,
     /// Why. Required and non-empty; the record keeps its SHA-256, not the text.
     #[serde(rename = "reason")]
     _reason: String,
@@ -718,12 +733,14 @@ pub(crate) struct TrustKeyView {
     seen: Option<String>,
 }
 
-/// `GET /trust`: every trust key and its state.
+/// `GET /trust`: one page of the trust keys and their states.
 #[cfg(feature = "openapi-schema")]
 #[derive(Serialize, JsonSchema)]
 pub(crate) struct TrustListView {
     /// Ordered by instance, counterparty and item, each counterparty before its items.
-    keys: Vec<TrustKeyView>,
+    items: Vec<TrustKeyView>,
+    /// The cursor for the next page, or null after the last key.
+    next_cursor: Option<String>,
 }
 
 /// `POST /trust/approve` and `/trust/revoke`: the trust key decided.
@@ -822,7 +839,7 @@ struct VerbDoc {
 fn gated_403() -> (&'static str, String) {
     (
         "403",
-        "`forbidden`: the credential does not hold `full` (the message names the scope), the verb's \
+        "`forbidden`: the credential does not hold `full` (reason `insufficient_scope`, `details.required_scope` and a `WWW-Authenticate` Bearer challenge name the scope), the verb's \
          per-principal rate class is exhausted, or an idempotent retry is still in flight"
             .to_string(),
     )
@@ -1011,7 +1028,8 @@ fn doc_for(
                 with `x-sensitive` beside `x-busbar-secret`), `state` and `state_schema` (the \
                 instance's own answer; core writes nothing into them), `runtime` (what core \
                 holds about a plugin instance; null for a core instance), `health`, `links`, \
-                `views` and `actions`."
+                `views` and `actions`. A plane instance also carries `provider_protocols`: the \
+                words a provider entry's `protocol` names that plane by, as its image states them."
                 .to_string(),
             success: Success::Json(
                 schema_of(gen.subschema_for::<super::kinds::doc::Describe>()),
@@ -1075,18 +1093,19 @@ fn doc_for(
             summary: "Every trust key of the kernel's trust book and its state",
             description: "The counterparties every plane instance this node serves declares, and \
                           the items sighted or approved at each: its key, state, what it is \
-                          approved at and what it was last sighted at. Unpaged: the set is \
-                          bounded by the configured registrations, and a reviewer reads all of it \
-                          (TRUST-ADMIN-PRODUCER-DESIGN r3 §0). The same projection as the \
-                          `core/trust` `subjects` and `items` views. A read: it mutates nothing \
-                          and needs `read-only`."
+                          approved at and what it was last sighted at. Pages with `cursor` and \
+                          `limit` like every admin list (`{items, next_cursor}`, ordered by \
+                          instance, counterparty and item, each counterparty before its items); \
+                          follow `next_cursor` until null to read all of it. The same projection \
+                          as the `core/trust` `subjects` and `items` views. A read: it mutates \
+                          nothing and needs `read-only`."
                 .to_string(),
             success: Success::Json(
                 schema_of(gen.subschema_for::<TrustListView>()),
-                "Every trust key and its state",
+                "A page of the trust keys and their states",
             ),
             request: None,
-            query: Vec::new(),
+            query: super::kinds::doc::query(&["cursor", "limit"]),
             errors: vec![unavailable_503(
                 "`service_unavailable`: native trust custody is not installed on this node \
                  (never an empty list), or the node could not take the unit",
@@ -1684,8 +1703,7 @@ fn records_doc(schema: Value) -> VerbDoc {
         ),
     ];
     for name in [
-        "kind", "instance", "key", "group", "model", "provider", "target", "outcome", "reason",
-        "unit",
+        "kind", "instance", "key", "group", "provider", "target", "outcome", "reason", "unit",
     ] {
         query.push(text(
             name,
@@ -1700,7 +1718,10 @@ fn records_doc(schema: Value) -> VerbDoc {
              the feed starts at the oldest retained record. A request scans at most \
              {RECORDS_SCAN_BOUND} sealed records, so a filtered page may be short or empty with a \
              cursor that continues. Records are per node: the `core/process` view `nodes` lists every node. Spend \
-             is priced at read by the rule `GET /usage` uses. A read: it mutates nothing and is \
+             is priced at read by the rule `GET /usage` uses. A record's plane facts are its \
+             `attributes`, as its kind's `/kinds` row declares them (`record_attributes`); \
+             `attr.<name>=<value>` filters on one exactly, and an attribute no plane declares (or \
+             the `kind` filter's plane does not) is refused. A read: it mutates nothing and is \
              never posture-gated."
         ),
         success: Success::Json(schema, "One page of records"),
@@ -1802,6 +1823,11 @@ pub(crate) fn operations(
         });
         if let Some(verb) = crate::admin_codec::verbs::name_at(http_method.as_str(), &path) {
             op["x-busbar-verb"] = json!(verb);
+        }
+        if let Some(action) =
+            crate::admin_codec::verbs::audit_action_at(http_method.as_str(), &path)
+        {
+            op["x-busbar-audit-action"] = json!(action);
         }
         if !doc.query.is_empty() {
             op["parameters"] = Value::Array(doc.query);

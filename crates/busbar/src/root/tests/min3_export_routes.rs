@@ -518,11 +518,12 @@ async fn an_export_route_is_mounted_only_on_the_listener_its_declaration_names()
                         request.binding().route().target(),
                         RouteTarget::Core(RouteAuth::Admin)
                     ),
+                    matches!(request.binding().route().target(), RouteTarget::Unrouted),
                     request.binding().route().line().claimant.clone(),
                 )
             })
     };
-    let Ok((admin, claimant)) = operator_head(1, OPERATOR) else {
+    let Ok((admin, _, claimant)) = operator_head(1, OPERATOR) else {
         panic!("the operator export route is mounted on the operator listener")
     };
     assert!(
@@ -530,9 +531,12 @@ async fn an_export_route_is_mounted_only_on_the_listener_its_declaration_names()
         "it is an operator core route: the admin chain judges it"
     );
     assert_eq!(claimant, Claimant::Clean("export/observer".to_owned()));
+    let Ok((own_admin, own_unrouted, _)) = operator_head(3, OWN) else {
+        panic!("a head off the operator table is answered, never dropped")
+    };
     assert!(
-        operator_head(3, OWN).is_err(),
-        "the instance's non-operator route is not mounted on the operator listener"
+        own_unrouted && !own_admin,
+        "the instance's non-operator route is not mounted on the operator listener: it is unrouted"
     );
 
     let mut hooked = (*app).clone();
@@ -558,8 +562,8 @@ async fn an_export_route_is_mounted_only_on_the_listener_its_declaration_names()
 /// Runs the named test of this module again in its own child process (`--exact`, [`CHILD`] naming
 /// it) and judges the child here: true in the child (run the case), false in the parent once the
 /// child passed. The loader keeps what each admitted image declared in a process table keyed by the
-/// image's bytes, so a case about what an image declares before any admission needs a process in
-/// which no other test admitted that image.
+/// image's bytes, so a case about what an image's own admission declares needs a process in which
+/// no other test admitted that image first.
 async fn in_own_process(name: &str) -> bool {
     const CHILD: &str = "BUSBAR_EXPORT_DECLARATION_CHILD";
     let module = module_path!().split_once("::").unwrap().1;
@@ -585,36 +589,10 @@ async fn in_own_process(name: &str) -> bool {
     false
 }
 
-/// Stage the separately built image `variable` names (`scripts/test-libs.sh`) under `directory` as
-/// a fixture-signed `kind` archive, as an operator drops it in; its stamp names the module. Unset
-/// is a failure naming the variable, never a skip.
-fn stage_dropped_in(directory: &std::path::Path, kind: &str, variable: &str) -> String {
-    let path = std::path::PathBuf::from(std::env::var_os(variable).unwrap_or_else(|| {
-        panic!("{variable} is unset: it names the image under test (. scripts/test-libs.sh && test_libs); this test never skips")
-    }));
-    assert!(
-        path.is_absolute() && path.is_file(),
-        "{variable} must name an existing image file, got {}",
-        path.display()
-    );
-    let manifest = crate::root::test_plugins::native_manifest(
-        kind,
-        &path,
-        crate::root::test_plugins::FIXTURE_PUBLISHER,
-    );
-    let module = manifest.name.clone();
-    let bytes = std::fs::read(&path).expect("read the separately built image");
-    let archive =
-        crate::root::test_plugins::signed(&crate::root::test_plugins::key(0x5a), manifest, &bytes);
-    std::fs::write(directory.join(format!("{module}.tar.gz")), archive)
-        .expect("stage the signed archive");
-    module
-}
-
 /// OWED-095 P095-19 E:44 (cut-root/TESTS.tsv:127), SECURITY. The two dropped-in export images a
 /// 1.5.5 deployment's otlp and request-log-webhook sinks become declare, to the registry the
 /// configuration is validated against (the root's registry build over the operator's `plugins:`,
-/// before any instance opens), exactly the reference positions their describes state: otlp `url`
+/// once the start stage described them and before any instance opens), exactly the reference positions their describes state: otlp `url`
 /// reference-capable and nothing secret; request-log-webhook `auth_header.value` (and its
 /// two-element spelling `auth_header.1`) secret and `url` reference-capable. So a 1.5.5 `{env: …}`
 /// at those positions is resolved as a secret or a reference, and one anywhere else stays refused.
@@ -630,15 +608,29 @@ async fn the_export_sinks_declare_url_reference_capable_and_the_auth_header_valu
     }
     crate::dist_root_install::install();
     let directory = crate::root::test_plugins::scratch("export-sink-declarations");
-    let otlp = stage_dropped_in(&directory, "export", "BUSBAR_TEST_EXPORT_OTLP_CDYLIB");
-    let webhook = stage_dropped_in(&directory, "export", "BUSBAR_TEST_EXPORT_WEBHOOK_CDYLIB");
+    let otlp = crate::root::test_plugins::stage_dropped_in(
+        &directory,
+        "export",
+        "BUSBAR_TEST_EXPORT_OTLP_CDYLIB",
+    );
+    let webhook = crate::root::test_plugins::stage_dropped_in(
+        &directory,
+        "export",
+        "BUSBAR_TEST_EXPORT_WEBHOOK_CDYLIB",
+    );
     let plugins = crate::root::test_plugins::trusted_config(&directory);
+    // The start stage describes the operator's images before any configuration is read
+    // (`register_root` -> `boot::images::publish_start`; no instance opens): a native image's
+    // declared positions are what its own admission described, for exactly those bytes, and an
+    // image no admission described declares nothing (`plugin-loader` `cold::rows`).
+    let process = crate::root::boot::images::process().expect("the process plugin resources");
+    let _admitted = crate::root::boot::images::fixture(&process, &plugins)
+        .expect("the dropped-in export images are admitted and described");
     let build = busbar_kernel::preflight::root_rows()
         .registry_build
         .expect("the actual root installs its registry builder");
     let registry = build(
         busbar_kernel::preflight::RegistryIn {
-            linked: busbar_kernel::preflight::linked_rows(),
             plugins: Some(&plugins),
             data_dir: None,
             inventory_only: true,

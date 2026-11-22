@@ -1,18 +1,20 @@
 ---
-title: "BUSBAR-8006: Self-serve refresh: cache reconcile failed after tombstoning the prior binding"
+title: "BUSBAR-8006: Self-serve refresh: cache reconcile failed after tombstoning the prior binding — RETIRED"
 description: "What Busbar error BUSBAR-8006 means, why it happens, and how to fix it."
 slug: docs/1.6/errors/BUSBAR-8006
 ---
 
 **Area:** Governance & cost (8xxx) · **Severity:** actionable · **Since:** 1.6.0
 
+> **Retired.** Busbar no longer reports this code. The page stays so an old log line still resolves; the code is never reused.
+
 ## What it means
 
-During a self-serve key refresh, the store tombstone of the prior binding committed but the follow-up cache reconcile (a store round-trip) failed. busbar evicted the prior binding directly from the cache so its old token stops verifying immediately; the store is consistent, but the rest of the cache may be stale until the next successful refresh.
+RETIRED. Nothing emits this code: a self-serve key refresh publishes the identity commit it made to the in-memory caches directly; there is no follow-up cache reconcile round-trip that can fail.
 
 ## How to fix it
 
-Investigate the governance store's reachability — the durable state is correct and the old credential no longer verifies. The cache self-heals on the next successful reconcile; sustained failures mean the store is unhealthy.
+Nothing emits this code.
 
 ---
 

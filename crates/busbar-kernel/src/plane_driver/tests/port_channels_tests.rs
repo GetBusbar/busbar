@@ -18,10 +18,30 @@ use busbar_ports::plane::{
 };
 use busbar_ports::{CallCx, PortError};
 
-use super::{decode_tick, demux, Attached, ChannelAttach, ChannelHost, Held};
+use super::{demux, read_tick, Attached, ChannelAttach, ChannelHost, Held};
 use crate::plane_driver::port_intents::Resolver;
 use crate::plane_driver::port_session::{finish, Calls, Effects, Task};
 use crate::plugin_records::RecordsDenied;
+
+/// What a tick answer asks, as owned lists (the model the borrowed [`super::Tick`] is read into).
+struct TickOut {
+    pushes: Vec<(u64, Vec<u8>)>,
+    emits: Vec<(u64, Vec<u8>)>,
+}
+
+fn decode_tick(answer: &[u8]) -> Result<TickOut, busbar_plugin_abi::records::RecErr> {
+    let tick = read_tick(answer)?;
+    Ok(TickOut {
+        pushes: tick
+            .pushes()
+            .map(|(ttl, recs)| (ttl, recs.to_vec()))
+            .collect(),
+        emits: tick
+            .emits()
+            .map(|(id, bytes)| (id, bytes.to_vec()))
+            .collect(),
+    })
+}
 
 fn refused() -> PortError {
     PortError::Refused {
@@ -511,16 +531,18 @@ fn demux_answers_the_slot_flags_and_tail_and_no_record_is_slot_zero() {
         demux: r.as_bytes().to_vec(),
         tick: Vec::new(),
     };
-    let d = demux(&port, "mcp", b"{}").unwrap().unwrap();
+    let mut tail = Vec::new();
+    let d = demux(&port, "mcp", b"{}", &mut tail).unwrap().unwrap();
     assert_eq!(
-        (d.slot, d.flags, &d.tail[..]),
+        (d.slot, d.flags, &tail[..]),
         (0, DX_OUTSTANDING, &b"fallback"[..])
     );
     let none = FakePort {
         demux: Vec::new(),
         tick: Vec::new(),
     };
-    assert!(demux(&none, "mcp", b"{}").unwrap().is_none());
+    assert!(demux(&none, "mcp", b"{}", &mut tail).unwrap().is_none());
+    assert!(tail.is_empty(), "no DEMUX leaves no tail");
 }
 
 #[test]
@@ -538,4 +560,83 @@ fn a_tick_answer_is_pushes_and_emits_in_order() {
     assert_eq!(out.pushes[0].1, nested.as_bytes());
     assert_eq!(out.emits, vec![(7, b"line one".to_vec())]);
     assert!(decode_tick(&[]).unwrap().pushes.is_empty());
+}
+
+/// A held channel whose CH_READY tail is refused, and that says when it is dropped (detached).
+struct Refusing(Arc<Mutex<Vec<String>>>, bool);
+
+impl Held for Refusing {
+    fn send<'a>(&'a mut self, _: &'a [u8], _: bool) -> BoxFut<'a, Result<(), RecordsDenied>> {
+        Box::pin(std::future::ready(Ok(())))
+    }
+
+    fn ready(&mut self, _: &[u8]) -> Result<(), RecordsDenied> {
+        self.0.lock().unwrap().push("ready refused".to_owned());
+        Err(if self.1 {
+            RecordsDenied::Invalid
+        } else {
+            RecordsDenied::Unavailable
+        })
+    }
+}
+
+impl Drop for Refusing {
+    fn drop(&mut self) {
+        self.0.lock().unwrap().push("detached".to_owned());
+    }
+}
+
+struct RefusingHost(Arc<Mutex<Vec<String>>>, bool);
+
+impl ChannelHost for RefusingHost {
+    fn attach<'a>(
+        &'a self,
+        _: &'a ChannelAttach<'a>,
+    ) -> BoxFut<'a, Result<Attached, RecordsDenied>> {
+        Box::pin(std::future::ready(Ok(Attached {
+            generation: 3,
+            slot: 11,
+            greet: true,
+            ready_tail: bytes::Bytes::new(),
+            held: Box::new(Refusing(Arc::clone(&self.0), self.1)),
+        })))
+    }
+}
+
+#[test]
+fn a_ch_ready_the_channel_refuses_is_a_p_error_on_that_exchange_and_releases_the_greet() {
+    // Invalid = a tail over frame::MAX_MESSAGE; Unavailable = beyond the unit storage budget.
+    for invalid in [true, false] {
+        let script = Script {
+            request: vec![It::Channel {
+                exchange: 4,
+                key: "mcp",
+            }],
+            ..Script::default()
+        };
+        *script.answers.lock().unwrap() = VecDeque::from([vec![It::ChReady {
+            exchange: 4,
+            tail: b"too big",
+        }]]);
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let host = RefusingHost(Arc::clone(&log), invalid);
+        let (mut task, first) = Task::begin(&script, &req(), b"", &Quiet).unwrap();
+        finish(task.resolve(
+            first,
+            &Resolver::new(&NoStore, None).with_channels(&host),
+            &Quiet,
+        ))
+        .unwrap();
+        let got = script.pieces.lock().unwrap().clone();
+        assert_eq!(got.len(), 2, "the attach, then the refusal: {got:?}");
+        assert_eq!((got[0].1, got[0].2), (4, P_CHANNEL));
+        assert_eq!((got[1].0, got[1].1, got[1].2), (FROM_CORE, 4, P_ERROR));
+        let rec = Records::new(&got[1].3).next().unwrap().unwrap();
+        assert_eq!(rec.tag, t::REFUSAL);
+        assert!(
+            log.lock().unwrap().contains(&"detached".to_owned()),
+            "the refused channel is dropped so the greet passes on: {:?}",
+            log.lock().unwrap()
+        );
+    }
 }

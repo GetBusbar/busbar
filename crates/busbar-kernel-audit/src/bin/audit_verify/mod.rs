@@ -6,7 +6,7 @@ use busbar_kernel_audit::digest::{Digest, Framing};
 use busbar_kernel_audit::sign::{SIGNATURE_ALGORITHM, SIGNATURE_DOMAIN};
 use busbar_kernel_audit::{
     AuditVerifyingKey, Fingerprint, DIGEST_RECIPE, DIGEST_RECIPE_V2, DIGEST_RECIPE_V4,
-    DIGEST_RECIPE_V6, DIGEST_RECIPE_V7, LINK_RECIPE, STAMP_DOMAIN,
+    DIGEST_RECIPE_V6, DIGEST_RECIPE_V7, LINK_RECIPE, LINK_RECIPE_V2, STAMP_DOMAIN,
 };
 use std::collections::BTreeMap;
 
@@ -16,6 +16,8 @@ const V5: &str = include_str!("../../../../../docs/audit-chain-digest-v5.md");
 const V6: &str = include_str!("../../../../../docs/audit-chain-digest-v6.md");
 const V7: &str = include_str!("../../../../../docs/audit-chain-digest-v7.md");
 const LINK: &str = include_str!("../../../../../docs/audit-link-v1.md");
+const LINK_V2: &str = include_str!("../../../../../docs/audit-link-v2.md");
+mod link_v2;
 mod stamped;
 type Result<T> = std::result::Result<T, &'static str>;
 
@@ -63,12 +65,17 @@ fn recipe(name: &str) -> Result<&'static str> {
         DIGEST_RECIPE_V6 => Ok(V6),
         DIGEST_RECIPE_V7 => Ok(V7),
         LINK_RECIPE => Ok(LINK),
+        LINK_RECIPE_V2 => Ok(LINK_V2),
         _ => Err("unsupported audit digest recipe"),
     }
 }
 
 fn envelope(value: &Value) -> Result<&str> {
     let name = text(value, "recipe")?;
+    // A link.v2 line travels inside a link.v1 envelope; its name never heads a body.
+    if name == LINK_RECIPE_V2 {
+        return Err("unsupported audit envelope recipe");
+    }
     recipe(name)?;
     let domain = if name == LINK_RECIPE {
         STAMP_DOMAIN
@@ -86,8 +93,8 @@ fn envelope(value: &Value) -> Result<&str> {
 
 /// THE PAGE'S FIELD TABLE, in position order: each field, its kind, and the optional tail it
 /// belongs to. The rows are those of the page's three-column table (`Position`, `Field`, `Kind`)
-/// and of its four-column tables (`Present` = `records tail` or `delivery tail`), numbered as one
-/// sequence. Each tail's rows are framed only when the record carries the first of them; a record
+/// and of its four-column tables (`Present` = `records tail`, `delivery tail` or
+/// `minted-via tail`), numbered as one sequence. Each tail's rows are framed only when the record carries the first of them; a record
 /// without them skips them all, whatever it carries of another tail.
 fn tailed_layout(page: &str) -> Result<Vec<(&str, Kind, Option<&'static str>)>> {
     let mut fields = Vec::new();
@@ -114,6 +121,7 @@ fn tailed_layout(page: &str) -> Result<Vec<(&str, Kind, Option<&'static str>)>> 
             None => None,
             Some(&"records tail") => Some("records tail"),
             Some(&"delivery tail") => Some("delivery tail"),
+            Some(&"minted-via tail") => Some("minted-via tail"),
             Some(_) => return Err("the embedded optional digest field table is invalid"),
         };
         if position != fields.len() + 1 {
@@ -159,7 +167,7 @@ fn record_digest(record: &Value, default_recipe: &str) -> Result<String> {
     };
     if matches!(
         name,
-        DIGEST_RECIPE | DIGEST_RECIPE_V6 | DIGEST_RECIPE_V7 | LINK_RECIPE
+        DIGEST_RECIPE | DIGEST_RECIPE_V6 | DIGEST_RECIPE_V7 | LINK_RECIPE | LINK_RECIPE_V2
     ) {
         let present = text(record, "rate_card_key_present")?;
         let key = text(record, "rate_card_version")?;
@@ -176,7 +184,10 @@ fn record_digest(record: &Value, default_recipe: &str) -> Result<String> {
             return Err("a keyed rate-card boundary has invalid presence or spelling");
         }
     }
-    if matches!(name, DIGEST_RECIPE_V6 | DIGEST_RECIPE_V7 | LINK_RECIPE) {
+    if matches!(
+        name,
+        DIGEST_RECIPE_V6 | DIGEST_RECIPE_V7 | LINK_RECIPE | LINK_RECIPE_V2
+    ) {
         for line in record
             .get("lines")
             .and_then(Value::as_array)
@@ -191,6 +202,9 @@ fn record_digest(record: &Value, default_recipe: &str) -> Result<String> {
         }
     }
     let layout = tailed_layout(recipe(name)?)?;
+    if name == LINK_RECIPE_V2 {
+        link_v2::check(record, &layout)?;
+    }
     // A tail is framed exactly when the record carries its first field.
     let framed = |tail: &str| {
         layout
@@ -340,7 +354,10 @@ pub(super) fn verify(keys: &Value, range: &Value, head: Option<&Value>) -> Resul
     }
     let mut previous = None;
     for (index, record) in records.iter().enumerate() {
-        if record.get("recipe").and_then(Value::as_str) == Some(LINK_RECIPE) {
+        if matches!(
+            record.get("recipe").and_then(Value::as_str),
+            Some(LINK_RECIPE | LINK_RECIPE_V2)
+        ) {
             return Err("a linked record requires a linked envelope and checked page authority");
         }
         let seq = record_number(record, "seq")?;
@@ -411,3 +428,6 @@ mod tests;
 
 #[cfg(test)]
 mod stamp_tests;
+
+#[cfg(test)]
+mod link_v2_tests;

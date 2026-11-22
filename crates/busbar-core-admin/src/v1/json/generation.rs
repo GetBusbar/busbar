@@ -58,7 +58,7 @@ impl OriginalConfigPrecondition {
         if self.count == 0 {
             return Err(Box::new(refusal(
                 428,
-                "invalid_request",
+                "precondition_required",
                 "if_match_required",
                 "this write needs one strong If-Match config ETag",
             )));
@@ -130,7 +130,7 @@ fn etag_at(generation: u64) -> String {
     format!("\"{deployment}.{generation}\"")
 }
 
-fn rel_path(path: &str) -> &str {
+pub(super) fn rel_path(path: &str) -> &str {
     path.strip_prefix(crate::v1::contract::ADMIN_PREFIX)
         .unwrap_or(path)
 }
@@ -147,6 +147,7 @@ fn config_resource(rel: &str) -> bool {
     under(rel, "/config")
         || under(rel, crate::v1::contract::PATH_HOOKS)
         || under(rel, crate::v1::contract::PATH_GROUPS)
+        || under(rel, "/overlay")
         || under(rel, gate::PATH_ADMIN_AUTH)
         || busbar_kernel::config::named_map::NamedMapSection::sections()
             .iter()
@@ -170,6 +171,17 @@ fn refusal(status: u16, code: &str, reason: &str, message: &str) -> Response {
     )
 }
 
+/// A DELETE of a hook the base config file owns is refused with a terminal `conflict` whatever the
+/// `If-Match` says: no fresher ETag makes it deletable, so the retryable stale-ETag answer must not
+/// outrank it. The handler judges the ownership first and the version after.
+fn base_owned_hook_delete(method: &Method, rel: &str, app: &App) -> bool {
+    *method == Method::DELETE
+        && rel
+            .strip_prefix(crate::v1::contract::PATH_HOOKS)
+            .and_then(|tail| tail.strip_prefix('/'))
+            .is_some_and(|name| app.base_hook_names.contains(name))
+}
+
 /// Compares `If-Match` to the config generation. A match is rewritten to the process-local
 /// `config_version` the handlers still compare, so their own check cannot fail on the same read.
 fn check_if_match(req: &mut Request, app: &App, rel: &str) -> Result<(), Box<Response>> {
@@ -177,7 +189,7 @@ fn check_if_match(req: &mut Request, app: &App, rel: &str) -> Result<(), Box<Res
         if app.require_if_match && guarded(req.method(), rel) {
             return Err(Box::new(refusal(
                 428,
-                "invalid_request",
+                "precondition_required",
                 "if_match_required",
                 "this write needs an `If-Match` header carrying the ETag of the resource it changes",
             )));
@@ -201,6 +213,9 @@ fn check_if_match(req: &mut Request, app: &App, rel: &str) -> Result<(), Box<Res
     }
     let current = config_etag(app);
     if bare != current {
+        if base_owned_hook_delete(req.method(), rel, app) {
+            return Ok(());
+        }
         return Err(Box::new(err_json_cond(
             &AdminError::VersionConflict(format!(
                 "If-Match {bare} is stale (current is {current})"
@@ -363,15 +378,39 @@ pub fn valid_idempotency_key(key: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
 }
 
-fn self_idempotent(req: &Request, rel: &str) -> bool {
+/// The `Idempotency-Key` a mutation was sent with: the key its `GET /operations/{key}` record is
+/// kept under, echoed as `operation_key` by a verb whose completion comes after its reply.
+pub(crate) fn operation_key(headers: &axum::http::HeaderMap) -> Option<String> {
+    headers
+        .get("idempotency-key")
+        .and_then(|v| v.to_str().ok())
+        .filter(|key| valid_idempotency_key(key))
+        .map(str::to_string)
+}
+
+/// This process's incarnation, the one `GET /info` names.
+pub(crate) fn live_incarnation() -> Option<&'static str> {
+    busbar_kernel::snapshot::process_generation().map(|(nonce, _)| nonce)
+}
+
+/// The verb-table row of the route `req` matched (its template, else the path `rel` itself).
+pub(super) fn matched_row(req: &Request, rel: &str) -> Option<&'static crate::verb::VerbRow> {
     let template = req
         .extensions()
         .get::<axum::extract::MatchedPath>()
-        .map_or(rel, |m| rel_path(m.as_str()));
+        .map_or(rel_path(rel), |m| rel_path(m.as_str()));
     let full = format!("{}{template}", crate::v1::contract::ADMIN_PREFIX);
-    crate::verb::verb_for(req.method().as_str(), &full)
-        .and_then(crate::verb::row_of)
-        .is_some_and(|row| row.self_idempotent)
+    crate::verb::verb_for(req.method().as_str(), &full).and_then(crate::verb::row_of)
+}
+
+/// A request the idempotency layer answered from its retained result: the original request
+/// performed (and audited) the operation; the replay performs nothing.
+pub(super) fn replayed(response: &Response) -> bool {
+    response.headers().contains_key(REPLAYED)
+}
+
+fn self_idempotent(req: &Request, rel: &str) -> bool {
+    matched_row(req, rel).is_some_and(|row| row.self_idempotent)
 }
 
 fn operation_store(app: &App) -> Option<busbar_kernel::persistence::scoped::ScopedStore> {
@@ -388,7 +427,7 @@ fn operation_id(principal: &str, key: &str) -> String {
     )
 }
 
-fn principal_of(req: &Request) -> String {
+pub(super) fn principal_of(req: &Request) -> String {
     req.extensions()
         .get::<busbar_kernel::auth::AuthPrincipal>()
         .map_or_else(|| "anonymous".to_string(), |p| p.actor_id().to_string())
@@ -449,7 +488,19 @@ async fn idempotent(
         framed.extend_from_slice(component);
     }
     let fingerprint = busbar_contract::digest::sha256(&framed);
-    let now = busbar_kernel::store::now();
+    // The replay window is the store's clock, shared by every node (DES-345 §1), never this node's.
+    let now = match durable::store_now(&store).await {
+        Ok(now) => now,
+        Err(why) => {
+            tracing::warn!(error = ?why, "idempotency claim failed; nothing was done");
+            return refusal(
+                503,
+                "unavailable",
+                "service_unavailable",
+                "the Store could not record this Idempotency-Key; nothing was done",
+            );
+        }
+    };
     let claim_key = (principal, format!("op:{key}"));
     // Replay is not a new mutation: its original precondition can be stale precisely because
     // the retained mutation succeeded. Keep replay and exclusion in the one held-claim engine.
@@ -538,7 +589,11 @@ async fn settle(
     claim: &Claim,
     settled: &Settled,
 ) {
-    if let Err(why) = durable::settle(store, claim, busbar_kernel::store::now(), settled).await {
+    let outcome = match durable::store_now(store).await {
+        Ok(now) => durable::settle(store, claim, now, settled).await,
+        Err(why) => Err(format!("{why:?}")),
+    };
+    if let Err(why) = outcome {
         tracing::warn!(error = %why, "the Store did not confirm an Idempotency-Key's outcome; its held exclusion continues to prevent retries");
     }
 }
@@ -743,11 +798,16 @@ pub(crate) async fn get_operation(
         |Extension(p)| p.actor_id().to_string(),
     );
     if query.get("principal").is_some_and(|other| *other != actor) {
-        return refusal(
-            403,
-            "forbidden",
-            "scope_insufficient",
-            "reading another principal's operation needs the full admin scope",
+        let full = crate::v1::contract::Scope::Full.as_str();
+        return gate::with_insufficient_scope_challenge(
+            gate::admin_error_envelope_with(
+                403,
+                "forbidden",
+                Some(gate::REASON_INSUFFICIENT_SCOPE),
+                "reading another principal's operation needs the full admin scope",
+                &gate::scope_details(full),
+            ),
+            full,
         );
     }
     let missing = || err_json(&AdminError::not_found("operation"));
@@ -762,7 +822,18 @@ pub(crate) async fn get_operation(
             "operations are kept in the Store, which is unavailable",
         );
     };
-    let now = busbar_kernel::store::now();
+    let now = match durable::store_now(&store).await {
+        Ok(now) => now,
+        Err(why) => {
+            tracing::warn!(error = ?why, "operation lookup failed");
+            return refusal(
+                503,
+                "unavailable",
+                "service_unavailable",
+                "the Store could not read this operation",
+            );
+        }
+    };
     let looked = match durable::lookup(&store, &(actor.clone(), format!("op:{key}")), now).await {
         Ok(Some(looked)) => looked,
         Ok(None) => return missing(),
@@ -776,7 +847,13 @@ pub(crate) async fn get_operation(
             );
         }
     };
-    let body = match operation_body(&key, &actor, looked) {
+    let live = Live {
+        incarnation: live_incarnation(),
+        config_generation: app
+            .config_generation
+            .load(std::sync::atomic::Ordering::Acquire),
+    };
+    let body = match operation_body(&key, &actor, looked, &live) {
         Ok(body) => body,
         Err(refused) => return refused,
     };
@@ -791,12 +868,46 @@ pub(crate) async fn get_operation(
         .into_response()
 }
 
+/// What the serving process is, read once per `GET /operations/{key}`: an operation's `result`
+/// is worked out against it when read, so no stored record changes after its reply was settled.
+struct Live {
+    incarnation: Option<&'static str>,
+    config_generation: u64,
+}
+
+/// The `result` of an applied operation: what serves once it has completed, or `null` while it
+/// has not. A restart's reply names the incarnation that accepted it (`incarnation_before`); it
+/// has completed once a different incarnation serves, and its result is that incarnation and its
+/// configuration generation. Any other applied operation completed with its reply: its result is
+/// the configuration generation it left, and no incarnation, since it did not change process.
+fn operation_result(
+    response: &busbar_contract::json::Value,
+    generation: u64,
+    live: &Live,
+) -> busbar_contract::json::Value {
+    use busbar_contract::json::JsonValueTrait;
+    let restarting = response.get("restarting").and_then(|v| v.as_bool()) == Some(true);
+    if !restarting {
+        return busbar_contract::json::json!({
+            "incarnation": null, "config_generation": generation,
+        });
+    }
+    let before = response.get("incarnation_before").and_then(|v| v.as_str());
+    match (before, live.incarnation) {
+        (Some(before), Some(now)) if before != now => busbar_contract::json::json!({
+            "incarnation": now, "config_generation": live.config_generation,
+        }),
+        _ => busbar_contract::json::json!(null),
+    }
+}
+
 /// The `GET /operations/{key}` record for what the idempotency store holds under `key`, or the
 /// refusal when the stored bytes cannot be read.
 fn operation_body(
     key: &str,
     actor: &str,
     looked: Looked,
+    live: &Live,
 ) -> Result<busbar_contract::json::Value, Response> {
     let operation_id = operation_id(actor, key);
     Ok(match looked {
@@ -809,7 +920,7 @@ fn operation_body(
                 "state": "in_flight", "status": null,
                 "request_sha256": hex::encode(intent.fingerprint), "received_at": intent.received_at,
                 "completed_at": null, "config_generation": intent.generation, "audit_seq": null,
-                "response": null,
+                "response": null, "result": null,
             })
         }
         Looked::InFlight {
@@ -820,7 +931,7 @@ fn operation_body(
             "state": "in_flight", "status": null,
             "request_sha256": hex::encode(request_sha256), "received_at": received_at,
             "completed_at": null, "config_generation": null, "audit_seq": null,
-            "response": null,
+            "response": null, "result": null,
         }),
         Looked::Done {
             answer,
@@ -833,15 +944,21 @@ fn operation_body(
                     "the stored answer is unreadable",
                 ));
             };
+            let response = busbar_contract::json::parse_value(done.body).unwrap_or_default();
+            let rejected = done.status >= 400;
+            let result = if rejected {
+                busbar_contract::json::json!(null)
+            } else {
+                operation_result(&response, done.generation, live)
+            };
             busbar_contract::json::json!({
                 "idempotency_key": key, "principal": actor, "operation_id": operation_id,
-                "state": if done.status >= 400 { "rejected" } else { "applied" },
+                "state": if rejected { "rejected" } else { "applied" },
                 "status": done.status,
                 "request_sha256": hex::encode(done.fingerprint),
                 "received_at": done.received_at, "completed_at": completed_at,
                 "config_generation": done.generation, "audit_seq": null,
-                "response": busbar_contract::json::parse_value(done.body)
-                    .unwrap_or_default(),
+                "response": response, "result": result,
             })
         }
     })

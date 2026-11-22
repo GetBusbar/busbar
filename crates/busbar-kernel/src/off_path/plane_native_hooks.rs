@@ -74,7 +74,7 @@ pub fn implicit_strategies(
             continue;
         }
         let mut seen = BTreeSet::from([name]);
-        let mut current = hook.on_error.as_str();
+        let mut current = hook.on_error();
         while crate::config::on_error_terminal(current).is_none() {
             if !seen.insert(current) {
                 return Err(format!(
@@ -95,7 +95,7 @@ pub fn implicit_strategies(
                     "hook attachment `{name}` fallback `{current}` is not a gate"
                 ));
             }
-            current = &fallback.on_error;
+            current = fallback.on_error();
         }
     }
     let mut implicit = BTreeMap::new();
@@ -495,18 +495,11 @@ impl Calls<'_> {
                 "hook attachment `{name}` cannot represent the granted rewrite"
             ));
         }
+        // Every catalog signal a hook may declare has a native encoding: the three opt-in
+        // candidate signals (error rate, breaker state, p95) are shown only to a call that
+        // requested them (port_hooks::call), so a 1.5.5 hook declaring any of them binds.
         let mut signals = RequestedSignals::default();
         for &signal in &hook.signals {
-            if matches!(
-                signal,
-                crate::hooks::Signal::CandidateBreakerState
-                    | crate::hooks::Signal::CandidateLatencyP95Ms
-            ) {
-                return Err(format!(
-                    "hook attachment `{name}` requests signal `{}` with no native encoding",
-                    signal.name()
-                ));
-            }
             signals.insert(signal);
         }
         Ok(Call {
@@ -521,6 +514,7 @@ impl Calls<'_> {
             fallbacks: Vec::new(),
             strategy: None,
             child_dispatch: hook.child_dispatch.clone().map(Arc::new),
+            meter: Default::default(),
         })
     }
 
@@ -535,7 +529,7 @@ impl Calls<'_> {
             return Ok(Arc::new(call));
         }
         let mut seen = BTreeSet::from([name]);
-        let mut current = hook.on_error.as_str();
+        let mut current = hook.on_error();
         loop {
             if let Some(terminal) = crate::config::on_error_terminal(current) {
                 call.on_error = terminal;
@@ -565,7 +559,7 @@ impl Calls<'_> {
             }
             call.fallbacks
                 .push(Arc::new(self.one(current, fallback, point)?));
-            current = &fallback.on_error;
+            current = fallback.on_error();
         }
     }
 
@@ -619,6 +613,7 @@ impl Calls<'_> {
                 .get(binding.instance)
                 .and_then(|hook| hook.child_dispatch.clone())
                 .map(Arc::new),
+            meter: Default::default(),
         }))
     }
 }
@@ -850,6 +845,7 @@ impl Bound {
             on_empty: c.on_empty.clone(),
             strategy: c.strategy.clone(),
             child_dispatch: c.child_dispatch.clone(),
+            meter: Default::default(),
             fallbacks: c
                 .fallbacks
                 .iter()

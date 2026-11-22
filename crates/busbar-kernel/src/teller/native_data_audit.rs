@@ -344,8 +344,11 @@ impl NativeAuditTerminal {
     /// Root calls only after money, original signed audit and physical retirement joined.
     /// This releases arrival custody; it never posts usage or settles the monetary owner.
     /// The table removes this owner only on Ok; on Err it remains in place for recovery.
+    /// `inflight` is the table [`NativeAuditOwner::enter`] inserted into: the unit's slot leaves
+    /// it here, so a completed call keeps nothing in the node's live-unit table.
     pub fn complete(
         &mut self,
+        inflight: &crate::inflight::InFlight,
         gauge: &crate::slice::ConcurrencyGauge,
     ) -> Result<(), NativeAuditError> {
         let mut state = self
@@ -362,6 +365,7 @@ impl NativeAuditTerminal {
         let hold = slot.cell().take(&exit).ok_or(NativeAuditError::Phase)?;
         drop(hold);
         let _ = slot.leases().release_all(gauge);
+        inflight.remove_slot(slot);
         state.phase = Phase::Complete;
         Ok(())
     }
