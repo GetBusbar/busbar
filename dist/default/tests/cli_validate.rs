@@ -33,6 +33,8 @@ fn the_production_pgo_trainer_configuration_validates() {
         ])
         .arg(generator)
         .env("WORK", &dir)
+        // The trainer writes its operator credential as this bearer's SHA-256.
+        .env("PGO_ADMIN_TOKEN", "pgo-test-admin")
         .output()
         .expect("generate the production trainer configuration");
     assert!(
@@ -66,9 +68,12 @@ fn the_production_pgo_trainer_configuration_validates() {
 /// (`gateways/busbar/{config,providers}.gen.yaml.tmpl` at 725ded1e0d; it may not be changed): a catalog
 /// entry states only `protocol` and `base_url`, which is all docs/providers.md requires (`error_map`
 /// and `auth` are optional), and the keys come from `config.yaml` `providers.<name>.api_key {env}`.
+/// The catalog is accepted as written. The deployment writes no `auth:` block, the open relay 1.5.5
+/// ran: boot refuses it (BUSBAR-8014, a security refusal the upgrade never writes around) and so
+/// does `--validate`; that is the one refusal, and it names the fix.
 #[cfg(all(unix, linked_section_pools))]
 #[test]
-fn the_published_benchmark_configuration_validates() {
+fn the_published_benchmark_catalog_is_accepted_and_its_open_relay_refused() {
     let dir = fixture_dir("benchmark-busbar");
     let fixture =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/benchmark-busbar");
@@ -97,12 +102,20 @@ fn the_published_benchmark_configuration_validates() {
         .expect("validate the benchmark's deployment");
     let stdout = String::from_utf8_lossy(&validated.stdout);
     let stderr = String::from_utf8_lossy(&validated.stderr);
-    assert!(
-        validated.status.success(),
+    assert_eq!(
+        validated.status.code(),
+        Some(1),
         "stdout={stdout} stderr={stderr}"
     );
-    assert!(!stderr.contains("schema /required"), "{stderr}");
-    assert!(stdout.contains("ok: config valid"), "{stdout}");
+    assert!(
+        !stderr.contains("schema /required") && !stderr.contains("error_map"),
+        "the catalog is accepted as written: {stderr}"
+    );
+    let refusals: Vec<&str> = stderr.lines().filter(|l| l.starts_with("  - ")).collect();
+    assert!(
+        refusals.len() == 1 && refusals[0].contains("BUSBAR-8014"),
+        "the one refusal is the open relay: {stderr}"
+    );
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -116,7 +129,10 @@ fn validate_judges_an_unstamped_1_5_5_config_as_boot_migrates_it() {
     let dir = fixture_dir("validate-migrates-1-5-5");
     let golden =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/no_store_1_5_5.yaml");
-    let authored = std::fs::read_to_string(golden).expect("the 1.5.5 golden config");
+    // The golden document plus the `auth:` a 1.5.5 deployment states (an omitted one is the open
+    // relay boot refuses, BUSBAR-8014).
+    let authored = std::fs::read_to_string(golden).expect("the 1.5.5 golden config")
+        + "auth:\n  chain: [anonymous]\n";
     std::fs::write(dir.join("config.yaml"), &authored).unwrap();
     std::fs::write(
         dir.join("providers.yaml"),
@@ -158,7 +174,7 @@ fn validate_judges_a_1_5_5_network_listener_with_the_acceptance_boot_writes() {
     )
     .unwrap();
     let authored = "listen: \"0.0.0.0:0\"\nproviders:\n  mock:\n    api_key: { env: MOCK_KEY }\n\
-                    models:\n  test-model:\n    provider: mock\n";
+                    models:\n  test-model:\n    provider: mock\nauth: { chain: [anonymous] }\n";
     std::fs::write(dir.join("config.yaml"), authored).unwrap();
     let (code, stdout, stderr) = run_busbar(&dir, &["--validate"]);
     assert_eq!(
@@ -214,6 +230,17 @@ fn store_unless_written(extra: &str) -> &'static str {
     }
 }
 
+/// A deployment states its `auth:`: an omitted one is the open relay 1.5.5 ran, which boot (and so
+/// `--validate`, which judges the document boot's upgrade plans) refuses (BUSBAR-8014). A fixture that
+/// writes none serves callers that present no credential, explicitly.
+fn auth_unless_written(extra: &str) -> &'static str {
+    if extra.lines().any(|l| l.starts_with("auth:")) {
+        ""
+    } else {
+        "auth: { chain: [anonymous] }\n"
+    }
+}
+
 fn write_configs(dir: &Path, extra: &str) {
     std::fs::write(
         dir.join("providers.yaml"),
@@ -233,8 +260,9 @@ providers:
 models:
   test-model:
     provider: mock
-{}{extra}"#,
-            store_unless_written(extra)
+{}{}{extra}"#,
+            store_unless_written(extra),
+            auth_unless_written(extra)
         ),
     )
     .unwrap();
@@ -251,8 +279,9 @@ fn write_tools_only_configs(dir: &Path, extra: &str) {
     std::fs::write(
         dir.join("config.yaml"),
         format!(
-            "listen: \"127.0.0.1:0\"\n{catalog}{}{extra}",
-            store_unless_written(extra)
+            "listen: \"127.0.0.1:0\"\n{catalog}{}{}{extra}",
+            store_unless_written(extra),
+            auth_unless_written(extra)
         ),
     )
     .unwrap();
@@ -371,15 +400,17 @@ fn commands_after_boot_options_exit_without_starting_the_gateway() {
     let dir = fixture_dir("trailing-command");
     let config = dir.join("config.yaml");
     let providers = dir.join("providers.yaml");
+    // A current document: 1.6 has no top-level `models:` (it is `pools.models`, the llm plane's).
     let catalog = if cfg!(linked_section_pools) {
-        "providers: {}\nmodels: {}\n"
+        "providers: {}\n"
     } else {
         ""
     };
     std::fs::write(
         &config,
         format!(
-            "listen: '127.0.0.1:0'\nstore: {{module: memory}}\nauth:\n  chain: [anonymous]\n{catalog}"
+            // Current documents: `--providers` is a 1.6 flag the one-time upgrade refuses.
+            "config_version: 1\nlisten: '127.0.0.1:0'\nstore: {{module: memory}}\nauth:\n  chain: [anonymous]\n{catalog}"
         ),
     )
     .unwrap();
@@ -473,6 +504,13 @@ fn print_metadata_blocklist_prints_builtin_plus_blocked() {
     );
     let (code, stdout, stderr) = run_busbar(&dir, &["--print-metadata-blocklist"]);
     assert_eq!(code, 0, "stdout={stdout} stderr={stderr}");
+    // The command names no parse error (it may hold a secret); `--validate` says why a read failed.
+    let stderr = if stderr.contains("did not parse") {
+        let (_, validated, refused) = run_busbar(&dir, &["--validate"]);
+        format!("{stderr} --validate: {validated} {refused}")
+    } else {
+        stderr
+    };
     let printed: Vec<&str> = stdout.lines().collect();
     assert_eq!(
         printed,
@@ -870,8 +908,11 @@ fn list_plugins_reports_statuses_without_loading() {
             plugins_block(&dir, true, true)
         ),
     );
-    let (code, stdout, _stderr) = run_busbar(&dir, &["--list-plugins"]);
-    assert_eq!(code, 0, "list-plugins is informational: {stdout}");
+    let (code, stdout, stderr) = run_busbar(&dir, &["--list-plugins"]);
+    assert_eq!(
+        code, 0,
+        "list-plugins is informational: {stdout} stderr={stderr}"
+    );
     assert!(
         stdout.contains("LOADS (store.module: docstore)"),
         "the selected store row: {stdout}"
@@ -954,8 +995,8 @@ fn list_plugins_selected_row_requires_every_conjunct() {
             plugins_block(&dir, true, true)
         ),
     );
-    let (code, stdout, _stderr) = run_busbar(&dir, &["--list-plugins"]);
-    assert_eq!(code, 0, "{stdout}");
+    let (code, stdout, stderr) = run_busbar(&dir, &["--list-plugins"]);
+    assert_eq!(code, 0, "{stdout} stderr={stderr}");
     assert!(
         stdout.contains("LOADS (store.module: docstore)"),
         "a NAME match alone (alias differs) must still select: {stdout}"
@@ -971,8 +1012,8 @@ fn list_plugins_selected_row_requires_every_conjunct() {
             plugins_block(&dir, true, false)
         ),
     );
-    let (code, stdout, _stderr) = run_busbar(&dir, &["--list-plugins"]);
-    assert_eq!(code, 0, "{stdout}");
+    let (code, stdout, stderr) = run_busbar(&dir, &["--list-plugins"]);
+    assert_eq!(code, 0, "{stdout} stderr={stderr}");
     assert!(
         !stdout.contains("LOADS"),
         "a name/alias match with a non-\"ready\" status must NOT select: {stdout}"
@@ -988,8 +1029,8 @@ fn list_plugins_selected_row_requires_every_conjunct() {
             plugins_block(&dir, false, true)
         ),
     );
-    let (code, stdout, _stderr) = run_busbar(&dir, &["--list-plugins"]);
-    assert_eq!(code, 0, "{stdout}");
+    let (code, stdout, stderr) = run_busbar(&dir, &["--list-plugins"]);
+    assert_eq!(code, 0, "{stdout} stderr={stderr}");
     assert!(
         !stdout.contains("LOADS"),
         "plugins.enabled: false must suppress selection even on an otherwise-matching row: {stdout}"
@@ -1208,7 +1249,11 @@ fn run_busbar_with_overlay(dir: &Path, overlay: &Path, args: &[&str]) -> (i32, S
 
 #[cfg(linked_section_pools)]
 #[test]
-fn validate_refuses_retired_overlay_selectors_without_file_effects() {
+/// docs/migration-overlay-1.6.md "Selection and folding": the upgrade selects `config.overlay.file`
+/// and folds it with its old semantics, so `--validate` (which judges the document boot's upgrade
+/// plans) judges the folded value: an invalid overlay setting is refused by its own rule. With
+/// `--config-only` the upgrade refuses an overlay that still needs folding. Neither writes a file.
+fn validate_judges_a_selected_1_5_5_overlay_folded_without_file_effects() {
     let dir = fixture_dir("rootovl");
     write_configs(&dir, "");
     let overlay = dir.join("overlay.json");
@@ -1222,13 +1267,16 @@ fn validate_refuses_retired_overlay_selectors_without_file_effects() {
         let (code, _, stderr) = run_busbar_with_overlay(&dir, &overlay, &args);
         assert_eq!(
             code, 1,
-            "a retired file selector cannot replace the configured Store: {stderr}"
+            "{args:?}: the selected overlay's invalid setting is refused: {stderr}"
         );
-        assert!(
+        let named = if args.contains(&"--config-only") {
             stderr.contains("overlay")
-                && !stderr.contains("--migrate-config")
-                && !stderr.contains("--migrate-overlay"),
-            "{stderr}"
+        } else {
+            stderr.contains("reasoning_effort_budgets") && stderr.contains("ascending")
+        };
+        assert!(
+            named && !stderr.contains("--migrate-config") && !stderr.contains("--migrate-overlay"),
+            "{args:?}: {stderr}"
         );
         assert_eq!(
             overlay_validation_tree(&dir),
@@ -1258,7 +1306,10 @@ fn validate_refuses_retired_overlay_selectors_without_file_effects() {
 
 #[cfg(linked_section_pools)]
 #[test]
-fn validate_refuses_even_a_well_formed_legacy_overlay_selector() {
+/// docs/migration-overlay-1.6.md "Selection and folding": a well-formed overlay the selector names is
+/// folded in memory and the folded configuration validates; the plan names the selected file, and
+/// nothing is written.
+fn validate_folds_a_well_formed_selected_1_5_5_overlay_in_memory() {
     let dir = fixture_dir("rootovlok");
     write_configs(&dir, "");
     let overlay = dir.join("overlay.json");
@@ -1269,16 +1320,17 @@ fn validate_refuses_even_a_well_formed_legacy_overlay_selector() {
     .unwrap();
     write_legacy_overlay_selector(&dir, &overlay);
     let before = overlay_validation_tree(&dir);
-    let (code, _, stderr) = run_busbar_with_overlay(&dir, &overlay, &["--validate"]);
+    let (code, stdout, stderr) = run_busbar_with_overlay(&dir, &overlay, &["--validate"]);
     assert_eq!(
-        code, 1,
-        "the retired YAML selector requires migration: {stderr}"
+        code, 0,
+        "the selected overlay folds: stdout={stdout} stderr={stderr}"
     );
     assert!(
-        stderr.contains("overlay")
+        stdout.contains("ok: config valid")
+            && stdout.contains(&format!("overlay: `{}`", overlay.display()))
             && !stderr.contains("--migrate-config")
             && !stderr.contains("--migrate-overlay"),
-        "{stderr}"
+        "the plan names the selected overlay: {stdout} {stderr}"
     );
     assert_eq!(overlay_validation_tree(&dir), before);
     let _ = std::fs::remove_dir_all(&dir);
@@ -1286,7 +1338,11 @@ fn validate_refuses_even_a_well_formed_legacy_overlay_selector() {
 
 #[cfg(linked_section_pools)]
 #[test]
-fn validate_deprecated_overlay_env_does_not_override_or_mutate_the_store_only_root() {
+/// docs/migration-overlay-1.6.md "Selection and folding": with no `config.overlay` selector, a
+/// nonempty `BUSBAR_CONFIG_OVERLAY` selects the 1.5.5 overlay, which the upgrade folds: `--validate`
+/// judges the folded value (an invalid one refused by its rule, a valid one over an invalid root
+/// accepted, as 1.5.5's effective configuration was) and writes nothing.
+fn validate_folds_the_overlay_the_retired_environment_selector_names() {
     let dir = fixture_dir("ovlenvdep");
     write_configs(&dir, "");
     let overlay = dir.join("bad-overlay.json");
@@ -1304,14 +1360,17 @@ fn validate_deprecated_overlay_env_does_not_override_or_mutate_the_store_only_ro
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(
         out.status.code(),
-        Some(0),
-        "the retired environment selector cannot import a file overlay: {stderr}"
+        Some(1),
+        "the environment-selected overlay is folded and its invalid setting refused: {stderr}"
     );
-    assert!(String::from_utf8_lossy(&out.stdout).contains("ok: config valid"));
+    assert!(
+        stderr.contains("reasoning_effort_budgets") && stderr.contains("ascending"),
+        "{stderr}"
+    );
     assert_eq!(
         overlay_validation_tree(&dir),
         before,
-        "the deprecated selector must not import, rewrite, or quarantine files"
+        "validation must not import, rewrite, or quarantine files"
     );
 
     std::fs::write(&overlay, r#"{"version":1,"root":{"limits":{"reasoning_effort_budgets":{"minimal":1024,"low":4096,"medium":8192,"high":16384}}}}"#).unwrap();
@@ -1325,21 +1384,18 @@ fn validate_deprecated_overlay_env_does_not_override_or_mutate_the_store_only_ro
         .arg("--validate")
         .env("BUSBAR_CONFIG_OVERLAY", &overlay)
         .output()
-        .expect("run the invalid-root native validator");
+        .expect("run the folded-overlay native validator");
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(
         out.status.code(),
-        Some(1),
-        "an invalid real root remains refused: {stderr}"
+        Some(0),
+        "the folded overlay's valid setting replaces the root's, as 1.5.5 ran it: {stderr}"
     );
-    assert!(
-        stderr.contains("reasoning_effort_budgets") && stderr.contains("ascending"),
-        "{stderr}"
-    );
+    assert!(String::from_utf8_lossy(&out.stdout).contains("ok: config valid"));
     assert_eq!(
         overlay_validation_tree(&dir),
         before,
-        "invalid-root validation has no file effects"
+        "folded-overlay validation has no file effects"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1348,6 +1404,10 @@ fn validate_deprecated_overlay_env_does_not_override_or_mutate_the_store_only_ro
 #[test]
 fn validate_fails_on_unresolvable_browser_login_client_secret() {
     const UNSET_VAR: &str = "BUSBAR_TEST_B1_OIDC_CLIENT_SECRET_NEVER_SET";
+    // The 1.6 operator credential (docs/migration-1.6.md#operator-credential): the SHA-256 of
+    // "test-admin-token", so the refusal under test is the browser_login secret alone.
+    const OPERATOR_DIGEST: &str =
+        "17d6bfe05d1b1fb7bc499f8e3f639c7b3eda4c40f321eef8887a0c04c89a99c5";
     let dir = fixture_dir("b1-browser-login-secret");
     write_configs(
         &dir,
@@ -1356,7 +1416,7 @@ fn validate_fails_on_unresolvable_browser_login_client_secret() {
              identity-providers:\n\
              \x20 admin-tokens:\n\
              \x20   module: admin-tokens\n\
-             \x20   token: {{ env: BUSBAR_ADMIN_TOKEN }}\n\
+             \x20   settings: {{ sha256: \"{OPERATOR_DIGEST}\" }}\n\
              \x20   browser_login:\n\
              \x20     client_secret: {{ env: {UNSET_VAR} }}\n\
              auth:\n\
@@ -1557,14 +1617,20 @@ fn providers_flag_overrides_providers_file_and_default() {
     let config = cfgdir.join("config.yaml");
     std::fs::write(
         &config,
-        "listen: \"127.0.0.1:0\"\n\
+        // `--providers` is a 1.6 flag: the document is current (`config_version: 1`); a 1.5.5 one is
+        // upgraded from the catalog 1.5.5 read and refuses the flag (busbar-migrate PROVIDERS_TEXT).
+        "config_version: 1\n\
+         listen: \"127.0.0.1:0\"\n\
+         auth: { chain: [anonymous] }\n\
          store: {module: memory}\n\
          providers:\n\
          \x20 mock:\n\
          \x20   api_key: { env: MOCK_KEY }\n\
-         models:\n\
-         \x20 test-model:\n\
-         \x20   provider: mock\n\
+         pools:\n\
+         \x20 insecure_transport: { accept: plaintext, reason: \"loopback test mock\" }\n\
+         \x20 models:\n\
+         \x20   test-model:\n\
+         \x20     provider: mock\n\
          providers_file: does-not-exist.yaml\n",
     )
     .unwrap();
@@ -1821,7 +1887,8 @@ providers:
 models:
   test-model:
     provider: mock
-{extra}"#
+{auth}{extra}"#,
+            auth = auth_unless_written(extra)
         ),
     )
     .unwrap();

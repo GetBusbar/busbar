@@ -66,7 +66,7 @@ async fn test_admin_v1_config_settings_round_trip_survives_reload() {
     let dir = directory.clone();
     let upstream_key = directory.join("provider-key");
     std::fs::write(&upstream_key, "unused-upstream-credential").expect("write provider input");
-    let protocol = crate::dist_root_install::provider_dialects()
+    let protocol = crate::dist_root_install::llm_dialects()
         .into_iter()
         .find(|protocol| *protocol == "openai")
         .expect("the actual linked OpenAI dialect is required");
@@ -282,7 +282,7 @@ async fn test_admin_v1_config_settings_process_level_flagged_reload_to_apply() {
     let dir = directory.clone();
     let upstream_key = directory.join("provider-key");
     std::fs::write(&upstream_key, "unused-upstream-credential").expect("write provider input");
-    let protocol = crate::dist_root_install::provider_dialects()
+    let protocol = crate::dist_root_install::llm_dialects()
         .into_iter()
         .find(|protocol| *protocol == "openai")
         .expect("the actual linked OpenAI dialect is required");
@@ -441,7 +441,7 @@ async fn test_admin_v1_config_settings_partial_update_preserves_prior() {
     let dir = directory.clone();
     let upstream_key = directory.join("provider-key");
     std::fs::write(&upstream_key, "unused-upstream-credential").expect("write provider input");
-    let protocol = crate::dist_root_install::provider_dialects()
+    let protocol = crate::dist_root_install::llm_dialects()
         .into_iter()
         .find(|protocol| *protocol == "openai")
         .expect("the actual linked OpenAI dialect is required");
@@ -557,7 +557,7 @@ async fn test_admin_v1_config_settings_put_refuses_retired_persist_without_store
     let dir = directory.clone();
     let upstream_key = directory.join("provider-key");
     std::fs::write(&upstream_key, "unused-upstream-credential").expect("write provider input");
-    let protocol = crate::dist_root_install::provider_dialects()
+    let protocol = crate::dist_root_install::llm_dialects()
         .into_iter()
         .find(|protocol| *protocol == "openai")
         .expect("the actual linked OpenAI dialect is required");
@@ -688,7 +688,7 @@ async fn test_admin_v1_config_settings_read_redacts_every_settings_bag() {
     let dir = directory.clone();
     let upstream_key = directory.join("provider-key");
     std::fs::write(&upstream_key, "unused-upstream-credential").expect("write provider input");
-    let protocol = crate::dist_root_install::provider_dialects()
+    let protocol = crate::dist_root_install::llm_dialects()
         .into_iter()
         .find(|protocol| *protocol == "openai")
         .expect("the actual linked OpenAI dialect is required");
@@ -805,12 +805,19 @@ async fn test_admin_v1_config_settings_restart_only_refused_on_ephemeral_store()
         |rules| rules,
     )
     .await;
-    let client = reqwest::Client::new();
+    let client = crate::root::test_plugins::operator_client();
     let endpoint = format!("http://{}/api/v1/admin/config/settings", fixture.addr);
     let set = json::Map::from_iter([(
         "/advanced/response_headers/server_timing",
         &json::json!(true),
     )]);
+    // The config ETag is `"<deployment_id>.<generation>"`: read the live tag the way a client does.
+    let live_etag = || async {
+        client.get(&endpoint).send().await.unwrap().headers()["etag"]
+            .to_str()
+            .unwrap()
+            .to_string()
+    };
     for (form, body, named) in [
         (
             "typed",
@@ -826,7 +833,7 @@ async fn test_admin_v1_config_settings_restart_only_refused_on_ephemeral_store()
         let before = fixture.handle.load();
         let response = client
             .put(&endpoint)
-            .header("If-Match", format!("\"{}\"", before.config_version))
+            .header("If-Match", live_etag().await)
             .json(&body)
             .send()
             .await
@@ -859,7 +866,7 @@ async fn test_admin_v1_config_settings_restart_only_refused_on_ephemeral_store()
     let before = fixture.handle.load();
     let response = client
         .put(&endpoint)
-        .header("If-Match", format!("\"{}\"", before.config_version))
+        .header("If-Match", live_etag().await)
         .json(&json::json!({"routing": {"default_policy_timeout_ms": 3}}))
         .send()
         .await

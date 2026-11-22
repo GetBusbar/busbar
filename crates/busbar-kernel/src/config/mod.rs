@@ -26,6 +26,7 @@ pub mod named_map;
 pub mod open_refusal;
 pub mod operator_file;
 pub use operator_file::{operator_file_policy, OperatorFileDefs};
+pub mod library_view;
 pub mod readback;
 mod resource_ownership;
 pub use resource_ownership::ResourceOwnership;
@@ -445,8 +446,8 @@ pub struct RootCfg {
     pub rate_card: Option<std::collections::BTreeMap<String, RateEntryCfg>>,
     /// Every other plane's own fees, by plane registry key. See `DeployCfg::plane_fees`.
     pub plane_fees: PlaneFeesMap,
-    /// The `store:` block as configured; `None` = the block was ABSENT, which `--validate` and boot
-    /// refuse ([`store_required`], Q-STORE = (B)).
+    /// The `store:` block as configured; `None` = the block was ABSENT: no store (UD-09, config is
+    /// literal), and every feature that keeps records is refused by name at `--validate` and boot.
     pub store: Option<StoreCfg>,
     /// Module-level `open()` config for `kind: secret` plugins, keyed by module name (the top-level
     /// `secrets:` block). Empty = every secret plugin opens with `{}` (the prior behavior). The
@@ -1000,8 +1001,7 @@ pub struct DeployCfg {
     /// read over the ABI; core's view of a section is [`DeployCfg::core_sections`].
     #[serde(skip)]
     pub instance_sections: std::collections::BTreeMap<&'static str, busbar_contract::yaml::Value>,
-    /// The durable store as `{ module, settings }`. Required: absent is refused at validation
-    /// ([`store_required`], Q-STORE = (B)).
+    /// The durable store as `{ module, settings }`. Absent = no store (UD-09, config is literal).
     #[serde(default)]
     pub store: Option<StoreCfg>,
     /// Module-level `open()` config for `kind: secret` plugins, keyed by module name — the delivery
@@ -1868,6 +1868,7 @@ fn hook_cfg_from_def(def: &HookDefCfg) -> Result<HookCfg, String> {
         groups: def.groups.clone(),
         phase: def.phase.clone(),
         child_dispatch: def.child_dispatch.clone(),
+        expose_message: def.expose_message,
     })
 }
 

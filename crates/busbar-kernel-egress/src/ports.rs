@@ -159,8 +159,16 @@ pub trait Breaker: Send + Sync {
         (classified, tripped)
     }
 
+    /// Side-effect-free: when the breaker began suppressing `destination` in ANY cell, in
+    /// Unix seconds the suppression began, 0 when unknown (restored from a snapshot); `None`
+    /// while no cell suppresses. Readiness states it as when the last usable lane went down.
+    fn suppressed_since(&self, destination: DestinationId, now: u64) -> Option<u64>;
+
     /// Side-effect-free: whether the breaker suppresses `destination` in ANY cell — the health
-    fn suppressing(&self, destination: DestinationId, now: u64) -> bool;
+    /// prober's trigger, read from [`Self::suppressed_since`].
+    fn suppressing(&self, destination: DestinationId, now: u64) -> bool {
+        self.suppressed_since(destination, now).is_some()
+    }
 
     /// A health probe's answer, already classified, recorded on EVERY cell of `destination`: a
     fn probed(&self, destination: DestinationId, outcome: Outcome, now: u64, token: &Pass<Route>);

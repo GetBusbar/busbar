@@ -187,6 +187,7 @@ impl UpstreamDef {
             tls,
             auth,
             allow_private,
+            insecure_transport: None,
         })
     }
 }

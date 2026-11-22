@@ -36,7 +36,7 @@ async fn split_admin_listener_no_double_exposure() {
     });
     let upstream_key = directory.join("provider-key");
     std::fs::write(&upstream_key, "unused-upstream-credential").expect("write provider input");
-    let protocol = crate::dist_root_install::provider_dialects()
+    let protocol = crate::dist_root_install::llm_dialects()
         .into_iter()
         .find(|protocol| *protocol == "openai")
         .expect("the actual distribution declares its linked OpenAI provider dialect");
@@ -94,7 +94,7 @@ async fn split_admin_listener_no_double_exposure() {
     if let Some(rotate) = rotate {
         rotate.await;
     }
-    let (data_router, admin_router, _handle) = busbar_kernel::build_split_routers_with_limits(
+    let (data_router, admin_router, _handle) = busbar_core_admin::build_split_routers_with_limits(
         Arc::new(app),
         busbar_kernel_egress::upstream::max_translate_body_bytes(),
         busbar_kernel::config::DEFAULT_MAX_INBOUND_CONCURRENT,
