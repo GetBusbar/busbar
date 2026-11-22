@@ -392,7 +392,16 @@ async fn serve(fapi2: bool) -> Subject {
         // The protected resource the issuer issues for (its audience): the MCP plane instance
         // (its section is `tools:`) at the issuer's origin. With no protected resource the
         // issuer issues nothing.
-        "tools": { "canonical_uri": origin },
+        // CC-53: core protects only the settled `routes.<id>.audience` (the plane's own
+        // `canonical_uri` is the plane's word, read by no one else), on the MCP routes 2, 3, 4.
+        "tools": {
+            "canonical_uri": origin,
+            "routes": {
+                "2": { "audience": origin },
+                "3": { "audience": origin },
+                "4": { "audience": origin },
+            },
+        },
         "providers": {},
         "store": { "module": store_module, "settings": store_settings },
         "plugins": crate::root::test_plugins::config_document(&trusted()),

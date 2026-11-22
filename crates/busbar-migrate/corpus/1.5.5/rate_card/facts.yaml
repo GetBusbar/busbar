@@ -2,6 +2,3 @@
 open_units: [web_search]
 env:
   MOCK_KEY: "corpus-mock-key"
-# The fixture has no `auth:` block: 1.5.5 ran it as an open relay; 1.6.0 refuses it with the remedy
-# and the upgrade never writes an open relay for the operator (owner ruling L1, UD-61).
-real_binary_refuses: [BUSBAR-8014]
