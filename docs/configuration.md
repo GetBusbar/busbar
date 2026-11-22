@@ -143,8 +143,8 @@ telemetry:
 
 A plane owns its own top-level section (`pools:`, `tools:`, `agents:`, `streams:`, `decisions:`, and
 any other registered plane), parsed by that plane and documented in that plane's own documentation:
-[MCP](https://github.com/GetBusbar/busbar-plane-mcp/blob/main/docs/mcp.md), [A2A](https://github.com/GetBusbar/busbar-plane-a2a/blob/main/docs/a2a.md) and
-[voice.md](https://github.com/GetBusbar/busbar-plane-streaming/blob/main/docs/voice.md). Core reserves only the words listed under [Reserved names](#reserved-names) inside
+[MCP](https://github.com/GetBusbar/busbar-plane-tools/blob/main/docs/mcp.md), [A2A](https://github.com/GetBusbar/busbar-plane-agents/blob/main/docs/a2a.md) and
+[voice.md](https://github.com/GetBusbar/busbar-plane-streams/blob/main/docs/voice.md). Core reserves only the words listed under [Reserved names](#reserved-names) inside
 a plane section. `oauth_as:` is likewise an opaque section owned by the OAuth authorization-server
 plane (the MCP protected-resource metadata and its authorization servers); see that plane's
 documentation. Both are judged by their owners, not by this reference.
@@ -748,7 +748,7 @@ other limit's.
 
 ### `rate_card` and `per_request_fee`
 
-Each plane declares its billable units and records a count per unit; core prices `count x rate_card[plane][unit]` from the card under the plane's root block (`<term>.rate_card`, `<term>.fees.per_request`), see [per-plane rate cards](#per-plane-rate-cards-toolsrate_card-agentsrate_card-streamsrate_card-decisionsrate_card). The model plane's per-model card and its legacy `*_utok` spelling are documented in [plane-llm configuration](https://github.com/GetBusbar/busbar-plane-llm/blob/main/docs/configuration.md#rate_card-and-per_request_fee).
+Each plane declares its billable units and records a count per unit; core prices `count x rate_card[plane][unit]` from the card under the plane's root block (`<term>.rate_card`, `<term>.fees.per_request`), see [per-plane rate cards](#per-plane-rate-cards-toolsrate_card-agentsrate_card-streamsrate_card-decisionsrate_card). The model plane's per-model card and its legacy `*_utok` spelling are documented in [models plane configuration](https://github.com/GetBusbar/busbar-plane-models/blob/main/docs/configuration.md#rate_card-and-per_request_fee).
 
 <!-- docs-truth: `plugin_rate_cards` is not a configuration key: the config file and `PUT /config/settings` refuse it as an unknown field (`DeployCfg` and `RootSettings` deny unknown fields and have no such member). Plugin measurement rates are set only by a signed rate-history amendment of a measurement lane (`POST /ledger/amend-rate-history`), and the stored card keeps what it set. -->
 
@@ -759,10 +759,10 @@ The reserved `rate_card` key is also accepted, core-owned, under every non-LLM p
 `pools.rate_card` card and of every other plane's card (there is no root `rate_card:` in 1.6.0). Each entry is the same `{ *_utok fields,
 units: {...} }` shape (a non-LLM plane's classes are all OPEN, so only `units:` is meaningful for
 it); the field-by-field grammar for each is documented in
-[MCP](https://github.com/GetBusbar/busbar-plane-mcp/blob/main/docs/mcp.md) (`tools.rate_card`, keyed by tool name — prices `tool_calls` and `bytes`),
-[A2A](https://github.com/GetBusbar/busbar-plane-a2a/blob/main/docs/a2a.md) (`agents.rate_card`, keyed `agent:<id>` — prices `bytes`, the request + response
+[MCP](https://github.com/GetBusbar/busbar-plane-tools/blob/main/docs/mcp.md) (`tools.rate_card`, keyed by tool name — prices `tool_calls` and `bytes`),
+[A2A](https://github.com/GetBusbar/busbar-plane-agents/blob/main/docs/a2a.md) (`agents.rate_card`, keyed `agent:<id>` — prices `bytes`, the request + response
 body bytes an A2A hop relayed both ways), and
-[voice.md](https://github.com/GetBusbar/busbar-plane-streaming/blob/main/docs/voice.md) (`streams.rate_card`). The same rule applies to every plane:
+[voice.md](https://github.com/GetBusbar/busbar-plane-streams/blob/main/docs/voice.md) (`streams.rate_card`). The same rule applies to every plane:
 its plugin declares the units it measures, and the host checks its configured lanes against
 those declarations. A present card must carry an entry for every configured
 lane (for example every agent under `agents:`); one silent about a lane fails boot and every apply
@@ -783,7 +783,7 @@ internal`; no figure moves, only the status and code the caller sees change.
 > `cache_read`, `cache_write` and the plane's open classes (40 in 1.6.0: `search_units`,
 > `classifications`, `web_fetch_requests`, the Bedrock `guardrail_*` units, the cache-write TTL,
 > Responses tool and Interactions tier classes, and others), listed in
-> [plane-llm configuration](https://github.com/GetBusbar/busbar-plane-llm/blob/main/docs/configuration.md#rate_card-and-per_request_fee); `tools`
+> [models plane configuration](https://github.com/GetBusbar/busbar-plane-models/blob/main/docs/configuration.md#rate_card-and-per_request_fee); `tools`
 > (MCP) = `tool_calls`, `bytes`; `agents` (A2A) = `bytes`; `decisions` = `decision`, `request`, `input_tokens`,
 > `output_tokens`; `streams` (voice) = `audio_tokens_in`, `audio_tokens_out`, `text_tokens_in`,
 > `text_tokens_out`, `audio_seconds_in`, `tool_calls`, `image_tokens_in`, `video_tokens_in`. (`cached_tokens` is reported by both duplex dialects but is
@@ -889,7 +889,7 @@ providers:
 
 ### `models`
 
-Plane-owned: `models` is a reserved key inside the model plane's `pools:` block (a legacy root `models:` is moved there by the migration). Its fields, the upstream model id and the rest are documented in [plane-llm configuration](https://github.com/GetBusbar/busbar-plane-llm/blob/main/docs/configuration.md#models). Core only checks that a `provider` a member names exists in the [provider library](#providers).
+Plane-owned: `models` is a reserved key inside the model plane's `pools:` block (a legacy root `models:` is moved there by the migration). Its fields, the upstream model id and the rest are documented in [models plane configuration](https://github.com/GetBusbar/busbar-plane-models/blob/main/docs/configuration.md#models). Core only checks that a `provider` a member names exists in the [provider library](#providers).
 ---
 
 ### `pools`
@@ -930,19 +930,19 @@ Selection uses Nginx-style smooth weighted round-robin (SWRR) across the healthy
 
 **Empty `members` list is a startup error.**
 
-A pool spanning members that use different underlying protocols produces a startup **warning** (not an error). Cross-protocol requests are translated via the IR (intermediate representation), which carries every field it models into the target's native shape. Source-only fields (e.g. OpenAI `logit_bias`) are dropped before reaching a foreign backend, and so are the few standard ones with no representation on the target at all; the list is in [Fields the target protocol cannot express](https://github.com/GetBusbar/busbar-plane-llm/blob/main/docs/protocols.md#fields-the-target-protocol-cannot-express), and every drop emits a `warn!` naming the field. Attachments (documents, audio, video) cross. Same-protocol members are unaffected: those requests are forwarded byte-for-byte.
+A pool spanning members that use different underlying protocols produces a startup **warning** (not an error). Cross-protocol requests are translated via the IR (intermediate representation), which carries every field it models into the target's native shape. Source-only fields (e.g. OpenAI `logit_bias`) are dropped before reaching a foreign backend, and so are the few standard ones with no representation on the target at all; the list is in [Fields the target protocol cannot express](https://github.com/GetBusbar/busbar-plane-models/blob/main/docs/protocols.md#fields-the-target-protocol-cannot-express), and every drop emits a `warn!` naming the field. Attachments (documents, audio, video) cross. Same-protocol members are unaffected: those requests are forwarded byte-for-byte.
 
 ---
 
 #### Per-attempt timeouts (`attempt_timeout_ms`)
 
-The per-attempt time-to-first-header cap is a generic member setting that a plane accepts in its block; see [plane-llm configuration](https://github.com/GetBusbar/busbar-plane-llm/blob/main/docs/configuration.md#per-attempt-timeouts-attempt_timeout_ms) for the model plane's grammar. The cap is always floored by the request's remaining [`failover`](#failover) budget.
+The per-attempt time-to-first-header cap is a generic member setting that a plane accepts in its block; see [models plane configuration](https://github.com/GetBusbar/busbar-plane-models/blob/main/docs/configuration.md#per-attempt-timeouts-attempt_timeout_ms) for the model plane's grammar. The cap is always floored by the request's remaining [`failover`](#failover) budget.
 
 ---
 
 #### Cross-protocol reasoning (`reasoning`)
 
-Plane-owned: the model plane's reasoning/thinking translation and its per-effort budgets are documented in [plane-llm configuration](https://github.com/GetBusbar/busbar-plane-llm/blob/main/docs/configuration.md#cross-protocol-reasoning-reasoning).
+Plane-owned: the model plane's reasoning/thinking translation and its per-effort budgets are documented in [models plane configuration](https://github.com/GetBusbar/busbar-plane-models/blob/main/docs/configuration.md#cross-protocol-reasoning-reasoning).
 ---
 
 #### Pool `hooks`: ordering and gates
@@ -1060,7 +1060,7 @@ no response header names them.
 
 Circuit-breaker tuning for one target. On the LLM plane a target is a `(pool, lane)` cell, and the state is independent per pool: a lane open in pool A can be closed in pool B. Lane-global state (hard-down, lifetime budget, concurrency semaphore) is shared across all pools.
 
-**This block is accepted on a pool, and only on a pool.** On the LLM plane that is an entry of the top-level `pools:` map. MCP and A2A failover pools are NOT in the top-level `pools:` map: each plane's pools live under the reserved `pools` sub-key of that plane's own section (`tools.pools.<name>`, `agents.pools.<name>`), and the section a pool is written in is its plane. Such a pool takes `members:` (at least two bare registration names from the same section; a member from another section, or one the section does not define, fails boot), `on_exhausted:` only as `{ fallback_pool: <name> }`, a boolean `member_granted:`, and the same `breaker:` block with the same keys, validation and defaults as below; any other field (`repeatable`, `hooks`, `failover`, `affinity`, `weights`, `tier`, ...) is refused (BUSBAR-3127). A plane pool written in the top-level `pools:` is read as an LLM pool, so its members are refused as unknown models; the first-boot migration moves such pools under their section. A `breaker:` on a registration itself (`tools.<server>.breaker:`, `agents.<agent>.breaker:`) is not accepted: `tools:` and `agents:` entries reject unknown keys, so it fails at boot rather than running with the block ignored. The complete MCP and A2A grammar, with every boot refusal, is in [MCP](https://github.com/GetBusbar/busbar-plane-mcp/blob/main/docs/mcp.md) and [A2A](https://github.com/GetBusbar/busbar-plane-a2a/blob/main/docs/a2a.md). The fourth plane noun, `streams:` (live voice), is a singular section rather than a named-definition registry, so it has no pools and no `breaker:` block of its own; its complete grammar is in [voice.md](https://github.com/GetBusbar/busbar-plane-streaming/blob/main/docs/voice.md). The same is true of `tools.<server>.sampling_bounds`, the per-upstream bounds on a server-initiated `sampling/createMessage` ask (`max_messages`, `max_prompt_bytes`, `max_stop_sequences`, `max_stop_sequence_bytes`, `temperature_min_milli`/`temperature_max_milli`, `max_input_response_bytes`): each defaults to a shipped ceiling and an ask past a bound is refused by name, never relayed; the full grammar is in [MCP](https://github.com/GetBusbar/busbar-plane-mcp/blob/main/docs/mcp.md).
+**This block is accepted on a pool, and only on a pool.** On the LLM plane that is an entry of the top-level `pools:` map. MCP and A2A failover pools are NOT in the top-level `pools:` map: each plane's pools live under the reserved `pools` sub-key of that plane's own section (`tools.pools.<name>`, `agents.pools.<name>`), and the section a pool is written in is its plane. Such a pool takes `members:` (at least two bare registration names from the same section; a member from another section, or one the section does not define, fails boot), `on_exhausted:` only as `{ fallback_pool: <name> }`, a boolean `member_granted:`, and the same `breaker:` block with the same keys, validation and defaults as below; any other field (`repeatable`, `hooks`, `failover`, `affinity`, `weights`, `tier`, ...) is refused (BUSBAR-3127). A plane pool written in the top-level `pools:` is read as an LLM pool, so its members are refused as unknown models; the first-boot migration moves such pools under their section. A `breaker:` on a registration itself (`tools.<server>.breaker:`, `agents.<agent>.breaker:`) is not accepted: `tools:` and `agents:` entries reject unknown keys, so it fails at boot rather than running with the block ignored. The complete MCP and A2A grammar, with every boot refusal, is in [MCP](https://github.com/GetBusbar/busbar-plane-tools/blob/main/docs/mcp.md) and [A2A](https://github.com/GetBusbar/busbar-plane-agents/blob/main/docs/a2a.md). The fourth plane noun, `streams:` (live voice), is a singular section rather than a named-definition registry, so it has no pools and no `breaker:` block of its own; its complete grammar is in [voice.md](https://github.com/GetBusbar/busbar-plane-streams/blob/main/docs/voice.md). The same is true of `tools.<server>.sampling_bounds`, the per-upstream bounds on a server-initiated `sampling/createMessage` ask (`max_messages`, `max_prompt_bytes`, `max_stop_sequences`, `max_stop_sequence_bytes`, `temperature_min_milli`/`temperature_max_milli`, `max_input_response_bytes`): each defaults to a shipped ceiling and an ask past a bound is refused by name, never relayed; the full grammar is in [MCP](https://github.com/GetBusbar/busbar-plane-tools/blob/main/docs/mcp.md).
 
 ```yaml
 tools:
@@ -1211,12 +1211,12 @@ Affinity is a **preference, not a hard pin**. If the sticky member is tripped, d
 
 #### Context-length failover
 
-Plane-owned: how a plane declares a member's context ceiling and how an oversized request fails over is documented by that plane; for the model plane see [plane-llm configuration](https://github.com/GetBusbar/busbar-plane-llm/blob/main/docs/configuration.md#context-length-failover). Core supplies only the generic failover walk ([failover](failover.md)).
+Plane-owned: how a plane declares a member's context ceiling and how an oversized request fails over is documented by that plane; for the model plane see [models plane configuration](https://github.com/GetBusbar/busbar-plane-models/blob/main/docs/configuration.md#context-length-failover). Core supplies only the generic failover walk ([failover](failover.md)).
 ---
 
 ### `limits`
 
-Plane-owned: the model plane's operational limits (`default_max_tokens`, `reasoning_effort_budgets`, `request_body_max_bytes`) live inside its own root block and are documented in [plane-llm configuration](https://github.com/GetBusbar/busbar-plane-llm/blob/main/docs/configuration.md#limits). Core's own limits are under [`advanced`](#advanced) and [`outbound`](#outbound).
+Plane-owned: the model plane's operational limits (`default_max_tokens`, `reasoning_effort_budgets`, `request_body_max_bytes`) live inside its own root block and are documented in [models plane configuration](https://github.com/GetBusbar/busbar-plane-models/blob/main/docs/configuration.md#limits). Core's own limits are under [`advanced`](#advanced) and [`outbound`](#outbound).
 
 ---
 
@@ -1630,7 +1630,7 @@ pools:
 
   # Pricing: the ONE cost source (abstract micro-units per token, per model). An
   # open class the card does not price is left unpriced, with one warning naming it;
-  # `units:` prices open classes (0 = free). Full class list: plane-llm configuration.
+  # `units:` prices open classes (0 = free). Full class list: models plane configuration.
   rate_card:
     claude-sonnet: { input_utok: 3.0, output_utok: 15.0, cache_read_utok: 0.3, cache_write_utok: 3.75,
                      units: { search_units: 0, web_fetch_requests: 0, unitemized_tokens: 0 } }
