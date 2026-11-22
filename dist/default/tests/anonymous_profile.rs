@@ -30,6 +30,9 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use base64::Engine as _;
+use busbar_contract::crypto::ed25519::SigningKey;
 use busbar_contract::json::{json, JsonContainerTrait as _, JsonValueTrait as _, Value};
 use e2e_support::{
     bearer, chat_answer, send, streams_section, Reply, Scripted, ADMISSION_STATUSES,
@@ -243,11 +246,21 @@ fn serve_tool(
     let _ = conn.flush();
 }
 
-/// The fronted A2A agent the conformance registration points at: its card at the well-known path
-/// and a JSON-RPC answer to every POST (A2A v1.0, as `e2e_a2a_served.rs` scripts it). Serves for
-/// the life of the test process; returns its port.
-fn a2a_agent() -> u16 {
-    let card = json!({
+/// The DER head of an Ed25519 SubjectPublicKeyInfo (RFC 8410): the root key is the SPKI, base64.
+const SPKI_HEAD: [u8; 12] = [
+    0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
+];
+
+/// The fronted A2A agent the conformance registration points at: its card, signed by an operator
+/// root (A2A v1.0 AgentCardSignature: a detached `EdDSA` JWS over the card's canonical JSON
+/// without `signatures`, as `e2e_trust_after_reload.rs` signs it), at the well-known path, and a
+/// JSON-RPC answer to every POST. An unpinned agent is never sighted, so it could not be approved.
+/// Serves for the life of the test process; returns its port and the root the card is pinned to.
+fn a2a_agent() -> (u16, String) {
+    let signer = SigningKey::from_seed(&[1; 32]).expect("an Ed25519 seed");
+    let root =
+        STANDARD.encode([&SPKI_HEAD[..], &signer.verifying_key().to_bytes()[..]].concat());
+    let mut card = json!({
         "name": "conformance agent",
         "description": "answers the conformance run",
         "version": "1",
@@ -260,6 +273,12 @@ fn a2a_agent() -> u16 {
             { "url": "http://agent.invalid/a2a", "protocolBinding": "JSONRPC", "protocolVersion": "1.0" }
         ],
     });
+    let payload = card.to_string();
+    let protected =
+        URL_SAFE_NO_PAD.encode(json!({ "alg": "EdDSA", "kid": "conformance-1" }).to_string());
+    let input = format!("{protected}.{}", URL_SAFE_NO_PAD.encode(payload.as_bytes()));
+    let signature = URL_SAFE_NO_PAD.encode(signer.sign(input.as_bytes()));
+    card["signatures"] = json!([{ "protected": protected, "signature": signature }]);
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind the agent");
     let port = listener.local_addr().expect("its address").port();
     std::thread::spawn(move || {
@@ -293,7 +312,7 @@ fn a2a_agent() -> u16 {
             });
         }
     });
-    port
+    (port, root)
 }
 
 /// The MCP plane's sections: the `mcp:` block with no issuer (the plane carries no auth policy)
@@ -323,16 +342,20 @@ fn mcp_sections(data: u16, upstream: &Upstream) -> String {
     };
     let approval =
         |name: &str| format!("    {name}:\n      items:\n        {TOOL}: \"{digest}\"\n");
+    let (agent_port, root) = a2a_agent();
     let agents = format!(
-        "agents:\n  format: 2\n  insecure_transport: {{ accept: plaintext, reason: \"loopback test agent\" }}\n  agents:\n    conformance-agent:\n      url: \"http://127.0.0.1:{}/a2a\"\n      allow_private: true\n      pin: unpinned\n",
-        a2a_agent()
+        "agents:\n  format: 2\n  insecure_transport: {{ accept: plaintext, reason: \"loopback test agent\" }}\n  agents:\n    conformance-agent:\n      url: \"http://127.0.0.1:{agent_port}/a2a\"\n      allow_private: true\n      pin: jws_issuer_key\n"
+    );
+    let agent_root = format!(
+        "    conformance-agent:\n      root: {{ mechanism: jws_issuer_key, key: \"{root}\" }}\n"
     );
     format!(
-        "tools:\n  format: 2\n  canonical_uri: \"http://127.0.0.1:{data}/mcp\"\n  servers:\n{}{}trust:\n  tools:\n{}{}{}",
+        "tools:\n  format: 2\n  canonical_uri: \"http://127.0.0.1:{data}/mcp\"\n  servers:\n{}{}trust:\n  tools:\n{}{}  agents:\n{}{}",
         registration("probe"),
         registration("other"),
         approval("probe"),
         approval("other"),
+        agent_root,
         agents
     )
 }
