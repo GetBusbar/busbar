@@ -2186,11 +2186,28 @@ impl Steps<'_> {
     }
 }
 
+/// What the Store's admitted backend is seen through before core admits its format: a layer a
+/// caller puts over the boot's own backend (a test observing or shaping the calls every core
+/// reader makes). Applied once, where S6 attaches the Store; with none the backend is the boot's.
+pub(crate) type WrapBackend = Arc<
+    dyn Fn(
+            busbar_contract::persistence::axis::OpenedBackend,
+        ) -> busbar_contract::persistence::axis::OpenedBackend
+        + Send
+        + Sync,
+>;
+
 /// S6 attaches the Store and establishes its deployment identity without constructing serving dependencies.
-fn deployment_read(startup: Arc<Mutex<Option<Startup>>>) -> Box<DeploymentRead> {
+fn deployment_read(
+    startup: Arc<Mutex<Option<Startup>>>,
+    wrap: Option<WrapBackend>,
+) -> Box<DeploymentRead> {
     Box::new(
         move |handle: &StoreHandle| -> BoxFut<'static, Result<[u8; 16], String>> {
-            let backend = handle.backend.clone();
+            let backend = match &wrap {
+                Some(wrap) => wrap(handle.backend.clone()),
+                None => handle.backend.clone(),
+            };
             let startup = Arc::clone(&startup);
             Box::pin(async move {
                 let admitted = super::boot::admit_format(backend, true).await?;
@@ -2484,6 +2501,19 @@ pub(crate) async fn prepare_bootstrap(
     guard: Guard,
     stdio: Option<&std::collections::BTreeMap<&'static str, busbar_contract::yaml::Value>>,
 ) -> Result<Option<(BootstrapReady, Startup)>, String> {
+    prepare_bootstrap_with(runtime, process, file_images, cfg, guard, stdio, None).await
+}
+
+/// [`prepare_bootstrap`], with the Store's admitted backend seen through `wrap` ([`WrapBackend`]).
+pub(crate) async fn prepare_bootstrap_with(
+    runtime: tokio::runtime::Handle,
+    process: &busbar_plugin_loader::process::ProcessResources,
+    file_images: super::boot::images::FileImages,
+    cfg: &RootCfg,
+    guard: Guard,
+    stdio: Option<&std::collections::BTreeMap<&'static str, busbar_contract::yaml::Value>>,
+    wrap: Option<WrapBackend>,
+) -> Result<Option<(BootstrapReady, Startup)>, String> {
     let protected_images = Arc::new(file_images.protect(cfg)?);
     let protected_instances = Arc::new(super::boot::inputs::BootInstances::capture(cfg));
     let images = file_images.images;
@@ -2549,7 +2579,7 @@ pub(crate) async fn prepare_bootstrap(
     core_modules.dedup();
     let core_refs: Vec<&str> = core_modules.iter().map(String::as_str).collect();
     let startup: Arc<Mutex<Option<Startup>>> = Arc::default();
-    let reader = deployment_read(Arc::clone(&startup));
+    let reader = deployment_read(Arc::clone(&startup), wrap);
     let storeless = match cfg.store {
         Some(_) => None,
         None => Some(storeless_startup(&startup).await?),

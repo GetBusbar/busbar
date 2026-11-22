@@ -63,6 +63,7 @@ pub(crate) struct AdminServing {
     edits: Vec<Edit>,
     route_edits: Vec<Edit>,
     wrap_rules: Option<WrapRules>,
+    wrap_backend: Option<crate::root::min3_boot::WrapBackend>,
 }
 
 impl AdminServing {
@@ -89,6 +90,7 @@ impl AdminServing {
             edits: Vec::new(),
             route_edits: Vec::new(),
             wrap_rules: None,
+            wrap_backend: None,
         }
     }
 
@@ -211,6 +213,24 @@ impl AdminServing {
             + 'static,
     ) -> Self {
         self.wrap_rules = Some(Box::new(wrap));
+        self
+    }
+
+    /// Admit the Store's backend seen through `wrap`, where the boot attaches it (S6, before core
+    /// admits its format): every core reader of the served deployment (governance, the overlay,
+    /// the money book) then calls the backend `wrap` returns. The wrapper must forward every call
+    /// it does not observe or shape.
+    #[must_use]
+    pub(crate) fn wrap_backend(
+        mut self,
+        wrap: impl Fn(
+                busbar_contract::persistence::axis::OpenedBackend,
+            ) -> busbar_contract::persistence::axis::OpenedBackend
+            + Send
+            + Sync
+            + 'static,
+    ) -> Self {
+        self.wrap_backend = Some(Arc::new(wrap));
         self
     }
 }
@@ -598,6 +618,7 @@ pub(crate) async fn prepare(serving: AdminServing) -> (busbar_kernel::state::App
         edits,
         route_edits,
         wrap_rules,
+        wrap_backend,
     } = serving;
     // The document states the very plugin policy its Store is admitted under, so the grammar
     // admission gives at open is the one the document was read under (BUSBAR-3170).
@@ -680,13 +701,14 @@ pub(crate) async fn prepare(serving: AdminServing) -> (busbar_kernel::state::App
     // The boot's own I/O executor (`process_io.handle()` in `main.rs`), not the test's runtime:
     // a configured secret reference resolves synchronously onto it, so on a current-thread test
     // runtime it would wait on the one thread that is waiting (`auth.signing_key` never resolves).
-    let (bootstrap, startup) = crate::root::min3_boot::prepare_bootstrap(
+    let (bootstrap, startup) = crate::root::min3_boot::prepare_bootstrap_with(
         crate::root::connector::io_reactor(),
         process,
         images.clone(),
         &cfg,
         guard.clone(),
         None,
+        wrap_backend,
     )
     .await
     .expect("admit the staged application Store")
