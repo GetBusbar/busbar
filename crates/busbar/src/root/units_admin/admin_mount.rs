@@ -129,6 +129,19 @@ impl AdminNode {
             .into_answer()
     }
 
+    /// A native request as the operator listener hands it over: its bound unit and the physical
+    /// owner the node completes once the credential earns its native execution.
+    #[cfg(test)]
+    pub(crate) async fn answer_physical(
+        &self,
+        request: AdminRequest,
+        physical: busbar_kernel::inbound::native::CompletingPhysicalRequest,
+    ) -> AdminAnswer {
+        self.answer_with_admission(request, None, Some(physical))
+            .await
+            .into_answer()
+    }
+
     async fn answer_with_admission(
         &self,
         request: AdminRequest,
@@ -1396,7 +1409,7 @@ pub(crate) fn mount_node(
             }));
             let live = Arc::clone(app);
             units.admin.pools = Arc::new(move |pool: &str| {
-                busbar_kernel::governance::group_provision::pool_known(&live.load(), pool)
+                busbar_kernel::governance::group_provision::member_set_known(&live.load(), pool)
             });
 
             units.admin.ledger = Arc::new(super::CountsLedger::new(Arc::clone(app)));
