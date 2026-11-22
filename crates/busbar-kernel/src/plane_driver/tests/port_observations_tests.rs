@@ -115,7 +115,6 @@ async fn fixture() -> Fixture {
             lane: "serving".into(),
             classes: Arc::from(vec!["work_units".into(), "other_units".into()]),
             arrived: 100,
-            mode: crate::config::groups::ExhaustionMode::FinishUnit,
             fee: FeeRefund::CallerStatus,
             charge: grant.charge().clone(),
         },
