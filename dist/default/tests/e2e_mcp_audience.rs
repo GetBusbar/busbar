@@ -304,9 +304,8 @@ providers:
 models:
   test-model:
     provider: mock
-llm:
-  insecure_transport: {{ accept: plaintext, reason: "loopback scripted upstream" }}
 per_request_fee: 0
+public_url: "http://127.0.0.1:{data}"
 tools:
   canonical_uri: "http://127.0.0.1:{data}/mcp"
   authorization_servers: ["http://127.0.0.1:{admin}"]
@@ -392,10 +391,10 @@ fn admin_accepts(gateway: &Gateway) {
     }
 }
 
-/// The audience the written document binds to route `id` under the `mcp` plane block (the route key
+/// The audience the written document binds to route `id` under the `tools` plane block (the route key
 /// in either YAML form).
 fn route_audience(doc: &Yaml, id: u64) -> Option<String> {
-    doc.get("mcp")?
+    doc.get("tools")?
         .get("routes")?
         .as_mapping()?
         .iter()

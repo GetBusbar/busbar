@@ -2307,14 +2307,14 @@ impl busbar_contract::auth_calls::OutboundAuth for Unasked {
     fn fields_now(
         &self,
         _: u64,
-        _: &busbar_contract::auth_calls::FieldsRequest,
+        _: &busbar_contract::auth_calls::FieldsRequest<'_>,
     ) -> Option<busbar_contract::auth_calls::Fields> {
         None
     }
     fn fields(
         &self,
         _: u64,
-        _: busbar_contract::auth_calls::FieldsRequest,
+        _: &busbar_contract::auth_calls::FieldsRequest<'_>,
         _: u64,
     ) -> Box<dyn busbar_contract::auth_calls::Fielding> {
         Box::new(Unanswered)

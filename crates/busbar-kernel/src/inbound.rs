@@ -186,8 +186,9 @@ pub struct Answer {
     pub flow: u32,
     /// The request's unit.
     pub unit: UnitRef,
-    /// The field lines and query keys the line's auths named, the union so far.
-    pub strips: Vec<Strip>,
+    /// The field lines and query keys the line's auths named, the union so far: the unit's own
+    /// list, shared with it, never copied per answer.
+    pub strips: Arc<Vec<Strip>>,
 }
 
 pub type Done = Box<dyn FnOnce(Result<Answer, &'static str>) + Send>;
@@ -557,7 +558,7 @@ pub(crate) struct AdmittedRequest {
     handed: Arc<Head>,
     /// What the unit derived from `original`, carried from its auth calls (SP-A1 / SP-AU1).
     derived: Arc<Derived>,
-    pub(crate) strips: Vec<Strip>,
+    pub(crate) strips: Arc<Vec<Strip>>,
     replay: Option<Arc<ReplayAdmission>>,
     deadline: Option<std::time::Instant>,
     alive: Arc<std::sync::atomic::AtomicBool>,
@@ -910,10 +911,12 @@ struct UnitState {
     /// The line's auth chain, in walk order: shared with the table, never copied per unit.
     providers: Arc<[Text]>,
 
-    identities: Vec<Option<VerifiedIdentity>>,
-    replays: Vec<Option<Arc<ReplayAdmission>>>,
+    /// The identities chain positions produced, held until the verdict settles: allocated only
+    /// when a position yields one; `None` once settled or retired (a later identity is dropped).
+    held: Option<Vec<HeldIdentity>>,
     replay: Option<Arc<ReplayAdmission>>,
-    strips: Vec<Strip>,
+    /// Grown in place while only the unit holds it (an answer shares it, it is not copied).
+    strips: Arc<Vec<Strip>>,
     admitted: Option<Admitted>,
 
     credential: Option<Secret<String>>,
@@ -958,10 +961,9 @@ impl UnitState {
             alive: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             answers: vec![None; providers.len()],
             providers: Arc::clone(providers),
-            identities: vec![None; providers.len()],
-            replays: vec![None; providers.len()],
+            held: Some(Vec::new()),
             replay: None,
-            strips: Vec::new(),
+            strips: Arc::clone(&NO_STRIPS),
             admitted: None,
             credential: None,
             signed: false,
@@ -974,8 +976,13 @@ impl UnitState {
     fn settle(&mut self) {
         match self.fixed() {
             Some(Fixed::Admitted(i)) if self.admitted.is_none() => {
-                if let Some(id) = self.identities.get_mut(i).and_then(Option::take) {
-                    self.replay = self.replays.get_mut(i).and_then(Option::take);
+                if let Some(HeldIdentity {
+                    identity: id,
+                    replay,
+                    ..
+                }) = self.take_held(i)
+                {
+                    self.replay = replay;
                     let provider = self.providers.get(i).cloned().unwrap_or_default();
                     let resolved = if provider == crate::config::KEYS_MODULE {
                         self.resolved.take()
@@ -992,19 +999,24 @@ impl UnitState {
                     self.credential = credential;
                     self.admitted = Some(admitted);
                 }
-                self.identities.clear();
-                self.replays.clear();
+                self.held = None;
                 self.resolved = None;
                 self.signed_authority = None;
             }
             Some(Fixed::Denied | Fixed::Overloaded) => {
-                self.identities.clear();
-                self.replays.clear();
+                self.held = None;
                 self.resolved = None;
                 self.signed_authority = None;
             }
             _ => {}
         }
+    }
+
+    /// Takes the identity chain position `index` produced, if it is still held.
+    fn take_held(&mut self, index: usize) -> Option<HeldIdentity> {
+        let held = self.held.as_mut()?;
+        let at = held.iter().position(|h| h.index == index)?;
+        Some(held.swap_remove(at))
     }
 
     fn fixed(&self) -> Option<Fixed> {
@@ -1061,6 +1073,38 @@ fn position_work(fixed: Option<Fixed>, answer: Option<Judged>) -> PositionWork {
     }
 }
 
+/// An identity chain position `index` produced, with its replay claim.
+struct HeldIdentity {
+    index: usize,
+    identity: VerifiedIdentity,
+    replay: Option<Arc<ReplayAdmission>>,
+}
+
+/// Records what chain position `index` (of `positions`) produced, replacing its earlier
+/// identity; nothing is held once the verdict settled or the identities were retired.
+fn hold_identity(
+    held: &mut Option<Vec<HeldIdentity>>,
+    positions: usize,
+    index: usize,
+    identity: Option<VerifiedIdentity>,
+    replay: Option<Arc<ReplayAdmission>>,
+) {
+    let Some(held) = held.as_mut() else {
+        return;
+    };
+    if index >= positions {
+        return;
+    }
+    held.retain(|h| h.index != index);
+    if let Some(identity) = identity {
+        held.push(HeldIdentity {
+            index,
+            identity,
+            replay,
+        });
+    }
+}
+
 struct InheritedPeerAnswer {
     index: usize,
     answer: Option<Judged>,
@@ -1072,8 +1116,7 @@ fn inherited_peer_answers<'a>(
     providers: &'a [Text],
     request_auths: &'a HashSet<String>,
     answers: &'a [Option<Judged>],
-    identities: &'a [Option<VerifiedIdentity>],
-    replays: &'a [Option<Arc<ReplayAdmission>>],
+    held: &'a [HeldIdentity],
 ) -> impl Iterator<Item = InheritedPeerAnswer> + 'a {
     answers
         .iter()
@@ -1085,11 +1128,12 @@ fn inherited_peer_answers<'a>(
             {
                 return None;
             }
+            let held = held.iter().find(|h| h.index == index);
             Some(InheritedPeerAnswer {
                 index,
                 answer,
-                identity: identities.get(index).cloned().flatten(),
-                replay: replays.get(index).cloned().flatten(),
+                identity: held.map(|h| h.identity.clone()),
+                replay: held.and_then(|h| h.replay.clone()),
             })
         })
 }
@@ -1126,8 +1170,18 @@ fn peer_payload_empty(unit: UnitRef, head: &Head, body: Option<&[u8]>) -> bool {
     unit.is_none() && body.is_none() && head.is_empty()
 }
 
-fn inbound_answer(fixed: Option<Fixed>, unit: UnitRef, peer: bool, strips: &[Strip]) -> Answer {
-    let strips = if peer { Vec::new() } else { strips.to_vec() };
+/// No line named: shared by every unit until its first strip and by every peer answer.
+static NO_STRIPS: std::sync::LazyLock<Arc<Vec<Strip>>> =
+    std::sync::LazyLock::new(|| Arc::new(Vec::new()));
+
+/// A unit's answer: its strips are shared with it (a peer answer names none).
+fn shared_answer(
+    fixed: Option<Fixed>,
+    unit: UnitRef,
+    peer: bool,
+    strips: &Arc<Vec<Strip>>,
+) -> Answer {
+    let strips = Arc::clone(if peer { &*NO_STRIPS } else { strips });
     Answer {
         flow: match fixed {
             Some(Fixed::Denied | Fixed::Overloaded) => FLOW_STOP,
@@ -1136,6 +1190,12 @@ fn inbound_answer(fixed: Option<Fixed>, unit: UnitRef, peer: bool, strips: &[Str
         unit,
         strips,
     }
+}
+
+/// [`shared_answer`] over a list of strips the unit does not hold yet.
+#[cfg(test)]
+fn inbound_answer(fixed: Option<Fixed>, unit: UnitRef, peer: bool, strips: &[Strip]) -> Answer {
+    shared_answer(fixed, unit, peer, &Arc::new(strips.to_vec()))
 }
 
 fn connection_allows_key_prestep(answers: &[Option<Judged>]) -> bool {
@@ -2005,7 +2065,7 @@ impl Inbound {
                 original: unit.head.as_ref().unwrap_or(handed).clone(),
                 handed: handed.clone(),
                 derived: Arc::clone(&unit.derived),
-                strips: unit.strips.clone(),
+                strips: Arc::clone(&unit.strips),
                 replay: unit.replay.clone(),
                 deadline: unit.deadline,
                 alive: Arc::clone(&unit.alive),
@@ -2129,12 +2189,16 @@ impl Inbound {
                     providers,
                     &state.table.request_auths,
                     &peer.answers,
-                    &peer.identities,
-                    &peer.replays,
+                    peer.held.as_deref().unwrap_or_default(),
                 ) {
                     state.answers[inherited.index] = inherited.answer;
-                    state.identities[inherited.index] = inherited.identity;
-                    state.replays[inherited.index] = inherited.replay;
+                    hold_identity(
+                        &mut state.held,
+                        providers.len(),
+                        inherited.index,
+                        inherited.identity,
+                        inherited.replay,
+                    );
                 }
             }
         }
@@ -2489,7 +2553,7 @@ impl Inbound {
                                     u.signed_pending = false;
                                     for strip in strips {
                                         if !u.strips.contains(&strip) {
-                                            u.strips.push(strip);
+                                            Arc::make_mut(&mut u.strips).push(strip);
                                         }
                                     }
                                 })
@@ -2542,8 +2606,7 @@ impl Inbound {
                                     u.admitted.take(),
                                     u.credential.take(),
                                     u.resolved.take(),
-                                    std::mem::take(&mut u.identities),
-                                    std::mem::take(&mut u.replays),
+                                    std::mem::take(&mut u.held),
                                     u.replay.take(),
                                 );
                                 u.signed = false;
@@ -2569,10 +2632,10 @@ impl Inbound {
                                 for carrier in table.listener.app.auth.carriers() {
                                     let strip = Strip::field(carrier.as_str().to_string());
                                     if !u.strips.contains(&strip) {
-                                        u.strips.push(strip);
+                                        Arc::make_mut(&mut u.strips).push(strip);
                                     }
                                 }
-                                (retired, u.strips.clone())
+                                (retired, Arc::clone(&u.strips))
                             })
                             .ok_or(UNIT_FOREIGN)?;
                         drop(retired);
@@ -2666,7 +2729,7 @@ impl Inbound {
 
     fn answer(&self, target: Target, unit: UnitRef, peer: bool) -> Result<Answer, &'static str> {
         self.with_state(target, |u| {
-            inbound_answer(u.fixed_at(peer), unit, peer, &u.strips)
+            shared_answer(u.fixed_at(peer), unit, peer, &u.strips)
         })
         .ok_or(UNIT_FOREIGN)
     }
@@ -2678,14 +2741,12 @@ impl Inbound {
                     u.admitted.take(),
                     u.credential.take(),
                     u.resolved.take(),
-                    std::mem::take(&mut u.identities),
-                    std::mem::take(&mut u.replays),
+                    std::mem::take(&mut u.held),
                     u.replay.take(),
                 );
                 u.answers.fill(Some(Judged::Pass));
                 u.answers[index] = None;
-                u.identities = vec![None; u.answers.len()];
-                u.replays = vec![None; u.answers.len()];
+                u.held = Some(Vec::new());
                 u.signed = false;
                 u.signed_pending = false;
                 retired
@@ -2752,18 +2813,13 @@ impl Inbound {
             }
             for s in strips {
                 if !u.strips.contains(&s) {
-                    u.strips.push(s);
+                    Arc::make_mut(&mut u.strips).push(s);
                 }
             }
             if let Some(slot) = u.answers.get_mut(index) {
                 *slot = Some(judged);
             }
-            if let Some(slot) = u.identities.get_mut(index) {
-                *slot = identity;
-            }
-            if let Some(slot) = u.replays.get_mut(index) {
-                *slot = replay;
-            }
+            hold_identity(&mut u.held, u.answers.len(), index, identity, replay);
             if resolved.is_some() {
                 u.resolved = resolved;
                 u.signed_authority = authority;

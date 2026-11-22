@@ -383,6 +383,18 @@ impl Deployment {
         self.provider(name, protocol, base_url)
     }
 
+    /// A provider that takes no credential and that only a plane other than llm reaches: a
+    /// loopback plaintext upstream with no llm-plane `error_map` (no image reaching it owns one).
+    pub fn non_llm_keyless_provider(
+        mut self,
+        name: &str,
+        protocol: &str,
+        base_url: &str,
+    ) -> Deployment {
+        self.keyless.push(name.to_owned());
+        self.non_llm_provider(name, protocol, base_url)
+    }
+
     /// A provider of this protocol at this base URL that takes no credential (`api_key: none`):
     /// a loopback plaintext upstream, as the live engine of the kit runs one. A credential is never
     /// presented over plaintext, so a keyed provider there is not dialled.
@@ -644,6 +656,11 @@ impl Drop for Node {
 }
 
 impl Node {
+    /// The node's process id (its `/proc/<pid>` readings: resident memory).
+    pub fn pid(&self) -> u32 {
+        self.child.id()
+    }
+
     pub fn log(&self) -> String {
         std::fs::read_to_string(&self.log).unwrap_or_default()
     }
