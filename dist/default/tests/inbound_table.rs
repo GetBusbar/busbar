@@ -260,7 +260,7 @@ fn body_of(word: &str, cap: usize) -> (Option<&'static str>, Vec<u8>, bool) {
         ),
         "realtime-mint" => (
             JSON,
-            text(r#"{"session":{"type":"realtime","model":"test-model"}}"#),
+            text(r#"{"session":{"type":"realtime","model":"voice-model"}}"#),
             false,
         ),
         // One byte past the configured cap, with its length declared.
@@ -316,7 +316,9 @@ fn boot(upstream: &str, with_planes: bool) -> Booted {
     // A resolved provider entry needs `error_map` (the llm plane's provider schema). One provider
     // per dialect whose one-shot operations a v1.5.5 route reaches (an Anthropic member speaks
     // chat and count_tokens only). The decisions plane speaks only decisions dialects, so its
-    // models name a jev provider (`decide`) and a nanojev one (`nano`) at the same mock upstream.
+    // models name a jev provider (`decide`) and a nanojev one (`nano`) at the same mock upstream; the
+    // streaming plane's members name a provider of its own word (`rt`, openai_realtime; no `error_map`,
+    // which no image reaching it owns).
     std::fs::write(
         dir.join("providers.yaml"),
         format!(
@@ -325,7 +327,8 @@ fn boot(upstream: &str, with_planes: bool) -> Booted {
              co:\n  protocol: cohere\n  base_url: \"{upstream}\"\n  error_map: {{}}\n\
              gem:\n  protocol: gemini\n  base_url: \"{upstream}\"\n  error_map: {{}}\n\
              decide:\n  protocol: jev\n  base_url: \"{upstream}\"\n\
-             nano:\n  protocol: nanojev\n  base_url: \"{upstream}\"\n"
+             nano:\n  protocol: nanojev\n  base_url: \"{upstream}\"\n\
+             rt:\n  protocol: openai_realtime\n  base_url: \"{upstream}\"\n"
         ),
     )
     .unwrap();
@@ -367,6 +370,9 @@ providers:
     api_key: {{ env: MOCK_KEY }}
     auth: bearer
   nano:
+    api_key: {{ env: MOCK_KEY }}
+    auth: bearer
+  rt:
     api_key: {{ env: MOCK_KEY }}
     auth: bearer
 pools:

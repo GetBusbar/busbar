@@ -44,7 +44,8 @@ use std::time::{Duration, Instant};
 
 use busbar_contract::json::{json, JsonContainerTrait as _, JsonValueTrait as _, Value};
 use e2e_support::{
-    bearer, chat_answer, send, streams_section, Reply, Scripted, ADMISSION_STATUSES,
+    bearer, chat_answer, realtime_entries, send, streams_section, Reply, Scripted,
+    ADMISSION_STATUSES,
 };
 
 /// The operator's token, and its SHA-256 as the admin-tokens plugin's settings state it (the pair
@@ -199,6 +200,10 @@ fn write_config(dir: &Path, data: u16, admin: u16, base: &Scripted, shape: &Shap
             name = d.name
         ));
     }
+    // The streaming plane's own provider `rt`: its member is on a provider speaking its own word.
+    let (realtime_entry, realtime_keyed) = realtime_entries(&base.url(""));
+    catalog.push_str(&realtime_entry);
+    keyed.push_str(realtime_keyed);
     std::fs::write(dir.join("providers.yaml"), catalog).expect("write providers.yaml");
 
     let digest = tool_digest(TOOL, TOOL_DESCRIPTION, &ping_schema());
@@ -284,10 +289,11 @@ pools:
             } else {
                 format!("  role_bindings:\n    anonymous:\n      \"*\": {}\n", shape.binding)
             },
-            streams = streams_section(""),
             // The decisions plane's own section (as decisions_served.rs writes it): the model the walk names
             // (`e2e`), its catalog entry, its rate card and the audited acceptance of the plaintext loopback upstream.
             decisions = "decisions:\n  insecure_transport: { accept: plaintext, reason: \"loopback test upstream\" }\n  catalog:\n    e2e:\n      description: \"one_path decisions fixture (not a provider model)\"\n      release_date: \"2026-11-09\"\n  models:\n    e2e:\n      provider: mock\n  rate_card:\n    e2e: { units: { decision: 1, request: 0, input_tokens: 0, output_tokens: 0 } }\n",
+            // `voice-model`: `test-model` is the llm block's (on `mock`), and one model name is one lane.
+            streams = streams_section(&["voice-model"], ""),
         ),
     )
     .expect("write config.yaml");
