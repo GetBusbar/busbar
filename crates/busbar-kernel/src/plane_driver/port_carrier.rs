@@ -289,7 +289,7 @@ pub(super) async fn write_channels<K: Calls + ?Sized>(
                         unavailable().as_bytes(),
                         effects,
                     )?;
-                    answers.extend(task.resolve(piece, resolver, effects).await?);
+                    task.resolve(piece, answers, resolver, effects).await?;
                 }
             }
         }
@@ -382,9 +382,12 @@ impl CarrierSession {
         effects: &dyn Effects,
         books: &dyn Books,
     ) -> Result<(), SessionError> {
-        let mut answers = task.resolve(answer, resolver, effects).await?;
+        let mut answers = task.lend_answers();
+        task.resolve(answer, &mut answers, resolver, effects)
+            .await?;
         write_channels(task, &mut answers, resolver, effects).await?;
-        absorb(ran, &mut None, answers, books);
+        absorb(ran, &mut None, answers.drain(..), books);
+        task.hand_back_answers(answers);
         Ok(())
     }
 

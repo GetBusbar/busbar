@@ -1481,6 +1481,9 @@ pub struct Task<'k, K: Calls + ?Sized> {
     pub(super) held: Channels,
     /// The answers a resolve stage still has to resolve, reused stage to stage (`Task::resolve`).
     pub(super) queue: std::collections::VecDeque<Answer>,
+    /// The answers a resolve stage writes, lent to the caller that applies them and handed back emptied
+    /// ([`Self::lend_answers`], [`Self::hand_back_answers`]): one buffer reused stage to stage.
+    answers: Vec<Answer>,
     /// What the resolver reads from the host for this session's intents (a LOOKUP's hits, a TRUST_STATE's
     /// items, a TRUST_VERIFY's named member), reused intent to intent; empty until the first such intent.
     pub(super) reads: super::port_intents::Reads,
@@ -1634,6 +1637,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             messages: false,
             held: Channels::default(),
             queue: std::collections::VecDeque::new(),
+            answers: Vec::new(),
             reads: super::port_intents::Reads::default(),
             labels,
         };
@@ -1689,12 +1693,28 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             messages: false,
             held: Channels::default(),
             queue: std::collections::VecDeque::new(),
+            answers: Vec::new(),
             reads: super::port_intents::Reads::default(),
             labels: super::port_serve::Labels::new(),
         };
         let answer = task.checked(answer)?;
         buffered.release();
         Ok((task, answer))
+    }
+
+    /// The task's answer buffer, lent empty to a caller that resolves into it ([`Self::resolve`]); its
+    /// capacity is the one the last stage handed back. A second lend while one is out starts empty.
+    pub(crate) fn lend_answers(&mut self) -> Vec<Answer> {
+        std::mem::take(&mut self.answers)
+    }
+
+    /// A lent answer buffer handed back once its answers are applied: emptied, and kept when it holds
+    /// more room than the one the task has, for the next stage to resolve into.
+    pub(crate) fn hand_back_answers(&mut self, mut answers: Vec<Answer>) {
+        answers.clear();
+        if answers.capacity() > self.answers.capacity() {
+            self.answers = answers;
+        }
     }
 
     /// The request answer's label facts, taken once by the session's [`super::port_serve::Ran`].

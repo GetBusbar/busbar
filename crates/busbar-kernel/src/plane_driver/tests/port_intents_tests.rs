@@ -875,7 +875,9 @@ fn run(
     subject: Option<[u8; 32]>,
 ) -> Result<Vec<crate::plane_driver::port_session::Answer>, SessionError> {
     let (mut task, first) = Task::begin(script, &req(), b"", &Quiet)?;
-    finish(task.resolve(first, &Resolver::new(host, subject), &Quiet))
+    let mut answers = Vec::new();
+    finish(task.resolve(first, &mut answers, &Resolver::new(host, subject), &Quiet))?;
+    Ok(answers)
 }
 
 fn hits_of(bytes: &[u8]) -> Vec<(u32, Vec<u8>, Vec<u8>)> {
@@ -1160,8 +1162,9 @@ fn an_enforcing_hook_holds_a_mutation_before_a_local_response() {
     };
     let host = Host::default();
     let (mut task, first) = Task::begin(&script, &req(), b"", &Quiet).unwrap();
-    let held =
-        finish(task.resolve_before_hooks(first, &Resolver::new(&host, None), &Quiet)).unwrap();
+    let mut held = Vec::new();
+    finish(task.resolve_before_hooks(first, &mut held, &Resolver::new(&host, None), &Quiet))
+        .unwrap();
     assert!(
         host.seen().is_empty(),
         "a hook refusal must leave the Store untouched"
@@ -1189,7 +1192,13 @@ fn a_hook_prerequisite_never_reads_before_its_held_mutation() {
     };
     let host = Host::default();
     let (mut task, first) = Task::begin(&script, &req(), b"", &Quiet).unwrap();
-    assert!(finish(task.resolve_before_hooks(first, &Resolver::new(&host, None), &Quiet)).is_err());
+    assert!(finish(task.resolve_before_hooks(
+        first,
+        &mut Vec::new(),
+        &Resolver::new(&host, None),
+        &Quiet
+    ))
+    .is_err());
     assert!(
         host.seen().is_empty(),
         "neither mutation nor stale read may escape the barrier"
@@ -1220,7 +1229,7 @@ fn the_admission_screen_answers_a_destination_verification_beside_the_grant() {
     };
     let (mut task, first) = Task::begin(&script, &req(), b"", &Quiet).unwrap();
     let resolver = Resolver::new(&host, None).with_principal("alice", b"ID");
-    let screened = finish(task.resolve_before_hooks(first, &resolver, &Quiet));
+    let screened = finish(task.resolve_before_hooks(first, &mut Vec::new(), &resolver, &Quiet));
     assert!(screened.is_ok(), "{screened:?}");
     let seen = host.seen();
     for read in [
@@ -1557,7 +1566,9 @@ fn run_as(
 ) -> Result<Vec<crate::plane_driver::port_session::Answer>, SessionError> {
     let (mut task, first) = Task::begin(script, &req(), b"", &Quiet)?;
     let resolver = Resolver::new(host, None).with_principal("alice", identity);
-    finish(task.resolve(first, &resolver, &Quiet))
+    let mut answers = Vec::new();
+    finish(task.resolve(first, &mut answers, &resolver, &Quiet))?;
+    Ok(answers)
 }
 
 fn entitle_answers(bytes: &[u8]) -> Vec<(u32, u32)> {
@@ -1832,7 +1843,7 @@ fn the_anonymous_principal_is_never_issued_a_credential() {
     let (mut task, first) = Task::begin(&script, &req(), b"", &Quiet).unwrap();
     let resolver =
         Resolver::new(&host, None).with_principal(crate::auth::native_chain::ANONYMOUS, b"ID");
-    finish(task.resolve(first, &resolver, &Quiet)).unwrap();
+    finish(task.resolve(first, &mut Vec::new(), &resolver, &Quiet)).unwrap();
     assert!(
         host.seen().iter().all(|call| !call.starts_with("mint")),
         "no credential is minted for the shared anonymous principal: {:?}",
@@ -2216,7 +2227,7 @@ fn a_client_offer_is_accepted_on_the_requests_route_and_the_local_answer_comes_b
     let host = Host::default();
     let (mut task, first) = Task::begin(&script, &req(), b"", &Quiet).unwrap();
     let resolver = Resolver::new(&host, None).with_route(7);
-    finish(task.resolve(first, &resolver, &Quiet)).unwrap();
+    finish(task.resolve(first, &mut Vec::new(), &resolver, &Quiet)).unwrap();
     assert_eq!(host.seen(), ["accept route=7 offer=v=0 offer"]);
     assert_eq!(
         script.got(),
@@ -2243,7 +2254,7 @@ fn an_offer_that_cannot_be_accepted_is_p_rv_failed_with_a_refusal_on_that_exchan
         ..Host::default()
     };
     let (mut task, first) = Task::begin(&script, &req(), b"", &Quiet).unwrap();
-    finish(task.resolve(first, &Resolver::new(&host, None), &Quiet)).unwrap();
+    finish(task.resolve(first, &mut Vec::new(), &Resolver::new(&host, None), &Quiet)).unwrap();
     let got = script.got();
     assert_eq!((got[0].0, got[0].1), (FROM_CORE, P_RV_FAILED));
     let (status, code, text) = refusal_of_piece(&got[0].2);
@@ -2709,7 +2720,7 @@ mod trust_relay {
         let resolver = Resolver::new(&host, None)
             .with_route(7)
             .with_principal("operator-alice", b"ID-OPERATOR");
-        finish(task.resolve(first, &resolver, &Quiet)).unwrap();
+        finish(task.resolve(first, &mut Vec::new(), &resolver, &Quiet)).unwrap();
 
         assert_eq!(
             host.seen(),
@@ -2773,7 +2784,7 @@ mod trust_relay {
             if let Some((subject, identity)) = principal {
                 resolver = resolver.with_principal(subject, identity);
             }
-            finish(task.resolve(first, &resolver, &Quiet)).unwrap();
+            finish(task.resolve(first, &mut Vec::new(), &resolver, &Quiet)).unwrap();
 
             assert_eq!(
                 host.seen(),
@@ -2832,7 +2843,12 @@ fn only_a_hook_bound_screen_refuses_a_write_awaited_with_nothing_stated() {
     let host = Host::default();
     let hooked = script();
     let (mut task, first) = Task::begin(&hooked, &req(), b"", &Quiet).unwrap();
-    let screened = finish(task.resolve_before_hooks(first, &Resolver::new(&host, None), &Quiet));
+    let screened = finish(task.resolve_before_hooks(
+        first,
+        &mut Vec::new(),
+        &Resolver::new(&host, None),
+        &Quiet,
+    ));
     assert!(
         matches!(screened, Err(SessionError::HookPrerequisite)),
         "{screened:?}"
@@ -2841,8 +2857,9 @@ fn only_a_hook_bound_screen_refuses_a_write_awaited_with_nothing_stated() {
 
     let unhooked = script();
     let (mut task, first) = Task::begin(&unhooked, &req(), b"", &Quiet).unwrap();
-    let held =
-        finish(task.resolve_before_admission(first, &Resolver::new(&host, None), &Quiet)).unwrap();
+    let mut held = Vec::new();
+    finish(task.resolve_before_admission(first, &mut held, &Resolver::new(&host, None), &Quiet))
+        .unwrap();
     assert!(
         host.seen().is_empty(),
         "nothing is written before the unit is open"
@@ -2861,12 +2878,22 @@ fn no_screen_reads_after_its_held_write() {
     let host = Host::default();
     let hooked = script();
     let (mut task, first) = Task::begin(&hooked, &req(), b"", &Quiet).unwrap();
-    assert!(finish(task.resolve_before_hooks(first, &Resolver::new(&host, None), &Quiet)).is_err());
+    assert!(finish(task.resolve_before_hooks(
+        first,
+        &mut Vec::new(),
+        &Resolver::new(&host, None),
+        &Quiet
+    ))
+    .is_err());
     let unhooked = script();
     let (mut task, first) = Task::begin(&unhooked, &req(), b"", &Quiet).unwrap();
-    assert!(
-        finish(task.resolve_before_admission(first, &Resolver::new(&host, None), &Quiet)).is_err()
-    );
+    assert!(finish(task.resolve_before_admission(
+        first,
+        &mut Vec::new(),
+        &Resolver::new(&host, None),
+        &Quiet
+    ))
+    .is_err());
     assert!(host.seen().is_empty());
 }
 
@@ -2893,11 +2920,10 @@ fn the_admission_screen_answers_reads_beside_a_held_write_they_cannot_see() {
     let host = Host::default();
     let (mut task, first) = Task::begin(&script, &req(), b"", &Quiet).unwrap();
     let resolver = Resolver::new(&host, None).with_principal("alice", b"ID");
-    let held = finish(task.resolve_before_admission(first, &resolver, &Quiet));
-    let held = match held {
-        Ok(held) => held,
-        Err(error) => panic!("the session request is screened, not refused: {error:?}"),
-    };
+    let mut held = Vec::new();
+    if let Err(error) = finish(task.resolve_before_admission(first, &mut held, &resolver, &Quiet)) {
+        panic!("the session request is screened, not refused: {error:?}");
+    }
     let seen = host.seen();
     for read in ["entitle mcp_tool:search", "lookup roots_epoch"] {
         assert!(
@@ -2939,7 +2965,8 @@ fn no_screen_answers_a_read_that_could_see_its_held_write() {
         let host = Host::default();
         let (mut task, first) = Task::begin(&script, &req(), b"", &Quiet).unwrap();
         let resolver = Resolver::new(&host, None).with_principal("alice", b"ID");
-        let screened = finish(task.resolve_before_admission(first, &resolver, &Quiet));
+        let screened =
+            finish(task.resolve_before_admission(first, &mut Vec::new(), &resolver, &Quiet));
         assert!(
             matches!(screened, Err(SessionError::HookPrerequisite)),
             "{screened:?}"
