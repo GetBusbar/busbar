@@ -103,7 +103,8 @@ pub(super) fn definitions(defs: &mut Map<String, Value>) {
         "settings":{"type":"object","default":{},"x-busbar-module-settings":true},
         "signals":{"type":"array","items":{"enum":busbar_contract::signal::Signal::ALL.iter().map(|signal|signal.name()).collect::<Vec<_>>()},"default":[],"description":signals_description()},
         "global":{"type":"boolean","default":false},"default":{"type":"boolean","default":false},
-        "groups":strings(),"phase":phase
+        "groups":strings(),"phase":phase,
+        "output_window_bytes":nullable(unsigned())
     }));
     runtime["properties"]["timeout_ms"]["default"] = json!(1);
     runtime["required"] = json!(["kind", "module"]);
@@ -114,7 +115,8 @@ pub(super) fn definitions(defs: &mut Map<String, Value>) {
         "module resolves to admitted hook",
         "prompt/user grants immutable after registration; tap cannot use rw",
         "fallback references, cycles, default uniqueness and group references",
-        "settings schema applies after SecretRef resolution; explicit settings edit requires runtime acknowledgement"
+        "settings schema applies after SecretRef resolution; explicit settings edit requires runtime acknowledgement",
+        "output_window_bytes is 1 to 4194304 and only on an output gate (phase: [output]), as at deploy"
     ]);
     defs.insert("Hook".into(), runtime);
     let mut authored = object(json!({
@@ -123,6 +125,7 @@ pub(super) fn definitions(defs: &mut Map<String, Value>) {
         "timeout_ms":nullable(unsigned()),"priority":nullable(json!({"type":"integer","minimum":0,"maximum":65535,"x-busbar-integer-token":"unsigned"})),
         "on_empty":nullable(json!({"enum":["reject","weighted","first"]})),"prompt":nullable(json!({"enum":["no","ro","rw"]})),
         "user":nullable(json!({"enum":["no","ro"]})),
+        "output_window_bytes":nullable(unsigned()),
         "on_error":nullable(json!({"oneOf":[{"enum":["nothing","weighted","reject","first"]},{"type":"object","properties":{"hook":{"type":"string","pattern":"\\S"}},"required":["hook"],"additionalProperties":false}]}))
     }));
     authored["required"] = json!(["module"]);
@@ -131,7 +134,8 @@ pub(super) fn definitions(defs: &mut Map<String, Value>) {
     );
     authored["x-busbar-runtime-validation"] = json!([
         "module resolution and settings after secret resolution",
-        "hook references, prompt/user grants and normal deploy validation"
+        "hook references, prompt/user grants and normal deploy validation",
+        "output_window_bytes is 1 to 4194304 and only on an output gate (phase: [output])"
     ]);
     defs.insert("HookDefinition".into(), authored);
 }

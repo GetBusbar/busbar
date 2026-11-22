@@ -602,8 +602,11 @@ struct OutputWindow {
     /// The client bytes (BODY, MSG) held in this window, over the held items up to `counted`.
     held: u64,
     counted: usize,
-    /// The END was screened: what is left goes out as it comes.
+    /// The END was screened, or a window was refused in-stream: what is left goes out as it comes.
     ended: bool,
+    /// A screened window went to the client (its head is out): a later refusal can no longer be a fresh
+    /// response, so it ends the stream with the plane's in-dialect error event ([`screen`]).
+    released: bool,
 }
 
 impl OutputWindow {
@@ -681,9 +684,69 @@ async fn screened(fed: &mut Fed, effects: &dyn Effects, ended: bool) -> Result<b
     Ok(true)
 }
 
-/// One `piece(FROM_UPSTREAM)`. `false` = stop reading: a failing verdict, or the client went away. The intents
-/// its answer states are resolved through `resolver` before the reply goes on, and every answer they provoke is
-/// taken as the piece's own; `None` (a probe: no caller, no records host) leaves them unresolved.
+/// What screening the held client items came to ([`screen`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Screen {
+    /// Still held: the window is not full.
+    Held,
+    /// Allowed (or nothing screens this unit): the held items go on.
+    Open,
+    /// Refused after an earlier window went to the client: the held items were dropped and the client items
+    /// are now the plane's in-dialect error event, which ends the stream.
+    Ended,
+}
+
+/// [`screened`], and a window refused after an earlier one was released (pm/OUTPUT-GATE-DESIGN.md section 3,
+/// streamed text): the client has the response's head, so the refusal cannot be a fresh response. Its held
+/// items are dropped and the plane is told the refusal as one REFUSAL on `piece(FROM_UPSTREAM, P_ERROR)`, as
+/// for a reply cut after the response began; the plane renders it in-stream and ends the stream. A refusal
+/// before anything was released stays the session's refusal (`Err`), served as a whole response.
+async fn screen<K: Calls + ?Sized>(
+    task: &mut Task<'_, K>,
+    fed: &mut Fed,
+    resolver: Option<&Resolver<'_>>,
+    effects: &dyn Effects,
+    ended: bool,
+) -> Result<Screen, SessionError> {
+    let refusal = match screened(fed, effects, ended).await {
+        Ok(true) => return Ok(Screen::Open),
+        Ok(false) => return Ok(Screen::Held),
+        Err(SessionError::HookRefused(refusal)) if fed.window.released => refusal,
+        Err(error) => return Err(error),
+    };
+    fed.client.clear();
+    fed.window.ended = true;
+    let mut bytes = Reply::new();
+    encode_refusal(&mut bytes, refusal.status, refusal.code, &refusal.text)
+        .map_err(|_| SessionError::Encode)?;
+    let answer = task.piece(FROM_UPSTREAM, fed.on, P_ERROR, bytes.as_bytes(), effects)?;
+    answered(task, fed, answer, resolver, effects).await?;
+    Ok(Screen::Ended)
+}
+
+/// Takes a piece's answer into `fed`: the intents it states resolved through `resolver` first, every answer
+/// they provoke taken as the piece's own; `None` (a probe: no caller, no records host) leaves them unresolved.
+async fn answered<K: Calls + ?Sized>(
+    task: &mut Task<'_, K>,
+    fed: &mut Fed,
+    answer: super::port_session::Answer,
+    resolver: Option<&Resolver<'_>>,
+    effects: &dyn Effects,
+) -> Result<(), SessionError> {
+    match resolver {
+        Some(resolver) if !answer.intents.is_empty() => {
+            for answer in task.resolve(answer, resolver, effects).await? {
+                take(task, fed, answer);
+            }
+        }
+        _ => take(task, fed, answer),
+    }
+    Ok(())
+}
+
+/// One `piece(FROM_UPSTREAM)`. `false` = stop reading: a failing verdict, the client went away, or an output
+/// gate refused the stream in-dialect ([`screen`]). The intents its answer states are resolved through
+/// `resolver` before the reply goes on ([`answered`]).
 async fn step<K: Calls + ?Sized>(
     task: &mut Task<'_, K>,
     fed: &mut Fed,
@@ -693,14 +756,7 @@ async fn step<K: Calls + ?Sized>(
     effects: &dyn Effects,
 ) -> Result<bool, SessionError> {
     let answer = task.piece(FROM_UPSTREAM, fed.on, flags, bytes, effects)?;
-    match resolver {
-        Some(resolver) if !answer.intents.is_empty() => {
-            for answer in task.resolve(answer, resolver, effects).await? {
-                take(task, fed, answer);
-            }
-        }
-        _ => take(task, fed, answer),
-    }
+    answered(task, fed, answer, resolver, effects).await?;
     if failing(fed.attempt.as_ref()) {
         return Ok(false);
     }
@@ -708,15 +764,18 @@ async fn step<K: Calls + ?Sized>(
     // attempt with nothing for the client), so it goes out at once when a sink takes it.
     fed.began |= !fed.client.is_empty();
     effects.observed_usage(task.usage());
-    if !screened(fed, effects, false).await? {
+    let screening = screen(task, fed, resolver, effects, false).await?;
+    if screening == Screen::Held {
         return Ok(true);
     }
+    let releasing = effects.client().is_some() && !fed.client.is_empty();
     if !hand_out(effects, &mut fed.client).await {
         fed.gone = true;
         return Ok(false);
     }
+    fed.window.released |= releasing;
     fed.window.handed(&fed.client);
-    Ok(true)
+    Ok(screening == Screen::Open)
 }
 
 /// Feeds the reply to exchange 0 as `piece(FROM_UPSTREAM)`: HEAD, then BODY and TRAILERS as they arrive, END.
@@ -1066,8 +1125,9 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
         }
         task.served_attempt()?;
         members.served(&member);
-        // An answer served without its END to the client is screened whole all the same.
-        screened(&mut fed, effects, true).await?;
+        // An answer served without its END to the client is screened whole all the same; refused after an
+        // earlier window went out, what is left to hand on is the plane's in-dialect error event.
+        screen(task, &mut fed, Some(resolver), effects, true).await?;
         return Ok(Attempted::Served {
             client: fed.client,
             member: member.upstream.clone(),
