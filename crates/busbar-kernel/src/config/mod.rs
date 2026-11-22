@@ -565,7 +565,8 @@ pub use busbar_kernel::config::auth::{
 
 pub use busbar_kernel::config::auth::{
     AuthCfg, AuthChainEntry, AuthDeployCfg, AuthMethodCfg, AuthMethods, AuthPolicyCfg, BindingMode,
-    BrowserLoginCfg, GlobalLimitCfg, IdentityProviderCfg, IdentityProviders, LoginLimitCfg,
+    BrowserLoginCfg, DelegatedInstanceCfg, DelegatedMintCfg, DelegatedPrincipalsCfg,
+    DelegatedRateCfg, GlobalLimitCfg, IdentityProviderCfg, IdentityProviders, LoginLimitCfg,
     LoginLimitsCfg, MintCeilingCfg, RoleBindingCfg, RoleBindings, SourceLimitCfg, VerbGrant,
     ALL_ADMIN_VERBS, DEFAULT_MAX_ADMIN_SCOPE, KEYS_MODULE,
 };
@@ -714,6 +715,7 @@ pub fn resolve_auth(
         unknown_key_refresh_s: auth.unknown_key_refresh_s,
         require_if_match: auth.require_if_match,
         signing_key: auth.signing_key.clone(),
+        signing_keys_verify_only: auth.signing_keys_verify_only.clone(),
         chain,
         admin_auth,
         role_bindings: auth.role_bindings.clone(),
@@ -1780,7 +1782,7 @@ pub fn resolve_export_in(
             errors,
         );
 
-        if crate::export::plugin::one_instance(module) {
+        if let Some(stated) = crate::export::plugin::one_instance(module, out.read.get()) {
             if seen_once.contains(&module) {
                 if !refused.contains(&module) {
                     refused.push(module);
@@ -1790,7 +1792,7 @@ pub fn resolve_export_in(
                         .map(|(n, d)| (n.clone(), d.settings.clone()))
                         .collect();
                     errors.extend(crate::export::plugin::check_one_instance(
-                        module, &instances,
+                        module, &instances, stated,
                     ));
                 }
                 continue;
