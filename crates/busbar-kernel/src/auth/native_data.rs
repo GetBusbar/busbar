@@ -2318,7 +2318,7 @@ pub async fn verify_core_key(
     binding: &Arc<RequestBinding>,
     cx: CallCx,
 ) -> Result<crate::inbound::native::CoreKeyAuthorization, DataRefused> {
-    verify_core_key_for(chain, binding, cx, std::iter::empty()).await
+    verify_core_key_for(chain, binding, cx, &[]).await
 }
 
 /// [`verify_core_key`] for a core route that also admits a key bound to one of `audiences` (and no other): the
@@ -2353,23 +2353,36 @@ pub async fn verify_core_key_for(
         chain.admits_keys(),
     )
     .await?;
-    let mut judged =
-        judge_by_core(app, chain, cx, snapshot.clone(), proven.clone(), None, None).await;
-    for audience in audiences {
-        if !matches!(judged, Err(DataRefused::Credential)) {
-            break;
-        }
-        judged = judge_by_core(
+    let judged = if audiences.is_empty() {
+        judge_by_core(app, chain, cx, snapshot, proven, None, None).await
+    } else {
+        let mut judged = judge_by_core(
             app,
             chain,
             cx,
-            snapshot.clone(),
+            Arc::clone(&snapshot),
             proven.clone(),
             None,
-            Some(&**audience),
+            None,
         )
         .await;
-    }
+        for audience in audiences {
+            if !matches!(judged, Err(DataRefused::Credential)) {
+                break;
+            }
+            judged = judge_by_core(
+                app,
+                chain,
+                cx,
+                Arc::clone(&snapshot),
+                proven.clone(),
+                None,
+                Some(&**audience),
+            )
+            .await;
+        }
+        judged
+    };
     let prepared = match judged? {
         CoreJudged::Admitted(prepared) => prepared,
         CoreJudged::Chain(snapshot) => match chain
