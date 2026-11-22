@@ -235,6 +235,8 @@ struct Plane {
     request: Vec<It>,
     pieces: Mutex<VecDeque<Vec<It>>>,
     log: PieceLog,
+    /// The plane states D_ENDING: it answers core's end-with-reason (P_ENDING).
+    ending: bool,
 }
 
 fn nope() -> PortError {
@@ -247,6 +249,10 @@ fn nope() -> PortError {
 
 impl Calls for Plane {
     type Session = Live;
+
+    fn ending(&self) -> bool {
+        self.ending
+    }
 
     fn request(
         &self,
@@ -500,6 +506,7 @@ fn plane(request: Vec<It>, pieces: Vec<Vec<It>>) -> Plane {
         request,
         pieces: Mutex::new(VecDeque::from(pieces)),
         log: Mutex::new(Vec::new()),
+        ending: false,
     }
 }
 
@@ -711,5 +718,37 @@ fn a_detach_whose_ttl_passed_ends_the_session_without_waiting_for_a_signal() {
     let ran = run(&rig, &plane, None).unwrap();
     assert!(started.elapsed() < Duration::from_secs(2));
     assert!(!ran.finished);
+    assert_eq!(statuses(&ran.client), ["head 200", "end"]);
+}
+
+/// SESSION-BUDGET-CUT-S1-S1-S1: a held session is still bounded when it may finish. At its bound (its
+/// DETACH ttl) core ends it, and a plane that states D_ENDING is first handed `piece(FROM_CORE, 0,
+/// P_ENDING, EndingRec { reason: END_DEADLINE })`, once.
+#[test]
+fn a_held_session_at_its_bound_hands_its_plane_the_deadline_before_it_ends() {
+    let rig = rig(FakeChannels::default(), &[]);
+    let mut plane = plane(vec![It::Detach(0), It::Respond(200), It::End], vec![vec![]]);
+    plane.ending = true;
+    let ran = run(&rig, &plane, None).unwrap();
+    assert!(!ran.finished);
+    let mut reason = vec![0u8; 8];
+    reason[..4].copy_from_slice(&busbar_plugin_abi::plane::END_DEADLINE.to_le_bytes());
+    let log = plane.log.lock().unwrap().clone();
+    assert_eq!(
+        log,
+        [(FROM_CORE, 0, busbar_plugin_abi::plane::P_ENDING, reason)],
+        "the plane is told why core ends the session, once"
+    );
+    assert_eq!(statuses(&ran.client), ["head 200", "end"]);
+}
+
+/// A held session at its bound on a plane without D_ENDING ends as before: nothing is sent to its plane.
+#[test]
+fn a_held_session_at_its_bound_on_a_plane_without_d_ending_is_sent_nothing() {
+    let rig = rig(FakeChannels::default(), &[]);
+    let plane = plane(vec![It::Detach(0), It::Respond(200), It::End], vec![]);
+    let ran = run(&rig, &plane, None).unwrap();
+    assert!(!ran.finished);
+    assert!(plane.log.lock().unwrap().is_empty());
     assert_eq!(statuses(&ran.client), ["head 200", "end"]);
 }
