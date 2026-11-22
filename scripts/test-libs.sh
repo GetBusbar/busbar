@@ -258,5 +258,10 @@ test_ref_plane() {
   echo "test-libs: BUSBAR_TEST_REF_PLANE_PACK=$pack (test-key signed; not shipping evidence)"
 }
 
-# The name CI's jobs call today (`k house_sqlite`): the SQLite row of the table.
-house_sqlite() { test_lib sqlite BUSBAR_TEST_SQLITE_CDYLIB busbar-store-sqlite; }
+# The name CI's jobs call today (`k house_sqlite`): the SQLite row of the table, and the native-listener
+# fixture staged from it (the tests read BUSBAR_NATIVE_LISTENER_FIXTURE beside BUSBAR_TEST_SQLITE_CDYLIB; a
+# job that stages the row without the fixture fails those tests at their first line).
+house_sqlite() {
+  test_lib sqlite BUSBAR_TEST_SQLITE_CDYLIB busbar-store-sqlite || return 1
+  test_native_listener_fixture
+}
