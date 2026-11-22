@@ -184,7 +184,7 @@ pub(crate) fn lift(
         ]);
         match root.get_key_mut(SECTION) {
             Some(Value::Map(section)) => {
-                section.insert_key(&instance, block);
+                section.insert_key(instance.as_str(), block);
             }
             Some(section) if section.is_null() => {
                 *section = Value::Map(vec![(Value::from(instance.as_str()), block)]);
