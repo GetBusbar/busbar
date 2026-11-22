@@ -260,6 +260,8 @@ struct Script {
     steps: Mutex<VecDeque<Step>>,
     to_caller: mpsc::Sender<ClientEvent>,
     from_caller: Mutex<Option<mpsc::Receiver<ClientEvent>>>,
+    /// The session's limit, where the caller's side states one (`None` = no limit).
+    until: Mutex<Option<tokio::time::Instant>>,
 }
 
 impl Script {
@@ -270,6 +272,7 @@ impl Script {
             steps: Mutex::new(steps.into()),
             to_caller,
             from_caller: Mutex::new(Some(from_caller)),
+            until: Mutex::new(None),
         };
         script.hand_caller(&mut script.steps.lock().unwrap());
         Arc::new(script)
@@ -295,7 +298,7 @@ impl Script {
             .unwrap()
             .take()
             .expect("one caller's side per script");
-        ClientMessages::new(from_caller, None)
+        ClientMessages::new(from_caller, *self.until.lock().unwrap())
     }
 
     /// How many of the caller's steps are queued and not read.
@@ -1505,5 +1508,63 @@ fn a_cut_session_on_a_plane_without_d_ending_ends_with_no_last_message() {
             .all(|h| h.2 != busbar_plugin_abi::plane::P_ENDING),
         "no P_ENDING is sent"
     );
+    assert_eq!(client_view(&ran.side_items), ["head 101"]);
+}
+
+/// SESSION-BUDGET-CUT-S1-S1-S1: a finishing session is still bounded by its limit. At the limit the engine
+/// cuts the caller; a plane that states D_ENDING is handed `piece(FROM_CORE, 0, P_ENDING, EndingRec {
+/// reason: END_DEADLINE })` once, instead of being told the caller is gone, and its last message reaches
+/// the caller before the cut stands.
+#[test]
+fn a_session_at_its_limit_hands_its_plane_the_deadline_and_writes_its_last_message_before_the_cut()
+{
+    let mut session = Session::new(vec![], vec![commit(), vec![It::Msg(TEXT, b"time is up")]]);
+    session.plane.ending = true;
+    *session.script.until.lock().unwrap() = Some(tokio::time::Instant::now());
+    let ran = session.run();
+    assert!(ran.result.is_ok(), "{:?}", ran.result);
+    let mut reason = vec![0u8; 8];
+    reason[..4].copy_from_slice(&busbar_plugin_abi::plane::END_DEADLINE.to_le_bytes());
+    let handed = ran.plane.handed();
+    assert_eq!(
+        handed.last(),
+        Some(&(FROM_CORE, 0, busbar_plugin_abi::plane::P_ENDING, reason)),
+        "the plane is told why core ends the unit, last"
+    );
+    assert_eq!(
+        handed
+            .iter()
+            .filter(|h| h.2 == busbar_plugin_abi::plane::P_ENDING)
+            .count(),
+        1,
+        "once"
+    );
+    assert!(
+        handed.iter().all(|h| h.2 != P_CLIENT_GONE),
+        "nothing else is called on the session but its end"
+    );
+    assert_eq!(
+        client_view(&ran.side_items),
+        ["head 101".to_owned(), format!("msg {TEXT} time is up")],
+        "the plane's last message is written before the cut"
+    );
+}
+
+/// A plane that does not state D_ENDING is never sent P_ENDING at the limit: it is told the caller is
+/// gone, and nothing more is written, exactly as before.
+#[test]
+fn a_session_at_its_limit_on_a_plane_without_d_ending_is_told_the_caller_is_gone() {
+    let mut session = Session::new(vec![], vec![commit(), vec![It::Msg(TEXT, b"late")]]);
+    *session.script.until.lock().unwrap() = Some(tokio::time::Instant::now());
+    let ran = session.run();
+    assert!(ran.result.is_ok(), "{:?}", ran.result);
+    let handed = ran.plane.handed();
+    assert_eq!(
+        handed.last().map(|h| (h.0, h.2)),
+        Some((FROM_CORE, P_CLIENT_GONE))
+    );
+    assert!(handed
+        .iter()
+        .all(|h| h.2 != busbar_plugin_abi::plane::P_ENDING));
     assert_eq!(client_view(&ran.side_items), ["head 101"]);
 }
