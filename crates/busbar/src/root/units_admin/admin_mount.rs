@@ -367,7 +367,7 @@ impl AdminNode {
     ) -> Option<AuditRecord> {
         use busbar_kernel_audit::{AuditInputs, Controls, OutcomeFacts, Subject, Usage, What};
         let mono = mono?;
-        let card = crate::root::kernel::ROOT_CARD.pin();
+        let card = crate::root::kernel::ROOT_RATE_CARD.pin();
         let arrived_ms = arrived_at.saturating_mul(1_000);
         let subject =
             principal.map_or(Subject::Arrival, |p| Subject::PrincipalId(p.text().clone()));

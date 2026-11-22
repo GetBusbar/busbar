@@ -852,7 +852,7 @@ impl busbar_core_admin::Governance for CoreGovernance {
         };
         if verb == KernelVerb::AmendRateHistory {
             return amend_rate_history_effect(
-                &crate::root::kernel::ROOT_CARD,
+                &crate::root::kernel::ROOT_RATE_CARD,
                 self.amendments.as_deref(),
                 request,
                 self.request.at(),
@@ -1034,7 +1034,8 @@ impl busbar_core_admin::Governance for CoreGovernance {
         _request: &[u8],
     ) -> Result<AdminAnswer, busbar_core_admin::GovernanceError> {
         if verb == KernelVerb::GetLedgerRateHistory {
-            return rate_history_page(self.request.path(), &crate::root::kernel::ROOT_CARD).await;
+            return rate_history_page(self.request.path(), &crate::root::kernel::ROOT_RATE_CARD)
+                .await;
         }
         let body = render_ledger_view(verb, self.ledger.as_ref()).await?;
         Ok(json_answer(body))
@@ -1152,7 +1153,7 @@ async fn rate_history_page(
         Ok(window) => window,
         Err(response) => return refusal_answer(*response).await,
     };
-    let store = history.card_store().ok_or(GovernanceError::Store)?;
+    let store = history.rate_card_store().ok_or(GovernanceError::Store)?;
     let snapshot = store.stored().await.map_err(|why| {
         tracing::warn!(why = %why, "the rate-card history could not be read from the store");
         GovernanceError::Store
@@ -1568,14 +1569,20 @@ pub(crate) fn amendment_body(
     body.num(record.effective_until.unwrap_or(0));
     body.num(record.amended_at_ms);
     match record.sealed_over {
-        Some(CorrectionBase::Key { key, card_digest }) => {
+        Some(CorrectionBase::Key {
+            key,
+            rate_card_digest,
+        }) => {
             body.bytes(key.as_bytes());
-            body.bytes(&card_digest);
+            body.bytes(&rate_card_digest);
         }
         #[cfg(test)]
-        Some(CorrectionBase::LegacyOrdinal { seq, card_digest }) => {
+        Some(CorrectionBase::LegacyOrdinal {
+            seq,
+            rate_card_digest,
+        }) => {
             body.num(seq.get());
-            body.bytes(&card_digest);
+            body.bytes(&rate_card_digest);
         }
         None => {}
     }
@@ -1648,11 +1655,11 @@ pub(crate) fn amendment_from_body(body: &[u8]) -> Option<AmendmentRecord> {
     let sealed_over = match version {
         AmendmentVersion::V4 => Some(crate::root::kernel::CorrectionBase::Key {
             key: busbar_kernel_ledger::cost::EntryKey::from_slice(r.bytes()?)?,
-            card_digest: r.bytes()?.try_into().ok()?,
+            rate_card_digest: r.bytes()?.try_into().ok()?,
         }),
         AmendmentVersion::V3 => Some(crate::root::kernel::CorrectionBase::LegacyOrdinal {
             seq: busbar_kernel_ledger::cost::HistorySeq(r.num()?),
-            card_digest: r.bytes()?.try_into().ok()?,
+            rate_card_digest: r.bytes()?.try_into().ok()?,
         }),
         AmendmentVersion::V1 | AmendmentVersion::V2 => None,
     };

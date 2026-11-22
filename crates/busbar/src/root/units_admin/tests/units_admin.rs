@@ -1176,9 +1176,9 @@ async fn an_application_whose_native_audit_owner_confirms_rows(
     )
     .await
     .expect("the product builds the actual admin application");
-    if !crate::root::kernel::ROOT_CARD.keeps_store() {
+    if !crate::root::kernel::ROOT_RATE_CARD.keeps_store() {
         limits.stage_boot();
-        crate::root::kernel::ROOT_CARD
+        crate::root::kernel::ROOT_RATE_CARD
             .keep_in_store(
                 built
                     .governance
@@ -1189,7 +1189,7 @@ async fn an_application_whose_native_audit_owner_confirms_rows(
                 busbar_kernel::door::op_id().counter(),
             )
             .expect("the canonical rate history binds");
-        crate::root::kernel::ROOT_CARD
+        crate::root::kernel::ROOT_RATE_CARD
             .boot_in_store(None)
             .await
             .expect("the actual configured Store boots its initial rate history");
@@ -1820,9 +1820,9 @@ async fn answer_over_counts(
     )
     .await
     .expect("the product builds the actual admin application");
-    if !crate::root::kernel::ROOT_CARD.keeps_store() {
+    if !crate::root::kernel::ROOT_RATE_CARD.keeps_store() {
         limits.stage_boot();
-        crate::root::kernel::ROOT_CARD
+        crate::root::kernel::ROOT_RATE_CARD
             .keep_in_store(
                 built
                     .governance
@@ -1833,7 +1833,7 @@ async fn answer_over_counts(
                 busbar_kernel::door::op_id().counter(),
             )
             .expect("the canonical rate history binds");
-        crate::root::kernel::ROOT_CARD
+        crate::root::kernel::ROOT_RATE_CARD
             .boot_in_store(None)
             .await
             .expect("the actual configured Store boots its initial rate history");
@@ -2081,9 +2081,9 @@ async fn real_admin_dispatch() -> RouterDispatch {
     )
     .await
     .expect("the product builds the actual admin application");
-    if !crate::root::kernel::ROOT_CARD.keeps_store() {
+    if !crate::root::kernel::ROOT_RATE_CARD.keeps_store() {
         limits.stage_boot();
-        crate::root::kernel::ROOT_CARD
+        crate::root::kernel::ROOT_RATE_CARD
             .keep_in_store(
                 built
                     .governance
@@ -2094,7 +2094,7 @@ async fn real_admin_dispatch() -> RouterDispatch {
                 busbar_kernel::door::op_id().counter(),
             )
             .expect("the canonical rate history binds");
-        crate::root::kernel::ROOT_CARD
+        crate::root::kernel::ROOT_RATE_CARD
             .boot_in_store(None)
             .await
             .expect("the actual configured Store boots its initial rate history");
@@ -4699,15 +4699,21 @@ fn original_v1_v2_v3_and_keyed_v4_amendments_retain_their_exact_byte_formats() {
             }
         );
         match record.sealed_over {
-            Some(crate::root::kernel::CorrectionBase::Key { key, card_digest }) => {
+            Some(crate::root::kernel::CorrectionBase::Key {
+                key,
+                rate_card_digest,
+            }) => {
                 assert_eq!(version, 4);
                 assert_eq!(key.as_bytes(), &[0x4a; 20]);
-                assert_eq!(card_digest, [7; 32]);
+                assert_eq!(rate_card_digest, [7; 32]);
             }
-            Some(crate::root::kernel::CorrectionBase::LegacyOrdinal { seq, card_digest }) => {
+            Some(crate::root::kernel::CorrectionBase::LegacyOrdinal {
+                seq,
+                rate_card_digest,
+            }) => {
                 assert_eq!(version, 3);
                 assert_eq!(seq.get(), 17);
-                assert_eq!(card_digest, [7; 32]);
+                assert_eq!(rate_card_digest, [7; 32]);
             }
             None => assert!(version <= 2),
         }
