@@ -116,7 +116,11 @@ impl AdminService {
         }
     }
 
-    pub(crate) async fn info(&self) -> Result<InfoView, AdminError> {
+    /// `GET /info`. `not_ready` is the handle's readiness judged on this service's generation.
+    pub(crate) async fn info(
+        &self,
+        not_ready: &[busbar_kernel::endpoints::NotReady],
+    ) -> Result<InfoView, AdminError> {
         let live = busbar_kernel::persistence::boot_identity::live();
         let started_at_ms = super::started_at_ms();
         let mut warnings = Vec::new();
@@ -178,6 +182,16 @@ impl AdminService {
                 .load(std::sync::atomic::Ordering::Acquire),
             config_digest: busbar_kernel::config::readback::config_digest(&self.app),
             warnings,
+            readiness: InfoReadiness {
+                ready: not_ready.is_empty(),
+                reasons: not_ready
+                    .iter()
+                    .map(|reason| InfoReadinessReason {
+                        code: reason.diagnostic.banner().to_string(),
+                        since_ms: reason.since_ms,
+                    })
+                    .collect(),
+            },
             crypto: InfoCrypto {
                 validated_mode: busbar_contract::crypto::VALIDATED_MODE,
                 validation: busbar_contract::crypto::VALIDATION,
@@ -2526,6 +2540,7 @@ fn validate_config_blocking(
 ) -> Result<Result<ConfigValidateView, AdminError>, AdminError> {
     let grammar = super::phase_one(
         &plugins,
+        &std::collections::BTreeMap::new(),
         busbar_kernel::config::grammar::Fetch::None,
         "config.validate",
         rules.as_ref(),
