@@ -156,6 +156,10 @@ pub struct FeeCapture {
     outcome: Mutex<CaptureOutcome>,
     association: Mutex<Association>,
     transfer: Mutex<Option<FeeDebtTransfer>>,
+    /// The next original capture of the same cell and window, frozen over the residual this
+    /// capture reparked: it consumes this capture's deferred witness once. Set by the flusher under
+    /// the cell lock when it freezes that capture, so it exists before or after this one finishes.
+    successor: std::sync::OnceLock<Arc<FeeCapture>>,
 }
 
 impl FeeCapture {
@@ -177,7 +181,14 @@ impl FeeCapture {
             outcome: Mutex::new(CaptureOutcome::Pending),
             association: Mutex::new(Association::default()),
             transfer: Mutex::new(None),
+            successor: std::sync::OnceLock::new(),
         })
+    }
+
+    /// The flusher froze `next` over the residual this capture reparked into its cell: `next`
+    /// consumes this capture's deferred witness. Set once; a second link is never made.
+    pub(crate) fn defer_to(&self, next: &Arc<FeeCapture>) {
+        self.successor.get_or_init(|| next.clone());
     }
 
     pub(crate) fn associated(&self) -> bool {
