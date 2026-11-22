@@ -93,7 +93,7 @@ pub(super) fn definitions(defs: &mut Map<String, Value>) {
     );
     defs.insert("Group".into(), group);
 
-    let phase = json!({"type":"array","items":{"enum":["request","candidate","routing","response"]},"default":[]});
+    let phase = json!({"type":"array","items":{"enum":["request","candidate","routing","response","output"]},"default":[]});
     let mut runtime = object(json!({
         "kind":{"enum":["tap","gate"]},"module":{"type":"string"},
         "timeout_ms":unsigned(),"on_error":{"type":"string","description":"Gate failure posture. Absent: reject for a prompt: rw hook (a rewrite must not fail open), nothing for every other grant."},
