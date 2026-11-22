@@ -43,7 +43,10 @@ impl ExportCalls for ListenerSentinel {
     fn status(&self) -> Option<Vec<u8>> {
         None
     }
-    fn serve(&self, _: &ServeRequest<'_>) -> Result<busbar_contract::export_calls::Served, String> {
+    fn serve(
+        &self,
+        _: &ServeRequest<'_>,
+    ) -> Result<busbar_contract::export_calls::Served, std::borrow::Cow<'static, str>> {
         let granted = crate::export::scrape::crossing_is_granted();
         self.called.lock().unwrap().push((self.label, granted));
         Ok(busbar_contract::export_calls::Served {
@@ -245,7 +248,10 @@ impl ExportCalls for ListenerPolicySink {
     fn status(&self) -> Option<Vec<u8>> {
         None
     }
-    fn serve(&self, _: &ServeRequest<'_>) -> Result<busbar_contract::export_calls::Served, String> {
+    fn serve(
+        &self,
+        _: &ServeRequest<'_>,
+    ) -> Result<busbar_contract::export_calls::Served, std::borrow::Cow<'static, str>> {
         Err("unused".into())
     }
 }
@@ -510,8 +516,8 @@ impl ExportCalls for AnsweringSink {
     fn serve(
         &self,
         _: &busbar_contract::export_calls::ServeRequest<'_>,
-    ) -> Result<busbar_contract::export_calls::Served, String> {
-        Err("the double serves nothing".to_string())
+    ) -> Result<busbar_contract::export_calls::Served, std::borrow::Cow<'static, str>> {
+        Err("the double serves nothing".into())
     }
     fn admission(&self) -> Option<(bool, u64, String)> {
         self.stated.clone()
