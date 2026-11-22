@@ -312,11 +312,11 @@ impl GovState {
         &self,
         user_sub: &str,
         provider: &str,
-        allowed_pools: Option<Vec<String>>,
+        allowed_sets: Option<Vec<String>>,
         exp: u64,
         now: u64,
     ) -> Result<(VirtualKey, String), SelfMintError> {
-        let scopes = crate::off_path::governance::state::pool_scopes(allowed_pools);
+        let scopes = crate::off_path::governance::state::member_set_scopes(allowed_sets);
         self.issue_self_scoped(user_sub, provider, scopes, exp, now)
             .await
     }
@@ -402,11 +402,11 @@ impl GovState {
         &self,
         user_sub: &str,
         provider: &str,
-        allowed_pools: Option<Vec<String>>,
+        allowed_sets: Option<Vec<String>>,
         exp: u64,
         now: u64,
     ) -> Result<(VirtualKey, String), SelfMintError> {
-        let scopes = crate::off_path::governance::state::pool_scopes(allowed_pools);
+        let scopes = crate::off_path::governance::state::member_set_scopes(allowed_sets);
         self.refresh_self_scoped(user_sub, provider, scopes, exp, now)
             .await
     }
