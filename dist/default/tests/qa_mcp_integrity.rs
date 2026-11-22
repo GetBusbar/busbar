@@ -289,7 +289,6 @@ struct Node {
     data_port: u16,
     admin_port: u16,
     admin_token: String,
-    signing_key: [u8; 32],
 }
 
 impl Drop for Node {
@@ -327,10 +326,6 @@ async fn boot(tag: &str, upstream: &Upstream, approved_digest: &str) -> Node {
         .unwrap()
         .trim()
         .to_string();
-    let signing_key: [u8; 32] = hex::decode(&key_hex)
-        .expect("the signing key is hex")
-        .try_into()
-        .expect("the signing key is 32 bytes");
     let key_file = dir.join("signing.key");
     std::fs::write(&key_file, &key_hex).unwrap();
 
@@ -405,7 +400,6 @@ trust:
         data_port,
         admin_port,
         admin_token,
-        signing_key,
     };
 
     let deadline = Instant::now() + Duration::from_secs(120);
@@ -470,6 +464,7 @@ async fn mint_bound_key(node: &Node) -> String {
             .json(&json!({
                 "name": "qa-tool-integrity",
                 "allowed_tools": ["probe", format!("probe_{TOOL}")],
+                "audience": node.canonical_uri(),
             }))
             .send()
             .await
@@ -479,15 +474,10 @@ async fn mint_bound_key(node: &Node) -> String {
             .expect("/keys answers JSON"),
     )
     .expect("/keys answers JSON");
-    let plain = resp["token"]
+    resp["token"]
         .as_str()
         .unwrap_or_else(|| panic!("/keys minted no token: {resp}"))
-        .to_string();
-    bind(&node.signing_key, &plain, &node.canonical_uri())
-}
-
-fn bind(secret: &[u8; 32], plain: &str, audience: &str) -> String {
-    common::credentials::bind_key(secret, plain, audience)
+        .to_string()
 }
 
 async fn call(node: &Node, bearer: &str, label: &str) -> (u16, Value) {
