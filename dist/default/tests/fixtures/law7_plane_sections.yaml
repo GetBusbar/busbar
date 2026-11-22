@@ -10,8 +10,13 @@ agents:
     a1: { url: "https://a.example/card", pin: unpinned }
 streams:
   insecure_transport: { accept: plaintext, reason: "loopback test upstream" }
+  # The plane's own member, on its own provider `rt` (openai_realtime): `test-model` is the llm
+  # block's, and one model name is one lane across planes.
+  models:
+    voice-model:
+      provider: rt
   session:
-    model: test-model
+    model: voice-model
   context_window_tokens: 16384
 decisions:
   insecure_transport: { accept: plaintext, reason: "loopback test upstream" }
