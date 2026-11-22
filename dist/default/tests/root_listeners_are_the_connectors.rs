@@ -44,6 +44,7 @@ fn write_configs(dir: &Path, data_port: u16, admin_port: u16, extra: &str) {
             r#"listen: "127.0.0.1:{data_port}"
 admin_listen: "127.0.0.1:{admin_port}"
 store: {{module: memory}}
+log: debug
 advanced:
   worker_threads: {WORKERS}
 admin_require_mtls: false
@@ -86,7 +87,6 @@ fn boot(dir: &Path) -> Reap {
             .env_remove("BUSBAR_PROVIDERS")
             .env("MOCK_KEY", "x")
             .env("BUSBAR_ADMIN_TOKEN", ADMIN_TOKEN)
-            .env("RUST_LOG", "debug")
             .stdout(log.try_clone().unwrap())
             .stderr(log)
             .spawn()
