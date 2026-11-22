@@ -7,7 +7,7 @@
 use zerocopy::{FromZeros, IntoBytes};
 
 use crate::host_side::caller::Caller;
-use crate::host_side::pool::PooledOut;
+use crate::host_side::out_bufs::HostOut;
 use crate::need::{NeedResRec, need_status};
 use crate::records::{Full, PairRec, RawWrite, RecHead, Records, tag};
 
@@ -147,7 +147,7 @@ pub enum NeedErr {
 /// 8. A non-OK result keeps no data (the plugin reads nothing but the status, §6.1). `cap` bounds data0 plus
 /// data1 plus the record's padding, so the record always closes inside the room the driver reserved for it.
 pub struct NeedOut<'r> {
-    out: &'r mut PooledOut,
+    out: &'r mut HostOut,
     /// Where the record starts in `out`.
     start: usize,
     /// Data bytes (both parts, padding included) this op may write.
@@ -181,7 +181,7 @@ pub(crate) fn status_of(err: NeedErr) -> u32 {
 impl<'r> NeedOut<'r> {
     /// Opens one NEED_RES record for `op` at the end of `out`, with `cap` data bytes allowed. Full: not even the
     /// fixed part fits (the driver reserves it, so this is a host bug it answers as a FAULT-free LIMIT).
-    pub(crate) fn begin(out: &'r mut PooledOut, op: u32, cap: usize) -> Result<NeedOut<'r>, Full> {
+    pub(crate) fn begin(out: &'r mut HostOut, op: u32, cap: usize) -> Result<NeedOut<'r>, Full> {
         let start = out.written();
         out.room(RES_FIXED)?;
         let head = RecHead {
@@ -449,12 +449,12 @@ pub trait Needs: Send + Sync + 'static {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::host_side::pool::Pool;
+    use crate::host_side::out_bufs::BufQueues;
     use crate::need::op;
     use zerocopy::FromBytes;
 
     /// The one NEED_RES record in `buf`: its Pod and its data (data0 then data1).
-    fn record(buf: &PooledOut) -> (NeedResRec, Vec<u8>) {
+    fn record(buf: &HostOut) -> (NeedResRec, Vec<u8>) {
         let mut recs = Records::new(buf.bytes());
         let rec = recs.next().expect("one record").expect("framed");
         assert!(recs.next().is_none(), "exactly one record");
@@ -465,7 +465,7 @@ mod tests {
 
     #[test]
     fn an_ok_result_keeps_its_values_and_both_parts_in_order() {
-        let mut buf = Pool::global().acquire(1 << 20);
+        let mut buf = BufQueues::global().acquire(1 << 20);
         let mut out = NeedOut::begin(&mut buf, op::OPEN, 4096).expect("room");
         out.set(7, 1);
         out.put0(b"h2").expect("alpn");
@@ -486,7 +486,7 @@ mod tests {
 
     #[test]
     fn a_failed_result_keeps_only_its_status_and_zeroes_the_data() {
-        let mut buf = Pool::global().acquire(1 << 20);
+        let mut buf = BufQueues::global().acquire(1 << 20);
         let mut out = NeedOut::begin(&mut buf, op::SECRET, 4096).expect("room");
         out.set(1, 2);
         out.put0(b"a half-written secret").expect("data");
@@ -506,7 +506,7 @@ mod tests {
 
     #[test]
     fn the_op_cap_counts_padding_and_answers_limit() {
-        let mut buf = Pool::global().acquire(1 << 20);
+        let mut buf = BufQueues::global().acquire(1 << 20);
         let mut out = NeedOut::begin(&mut buf, op::READ, 16).expect("room");
         out.put0(&[1u8; 9]).expect("9 bytes pad to 16");
         assert_eq!(out.put0(&[1u8; 8]), Err(NeedErr::Limit));
@@ -518,7 +518,7 @@ mod tests {
 
     #[test]
     fn pairs_are_nested_records_and_spare_reads_land_in_place() {
-        let mut buf = Pool::global().acquire(1 << 20);
+        let mut buf = BufQueues::global().acquire(1 << 20);
         let mut out = NeedOut::begin(&mut buf, op::FETCH, 1 << 16).expect("room");
         let spare = out.spare0(5);
         assert_eq!(spare.len(), 5);

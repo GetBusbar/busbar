@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The transport suite body (IF §14). Owned by the transport agent: this is the only file it edits (plus the
+//! The transport suite body (IF §14). Owned by transport kind work: this is the only file it edits (plus the
 //! `tests/` cases that call it). Drives the plugin with [`super::harness::Harness`].
 //!
 //! Cases covered (IF §14, L9's suite): describe, `check` and `open` through the registry; C-ALPN (the cached
@@ -35,7 +35,7 @@ use crate::fake_needs::FakeNeeds;
 /// What one answer's sink saw, owned so it outlives the call.
 #[derive(Default)]
 struct Tally {
-    streams: BTreeSet<u64>,
+    stream_ids: BTreeSet<u64>,
     heads: Vec<u64>,
     closes: usize,
     full: Vec<u64>,
@@ -52,7 +52,7 @@ struct Tally {
 impl Tally {
     fn note(&mut self, out: &TransportOut<'_>) {
         match out {
-            // The one output model: every byte the session writes is a part (the session's validator
+            // The output rules: every byte the session writes is a part (the session's validator
             // judged its stream and class before the sink saw it).
             TransportOut::WirePart { .. }
             | TransportOut::WireSealed { .. }
@@ -62,17 +62,17 @@ impl Tally {
             TransportOut::StreamBusy => self.busy += 1,
             TransportOut::Close { .. } => self.closes += 1,
             TransportOut::StreamHead { stream, .. } => {
-                self.streams.insert(*stream);
+                self.stream_ids.insert(*stream);
                 self.heads.push(*stream);
             }
             TransportOut::StreamBody { stream, .. }
             | TransportOut::StreamEnd(stream)
             | TransportOut::StreamReset { stream, .. }
             | TransportOut::StreamTrailers { stream, .. } => {
-                self.streams.insert(*stream);
+                self.stream_ids.insert(*stream);
             }
             TransportOut::StreamOpened(stream) => {
-                self.streams.insert(*stream);
+                self.stream_ids.insert(*stream);
                 self.opened.push(*stream);
             }
             TransportOut::StreamFull(stream) => self.full.push(*stream),
@@ -185,7 +185,7 @@ fn open_client(port: &dyn TransportPort, s: &mut TransportSession, head: &[u8], 
     );
     assert!(
         tally.opened.len() <= 1,
-        "case {n}: emit(E_HEAD) opened {} streams {:?}, at most one is valid",
+        "case {n}: emit(E_HEAD) opened {} stream ids {:?}, at most one is valid",
         tally.opened.len(),
         tally.opened
     );
@@ -336,22 +336,22 @@ pub(super) fn run(plugin: &'static Plugin, config: &[u8], cases: &[TransportConn
             opened.full.is_empty() && opened.writable.is_empty(),
             "case {n}: begin answered a flow record"
         );
-        let mut streams = opened.streams;
+        let mut seen_ids = opened.stream_ids;
         if case.role == ROLE_CLIENT {
             let head = if conn_case.dial_head.is_empty() {
                 default_head.as_bytes()
             } else {
                 conn_case.dial_head
             };
-            streams.extend(open_client(&*port, &mut session, head, n).streams);
+            seen_ids.extend(open_client(&*port, &mut session, head, n).stream_ids);
         }
         for chunk in case.input {
-            streams.extend(ingest(&*port, &mut session, chunk).streams);
+            seen_ids.extend(ingest(&*port, &mut session, chunk).stream_ids);
         }
         assert_eq!(
-            streams.len() as u32,
+            seen_ids.len() as u32,
             case.expect_streams,
-            "case {n}: streams seen {streams:?}, expected {}",
+            "case {n}: stream ids seen {seen_ids:?}, expected {}",
             case.expect_streams
         );
         let eof = ingest(&*port, &mut session, &[]);
@@ -370,7 +370,7 @@ pub(super) fn run(plugin: &'static Plugin, config: &[u8], cases: &[TransportConn
                 Ok(t) => {
                     assert_terminal("emit(E_CLOSE)", &t);
                     assert!(
-                        t.other == 0 && t.streams.is_empty(),
+                        t.other == 0 && t.stream_ids.is_empty(),
                         "case {n}: C-TRANSPORT-CLOSE: reason {reason} answered more than parts, SendTo and Close"
                     );
                 }
@@ -378,13 +378,13 @@ pub(super) fn run(plugin: &'static Plugin, config: &[u8], cases: &[TransportConn
             }
         }
 
-        // C-TRANSPORT-REFUSE: only on a side that serves streams to a plane (a client conn has no refused stream).
+        // C-TRANSPORT-REFUSE: only on a side that serves each stream to a plane (a client conn has no refused stream).
         if case.role == ROLE_SERVER {
             for (flag, label) in [(0, "before head"), (E_REFUSE_HEAD_SENT, "after head")] {
                 let (mut s, _) = begin(&*port, &c);
                 let mut seen = BTreeSet::new();
                 for chunk in case.input {
-                    seen.extend(ingest(&*port, &mut s, chunk).streams);
+                    seen.extend(ingest(&*port, &mut s, chunk).stream_ids);
                 }
                 let stream = seen.iter().next().copied().unwrap_or(1);
                 match emit_terminal(&*port, &mut s, stream, E_REFUSE, 429 | flag, b"budget") {

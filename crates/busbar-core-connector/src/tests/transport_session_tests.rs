@@ -3811,12 +3811,12 @@ fn walk_cost(count: usize) -> (u64, u64) {
     (keep_ns, release_ns)
 }
 
-/// The frozen interface's per-crossing buffers (`busbar-plugin-abi` `host_side::pool::sync_bufs`, what
+/// The frozen interface's per-crossing buffers (`busbar-plugin-abi` `host_side::out_bufs::sync_bufs`, what
 /// every transport `begin`, `ingest`, `emit` and `close` goes through), on a fresh thread: its first
 /// crossing's heap, then per crossing writing a response-sized answer; and the 4 KiB `fill(0)` the
 /// lease does on every call (`busbar-ffi` `OutLease::new`), timed alone.
 fn pool_cost(rounds: usize) -> ((u64, u64), u64, u64, u64) {
-    use busbar_plugin_abi::host_side::pool::sync_bufs;
+    use busbar_plugin_abi::host_side::out_bufs::sync_bufs;
     std::thread::scope(|scope| {
         scope
             .spawn(|| {

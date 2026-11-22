@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The auth suite body (IF §14). Owned by the auth agent: this is the only file it edits. Drive the plugin with
+//! The auth suite body (IF §14). Owned by auth kind work: this is the only file it edits. Drive the plugin with
 //! [`super::harness::Harness`].
 //!
 //! What it runs, over the plugin image admitted into a `Registry<FakeNeeds>` (real `HOST`, `MemBinder`):

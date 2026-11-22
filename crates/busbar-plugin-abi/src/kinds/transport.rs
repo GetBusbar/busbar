@@ -541,7 +541,7 @@ crate::kind! {
 
                 pub fn begin<'o>(
                     &self,
-                    buf: &'o mut crate::host_side::pool::PooledOut,
+                    buf: &'o mut crate::host_side::out_bufs::HostOut,
                     conn: &ConnInfo<'_>,
                 ) -> Result<
                     (Option<SessionHandle>, crate::host_side::answer::Answer<'o>),
@@ -568,7 +568,7 @@ crate::kind! {
 
                 pub fn offer<'o>(
                     &self,
-                    buf: &'o mut crate::host_side::pool::PooledOut,
+                    buf: &'o mut crate::host_side::out_bufs::HostOut,
                     role: u32,
                 ) -> Result<crate::host_side::answer::Answer<'o>, crate::fail::CallError> {
                     crate::host_side::proxy::sync(&self.inst, crate::host_side::proxy::entry(M_OFFER), buf, |lease| {
@@ -596,7 +596,7 @@ crate::kind! {
 
                 pub fn ingest<'o>(
                     &mut self,
-                    buf: &'o mut crate::host_side::pool::PooledOut,
+                    buf: &'o mut crate::host_side::out_bufs::HostOut,
                     bytes: &[u8],
                 ) -> Result<crate::host_side::answer::Answer<'o>, crate::fail::CallError> {
                     use crate::types::Bytes;
@@ -609,7 +609,7 @@ crate::kind! {
 
                 pub fn emit<'o>(
                     &mut self,
-                    buf: &'o mut crate::host_side::pool::PooledOut,
+                    buf: &'o mut crate::host_side::out_bufs::HostOut,
                     stream: u64,
                     pieces: u32,
                     arg: u32,
@@ -631,7 +631,7 @@ crate::kind! {
 
                 pub fn timer<'o>(
                     &mut self,
-                    buf: &'o mut crate::host_side::pool::PooledOut,
+                    buf: &'o mut crate::host_side::out_bufs::HostOut,
                 ) -> Result<crate::host_side::answer::Answer<'o>, crate::fail::CallError> {
                     crate::host_side::proxy::sync(&self.inst, crate::host_side::proxy::entry(M_TIMER), buf, |lease| {
                         pack::timer(crate::host_side::proxy::now(), |call| self.session.call(slot::timer, call, lease))
@@ -640,7 +640,7 @@ crate::kind! {
 
                 pub fn datagram<'o>(
                     &mut self,
-                    buf: &'o mut crate::host_side::pool::PooledOut,
+                    buf: &'o mut crate::host_side::out_bufs::HostOut,
                     path: u32,
                     flags: u32,
                     bytes: &[u8],
@@ -655,7 +655,7 @@ crate::kind! {
 
                 pub fn event<'o>(
                     &mut self,
-                    buf: &'o mut crate::host_side::pool::PooledOut,
+                    buf: &'o mut crate::host_side::out_bufs::HostOut,
                     ev: u32,
                     arg: &[u8],
                 ) -> Result<crate::host_side::answer::Answer<'o>, crate::fail::CallError> {

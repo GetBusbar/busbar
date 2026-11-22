@@ -57,11 +57,11 @@ fn injection_arm() {
     use busbar_plugin_abi::host::HostExt;
     use busbar_plugin_abi::host_side::entry;
     use busbar_plugin_abi::host_side::host_vt::{conformance, HOST};
-    use busbar_plugin_abi::host_side::pool::Pool;
+    use busbar_plugin_abi::host_side::out_bufs::BufQueues;
 
     set_deployment(ID);
     let deployment = HOST.fns().deployment.expect("HOST carries deployment");
-    let mut out = Pool::global().acquire(4096);
+    let mut out = BufQueues::global().acquire(4096);
     let (published, injected, safe, again, caught) = entry::guard(0x00C0_FFEE, 1, &mut out, |_| {
         let before = conformance::caught();
         let published = HOST.scoped(|ctx| deployment(ctx).0);

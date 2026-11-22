@@ -713,7 +713,7 @@ fn close_record<W: RawWrite + ?Sized>(w: &mut W, start: usize) -> Result<(), Ful
 }
 
 /// One nested record: `f` writes its body in place through a `Nested` over `w`; on Full nothing is left (the
-/// half-written record is truncated, which zeroes it). The host's `PooledOut` writes through this too (IF §10.1).
+/// half-written record is truncated, which zeroes it). The host's `HostOut` writes through this too (IF §10.1).
 pub(crate) fn put_nested_in(
     w: &mut dyn RawWrite,
     tag: u16,

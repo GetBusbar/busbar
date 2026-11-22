@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The secret suite body (IF §14, §8.2). Owned by the secret agent: this is the only file it edits (plus the
+//! The secret suite body (IF §14, §8.2). Owned by secret kind work: this is the only file it edits (plus the
 //! `tests/` cases that call it). Drives the plugin with [`super::harness::Harness`].
 //!
 //! Cases, all through the registry (describe, bind, inline open, close under `entry::guard`):
@@ -18,7 +18,7 @@
 //! - the instance survives its refusals: a known pair still resolves after them;
 //! - the plugin never reaches for the network on a resolve it can answer without (no OPEN/FETCH is seen for a
 //!   plugin whose `FakeNeeds` scripted none: `seen()` is only compared to its length before the resolves, so
-//!   a vault-style plugin that Needs is not penalised).
+//!   a plugin that Needs a remote secret source is not penalised).
 //!
 //! A `known` or `absent` reference is the `settings` object JSON of the SourceReference, verbatim (e.g.
 //! `{"name":"db"}`); bytes that do not start with `{` are taken as a bare name and wrapped as `{"name": <it>}`.
