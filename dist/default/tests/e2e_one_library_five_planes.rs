@@ -15,7 +15,8 @@
 //! with their own entry's credential and no other's (1), and so do the same requests when the five
 //! connections are written inline (5). The MCP mock serves one tool the operator approved by digest; the A2A
 //! mock serves a card signed by the root the operator pinned, and the operator approves the fingerprint
-//! `connect` reports.
+//! `connect` reports. The library deployment's plane-visible settings, read back through each served plane's
+//! instance description, hold no url, credential reference or tls key (6).
 
 #![cfg(unix)]
 #![cfg(all(
@@ -1010,6 +1011,130 @@ fn every_governed_request_reaches_its_own_mock(tag: &str, variant: &Variant) {
 fn a_library_of_five_entries_boots_and_each_governed_request_reaches_its_own_mock_with_its_own_credential(
 ) {
     every_governed_request_reaches_its_own_mock("served", &Variant::default());
+}
+
+/// The configuration sections of the five planes: each is described in some served plane's `config`.
+const PLANE_ROOTS: [&str; 5] = ["pools", "tools", "agents", "decisions", "streams"];
+
+/// The member names a connection is written with: none of them is a plane's to read.
+const CONNECTION_MEMBERS: [&str; 5] = ["base_url", "url", "api_key", "tls", "trust_anchors"];
+
+/// One operator read on the admin listener, parsed: the call is answered 200 with a JSON document.
+fn read_back(node: &Node, path: &str) -> serde_json::Value {
+    let (status, said) =
+        common::chat_spend::http(node.deployment.admin, "GET", path, Some(ADMIN_TOKEN), None);
+    assert_eq!(
+        status,
+        200,
+        "the operator reads `{path}`: {said}; log:\n{}",
+        node.log()
+    );
+    serde_json::from_str(&said)
+        .unwrap_or_else(|e| panic!("`{path}` answers a JSON document ({e}): {said}"))
+}
+
+/// Every member name under `value`, each with the path it sits at.
+fn members_of(value: &serde_json::Value, at: &str, out: &mut Vec<(String, String)>) {
+    match value {
+        serde_json::Value::Object(map) => {
+            for (name, inner) in map {
+                let path = format!("{at}.{name}");
+                out.push((name.clone(), path.clone()));
+                members_of(inner, &path, out);
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for (i, inner) in items.iter().enumerate() {
+                members_of(inner, &format!("{at}[{i}]"), out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// What a plane must never be shown of a connection, as text: each mock's address, each entry's credential
+/// variable and the credential it holds, and any PEM block (the mocks' trust anchors).
+fn connection_texts(mocks: &[upstream::Responder; 5]) -> Vec<String> {
+    let mut texts = Vec::new();
+    for (at, (_, _, variable)) in ENTRIES.iter().enumerate() {
+        let url = mocks[at].url();
+        let authority = url.strip_prefix("https://").unwrap_or(&url).to_owned();
+        texts.push(authority);
+        texts.push((*variable).to_owned());
+        texts.push(credential(variable));
+    }
+    texts.push("-----BEGIN".to_owned());
+    texts
+}
+
+/// Boot the library deployment against the five mocks; every plane the document configures is listed under
+/// `/kinds?category=plane`, and each plane's instance description (its list row and its `GET
+/// /kinds/{kind}/instances/{id}`) holds no connection member in its `config` and no mock address, credential
+/// variable, credential or PEM block anywhere outside its schemas.
+#[test]
+fn the_plane_visible_settings_of_every_plane_hold_no_url_credential_reference_or_tls_key() {
+    let mocks = mocks();
+    let node = Node::boot(written(
+        "plane-visible",
+        &Variant::default(),
+        &Upstreams::of(&mocks),
+    ));
+    let forbidden = connection_texts(&mocks);
+    let kinds = read_back(&node, "/api/v1/admin/kinds?category=plane");
+    let rows = kinds["items"]
+        .as_array()
+        .unwrap_or_else(|| panic!("`/kinds` lists its kinds under `items`: {kinds}"));
+    let mut described = Vec::new();
+    for row in rows.iter().filter(|row| row["served"] == true) {
+        let kind = row["kind"]
+            .as_str()
+            .unwrap_or_else(|| panic!("a plane kind row names its kind: {row}"));
+        let listed = read_back(&node, &format!("/api/v1/admin/kinds/{kind}/instances"));
+        let instances = listed["items"]
+            .as_array()
+            .unwrap_or_else(|| panic!("`{kind}` lists its instances under `items`: {listed}"));
+        assert!(
+            !instances.is_empty(),
+            "the served plane kind `{kind}` lists no instance: {listed}"
+        );
+        for instance in instances {
+            let id = instance["id"]
+                .as_str()
+                .unwrap_or_else(|| panic!("a `{kind}` instance row names its id: {instance}"));
+            let mut description =
+                read_back(&node, &format!("/api/v1/admin/kinds/{kind}/instances/{id}"));
+            if let Some(sections) = description["config"].as_object() {
+                described.extend(sections.keys().cloned());
+            }
+            let mut members = Vec::new();
+            members_of(&description["config"], "config", &mut members);
+            for (name, path) in &members {
+                assert!(
+                    !CONNECTION_MEMBERS.contains(&name.as_str()),
+                    "the `{kind}/{id}` plane is shown the connection member `{path}`: {}",
+                    description["config"]
+                );
+            }
+            // A schema may name a member a plane accepts; only what the plane is shown is read here.
+            if let Some(map) = description.as_object_mut() {
+                map.remove("config_schema");
+                map.remove("state_schema");
+            }
+            let shown = format!("{instance}{description}");
+            for text in &forbidden {
+                assert!(
+                    !shown.contains(text.as_str()),
+                    "the `{kind}/{id}` plane is shown `{text}` of a connection: {shown}"
+                );
+            }
+        }
+    }
+    for root in PLANE_ROOTS {
+        assert!(
+            described.iter().any(|seen| seen == root),
+            "no served plane instance describes the `{root}` section (described: {described:?}): {kinds}"
+        );
+    }
 }
 
 #[test]
