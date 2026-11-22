@@ -419,6 +419,12 @@ impl RegisteredResponse {
             .get(axum::http::header::CONTENT_LENGTH)
             .and_then(|value| value.to_str().ok())
             .and_then(|value| value.parse::<u64>().ok());
+        // A4 design 3: the request's stamp (what the data chain's responders said) is written onto every
+        // answer's head before it is composed: a plane's answer, core's refusal or the responded answer.
+        let mut response = response;
+        if let Some(stamp) = binding.stamp() {
+            super::answer::stamp_head(&mut response, stamp);
+        }
         let run = async {
             let mut response = ResponsePieces::new(response, source.clone())?;
             if let Some(admin) = response.take_admin() {
