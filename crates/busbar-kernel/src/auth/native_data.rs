@@ -2318,6 +2318,19 @@ pub async fn verify_core_key(
     binding: &Arc<RequestBinding>,
     cx: CallCx,
 ) -> Result<crate::inbound::native::CoreKeyAuthorization, DataRefused> {
+    verify_core_key_for(chain, binding, cx, std::iter::empty()).await
+}
+
+/// [`verify_core_key`] for a core route that also admits a key bound to one of `audiences` (and no other): the
+/// route is a visit to an address a plane seat minted, so its caller holds that seat's audience. A key bound to
+/// none is judged first, exactly as on every core route; only a credential that one refuses is judged for each
+/// audience in turn. An audience not named stays the one 401.
+pub async fn verify_core_key_for<'a>(
+    chain: &Arc<NativeChain>,
+    binding: &Arc<RequestBinding>,
+    cx: CallCx,
+    audiences: impl IntoIterator<Item = &'a str>,
+) -> Result<crate::inbound::native::CoreKeyAuthorization, DataRefused> {
     let live_at = binding
         .check_live_now()
         .map_err(|_| DataRefused::Cancelled)?;
@@ -2340,9 +2353,33 @@ pub async fn verify_core_key(
         chain.admits_keys(),
     )
     .await?;
-    let prepared = match core_or_chain(app, chain, cx, snapshot, proven).await? {
-        NativePreparedAnswer::Identity(prepared) => prepared,
-        _ => return Err(DataRefused::Credential),
+    let mut judged =
+        judge_by_core(app, chain, cx, snapshot.clone(), proven.clone(), None, None).await;
+    for audience in audiences {
+        if !matches!(judged, Err(DataRefused::Credential)) {
+            break;
+        }
+        judged = judge_by_core(
+            app,
+            chain,
+            cx,
+            snapshot.clone(),
+            proven.clone(),
+            None,
+            Some(audience),
+        )
+        .await;
+    }
+    let prepared = match judged? {
+        CoreJudged::Admitted(prepared) => prepared,
+        CoreJudged::Chain(snapshot) => match chain
+            .prepare_snapshot(cx, snapshot)
+            .await
+            .map_err(|_| DataRefused::Unavailable)?
+        {
+            NativePreparedAnswer::Identity(prepared) => prepared,
+            _ => return Err(DataRefused::Credential),
+        },
     };
     binding.check_live().map_err(|_| DataRefused::Cancelled)?;
     let mut key = None;

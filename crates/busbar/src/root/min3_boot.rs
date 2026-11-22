@@ -1873,6 +1873,13 @@ impl Steps<'_> {
             spec.public_url,
         )
         .map_err(|why| OpenError::Unknown(format!("plane `{}`: {why}", spec.name)))?;
+        if let Some(audience) = audience.as_deref() {
+            // A key minted for this seat's audience is the one its consent address is visited with.
+            self.connects
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .bind_audience(spec.name, audience);
+        }
         self.seats
             .lock()
             .unwrap_or_else(PoisonError::into_inner)

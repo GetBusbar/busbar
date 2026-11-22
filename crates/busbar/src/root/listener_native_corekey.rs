@@ -9,7 +9,8 @@
 use std::sync::Arc;
 
 use axum::response::Response;
-use busbar_kernel::auth::native_data::{verify_core_key, withheld_carriers};
+use busbar_kernel::auth::native_data::{verify_core_key_for, withheld_carriers};
+use busbar_kernel::connections::CONNECT_PATH;
 use busbar_kernel::inbound::native::{
     CompletingPhysicalRequest, PhysicalKeyExecution, PhysicalKeyRefusal,
 };
@@ -28,7 +29,7 @@ pub(super) async fn prepare(
 ) -> Result<KeyAnswered, InputError> {
     let binding = request.binding().clone();
     // No data chain on this listener: nobody could be verified, so nobody is served.
-    let Some(chain) = slot.and_then(|slot| slot.data_chain()) else {
+    let Some(chain) = slot.as_ref().and_then(|slot| slot.data_chain()) else {
         let response = answer::unverified(&binding, &[], None)?;
         let refusal =
             request.refuse_core_key(busbar_kernel::auth::native_data::DataRefused::Credential)?;
@@ -36,7 +37,16 @@ pub(super) async fn prepare(
     };
     let deadline = binding.deadline().ok_or(InputError::Invalid)?;
     let mono_ns = binding.mono_ns().ok_or(InputError::Invalid)?;
-    let verified = verify_core_key(
+    // A visit to core's connect address is made with the key of the seat that minted it: that route alone
+    // also admits a key bound to the audience of a seat that holds connections.
+    let on_connect = binding
+        .snapshot()
+        .is_ok_and(|snapshot| snapshot.path() == CONNECT_PATH);
+    let audiences = slot
+        .iter()
+        .filter(|_| on_connect)
+        .flat_map(|slot| slot.connect_audiences());
+    let verified = verify_core_key_for(
         &chain,
         &binding,
         busbar_ports::CallCx {
@@ -45,6 +55,7 @@ pub(super) async fn prepare(
             stack: Default::default(),
             mono_ns,
         },
+        audiences,
     )
     .await;
     match verified {
