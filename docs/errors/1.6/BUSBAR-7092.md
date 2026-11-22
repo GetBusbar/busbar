@@ -10,7 +10,7 @@ slug: docs/1.6/errors/BUSBAR-7092
 
 ## What it means
 
-RETIRED. The durable plane call log named a principal and then produced no records for it, so its chain is reopened at seq 1 and the discrepancy is reported rather than skipped. The verifier alone cannot distinguish this from a caller's evidence being deleted wholesale.
+RETIRED. Nothing emits this code. It reported a durable plane call log that named a principal but produced no records for it.
 
 ## How to fix it
 
