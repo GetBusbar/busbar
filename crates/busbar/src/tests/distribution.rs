@@ -170,6 +170,9 @@ mod config_transactions;
 #[path = "admin_application/apply_audit_tests.rs"]
 mod apply_audit_tests;
 
+#[path = "admin_application/every_write_audited.rs"]
+mod every_write_audited;
+
 #[path = "admin_application/grammar_admin_tests.rs"]
 mod grammar_admin_tests;
 
