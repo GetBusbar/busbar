@@ -953,11 +953,11 @@ async fn the_admin_listener_is_exempt_from_the_cap_the_data_listener_is_refused_
     use busbar_contract::caps::{OriginKind, StepName};
     use busbar_kernel::inflight::{arrival_hold, cap_refusal_step, Enter, InFlight};
 
-    let units = crate::root::kernel::ProductionUnits::admin_only(
-        Arc::new(real_admin_dispatch().await),
-        operator_door(),
-    )
-    .await;
+    let real = real_admin_dispatch().await;
+    let door = real.door();
+    let request = real.authenticated_request();
+    let units =
+        crate::root::kernel::ProductionUnits::admin_only(Arc::new(real.dispatch), door).await;
     let node = AdminNode::new(crate::root::kernel::new_kernel(), units);
     let full = InFlight::new(0);
     assert_eq!(full.cap(), 0, "a table with no room");
@@ -989,8 +989,7 @@ async fn the_admin_listener_is_exempt_from_the_cap_the_data_listener_is_refused_
         "the refused unit's hold comes back to its caller, untouched"
     );
 
-    let request = authenticated_admin_request();
-    let key = UnitKey::new(request.unit);
+    let key = UnitKey::new(request.request.unit);
     let admitted = full
         .insert(Enter {
             key,
@@ -1009,7 +1008,7 @@ async fn the_admin_listener_is_exempt_from_the_cap_the_data_listener_is_refused_
         .expect("the administrative request is exempt on the same zero-cap table");
     assert_eq!(admitted.key(), key);
     assert_eq!(full.len(), 1, "the admitted unit is actually retained");
-    let answer = node.answer(request).await;
+    let answer = request.answered_by(&node).await;
     assert_eq!(
         answer.status, 200,
         "the admin listener answers while shedding"
@@ -1913,10 +1912,23 @@ async fn the_ledger_paths_answer_counts_times_card_and_survive_a_restart() {
 
     let totals = answer_over_counts(Arc::clone(&gov), "/api/v1/admin/ledger/totals").await;
     let rows = totals["rows"].as_array().expect("rows");
-    let row = rows
-        .iter()
-        .find(|r| r["bucket"] == "vk_one_ledger")
-        .unwrap_or_else(|| panic!("the key's row is served: {totals}"));
+    let Some(row) = rows.iter().find(|r| r["bucket"] == "vk_one_ledger") else {
+        // Which half of the view dropped it: the key listing, or a total priced to nothing.
+        let listed = gov.all_keys_async().await.map(|keys| keys.len());
+        let bucket = gov
+            .priced_bucket_async(
+                &one_lane_card(),
+                &key.id,
+                busbar_kernel::governance::WINDOW_TOTAL,
+                busbar_kernel::store::now(),
+            )
+            .await
+            .map(|bucket| (bucket.spend, bucket.billable_requests));
+        panic!(
+            "the key's row is served: {totals}; keys listed: {listed:?}; the key's total \
+             (spend, billable requests): {bucket:?}"
+        );
+    };
     assert_eq!(row["priced_micros"], "2500", "1,000 tokens x 2.5: {totals}");
     assert_eq!(row["priced_nanos"], "2500000");
     assert_eq!(
@@ -2003,7 +2015,7 @@ async fn each_view_serves_the_figures_the_ledger_holds() {
     );
 }
 
-async fn real_admin_dispatch() -> RouterDispatch {
+async fn real_admin_dispatch() -> RealAdmin {
     crate::dist_root_install::install();
     busbar_core_admin::install();
     let gov = Arc::new(
@@ -2099,21 +2111,171 @@ async fn real_admin_dispatch() -> RouterDispatch {
     }
     built.governance = Some(gov);
     let app = std::sync::Arc::new(built);
-    RouterDispatch::new(
-        busbar_kernel::build_router(app),
-        &tokio::runtime::Handle::current(),
-        Arc::new(busbar_core_admin::keys::KeyReplayCache::new()),
-    )
+    let handle = Arc::new(busbar_kernel::state::AppHandle::new(Arc::clone(&app)));
+    RealAdmin {
+        dispatch: RouterDispatch::new(
+            busbar_kernel::build_router(app),
+            &tokio::runtime::Handle::current(),
+            Arc::new(busbar_core_admin::keys::KeyReplayCache::new()),
+        ),
+        handle,
+    }
 }
 
-fn authenticated_admin_request() -> AdminRequest {
-    let mut request = a_request();
-    request.edit_for_test(|draft| {
-        draft
-            .headers
-            .push(("authorization".into(), "Bearer admin-token".into()))
-    });
-    request
+/// The product's admin application as the operator listener serves it: its inner router behind
+/// a [`RouterDispatch`], and the handle its native admin authority judges each request through.
+/// The application installs native admin, so a request reaches the router only as the listener
+/// hands it over (bound to its invocation, with its physical owner) and admitted by the live door.
+struct RealAdmin {
+    dispatch: RouterDispatch,
+    handle: Arc<busbar_kernel::state::AppHandle>,
+}
+
+/// One request the operator listener accepted: the bound unit the node answers, the physical
+/// owner the node completes, and the connection, stream and admission budget that own it, kept
+/// until the answer is taken.
+struct NativeAdminRequest {
+    request: AdminRequest,
+    pending: busbar_kernel::inbound::native::CompletingPhysicalRequest,
+    stream: busbar_kernel::inbound::native::StreamOwner,
+    connection: busbar_kernel::inbound::native::PhysicalConnection,
+    budget: Arc<busbar_kernel::limits::process_admission::ProcessAdmission>,
+}
+
+impl RealAdmin {
+    /// The production admin door over this application's handle.
+    fn door(&self) -> AdminDoorFn {
+        super::bound::live_admin_door(Arc::clone(&self.handle))
+    }
+
+    /// `GET /api/v1/admin/audit` presenting the operator's credential, accepted on an operator
+    /// listener over this application exactly as a served connection hands it to the node.
+    fn authenticated_request(&self) -> NativeAdminRequest {
+        use busbar_contract::route::{RouteAuth, METHOD_GET, PATH_EXACT};
+        use busbar_kernel::guest::{Claimant, GuestList, Line, LineAuth, Route};
+        use busbar_kernel::inbound::native::{
+            AcceptedConnection, PhysicalListener, PhysicalPlan, RouteBinding,
+        };
+        use busbar_kernel::limits::process_admission::{AdmissionClass, ProcessAdmission};
+        const PATH: &str = "/api/v1/admin/audit";
+        let app = self.handle.load();
+        let transport = crate::root::min3_boot::transports::tests::framer(&["http"]);
+        let line = Line {
+            route: Route {
+                methods: METHOD_GET,
+                path_form: PATH_EXACT,
+                path: PATH.into(),
+                fields: Vec::new(),
+                rung: 0,
+            },
+            claimant: Claimant::Clean("core".into()),
+            dialect: 0,
+            auth: LineAuth::None,
+            upgrade: None,
+            offered: busbar_contract::route::AuthPoints::EMPTY,
+        };
+        let guests = GuestList::seal(vec![line.clone()]).expect("the admin route seals");
+        let plan = PhysicalPlan::new(
+            "operator".into(),
+            transport.clone(),
+            guests,
+            vec![RouteBinding::core(line, RouteAuth::Admin).expect("the admin route binds")],
+        )
+        .expect("the operator listener plan");
+        let prepared = Arc::new(
+            busbar_kernel::router::PreparedListener::new(
+                &app,
+                &busbar_kernel::plugin_routes::PluginRouteTable::empty(),
+                Vec::new(),
+                Vec::new(),
+                None,
+                false,
+            )
+            .expect("the operator listener prepares")
+            .with_physical(plan)
+            .expect("the operator listener takes its physical plan"),
+        );
+        let listener = PhysicalListener::new(
+            Arc::clone(&self.handle),
+            "operator".into(),
+            transport,
+            AdmissionClass::Operator,
+            Arc::new(move |_, slot| (slot == "operator").then(|| prepared.clone())),
+        )
+        .expect("the operator listener");
+        let budget = ProcessAdmission::new(1);
+        let connection = listener.connect(
+            AcceptedConnection::capture(
+                &budget.connection_storage(AdmissionClass::Operator),
+                "192.0.2.1",
+                "192.0.2.2",
+                "http/1.1",
+                &[],
+            )
+            .expect("the accepted connection"),
+        );
+        let lease = budget
+            .try_enter(AdmissionClass::Operator)
+            .expect("an operator admission");
+        let credit = lease.try_reserve(0).expect("the empty body's credit");
+        let body = busbar_contract::secure::SecureVec::with_capacity(credit.len())
+            .expect("the empty body");
+        let (request, stream) = connection
+            .head(
+                1,
+                busbar_kernel::inbound::Head {
+                    method: "GET".into(),
+                    target: PATH.into(),
+                    fields: vec![
+                        ("authorization".into(), b"Bearer admin-token".to_vec()),
+                        ("accept".into(), b"application/json".to_vec()),
+                    ],
+                    authority: String::new(),
+                    query: None,
+                },
+                lease,
+                None,
+            )
+            .expect("the request head");
+        let request = request
+            .finish_input(body, credit)
+            .expect("the request input");
+        let binding = request.binding().clone();
+        let pending = request
+            .begin_completion()
+            .expect("the request's physical owner");
+        let snapshot = binding.snapshot().expect("the bound request snapshot");
+        let request = AdminRequest::from_binding(
+            binding,
+            Some(
+                busbar_kernel::inbound::http_projection::HttpProjection::from_snapshot(snapshot)
+                    .expect("the request projection"),
+            ),
+        )
+        .expect("the bound admin request");
+        NativeAdminRequest {
+            request,
+            pending,
+            stream,
+            connection,
+            budget,
+        }
+    }
+}
+
+impl NativeAdminRequest {
+    async fn answered_by(self, node: &AdminNode) -> AdminAnswer {
+        let NativeAdminRequest {
+            request,
+            pending,
+            stream,
+            connection,
+            budget,
+        } = self;
+        let answer = node.answer_physical(request, pending).await;
+        drop((stream, connection, budget));
+        answer
+    }
 }
 
 struct PanickingDispatch {
@@ -2124,30 +2286,44 @@ struct PanickingDispatch {
 #[async_trait::async_trait]
 impl AdminDispatch for PanickingDispatch {
     async fn execute(&self, verb: KernelVerb, request: &AdminRequest) -> AdminAnswer {
+        self.execute_authorized(verb, request, None, None).await
+    }
+
+    async fn execute_authorized(
+        &self,
+        verb: KernelVerb,
+        request: &AdminRequest,
+        admission: Option<&busbar_kernel::inbound::RequestAdmission>,
+        execution: Option<&Arc<busbar_kernel::auth::native_admin::ExecutionAdmission>>,
+    ) -> AdminAnswer {
         if self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
             panic!("the operation's body panicked");
         }
-        self.next.execute(verb, request).await
+        self.next
+            .execute_authorized(verb, request, admission, execution)
+            .await
     }
 }
 
 #[tokio::test]
 async fn a_panicking_step_leaves_the_node_serving_valid_operations() {
+    let real = real_admin_dispatch().await;
+    let door = real.door();
+    let (first_request, second_request) =
+        (real.authenticated_request(), real.authenticated_request());
     let dispatch = Arc::new(PanickingDispatch {
         calls: std::sync::atomic::AtomicUsize::new(0),
-        next: real_admin_dispatch().await,
+        next: real.dispatch,
     });
-    let units =
-        crate::root::kernel::ProductionUnits::admin_only(dispatch.clone(), operator_door()).await;
+    let units = crate::root::kernel::ProductionUnits::admin_only(dispatch.clone(), door).await;
     let node = AdminNode::new(crate::root::kernel::new_kernel(), units);
     let node = Arc::new(node);
     let first = Arc::clone(&node);
-    let ended =
-        tokio::spawn(async move { first.answer(authenticated_admin_request()).await }).await;
+    let ended = tokio::spawn(async move { first_request.answered_by(&first).await }).await;
     assert!(ended
         .expect_err("the fixture's first dispatch panics")
         .is_panic());
-    let answer = node.answer(authenticated_admin_request()).await;
+    let answer = second_request.answered_by(&node).await;
     assert_eq!(answer.status, 200);
     let document: json::Value = json::parse_value(&answer.body).expect("audit JSON");
     assert!(
