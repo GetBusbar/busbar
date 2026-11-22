@@ -280,7 +280,7 @@ fn confine(kind: RouteKind, owner: &str, path: &str, scrape: bool) -> Result<(),
         ));
     }
 
-    if reserved_exact_paths().contains(&path) {
+    if reserved_exact_paths().contains(&path) || crate::auth::delegate::claims_delegate_path(path) {
         return Err(format!(
             "plugin {owner:?} cannot register {path} — it is a reserved core route"
         ));
