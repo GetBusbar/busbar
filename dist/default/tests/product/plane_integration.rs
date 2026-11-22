@@ -41,6 +41,9 @@ fn resolved(sections: &str) -> RootCfg {
     );
     let mut cfg = busbar_kernel::config::resolve(&deploy, &defs)
         .unwrap_or_else(|e| panic!("the document resolves: {e:?}"));
+    // The admin chain defaults to `[<operator>, keys]`: bind the linked operator as process start
+    // does before `default_none` reads it.
+    plugins::bind_operator();
     let mut auth = busbar_kernel::config::AuthCfg::default_none();
     auth.chain = vec![busbar_kernel::config::AuthChainEntry::bare("keys")];
     let credentials = plugins::scratch("plane-integration-credentials");
