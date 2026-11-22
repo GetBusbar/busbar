@@ -236,7 +236,7 @@ pub(crate) fn registration_rows(
             rows.push(SelectedRow {
                 key: SelectedRouteKey {
                     plane: instance.into(),
-                    pool: group.into(),
+                    member_set: group.into(),
                     member: lane.as_str().into(),
                 },
                 destination: member.destination,
