@@ -218,10 +218,17 @@ impl BreakerUnit {
 
     /// Count one success answered by `destination`, in no cell: the destination's lifetime `ok`.
     pub fn count_ok(&self, destination: DestinationId) {
-        let _ = self.cell("", destination);
         if let Some(d) = self.read().get(&destination) {
             d.ok.fetch_add(1, Ordering::Relaxed);
+            return;
         }
+        self.destinations
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(destination)
+            .or_default()
+            .ok
+            .fetch_add(1, Ordering::Relaxed);
     }
 
     /// `(ok, err)` over `destination`'s lifetime: successes counted by [`Self::observe`] and
@@ -522,9 +529,7 @@ impl Breaker for BreakerUnit {
             Outcome::HardDown => self.hard_down_all(destination, now),
             Outcome::Success => {
                 let _ = self.on_cell(pool, destination, |cell| cell.record_success(now));
-                if let Some(d) = self.read().get(&destination) {
-                    d.ok.fetch_add(1, Ordering::Relaxed);
-                }
+                self.count_ok(destination);
                 false
             }
 
