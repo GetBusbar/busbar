@@ -807,7 +807,9 @@ async fn run(
                     root: &offline_rules,
                     fetch: None,
                     resolve_builtins: false,
-                    secret_axis: None,
+                    // The secret images `file_images` published above: a reference the linked `env`
+                    // and `file` images serve is judged here as `--validate` and the serving boot judge it.
+                    secret_axis: Some(&root::native_secrets::NATIVE),
                 },
             )
             .map(drop)
