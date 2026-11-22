@@ -21,15 +21,15 @@
 //! `per`; the three windowed metrics REQUIRE one (a windowless cap is ambiguous - fail loudly).
 //!
 //! A windowed limit may additionally carry `pool: <name>` - the limit then accounts and enforces
-//! per `(group, pool)` instead of group-wide, which is how a budget splits across named pools
+//! per `(group, pool)` instead of group-wide, which is how a budget splits across named member sets
 //! (`{ budget: 5000, per: month, pool: tier-a }` + `{ budget: 5000, per: month, pool: tier-b }`).
-//! The named pool must exist (validated at boot / `--validate` / the live config-apply path).
+//! The named member set must exist (validated at boot / `--validate` / the live config-apply path).
 //! `concurrent` takes no `pool` (the in-flight gauge is per group).
 //!
 //! The SHAPES (the serde structs/enums, their `Default`s and their pure accessors) live in
 //! `busbar_kernel::config::groups` and are re-exported below at this historical path, so no
 //! caller of `busbar_kernel::config::groups::*` moves. This module keeps the tree VALIDATION and the
-//! child-provisioning helpers, which touch the pool namespace and are core-only concerns.
+//! child-provisioning helpers, which touch the member set namespace and are core-only concerns.
 
 use crate::diagnostics::coded;
 use std::collections::BTreeMap;
