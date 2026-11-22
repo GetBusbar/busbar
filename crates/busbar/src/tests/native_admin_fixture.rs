@@ -996,7 +996,7 @@ impl Prepared {
             &handle,
             body_max,
             resolution.deploy.telemetry.response_headers.server_timing,
-            crate::root::listener::deferred_dispatch_layer,
+            crate::root::units_admin::live::admin_dispatch_layer,
         )
         .layer(axum::Extension(probes));
         let workers = crate::root::min3_candidate::Workers::start(&handle.load(), workers)
