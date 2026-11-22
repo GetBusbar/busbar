@@ -125,6 +125,9 @@ async fn test_admin_v1_scope_ladder_e2e_with_group_mapped_principals() {
         "outbound": { "block_private_addresses": false },
         "identity-providers": {},
     });
+    document["plugins"] = crate::root::test_plugins::config_document(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
     document["identity-providers"][operator] = json::json!({
         "module": operator, "settings": { "sha256": crate::root::test_plugins::sha256(&std::fs::read(&operator_token).unwrap()) },
     });
