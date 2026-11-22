@@ -12,7 +12,7 @@ use busbar_plugin_abi::records::{
 use busbar_plugin_abi::types::Pair;
 use zeroize::Zeroize;
 
-use crate::plane::{ObservedAnswer, TrustAnswer, WorkAnswer};
+use crate::plane::{ObservedAnswer, PoolAnswer, TrustAnswer, WorkAnswer};
 
 /// Round 13: the D_PROVIDER_SCHEMA text (at most one; a second is RecErr), or None.
 pub fn decode_provider_schema<'o>(describe: Records<'o>) -> Result<Option<&'o str>, RecErr> {
@@ -529,6 +529,23 @@ pub fn encode_issued(w: &mut impl Writer, answers: &[(u32, u32, u64, &str)]) -> 
     Ok(())
 }
 
+/// P_POOL: one POOL_HEALTH_ANS per POOL_HEALTH, in intent order. A refused answer (`status` ≠ 0) carries no count.
+pub fn encode_pool_answers(w: &mut impl Writer, answers: &[PoolAnswer]) -> Result<(), Full> {
+    for a in answers {
+        let answered = a.status == 0;
+        let ans = plane::PoolAns {
+            check: a.check,
+            status: a.status,
+            usable: u32::from(answered && a.usable),
+            _r: 0,
+            inflight: if answered { a.inflight } else { 0 },
+            trip_count: if answered { a.trip_count } else { 0 },
+        };
+        w.put_pod(tag::POOL_HEALTH_ANS, &ans)?;
+    }
+    Ok(())
+}
+
 /// One answer to a SIGN, as [`encode_signed`] writes it.
 pub enum SignedAnswer<'a> {
     /// SIGN_JWS_COMPACT: the compact JWS is the tail.
@@ -958,6 +975,61 @@ mod tests {
         assert_eq!(
             judged,
             [(6, plane::DEST_ALLOWED), (7, plane::DEST_INTERNAL)]
+        );
+    }
+
+    #[test]
+    fn pool_health_answers_round_trip_in_intent_order_and_a_refusal_carries_no_count() {
+        let answers = [
+            PoolAnswer {
+                check: 8,
+                status: 0,
+                usable: true,
+                inflight: 3,
+                trip_count: 5,
+            },
+            PoolAnswer {
+                check: 9,
+                status: 0,
+                usable: false,
+                inflight: 0,
+                trip_count: u64::MAX,
+            },
+            PoolAnswer {
+                check: 10,
+                status: refused::R_NOT_FOUND,
+                usable: true,
+                inflight: 7,
+                trip_count: 2,
+            },
+        ];
+        let mut w = Reply::new();
+        encode_pool_answers(&mut w, &answers).expect("fits");
+        let records = recs(w.as_bytes());
+        assert_eq!(records.len(), 3);
+        let read: Vec<_> = records
+            .iter()
+            .map(|rec| {
+                assert_eq!(rec.tag, tag::POOL_HEALTH_ANS);
+                let (ans, tail) = rec.pod_tail::<plane::PoolAns>().expect("PoolAns");
+                assert!(tail.is_empty(), "POOL_HEALTH_ANS has no tail");
+                assert_eq!(ans._r, 0);
+                (
+                    ans.check,
+                    ans.status,
+                    ans.usable,
+                    ans.inflight,
+                    ans.trip_count,
+                )
+            })
+            .collect();
+        assert_eq!(
+            read,
+            [
+                (8, 0, 1, 3, 5),
+                (9, 0, 0, 0, u64::MAX),
+                (10, refused::R_NOT_FOUND, 0, 0, 0),
+            ]
         );
     }
 

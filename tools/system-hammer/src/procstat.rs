@@ -132,7 +132,44 @@ pub fn listens_on(pid: u32, port: u16) -> Result<bool, String> {
         .any(|l| l.trim() == pid_s))
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(windows)]
+pub fn listens_on(pid: u32, port: u16) -> Result<bool, String> {
+    // `-a` every socket, `-n` numeric, `-o` the owning pid; `-p TCP` would drop the IPv6 rows.
+    let out = std::process::Command::new("netstat")
+        .arg("-ano")
+        .output()
+        .map_err(|e| format!("netstat: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "netstat: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    Ok(netstat_listens(
+        &String::from_utf8_lossy(&out.stdout),
+        pid,
+        port,
+    ))
+}
+
+/// Whether `netstat -ano` output holds a TCP listener of `pid` on `port`. A row is
+/// `TCP <local> <foreign> <state> <pid>`; the state word is localised, so a listener is told by
+/// its foreign end, which is `0.0.0.0:0` or `[::]:0` only for a listening socket.
+#[cfg(any(windows, test))]
+fn netstat_listens(text: &str, pid: u32, port: u16) -> bool {
+    let port = format!(":{port}");
+    let pid = pid.to_string();
+    text.lines().any(|line| {
+        let f: Vec<&str> = line.split_whitespace().collect();
+        f.len() == 5
+            && f[0] == "TCP"
+            && f[1].ends_with(port.as_str())
+            && (f[2] == "0.0.0.0:0" || f[2] == "[::]:0")
+            && f[4] == pid
+    })
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 pub fn listens_on(_pid: u32, _port: u16) -> Result<bool, String> {
     Err("no listener ownership check on this OS".into())
 }
@@ -206,5 +243,32 @@ mod tests {
         let r2 = read(std::process::id()).unwrap();
         assert!(r2.cpu_ns > r.cpu_ns, "cpu advanced");
         assert!(self_cpu_ns() > 0);
+    }
+
+    /// Windows' listener check: only the pid's own listening socket on the port counts, never a
+    /// connection to or from that port, another pid's listener, or a port that merely ends alike.
+    #[test]
+    fn netstat_rows_count_only_the_pids_own_listener_on_the_port() {
+        let text = "\r\nActive Connections\r\n\r\n  Proto  Local Address          Foreign Address        State           PID\r\n\
+            \x20 TCP    127.0.0.1:18080        0.0.0.0:0              LISTENING       4242\r\n\
+            \x20 TCP    127.0.0.1:8080         127.0.0.1:50110        ESTABLISHED     4242\r\n\
+            \x20 TCP    [::1]:9090             [::]:0                 ABHÖREN         7\r\n\
+            \x20 TCP    127.0.0.1:9191         0.0.0.0:0              LISTENING       77\r\n\
+            \x20 UDP    0.0.0.0:9191           *:*                                    77\r\n";
+        assert!(netstat_listens(text, 4242, 18080));
+        assert!(netstat_listens(text, 7, 9090), "IPv6, localised state");
+        assert!(
+            !netstat_listens(text, 4242, 8080),
+            "a connection, not a listener"
+        );
+        assert!(!netstat_listens(text, 4242, 9191), "another pid's listener");
+        assert!(
+            !netstat_listens(text, 77, 191),
+            "a port that only ends alike"
+        );
+        assert!(
+            !netstat_listens(text, 42, 18080),
+            "a pid that only ends alike"
+        );
     }
 }

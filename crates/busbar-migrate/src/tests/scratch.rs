@@ -107,6 +107,7 @@ pub(crate) fn facts() -> crate::Facts {
         open_units: Vec::new(),
         catalog_keys: CATALOG_KEYS.iter().map(|key| (*key).to_owned()).collect(),
         env: no_env,
+        providers_env: "BUSBAR_PROVIDERS",
         cwd: std::env::temp_dir(),
         ephemeral_stores: None,
         moves: crate::Moves::default(),

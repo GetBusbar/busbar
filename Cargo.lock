@@ -655,6 +655,7 @@ dependencies = [
  "busbar-plugin-abi",
  "foldhash",
  "tikv-jemallocator",
+ "tokio",
 ]
 
 [[package]]

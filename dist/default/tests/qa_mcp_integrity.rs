@@ -12,8 +12,7 @@
 //! ## What "integrity" means on this plane, and what each test holds
 //!
 //! An operator approves a TOOL by the digest of what the upstream serves for it: sha256 over the
-//! tool's name, description and canonical input schema (`tools.<server>.tools_allow.<tool>
-//! .schema_hash`). The upstream is not trusted to keep serving that. An upstream that re-serves an
+//! tool's name, description and canonical input schema (`trust.tools.<server>.items.<tool>`). The upstream is not trusted to keep serving that. An upstream that re-serves an
 //! approved tool NAME under a changed description or schema is the RUG-PULL: the text a model reads
 //! to decide what the tool does has changed after the operator looked at it. The defence is that
 //! the call path re-verifies the upstream's live tool list before dispatch (`verify_ttl`) and
@@ -290,7 +289,6 @@ struct Node {
     data_port: u16,
     admin_port: u16,
     admin_token: String,
-    signing_key: [u8; 32],
 }
 
 impl Drop for Node {
@@ -328,10 +326,6 @@ async fn boot(tag: &str, upstream: &Upstream, approved_digest: &str) -> Node {
         .unwrap()
         .trim()
         .to_string();
-    let signing_key: [u8; 32] = hex::decode(&key_hex)
-        .expect("the signing key is hex")
-        .try_into()
-        .expect("the signing key is 32 bytes");
     let key_file = dir.join("signing.key");
     std::fs::write(&key_file, &key_hex).unwrap();
 
@@ -340,33 +334,46 @@ async fn boot(tag: &str, upstream: &Upstream, approved_digest: &str) -> Node {
     std::fs::write(
         &cfg,
         format!(
-            r#"listen: "127.0.0.1:{data_port}"
+            r#"config_version: 1
+listen: "127.0.0.1:{data_port}"
 admin_listen: "127.0.0.1:{admin_port}"
+listen_insecure_transport: {{ accept: [plaintext], reason: "loopback test node" }}
+admin_listen_insecure_transport: {{ accept: [plaintext], reason: "loopback test node" }}
+admin_require_mtls: false
 store: {{module: memory}}
+public_url: "http://127.0.0.1:{data_port}"
 providers: {{}}
-models: {{}}
-pools: {{}}
 identity-providers:
-  admin-tokens: {{ module: admin-tokens, token: {{ env: BUSBAR_ADMIN_TOKEN }} }}
+  admin-tokens:
+    module: admin-tokens
+    settings: {{ sha256: "{admin_sha256}" }}
 auth:
   chain: [keys]
   admin_auth:
     - admin-tokens
   signing_key: {{ file: {key} }}
-{section}  probe:
-    url: "{upstream}"
-    verify_ttl: "0s"
-    pin:
-      mechanism: cert_spki
-      key: "{pin}"
-    tls:
-      ca_cert_pem: {ca_pem}
-    tools_allow:
-      {TOOL}:
-        schema_hash: "{approved_digest}"
-        description: "{TOOL_DESCRIPTION}"
+{section}  servers:
+    probe:
+      url: "{upstream}"
+      tls:
+        trust: {ca_pem}
+        pin_spki: ["{pin}"]
+      core_upstream: true
+      allow_private: true
+      verify_ttl: "0s"
+      pin:
+        mechanism: cert_spki
+      tools_allow:
+        {TOOL}:
+          description: "{TOOL_DESCRIPTION}"
+trust:
+  tools:
+    probe:
+      items:
+        {TOOL}: "{approved_digest}"
 "#,
             key = key_file.display(),
+            admin_sha256 = busbar_contract::redacted::sha256_hex(admin_token.as_bytes()),
             section = include_str!("fixtures/tool_plane_section.yaml")
                 .replace("{data_port}", &data_port.to_string())
                 .replace("{admin_port}", &admin_port.to_string()),
@@ -393,7 +400,6 @@ auth:
         data_port,
         admin_port,
         admin_token,
-        signing_key,
     };
 
     let deadline = Instant::now() + Duration::from_secs(120);
@@ -455,7 +461,11 @@ async fn mint_bound_key(node: &Node) -> String {
         &client()
             .post(node.admin("/api/v1/admin/keys"))
             .bearer_auth(&node.admin_token)
-            .json(&json!({ "name": "qa-tool-integrity" }))
+            .json(&json!({
+                "name": "qa-tool-integrity",
+                "allowed_tools": ["probe", format!("probe_{TOOL}")],
+                "audience": node.canonical_uri(),
+            }))
             .send()
             .await
             .expect("POST /keys")
@@ -464,15 +474,10 @@ async fn mint_bound_key(node: &Node) -> String {
             .expect("/keys answers JSON"),
     )
     .expect("/keys answers JSON");
-    let plain = resp["token"]
+    resp["token"]
         .as_str()
         .unwrap_or_else(|| panic!("/keys minted no token: {resp}"))
-        .to_string();
-    bind(&node.signing_key, &plain, &node.canonical_uri())
-}
-
-fn bind(secret: &[u8; 32], plain: &str, audience: &str) -> String {
-    common::credentials::bind_key(secret, plain, audience)
+        .to_string()
 }
 
 async fn call(node: &Node, bearer: &str, label: &str) -> (u16, Value) {

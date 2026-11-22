@@ -193,7 +193,7 @@ fn a_booted_busbar_serves_post_v1_systemone() {
         &format!("127.0.0.1:{admin}"),
         "POST",
         "/api/v1/admin/keys",
-        Some(r#"{"name":"decisions-served"}"#),
+        Some(r#"{"name":"decisions-served","allowed_pools":["*"],"allowed_decisions":["*"]}"#),
         Some(ADMIN_TOKEN),
     );
     let token = minted

@@ -193,7 +193,7 @@ impl Fields {
         }
     }
 
-    /// The traced field `field` names, if it is one of the stream's fields.
+    /// The traced field `field` names, if it is one of the fields of the stream.
     fn traced(field: &tracing::field::Field) -> Option<F> {
         F::from_token(field.name()).filter(|f| Traces.default_fields().contains(f))
     }

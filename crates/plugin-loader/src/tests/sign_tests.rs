@@ -1710,13 +1710,13 @@ fn a_first_party_rc_build_clears_an_rc_floor_but_not_its_release_floor() {
 #[test]
 fn every_verification_checkpoint_refuses_revocation_even_with_untrusted_opt_in() {
     use crate::verification::{VerificationError, Verifier};
-    use busbar_contract::crypto::verification::{Authority, Operation, Phase, Unavailable};
+    use busbar_contract::crypto::verification::{Operation, Phase, Unavailable};
     use std::cell::Cell;
     struct Admission {
         calls: Cell<usize>,
         deny: usize,
     }
-    impl Authority for Admission {
+    impl Admission {
         fn check(&self, _: Operation, _: Phase) -> Result<(), Unavailable> {
             let call = self.calls.get() + 1;
             self.calls.set(call);
@@ -1750,7 +1750,7 @@ fn every_verification_checkpoint_refuses_revocation_even_with_untrusted_opt_in()
             calls: Cell::new(0),
             deny: usize::MAX,
         };
-        Verifier::new(&baseline)
+        Verifier::new(&|operation, phase| baseline.check(operation, phase))
             .evaluate(bytes, &manifest, &policy)
             .unwrap();
         let checkpoints = baseline.calls.get();
@@ -1765,7 +1765,8 @@ fn every_verification_checkpoint_refuses_revocation_even_with_untrusted_opt_in()
             };
             assert!(
                 matches!(
-                    Verifier::new(&authority).evaluate(bytes, &manifest, &policy),
+                    Verifier::new(&|operation, phase| authority.check(operation, phase))
+                        .evaluate(bytes, &manifest, &policy),
                     Err(VerificationError::Unavailable(_))
                 ),
                 "checkpoint {deny}"
@@ -1781,9 +1782,9 @@ fn every_verification_checkpoint_refuses_revocation_even_with_untrusted_opt_in()
 
 #[test]
 fn root_import_preserves_authority_loss_as_unavailable() {
-    use busbar_contract::crypto::verification::{Authority, Operation, Phase, Unavailable};
+    use busbar_contract::crypto::verification::{Operation, Phase, Unavailable};
     struct Revoked;
-    impl Authority for Revoked {
+    impl Revoked {
         fn check(&self, _: Operation, _: Phase) -> Result<(), Unavailable> {
             Err(Unavailable)
         }
@@ -1794,16 +1795,17 @@ fn root_import_preserves_authority_loss_as_unavailable() {
         hex::encode(root.verifying_key().as_bytes())
     );
     assert!(matches!(
-        crate::verification::Verifier::new(&Revoked).parse_release_keys(&spec),
+        crate::verification::Verifier::new(&|operation, phase| Revoked.check(operation, phase))
+            .parse_release_keys(&spec),
         Err(crate::verification::VerificationError::Unavailable(_))
     ));
 }
 
 #[test]
 fn expired_seal_probe_cannot_hide_lost_signature_authority() {
-    use busbar_contract::crypto::verification::{Authority, Operation, Phase, Unavailable};
+    use busbar_contract::crypto::verification::{Operation, Phase, Unavailable};
     struct RefuseSignatures;
-    impl Authority for RefuseSignatures {
+    impl RefuseSignatures {
         fn check(&self, operation: Operation, _: Phase) -> Result<(), Unavailable> {
             if operation == Operation::Ed25519Verify {
                 Err(Unavailable)
@@ -1824,7 +1826,10 @@ fn expired_seal_probe_cannot_hide_lost_signature_authority() {
     policy.release_clock =
         Some(crate::release_trust::wire::parse_time("2100-01-01T00:00:00Z").unwrap());
     assert!(matches!(
-        crate::verification::Verifier::new(&RefuseSignatures).evaluate(bytes, &manifest, &policy),
+        crate::verification::Verifier::new(
+            &|operation, phase| RefuseSignatures.check(operation, phase)
+        )
+        .evaluate(bytes, &manifest, &policy),
         Err(crate::verification::VerificationError::Unavailable(_))
     ));
 }
