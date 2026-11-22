@@ -2,11 +2,11 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! THE NEED HANDLERS (IF 13): `HostNeeds` implements `busbar_plugin_abi::host_side::needs::Needs`
-//! over the connector's guard, the transport-security gate, the pool and the conn table.
+//! over the connector's guard, the transport-security gate, the reuse set and the conn table.
 //!
 //! Every OPEN, STARTTLS and FETCH runs, in this order: the unix rules (1) to (3) when the dest is a
-//! `unix:` path; the transport gate (`policy`, with the caller's core-held `Accept`) before the pool
-//! lookup and before any DNS; the instance's unix-path binding check; the pool probe on a
+//! `unix:` path; the transport gate (`policy`, with the caller's core-held `Accept`) before the reuse set
+//! lookup and before any DNS; the instance's unix-path binding check; the reuse set probe on a
 //! [`key::NeedKey`] built from the owning instance, normalised dest,
 //! frozen CHECK registration/class authority, the effective SNI, the ALPN, the trust and
 //! certificate digests and the `verify` bit; and only on a miss the judge (`judge`: name, DNS,
@@ -67,7 +67,7 @@ pub mod unix;
 
 use certs::{custody_err, CertDigests};
 use judge::{split_dest, Judge};
-use key::{NeedKey, NeedPool, Pooled, Tls};
+use key::{NeedKey, NeedReuse, Pooled, Tls};
 pub use net::ConnectorIo;
 use policy::{admit_fetch, admit_open, Admit, Reported};
 use table::{ConnTable, Held, PooledIds};
@@ -193,7 +193,7 @@ pub struct FetchReq<'a> {
 }
 
 /// The judge as the transport sees it: asked once per NEW connection (a pooled connection is never
-/// judged again), so a client that pools its own connections still judges every dial it makes.
+/// judged again), so a client that reuse sets its own connections still judges every dial it makes.
 pub trait Admission: Send + Sync {
     /// Judge a dial of `host:port` and return the addresses to connect to.
     fn dial<'a>(
@@ -298,7 +298,7 @@ impl<R: Resolve> Admission for Dialer<'_, R> {
     }
 }
 
-/// A destination as the pool keys it: the host lower-cased without a trailing dot, the port, and an
+/// A destination as the reuse set keys it: the host lower-cased without a trailing dot, the port, and an
 /// IPv6 literal bracketed. A unix path is left as written.
 fn normalise(dest: &str) -> Result<Box<str>, NeedErr> {
     if names_unix(dest) {
@@ -403,7 +403,7 @@ where
     io: I,
     judge: Judge<Z>,
     limits: NeedLimits,
-    pool: NeedPool<I::Conn>,
+    reuse_set: NeedReuse<I::Conn>,
     table: ConnTable<I::Conn>,
     ids: PooledIds,
     certs: CertDigests,
@@ -412,7 +412,7 @@ where
 }
 
 /// Idle conns kept per key.
-const POOL_PER_KEY: usize = 8;
+const REUSE_PER_KEY: usize = 8;
 
 impl<C, R, D, I, Z> HostNeeds<C, R, D, I, Z>
 where
@@ -440,7 +440,7 @@ where
             io,
             judge,
             limits,
-            pool: NeedPool::new(POOL_PER_KEY),
+            reuse_set: NeedReuse::new(REUSE_PER_KEY),
             table: ConnTable::new(limits.max_conns_per_chain as usize),
             ids: PooledIds::default(),
             certs: CertDigests::default(),
@@ -451,7 +451,7 @@ where
 
     /// The instance is unbound: drop what core keeps for it.
     pub fn unbind(&self, instance: u64) {
-        self.pool
+        self.reuse_set
             .retire(busbar_contract::conn::InstanceId(instance));
         self.ids.forget(instance);
         self.certs.forget(instance);
@@ -661,7 +661,7 @@ where
             && held.judged_under == crate::guard::generation()
             && self.io.healthy(&held.conn)
         {
-            let _ = self.pool.put(
+            let _ = self.reuse_set.put(
                 held.key,
                 Pooled {
                     id: held.pooled,
@@ -828,7 +828,7 @@ struct Upgrade {
     channel_binding: crate::tls::client::EndPointBinding,
 }
 
-/// The Need handlers' decisions, apart from writing the NEED_RES record: each returns what the
+/// What each Need handler decides, apart from writing the NEED_RES record: each returns what the
 /// `Needs` method then answers.
 impl<C, R, D, I, Z> HostNeeds<C, R, D, I, Z>
 where
@@ -854,7 +854,7 @@ where
         } else {
             None
         };
-        // The transport gate, before the CHECK authority, the pool lookup and any DNS: the mode a Need
+        // The transport gate, before the CHECK authority, the reuse set lookup and any DNS: the mode a Need
         // states is authoritative at Need time, so an insecure attempt is refused (and audited) as
         // one whatever the instance declared (TRANSPORT-SECURITY-POLICY §3 "At the Need").
         let admit = match admit_open(cx.limits.accept, p.bits, n.dest) {
@@ -881,7 +881,7 @@ where
         self.admitted
             .count(cx.kind.word(), cx.instance, cx.name, admit);
         let dest = normalise(&checked.endpoint.dest)?;
-        // BUSBAR-6014, before the pool, DNS and the dial: a name offered for a dialled host is that
+        // BUSBAR-6014, before the reuse set, DNS and the dial: a name offered for a dialled host is that
         // host. A unix path names no host; its binding is the operator's (rules (1) to (3)).
         if p.bits != TLS_NONE
             && !p.sni.is_empty()
@@ -899,8 +899,8 @@ where
             )?;
         let inband = p.bits == TLS_INBAND;
         let (trust, trust_digest) = self.trust(cx, class, p.trust)?;
-        // The value is kept when the digest had to resolve it: a pool miss dials with it rather than
-        // resolving the certificate a second time (C-POOL-WARM: one resolve).
+        // The value is kept when the digest had to resolve it: a reuse set miss dials with it rather than
+        // resolving the certificate a second time (C-REUSE SET-WARM: one resolve).
         let (resolved_cert, cert_digest) = self
             .io
             .timeout(
@@ -914,7 +914,7 @@ where
             effective_sni(p.sni, &dest)
         };
         let waived = admit.waived();
-        // The pool is probed first. TLS_INBAND probes the post-STARTTLS key; its dial key is the
+        // The reuse set is probed first. TLS_INBAND probes the post-STARTTLS key; its dial key is the
         // plaintext one and is never pooled.
         let pooled_tls = match p.bits {
             TLS_NONE => Tls::None,
@@ -937,7 +937,7 @@ where
         // A conn judged before the guard's last publication is never lent again: it is dropped here,
         // and the miss dials (and judges) afresh under the lists in force.
         let generation = crate::guard::generation();
-        while let Some(hit) = self.pool.take(&key) {
+        while let Some(hit) = self.reuse_set.take(&key) {
             if hit.judged_under != generation || !self.io.healthy(&hit.conn) {
                 continue;
             }

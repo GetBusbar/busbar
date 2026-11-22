@@ -1061,7 +1061,7 @@ impl Prepared {
             &handle,
             body_max,
             resolution.deploy.telemetry.response_headers.server_timing,
-            crate::root::listener::deferred_dispatch_layer,
+            crate::root::units_admin::live::admin_dispatch_layer,
         )
         .layer(axum::Extension(probes));
         let workers = crate::root::min3_candidate::Workers::start(&handle.load(), workers)
@@ -1292,9 +1292,11 @@ mod native_candidate_factory_tests {
         });
         let served = serve(AdminServing::new(document, trusted)).await;
         let current = served.current();
-        let cfg = served
-            .resolution
-            .resolve_admitted(&served.plugins, &*current.root_rules);
+        let cfg = served.resolution.resolve_admitted(
+            &served.resolution.document,
+            &served.plugins,
+            &*current.root_rules,
+        );
         let preparation = current
             .root_rules
             .prepare_candidate(&cfg, &served.plugins)
