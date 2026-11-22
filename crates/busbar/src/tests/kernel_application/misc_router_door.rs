@@ -138,9 +138,9 @@ async fn without_the_install_the_same_path_is_the_fallbacks() {
 }
 
 // A plane line is admitted by the native data listener's chain alone (BA-F-9, ONE-AUTHN); this
-// router never authenticates one. A plane's exact claim under `/api/` at its own bar is asserted
-// where the listener decides it (`busbar-kernel` `guest_tests`), and a plane lent no consumed
-// credential through the real binary (`dist/default/tests/e2e_x_api_key_caller.rs`).
+// router never authenticates one. A plane's exact claim under `/api/` at its own bar, and a plane
+// lent no consumed credential, are asserted at the native listener itself, over real plane seats
+// (`root/tests/listener_native_auth.rs`; its guest line in `busbar-kernel` `guest_tests`).
 const CLAIMED_UNDER_API: &str = "/api/door-route-test/evaluate";
 
 #[tokio::test]
