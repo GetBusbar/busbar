@@ -90,6 +90,8 @@ type SeenCall = (String, String, Option<String>, bool);
 pub(crate) struct NativePort {
     pub(crate) calls: AtomicUsize,
     pub(crate) body_hashes: Mutex<Vec<Option<[u8; 32]>>>,
+    /// A header (bearer) style: its facts state no body hash (`FB_NEEDS_BODY_HASH` unset).
+    pub(crate) bearer: bool,
     seen: Mutex<Vec<SeenCall>>,
 }
 fn unsupported<'a, T: Send + 'a>() -> BoxFut<'a, Result<T, PortError>> {
@@ -101,7 +103,11 @@ fn unsupported<'a, T: Send + 'a>() -> BoxFut<'a, Result<T, PortError>> {
 }
 impl AuthPort for NativePort {
     fn facts(&self) -> u64 {
-        busbar_plugin_abi::auth::FB_NEEDS_BODY_HASH
+        if self.bearer {
+            0
+        } else {
+            busbar_plugin_abi::auth::FB_NEEDS_BODY_HASH
+        }
     }
     fn cred_headers(&self) -> &[Box<str>] {
         &[]
