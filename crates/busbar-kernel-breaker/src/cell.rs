@@ -99,6 +99,10 @@ pub struct BreakerCell {
     probe_epoch: AtomicU64,
     /// Lifetime error count on this cell. NOT reset by recovery (`cell_closed`) — mirrors the
     err: AtomicU64,
+    /// Lifetime count of served successes on this cell ([`Self::count_ok`]), what `/stats` reports
+    /// as `ok`. A health probe's success is no served answer and does not count. Not reset by
+    /// recovery, like `err`.
+    ok: AtomicU64,
     outcome_window: Mutex<OutcomeWindow>,
     /// Serializes every transition that touches BOTH `breaker_state` and `cooldown_until` as a
     transition_lock: Mutex<()>,
@@ -121,6 +125,7 @@ impl BreakerCell {
             probe_in_flight: AtomicBool::new(false),
             probe_epoch: AtomicU64::new(0),
             err: AtomicU64::new(0),
+            ok: AtomicU64::new(0),
             outcome_window: Mutex::new(OutcomeWindow::new(OUTCOME_WINDOW_CAPACITY)),
             transition_lock: Mutex::new(()),
         }
@@ -129,6 +134,17 @@ impl BreakerCell {
     /// Lifetime error count recorded against this cell (monotonic; not reset by recovery).
     pub fn err_count(&self) -> u64 {
         self.err.load(Ordering::Relaxed)
+    }
+
+    /// Lifetime count of served successes on this cell (monotonic; not reset by recovery).
+    pub fn ok_count(&self) -> u64 {
+        self.ok.load(Ordering::Relaxed)
+    }
+
+    /// Count one served success on this cell. The FSM is [`Self::record_success`]'s: this is the
+    /// count alone, so a health probe that closes the cell is not counted as a served answer.
+    pub fn count_ok(&self) {
+        self.ok.fetch_add(1, Ordering::Relaxed);
     }
 
     /// The consecutive-failure streak the escalating cooldown reads.
@@ -193,6 +209,7 @@ impl BreakerCell {
             cooldown_until,
             streak: self.streak.load(Ordering::Relaxed),
             err: self.err.load(Ordering::Relaxed),
+            ok: self.ok.load(Ordering::Relaxed),
         }
     }
 
@@ -217,6 +234,7 @@ impl BreakerCell {
         self.probe_in_flight.store(false, Ordering::Release);
         self.streak.store(snap.streak, Ordering::Relaxed);
         self.err.store(snap.err, Ordering::Relaxed);
+        self.ok.store(snap.ok, Ordering::Relaxed);
     }
 }
 
@@ -232,6 +250,8 @@ pub struct CellSnapshot {
     pub streak: u32,
     /// The lifetime error count.
     pub err: u64,
+    /// The lifetime served-success count.
+    pub ok: u64,
 }
 
 impl CellSnapshot {

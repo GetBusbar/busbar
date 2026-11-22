@@ -153,6 +153,9 @@ pub trait Breaker: sealed::Sealed {
 #[derive(Default)]
 struct Destination {
     budget: Option<Arc<LifetimeBudget>>,
+    /// Served successes counted for this destination where no cell records them: a pool with no
+    /// breaker policy ([`BreakerUnit::count_ok`]). Lifetime, never reset; the cells keep their own.
+    ok: AtomicU64,
     default: Option<Arc<BreakerCell>>,
     pools: foldhash::HashMap<Box<str>, Arc<BreakerCell>>,
 }
@@ -282,6 +285,39 @@ impl BreakerUnit {
         {
             b.refund();
         }
+    }
+
+    /// Count one served success of `destination` on a pool no breaker policy covers: the
+    /// destination's own count, with no cell created (an unconfigured pool trips nothing).
+    pub fn count_ok(&self, destination: DestinationId) {
+        if let Some(d) = self.read().get(&destination) {
+            d.ok.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
+        self.destinations
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(destination)
+            .or_default()
+            .ok
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// `(ok, err)` over `destination`'s lifetime, every pool together: served successes counted on
+    /// its cells and by [`Self::count_ok`], errors counted on its cells. `None` for a destination
+    /// the unit never recorded.
+    pub fn lifetime(&self, destination: DestinationId) -> Option<(u64, u64)> {
+        let read = self.read();
+        let d = read.get(&destination)?;
+        Some(d.default.iter().chain(d.pools.values()).fold(
+            (d.ok.load(Ordering::Relaxed), 0),
+            |(ok, err), cell| {
+                (
+                    ok.saturating_add(cell.ok_count()),
+                    err.saturating_add(cell.err_count()),
+                )
+            },
+        ))
     }
 
     /// The `(pool, destination)` cell, registered for the destination's hard-down fan-out
@@ -470,6 +506,7 @@ impl BreakerUnit {
 fn inherited(default: &BreakerCell) -> CellSnapshot {
     CellSnapshot {
         err: 0,
+        ok: 0,
         ..default.snapshot()
     }
 }

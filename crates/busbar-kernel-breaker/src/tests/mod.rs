@@ -691,6 +691,39 @@ fn snapshot_restore_round_trips_and_normalizes_a_mid_probe_capture() {
     ));
 }
 
+/// A served success is counted on its cell, carried across a rebuild like the error count, and
+/// never by the FSM's own success; the unit's lifetime sums every cell of the destination with the
+/// count it keeps for pools no cell covers.
+#[test]
+fn served_successes_are_counted_per_cell_and_summed_per_destination() {
+    let cfg = BreakerCfg::default();
+    let unit = BreakerUnit::new();
+    let dest = DestinationId::new(9);
+    assert_eq!(
+        unit.lifetime(dest),
+        None,
+        "a destination never recorded has no counts"
+    );
+
+    unit.cell("a", dest).count_ok();
+    unit.cell("b", dest).count_ok();
+    let _ = unit.cell("b", dest).record_failure(NOW, &cfg, None, 3600);
+    unit.count_ok(dest);
+    assert_eq!(unit.lifetime(dest), Some((3, 1)));
+
+    let snap = unit.cell("a", dest).snapshot();
+    assert_eq!(snap.ok, 1);
+    let rebuilt = BreakerCell::new();
+    rebuilt.restore(snap);
+    assert_eq!(rebuilt.ok_count(), 1, "a rebuild keeps the count");
+    let _ = rebuilt.record_success(NOW);
+    assert_eq!(
+        rebuilt.ok_count(),
+        1,
+        "the FSM's success is not a served answer"
+    );
+}
+
 /// The unit's own budget object is what a holder spends: a spend through the shared handle is a
 #[test]
 fn a_shared_budget_is_the_units_budget() {

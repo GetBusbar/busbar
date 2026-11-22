@@ -423,3 +423,43 @@ fn a_probe_answer_reaches_every_cell_of_the_member() {
     assert!(!breaker.suppressing(dest, 0), "the probe recovered it");
     assert!(breaker.ready("pool", dest, 0, &t));
 }
+
+#[test]
+fn a_served_success_on_a_configured_pool_counts_as_ok_on_its_destination() {
+    let breaker = adapter_for("pool");
+    let dest = DestinationId::new(6);
+    let t = route_token();
+
+    assert!(!breaker.observe("pool", dest, Outcome::Success, 0, &t));
+    assert!(!breaker.observe("pool", dest, Outcome::Success, 0, &t));
+    assert_eq!(
+        breaker.unit.lifetime(dest),
+        Some((2, 0)),
+        "each served success is one ok, what /stats reports"
+    );
+
+    breaker.probed(dest, Outcome::Success, 0, &t);
+    assert_eq!(
+        breaker.unit.lifetime(dest),
+        Some((2, 0)),
+        "a health probe's success is no served answer"
+    );
+}
+
+#[test]
+fn a_served_success_on_an_unconfigured_pool_still_counts_as_ok() {
+    let breaker = adapter(BreakerPolicy::new());
+    let dest = DestinationId::new(7);
+    let t = route_token();
+
+    assert!(
+        !breaker.observe("unknown-pool", dest, Outcome::Success, 0, &t),
+        "no policy, so nothing trips"
+    );
+    assert_eq!(
+        breaker.unit.lifetime(dest),
+        Some((1, 0)),
+        "the answer was served, so it counts"
+    );
+    assert!(breaker.ready("unknown-pool", dest, 0, &t));
+}
