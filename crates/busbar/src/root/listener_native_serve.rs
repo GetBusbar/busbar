@@ -167,7 +167,9 @@ impl NativeCarrierRetired {
 pub(crate) async fn serve_admitted(
     mut admits: impl Admits,
     native: Arc<NativeListener>,
-    security: Option<Arc<dyn busbar_contract::transport::wire::ConnectionSecurity>>,
+    security: Option<
+        Arc<busbar_core_connector::tls::Security<busbar_core_connector::raw_progress::TcpCarrier>>,
+    >,
     node: Arc<Node>,
     shutdown: impl std::future::Future<Output = ()> + Send + 'static,
     mut balancer: Option<ConnBalancer>,
@@ -260,7 +262,9 @@ async fn accepted(
     admitted: Admitted,
     _count: Option<ConnCountGuard>,
     native: Arc<NativeListener>,
-    security: Option<Arc<dyn busbar_contract::transport::wire::ConnectionSecurity>>,
+    security: Option<
+        Arc<busbar_core_connector::tls::Security<busbar_core_connector::raw_progress::TcpCarrier>>,
+    >,
     node: Arc<Node>,
     core: Arc<CoreAudit>,
     stopped: watch::Receiver<bool>,
@@ -271,7 +275,10 @@ async fn accepted(
     let listener = Arc::clone(&native);
     let ended = async {
         let stream = tokio::net::TcpStream::from_std(admitted.stream).map_err(InputError::Io)?;
-        let opened = native.accepted(stream, security.as_deref()).await?;
+        // The handshake's future (TLS state included) is boxed and let go once the connection is
+        // open: the task holds the largest state of this block for the connection's whole life,
+        // and an idle connection must not hold the accept's.
+        let opened = Box::pin(native.accepted(stream, security.as_deref())).await?;
         Box::pin(supervise(opened, native, node, core, stopped, holders)).await
     }
     .await;
@@ -387,6 +394,7 @@ async fn supervise(
     let OpenedConnection {
         mut ingress,
         conn,
+        first_head_due,
         io,
         progress,
         delivery,
@@ -405,7 +413,8 @@ async fn supervise(
     let (mut lanes, session_lanes) = session::lanes();
     let (close, closed) = oneshot::channel();
     let mut close = Some(close);
-    let driver = session::drive(
+    // Boxed: the driver future is large and an idle connection holds only the pointer.
+    let mut driver = Box::pin(session::drive(
         conn,
         io,
         progress,
@@ -420,8 +429,7 @@ async fn supervise(
             // idle (`serve_admitted`).
             read_holders: Some(holders),
         },
-    );
-    let mut driver = std::pin::pin!(driver);
+    ));
     let mut driver_done = false;
     let mut input_open = true;
     // The request being prepared (one at a time) and the answer in flight, driven here in place;
@@ -498,6 +506,9 @@ async fn supervise(
                 .iter()
                 .filter_map(super::InputSlot::next_deadline)
                 .min()
+                // No head read yet: the connection is held to its first head's due time, so one
+                // that sends nothing (or never completes a head) is closed at the request bound.
+                .or_else(|| (heads == 0).then_some(first_head_due))
                 .map(tokio::time::Instant::from_std),
         );
         aim(
