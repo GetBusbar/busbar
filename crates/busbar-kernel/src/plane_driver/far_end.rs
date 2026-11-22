@@ -16,7 +16,7 @@
 //!    fallback pool, the one breaker bypass (least-bad), or the bounded wait for a permit (queue).
 //! 2. [`FarEnd::send`]: the durable dispatch record, then ONE `fields` call to the member's auth
 //!    binding (THE DESIGN, section 6: the kernel's one call, no kernel-side cache), whose fields lead the
-//!    head before the plane's (1.5.5's egress order), then the connector's open on the plane's declared         .all(|(name, at_least)| member.carries(name, at_least)), at the target
+//!    head before the plane's (1.5.5's egress order), then the connector's open on the plane's declared need, at the target
 //!    the member's sealed `base_url` and the plane's path spell. The connector judges and pins the
 //!    address and dials exactly it (CONNECTOR-19), so a name's refusal keeps 1.5.5's timing.
 //! 3. [`FarEnd::next`]: the connector's pieces, read through the task's own waker
