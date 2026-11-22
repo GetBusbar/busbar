@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-use std::collections::{BTreeMap, HashSet};
-use std::sync::Arc;
+use std::collections::BTreeMap;
 
 use busbar_contract::json::{self, JsonValueTrait};
 use busbar_contract::records::MeteringDelta;
@@ -199,7 +198,9 @@ async fn the_usage_read_prices_through_the_kernels_rate_dater() {
         settings.is_object(),
         "the actual Store settings are an object"
     );
-    let operator = crate::root::test_plugins::bind_operator();
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
     let mut document = serde_json::json!({
         "providers": {},
         "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
@@ -212,88 +213,31 @@ async fn the_usage_read_prices_through_the_kernels_rate_dater() {
         "advanced": {  },
     });
     let provider_defs = complete_usage_fixture(&mut document, &directory, &[(LANE, PROVIDER)]);
-    let mut current_document = document.clone();
-    current_document["pools"]["rate_card"][LANE]["units"]["input"] = serde_json::json!(1);
-    // 1.5.5 priced the omitted write rate at the input rate: the current card lowers both.
-    current_document["pools"]["rate_card"][LANE]["units"]["cache_write"] = serde_json::json!(1);
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        document,
-        &crate::root::boot::axis_test_grammar(),
-    )
-    .expect("the actual admin deployment parses");
-    let config = busbar_kernel::config::resolve(&deploy, &provider_defs)
-        .expect("the actual admin deployment resolves");
-    let current_deploy = busbar_kernel::config::deploy_from_deserializer(
-        current_document,
-        &crate::root::boot::axis_test_grammar(),
-    )
-    .expect("the current lower-rate deployment parses");
-    let current_config = busbar_kernel::config::resolve(&current_deploy, &provider_defs)
-        .expect("the current lower-rate deployment resolves");
-    let rules = Arc::new(crate::root::door_steps::Rules::default())
-        as Arc<dyn busbar_kernel::appbuild::RootRules>;
     let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-    let crate::root::min3_boot::fixture::Admitted {
-        core: anchor,
-        rules,
-    } = crate::root::min3_boot::fixture::open(&config, &plugin_config, rules.clone())
-        .await
-        .expect("the actual Store opens the configuration authority")
-        .admit()
-        .await;
-    let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(anchor.clone())
-        .expect("the actual Store supports conditional configuration records");
-    let (app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config.clone(),
-        Some(overlay.clone()),
-        HashSet::new(),
-        HashSet::new(),
-        (None, None),
-        None,
-        &rules,
-        Some(anchor),
-        true,
+    // The historical boot is the production boot over the actual Store: it binds the money book
+    // and activates the opening card (10 a token) as the process's dated history.
+    let (app, prepared) = crate::distribution::rig::native_admin::prepare(
+        crate::distribution::rig::native_admin::AdminServing::new(document, plugin_config)
+            .providers(provider_defs),
     )
-    .await
-    .expect("the real root composes the configured Store and admin application");
-    limits.stage_boot();
-    let _book = crate::root::boot::book(&app, &module)
-        .await
-        .expect("the actual Store binds the opening rate and usage recovery");
-    limits
-        .keep()
-        .await
-        .expect("the historical boot card activates in its Store");
+    .await;
+    let served = prepared.serve(app).await;
     let dated_key = crate::root::kernel::ROOT_CARD
         .history()
         .expect("the actual Store-backed dated history is loaded")
         .head_key()
         .expect("the historical boot card has a stable entry key");
-    if let Some(rotate) = rotate {
-        rotate.await;
-    }
-    let (app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-        crate::root::test_plugins::plaintext_listeners(current_config),
-        plugin_config,
-        Some(overlay),
-        HashSet::new(),
-        HashSet::new(),
-        (None, None),
-        Some(&app),
-        &rules,
-        None,
-        false,
-    )
-    .await
-    .expect("the normal reload builds the current lower rate on the same actual Store");
-    limits
-        .keep()
-        .await
-        .expect("the current card activates after the historical card");
-    if let Some(rotate) = rotate {
-        rotate.await;
-    }
+    // 1.5.5 priced the omitted write rate at the input rate: the current card lowers both. The
+    // next generation is the one an admin apply builds, over the serving generation.
+    let app = served
+        .publish_document(
+            |document| {
+                document["pools"]["rate_card"][LANE]["units"]["input"] = json::json!(1);
+                document["pools"]["rate_card"][LANE]["units"]["cache_write"] = json::json!(1);
+            },
+            |_| {},
+        )
+        .await;
     assert_ne!(
         crate::root::kernel::ROOT_CARD.history().unwrap().head_key(),
         Some(dated_key),
@@ -327,13 +271,7 @@ async fn the_usage_read_prices_through_the_kernels_rate_dater() {
         })
         .await
         .expect("the real Store accepts the metering delta");
-    let (_data, admin, _handle) =
-        busbar_kernel::build_split_routers_with_limits(Arc::new(app), 1 << 20, 0, false);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("a port");
-    let addr = listener.local_addr().expect("an address");
-    let serving = tokio::spawn(async move { axum::serve(listener, admin).await });
+    let addr = served.addr;
     let response = crate::root::test_plugins::operator_client()
         .get(format!("http://{addr}/api/v1/admin/usage?window={bucket}"))
         .send()
@@ -391,6 +329,6 @@ async fn the_usage_read_prices_through_the_kernels_rate_dater() {
             "invalid boundary {invalid} must be refused"
         );
     }
-    serving.abort();
+    served.stop().await;
     println!("{WITNESS}");
 }
