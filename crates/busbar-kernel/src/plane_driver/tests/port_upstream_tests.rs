@@ -20,8 +20,8 @@ use busbar_ports::plane::{PlaneIn, PlaneOut, TargetIn};
 use busbar_ports::{FactRef, FactVal, PortError};
 
 use super::{
-    probe_wait, Attempted, Candidate, Failure, Members, Need, ProbeOutcome, SendFailed, UpReply,
-    UpSend, Wants, Whole,
+    probe_wait, Attempted, Candidate, Failure, Members, Need, Needs, ProbeOutcome, SendFailed,
+    UpReply, UpSend, Wants, Whole,
 };
 use busbar_plugin_abi::host_side::caller::BoxFut;
 
@@ -379,7 +379,7 @@ struct Walk {
     failed: Vec<(String, u32, u32, u64)>,
     served: Vec<String>,
     /// The needs each pick was asked under, in order.
-    needed: Vec<Vec<Need>>,
+    needed: Vec<Needs>,
 }
 
 impl Members for Walk {
@@ -784,7 +784,7 @@ fn a_retry_elsewhere_raises_the_need_the_later_members_are_walked_under() {
     let mut far = far(vec![reply(400, b"x"), reply(500, b"y"), reply(200, b"z")]);
     let mut task = begin(&plane);
     let wants = Wants {
-        needs: vec![need("window", 900), need("depth", 2)],
+        needs: [need("window", 900), need("depth", 2)].into(),
         ..Wants::default()
     };
     let out = run_attempts(
@@ -806,7 +806,7 @@ fn a_retry_elsewhere_raises_the_need_the_later_members_are_walked_under() {
     );
     assert_eq!(members.served, vec!["c"]);
     assert!(matches!(out, Attempted::Served { attempts: 3, .. }));
-    let raised = vec![need("window", 4000), need("depth", 2)];
+    let raised = Needs::from([need("window", 4000), need("depth", 2)]);
     assert_eq!(
         members.needed,
         vec![wants.needs.clone(), raised.clone(), raised]
