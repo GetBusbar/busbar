@@ -12,21 +12,21 @@ use crate::cost::{
 use crate::cost::{Count, Money, RawRateEra};
 use crate::usage::{price_dated_counts_raw, DatedHistory, FeeEras};
 
-/// The instant the card is edited, in milliseconds.
+/// The instant the rate card is edited, in milliseconds.
 const EDIT_MS: u64 = 1_700_000_000_000;
 
-/// A card pricing `input` on lane `m` at `micro` per token, with a flat fee.
-fn card(micro: f64, fee_cents: i64) -> RateCard {
+/// A rate card pricing `input` on lane `m` at `micro` per token, with a flat fee.
+fn rate_card(micro: f64, fee_cents: i64) -> RateCard {
     RateCard::from_micro_rates([(LaneClass::new("m", "input"), micro)], fee_cents)
 }
 
-/// The opening card, then a configuration edit at [`EDIT_MS`].
+/// The opening rate card, then a configuration edit at [`EDIT_MS`].
 fn edited(before: RateCard, after: RateCard) -> History {
     let mut history = History::opening(before, 0);
     history.append(PriceEntryDraft {
         effective_from: EDIT_MS,
         effective_until: None,
-        card: after,
+        rate_card: after,
         appended_at: EDIT_MS,
         author: Author::Config { policy_epoch: 1 },
     });
@@ -87,8 +87,8 @@ fn input(n: u64) -> BTreeMap<String, u64> {
 /// **THE WORKED EXAMPLE.** 300,000 tokens before an edit from 20 to 10 micro-units a token, 900,000
 #[test]
 fn a_card_edit_mid_window_prices_each_segment_at_the_card_it_was_earned_under() {
-    let history = edited(card(20.0, 0), card(10.0, 0));
-    let live = card(10.0, 0);
+    let history = edited(rate_card(20.0, 0), rate_card(10.0, 0));
+    let live = rate_card(10.0, 0);
     let (before, after) = (input(300_000), input(900_000));
     let dated = price_legacy(
         [("m", 0, &before), ("m", EDIT_MS, &after)],
@@ -124,12 +124,12 @@ fn a_card_edit_mid_window_prices_each_segment_at_the_card_it_was_earned_under() 
     );
 }
 
-/// With no history installed every segment prices at the live card, which is exactly the one
+/// With no history installed every segment prices at the live rate card, which is exactly the one
 #[test]
 fn with_no_history_the_cell_prices_as_the_undated_derivation() {
-    let live = card(3.0, 2);
+    let live = rate_card(3.0, 2);
     let units = input(1_234_567);
-    let mut tally = Tally::at_card(&live);
+    let mut tally = Tally::at_rate_card(&live);
     tally
         .row(
             "m",
@@ -149,8 +149,8 @@ fn with_no_history_the_cell_prices_as_the_undated_derivation() {
 /// The flat fee is dated too: requests admitted before the edit pay the old fee, after it the new.
 #[test]
 fn the_fee_base_splits_by_the_era_each_request_was_admitted_under() {
-    let history = edited(card(0.0, 5), card(0.0, 7));
-    let live = card(0.0, 7);
+    let history = edited(rate_card(0.0, 5), rate_card(0.0, 7));
+    let live = rate_card(0.0, 7);
     let mut eras = FeeEras::<u64>::default();
     eras.charge(0);
     eras.charge(0);
@@ -192,11 +192,11 @@ fn a_refund_takes_the_era_its_request_was_charged_in() {
     assert_eq!(eras.split(1).collect::<Vec<_>>(), vec![(e1, 1), (0, 0)]);
 }
 
-/// A segment whose era began before the window resolves at the window's start: the card in force
+/// A segment whose era began before the window resolves at the window's start: the rate card in force
 #[test]
 fn an_era_older_than_the_window_resolves_at_the_window_start() {
-    let history = edited(card(20.0, 0), card(10.0, 0));
-    let live = card(10.0, 0);
+    let history = edited(rate_card(20.0, 0), rate_card(10.0, 0));
+    let live = rate_card(10.0, 0);
     let units = input(100_000);
     let dated = price_legacy(
         [("m", 0, &units)],
@@ -218,7 +218,7 @@ fn a_segment_no_entry_covers_refuses() {
     history.append(PriceEntryDraft {
         effective_from: EDIT_MS,
         effective_until: None,
-        card: card(1.0, 0),
+        rate_card: rate_card(1.0, 0),
         appended_at: EDIT_MS,
         author: Author::Config { policy_epoch: 0 },
     });
@@ -227,13 +227,13 @@ fn a_segment_no_entry_covers_refuses() {
         [("m", 0, &units)],
         [],
         0,
-        &card(1.0, 0),
+        &rate_card(1.0, 0),
         Some(DatedHistory {
             view: history.current(),
         }),
     );
     assert!(
-        matches!(got, Err(MoneyError::NoCardInForce { at: 0 })),
+        matches!(got, Err(MoneyError::NoRateCardInForce { at: 0 })),
         "{got:?}"
     );
 }
@@ -241,11 +241,11 @@ fn a_segment_no_entry_covers_refuses() {
 /// A Store confirmation may arrive after another window begins. The recorded serving identity
 #[test]
 fn exact_opening_and_config_counts_keep_their_prices_across_later_windows() {
-    let history = edited(card(20.0, 5), card(10.0, 7));
+    let history = edited(rate_card(20.0, 5), rate_card(10.0, 7));
     let old = RawRateEra::entry(0, history.entries()[0].id());
     let new = RawRateEra::entry(EDIT_MS, history.entries()[1].id());
     let units = input(100_000);
-    let live = card(10.0, 7);
+    let live = rate_card(10.0, 7);
     let window_start = EDIT_MS + 1_000;
     let dated = Some(DatedHistory::of(&history));
     let mut fees = FeeEras::<RawRateEra>::default();
@@ -265,7 +265,7 @@ fn exact_opening_and_config_counts_keep_their_prices_across_later_windows() {
     let undated = price_legacy([("m", 0, &units)], [(0, 1)], window_start, &live, dated)
         .expect("a legacy row resolves at its window start");
     assert_eq!(undated.minor_i64(), Ok(100 + 7));
-    let other_node_live = card(20.0, 5);
+    let other_node_live = rate_card(20.0, 5);
     let current_entry = price_raw(
         [("m", new, &units)],
         [(new, 1)],
@@ -290,17 +290,17 @@ fn exact_opening_and_config_counts_keep_their_prices_across_later_windows() {
 
 #[test]
 fn a_nonzero_serving_era_before_the_window_keeps_its_original_card() {
-    let mut history = edited(card(20.0, 0), card(10.0, 0));
+    let mut history = edited(rate_card(20.0, 0), rate_card(10.0, 0));
     let later_edit = EDIT_MS + 1_000;
     history.append(PriceEntryDraft {
         effective_from: later_edit,
         effective_until: None,
-        card: card(1.0, 0),
+        rate_card: rate_card(1.0, 0),
         appended_at: later_edit,
         author: Author::Config { policy_epoch: 2 },
     });
     let units = input(100_000);
-    let live = card(1.0, 0);
+    let live = rate_card(1.0, 0);
     let window_start = later_edit + 1_000;
     let got = price_legacy(
         [("m", EDIT_MS, &units)],
@@ -315,21 +315,21 @@ fn a_nonzero_serving_era_before_the_window_keeps_its_original_card() {
 
 #[test]
 fn an_amendment_uses_wall_window_and_never_the_live_configuration_card() {
-    let mut history = edited(card(20.0, 5), card(10.0, 7));
+    let mut history = edited(rate_card(20.0, 5), rate_card(10.0, 7));
     let old = RawRateEra::entry(0, history.entries()[0].id());
     let from = EDIT_MS + 1_000;
     let until = from + 1_000;
     history.append(PriceEntryDraft {
         effective_from: from,
         effective_until: Some(until),
-        card: card(3.0, 2),
+        rate_card: rate_card(3.0, 2),
         appended_at: until + 1_000,
         author: Author::Amend {
             reason_hash: [7; 32],
         },
     });
     let units = input(100_000);
-    let live = card(10.0, 7);
+    let live = rate_card(10.0, 7);
     let price_at = |window_start, view| {
         price_raw(
             [("m", old, &units)],
@@ -338,7 +338,7 @@ fn an_amendment_uses_wall_window_and_never_the_live_configuration_card() {
             &live,
             Some(DatedHistory { view }),
         )
-        .expect("the amendment and original card are recorded")
+        .expect("the amendment and original rate card are recorded")
         .minor_i64()
     };
     assert_eq!(price_at(from - 1, history.current()), Ok(200 + 5));
@@ -361,7 +361,7 @@ fn exact_provenance_prices_open_classes_and_every_fee_lane_through_tally() {
 
     const OPEN_CLASS: &str = "search_units";
     const PLANE: &str = "search";
-    let old_card = card(2.0, 5)
+    let old_rate_card = rate_card(2.0, 5)
         .with_unit_rates([(LaneClass::new("m", OPEN_CLASS), 3_000)])
         .with_plane_fees([(
             PLANE,
@@ -370,7 +370,7 @@ fn exact_provenance_prices_open_classes_and_every_fee_lane_through_tally() {
                 per_session: 11,
             },
         )]);
-    let new_card = card(1.0, 2)
+    let new_rate_card = rate_card(1.0, 2)
         .with_unit_rates([(LaneClass::new("m", OPEN_CLASS), 1_000)])
         .with_plane_fees([(
             PLANE,
@@ -379,7 +379,7 @@ fn exact_provenance_prices_open_classes_and_every_fee_lane_through_tally() {
                 per_session: 3,
             },
         )]);
-    let history = edited(old_card.clone(), new_card.clone());
+    let history = edited(old_rate_card.clone(), new_rate_card.clone());
     let old = RawRateEra::entry(0, history.entries()[0].id());
     let units = BTreeMap::from([
         ("input".to_string(), 10_000),
@@ -391,10 +391,10 @@ fn exact_provenance_prices_open_classes_and_every_fee_lane_through_tally() {
         [("m", old, &units), (fee_lane.as_str(), old, &plane_fees)],
         [(old, 2)],
         EDIT_MS + 1_000,
-        &new_card,
+        &new_rate_card,
         Some(DatedHistory::of(&history)),
     )
-    .expect("all counts use the old complete card");
+    .expect("all counts use the old complete rate card");
     assert_eq!(got.minor_i64(), Ok(2 + 6 + 2 * 5 + 3 * 7 + 2 * 11));
 }
 
@@ -402,11 +402,11 @@ fn exact_provenance_prices_open_classes_and_every_fee_lane_through_tally() {
 fn exact_provenance_missing_entry_and_overflow_still_refuse() {
     use crate::cost::EntryKey;
 
-    let history = edited(card(2.0, 0), card(1.0, 0));
+    let history = edited(rate_card(2.0, 0), rate_card(1.0, 0));
     let units = input(1);
     let missing = RawRateEra::entry(0, EntryKey::new(42, [1; 8], 0).id());
     let at = EDIT_MS + 1_000;
-    let live = card(1.0, 0);
+    let live = rate_card(1.0, 0);
     assert_eq!(
         price_raw(
             [("m", missing, &units)],
@@ -415,9 +415,9 @@ fn exact_provenance_missing_entry_and_overflow_still_refuse() {
             &live,
             Some(DatedHistory::of(&history))
         ),
-        Err(MoneyError::NoCardInForce { at })
+        Err(MoneyError::NoRateCardInForce { at })
     );
-    let expensive = card(1.0, 0).with_unit_rates([(LaneClass::new("m", "input"), u64::MAX)]);
+    let expensive = rate_card(1.0, 0).with_unit_rates([(LaneClass::new("m", "input"), u64::MAX)]);
     let history = History::opening(expensive.clone(), 0);
     let old = RawRateEra::entry(0, history.entries()[0].id());
     let units = input(u64::MAX);
@@ -438,12 +438,12 @@ fn an_old_entry_row_can_straddle_a_nominal_configuration_cutover() {
     const BUCKET_MS: u64 = 1_000;
     let bucket_start = EDIT_MS;
     let cutover = bucket_start + BUCKET_MS / 2;
-    let mut history = History::opening(card(20.0, 0), 0);
+    let mut history = History::opening(rate_card(20.0, 0), 0);
     let old = RawRateEra::entry(0, history.entries()[0].id());
     history.append(PriceEntryDraft {
         effective_from: cutover,
         effective_until: None,
-        card: card(10.0, 0),
+        rate_card: rate_card(10.0, 0),
         appended_at: cutover,
         author: Author::Config { policy_epoch: 1 },
     });
@@ -451,7 +451,7 @@ fn an_old_entry_row_can_straddle_a_nominal_configuration_cutover() {
     let before = input(100_000);
     let after = input(200_000);
     let total = BTreeMap::from([("input".to_string(), before["input"] + after["input"])]);
-    let live = card(10.0, 0);
+    let live = rate_card(10.0, 0);
     let got = price_raw(
         [("m", old, &total)],
         [],
@@ -487,10 +487,10 @@ fn an_old_entry_row_can_straddle_a_nominal_configuration_cutover() {
 fn measurement_dated_readback_prices_only_reported_classes_at_the_serving_entry() {
     use crate::cost::measurement_lane;
     let lane = measurement_lane("store", "primary");
-    let measured_card =
+    let measured_rate_card =
         |nanos| RateCard::absent(99).with_unit_rates([(LaneClass::new(&lane, "input"), nanos)]);
-    let live = measured_card(500);
-    let history = edited(measured_card(125), live.clone());
+    let live = measured_rate_card(500);
+    let history = edited(measured_rate_card(125), live.clone());
     let old = RawRateEra::entry(0, history.entries()[0].id());
     let new = RawRateEra::entry(EDIT_MS, history.entries()[1].id());
     // This is BudgetCell.cur's raw-class shape: no manufactured token tiers or request fee.

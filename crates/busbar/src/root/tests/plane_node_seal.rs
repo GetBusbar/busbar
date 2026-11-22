@@ -12,7 +12,7 @@ fn pinned(
         head = history.append(busbar_kernel_ledger::cost::PriceEntryDraft {
             effective_from,
             effective_until: None,
-            card: crate::root::kernel::card_from_config(
+            rate_card: crate::root::kernel::card_from_config(
                 std::iter::empty::<(&str, busbar_contract::billing::RawTierRates)>(),
                 0,
                 false,
@@ -39,7 +39,7 @@ fn audit_rate_card_provenance_keeps_the_actual_key_across_peer_insertion() {
     let draft = |at| PriceEntryDraft {
         effective_from: 0,
         effective_until: None,
-        card: card.clone(),
+        rate_card: card.clone(),
         appended_at: at,
         author: Author::Opening,
     };

@@ -59,7 +59,7 @@ fn card() -> RateCard {
 /// The exact figure of `(class, scale-6 count)` pairs on the lane.
 fn spend(counts: &[(String, i128)]) -> i128 {
     let card = card();
-    let mut tally = Tally::at_card(&card);
+    let mut tally = Tally::at_rate_card(&card);
     let counts: Vec<(&str, busbar_kernel_ledger::cost::Count)> = counts
         .iter()
         .map(|(class, n)| {

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! AN OPEN METER CLASS'S CONFIGURED RATE, in the card's own representation (#83a O1: the rate-card
+//! AN OPEN METER CLASS'S CONFIGURED RATE, in the rate card's own representation (#83a O1: the rate-card
 
 use crate::cold::refusal;
 
@@ -11,8 +11,8 @@ use crate::cold::refusal;
 /// Every unit is a plane-declared one (D3): any unit string a plane declares with its meter, such as
 /// `calls` or `stuff`, has its rate configured in micro-units per unit, never as a float: the configured
 /// text is read EXACTLY, by integer arithmetic over its digits
-/// ([`busbar_contract::Count`]), straight into the card's own representation. A rate finer than one
-/// nano-unit, negative, or past a `u64` of nano-units is REFUSED at parse — a card that cannot hold
+/// ([`busbar_contract::Count`]), straight into the rate card's own representation. A rate finer than one
+/// nano-unit, negative, or past a `u64` of nano-units is REFUSED at parse — a rate card that cannot hold
 /// a configured rate must not claim to, and a refusal at the config boundary is the boot
 /// refusal #77(5) asks for.
 ///
@@ -25,7 +25,7 @@ use crate::cold::refusal;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct UnitRate(u64);
 
-/// Nano-units per configured micro-unit: the one scale step between the config's unit and the card's
+/// Nano-units per configured micro-unit: the one scale step between the config's unit and the rate card's
 const NANOS_PER_MICRO_UNIT: u64 = super::NANOS_PER_MICRO as u64;
 
 impl UnitRate {
@@ -34,7 +34,7 @@ impl UnitRate {
         Self(nanos_per_unit)
     }
 
-    /// The rate in the card's representation: integer nano-units per unit.
+    /// The rate in the rate card's representation: integer nano-units per unit.
     pub const fn nanos_per_unit(self) -> u64 {
         self.0
     }
@@ -57,7 +57,7 @@ impl UnitRate {
         let per_nano = i128::from(1_000_000 / NANOS_PER_MICRO_UNIT);
         if count.micros() % per_nano != 0 {
             return Err(refusal(format_args!(
-                "`{text}` micro-units per unit is finer than one nano-unit, the finest rate the card \
+                "`{text}` micro-units per unit is finer than one nano-unit, the finest rate the rate_card \
                  holds; round it to three decimal places"
             )));
         }
@@ -65,7 +65,7 @@ impl UnitRate {
             .map(UnitRate)
             .map_err(|_| {
                 refusal(format_args!(
-                    "`{text}` micro-units per unit is past the largest rate the card holds"
+                    "`{text}` micro-units per unit is past the largest rate the rate_card holds"
                 ))
             })
     }
@@ -108,7 +108,7 @@ impl<'de> serde::Deserialize<'de> for UnitRate {
             fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<UnitRate, E> {
                 UnitRate::from_whole_micros(v).ok_or_else(|| {
                     E::custom(format_args!(
-                        "{v} micro-units per unit is past the largest rate the card holds"
+                        "{v} micro-units per unit is past the largest rate the rate card holds"
                     ))
                 })
             }

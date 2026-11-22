@@ -57,7 +57,7 @@ use crate::config::plane_sections::DeclaredSections;
 use crate::diagnostics::{
     diag_warn, CONFIG_ANTIDOWNGRADE_FLOOR_INVALID, CONFIG_FIRSTPARTY_FLOOR_INVALID,
 };
-use busbar_kernel_ledger::cost::compose_plane_cards;
+use busbar_kernel_ledger::cost::compose_plane_rate_cards;
 
 fn reject_yaml_unsafe_value(var_name: &str, value: &str) -> Result<(), String> {
     if let Some(bad) = value
@@ -441,7 +441,7 @@ pub struct RootCfg {
     pub groups: std::collections::BTreeMap<String, GroupCfg>,
     /// THE CORE PRICE TABLE: every plane's own card (its block's `rate_card`, lifted into
     /// [`DeployCfg::plane_rate_cards`]) composed under plane-qualified lanes
-    /// (`busbar_kernel_ledger::cost::compose_plane_cards`), the lanes the provider catalog qualifies its
+    /// (`busbar_kernel_ledger::cost::compose_plane_rate_cards`), the lanes the provider catalog qualifies its
     /// members by. `None`: no plane writes a card (usage pricing off). There is no flat root card.
     pub rate_card: Option<std::collections::BTreeMap<String, RateEntryCfg>>,
     /// Every other plane's own fees, by plane registry key. See `DeployCfg::plane_fees`.
@@ -2368,7 +2368,7 @@ pub fn resolve_with_provider_planes(
 
                 admin_auth: admin_auth_names,
                 groups: deploy.groups.clone(),
-                rate_card: compose_plane_cards(None, &deploy.plane_rate_cards),
+                rate_card: compose_plane_rate_cards(None, &deploy.plane_rate_cards),
                 plane_fees: deploy.plane_fees.clone(),
                 store: deploy.store.clone(),
                 secrets: deploy.secrets.clone(),

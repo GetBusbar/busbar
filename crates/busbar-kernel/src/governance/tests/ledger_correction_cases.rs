@@ -25,7 +25,7 @@ fn correction<'a>(
         model: MODEL,
         entry_era: era_now(),
         entry_id: None,
-        card_epoch_ms: u64::try_from(std::time::Duration::from_secs(now).as_millis()).unwrap(),
+        rate_card_epoch_ms: u64::try_from(std::time::Duration::from_secs(now).as_millis()).unwrap(),
         delta,
         now,
     }
@@ -542,7 +542,7 @@ async fn a_future_usage_epoch_refuses_both_signs_without_changing_recorded_facts
         let before = facts().await;
         let delta = BTreeMap::from([(busbar_contract::records::UNIT_INPUT.into(), change)]);
         let adj = super::super::Adjustment {
-            card_epoch_ms: future,
+            rate_card_epoch_ms: future,
             ..correction(&key, &delta, now)
         };
         let result = gov.adjust_usage_async(&cm, &adj).await.unwrap();
@@ -1380,7 +1380,7 @@ async fn independent_entry_refund_posts_while_only_the_matching_entry_negative_i
                 model: &lane,
                 entry_era: 0,
                 entry_id: entry_b.entry_id,
-                card_epoch_ms: now * 1_000,
+                rate_card_epoch_ms: now * 1_000,
                 delta: &increase,
                 now,
             }
@@ -1572,7 +1572,7 @@ async fn exact_scale_six_adjustment_survives_store_readback() {
         model: MODEL,
         entry_era: 0,
         entry_id: era.entry_id,
-        card_epoch_ms: now * 1000,
+        rate_card_epoch_ms: now * 1000,
         delta: &delta,
         now,
     };

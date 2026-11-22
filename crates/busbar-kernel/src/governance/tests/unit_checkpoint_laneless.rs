@@ -240,7 +240,7 @@ async fn a_correction_cut_and_its_custody_restore_leave_no_unnamed_lane_row() {
         model: MODEL,
         entry_era: era_now(),
         entry_id: None,
-        card_epoch_ms: now * 1_000,
+        rate_card_epoch_ms: now * 1_000,
         delta: &delta,
         now,
     };

@@ -47,7 +47,7 @@ fn body(amendment: &Amendment) -> Vec<u8> {
         AmendBody::Adjust(a) => {
             body.text(&a.amends_hash);
             subject(&mut body, &a.subject);
-            body.text(&a.lane).num(a.card_epoch_ms);
+            body.text(&a.lane).num(a.rate_card_epoch_ms);
             for side in [&a.was, &a.now] {
                 body.num(side.len() as u64);
                 for (class, count) in side {
@@ -94,7 +94,7 @@ fn from_record(record: &JournalRecord) -> Option<Amendment> {
         AmendClass::Adjust => {
             let amends_hash = body.text()?.to_string();
             let subject = subject(&mut body)?;
-            let (lane, card_epoch_ms) = (body.text()?.to_string(), body.num()?);
+            let (lane, rate_card_epoch_ms) = (body.text()?.to_string(), body.num()?);
             let mut side = || -> Option<ClassCounts> {
                 (0..body.num()?)
                     .map(|_| {
@@ -111,7 +111,7 @@ fn from_record(record: &JournalRecord) -> Option<Amendment> {
                 amends_hash,
                 subject,
                 lane,
-                card_epoch_ms,
+                rate_card_epoch_ms,
                 was,
                 now,
                 authorised_by: body.text()?.to_string(),

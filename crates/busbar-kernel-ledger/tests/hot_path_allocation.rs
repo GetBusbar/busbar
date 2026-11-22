@@ -13,8 +13,8 @@ use busbar_plugin_test::Watch;
 #[global_allocator]
 static WATCH: Watch = Watch::new();
 
-/// A card over one lane pricing four classes.
-fn four_class_card() -> RateCard {
+/// A rate card over one lane pricing four classes.
+fn four_class_rate_card() -> RateCard {
     RateCard::from_micro_rates(
         [
             (LaneClass::new("lane", "input"), 1.0),
@@ -29,12 +29,12 @@ fn four_class_card() -> RateCard {
 /// A RATE LOOKUP ALLOCATES NOTHING.
 #[test]
 fn a_rate_lookup_allocates_nothing() {
-    let card = four_class_card();
-    let view = card.lane_rates("lane").expect("the lane is priced");
+    let rate_card = four_class_rate_card();
+    let view = rate_card.lane_rates("lane").expect("the lane is priced");
 
     assert_eq!(view.nanos_per_unit("input"), 1_000);
     assert!(view.class_priced("output"));
-    assert!(!card.lane_unpriced("lane"));
+    assert!(!rate_card.lane_unpriced("lane"));
 
     let mut total = 0u64;
     let spent = WATCH
@@ -45,7 +45,7 @@ fn a_rate_lookup_allocates_nothing() {
                 total += view.nanos_per_unit("a-class-this-lane-does-not-name");
                 assert!(!view.class_priced("a-class-this-lane-does-not-name"));
                 assert!(view.class_priced("output"));
-                assert!(!card.lane_unpriced("lane"));
+                assert!(!rate_card.lane_unpriced("lane"));
             }
         })
         .allocs;
@@ -59,18 +59,18 @@ fn a_rate_lookup_allocates_nothing() {
 /// Resolving the lane itself allocates nothing either, so a whole priced line — lane, then class —
 #[test]
 fn resolving_a_lane_allocates_nothing() {
-    let card = four_class_card();
-    assert!(card.lane_rates("lane").is_some());
-    assert!(card.lane_rates("mystery").is_none());
+    let rate_card = four_class_rate_card();
+    assert!(rate_card.lane_rates("lane").is_some());
+    assert!(rate_card.lane_rates("mystery").is_none());
 
     let mut hits = 0u32;
     let spent = WATCH
         .armed_here(b"", || {
             for _ in 0..1_000 {
-                if card.lane_rates("lane").is_some() {
+                if rate_card.lane_rates("lane").is_some() {
                     hits += 1;
                 }
-                assert!(card.lane_rates("mystery").is_none());
+                assert!(rate_card.lane_rates("mystery").is_none());
             }
         })
         .allocs;

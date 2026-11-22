@@ -230,7 +230,7 @@ impl Fixture {
                             model: &correction.lane,
                             entry_era: era,
                             entry_id: None,
-                            card_epoch_ms: correction.card_epoch_ms,
+                            rate_card_epoch_ms: correction.rate_card_epoch_ms,
                             delta: &correction.delta,
                             now,
                         },

@@ -1184,12 +1184,12 @@ fn already_applied(
             && correction
                 .fee
                 .is_none_or(|fee| match &correction.fee_plane {
-                    None => entry.card().fee() == fee,
-                    Some(plane) => entry.card().plane_fee_card(plane).fee() == fee,
+                    None => entry.rate_card().fee() == fee,
+                    Some(plane) => entry.rate_card().plane_fee_rate_card(plane).fee() == fee,
                 })
             && correction.cells.iter().all(|(cell, nanos)| {
                 entry
-                    .card()
+                    .rate_card()
                     .lane_rates(&cell.lane)
                     .filter(|rates| rates.class_priced(&cell.class))
                     .map(|rates| rates.nanos_per_unit(&cell.class))

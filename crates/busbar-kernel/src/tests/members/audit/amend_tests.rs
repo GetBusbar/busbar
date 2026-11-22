@@ -47,7 +47,7 @@ fn correction(
     amends: &str,
     subject: Subject,
     lane: &str,
-    card_epoch_ms: u64,
+    rate_card_epoch_ms: u64,
     was: ClassCounts,
     now: ClassCounts,
     authorised_by: &str,
@@ -58,7 +58,7 @@ fn correction(
         amends_hash: amends.to_string(),
         subject,
         lane: lane.to_string(),
-        card_epoch_ms,
+        rate_card_epoch_ms,
         was,
         now,
         authorised_by: authorised_by.to_string(),
@@ -211,7 +211,7 @@ fn the_original_figure_survives_the_correction() {
             );
 
             assert_eq!(a.lane, "gpt-4o");
-            assert_eq!(a.card_epoch_ms, 1_700_000_000_000);
+            assert_eq!(a.rate_card_epoch_ms, 1_700_000_000_000);
         }
         other => panic!("expected a correction, got {other:?}"),
     }

@@ -224,7 +224,7 @@ async fn an_adjust_of_a_units_counts_moves_the_served_usage_figure() {
                     model: &lane,
                     entry_era: 0,
                     entry_id: None,
-                    card_epoch_ms: served_at * 1_000,
+                    rate_card_epoch_ms: served_at * 1_000,
                     delta: &delta,
                     now: busbar_kernel::store::now(),
                 },

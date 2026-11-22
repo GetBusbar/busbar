@@ -61,7 +61,7 @@ async fn the_actual_rate_holder_preserves_every_tier_unit_fee_and_present_empty_
         1,
         "exactly one installed apply reaches the actual holder"
     );
-    let card = history.entries()[0].card();
+    let card = history.entries()[0].rate_card();
     assert_eq!(card.fee(), 11, "the resolved fee is carried verbatim");
     assert!(
         card.pricing_enabled(),
@@ -127,7 +127,7 @@ async fn the_actual_rate_holder_preserves_every_tier_unit_fee_and_present_empty_
         .history()
         .expect("the empty apply is carried");
     assert_eq!(history.len(), 2, "both actual applies are delivered once");
-    let card = history.entries()[1].card();
+    let card = history.entries()[1].rate_card();
     assert_eq!(card.fee(), 11);
     assert!(
         card.pricing_enabled(),

@@ -2472,7 +2472,7 @@ async fn exact_decimal_checkpoints_survive_settlement_flush_and_governor_reopen(
     r.cost = Arc::new(CostModel::resolve_parts(Some(&rates), 0, &BTreeMap::new()));
     r.unit.cost = Arc::clone(&r.cost);
     let mut total = Count::ZERO;
-    let mut tally = Tally::at_card(r.cost.card());
+    let mut tally = Tally::at_rate_card(r.cost.card());
     for (index, spelling) in ["27.5", "27.1", "27.0", "1e3"].into_iter().enumerate() {
         let id = index as u64 + 1;
         r.money.open(UnitKey::new(id), r.unit.clone());
@@ -2520,7 +2520,7 @@ async fn exact_decimal_checkpoints_survive_settlement_flush_and_governor_reopen(
     assert_eq!(model.usage_units["input"], 1_081_600_000);
     let metered = MeteredRow::exact("m", model.counts().unwrap(), 0, BTreeMap::new());
     assert_eq!(
-        metered.spend_micros_at_card(r.cost.card()).unwrap(),
+        metered.spend_micros_at_rate_card(r.cost.card()).unwrap(),
         expected.micros_i64().unwrap()
     );
     let (cost, key_id) = (Arc::clone(&r.cost), r.key.id.clone());

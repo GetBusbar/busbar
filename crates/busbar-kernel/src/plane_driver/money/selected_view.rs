@@ -169,7 +169,7 @@ impl PlaneMoney {
         let Some(remaining) = remaining else {
             return Ok(false);
         };
-        let mut tally = busbar_kernel_ledger::cost::Tally::at_card(request.cost().card());
+        let mut tally = busbar_kernel_ledger::cost::Tally::at_rate_card(request.cost().card());
         for (lane, counts) in projection.billed_by_lane()? {
             tally
                 .row(

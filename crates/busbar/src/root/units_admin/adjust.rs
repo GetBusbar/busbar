@@ -21,7 +21,7 @@ pub(crate) struct Correction {
     pub entry: busbar_kernel::cost::EntryKey,
     /// THE CARD EPOCH: the corrected unit's arrival instant in milliseconds. The correction lands
     /// in the window, card entry and metering day holding it.
-    pub card_epoch_ms: u64,
+    pub rate_card_epoch_ms: u64,
     /// The pool the unit was dispatched through.
     pub pool: String,
     /// The signed delta per class.
@@ -74,7 +74,7 @@ pub(crate) fn live_adjuster(app: Arc<busbar_kernel::state::AppHandle>) -> UsageA
                 model: &c.lane,
                 entry_era: era,
                 entry_id: Some(c.entry.id()),
-                card_epoch_ms: c.card_epoch_ms,
+                rate_card_epoch_ms: c.rate_card_epoch_ms,
                 delta: &c.delta,
                 now: busbar_kernel::store::now(),
             };
@@ -139,7 +139,7 @@ fn parse_correction(
     }
     let entry = busbar_kernel::cost::EntryKey::parse_hex(text("entry")?)
         .ok_or(GovernanceError::Validation)?;
-    let card_epoch_ms = obj
+    let rate_card_epoch_ms = obj
         .get(&"card_epoch_ms")
         .and_then(json::Value::as_u64)
         .ok_or(GovernanceError::Validation)?;
@@ -173,7 +173,7 @@ fn parse_correction(
         key: key.to_string(),
         lane: lane.to_string(),
         entry,
-        card_epoch_ms,
+        rate_card_epoch_ms,
         pool: pool.to_string(),
         delta,
         action_id: None,
@@ -209,7 +209,7 @@ async fn apply_correction(
             "key": correction.key,
             "lane": correction.lane,
             "entry": correction.entry.hex(),
-            "card_epoch_ms": correction.card_epoch_ms,
+            "card_epoch_ms": correction.rate_card_epoch_ms,
             "pool": correction.pool,
             "delta": correction.delta,
         }))

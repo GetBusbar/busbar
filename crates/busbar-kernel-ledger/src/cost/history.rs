@@ -26,7 +26,7 @@ impl std::fmt::Display for HistorySeq {
     }
 }
 
-/// The length of an entry's KEY in the store's `busbar.card.v1` schema:
+/// The length of an entry's KEY in the store's v1 rate-card history schema:
 pub const ENTRY_KEY_LEN: usize = 20;
 
 /// **AN ENTRY'S IDENTITY**: its key in the fleet-shared history (MONEY-DESIGN section 3a).
@@ -226,7 +226,7 @@ pub enum Author {
     },
 }
 
-/// One entry of the history: a card, and the window of instants it prices.
+/// One entry of the history: a rate card, and the window of instants it prices.
 #[derive(Clone, Debug)]
 pub struct PriceEntry {
     seq: HistorySeq,
@@ -234,7 +234,7 @@ pub struct PriceEntry {
     voided: bool,
     effective_from: u64,
     effective_until: Option<u64>,
-    card: RateCard,
+    rate_card: RateCard,
     appended_at: u64,
     author: Author,
 }
@@ -265,9 +265,9 @@ impl PriceEntry {
         self.effective_until
     }
 
-    /// The card itself.
-    pub fn card(&self) -> &RateCard {
-        &self.card
+    /// The rate card itself.
+    pub fn rate_card(&self) -> &RateCard {
+        &self.rate_card
     }
 
     /// When the entry was WRITTEN, in wall-clock milliseconds.
@@ -304,8 +304,8 @@ pub struct PriceEntryDraft {
     pub effective_from: u64,
     /// The first instant it does not, exclusive. `None` is open-ended.
     pub effective_until: Option<u64>,
-    /// The card.
-    pub card: RateCard,
+    /// The rate card.
+    pub rate_card: RateCard,
     /// When the entry is being written.
     pub appended_at: u64,
     /// Why.
@@ -373,13 +373,13 @@ impl History {
         }
     }
 
-    /// **A SINGLE-ENTRY HISTORY**: the operator's card, effective from instant zero, open-ended,
-    pub fn opening(card: RateCard, appended_at: u64) -> Self {
+    /// **A SINGLE-ENTRY HISTORY**: the operator's rate card, effective from instant zero, open-ended,
+    pub fn opening(rate_card: RateCard, appended_at: u64) -> Self {
         let mut history = History::new();
         history.append(PriceEntryDraft {
             effective_from: 0,
             effective_until: None,
-            card,
+            rate_card,
             appended_at,
             author: Author::Opening,
         });
@@ -445,7 +445,7 @@ impl History {
             voided: false,
             effective_from: draft.effective_from,
             effective_until: draft.effective_until,
-            card: draft.card,
+            rate_card: draft.rate_card,
             appended_at: draft.appended_at,
             author: draft.author,
         });
@@ -468,7 +468,7 @@ impl History {
                         voided: false,
                         effective_from: draft.effective_from,
                         effective_until: draft.effective_until,
-                        card: draft.card,
+                        rate_card: draft.rate_card,
                         appended_at: draft.appended_at,
                         author: draft.author,
                     },
@@ -497,20 +497,20 @@ impl History {
         by_key(&self.entries, key)
     }
 
-    /// **THE ANSWER AT `instant`** (seam for the poster): the id and card of the highest-keyed live
+    /// **THE ANSWER AT `instant`** (seam for the poster): the id and rate card of the highest-keyed live
     pub fn entry_at(&self, instant: u64) -> Option<(EntryId, &RateCard)> {
         self.entries
             .iter()
             .rev()
             .find(|entry| entry.prices(instant))
-            .map(|entry| (entry.id(), &entry.card))
+            .map(|entry| (entry.id(), &entry.rate_card))
     }
 
     #[cfg(test)]
-    /// The card of the entry whose id is `id`, voided or not: a count posted under an entry keeps
-    pub fn card_of(&self, id: &EntryId) -> Option<&RateCard> {
+    /// The rate card of the entry whose id is `id`, voided or not: a count posted under an entry keeps
+    pub fn rate_card_of(&self, id: &EntryId) -> Option<&RateCard> {
         let key = self.index.ids.get(id)?;
-        self.entry(key).map(|entry| &entry.card)
+        self.entry(key).map(|entry| &entry.rate_card)
     }
 }
 
@@ -542,15 +542,23 @@ impl HistoryView<'_> {
     }
 
     /// Resolve counts served by one exact entry, then apply deliberate later amendments at their
-    pub fn card_for_entry_era(&self, id: EntryId, wall_at: u64) -> Option<(EntryKey, &RateCard)> {
+    pub fn rate_card_for_entry_era(
+        &self,
+        id: EntryId,
+        wall_at: u64,
+    ) -> Option<(EntryKey, &RateCard)> {
         let original = self.by_id(&id)?;
-        Some(self.card_after_amendments(original, wall_at))
+        Some(self.rate_card_after_amendments(original, wall_at))
     }
 
     /// Resolve a historical timestamp era. Zero retains its undated wall lookup; a nonzero era
-    pub fn card_for_config_era(&self, era: u64, wall_at: u64) -> Option<(EntryKey, &RateCard)> {
+    pub fn rate_card_for_config_era(
+        &self,
+        era: u64,
+        wall_at: u64,
+    ) -> Option<(EntryKey, &RateCard)> {
         if era == 0 {
-            return self.card_at(wall_at);
+            return self.rate_card_at(wall_at);
         }
         let mut matching = self
             .index
@@ -562,20 +570,24 @@ impl HistoryView<'_> {
         if matching.next().is_some() {
             return None;
         }
-        Some(self.card_after_amendments(original, wall_at))
+        Some(self.rate_card_after_amendments(original, wall_at))
     }
 
     /// Resolve raw provenance without losing the distinction between a known opening and legacy
-    pub fn card_for_raw_era(&self, era: RawRateEra, wall_at: u64) -> Option<(EntryKey, &RateCard)> {
+    pub fn rate_card_for_raw_era(
+        &self,
+        era: RawRateEra,
+        wall_at: u64,
+    ) -> Option<(EntryKey, &RateCard)> {
         match era.entry_id {
             Some(id) => {
                 let original = self.by_id(&id)?;
                 if original.effective_from != era.effective_from {
                     return None;
                 }
-                Some(self.card_after_amendments(original, wall_at))
+                Some(self.rate_card_after_amendments(original, wall_at))
             }
-            None => self.card_for_config_era(era.effective_from, wall_at),
+            None => self.rate_card_for_config_era(era.effective_from, wall_at),
         }
     }
 
@@ -585,7 +597,7 @@ impl HistoryView<'_> {
     }
 }
 
-/// **THE ONE PRICING RULE `/usage` AND `/records` SHARE** (ADMIN-API-1.6 §3.2): the card that
+/// **THE ONE PRICING RULE `/usage` AND `/records` SHARE** (ADMIN-API-1.6 §3.2): the rate card that
 /// prices counts accrued under the entry `entry_id` (effective from `effective_from`) at the
 /// instant `wall_at`. The original entry is found by id, voided or not, and any later amendment
 /// that prices `wall_at` is applied, so a back-dated amendment, or its void, moves both reads
@@ -600,11 +612,11 @@ pub fn price_era<'v>(
         Some(id) => RawRateEra::entry(effective_from, id),
         None => RawRateEra::legacy(effective_from),
     };
-    view.card_for_raw_era(era, wall_at)
+    view.rate_card_for_raw_era(era, wall_at)
 }
 
 impl HistoryView<'_> {
-    fn card_after_amendments<'v>(
+    fn rate_card_after_amendments<'v>(
         &'v self,
         original: &'v PriceEntry,
         wall_at: u64,
@@ -619,16 +631,16 @@ impl HistoryView<'_> {
                     && entry.prices(wall_at)
             })
             .unwrap_or(original);
-        (entry.key, &entry.card)
+        (entry.key, &entry.rate_card)
     }
 
     /// **THE RESOLUTION RULE.** Among the entries this snapshot can see whose interval covers `t`,
-    pub fn card_at(&self, t: u64) -> Option<(EntryKey, &RateCard)> {
+    pub fn rate_card_at(&self, t: u64) -> Option<(EntryKey, &RateCard)> {
         self.entries
             .iter()
             .rev()
             .find(|e| e.prices(t))
-            .map(|e| (e.key, &e.card))
+            .map(|e| (e.key, &e.rate_card))
     }
 
     /// The entry this view resolved to at `t`, whole.

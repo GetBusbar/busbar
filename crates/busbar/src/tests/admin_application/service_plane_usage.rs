@@ -984,7 +984,7 @@ mod dated_pricing {
         let cost = cost();
         let history = busbar_kernel::cost::History::opening(cost.card().clone(), 0);
         let view = history.current();
-        let (_, card) = view.card_at(0).expect("the opening card");
+        let (_, card) = view.rate_card_at(0).expect("the opening card");
         let price = |lane: &str, requests: u64| {
             let b = UsageBreakdown {
                 requests,
@@ -1026,7 +1026,7 @@ mod dated_pricing {
         let cost = carded_cost(70_000, 3, 40);
         let history = busbar_kernel::cost::History::opening(cost.card().clone(), 0);
         let view = history.current();
-        let (_, card) = view.card_at(0).expect("the opening card");
+        let (_, card) = view.rate_card_at(0).expect("the opening card");
         let classes = |pairs: &[(&str, u64)]| -> std::collections::BTreeMap<String, u64> {
             pairs.iter().map(|(c, n)| (c.to_string(), *n)).collect()
         };

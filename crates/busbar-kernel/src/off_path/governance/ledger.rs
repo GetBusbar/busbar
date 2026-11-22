@@ -73,7 +73,7 @@ impl crate::governance::GovState {
                 model: adj.model,
                 entry_era: adj.entry_era,
                 entry_id: adj.entry_id,
-                card_epoch_ms: adj.card_epoch_ms,
+                rate_card_epoch_ms: adj.rate_card_epoch_ms,
                 delta: &delta,
                 now: adj.now,
             },

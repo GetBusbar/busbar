@@ -715,7 +715,7 @@ async fn in_flight_flush_preserves_roll_refund_and_independent_window_correction
                             model: MODEL,
                             entry_era: era_now(),
                             entry_id: None,
-                            card_epoch_ms: epoch(now),
+                            rate_card_epoch_ms: epoch(now),
                             delta: &delta,
                             now
                         }
@@ -733,7 +733,7 @@ async fn in_flight_flush_preserves_roll_refund_and_independent_window_correction
                         model: MODEL,
                         entry_era: era_now(),
                         entry_id: None,
-                        card_epoch_ms: epoch(next),
+                        rate_card_epoch_ms: epoch(next),
                         delta: &delta,
                         now: next,
                     },

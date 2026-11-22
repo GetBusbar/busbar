@@ -73,7 +73,7 @@ fn an_apply_moves_the_head_and_leaves_a_pinned_reader_on_the_snapshot_it_took() 
 fn fee_at(pinned: &PinnedHistory, at: u64) -> u128 {
     pinned
         .view()
-        .card_at(at)
+        .rate_card_at(at)
         .expect("an entry covers the instant")
         .1
         .fee_unit_price_nanos()
@@ -96,7 +96,7 @@ fn a_reload_appends_and_never_rewrites_the_entry_before_it() {
     let view = head.view();
     let entries = view.entries();
     assert_eq!(
-        entries[0].card().fee_unit_price_nanos(),
+        entries[0].rate_card().fee_unit_price_nanos(),
         30_000_000,
         "the entry the first apply wrote was rewritten by a later one"
     );
@@ -105,8 +105,8 @@ fn a_reload_appends_and_never_rewrites_the_entry_before_it() {
         busbar_kernel_ledger::cost::HistorySeq(0),
         "the first entry was renumbered, which unmakes every invoice that named a snapshot"
     );
-    assert_eq!(entries[1].card().fee_unit_price_nanos(), 110_000_000);
-    assert_eq!(entries[2].card().fee_unit_price_nanos(), 290_000_000);
+    assert_eq!(entries[1].rate_card().fee_unit_price_nanos(), 110_000_000);
+    assert_eq!(entries[2].rate_card().fee_unit_price_nanos(), 290_000_000);
 }
 
 #[test]
@@ -172,7 +172,7 @@ fn the_card_an_apply_builds_carries_its_configured_fee_at_the_one_scale() {
     );
     let head = holder.pin().expect("the apply put an entry in place");
     let view = head.view();
-    let (_, card) = view.card_at(1_000).expect("an entry covers it");
+    let (_, card) = view.rate_card_at(1_000).expect("an entry covers it");
     assert_eq!(card.fee(), 7, "the configured fee reached the card unmoved");
     assert_eq!(
         card.fee_unit_price_nanos(),
@@ -748,10 +748,10 @@ async fn actual_card_store_and_root_rate_apply_gate_the_real_app_generation_comm
     assert_eq!(
         pinned
             .view()
-            .card_at(busbar_kernel::store::now_ms())
+            .rate_card_at(busbar_kernel::store::now_ms())
             .unwrap()
             .1
-            .plane_fee_card(PLANE)
+            .plane_fee_rate_card(PLANE)
             .fee(),
         BOOT_FEE
     );
@@ -882,7 +882,7 @@ fn earned(holder: &RootHistory, lane: &str, at: u64) -> u64 {
         .history()
         .expect("a history")
         .current()
-        .card_at(at)
+        .rate_card_at(at)
         .and_then(|(_, card)| card.lane_rates(lane).map(|r| r.nanos_per_unit("input")))
         .expect("a card prices the lane");
     1_000_000 * price
@@ -899,7 +899,7 @@ fn usage_row_micros(holder: &RootHistory, priced_from_ms: u64, input: u64) -> i6
     let history = holder.history().expect("a resolved history");
     let live = history
         .current()
-        .card_at(u64::MAX)
+        .rate_card_at(u64::MAX)
         .map(|(_, card)| card.clone())
         .expect("a head card");
     let cost = busbar_kernel::cost::CostModel::resolve_parts(
@@ -938,7 +938,7 @@ fn flat_price_at(holder: &RootHistory, at: u64) -> Option<u64> {
         .history()
         .expect("a history")
         .current()
-        .card_at(at)
+        .rate_card_at(at)
         .and_then(|(_, card)| {
             card.lane_rates(FLAT_LANE)
                 .map(|r| r.nanos_per_unit("input"))
@@ -1205,8 +1205,12 @@ async fn native_correction_restart() {
     let amended = current.entry_at(EARNED_A).unwrap();
     assert_eq!(amended.effective_until(), Some(86_400_000));
     assert_eq!(
-        amended.card().digest(),
-        live.current().entry_at(EARNED_A).unwrap().card().digest()
+        amended.rate_card().digest(),
+        live.current()
+            .entry_at(EARNED_A)
+            .unwrap()
+            .rate_card()
+            .digest()
     );
 }
 #[test]
@@ -1245,9 +1249,9 @@ fn a_restore_over_the_sealed_base_rebuilds_the_identical_card() {
         correction
             .rebuild_over(&history, base)
             .unwrap()
-            .card
+            .rate_card
             .digest(),
-        draft.card.digest()
+        draft.rate_card.digest()
     );
     assert_eq!(history.entry(&key).unwrap().key(), key);
 }
@@ -1412,7 +1416,7 @@ fn keyed_correction_fixture() -> (
         PriceEntryDraft {
             effective_from: 0,
             effective_until: None,
-            card: RateCard::absent(3),
+            rate_card: RateCard::absent(3),
             appended_at: 100,
             author: Author::Opening,
         },
@@ -1444,7 +1448,7 @@ fn correction_keys_and_pinned_boundaries_survive_a_late_lower_peer_key() {
         PriceEntryDraft {
             effective_from: 0,
             effective_until: None,
-            card: RateCard::absent(77),
+            rate_card: RateCard::absent(77),
             appended_at: 100,
             author: Author::Opening,
         },
@@ -1457,16 +1461,16 @@ fn correction_keys_and_pinned_boundaries_survive_a_late_lower_peer_key() {
         correction
             .rebuild_over(&history, sealed)
             .unwrap()
-            .card
+            .rate_card
             .digest(),
-        expected.card.digest()
+        expected.rate_card.digest()
     );
     let pin = PinnedHistory {
         history: Arc::new(history),
         at: key,
     };
     assert_eq!(pin.seq(), key);
-    assert_eq!(pin.view().card_at(1).unwrap().0, key);
+    assert_eq!(pin.view().rate_card_at(1).unwrap().0, key);
     assert_eq!(pin.view_at(EntryKey::new(999, [9; 8], 9)).seq(), Some(key));
 }
 
@@ -1474,7 +1478,7 @@ fn correction_keys_and_pinned_boundaries_survive_a_late_lower_peer_key() {
 fn correction_rebuild_refuses_unknown_keys_digest_mismatches_and_ordinary_legacy_lookup() {
     use busbar_kernel_ledger::cost::{EntryKey, HistorySeq};
     let (history, correction, key) = keyed_correction_fixture();
-    let digest = history.entry(&key).unwrap().card().digest();
+    let digest = history.entry(&key).unwrap().rate_card().digest();
     for missing in [EntryKey([0; 20]), EntryKey::new(999, [9; 8], 9)] {
         assert!(matches!(
             correction.rebuild_over(
@@ -1520,12 +1524,12 @@ fn legacy_correction_replay_uses_original_identity_and_checks_the_original_sole_
     let (mut history, correction, key) = keyed_correction_fixture();
     let legacy = super::CorrectionBase::LegacyOrdinal {
         seq: HistorySeq(0),
-        card_digest: history.entry(&key).unwrap().card().digest(),
+        card_digest: history.entry(&key).unwrap().rate_card().digest(),
     };
     let draft = |fee| PriceEntryDraft {
         effective_from: 0,
         effective_until: None,
-        card: RateCard::absent(fee),
+        rate_card: RateCard::absent(fee),
         appended_at: 100,
         author: Author::Opening,
     };
@@ -1552,7 +1556,7 @@ fn an_actual_known_zero_opening_key_is_not_an_unattached_card_sentinel() {
     history.append(PriceEntryDraft {
         effective_from: 0,
         effective_until: None,
-        card: RateCard::absent(3),
+        rate_card: RateCard::absent(3),
         appended_at: 0,
         author: Author::Opening,
     });

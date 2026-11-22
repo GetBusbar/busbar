@@ -17,7 +17,7 @@ fn an_appended_entry_prices_later_instants_and_moves_nothing_earlier() {
     let second = history.append(PriceEntryDraft {
         effective_from: 5_000,
         effective_until: None,
-        card: corrected,
+        rate_card: corrected,
         appended_at: 5_000,
         author: Author::Config { policy_epoch: 1 },
     });
@@ -34,13 +34,13 @@ fn an_appended_entry_prices_later_instants_and_moves_nothing_earlier() {
     let view = history.current();
     let earlier = price(&view, &before).expect("entry zero covers it");
     let later = price(&view, &after).expect("entry one covers it");
-    assert_eq!(earlier.card_seq, history.entries()[0].key());
+    assert_eq!(earlier.rate_card_seq, history.entries()[0].key());
     assert_eq!(
         minor(&earlier),
         1000,
         "the unit that arrived first did not move"
     );
-    assert_eq!(later.card_seq, history.entries()[1].key());
+    assert_eq!(later.rate_card_seq, history.entries()[1].key());
     assert_eq!(
         minor(&later),
         500,

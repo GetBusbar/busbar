@@ -549,7 +549,7 @@ pub(crate) fn price(
         input.classes,
     );
     let Some(nanos) = row
-        .exact_at_card_seq(priced_by, card)
+        .exact_at_rate_card_seq(priced_by, card)
         .ok()
         .and_then(|exact| nanos_of_exact(exact).ok())
     else {
@@ -695,7 +695,7 @@ fn price_selected(
             complete = false;
             continue;
         };
-        let mut tally = Tally::at_card_seq(key, card);
+        let mut tally = Tally::at_rate_card_seq(key, card);
         let exact = tally
             .row(&p.lane, 0, STANDARD_TIER_BP, counts, zero)
             .and_then(|()| tally.exact());
@@ -709,7 +709,7 @@ fn price_selected(
     }
     if facts.fee.state == signed::FeeState::Charged {
         if let Some((key, card)) = selected_card(view, facts.fee.era, record.arrived_at_ms) {
-            let mut tally = Tally::at_card_seq(key, card);
+            let mut tally = Tally::at_rate_card_seq(key, card);
             let one = busbar_contract::Count::from(1u64);
             let fee = match &facts.fee.lane {
                 Some(lane) => tally.lane_fee(lane, 0, STANDARD_TIER_BP, one),

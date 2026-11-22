@@ -7,11 +7,11 @@ use super::*;
 use crate::cost::{whole, LaneClass, Money, MoneyError, RateCard, Tally, STANDARD_TIER_BP};
 
 fn bucket_money<'a>(
-    card: &RateCard,
+    rate_card: &RateCard,
     lanes: impl IntoIterator<Item = (&'a str, &'a [busbar_contract::caps::UsageLine])>,
     billable_requests: u64,
 ) -> Result<Money, MoneyError> {
-    let mut tally = Tally::at_card(card);
+    let mut tally = Tally::at_rate_card(rate_card);
     for (lane, lines) in lanes {
         tally.row(
             lane,
@@ -27,7 +27,7 @@ fn bucket_money<'a>(
     tally.money()
 }
 
-/// With NO card, quantities derive to nothing and only the flat fee counts. This is the
+/// With NO rate card, quantities derive to nothing and only the flat fee counts. This is the
 #[test]
 fn an_absent_card_prices_quantities_at_zero() {
     let c = RateCard::absent(3);
@@ -39,10 +39,10 @@ fn an_absent_card_prices_quantities_at_zero() {
     );
 }
 
-/// With a card, derivation is integer arithmetic over the class split. Two and a half micro-units
+/// With a rate card, derivation is integer arithmetic over the class split. Two and a half micro-units
 #[test]
 fn a_present_card_derives_integer_spend() {
-    let c = card("lane-5", 2.5, 10.0, 0);
+    let c = rate_card("lane-5", 2.5, 10.0, 0);
     let l = lines(&[(INPUT, 1_000_000), (OUTPUT, 1_000_000)]);
     assert_eq!(
         bucket_money(&c, [("lane-5", l.as_slice())], 0).and_then(Money::minor_i64),
@@ -57,7 +57,7 @@ fn a_present_card_derives_integer_spend() {
 /// Sub-micro precision survives the nano scale: three and an eighth micro-units per token times
 #[test]
 fn the_nano_scale_keeps_sub_micro_precision() {
-    let c = card("m", 3.125, 0.0, 0);
+    let c = rate_card("m", 3.125, 0.0, 0);
     let l = lines(&[(INPUT, 8)]);
     assert_eq!(
         bucket_money(&c, [("m", l.as_slice())], 0).and_then(Money::micros_i64),
@@ -67,25 +67,25 @@ fn the_nano_scale_keeps_sub_micro_precision() {
 
 #[test]
 fn an_unknown_lane_with_a_card_is_unpriced_and_refuses() {
-    let c = card("lane-5", 1.0, 1.0, 0);
+    let c = rate_card("lane-5", 1.0, 1.0, 0);
     assert!(c.lane_unpriced("mystery-lane"));
     assert!(!c.lane_unpriced("lane-5"));
     let l = lines(&[(INPUT, 1_000_000)]);
     assert_eq!(
         bucket_money(&c, [("mystery-lane", l.as_slice())], 0).and_then(Money::minor_i64),
         Err(MoneyError::LaneUnpriced {
-            card_seq: None,
+            rate_card_seq: None,
             lane: "mystery-lane".to_string(),
         })
     );
 }
 
-/// REPRICE ON READ: the quantities are fixed, so deriving under a corrected card yields the
+/// REPRICE ON READ: the quantities are fixed, so deriving under a corrected rate card yields the
 #[test]
 fn repricing_on_read_recomputes_the_derived_spend() {
     let l = lines(&[(INPUT, 1_000_000)]);
-    let wrong = card("m", 10.0, 0.0, 0);
-    let fixed = card("m", 5.0, 0.0, 0);
+    let wrong = rate_card("m", 10.0, 0.0, 0);
+    let fixed = rate_card("m", 5.0, 0.0, 0);
     assert_eq!(
         bucket_money(&wrong, [("m", l.as_slice())], 0).and_then(Money::minor_i64),
         Ok(1000)
@@ -99,7 +99,7 @@ fn repricing_on_read_recomputes_the_derived_spend() {
 
 #[test]
 fn the_derivation_refuses_an_overflow_and_never_pins_or_wraps() {
-    let c = card("m", 1e15, 0.0, 0);
+    let c = rate_card("m", 1e15, 0.0, 0);
     let l = lines(&[(INPUT, u64::MAX)]);
     assert_eq!(
         bucket_money(&c, [("m", l.as_slice())], 0).and_then(Money::minor_i64),
@@ -114,7 +114,7 @@ fn the_derivation_refuses_an_overflow_and_never_pins_or_wraps() {
 /// Every class bills against its own rate. The quantities are chosen so any swap between two rates
 #[test]
 fn a_four_class_card_prices_each_class_against_its_own_rate() {
-    let c = card4("quad", [1.0, 2.0, 0.5, 4.0], 0);
+    let c = rate_card4("quad", [1.0, 2.0, 0.5, 4.0], 0);
     let l = lines(&[
         (INPUT, 10_000_000),
         (OUTPUT, 1_000_000),
@@ -130,7 +130,7 @@ fn a_four_class_card_prices_each_class_against_its_own_rate() {
 /// The cent derivation truncates toward zero and never rounds up: a fractional cent is dropped
 #[test]
 fn the_cent_derivation_truncates_toward_zero() {
-    let c = card("m", 1.0, 0.0, 0);
+    let c = rate_card("m", 1.0, 0.0, 0);
     let at = |tokens: u64| {
         let l = lines(&[(INPUT, tokens)]);
         bucket_money(&c, [("m", l.as_slice())], 0).and_then(Money::minor_i64)
@@ -168,7 +168,7 @@ fn sub_cent_contributions_across_lanes_sum_before_flooring() {
 /// A class priced explicitly at zero is a known class that derives nothing at any volume.
 #[test]
 fn an_explicit_zero_rate_lane_derives_zero() {
-    let c = card4("freebie", [0.0, 0.0, 0.0, 0.0], 0);
+    let c = rate_card4("freebie", [0.0, 0.0, 0.0, 0.0], 0);
     assert!(!c.lane_unpriced("freebie"));
     let l = lines(&[
         (INPUT, u64::MAX),
@@ -182,10 +182,10 @@ fn an_explicit_zero_rate_lane_derives_zero() {
     );
 }
 
-/// A PARTIAL card: the named lane prices, and the unnamed one REFUSES the whole derivation (#42) —
+/// A PARTIAL rate card: the named lane prices, and the unnamed one REFUSES the whole derivation (#42) —
 #[test]
 fn a_partial_card_prices_the_known_lane_and_refuses_the_missing_one() {
-    let c = card("priced", 2.0, 0.0, 0);
+    let c = rate_card("priced", 2.0, 0.0, 0);
     assert!(!c.lane_unpriced("priced"));
     assert!(c.lane_unpriced("absent"));
     let known = lines(&[(INPUT, 1_000_000)]);
@@ -198,7 +198,7 @@ fn a_partial_card_prices_the_known_lane_and_refuses_the_missing_one() {
         )
         .and_then(Money::minor_i64),
         Err(MoneyError::LaneUnpriced {
-            card_seq: None,
+            rate_card_seq: None,
             lane: "absent".to_string(),
         })
     );
@@ -260,7 +260,7 @@ fn the_micro_projection_fee_is_ten_thousand_times_the_cent_fee() {
 /// The budget boundary, in the exact cents the admission comparison uses: a quantity chosen to land
 #[test]
 fn the_derived_spend_lands_exactly_on_an_integer_cap() {
-    let c = card("m", 1.0, 0.0, 0);
+    let c = rate_card("m", 1.0, 0.0, 0);
     let at = |tokens: u64| {
         let l = lines(&[(INPUT, tokens)]);
         bucket_money(&c, [("m", l.as_slice())], 0).and_then(Money::minor_i64)

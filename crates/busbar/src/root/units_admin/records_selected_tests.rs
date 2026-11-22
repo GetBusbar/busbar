@@ -111,7 +111,7 @@ fn full_history_prices_original_fee_without_winner_or_arrival_card() {
         history.append(PriceEntryDraft {
             effective_from: 0,
             effective_until: None,
-            card: RateCard::absent(fee),
+            rate_card: RateCard::absent(fee),
             appended_at: 0,
             author: Author::Config {
                 policy_epoch: fee as u64,
@@ -140,8 +140,10 @@ fn full_history_prices_original_fee_without_winner_or_arrival_card() {
     price(&mut projected, input.unwrap(), &history.current());
     assert!(projected.priced);
     assert_eq!(projected.priced_by, Some(original.hex()));
-    let mut tally =
-        busbar_kernel_ledger::cost::Tally::at_card_seq(original, history.entries()[0].card());
+    let mut tally = busbar_kernel_ledger::cost::Tally::at_rate_card_seq(
+        original,
+        history.entries()[0].rate_card(),
+    );
     tally.fee(0, 10000, 1u64.into()).unwrap();
     let nanos = busbar_kernel_ledger::cost::nanos_of_exact(tally.exact().unwrap()).unwrap();
     assert_eq!(projected.spend_micros, Some(micros_text(nanos)));
@@ -153,7 +155,7 @@ fn missing_or_conflicting_era_and_unknown_fee_never_price_as_zero() {
     history.append(PriceEntryDraft {
         effective_from: 0,
         effective_until: None,
-        card: RateCard::absent(7),
+        rate_card: RateCard::absent(7),
         appended_at: 0,
         author: Author::Config { policy_epoch: 0 },
     });

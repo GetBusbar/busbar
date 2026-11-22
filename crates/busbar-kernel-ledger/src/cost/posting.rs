@@ -37,7 +37,7 @@ impl Quantity {
 /// **WHAT HAPPENED.** Quantities and the instant they happened, and no money anywhere.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Posting {
-    /// The lane the traffic was served on — the card is keyed by it, so a posting that kept no lane
+    /// The lane the traffic was served on — the rate card is keyed by it, so a posting that kept no lane
     /// could not be priced by a lookup at all. Shared text: a refusal that names the lane shares
     /// it and copies nothing.
     pub lane: Text,
@@ -72,30 +72,30 @@ pub struct PricedLine {
     pub class: &'static str,
     /// How much of it was reported.
     pub quantity: busbar_contract::Count,
-    /// The card's rate for this class on the priced lane, in nano-units per unit of quantity.
+    /// The rate card's rate for this class on the priced lane, in nano-units per unit of quantity.
     pub unit_price_nanos: u128,
     /// Quantity times unit price, in nano-units, before any tier multiplier.
     pub amount_nanos: u128,
-    /// Whether the card is present but names no price for this class. Such a line prices at
+    /// Whether the rate card is present but names no price for this class. Such a line prices at
     /// nothing and says so: never a silent nothing, always a visible one.
     pub unpriced: bool,
 }
 
-/// What a lookup answered: the quantities of one posting against one card.
+/// What a lookup answered: the quantities of one posting against one rate card.
 ///
 /// Derived, never stored as truth. Two lookups over the same posting against the same snapshot are
 /// the same answer forever, which is what makes an invoice reproducible.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Priced {
     /// The history entry the instant resolved to.
-    pub card_seq: EntryKey,
+    pub rate_card_seq: EntryKey,
     /// Every priced line, in the order the posting carried them, with the fee line last.
     pub lines: Vec<PricedLine>,
     /// The sum over every line, including the fee line, in nano-units, before the tier.
     pub pre_tier_nanos: u128,
     /// The pre-tier amount through the tier multiplier: what the posting actually charges.
     pub priced_nanos: u128,
-    /// Whether the lane itself was absent from a present card. Every token line prices at nothing
+    /// Whether the lane itself was absent from a present rate card. Every token line prices at nothing
     /// when this is set, and the caller decides whether that is a refusal — see [`price_fail_closed`].
     pub lane_unpriced: bool,
     /// The tier multiplier in basis points that produced the priced amount.
@@ -111,26 +111,26 @@ pub struct Priced {
 pub enum Unpriceable {
     /// No entry of the snapshot covers the posting's instant. A hole in the record prices at
     /// nothing only if somebody decides it does, and nobody here does.
-    NoCardInForce {
+    NoRateCardInForce {
         /// The instant that fell in the hole.
         at: u64,
     },
-    /// A present card names no entry for the lane — the fail-closed rule, reached through
+    /// A present rate card names no entry for the lane — the fail-closed rule, reached through
     /// [`price_fail_closed`].
     LaneUnpriced {
         /// The entry that was in force.
-        card_seq: EntryKey,
-        /// The lane the card is silent about: the posting's own, shared.
+        rate_card_seq: EntryKey,
+        /// The lane the rate card is silent about: the posting's own, shared.
         lane: Text,
     },
-    /// A present card names the lane but not a class the posting HIT — the fail-closed rule for a
+    /// A present rate card names the lane but not a class the posting HIT — the fail-closed rule for a
     /// class (#42: *"a hit class not priced ⇒ REFUSE"*), reached through [`price_fail_closed`].
     ClassUnpriced {
         /// The entry that was in force.
-        card_seq: EntryKey,
+        rate_card_seq: EntryKey,
         /// The lane the class was reported on: the posting's own, shared.
         lane: Text,
-        /// The class the card is silent about: a meter class is a word fixed in the program.
+        /// The class the rate card is silent about: a meter class is a word fixed in the program.
         class: Text,
     },
     /// The priced figure does not fit the arithmetic. A REFUSAL, never a figure pinned at the
@@ -163,21 +163,21 @@ pub fn checked_apply_tier(pre_tier_amount: u128, tier_bp: u32) -> Option<u128> {
 
 /// **THE LOOKUP** — the whole of layer two, and the only place money is computed.
 pub fn price(view: &HistoryView<'_>, posting: &Posting) -> Result<Priced, Unpriceable> {
-    let (card_seq, card) = view
-        .card_at(posting.arrived_ms)
-        .ok_or(Unpriceable::NoCardInForce {
-            at: posting.arrived_ms,
-        })?;
-    price_at_card(card_seq, card, posting)
+    let (rate_card_seq, rate_card) =
+        view.rate_card_at(posting.arrived_ms)
+            .ok_or(Unpriceable::NoRateCardInForce {
+                at: posting.arrived_ms,
+            })?;
+    price_at_rate_card(rate_card_seq, rate_card, posting)
 }
 
 /// The lookup with the resolution already done — the same arithmetic, reached by a caller that
-pub fn price_at_card(
-    card_seq: EntryKey,
-    card: &RateCard,
+pub fn price_at_rate_card(
+    rate_card_seq: EntryKey,
+    rate_card: &RateCard,
     posting: &Posting,
 ) -> Result<Priced, Unpriceable> {
-    let pricing = card.lane_pricing(&posting.lane);
+    let pricing = rate_card.lane_pricing(&posting.lane);
     let mut lines: Vec<PricedLine> = Vec::with_capacity(posting.quantities.len() + 1);
 
     for quantity in &posting.quantities {
@@ -207,7 +207,7 @@ pub fn price_at_card(
         });
     }
 
-    let fee_unit_price_nanos = pricing.card.fee_unit_price_nanos();
+    let fee_unit_price_nanos = pricing.rate_card.fee_unit_price_nanos();
     lines.push(PricedLine {
         class: FEE_CLASS,
         quantity: posting.fee_count.into(),
@@ -216,7 +216,7 @@ pub fn price_at_card(
         unpriced: false,
     });
 
-    let mut tally = crate::cost::Tally::at_card_seq(card_seq, card);
+    let mut tally = crate::cost::Tally::at_rate_card_seq(rate_card_seq, rate_card);
     let tallied = if pricing.lane_named() {
         tally.row(
             &posting.lane,
@@ -245,7 +245,7 @@ pub fn price_at_card(
     let (pre_tier_nanos, priced_nanos) = figures.map_err(|_| Unpriceable::Overflow)?;
 
     Ok(Priced {
-        card_seq,
+        rate_card_seq,
         lines,
         pre_tier_nanos,
         priced_nanos,
@@ -256,19 +256,19 @@ pub fn price_at_card(
     })
 }
 
-/// The settlement posture: [`price`], and a lane a present card is silent about is a REFUSAL rather
+/// The settlement posture: [`price`], and a lane a present rate card is silent about is a REFUSAL rather
 pub fn price_fail_closed(view: &HistoryView<'_>, posting: &Posting) -> Result<Priced, Unpriceable> {
     let priced = price(view, posting)?;
     if priced.lane_unpriced {
         return Err(Unpriceable::LaneUnpriced {
-            card_seq: priced.card_seq,
+            rate_card_seq: priced.rate_card_seq,
             lane: posting.lane.clone(),
         });
     }
 
     if let Some(line) = priced.lines.iter().find(|l| l.unpriced) {
         return Err(Unpriceable::ClassUnpriced {
-            card_seq: priced.card_seq,
+            rate_card_seq: priced.rate_card_seq,
             lane: posting.lane.clone(),
             class: Text::fixed(line.class),
         });

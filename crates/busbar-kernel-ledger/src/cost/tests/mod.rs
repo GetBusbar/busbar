@@ -69,8 +69,8 @@ pub(crate) fn lines(entries: &[(&'static str, u64)]) -> Vec<UsageLine> {
         .collect()
 }
 
-/// A card over one lane, priced in micro-units per token for the two reserved classes the older
-pub(crate) fn card(
+/// A rate card over one lane, priced in micro-units per token for the two reserved classes the older
+pub(crate) fn rate_card(
     lane: &'static str,
     input_micro: f64,
     output_micro: f64,
@@ -85,8 +85,8 @@ pub(crate) fn card(
     )
 }
 
-/// A card over one lane pricing all four of the older release's classes.
-pub(crate) fn card4(lane: &'static str, rates: [f64; 4], fee_cents: i64) -> RateCard {
+/// A rate card over one lane pricing all four of the older release's classes.
+pub(crate) fn rate_card4(lane: &'static str, rates: [f64; 4], fee_cents: i64) -> RateCard {
     RateCard::from_micro_rates(
         [
             (LaneClass::new(lane, INPUT), rates[0]),

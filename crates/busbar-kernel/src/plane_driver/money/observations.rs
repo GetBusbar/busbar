@@ -257,7 +257,7 @@ impl PlaneMoney {
             }
             let pricing = money.cost.card().lane_pricing(lane);
             // An absent card cannot silently make an expensive leaf free.
-            if !pricing.card.pricing_enabled() {
+            if !pricing.rate_card.pricing_enabled() {
                 return Err(ObservationRuntimeError::Unpriced);
             }
             let mut rates_nanos = BTreeMap::new();

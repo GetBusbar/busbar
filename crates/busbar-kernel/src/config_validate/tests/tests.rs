@@ -1487,8 +1487,8 @@ fn validate_cost_metadata(
     let mut errors = Vec::new();
     let empty = std::collections::BTreeMap::new();
     let card = cfg.rate_card.as_ref().unwrap_or(&empty);
-    let flat =
-        cfg.rate_card.is_some() && flat_card_present(card.keys().map(|k| split_plane_lane(k).0));
+    let flat = cfg.rate_card.is_some()
+        && flat_rate_card_present(card.keys().map(|k| split_plane_lane(k).0));
     for declaration in declarations {
         validate_plane_card(declaration, card, flat, lanes, &mut errors);
         if let Some(fees) = cfg.plane_fees.get(declaration.key) {

@@ -60,7 +60,7 @@ fn history(edit_ms: u64) -> History {
     history.append(PriceEntryDraft {
         effective_from: edit_ms,
         effective_until: None,
-        card: card(RATE_CURRENT),
+        rate_card: card(RATE_CURRENT),
         appended_at: edit_ms,
         author: Author::Config { policy_epoch: 1 },
     });

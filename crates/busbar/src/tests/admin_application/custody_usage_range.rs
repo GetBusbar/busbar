@@ -173,7 +173,7 @@ impl Fixture {
                     model: &lane,
                     entry_era: self.era,
                     entry_id: self.entry_id,
-                    card_epoch_ms: self.epoch,
+                    rate_card_epoch_ms: self.epoch,
                     delta: &delta,
                     now: busbar_kernel::store::now(),
                 },

@@ -326,7 +326,7 @@ fn pinned(entries: Vec<(u64, Author)>) -> crate::root::kernel::PinnedHistory {
         head = history.append(busbar_kernel_ledger::cost::PriceEntryDraft {
             effective_from,
             effective_until: None,
-            card: crate::root::kernel::card_from_config(
+            rate_card: crate::root::kernel::card_from_config(
                 std::iter::empty::<(&str, busbar_contract::billing::RawTierRates)>(),
                 0,
                 false,

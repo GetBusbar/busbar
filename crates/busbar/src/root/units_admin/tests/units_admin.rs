@@ -3069,7 +3069,7 @@ async fn amend_rate_history_appends_a_signed_back_dated_correction_and_rewrites_
     let before = history.pin().expect("the opening pinned");
     let (before_seq, _) = before
         .view()
-        .card_at(instant)
+        .rate_card_at(instant)
         .expect("the opening prices the instant");
     assert_eq!(before_seq, before.seq());
 
@@ -3103,7 +3103,7 @@ async fn amend_rate_history_appends_a_signed_back_dated_correction_and_rewrites_
     ));
 
     let (now_seq, _) = view
-        .card_at(instant)
+        .rate_card_at(instant)
         .expect("the correction prices the instant");
     assert_eq!(now_seq, after.seq());
     assert!(
@@ -3121,7 +3121,7 @@ async fn amend_rate_history_appends_a_signed_back_dated_correction_and_rewrites_
     );
     let (old_seq, _) = old
         .view()
-        .card_at(instant)
+        .rate_card_at(instant)
         .expect("the old snapshot still prices the instant");
     assert_eq!(old_seq, before.seq());
 }
@@ -3250,7 +3250,7 @@ async fn amend_rate_history_refuses_a_negative_fee_and_appends_nothing() {
         let pinned = history.pin().expect("pinned");
         let view = pinned.view();
         let (_, card) = view
-            .card_at(5_000)
+            .rate_card_at(5_000)
             .expect("the correction prices its window");
         assert_eq!(card.fee(), fee, "the sealed fee is the signed fee");
     }
@@ -3632,7 +3632,7 @@ async fn a_replayed_signed_correction_is_refused_and_appends_nothing() {
     );
     let pinned = history.pin().expect("pinned");
     let view = pinned.view();
-    let (seq, card) = view.card_at(1_000).expect("the window is priced");
+    let (seq, card) = view.rate_card_at(1_000).expect("the window is priced");
     assert_eq!(seq, view.seq().expect("the latest correction has a key"));
     assert_eq!(
         card.fee(),
@@ -4816,10 +4816,10 @@ async fn an_amendment_of_a_planes_fee_moves_a_windowed_charge_by_exactly_the_del
         .view()
         .entry_at(inside)
         .expect("a card prices the window")
-        .card()
+        .rate_card()
         .clone();
     assert_eq!(
-        card.plane_fee_card("llm")
+        card.plane_fee_rate_card("llm")
             .fee_of(busbar_kernel_ledger::cost::PER_SESSION),
         Some(2),
         "the plane's session fee is kept"

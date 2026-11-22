@@ -68,7 +68,7 @@ impl<E: Copy + Eq + Into<RawRateEra> + From<u64>> FeeEras<E> {
 }
 
 /// The dated history a budget read resolves each era through. Every segment is priced at the
-/// entry its era resolves to, including a voided original; amendments retain their own card.
+/// entry its era resolves to, including a voided original; amendments retain their own rate card.
 #[derive(Clone, Copy)]
 pub struct DatedHistory<'h> {
     /// The pinned snapshot the whole read resolves through.
@@ -115,10 +115,10 @@ fn price_dated_at<'r, C: Copy + Into<crate::cost::Count> + 'r>(
             return Ok((None, live));
         };
         let at = window_start_ms.max(era.effective_from);
-        let (seq, card) = view
-            .card_for_raw_era(era, at)
-            .ok_or(MoneyError::NoCardInForce { at })?;
-        Ok((Some(seq), card))
+        let (seq, rate_card) = view
+            .rate_card_for_raw_era(era, at)
+            .ok_or(MoneyError::NoRateCardInForce { at })?;
+        Ok((Some(seq), rate_card))
     };
     let (rows, fees) = (rows.into_iter(), fees.into_iter());
     // Every era resolves before anything prices, rows then fees, so a hole in the history refuses
@@ -131,12 +131,12 @@ fn price_dated_at<'r, C: Copy + Into<crate::cost::Count> + 'r>(
             resolve(era)?;
         }
     }
-    // Each row and fee prices against its era's card at the standard tier, which is the identity,
+    // Each row and fee prices against its era's rate card at the standard tier, which is the identity,
     // so the per-era sums need no table of their own: one checked total of the per-row figures.
     let tally_at = |era: RawRateEra| -> Result<Tally<'_>, MoneyError> {
         Ok(match resolve(era)? {
-            (Some(key), card) => Tally::at_card_seq(key, card),
-            (None, card) => Tally::at_card(card),
+            (Some(key), rate_card) => Tally::at_rate_card_seq(key, rate_card),
+            (None, rate_card) => Tally::at_rate_card(rate_card),
         })
     };
     let mut exact = 0i128;
