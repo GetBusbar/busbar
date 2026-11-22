@@ -2518,6 +2518,19 @@ impl ServingReady {
             .filter(|(_, prepared)| prepared.kind() == KindCode::Export)
             .map(|(_, prepared)| prepared.name().to_owned())
     }
+
+    /// This build's join onto its generation's library view: the admitted planes its registrations
+    /// resolved against (block and dialect words) and each registration naming a `providers:` entry.
+    pub(crate) fn library_join(&self) -> busbar_kernel::config::library_view::LibraryJoin {
+        busbar_kernel::config::library_view::LibraryJoin {
+            planes: self.library.planes.clone(),
+            references: self
+                .declared
+                .values()
+                .flat_map(|declared| declared.references.iter().cloned())
+                .collect(),
+        }
+    }
 }
 
 impl BootstrapReady {
