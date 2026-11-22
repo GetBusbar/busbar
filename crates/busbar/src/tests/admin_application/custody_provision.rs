@@ -341,11 +341,10 @@ async fn auto_provision_stops_at_the_group_ceiling() {
                 .expect("the actual mint is bounded")
                 .expect("the native listener answers");
             let status = response.status();
-            let body = tokio::time::timeout(Duration::from_secs(10), response.bytes())
+            tokio::time::timeout(Duration::from_secs(10), response.bytes())
                 .await
                 .expect("the actual mint body is bounded")
                 .expect("the actual mint body reads");
-            eprintln!("mint {name} {group}: {status} {}", String::from_utf8_lossy(&body));
             status
         }
     };
