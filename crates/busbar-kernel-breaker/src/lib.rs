@@ -153,8 +153,8 @@ pub trait Breaker: sealed::Sealed {
 #[derive(Default)]
 struct Destination {
     budget: Option<Arc<LifetimeBudget>>,
-    /// Successes recorded for this destination over its lifetime, whatever pool answered: what
-    /// `/stats` reports as `ok`. Never reset by recovery.
+    /// Served successes counted for this destination where no cell records them: a pool with no
+    /// breaker policy ([`BreakerUnit::count_ok`]). Lifetime, never reset; the cells keep their own.
     ok: AtomicU64,
     default: Option<Arc<BreakerCell>>,
     pools: foldhash::HashMap<Box<str>, Arc<BreakerCell>>,
@@ -217,35 +217,6 @@ impl BreakerUnit {
             .store(hard_down_cooldown_secs, Ordering::Relaxed);
         self.max_honored_retry_after_secs
             .store(max_honored_retry_after_secs, Ordering::Relaxed);
-    }
-
-    /// Count one success answered by `destination`, in no cell: the destination's lifetime `ok`.
-    pub fn count_ok(&self, destination: DestinationId) {
-        if let Some(d) = self.read().get(&destination) {
-            d.ok.fetch_add(1, Ordering::Relaxed);
-            return;
-        }
-        self.destinations
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .entry(destination)
-            .or_default()
-            .ok
-            .fetch_add(1, Ordering::Relaxed);
-    }
-
-    /// `(ok, err)` over `destination`'s lifetime: successes counted by [`Self::observe`] and
-    /// [`Self::count_ok`], errors summed over its cells. `None` for a destination never recorded.
-    pub fn lifetime(&self, destination: DestinationId) -> Option<(u64, u64)> {
-        let read = self.read();
-        let d = read.get(&destination)?;
-        let err = d
-            .default
-            .iter()
-            .chain(d.pools.values())
-            .map(|cell| cell.snapshot().err)
-            .sum();
-        Some((d.ok.load(Ordering::Relaxed), err))
     }
 
     /// The destination map, read. A poisoned lock is recovered: every write under it leaves the map
@@ -317,6 +288,54 @@ impl BreakerUnit {
         {
             b.refund();
         }
+    }
+
+    /// Count one served success of `destination` on a pool no breaker policy covers: the
+    /// destination's own count, with no cell created (an unconfigured pool trips nothing).
+    pub fn count_ok(&self, destination: DestinationId) {
+        if let Some(d) = self.read().get(&destination) {
+            d.ok.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
+        self.destinations
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(destination)
+            .or_default()
+            .ok
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// `(ok, err)` over `destination`'s lifetime, every pool together: served successes counted on
+    /// its cells and by [`Self::count_ok`], errors counted on its cells. `None` for a destination
+    /// the unit never recorded.
+    pub fn lifetime(&self, destination: DestinationId) -> Option<(u64, u64)> {
+        let read = self.read();
+        let d = read.get(&destination)?;
+        Some(d.default.iter().chain(d.pools.values()).fold(
+            (d.ok.load(Ordering::Relaxed), 0),
+            |(ok, err), cell| {
+                (
+                    ok.saturating_add(cell.ok_count()),
+                    err.saturating_add(cell.err_count()),
+                )
+            },
+        ))
+    }
+
+    /// `destination`'s breaker state, every pool together: open while any cell is (until the
+    /// latest of their deadlines), half-open while any cell probes, closed otherwise. `None` for a
+    /// destination the unit never recorded. Reads only.
+    pub fn state(&self, destination: DestinationId) -> Option<CellState> {
+        let read = self.read();
+        let d = read.get(&destination)?;
+        Some(
+            d.default
+                .iter()
+                .chain(d.pools.values())
+                .map(|cell| cell.state())
+                .fold(CellState::Closed, CellState::worse),
+        )
     }
 
     /// The `(pool, destination)` cell, registered for the destination's hard-down fan-out
@@ -534,6 +553,7 @@ impl BreakerUnit {
 fn inherited(default: &BreakerCell) -> CellSnapshot {
     CellSnapshot {
         err: 0,
+        ok: 0,
         ..default.snapshot()
     }
 }
@@ -560,8 +580,10 @@ impl Breaker for BreakerUnit {
             Outcome::RecordNothing => false,
             Outcome::HardDown => self.hard_down_all(destination, now),
             Outcome::Success => {
-                let _ = self.on_cell(pool, destination, |cell| cell.record_success(now));
-                self.count_ok(destination);
+                let _ = self.on_cell(pool, destination, |cell| {
+                    cell.count_ok();
+                    cell.record_success(now)
+                });
                 false
             }
 

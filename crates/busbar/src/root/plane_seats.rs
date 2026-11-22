@@ -1509,6 +1509,13 @@ fn egress_of(
             (hard_down_cooldown_secs, max_honored_retry_after_secs),
         )
         .map_err(|why| format!("plane `{instance}`: {why}"))?;
+    // `/stats` reads each lane through the instance's retained breaker by this generation's names.
+    retained.name_lanes(
+        &breaker,
+        names
+            .iter()
+            .map(|(destination, name)| (*destination, name.as_str())),
+    );
     for (destination, budget) in lifetime_budgets(catalog, retained)? {
         breaker
             .share_budget(destination, budget)
