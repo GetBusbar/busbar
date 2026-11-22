@@ -542,6 +542,9 @@ async fn a_verb_the_allow_list_names_is_admitted() {
 
 #[tokio::test]
 async fn a_verb_the_allow_list_does_not_name_is_refused_with_the_scope_answer() {
+    // The scope refusal is audited (`admin.forbidden`) and a request whose audit row is
+    // unconfirmed is answered unavailable: the actual audit owner must be present.
+    let _app = an_application_whose_native_audit_owner_confirms_rows().await;
     let door = || listed_door(&["post_keys"], Scope::Full);
     assert_eq!(
         approved_under(door(), "POST", "/api/v1/admin/hooks"),
@@ -618,6 +621,9 @@ fn a_rung_held_whole_beside_a_list_admits_exactly_as_full() {
 
 #[tokio::test]
 async fn a_grant_with_no_verbs_key_is_decided_by_its_rung_as_before() {
+    // The scope refusal is audited (`admin.forbidden`) and a request whose audit row is
+    // unconfirmed is answered unavailable: the actual audit owner must be present.
+    let _app = an_application_whose_native_audit_owner_confirms_rows().await;
     let rung = |scope: Scope| {
         busbar_kernel::auth::AdminDoor::Identified(
             busbar_contract::auth::Principal::from_id("acct:verb-listed"),
@@ -2025,22 +2031,9 @@ async fn each_view_serves_the_figures_the_ledger_holds() {
 }
 
 async fn real_admin_dispatch() -> RealAdmin {
+    use crate::distribution::rig::native_admin;
     crate::dist_root_install::install();
     busbar_core_admin::install();
-    let gov = Arc::new(
-        busbar_kernel::governance::GovState::new_with_core(
-            crate::root::real_store::core().await,
-            Some("admin-token".into()),
-            None,
-        )
-        .await
-        .expect("governance"),
-    );
-    crate::dist_root_install::install();
-    // The linked operator credential is bound and opened by the app build from its settings: the
-    // SHA-256 digest of the fixture admin token (governance holds no operator digest, MR-D).
-    let operator = crate::root::test_plugins::bind_operator();
-    let digest = busbar_contract::redacted::sha256_hex(b"admin-token");
     let library_path = crate::root::test_plugins::application_store_library();
     let module = crate::root::test_plugins::native_image(&library_path).name;
     let manifest = crate::root::test_plugins::native_manifest(
@@ -2064,70 +2057,41 @@ async fn real_admin_dispatch() -> RealAdmin {
         settings.is_object(),
         "the actual Store settings are an object"
     );
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        &json::json!({
-            "providers": {},
-            "identity-providers": {
-                (operator): {"module": operator, "settings": {"sha256": digest}},
+    let signing_key = directory.join("signing-key");
+    std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the signing key");
+    let signing_key = signing_key
+        .to_str()
+        .expect("the scratch path is UTF-8")
+        .to_owned();
+    // The start stage over the staged plugins, as `main` runs it, binds the linked operator; its
+    // settings are the SHA-256 digest of the fixture admin token (governance holds none, MR-D).
+    let plugins = crate::root::test_plugins::trusted_config(&directory);
+    let operator = native_admin::bind_operator(&plugins);
+    let document = json::json!({
+        "providers": {},
+        "identity-providers": {
+            (operator): {
+                "module": operator,
+                "settings": {"sha256": crate::root::test_plugins::sha256(b"admin-token")},
             },
-            "auth": {"chain": [], "admin_auth": [operator]},
-            "store": {"module": module, "settings": settings},
-            "advanced": {},
-        }),
-        &crate::root::boot::axis_test_grammar(),
-    )
-    .expect("the real admin deployment parses");
-    let config = busbar_kernel::config::resolve(&deploy, &Default::default())
-        .expect("the real admin deployment resolves");
-    let rules = std::sync::Arc::new(crate::root::door_steps::Rules::default())
-        as std::sync::Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let (mut built, rotate, limits) = crate::root::real_store::build_app(
-        crate::root::test_plugins::plaintext_listeners(config),
-        crate::root::test_plugins::trusted_config(&directory),
-        None,
-        Default::default(),
-        Default::default(),
-        (None, None),
-        None,
-        &rules,
-    )
-    .await
-    .expect("the product builds the actual admin application");
-    if !crate::root::kernel::ROOT_CARD.keeps_store() {
-        limits.stage_boot();
-        crate::root::kernel::ROOT_CARD
-            .keep_in_store(
-                built
-                    .governance
-                    .as_ref()
-                    .expect("the application has its configured governance Store")
-                    .core_store_handle()
-                    .expect("the configured Store exposes canonical persistence"),
-                busbar_kernel::door::op_id().counter(),
-            )
-            .expect("the canonical rate history binds");
-        crate::root::kernel::ROOT_CARD
-            .boot_in_store(None)
-            .await
-            .expect("the actual configured Store boots its initial rate history");
-    }
-    limits
-        .keep()
-        .await
-        .expect("the real application limits commit");
-    if let Some(rotate) = rotate {
-        rotate.await;
-    }
-    built.governance = Some(gov);
-    let app = std::sync::Arc::new(built);
-    let handle = Arc::new(busbar_kernel::state::AppHandle::new(Arc::clone(&app)));
+        },
+        "auth": {"chain": [], "admin_auth": [operator], "signing_key": {"file": signing_key}},
+        "store": {"module": module, "settings": settings},
+        "advanced": {},
+    });
+    // Served in the production boot order: the serving candidate opens the auth owners and
+    // installs the native admin authority over them (`prepare_native_candidate`). An App only
+    // built (`build_app`) has no opened operator position, and its door answers 401.
+    let served = native_admin::serve(native_admin::AdminServing::new(document, plugins)).await;
+    let handle = Arc::clone(served.handle());
     RealAdmin {
         dispatch: RouterDispatch::new(
-            busbar_kernel::build_router(app),
+            busbar_kernel::build_router(served.current()),
             &tokio::runtime::Handle::current(),
-            Arc::new(busbar_core_admin::keys::KeyReplayCache::new()),
+            Arc::clone(served.replays()),
         ),
         handle,
+        _served: served,
     }
 }
 
@@ -2138,6 +2102,9 @@ async fn real_admin_dispatch() -> RealAdmin {
 struct RealAdmin {
     dispatch: RouterDispatch,
     handle: Arc<busbar_kernel::state::AppHandle>,
+    /// The served deployment (its Store, node, generation workers and listeners), kept alive for
+    /// as long as the test drives its application.
+    _served: crate::distribution::rig::native_admin::ServedAdmin,
 }
 
 /// One request the operator listener accepted: the bound unit the node answers, the physical
