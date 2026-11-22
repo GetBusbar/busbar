@@ -70,13 +70,8 @@ struct InventoryReads {
     entered: tokio::sync::Notify,
 }
 impl PluginAdmission for InventoryReads {
-    fn bootstrap_probe_selected(
-        &self,
-        bytes: &[u8],
-        path: &Path,
-        urls: &[String],
-    ) -> Result<bool, Refusal> {
-        self.actual.bootstrap_probe_selected(bytes, path, urls)
+    fn bootstrap_probe_selected(&self, bytes: &[u8], path: &Path) -> Result<bool, Refusal> {
+        self.actual.bootstrap_probe_selected(bytes, path)
     }
     fn is_tarball(&self, file: &str) -> bool {
         self.actual.is_tarball(file)
@@ -1336,6 +1331,7 @@ async fn validate_config_pins_the_scan_to_the_running_plugins_dir() {
     );
     let mut document = serde_json::json!({
         "providers": {},
+        "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture listener" },
         "groups": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": {"file": signing_key} },
         "identity-providers": {},
@@ -1371,8 +1367,10 @@ async fn validate_config_pins_the_scan_to_the_running_plugins_dir() {
         .send()
         .await
         .unwrap();
-    assert_eq!(response.status().as_u16(), 200);
-    let view = json::parse_value(&response.bytes().await.unwrap()).unwrap();
+    let status = response.status().as_u16();
+    let bytes = response.bytes().await.unwrap();
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&bytes));
+    let view = json::parse_value(&bytes).unwrap();
     assert_eq!(
         view["ok"], true,
         "the caller's garbage plugins.dir must not be scanned; errors: {:?}",
@@ -1421,6 +1419,7 @@ async fn validate_config_waits_on_the_plugin_scan_gate_and_runs_off_the_reactor(
     );
     let mut document = serde_json::json!({
         "providers": {},
+        "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture listener" },
         "groups": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": {"file": signing_key} },
         "identity-providers": {},
@@ -1497,8 +1496,10 @@ async fn validate_config_waits_on_the_plugin_scan_gate_and_runs_off_the_reactor(
     release.send(()).unwrap();
     assert_eq!(scanner.await.unwrap().status().as_u16(), 200);
     let response = validator.await.expect("the caller must not panic");
-    assert_eq!(response.status().as_u16(), 200);
-    let view = json::parse_value(&response.bytes().await.unwrap()).unwrap();
+    let status = response.status().as_u16();
+    let bytes = response.bytes().await.unwrap();
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&bytes));
+    let view = json::parse_value(&bytes).unwrap();
     assert_eq!(
         view["ok"], true,
         "the verdict is unchanged: {:?}",
@@ -1548,7 +1549,7 @@ async fn every_admin_trust_moment_resolves_through_the_snapshots_builder() {
     let mut document = serde_json::json!({
         "providers": {},
         "groups": {},
-        "auth": { "chain": [], "admin_auth": [operator], "signing_key": {"file": signing_key} },
+        "auth": { "chain": ["keys"], "admin_auth": [operator], "signing_key": {"file": signing_key} },
         "identity-providers": {},
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -1639,10 +1640,11 @@ async fn every_admin_trust_moment_resolves_through_the_snapshots_builder() {
             .all(|p| p["loader"] == "compiled-in"),
         "unresolvable policy lists linked rows alone"
     );
-    // The served generation with no production admission, published on the same listener.
-    let mut no_admission = (*served.current()).clone();
-    no_admission.plugin_admission = None;
-    served.handle().swap(Arc::new(no_admission)).await;
+    // The served deployment's next generation with no production admission, published on the
+    // same listener.
+    served
+        .publish_variant(|next| next.plugin_admission = None)
+        .await;
     let other_addr = addr;
     let response = client.post(format!("http://{other_addr}/api/v1/admin/plugins")).header("authorization", "Bearer admintok").json(&json::json!({"file":"plain.tar.gz", "tarball_b64":base64::engine::general_purpose::STANDARD.encode(&archive)})).send().await.unwrap();
     assert_eq!(
@@ -1700,6 +1702,7 @@ async fn rollback_reads_the_target_and_merges_pins() {
     );
     let mut document = serde_json::json!({
         "providers": {},
+        "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture data listener" },
         "groups": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": {"file": signing_key} },
         "identity-providers": {},
@@ -1893,8 +1896,8 @@ async fn install_filesystem_failures_are_internal_errors() {
     app.plugins_dir = publish_dir.clone();
     trust_the_mysql_upload(&mut app.plugins_cfg);
     let served = prepared.serve(app).await;
-    // Each later variant is the served generation itself with one field changed, published on
-    // the same native listener (its admin authority and listener slots are that generation's).
+    // Each later variant is the served deployment's next generation with one field changed (and
+    // the MySQL upload trusted, as the boot App was), published on the same native listeners.
     let base_app = served.current();
     let (addr, server, served) = served.into_parts();
     let client = reqwest::Client::builder()
@@ -1943,11 +1946,16 @@ async fn install_filesystem_failures_are_internal_errors() {
         gate: std::sync::Mutex::new(None),
         entered: tokio::sync::Notify::new(),
     }));
-    let mut blocked_app = (*base_app).clone();
-    blocked_app.plugins_dir = blocked_dir.clone();
-    blocked_app.plugin_admission = Some(observed);
+    let observed: &'static InventoryReads = observed;
     observed.block_publish.store(true, Ordering::SeqCst);
-    served.handle().swap(Arc::new(blocked_app)).await;
+    let blocked = blocked_dir.clone();
+    served
+        .publish_variant(move |next| {
+            next.plugins_dir = blocked;
+            next.plugin_admission = Some(observed);
+            trust_the_mysql_upload(&mut next.plugins_cfg);
+        })
+        .await;
     let blocked_addr = addr;
     let malformed = client.post(format!("http://{blocked_addr}/api/v1/admin/plugins")).header("authorization", "Bearer admintok").json(&json::json!({"file":"plugin.tar.gz", "tarball_b64":base64::engine::general_purpose::STANDARD.encode(b"not a tarball")})).send().await.unwrap();
     assert_eq!(
@@ -1960,19 +1968,25 @@ async fn install_filesystem_failures_are_internal_errors() {
         "a refused real admission does not inject a publication failure"
     );
     let response = client.post(format!("http://{blocked_addr}/api/v1/admin/plugins")).header("authorization", "Bearer admintok").json(&json::json!({"file":"plugin.tar.gz", "tarball_b64":base64::engine::general_purpose::STANDARD.encode(&tarball)})).send().await.unwrap();
+    let status = response.status().as_u16();
+    let body = response.bytes().await.unwrap();
     assert_eq!(
-        response.status().as_u16(),
+        status,
         500,
-        "create_dir_all fails on the actual regular-file path after genuine admission"
+        "create_dir_all fails on the actual regular-file path after genuine admission: {}",
+        String::from_utf8_lossy(&body)
     );
-    let error = json::parse_value(&response.bytes().await.unwrap()).unwrap();
+    let error = json::parse_value(&body).unwrap();
     assert_eq!(error["error"]["code"], "internal");
     assert_eq!(error["error"]["message"], "internal error");
     assert_eq!(std::fs::read(&blocked_dir).unwrap(), b"keep this file");
+    served
+        .publish_variant(|next| {
+            next.plugins_dir = base_plugins_dir;
+            trust_the_mysql_upload(&mut next.plugins_cfg);
+        })
+        .await;
     std::fs::remove_file(directory.join("store.tar.gz")).unwrap();
-    let mut success_app = (*base_app).clone();
-    success_app.plugins_dir = base_plugins_dir;
-    served.handle().swap(Arc::new(success_app)).await;
     let response = client.post(format!("http://{addr}/api/v1/admin/plugins")).header("authorization", "Bearer admintok").json(&json::json!({"file":"ok.tar.gz", "tarball_b64":base64::engine::general_purpose::STANDARD.encode(&tarball)})).send().await.unwrap();
     assert_eq!(response.status().as_u16(), 201);
     assert_eq!(std::fs::read(directory.join("ok.tar.gz")).unwrap(), tarball);

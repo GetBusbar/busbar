@@ -986,7 +986,12 @@ impl<'h> Resolver<'h> {
                 Intent::ChReady { exchange, tail } => {
                     if let Some(channel) = held.get_mut(exchange) {
                         if let Err(denied) = channel.ready(lent.bytes(*tail)) {
-                            tracing::warn!(?denied, "a channel ready tail was not kept");
+                            // The tail was not kept, so no later attacher of this generation would ever see
+                            // one: answer the exchange with the refusal and drop the channel, which detaches
+                            // it and hands the greet to the next attacher (IF §8.6).
+                            tracing::warn!(?denied, exchange, "a channel ready tail was not kept");
+                            held.remove(exchange);
+                            channel_pieces.push(channel_ready_refused(*exchange, &denied));
                         }
                     }
                 }
@@ -1677,6 +1682,30 @@ fn store_failed(key: &[u8]) -> Piece<'_> {
     }
 }
 
+/// The P_ERROR a refused CH_READY tail ends its exchange with: Invalid/TooLarge (over `frame::MAX_MESSAGE`) is a
+/// 400, Quota 429, Unavailable (beyond the unit storage budget) 502.
+fn channel_ready_refused<'i>(exchange: u32, denied: &RecordsDenied) -> Piece<'i> {
+    let (status, code, text) = match denied {
+        RecordsDenied::Invalid | RecordsDenied::TooLarge => {
+            (400, R_INVALID, "the channel ready tail was refused")
+        }
+        RecordsDenied::Quota => (
+            429,
+            R_RATE_LIMITED,
+            "the channel ready tail limit is reached",
+        ),
+        RecordsDenied::Unavailable => (502, F_UNAVAILABLE, "the channel ready tail was not kept"),
+    };
+    let mut reply = Reply::new();
+    let put = encode_refusal(&mut reply, status, code, text);
+    debug_assert!(put.is_ok(), "a REFUSAL fits a Reply");
+    Piece {
+        exchange,
+        flags: P_ERROR,
+        bytes: PieceBytes::Records(reply),
+    }
+}
+
 /// P_RV_FAILED's bytes: one REFUSAL in core's own fixed text for the cause (§12.15), or `mirrored`'s text when the
 /// media bridge says why the far end's answer was refused.
 fn rv_failed<'i>(exchange: u32, denied: &RecordsDenied, text: Option<&str>) -> Piece<'i> {
@@ -1715,6 +1744,22 @@ impl<K: Calls + ?Sized> Task<'_, K> {
         effects: &dyn Effects,
     ) -> Result<Vec<Answer>, SessionError> {
         self.resolve_stage(first, resolver, effects, Screen::Hooks)
+            .await
+    }
+
+    /// The screen of a hook-bound route that opens no unit: as [`Self::resolve_before_hooks`],
+    /// and a write the plane awaits with nothing else stated (a ticket it mints, then answers) is
+    /// held too, unresolved until the hooks allow the request. Nothing is minted for a request a
+    /// hook refuses; the hooks are shown the request itself, as on every such route, and an
+    /// answer the held write provokes may state no FORWARD they were not shown
+    /// (the caller refuses such a FORWARD after them).
+    pub async fn resolve_before_unbilled_hooks(
+        &mut self,
+        first: Answer,
+        resolver: &Resolver<'_>,
+        effects: &dyn Effects,
+    ) -> Result<Vec<Answer>, SessionError> {
+        self.resolve_stage(first, resolver, effects, Screen::UnbilledHooks)
             .await
     }
 
@@ -1905,6 +1950,9 @@ enum Screen {
     /// A route whose hooks are shown the request: as `Admission`, and a write the
     /// plane awaits with nothing else stated is refused (the hooks would be shown nothing).
     Hooks,
+    /// A hook-bound route that opens no unit: as `Admission` (an awaited write is held, never
+    /// resolved before the hooks), the hooks being shown the request itself.
+    UnbilledHooks,
 }
 
 /// The writes a screen holds until the unit is open, as far as a read answered ahead of them could

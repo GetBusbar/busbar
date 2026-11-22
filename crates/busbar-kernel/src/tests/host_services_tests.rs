@@ -191,7 +191,7 @@ fn queue(
     pending.enqueue(
         &Arc::from(instance),
         kind,
-        key,
+        &Arc::from(key),
         &Arc::new(RecordBytes::new(value).unwrap()),
     )
 }
@@ -1300,7 +1300,7 @@ fn a_burst_of_writes_is_one_batch_and_the_writer_reads_it_at_once() {
         s.record_write(
             &me,
             "approval",
-            key.as_bytes(),
+            std::sync::Arc::<[u8]>::from(key.as_bytes().to_vec()),
             bytes(format!("v{i}")),
             noop(),
         )
@@ -1317,7 +1317,7 @@ fn a_burst_of_writes_is_one_batch_and_the_writer_reads_it_at_once() {
     s.record_write(
         &caller("other"),
         "approval",
-        b"k07",
+        std::sync::Arc::<[u8]>::from(b"k07".to_vec()),
         bytes("theirs".into()),
         noop(),
     )
@@ -1329,8 +1329,14 @@ fn a_burst_of_writes_is_one_batch_and_the_writer_reads_it_at_once() {
     assert_eq!(stored("inst", b"k49"), Some(b"v49".to_vec()));
     assert_eq!(stored("other", b"k07"), Some(b"theirs".to_vec()));
 
-    s.record_write(&me, "approval", b"k50", bytes("v50".into()), noop())
-        .unwrap();
+    s.record_write(
+        &me,
+        "approval",
+        std::sync::Arc::<[u8]>::from(b"k50".to_vec()),
+        bytes("v50".into()),
+        noop(),
+    )
+    .unwrap();
     assert_eq!(held.drain(), 1);
     assert_eq!(stored("inst", b"k50"), Some(b"v50".to_vec()));
 }
@@ -1356,11 +1362,24 @@ fn a_flush_the_pool_refuses_leaves_the_writes_readable_and_queued_for_the_next()
     rt.shutdown_background();
     let me = caller("inst");
     let v = RecordBytes::new(b"v".to_vec()).unwrap();
-    s.record_write(&me, "approval", b"k", v.clone(), noop())
-        .unwrap();
+    s.record_write(
+        &me,
+        "approval",
+        std::sync::Arc::<[u8]>::from(b"k".to_vec()),
+        v.clone(),
+        noop(),
+    )
+    .unwrap();
     assert_eq!(run(|l| s.records_get(&me, "approval", b"k", l)).bytes, b"v");
 
-    s.record_write(&me, "approval", b"k2", v, noop()).unwrap();
+    s.record_write(
+        &me,
+        "approval",
+        std::sync::Arc::<[u8]>::from(b"k2".to_vec()),
+        v,
+        noop(),
+    )
+    .unwrap();
     assert_eq!(s.pending().queued(), 2);
 }
 
@@ -1572,8 +1591,14 @@ fn a_write_is_answered_only_once_the_store_took_it() {
     .unwrap();
     let (got, acked) = answers();
     let v = RecordBytes::new(b"v".to_vec()).unwrap();
-    s.record_write(&caller("inst"), "approval", b"k", v, acked())
-        .unwrap();
+    s.record_write(
+        &caller("inst"),
+        "approval",
+        std::sync::Arc::<[u8]>::from(b"k".to_vec()),
+        v,
+        acked(),
+    )
+    .unwrap();
 
     assert!(got.lock().unwrap().is_empty());
     assert_eq!(held.drain(), 1);
@@ -1600,8 +1625,14 @@ fn a_write_the_store_refuses_answers_failed_and_leaves_the_overlay() {
     .unwrap();
     let (got, acked) = answers();
     let v = RecordBytes::new(b"v".to_vec()).unwrap();
-    s.record_write(&caller("inst"), "approval", b"k", v, acked())
-        .unwrap();
+    s.record_write(
+        &caller("inst"),
+        "approval",
+        std::sync::Arc::<[u8]>::from(b"k".to_vec()),
+        v,
+        acked(),
+    )
+    .unwrap();
     assert_eq!(held.drain(), 1);
     assert_eq!(*got.lock().unwrap(), vec![Err(WRITE_FAILED)]);
     assert_eq!(s.pending().queued(), 0);
@@ -1648,8 +1679,14 @@ fn every_answered_write_is_durable_once_across_a_graceful_restart() {
         for i in 0..100 {
             let key = format!("k{i:03}");
             let v = record(&format!("{round}{i}"));
-            s.record_write(&me, "approval", key.as_bytes(), v, acked())
-                .unwrap();
+            s.record_write(
+                &me,
+                "approval",
+                std::sync::Arc::<[u8]>::from(key.as_bytes().to_vec()),
+                v,
+                acked(),
+            )
+            .unwrap();
         }
     }
     assert!(s.drain(std::time::Duration::from_secs(10)));
@@ -1684,19 +1721,31 @@ fn a_write_past_the_queue_bound_is_refused_and_leaves_the_queued_value() {
     let held = Arc::new(Held::default());
     let s = writer(&backing, Arc::new(Arc::clone(&held)));
     let me = caller("inst");
-    s.record_write(&me, "approval", b"k", record("v1"), noop())
-        .unwrap();
+    s.record_write(
+        &me,
+        "approval",
+        std::sync::Arc::<[u8]>::from(b"k".to_vec()),
+        record("v1"),
+        noop(),
+    )
+    .unwrap();
     for i in 1..crate::host_records::QUEUE_CAP {
         s.record_write(
             &me,
             "approval",
-            format!("f{i}").as_bytes(),
+            std::sync::Arc::<[u8]>::from(format!("f{i}").into_bytes()),
             record("v"),
             noop(),
         )
         .unwrap();
     }
-    let refused = s.record_write(&me, "approval", b"k", record("v2"), noop());
+    let refused = s.record_write(
+        &me,
+        "approval",
+        std::sync::Arc::<[u8]>::from(b"k".to_vec()),
+        record("v2"),
+        noop(),
+    );
     assert_eq!(refused, Err(QUEUE_FULL));
 
     assert_eq!(
@@ -1715,8 +1764,14 @@ fn the_tick_restarts_a_flush_the_pool_did_not_run() {
     let held = Arc::new(Held::default());
     let s = writer(&backing, Arc::new(Arc::clone(&held)));
     let (got, acked) = answers();
-    s.record_write(&caller("inst"), "approval", b"k", record("v"), acked())
-        .unwrap();
+    s.record_write(
+        &caller("inst"),
+        "approval",
+        std::sync::Arc::<[u8]>::from(b"k".to_vec()),
+        record("v"),
+        acked(),
+    )
+    .unwrap();
 
     drop(std::mem::take(&mut *held.0.lock().unwrap()));
     assert!(got.lock().unwrap().is_empty());
@@ -2020,6 +2075,95 @@ fn dest_judge_refuses_the_operator_infrastructure_class() {
     }
 }
 
+/// BUSBAR-6014 (issue #108 finding 8): an egress class outside the defined `EGRESS_*` set fails
+/// CLOSED. The guard refuses private addresses only for the classes it knows, so an undefined class
+/// with `DEST_RESOLVE` on an internal name would hand back its private addresses: the kernel
+/// refuses before the guard is asked and returns no address. Every defined class is judged as
+/// before.
+#[test]
+fn dest_judge_refuses_an_undefined_egress_class() {
+    use busbar_contract::conn::codes::{
+        EGRESS_DEFAULT, EGRESS_LOOPBACK_ALLOWED, EGRESS_OPEN_WEB, EGRESS_PROVIDER,
+    };
+    let guard = Arc::new(FakeGuard::default());
+    let s = KernelServices::new().with_dest_judge(guard.clone());
+    for class in [5, 6, u32::MAX] {
+        for flags in [
+            svc::DEST_RESOLVE,
+            svc::DEST_RESOLVE | svc::DEST_EXPLAIN,
+            0,
+            svc::DEST_PLAINTEXT_INTENT,
+        ] {
+            let (slot, later) = recorder();
+            let got = verdict_now(s.dest_judge("https://db.internal/", class, flags, Some(later)));
+            assert_eq!(got.outcome, Outcome::Refused, "class {class} flags {flags}");
+            assert!(got.error.starts_with("BUSBAR-6014: "), "{}", got.error);
+            assert!(got.error.contains("egress class"), "{}", got.error);
+            assert!(
+                got.bytes.is_empty(),
+                "class {class}: no address is returned"
+            );
+            assert!(slot.lock().unwrap().is_none(), "nothing pends");
+        }
+        assert_eq!(
+            s.judge_destination(
+                Destination {
+                    authority: "db.internal:443",
+                    secure: true,
+                    egress_class: class,
+                },
+                Box::new(|_| panic!("refused before the guard")),
+            ),
+            Some(Err(svc::DEST_NO_HOST)),
+            "class {class}"
+        );
+        for dest in ["https://db.internal/", "db.internal:443"] {
+            assert_eq!(
+                s.judge_dial(
+                    dest,
+                    class,
+                    Box::new(|_| panic!("refused before the guard"))
+                ),
+                Some(Err(svc::DEST_NO_HOST)),
+                "class {class} {dest}"
+            );
+        }
+    }
+    assert!(
+        guard.names.lock().unwrap().is_empty(),
+        "the guard is never asked a name"
+    );
+    assert!(
+        guard.targets.lock().unwrap().is_empty(),
+        "the guard is never asked a target"
+    );
+    for class in [
+        EGRESS_DEFAULT,
+        EGRESS_PROVIDER,
+        EGRESS_OPEN_WEB,
+        EGRESS_LOOPBACK_ALLOWED,
+    ] {
+        let (_, later) = recorder();
+        let got = verdict_now(s.dest_judge(
+            "https://api.example.com/",
+            class,
+            svc::DEST_RESOLVE,
+            Some(later),
+        ));
+        assert_eq!(got.value, svc::DEST_ALLOWED, "class {class}");
+        assert_eq!(got.bytes, b"93.184.216.34", "class {class}");
+        assert_eq!(
+            s.judge_dial(
+                "https://api.example.com/",
+                class,
+                Box::new(|_| panic!("no pend"))
+            ),
+            Some(Ok("93.184.216.34:443".parse().unwrap())),
+            "class {class}"
+        );
+    }
+}
+
 #[test]
 fn dest_judge_answers_the_installed_guard_admission() {
     let guard = Arc::new(FakeGuard::default());
@@ -2187,7 +2331,7 @@ fn an_instance_declaring_a_kernel_record_kind_is_refused_at_admit() {
             r.s.record_write(
                 &caller("squatter"),
                 kind,
-                b"key",
+                std::sync::Arc::<[u8]>::from(b"key".to_vec()),
                 value,
                 Box::new(|_| panic!("an unadmitted instance queued a write"))
             ),

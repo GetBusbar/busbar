@@ -120,17 +120,23 @@ struct Attempt {
     /// in flight, and Applied publishes it without walking the group again.
     next: Head,
     records_seal: [u8; 32],
+    /// The retained audit head change the group commits with its rows (audit_heads), computed
+    /// with `next` and pinned with it, so a retry carries the same anchors.
+    heads: Option<Arc<super::audit_heads::Advance>>,
 }
 
-/// The head and original-byte seal after `group`'s records, appended in order to `head`/`seal`.
+/// The head and original-byte seal after `group`'s records, appended in order to `head`/`seal`,
+/// each record folded into the retained audit heads as it is walked.
 fn walk_group(
     node: u64,
     mut head: Head,
     mut seal: [u8; 32],
     group: &[Arc<StagedRun>],
+    heads: &mut super::audit_heads::Fold,
 ) -> std::result::Result<(Head, [u8; 32]), RuntimeError> {
     for original in group.iter().flat_map(|run| run.records.iter()) {
         let record = checked_record(node, &original.body, head).map_err(RuntimeError::from)?;
+        heads.record(&record).map_err(RuntimeError::from)?;
         head = advance(head, &record).map_err(RuntimeError::from)?;
         seal = super::extend_records_seal(seal, &original.body);
     }
@@ -163,8 +169,14 @@ fn prefix_of(
 }
 
 /// The group the next append carries: the verified head it extends (its proof), its runs, the head it
-/// lands at and its records seal.
-type Group = (Arc<VerifiedHead>, Vec<Arc<StagedRun>>, Head, [u8; 32]);
+/// lands at, its records seal and the retained audit head change it commits.
+type Group = (
+    Arc<VerifiedHead>,
+    Vec<Arc<StagedRun>>,
+    Head,
+    [u8; 32],
+    Option<Arc<super::audit_heads::Advance>>,
+);
 
 struct PendingRun {
     run: Arc<StagedRun>,
@@ -192,6 +204,9 @@ struct State {
     /// The root's audit flusher has not committed for longer than its stall limit (design 2,
     /// A8). Set and cleared only by that flusher ([`RuntimeJournal::set_flusher_stalled`]).
     flusher_stalled: bool,
+    /// The node's retained audit head checkpoint as the Store holds it after the last Applied
+    /// append (audit_heads); `None` before the first audit line.
+    heads: Option<super::audit_heads::Current>,
 }
 
 /// Why a journal cannot record money now.
@@ -242,9 +257,10 @@ pub struct RuntimeJournal {
     node: u64,
     budget: BufferBudget,
     state: Mutex<State>,
-    /// `state.refusal(..).is_some()`, stored under the `state` lock by every change that can
-    /// move it ([`Self::mark`]), so the request path reads it with one load and no lock.
-    refusing: AtomicBool,
+    /// Unix ms `state.refusal(..)` became `Some`, 0 while it is `None`; stored under the `state`
+    /// lock by every change that can move it ([`Self::mark`]), so the request path reads it with
+    /// one load and no lock.
+    refusing_ms: std::sync::atomic::AtomicU64,
     driving: tokio::sync::Mutex<()>,
     progress: tokio::sync::watch::Sender<Progress>,
     /// Confirmations that fell back to the publication driver (SHUTDOWN-HANG F1, counted).
@@ -291,6 +307,9 @@ impl RuntimeJournal {
         };
         let mut ordinal = 0u64;
         let mut previous: Option<u64> = None;
+        // The retained audit heads the complete journal implies (audit_heads::open checks the
+        // Store's against them, or backfills them).
+        let mut heads = super::audit_heads::Fold::new(node, None);
         while let Some(record) = replay.next().await.map_err(RuntimeError::from)? {
             ordinal = ordinal.checked_add(1).ok_or(RuntimeError::Budget)?;
             if previous.and_then(|seq| seq.checked_add(1)) != Some(record.node_seq) {
@@ -298,16 +317,20 @@ impl RuntimeJournal {
                 seq_map.push((ordinal, record.node_seq));
             }
             previous = Some(record.node_seq);
-            if ephemeral
-                && JournalRecord::decode(&record.body)
-                    .is_ok_and(|frame| frame.class == RecordClass::Bootstrap)
-            {
+            let Ok(frame) = JournalRecord::decode(&record.body) else {
+                continue;
+            };
+            if ephemeral && frame.class == RecordClass::Bootstrap {
                 cut.note_kept(&record);
             }
+            heads.record(&frame).map_err(RuntimeError::from)?;
         }
         let proof = replay.finish().map_err(RuntimeError::from)?;
         journal
             .confirm_owned(&proof)
+            .await
+            .map_err(RuntimeError::from)?;
+        let heads = super::audit_heads::open(&journal, &proof, heads)
             .await
             .map_err(RuntimeError::from)?;
         let reserved = proof.head;
@@ -330,10 +353,11 @@ impl RuntimeJournal {
                 seq_map,
                 cut,
                 flusher_stalled: false,
+                heads,
             }),
             // A fresh state accepts, has not failed, holds no conditional slot and no record
             // (the budget is nonzero above): it admits money.
-            refusing: AtomicBool::new(false),
+            refusing_ms: std::sync::atomic::AtomicU64::new(0),
             driving: tokio::sync::Mutex::new(()),
             progress: tokio::sync::watch::Sender::new(Progress::default()),
             lane_fallbacks: std::sync::atomic::AtomicU64::new(0),
@@ -371,14 +395,23 @@ impl RuntimeJournal {
         });
     }
 
-    /// Mirror whether `state` refuses money into `refusing`. Called with `state` still locked
+    /// Mirror whether `state` refuses money into `refusing_ms`. Called with `state` still locked
     /// after every change to `accepting`, `failed`, `conditional`, `records` or `bytes` (directly,
     /// or through [`Self::publish`]), so the last store always describes the last change.
+    /// The clock is read only on the edge where the refusal begins.
     fn mark(&self, state: &State) {
-        self.refusing.store(
-            state.refusal(&self.budget).is_some(),
-            std::sync::atomic::Ordering::Relaxed,
-        );
+        let refusing = state.refusal(&self.budget).is_some();
+        let since = self.refusing_ms.load(std::sync::atomic::Ordering::Relaxed);
+        if refusing == (since != 0) {
+            return;
+        }
+        let next = if refusing {
+            crate::store::now_ms().max(1)
+        } else {
+            0
+        };
+        self.refusing_ms
+            .store(next, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Record a sticky failure and publish it to every confirm waiter.
@@ -469,6 +502,18 @@ impl RuntimeJournal {
         self.refusal_reason(true)
     }
 
+    /// Unix ms the refusal [`Self::refuses_money`] states began, while it stands: the earlier of
+    /// the store's slot queue filling and this journal's own refusal (its stall report counted).
+    #[must_use]
+    pub fn refuses_money_since_ms(&self) -> Option<u64> {
+        let own = Some(self.refusing_ms.load(std::sync::atomic::Ordering::Relaxed))
+            .filter(|since| *since != 0);
+        match (self.store.exhausted_since_ms(), own) {
+            (Some(store), Some(own)) => Some(store.min(own)),
+            (store, own) => store.or(own),
+        }
+    }
+
     /// Whether this journal refuses to stage now, judged without the flusher's own stall report:
     /// the flusher asks this before it stages, so its report never stops its own recovery.
     pub fn refuses_staging(&self) -> Option<String> {
@@ -503,7 +548,7 @@ impl RuntimeJournal {
     /// re-checks every cause under the lock.
     #[inline]
     pub fn admits_money(&self) -> bool {
-        !self.refusing.load(std::sync::atomic::Ordering::Relaxed) && !self.store.exhausted()
+        self.refusing_ms.load(std::sync::atomic::Ordering::Relaxed) == 0 && !self.store.exhausted()
     }
 
     /// Read a whole verified native selected history within an explicit host
@@ -586,6 +631,26 @@ impl RuntimeJournal {
             .await
             .map_err(RuntimeError::from)?;
         Ok(walked.0)
+    }
+
+    /// THE RETAINED AUDIT ANCHORS (audit-chain-digest-v4 §6): this node's permanent hourly head
+    /// samples and its tip, read back from the Store under the publication driver, so no append
+    /// moves the checkpoint between its read and its samples'. Independent of the journal
+    /// records: a record that does not decode, or was cut, keeps its anchor. Boot reads it once.
+    pub async fn audit_heads(
+        &self,
+    ) -> std::result::Result<busbar_kernel_audit::HeadHistory, RuntimeError> {
+        let _driver = self.lane().await;
+        let current = {
+            let state = self.state.lock().map_err(|_| RuntimeError::Corrupt)?;
+            if let Some(error) = state.failed {
+                return Err(error);
+            }
+            state.heads.clone()
+        };
+        super::audit_heads::load(&self.store, self.node, current.as_ref())
+            .await
+            .map_err(RuntimeError::from)
     }
 
     /// Synchronous hot sealing reserves one node's original sequence/hash chain.
@@ -893,7 +958,7 @@ impl RuntimeJournal {
         let pinned = front
             .attempt
             .as_ref()
-            .map(|attempt| (attempt.next, attempt.records_seal));
+            .map(|attempt| (attempt.next, attempt.records_seal, attempt.heads.clone()));
         let (proof, runs) = match &front.attempt {
             Some(attempt) => (attempt.proof.clone(), attempt.runs),
             None => {
@@ -920,9 +985,18 @@ impl RuntimeJournal {
             .take(runs)
             .map(|pending| pending.run.clone())
             .collect();
-        let (next, records_seal) = match pinned {
+        let (next, records_seal, heads) = match pinned {
             Some(pinned) => pinned,
-            None => walk_group(node, proof.head, proof.records_seal, &group)?,
+            None => {
+                let mut fold = super::audit_heads::Fold::new(node, state.heads.as_ref());
+                let (next, records_seal) =
+                    walk_group(node, proof.head, proof.records_seal, &group, &mut fold)?;
+                let heads = fold
+                    .finish(state.heads.as_ref())
+                    .map_err(RuntimeError::from)?
+                    .map(Arc::new);
+                (next, records_seal, heads)
+            }
         };
         state
             .pending
@@ -933,8 +1007,9 @@ impl RuntimeJournal {
             runs,
             next,
             records_seal,
+            heads: heads.clone(),
         });
-        Ok((proof, group, next, records_seal))
+        Ok((proof, group, next, records_seal, heads))
     }
 
     /// Flush staged runs, then confirm this owner's live verified head against
@@ -1269,7 +1344,7 @@ impl RuntimeJournal {
         let journal = StoreJournal::new(&self.store, self.node).map_err(RuntimeError::from)?;
         let limits = self.store.limits();
         loop {
-            let (proof, group, head, records_seal) = {
+            let (proof, group, head, records_seal, heads) = {
                 let mut state = self.state.lock().map_err(|_| RuntimeError::Corrupt)?;
                 if let Some(error) = state.failed {
                     return Err(error);
@@ -1285,7 +1360,7 @@ impl RuntimeJournal {
             // them rather than deep-copying every body on each pass or retry.
             let runs: Vec<&[Record]> = group.iter().map(|run| run.records()).collect();
             let submission = journal
-                .append_runs(&proof, &runs)
+                .append_runs_with(&proof, &runs, heads.as_deref())
                 .await
                 .map_err(RuntimeError::from)?;
             let WriteResult::Submitted(submission) = submission else {
@@ -1339,6 +1414,9 @@ impl RuntimeJournal {
                         state.bytes -= run.bytes;
                     }
                     state.verified = verified;
+                    if let Some(heads) = &heads {
+                        state.heads = Some(heads.applied());
+                    }
                     // On an Ephemeral journal the group's head, seal and audit tail are a possible
                     // cut point (§3.9 "Cut points come from group commit"): one compare per group.
                     if self.pins.is_some() {

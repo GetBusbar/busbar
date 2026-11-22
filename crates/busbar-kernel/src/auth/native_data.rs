@@ -108,6 +108,10 @@ pub struct DataRouteOwners {
     pub chain: Arc<NativeChain>,
     pub keys: Arc<crate::door::UnitKeyMint>,
     pub routes: Arc<RequestRoutes>,
+    /// On a listing other planes declare too (one line, root's shared listing): the walk kinds of
+    /// those other declarers. A key holding a grant of any of them, or of the route's own kinds,
+    /// passes the kind judgement ([`NativeDataRoute::holds_scope`]); empty everywhere else.
+    pub listing_kinds: Arc<[Box<str>]>,
 }
 
 /// One canonical physical route and its candidate's actual native owners. No App Arc cycle.
@@ -163,9 +167,19 @@ pub enum Planned {
 }
 
 const OTHER_PATH_SIGNED: &str = "a signed route is served by the listener's signed-ingress class";
+const NO_RESOURCE_FOR_ITS_MOUNT: &str =
+    "the plane states its mount and no public URL is configured to \
+     name the resource it is, so a route that reads a credential would be served unbound";
 const OTHER_PATH_OPERATOR: &str = "an admin route is served by the admin door";
 const NO_CONFIGURED_MODEL: &str =
     "no configured model routes to this plane, so the route has nothing to reach";
+
+/// Whether `seat`'s plane states its mount (D_MOUNT) and the seat is bound to no audience: no
+/// public URL named the resource and the operator wrote none. No route of it that reads a caller's
+/// credential is mounted then (data and upgrade paths alike).
+pub(crate) fn unbound_resource(seat: &PortSeat) -> bool {
+    seat.audience.is_none() && seat.driver.port().mount().is_some()
+}
 
 impl NativeDataRoute {
     /// The actual inventory this canonical route selects from after verification
@@ -319,6 +333,13 @@ impl NativeDataRoute {
         if !open_chain && record.mounted_challenge(seat.public_url()).is_err() {
             return Err(NotMounted::NoPublicUrlForItsChallenge.reason());
         }
+        // D6: a plane that states its mount (D_MOUNT) is one protected resource, and a route that
+        // reads a caller's credential is served only bound to it. A seat bound to none (no public
+        // URL names the resource, and the operator wrote no audience) leaves such a route
+        // unmounted: it is never served admitting a plain key or a token for another resource.
+        if !open_chain && unbound_resource(seat) && admission_of(record) != Admission::Public {
+            return Err(NO_RESOURCE_FOR_ITS_MOUNT);
+        }
         // A plane that states dialects (wire protocols) walks the members its block declares: its
         // walk route is served only while its one walk holds a member (docs/decisions.md: "No
         // `decisions:` models means no active decision route"). With none, the walk has nothing
@@ -349,7 +370,7 @@ impl NativeDataRoute {
     /// A route that admits a caller who presents nothing (public, or optional) stays unmounted
     /// with a hook bound: such a request has no verified caller for a hook to be called under.
     pub fn hooks_run(record: &RouteRecord) -> Result<(), &'static str> {
-        use super::admission_table::{plan, Authority, VerifyBy};
+        use super::admission_table::{plan_of, Authority, VerifyBy};
         let admission = admission_of(record);
         // A selected request runs under its descriptor's authority alone
         // (`NativeDataEffectGate::hooks_allowed`): its hooks would never be called, whether
@@ -359,7 +380,7 @@ impl NativeDataRoute {
                 "a route with a hook bound whose plane selects resources is not served: a selected request runs no hook",
             );
         }
-        let Some(sequence) = plan(admission, record.money) else {
+        let Some(sequence) = plan_of(record) else {
             return Err("a route with a hook bound is not served by the native data path");
         };
         match sequence.serves {
@@ -482,7 +503,19 @@ impl NativeDataRoute {
             seat.public_url(),
             seat.audience.as_deref(),
             plane_challenge,
-        );
+        )
+        // CORE-SERVE-PRM: a route of a seat bound to a resource under its public URL whose plane
+        // states no challenge is answered with core's, naming the metadata document core serves
+        // for that resource (`resource_metadata`), never with the generic one: the resource is
+        // core's binding (D6), so a plane need not restate it. A chain that never answers 401
+        // writes none.
+        .or_else(|| {
+            if open {
+                None
+            } else {
+                super::resource_metadata::challenge(seat.public_url(), seat.audience.as_deref())
+            }
+        });
         if !seat.driver.caller().same_incarnation(target.caller())
             || !Arc::ptr_eq(seat.driver.core(), owners.generation.core())
             || !seat
@@ -556,6 +589,20 @@ impl NativeDataRoute {
     /// The route's record, as bound.
     pub fn record(&self) -> &RouteRecord {
         &self.record
+    }
+
+    /// Approve's kind half (ARCH-DECISIONS 7, deny by default): whether `key` holds a grant of a
+    /// kind this route names ([`super::native_keys::holds_record_scope`]), or, on a listing other
+    /// planes declare too, of one of their walk kinds (each of them lists that kind's members on
+    /// this one line). One rule for every route, listings included: a key that holds none is
+    /// refused 403 before the plane is asked anything.
+    pub(crate) fn holds_scope(&self, key: &VirtualKey) -> bool {
+        super::native_keys::holds_record_scope(&self.record, key)
+            || self
+                .owners
+                .listing_kinds
+                .iter()
+                .any(|kind| crate::plane_grants::grant::holds_kind(key, kind))
     }
 
     /// The `WWW-Authenticate` text of this route's 401: its record's challenge with the plane
@@ -653,7 +700,7 @@ impl NativeDataRoute {
             {
                 CoreJudged::Admitted(prepared) => {
                     binding.check_live().map_err(|_| DataRefused::Cancelled)?;
-                    return Ok((prepared, true));
+                    return Ok(prepared);
                 }
                 CoreJudged::Chain(snapshot) => snapshot,
             };
@@ -679,16 +726,15 @@ impl NativeDataRoute {
             let judged_audience = audience.filter(|_| facts.audience.is_some());
             super::verdict_facts::judge(&facts, judged_audience, now_s)
                 .map_err(|_| DataRefused::Credential)?;
-            Ok((prepared, false))
+            Ok(prepared)
         }
         .await;
         match result {
-            Ok((prepared, minted_here)) => Ok(PendingData {
+            Ok(prepared) => Ok(PendingData {
                 preparation,
                 route: self.clone(),
                 selected: None,
                 prepared,
-                minted_here,
                 deadline: cx.deadline,
             }),
             Err(reason) => Err(preparation_failed(
@@ -795,8 +841,6 @@ impl NativeDataRoute {
                 route: self.clone(),
                 selected: None,
                 prepared,
-                // A ticket is not a token: no audience scope of a minted token is asked of it.
-                minted_here: false,
                 deadline: cx.deadline,
             })),
             Ok(None) if self.record.who.has(Who::PRINCIPAL) => TicketStep::Chain(preparation),
@@ -875,7 +919,7 @@ pub(crate) fn governed_key(
             return Err(DataRefused::Binding);
         }
         let principal = super::Principal {
-            id: issued.subject.clone(),
+            id: issued.subject.as_ref().unwrap_or(&issued.client).clone(),
             name: None,
             roles: issued.scopes.clone(),
             ttl_secs: None,
@@ -888,6 +932,14 @@ pub(crate) fn governed_key(
         .ok_or(DataRefused::Scope);
     }
     let identity = prepared.identity();
+    // A verified identity whose roles earn no key holds no grant (owner rule 42): 403
+    // `insufficient_scope`, as a core-issued token's unbound scope is above. The anonymous
+    // principal presented nothing to verify, so it is still the one 401.
+    let no_grant = if prepared.is_anonymous() {
+        DataRefused::Policy
+    } else {
+        DataRefused::Scope
+    };
     // The provider of the anonymous principal is the member that named it: `anonymous`, so its
     // binding is `role_bindings.anonymous`.
     let (_, gov) = super::resolve_identity_from_bindings(
@@ -899,8 +951,8 @@ pub(crate) fn governed_key(
             signed_authority: None,
         },
     )
-    .map_err(|_| DataRefused::Policy)?;
-    let resolved = gov.key.ok_or(DataRefused::Policy)?;
+    .map_err(|_| no_grant)?;
+    let resolved = gov.key.ok_or(no_grant)?;
     // Deleted or past its stored expiry: the identity earns no key, so the caller is not verified
     // (the one 401). Disabled: a verified caller whose key the operator switched off (403).
     if resolved.deleted_at.is_some() || resolved.expires_at.is_some_and(|until| now >= until) {
@@ -1146,9 +1198,6 @@ pub struct PendingData {
     route: Arc<NativeDataRoute>,
     selected: Option<Arc<SelectedResources>>,
     prepared: Arc<PreparedNativeIdentity>,
-    /// The credential is this engine's own: a core-signed token `keys` verified, or a credential
-    /// core's issuer holds live for the route's audience, which `keys` admitted.
-    minted_here: bool,
     deadline: Instant,
 }
 impl PendingData {
@@ -1237,6 +1286,24 @@ impl PendingData {
             // No other row is an input's own: nothing is answered, the request is cancelled.
             _ => DataRefused::Binding,
         };
+        // Approve before the request's shape (DESIGN-REFINE GS-1, ONE-PATH step 3): a verified
+        // caller whose key holds no grant of any kind the route names is refused for that (403),
+        // not told how its body, its trailers or its upgrade request fell short. The same
+        // judgement [`Self::complete`] makes, at the generation the request was admitted by; it
+        // only ever turns one refusal into another.
+        let reason = if reason.after_verification()
+            && governed_key(
+                self.preparation.binding().app(),
+                &self.prepared,
+                &self.route.owners.chain,
+                crate::store::now(),
+            )
+            .is_ok_and(|key| !self.route.holds_scope(&key))
+        {
+            DataRefused::Scope
+        } else {
+            reason
+        };
         preparation_failed(
             self.preparation,
             self.route,
@@ -1281,18 +1348,18 @@ impl PendingData {
                         || app.config_generation.load(Ordering::Acquire)
                             != self.route.owners.chain.epoch()
                     {
+                        refused = DataRefused::Binding;
                         return Err(DataRefused::Binding);
                     }
                     let resolved = governed_key(app, &self.prepared, &self.route.owners.chain, now)
                         .inspect_err(|reason| refused = *reason)?;
-                    // An engine-minted token on an audience-bound plane must carry the scope
-                    // the route's record requires: a restricted key with no grant of any kind
-                    // the record names is refused here (403), before the plane is asked. The
-                    // names it may use are still judged by the selection and the walk.
-                    if self.minted_here
-                        && self.route.audience.is_some()
-                        && !super::native_keys::holds_record_scope(&self.route.record, &resolved)
-                    {
+                    // Approve before the plane (ONE-PATH step 3, ARCH-DECISIONS 7): on every
+                    // route whose record names a kind, a listing included, a key holding no grant
+                    // of any of those kinds is refused here (403), before the plane is asked (or
+                    // renders an empty list), whoever minted its credential and whatever audience
+                    // the route is bound to. The names it may use are still judged by the
+                    // selection and the walk.
+                    if !self.route.holds_scope(&resolved) {
                         refused = DataRefused::Scope;
                         return Err(DataRefused::Scope);
                     }
@@ -1534,6 +1601,14 @@ impl DataAuthorization {
     pub fn is_shared(&self) -> bool {
         self.prepared.is_anonymous()
     }
+
+    /// Who minted the credential this request was admitted on, when core's issuer did: its
+    /// reserved provider name and the client the grant was issued to. `None` otherwise.
+    pub fn minted_via(&self) -> Option<(&'static str, &str)> {
+        self.prepared
+            .issued()
+            .map(|issued| (super::native_chain::ISSUED, issued.client.as_str()))
+    }
 }
 
 /// Who presented a request on a core route or on no route: the engine's own credentials judged by
@@ -1764,6 +1839,14 @@ impl NativeDataAllocation {
             Some(selected) => allocation.with_selection(Arc::clone(selected)),
             None => allocation,
         };
+        // The route's record says whether its unit moves money (DESIGN-REFINE
+        // MONEY-DECLARED-UNITS): one that charges no money unit is a counted unit, admitted with
+        // no price and no budget judged.
+        let allocation = if plan.record.charges_money() {
+            allocation
+        } else {
+            allocation.counted()
+        };
         let audit = crate::teller::native_data_audit::NativeAuditState::new(
             registration.context.clone(),
             authorization.key.clone(),
@@ -1784,11 +1867,23 @@ impl NativeDataAllocation {
         self.authorization.binding.request()
     }
 
+    /// Who minted the credential this request was admitted on, when core's issuer did (OAUTH-CORE
+    /// S14): the issuing provider's reserved name and the client the grant was issued to, as the
+    /// issuer asserts it. `None` for every other credential. What the unit's record seals.
+    pub fn minted_via(&self) -> Option<(&'static str, &str)> {
+        self.authorization.minted_via()
+    }
+
     /// Honour `on_exhaust: downgrade` on this unit's walk, judged by the governance book that
     /// will admit it (`RequestAllocation::with_downgrades`).
     pub fn with_downgrades(mut self, governance: Arc<crate::governance::GovState>) -> Self {
         self.allocation = self.allocation.with_downgrades(governance);
         self
+    }
+
+    /// Top up this node's fleet credit before admission (`RequestAllocation::prepare_fleet_caps`).
+    pub async fn prepare_fleet_caps(&self) {
+        self.allocation.prepare_fleet_caps().await;
     }
 
     /// Transfer the original allocation's one-shot audit registration to Node custody.

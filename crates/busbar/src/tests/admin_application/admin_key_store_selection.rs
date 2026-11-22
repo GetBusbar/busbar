@@ -81,7 +81,7 @@ async fn test_single_key_reads_use_get_key_not_list_keys() {
     let operator_token = directory.join("operator-token");
     std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the test signing input");
     std::fs::write(&operator_token, "admintok").expect("write the test operator input");
-    let operator = busbar_kernel::config::operator_provider();
+    let operator = crate::root::test_plugins::bind_operator();
     let mut document = json::json!({
         "providers": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
@@ -183,7 +183,7 @@ async fn test_single_key_reads_use_get_key_not_list_keys() {
         .await
         .unwrap();
     let router =
-        busbar_kernel::build_router(crate::root::real_store::hydrated(Arc::new(app)).await);
+        busbar_core_admin::build_router(crate::root::real_store::hydrated(Arc::new(app)).await);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let handle = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
@@ -195,7 +195,9 @@ async fn test_single_key_reads_use_get_key_not_list_keys() {
         .send()
         .await
         .unwrap();
-    assert_eq!(resp.status().as_u16(), 200);
+    let status = resp.status().as_u16();
+    let body = resp.text().await.unwrap_or_default();
+    assert_eq!(status, 200, "unexpected admin reply: {body}");
     assert_eq!(
         store
             .list_keys_calls
@@ -285,7 +287,7 @@ async fn test_single_key_writes_use_get_key_for_their_existence_check() {
     let operator_token = directory.join("operator-token");
     std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the test signing input");
     std::fs::write(&operator_token, "admintok").expect("write the test operator input");
-    let operator = busbar_kernel::config::operator_provider();
+    let operator = crate::root::test_plugins::bind_operator();
     let mut document = json::json!({
         "providers": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
@@ -373,7 +375,7 @@ async fn test_single_key_writes_use_get_key_for_their_existence_check() {
         .await
         .unwrap();
     let router =
-        busbar_kernel::build_router(crate::root::real_store::hydrated(Arc::new(app)).await);
+        busbar_core_admin::build_router(crate::root::real_store::hydrated(Arc::new(app)).await);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let handle = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
@@ -386,7 +388,9 @@ async fn test_single_key_writes_use_get_key_for_their_existence_check() {
         .send()
         .await
         .unwrap();
-    assert_eq!(resp.status().as_u16(), 200);
+    let status = resp.status().as_u16();
+    let body = resp.text().await.unwrap_or_default();
+    assert_eq!(status, 200, "unexpected admin reply: {body}");
     assert_eq!(
         store
             .list_keys_calls

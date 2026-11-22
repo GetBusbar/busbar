@@ -65,10 +65,8 @@ against systems operated by our users or other parties.
 
 Busbar holds provider credentials centrally and acts as the front door to upstream
 services through configured plane plugins. The [threat model](THREAT_MODEL.md) documents the trust
-boundaries, assets, implementation limits and requirements still awaiting release qualification.
-1.6.0 is in active development; source and tests are not evidence that a final deployment or
-published artifact has passed qualification. The [security posture](docs/security/1.6.0-security-posture.md)
-records the source baseline for its implementation claims.
+boundaries, assets, mitigations and limits. The [security posture](docs/security/1.6.0-security-posture.md)
+describes the 1.6.0 mechanisms with their source paths.
 Issues of particular interest include:
 
 - Credential leakage (logs, error bodies, `/stats`, responses relayed to clients, the store).
@@ -140,13 +138,11 @@ Every backport carries a GitHub Security Advisory with a requested **CVE** and a
 entry in the [CHANGELOG](CHANGELOG.md), so an operator pinned to a tag can see exactly what
 a patch tag fixes.
 
-## Roadmap
+## Limits
 
-We would rather name what is not yet in place than imply it is:
+We would rather name what is not in place than imply it is:
 
-- **Bug bounty:** there is no paid bounty program today. We plan to begin with a published
-  safe harbor and a hall of fame (recognition, not cash), then graduate to a funded tier as
-  the team grows. Until then, the safe harbor above applies.
+- **Bug bounty:** there is no paid bounty program. The safe harbor above applies.
 - **Security owner:** the disclosure queue and this policy are owned by the project maintainer
   (**Matthew Jackson**, `security@getbusbar.com`), named above. As a solo-maintained project the
-  **bus factor is 1**; broadening ownership is a growth item we name rather than imply.
+  **bus factor is 1**.

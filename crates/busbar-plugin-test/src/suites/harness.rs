@@ -554,7 +554,7 @@ impl ConfigBinder for MemBinder {
         )
     }
 
-    fn unbind_refs(&self, instance: u64, bound: &[u8]) -> Result<Vec<u8>, BindError> {
+    fn unbind_refs(&self, instance: u64, bound: &[u8]) -> Result<SecureVec, BindError> {
         let mut doc: Value = facade::parse_value(bound)
             .map_err(|_| BindError::NotAReference { pointer: "".into() })?;
         {
@@ -562,7 +562,9 @@ impl ConfigBinder for MemBinder {
             let empty = Bound::default();
             restore(&mut doc, "", table.get(&instance).unwrap_or(&empty))?;
         }
-        facade::to_vec(&doc).map_err(|_| BindError::TooMany)
+        facade::to_vec(&doc)
+            .map(SecureVec::from)
+            .map_err(|_| BindError::TooMany)
     }
 
     fn secret(
@@ -780,6 +782,15 @@ impl Harness {
         Self::start(move || Ok(vec![admitted]), needs)
     }
 
+    /// [`Harness::admit_admitted`] for several images the caller admitted itself, into one registry in order, as
+    /// [`Harness::admit_all`] does for compiled-in images: the first refusal comes back as it is.
+    pub fn admit_all_admitted(
+        admitted: Vec<Admitted>,
+        needs: FakeNeeds,
+    ) -> Result<Harness, Refusal> {
+        Self::start(move || Ok(admitted), needs)
+    }
+
     fn start(
         admit: impl FnOnce() -> Result<Vec<Admitted>, Refusal>,
         needs: FakeNeeds,
@@ -916,6 +927,7 @@ impl Harness {
             limits: InstanceLimits::default(),
             public_url: None,
             caller_upstreams: &[],
+            route_auth: None,
         }
     }
 

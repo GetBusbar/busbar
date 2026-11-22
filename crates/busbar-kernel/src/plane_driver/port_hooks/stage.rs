@@ -24,7 +24,7 @@ pub(crate) struct Stage {
     selected: Arc<Selected>,
     projection: Projection,
     candidates: Candidates,
-    quantities: Arc<[(Box<str>, f64)]>,
+    quantities: Arc<super::Quantities>,
     scope: Arc<super::super::RoutedScope>,
     dialect: Arc<str>,
     principal: Option<super::super::port_auth::Subject>,
@@ -375,14 +375,15 @@ pub(crate) async fn enforce<K: Calls + ?Sized, M: Members, S: UpSend>(
         scope = members
             .hook_scope(wants)
             .ok_or(SessionError::HookPrerequisite)?;
-        let found = members
-            .hook_candidates(wants)
-            .ok_or(SessionError::HookPrerequisite)?;
-        for facts in found.members {
-            let lane = members
-                .hook_lane(wants, facts.idx)
-                .ok_or(SessionError::HookPrerequisite)?;
-            candidates.push(CandidateView { facts, lane });
+        // Each candidate comes with its pricing lane, shared: none is looked up again.
+        let found = members.hook_candidates(wants, &mut |facts, lane| {
+            candidates.push(CandidateView {
+                facts,
+                lane: lane.clone(),
+            });
+        });
+        if !found {
+            return Err(SessionError::HookPrerequisite);
         }
     }
     let selection = Selection {
@@ -448,8 +449,13 @@ pub(crate) async fn enforce<K: Calls + ?Sized, M: Members, S: UpSend>(
             }
             if let Some(bytes) = answer.rewrite.take() {
                 let bytes = busbar_contract::secure::SecureVec::from(bytes);
+                // `chain` recorded the answering call last; the plane's answer decides what that
+                // record says, never the hook's request alone (DES-a2a-rq C2).
                 match task.rewrite(&bytes, effects) {
                     Ok(answer) => {
+                        if let Some(row) = ran.last_mut() {
+                            row.head = busbar_kernel_audit::record::HookHead::Modify;
+                        }
                         // Before the money, the request's walk is already resolved and the
                         // key's grant of it judged: a rewrite cannot restate the FORWARD onto
                         // another walk. (With the unit open the task checks the same against
@@ -468,15 +474,27 @@ pub(crate) async fn enforce<K: Calls + ?Sized, M: Members, S: UpSend>(
                         stage.projection.rewritten(bytes, &answer);
                         answers.push(answer);
                     }
+                    // IF 8.6: the rewrite does not fit this request and the plane kept the
+                    // original. That is the rewriting hook's failure, so its `on_error` decides
+                    // (issue #460, DES-a2a-rq C1): `reject` refuses the request, so content the
+                    // hook was granted to change never goes on unchanged; any other keeps the
+                    // original.
                     Err(SessionError::Port(PortError::Refused {
                         code: busbar_plugin_abi::fail::refused::R_INVALID,
                         ..
-                    })) => {}
+                    })) => {
+                        if let Some(row) = ran.last_mut() {
+                            row.failed = true;
+                        }
+                        if rewrite.on_error == crate::config::PolicyOnError::Reject {
+                            return Err(unavailable());
+                        }
+                    }
                     Err(error) => return Err(error),
                 }
             }
         }
-        // The quantities are worked out once, here, and moved into the stage's one shared list
+        // The quantities are worked out once, here, and moved whole into the stage's shared holder
         // (a rewrite's timed-out worker that still holds the empty one keeps it).
         let mut quantities = Vec::with_capacity(invocation.classes.len());
         super::quantities(
@@ -484,7 +502,7 @@ pub(crate) async fn enforce<K: Calls + ?Sized, M: Members, S: UpSend>(
             &stage.projection.expects,
             &mut quantities,
         )?;
-        stage.quantities = Arc::from(quantities);
+        stage.quantities = Arc::new(super::Quantities(quantities));
         stage.taps(&stage.selected.taps.request, call::StageFacts::new(), None);
         let input = stage.input(None, None);
         let gate_results = futures::future::join_all(stage.selected.gates.iter().map(|gate| {
@@ -508,6 +526,12 @@ pub(crate) async fn enforce<K: Calls + ?Sized, M: Members, S: UpSend>(
             let (called, mut answer) = outcome.map_err(|_| unavailable())?;
             normalize(&mut answer, &stage.candidates);
             if answer.verb == abi::VERB_REJECT {
+                crate::diag_debug!(
+                    crate::diagnostics::DECISION_GATE_REJECTED,
+                    hook = &*called.name,
+                    pool = &*stage.scope.pool,
+                    "a decision gate rejected the request"
+                );
                 return Err(rejected(
                     &called,
                     &answer,
@@ -530,21 +554,22 @@ pub(crate) async fn enforce<K: Calls + ?Sized, M: Members, S: UpSend>(
                     drive.refusals,
                     &stage.candidates,
                     stage.selected.counters.as_deref(),
+                    false,
                 )?;
             }
         }
-        // One kept list for both reconciliations: the second's is the walk's own.
-        let mut kept = Vec::new();
-        constraint
-            .enforce_into(
+        let narrowing = constraint
+            .enforce(
                 stage
                     .candidates
                     .iter()
-                    .map(|c| (c.facts.idx, c.facts.tags.as_slice())),
-                &mut kept,
+                    .map(|c| (c.facts.idx, &c.facts.tags[..])),
             )
             .map_err(|_| unavailable())?;
-        stage.candidates.keep_only(&kept);
+        stage
+            .candidates
+            .keep_only(|c| narrowing.admits(&c.facts.tags));
+        drop(narrowing);
         for (called, answer) in &mut judged {
             if matches!(answer.verb, abi::VERB_PREFER | abi::VERB_PRIORITIZE) {
                 apply(
@@ -555,6 +580,7 @@ pub(crate) async fn enforce<K: Calls + ?Sized, M: Members, S: UpSend>(
                     drive.refusals,
                     &stage.candidates,
                     stage.selected.counters.as_deref(),
+                    false,
                 )?;
             }
         }
@@ -565,6 +591,7 @@ pub(crate) async fn enforce<K: Calls + ?Sized, M: Members, S: UpSend>(
                     .await
                     .map_err(|_| unavailable())?;
                 normalize(&mut answer, &stage.candidates);
+                unpriced(policy, answer.verb, &stage);
                 apply(
                     &mut constraint,
                     &called,
@@ -573,21 +600,31 @@ pub(crate) async fn enforce<K: Calls + ?Sized, M: Members, S: UpSend>(
                     drive.refusals,
                     &stage.candidates,
                     stage.selected.counters.as_deref(),
+                    true,
                 )?;
             }
         }
-        constraint
-            .enforce_into(
+        let narrowing = constraint
+            .enforce(
                 stage
                     .candidates
                     .iter()
-                    .map(|c| (c.facts.idx, c.facts.tags.as_slice())),
-                &mut kept,
+                    .map(|c| (c.facts.idx, &c.facts.tags[..])),
             )
             .map_err(|_| unavailable())?;
         if !constraint.restricts.is_empty() {
-            stage.candidates.keep_only(&kept);
-            constraint.keep = Some(kept);
+            stage
+                .candidates
+                .keep_only(|c| narrowing.admits(&c.facts.tags));
+        }
+        drop(narrowing);
+        if !constraint.restricts.is_empty() {
+            // The members the walk may pick from: the candidates the restricts left, by their
+            // index in the pool, written straight into the constraint the walk is handed.
+            constraint
+                .keep
+                .get_or_insert_with(Vec::new)
+                .extend(stage.candidates.iter().map(|c| c.facts.idx));
         }
         let ordered = constraint.order.is_some() || constraint.prioritize.is_some();
         let decided = constraint.policy.clone().filter(|_| ordered);
@@ -649,6 +686,43 @@ fn restrict_tags(mut tags: Vec<Box<str>>) -> Vec<Box<str>> {
     tags
 }
 
+/// The pool policies (by `policy@pool`) that made no choice while no member had a known routing
+/// cost (BUSBAR-5050): warned once, until the policy ranks that pool again.
+static UNPRICED: call::Windows = call::Windows::new();
+
+/// The pool's policy answered `verb`. An abstention over members none of which has a known
+/// routing cost opens its window (the walk is weighted round-robin); a ranking closes it.
+fn unpriced(policy: &super::Call, verb: u32, stage: &Stage) {
+    match verb {
+        abi::VERB_ABSTAIN => {
+            let priced = stage.candidates.iter().any(|candidate| {
+                stage.quantities.0.iter().any(|(class, _)| {
+                    stage
+                        .selected
+                        .cost
+                        .routing_price(&candidate.lane, class)
+                        .is_some()
+                })
+            });
+            if priced {
+                return;
+            }
+            if UNPRICED.open(policy.decider(), &stage.scope.pool) {
+                crate::diag_warn!(
+                    crate::diagnostics::ROUTING_POLICY_ABSTAINED_UNPRICED,
+                    policy = &**policy.decider(),
+                    pool = &*stage.scope.pool,
+                    "the pool's routing policy made no choice and no member has a known routing cost; the pool uses weighted round-robin"
+                );
+            }
+        }
+        abi::VERB_PREFER | abi::VERB_PRIORITIZE => {
+            UNPRICED.close(policy.decider(), &stage.scope.pool);
+        }
+        _ => {}
+    }
+}
+
 fn apply(
     constraint: &mut Constraint,
     call: &super::Call,
@@ -657,27 +731,35 @@ fn apply(
     refusals: &dyn crate::refusal::RefusalMap,
     candidates: &[CandidateView],
     counters: Option<&RouteCounters>,
+    by_policy: bool,
 ) -> Result<(), SessionError> {
     match answer.verb {
-        abi::VERB_REJECT => return Err(rejected(call, answer, route, refusals, counters)),
+        abi::VERB_REJECT => {
+            // Gates' rejections end the stage before any apply: this is the pool policy's.
+            crate::diag_debug!(
+                crate::diagnostics::ROUTING_POLICY_REJECTED,
+                hook = &*call.name,
+                "the pool's routing policy rejected the request"
+            );
+            return Err(rejected(call, answer, route, refusals, counters));
+        }
         abi::VERB_RESTRICT => {
             constraint.restricts.push(Restrict {
                 tags_any: restrict_tags(std::mem::take(&mut answer.restrict)),
                 on_empty: call.on_empty.clone(),
                 name: call.name.clone(),
+                by_policy,
             });
         }
         abi::VERB_PREFER | abi::VERB_PRIORITIZE => {
-            let order: Vec<_> = answer
-                .order
-                .iter()
-                .map(|index| *index as usize)
-                .filter(|index| {
-                    candidates
-                        .iter()
-                        .any(|candidate| candidate.facts.idx == *index)
-                })
-                .collect();
+            // The hook's own list, moved out of its answer and narrowed in place to the
+            // candidates still held.
+            let mut order = std::mem::take(&mut answer.order);
+            order.retain(|index| {
+                candidates
+                    .iter()
+                    .any(|candidate| candidate.facts.idx == *index as usize)
+            });
             if !order.is_empty() {
                 if answer.verb == abi::VERB_PREFER {
                     constraint.order = Some(order);

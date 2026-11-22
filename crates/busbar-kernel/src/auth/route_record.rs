@@ -178,6 +178,19 @@ pub enum Money {
     Unit,
 }
 
+/// Field 3a (DESIGN-REFINE MONEY-DECLARED-UNITS): the money units a route on which money moves may
+/// charge, as its plane stated them (`D_ROUTE_CHARGES`), a subset of the plane's declared usage
+/// classes. Read only where [`Money::Unit`] holds; a route that moves no money charges nothing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Charges {
+    /// The plane stated no item: the route charges every class it declares (fails closed, so no
+    /// route written before the item moves less money than it did).
+    Every,
+    /// The route charges only these classes. None at all is a counted unit: granted, rate limited
+    /// and audited, never priced, never refused for a budget, settled at exactly nothing.
+    Only(Arc<[Box<str>]>),
+}
+
 /// Field 4: whether the route keeps state per caller. A `Distinct` route is served under every chain:
 /// for the anonymous caller (one subject every caller of an open chain shares) its state is keyed by
 /// the handle the session states (`plane_driver::port_intents::handle_scope`), never by the subject.
@@ -210,6 +223,8 @@ pub struct RouteRecord {
     /// leaves this false and [`RouteRecord::validate`] refuses the record.
     pub scope_stated: bool,
     pub money: Money,
+    /// Which money units the route may charge where money moves ([`Charges`]).
+    pub charges: Charges,
     pub caller_state: CallerState,
 }
 
@@ -257,6 +272,8 @@ pub enum RecordRefused {
     /// The stated admission holds a word outside its vocabulary, or its scope and the kinds it
     /// names disagree ([`RouteRecord::from_wire`]).
     Admission,
+    /// Money units stated on a route that moves no money.
+    ChargesWithoutMoney,
     /// A kind is named twice, is empty, or is not a plain lowercase name.
     Kind(Box<str>),
 }
@@ -299,6 +316,9 @@ impl std::fmt::Display for RecordRefused {
             Self::Admission => f.write_str(
                 "admission: a word outside its vocabulary, or the scope and its kinds disagree",
             ),
+            Self::ChargesWithoutMoney => {
+                f.write_str("charges: money units on a route that moves no money")
+            }
             Self::Kind(kind) => write!(f, "scope: kind {kind:?} is repeated or not a plain name"),
         }
     }
@@ -441,6 +461,9 @@ impl RouteRecord {
         if self.money == Money::Unit && !who.yields_principal() {
             return Err(RecordRefused::MoneyWithoutPrincipal);
         }
+        if self.money == Money::None && self.charges != Charges::Every {
+            return Err(RecordRefused::ChargesWithoutMoney);
+        }
         if self.class == RouteClass::Upgrade && methods != METHOD_GET {
             return Err(RecordRefused::UpgradeMethods);
         }
@@ -492,8 +515,42 @@ impl RouteRecord {
             scope,
             scope_stated: true,
             money,
+            charges: Charges::Every,
             caller_state: CallerState::Shared,
         }
+    }
+
+    /// This record with the money units its plane stated for the route (`D_ROUTE_CHARGES`, read
+    /// through `PlanePort::route_charges`): `None`, no item, charges every class.
+    #[must_use]
+    pub fn with_charges(mut self, charges: Option<&[Box<str>]>) -> Self {
+        self.charges = match charges {
+            None => Charges::Every,
+            Some(names) => Charges::Only(names.iter().cloned().collect()),
+        };
+        self
+    }
+
+    /// Whether a unit on this route moves money: money moves and its charges name at least one
+    /// class (or were not stated). `false` on a [`Money::Unit`] route is a counted unit: price and
+    /// budget admission do not run, while grant, rate limits and audit do (DESIGN-REFINE
+    /// MONEY-DECLARED-UNITS point 2). Core reads only this record; it names no route or class.
+    pub fn charges_money(&self) -> bool {
+        self.money == Money::Unit
+            && match &self.charges {
+                Charges::Every => true,
+                Charges::Only(names) => !names.is_empty(),
+            }
+    }
+
+    /// Whether this route may charge `class`. A class it may not is dropped from the unit's usage
+    /// with the undeclared-class diagnostic, as a class the plane never declared is.
+    pub fn charges_class(&self, class: &str) -> bool {
+        self.money == Money::Unit
+            && match &self.charges {
+                Charges::Every => true,
+                Charges::Only(names) => names.iter().any(|name| &**name == class),
+            }
     }
 }
 

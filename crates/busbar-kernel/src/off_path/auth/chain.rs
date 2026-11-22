@@ -23,14 +23,24 @@ impl AdminAuthChain {
         registry: &std::sync::Arc<dyn busbar_contract::plugin_rows::PluginRows>,
         secret_resolver: &crate::config::secret::SecretResolver,
     ) -> Result<Self, String> {
-        Self::build_on(cfg, registry.as_ref(), secret_resolver)
+        Self::build_on(
+            cfg,
+            &crate::config::IdentityProviders::default(),
+            registry.as_ref(),
+            secret_resolver,
+        )
     }
 
     /// The admin chain: `keys`, an unset operator row and a module a native auth image answers
     /// open nothing here; any other module is refused once its settings resolve (no `kind: auth`
-    /// plugin answers it).
+    /// plugin answers it). `defined` is the configuration's `identity-providers:` map: every
+    /// definition backed by the operator module is the operator credential, named in the chain or
+    /// not (v1.5.5 docs/configuration.md: the SAME module may back SEVERAL named providers, the
+    /// NAME is the instance), so `PUT /admin-auth` can name one and the lock-out guard judges it
+    /// as the operator it is.
     pub(crate) fn build_on(
         cfg: &AuthCfg,
+        defined: &crate::config::IdentityProviders,
         registry: &dyn busbar_contract::plugin_rows::PluginRows,
         secret_resolver: &crate::config::secret::SecretResolver,
     ) -> Result<Self, String> {
@@ -41,6 +51,10 @@ impl AdminAuthChain {
             match entry.module.as_str() {
                 // An operator-backed entry with no settings is unset: nothing opens.
                 _ if backed && entry.settings.is_empty() => {}
+                // An operator-backed entry with settings, its `module:` naming the operator by
+                // its key or its canonical plugin name: the root's native admin chain opens and
+                // judges it over the admitted operator image; the door axis opens nothing.
+                _ if backed && crate::preflight::native_auth_answers(op) => {}
                 // The built-in `keys` position opens no plugin: the admin chain judges it itself.
                 crate::config::KEYS_MODULE => {}
                 // A native (MIN-3) auth image's admin chain is the root's native one (min3_admin_auth), built over its
@@ -57,19 +71,51 @@ impl AdminAuthChain {
                     )?;
                     return Err(format!(
                         "auth.admin_auth provider '{name}' (module '{other}') could not be loaded \
-                         as a `kind: auth` plugin: no `kind: auth` plugin answers to '{other}'"
+                         as a `kind: auth` plugin: {}",
+                        unanswered_auth(registry, other)
                     ));
                 }
             }
         }
+        // Every definition the admin chain can name: the admin chain's own entries (an
+        // operator-backed provider under another name is resolved there and is not a hosted-login
+        // method, so `methods` never lists it), the hosted-login methods, then every defined
+        // provider (a `PUT /admin-auth` may name any of them). An empty `module:` names nothing.
         let defs = cfg
-            .methods
+            .admin_auth
             .iter()
-            .map(|(n, m)| (n.as_str(), m.module.trim()));
+            .map(|e| (e.name.as_str(), e.module.trim()))
+            .chain(
+                cfg.methods
+                    .iter()
+                    .map(|(n, m)| (n.as_str(), m.module.trim())),
+            )
+            .chain(
+                defined
+                    .iter()
+                    .map(|(n, d)| (n.as_str(), d.module.trim()))
+                    .filter(|(_, module)| !module.is_empty()),
+            );
         Ok(Self {
             modules: foldhash::HashMap::default(),
             operator: Operator::open(op, defs, &is_op, false, foldhash::HashMap::default()),
         })
+    }
+}
+
+/// Why no `kind: auth` plugin answers `module`: a plugin in the plugins directory that answers it
+/// and that the trust policy did not admit names its reason (the chain still fails closed), else
+/// none answers.
+fn unanswered_auth(
+    registry: &dyn busbar_contract::plugin_rows::PluginRows,
+    module: &str,
+) -> String {
+    match registry.unresolved_reason(module) {
+        Some(skipped) => format!(
+            "plugin '{}' ({}) answers to '{module}' but was not loaded: {}",
+            skipped.name, skipped.file, skipped.reason
+        ),
+        None => format!("no `kind: auth` plugin answers to '{module}'"),
     }
 }
 
@@ -84,13 +130,15 @@ impl AuthMiddleware {
 
     /// The data chain: `keys` is judged by the chain itself; `anonymous` and a module a native auth
     /// image answers open nothing here; any other module is refused once its settings resolve (no
-    /// `kind: auth` plugin answers it).
+    /// `kind: auth` plugin answers it). A native image's position keeps this chain closed: only
+    /// the root's native data chain judges it, so on its own this chain admits nothing.
     pub fn build_on(
         cfg: &AuthCfg,
         registry: &dyn busbar_contract::plugin_rows::PluginRows,
         secret_resolver: &crate::config::secret::SecretResolver,
     ) -> Result<Self, String> {
         let mut keys_in_chain = false;
+        let mut native = false;
         for entry in &cfg.chain {
             match entry.module.as_str() {
                 crate::config::KEYS_MODULE => {
@@ -104,7 +152,7 @@ impl AuthMiddleware {
                 crate::auth::native_chain::ANONYMOUS => {}
                 // A native (MIN-3) auth image's data chain is the root's native one (min3_auth), built over its
                 // opened instance; the door axis does not answer it, so it opens nothing here.
-                other if crate::preflight::native_auth_answers(other) => {}
+                other if crate::preflight::native_auth_answers(other) => native = true,
                 other => {
                     instances::provider_settings(
                         other,
@@ -115,13 +163,14 @@ impl AuthMiddleware {
                     )?;
                     return Err(format!(
                         "auth.chain module '{other}' could not be loaded as a `kind: auth` \
-                         plugin: no `kind: auth` plugin answers to '{other}'"
+                         plugin: {}",
+                        unanswered_auth(registry, other)
                     ));
                 }
             }
         }
 
-        if !keys_in_chain {
+        if !keys_in_chain && !native {
             diag_warn!(
                 AUTH_CHAIN_OPEN_RELAY,
                 "auth.chain is empty (open relay) - only acceptable for dev; reject in production"
@@ -130,6 +179,7 @@ impl AuthMiddleware {
 
         Ok(Self {
             keys_in_chain,
+            native,
             chain: Vec::new(),
             readers: Vec::new(),
             reader_by_carrier: foldhash::HashMap::default(),

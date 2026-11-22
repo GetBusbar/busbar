@@ -1007,7 +1007,7 @@ fn declared_scopes_are_get_routes_before_the_pump_starts() {
     assert!(door
         .routes()
         .iter()
-        .all(|route| { route.method == RouteMethod::Get && route.auth == RouteAuth::None }));
+        .all(|route| { route.method == RouteMethod::Get && route.auth == RouteAuth::Admin }));
     assert_eq!(door.public_routes(), ["/metrics", "/observations/hooks"]);
     assert!(
         door.pump.lock().unwrap().is_none(),
@@ -1045,6 +1045,48 @@ fn retained_lines(n: usize) -> Vec<super::Line> {
             _hold: Box::new(()),
         })
         .collect()
+}
+
+#[test]
+fn rng_failure_never_offers_a_fabricated_delivery_and_can_recover() {
+    use busbar_contract::export_calls::{ExportDropReason, ExportObservation};
+    let (port, calls) = Double::new(&[x::STREAM_LOGS]);
+    let (door, observer) = observed(port, Arc::new(Disk::default()));
+    let counter = std::sync::OnceLock::new();
+    door.shared
+        .deliver_set_with(x::STREAM_LOGS as u8, &retained_lines(2), || {
+            super::mint_delivery_with(&counter, || Err(busbar_contract::crypto::RngError))
+        });
+    assert!(
+        calls.try_recv().is_err(),
+        "no sink call without a random delivery id"
+    );
+    assert!(
+        counter.get().is_none(),
+        "a failed seed must not poison recovery"
+    );
+    assert_eq!(door.delivered(), 0);
+    assert_eq!(door.dropped(), 2);
+    for level in [x::CUSTODY_ACCEPTED, x::CUSTODY_DURABLE, x::CUSTODY_INDEXED] {
+        assert_eq!(
+            door.custody_total(x::STREAM_LOGS, level),
+            0,
+            "an entropy refusal cannot manufacture custody at level {level}"
+        );
+    }
+    assert_eq!(
+        observer.0.lock().unwrap().as_slice(),
+        &[ExportObservation::Dropped {
+            reason: ExportDropReason::Refused,
+            lines: 2,
+        }]
+    );
+    door.shared
+        .deliver_set_with(x::STREAM_LOGS as u8, &retained_lines(1), || {
+            super::mint_delivery_with(&counter, || Ok(731))
+        });
+    assert_eq!(next(&calls).delivery, 731);
+    assert_eq!(door.delivered(), 1);
 }
 
 #[test]

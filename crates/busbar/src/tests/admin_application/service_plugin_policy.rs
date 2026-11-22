@@ -10,7 +10,12 @@ use busbar_contract::json::{self, JsonValueTrait};
 async fn admin_api(
     directory: &std::path::Path,
     extra: &[&str],
-) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>, Vec<u8>) {
+) -> (
+    std::net::SocketAddr,
+    tokio::task::JoinHandle<()>,
+    Vec<u8>,
+    crate::distribution::rig::native_admin::Kept,
+) {
     crate::dist_root_install::install();
     let library_path = crate::root::test_plugins::application_store_library();
     let module = crate::root::test_plugins::native_image(&library_path).name;
@@ -58,8 +63,8 @@ async fn admin_api(
     )
     .await;
     let served = prepared.serve(app).await;
-    let (addr, server, _book) = served.into_parts();
-    (addr, server, archive)
+    let (addr, server, kept) = served.into_parts();
+    (addr, server, archive, kept)
 }
 
 async fn inspect(addr: std::net::SocketAddr, file: &str, tarball: &[u8]) -> reqwest::Response {
@@ -87,7 +92,7 @@ async fn inspect_bounds_pathological_schema_nesting_depth() {
         )
     });
     let bomb = crate::root::test_plugins::native_image(&bomb_path).name;
-    let (addr, server, _) = admin_api(&directory, &[bomb.as_str()]).await;
+    let (addr, server, _, _kept) = admin_api(&directory, &[bomb.as_str()]).await;
     let candidate = crate::root::test_plugins::native_manifest(
         "store",
         &bomb_path,
@@ -117,11 +122,14 @@ async fn inspect_bounds_pathological_schema_nesting_depth() {
 /// A native plugin's inspected schema is its describe's D_SCHEMA, not the empty manifest settings_schema.
 #[tokio::test]
 async fn inspect_serves_a_native_plugins_schema_from_its_describe() {
+    let _ = tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .try_init();
     let directory = plugins::scratch(&format!(
         "admin-native-schema-{}",
         busbar_kernel::door::op_id().counter()
     ));
-    let (addr, server, archive) = admin_api(&directory, &[]).await;
+    let (addr, server, archive, _kept) = admin_api(&directory, &[]).await;
     let response = inspect(addr, "store.tar.gz", &archive).await;
     assert_eq!(response.status().as_u16(), 200, "the actual Store inspects");
     let view = json::parse_value(&response.bytes().await.unwrap()).unwrap();

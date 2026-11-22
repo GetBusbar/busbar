@@ -80,6 +80,9 @@ pub(crate) struct Script {
     /// Every credit the engine gave, in order: (stream, bytes) of each `emit(E_CONSUMED)`. Recorded
     /// before the framer answers the call, so a framer that models its far end's window reads it.
     credits: Arc<Mutex<Vec<(u64, u64)>>>,
+    /// Every `emit` call the framer was given, as (stream, piece set): one entry per crossing, however
+    /// many pieces it carried.
+    emits: Emits,
     dropped: Arc<AtomicU64>,
 }
 
@@ -99,6 +102,12 @@ impl Script {
             lean(call, sink);
             return Ok(());
         }
+        if let Call::Emit { stream, piece, .. } = call {
+            self.emits
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push((stream, piece));
+        }
         if let Call::Emit {
             stream,
             piece: busbar_plugin_abi::transport::E_CONSUMED,
@@ -111,27 +120,16 @@ impl Script {
                 .unwrap_or_else(PoisonError::into_inner)
                 .push((stream, credit));
         }
-        let seen = match call {
-            Call::Ingest(bytes) => Seen::Ingest(Vec::from(bytes)),
-            Call::Emit {
-                stream,
-                piece,
-                arg,
-                bytes,
-                ..
-            } => Seen::Emit {
-                stream,
-                piece,
-                arg,
-                bytes: Vec::from(bytes),
-            },
-            Call::Timer => Seen::Timer,
-        };
-        let outs = (self.respond)(&seen);
-        self.seen
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(seen);
+        // A set is seen as its pieces, in order, each answered as if it came alone (`emits` keeps
+        // the calls themselves): the scripts answer pieces.
+        let mut outs = Vec::new();
+        for seen in seen_of(call) {
+            outs.extend((self.respond)(&seen));
+            self.seen
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(seen);
+        }
         for out in &outs {
             match out {
                 Out::Write(bytes) => sink(control(bytes)),
@@ -209,10 +207,64 @@ impl Script {
     }
 }
 
+/// A call as the pieces it carries: an emit of a set (transport 2.0) is one [`Seen::Emit`] per piece,
+/// in the contract's order, each with its own entry and the argument that is its own (the set's
+/// `arg` is E_BODY's when a body is in it, else E_HEAD's).
+fn seen_of(call: Call<'_>) -> Vec<Seen> {
+    use busbar_plugin_abi::transport::E_TRAILERS;
+    match call {
+        Call::Ingest(bytes) => vec![Seen::Ingest(Vec::from(bytes))],
+        Call::Timer => vec![Seen::Timer],
+        Call::Emit {
+            stream,
+            piece,
+            arg,
+            parts,
+            ..
+        } => {
+            let set = E_HEAD | E_BODY | E_TRAILERS | E_END;
+            if piece & set == 0 || piece & !set != 0 || piece.count_ones() == 1 {
+                let bytes = parts
+                    .head
+                    .or(parts.body)
+                    .or(parts.trailers)
+                    .or(parts.refuse)
+                    .unwrap_or_default();
+                return vec![Seen::Emit {
+                    stream,
+                    piece,
+                    arg,
+                    bytes: Vec::from(bytes),
+                }];
+            }
+            [
+                (E_HEAD, parts.head),
+                (E_BODY, parts.body),
+                (E_TRAILERS, parts.trailers),
+                (E_END, parts.end),
+            ]
+            .into_iter()
+            .filter(|(bit, _)| piece & bit != 0)
+            .map(|(bit, entry)| Seen::Emit {
+                stream,
+                piece: bit,
+                arg: match bit {
+                    E_BODY => arg,
+                    E_HEAD if parts.body.is_none() => arg,
+                    _ => 0,
+                },
+                bytes: Vec::from(entry.unwrap_or_default()),
+            })
+            .collect()
+        }
+    }
+}
+
 struct Scripted {
     conn: TransportConn,
     seen: Arc<Mutex<Vec<Seen>>>,
     charges: Arc<Mutex<Vec<FaultReason>>>,
+    emits: Emits,
     dropped: Arc<AtomicU64>,
 }
 
@@ -275,12 +327,16 @@ pub(crate) fn lean_script(lean: fn(Call<'_>, &mut dyn FnMut(TransportOut<'_>))) 
         seen: Arc::default(),
         charges: Arc::default(),
         credits: Credits::default(),
+        emits: Emits::default(),
         dropped: Arc::default(),
     }
 }
 
 /// The log a scripted framer records the engine's credits in.
 type Credits = Arc<Mutex<Vec<(u64, u64)>>>;
+
+/// The log a scripted framer records each `emit` call in: (stream, piece set).
+type Emits = Arc<Mutex<Vec<(u64, u32)>>>;
 
 fn scripted(respond: Respond, stall_ms: Option<u32>, quarantined: bool) -> Scripted {
     scripted_stating(
@@ -303,6 +359,7 @@ fn scripted_stating(
 ) -> Scripted {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let charges = Arc::new(Mutex::new(Vec::new()));
+    let emits = Emits::default();
     let dropped = Arc::new(AtomicU64::new(0));
     let script = Script {
         quarantined,
@@ -312,12 +369,14 @@ fn scripted_stating(
         seen: Arc::clone(&seen),
         charges: Arc::clone(&charges),
         credits,
+        emits: Arc::clone(&emits),
         dropped: Arc::clone(&dropped),
     };
     Scripted {
         conn: TransportConn::scripted_stating(script, stall_ms, Instant::now(), session),
         seen,
         charges,
+        emits,
         dropped,
     }
 }
@@ -1694,6 +1753,67 @@ async fn a_registration_for_a_stream_the_transport_never_announced_is_refused() 
     );
 }
 
+/// D121: the far end's EOF with a request in flight stops its answer within one wake (hyper's
+/// default, no half-close), though its owner stays silent and nothing was ever written to fail.
+#[tokio::test]
+async fn peer_eof_with_a_request_in_flight_cancels_its_answer() {
+    let s = scripted(Box::new(serving), None, false);
+    let mut r = rig();
+    let (registration, registrations) = mpsc::channel(1);
+    r.wiring.lanes.ends.as_mut().expect("made").registrations = registrations;
+    let (mut peer, server) = tokio::io::duplex(64);
+    let mut inbound = r.inbound;
+    let feeds = r.feeds;
+    let close = r.close;
+    let body = async move {
+        peer.write_all(b"open").await.unwrap();
+        assert_eq!(inbound.recv().await, Some(head(1)));
+        let (admitted, acknowledged) = oneshot::channel();
+        registration
+            .send(RegisterResponse {
+                key: response_key(1),
+                admitted,
+            })
+            .await
+            .unwrap();
+        let handles = acknowledged.await.unwrap().unwrap();
+        // The owner holds its feed open and says nothing; the far end goes away.
+        let (pieces, receiver) = mpsc::channel(1);
+        feeds
+            .send(Feed {
+                stream: 1,
+                pieces: receiver,
+                opened: None,
+            })
+            .await
+            .unwrap();
+        drop(peer);
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while handles.watch.cancellation().is_none() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the answer is cancelled when the far end is gone");
+        assert_eq!(handles.watch.cancellation(), Some(ResponseStop::Cancelled));
+        close.send(CR_NORMAL).ok();
+        (inbound, feeds, pieces, handles)
+    };
+    let (_outcome, _kept) = tokio::time::timeout(Duration::from_secs(3), async {
+        tokio::join!(Box::pin(drive(s.conn, Vec::new(), server, r.wiring)), body)
+    })
+    .await
+    .expect("the session does not wait on a silent owner");
+    assert_eq!(
+        seen(&s.seen)
+            .iter()
+            .filter(|call| matches!(call, Seen::Emit { piece: E_RESET, .. }))
+            .count(),
+        1,
+        "the answer is stopped once"
+    );
+}
+
 #[tokio::test]
 async fn an_answer_is_whole_when_its_end_mark_is_out_and_the_engine_holds_the_last_piece() {
     use busbar_contract::response_delivery::DeliveryTerminal;
@@ -1908,7 +2028,8 @@ async fn a_small_answer_ready_whole_leaves_in_one_socket_write() {
         1,
         "the answer's head, body and end mark leave in one socket write"
     );
-    // Each piece was still its own emit, in order.
+    // The transport took each piece, in order (in one call: see
+    // a_small_answer_ready_whole_crosses_to_the_transport_in_one_emit).
     let emits: Vec<u32> = seen(&s.seen)
         .iter()
         .filter_map(|call| match call {
@@ -1917,6 +2038,177 @@ async fn a_small_answer_ready_whole_leaves_in_one_socket_write() {
         })
         .collect();
     assert_eq!(emits, [E_HEAD, E_BODY, E_END, E_CLOSE]);
+}
+
+/// ONE CROSSING PER SMALL ANSWER: a small answer core has ready whole (head, body, end, all queued
+/// before the session takes any of it) crosses to the transport in ONE `emit`, the set
+/// E_HEAD | E_BODY | E_END with one entry per piece (transport 2.0: `pieces` is a set), not one call
+/// per piece. Its bytes still leave in one socket write and its record is `whole`.
+#[tokio::test]
+async fn a_small_answer_ready_whole_crosses_to_the_transport_in_one_emit() {
+    use busbar_contract::response_delivery::DeliveryTerminal;
+    let s = scripted(Box::new(serving), None, false);
+    let mut r = rig();
+    let (registration, registrations) = mpsc::channel(1);
+    r.wiring.lanes.ends.as_mut().expect("made").registrations = registrations;
+    let (mut peer, server) = tokio::io::duplex(64);
+    let wrote = Arc::new(Mutex::new(Vec::new()));
+    let writes = Arc::new(AtomicU64::new(0));
+    let io = CountedWrites {
+        read: server,
+        wrote: Arc::clone(&wrote),
+        writes: Arc::clone(&writes),
+    };
+    let mut inbound = r.inbound;
+    let feeds = r.feeds;
+    let close = r.close;
+    let body = async move {
+        peer.write_all(b"open").await.unwrap();
+        assert_eq!(inbound.recv().await, Some(head(1)));
+        let key = response_key(1);
+        let (admitted, acknowledged) = oneshot::channel();
+        registration
+            .send(RegisterResponse { key, admitted })
+            .await
+            .unwrap();
+        let handles = acknowledged.await.unwrap().unwrap();
+        // The whole answer is queued before the session is given its feed.
+        let (pieces, receiver) = mpsc::channel(3);
+        pieces.send(piece(E_HEAD, b"head")).await.unwrap();
+        pieces.send(piece(E_BODY, b"ok")).await.unwrap();
+        handles.release.freeze(key, 1).unwrap();
+        handles.release.publish(key, 1).unwrap();
+        pieces.send(piece(E_END, b"")).await.unwrap();
+        handles.input.producer_ended();
+        feeds
+            .send(Feed {
+                stream: 1,
+                pieces: receiver,
+                opened: None,
+            })
+            .await
+            .unwrap();
+        let snapshot = handles.watch.terminal().await;
+        assert_eq!(snapshot.terminal, Some(DeliveryTerminal::Complete));
+        let record = handles.watch.record().expect("the delivery record");
+        assert_eq!(
+            (record.state, record.reason, record.body_bytes),
+            ("whole", None, 2)
+        );
+        close.send(CR_NORMAL).unwrap();
+        (peer, inbound, feeds, pieces)
+    };
+    let (outcome, _kept) = tokio::time::timeout(Duration::from_secs(2), async {
+        tokio::join!(Box::pin(drive(s.conn, Vec::new(), io, r.wiring)), body)
+    })
+    .await
+    .expect("the answer is delivered");
+    assert!(
+        matches!(outcome, Outcome::CoreClosed(CR_NORMAL)),
+        "{outcome:?}"
+    );
+    assert_eq!(
+        wrote
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_slice(),
+        b"HokE"
+    );
+    assert_eq!(writes.load(Ordering::Relaxed), 1, "one socket write");
+    let emits = s
+        .emits
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    assert_eq!(
+        emits,
+        [(1, E_HEAD | E_BODY | E_END), (0, E_CLOSE)],
+        "the answer's head, body and end cross to the transport in one emit"
+    );
+}
+
+/// WHAT JOINS A SET: a small answer's head, body and end, in order, and nothing else. A body over
+/// [`SET_BODY_MAX`], a second body, a reset and anything after an interim (1xx) head stay out; a
+/// piece taken to see whether it joined is the stream's next piece, nothing is lost or reordered.
+#[test]
+fn a_set_gathers_only_what_joins_and_keeps_the_rest_next() {
+    use busbar_plugin_abi::records::{Fixed, Writer as _};
+    fn status(code: u32) -> Vec<u8> {
+        let mut head = [0_u8; 64];
+        let len = {
+            let mut writer = Fixed::new(&mut head);
+            writer
+                .put_pod(tag::H_STATUS, &U32Rec { value: code, _r: 0 })
+                .expect("the status");
+            writer.len()
+        };
+        head[..len].to_vec()
+    }
+    fn kinds(set: &[Piece]) -> Vec<u32> {
+        set.iter().map(|piece| piece.piece).collect()
+    }
+    // The first piece of a turn is already taken: `turn` takes it and gathers.
+    fn turn(slots: &mut Slots) -> Vec<u32> {
+        let slot = slots.by_stream.get_mut(&1).expect("the slot");
+        let first = slot
+            .ahead
+            .take()
+            .or_else(|| slot.pieces.try_recv().ok())
+            .expect("a piece");
+        let mut set = smallvec::SmallVec::<[Piece; 4]>::new();
+        set.push(first);
+        let next = gather(slots, 1, &mut set);
+        if let Some(next) = next {
+            slots.by_stream.get_mut(&1).expect("the slot").ahead = Some(next);
+        }
+        kinds(&set)
+    }
+    let (ok, switching) = (status(200), status(101));
+    let big = vec![0x42_u8; SET_BODY_MAX + 1];
+    let mut slots = Slots::default();
+    let (tx, rx) = mpsc::channel(16);
+    slots.by_stream.insert(
+        1,
+        Slot {
+            pieces: rx,
+            ahead: None,
+            held: false,
+            head_sent: false,
+        },
+    );
+    // A small answer: one set.
+    for one in [piece(E_HEAD, &ok), piece(E_BODY, b"ok"), piece(E_END, b"")] {
+        tx.try_send(one).expect("queued");
+    }
+    assert_eq!(turn(&mut slots), [E_HEAD, E_BODY, E_END]);
+    // A large body crosses on its own, and its end after it.
+    for one in [piece(E_HEAD, &ok), piece(E_BODY, &big), piece(E_END, b"")] {
+        tx.try_send(one).expect("queued");
+    }
+    assert_eq!(turn(&mut slots), [E_HEAD]);
+    assert_eq!(turn(&mut slots), [E_BODY]);
+    assert_eq!(turn(&mut slots), [E_END]);
+    // A second body does not join the first; a reset joins nothing.
+    for one in [
+        piece(E_BODY, b"a"),
+        piece(E_BODY, b"b"),
+        piece(E_RESET, b""),
+    ] {
+        tx.try_send(one).expect("queued");
+    }
+    assert_eq!(turn(&mut slots), [E_BODY]);
+    assert_eq!(turn(&mut slots), [E_BODY]);
+    assert_eq!(turn(&mut slots), [E_RESET]);
+    // An interim head crosses alone: what follows it may be a new owner's.
+    for one in [piece(E_HEAD, &switching), piece(E_BODY, b"ws")] {
+        tx.try_send(one).expect("queued");
+    }
+    assert_eq!(turn(&mut slots), [E_HEAD]);
+    assert!(
+        slots.by_stream[&1].ahead.is_none(),
+        "nothing was taken past the interim head"
+    );
+    assert_eq!(turn(&mut slots), [E_BODY]);
 }
 
 #[tokio::test]
@@ -2720,9 +3012,9 @@ fn cost_answer(call: Call<'_>, sink: &mut dyn FnMut(TransportOut<'_>)) {
         Call::Emit { piece: E_HEAD, .. } => sink(control(&COST_HEAD)),
         Call::Emit {
             piece: E_BODY,
-            bytes,
+            parts,
             ..
-        } => sink(control(bytes)),
+        } => sink(control(parts.body.unwrap_or_default())),
         _ => {}
     }
 }

@@ -220,8 +220,30 @@ async fn test_mint_auto_provisions_leaf_from_child_default() {
         "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) },
     });
     document["groups"] = json::to_value(&groups).expect("the actual group definitions serialize");
-    let (addr, handle, _book) =
-        crate::distribution::rig::actual_root(document, &directory, &module).await;
+    document["plugins"] = crate::root::test_plugins::config_document(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
+    // A group change (mint auto-provisioning) builds its generation over the files the App was
+    // started from: the root is started from files that define exactly these groups.
+    // The files are the whole configuration the root is started from, so they carry the
+    // deliberate plaintext acceptance every fixture listener carries.
+    let mut file_document = document.clone();
+    file_document["listen_insecure_transport"] =
+        json::json!({ "accept": ["plaintext"], "reason": "test fixture listener" });
+    let config_path = directory.join("config.json");
+    let providers_path = directory.join("providers.json");
+    std::fs::write(&config_path, json::to_vec_pretty(&file_document).unwrap()).unwrap();
+    std::fs::write(&providers_path, b"{}").unwrap();
+    let (addr, handle, _kept) = crate::distribution::rig::native_admin::serve(
+        crate::distribution::rig::native_admin::AdminServing::new(
+            document,
+            crate::root::test_plugins::trusted_config(&directory),
+        )
+        .base_groups(groups.keys().cloned().collect())
+        .config_paths(Some(config_path), Some(providers_path)),
+    )
+    .await
+    .into_parts();
     let client = reqwest::Client::new();
 
     let resp = client
@@ -235,12 +257,15 @@ async fn test_mint_auto_provisions_leaf_from_child_default() {
         .send()
         .await
         .unwrap();
+    let status = resp.status().as_u16();
+    let bytes = resp.bytes().await.unwrap();
     assert_eq!(
-        resp.status().as_u16(),
+        status,
         201,
-        "auto-provision + mint succeeds"
+        "auto-provision + mint succeeds: {}",
+        String::from_utf8_lossy(&bytes)
     );
-    let body = json::parse_value(&resp.bytes().await.unwrap()).unwrap();
+    let body = json::parse_value(&bytes).unwrap();
     assert_eq!(body["group"], "user:alice", "key bound to the new leaf");
     assert_eq!(
         body["group_provisioned"], true,

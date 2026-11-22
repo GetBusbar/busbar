@@ -77,100 +77,22 @@ async fn apply_refuses_unrecoverable_store_overlay_before_replacing_security_sta
         .into_iter()
         .filter(|failure| *failure == selected)
     {
-        crate::dist_root_install::install();
-        let library_path = crate::root::test_plugins::application_store_library();
-        let module = crate::root::test_plugins::native_image(&library_path).name;
-        let manifest = crate::root::test_plugins::native_manifest(
-            "store",
-            &library_path,
-            crate::root::test_plugins::FIXTURE_PUBLISHER,
-        );
-        let library = std::fs::read(library_path).expect("the actual store library reads");
-        let directory = plugins::scratch("admin-store-overlay");
-        let archive = plugins::signed(&crate::dist_root_install::release_key(), manifest, &library);
-        std::fs::write(directory.join("store.tar.gz"), archive)
-            .expect("stage the actual store archive");
-        let settings = crate::root::test_plugins::application_store_settings(&directory);
-        assert!(
-            settings.is_object(),
-            "the actual store settings are an object"
-        );
-        let operator = crate::root::test_plugins::bind_operator();
-        let mut document = json::json!({
-            "providers": {},
-            "groups": {"security_team": {}},
-            "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
-            "auth": { "chain": [], "admin_auth": [operator] },
-            "store": { "module": module, "settings": settings },
-            "advanced": {  },
-        });
-        document["plugins"] = plugins::config_document(&plugins::trusted_config(&directory));
-        let deploy = busbar_kernel::config::deploy_from_deserializer(
-            &document,
-            &crate::root::boot::axis_test_grammar(),
-        )
-        .expect("the product deployment parses");
-        let config = busbar_kernel::config::resolve(&deploy, &Default::default())
-            .expect("the product deployment resolves");
-        let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-        let rules = Arc::new(crate::root::door_steps::Rules::default())
-            as Arc<dyn busbar_kernel::appbuild::RootRules>;
-        let crate::root::min3_boot::fixture::Fixture {
-            backend: actual,
-            rules,
-            owners: _owners,
-        } = crate::root::min3_boot::fixture::open(&config, &plugin_config, rules.clone())
-            .await
-            .expect("actual native Store opens");
-        let faults = OverlayFaults::new(actual);
-        let core = crate::root::real_store::core_over(faults.clone()).await;
-        let calls = overlay_scope(core.clone());
-        let (mut app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-            crate::root::test_plugins::plaintext_listeners(config),
-            plugin_config,
-            None,
-            Default::default(),
-            Default::default(),
-            (None, None),
-            None,
-            &rules,
-            Some(core.clone()),
-            false,
-        )
-        .await
-        .expect("the actual product builds the swap deployment");
-        limits.stage_boot();
-        let _book = crate::root::boot::book(&app, &module)
-            .await
-            .expect("native rate history boots before activation");
-        limits
-            .keep()
-            .await
-            .expect("the booted actual rates and limits commit");
-        if let Some(rotate) = rotate {
-            rotate.await;
-        }
-
-        app.hook_registry.insert(
-            "security_gate".into(),
-            json::from_value(&json::json!({
-                "kind": "gate", "module": "test-hook", "global": true,
-            }))
-            .unwrap(),
-        );
-
-        let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(core.clone())
-            .expect("actual Store overlay");
-        app.overlay_path = Some(overlay.clone());
-        let (_data, admin, handle) = busbar_kernel::build_split_routers_with_limits(
-            crate::root::real_store::hydrated(Arc::new(app)).await,
-            1 << 20,
-            0,
-            false,
-        );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move { axum::serve(listener, admin).await });
+        let served = faulted_admin(Some(json::json!({"security_team": {}})), false, |app| {
+            app.hook_registry.insert(
+                "security_gate".into(),
+                json::from_value(&json::json!({
+                    "kind": "gate", "module": "test-hook", "global": true,
+                }))
+                .unwrap(),
+            );
+        })
+        .await;
+        let calls = overlay_scope(served.core.clone());
+        let faults = served.faults.clone();
+        let overlay = served.overlay.clone();
+        let handle = served.handle.clone();
+        let document = served.document.clone();
+        let addr = served.addr;
         let client = crate::root::test_plugins::operator_client();
         let before = handle.load();
         match failure {
@@ -233,7 +155,7 @@ async fn apply_refuses_unrecoverable_store_overlay_before_replacing_security_sta
         assert!(after.hook_registry.contains_key("security_gate"));
         assert!(after.groups_registry.contains_key("security_team"));
         assert_eq!(after.config_version, before.config_version);
-        server.abort();
+        served.server.abort();
     }
     println!("{WITNESS} {selected}");
 }
@@ -243,102 +165,11 @@ async fn reload_refuses_a_store_read_failure_and_preserves_the_running_generatio
     const WITNESS: &str = "actual root overlay refusal assertions completed";
     isolated!(CHILD, WITNESS, witness = "usage");
 
-    crate::dist_root_install::install();
-    let library_path = crate::root::test_plugins::application_store_library();
-    let module = crate::root::test_plugins::native_image(&library_path).name;
-    let manifest = crate::root::test_plugins::native_manifest(
-        "store",
-        &library_path,
-        crate::root::test_plugins::FIXTURE_PUBLISHER,
-    );
-    let library = std::fs::read(library_path).expect("the actual store library reads");
-    let directory = plugins::scratch("admin-store-overlay");
-    let archive = plugins::signed(&crate::dist_root_install::release_key(), manifest, &library);
-    std::fs::write(directory.join("store.tar.gz"), archive)
-        .expect("stage the actual store archive");
-    let settings = crate::root::test_plugins::application_store_settings(&directory);
-    assert!(
-        settings.is_object(),
-        "the actual store settings are an object"
-    );
-    let operator = crate::root::test_plugins::bind_operator();
-    let mut document = json::json!({
-        "providers": {},
-        "groups": {"persisted_team": {}},
-        "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
-        "auth": { "chain": [], "admin_auth": [operator] },
-        "store": { "module": module, "settings": settings },
-        "advanced": {  },
-    });
-    document["plugins"] = plugins::config_document(&plugins::trusted_config(&directory));
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        &document,
-        &crate::root::boot::axis_test_grammar(),
-    )
-    .expect("the product deployment parses");
-    let config = busbar_kernel::config::resolve(&deploy, &Default::default())
-        .expect("the product deployment resolves");
-    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-    let rules = Arc::new(crate::root::door_steps::Rules::default())
-        as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let crate::root::min3_boot::fixture::Fixture {
-        backend: actual,
-        rules,
-        owners: _owners,
-    } = crate::root::min3_boot::fixture::open(&config, &plugin_config, rules.clone())
-        .await
-        .expect("actual native Store opens");
-    let faults = OverlayFaults::new(actual);
-    let core = crate::root::real_store::core_over(faults.clone()).await;
-    let (mut app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        None,
-        Default::default(),
-        Default::default(),
-        (None, None),
-        None,
-        &rules,
-        Some(core.clone()),
-        false,
-    )
-    .await
-    .expect("the actual product builds the swap deployment");
-    limits.stage_boot();
-    let _book = crate::root::boot::book(&app, &module)
-        .await
-        .expect("native rate history boots before activation");
-    limits
-        .keep()
-        .await
-        .expect("the booted actual rates and limits commit");
-    if let Some(rotate) = rotate {
-        rotate.await;
-    }
-    let dir = directory.clone();
-    let config_path = dir.join("config.yaml");
-    let providers_path = dir.join("providers.yaml");
-    std::fs::write(
-        &config_path,
-        busbar_contract::yaml::to_string(&document).unwrap(),
-    )
-    .unwrap();
-    std::fs::write(&providers_path, "{}\n").unwrap();
-    app.config_path = Some(config_path);
-    app.providers_path = Some(providers_path);
-
-    let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(core.clone())
-        .expect("actual Store overlay");
-    app.overlay_path = Some(overlay.clone());
-    let (_data, admin, handle) = busbar_kernel::build_split_routers_with_limits(
-        crate::root::real_store::hydrated(Arc::new(app)).await,
-        1 << 20,
-        0,
-        false,
-    );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, admin).await });
+    let served = faulted_admin(Some(json::json!({"persisted_team": {}})), true, |_| {}).await;
+    let dir = served.directory.clone();
+    let faults = served.faults.clone();
+    let handle = served.handle.clone();
+    let addr = served.addr;
     let client = crate::root::test_plugins::operator_client();
     let before = handle.load();
     faults.fail_reads.store(true, Ordering::SeqCst);
@@ -350,7 +181,8 @@ async fn reload_refuses_a_store_read_failure_and_preserves_the_running_generatio
     assert_eq!(response.status().as_u16(), 400);
     assert!(Arc::ptr_eq(&handle.load(), &before));
     assert!(handle.load().groups_registry.contains_key("persisted_team"));
-    server.abort();
+    served.server.abort();
+    drop(served);
     let _ = std::fs::remove_dir_all(dir);
     println!("{WITNESS}");
 }
@@ -417,90 +249,11 @@ async fn group_creation_refuses_store_failure_and_unknown_commit() {
         .into_iter()
         .filter(|unknown| unknown.to_string() == selected)
     {
-        crate::dist_root_install::install();
-        let library_path = crate::root::test_plugins::application_store_library();
-        let module = crate::root::test_plugins::native_image(&library_path).name;
-        let manifest = crate::root::test_plugins::native_manifest(
-            "store",
-            &library_path,
-            crate::root::test_plugins::FIXTURE_PUBLISHER,
-        );
-        let library = std::fs::read(library_path).expect("the actual store library reads");
-        let directory = plugins::scratch("admin-store-overlay");
-        let archive = plugins::signed(&crate::dist_root_install::release_key(), manifest, &library);
-        std::fs::write(directory.join("store.tar.gz"), archive)
-            .expect("stage the actual store archive");
-        let settings = crate::root::test_plugins::application_store_settings(&directory);
-        assert!(
-            settings.is_object(),
-            "the actual store settings are an object"
-        );
-        let operator = crate::root::test_plugins::bind_operator();
-        let mut document = json::json!({
-            "providers": {},
-            "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
-            "auth": { "chain": [], "admin_auth": [operator] },
-            "store": { "module": module, "settings": settings },
-            "advanced": {  },
-        });
-        document["plugins"] = plugins::config_document(&plugins::trusted_config(&directory));
-        let deploy = busbar_kernel::config::deploy_from_deserializer(
-            &document,
-            &crate::root::boot::axis_test_grammar(),
-        )
-        .expect("the product deployment parses");
-        let config = busbar_kernel::config::resolve(&deploy, &Default::default())
-            .expect("the product deployment resolves");
-        let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-        let rules = Arc::new(crate::root::door_steps::Rules::default())
-            as Arc<dyn busbar_kernel::appbuild::RootRules>;
-        let crate::root::min3_boot::fixture::Fixture {
-            backend: actual,
-            rules,
-            owners: _owners,
-        } = crate::root::min3_boot::fixture::open(&config, &plugin_config, rules.clone())
-            .await
-            .expect("actual native Store opens");
-        let faults = OverlayFaults::new(actual);
-        let core = crate::root::real_store::core_over(faults.clone()).await;
-        let (mut app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-            crate::root::test_plugins::plaintext_listeners(config),
-            plugin_config,
-            None,
-            Default::default(),
-            Default::default(),
-            (None, None),
-            None,
-            &rules,
-            Some(core.clone()),
-            false,
-        )
-        .await
-        .expect("the actual product builds the swap deployment");
-        limits.stage_boot();
-        let _book = crate::root::boot::book(&app, &module)
-            .await
-            .expect("native rate history boots before activation");
-        limits
-            .keep()
-            .await
-            .expect("the booted actual rates and limits commit");
-        if let Some(rotate) = rotate {
-            rotate.await;
-        }
-
-        let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(core.clone())
-            .expect("actual Store overlay");
-        app.overlay_path = Some(overlay.clone());
-        let (_data, admin, handle) = busbar_kernel::build_split_routers_with_limits(
-            crate::root::real_store::hydrated(Arc::new(app)).await,
-            1 << 20,
-            0,
-            false,
-        );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move { axum::serve(listener, admin).await });
+        let served = faulted_admin(None, true, |_| {}).await;
+        let faults = served.faults.clone();
+        let overlay = served.overlay.clone();
+        let handle = served.handle.clone();
+        let addr = served.addr;
         let client = crate::root::test_plugins::operator_client();
         let before = handle.load();
         if unknown {
@@ -529,7 +282,7 @@ async fn group_creation_refuses_store_failure_and_unknown_commit() {
             unknown,
             "only the unknown-outcome case applied the Store write"
         );
-        server.abort();
+        served.server.abort();
     }
     println!("{WITNESS} {selected}");
 }
@@ -538,101 +291,11 @@ async fn settings_preserves_a_large_store_overlay_across_reload() {
     const CHILD: &str = "BUSBAR_ADMIN_OVERLAY_FAILURE_CHILD";
     const WITNESS: &str = "actual root overlay refusal assertions completed";
     isolated!(CHILD, WITNESS, witness = "usage");
-    crate::dist_root_install::install();
-    let library_path = crate::root::test_plugins::application_store_library();
-    let module = crate::root::test_plugins::native_image(&library_path).name;
-    let manifest = crate::root::test_plugins::native_manifest(
-        "store",
-        &library_path,
-        crate::root::test_plugins::FIXTURE_PUBLISHER,
-    );
-    let library = std::fs::read(library_path).expect("the actual store library reads");
-    let directory = plugins::scratch("admin-store-overlay");
-    let archive = plugins::signed(&crate::dist_root_install::release_key(), manifest, &library);
-    std::fs::write(directory.join("store.tar.gz"), archive)
-        .expect("stage the actual store archive");
-    let settings = crate::root::test_plugins::application_store_settings(&directory);
-    assert!(
-        settings.is_object(),
-        "the actual store settings are an object"
-    );
-    let operator = crate::root::test_plugins::bind_operator();
-    let mut document = json::json!({
-        "providers": {},
-        "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
-        "auth": { "chain": [], "admin_auth": [operator] },
-        "store": { "module": module, "settings": settings },
-        "advanced": {  },
-    });
-    document["plugins"] = plugins::config_document(&plugins::trusted_config(&directory));
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        &document,
-        &crate::root::boot::axis_test_grammar(),
-    )
-    .expect("the product deployment parses");
-    let config = busbar_kernel::config::resolve(&deploy, &Default::default())
-        .expect("the product deployment resolves");
-    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-    let rules = Arc::new(crate::root::door_steps::Rules::default())
-        as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let crate::root::min3_boot::fixture::Fixture {
-        backend: actual,
-        rules,
-        owners: _owners,
-    } = crate::root::min3_boot::fixture::open(&config, &plugin_config, rules.clone())
-        .await
-        .expect("actual native Store opens");
-    let faults = OverlayFaults::new(actual);
-    let core = crate::root::real_store::core_over(faults.clone()).await;
-    let (mut app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        None,
-        Default::default(),
-        Default::default(),
-        (None, None),
-        None,
-        &rules,
-        Some(core.clone()),
-        false,
-    )
-    .await
-    .expect("the actual product builds the swap deployment");
-    limits.stage_boot();
-    let _book = crate::root::boot::book(&app, &module)
-        .await
-        .expect("native rate history boots before activation");
-    limits
-        .keep()
-        .await
-        .expect("the booted actual rates and limits commit");
-    if let Some(rotate) = rotate {
-        rotate.await;
-    }
-    let dir = directory.clone();
-    let config_path = dir.join("config.yaml");
-    let providers_path = dir.join("providers.yaml");
-    std::fs::write(
-        &config_path,
-        busbar_contract::yaml::to_string(&document).unwrap(),
-    )
-    .unwrap();
-    std::fs::write(&providers_path, "{}\n").unwrap();
-    app.config_path = Some(config_path.clone());
-    app.providers_path = Some(providers_path);
-
-    let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(core.clone())
-        .expect("actual Store overlay");
-    app.overlay_path = Some(overlay.clone());
-    let (_data, admin, _handle) = busbar_kernel::build_split_routers_with_limits(
-        crate::root::real_store::hydrated(Arc::new(app)).await,
-        1 << 20,
-        0,
-        false,
-    );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, admin).await });
+    let served = faulted_admin(None, true, |_| {}).await;
+    let dir = served.directory.clone();
+    let overlay = served.overlay.clone();
+    let rules = served.rules.clone();
+    let addr = served.addr;
     let _client = crate::root::test_plugins::operator_client();
     let groups: std::collections::BTreeMap<String, busbar_kernel::config::GroupCfg> = (0..32)
         .map(|index| (format!("persisted-team-{index:04}"), Default::default()))
@@ -690,7 +353,8 @@ async fn settings_preserves_a_large_store_overlay_across_reload() {
             .len()
             > busbar_contract::MAX_RECORD_BYTES
     );
-    server.abort();
+    served.server.abort();
+    drop(served);
     let _ = std::fs::remove_dir_all(dir);
     println!("{WITNESS}");
 }
@@ -699,102 +363,15 @@ async fn unknown_settings_receipt_requires_successful_reload_before_new_mutation
     const CHILD: &str = "BUSBAR_ADMIN_OVERLAY_FAILURE_CHILD";
     const WITNESS: &str = "actual root overlay refusal assertions completed";
     isolated!(CHILD, WITNESS, witness = "usage");
-    crate::dist_root_install::install();
-    let library_path = crate::root::test_plugins::application_store_library();
-    let module = crate::root::test_plugins::native_image(&library_path).name;
-    let manifest = crate::root::test_plugins::native_manifest(
-        "store",
-        &library_path,
-        crate::root::test_plugins::FIXTURE_PUBLISHER,
-    );
-    let library = std::fs::read(library_path).expect("the actual store library reads");
-    let directory = plugins::scratch("admin-store-overlay");
-    let archive = plugins::signed(&crate::dist_root_install::release_key(), manifest, &library);
-    std::fs::write(directory.join("store.tar.gz"), archive)
-        .expect("stage the actual store archive");
-    let settings = crate::root::test_plugins::application_store_settings(&directory);
-    assert!(
-        settings.is_object(),
-        "the actual store settings are an object"
-    );
-    let operator = crate::root::test_plugins::bind_operator();
-    let mut document = json::json!({
-        "providers": {},
-        "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
-        "auth": { "chain": [], "admin_auth": [operator] },
-        "store": { "module": module, "settings": settings },
-        "advanced": {  },
-    });
-    document["plugins"] = plugins::config_document(&plugins::trusted_config(&directory));
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        &document,
-        &crate::root::boot::axis_test_grammar(),
-    )
-    .expect("the product deployment parses");
-    let config = busbar_kernel::config::resolve(&deploy, &Default::default())
-        .expect("the product deployment resolves");
-    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-    let rules = Arc::new(crate::root::door_steps::Rules::default())
-        as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let crate::root::min3_boot::fixture::Fixture {
-        backend: actual,
-        rules,
-        owners: _owners,
-    } = crate::root::min3_boot::fixture::open(&config, &plugin_config, rules.clone())
-        .await
-        .expect("actual native Store opens");
-    let faults = OverlayFaults::new(actual);
-    let core = crate::root::real_store::core_over(faults.clone()).await;
-    let (mut app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        None,
-        Default::default(),
-        Default::default(),
-        (None, None),
-        None,
-        &rules,
-        Some(core.clone()),
-        false,
-    )
-    .await
-    .expect("the actual product builds the swap deployment");
-    limits.stage_boot();
-    let _book = crate::root::boot::book(&app, &module)
-        .await
-        .expect("native rate history boots before activation");
-    limits
-        .keep()
-        .await
-        .expect("the booted actual rates and limits commit");
-    if let Some(rotate) = rotate {
-        rotate.await;
-    }
-    let dir = directory.clone();
+    let served = faulted_admin(None, true, |_| {}).await;
+    let dir = served.directory.clone();
     let config_path = dir.join("config.yaml");
-    let providers_path = dir.join("providers.yaml");
-    std::fs::write(
-        &config_path,
-        busbar_contract::yaml::to_string(&document).unwrap(),
-    )
-    .unwrap();
-    std::fs::write(&providers_path, "{}\n").unwrap();
-    app.config_path = Some(config_path.clone());
-    app.providers_path = Some(providers_path);
     let original_config = std::fs::read(&config_path).unwrap();
-
-    let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(core.clone())
-        .expect("actual Store overlay");
-    app.overlay_path = Some(overlay.clone());
-    let (_data, admin, handle) = busbar_kernel::build_split_routers_with_limits(
-        crate::root::real_store::hydrated(Arc::new(app)).await,
-        1 << 20,
-        0,
-        false,
-    );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, admin).await });
+    let document = served.document.clone();
+    let faults = served.faults.clone();
+    let overlay = served.overlay.clone();
+    let handle = served.handle.clone();
+    let addr = served.addr;
     let client = crate::root::test_plugins::operator_client();
     let before = handle.load();
     faults.lose_reply.store(true, Ordering::SeqCst);
@@ -928,7 +505,8 @@ async fn unknown_settings_receipt_requires_successful_reload_before_new_mutation
         .is_err(),
         "publishing a new carrier never clears the old generation's quarantine"
     );
-    server.abort();
+    served.server.abort();
+    drop(served);
     let _ = std::fs::remove_dir_all(dir);
     println!("{WITNESS}");
 }
@@ -1232,6 +810,125 @@ async fn a_cancelled_store_overlay_persist_finishes_before_releasing_the_domain(
         "the Store persistence completed before the generation became live"
     );
     println!("{WITNESS}");
+}
+
+/// One served actual root whose configuration overlay is written through [`OverlayFaults`].
+struct FaultedAdmin {
+    /// The `admin_listen` native listener every operator request goes to.
+    addr: std::net::SocketAddr,
+    /// The admin listener's serving task.
+    server: tokio::task::JoinHandle<()>,
+    handle: Arc<busbar_kernel::state::AppHandle>,
+    /// The served App's root rules (the deployment's native reader and candidate factory).
+    rules: Arc<dyn busbar_kernel::appbuild::RootRules>,
+    /// The Store the overlay is written to, over `faults`.
+    core: Arc<busbar_kernel::persistence::facade::CoreStore>,
+    overlay: Arc<busbar_kernel::config::overlay::OverlayStore>,
+    faults: Arc<OverlayFaults>,
+    directory: std::path::PathBuf,
+    document: json::Value,
+    _kept: crate::distribution::rig::native_admin::Kept,
+}
+
+/// The actual root over the actual Store staged in a fresh scratch directory, booted in the
+/// production order and served on its native listeners (`native_admin`), so every operator
+/// request is judged by the native admin authority (a bare `axum::serve` has none: 401).
+///
+/// `groups` is the document's `groups:` section, if any. With `files`, the document and an empty
+/// provider catalog are written as the `config.yaml` and `providers.yaml` the App was started
+/// from. `edit` shapes the built boot App before it is served.
+///
+/// The configuration overlay is written through [`OverlayFaults`], a fault-injecting backend over
+/// a Store of its own: the deployment's Store is opened inside the boot walk, where no test may
+/// wrap it. The App is built over no overlay and then carries that one, as the original fixture's
+/// App did (`App::overlay_path` is the only place a build keeps it); every reload reopens that same
+/// Store (`OverlayStore::reopen_for_reload_async`), so each fault reaches every overlay read and
+/// publication the admin plane makes.
+async fn faulted_admin(
+    groups: Option<json::Value>,
+    files: bool,
+    edit: impl FnOnce(&mut busbar_kernel::state::App) + 'static,
+) -> FaultedAdmin {
+    crate::dist_root_install::install();
+    let library_path = crate::root::test_plugins::application_store_library();
+    let module = crate::root::test_plugins::native_image(&library_path).name;
+    let manifest = crate::root::test_plugins::native_manifest(
+        "store",
+        &library_path,
+        crate::root::test_plugins::FIXTURE_PUBLISHER,
+    );
+    let library = std::fs::read(library_path).expect("the actual store library reads");
+    let directory = plugins::scratch("admin-store-overlay");
+    let archive = plugins::signed(&crate::dist_root_install::release_key(), manifest, &library);
+    std::fs::write(directory.join("store.tar.gz"), archive)
+        .expect("stage the actual store archive");
+    let settings = crate::root::test_plugins::application_store_settings(&directory);
+    assert!(
+        settings.is_object(),
+        "the actual store settings are an object"
+    );
+    let plugin_config = plugins::trusted_config(&directory);
+    let operator = crate::distribution::rig::native_admin::bind_operator(&plugin_config);
+    // The data chain is the deliberate anonymous posture the native boot asks for (an empty chain
+    // is refused): admin requests are judged by `admin_auth` alone. The document states it, so a
+    // reload or apply reads the very document that serves.
+    let mut document = json::json!({
+        "providers": {},
+        "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture data listener" },
+        "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
+        "auth": { "chain": ["anonymous"], "admin_auth": [operator] },
+        "store": { "module": module, "settings": settings },
+        "advanced": {  },
+    });
+    if let Some(groups) = groups {
+        document["groups"] = groups;
+    }
+    document["plugins"] = plugins::config_document(&plugin_config);
+    let serving =
+        crate::distribution::rig::native_admin::AdminServing::new(document.clone(), plugin_config)
+            .without_overlay()
+            .edit(edit);
+    let serving = if files {
+        let config_path = directory.join("config.yaml");
+        let providers_path = directory.join("providers.yaml");
+        std::fs::write(
+            &config_path,
+            busbar_contract::yaml::to_string(&document).unwrap(),
+        )
+        .unwrap();
+        std::fs::write(&providers_path, "{}\n").unwrap();
+        serving.edit(move |app| {
+            app.config_path = Some(config_path);
+            app.providers_path = Some(providers_path);
+        })
+    } else {
+        serving
+    };
+    let faults = OverlayFaults::new(crate::root::real_store::native_backend().await);
+    let core = crate::root::real_store::core_over(faults.clone()).await;
+    let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(core.clone())
+        .expect("actual Store overlay");
+    let carried = overlay.clone();
+    let (app, prepared) = crate::distribution::rig::native_admin::prepare(
+        serving.edit(move |app| app.overlay_path = Some(carried)),
+    )
+    .await;
+    let served = prepared.serve(app).await;
+    let rules = Arc::clone(&served.current().root_rules);
+    let handle = Arc::clone(served.handle());
+    let (addr, server, kept) = served.into_parts();
+    FaultedAdmin {
+        addr,
+        server,
+        handle,
+        rules,
+        core,
+        overlay,
+        faults,
+        directory,
+        document,
+        _kept: kept,
+    }
 }
 
 fn overlay_scope(core: Arc<busbar_kernel::persistence::facade::CoreStore>) -> ScopedStore {
