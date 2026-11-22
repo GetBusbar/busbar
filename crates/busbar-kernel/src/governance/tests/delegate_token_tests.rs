@@ -50,7 +50,7 @@ fn signed(key: &SigningKey, prefix: &str, claims: &json::Value) -> String {
 
 /// The claims of a well-formed delegate under `ks`'s current key, as a JSON value to edit.
 fn claims_value(ks: &DelegateKeyset) -> json::Value {
-    let j = ks.new_token_id("vk_root", EXP).expect("id");
+    let j = ks.new_token_id("vk_root", None, EXP).expect("id");
     json::json!({
         "v": 1u64,
         "sub": "vk_root",
@@ -190,7 +190,7 @@ fn an_unknown_claim_is_refused() {
     );
 
     let mut nested = claims_value(&ks);
-    let ancestor = ks.new_token_id("vk_root", EXP).expect("id");
+    let ancestor = ks.new_token_id("vk_root", None, EXP).expect("id");
     nested["ch"] = json::json!([{ "j": ancestor, "x": 1u64 }]);
     let token = signed(&key, DELEGATE_TOKEN_PREFIX, &nested);
     assert_eq!(
@@ -314,7 +314,7 @@ fn the_audience_must_match_the_boundary() {
 #[test]
 fn the_id_check_refuses_another_sub_and_an_altered_exp() {
     let ks = keyset();
-    let id = ks.new_token_id("vk_root", EXP).expect("id");
+    let id = ks.new_token_id("vk_root", None, EXP).expect("id");
     assert_eq!(token_id_exp(&id), Some(EXP));
     assert!(ks.token_id_belongs_to(&id, "vk_root"));
     assert!(!ks.token_id_belongs_to(&id, "vk_other"));
@@ -334,7 +334,7 @@ fn the_id_check_refuses_another_sub_and_an_altered_exp() {
         assert!(!ks.token_id_belongs_to(junk, "vk_root"), "{junk:?}");
     }
     assert_ne!(
-        ks.new_token_id("vk_root", EXP).expect("id"),
+        ks.new_token_id("vk_root", None, EXP).expect("id"),
         id,
         "each id draws fresh random bytes"
     );
@@ -350,7 +350,7 @@ fn the_token_id_states_the_token_expiry() {
     // Signed claims whose j states another expiry are refused.
     let key = delegate_signing_key(&SECRET);
     let mut claims = claims_value(&ks);
-    claims["j"] = json::json!(ks.new_token_id("vk_root", EXP + 1).expect("id"));
+    claims["j"] = json::json!(ks.new_token_id("vk_root", None, EXP + 1).expect("id"));
     let token = signed(&key, DELEGATE_TOKEN_PREFIX, &claims);
     assert_eq!(
         ks.verify(&token, IAT, None),
@@ -379,7 +379,7 @@ fn mint_refuses_claims_that_break_the_format() {
     let ks = keyset();
     let sc = scopes();
     let link = || ChainLink {
-        j: ks.new_token_id("vk_root", EXP).expect("id"),
+        j: ks.new_token_id("vk_root", None, EXP).expect("id"),
         c: None,
     };
     let three = [link(), link(), link()];
@@ -428,7 +428,7 @@ fn mint_refuses_claims_that_break_the_format() {
 fn signed_claims_that_break_the_format_are_refused() {
     let ks = keyset();
     let key = delegate_signing_key(&SECRET);
-    let ancestor = || ks.new_token_id("vk_root", EXP).expect("id");
+    let ancestor = || ks.new_token_id("vk_root", None, EXP).expect("id");
     let edits: [(&str, json::Value); 4] = [
         ("sc", json::json!({})),
         ("sc", json::json!({ "pools": [] })),
@@ -473,4 +473,169 @@ fn a_verify_only_key_equal_to_the_current_one_adds_nothing() {
     let ks = DelegateKeyset::new(&SECRET, &[SECRET, OLD_SECRET, OLD_SECRET]).expect("keyset");
     assert_eq!(ks.keys.len(), 2);
     assert_eq!(ks.current_kid(), keyset().current_kid());
+}
+
+/// A child delegate minted from `parent` (its link appended to `ch`, as the mint service does).
+fn child_of(ks: &DelegateKeyset, sc: &DelegateScopes, parent: &MintedDelegate) -> MintedDelegate {
+    let ch = [ChainLink {
+        j: parent.id.clone(),
+        c: None,
+    }];
+    ks.mint(&mint_req(sc, &ch)).expect("child mint")
+}
+
+#[test]
+fn the_minted_by_check_refuses_a_parent_and_a_sibling_id_for_a_child_caller() {
+    let ks = keyset();
+    let sc = scopes();
+    let parent = mint(&ks);
+    let uncle = mint(&ks);
+    let child = child_of(&ks, &sc, &parent);
+    let sibling = child_of(&ks, &sc, &parent);
+    let grandchild = child_of(&ks, &sc, &child);
+
+    // A stored key minted the parent and the uncle; the parent minted both children.
+    assert!(ks.token_id_minted_by(&parent.id, "vk_root", None));
+    assert!(ks.token_id_minted_by(&uncle.id, "vk_root", None));
+    assert!(ks.token_id_minted_by(&child.id, "vk_root", Some(parent.id.as_str())));
+    assert!(ks.token_id_minted_by(&sibling.id, "vk_root", Some(parent.id.as_str())));
+    assert!(ks.token_id_minted_by(&grandchild.id, "vk_root", Some(child.id.as_str())));
+
+    // The child caller reads its parent's id and its sibling's in its own lineage; neither was
+    // minted by it, nor is the uncle's.
+    for other in [&parent.id, &sibling.id, &uncle.id] {
+        assert!(
+            !ks.token_id_minted_by(other, "vk_root", Some(child.id.as_str())),
+            "{other}"
+        );
+    }
+    // A child is not the stored key's own mint, and the root of another tree minted nothing here.
+    assert!(!ks.token_id_minted_by(&child.id, "vk_root", None));
+    assert!(!ks.token_id_minted_by(&child.id, "vk_other", Some(parent.id.as_str())));
+
+    // Every id in the tree is still minted for the root, so the stored key can revoke any of them.
+    for id in [
+        &parent.id,
+        &uncle.id,
+        &child.id,
+        &sibling.id,
+        &grandchild.id,
+    ] {
+        assert!(ks.token_id_belongs_to(id, "vk_root"), "{id}");
+        assert!(!ks.token_id_belongs_to(id, "vk_other"), "{id}");
+    }
+
+    // An altered expiry breaks the lineage check too.
+    let mut raw = decode_token_id(&child.id).expect("an id");
+    raw[..ID_EXP_LEN].copy_from_slice(&(EXP + 3_600).to_be_bytes());
+    let mut altered = String::from(DELEGATE_ID_PREFIX);
+    URL_SAFE_NO_PAD.encode_string(raw, &mut altered);
+    assert!(!ks.token_id_minted_by(&altered, "vk_root", Some(parent.id.as_str())));
+    assert!(!ks.token_id_belongs_to(&altered, "vk_root"));
+}
+
+#[test]
+fn a_wildcard_an_empty_kind_and_an_empty_item_are_refused_at_mint_and_verify() {
+    let ks = keyset();
+    let key = delegate_signing_key(&SECRET);
+    let one = |kind: &str, item: &str| {
+        let mut sc = DelegateScopes::new();
+        sc.insert(String::from(kind), vec![String::from(item)]);
+        sc
+    };
+    let cases = [one("pools", "*"), one("", "pool-a"), one("pools", "")];
+    for sc in &cases {
+        assert_eq!(
+            ks.mint(&mint_req(sc, &[])).map(|m| m.exp),
+            Err(DelegateMintError::InvalidClaims),
+            "mint {sc:?}"
+        );
+        let mut claims = claims_value(&ks);
+        claims["sc"] = json::to_value(sc).expect("scopes serialize");
+        let token = signed(&key, DELEGATE_TOKEN_PREFIX, &claims);
+        assert_eq!(
+            ks.verify(&token, IAT, None),
+            Err(DelegateVerifyError::InvalidClaims),
+            "verify {sc:?}"
+        );
+    }
+    // A wildcard among explicit items is refused as well.
+    let mut mixed = scopes();
+    mixed.insert(
+        String::from("pools"),
+        vec![String::from("pool-a"), String::from("*")],
+    );
+    assert_eq!(
+        ks.mint(&mint_req(&mixed, &[])).map(|m| m.exp),
+        Err(DelegateMintError::InvalidClaims)
+    );
+}
+
+#[test]
+fn a_token_over_4096_bytes_is_refused_by_the_verifier_before_any_decode() {
+    let ks = keyset();
+    let key = delegate_signing_key(&SECRET);
+    let mut claims = claims_value(&ks);
+    let items: Vec<String> = (0..200)
+        .map(|i| format!("pool-with-a-long-name-{i:04}"))
+        .collect();
+    claims["sc"] = json::json!({ "pools": items });
+    let token = signed(&key, DELEGATE_TOKEN_PREFIX, &claims);
+    assert!(token.len() > MAX_DELEGATE_TOKEN_BYTES);
+    assert_eq!(
+        ks.verify(&token, IAT, None),
+        Err(DelegateVerifyError::TooLarge)
+    );
+    // Oversize junk is refused by length alone, never decoded.
+    let junk = format!(
+        "{DELEGATE_TOKEN_PREFIX}{}",
+        "!".repeat(MAX_DELEGATE_TOKEN_BYTES)
+    );
+    assert_eq!(
+        ks.verify(&junk, IAT, None),
+        Err(DelegateVerifyError::TooLarge)
+    );
+}
+
+#[test]
+fn a_token_issued_after_now_is_refused() {
+    // The stored-key verifier allows no clock skew (it judges exp on this node's clock with none),
+    // so a delegate issued later than this node's now is refused.
+    let ks = keyset();
+    let minted = mint(&ks);
+    ks.verify(&minted.token, IAT, None)
+        .expect("valid from its iat");
+    assert_eq!(
+        ks.verify(&minted.token, IAT - 1, None),
+        Err(DelegateVerifyError::NotYetIssued)
+    );
+}
+
+#[test]
+fn an_ancestor_that_expires_before_the_token_is_refused() {
+    let ks = keyset();
+    let key = delegate_signing_key(&SECRET);
+    let sc = scopes();
+    let short = [ChainLink {
+        j: ks.new_token_id("vk_root", None, EXP - 1).expect("id"),
+        c: None,
+    }];
+    assert_eq!(
+        ks.mint(&mint_req(&sc, &short)).map(|m| m.exp),
+        Err(DelegateMintError::InvalidClaims)
+    );
+    let mut claims = claims_value(&ks);
+    claims["ch"] = json::json!([{ "j": short[0].j.clone() }]);
+    let token = signed(&key, DELEGATE_TOKEN_PREFIX, &claims);
+    assert_eq!(
+        ks.verify(&token, IAT, None),
+        Err(DelegateVerifyError::InvalidClaims)
+    );
+    // An ancestor that outlives the token, or ends with it, is fine.
+    let same = [ChainLink {
+        j: ks.new_token_id("vk_root", None, EXP).expect("id"),
+        c: None,
+    }];
+    ks.mint(&mint_req(&sc, &same))
+        .expect("an ancestor ending with the token mints");
 }
