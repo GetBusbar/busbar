@@ -13,14 +13,18 @@ use std::sync::Arc;
 use std::task::Poll;
 
 use busbar_contract::crypto::{testing::rcgen, tls};
-use busbar_contract::transport::wire::{ConnectionSecurity, RawIo, SecuredIo};
+use busbar_contract::transport::wire::{ConnectionSecurity, SecuredIo};
 use busbar_kernel::limits::process_admission::{AdmissionClass, ProcessAdmission};
 use futures::io::{AsyncRead, AsyncWriteExt};
 use tokio::io::{AsyncReadExt, DuplexStream};
 use tokio_rustls::client::TlsStream;
 use tokio_util::compat::TokioAsyncReadCompatExt;
 
-use super::Tls;
+use super::{Secured, Tls};
+
+/// A server connection a test accepted over one end of an in-memory duplex.
+type Server =
+    SecuredIo<Secured<crate::raw_progress::TestCarrier<tokio_util::compat::Compat<DuplexStream>>>>;
 
 /// Idle connections opened on storage that holds two whole output plans: four times the two that
 /// charging the whole plan for each connection's life admits.
@@ -56,9 +60,9 @@ async fn accept(
     security: &Tls,
     client: &Arc<rustls::ClientConfig>,
     budget: &Arc<ProcessAdmission>,
-) -> io::Result<(SecuredIo, TlsStream<DuplexStream>)> {
+) -> io::Result<(Server, TlsStream<DuplexStream>)> {
     let (server_io, client_io) = tokio::io::duplex(65536);
-    let raw: Box<dyn RawIo> = Box::new(server_io.compat());
+    let raw = server_io.compat();
     let storage = budget.connection_storage(AdmissionClass::Data);
     let connector = tokio_rustls::TlsConnector::from(client.clone());
     let (server, client) = tokio::join!(
@@ -73,7 +77,7 @@ async fn accept(
 }
 
 /// What the wrap charges for the handshake's facts it keeps (ALPN, SNI, the peer's leaf).
-fn facts(server: &SecuredIo) -> usize {
+fn facts(server: &Server) -> usize {
     let handshake = server
         .tls_handshake
         .as_ref()
@@ -84,7 +88,7 @@ fn facts(server: &SecuredIo) -> usize {
 }
 
 /// Poll the server's read once with nothing sent: the connection waits for its peer.
-async fn rest(server: &mut SecuredIo) {
+async fn rest(server: &mut Server) {
     let mut byte = [0u8; 1];
     let polled =
         std::future::poll_fn(|cx| Poll::Ready(Pin::new(&mut server.io).poll_read(cx, &mut byte)))
