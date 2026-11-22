@@ -3437,7 +3437,7 @@ impl FarEnd for EgressFarEnd<'_> {
             each(
                 CandidateFacts {
                     idx,
-                    model: facts
+                    wire_name: facts
                         .filter(|f| !f.model.is_empty())
                         .map_or_else(|| m.name.clone(), |f| f.model.clone()),
                     provider: self
@@ -3468,7 +3468,7 @@ impl FarEnd for EgressFarEnd<'_> {
     fn scope(&self, _token: &Pass<Route>) -> Option<super::RoutedScope> {
         let pool = self.egress.pools.get(&self.route.pool)?;
         Some(super::RoutedScope {
-            pool: pool.name.clone(),
+            member_set: pool.name.clone(),
             container: Text::EMPTY,
         })
     }

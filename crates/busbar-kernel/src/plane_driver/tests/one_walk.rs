@@ -132,7 +132,12 @@ fn group_members(groups: &BTreeMap<String, DeclaredGroup>) -> Vec<(&str, Vec<&st
     groups
         .iter()
         .map(|(name, group)| {
-            let members = group.pool.members.iter().map(String::as_str).collect();
+            let members = group
+                .member_set
+                .members
+                .iter()
+                .map(String::as_str)
+                .collect();
             (name.as_str(), members)
         })
         .collect()
@@ -159,10 +164,10 @@ fn groups_are_read_where_the_plane_declares_them() {
         [("q", vec!["m1", "m2"]), ("r", vec!["m2"])]
     );
     let q = &groups["q"];
-    assert_eq!(q.pool.fallback.as_deref(), Some("r"));
-    assert!(!q.pool.member_granted);
+    assert_eq!(q.member_set.fallback.as_deref(), Some("r"));
+    assert!(!q.member_set.member_granted);
     assert_eq!(q.tiers, [0, 1], "a member writing no tier is at tier 0");
-    assert!(groups["r"].pool.member_granted);
+    assert!(groups["r"].member_set.member_granted);
     assert_eq!(groups["r"].tiers, [0], "no tier written: declared order");
 }
 

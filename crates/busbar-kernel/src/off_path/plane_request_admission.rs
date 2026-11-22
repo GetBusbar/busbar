@@ -374,7 +374,7 @@ fn declared_group(entry: &busbar_contract::yaml::Value) -> Result<DeclaredGroup,
         .and_then(Value::as_bool)
         .unwrap_or(false);
     Ok(DeclaredGroup {
-        pool: SectionMemberSet {
+        member_set: SectionMemberSet {
             members,
             fallback,
             member_granted,

@@ -180,7 +180,7 @@ pub fn target_flags(stated: u32, caller_owned: bool) -> u32 {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Candidate {
     /// Exact member set and member returned by the admitted walk, before display-name conversion.
-    pub pool: Box<str>,
+    pub member_set: Box<str>,
     pub qualified_member: Box<str>,
     pub identity: TargetIdentity,
     /// Frozen configured rate-resource label; descriptive data, never admission authority.
@@ -204,7 +204,7 @@ impl Candidate {
     /// re-resolution of the same target is asked for beside [`Self::qualified_member`].
     #[must_use]
     pub fn walked(&self) -> &str {
-        &self.pool
+        &self.member_set
     }
 
     /// Runs `f` over the [`TargetIn`] of attempt `attempt` (from 1) to this member.
@@ -212,22 +212,22 @@ impl Candidate {
         &self,
         attempt: u32,
         dialect: &str,
-        model: &str,
+        wire_name: &str,
         f: impl FnOnce(&TargetIn<'_>) -> R,
     ) -> R {
-        self.with_admission_target(attempt, dialect, model, &[], f)
+        self.with_admission_target(attempt, dialect, wire_name, &[], f)
     }
 
     pub(crate) fn with_admission_target<R>(
         &self,
         attempt: u32,
         dialect: &str,
-        model: &str,
+        wire_name: &str,
         admission: &[u8],
         f: impl FnOnce(&TargetIn<'_>) -> R,
     ) -> R {
-        let (dialect, model) = match &self.identity {
-            TargetIdentity::Registration => (dialect, model),
+        let (dialect, wire_name) = match &self.identity {
+            TargetIdentity::Registration => (dialect, wire_name),
             TargetIdentity::Catalog {
                 wire_format,
                 wire_name,
@@ -243,7 +243,7 @@ impl Candidate {
             attempt,
             flags: self.flags,
             dialect,
-            model,
+            model: wire_name,
             base_path: &self.base_path,
             upstream: &self.upstream,
             provider: &self.provider,
@@ -803,7 +803,7 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
     task: &mut Task<'_, K>,
     wants: &Wants,
     dialect: &str,
-    model: &str,
+    wire_name: &str,
     members: &mut M,
     send: &mut S,
     resolver: &Resolver<'_>,
@@ -845,7 +845,7 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
         };
         let mut fed = if task.selected_attempts() {
             let Some(prepared) =
-                task.prepare_selected(&member, attempts, dialect, model, effects)?
+                task.prepare_selected(&member, attempts, dialect, wire_name, effects)?
             else {
                 members.declined(&member);
                 continue;
@@ -896,7 +896,7 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
             }
         } else {
             let answer =
-                member.with_target(attempts, dialect, model, |t| task.upstream(t, effects))?;
+                member.with_target(attempts, dialect, wire_name, |t| task.upstream(t, effects))?;
             if answer
                 .attempt
                 .as_ref()
@@ -1002,12 +1002,12 @@ pub async fn probe_member<K: Calls + ?Sized, S: UpSend>(
     calls: &K,
     member: &Candidate,
     dialect: &str,
-    model: &str,
+    wire_name: &str,
     send: &mut S,
     effects: &dyn Effects,
 ) -> Result<ProbeOutcome, SessionError> {
     let (mut task, answer) =
-        member.with_target(1, dialect, model, |t| Task::probe(calls, t, effects))?;
+        member.with_target(1, dialect, wire_name, |t| Task::probe(calls, t, effects))?;
     if answer
         .attempt
         .as_ref()

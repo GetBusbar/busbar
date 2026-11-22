@@ -120,7 +120,7 @@ fn exchange() -> UpExchange {
 
 fn candidate() -> Candidate {
     Candidate {
-        pool: "pool".into(),
+        member_set: "pool".into(),
         qualified_member: "fixture-member".into(),
         identity: crate::plane_driver::port_upstream::TargetIdentity::Registration,
         resource: None,
@@ -221,7 +221,7 @@ fn the_same_member_in_two_pools_uses_each_pools_resolved_target() {
     let walk = EgressWalk::new(&make, &tok, &targets, &verify);
     for pool in ["fast", "careful"] {
         let picked = finish(walk.members().next(&Wants::default())).unwrap();
-        assert_eq!(&*picked.pool, pool);
+        assert_eq!(&*picked.member_set, pool);
         assert_eq!(&*picked.qualified_member, "seat\u{1f}model");
         assert_eq!(
             picked.resource.as_deref(),

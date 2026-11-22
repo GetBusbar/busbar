@@ -119,6 +119,6 @@ impl RequestRoutes {
 /// walked in its written order).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DeclaredGroup {
-    pub pool: SectionMemberSet,
+    pub member_set: SectionMemberSet,
     pub tiers: Vec<u32>,
 }

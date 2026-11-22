@@ -845,7 +845,7 @@ pub(crate) fn section_pools(
                 .into_iter()
                 .map(|(name, group)| {
                     let configured = ConfiguredSectionPool {
-                        pool: group.pool,
+                        pool: group.member_set,
                         tiers: group.tiers,
                         breaker: breakers.remove(&name),
                     };

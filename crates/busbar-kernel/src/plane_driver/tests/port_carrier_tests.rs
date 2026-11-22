@@ -76,7 +76,7 @@ fn table(names: &[&str]) -> Arc<Table> {
 
 fn candidate(name: &str) -> Candidate {
     Candidate {
-        pool: "pool".into(),
+        member_set: "pool".into(),
         qualified_member: "fixture-member".into(),
         identity: crate::plane_driver::port_upstream::TargetIdentity::Registration,
         resource: None,

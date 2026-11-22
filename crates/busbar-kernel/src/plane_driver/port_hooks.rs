@@ -424,7 +424,7 @@ pub(crate) const REJECT_STATUSES: usize = 100;
 /// that can decide the walk (every rewrite, gate and base policy of the member set's scope and their
 /// fallbacks, by [`Call::decider`]), resolved once when the walk is bound.
 pub struct RouteCounters {
-    pub(crate) pool: Arc<str>,
+    pub(crate) member_set: Arc<str>,
     pub(crate) deciders: BTreeMap<Arc<str>, Decider>,
 }
 
@@ -458,7 +458,7 @@ impl RouteCounters {
             metrics::counter!(
                 ROUTE_POLICY_REJECTIONS_TOTAL,
                 "policy" => Arc::clone(policy),
-                "pool" => Arc::clone(&self.pool),
+                "pool" => Arc::clone(&self.member_set),
                 "status" => crate::cold::route_policy_status_label(status),
             )
         })
@@ -495,7 +495,7 @@ pub struct Selected {
 /// Selection uses the same configured scope as the native egress walk, never a body field.
 pub struct Selection<'a> {
     pub route: u32,
-    pub pool: &'a str,
+    pub member_set: &'a str,
     pub container: &'a str,
     pub dialect: &'a str,
     pub principal: Option<&'a str>,
