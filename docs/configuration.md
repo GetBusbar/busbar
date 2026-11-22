@@ -316,6 +316,14 @@ the secret.
   one credential serves two entries.
 - **None:** `api_key: none` declares an upstream that takes no credential (a local Ollama or vLLM).
 
+What the binary does today: the short form reaches a model or decisions provider only. A registration (an MCP
+server under `tools.servers`, an A2A agent under `agents.agents`) does not present its entry's `api_key`. An entry
+it references that states a credential reference is refused: `its providers: entry carries api_key, which a
+registration's connection does not present; bind the credential with auth: on the entry`. Such an entry states
+`api_key: none`. A server that needs a credential writes its connection inline, without `provider:`, and binds the
+credential on the registration's own `auth:` (`auth: { bearer: { env: VAR } }`), because a reference may not
+restate `auth`.
+
 ### Consent: `allow_private` and `insecure_transport`
 
 Consent is the operator's and is written under `providers.<name>` in `config.yaml` only. A catalog file that
@@ -395,30 +403,32 @@ pools:
     members: [{ model: claude-sonnet }]
 ```
 
-**An MCP server.**
+**An MCP server.** A registration takes no `api_key` from its entry ([Credentials](#credentials)), so this one
+is a keyless public server, as the shipped catalog lists it.
 
 ```yaml
 # providers.yaml
-anthropic-mcp:
+microsoft-learn-mcp:
   protocol: mcp
-  url: https://mcp.anthropic.example/mcp
+  url: https://learn.microsoft.com/api/mcp
 ```
 
 ```yaml
 # config.yaml
 providers:
-  anthropic-mcp:
-    api_key: { env: ANTHROPIC_MCP_KEY }
+  microsoft-learn-mcp:
+    api_key: none
 tools:
   format: 2
   resource: { authorization_servers: ["https://auth.internal.example"] }
   servers:
-    anthropic:
-      provider: anthropic-mcp
+    learn:
+      provider: microsoft-learn-mcp
       pin: { mechanism: unpinned }
 ```
 
-**An A2A agent.**
+**An A2A agent.** The agent is identified by its pinned issuer key; the entry states no credential, as for an MCP
+server.
 
 ```yaml
 # providers.yaml
@@ -431,7 +441,7 @@ planner-a2a:
 # config.yaml
 providers:
   planner-a2a:
-    api_key: { env: PLANNER_API_KEY }
+    api_key: none
 agents:
   format: 2
   agents:
