@@ -115,7 +115,7 @@ fn catalog_lanes(
     let mut lanes = std::collections::BTreeMap::<&str, (&str, &ResolvedMember)>::new();
     for (instance, plan) in catalogs {
         for member in plan.targets().values() {
-            match lanes.entry(member.model.as_str()) {
+            match lanes.entry(member.member.as_str()) {
                 Entry::Vacant(slot) => {
                     slot.insert((instance.as_str(), member));
                 }
@@ -127,7 +127,7 @@ fn catalog_lanes(
                     {
                         return Err(format!(
                             "model '{}' is configured by planes '{other}' and '{instance}' with a different provider or limits; a model maps to one lane and must state one provider, max_concurrent and max_requests",
-                            member.model
+                            member.member
                         ));
                     }
                 }
@@ -2276,7 +2276,7 @@ async fn build_app_native(
             p.name,
             p.members
                 .iter()
-                .map(|m| lane_inputs[m.lane_idx].model.clone())
+                .map(|m| lane_inputs[m.lane_idx].member.clone())
                 .collect::<Vec<_>>()
                 .join(", "),
             agg
