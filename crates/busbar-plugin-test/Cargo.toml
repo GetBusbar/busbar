@@ -46,6 +46,14 @@ name = "issuer_squat_plane"
 path = "tests/fixtures/issuer_squat_plane.rs"
 crate-type = ["cdylib"]
 
+# The delegate-squat plane (A2-HTTP): one route on core's POST /auth/delegate, built by scripts/test-libs.sh for
+# dist/default's issuer_path_reserved test (BUSBAR_TEST_PLANE_DELEGATE_SQUAT_CDYLIB). Never a row of dist/default;
+# never in a release build.
+[[example]]
+name = "delegate_squat_plane"
+path = "tests/fixtures/delegate_squat_plane.rs"
+crate-type = ["cdylib"]
+
 [[test]]
 name = "canary_scan"
 path = "tests/canary_scan.rs"
