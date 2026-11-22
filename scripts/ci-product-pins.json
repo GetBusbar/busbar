@@ -95,7 +95,7 @@
     {
       "repo": "busbar-plane-llm",
       "url": "https://git.getbusbar.dev/GetBusbar/busbar-plane-llm",
-      "commit": "d158580ee4a1a111e1b8a06151ba508c0e21189a",
+      "commit": "1ee6397c2598783908fcb6a26a360468b9c6c78b",
       "package": "busbar-plane-llm-plugin",
       "kind": "plane",
       "alias": "llm",
@@ -305,13 +305,13 @@
     {
       "repo": "busbar-plane-streaming",
       "url": "https://github.com/GetBusbar/busbar-plane-streaming",
-      "commit": "5f648f33584bdec801266b2c7f92ca1f6d3cf91d",
+      "commit": "8f49dbaec21e391a0deb772cda59d46dc4f1114c",
       "package": "busbar-plane-streaming-plugin",
       "kind": "plane",
       "alias": "streaming",
       "image": "libbusbar_plane_streaming_plugin.so",
       "declares": "plane-streaming/declares.json",
-      "lock_sha256": "d2164e17c00777ed9f1a0bf8b233660a6804a44d78d618b6b1b40ca27f1c3679"
+      "lock_sha256": "1a45e5088abaa2ce821ccad09054daa9a3b68bedc0bef3fff430a339021c52b2"
     },
     {
       "repo": "busbar-secret-vault",
