@@ -1388,8 +1388,7 @@ fn validate_native_manifest(
     {
         return Err("native manifest name/version/kind/ABI must match its validated stamp and the current native ABI".into());
     }
-    if m.statement.is_some()
-        || m.settings_schema.is_some()
+    if m.settings_schema.is_some()
         || m.schema_derived
         || m.declares != Declares::default()
         || m.needs != HookNeeds::default()
@@ -1399,7 +1398,72 @@ fn validate_native_manifest(
                 .into(),
         );
     }
+    // A native statement states nothing the image does not: it must be exactly the native
+    // rendering of this stamp and of the schema it carries. The loader holds that schema to the
+    // image's own describe when it admits the image.
+    if let Some(stated) = m.stated()? {
+        let own = native_statement(stamp, &stated.settings_schema.bytes)?;
+        if m.stated_rendering()?.as_deref() != Some(own.as_slice()) {
+            return Err(
+                "native manifest statement is not the native rendering of its validated stamp"
+                    .into(),
+            );
+        }
+    }
     Ok(())
+}
+
+/// THE NATIVE STATEMENT RENDERING: the canonical Statement rendering
+/// ([`busbar_artifact_metadata::rendering`]) of a native (MIN-3) image whose verified stamp is
+/// `stamp` and whose describe states the settings schema `schema` (public JSON; empty when the
+/// describe states none). Name, version, kind and kind ABI are the stamp's; what the native ABI
+/// does not state (sections, claims, needs, families, secret references, extensions, answers) is
+/// rendered empty, never guessed, and `max_inflight` is zero (the host bounds in-flight calls).
+/// The pack tool signs it; validation and admission rebuild it and compare byte for byte.
+///
+/// # Errors
+/// A field does not fit the rendering.
+pub fn native_statement(
+    stamp: &busbar_plugin_abi::stamp::Stamp,
+    schema: &[u8],
+) -> Result<Vec<u8>, String> {
+    use busbar_artifact_metadata::rendering::{write, Read, ReadBlob};
+    let blob = |fmt: u32, bytes: &[u8]| ReadBlob {
+        fmt,
+        flags: 0,
+        bytes: bytes.to_vec(),
+    };
+    let settings_schema = if schema.is_empty() {
+        blob(busbar_artifact_metadata::BLOB_ABSENT, &[])
+    } else {
+        blob(busbar_artifact_metadata::BLOB_JSON, schema)
+    };
+    let stated = Read {
+        mechanism_version: busbar_artifact_metadata::versions::MECHANISM.raw(),
+        kind: stamp.kind,
+        kind_abi: stamp.kind_abi,
+        max_inflight: 0,
+        name: crate::scan::text(&stamp.name).to_owned(),
+        version: crate::scan::text(&stamp.version).to_owned(),
+        families: Vec::new(),
+        diag_ids: Vec::new(),
+        kind_tail_size: 0,
+        kind_tail: Vec::new(),
+        extensions: blob(busbar_artifact_metadata::BLOB_ABSENT, &[]),
+        secret_refs: Vec::new(),
+        settings_schema,
+        marks: 0,
+        mark_words: Vec::new(),
+        rewrites: Vec::new(),
+        sections: Vec::new(),
+        needs: Vec::new(),
+        target_from: String::new(),
+        trust_from: String::new(),
+        answers: Vec::new(),
+        claims: Vec::new(),
+        measurement_classes: Vec::new(),
+    };
+    write(&stated).map_err(|e| format!("native Statement {} does not render", e.what))
 }
 
 fn validate_identity_for(m: &Manifest, host_identity: &str, native: bool) -> Result<(), String> {

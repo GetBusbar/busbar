@@ -29,7 +29,22 @@ fn the_real_native_image_supplies_signed_metadata_and_closes_on_the_worker() {
     assert_eq!(manifest.former_names, ["old-native", "native"]);
     assert_eq!(manifest.version, env!("CARGO_PKG_VERSION"));
     assert_eq!(manifest.abi_version, busbar_plugin_abi::versions::SECRET);
-    assert!(manifest.statement.is_none());
+    let stated = manifest
+        .stated()
+        .unwrap()
+        .expect("a native pack signs the image's own statement");
+    assert_eq!(
+        (
+            stated.name.as_str(),
+            stated.version.as_str(),
+            stated.kind_abi
+        ),
+        (
+            manifest.name.as_str(),
+            manifest.version.as_str(),
+            manifest.abi_version
+        )
+    );
     let signed = crate::test_host::test_sign(manifest, &bytes);
     let archive = crate::tarball::package(&signed, "native.so", &bytes).unwrap();
     let unpacked = crate::tarball::unpack(&archive).unwrap();

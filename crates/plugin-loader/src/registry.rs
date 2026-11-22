@@ -66,6 +66,10 @@ pub struct LoadablePlugin {
     pub(crate) settings_schema: Option<String>,
     /// Parsed at admission; admin discovery never calls the door to read declarations.
     configuration_statement: Option<Box<busbar_contract::rendering::Read>>,
+    /// A native (MIN-3) image: its signed statement is the native rendering of its stamp and
+    /// describe, never a door's, so it is not a door candidate and its secret and reference
+    /// positions are its describe's.
+    native: bool,
 }
 
 impl LoadablePlugin {
@@ -95,6 +99,9 @@ impl LoadablePlugin {
 
     pub fn candidate(&self) -> Result<Option<crate::boot::Candidate>, String> {
         let named = |e: String| format!("plugin '{}': {e}", self.manifest.name);
+        if self.native {
+            return Ok(None);
+        }
         let Some(stated) = self.manifest.stated_rendering().map_err(named)? else {
             return Ok(None);
         };
@@ -107,8 +114,12 @@ impl LoadablePlugin {
             .map_err(named)
     }
 
-    /// The Statement bytes this plugin's manifest carries, when it carries one.
+    /// The door Statement bytes this plugin's manifest carries, when it carries one. A native
+    /// image's statement is not a door's: its secret and reference positions are its describe's.
     pub fn statement(&self) -> Option<Vec<u8>> {
+        if self.native {
+            return None;
+        }
         self.manifest.stated_rendering().ok().flatten()
     }
 
@@ -488,6 +499,8 @@ fn examine(path: &Path, policy: &TrustPolicy) -> FileOutcome {
                 Ok(statement) => statement.map(Box::new),
                 Err(reason) => return FileOutcome::Invalid { file, reason },
             };
+            // validate_structure classified these bytes: a native stamp is read once, here.
+            let native = matches!(crate::sign::native_stamp(&unpacked.lib_bytes), Ok(Some(_)));
             let plugin = LoadablePlugin {
                 file,
                 manifest: unpacked.manifest,
@@ -498,6 +511,7 @@ fn examine(path: &Path, policy: &TrustPolicy) -> FileOutcome {
                 ephemeral: false,
                 settings_schema,
                 configuration_statement,
+                native,
             };
 
             FileOutcome::Loadable(plugin)

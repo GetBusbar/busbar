@@ -204,7 +204,23 @@ fn pack_cli_respects_allow_untrusted_and_returns_the_right_exit_code() {
     assert_eq!(up.lib_bytes, std::fs::read(&lib_path).unwrap());
     assert_eq!(up.manifest.sha256, sha256_hex(&up.lib_bytes));
     assert_eq!(up.manifest.version, env!("CARGO_PKG_VERSION"));
-    assert!(up.manifest.statement.is_none());
+    let stated = up
+        .manifest
+        .stated()
+        .unwrap()
+        .expect("a native pack signs the image's own statement");
+    assert_eq!(
+        (
+            stated.name.as_str(),
+            stated.version.as_str(),
+            stated.kind_abi
+        ),
+        (
+            up.manifest.name.as_str(),
+            up.manifest.version.as_str(),
+            up.manifest.abi_version
+        )
+    );
     assert!(
         busbar_plugin_loader::sign::evaluate(&up.lib_bytes, &up.manifest, &Default::default())
             .is_err()
@@ -300,7 +316,22 @@ fn pack_cli_leaves_operational_metadata_in_the_signed_image() {
     assert_eq!(manifest.needs, Default::default());
     assert!(manifest.settings_schema.is_none());
     assert!(!manifest.schema_derived);
-    assert!(manifest.statement.is_none());
+    let stated = manifest
+        .stated()
+        .unwrap()
+        .expect("a native pack signs the image's own statement");
+    assert_eq!(
+        (
+            stated.name.as_str(),
+            stated.version.as_str(),
+            stated.kind_abi
+        ),
+        (
+            manifest.name.as_str(),
+            manifest.version.as_str(),
+            manifest.abi_version
+        )
+    );
     assert_eq!(unpacked.lib_bytes, std::fs::read(&library).unwrap());
     assert_eq!(manifest.sha256, sha256_hex(&unpacked.lib_bytes));
     let signed = serde_json::to_value(&manifest).unwrap();
