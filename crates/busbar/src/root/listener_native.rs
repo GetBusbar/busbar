@@ -7,10 +7,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use busbar_contract::secure::SecureVec;
-use busbar_contract::transport::wire::{ConnectionSecurity, SecuredIo};
+use busbar_contract::transport::wire::SecuredIo;
 use busbar_core_connector::framed_stream::session::{Inbound, TransportConn};
-use busbar_core_connector::raw_progress::{self, SessionIo};
+use busbar_core_connector::raw_progress::{self, SessionIo, TcpCarrier};
 use busbar_core_connector::response_delivery::DeliveryLedger;
+use busbar_core_connector::tls::{Secured, Security};
 use busbar_kernel::inbound::native::{
     AcceptedConnection, ArrivalRefusal, CompletingPhysicalRequest, PhysicalConnection,
     PhysicalListener, PhysicalRequest, StreamOwner,
@@ -183,14 +184,14 @@ impl NativeListener {
     pub(crate) async fn accepted(
         &self,
         stream: tokio::net::TcpStream,
-        security: Option<&dyn ConnectionSecurity>,
+        security: Option<&Security<TcpCarrier>>,
     ) -> Result<OpenedConnection, InputError> {
         let peer = Address::capture(stream.peer_addr().map_err(InputError::Io)?)?;
         let local = Address::capture(stream.local_addr().map_err(InputError::Io)?)?;
         let storage = self.budget.connection_storage(self.class);
         let raw = raw_progress::connection(raw_progress::tcp(stream), storage);
         let secured = match security {
-            None => SecuredIo::anonymous(raw),
+            None => Secured::plain(raw),
             Some(security) => {
                 tokio::time::timeout(self.limits.handshake_timeout, security.wrap(raw))
                     .await
@@ -203,7 +204,7 @@ impl NativeListener {
 
     fn open(
         &self,
-        mut io: SecuredIo,
+        mut io: SecuredIo<Secured<TcpCarrier>>,
         peer: &str,
         local: &str,
     ) -> Result<OpenedConnection, InputError> {
