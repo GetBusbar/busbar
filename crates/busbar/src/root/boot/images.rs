@@ -168,7 +168,7 @@ impl FileImages {
     }
 
     /// Publish these images' hook facts (WP3 hook step): the one source config validation reads hook names,
-    /// linkage and ranking words from. Called by the stage that prepares the images it serves or validates, never
+    /// linkage and ordering words from. Called by the stage that prepares the images it serves or validates, never
     /// by a per-read phase one (which mutates nothing).
     pub(crate) fn publish_hooks(&self) {
         crate::root::off_path::hooks::publish_images(
@@ -757,7 +757,7 @@ fn with_http_instances(
         })
         .collect();
     // Where each instance's registrations sit in its block (its describe's D_UPSTREAM_PATH, for a
-    // plane that states no dialect): the read takes core's words off them there.
+    // plane that states no caller wording): the read takes core's words off them there.
     let registrations: Vec<(String, Vec<String>)> = sections
         .names()
         .filter_map(|name| {

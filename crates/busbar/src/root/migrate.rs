@@ -209,7 +209,7 @@ pub(crate) fn plan_for_validate(
     else {
         return Ok(Vec::new());
     };
-    // The 1.5.5 admin token reference becomes boot's `settings: {sha256}` shape without being
+    // The 1.5.5 operator token reference becomes boot's `settings: {sha256}` shape without being
     // resolved (no secret instance is open here), so the planned document is one the strict read
     // takes, as boot's write makes it.
     plan.judge_operator_tokens().map_err(text_of)?;
@@ -326,11 +326,11 @@ pub(crate) fn held(path: &Path) -> Option<SecureString> {
     held_in(PENDING.get(), path)
 }
 
-/// `--validate` only: the held config.yaml with step 5's admin token digest applied
+/// `--validate` only: the held config.yaml with step 5's operator token digest applied
 /// ([`digest_for_validate`]). Boot never sets it: its step 5 writes the digest.
 static VALIDATE_DIGESTED: OnceLock<String> = OnceLock::new();
 
-/// `--validate`'s step 5 digest (ADMIN-TOKEN-MIGRATE), once its secret instances are open: a held
+/// `--validate`'s step 5 digest (the operator token migration), once its secret instances are open: a held
 /// plan whose operator definition carries a 1.5.5 `token:` is judged as boot writes it, with
 /// `settings: {sha256}` in the token's place, so the operator credential is judged exactly as the
 /// stamped boot judges it rather than refused for the 1.5 `token:` boot itself replaces. From then
@@ -702,7 +702,7 @@ fn linked_files() -> Result<crate::root::boot::images::FileImages, String> {
 
 /// The billable classes each plane image of `files` declared at describe (`D_USAGE_CLASS`), under
 /// the instance name it is admitted as, and whether it declared legacy names (`D_LEGACY_CLASS`):
-/// the plane an unqualified card lane belongs to. Read from the admitted images, never a table.
+/// the plane an unqualified rate-card lane belongs to. Read from the admitted images, never a table.
 pub(crate) fn plane_units(
     files: &crate::root::boot::images::FileImages,
 ) -> Vec<busbar_kernel::config_validate::PlaneUnits> {
@@ -947,7 +947,7 @@ fn audit_rows(report: &[String]) -> Vec<(&'static str, String)> {
                 .strip_prefix("BUSBAR-3411: removed the retired cloud-metadata carve-out key(s) ")
                 .and_then(|rest| rest.split_once(';'))
                 .map(|(paths, _)| ("migrate.metadata_carve_out_removed", paths));
-            // The binding written to keep 1.5.5's ungoverned access: a grant of every pool with
+            // The binding written to keep 1.5.5's ungoverned access: a grant of every member group with
             // no budget, audited by its path.
             let granted = || {
                 line.strip_prefix("BUSBAR-3408: ")

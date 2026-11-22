@@ -162,9 +162,9 @@ impl NativeNests {
             return NestReply::Unserved(NEST_PARENT_GONE);
         };
         // A host-bound child (a hook's child grant, LEDGER S-R11) walks only the grant's target: its
-        // seat's walk confined to that one member of its pool, its spend capped at the grant's
+        // seat's walk confined to that one member of its member group, its spend capped at the grant's
         // budget. A seat that forwards nothing serves it nothing; a target the walk cannot reach
-        // is denied its scope: never the whole pool, never an unconstrained ordinary request.
+        // is denied its scope: never the whole member group, never an unconstrained ordinary request.
         let bound = match &nest.constraints {
             None => None,
             Some(constraints) => {

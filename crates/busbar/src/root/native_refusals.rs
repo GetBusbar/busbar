@@ -62,9 +62,9 @@ pub(crate) fn client(
         | ReasonCode::Superseded
         | ReasonCode::MethodNotAllowed => R_INVALID,
     };
-    // The actual core request status/text remains authoritative for request-specific decisions
+    // The actual core request status/text remains authoritative for request-specific outcomes
     // (413, NoRate400, upstream availability503). Monetary and replay semantics have native
-    // generic defaults; the selected plane alone applies its caller-dialect override.
+    // generic defaults; the selected plane alone applies its caller-facing override.
     let status = match code {
         R_BUDGET => 402,
         R_REPLAYED => 409,

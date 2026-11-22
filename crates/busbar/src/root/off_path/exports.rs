@@ -98,7 +98,7 @@ fn export_image(
 fn probed(instance: &str, described: &busbar_plugin_loader::instance::Described) -> Probed {
     use busbar_plugin_abi::kinds::export::export::{tag, RecorderRec};
     let mut problems = Vec::new();
-    let streams = described
+    let stream_ids = described
         .items
         .iter()
         .find(|(t, _)| *t == tag::D_STREAMS)
@@ -131,7 +131,7 @@ fn probed(instance: &str, described: &busbar_plugin_loader::instance::Described)
                 }
             }
         });
-    (Some(streams), problems, recorder)
+    (Some(stream_ids), problems, recorder)
 }
 
 impl ExportAxis for RootExports {

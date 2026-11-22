@@ -730,7 +730,7 @@ pub(crate) struct Report {
     /// The SERVING lane's config name — the lane that actually answered, after any failover, which
     /// is the key a rate card is written against and the key the legacy row carries.
     pub lane: String,
-    /// The unit's metering `group`, `pool` and `provider`, as recipe `v7` seals them.
+    /// The unit's metering attribution (its group, member group and provider), as recipe `v7` seals it.
     pub attribution: String,
 }
 
@@ -858,7 +858,7 @@ impl NodeEndPost {
     }
 
     /// The issuer and client of the core-issued credential the unit was admitted on, onto its
-    /// record-to-be (OAUTH-CORE S14). Nothing is taken for a unit another credential admitted.
+    /// record-to-be (core issuer design, S14). Nothing is taken for a unit another credential admitted.
     pub(crate) fn minted_via(&self, key: UnitKey, minted: busbar_kernel_audit::MintedVia) {
         if let Some(open) = self.lock(key).get_mut(&key) {
             open.sealing.ran.minted_via = Some(minted);
@@ -1157,8 +1157,8 @@ struct Ran {
     /// What `records.user` and `records.labels` keep of the unit (ADMIN-API-1.6 §3.5): empty, with
     /// no allocation, unless the operator switched them on.
     records: busbar_kernel_audit::RecordFacts,
-    /// Who minted the credential the unit was admitted on, when core's issuer did (OAUTH-CORE
-    /// S14): sealed as the record's minted-via tail. `None` for every other credential.
+    /// Who minted the credential the unit was admitted on, when core's issuer did (core
+    /// issuer design, S14): sealed as the record's minted-via tail. `None` for every other credential.
     minted_via: Option<busbar_kernel_audit::MintedVia>,
 }
 
@@ -1414,9 +1414,9 @@ fn verified_lane(verified: &[LaneId], lane: &str) -> Option<&'static str> {
 #[cfg(test)]
 #[test]
 fn a_local_billing_lane_keeps_only_a_unique_verified_route_destination() {
-    let a = LaneId::new("a2a\u{1f}planner-a");
-    let b = LaneId::new("a2a\u{1f}planner-b");
-    let billing = Some("a2a\u{1f}agent:planner-b");
+    let a = LaneId::new("plane\u{1f}planner-a");
+    let b = LaneId::new("plane\u{1f}planner-b");
+    let billing = Some("plane\u{1f}member:planner-b");
     let mut ran = Ran::default();
     assert_eq!(ran.destination(billing), None, "no unverified attribution");
     ran.verified = vec![b];
@@ -1477,8 +1477,8 @@ fn the_captured_selected_identity_is_the_bytes_its_record_reads_back() {
 #[test]
 fn attempts_recorded_on_failover() {
     use busbar_contract::caps::{ReasonCode, StepName};
-    let a = LaneId::new("pool\u{1f}a");
-    let b = LaneId::new("pool\u{1f}b");
+    let a = LaneId::new("group\u{1f}a");
+    let b = LaneId::new("group\u{1f}b");
 
     let mut ran = Ran::default();
     ran.dial(Some(a));
@@ -1808,12 +1808,12 @@ fn checkpoint_facts_serialize_to_the_running_audit_record_bytes() {
         selected_identity: None,
         incarnation: 7,
         principal: "key-1",
-        op_class: "chat",
+        op_class: "call",
         origin: "direct",
         parent: Some(3),
         wall: 1_700_000_000,
         mono: 42,
-        destination: Some("llm\u{1f}openai"),
+        destination: Some("plane\u{1f}upstream"),
         rate_card: Some([9; 20]),
         policy_epoch: 5,
         hooks: HookFacts(&hooks),
@@ -1822,12 +1822,12 @@ fn checkpoint_facts_serialize_to_the_running_audit_record_bytes() {
         selected_identity: None,
         incarnation: 7,
         principal: "key-1".to_owned(),
-        op_class: "chat".to_owned(),
+        op_class: "call".to_owned(),
         origin: "direct".to_owned(),
         parent: Some(3),
         wall: 1_700_000_000,
         mono: 42,
-        destination: Some("llm\u{1f}openai".to_owned()),
+        destination: Some("plane\u{1f}upstream".to_owned()),
         rate_card: Some([9; 20]),
         policy_epoch: 5,
         hooks: vec![

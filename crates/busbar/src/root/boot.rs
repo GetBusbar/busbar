@@ -115,7 +115,7 @@ pub(crate) async fn admit_format_with(
             pending_operations: 4096,
             conflict_retries: 16,
             scan_items: 4096,
-            // Include framing above the existing 16-MiB OAuth logical cell.
+            // Include framing above the existing 16-MiB issuer logical cell.
             scan_bytes: 32 * 1024 * 1024,
         },
         // The configured adapter may initialize only a proven wholly empty
@@ -2014,7 +2014,7 @@ mod start_scan_tests;
 /// scheme gives its security, its default port and the carrier it rides, and the build must assign that carrier
 /// to a transport image. No plugin is asked what a URL means and nothing is opened. `rows` is the configuration's
 /// admitted plugins; the build's carrier assignment is read from its own generated tables, a separately installed
-/// carrier's image counting only when `rows` admits it (so a ws:// provider with no websocket image installed is
+/// carrier's image counting only when `rows` admits it (so a ws:// provider with no carrier image for that scheme installed is
 /// refused here, at configuration, never at request time).
 pub(crate) fn locate_provider_destination(
     rows: &Arc<dyn PluginRows>,

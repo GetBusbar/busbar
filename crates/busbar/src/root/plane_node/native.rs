@@ -237,7 +237,7 @@ impl Node {
             arrived,
             owner.context().origin,
         );
-        // OAUTH-CORE S14: the unit's record names the client core's issuer minted its credential
+        // Core issuer design, S14: the unit's record names the client core's issuer minted its credential
         // for, when it did.
         if let Some((issuer, client)) = allocation.minted_via() {
             native.post.minted_via(

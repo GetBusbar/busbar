@@ -36,7 +36,7 @@ pub trait BootSteps: Sync {
         false
     }
     /// The deployment id of a store-less boot: this process's own, minted once and never kept past
-    /// it (DECISIONS-LOG 19 Nov 23:24, STORELESS-BOOT). Only asked when [`Self::storeless`].
+    /// it (owner log 19 Nov 23:24, STORELESS-BOOT). Only asked when [`Self::storeless`].
     fn deployment_without_store(&self) -> BoxFut<'_, Result<[u8; 16], String>> {
         Box::pin(core::future::ready(Err(
             "this boot has no store to read the deployment id through".to_owned(),
@@ -66,7 +66,7 @@ pub enum BootRefused {
         phase: BootPhase,
         error: Box<OpenError>,
     },
-    /// A 2a/2b instance's re-check after the deployment id was published refused.
+    /// An instance of class 2a/2b: its re-check after the deployment id was published refused.
     Recheck { index: u32, error: Box<OpenError> },
     /// The deployment id could not be read or kept through the store.
     Deployment(String),
