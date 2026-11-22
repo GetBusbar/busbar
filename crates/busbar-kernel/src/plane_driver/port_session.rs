@@ -642,7 +642,7 @@ pub trait ClientSink: Send + Sync {
     /// The caller's messages after an upgrade (§12.27): `Some` only on the client side of an upgrade
     /// request's hand-over. With it, a session whose plane commits with RESPOND(101) is relayed as a message
     /// session ([`super::port_duplex`]); without it (every other request) no session carries a message.
-    fn messages(&self) -> Option<&dyn super::port_duplex::ClientMessages> {
+    fn messages(&self) -> Option<&super::port_duplex::ClientMessages> {
         None
     }
 
@@ -1326,6 +1326,12 @@ impl Answer {
                     dest: self.lent.put(dest.as_bytes()),
                 });
             }
+            // The loader holds it to `request` and `piece` answers and a 1..=128-byte name; a DATA unit's answer
+            // may not state it (it is no read a DATA unit is allowed, below).
+            PlaneOut::PoolHealth { check, pool } => self.intents.push(Intent::PoolHealth {
+                check,
+                pool: self.lent.put(pool.as_bytes()),
+            }),
             PlaneOut::Lookup { flags, limit, key } => self.intents.push(Intent::Lookup {
                 flags,
                 limit,
