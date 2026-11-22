@@ -1669,7 +1669,7 @@ impl EgressFarEnd<'_> {
         self.retire(old);
         Pick::Member {
             name,
-            pool: picked_member_set,
+            member_set: picked_member_set,
             passthrough,
             provider,
         }
@@ -3414,7 +3414,10 @@ impl FarEnd for EgressFarEnd<'_> {
             let Some((member_set, member, call)) = w.completed.take() else {
                 return false;
             };
-            if call != token.call() || member_set != request.pool || member.name != request.member {
+            if call != token.call()
+                || member_set != request.member_set
+                || member.name != request.member
+            {
                 return false;
             }
             // Shape consults this far end's locks, so call it outside the state lock.
@@ -3493,7 +3496,7 @@ impl FarEnd for EgressFarEnd<'_> {
     fn scope(&self, _token: &Pass<Route>) -> Option<super::RoutedScope> {
         let member_set = self.egress.member_sets.get(&self.route.member_set)?;
         Some(super::RoutedScope {
-            pool: member_set.name.clone(),
+            member_set: member_set.name.clone(),
             container: Text::EMPTY,
         })
     }

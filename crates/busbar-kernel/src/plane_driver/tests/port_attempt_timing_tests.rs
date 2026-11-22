@@ -71,7 +71,7 @@ impl FarEnd for Scripted {
 fn pick(name: &str) -> Pick {
     Pick::Member {
         name: name.into(),
-        pool: "pool".into(),
+        member_set: "pool".into(),
         passthrough: false,
         provider: "prov".into(),
     }
