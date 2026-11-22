@@ -571,7 +571,7 @@ mod tests {
     }
 
     fn facts(env: crate::Env) -> Facts {
-        let mut facts = Facts::of_process(Vec::new(), Vec::new());
+        let mut facts = Facts::of_process(Vec::new(), Vec::new(), "BUSBAR_PROVIDERS");
         facts.env = env;
         facts
     }
