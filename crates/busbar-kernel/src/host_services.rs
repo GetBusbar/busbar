@@ -3523,6 +3523,8 @@ impl KernelServices {
             let refusal = crate::governance::TicketRefusal::Delegated;
             return Ran::Now(Stored {
                 value: svc::ticket_refused(refusal.code(), refusal.retry_after_secs()),
+                bytes: Vec::new(),
+                spans: Vec::new(),
                 ..Stored::refused(refusal.reason())
             });
         }
