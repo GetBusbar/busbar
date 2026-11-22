@@ -132,21 +132,26 @@ fn e2e_a2a_connect_reports_a_card_it_could_not_fetch_as_a_failure() {
     let node = boot("a2a-connect-failed", &agent);
     let (status, body) = connect(&node);
     assert_eq!(
-        status, 200,
-        "a card that could not be fetched is still a report: {body}"
+        status, 502,
+        "a card that could not be fetched is a plane failure: {body}"
     );
     let report: Value = busbar_contract::json::parse_value(body.as_bytes())
-        .unwrap_or_else(|_| panic!("the report is JSON: {body}"));
+        .unwrap_or_else(|_| panic!("the failure is JSON: {body}"));
     assert_eq!(
-        report["state"].as_str(),
-        Some("error"),
-        "an unfetched card is in error: {report}"
+        report["error"]["code"].as_str(),
+        Some("agent_unreachable"),
+        "an unfetched card is an unreachable agent: {report}"
+    );
+    assert_eq!(
+        report["agent"].as_str(),
+        Some(AGENT),
+        "the failure names the agent: {report}"
     );
     assert!(
-        report["failure"]
+        report["error"]["message"]
             .as_str()
-            .is_some_and(|failure| !failure.is_empty()),
-        "the report states why: {report}"
+            .is_some_and(|message| message.contains("404")),
+        "the failure names the 404 the agent answered: {report}"
     );
     assert!(
         agent.requests() >= 1,

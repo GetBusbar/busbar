@@ -30,6 +30,7 @@ use std::sync::{Arc, Mutex, RwLock};
 
 use busbar_contract::auth::{FieldKind, LoginForm, LoginOutcome, Principal};
 use busbar_contract::auth_calls::RejectHint;
+use busbar_contract::redacted::Secret;
 use foldhash::HashMap;
 
 use crate::auth::login::LoginJudged;
@@ -326,20 +327,21 @@ pub enum CredentialVerdict {
 pub trait CredentialDoor: Send + Sync {
     /// The form `method` declares.
     fn declared_form<'a>(&'a self, method: &'a str) -> DoorFuture<'a, Option<LoginForm>>;
-    /// Hand the canonical submission to `method`'s `complete_login`.
+    /// Hand the canonical submission to `method`'s `complete_login`, each value already in the
+    /// wiping holder `complete_login` takes it in.
     fn complete<'a>(
         &'a self,
         method: &'a str,
         state: String,
-        submitted: Vec<(String, String)>,
+        submitted: Vec<(String, Secret<String>)>,
     ) -> DoorFuture<'a, (LoginJudged, Option<RejectHint>)>;
 }
 
 /// The canonical submission: what is forwarded, and the account identifier.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Canonical {
-    /// Declared names only, in declared order, each once.
-    pub forwarded: Vec<(String, String)>,
+    /// Declared names only, in declared order, each once; each value in its wiping holder.
+    pub forwarded: Vec<(String, Secret<String>)>,
     /// The first declared Text field's value; `None` when the form declares no Text field.
     pub account: Option<String>,
 }
@@ -367,7 +369,7 @@ pub fn canonicalise(
             account = Some(value.map(|(_, v)| v.clone()).unwrap_or_default());
         }
         if let Some((k, v)) = value {
-            forwarded.push((k.clone(), v.clone()));
+            forwarded.push((k.clone(), Secret::new(v.clone())));
         }
     }
     Ok(Canonical { forwarded, account })
@@ -649,16 +651,13 @@ impl CredentialDoor for AppDoor<'_> {
         &'a self,
         method: &'a str,
         state: String,
-        submitted: Vec<(String, String)>,
+        submitted: Vec<(String, Secret<String>)>,
     ) -> DoorFuture<'a, (LoginJudged, Option<RejectHint>)> {
         let request = busbar_contract::auth_calls::LoginCallback {
             state,
             nonce: None,
             login: busbar_contract::auth::CompleteLogin {
-                submitted: submitted
-                    .into_iter()
-                    .map(|(k, v)| (k, busbar_contract::redacted::Secret::new(v)))
-                    .collect(),
+                submitted,
                 ..Default::default()
             },
         };
