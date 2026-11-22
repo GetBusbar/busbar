@@ -15,7 +15,7 @@
 //! }
 //! ```
 //!
-//! Real time, no `tokio::time::pause`: a store's I/O completes on other threads, so auto-advance
+//! Wall-clock time, no `tokio::time::pause`: a store's I/O completes on other threads, so auto-advance
 //! would fire timers while a commit is in flight. Every bound here is far below any startup window.
 
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -39,7 +39,7 @@ use super::startup::{
 
 /// Every drive-to-state loop is bounded; overrun is a failure naming the case and step.
 const STEPS: usize = 32;
-/// Real time between advances that answered `Pending`.
+/// Wall-clock time between advances that answered `Pending`.
 const WAIT: Duration = Duration::from_millis(50);
 
 /// Where a store's dataset lives.
