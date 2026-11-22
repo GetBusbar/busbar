@@ -162,6 +162,19 @@ impl AuthSet {
             if instance.opened.methods & busbar_plugin_abi::auth::M_VERIFY == 0 {
                 return Err(format!("auth.admin_auth: '{name}' cannot verify"));
             }
+            // A4 design 3: an operator chain never keeps responders apart (`NativeChain::operator`), so one is
+            // refused here, where every admin chain is assembled: it never identifies, and an admin request is
+            // judged by identity alone.
+            if instance.opened.port.responder().is_some() {
+                return Err(
+                    busbar_kernel::diagnostics::coded::config_auth_chain_invalid(format_args!(
+                        "auth.admin_auth: '{name}' is a responder (D_RESPONDER): it answers response \
+                         fields and never identifies, so it cannot judge an admin request. Remove it \
+                         from auth.admin_auth and name it in auth.chain only"
+                    ))
+                    .to_string(),
+                );
+            }
             policies.push(BindingsPolicy::operator(
                 app,
                 instance.opened.who.instance,
