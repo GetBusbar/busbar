@@ -2771,6 +2771,10 @@ pub mod sight_redirect;
 pub mod upstream_binding;
 
 #[cfg(test)]
+#[path = "tests/signed_instance.rs"]
+pub(crate) mod signed_instance;
+
+#[cfg(test)]
 #[path = "tests/tests.rs"]
 mod tests;
 
