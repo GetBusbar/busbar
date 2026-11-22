@@ -28,7 +28,7 @@ use busbar_contract::conn::{
 };
 use busbar_contract::storage::{StorageAccount, StorageDenied, StorageSource};
 use busbar_core_connector::native_dial::NativeCarrier;
-use busbar_core_connector::pool::PoolPosture;
+use busbar_core_connector::reuse::ReusePosture;
 use busbar_core_connector::{Connector, Judged, Verdict};
 use busbar_plugin_abi::plane::CARRIER_HTTP;
 use busbar_plugin_test::fake_needs::FakeNeeds;
@@ -209,7 +209,7 @@ fn fixture() -> Fixture {
         .expect("a runtime");
     busbar_core_connector::io::install_process_reactor(runtime.handle().clone());
     let connector =
-        Connector::serving(Arc::new(loopback), None, Arc::new(|_, _| {})).pooling(PoolPosture {
+        Connector::serving(Arc::new(loopback), None, Arc::new(|_, _| {})).pooling(ReusePosture {
             max_idle_per_host: 4,
             idle_timeout: Duration::from_secs(60),
         });
