@@ -1268,12 +1268,23 @@ fn kind_row(app: &App, kind: &str, category: &'static str, instances: &[Instance
 
 /// THE JSON SCHEMA OF A KIND'S RECORD ATTRIBUTES (§5.2 `record_attributes`): an object of the
 /// facts the plane declared its records carry, each the plane's text, by the plane's name and
-/// nothing else. Core names none of them: a kind that declares none is the empty object.
+/// nothing else. Core names none of them: a kind that declares none is the empty object. Each
+/// fact states where core fills it from (`source`): `served`, the member that served the unit
+/// (constant over a `/usage` member row, so the row holds it), or `named`, what the request named
+/// (per unit: on `/records` only, never on a row that sums units) (D394).
 pub(crate) fn record_attributes(declared: &[busbar_contract::plane::RecordAttribute]) -> Value {
+    use busbar_contract::plane::AttributeSource;
     let mut properties = Map::new();
     for attribute in declared {
         let mut text = Map::new();
         text.insert("type", Value::from("string"));
+        text.insert(
+            "source",
+            Value::from(match attribute.source {
+                AttributeSource::Served => "served",
+                AttributeSource::Named => "named",
+            }),
+        );
         properties.insert(attribute.name, Value::from(text));
     }
     let mut schema = Map::new();

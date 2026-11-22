@@ -1288,6 +1288,12 @@ pub struct MemberUsageView {
 
     #[serde(rename = "provider")]
     pub upstream: String,
+    /// The facts the row's plane declared its records carry that are constant over the row (its
+    /// `/kinds` row's `record_attributes` with `source: served`: the member that served the
+    /// units), each under the plane's name: core names none of them. A per-unit fact (`source:
+    /// named`) has no one value over the units a row sums and stays on `/records` (D394). Empty
+    /// for a plane that declares none.
+    pub attributes: std::collections::BTreeMap<String, String>,
     #[serde(flatten)]
     pub usage: UsageBreakdown,
 }
