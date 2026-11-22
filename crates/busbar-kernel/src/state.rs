@@ -249,6 +249,9 @@ pub struct App {
     /// Original CLI/environment catalog override, distinct from the resolved catalog filename.
     /// Without an explicit override, reload must honor the effective providers_file setting.
     pub providers_override: Option<std::path::PathBuf>,
+    /// Retired launch variables the root reports as process inputs in the admin config tree. The
+    /// root fills it from its retired-variable table; lower crates spell no name.
+    pub retired_launch_env: Vec<&'static str>,
     /// The typed Store-backed runtime config anchor. The historical field name is retained for
     /// callers; it never contains a path. `None` is locked management. The base-config Store
     /// remains the anchor across applies, including changes to the effective governance Store.
@@ -729,6 +732,7 @@ impl App {
             operator_file_defs: Arc::default(),
             grammar: crate::config::GrammarField::default(),
             providers_override: providers_path.clone(),
+            retired_launch_env: Vec::new(),
             config_pending_restart: Vec::new(),
             plaintext_listeners: Vec::new(),
             boot_restart_root: None,

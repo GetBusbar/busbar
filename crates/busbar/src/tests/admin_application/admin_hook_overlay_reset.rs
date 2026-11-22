@@ -115,6 +115,11 @@ async fn test_admin_v1_overlay_reset_hooks_reverts_to_base() {
     document["plugins"] = crate::root::test_plugins::config_document(
         &crate::root::test_plugins::trusted_config(&directory),
     );
+    // The fixture listeners serve plaintext deliberately; the document states that acceptance, so the
+    // generation the hook create builds is judged as the serving one was (BUSBAR-3172 otherwise).
+    let plaintext = json::json!({ "accept": ["plaintext"], "reason": "test fixture listener" });
+    document["listen_insecure_transport"] = plaintext.clone();
+    document["admin_listen_insecure_transport"] = plaintext;
     document["identity-providers"][operator] = json::json!({
         "module": operator, "settings": { "sha256": crate::root::test_plugins::sha256(&std::fs::read(&operator_token).unwrap()) },
     });
@@ -169,7 +174,7 @@ async fn test_admin_v1_overlay_reset_hooks_reverts_to_base() {
         .body(
             json::json!({
                 "name": "runtime_gate",
-                "config": {"kind": "gate", "module": "webrequest", "settings": {"url":"http://127.0.0.1:1/"}, "global": true}
+                "config": {"kind": "gate", "module": "webrequest", "insecure_transport": {"accept": "plaintext", "reason": "test fixture webrequest hook on loopback"}, "settings": {"url":"http://127.0.0.1:1/"}, "global": true}
             })
             .to_string(),
         )

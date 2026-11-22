@@ -71,7 +71,9 @@ impl Fixture {
 
     /// Admit the exact backend once, retaining its native image and secret owners for serving.
     pub(crate) async fn admit_serving(self) -> (Admitted, ServingFixture) {
-        let core = crate::root::real_store::core_over(self.backend).await;
+        // Through `started`: a second node over the same dataset waits on a first-start owner that
+        // has not published, so each admitted node publishes its first start.
+        let core = crate::root::real_store::started(self.backend).await;
         let serving = ServingFixture {
             owners: self.owners,
             core: Arc::clone(&core),
@@ -110,6 +112,18 @@ pub(crate) async fn open(
     plugins: &PluginsCfg,
     policy: Arc<dyn RootRules>,
 ) -> Result<Fixture, String> {
+    open_reader(cfg, plugins, policy)
+        .await
+        .map(|(fixture, _)| fixture)
+}
+
+/// `open`, also returning the typed reader that `Fixture::rules` is, so a test can compare the
+/// policy it wraps with the rules the caller passed.
+pub(crate) async fn open_reader(
+    cfg: &RootCfg,
+    plugins: &PluginsCfg,
+    policy: Arc<dyn RootRules>,
+) -> Result<(Fixture, Arc<Reader>), String> {
     let process = process()?;
     let images = super::super::boot::images::fixture(&process.resources, plugins)?;
     let protected = images.protect(cfg)?;
@@ -143,7 +157,7 @@ pub(crate) async fn open(
         .boot_plan_with_core(&specs, &built.sugars, &roots)
         .map_err(|error| format!("{error:?}"))?;
     let startup = Arc::default();
-    let deployment = deployment_read(startup);
+    let deployment = deployment_read(startup, None);
     let steps = BootstrapSteps {
         registry: &built.registry,
         instances: &specs,
@@ -180,17 +194,21 @@ pub(crate) async fn open(
         instances: crate::root::boot::inputs::BootInstances::capture(cfg),
         images: protected,
     });
-    Ok(Fixture {
-        owners: Arc::clone(&owners),
-        backend: Arc::new(Backend {
-            inner: backend,
-            _owners: Arc::clone(&owners),
-        }),
-        rules: Arc::new(Reader {
-            owner: ReaderOwner::Boot(owners),
-            policy,
-        }),
-    })
+    let reader = Arc::new(Reader {
+        owner: ReaderOwner::Boot(Arc::clone(&owners)),
+        policy,
+    });
+    Ok((
+        Fixture {
+            owners: Arc::clone(&owners),
+            backend: Arc::new(Backend {
+                inner: backend,
+                _owners: owners,
+            }),
+            rules: reader.clone(),
+        },
+        reader,
+    ))
 }
 
 enum ReaderOwner {
@@ -198,9 +216,16 @@ enum ReaderOwner {
     Carried(Arc<dyn RootRules>),
 }
 
-struct Reader {
+pub(crate) struct Reader {
     owner: ReaderOwner,
     policy: Arc<dyn RootRules>,
+}
+
+impl Reader {
+    /// The caller's rules this reader applies as policy.
+    pub(crate) fn policy(&self) -> &Arc<dyn RootRules> {
+        &self.policy
+    }
 }
 
 /// Carry a prior fixture's opened secret view while applying the candidate's explicit policy.
@@ -249,6 +274,15 @@ impl RootRules for Reader {
                 ReaderOwner::Carried(reader) => reader.secret_resolver(cfg, plugins).await,
             }
         })
+    }
+    /// A runtime candidate is prepared by the explicit policy's own producer (the native factory
+    /// of the rules the caller carries); this reader only owns the opened bootstrap view.
+    fn prepare_candidate<'a>(
+        &'a self,
+        cfg: &'a RootCfg,
+        plugins: &'a PluginsCfg,
+    ) -> BoxFut<'a, Result<Option<busbar_kernel::appbuild::CandidatePreparation>, String>> {
+        self.policy.prepare_candidate(cfg, plugins)
     }
     fn check(&self, cfg: &RootCfg) -> Result<(), String> {
         self.policy.check(cfg)
