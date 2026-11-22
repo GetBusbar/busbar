@@ -32,7 +32,7 @@ use std::time::{Duration, Instant};
 
 use busbar_contract::json::{json, JsonContainerTrait as _, JsonValueTrait as _, Value};
 use e2e_support::{
-    bearer, chat_answer, closed_port, send, streams_section, Reply, Scripted, ADMISSION_STATUSES,
+    bearer, chat_answer, send, streams_section, Reply, Scripted, ADMISSION_STATUSES,
 };
 
 /// The operator's token, and its SHA-256 as the admin-tokens plugin's settings state it (the
@@ -243,6 +243,59 @@ fn serve_tool(
     let _ = conn.flush();
 }
 
+/// The fronted A2A agent the conformance registration points at: its card at the well-known path
+/// and a JSON-RPC answer to every POST (A2A v1.0, as `e2e_a2a_served.rs` scripts it). Serves for
+/// the life of the test process; returns its port.
+fn a2a_agent() -> u16 {
+    let card = json!({
+        "name": "conformance agent",
+        "description": "answers the conformance run",
+        "version": "1",
+        "protocolVersion": "1.0",
+        "capabilities": {},
+        "defaultInputModes": ["text/plain"],
+        "defaultOutputModes": ["text/plain"],
+        "skills": [],
+        "supportedInterfaces": [
+            { "url": "http://agent.invalid/a2a", "protocolBinding": "JSONRPC", "protocolVersion": "1.0" }
+        ],
+    });
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind the agent");
+    let port = listener.local_addr().expect("its address").port();
+    std::thread::spawn(move || {
+        for conn in listener.incoming().flatten() {
+            let card = card.clone();
+            std::thread::spawn(move || {
+                let mut conn = conn;
+                let Some((head, body)) = common::upstream::read_request(&mut conn) else {
+                    return;
+                };
+                let line = head.lines().next().unwrap_or_default().to_owned();
+                if line.starts_with("GET ") && line.contains("/.well-known/agent-card.json") {
+                    common::upstream::respond(&mut conn, 200, &card);
+                } else if line.starts_with("POST ") {
+                    let id = busbar_contract::json::parse_value(&body)
+                        .map(|request| request["id"].clone())
+                        .unwrap_or_default();
+                    let answer = json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": { "message": {
+                            "messageId": "agent-reply-1",
+                            "role": "ROLE_AGENT",
+                            "parts": [{ "text": "ok" }],
+                        }},
+                    });
+                    common::upstream::respond(&mut conn, 200, &answer);
+                } else {
+                    common::upstream::respond(&mut conn, 404, &json!({}));
+                }
+            });
+        }
+    });
+    port
+}
+
 /// The MCP plane's sections: the `mcp:` block with no issuer (the plane carries no auth policy)
 /// and two registrations of the one upstream, `probe` (granted) and `other` (not granted).
 fn mcp_sections(data: u16, upstream: &Upstream) -> String {
@@ -271,8 +324,8 @@ fn mcp_sections(data: u16, upstream: &Upstream) -> String {
     let approval =
         |name: &str| format!("    {name}:\n      items:\n        {TOOL}: \"{digest}\"\n");
     let agents = format!(
-        "agents:\n  format: 2\n  agents:\n    conformance-agent:\n      url: \"http://127.0.0.1:{}/a2a\"\n      pin: unpinned\n",
-        closed_port()
+        "agents:\n  format: 2\n  insecure_transport: {{ accept: plaintext, reason: \"loopback test agent\" }}\n  agents:\n    conformance-agent:\n      url: \"http://127.0.0.1:{}/a2a\"\n      allow_private: true\n      pin: unpinned\n",
+        a2a_agent()
     );
     format!(
         "tools:\n  format: 2\n  canonical_uri: \"http://127.0.0.1:{data}/mcp\"\n  servers:\n{}{}trust:\n  tools:\n{}{}{}",
@@ -437,6 +490,40 @@ fn boot_with(
             connect.text()
         );
     }
+    // The fronted agent serves only once the operator approves the fingerprint connect reports.
+    let connect = send(
+        node.admin,
+        "POST",
+        "/api/v1/admin/agents/conformance-agent/connect",
+        &[("Authorization", operator.as_str())],
+        &[],
+    );
+    assert_eq!(
+        connect.status,
+        200,
+        "the operator connects the conformance agent: {}",
+        connect.text()
+    );
+    let fingerprint = connect.json()["fingerprint"]
+        .as_str()
+        .unwrap_or_else(|| panic!("connect reports the card's fingerprint: {}", connect.text()))
+        .to_owned();
+    let approve = send(
+        node.admin,
+        "POST",
+        "/api/v1/admin/agents/conformance-agent/approve",
+        &[
+            ("Authorization", operator.as_str()),
+            ("Content-Type", "application/json"),
+        ],
+        json!({ "fingerprint": fingerprint }).to_string().as_bytes(),
+    );
+    assert_eq!(
+        approve.status,
+        200,
+        "the operator approves the conformance agent: {}",
+        approve.text()
+    );
     node
 }
 
