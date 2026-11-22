@@ -837,3 +837,164 @@ async fn test_admin_v1_list_cursors_are_bound_and_limits_strict() {
     handle.abort();
     println!("{WITNESS}");
 }
+
+/// A2-ADMIN-VIEW: the key view shows `aud`. An audience-bound key's view (mint answer, `GET
+/// /keys/{id}`, and its entry of `GET /keys`) carries `aud`; a plain key's view omits the member
+/// altogether (absent, not `null`). `PATCH` may neither set nor clear it, and the view is the same
+/// after the refused patches. The view carries no delegate field: a delegate is a token, not a key.
+#[tokio::test]
+async fn test_admin_v1_key_view_shows_the_key_audience() {
+    const CHILD: &str = "BUSBAR_ADMIN_BOOT_A2_ADMIN_VIEW_AUD";
+    const WITNESS: &str =
+        "actual root case test_admin_v1_key_view_shows_the_key_audience completed";
+    const AUDIENCE: &str = "https://busbar.example.com/rpc";
+    isolated!(CHILD, WITNESS);
+    busbar_kernel::snapshot::init_for_test(std::time::Duration::from_secs(3600));
+    let (module, directory, settings) = crate::distribution::rig::actual_store(
+        "test_admin_v1_key_view_shows_the_key_audience-actual-store",
+    );
+    assert!(
+        settings.is_object(),
+        "the actual Store settings are an object"
+    );
+    let signing_key = directory.join("signing-key");
+    let operator_token = directory.join("operator-token");
+    std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the test signing input");
+    std::fs::write(&operator_token, "admintok").expect("write the test operator input");
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
+    let mut document = json::json!({
+        "providers": {},
+        "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
+        "store": { "module": module, "settings": settings },
+        "advanced": {  },
+        "identity-providers": {},
+    });
+    document["identity-providers"][operator] = json::json!({
+        "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) },
+    });
+    let (app, prepared) = crate::distribution::rig::native_admin::prepare(
+        crate::distribution::rig::native_admin::AdminServing::new(
+            document,
+            crate::root::test_plugins::trusted_config(&directory),
+        ),
+    )
+    .await;
+    let served = prepared.serve(app).await;
+    let (addr, handle, _book) = served.into_parts();
+    let client = reqwest::Client::new();
+    let call =
+        async |req: reqwest::RequestBuilder, body: Option<json::Value>| -> (u16, json::Value) {
+            let req = req
+                .header("authorization", "Bearer admintok")
+                .header("content-type", "application/json");
+            let req = match body {
+                Some(body) => req.body(body.to_string()),
+                None => req,
+            };
+            let response = req.send().await.expect("the admin API answers");
+            let status = response.status().as_u16();
+            let bytes = response.bytes().await.expect("the admin API body reads");
+            (
+                status,
+                json::parse_value(&bytes).expect("the admin API answers JSON"),
+            )
+        };
+    let keys = format!("http://{addr}/api/v1/admin/keys");
+
+    let (status, bound) = call(
+        client.post(&keys),
+        Some(json::json!({ "name": "aud-bound", "audience": AUDIENCE })),
+    )
+    .await;
+    assert_eq!(status, 201, "the audience-bound mint succeeds: {bound}");
+    let bound_id = bound["id"].as_str().expect("a minted id").to_owned();
+    let (status, plain) = call(
+        client.post(&keys),
+        Some(json::json!({ "name": "aud-free" })),
+    )
+    .await;
+    assert_eq!(status, 201, "the plain mint succeeds: {plain}");
+    let plain_id = plain["id"].as_str().expect("a minted id").to_owned();
+
+    assert_eq!(
+        bound["aud"], AUDIENCE,
+        "the mint answer carries aud: {bound}"
+    );
+    assert!(
+        plain.get("aud").is_none(),
+        "a plain key's mint answer omits aud: {plain}"
+    );
+
+    let (status, bound_view) = call(client.get(format!("{keys}/{bound_id}")), None).await;
+    assert_eq!(status, 200, "GET of the bound key: {bound_view}");
+    assert_eq!(
+        bound_view["aud"], AUDIENCE,
+        "an audience-bound key's view carries aud: {bound_view}"
+    );
+    let (status, plain_view) = call(client.get(format!("{keys}/{plain_id}")), None).await;
+    assert_eq!(status, 200, "GET of the plain key: {plain_view}");
+    assert!(
+        plain_view.get("aud").is_none(),
+        "a plain key's view omits aud, not null: {plain_view}"
+    );
+
+    let (status, listed) = call(client.get(&keys), None).await;
+    assert_eq!(status, 200, "GET /keys: {listed}");
+    let entry = |id: &str| -> json::Value {
+        listed["items"]
+            .as_array()
+            .unwrap_or_else(|| panic!("the key list has items: {listed}"))
+            .iter()
+            .find(|k| k["id"] == id)
+            .unwrap_or_else(|| panic!("key {id} is listed: {listed}"))
+            .clone()
+    };
+    assert_eq!(
+        entry(&bound_id)["aud"],
+        AUDIENCE,
+        "the list entry carries aud"
+    );
+    assert!(
+        entry(&plain_id).get("aud").is_none(),
+        "the plain key's list entry omits aud"
+    );
+
+    for (id, body) in [
+        (&plain_id, json::json!({ "aud": AUDIENCE })),
+        (&bound_id, json::json!({ "aud": null })),
+        (
+            &bound_id,
+            json::json!({ "aud": "https://busbar.example.com/other" }),
+        ),
+    ] {
+        let (status, refused) =
+            call(client.patch(format!("{keys}/{id}")), Some(body.clone())).await;
+        assert_eq!(status, 400, "PATCH {body} is refused: {refused}");
+    }
+    let (_, bound_after) = call(client.get(format!("{keys}/{bound_id}")), None).await;
+    assert_eq!(
+        bound_after.to_string(),
+        bound_view.to_string(),
+        "the refused patches changed nothing"
+    );
+    let (_, plain_after) = call(client.get(format!("{keys}/{plain_id}")), None).await;
+    assert_eq!(
+        plain_after.to_string(),
+        plain_view.to_string(),
+        "the refused patches changed nothing"
+    );
+
+    for view in [&bound_view, &plain_view] {
+        for field in ["delegated_from", "depth", "ceiling", "delegate"] {
+            assert!(
+                view.get(field).is_none(),
+                "a key view carries no delegate field `{field}`: {view}"
+            );
+        }
+    }
+
+    handle.abort();
+    println!("{WITNESS}");
+}
