@@ -260,7 +260,7 @@ async fn without_an_authorization_server_a_dpop_presentation_is_refused_and_expl
     let anonymous = answer(&router, "POST", "/auth/token", &[]).await;
     assert_eq!(
         (anonymous.0, anonymous.1.as_str()),
-        (401, r#"{"error":"not authenticated"}"#)
+        (401, absent_body.as_str())
     );
 }
 

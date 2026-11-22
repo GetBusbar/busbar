@@ -819,13 +819,13 @@ async fn unknown_ingress_error_envelope_is_core_s_own_and_names_no_dialect() {
     assert_eq!(v["error"]["message"], "everything is on fire");
 }
 
-/// ROOT-TERM-CUT (DESIGN-REFINE G1/G2/G4): the llm plane's root term. Its block holds what 1.5.5
+/// ROOT-TERM-CUT (DESIGN-REFINE G1/G2/G4): the models plane's root term. Its block holds what 1.5.5
 /// wrote at the root: `models:`, each pool as a top-level entry, `rate_card:` (lanes priced by
 /// `units.<class>`) and `fees: { per_request }`.
 pub(crate) const POOLS: &str = "pools";
 
-/// The llm plane's instance name: the key its section, card and fees are carried under.
-pub(crate) const LLM: &str = "llm";
+/// The models plane's instance name: the key its section, card and fees are carried under.
+pub(crate) const LLM: &str = "models";
 
 /// `grammar` with one admitted plane `instance` whose root term is `pools` (G2: a plane's top-level
 /// key is its root term; the instance name stays its identity).

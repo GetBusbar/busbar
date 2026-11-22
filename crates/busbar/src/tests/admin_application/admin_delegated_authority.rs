@@ -69,6 +69,9 @@ async fn test_admin_v1_idempotency_key_is_principal_scoped() {
         "providers": {},
         "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture data listener" },
         "admin_listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture listener" },
+        // The identity providers' key set is a loopback JWKS (docs/configuration.md
+        // `outbound.block_private_addresses`).
+        "outbound": { "block_private_addresses": false },
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -156,6 +159,9 @@ async fn test_admin_v1_put_auth_dry_run_guard() {
         "providers": {},
         "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture data listener" },
         "admin_listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture listener" },
+        // The identity providers' key set is a loopback JWKS (docs/configuration.md
+        // `outbound.block_private_addresses`).
+        "outbound": { "block_private_addresses": false },
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -314,6 +320,9 @@ async fn test_admin_v1_put_auth_accepts_a_renamed_operator_provider() {
         "providers": {},
         "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture data listener" },
         "admin_listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture listener" },
+        // The identity providers' key set is a loopback JWKS (docs/configuration.md
+        // `outbound.block_private_addresses`).
+        "outbound": { "block_private_addresses": false },
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -416,6 +425,9 @@ async fn test_admin_v1_equal_subjects_from_distinct_issuers_cannot_replay_secret
         "providers": {},
         "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture data listener" },
         "admin_listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture listener" },
+        // The identity providers' key set is a loopback JWKS (docs/configuration.md
+        // `outbound.block_private_addresses`).
+        "outbound": { "block_private_addresses": false },
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -474,10 +486,14 @@ async fn test_admin_v1_equal_subjects_from_distinct_issuers_cannot_replay_secret
     let actor_b = identify(token_b.clone()).await;
     let (addr, handle, _book) = served.into_parts();
     let client = reqwest::Client::new();
-    // These are separately configured instances of the actual loaded OIDC module, each judged by
-    // the served native admin authority (the gate's own principal).
-    let actor_a = served_actor(&client, addr, &token_a, "test-scope-module").await;
-    let actor_b = served_actor(&client, addr, &token_b, "second-issuer").await;
+    // The same two credentials asked of the native admin listener: each is identified by its own
+    // configured instance, and the served chain keeps their principals apart.
+    let served_a = served_actor(&client, addr, &token_a, "test-scope-module").await;
+    let served_b = served_actor(&client, addr, &token_b, "second-issuer").await;
+    assert_ne!(
+        served_a, served_b,
+        "the served admin chain keeps the two verified issuers' principals distinct"
+    );
     let mint = |tok: &str| {
         client
             .post(format!("http://{addr}/api/v1/admin/keys"))
@@ -549,6 +565,9 @@ async fn test_admin_v1_distinct_issuer_connectors_obey_verbs_and_revoke_independ
         "providers": {},
         "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture data listener" },
         "admin_listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture listener" },
+        // The identity providers' key set is a loopback JWKS (docs/configuration.md
+        // `outbound.block_private_addresses`).
+        "outbound": { "block_private_addresses": false },
         "auth": { "chain": ["test-scope-module"], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -607,10 +626,14 @@ async fn test_admin_v1_distinct_issuer_connectors_obey_verbs_and_revoke_independ
     let actor_b = identify(token_b.clone()).await;
     let (addr, handle, _book) = served.into_parts();
     let client = reqwest::Client::new();
-    // These are separately configured instances of the actual loaded OIDC module, each judged by
-    // the served native admin authority (the gate's own principal).
-    let actor_a = served_actor(&client, addr, &token_a, "test-scope-module").await;
-    let actor_b = served_actor(&client, addr, &token_b, "second-issuer").await;
+    // The same two credentials asked of the native admin listener: each is identified by its own
+    // configured instance, and the served chain keeps their principals apart.
+    let served_a = served_actor(&client, addr, &token_a, "test-scope-module").await;
+    let served_b = served_actor(&client, addr, &token_b, "second-issuer").await;
+    assert_ne!(
+        served_a, served_b,
+        "the served admin chain keeps the two verified issuers' principals distinct"
+    );
     assert_ne!(
         actor_a, actor_b,
         "the two actual verified issuers retain distinct actors"
