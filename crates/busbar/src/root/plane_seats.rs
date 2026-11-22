@@ -1214,7 +1214,7 @@ fn extend_catalog(
                 busbar_kernel_egress::OnExhausted::Queue { max_ms: *max_ms }
             }
             Some(busbar_kernel::config::OnExhaustedCfg::FallbackPool(fallback)) => {
-                let (actual, _) = catalog.pools.iter().find(|(_, pool)| matches!(&pool.kind, RouteKind::NamedPool(logical) if logical == fallback))
+                let (actual, _) = catalog.pools.iter().find(|(_, pool)| matches!(&pool.kind, RouteKind::NamedMemberSet(logical) if logical == fallback))
                     .ok_or("catalog fallback has no pool in this plane")?;
                 busbar_kernel_egress::OnExhausted::FallbackPool(actual.clone())
             }
@@ -1305,8 +1305,8 @@ fn lifetime_budgets(
             .get(pair)
             .ok_or("a model's max_requests has no sealed destination to cap")?;
         let budget = by_model
-            .entry(target.model.as_str())
-            .or_insert_with(|| retained.carried_budget(target.model.as_str(), target.max_requests));
+            .entry(target.member.as_str())
+            .or_insert_with(|| retained.carried_budget(target.member.as_str(), target.max_requests));
         budgets.push((association.destination, Arc::clone(budget)));
     }
     retained.keep_budgets_of(&by_model.keys().copied().collect());
@@ -1718,7 +1718,7 @@ pub(crate) fn compose(
             Some(Arc::clone(&registration)),
         )
         .and_then(|routes| routes.with_registrations(Arc::clone(upstreams)))
-        .and_then(|routes| routes.with_section_pools(sections.as_ref().clone()))
+        .and_then(|routes| routes.with_section_member_sets(sections.as_ref().clone()))
         .map_err(|_| format!("plane {instance}: inconsistent request routing inventory"))?,
     );
     // Held HTTP channels receive only the registration domain, before model destinations join egress.

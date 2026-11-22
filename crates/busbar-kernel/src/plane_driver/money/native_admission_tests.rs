@@ -52,7 +52,7 @@ async fn fixture() -> (Arc<GovState>, PlaneMoney, UnitMoney) {
     let unit = UnitMoney {
         key,
         cost,
-        pool: "p".into(),
+        member_set: "p".into(),
         lane: "m".into(),
         classes: Arc::from(Vec::<String>::new()),
         arrived: NOW,

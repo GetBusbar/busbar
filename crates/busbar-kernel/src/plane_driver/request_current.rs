@@ -29,14 +29,14 @@ impl RequestRoutes {
         &self,
         request: &AdmittedRequest,
         current_key: &VirtualKey,
-        selected_pool: &str,
+        selected_member_set: &str,
         member: &str,
     ) -> bool {
         if !request.is_live()
             || request.context().instance() != self.instance
             || !request
                 .member_grants()
-                .get(selected_pool)
+                .get(selected_member_set)
                 .is_some_and(|members| members.iter().any(|m| *m == member))
         {
             return false;
@@ -57,11 +57,11 @@ impl RequestRoutes {
         // The same one lookup admission resolved the name through.
         let registered = |member: &str| {
             self.registration.as_ref().is_some_and(|registration| {
-                selected_pool == registration.pool
+                selected_member_set == registration.pool
                     && registration.members.iter().any(|m| &*m.upstream == member)
             })
         };
-        let (initial, pool) = match self.held(name) {
+        let (initial, set) = match self.held(name) {
             None => return false,
             Some(Held::Registration) => return allowed(name) && registered(member_name),
             // A member walked on its own reaches that member alone, on its own grant.
@@ -72,48 +72,48 @@ impl RequestRoutes {
                 // A section walk reaches its own member set and that member set's one fallback; the current
                 // key must still hold both and the selected member (#108).
                 let fallback = self
-                    .section_pools
+                    .section_member_sets
                     .get(name)
-                    .and_then(|pool| pool.fallback.as_deref());
-                return (name.as_str() == selected_pool || fallback == Some(selected_pool))
+                    .and_then(|set| set.fallback.as_deref());
+                return (name.as_str() == selected_member_set || fallback == Some(selected_member_set))
                     && self.section_walk_admits(current_key, selection, name)
                     && self.section_member_admits(
                         current_key,
                         selection,
-                        selected_pool,
+                        selected_member_set,
                         member_name,
                     );
             }
-            Some(Held::Catalog(initial, pool)) => (initial, pool),
+            Some(Held::Catalog(initial, set)) => (initial, set),
         };
         let Some(catalog) = &self.catalog else {
             return false;
         };
-        if catalog_name(&pool.kind) != name {
+        if catalog_name(&set.kind) != name {
             return false;
         }
         let mut at = initial;
         // The frozen catalog bounds traversal; a cycle or a missing intermediary refuses.
-        for _ in 0..catalog.pools().len() {
-            let Some(pool) = catalog.pools().get(at) else {
+        for _ in 0..catalog.member_sets().len() {
+            let Some(set) = catalog.member_sets().get(at) else {
                 return false;
             };
-            if !allowed(catalog_name(&pool.kind)) {
+            if !allowed(catalog_name(&set.kind)) {
                 return false;
             }
-            if at == selected_pool {
-                return pool.config.members.iter().any(|m| m.name() == member_name);
+            if at == selected_member_set {
+                return set.config.members.iter().any(|m| m.name() == member_name);
             }
-            let Some(OnExhaustedCfg::FallbackPool(next)) = &pool.config.on_exhausted else {
+            let Some(OnExhaustedCfg::FallbackPool(next)) = &set.config.on_exhausted else {
                 return false;
             };
             let Some(next) = catalog.select(next) else {
                 return false;
             };
             if !catalog
-                .pools()
+                .member_sets()
                 .get(next)
-                .is_some_and(|p| matches!(&p.kind, RouteKind::NamedPool(_)))
+                .is_some_and(|p| matches!(&p.kind, RouteKind::NamedMemberSet(_)))
             {
                 return false;
             }

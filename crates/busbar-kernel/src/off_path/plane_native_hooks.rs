@@ -169,17 +169,17 @@ impl WalkBinding {
     fn scope(&self) -> (&str, &str) {
         match self {
             Self::Registration { pool, .. } => (pool, ""),
-            Self::NamedPool { name, .. } => (name, name),
-            Self::DirectModel { name } => ("", name),
+            Self::NamedMemberSet { name, .. } => (name, name),
+            Self::DirectMember { name } => ("", name),
             Self::Walk { key, .. } => (key, ""),
         }
     }
 
     fn pool(&self) -> Option<&crate::config::PoolCfg> {
         match self {
-            Self::Registration { config, .. } | Self::NamedPool { config, .. } => Some(config),
+            Self::Registration { config, .. } | Self::NamedMemberSet { config, .. } => Some(config),
             Self::Walk { config, .. } => config.as_ref(),
-            Self::DirectModel { .. } => None,
+            Self::DirectMember { .. } => None,
         }
     }
 
@@ -195,28 +195,28 @@ impl WalkBinding {
     fn walks_pool(&self, name: &str) -> bool {
         match self {
             Self::Registration { pool, .. } => pool == name,
-            Self::NamedPool { name: pool, .. } => pool == name,
+            Self::NamedMemberSet { name: pool, .. } => pool == name,
             Self::Walk {
                 label,
                 config: Some(_),
                 ..
             } => label == name,
-            Self::Walk { config: None, .. } | Self::DirectModel { .. } => false,
+            Self::Walk { config: None, .. } | Self::DirectMember { .. } => false,
         }
     }
 
     /// Every walk of one seat's provider catalog, keyed as its egress walks them.
     fn catalog(plan: &crate::plane_driver::provider_catalog::CatalogPlan) -> Vec<Self> {
         use crate::plane_driver::provider_catalog::RouteKind;
-        plan.pools()
+        plan.member_sets()
             .iter()
             .map(|(key, pool)| match &pool.kind {
-                RouteKind::NamedPool(name) => Self::Walk {
+                RouteKind::NamedMemberSet(name) => Self::Walk {
                     key: key.clone(),
                     label: name.clone(),
                     config: Some(pool.config.clone()),
                 },
-                RouteKind::DirectModel(name) => Self::Walk {
+                RouteKind::DirectMember(name) => Self::Walk {
                     key: key.clone(),
                     label: name.clone(),
                     config: None,
@@ -380,8 +380,8 @@ impl Inputs {
                 pool: pool.clone(),
                 config: catalog
                     .and_then(|plan| {
-                        plan.pools().values().find(|walked| {
-                            matches!(&walked.kind, crate::plane_driver::provider_catalog::RouteKind::NamedPool(name) if name == pool)
+                        plan.member_sets().values().find(|walked| {
+                            matches!(&walked.kind, crate::plane_driver::provider_catalog::RouteKind::NamedMemberSet(name) if name == pool)
                         })
                     })
                     .map(|walked| walked.config.clone())
@@ -431,7 +431,7 @@ impl Inputs {
         }
         let selections = tables.freeze(&self.groups).map_err(str::to_owned)?;
         Ok(Bindings {
-            billing_pool: format!("{}{}", self.section, crate::governance::PLANE_LANE_SEP),
+            billing_member_set: format!("{}{}", self.section, crate::governance::PLANE_LANE_SEP),
             scope: SeatScope {
                 section: self.section.clone(),
                 routes,

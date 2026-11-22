@@ -1895,9 +1895,9 @@ async fn drive_session(
             .as_deref()
             .and_then(super::port_admission::Pending::admitted)
         {
-            // The admission key is plane-qualified (`<plane>\x1f<pool>`); the span carries the
+            // The admission key is plane-qualified (`<plane>\x1f<member set>`); the span carries the
             // member set as the operator named it.
-            let qualified = admitted.request.pool();
+            let qualified = admitted.request.member_set();
             let pool = qualified
                 .split_once(crate::telemetry::KEY_SEP)
                 .map_or(qualified, |(_, pool)| pool);
@@ -2092,7 +2092,7 @@ fn summarize(
             unit_id: unit.map(|key| key.get()),
             requested: admitted.and_then(|request| request.requested()),
             pool: admitted
-                .map(|request| request.pool())
+                .map(|request| request.member_set())
                 .filter(|pool| !pool.is_empty()),
             key_id: admitted.map(|request| request.key().id.as_str()),
             governance,
