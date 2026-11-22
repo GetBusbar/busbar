@@ -34,7 +34,7 @@ use busbar_contract::abi::host::conn::connector::{
 };
 use busbar_contract::secret_ref::{SecretRef, Sugars};
 use busbar_contract::secure::SecureVec;
-use busbar_contract::services::codes::{DEST_INTERNAL, DEST_METADATA};
+use busbar_contract::services::codes::DEST_INTERNAL;
 use busbar_core_connector::guard::{Guard, Resolve, Resolved};
 use busbar_core_connector::need::network::{NetworkInputs, ServingConnector};
 use busbar_core_connector::need::observations::{Fact, Observations, Outcome};
@@ -406,6 +406,15 @@ impl OidcRig {
 
     /// Open `settings` as a new instance: whether the open answered an instance, and the network facts it left.
     fn open(&self, settings: &busbar_contract::json::Value) -> (bool, Vec<Fact>) {
+        let (opened, facts) = self.open_result(settings);
+        (opened.is_ok(), facts)
+    }
+
+    /// As `open`, with the open's error (its `Debug` text, which carries the refusal's own words) when it fails.
+    fn open_result(
+        &self,
+        settings: &busbar_contract::json::Value,
+    ) -> (Result<(), String>, Vec<Fact>) {
         let _ = self.observations.drain();
         let bytes = busbar_contract::json::to_vec(settings).expect("json");
         let name = format!("oidc-{}", self.opened.fetch_add(1, Ordering::SeqCst));
@@ -427,7 +436,8 @@ impl OidcRig {
             )
             .await
             .unwrap_or_else(|_| panic!("{name}: the open answers within 30 s"))
-            .is_ok()
+            .map(|_| ())
+            .map_err(|e| format!("{e:?}"))
         });
         (opened, self.observations.drain().facts)
     }
@@ -587,11 +597,19 @@ mod oidc_private_address {
                 "https://169.254.169.254",
                 "https://metadata.google.internal",
             ] {
-                let (opened, facts) = rig.open(&discovering(issuer));
-                assert!(!opened, "`{issuer}`: a metadata issuer fails the open");
+                let (opened, facts) = rig.open_result(&discovering(issuer));
+                let host = issuer.trim_start_matches("https://");
+                let error = opened.expect_err(&format!(
+                    "`{issuer}` ({destinations:?}): a metadata issuer fails the open"
+                ));
                 assert!(
-                    denied_open_web(&facts, DEST_METADATA),
-                    "`{issuer}` ({destinations:?}): refused as metadata in the open-web class: {facts:?}"
+                    error.contains("BUSBAR-3132")
+                        && error.contains(&format!("cloud-metadata host '{host}'")),
+                    "`{issuer}` ({destinations:?}): the open refuses the metadata endpoint with BUSBAR-3132: {error}"
+                );
+                assert!(
+                    facts.is_empty(),
+                    "`{issuer}` ({destinations:?}): refused at open, before any fetch: {facts:?}"
                 );
             }
         }
