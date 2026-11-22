@@ -107,8 +107,9 @@ impl Fixture {
         fixture
     }
 
-    /// A 1.6.0 document: no 1.5.5 root (`models:` is `pools.models` in 1.6.0), so each start is a
-    /// first start of this namespace, never a 1.5.5 upgrade boot that converts and restarts.
+    /// A stamped 1.6.0 document (`config_version`, `providers`, each listener's transport policy),
+    /// so each start is a first start of this namespace, never a 1.5.5 upgrade boot that converts
+    /// and restarts.
     fn configure(&self, extra: &str) {
         let auth = if let Some(module) = &self.module {
             format!(
@@ -125,8 +126,11 @@ impl Fixture {
         std::fs::write(
             self.dir.join("config.yaml"),
             format!(
-                "config_version: 1\nlisten: \"127.0.0.1:{data}\"\nadmin_listen: \"127.0.0.1:{admin}\"\n\
-                 admin_require_mtls: false\nplugins: {plugins}\nstore: {store}\n{auth}{extra}",
+                "config_version: 1\nlisten: \"127.0.0.1:{data}\"\n\
+                 listen_insecure_transport: {{accept: [plaintext], reason: \"loopback test listener\"}}\n\
+                 admin_listen: \"127.0.0.1:{admin}\"\n\
+                 admin_listen_insecure_transport: {{accept: [plaintext], reason: \"loopback test admin listener\"}}\n\
+                 admin_require_mtls: false\nplugins: {plugins}\nstore: {store}\nproviders: {{}}\n{auth}{extra}",
                 data = self.data,
                 admin = self.admin,
                 plugins = common::plugins::trusted_config_document(&self.dir.join("plugins")),
