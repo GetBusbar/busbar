@@ -191,6 +191,11 @@ impl KernelServices {
         &self,
         unit: Option<u64>,
     ) -> Result<crate::host_work::RecoveryBinding, &'static str> {
+        // A delegated unit's principal is an effective key whose id names the root: the binding
+        // would be the root's, and recovery restores the root's stored row by that id.
+        if unit.is_some_and(|unit| self.units.delegated(unit)) {
+            return Err(crate::host_work::DELEGATED_OPENS_NO_WORK);
+        }
         let key = unit
             .and_then(|unit| self.units.get(unit))
             .and_then(|unit| unit.principal.clone())
