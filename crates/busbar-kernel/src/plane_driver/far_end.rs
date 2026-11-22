@@ -1261,18 +1261,15 @@ impl Drop for UrlBuf<'_> {
 /// action for a refused Need, TRANSPORT-SECURITY-POLICY §4).
 pub(crate) const INSECURE_TRANSPORT_REFUSED: &str = "egress.insecure_transport_refused";
 
-/// A transport default's name as the outbound head carries it: the name's own bytes, moved, when
-/// they are UTF-8 (a framer's lines always are); otherwise read with replacement, as before.
-fn head_name(name: Vec<u8>) -> String {
-    String::from_utf8(name).unwrap_or_else(|e| lossy(e.as_bytes()))
-}
-
-/// `bytes` as an owned name, read as `from_utf8_lossy` reads it, written straight into the `String`
-/// the head keeps.
-fn lossy(bytes: &[u8]) -> String {
-    let mut text = String::with_capacity(bytes.len());
-    push_lossy(&mut text, bytes);
-    text
+/// `bytes` onto `out` as UTF-8 bytes, read as `from_utf8_lossy` reads it ([`push_lossy`] for a
+/// byte name): what `out` holds stays valid UTF-8.
+fn push_lossy_bytes(out: &mut Vec<u8>, bytes: &[u8]) {
+    for chunk in bytes.utf8_chunks() {
+        out.extend_from_slice(chunk.valid().as_bytes());
+        if !chunk.invalid().is_empty() {
+            out.extend_from_slice("\u{FFFD}".as_bytes());
+        }
+    }
 }
 
 fn split(url: &str) -> (&str, &str) {
@@ -2349,13 +2346,14 @@ impl EgressFarEnd<'_> {
             fields.append_to(&mut head);
         }
         // Each header credential MOVES out of its custody into the head (the same allocation, never
-        // a copy): from here `auth` is read only for its names, query fields and flags.
-        head.extend(auth.iter_mut().filter(|f| !f.query).map(|f| {
-            (
-                lossy(&f.name),
-                std::mem::take(&mut f.value).into_exposed(&crate::seal::lend()),
-            )
-        }));
+        // a copy): from here `auth` is read only for its names, query fields and flags. Its name is
+        // written straight into the head's own slot, read as `from_utf8_lossy` reads it.
+        for f in auth.iter_mut().filter(|f| !f.query) {
+            let (name, value) = head.push_slot();
+            name.reserve(f.name.len());
+            push_lossy(name, &f.name);
+            *value = std::mem::take(&mut f.value).into_exposed(&crate::seal::lend());
+        }
         head.extend(auth.iter().filter(|f| f.query).map(|f| {
             (
                 busbar_contract::conn::SEALED_QUERY_FIELD.to_owned(),
@@ -2387,28 +2385,34 @@ impl EgressFarEnd<'_> {
                 .filter_map(|(n, v)| String::from_utf8(n).ok().map(|n| (n, v))),
         );
 
-        head.extend(
-            defaults
-                .into_iter()
-                .filter(|(n, _)| {
-                    !n.eq_ignore_ascii_case(CONTENT_LENGTH)
-                        && (!native_selected
-                            || !std::str::from_utf8(n)
-                                .is_ok_and(crate::auth::upstream_binding::framer_owned))
-                        && !auth
-                            .iter()
-                            .any(|f| !f.query && f.name.eq_ignore_ascii_case(n))
-                        && !native_names
-                            .iter()
-                            .any(|name| name.as_bytes().eq_ignore_ascii_case(n))
-                })
-                .map(|(n, v)| (head_name(n), v)),
-        );
+        // A transport default's name: its own bytes, moved, when they are UTF-8 (a framer's lines
+        // always are); otherwise read with replacement straight into the head's own slot.
+        let kept_defaults = defaults.into_iter().filter(|(n, _)| {
+            !n.eq_ignore_ascii_case(CONTENT_LENGTH)
+                && (!native_selected
+                    || !std::str::from_utf8(n)
+                        .is_ok_and(crate::auth::upstream_binding::framer_owned))
+                && !auth
+                    .iter()
+                    .any(|f| !f.query && f.name.eq_ignore_ascii_case(n))
+                && !native_names
+                    .iter()
+                    .any(|name| name.as_bytes().eq_ignore_ascii_case(n))
+        });
+        for (n, v) in kept_defaults {
+            match String::from_utf8(n) {
+                Ok(name) => head.push(name, v),
+                Err(e) => {
+                    let (name, value) = head.push_slot();
+                    name.reserve(e.as_bytes().len());
+                    push_lossy(name, e.as_bytes());
+                    *value = v;
+                }
+            }
+        }
 
-        // The sealed-fields line, written straight into its value: the credential's own names
-        // (lower-cased), then the native credential's, comma-joined.
-        let mut sealed = Vec::new();
-        let mut named = false;
+        // The sealed-fields line, written straight into its value in the head's own slot: the
+        // credential's own names (lower-cased), then the native credential's, comma-joined.
         let auth_names = auth
             .iter()
             .filter(|f| !f.query)
@@ -2416,18 +2420,16 @@ impl EgressFarEnd<'_> {
         let native_sealed = native_names
             .iter()
             .map(|n| std::borrow::Cow::Borrowed(n.as_str()));
-        for name in auth_names.chain(native_sealed) {
-            if named {
-                sealed.push(b',');
+        let mut names = auth_names.chain(native_sealed).peekable();
+        if names.peek().is_some() {
+            let (field, sealed) = head.push_slot();
+            field.push_str(busbar_contract::conn::SEALED_FIELDS_FIELD);
+            for (at, name) in names.enumerate() {
+                if at > 0 {
+                    sealed.push(b',');
+                }
+                sealed.extend(name.bytes().map(|b| b.to_ascii_lowercase()));
             }
-            named = true;
-            sealed.extend(name.bytes().map(|b| b.to_ascii_lowercase()));
-        }
-        if named {
-            head.push(
-                busbar_contract::conn::SEALED_FIELDS_FIELD.to_owned(),
-                sealed,
-            );
         }
         let require_secure =
             protected || auth.iter().any(|f| f.require_secure) || native_requires_secure;
@@ -2764,15 +2766,26 @@ impl EgressFarEnd<'_> {
         let mut answer = self.first_piece(token, piece, Vec::new(), at);
         // The head is read only for an answer that keeps it.
         if !answer.fail_over {
-            // Written straight into the answer's own head: no list of its own first.
+            // Written straight into the answer's own head: each line's name (lower-cased, read as
+            // `from_utf8_lossy` reads it) into its own slot, judged there; a kept line's value
+            // follows it, a dropped line's slot goes.
             answer.head.clear();
-            answer.head.extend(lines(block).filter_map(|(n, v)| {
-                let mut name = lossy(n);
+            for (n, v) in lines(block) {
+                let at = answer.head.len();
+                answer.head.push((Vec::with_capacity(n.len()), Vec::new()));
+                let (name, value) = &mut answer.head[at];
+                push_lossy_bytes(name, n);
                 name.make_ascii_lowercase();
-                let names_elsewhere = failing && name == "location";
-                (!names_elsewhere && keep.keeps(&name, nominated()))
-                    .then(|| (name.into_bytes(), v.to_vec()))
-            }));
+                let kept = std::str::from_utf8(name).is_ok_and(|name| {
+                    let names_elsewhere = failing && name == "location";
+                    !names_elsewhere && keep.keeps(name, nominated())
+                });
+                if kept {
+                    value.extend_from_slice(v);
+                } else {
+                    answer.head.truncate(at);
+                }
+            }
         }
         answer
     }
