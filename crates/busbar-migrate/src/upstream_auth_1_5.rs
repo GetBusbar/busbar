@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! A 1.5.5 MCP registration's upstream credential, carried into core's own form (IF §12.18
-//! upstream bindings). 1.5.5 wrote it on the registration in the mcp plane's words:
+//! A 1.5.5 server registration's upstream credential, carried into core's own form (IF §12.18
+//! upstream bindings). 1.5.5 wrote it on the registration in its plane's words:
 //!
 //! - `token_exchange: {token_url, subject_token, subject_token_type?}` with `aud:` as the RFC 8707
 //!   resource the exchanged token is bound to, which is `auth: {token_exchange: {token_url,
 //!   subject_token, subject_token_type?, resource: <aud>}}`;
-//! - `oauth: {issuer, resource, client_id, redirect_uri, authorization_endpoint, token_endpoint,
+//! - the delegated-login block `<DELEGATED>: {issuer, resource, client_id, redirect_uri,
+//!   authorization_endpoint, token_endpoint,
 //!   scopes?}` under an effective `upstream_credentials: connection`, which is `auth: {connection:
-//!   <oauth>}` (its `aud:`, when written, is the same resource and goes with it).
+//!   <that block>}` (its `aud:`, when written, is the same resource and goes with it).
 //!
 //! Core keeps the credential, its cache and the caller's grants, so core converts these keys and
 //! carries every refusal 1.5.5's plane made of them; the plane is handed a registration that already
@@ -20,22 +21,22 @@
 
 use busbar_contract::yaml::{MappingExt, Pairs, Value, ValueExt};
 
-use crate::migrate_1_6::{escape_control, remove_kept, TOOL_SECTION_MEMBERS};
+use crate::migrate_1_6::{escape_control, remove_kept, SERVER_SECTION_MEMBERS};
 use crate::Refusal;
 
-/// The 1.5.5 section of MCP registrations.
+/// The 1.5.5 section of server registrations.
 const SECTION: &str = "tools";
 /// The registration keys this step converts, and core's key they become.
 const EXCHANGE: &str = "token_exchange";
-const OAUTH: &str = "oauth";
+const DELEGATED: &str = "oauth";
 const AUD: &str = "aud";
 const AUTH: &str = "auth";
 /// The outbound credential mode, on a registration and as the section default.
 const CREDENTIALS: &str = "upstream_credentials";
 /// The keys of a 1.5.5 `token_exchange:`, in the order core's form writes them.
 const EXCHANGE_KEYS: [&str; 3] = ["token_url", "subject_token", "subject_token_type"];
-/// The required text keys of a 1.5.5 `oauth:`, and its one optional list.
-const OAUTH_TEXT: [&str; 6] = [
+/// The required text keys of a 1.5.5 delegated-login block, and its one optional list.
+const DELEGATED_TEXT: [&str; 6] = [
     "issuer",
     "resource",
     "client_id",
@@ -43,7 +44,7 @@ const OAUTH_TEXT: [&str; 6] = [
     "authorization_endpoint",
     "token_endpoint",
 ];
-const OAUTH_SCOPES: &str = "scopes";
+const DELEGATED_SCOPES: &str = "scopes";
 
 /// A 1.5.5 `upstream_credentials` word.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -69,7 +70,7 @@ fn stated(value: Option<&Value>) -> Option<&Value> {
     value.filter(|value| !value.is_null())
 }
 
-/// Convert every 1.5.5 registration's `token_exchange:`/`aud:` and `oauth:` into core's `auth`.
+/// Convert every 1.5.5 registration's `token_exchange:`/`aud:` and delegated-login block into core's `auth`.
 /// The whole section is judged before anything is written, so a refusal leaves the input intact.
 ///
 /// # Errors
@@ -90,7 +91,7 @@ pub(crate) fn carry(
         .iter()
         .filter_map(|(name, def)| {
             let name = name.as_str()?;
-            (!TOOL_SECTION_MEMBERS.contains(&name) && def.is_mapping()).then_some((name, def))
+            (!SERVER_SECTION_MEMBERS.contains(&name) && def.is_mapping()).then_some((name, def))
         })
         .collect();
     let default = mode(stated(section.get(CREDENTIALS)));
@@ -124,7 +125,9 @@ pub(crate) fn carry(
 
     let converting: Vec<&str> = registrations
         .iter()
-        .filter(|(_, def)| stated(def.get(EXCHANGE)).is_some() || stated(def.get(OAUTH)).is_some())
+        .filter(|(_, def)| {
+            stated(def.get(EXCHANGE)).is_some() || stated(def.get(DELEGATED)).is_some()
+        })
         .map(|(name, _)| *name)
         .collect();
     for name in converting {
@@ -137,13 +140,13 @@ pub(crate) fn carry(
 fn judge_registration(name: &str, def: &Value) -> Result<(), String> {
     let at = format!("{SECTION}.{}", escape_control(name));
     let exchange = stated(def.get(EXCHANGE));
-    let oauth = stated(def.get(OAUTH));
+    let delegated = stated(def.get(DELEGATED));
     if mode(stated(def.get(CREDENTIALS))) == Some(Mode::Passthrough) {
         return Err(refuse_passthrough(&at, exchange.is_some()));
     }
-    if (exchange.is_some() || oauth.is_some()) && stated(def.get(AUTH)).is_some() {
+    if (exchange.is_some() || delegated.is_some()) && stated(def.get(AUTH)).is_some() {
         return Err(format!(
-            "{at}: `auth:` is written beside the 1.5.x `token_exchange:`/`oauth:`, which 1.6.0 \
+            "{at}: `auth:` is written beside the 1.5.x `{EXCHANGE}:`/`{DELEGATED}:`, which 1.6.0 \
              reads as that same `auth:`; the upstream credential is written once: keep one"
         ));
     }
@@ -212,16 +215,16 @@ fn judge_registration(name: &str, def: &Value) -> Result<(), String> {
     Ok(())
 }
 
-/// The connection refusals under the registration's effective mode: `oauth:` only with
-/// `connection`, and `connection` only over HTTPS, without an exchange, with a valid `oauth:` whose
+/// The connection refusals under the registration's effective mode: the delegated-login block only with
+/// `connection`, and `connection` only over HTTPS, without an exchange, with a valid delegated-login block whose
 /// resource is the `aud:`.
 fn judge_connection(name: &str, def: &Value, effective: Option<Mode>) -> Result<(), String> {
     let at = format!("{SECTION}.{}", escape_control(name));
-    let oauth = stated(def.get(OAUTH));
+    let delegated = stated(def.get(DELEGATED));
     if effective != Some(Mode::Connection) {
-        return match oauth {
+        return match delegated {
             Some(_) => Err(format!(
-                "{at}: `oauth:` requires effective `upstream_credentials: connection`"
+                "{at}: `{DELEGATED}:` requires effective `upstream_credentials: connection`"
             )),
             None => Ok(()),
         };
@@ -229,7 +232,7 @@ fn judge_connection(name: &str, def: &Value, effective: Option<Mode>) -> Result<
     let url = def.get("url").and_then(Value::as_str).unwrap_or_default();
     if spawns_child(def) || !secure_url(url, false) {
         return Err(format!(
-            "{at}: `upstream_credentials: connection` requires an HTTPS MCP endpoint"
+            "{at}: `upstream_credentials: connection` requires an HTTPS endpoint"
         ));
     }
     if stated(def.get(EXCHANGE)).is_some() {
@@ -237,36 +240,38 @@ fn judge_connection(name: &str, def: &Value, effective: Option<Mode>) -> Result<
             "{at}: `upstream_credentials: connection` cannot be combined with `token_exchange:`"
         ));
     }
-    let Some(oauth) = oauth else {
+    let Some(delegated) = delegated else {
         return Err(format!(
-            "{at}: `upstream_credentials: connection` requires `oauth:` public registration metadata"
+            "{at}: `upstream_credentials: connection` requires `{DELEGATED}:` public registration metadata"
         ));
     };
-    if !valid_oauth(oauth) {
+    if !valid_delegated(delegated) {
         return Err(format!(
-            "{at}: invalid `oauth:` issuer, resource, redirect, client, endpoints or scope tokens"
+            "{at}: invalid `{DELEGATED}:` issuer, resource, redirect, client, endpoints or scope tokens"
         ));
     }
     if let Some(aud) = stated(def.get(AUD)) {
-        if aud.as_str() != oauth.get("resource").and_then(Value::as_str) {
-            return Err(format!("{at}: `aud:` must exactly match `oauth.resource:`"));
+        if aud.as_str() != delegated.get("resource").and_then(Value::as_str) {
+            return Err(format!(
+                "{at}: `aud:` must exactly match `{DELEGATED}.resource:`"
+            ));
         }
     }
     Ok(())
 }
 
-/// A 1.5.5 `oauth:` the plane accepted: exactly its keys, a nonempty client, a secure issuer
+/// A 1.5.5 delegated-login block the plane accepted: exactly its keys, a nonempty client, a secure issuer
 /// (no query), resource, redirect (https, or http to loopback) and both endpoints, and RFC 6749
 /// scope tokens.
-fn valid_oauth(oauth: &Value) -> bool {
-    let Some(fields) = oauth.as_mapping() else {
+fn valid_delegated(delegated: &Value) -> bool {
+    let Some(fields) = delegated.as_mapping() else {
         return false;
     };
-    let known = |key: &str| OAUTH_TEXT.contains(&key) || key == OAUTH_SCOPES;
+    let known = |key: &str| DELEGATED_TEXT.contains(&key) || key == DELEGATED_SCOPES;
     if !fields.keys().all(|key| key.as_str().is_some_and(known)) {
         return false;
     }
-    let text = |key: &str| oauth.get(key).and_then(Value::as_str);
+    let text = |key: &str| delegated.get(key).and_then(Value::as_str);
     let (
         Some(issuer),
         Some(resource),
@@ -285,7 +290,7 @@ fn valid_oauth(oauth: &Value) -> bool {
     else {
         return false;
     };
-    let scopes = match stated(oauth.get(OAUTH_SCOPES)) {
+    let scopes = match stated(delegated.get(DELEGATED_SCOPES)) {
         None => true,
         Some(scopes) => scopes.as_sequence().is_some_and(|scopes| {
             scopes
@@ -303,7 +308,7 @@ fn valid_oauth(oauth: &Value) -> bool {
         && scopes
 }
 
-/// Move the registration's `token_exchange:` (with `aud:`) or `oauth:` into `auth`, where the
+/// Move the registration's `token_exchange:` (with `aud:`) or delegated-login block into `auth`, where the
 /// converted key stood, written from the template tree.
 fn convert(root: &mut Pairs, name: &str, report: &mut Vec<String>) -> Result<(), Refusal> {
     let Some(Value::Map(section)) = root.get_key_mut(SECTION) else {
@@ -314,41 +319,42 @@ fn convert(root: &mut Pairs, name: &str, report: &mut Vec<String>) -> Result<(),
     };
     let at = format!("{SECTION}.{}", escape_control(name));
     let aud = def.get_key(AUD).filter(|aud| !aud.is_null()).cloned();
-    let (key, auth, line) =
-        if let Some(exchange) = def.get_key(EXCHANGE).filter(|value| !value.is_null()) {
-            let Some(fields) = exchange.as_mapping() else {
-                return Err(crate::templates::computed(&format!("{at}.{EXCHANGE}")));
-            };
-            let mut form = Pairs::new();
-            for member in EXCHANGE_KEYS {
-                if let Some(value) = fields.get_key(member) {
-                    form.push((Value::from(member), value.clone()));
-                }
+    let (key, auth, line) = if let Some(exchange) =
+        def.get_key(EXCHANGE).filter(|value| !value.is_null())
+    {
+        let Some(fields) = exchange.as_mapping() else {
+            return Err(crate::templates::computed(&format!("{at}.{EXCHANGE}")));
+        };
+        let mut form = Pairs::new();
+        for member in EXCHANGE_KEYS {
+            if let Some(value) = fields.get_key(member) {
+                form.push((Value::from(member), value.clone()));
             }
-            if let Some(aud) = aud {
-                form.push((Value::from("resource"), aud));
-            }
-            (
-                EXCHANGE,
-                vec![(Value::from(EXCHANGE), Value::Map(form))],
-                format!(
+        }
+        if let Some(aud) = aud {
+            form.push((Value::from("resource"), aud));
+        }
+        (
+            EXCHANGE,
+            vec![(Value::from(EXCHANGE), Value::Map(form))],
+            format!(
                 "{at}.token_exchange and {at}.aud moved to {at}.auth.token_exchange (`aud` is its \
                  `resource`): 1.6.0 keeps the upstream credential in core"
             ),
-            )
-        } else {
-            let Some(oauth) = def.get_key(OAUTH).cloned() else {
-                return Ok(());
-            };
-            (
-                OAUTH,
-                vec![(Value::from("connection"), oauth)],
+        )
+    } else {
+        let Some(delegated) = def.get_key(DELEGATED).cloned() else {
+            return Ok(());
+        };
+        (
+                DELEGATED,
+                vec![(Value::from("connection"), delegated)],
                 format!(
-                "{at}.oauth moved to {at}.auth.connection (its `aud`, the same resource, goes with \
+                "{at}.{DELEGATED} moved to {at}.auth.connection (its `aud`, the same resource, goes with \
                  it): 1.6.0 keeps the per-user connection in core"
             ),
             )
-        };
+    };
     let Some(slot) = def.iter().position(|(k, _)| k.as_str() == Some(key)) else {
         return Ok(());
     };
@@ -447,7 +453,7 @@ fn refuse_passthrough(at: &str, exchanged: bool) -> String {
     format!(
         "{at}: `upstream_credentials: passthrough` is refused: it would present the caller's own \
          busbar credential (the virtual key or busbar-audience token they authenticated to busbar \
-         with) to this MCP server, and a caller's busbar credential never travels upstream.{beside} \
+         with) to this server, and a caller's busbar credential never travels upstream.{beside} \
          Use `token_exchange:` (busbar exchanges its own subject token for a down-scoped token \
          bound to this server's `aud:`), or `own` (the default: busbar presents no caller \
          credential)."
@@ -464,10 +470,10 @@ fn refuse_section_passthrough(lent: &[&str], exchanging: &[&str]) -> String {
             .collect::<Vec<_>>()
             .join(", ")
     };
-    let mut text = String::from(
-        "`tools.upstream_credentials: passthrough` is refused: it would present each caller's own \
+    let mut text = format!(
+        "`{SECTION}.upstream_credentials: passthrough` is refused: it would present each caller's own \
          busbar credential (the virtual key or busbar-audience token they authenticated to busbar \
-         with) to every MCP server that does not spell its own mode, and a caller's busbar \
+         with) to every server that does not spell its own mode, and a caller's busbar \
          credential never travels upstream. Use `token_exchange:` on a registration (busbar \
          exchanges its own subject token for a down-scoped token bound to that server's `aud:`), \
          or `own` (the default: busbar presents no caller credential).",

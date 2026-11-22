@@ -17,6 +17,7 @@ use std::net::IpAddr;
 
 use busbar_contract::yaml::{MappingExt as _, Pairs, Value, ValueExt};
 
+use crate::legacy_credentials::ROUTED_ENTRIES;
 use crate::{patch, Facts, Moves};
 
 /// What the upgrade does for one row.
@@ -75,13 +76,13 @@ pub(crate) const TABLE: &[Row] = &[
     },
     Row {
         id: "idle-connections",
-        // was: "`limits.pool_max_idle_per_host` was divided across the worker threads",
+        // was: "the 1.5.5 idle-per-host connection limit was divided across the worker threads",
         // now: "the same figure, divided across the cores, at least one per core",
         does: Does::Nothing,
     },
     Row {
         id: "idle-timeout",
-        // was: "`limits.pool_idle_timeout_secs` closed an idle connection",
+        // was: "the 1.5.5 idle connection timeout closed an idle connection",
         // now: "the same",
         does: Does::Nothing,
     },
@@ -277,12 +278,12 @@ fn at_pointer<'v>(block: &'v Value, pointer: &str) -> &'v Value {
 }
 
 /// The root terms of the installed planes that dial provider `name`, as their declarations say: the
-/// plane an unqualified 1.5.5 lane belongs to (`D_LEGACY_CLASS`) for a root `models:` entry, and each
+/// plane an unqualified 1.5.5 lane belongs to (`D_LEGACY_CLASS`) for a 1.5.5 routed entry (`ROUTED_ENTRIES`), and each
 /// plane whose own registrations (`D_UPSTREAM_PATH`) name it.
 fn dialling_planes(resolved: &Value, moves: &Moves, name: &str) -> Vec<String> {
     let mut terms: Vec<String> = Vec::new();
     if let Some(legacy) = &moves.legacy {
-        if names_provider(resolved.at("models"), name) {
+        if names_provider(resolved.at(ROUTED_ENTRIES), name) {
             terms.push(legacy.term.clone());
         }
     }
