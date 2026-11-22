@@ -1746,20 +1746,20 @@ async fn a_need_walks_only_the_members_whose_capacity_meets_it() {
     let t = token();
 
     let far = r.egress.unit(route());
-    far.need(&t, &[need("window", 1000)]);
+    far.need(&t, &[need("window", 1000)].into());
     assert_eq!(shown(&far, &t).unwrap().len(), 2, "at the need is enough");
-    far.need(&t, &[need("window", 2000)]);
+    far.need(&t, &[need("window", 2000)].into());
     let candidates = shown(&far, &t).unwrap();
     assert_eq!(candidates.len(), 1);
     assert_eq!(candidates[0].idx, 1);
     assert!(matches!(far.member(&t, 1).await, Pick::Member { name, .. } if name == "m1"));
 
     let far = r.egress.unit(route());
-    far.need(&t, &[need("window", 500), need("depth", 1)]);
+    far.need(&t, &[need("window", 500), need("depth", 1)].into());
     assert!(matches!(far.member(&t, 1).await, Pick::Member { name, .. } if name == "m1"));
 
     let far = r.egress.unit(route());
-    far.need(&t, &[need("window", 8000)]);
+    far.need(&t, &[need("window", 8000)].into());
     assert!(shown(&far, &t).unwrap().is_empty());
     assert!(!matches!(far.member(&t, 1).await, Pick::Member { .. }));
     assert!(
