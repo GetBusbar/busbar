@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Agreement at load (DESIGN-interface-revision C.4, C.6, D.1; owner's decisions B1, B6, B12).
+//! Agreement at load (DESIGN-interface-revision C.4, C.6, D.1; owner rulings B1, B6, B12).
 //!
 //! A contract (the core, or one kind) has a two-part version `first.second`: the first number breaks,
 //! the second adds. An image's stamp (format 3) states, for the core and for its own kind, the version

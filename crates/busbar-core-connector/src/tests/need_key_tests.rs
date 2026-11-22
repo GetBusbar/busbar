@@ -68,9 +68,9 @@ fn pooled(id: u64) -> Pooled<u32> {
 /// never share a conn, even when every key hashes alike.
 #[test]
 fn keys_differing_in_one_part_never_share_a_conn() {
-    let pool = NeedPool::with_hasher(4, One);
+    let reuse_set = NeedReuse::with_hasher(4, One);
     let base = key("db:5432");
-    pool.put(base.clone(), pooled(1)).unwrap();
+    reuse_set.put(base.clone(), pooled(1)).unwrap();
     let variants = [
         NeedKey {
             sni: "other".into(),
@@ -106,11 +106,11 @@ fn keys_differing_in_one_part_never_share_a_conn() {
         },
     ];
     for v in variants {
-        assert!(pool.take(&v).is_none(), "{v:?}");
+        assert!(reuse_set.take(&v).is_none(), "{v:?}");
     }
-    assert_eq!(pool.take(&base).map(|p| p.id), Some(1));
+    assert_eq!(reuse_set.take(&base).map(|p| p.id), Some(1));
     assert!(
-        pool.take(&base).is_none(),
+        reuse_set.take(&base).is_none(),
         "a conn serves one OPEN at a time"
     );
 }
@@ -119,39 +119,40 @@ fn keys_differing_in_one_part_never_share_a_conn() {
 /// reverse.
 #[test]
 fn a_waived_conn_never_serves_a_verified_open() {
-    let pool = NeedPool::new(4);
+    let reuse_set = NeedReuse::new(4);
     let verified = key("db:5432");
     let waived = NeedKey {
         waived: true,
         ..verified.clone()
     };
-    pool.put(waived.clone(), pooled(9)).unwrap();
-    assert!(pool.take(&verified).is_none());
-    assert_eq!(pool.take(&waived).map(|p| p.id), Some(9));
-    pool.put(verified.clone(), pooled(10)).unwrap();
-    assert!(pool.take(&waived).is_none());
+    reuse_set.put(waived.clone(), pooled(9)).unwrap();
+    assert!(reuse_set.take(&verified).is_none());
+    assert_eq!(reuse_set.take(&waived).map(|p| p.id), Some(9));
+    reuse_set.put(verified.clone(), pooled(10)).unwrap();
+    assert!(reuse_set.take(&waived).is_none());
 }
 
 #[test]
 fn final_network_retirement_evicts_idle_and_refuses_late_returns() {
-    let pool = NeedPool::new(2);
+    let reuse_set = NeedReuse::new(2);
     let owner = key("db.internal:443");
-    pool.put(
-        owner.clone(),
-        Pooled {
-            id: 1,
-            conn: 7_u8,
-            alpn: "".into(),
-            judged_under: 0,
-        },
-    )
-    .unwrap();
+    reuse_set
+        .put(
+            owner.clone(),
+            Pooled {
+                id: 1,
+                conn: 7_u8,
+                alpn: "".into(),
+                judged_under: 0,
+            },
+        )
+        .unwrap();
     let in_flight = owner.clone();
     owner.lease.retire();
-    pool.retire(owner.instance);
-    assert_eq!(pool.idle(), 0);
-    assert!(pool.take(&owner).is_none());
-    assert!(pool
+    reuse_set.retire(owner.instance);
+    assert_eq!(reuse_set.idle(), 0);
+    assert!(reuse_set.take(&owner).is_none());
+    assert!(reuse_set
         .put(
             in_flight,
             Pooled {
@@ -163,25 +164,25 @@ fn final_network_retirement_evicts_idle_and_refuses_late_returns() {
         )
         .is_err());
     assert_eq!(
-        pool.idle(),
+        reuse_set.idle(),
         0,
-        "no late return recreates a retired pool entry"
+        "no late return recreates a retired reuse set entry"
     );
 }
 
 /// The pooled-conn id travels with the conn, and the per-key cap hands the extra one back.
 #[test]
 fn the_cap_returns_the_extra_conn_and_ids_ride_along() {
-    let pool = NeedPool::new(2);
+    let reuse_set = NeedReuse::new(2);
     let k = key("db:5432");
-    pool.put(k.clone(), pooled(1)).unwrap();
-    pool.put(k.clone(), pooled(2)).unwrap();
-    let back = pool.put(k.clone(), pooled(3)).unwrap_err();
+    reuse_set.put(k.clone(), pooled(1)).unwrap();
+    reuse_set.put(k.clone(), pooled(2)).unwrap();
+    let back = reuse_set.put(k.clone(), pooled(3)).unwrap_err();
     assert_eq!(back.id, 3);
-    assert_eq!(pool.idle(), 2);
-    assert_eq!(pool.take(&k).map(|p| p.id), Some(2));
-    assert_eq!(pool.take(&k).map(|p| p.id), Some(1));
-    assert_eq!(pool.idle(), 0);
+    assert_eq!(reuse_set.idle(), 2);
+    assert_eq!(reuse_set.take(&k).map(|p| p.id), Some(2));
+    assert_eq!(reuse_set.take(&k).map(|p| p.id), Some(1));
+    assert_eq!(reuse_set.idle(), 0);
 }
 
 /// SEC-M5: authenticated sessions belong to an instance, even at identical endpoints.
@@ -189,7 +190,7 @@ fn the_cap_returns_the_extra_conn_and_ids_ride_along() {
 fn pooled_sessions_never_cross_instance_boundaries() {
     for dest in ["db:5432", "unix:/run/database.sock"] {
         for tls in [Tls::None, Tls::Direct, Tls::Upgraded] {
-            let pool = NeedPool::with_hasher(4, One);
+            let reuse_set = NeedReuse::with_hasher(4, One);
             let owner = NeedKey {
                 instance: busbar_contract::conn::InstanceId(1),
                 tls,
@@ -199,18 +200,25 @@ fn pooled_sessions_never_cross_instance_boundaries() {
                 instance: busbar_contract::conn::InstanceId(2),
                 ..owner.clone()
             };
-            pool.put(owner.clone(), pooled(41)).unwrap();
-            assert!(pool.take(&stranger).is_none(), "another instance at {dest}");
-            assert_eq!(pool.take(&owner).unwrap().id, 41, "owner retains reuse");
+            reuse_set.put(owner.clone(), pooled(41)).unwrap();
+            assert!(
+                reuse_set.take(&stranger).is_none(),
+                "another instance at {dest}"
+            );
+            assert_eq!(
+                reuse_set.take(&owner).unwrap().id,
+                41,
+                "owner retains reuse"
+            );
         }
     }
 }
 
 /// C-POOL-KEY round 11, the source check (moved here from busbar-plugin-test `c_pool_key`, whose case index
-/// points at this test): the MIN-3 pool key, [`NeedKey`] (the IF's `PoolKey`), holds `dest`, `sni` and `alpn`
-/// by value with no `u64` hash field, and the production pool, `HostNeeds::pool`, is `NeedPool` over std's
+/// points at this test): the MIN-3 pool key, [`NeedKey`] (the IF's `ReuseKey`), holds `dest`, `sni` and `alpn`
+/// by value with no `u64` hash field, and the production pool, `HostNeeds::reuse`, is `NeedReuse` over std's
 /// `RandomState`. The pattern below names every field and its type, so a field added to the key stops it
-/// compiling; the text scan backs it on the declaration itself. (`pool::PoolKey`, which carries a `u64` by
+/// compiling; the text scan backs it on the declaration itself. (`pool::ReuseKey`, which carries a `u64` by
 /// design, is the pre-MIN-3 framer pool and leaves with W3-D-CONNECTOR; no Need is pooled through it.)
 #[test]
 fn pool_key_has_no_u64_hash_and_production_uses_random_state() {
@@ -254,28 +262,28 @@ fn pool_key_has_no_u64_hash_and_production_uses_random_state() {
 
     assert!(
         key_rs.contains("use std::hash::{BuildHasher, RandomState};"),
-        "the pool's RandomState is std's"
+        "the reuse set's RandomState is std's"
     );
     assert!(
-        key_rs.contains("pub struct NeedPool<V, S = RandomState> {"),
-        "NeedPool defaults to RandomState"
+        key_rs.contains("pub struct NeedReuse<V, S = RandomState> {"),
+        "NeedReuse defaults to RandomState"
     );
     assert!(
-        key_rs.contains("impl<V> NeedPool<V, RandomState> {")
+        key_rs.contains("impl<V> NeedReuse<V, RandomState> {")
             && key_rs.contains("Self::with_hasher(per_key, RandomState::new())"),
-        "NeedPool::new builds over RandomState"
+        "NeedReuse::new builds over RandomState"
     );
     let need_rs = include_str!("../need.rs");
     assert!(
-        need_rs.contains("    pool: NeedPool<I::Conn>,"),
-        "HostNeeds' pool takes NeedPool's default hasher, never another"
+        need_rs.contains("    reuse_set: NeedReuse<I::Conn>,"),
+        "HostNeeds' reuse set takes NeedReuse's default hasher, never another"
     );
     assert!(
-        need_rs.contains("pool: NeedPool::new(POOL_PER_KEY),"),
-        "HostNeeds builds its pool with NeedPool::new"
+        need_rs.contains("reuse_set: NeedReuse::new(REUSE_PER_KEY),"),
+        "HostNeeds builds its reuse set with NeedReuse::new"
     );
     assert!(
-        !need_rs.contains("NeedPool::with_hasher"),
+        !need_rs.contains("NeedReuse::with_hasher"),
         "production never pins a hasher of its own"
     );
 }

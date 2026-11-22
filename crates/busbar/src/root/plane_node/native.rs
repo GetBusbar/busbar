@@ -510,15 +510,17 @@ impl NativeNodeHandle {
     /// THE ELECTED END, SEALED NOW (MONEY-CKPT-SEAL): the step the Node's pulse would take on its
     /// next tick, taken by the unit's end itself. Its money transfers and its one audit line is
     /// staged under the entry lock, so the checkpoint the transfer makes terminal is never judged
-    /// before its line exists. `false` when the entry is not reachable (the Node is gone, the
+    /// before its line exists. `Ok(false)` when the entry is not reachable (the Node is gone, the
     /// entry is another's, or its terminal is not elected): the caller then transfers the money
-    /// alone, as before.
-    pub(crate) fn seal_ended(&self) -> bool {
+    /// alone, as before. `Err(TerminalStage)` when the entry was reached and its terminal stage
+    /// was refused (no line staged): the unit's finish fails, and the entry keeps its exact
+    /// custody for the Node pulse, which retries the same step.
+    pub(crate) fn seal_ended(&self) -> Result<bool, InputError> {
         let Some(node) = self.node.upgrade() else {
-            return false;
+            return Ok(false);
         };
         let Some(durability) = node.book.get().cloned() else {
-            return false;
+            return Ok(false);
         };
         let mut guard = node
             .lost
@@ -527,10 +529,13 @@ impl NativeNodeHandle {
         let Some(native) = native_mut(&mut guard, self.class, self.key, self.call)
             .filter(|native| native.terminal.is_some())
         else {
-            return false;
+            return Ok(false);
         };
-        node.stage_terminal(&durability, native, self.key);
-        true
+        if node.stage_terminal(&durability, native, self.key) {
+            Ok(true)
+        } else {
+            Err(InputError::TerminalStage)
+        }
     }
 
     /// Output that never registered: W04's opaque carrier receipt (`carrier_retired`) plus the
