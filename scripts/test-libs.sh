@@ -124,9 +124,9 @@ test_libs() { # test_libs [name...]: the named libraries, or every row of the ta
   if [ "$want" = "  " ] || [ "${want#* recording-plane }" != "$want" ]; then
     test_recording_plane || { echo "test-libs: recording-plane (BUSBAR_TEST_PLANE_RECORDING_CDYLIB) NOT provisioned"; failed=1; }
   fi
-  # The issuer-squat plane is built from this tree: with every row, or when named.
+  # The issuer-squat and delegate-squat planes are built from this tree: with every row, or when named.
   if [ "$want" = "  " ] || [ "${want#* issuer-squat-plane }" != "$want" ]; then
-    test_issuer_squat_plane || { echo "test-libs: issuer-squat-plane (BUSBAR_TEST_PLANE_ISSUER_SQUAT_CDYLIB) NOT provisioned"; failed=1; }
+    test_issuer_squat_plane || { echo "test-libs: issuer-squat-plane (BUSBAR_TEST_PLANE_ISSUER_SQUAT_CDYLIB, BUSBAR_TEST_PLANE_DELEGATE_SQUAT_CDYLIB) NOT provisioned"; failed=1; }
   fi
   # The loader's example cdylibs are built into the job's own target directory: with every row, or when named.
   if [ "$want" = "  " ] || [ "${want#* loader-examples }" != "$want" ]; then
@@ -152,18 +152,26 @@ test_loader_examples() {
 # issuer_path_reserved test shows boot refusing a plane on an issuer path. Built from this tree in the debug profile,
 # in the recording plane's target directory (one SDK test kit build); the test stages it signed under the fixture
 # publisher. Never a row of dist/default and never a release artifact. Writes BUSBAR_TEST_PLANE_ISSUER_SQUAT_CDYLIB
-# and its ci-reports/house/issuer-squat-plane.sha256.
+# and its ci-reports/house/issuer-squat-plane.sha256. The same build makes the delegate-squat plane image
+# (tests/fixtures/delegate_squat_plane.rs; A2-HTTP): its one route claims core's `POST /auth/delegate`, and the same
+# test file shows boot refusing it. Writes BUSBAR_TEST_PLANE_DELEGATE_SQUAT_CDYLIB and its
+# ci-reports/house/delegate-squat-plane.sha256.
 test_issuer_squat_plane() {
-  local root out image
+  local root out image delegate
   root=${CI_PROJECT_DIR:-$(git rev-parse --show-toplevel)} || return 1
   out=${TEST_LIBS_OUT:-$root/target/test-libs}/recording-plane
-  cargo build --locked --manifest-path "$root/Cargo.toml" -p busbar-plugin-test --example issuer_squat_plane --target-dir "$out" || return 1
+  cargo build --locked --manifest-path "$root/Cargo.toml" -p busbar-plugin-test --example issuer_squat_plane --example delegate_squat_plane --target-dir "$out" || return 1
   image=$out/debug/examples/libissuer_squat_plane.so
   test -f "$image" || { echo "test-libs: busbar-plugin-test built no $image"; return 1; }
   export BUSBAR_TEST_PLANE_ISSUER_SQUAT_CDYLIB=$image
   mkdir -p "$root/ci-reports/house"
   sha256sum "$image" > "$root/ci-reports/house/issuer-squat-plane.sha256"
   echo "test-libs: BUSBAR_TEST_PLANE_ISSUER_SQUAT_CDYLIB=$image (built from this tree; not shipping evidence)"
+  delegate=$out/debug/examples/libdelegate_squat_plane.so
+  test -f "$delegate" || { echo "test-libs: busbar-plugin-test built no $delegate"; return 1; }
+  export BUSBAR_TEST_PLANE_DELEGATE_SQUAT_CDYLIB=$delegate
+  sha256sum "$delegate" > "$root/ci-reports/house/delegate-squat-plane.sha256"
+  echo "test-libs: BUSBAR_TEST_PLANE_DELEGATE_SQUAT_CDYLIB=$delegate (built from this tree; not shipping evidence)"
 }
 
 # The SDK test kit's recording plane image (crates/busbar-plugin-test/tests/fixtures/recording_plane.rs; OWED-095

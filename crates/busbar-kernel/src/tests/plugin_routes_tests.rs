@@ -227,6 +227,23 @@ fn confinement_export_metrics_exception_and_reserved_routes() {
     )]))
     .contains("reserved core route"));
 
+    // A2-HTTP: the delegated-credential surface is core's, the collection and every path under it,
+    // even for the one sink whose scrape route escapes its namespace.
+    for path in ["/auth/delegate", "/auth/delegate/{id}"] {
+        let scrape = RouteDecl {
+            scrape: true,
+            ..decl(
+                "prometheus",
+                RouteKind::Export,
+                path,
+                RouteMethod::Get,
+                RouteAuth::None,
+                "x",
+            )
+        };
+        assert!(expect_err(build_route_table(vec![scrape])).contains("reserved core route"));
+    }
+
     assert!(expect_err(build_route_table(vec![decl(
         "datadog",
         RouteKind::Export,
