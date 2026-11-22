@@ -72,9 +72,9 @@ async fn actual_operator_and_signing_file_reload_preserves_governance_and_fails_
     let settings = crate::root::test_plugins::application_store_settings(&directory);
     let signing_path = directory.join("signing-key");
     std::fs::write(&signing_path, hex::encode([7u8; 32])).unwrap();
-    let operator = crate::root::test_plugins::bind_operator();
-    let sha = |token: &str| crate::root::test_plugins::sha256(token.as_bytes());
     let plugin_config = crate::root::test_plugins::trusted_config(&directory);
+    let operator = crate::root::test_plugins::bind_operator_with_plugins(&plugin_config);
+    let sha = |token: &str| crate::root::test_plugins::sha256(token.as_bytes());
     let rules = Arc::new(crate::root::door_steps::Rules::default())
         as Arc<dyn busbar_kernel::appbuild::RootRules>;
     let build = async |prior: Option<&busbar_kernel::state::App>, operator_sha: &str| {
