@@ -1350,7 +1350,7 @@ pub(crate) fn registration_bindings(
 
 /// Each plane instance's declared group and registration paths (D_GROUP_PATH, D_UPSTREAM_PATH), read
 /// off its admitted image's description: where the one group reader finds the instance's member
-/// groups ([`super::plane_seats::section_pools`]).
+/// groups ([`super::plane_seats::section_groups`]).
 ///
 /// # Errors
 /// A plane instance whose image has no admitted description.
@@ -1892,7 +1892,7 @@ impl Steps<'_> {
             secrets: Arc::new(SpawnCustody(prefix)),
             kernel: Arc::clone(&self.seat.kernel),
             table: self.seat.table.clone(),
-            section_pools: self.seat.section_pools.clone(),
+            section_groups: self.seat.section_groups.clone(),
             trust: self.seat.trust.clone(),
             registration_auth: self.seat.registration_auth.clone(),
             caller_grants,
@@ -2546,7 +2546,7 @@ pub(crate) struct ServingReady {
     storeless: bool,
     normalization_source: Option<(std::path::PathBuf, busbar_contract::secure::SecureString)>,
     /// Each plane section's `pools:`, walked natively (#108, route-classes K2 amendment).
-    section_pools: super::plane_seats::SectionPoolsByInstance,
+    section_groups: super::plane_seats::SectionGroupsByInstance,
     /// Each plane section's `work:` bounds ([`work_bounds`]): the custody this generation builds holds them.
     work_bounds: WorkBoundsByInstance,
     /// Each plane instance's audience its written route audiences bind, by instance name
@@ -3073,7 +3073,7 @@ fn prepare_serving_owned(
         .collect::<Result<Vec<_>, String>>()?;
     let provisioning = super::provisioning::specifications(&cfg.min3, &auth)
         .map_err(|refusals| refusals.join("\n"))?;
-    let section_pools = super::plane_seats::section_pools(
+    let section_groups = super::plane_seats::section_groups(
         &cfg.instance_sections(),
         &declared_paths(&registry, &instances)?,
     )?;
@@ -3088,7 +3088,7 @@ fn prepare_serving_owned(
                     name,
                     split,
                     pool,
-                    section_pools.get(name).map(|pools| pools.as_ref()),
+                    section_groups.get(name).map(|pools| pools.as_ref()),
                 )
             })
         })
@@ -3142,7 +3142,7 @@ fn prepare_serving_owned(
         converting,
         storeless: cfg.store.is_none(),
         normalization_source,
-        section_pools,
+        section_groups,
         work_bounds,
         audiences: with_route_audiences(Default::default(), &cfg.min3.route_audiences)?,
         route_auth: route_facts,
@@ -3272,7 +3272,7 @@ pub(super) async fn finish_with_store(
         converting,
         storeless,
         normalization_source,
-        section_pools,
+        section_groups,
         work_bounds,
         audiences,
         route_auth,
@@ -3352,7 +3352,7 @@ pub(super) async fn finish_with_store(
         secrets: Arc::new(SpawnCustody(Arc::clone(&prefix))),
         kernel: Arc::new(Kernel::new()),
         table: ConnTable::installed(),
-        section_pools,
+        section_groups,
         // Every seat's walk verifies its members against the same judge (ONE-PATH step 2).
         trust: trust.as_ref().map(|book| Arc::clone(book.judge())),
         registration_auth: Default::default(),
@@ -3848,7 +3848,7 @@ pub(super) async fn finish_with_store(
                     .ok_or("staged catalog lost its exact resolved plan")?,
             ),
             sealed: staged.seal(&outbound)?,
-            pools,
+            groups: pools,
         };
         steps.seat.catalogs.insert(name, Arc::new(catalog));
     }
