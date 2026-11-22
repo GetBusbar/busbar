@@ -233,8 +233,9 @@ pub struct Dispatched {
     pub pool: busbar_contract::kept::Text,
     /// Which member of the verified set is being dialled.
     pub destination: DestinationId,
-    /// The lane the destination was sealed on.
-    pub lane: Option<busbar_contract::LaneId>,
+    /// The lane being dialled: the member's own lane key (its pool name, `plane<SEP>member`),
+    /// shared with the pool (no copy). `None` only for a dial with no member behind it.
+    pub lane: Option<busbar_contract::kept::Text>,
     /// The unit the walk serves: the record is written under that unit's facts.
     pub unit: busbar_contract::UnitKey,
 }

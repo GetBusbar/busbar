@@ -1600,7 +1600,9 @@ impl EgressFarEnd<'_> {
             attempt,
             pool: pool.clone(),
             destination: member.destination,
-            lane: member.lane,
+            // The member's name is its lane key (`plane<SEP>member`, as the seat built the
+            // pool): the dial names the lane it went to, shared, never copied.
+            lane: Some(member.name.clone()),
             unit: self.route.unit,
         };
         // The pick, the dispatch record and the live attempt share the member's, the pool's and
