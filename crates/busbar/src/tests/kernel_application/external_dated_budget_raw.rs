@@ -413,7 +413,7 @@ async fn open_route_cancel_and_session_cleanup_keep_the_admissions_original_entr
                 key: key.clone(),
                 cost: old_cost.clone(),
                 pool: String::new(),
-                lane: RAW_MODEL.to_string(),
+                lane: RAW_MODEL.into(),
                 classes: Arc::from(vec![UNIT_INPUT.to_string()]),
                 arrived,
                 mode: ExhaustionMode::FinishUnit,
