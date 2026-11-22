@@ -564,7 +564,7 @@ pub struct InstanceFacts {
 
 /// One admitted instance as [`KernelServices::admit`] keeps it: what it declared, and its own lane
 /// text, spelled once as it was first admitted and shared by every unit it runs.
-struct Admitted {
+struct AdmittedInstance {
     facts: Arc<InstanceFacts>,
     lane: busbar_contract::kept::Text,
 }
@@ -1022,7 +1022,7 @@ pub struct KernelServices {
     pub(crate) wall_ms: WallMs,
 
     mono_ns: Option<MonoNs>,
-    instances: Mutex<HashMap<Arc<str>, Admitted>>,
+    instances: Mutex<HashMap<Arc<str>, AdmittedInstance>>,
     /// Each admitted native plane incarnation, with its own lane text spelled once as it was
     /// admitted (`KernelServices::admit_native_invocation`).
     native_invocations: Mutex<
@@ -1935,7 +1935,7 @@ impl KernelServices {
         );
         instances.insert(
             key,
-            Admitted {
+            AdmittedInstance {
                 facts: Arc::new(facts),
                 lane,
             },
@@ -2676,7 +2676,7 @@ impl KernelServices {
         )
     }
 
-    fn lock_instances(&self) -> std::sync::MutexGuard<'_, HashMap<Arc<str>, Admitted>> {
+    fn lock_instances(&self) -> std::sync::MutexGuard<'_, HashMap<Arc<str>, AdmittedInstance>> {
         self.instances.lock().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -2691,7 +2691,7 @@ impl KernelServices {
 
     /// What `read` takes from `caller`'s admitted instance, while no record bootstrap held for its
     /// namespace refuses it.
-    fn admitted<T>(&self, caller: &Caller, read: impl FnOnce(&Admitted) -> T) -> Option<T> {
+    fn admitted<T>(&self, caller: &Caller, read: impl FnOnce(&AdmittedInstance) -> T) -> Option<T> {
         let admitted = self.lock_instances().get(caller.namespace()).map(read)?;
         if self
             .native_record_bootstrap
