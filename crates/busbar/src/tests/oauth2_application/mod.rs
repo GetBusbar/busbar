@@ -273,11 +273,8 @@ async fn try_build_application(
     let hosted_credentials = auth_library.is_some();
     static BUILDING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _building = BUILDING.lock().await;
+    // The root's registrations, its issuer of core credentials among them, as main makes them.
     crate::dist_root_install::install();
-    // The composition root's registration of its issuer of core credentials, as main makes it:
-    // once per process, since the seam is process-wide.
-    static ISSUER: std::sync::Once = std::sync::Once::new();
-    ISSUER.call_once(busbar_core_oauth2::install::<crate::root::connector::AuthServerConns>);
 
     let store_library = crate::root::test_plugins::application_store_library();
     let module = crate::root::test_plugins::native_image(&store_library).name;
