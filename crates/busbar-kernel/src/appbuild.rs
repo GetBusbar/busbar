@@ -2826,6 +2826,7 @@ async fn build_app_native(
     // initial default with its actual CLI/env provenance; subsequent generations inherit it.
     if let Some(prior) = prior {
         app.providers_override.clone_from(&prior.providers_override);
+        app.retired_launch_env.clone_from(&prior.retired_launch_env);
     }
     app.config_pending_restart = prior
         .map(|app| app.config_pending_restart.clone())
