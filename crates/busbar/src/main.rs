@@ -1967,13 +1967,9 @@ fn serve_thread_per_core(
 ) -> Vec<std::thread::JoinHandle<()>> {
     if tls_cfg.is_some() {
         let protocols: Vec<_> = alpn.iter().map(|value| value.as_bytes()).collect();
-        let _ = busbar_core_connector::tls::prepare_for_alpn(
-            &addr,
-            tls_cfg.as_ref(),
-            &secret_resolver,
-            true,
-            &protocols,
-        )
+        let _ = busbar_core_connector::tls::prepare_for_alpn::<
+            busbar_core_connector::raw_progress::TcpCarrier,
+        >(&addr, tls_cfg.as_ref(), &secret_resolver, true, &protocols)
         .unwrap_or_else(|e| die(e.to_string()));
     }
     let core_ids = core_affinity::get_core_ids().unwrap_or_default();
@@ -2085,13 +2081,9 @@ async fn serve_listener(
         }
         Some(tls) => {
             let protocols: Vec<_> = alpn.iter().map(|value| value.as_bytes()).collect();
-            let security = busbar_core_connector::tls::prepare_for_alpn(
-                &label,
-                Some(&tls),
-                &secret_resolver,
-                true,
-                &protocols,
-            )
+            let security = busbar_core_connector::tls::prepare_for_alpn::<
+                busbar_core_connector::raw_progress::TcpCarrier,
+            >(&label, Some(&tls), &secret_resolver, true, &protocols)
             .unwrap_or_else(|e| die(e.to_string()));
             let mtls = tls.client_ca.is_some();
             if log_at_info {
