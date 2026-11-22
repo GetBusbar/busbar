@@ -37,6 +37,7 @@ mod alloc_gate_instrument;
 pub mod canary;
 
 // busbar:request-path
+pub mod door;
 #[cfg_attr(
     not(test),
     deny(
@@ -52,7 +53,7 @@ pub mod canary;
         clippy::allow_attributes_without_reason
     )
 )]
-pub mod door;
+mod fallible;
 pub mod grammar;
 pub mod guest;
 pub(crate) mod hashing;
