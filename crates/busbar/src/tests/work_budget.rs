@@ -365,12 +365,12 @@ async fn run(section: &'static str, shape: Fixture) {
     far_end_task.abort();
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_buffered_openai_request_stays_within_its_work_budget() {
     run("buffered", Fixture::BufferedOk).await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_streamed_openai_request_stays_within_its_work_budget() {
     run("streamed", Fixture::StreamedOk).await;
 }
