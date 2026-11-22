@@ -25,3 +25,10 @@ pub(crate) fn undeclared_class_resource(unit: u64, plane: &str, class: &str) -> 
 pub(crate) fn unread_resource(unit: u64, lane: &str, reason: &str) -> String {
     format!("unit:{unit} lane:{lane} reason:{reason}")
 }
+
+/// `plane_driver::money`: the audited resource of a live session that ran past an
+/// `on_exhaustion: finish` budget limit: `unit:<unit> limit:<limit> overshoot_micros:<micros>`.
+#[cold]
+pub(crate) fn budget_overshoot_resource(unit: u64, limit: &str, overshoot_micros: u64) -> String {
+    format!("unit:{unit} limit:{limit} overshoot_micros:{overshoot_micros}")
+}
