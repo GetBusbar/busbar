@@ -206,6 +206,16 @@ impl RetainedBreaker {
         }
     }
 
+    /// Trip every route this breaker retains hard-down at Unix second `now`: the lane an upstream
+    /// refusing every call takes, through the unit the seats and `/readyz` read.
+    #[cfg(test)]
+    pub(crate) fn hard_down_every_route(&self, now: u64) {
+        let routes = self.routes.lock().unwrap_or_else(PoisonError::into_inner);
+        for at in routes.by_identity.values() {
+            self.unit.hard_down_all(*at, now);
+        }
+    }
+
     /// The lifetime budget of `model` under a cap of `max_requests`: the budget the model already
     /// holds, its remaining count lowered to `min(remaining, max_requests)`, or a fresh one for a
     /// model not capped before. Never refilled.
