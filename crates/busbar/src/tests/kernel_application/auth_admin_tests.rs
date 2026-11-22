@@ -367,7 +367,11 @@ async fn the_admin_gate_admits_only_the_listed_verbs() {
         let envelope = busbar_contract::json::parse_value(body.as_bytes())
             .expect("the actual refusal is the JSON admin envelope");
         let error = &envelope["error"];
-        assert_eq!(error["code"].as_str(), Some("forbidden"), "{method}: {body}");
+        assert_eq!(
+            error["code"].as_str(),
+            Some("forbidden"),
+            "{method}: {body}"
+        );
         assert_eq!(
             error["reason"].as_str(),
             Some("insufficient_scope"),
