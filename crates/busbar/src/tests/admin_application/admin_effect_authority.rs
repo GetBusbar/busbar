@@ -13,6 +13,56 @@ use std::sync::Arc;
 
 const SCHEMA: &str = "busbar.admin-effect-test.v1";
 
+/// The admin door the selected generation answers one request with, judged as the admin listener
+/// judges it: the request's charged snapshot handed to the generation's native admin authority. A
+/// header-only verdict never admits through the native operator position (it owns no admission).
+async fn native_door(
+    handle: &Arc<AppHandle>,
+    method: &str,
+    target: &str,
+    headers: &axum::http::HeaderMap,
+) -> AdminDoor {
+    use busbar_kernel::inbound::request_snapshot::{ChargedRequestSnapshot, SnapshotInput};
+    use busbar_kernel::limits::process_admission::{AdmissionClass, ProcessAdmission};
+    let process = ProcessAdmission::new(2);
+    let lease = process
+        .try_enter(AdmissionClass::Operator)
+        .expect("an operator admission");
+    let authorization = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .map_or(&b""[..], |value| value.as_bytes());
+    let request = ChargedRequestSnapshot::capture(
+        SnapshotInput {
+            method,
+            path: target,
+            query: "",
+            query_present: false,
+            authority: "",
+            headers: std::iter::once(("authorization", authorization)),
+            peer: "",
+            tls_peer_cert: &[],
+            body: b"",
+            now_s: busbar_kernel::store::now(),
+        },
+        &lease,
+    )
+    .expect("the request snapshot");
+    let selected = handle.load();
+    let id = busbar_kernel::state::InvocationId::from_request_id(
+        std::num::NonZeroU64::new(selected.next_request_id()).expect("a request id"),
+    );
+    let invocation = busbar_kernel::auth::native_admin::Invocation {
+        handle: Arc::clone(handle),
+        selected,
+        id,
+        cx: busbar_kernel::auth::admin_call_context(id),
+        request,
+    };
+    busbar_kernel::auth::admin_verdict_for(invocation, headers)
+        .await
+        .door
+}
+
 async fn persist(store: Arc<ScopedStore>, id: &'static str) -> Result<(), String> {
     match store
         .put(SCHEMA, id.as_bytes(), Secret::new(b"committed".to_vec()))
@@ -124,9 +174,7 @@ async fn actual_store_queued_effect_rechecks_revoked_provider_and_preserves_comm
         "Bearer admintok".parse().unwrap(),
     )]);
     let target = "/api/v1/admin/config/settings";
-    let door = busbar_kernel::auth::admin_verdict_async(&original, "PUT", target, &headers)
-        .await
-        .door;
+    let door = native_door(&handle, "PUT", target, &headers).await;
     assert!(effect::full_operator(&door));
     let context = effect::Context::new("PUT", target, headers, &door);
 
