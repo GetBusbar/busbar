@@ -6,10 +6,13 @@
 
 use crate::auth::admission_table::{Refusal, Row};
 use crate::auth::core_answer::{
-    allow_value, body, rejected, word, CoreAnswer, ALLOW, CONTENT_TYPE, GENERIC_CHALLENGE, JSON,
+    escape_into, rejected, word, CoreAnswer, ALLOW, CONTENT_TYPE, GENERIC_CHALLENGE, JSON,
     RETRY_AFTER, WWW_AUTHENTICATE,
 };
 use crate::plane_driver::HeadFields;
+use busbar_contract::route::{
+    METHOD_DELETE, METHOD_GET, METHOD_HEAD, METHOD_PATCH, METHOD_POST, METHOD_PUT,
+};
 
 /// The RFC 6750 §3.1 auth-param of a Bearer challenge to a request whose presented credential was
 /// rejected. One code for every rejection, so it never says which check failed.
@@ -106,4 +109,41 @@ pub(crate) fn core_answer(
         fields,
         body: body(word(refusal), row.text.unwrap_or(text)),
     }
+}
+
+/// `{"error":{"code":"<word>","message":"<text>"}}`: the envelope the admin API already answers
+/// in, so core has one error shape.
+#[cold]
+#[inline(never)]
+pub fn body(word: &str, text: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(40 + word.len() + text.len());
+    out.extend_from_slice(b"{\"error\":{\"code\":\"");
+    escape_into(&mut out, word);
+    out.extend_from_slice(b"\",\"message\":\"");
+    escape_into(&mut out, text);
+    out.extend_from_slice(b"\"}}");
+    out
+}
+
+/// The `Allow` value of a methods mask: the methods it holds, in the vocabulary's order.
+#[cold]
+#[inline(never)]
+pub fn allow_value(methods: u32) -> Vec<u8> {
+    let mut out = Vec::new();
+    for (bit, name) in [
+        (METHOD_GET, "GET"),
+        (METHOD_HEAD, "HEAD"),
+        (METHOD_POST, "POST"),
+        (METHOD_PUT, "PUT"),
+        (METHOD_PATCH, "PATCH"),
+        (METHOD_DELETE, "DELETE"),
+    ] {
+        if methods & bit != 0 {
+            if !out.is_empty() {
+                out.extend_from_slice(b", ");
+            }
+            out.extend_from_slice(name.as_bytes());
+        }
+    }
+    out
 }

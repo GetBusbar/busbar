@@ -11,10 +11,6 @@
 //! and, on a Bearer challenge, by RFC 6750 §3.1's `error="invalid_token"` when a credential was
 //! presented and rejected (never which check rejected it).
 
-use busbar_contract::route::{
-    METHOD_DELETE, METHOD_GET, METHOD_HEAD, METHOD_PATCH, METHOD_POST, METHOD_PUT,
-};
-
 use super::admission_table::{Refusal, Row, TEXT_UNVERIFIED};
 use crate::plane_driver::port_session::ToClient;
 use crate::plane_driver::HeadFields;
@@ -74,7 +70,7 @@ pub const fn word(refusal: Refusal) -> &'static str {
 }
 
 /// `text` as the inside of a JSON string.
-fn escape_into(out: &mut Vec<u8>, text: &str) {
+pub(crate) fn escape_into(out: &mut Vec<u8>, text: &str) {
     for byte in text.bytes() {
         match byte {
             b'"' => out.extend_from_slice(b"\\\""),
@@ -91,39 +87,6 @@ fn escape_into(out: &mut Vec<u8>, text: &str) {
             _ => out.push(byte),
         }
     }
-}
-
-/// `{"error":{"code":"<word>","message":"<text>"}}`: the envelope the admin API already answers
-/// in, so core has one error shape.
-pub fn body(word: &str, text: &str) -> Vec<u8> {
-    let mut out = Vec::with_capacity(40 + word.len() + text.len());
-    out.extend_from_slice(b"{\"error\":{\"code\":\"");
-    escape_into(&mut out, word);
-    out.extend_from_slice(b"\",\"message\":\"");
-    escape_into(&mut out, text);
-    out.extend_from_slice(b"\"}}");
-    out
-}
-
-/// The `Allow` value of a methods mask: the methods it holds, in the vocabulary's order.
-pub fn allow_value(methods: u32) -> Vec<u8> {
-    let mut out = Vec::new();
-    for (bit, name) in [
-        (METHOD_GET, "GET"),
-        (METHOD_HEAD, "HEAD"),
-        (METHOD_POST, "POST"),
-        (METHOD_PUT, "PUT"),
-        (METHOD_PATCH, "PATCH"),
-        (METHOD_DELETE, "DELETE"),
-    ] {
-        if methods & bit != 0 {
-            if !out.is_empty() {
-                out.extend_from_slice(b", ");
-            }
-            out.extend_from_slice(name.as_bytes());
-        }
-    }
-    out
 }
 
 /// Whether `refusal` answers a credential that was presented and rejected (RFC 6750 §3.1
