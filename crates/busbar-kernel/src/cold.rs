@@ -40,6 +40,7 @@ pub(crate) fn text_cut_latch(
 
 // Sections as submodules (cold/<section>.rs), so the slices that fill them do not collide.
 pub(crate) mod auth;
+pub(crate) mod export_pump;
 pub(crate) mod far_end;
 pub(crate) mod governance;
 pub(crate) mod host;
@@ -142,4 +143,39 @@ pub(crate) fn plain_refusal_items(
 #[cold]
 pub(crate) fn retry_after_field(name: &[u8], wait: u32) -> (Vec<u8>, Vec<u8>) {
     (name.to_vec(), format!("{wait}").into_bytes())
+}
+
+// --- ingress ---
+
+/// `ingress::ingress_error`: an ingress refusal in the dialect `proto` names, its envelope as the
+/// JSON body and its dialect's fields on the head. Spelled only on that refusal.
+#[cold]
+#[inline(never)]
+pub(crate) fn ingress_error(
+    proto: &str,
+    status: axum::http::StatusCode,
+    kind: &str,
+    message: &str,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    let (envelope, fields) =
+        crate::ingress::protocols::error_parts(proto, status.as_u16(), kind, message);
+    let body = busbar_contract::json::to_vec(&envelope).unwrap_or_default();
+    let mut resp = axum::response::Response::builder()
+        .status(status)
+        .header(
+            axum::http::header::CONTENT_TYPE,
+            busbar_contract::protocol::APPLICATION_JSON,
+        )
+        .body(axum::body::Body::from(body))
+        .unwrap_or_else(|_| status.into_response());
+    for (name, value) in fields {
+        if let (Ok(n), Ok(v)) = (
+            axum::http::HeaderName::from_bytes(name.as_bytes()),
+            axum::http::HeaderValue::from_bytes(&value),
+        ) {
+            resp.headers_mut().insert(n, v);
+        }
+    }
+    resp
 }
