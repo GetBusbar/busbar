@@ -39,7 +39,7 @@ impl Default for TripConfig {
     }
 }
 
-/// Breaker configuration for one pool (or the lane's default cell).
+/// Breaker configuration for one member set (or the lane's default cell).
 #[derive(Debug, Clone, PartialEq)]
 pub struct BreakerCfg {
     /// The cooldown applied on a fresh trip (streak == 0), before jitter.
@@ -55,7 +55,7 @@ pub struct BreakerCfg {
     /// The trip thresholds this cell evaluates.
     pub trip: TripConfig,
     /// Whether a transient failure that did NOT breach the trip threshold still benches the cell for
-    /// a cooldown. `true` on a pool with failover siblings (a sub-threshold blip can be shed to a
+    /// a cooldown. `true` on a member set with failover siblings (a sub-threshold blip can be shed to a
     /// sibling); `false` on a degenerate single-member cell, where benching the only member after one
     /// blip would refuse every subsequent caller for no gain.
     pub bench_below_trip_threshold: bool,
