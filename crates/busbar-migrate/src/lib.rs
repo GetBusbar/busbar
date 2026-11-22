@@ -48,6 +48,7 @@ pub use moves::{Adopted, GroupPaths, InstalledExporter, KeysCarriers, LegacyPlan
 #[cfg(test)]
 mod ops;
 mod outbound_1_6;
+mod provider_userinfo;
 pub use outbound_1_6::{carried_provider_audit, CARRIED_PROVIDER_REASON};
 mod overlay;
 mod overlay_hooks;
@@ -866,6 +867,7 @@ pub(crate) fn write_attempted(
             busbar_contract::crypto::sha256_parts(&[again.text.as_bytes()]),
         )?;
     }
+    write_secrets(&again.secrets)?;
     write_secrets(applied.secrets())?;
     if let Some(planned) = &again.catalog {
         catalog::write(planned)?;
@@ -947,6 +949,8 @@ struct Chained {
     catalog: Option<catalog::Planned>,
     marks: Vec<Mark>,
     changes: Vec<Change>,
+    /// The secret files the steps lift, written with the settled answers' (5a).
+    secrets: Vec<SecretFile>,
 }
 
 /// The steps of `ladder` from the source's grammar ([`version::detect`], the one place a version is
@@ -976,6 +980,7 @@ fn chain(
         report,
         catalog: None,
         marks: Vec::new(),
+        secrets: Vec::new(),
         step: start,
         changes: Vec::new(),
         typed: Vec::new(),
@@ -1004,6 +1009,7 @@ fn chain(
         catalog: work.catalog,
         marks: work.marks,
         changes: work.changes,
+        secrets: work.secrets,
     })
 }
 
