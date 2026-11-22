@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use busbar_contract::conn::{DeclaredConns, NeedId, PollConns};
+use busbar_contract::conn::NeedId;
 use busbar_core_connector::fetch::{self, Table};
 
 fn the_table() -> Table {
@@ -11,8 +11,7 @@ fn the_table() -> Table {
     Table {
         owner: crate::root::connector::ROOT_OWNER,
         secured_need: NeedId(1),
-        declared: Arc::clone(one) as Arc<dyn DeclaredConns>,
-        conns: Arc::clone(one) as Arc<dyn PollConns>,
+        connector: Arc::clone(one),
     }
 }
 
