@@ -74,6 +74,42 @@ fn fixture_dir() -> PathBuf {
     d
 }
 
+/// The variable a runner names the dropped-in prometheus export image by (the `export-prometheus`
+/// row of `scripts/test-libs.sh`). Stage it as a release-sealed archive under `dir/plugins` and
+/// return the `plugins:` document that admits it; the node refuses `export.metrics` without it.
+fn stage_prometheus(dir: &Path) -> String {
+    const PROMETHEUS_IMAGE: &str = "BUSBAR_TEST_EXPORT_PROMETHEUS_CDYLIB";
+    let Some(path) = std::env::var_os(PROMETHEUS_IMAGE) else {
+        return "{}".to_owned();
+    };
+    let library = PathBuf::from(path);
+    assert!(
+        library.is_absolute() && library.is_file(),
+        "{PROMETHEUS_IMAGE} names an existing absolute image: {}",
+        library.display()
+    );
+    let plugins = dir.join("plugins");
+    std::fs::create_dir_all(&plugins).expect("the plugins directory");
+    let manifest = common::plugins::native_manifest(
+        "export",
+        &library,
+        busbar_plugin_loader::sign::FIRST_PARTY_PUBLISHER,
+    );
+    let name = manifest.name.clone();
+    let image = std::fs::read(&library).expect("the image reads");
+    let archive = common::plugins::package(
+        &busbar_plugin_loader::sign::seal_test_artifact(
+            &common::credentials::harness_release_key(),
+            manifest,
+            &image,
+        ),
+        &image,
+    );
+    std::fs::write(plugins.join(format!("{name}.tar.gz")), archive)
+        .expect("stage the signed archive");
+    common::plugins::trusted_config_document(&plugins)
+}
+
 fn write_configs(dir: &Path, ok: u16, refusing: u16, dead: u16, data: u16, admin: u16) {
     std::fs::write(
         dir.join("providers.yaml"),
@@ -98,6 +134,7 @@ listen: "127.0.0.1:{data}"
 admin_listen: "127.0.0.1:{admin}"
 listen_insecure_transport: {{ accept: [plaintext], reason: "loopback test node" }}
 admin_listen_insecure_transport: {{ accept: [plaintext], reason: "loopback test node" }}
+plugins: {plugins}
 store: {{module: memory}}
 admin_require_mtls: false
 identity-providers:
@@ -136,6 +173,7 @@ pools:
 "#,
             signing = dir.join("signing.key").display(),
             sha = common::plugins::sha256(ADMIN_TOKEN.as_bytes()),
+            plugins = stage_prometheus(dir),
         ),
     )
     .unwrap();
