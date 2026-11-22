@@ -97,18 +97,23 @@ async fn test_admin_v1_put_hook_replaces_live_with_guards() {
     );
     std::fs::write(directory.join("hook.tar.gz"), archive)
         .expect("stage actual signed hook product");
-    // The replacement is a second dropped-in hook staged from this repo's own library under its own
-    // alias: no other plugin is loaded.
-    let mut replacement_manifest = crate::root::test_plugins::native_manifest(
+    // The replacement is a second dropped-in hook of an image of its own (the SDK test kit's
+    // replacement hook, `scripts/test-libs.sh` `test_replacement_hook`): two archives of one image
+    // are one plugin claimed twice, which the loader refuses, so a module swap needs a distinct image.
+    let replacement_path = std::path::PathBuf::from(
+        std::env::var_os("BUSBAR_TEST_HOOK_REPLACEMENT_CDYLIB")
+            .expect("BUSBAR_TEST_HOOK_REPLACEMENT_CDYLIB names the replacement hook image"),
+    );
+    let replacement_manifest = crate::root::test_plugins::native_manifest(
         "hook",
-        &hook_path,
+        &replacement_path,
         crate::root::test_plugins::FIXTURE_PUBLISHER,
     );
-    replacement_manifest.alias = "busbar-webrequest".into();
+    let replacement_module = replacement_manifest.alias.clone();
     let replacement_archive = plugins::signed(
         &crate::dist_root_install::release_key(),
         replacement_manifest,
-        &std::fs::read(&hook_path).expect("the replacement library reads"),
+        &std::fs::read(&replacement_path).expect("the replacement library reads"),
     );
     std::fs::write(directory.join("replacement.tar.gz"), replacement_archive)
         .expect("stage the signed replacement hook");
@@ -116,7 +121,7 @@ async fn test_admin_v1_put_hook_replaces_live_with_guards() {
     let operator_token = directory.join("operator-token");
     std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the test signing input");
     std::fs::write(&operator_token, "admintok").expect("write the test operator input");
-    // Both staged hook archives carry the one webrequest image; the fixture names it once.
+    // The start stage the operator binds through reads this same block.
     let plugin_config = crate::root::test_plugins::trusted_config(&directory);
     let operator = crate::distribution::rig::native_admin::bind_operator(&plugin_config);
     let mut document = json::json!({
@@ -139,14 +144,13 @@ async fn test_admin_v1_put_hook_replaces_live_with_guards() {
     );
     let replacement = app
         .plugin_registry
-        .resolve("busbar-webrequest")
+        .resolve(&replacement_module)
         .expect("the signed replacement hook is required");
     assert!(
         !replacement.linked,
         "the replacement must be the signed dropped product"
     );
     assert_eq!(replacement.kind, "hook");
-    let replacement_module = "busbar-webrequest".to_string();
     let served = prepared.serve(app).await;
     let (addr, handle, _book) = served.into_parts();
     let client = reqwest::Client::new();
@@ -157,7 +161,7 @@ async fn test_admin_v1_put_hook_replaces_live_with_guards() {
     };
 
     let missing = admin(client.put(format!("http://{addr}/api/v1/admin/hooks/nope")))
-        .body(json::json!({"config": {"kind": "tap", "module": "webrequest", "settings": {"url":"http://127.0.0.1:1/"}}}).to_string())
+        .body(json::json!({"config": {"kind": "tap", "module": "webrequest", "settings": {"url":"https://127.0.0.1:1/"}}}).to_string())
         .send()
         .await
         .unwrap();
@@ -167,20 +171,28 @@ async fn test_admin_v1_put_hook_replaces_live_with_guards() {
         .body(
             json::json!({
                 "name": "rep",
-                "config": {"kind": "tap", "module": "webrequest", "settings": {"url":"http://127.0.0.1:1/"}}
+                "config": {"kind": "tap", "module": "webrequest", "settings": {"url":"https://127.0.0.1:1/"}}
             })
             .to_string(),
         )
         .send()
         .await
         .unwrap();
-    assert_eq!(created.status().as_u16(), 201);
+    let status = created.status().as_u16();
+    let body = created.text().await.unwrap();
+    assert_eq!(status, 201, "the hook registers: {body}");
     let replaced = admin(client.put(format!("http://{addr}/api/v1/admin/hooks/rep")))
-        .body(json::json!({"config": {"kind": "tap", "module": replacement_module, "settings": {"url":"http://127.0.0.1:1/"}}}).to_string())
+        // The replacement dials nothing: its settings name no destination and accept no transport.
+        .body(
+            json::json!({"config": {"kind": "tap", "module": replacement_module, "settings": {}}})
+                .to_string(),
+        )
         .send()
         .await
         .unwrap();
-    assert_eq!(replaced.status().as_u16(), 200);
+    let status = replaced.status().as_u16();
+    let body = replaced.text().await.unwrap();
+    assert_eq!(status, 200, "the live hook's module is replaced: {body}");
     let got: json::Value = admin(client.get(format!("http://{addr}/api/v1/admin/hooks/rep")))
         .send()
         .await
@@ -195,7 +207,7 @@ async fn test_admin_v1_put_hook_replaces_live_with_guards() {
 
     let escalate = admin(client.put(format!("http://{addr}/api/v1/admin/hooks/rep")))
         .body(
-            json::json!({"config": {"kind": "gate", "module": "webrequest", "settings": {"url":"http://127.0.0.1:1/"}, "prompt": "rw"}})
+            json::json!({"config": {"kind": "gate", "module": "webrequest", "settings": {"url":"https://127.0.0.1:1/"}, "prompt": "rw"}})
                 .to_string(),
         )
         .send()
@@ -207,7 +219,7 @@ async fn test_admin_v1_put_hook_replaces_live_with_guards() {
         .header("if-match", "\"0\"")
         .body(
             json::json!({
-                "config": {"kind": "tap", "module": "webrequest", "settings": {"url":"http://127.0.0.1:1/"}},
+                "config": {"kind": "tap", "module": "webrequest", "settings": {"url":"https://127.0.0.1:1/"}},
             })
             .to_string(),
         )
@@ -230,7 +242,7 @@ async fn test_admin_v1_put_hook_replaces_live_with_guards() {
         .header("if-match", etag)
         .body(
             json::json!({
-                "config": {"kind": "tap", "module": "webrequest", "settings": {"url":"http://127.0.0.1:1/"}},
+                "config": {"kind": "tap", "module": "webrequest", "settings": {"url":"https://127.0.0.1:1/"}},
             })
             .to_string(),
         )

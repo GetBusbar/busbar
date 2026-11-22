@@ -92,6 +92,10 @@ async fn instance_settings_survives_a_cold_sqlite_reopen() {
         }
         return;
     };
+    // The refused edit's operator log names why (the public answer stays generic).
+    let _ = tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .try_init();
     let directory = std::path::PathBuf::from(std::env::var_os(DIRECTORY).unwrap());
     if phase == "first" {
         let mut fixture = super::config_document_patch::durable_admin_in_directory(directory).await;
@@ -105,6 +109,8 @@ async fn instance_settings_survives_a_cold_sqlite_reopen() {
             fixture.addr,
             action["href"].as_str().unwrap()
         );
+        let installed = fixture.handle.load();
+        let stored = fixture.overlay.read_bytes_async().await.unwrap();
         let first = client
             .put(&endpoint)
             .header("If-Match", action["etag"].as_str().unwrap())
@@ -114,12 +120,28 @@ async fn instance_settings_survives_a_cold_sqlite_reopen() {
             .send()
             .await
             .unwrap();
-        assert_eq!(first.status(), StatusCode::OK);
-        let outcome: Value = first.json().await.unwrap();
-        assert_eq!(outcome["persisted"], true);
-        let installed = fixture.handle.load();
-        let stored = fixture.overlay.read_bytes_async().await.unwrap();
-        // A fresh key with the old precondition must not change either authority.
+        let first_status = first.status();
+        let first_text = first.text().await.unwrap();
+        // The Store is a protected boot instance: any changed Store input is refused. The
+        // operator log names the protected input; the public answer of a document edit stays
+        // generic (busbar-core-admin v1/json/config_document.rs).
+        assert_eq!(
+            first_status,
+            StatusCode::BAD_REQUEST,
+            "instance edit: {first_text}"
+        );
+        assert!(
+            first_text.contains("BUSBAR-8105")
+                && first_text.contains("patched configuration failed runtime validation"),
+            "the refusal is the runtime-validation refusal: {first_text}"
+        );
+        assert!(std::sync::Arc::ptr_eq(&installed, &fixture.handle.load()));
+        assert_eq!(
+            fixture.overlay.read_bytes_async().await.unwrap(),
+            stored,
+            "the refused edit leaves the overlay bytes unchanged"
+        );
+        // A second edit with another value is refused the same way and changes neither authority.
         let stale = client
             .put(&endpoint)
             .header("If-Match", action["etag"].as_str().unwrap())
@@ -129,14 +151,21 @@ async fn instance_settings_survives_a_cold_sqlite_reopen() {
             .send()
             .await
             .unwrap();
-        assert_eq!(stale.status(), StatusCode::CONFLICT);
+        assert_eq!(stale.status(), StatusCode::BAD_REQUEST);
         assert!(std::sync::Arc::ptr_eq(&installed, &fixture.handle.load()));
         assert_eq!(fixture.overlay.read_bytes_async().await.unwrap(), stored);
         std::fs::write(
             fixture.directory.join("committed-overlay.json"),
-            stored.unwrap(),
+            stored.unwrap_or_default(),
         )
         .unwrap();
+        // This process leaves on purpose, as `main` leaves (root/exit.rs, FIRST-START-TAKEOVER
+        // §2.7): armed right after Store admission, it hands its unpublished first start over
+        // while the Store is still open, so the restarted process takes the dataset over at once.
+        crate::root::exit::arm(&fixture.overlay.core_store_handle().unwrap());
+        tokio::task::spawn_blocking(crate::root::exit::hand_over_before_return)
+            .await
+            .unwrap();
     } else {
         assert_eq!(phase, "restart");
         crate::dist_root_install::install();
@@ -168,9 +197,13 @@ async fn instance_settings_survives_a_cold_sqlite_reopen() {
         );
         let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(core).unwrap();
         assert_eq!(
-            overlay.read_bytes_async().await.unwrap().unwrap(),
+            overlay
+                .read_bytes_async()
+                .await
+                .unwrap()
+                .unwrap_or_default(),
             std::fs::read(directory.join("committed-overlay.json")).unwrap(),
-            "the new process reads the exact durable authority left after the stale refusal"
+            "the new process reads the exact durable authority left after the refusals"
         );
         let mut loaded = busbar_kernel::load_config_from_disk_with_store(
             &config_path,
@@ -187,7 +220,13 @@ async fn instance_settings_survives_a_cold_sqlite_reopen() {
         let seal = busbar_kernel::seal::acquire();
         let settings = store.settings.authoring(&seal);
         let settings = serde_json::to_value(settings).unwrap();
-        assert_eq!(settings["busy_timeout_ms"], 4321);
+        let booted = config.store.as_ref().unwrap().settings.authoring(&seal);
+        let booted = serde_json::to_value(booted).unwrap();
+        assert_ne!(settings["busy_timeout_ms"], 4321);
+        assert_eq!(
+            settings["busy_timeout_ms"], booted["busy_timeout_ms"],
+            "a cold reopen keeps the busy_timeout_ms the operator file booted with"
+        );
         assert_eq!(
             settings["db_path"],
             directory.join("application.sqlite").to_str().unwrap()
@@ -204,6 +243,9 @@ async fn instance_settings_uses_one_config_transaction_and_retains_exact_replay(
     if super::config_document_patch::ran_in_child(CHILD, WITNESS) {
         return;
     }
+    let _ = tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .try_init();
     let fixture = super::config_document_patch::durable_admin("instance-settings-replay").await;
     let client = crate::root::test_plugins::operator_client();
     let before = fixture.handle.load();
@@ -292,42 +334,40 @@ async fn instance_settings_uses_one_config_transaction_and_retains_exact_replay(
         .unwrap();
     assert_eq!(missing_key.status(), StatusCode::BAD_REQUEST);
     assert!(std::sync::Arc::ptr_eq(&before, &fixture.handle.load()));
+    let stored = fixture.overlay.read_bytes_async().await.unwrap();
+    // The Store is a protected boot instance (BUSBAR-8105): every changed Store input is refused,
+    // whatever the value; nothing is persisted and nothing is installed.
     let first = client
         .put(&endpoint)
         .header("If-Match", etag)
-        .header("Idempotency-Key", "instance-accepted")
+        .header("Idempotency-Key", "instance-refused")
         .header("Content-Type", "application/json")
         .body(body.clone())
         .send()
         .await
         .unwrap();
-    assert_eq!(first.status(), StatusCode::OK);
-    let committed_etag = first.headers()["etag"].clone();
-    assert_ne!(committed_etag.to_str().unwrap(), etag);
+    let first_status = first.status();
+    let first_etag = first.headers().get("etag").cloned();
     let first_bytes = first.bytes().await.unwrap();
-    let outcome: Value = serde_json::from_slice(&first_bytes).unwrap();
-    assert_eq!(outcome["persisted"], true);
-    assert_eq!(outcome["applied"], true);
-    assert_eq!(outcome["configuration"]["state"], "restart_pending");
-    assert!(outcome["reload_to_apply"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|path| { path.as_str().is_some_and(|path| path.starts_with("/store")) }));
-    assert!(!String::from_utf8_lossy(&first_bytes).contains("application.sqlite"));
-    let installed = fixture.handle.load();
-    let doc = fixture
-        .overlay
-        .read_required_async()
-        .await
-        .unwrap()
-        .unwrap();
-    let patch = serde_json::to_value(doc.document_patch.as_ref().unwrap()).unwrap();
-    let encoded = patch.to_string();
-    assert!(encoded.contains("busy_timeout_ms"));
+    let first_text = String::from_utf8_lossy(&first_bytes);
+    assert_eq!(
+        first_status,
+        StatusCode::BAD_REQUEST,
+        "instance edit: {first_text}"
+    );
+    // The operator log names the protected input (root/boot/inputs.rs); the public answer of a
+    // document edit stays generic (busbar-core-admin v1/json/config_document.rs).
     assert!(
-        !encoded.contains("db_path"),
-        "the hidden sibling is never reconstructed"
+        first_text.contains("BUSBAR-8105")
+            && first_text.contains("patched configuration failed runtime validation"),
+        "the refusal is the runtime-validation refusal: {first_text}"
+    );
+    assert!(!first_text.contains("application.sqlite"));
+    assert!(std::sync::Arc::ptr_eq(&before, &fixture.handle.load()));
+    assert_eq!(
+        fixture.overlay.read_bytes_async().await.unwrap(),
+        stored,
+        "the refused edit leaves the overlay bytes unchanged"
     );
     assert_eq!(
         std::fs::read(&fixture.config_path).unwrap(),
@@ -335,57 +375,52 @@ async fn instance_settings_uses_one_config_transaction_and_retains_exact_replay(
         "the operator source remains intact"
     );
 
+    // The refusal is the retained outcome of its key: the same key and bytes replay it exactly.
     let replay = client
         .put(&endpoint)
         .header("If-Match", etag)
-        .header("Idempotency-Key", "instance-accepted")
+        .header("Idempotency-Key", "instance-refused")
         .header("Content-Type", "application/json")
         .body(body.clone())
         .send()
         .await
         .unwrap();
-    assert_eq!(replay.status(), StatusCode::OK);
-    assert_eq!(replay.headers()["etag"], committed_etag);
+    assert_eq!(replay.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(replay.headers().get("etag").cloned(), first_etag);
     assert_eq!(replay.headers()["idempotent-replayed"], "true");
     assert_eq!(replay.bytes().await.unwrap(), first_bytes);
-    assert!(std::sync::Arc::ptr_eq(&installed, &fixture.handle.load()));
-    let changed = client
+    assert!(std::sync::Arc::ptr_eq(&before, &fixture.handle.load()));
+    // Other bytes under the same key are an idempotency mismatch.
+    let mismatched = client
         .put(&endpoint)
         .header("If-Match", etag)
-        .header("Idempotency-Key", "instance-accepted")
+        .header("Idempotency-Key", "instance-refused")
         .header("Content-Type", "application/json")
         .body(edit(action, 4322))
         .send()
         .await
         .unwrap();
-    assert_eq!(changed.status(), StatusCode::CONFLICT);
-    assert!(std::sync::Arc::ptr_eq(&installed, &fixture.handle.load()));
-    let after = describe(&fixture).await;
-    assert_ne!(
-        after["etag"], description["etag"],
-        "the changed action ETag invalidates discovery"
-    );
-    assert_eq!(
-        after["actions"][0]["etag"],
-        committed_etag.to_str().unwrap()
-    );
-    if let Some(path) = std::env::var_os("BUSBAR_INSTANCE_MANAGEMENT_FIXTURE") {
-        // The artifact contains the actual producer descriptor and sanitized outcome, no
-        // credentials or arbitrary private draft. The submitted setting is this fixed test input.
-        std::fs::write(
-            path,
-            serde_json::to_vec_pretty(&json!({
-                "operation":operation,
-                "before":description,
-                "request":serde_json::from_str::<Value>(&body).unwrap(),
-                "response":outcome,
-                "response_etag":committed_etag.to_str().unwrap(),
-                "after":after
-            }))
-            .unwrap(),
-        )
+    assert_eq!(mismatched.status(), StatusCode::CONFLICT);
+    assert!(std::sync::Arc::ptr_eq(&before, &fixture.handle.load()));
+    // A fresh key with another value is refused the same way.
+    let changed = client
+        .put(&endpoint)
+        .header("If-Match", etag)
+        .header("Idempotency-Key", "instance-refused-other")
+        .header("Content-Type", "application/json")
+        .body(edit(action, 4322))
+        .send()
+        .await
         .unwrap();
-    }
+    assert_eq!(changed.status(), StatusCode::BAD_REQUEST);
+    assert!(std::sync::Arc::ptr_eq(&before, &fixture.handle.load()));
+    assert_eq!(fixture.overlay.read_bytes_async().await.unwrap(), stored);
+    let after = describe(&fixture).await;
+    assert_eq!(
+        after["etag"], description["etag"],
+        "a refused edit leaves discovery unchanged"
+    );
+    assert_eq!(after["actions"][0]["etag"], etag);
     println!("{WITNESS}");
 }
 

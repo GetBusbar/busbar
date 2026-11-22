@@ -77,10 +77,26 @@ fn planes() -> &'static PlaneKeys {
             .find(|row| row.fallback)
             .expect("an actual fallback plane")
             .key;
-        let mut nonfallback = rows.iter().filter(|row| !row.fallback);
-        let fee = nonfallback.next().expect("an actual nonfallback plane").key;
-        let free = nonfallback
-            .next()
+        // The fee plane is the one whose declaration counts `per_request` and ledgers `tool_calls`:
+        // its `fees:` and `rate_card:` are judged against that declaration (BUSBAR-3118), so it is
+        // chosen by what it declares, never by its place in key order.
+        let fee = rows
+            .iter()
+            .find(|row| {
+                !row.fallback
+                    && row
+                        .fee_units
+                        .contains(&busbar_kernel::plane_driver::registry::PER_REQUEST)
+                    && row
+                        .billable_classes
+                        .iter()
+                        .any(|class| class.class == "tool_calls")
+            })
+            .expect("an actual nonfallback plane that counts per_request and ledgers tool_calls")
+            .key;
+        let free = rows
+            .iter()
+            .find(|row| !row.fallback && row.key != fee)
             .expect("a second actual nonfallback plane")
             .key;
         busbar_kernel::plane_driver::registry::publish_planes(&rows);
@@ -88,11 +104,84 @@ fn planes() -> &'static PlaneKeys {
     })
 }
 
+/// The prices a test states. ROOT-TERM-CUT (config/card.rs `CardFields::of_root` passes fee 0,
+/// appbuild builds the cost with flat 0): there is no root flat fee, so every figure is a plane's
+/// own, written into that plane's block of the 1.6 document and booted into the Store's rate-card
+/// history as the deployment's card.
+struct Prices {
+    /// The pools plane's `fees.per_request`.
+    pools_fee: i64,
+    /// The pools plane's `rate_card:` entry for its one model; `None` states no card.
+    pools_entry: Option<busbar_kernel::config::RateEntryCfg>,
+    /// The fee plane's `fees:`.
+    fee: PlaneFees,
+    /// The fee plane's `rate_card:` rate for `srv.read`'s `tool_calls`; `None` states no card.
+    per_call_micros: Option<u64>,
+}
+
+/// The pools plane's lane for its model, as the composed card and the usage rows key it.
+fn pools_lane() -> String {
+    format!("{}{PLANE_LANE_SEP}{POOLS_MODEL}", planes().pools)
+}
+
+/// Write `prices` into the planes' own blocks of `document`: the pools plane's `fees` and card
+/// (with its model and provider, [`super::admin_usage_history::complete_usage_fixture`]), the
+/// fee plane's `fees` and card under that plane's section key. Hands back the provider catalog
+/// the pools card's model resolves against; none when no pools card is stated.
+fn priced(
+    document: &mut serde_json::Value,
+    directory: &std::path::Path,
+    prices: &Prices,
+) -> Option<std::collections::HashMap<String, busbar_kernel::config::ProviderDef>> {
+    let pools = busbar_contract::section::RESERVED_POOLS_KEY;
+    let fee = crate::root::boot::axis_test_grammar()
+        .section_key_of(planes().fee)
+        .to_owned();
+    document[pools]["fees"] = serde_json::json!({ "per_request": prices.pools_fee });
+    document[fee.as_str()]["fees"] = serde_json::json!({
+        "per_request": prices.fee.per_request,
+        "per_session": prices.fee.per_session,
+    });
+    if let Some(per_call) = prices.per_call_micros {
+        document[fee.as_str()]["rate_card"] =
+            serde_json::json!({ "srv.read": { "units": { "tool_calls": per_call } } });
+    }
+    let entry = prices.pools_entry.as_ref()?;
+    document[pools]["rate_card"] = serde_json::json!({
+        (POOLS_MODEL): serde_json::to_value(entry).expect("a rate entry serializes"),
+    });
+    Some(super::admin_usage_history::complete_usage_fixture(
+        document,
+        directory,
+        &[(POOLS_MODEL, POOLS_PROVIDER)],
+    ))
+}
+
+/// The deployment priced at `prices` in its document, booted over its money book as a deployment
+/// boots: the boot binds the rate-card history over the Store and activates the document's card.
 async fn app(
-    cost: CostModel,
+    prices: &Prices,
 ) -> (
     busbar_kernel::state::App,
     crate::distribution::rig::native_admin::Prepared,
+) {
+    let (mut document, directory, plugin_config) = staged();
+    let providers = priced(&mut document, &directory, prices);
+    let mut serving =
+        crate::distribution::rig::native_admin::AdminServing::new(document, plugin_config)
+            .without_overlay();
+    if let Some(providers) = providers {
+        serving = serving.providers(providers);
+    }
+    crate::distribution::rig::native_admin::prepare(serving).await
+}
+
+/// The deployment's signed Store staged in a fresh directory, its plugin policy and its unpriced
+/// document (the Store, the operator credential, no plane block).
+fn staged() -> (
+    serde_json::Value,
+    std::path::PathBuf,
+    busbar_kernel::config::PluginsCfg,
 ) {
     crate::dist_root_install::install();
     let library_path = crate::root::test_plugins::application_store_library();
@@ -123,6 +212,17 @@ async fn app(
         "store": {"module": module, "settings": settings},
         "advanced": {},
     });
+    (document, directory, plugin_config)
+}
+
+/// The deployment with no rate-card history booted: the test binds it itself ([`read`]).
+async fn app_unbooked(
+    cost: CostModel,
+) -> (
+    busbar_kernel::state::App,
+    crate::distribution::rig::native_admin::Prepared,
+) {
+    let (document, _directory, plugin_config) = staged();
     // Served on the native admin listener, where the operator credential is judged (a plain
     // `axum::serve` of `build_router` has no native admin authority and answers it 401). The
     // test binds the rate-card history itself ([`read`]), as the previous fixture left it unbound.
@@ -198,8 +298,8 @@ async fn read(
     prepared: crate::distribution::rig::native_admin::Prepared,
     bucket: Option<u64>,
 ) -> UsageRead {
-    // The served money book binds over the rate-card history the test keeps: the Store is bound
-    // for it and nothing is booted into it, as the previous fixture left the history unbooted.
+    // A booted deployment ([`app`]) already keeps its rate-card history in the Store; an unbooked
+    // one ([`app_unbooked`]) has the Store bound for it here, with nothing booted into it.
     if !crate::root::kernel::ROOT_CARD.keeps_store() {
         crate::root::kernel::ROOT_CARD
             .keep_in_store(prepared.core(), busbar_kernel::door::op_id().counter())
@@ -249,14 +349,36 @@ fn key() -> VirtualKey {
     }
 }
 
-fn cost() -> CostModel {
-    CostModel::resolve_parts(None, 5, &BTreeMap::new()).with_plane_fees(&BTreeMap::from([(
-        planes().fee.to_string(),
-        PlaneFees {
+/// The pools plane's fee 5 and the fee plane's 3, no card.
+fn prices() -> Prices {
+    Prices {
+        pools_fee: 5,
+        pools_entry: None,
+        fee: PlaneFees {
             per_request: 3,
             per_session: 0,
         },
-    )]))
+        per_call_micros: None,
+    }
+}
+
+/// [`prices`]' pools fee with a card: the pools model's tokens and `search_units`, the fee
+/// plane's `srv.read` `tool_calls` at `per_call_micros` and its own fees.
+fn carded_prices(per_call_micros: u64, per_request: i64, per_session: i64) -> Prices {
+    let mut pools: busbar_kernel::config::RateEntryCfg =
+        serde_json::from_value(serde_json::json!({ "units": { "search_units": 3 } }))
+            .expect("a rate entry");
+    pools.input_utok = 1.0;
+    pools.output_utok = 2.0;
+    Prices {
+        pools_fee: 5,
+        pools_entry: Some(pools),
+        fee: PlaneFees {
+            per_request,
+            per_session,
+        },
+        per_call_micros: Some(per_call_micros),
+    }
 }
 
 #[tokio::test]
@@ -277,7 +399,8 @@ async fn with_no_history_source_the_read_is_the_previous_release_to_the_byte() {
             ..Default::default()
         },
     )]);
-    let (app, prepared) = app(CostModel::resolve_parts(Some(&rates), 3, &BTreeMap::new())).await;
+    let (app, prepared) =
+        app_unbooked(CostModel::resolve_parts(Some(&rates), 3, &BTreeMap::new())).await;
     assert!(crate::root::kernel::ROOT_CARD.history().is_none());
     let gov = app.governance.as_ref().unwrap();
     let now = busbar_kernel::store::now();
@@ -316,7 +439,7 @@ async fn an_old_served_entry_prices_both_the_row_and_its_itemized_classes() {
     let activated = (bucket - day / 2) * 1_000;
     let old_cost = carded_cost(OLD_CALL_MICROS, OLD_REQUEST_MINOR, 0);
     let new_cost = carded_cost(NEW_CALL_MICROS, NEW_REQUEST_MINOR, 0);
-    let (app, prepared) = app(new_cost).await;
+    let (app, prepared) = app_unbooked(new_cost).await;
     assert!(crate::root::kernel::ROOT_CARD.history().is_none());
     crate::root::kernel::ROOT_CARD.apply(app.cost.card().clone(), 0);
     crate::root::kernel::ROOT_CARD.apply(old_cost.card().clone(), old_era);
@@ -361,7 +484,7 @@ async fn an_old_served_entry_prices_both_the_row_and_its_itemized_classes() {
 }
 
 async fn serve(pool_calls: usize, plane: &str, calls: usize) -> (i64, i64) {
-    let (app, prepared) = app(cost()).await;
+    let (app, prepared) = app(&prices()).await;
     let gov = app
         .governance
         .as_ref()
@@ -373,12 +496,13 @@ async fn serve(pool_calls: usize, plane: &str, calls: usize) -> (i64, i64) {
         .await
         .unwrap();
     let now = busbar_kernel::store::now();
+    let pools_lane = pools_lane();
     for _ in 0..pool_calls {
         assert!(
-            gov.try_admit(&app.cost, &key(), "", now).is_ok(),
+            gov.try_admit(&app.cost, &key(), &pools_lane, now).is_ok(),
             "a pools call"
         );
-        gov.record_metering(KEY, POOLS_MODEL, POOLS_PROVIDER, None, now);
+        gov.record_metering(KEY, POOLS_MODEL, planes().pools, None, now);
     }
     for _ in 0..calls {
         let pool = format!("{plane}{PLANE_LANE_SEP}srv.read");
@@ -447,15 +571,15 @@ enum Call {
     Tool,
 }
 
-async fn serve_calls(cost: fn() -> CostModel, calls: &[Call]) -> (i64, i64) {
-    let (book, view) = serve_calls_view(cost, calls).await;
+async fn serve_calls(prices: fn() -> Prices, calls: &[Call]) -> (i64, i64) {
+    let (book, view) = serve_calls_view(prices, calls).await;
     (book, view.total.spend_micros)
 }
 
-async fn serve_calls_view(cost: fn() -> CostModel, calls: &[Call]) -> (i64, UsageRead) {
+async fn serve_calls_view(prices: fn() -> Prices, calls: &[Call]) -> (i64, UsageRead) {
     use busbar_kernel::cost::{plane_fee_lane, PER_SESSION};
     let fee_plane = planes().fee;
-    let (app, prepared) = app(cost()).await;
+    let (app, prepared) = app(&prices()).await;
     let gov = app
         .governance
         .as_ref()
@@ -466,45 +590,44 @@ async fn serve_calls_view(cost: fn() -> CostModel, calls: &[Call]) -> (i64, Usag
         .put_key(&key())
         .await
         .unwrap();
-    let cost = cost();
+    // The booted deployment's own cost: the document's card, as the served units price at it.
+    let cost = Arc::clone(&app.cost);
     let now = busbar_kernel::store::now();
     let key = key();
     let units = |pairs: &[(&str, u64)]| -> BTreeMap<String, u64> {
         pairs.iter().map(|(c, n)| (c.to_string(), *n)).collect()
     };
     let tool_lane = format!("{fee_plane}{PLANE_LANE_SEP}srv.read");
+    // A pools unit is the pools plane's: its lane is that plane's, and its classes (its tokens
+    // among them) are metered on that lane's row, which its request count rides.
+    let pools_lane = pools_lane();
     for call in calls {
         match call {
             Call::Tokens { input, output } => {
-                assert!(gov.try_admit(&cost, &key, "", now).is_ok());
-                let t = busbar_contract::billing::TokenUsage {
-                    input: *input,
-                    output: *output,
-                    ..Default::default()
-                };
+                assert!(gov.try_admit(&cost, &key, &pools_lane, now).is_ok());
                 gov.record_usage_served(
                     &cost,
                     &key,
                     "",
-                    POOLS_MODEL,
+                    &pools_lane,
                     Some(POOLS_PROVIDER),
                     &units(&[("input", *input), ("output", *output)]),
                     now,
                 );
-                gov.record_metering(KEY, POOLS_MODEL, POOLS_PROVIDER, Some(&t), now);
+                gov.record_metering(KEY, POOLS_MODEL, planes().pools, None, now);
             }
             Call::Rerank { search_units } => {
-                assert!(gov.try_admit(&cost, &key, "", now).is_ok());
+                assert!(gov.try_admit(&cost, &key, &pools_lane, now).is_ok());
                 gov.record_usage_served(
                     &cost,
                     &key,
                     "",
-                    POOLS_MODEL,
+                    &pools_lane,
                     Some(POOLS_PROVIDER),
                     &units(&[("search_units", *search_units)]),
                     now,
                 );
-                gov.record_metering(KEY, POOLS_MODEL, POOLS_PROVIDER, None, now);
+                gov.record_metering(KEY, POOLS_MODEL, planes().pools, None, now);
             }
             Call::Session => {
                 gov.record_usage(
@@ -610,7 +733,7 @@ async fn two_sessions_price_their_session_fee_on_admin_usage() {
     }
 
     let (book, admin) = serve_calls(
-        || carded_cost(70_000, 0, 40),
+        || carded_prices(70_000, 0, 40),
         &[Call::Session, Call::Session],
     )
     .await;
@@ -629,7 +752,7 @@ async fn a_planes_ledgered_class_prices_on_admin_usage() {
     }
 
     let calls = [Call::Tool, Call::Tool, Call::Tool];
-    let (book, admin) = serve_calls(|| carded_cost(70_000, 3, 0), &calls).await;
+    let (book, admin) = serve_calls(|| carded_prices(70_000, 3, 0), &calls).await;
     assert_eq!(book, 30, "the budget book: 3 × fee 3 + 3 × tool_calls 7");
     assert_eq!(
         admin,
@@ -647,7 +770,7 @@ async fn a_planes_class_rides_its_usage_row_with_its_count_and_its_cost() {
     let fee_plane = planes().fee;
 
     let calls = [Call::Tool, Call::Tool, Call::Tool];
-    let (_, view) = serve_calls_view(|| carded_cost(70_000, 3, 0), &calls).await;
+    let (_, view) = serve_calls_view(|| carded_prices(70_000, 3, 0), &calls).await;
     let want = std::collections::BTreeMap::from([(
         "tool_calls".to_string(),
         ClassUsage {
@@ -685,7 +808,7 @@ async fn a_token_only_row_serves_its_tokens_as_classes() {
         input: 1_000_000,
         output: 500_000,
     };
-    let (_, view) = serve_calls_view(|| carded_cost(70_000, 3, 0), &[t]).await;
+    let (_, view) = serve_calls_view(|| carded_prices(70_000, 3, 0), &[t]).await;
     let row = view.by_member.first().expect("the pools row");
     let counts = |classes: &BTreeMap<String, ClassUsage>| {
         classes
@@ -735,7 +858,7 @@ async fn a_pools_open_class_prices_on_admin_usage() {
             search_units: 1_000_000,
         },
     ];
-    let (book, admin) = serve_calls(|| carded_cost(70_000, 3, 0), &calls).await;
+    let (book, admin) = serve_calls(|| carded_prices(70_000, 3, 0), &calls).await;
     assert_eq!(book, 610, "the budget book: 2 × 5 + 6,000,000 micro-units");
     assert_eq!(
         admin,
@@ -758,7 +881,7 @@ async fn a_pools_open_class_is_priced_and_itemized_on_every_usage_read() {
             search_units: 1_000_000,
         },
     ];
-    let (_, view) = serve_calls_view(|| carded_cost(70_000, 3, 0), &calls).await;
+    let (_, view) = serve_calls_view(|| carded_prices(70_000, 3, 0), &calls).await;
     assert_eq!(view.total.spend_micros, 610 * MICROS_PER_MINOR);
     assert_eq!(
         view.by_member
@@ -812,7 +935,7 @@ async fn pools_only_token_traffic_is_unchanged() {
         input: 1_000_000,
         output: 500_000,
     };
-    let (book, admin) = serve_calls(|| carded_cost(70_000, 3, 0), &[t(), t()]).await;
+    let (book, admin) = serve_calls(|| carded_prices(70_000, 3, 0), &[t(), t()]).await;
     assert_eq!(book, 410);
     assert_eq!(admin, 410 * MICROS_PER_MINOR);
 }
@@ -968,7 +1091,7 @@ async fn mixed_traffic_agrees_with_the_budget_book() {
         Call::Tool,
         Call::Tool,
     ];
-    let (book, admin) = serve_calls(|| carded_cost(70_000, 3, 40), &calls).await;
+    let (book, admin) = serve_calls(|| carded_prices(70_000, 3, 40), &calls).await;
     assert_eq!(book, 200 + 5 + 300 + 5 + 40 + 2 * (3 + 7));
     assert_eq!(admin, book * MICROS_PER_MINOR);
 }
