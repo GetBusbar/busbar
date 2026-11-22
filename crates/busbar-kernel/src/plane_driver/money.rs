@@ -13,6 +13,7 @@ use busbar_contract::records::VirtualKey;
 use busbar_contract::{Count, UnitKey};
 
 use super::cancel::{CancelBill, Checkpoint, MoneySeam};
+use super::AuditSink as _;
 use crate::cost::CostModel;
 use crate::governance::unit_checkpoint::AuditFacts;
 use crate::governance::{AdmitGrant, GovState};
@@ -49,6 +50,10 @@ pub trait EndPost: Send + Sync {
         false
     }
     fn checkpoint_decoded(&self, _key: UnitKey, _class: busbar_contract::caps::OpClassId) {}
+    /// One audit row about a unit: the kernel's own audit chain unless the root names another.
+    fn audit(&self, action: &str, resource: &str, outcome: &'static str, principal: &str) {
+        super::CoreAudit.record(action, resource, outcome, principal);
+    }
 }
 
 /// HOW A UNIT'S ANSWER ENDED, as the composition root hands it to [`PlaneMoney::settle_end_as`].
