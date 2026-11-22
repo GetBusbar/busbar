@@ -42,7 +42,7 @@ pub(super) async fn prepare(
     let on_connect = binding
         .snapshot()
         .is_ok_and(|snapshot| snapshot.path() == CONNECT_PATH);
-    let audiences = match slot.as_ref() {
+    let audiences: &[Box<str>] = match slot.as_ref() {
         Some(slot) if on_connect => slot.connect_audiences(),
         _ => &[],
     };
