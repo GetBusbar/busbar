@@ -127,10 +127,17 @@ fn serve_split(
     if tls {
         tokio::spawn(serve_tls(data, data_router));
     } else {
+        // The production listener stamps each request with its socket peer, which is what a
+        // registration is charged to; a bare `axum::serve` stamps none, so every caller would
+        // share the one budget of callers busbar cannot tell apart.
+        let data_router = data_router.layer(axum::middleware::from_fn(stamp_peer));
         tokio::spawn(async move {
-            axum::serve(data, data_router)
-                .await
-                .expect("serve the data listener");
+            axum::serve(
+                data,
+                data_router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+            )
+            .await
+            .expect("serve the data listener");
         });
     }
 }
@@ -593,4 +600,15 @@ async fn try_build_application(
         rotate.await;
     }
     Ok(Arc::new(app))
+}
+
+async fn stamp_peer(
+    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
+    mut request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    request
+        .extensions_mut()
+        .insert(busbar_kernel::auth::login_limits::ClientAddr(peer));
+    next.run(request).await
 }
