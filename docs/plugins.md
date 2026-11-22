@@ -649,6 +649,12 @@ get code executed, and a compromised or replayed plugin must not load.
 7. **The plugin boundary is confined.** The FFI for plugins is confined to `busbar-ffi`, and every
    `unsafe` site in the tree is registered with its count in `unsafe.yaml`. The loader also bounds every plugin response (a buggy or
    hostile plugin cannot force an unbounded allocation).
+   **Plane isolation is enforced, not a convention.** A plane's unit may nest only into routes its
+   own plane instance claims. A nest that selects a route another plane instance claims is refused
+   before that plane runs or any money opens, whatever the route's auth class, with
+   [BUSBAR-7113](diagnostics.md) and one `nest_refused` audit record. The one way across is the
+   operator's explicit grant: a hook's `child_dispatch` grant names the plane, operation and target,
+   and its child is confined to exactly that route (see [hooks.md](hooks.md)).
 8. **Pre-flight checks are shared; boot checks the effective runtime configuration.**
    `busbar --validate` reads the selected config and provider catalog, checks consistency and
    trust policy, scans locally available plugin artifacts, plans their selection, resolves the
