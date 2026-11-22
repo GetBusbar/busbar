@@ -142,6 +142,7 @@ fn plain_idle_connections() {
     node.warm();
     std::thread::sleep(Duration::from_millis(500));
     let before = node.resident();
+    let before_split = node.split();
     let mut held = Vec::new();
     for _ in 0..PLAIN_CONNECTIONS {
         held.push(client(node.data));
@@ -149,6 +150,7 @@ fn plain_idle_connections() {
     // The node accepts and begins each connection on its own time: give it that before reading.
     std::thread::sleep(Duration::from_millis(500));
     let accepted = node.resident();
+    let accepted_split = node.split();
     for (n, conn) in held.iter_mut().enumerate() {
         conn.write_all(HEALTHZ).expect("send the request");
         let status = answer(conn);
@@ -156,26 +158,31 @@ fn plain_idle_connections() {
     }
     std::thread::sleep(PLAIN_IDLE);
     let after = node.resident();
+    let after_split = node.split();
     let per_accepted = accepted.saturating_sub(before) / PLAIN_CONNECTIONS;
     let per_idle = after.saturating_sub(before) / PLAIN_CONNECTIONS;
+    let readings = format!(
+        "resident before {before} B ({before_split}), after accepting {PLAIN_CONNECTIONS} \
+         connections {accepted} B ({accepted_split}), after one request on each, idle \
+         {PLAIN_IDLE:?}, {after} B ({after_split})"
+    );
     let _ = writeln!(
         std::io::stderr(),
-        "e2e_idle_connection_memory plain: resident before {before} B, after accepting \
-         {PLAIN_CONNECTIONS} connections {accepted} B ({per_accepted} B per connection), after one \
-         request on each, idle {PLAIN_IDLE:?}, {after} B ({per_idle} B per idle connection; bound \
-         {PER_IDLE_CONNECTION_BOUND} B, v1.5.5 {V155_PLAIN_IDLE} B)"
+        "e2e_idle_connection_memory plain: {readings}: {per_accepted} B per accepted connection, \
+         {per_idle} B per idle connection; bound {PER_IDLE_CONNECTION_BOUND} B, v1.5.5 \
+         {V155_PLAIN_IDLE} B"
     );
     assert!(
         per_accepted <= PER_IDLE_CONNECTION_BOUND,
         "an accepted connection with no request adds {per_accepted} B to the node's resident size, \
          over {PER_IDLE_CONNECTION_BOUND} B (v1.5.5: {V155_PLAIN_IDLE} B): it reserves storage at \
-         accept"
+         accept; {readings}"
     );
     assert!(
         per_idle <= PER_IDLE_CONNECTION_BOUND,
         "an idle kept-alive connection adds {per_idle} B to the node's resident size, over \
          {PER_IDLE_CONNECTION_BOUND} B (v1.5.5: {V155_PLAIN_IDLE} B): it keeps request or answer \
-         storage while idle (at accept, before any request: {per_accepted} B)"
+         storage while idle (at accept, before any request: {per_accepted} B); {readings}"
     );
     drop(held);
 }
@@ -191,6 +198,7 @@ fn tls_idle_connections() {
     node.warm();
     std::thread::sleep(Duration::from_millis(500));
     let before = node.resident();
+    let before_split = node.split();
     let mut held = Vec::with_capacity(TLS_CONNECTIONS);
     let mut refused = Vec::new();
     for n in 0..TLS_CONNECTIONS {
@@ -209,6 +217,7 @@ fn tls_idle_connections() {
     }
     std::thread::sleep(TLS_IDLE);
     let idle = node.resident();
+    let idle_split = node.split();
     let mut unanswered = Vec::new();
     for (n, conn) in &mut held {
         let asked = conn.write_all(HEALTHZ).and_then(|()| conn.flush());
@@ -251,7 +260,9 @@ fn tls_idle_connections() {
     assert!(
         per_idle <= PER_IDLE_TLS_CONNECTION_BOUND,
         "an idle TLS connection adds {per_idle} B to the node's resident size, over \
-         {PER_IDLE_TLS_CONNECTION_BOUND} B (v1.5.5: {V155_TLS_IDLE} B)"
+         {PER_IDLE_TLS_CONNECTION_BOUND} B (v1.5.5: {V155_TLS_IDLE} B); resident before {before} B \
+         ({before_split}), with {} idle TLS connections {idle} B ({idle_split})",
+        held.len()
     );
 }
 
@@ -517,6 +528,25 @@ providers: {{}}
             })
             .map(|kb| kb * 1024)
             .expect("VmRSS in the node's /proc status")
+    }
+
+    /// What the resident size is made of, as `/proc/<pid>/status` states it (`RssAnon`: the heap and
+    /// the thread stacks; `RssFile`: the mapped binary's pages; `Threads`): which kind of storage a
+    /// reading's growth is, said with the reading.
+    fn split(&self) -> String {
+        let status =
+            std::fs::read_to_string(format!("/proc/{}/status", self.node.id())).unwrap_or_default();
+        ["RssAnon:", "RssFile:", "RssShmem:", "Threads:"]
+            .into_iter()
+            .map(|field| {
+                let value = status
+                    .lines()
+                    .find_map(|line| line.strip_prefix(field))
+                    .map_or("?", str::trim);
+                format!("{field} {value}")
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
     }
 
     fn log(&self) -> String {
