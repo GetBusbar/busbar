@@ -480,7 +480,7 @@ impl UpstreamHttp {
     ) -> Result<Option<NativeCredential>, RecordsDenied> {
         use busbar_kernel::auth_bindings::native::SelectedCredential;
         use busbar_kernel::plane_driver::AuthBinding;
-        use busbar_plugin_abi::types::{Bytes, Pair, Str};
+        use busbar_plugin_abi::types::Pair;
         let Some(auth) = upstream.auth.as_ref() else {
             return Ok(None);
         };
@@ -513,21 +513,16 @@ impl UpstreamHttp {
                 "its registration's auth binding selects no credential",
             ));
         };
-        // The one list the binding is lent: the plane's lines, read in place.
-        let mut headers = Vec::with_capacity(request.headers.len());
-        busbar_kernel::auth::upstream_binding::upstream_head(
-            &mut headers,
-            request.headers.iter().map(|(name, value)| Pair {
-                name: Str::new(name),
-                value: Bytes::new(value),
-            }),
-            std::iter::empty(),
-        );
+        // The head the binding is lent: the plane's lines, read in place (a held channel has no defaults).
+        let head = busbar_kernel::auth::upstream_binding::UpstreamHead::<_, Pair<'_>> {
+            plane: request.headers.as_slice(),
+            defaults: &[],
+        };
         // A held request carries no body.
         let input = busbar_ports::auth::UpstreamIn {
             method: request.method,
             url: target,
-            headers: &headers,
+            headers: busbar_ports::auth::Head::Lent(&head),
             body_sha256: binding
                 .needs_body_hash()
                 .then(|| busbar_contract::crypto::sha256(&[])),

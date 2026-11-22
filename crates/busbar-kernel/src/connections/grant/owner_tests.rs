@@ -67,7 +67,7 @@ fn request() -> UpstreamIn<'static> {
     UpstreamIn {
         method: "GET",
         url: "https://provider.invalid/path",
-        headers: &[],
+        headers: busbar_ports::auth::Head::default(),
         body_sha256: None,
         caller_cred: &[],
         scope: Some("scope-a"),

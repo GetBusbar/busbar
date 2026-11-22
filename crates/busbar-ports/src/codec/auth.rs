@@ -3,11 +3,13 @@
 
 //! Auth request encoders and answer/describe decoders (IF §8.8, §8.3).
 
+use std::ops::ControlFlow;
+
 use busbar_plugin_abi::auth::{self as abi, tag as t, IssuedShapeRec};
 use busbar_plugin_abi::host_side::answer::Answer;
 use busbar_plugin_abi::records::{tag, Full, RecErr, Records, U32Rec, Writer};
 
-use crate::auth::{IssuedShape, LoginIn, ServeIn, ServeOut, UpstreamIn};
+use crate::auth::{IssuedShape, Lines as _, LoginIn, ServeIn, ServeOut, UpstreamIn};
 
 /// The longest id prefix a shape may carry, the id length ceiling and the secret length range (IF §8.3).
 const PREFIX_MAX: usize = 16;
@@ -152,8 +154,18 @@ pub fn encode_login(w: &mut impl Writer, l: &LoginIn<'_>) -> Result<(), Full> {
 pub fn encode_outbound(w: &mut impl Writer, u: &UpstreamIn<'_>) -> Result<(), Full> {
     w.put_text(t::O_METHOD, u.method)?;
     w.put_text(t::O_URL, u.url)?;
-    for h in u.headers {
-        w.put_pair(tag::PAIR, h.name.get(), h.value.get())?;
+    // The head is read where it lives; the first line that does not fit ends the walk with `Full`.
+    let mut full = Ok(());
+    let written = u.headers.each(&mut |h| {
+        full = w.put_pair(tag::PAIR, h.name.get(), h.value.get());
+        if full.is_ok() {
+            ControlFlow::Continue(())
+        } else {
+            ControlFlow::Break(())
+        }
+    });
+    if written.is_break() {
+        return full;
     }
     if let Some(sum) = &u.body_sha256 {
         w.put(t::O_BODY_SHA256, sum)?;
@@ -329,7 +341,7 @@ mod tests {
         UpstreamIn {
             method: "GET",
             url: "https://up/x",
-            headers: &[],
+            headers: crate::auth::Head::default(),
             body_sha256: Some([7; 32]),
             caller_cred: &[],
             scope: Some("s1 s2"),
