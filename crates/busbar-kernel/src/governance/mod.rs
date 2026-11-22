@@ -1253,10 +1253,10 @@ pub(crate) fn grant_union(
 }
 
 pub fn grant_scopes(
-    pools: Option<Vec<String>>,
+    member_sets: Option<Vec<String>>,
     plane: Option<Vec<busbar_contract::records::ScopeRef>>,
 ) -> Option<Vec<busbar_contract::records::ScopeRef>> {
-    crate::off_path::governance::state::mod_grant_scopes(pools, plane)
+    crate::off_path::governance::state::mod_grant_scopes(member_sets, plane)
 }
 
 // Read only off the request path, by configuration parse and validation and the admin mint.
