@@ -179,8 +179,11 @@ async fn serve(
     let plugin_document = crate::root::test_plugins::config_document(
         &crate::root::test_plugins::trusted_config(&directory),
     );
+    // The deployment states its own plaintext `listen` posture, so the base files a group or hook
+    // change rebuilds its configuration generation from validate as the booted document did.
     let mut document = json::json!({
         "providers": {},
+        "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture listener" },
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "plugins": plugin_document,
