@@ -247,7 +247,7 @@
     {
       "repo": "busbar-export-webhook",
       "url": "https://github.com/GetBusbar/busbar-export-webhook",
-      "commit": "45f7fec44356f2747afc2129b9114c7f84721c3c",
+      "commit": "edd1baead8a7a7ad28a4804dba9f1ee571408edc",
       "package": "busbar-export-webhook-plugin",
       "kind": "export",
       "alias": "request-log-webhook",
