@@ -542,7 +542,7 @@ pub trait Effects: Sync {
     fn routing(
         &self,
         _attempt: u32,
-        _model: &str,
+        _member: &str,
         _remaining: Option<usize>,
         _failed: Option<&str>,
     ) {

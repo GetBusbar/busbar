@@ -567,8 +567,8 @@ pub(super) struct UnitEnd<'a> {
     pub(super) unit_id: Option<u64>,
     /// The entry the request named (before any budget downgrade).
     pub(super) requested: Option<&'a str>,
-    /// The member group it walked (after any budget downgrade).
-    pub(super) pool: Option<&'a str>,
+    /// The member set it walked (after any budget downgrade).
+    pub(super) member_set: Option<&'a str>,
     /// The governance key that admitted it (an id, never a credential).
     pub(super) key_id: Option<&'a str>,
     /// How governance decided: `admitted`, `downgraded`, `not_admitted`, `refused` or `off`.
@@ -670,7 +670,7 @@ impl UnitSummary {
             unit_id = end.unit_id,
             plane = &*self.plane,
             requested = end.requested,
-            pool = end.pool,
+            pool = end.member_set,
             key_id = end.key_id,
             governance = end.governance,
             downgraded_to = end.downgraded_to,

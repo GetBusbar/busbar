@@ -10,7 +10,7 @@
 //! response.
 //!
 //! - ROUTE_CATALOG routes are mounted like any data route; the principal's model list is handed to the plane's
-//!   `render(RENDER_CATALOG)` (`ServeIn.models`, core's `catalog_names`). A request with no governance context lists
+//!   `render(RENDER_CATALOG)` (`ServeIn.members`, core's `catalog_names`). A request with no governance context lists
 //!   nothing (fail closed), never every model.
 //! - A route the data chain does not gate (OPTIONAL, or PRINCIPAL beside TICKET) takes the principal its credential
 //!   names, as the native chain resolved it before the plane saw a byte ([`seen_of`]; the mount runs no chain of
@@ -975,7 +975,7 @@ async fn answer(
     // its bound auth instance on the native path, before the plane sees a byte; here an AUTH_SIGNED_INGRESS route
     // states no verified sighting, so it admits nothing.
     let signed = None;
-    let models = if route.catalog {
+    let members = if route.catalog {
         models_of(&ctx.engine, ctx.gov.as_ref())
     } else {
         Vec::new()
@@ -1012,7 +1012,7 @@ async fn answer(
             client: Some(client),
             carrier: seat.carrier.clone(),
             intents: Arc::clone(&seat.intents),
-            models,
+            members,
             // A mounted route's request states no deadline of its own here.
             deadline: None,
         };
