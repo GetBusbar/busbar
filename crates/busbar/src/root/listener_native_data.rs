@@ -1086,36 +1086,45 @@ pub(super) async fn prepare_for(
         let client = crate::root::port_mount::seeing(client, seen.as_ref());
         let authority = pending.clone();
         let response_source = lease.storage().clone();
+        // `Server-Timing` (off: `None`), timed from the request's arrival reading; the unit's walk
+        // records its upstream round trip into it.
+        let timing = busbar_kernel::router::ServerTiming::for_arrival(mono_ns);
+        let measured = timing.clone();
         let mut work = tokio::spawn(async move {
             let _header_credit = header_credit;
-            let served = seat
-                .driver
-                .serve_admitted(
-                    ServeIn {
-                        request: lease,
-                        admission: None,
-                        invocation: None,
-                        route,
-                        http,
-                        creds: Credentials {
-                            bearer: None,
-                            principal: Principal::Anonymous,
-                            operator: false,
-                            signed: None,
+            let serving = async move {
+                seat.driver
+                    .serve_admitted(
+                        ServeIn {
+                            request: lease,
+                            admission: None,
+                            invocation: None,
+                            route,
+                            http,
+                            creds: Credentials {
+                                bearer: None,
+                                principal: Principal::Anonymous,
+                                operator: false,
+                                signed: None,
+                            },
+                            audience: seat.audience.as_deref().unwrap_or_default(),
+                            now_s,
+                            unit: None,
+                            upstream: seat.upstream.clone(),
+                            client: Some(client),
+                            carrier: seat.carrier.clone(),
+                            intents: seat.intents.clone(),
+                            models: Vec::new(),
+                            deadline: Some(deadline),
                         },
-                        audience: seat.audience.as_deref().unwrap_or_default(),
-                        now_s,
-                        unit: None,
-                        upstream: seat.upstream.clone(),
-                        client: Some(client),
-                        carrier: seat.carrier.clone(),
-                        intents: seat.intents.clone(),
-                        models: Vec::new(),
-                        deadline: Some(deadline),
-                    },
-                    authority,
-                )
-                .await;
+                        authority,
+                    )
+                    .await
+            };
+            let served = match &measured {
+                Some(timing) => timing.measure(serving).await,
+                None => serving.await,
+            };
             // Closing an unfinished producer reports a body error; Drop never manufactures END.
             let mut state = sink
                 .state
@@ -1228,6 +1237,9 @@ pub(super) async fn prepare_for(
         // Whole, streamed or refused, the answer names its unit (an upstream's own id is replaced).
         crate::root::port_mount::stamp_request_id(response.headers_mut(), unit_id);
         crate::root::port_mount::stamp_route(response.headers_mut(), route, seen.as_deref());
+        if let Some(timing) = &timing {
+            timing.stamp(response.headers_mut());
+        }
         if output_authority.is_none() && pending.execution().is_none() {
             return Err(InputError::Invalid);
         }
