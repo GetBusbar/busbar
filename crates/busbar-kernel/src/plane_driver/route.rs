@@ -75,8 +75,8 @@ pub struct FarMessage {
 
 /// [`OutboundRequest::need`] of a request that rides the member's WebSocket transport (the plane stated
 /// `CARRIER_WEBSOCKET`): the far end resolves it to the member's need whose transport spells the base URL
-/// `ws://` or `wss://` ([`super::far_end::MemberRoute::websocket_ride`]); a member with none is not sent to.
-pub const RIDE_WEBSOCKET: u32 = u32::MAX;
+/// `ws://` or `wss://` ([`super::far_end::MemberRoute::message_ride`]); a member with none is not sent to.
+pub const RIDE_MESSAGES: u32 = u32::MAX;
 
 /// What the walk answers for an attempt: the member to try, or the member set's exhaustion terminal.
 #[derive(Debug, Clone, PartialEq, Eq)]

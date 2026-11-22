@@ -16,10 +16,10 @@ use std::sync::Arc;
 use busbar_contract::kept::Text;
 
 use crate::governance::PLANE_LANE_SEP;
-use crate::plane_driver::port_egress::SeatPool;
+use crate::plane_driver::port_egress::SeatMemberSet;
 use crate::plane_driver::provider_catalog::CatalogPlan;
 use crate::plane_driver::request_admission::{
-    AdmissionError, DeclaredGroup, RequestRoutes, SectionPool, WalkLanes,
+    AdmissionError, DeclaredGroup, RequestRoutes, SectionMemberSet, WalkLanes,
 };
 
 /// A seat's route lanes ([`route_lanes`]): the catalog's walks, the registration walk, and each
@@ -46,7 +46,7 @@ fn lanes_of<'m>(instance: &str, members: impl Iterator<Item = &'m str>) -> Arc<[
 pub(crate) fn route_lanes(
     instance: &str,
     catalog: Option<&CatalogPlan>,
-    registration: Option<&SeatPool>,
+    registration: Option<&SeatMemberSet>,
 ) -> Result<RouteLanes, AdmissionError> {
     if instance.is_empty()
         || instance.chars().any(char::is_control)
@@ -89,7 +89,7 @@ impl RequestRoutes {
     /// ([`section_lanes`]).
     pub fn with_section_pools(
         mut self,
-        pools: BTreeMap<String, SectionPool>,
+        pools: BTreeMap<String, SectionMemberSet>,
     ) -> Result<Self, AdmissionError> {
         let section_lanes = section_lanes(
             &self.instance,
@@ -111,9 +111,9 @@ impl RequestRoutes {
 /// of the seat's walked registrations, or a fallback outside the section refuses.
 fn section_lanes(
     instance: &str,
-    registration: Option<&SeatPool>,
+    registration: Option<&SeatMemberSet>,
     catalog: Option<&CatalogPlan>,
-    pools: &BTreeMap<String, SectionPool>,
+    pools: &BTreeMap<String, SectionMemberSet>,
 ) -> Result<Vec<WalkLanes>, AdmissionError> {
     for (name, pool) in pools {
         if name.is_empty()
@@ -374,7 +374,7 @@ fn declared_group(entry: &busbar_contract::yaml::Value) -> Result<DeclaredGroup,
         .and_then(Value::as_bool)
         .unwrap_or(false);
     Ok(DeclaredGroup {
-        pool: SectionPool {
+        pool: SectionMemberSet {
             members,
             fallback,
             member_granted,

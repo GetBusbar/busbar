@@ -43,7 +43,7 @@ fn command_scope_cannot_alias_a_catalog_or_an_unrelated_default_registration() {
             .is_err());
     }
     let registrations = table(&[definition("seat", true), definition("http", false)]);
-    let default = Arc::new(SeatPool::of("seat", &registrations).unwrap());
+    let default = Arc::new(SeatMemberSet::of("seat", &registrations).unwrap());
     assert!(RequestRoutes::new("seat", None, None, Some(default))
         .unwrap()
         .with_registrations(registrations)
@@ -697,7 +697,7 @@ fn selected_rig_kind(
         definition("b", false),
         definition("command", true),
     ]);
-    let registration = Arc::new(SeatPool::of("seat", &upstreams).unwrap());
+    let registration = Arc::new(SeatMemberSet::of("seat", &upstreams).unwrap());
     let routes = RequestRoutes::new("seat", scope_kind, None, Some(registration))
         .unwrap()
         .with_registrations(Arc::clone(&upstreams))
@@ -895,8 +895,8 @@ fn a_key_narrowed_after_admission_loses_the_selected_walk() {
 /// Section pools over registrations `m1`, `m2`: `p` is `member_granted`, `q` is ordinary.
 fn section_routes(scope_kind: &str) -> RequestRoutes {
     let upstreams = table(&[definition("m1", false), definition("m2", false)]);
-    let registration = Arc::new(SeatPool::of("seat", &upstreams).unwrap());
-    let pool = |member_granted: bool| SectionPool {
+    let registration = Arc::new(SeatMemberSet::of("seat", &upstreams).unwrap());
+    let pool = |member_granted: bool| SectionMemberSet {
         members: vec!["m1".into(), "m2".into()],
         fallback: None,
         member_granted,

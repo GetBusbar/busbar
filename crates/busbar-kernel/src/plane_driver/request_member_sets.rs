@@ -13,7 +13,7 @@ const POOL_KIND: &str = "pool";
 /// One section member set: its member entries in configured order, its `on_exhausted.fallback_pool`
 /// and its `member_granted` flag. Root reads it from the plane's section; it grants nothing.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct SectionPool {
+pub struct SectionMemberSet {
     pub members: Vec<String>,
     pub fallback: Option<String>,
     pub member_granted: bool,
@@ -24,14 +24,14 @@ impl RequestRoutes {
     // (`off_path::plane_request_admission`, `RequestRoutes::with_section_pools`).
 
     /// R5 gates a member set on its members only for the core kind `pool` (errata §2.3 R5).
-    fn member_gated(&self, pool: &SectionPool) -> bool {
+    fn member_gated(&self, pool: &SectionMemberSet) -> bool {
         pool.member_granted && self.scope_kind.as_deref() == Some(POOL_KIND)
     }
 
     /// Whether `key` may route over section member set `name` (`DoorPools::pool_granted`): an ordinary
     /// member set on its own name; a member-granted member set on any member the key grants, never on its
     /// name (#108, R5).
-    pub(super) fn section_pool_admits(
+    pub(super) fn section_member_set_admits(
         &self,
         key: &VirtualKey,
         selection: Option<&SelectedResources>,
@@ -60,7 +60,7 @@ impl RequestRoutes {
                     .get(name)
                     .and_then(|pool| pool.fallback.as_deref()),
             )
-            .all(|pool| self.section_pool_admits(key, selection, pool))
+            .all(|pool| self.section_member_set_admits(key, selection, pool))
     }
 
     /// Whether `key` may reach `member` (an entry name) of section member set `name`
@@ -114,11 +114,11 @@ impl RequestRoutes {
 }
 
 /// One member group as the operator wrote it where its plane declares its groups: what its walk
-/// and its request admission read ([`SectionPool`]) and each member's core-owned tier, in
+/// and its request admission read ([`SectionMemberSet`]) and each member's core-owned tier, in
 /// `pool.members`' order (the walk offers the lowest tier first; a group that writes no tier is
 /// walked in its written order).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DeclaredGroup {
-    pub pool: SectionPool,
+    pub pool: SectionMemberSet,
     pub tiers: Vec<u32>,
 }
