@@ -298,10 +298,11 @@ fn shared(table: Option<ConnTable>) -> SeatShared {
         secrets: Arc::new(Fixed),
         kernel: Arc::new(Kernel::new()),
         table,
-        section_pools: BTreeMap::new(),
+        section_groups: BTreeMap::new(),
         trust: None,
         registration_auth: BTreeMap::new(),
         caller_grants: None,
+        journal: Arc::default(),
     }
 }
 
@@ -465,7 +466,7 @@ async fn catalog_allocated(collision: bool, rotated: bool) -> (CatalogSeat, Stri
     (
         CatalogSeat {
             sealed: staged.seal(&prepared).unwrap(),
-            pools: plan.pools().clone(),
+            groups: plan.pools().clone(),
             plan: Arc::new(plan),
         },
         fast,
@@ -502,6 +503,7 @@ async fn catalog_seat_uses_sealed_routes_policies_targets_and_shared_capacity() 
         &BTreeMap::new(),
         &RetainedBreaker::new(),
         0,
+        &Arc::default(),
     )
     .unwrap();
     let held = egress
@@ -793,6 +795,7 @@ fn a_registration_members_anchors_reach_and_binding_hold_on_every_need_it_rides(
         &BTreeMap::new(),
         &RetainedBreaker::new(),
         0,
+        &Arc::default(),
     )
     .expect("the egress composes");
     let declared = table.declared.lock().unwrap().clone();
@@ -874,6 +877,7 @@ fn the_configured_error_body_cap_reaches_both_egress_constructors() {
             &BTreeMap::new(),
             &RetainedBreaker::new(),
             0,
+            &Arc::default(),
         )
         .expect("the egress composes")
         .error_body_max
@@ -917,13 +921,13 @@ async fn a_direct_routes_fault_is_recorded_on_the_lanes_default_cell() {
     extend_catalog("mcp", &mut pool, &catalog).unwrap();
     let policy = breaker_policy(&pool, Some(&catalog), &BTreeMap::new());
     assert_eq!(
-        policy.for_pool(&direct),
+        policy.for_group(&direct),
         Some(&busbar_kernel::store::pool_breaker_cfg(None)),
         "the direct route's cell takes the default ladder"
     );
     assert_ne!(
-        policy.for_pool(&fast),
-        policy.for_pool(&direct),
+        policy.for_group(&fast),
+        policy.for_group(&direct),
         "the named pool keeps its own configured ladder"
     );
     let table = Arc::new(Table::default());
@@ -936,6 +940,7 @@ async fn a_direct_routes_fault_is_recorded_on_the_lanes_default_cell() {
         &BTreeMap::new(),
         &RetainedBreaker::new(),
         0,
+        &Arc::default(),
     )
     .unwrap();
     let lane = pool.pools[direct.as_str()].members[0].destination;
@@ -1496,12 +1501,12 @@ async fn a_stdio_child_s_whole_process_tree_stops_with_its_generation() {
 
 // ---- Plane section pools: the boot refusals (P095-40; cut-root/TESTS.tsv rows 155-162, 171). ----
 
-/// The boot's read of one plane section's `pools:` (`section_pools`, which `min3_boot` runs before any
+/// The boot's read of one plane section's `pools:` (`section_groups`, which `min3_boot` runs before any
 /// plane opens), the section written as YAML.
-fn read_pools(instance: &'static str, section: &str) -> Result<SectionPoolsByInstance, String> {
+fn read_pools(instance: &'static str, section: &str) -> Result<SectionGroupsByInstance, String> {
     let value: busbar_contract::yaml::Value =
         busbar_contract::yaml::from_str(section).expect("the section parses");
-    section_pools(&BTreeMap::from([(instance, value)]), &BTreeMap::new())
+    section_groups(&BTreeMap::from([(instance, value)]), &BTreeMap::new())
 }
 
 /// A second plane's registration table (`a2a`), so a pool can try to straddle two planes.
@@ -1523,7 +1528,7 @@ fn compose_with_pools(pools: &str) -> (Result<SeatWiring, String>, Arc<Table>) {
     let table = Arc::new(Table::default());
     let mut shared = shared(Some(over(&table)));
     shared.upstreams.insert("a2a".into(), other_plane());
-    shared.section_pools = read_pools("mcp", pools).expect("the pools block reads");
+    shared.section_groups = read_pools("mcp", pools).expect("the pools block reads");
     let composed = compose(
         &shared,
         "mcp",
@@ -1542,8 +1547,9 @@ fn a_failover_pool_needs_two_members() {
         .expect_err("a one-member pool refuses the boot");
     assert!(refused.starts_with("BUSBAR-3127: "), "{refused}");
     assert!(
-        refused
-            .contains("mcp: /pools/search: a failover pool needs at least TWO members (it has 1)"),
+        refused.contains(
+            "mcp: /pools/search: a failover member group needs at least TWO members (it has 1)"
+        ),
         "{refused}"
     );
     let none = read_pools("mcp", "pools:\n  search:\n    members: []\n")
@@ -1554,7 +1560,7 @@ fn a_failover_pool_needs_two_members() {
     );
     let read = read_pools("mcp", "pools:\n  search:\n    members: [alpha, beta]\n")
         .expect("a two-member pool reads");
-    assert_eq!(read["mcp"]["search"].pool.members, ["alpha", "beta"]);
+    assert_eq!(read["mcp"]["search"].group.members, ["alpha", "beta"]);
 }
 
 #[test]
@@ -1563,7 +1569,7 @@ fn a_malformed_pools_block_under_any_plane_section_is_refused() {
         for (pools, said) in [
             (
                 "[a, b]",
-                format!("{instance}: /pools: must be a map of named pools"),
+                format!("{instance}: /pools: must be a map of named member groups"),
             ),
             (
                 "{ p: { members: not-a-list } }",
@@ -1583,7 +1589,7 @@ fn a_malformed_pools_block_under_any_plane_section_is_refused() {
             ),
             (
                 "{ p: [a, b] }",
-                format!("{instance}: /pools/p: a pool must be a map"),
+                format!("{instance}: /pools/p: a member group must be a map"),
             ),
             (
                 "{ p: { members: [a, b], member_granted: maybe } }",
@@ -1645,7 +1651,7 @@ fn a_planes_pool_breaker_block_is_held_to_the_same_rule_and_carried() {
     extend_sections("mcp", &mut seat, &carried["mcp"]).expect("the pool walks");
     let policy = breaker_policy(&seat, None, &carried["mcp"]);
     let configured = busbar_kernel::store::pool_breaker_cfg(Some(&block));
-    assert_eq!(policy.for_pool("search"), Some(&configured));
+    assert_eq!(policy.for_group("search"), Some(&configured));
     assert_ne!(configured, busbar_kernel::store::pool_breaker_cfg(None));
 }
 
@@ -1658,8 +1664,8 @@ async fn a_pool_may_not_straddle_two_planes() {
     assert!(
         refused.starts_with("BUSBAR-3127: ")
             && refused.contains(
-                "mcp: pool `mixed`: member `planner` is a registration of the `a2a:` section; a \
-                 pool may not straddle two planes"
+                "mcp: member group `mixed`: member `planner` is a registration of the `a2a:` section; a \
+                 member group may not straddle two planes"
             ),
         "{refused}"
     );
@@ -1680,7 +1686,7 @@ async fn a_pool_named_like_a_registration_of_its_plane_is_refused() {
         assert!(
             refused.starts_with("BUSBAR-3127: ")
                 && refused.contains(&format!(
-                    "mcp: pool `{name}`: `{name}` is also the name of a `mcp:` registration"
+                    "mcp: member group `{name}`: `{name}` is also the name of a `mcp:` registration"
                 )),
             "{refused}"
         );
@@ -1725,8 +1731,8 @@ fn a_plane_pool_refuses_each_field_its_plane_does_not_honour() {
         )
         .unwrap_or_else(|e| panic!("every honoured field reads for `{instance}`: {e}"));
         let p = &honoured[instance]["p"];
-        assert_eq!(p.pool.fallback.as_deref(), Some("q"));
-        assert!(p.pool.member_granted);
+        assert_eq!(p.group.fallback.as_deref(), Some("q"));
+        assert!(p.group.member_granted);
         assert!(p.breaker.is_some());
         for (extra, named) in [
             ("    hooks: [audit]\n", "hooks"),
@@ -1802,7 +1808,7 @@ fn canonical_cross_plane_config_preserves_each_resolved_pool() {
     let section = |text: &str| -> busbar_contract::yaml::Value {
         busbar_contract::yaml::from_str(text).expect("the section parses")
     };
-    let read = section_pools(
+    let read = section_groups(
         &BTreeMap::from([
             (
                 "tools",
@@ -1823,7 +1829,7 @@ fn canonical_cross_plane_config_preserves_each_resolved_pool() {
     assert_eq!(read.len(), 2, "each plane's pools under its own section");
     assert_eq!(read["tools"].len(), 2);
     assert_eq!(
-        read["tools"]["search"].pool,
+        read["tools"]["search"].group,
         SectionPool {
             members: vec!["search-us".into(), "search-eu".into()],
             fallback: Some("backup".into()),
@@ -1832,7 +1838,7 @@ fn canonical_cross_plane_config_preserves_each_resolved_pool() {
         "members in their written order, the fallback pool and member_granted"
     );
     assert_eq!(
-        read["tools"]["backup"].pool,
+        read["tools"]["backup"].group,
         SectionPool {
             members: vec!["search-eu".into(), "search-us".into()],
             fallback: None,
@@ -1841,7 +1847,7 @@ fn canonical_cross_plane_config_preserves_each_resolved_pool() {
     );
     assert_eq!(read["agents"].len(), 1);
     assert_eq!(
-        read["agents"]["planner"].pool,
+        read["agents"]["planner"].group,
         SectionPool {
             members: vec!["planner-eu".into(), "planner-us".into()],
             fallback: None,
@@ -1884,7 +1890,7 @@ fn a_pool_members_tier_is_read_off_its_member() {
     )
     .expect("the pool reads");
     let t = &read["mcp"]["t"];
-    assert_eq!(t.pool.members, ["b", "a", "c", "d"]);
+    assert_eq!(t.group.members, ["b", "a", "c", "d"]);
     assert_eq!(
         t.tiers,
         [2, 0, 1, 0],
@@ -1964,12 +1970,12 @@ fn a_planes_pool_breaker_block_reaches_its_egress_and_never_the_plane() {
         ..Default::default()
     };
     assert_eq!(
-        policy.for_pool("tuned"),
+        policy.for_group("tuned"),
         Some(&busbar_kernel::store::pool_breaker_cfg(Some(&block))),
         "the pool's own block, as stated, reaches its walk"
     );
     assert_eq!(
-        policy.for_pool("plain"),
+        policy.for_group("plain"),
         Some(&busbar_kernel::store::pool_breaker_cfg(None)),
         "no block: the defaults"
     );
@@ -2100,7 +2106,7 @@ fn a_plane_declaring_its_group_path_has_its_groups_read_there() {
         upstreams: vec!["/models/*".into()],
         catalog: false,
     };
-    let read = section_pools(
+    let read = section_groups(
         &BTreeMap::from([("llm", block.clone())]),
         &BTreeMap::from([("llm".to_owned(), declared)]),
     )
@@ -2112,7 +2118,7 @@ fn a_plane_declaring_its_group_path_has_its_groups_read_there() {
         "exactly the two groups: not the registrations, the plane's limits or core's words"
     );
     assert_eq!(
-        groups["smart"].pool,
+        groups["smart"].group,
         SectionPool {
             members: vec!["m2".into(), "m1".into()],
             fallback: Some("plain".into()),
@@ -2127,7 +2133,7 @@ fn a_plane_declaring_its_group_path_has_its_groups_read_there() {
     );
 
     // The same block under a plane that declares no group path: its groups sit under `pools:` only.
-    let undeclared = section_pools(&BTreeMap::from([("llm", block)]), &BTreeMap::new())
+    let undeclared = section_groups(&BTreeMap::from([("llm", block)]), &BTreeMap::new())
         .expect("the reserved word reads");
     assert!(undeclared["llm"].is_empty(), "{undeclared:?}");
 }
@@ -2198,6 +2204,7 @@ mod breaker_across_applies {
             &BTreeMap::new(),
             retained,
             0,
+            &Arc::default(),
         )
         .expect("the generation's egress composes")
     }
@@ -2551,12 +2558,12 @@ async fn a_registration_auth_is_selected_by_its_bound_instance_and_never_dialled
     let pool = SeatPool::of("mcp", &split.definitions).expect("the seat's pool");
     let sections = BTreeMap::from([(
         "both".to_owned(),
-        ConfiguredSectionPool {
-            pool: SectionPool {
+        ConfiguredSectionGroup {
+            group: SectionPool {
                 members: vec!["keyed".to_owned(), "open".to_owned()],
                 ..SectionPool::default()
             },
-            ..ConfiguredSectionPool::default()
+            ..ConfiguredSectionGroup::default()
         },
     )]);
     let rows = registration_rows("mcp", &split, &pool, Some(&sections));
