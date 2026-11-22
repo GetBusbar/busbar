@@ -648,7 +648,7 @@ impl Node {
                 unit_key: context.key,
                 incarnation: 0,
                 op_class: RecordOpClass::new(facts.op_class.as_str()),
-                destination: ran.destination(served).map(std::borrow::Cow::Borrowed),
+                destination: ran.sealed_destination(served),
                 parent: match context.origin {
                     OriginKind::Nested { parent } => Some(parent),
                     _ => None,
@@ -933,8 +933,8 @@ impl busbar_kernel_egress::ports::Journal for NodeEndPost {
         self.lock(record.unit)
             .get_mut(&record.unit)
             .map(|open| {
-                open.sealing.ran.dialled = record.lane;
-                open.sealing.ran.dial(record.lane);
+                open.sealing.ran.dialled = record.lane.clone();
+                open.sealing.ran.dial(record.lane.clone());
             })
             .ok_or(busbar_kernel_egress::ports::DurabilityUnavailable)
     }
@@ -1142,8 +1142,9 @@ struct UnitSeal {
 struct Ran {
     /// The sealed destinations its Route leg was lent: empty for a unit that never routed.
     verified: Vec<LaneId>,
-    /// The lane of the verified destination its egress walk last dialled, where one dialled.
-    dialled: Option<LaneId>,
+    /// The lane of the verified destination its egress walk last dialled, where one dialled: the
+    /// member's own lane key, shared with the walk's pool (no copy).
+    dialled: Option<Text>,
     /// Every hook its hook stage reported running, in the order they ran (THE DESIGN §1: "hooks
     /// applied"): empty for a unit no hook ran for.
     hooks: Vec<HookApplied>,
@@ -1193,16 +1194,16 @@ impl Measured {
     }
 }
 
-/// One dial of an egress walk, as the journal port saw it: copies only.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// One dial of an egress walk, as the journal port saw it: the member's shared lane key, no copy.
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Walked {
-    lane: Option<LaneId>,
+    lane: Option<Text>,
     cancelled: bool,
 }
 
 impl Ran {
     /// A dial is about to be made: the first [`ATTEMPT_SLOTS`] are kept, the rest only counted.
-    fn dial(&mut self, lane: Option<LaneId>) {
+    fn dial(&mut self, lane: Option<Text>) {
         if let Some(slot) = self.walked.get_mut(self.walked_total as usize) {
             *slot = Some(Walked {
                 lane,
@@ -1246,11 +1247,11 @@ impl Ran {
             } else {
                 (AttemptOutcome::Failed, attempt_reason(outcome))
             };
-            // A lane's name and a reason code's text are fixed in the program: the attempt names
-            // them and copies neither.
+            // A lane's name is the walk's shared text and a reason code's text is fixed in the
+            // program: the attempt names them and copies neither.
             *slot = Some(Attempt {
                 outcome: kind,
-                target: walked.lane.map_or(Text::EMPTY, |l| Text::fixed(l.as_str())),
+                target: walked.lane.clone().unwrap_or(Text::EMPTY),
                 reason: Text::fixed(reason),
                 us: 0,
             });
@@ -1384,13 +1385,30 @@ fn seal_lanes(verified: &mut Vec<LaneId>, destinations: &[VerifiedDestination]) 
 }
 
 impl Ran {
-    /// The lane the unit went to, in its declared words: the dialled lane; else the served lane
-    /// where it is one of the unit's verified lanes (read as that lane's own static words, so a
-    /// record borrows them); else the unit's only verified lane.
-    fn destination(&self, served: Option<&str>) -> Option<&'static str> {
-        if let Some(dialled) = self.dialled {
-            return Some(dialled.as_str());
+    /// The lane the unit went to, in its declared words: the dialled lane (the member's own lane
+    /// key, as the walk's dispatch named it); else the served lane where it is one of the unit's
+    /// verified lanes; else the unit's only verified lane.
+    fn destination(&self, served: Option<&str>) -> Option<&str> {
+        match &self.dialled {
+            Some(dialled) => Some(dialled.as_str()),
+            None => self.verified_destination(served),
         }
+    }
+
+    /// [`Ran::destination`] as a sealed record holds it: a verified lane's own static words are
+    /// borrowed; a dialled lane, the walk's shared text, is copied once into the record.
+    fn sealed_destination(&self, served: Option<&str>) -> Option<std::borrow::Cow<'static, str>> {
+        match &self.dialled {
+            Some(dialled) => Some(std::borrow::Cow::Owned(dialled.as_str().to_owned())),
+            None => self
+                .verified_destination(served)
+                .map(std::borrow::Cow::Borrowed),
+        }
+    }
+
+    /// The served lane where it is one of the unit's verified lanes (read as that lane's own
+    /// static words, so a record borrows them); else the unit's only verified lane.
+    fn verified_destination(&self, served: Option<&str>) -> Option<&'static str> {
         if let Some(lane) = served.and_then(|served| verified_lane(&self.verified, served)) {
             return Some(lane);
         }
@@ -1427,7 +1445,7 @@ fn a_local_billing_lane_keeps_only_a_unique_verified_route_destination() {
         "no choice between verified entries"
     );
     assert_eq!(ran.destination(Some(a.as_str())), Some(a.as_str()));
-    ran.dialled = Some(b);
+    ran.dialled = Some(Text::fixed(b.as_str()));
     assert_eq!(ran.destination(Some(a.as_str())), Some(b.as_str()));
 }
 
@@ -1480,8 +1498,8 @@ fn attempts_recorded_on_failover() {
     let b = LaneId::new("pool\u{1f}b");
 
     let mut ran = Ran::default();
-    ran.dial(Some(a));
-    ran.dial(Some(b));
+    ran.dial(Some(Text::fixed(a.as_str())));
+    ran.dial(Some(Text::fixed(b.as_str())));
     let (attempts, total) = ran.attempts(Outcome::Completed);
     assert_eq!(total, 2);
     let kinds: Vec<_> = attempts
@@ -1514,7 +1532,7 @@ fn attempts_recorded_on_failover() {
 
     let mut many = Ran::default();
     for _ in 0..6 {
-        many.dial(Some(a));
+        many.dial(Some(Text::fixed(a.as_str())));
     }
     let (attempts, total) = many.attempts(Outcome::Completed);
     assert_eq!(total, 6, "dials beyond the slots are counted");
@@ -1579,7 +1597,7 @@ impl Sealing {
         let refused = matches!(outcome, Outcome::Refused(..));
 
         let hook_failed = ran.hooks.iter().any(|hook| hook.failed);
-        let destination = ran.destination(served).map(std::borrow::Cow::Borrowed);
+        let destination = ran.sealed_destination(served);
         let controls = Controls {
             policy_epoch: policy_in_force(card, arrived.ms()),
             hooks_applied: ran.hooks,
