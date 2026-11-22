@@ -109,14 +109,13 @@ impl Fixture {
                 )
             )
         } else {
-            "auth:\n  chain: []\n".to_owned()
+            "auth:\n  chain: [anonymous]\n  role_bindings:\n    anonymous:\n      \"*\": { allowed_pools: [\"*\"] }\n".to_owned()
         };
         std::fs::write(
             self.dir.join("config.yaml"),
             format!(
                 "listen: \"127.0.0.1:{data}\"\nadmin_listen: \"127.0.0.1:{admin}\"\n\
-                 admin_require_mtls: false\nplugins: {plugins}\nstore: {store}\n{auth}\
-                 providers: {{}}\nmodels: {{}}\n{extra}",
+                 admin_require_mtls: false\nplugins: {plugins}\nstore: {store}\n{auth}{extra}",
                 data = self.data,
                 admin = self.admin,
                 plugins = common::plugins::trusted_config_document(&self.dir.join("plugins")),
