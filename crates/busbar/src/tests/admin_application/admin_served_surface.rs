@@ -153,15 +153,14 @@ impl Served {
     /// `body` with its `{store}` and `{plugins}` placeholders replaced by those sections of the
     /// document this root was started from.
     fn filled(&self, body: &str) -> String {
-        ["store", "plugins"].into_iter().fold(
-            body.to_string(),
-            |body, section| {
+        ["store", "plugins"]
+            .into_iter()
+            .fold(body.to_string(), |body, section| {
                 body.replace(
                     &format!("{{{section}}}"),
                     &json::to_string(&self.document[section]).expect("a section serializes"),
                 )
-            },
-        )
+            })
     }
 
     /// A setup write that must succeed.
