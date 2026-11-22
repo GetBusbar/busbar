@@ -227,7 +227,10 @@ fn a_booted_busbar_serves_post_v1_systemone() {
         let _ = child.kill();
     }
     let seen = seen.lock().unwrap().clone();
-    let _ = std::fs::remove_dir_all(&dir);
+    // The document this boot served: a 1.5.5-shaped config.yaml is upgraded and rewritten in place
+    // before the restarted boot serves it. The directory (this, and the node's log `_dump` prints on
+    // a panic) is kept until every assertion has held.
+    let served_config = std::fs::read_to_string(dir.join("config.yaml")).unwrap_or_default();
 
     assert_ne!(
         served.0, absent.0,
@@ -238,7 +241,7 @@ fn a_booted_busbar_serves_post_v1_systemone() {
     assert_eq!(
         served,
         (200, SUCCESS.to_string()),
-        "the caller receives the far end's 200 bytes"
+        "the caller receives the far end's 200 bytes; the served config.yaml:\n{served_config}"
     );
     assert_eq!(seen.len(), 1, "exactly one request reached the far end");
     let (head, body) = &seen[0];
@@ -251,4 +254,5 @@ fn a_booted_busbar_serves_post_v1_systemone() {
         REQUEST.as_bytes(),
         "the far end receives the caller's bytes"
     );
+    let _ = std::fs::remove_dir_all(&dir);
 }
