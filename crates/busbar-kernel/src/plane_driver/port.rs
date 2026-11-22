@@ -10,6 +10,7 @@
 use std::collections::BTreeMap;
 use std::num::NonZeroU64;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use busbar_contract::services::{Caller, Incarnation};
@@ -145,6 +146,87 @@ fn line_of(items: Vec<ToClient>) -> Result<Vec<u8>, LineRefused> {
         }
     }
     Ok(line.unwrap_or_default())
+}
+
+/// A line's client side (IF §12.23 rule 3): the response line is handed to the carrier's writer at the response's
+/// END, not when the session ends. A session that outlives its response (DETACH, a WAKE_AT, a channel: a
+/// `subscriptions/listen` watcher) has answered its line once END is out, and goes on while the caller reads it.
+struct LineAnswer {
+    state: std::sync::Mutex<LineAnswerState>,
+}
+
+struct LineAnswerState {
+    /// The BODY bytes so far: the first BODY's own buffer, later ones appended.
+    line: Option<Vec<u8>>,
+    /// Where the line goes at END; `None` once it went, or once the session ended.
+    ready: Option<tokio::sync::oneshot::Sender<Vec<u8>>>,
+    /// The plane answered with a message item, which has no line form.
+    foreign: bool,
+    /// The line went to the writer at its END.
+    answered: bool,
+}
+
+impl LineAnswer {
+    fn new(ready: tokio::sync::oneshot::Sender<Vec<u8>>) -> Self {
+        Self {
+            state: std::sync::Mutex::new(LineAnswerState {
+                line: None,
+                ready: Some(ready),
+                foreign: false,
+                answered: false,
+            }),
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, LineAnswerState> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The session ended: the writer waits no longer. `None`: the line was answered at its END, and nothing more is
+    /// owed under its id. Else what was written with no END after it is the line still owed.
+    fn close(&self) -> Option<Result<Vec<u8>, LineRefused>> {
+        let mut state = self.lock();
+        if state.answered {
+            return None;
+        }
+        state.ready = None;
+        if state.foreign {
+            return Some(Err(LineRefused::Session(SessionError::NotDriven)));
+        }
+        Some(Ok(state.line.take().unwrap_or_default()))
+    }
+}
+
+impl ClientSink for LineAnswer {
+    fn poll_items(&self, _cx: &mut Context<'_>, items: &mut Vec<ToClient>) -> Poll<bool> {
+        let mut guard = self.lock();
+        let state = &mut *guard;
+        for item in items.drain(..) {
+            match item {
+                ToClient::Body(bytes) => match &mut state.line {
+                    None => state.line = Some(bytes),
+                    Some(line) => line.extend_from_slice(&bytes),
+                },
+                ToClient::Msg { .. } => {
+                    state.foreign = true;
+                    state.line = None;
+                    return Poll::Ready(false);
+                }
+                ToClient::End => {
+                    let line = state.line.take().unwrap_or_default();
+                    if let Some(ready) = state.ready.take() {
+                        state.answered = true;
+                        // The caller's writer has gone only when the line's task has: nothing to answer.
+                        let _ = ready.send(line);
+                    }
+                }
+                ToClient::Head { .. } | ToClient::Trailers(_) => {}
+            }
+        }
+        Poll::Ready(true)
+    }
 }
 
 /// The argument of `admin(ADMIN_CARRIER_END)`: one `U64Rec(carrier)` (§12.23 rule 5).
@@ -1017,18 +1099,25 @@ impl PortSeat {
 
     /// Serves one line of `carrier` (IF §12.23 rule 3): admitted as the carrier's principal, then driven like any
     /// other session (FORWARD over this seat's walk, intents, upstream exchanges, channels, `end`). The response line,
-    /// without its terminator, is the to-client BODY bytes, empty when the plane wrote none; EMITs went to their
-    /// carriers before it. The plane's calls are direct entries on this task.
+    /// without its terminator, is the to-client BODY bytes; EMITs went to their carriers before it. It is handed to
+    /// `answered` at the response's END, while a session that outlives its response (a subscription's watcher) goes
+    /// on; what is returned is the line still owed when the session ended with no END (or a refusal's line), empty
+    /// when nothing is owed. The plane's calls are direct entries on this task.
     ///
     /// # Errors
     /// [`LineRefused`]: no line route, a broken session, or a cancelled task.
-    pub async fn answer_line(
+    pub async fn answer_line<Answered, Written>(
         &self,
         carrier: NonZeroU64,
         request_id: u64,
         line: crate::plane_driver::SessionInput,
         from: &LineCaller,
-    ) -> Result<Vec<u8>, LineRefused> {
+        answered: Answered,
+    ) -> Result<Vec<u8>, LineRefused>
+    where
+        Answered: FnOnce(Vec<u8>) -> Written,
+        Written: std::future::Future<Output = ()>,
+    {
         let route = self
             .driver
             .routes
@@ -1057,6 +1146,7 @@ impl PortSeat {
             carrier.get(),
             request_id,
             &line.bytes,
+            answered,
         )
         .await
     }
@@ -1103,7 +1193,7 @@ impl PortSeat {
 
 /// One line on the caller's task: a refused admission is rendered by the plane (`render(RENDER_REFUSAL)`), else the
 /// whole session; either way the body is the response line.
-async fn line_session(
+async fn line_session<Answered, Written>(
     seated: &Seated<'_>,
     route: &Mounted,
     admission: Result<Admitted, ClientRefusal>,
@@ -1111,8 +1201,13 @@ async fn line_session(
     carrier: u64,
     request_id: u64,
     line: &[u8],
-) -> Result<Vec<u8>, LineRefused> {
-    let effects = seated.effects();
+    answered: Answered,
+) -> Result<Vec<u8>, LineRefused>
+where
+    Answered: FnOnce(Vec<u8>) -> Written,
+    Written: std::future::Future<Output = ()>,
+{
+    let mut effects = seated.effects();
     let build = one_lifetime(|auth, identity, ticket_record| PlaneIn {
         route: route.route,
         flags: 0,
@@ -1140,17 +1235,51 @@ async fn line_session(
         admitted.identity_records(),
         admitted.ticket_record(),
     );
-    let served = drive_session(
-        &seated.driving(&effects),
-        route.route,
-        &req,
-        line,
-        principal,
-        None,
-    )
-    .await;
+    let (ready, answer) = tokio::sync::oneshot::channel();
+    let sink = Arc::new(LineAnswer::new(ready));
+    effects.client = Some(Arc::clone(&sink) as Arc<dyn ClientSink>);
+    let session = async {
+        let served = drive_session(
+            &seated.driving(&effects),
+            route.route,
+            &req,
+            line,
+            principal,
+            None,
+        )
+        .await;
+        // The session ended: a line not yet answered at an END is no longer waited for.
+        let owed = sink.close();
+        (served, owed)
+    };
+    // The answer line goes out at its END while a held session goes on (a `subscriptions/listen` watcher).
+    let deliver = async {
+        if let Ok(line) = answer.await {
+            if !line.is_empty() {
+                answered(line).await;
+            }
+        }
+    };
+    let ((served, owed), ()) = tokio::join!(session, deliver);
+    let Some(owed) = owed else {
+        // The caller holds this line's answer: a held session ending later, however it ends, answers its id
+        // no second time.
+        if let Err(error) = served {
+            tracing::debug!(?error, "a line's held session ended after its answer");
+        }
+        return Ok(Vec::new());
+    };
     match served {
-        Ok(Served::Ran(ran)) => line_of(ran.client),
+        // What the sink holds with no END after it, then any item never handed to it, is the line owed.
+        Ok(Served::Ran(ran)) => {
+            let mut owed = owed?;
+            let rest = line_of(ran.client)?;
+            if owed.is_empty() {
+                return Ok(rest);
+            }
+            owed.extend_from_slice(&rest);
+            Ok(owed)
+        }
         Ok(Served::Refused(refused)) => line_of(refused.items),
         Err(ServeError::Session(error)) => Err(LineRefused::Session(error)),
         Err(ServeError::NoRoute) => Err(LineRefused::NoLineRoute),

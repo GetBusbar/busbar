@@ -1168,7 +1168,7 @@ mod carriers {
                 bytes: line.clone(),
                 custody: None,
             };
-            let _ = core().block_on(seat.answer_line(carrier, 9, input, &from));
+            let _ = core().block_on(seat.answer_line(carrier, 9, input, &from, |_| async {}));
             let crossed = plane.take();
             assert!(
                 !crossed.is_empty(),
@@ -1257,7 +1257,7 @@ mod carriers {
             bytes: b"{\"op\":1}".to_vec(),
             custody: None,
         };
-        let _ = core().block_on(seat.answer_line(carrier, 9, input, &from));
+        let _ = core().block_on(seat.answer_line(carrier, 9, input, &from, |_| async {}));
         let line = plane.take();
         assert!(
             line.iter().any(|c| c.call == "request"),
