@@ -339,14 +339,19 @@ async fn boot(tag: &str, upstream: &Upstream, approved_digest: &str) -> Node {
     std::fs::write(
         &cfg,
         format!(
-            r#"listen: "127.0.0.1:{data_port}"
+            r#"config_version: 1
+listen: "127.0.0.1:{data_port}"
 admin_listen: "127.0.0.1:{admin_port}"
+listen_insecure_transport: {{ accept: [plaintext], reason: "loopback test node" }}
+admin_listen_insecure_transport: {{ accept: [plaintext], reason: "loopback test node" }}
+admin_require_mtls: false
 store: {{module: memory}}
+public_url: "http://127.0.0.1:{data_port}"
 providers: {{}}
-models: {{}}
-pools: {{}}
 identity-providers:
-  admin-tokens: {{ module: admin-tokens, token: {{ env: BUSBAR_ADMIN_TOKEN }} }}
+  admin-tokens:
+    module: admin-tokens
+    settings: {{ sha256: "{admin_sha256}" }}
 auth:
   chain: [keys]
   admin_auth:
@@ -373,6 +378,7 @@ trust:
         {TOOL}: "{approved_digest}"
 "#,
             key = key_file.display(),
+            admin_sha256 = busbar_contract::redacted::sha256_hex(admin_token.as_bytes()),
             section = include_str!("fixtures/tool_plane_section.yaml")
                 .replace("{data_port}", &data_port.to_string())
                 .replace("{admin_port}", &admin_port.to_string()),
@@ -461,7 +467,10 @@ async fn mint_bound_key(node: &Node) -> String {
         &client()
             .post(node.admin("/api/v1/admin/keys"))
             .bearer_auth(&node.admin_token)
-            .json(&json!({ "name": "qa-tool-integrity" }))
+            .json(&json!({
+                "name": "qa-tool-integrity",
+                "allowed_tools": ["probe", format!("probe_{TOOL}")],
+            }))
             .send()
             .await
             .expect("POST /keys")
