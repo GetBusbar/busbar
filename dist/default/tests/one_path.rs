@@ -175,7 +175,15 @@ fn write_config(dir: &Path, data: u16, admin: u16, base: &Scripted, shape: &Shap
         "mock:\n  protocol: openai\n  base_url: \"{}\"\n  error_map: {{}}\n",
         base.url("")
     );
-    let mut keyed = "  mock:\n    api_key: { env: MOCK_KEY }\n".to_owned();
+    // The decisions plane speaks only its own protocols (jev, ...): its model names a provider of that protocol,
+    // here the same loopback upstream (as decisions_served.rs writes `typesafe`).
+    catalog.push_str(&format!(
+        "typesafe:\n  protocol: jev\n  base_url: \"{}\"\n",
+        base.url("")
+    ));
+    let mut keyed =
+        "  mock:\n    api_key: { env: MOCK_KEY }\n  typesafe:\n    api_key: { env: MOCK_KEY }\n    auth: bearer\n"
+            .to_owned();
     let mut models = "    test-model:\n      provider: mock\n".to_owned();
     let mut pools = "  e2e:\n    members:\n      - { model: test-model }\n  other:\n    members:\n      - { model: test-model }\n".to_owned();
     for d in shape.providers {
@@ -287,7 +295,7 @@ pools:
             streams = streams_section(""),
             // The decisions plane's own section (as decisions_served.rs writes it): the model the walk names
             // (`e2e`), its catalog entry, its rate card and the audited acceptance of the plaintext loopback upstream.
-            decisions = "decisions:\n  insecure_transport: { accept: plaintext, reason: \"loopback test upstream\" }\n  catalog:\n    e2e:\n      description: \"one_path decisions fixture (not a provider model)\"\n      release_date: \"2026-11-09\"\n  models:\n    e2e:\n      provider: mock\n  rate_card:\n    e2e: { units: { decision: 1, request: 0, input_tokens: 0, output_tokens: 0 } }\n",
+            decisions = "decisions:\n  insecure_transport: { accept: plaintext, reason: \"loopback test upstream\" }\n  catalog:\n    e2e:\n      description: \"one_path decisions fixture (not a provider model)\"\n      release_date: \"2026-11-09\"\n  models:\n    e2e:\n      provider: typesafe\n  rate_card:\n    e2e: { units: { decision: 1, request: 0, input_tokens: 0, output_tokens: 0 } }\n",
         ),
     )
     .expect("write config.yaml");
