@@ -381,9 +381,12 @@ fn main() {
         };
 
     // Retired launch inputs, before migration or any configuration is read: each one set is said
-    // once and converted (read as 1.5.5 read it, or ignored); none refuses the start.
-    for note in root::retired_env::check_launch_env(|n| std::env::var_os(n)) {
-        eprintln!("[warn] {note}");
+    // once and converted (read as 1.5.5 read it, or ignored); none refuses the start. The image the
+    // migration re-executed onto inherits the same environment and has nothing new to say.
+    if std::env::var_os(busbar_migrate::MIGRATED_ENV).is_none() {
+        for note in root::retired_env::check_launch_env(|n| std::env::var_os(n)) {
+            eprintln!("[warn] {note}");
+        }
     }
     // Migrate-on-boot step 1 (MIGRATE-ON-BOOT r42 §3): config.yaml's one field, before anything else
     // reads it. An unstamped config is planned in memory here and written at step 5.
