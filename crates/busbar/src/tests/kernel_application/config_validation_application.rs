@@ -436,6 +436,43 @@ impl Doc {
         validate(&self.read()?.config)
     }
 
+    /// The verdict `--validate` gives over the linked plane image: core's refusals, else the plane's
+    /// own dry-run check of its block (`ValidateOpened::plane_refusals`), which is where the llm
+    /// plane refuses what only it owns (reserved model and pool names, `max_requests`, ...).
+    pub(crate) fn plane_refusals(&self) -> Result<(), Vec<String>> {
+        let cfg = self.read()?.config;
+        validate(&cfg)?;
+        let plugins = config::PluginsCfg {
+            enabled: false,
+            ..Default::default()
+        };
+        let process = crate::root::boot::images::process().expect("the process plugin resources");
+        let images = crate::root::boot::images::prepare(
+            &process,
+            &config::grammar::PhaseOneIn::of(&plugins),
+        )
+        .map_err(|refusal| vec![refusal.0])?;
+        let aliases = images.aliases.clone();
+        let guard = crate::root::connector::dest_judge(&cfg).guard().clone();
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .expect("the validation runtime builds");
+        runtime.block_on(async {
+            let opened =
+                crate::root::min3_boot::ValidateOpened::open(&process, images.images, &cfg, guard)
+                    .await
+                    .map_err(|refused| vec![refused])?;
+            let refusals = opened.plane_refusals(&cfg, &aliases).await;
+            if refusals.is_empty() {
+                Ok(())
+            } else {
+                Err(refusals)
+            }
+        })
+    }
+
     /// The groups the llm plane's block holds, as core's walk reads them (its `D_GROUP_PATH` and
     /// `D_UPSTREAM_PATH` pointers, `/*` and `/models/*`), each with core's group grammar.
     pub(crate) fn groups(&self) -> std::collections::BTreeMap<String, config::PoolCfg> {
@@ -553,7 +590,7 @@ fn test_validate_rejects_oversized_max_concurrent() {
             make_model("myprovider", tokio::sync::Semaphore::MAX_PERMITS),
         );
     let errs = doc
-        .refusals()
+        .plane_refusals()
         .expect_err("an oversized max_concurrent must fail validation");
     assert!(
         errs.iter()
@@ -634,7 +671,7 @@ fn test_validate_rejects_zero_max_requests() {
         .model("capped", positive);
 
     let errs = doc
-        .refusals()
+        .plane_refusals()
         .expect_err("max_requests: 0 must fail validation");
     assert!(
         errs.iter()
@@ -693,7 +730,7 @@ fn test_localhost_is_allowed_by_default() {
 fn test_validate_rejects_pool_named_api() {
     let errs = valid_doc()
         .pool("api", make_pool(vec![make_member("mymodel")]))
-        .refusals()
+        .plane_refusals()
         .expect_err("a pool named 'api' must fail validation");
     assert!(
         errs.iter()
@@ -728,7 +765,7 @@ fn test_validate_rejects_provider_named_api() {
 fn test_validate_rejects_pool_named_admin_with_legacy_message() {
     let errs = valid_doc()
         .pool("admin", make_pool(vec![make_member("mymodel")]))
-        .refusals()
+        .plane_refusals()
         .expect_err("a pool named 'admin' must fail validation");
     let want = "pool name 'admin' is reserved: 'admin' is a built-in management prefix (the auth middleware routes /admin and /admin/* to the operator admin surface), so a pool reachable via that path is unreachable to clients and bypasses per-pool governance; rename it";
     assert!(
@@ -758,7 +795,7 @@ fn test_validate_rejects_provider_named_admin_with_legacy_message() {
 fn test_validate_rejects_model_named_admin_with_legacy_message() {
     let errs = valid_doc()
         .model("admin", make_model("myprovider", 10))
-        .refusals()
+        .plane_refusals()
         .expect_err("a model named 'admin' must fail validation");
     let want = "model name 'admin' is reserved: 'admin' is a built-in management prefix (the auth middleware routes /admin and /admin/* to the operator admin surface), so a model reachable via /admin/v1/messages is unreachable to clients and bypasses per-model governance; rename it";
     assert!(
