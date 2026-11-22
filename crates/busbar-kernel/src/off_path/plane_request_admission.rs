@@ -3,12 +3,12 @@
 
 //! `plane_driver::request_admission`'s off-path code: a seat's route lanes, built once per
 //! generation as root composes the seat's routes (`busbar::root::plane_seats`,
-//! [`RequestRoutes::new`] and [`RequestRoutes::with_section_pools`]), and the one reader of a
+//! [`RequestRoutes::new`] and [`RequestRoutes::with_section_member_sets`]), and the one reader of a
 //! plane's member groups, run at config load and validation. None of it runs per request: the
 //! request path only reads the lanes these built.
 //!
 //! [`RequestRoutes::new`]: crate::plane_driver::request_admission::RequestRoutes::new
-//! [`RequestRoutes::with_section_pools`]: crate::plane_driver::request_admission::RequestRoutes::with_section_pools
+//! [`RequestRoutes::with_section_member_sets`]: crate::plane_driver::request_admission::RequestRoutes::with_section_member_sets
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -87,7 +87,7 @@ impl RequestRoutes {
     /// name that aliases the registration member set or a catalog selector, an empty member set, a member that
     /// is not one of the seat's walked registrations, or a fallback outside the section refuses
     /// ([`section_lanes`]).
-    pub fn with_section_pools(
+    pub fn with_section_member_sets(
         mut self,
         pools: BTreeMap<String, SectionPool>,
     ) -> Result<Self, AdmissionError> {
@@ -106,7 +106,7 @@ impl RequestRoutes {
 }
 
 /// THE SEAT'S SECTION MEMBER SET LANES, checked and made once per generation for
-/// [`RequestRoutes::with_section_pools`], member set for member set in `pools` order. A name that aliases the
+/// [`RequestRoutes::with_section_member_sets`], member set for member set in `pools` order. A name that aliases the
 /// instance, the registration member set or a catalog selector, an empty member set, a member that is not one
 /// of the seat's walked registrations, or a fallback outside the section refuses.
 fn section_lanes(

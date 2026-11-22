@@ -23,8 +23,8 @@ pub(crate) use crate::off_path::export::{
 };
 #[cfg(test)]
 use crate::off_path::export::{
-    declared_streams, definition_requires_restart, instance_opened, project_routes,
-    route_decls_from, sink_settings_with_resolver, start_one, word_one_instance,
+    declared_flows, definition_requires_restart, instance_opened, project_routes, route_decls_from,
+    sink_settings_with_resolver, start_one, word_one_instance,
 };
 pub use crate::off_path::export::{open_prepared, requires_restart, start};
 #[cfg(test)]
