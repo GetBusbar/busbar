@@ -91,11 +91,31 @@ async fn mint_failure_after_the_provision_commit_still_records_the_committed_gro
         "store": { "module": module, "settings": settings },
         "advanced": {  },
     });
+    // A group-provisioning mint builds its next generation over the files the root was started
+    // from: this document, with the plaintext acceptance every fixture listener carries and the
+    // `plugins:` block it booted with.
+    let mut file_document = document.clone();
+    file_document["listen_insecure_transport"] =
+        serde_json::json!({ "accept": ["plaintext"], "reason": "test fixture listener" });
+    file_document["plugins"] = serde_json::from_str(
+        &crate::root::test_plugins::config_document(&plugin_config).to_string(),
+    )
+    .expect("the plugins block is JSON");
+    let config_path = directory.join("config.json");
+    let providers_path = directory.join("providers.json");
+    std::fs::write(
+        &config_path,
+        serde_json::to_vec_pretty(&file_document).expect("the file document renders"),
+    )
+    .expect("write the configuration file the root starts from");
+    std::fs::write(&providers_path, b"{}").expect("write the providers file");
     // The deployment boots and serves in the production order, on its native listeners (the
     // native admin authority judges a request only on the admission the native listener gave
     // it), over a Store that refuses every identity write: the provision commits, the mint fails.
     let served = crate::distribution::rig::native_admin::serve(
         crate::distribution::rig::native_admin::AdminServing::new(document, plugin_config)
+            .base_groups(["team".to_owned()].into_iter().collect())
+            .config_paths(Some(config_path), Some(providers_path))
             .decorate_store(|store| Arc::new(RefusesKeyWrites(store))),
     )
     .await;
@@ -246,6 +266,15 @@ async fn auto_provision_stops_at_the_group_ceiling() {
     let mut file_document = document.clone();
     file_document["listen_insecure_transport"] =
         serde_json::json!({ "accept": ["plaintext"], "reason": "test fixture listener" });
+    // The files state the `plugins:` block the root booted with, so the generation a group change
+    // rebuilds keeps every protected boot image.
+    file_document["plugins"] = serde_json::from_str(
+        &crate::root::test_plugins::config_document(&crate::root::test_plugins::trusted_config(
+            &directory,
+        ))
+        .to_string(),
+    )
+    .expect("the plugins block is JSON");
     let config_path = directory.join("config.json");
     let providers_path = directory.join("providers.json");
     std::fs::write(
