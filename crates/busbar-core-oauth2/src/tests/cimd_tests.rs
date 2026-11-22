@@ -24,7 +24,7 @@ fn document() -> serde_json::Value {
         "client_id": URL,
         "redirect_uris": ["http://127.0.0.1:9999/cb"],
         "token_endpoint_auth_method": "none",
-        "client_name": "a client",
+        "client_name": "an agent",
         "scope": "read",
     })
 }
@@ -767,15 +767,15 @@ fn a_site_is_what_one_owner_holds() {
         site("[2001:db8:1:3::1]"),
         "two /64s are one site"
     );
-    for (a, b) in [("alice.gitlab.io", "bob.gitlab.io"), ("a.co.uk", "b.co.uk")] {
+    for (a, b) in [("alice.github.io", "bob.github.io"), ("a.co.uk", "b.co.uk")] {
         assert_ne!(site(a), site(b), "`{a}` and `{b}` share one site");
     }
-    assert_eq!(site("alice.gitlab.io"), "alice.gitlab.io");
+    assert_eq!(site("alice.github.io"), "alice.github.io");
     assert_eq!(site("A.B.Attacker.Example"), site("c.attacker.example"));
     assert_eq!(site("deep.a.co.uk"), "a.co.uk");
     assert_eq!(
-        site("gitlab.io"),
-        "gitlab.io",
+        site("github.io"),
+        "github.io",
         "a public suffix is its own site"
     );
     assert_eq!(site("192.0.2.7"), "192.0.2.7");

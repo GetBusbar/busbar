@@ -14,8 +14,8 @@ fn the_metadata_url_is_the_well_known_string_between_host_and_path() {
             "https://gw.example.com/.well-known/oauth-protected-resource/res",
         ),
         (
-            "https://gw.example.com/svc/items/x",
-            "https://gw.example.com/.well-known/oauth-protected-resource/svc/items/x",
+            "https://gw.example.com/svc/agents/x",
+            "https://gw.example.com/.well-known/oauth-protected-resource/svc/agents/x",
         ),
         (
             "http://127.0.0.1:8080/res",

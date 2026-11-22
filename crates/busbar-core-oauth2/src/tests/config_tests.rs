@@ -92,7 +92,7 @@ fn a_written_issuer_must_be_public_url() {
 #[test]
 fn a_default_grant_entry_that_is_not_a_scope_token_is_refused_at_boot() {
     let c = OauthAsCfg {
-        default_grant: vec!["files:read".into(), "not a token".into()],
+        default_grant: vec!["tools:read".into(), "not a token".into()],
         ..defaults()
     };
     assert!(matches!(

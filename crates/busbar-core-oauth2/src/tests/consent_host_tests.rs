@@ -14,7 +14,7 @@ fn the_consent_host_is_the_host_the_browser_dials() {
         ("https://[::1]:8443/cb", "[::1]:8443"),
         ("not a uri", ""),
         ("ldapi://%2Fvar%2Frun%2Fslapd%2Fldapi", ""),
-        ("ftp://a%25b.example/cb", ""),
+        ("ldap://a%25b.example/cb", ""),
     ] {
         assert_eq!(host_of(uri), host, "{uri}");
     }
