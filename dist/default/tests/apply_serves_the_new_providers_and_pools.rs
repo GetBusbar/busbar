@@ -77,7 +77,7 @@ pools:
       provider: {provider}
   {pool}:
     members:
-      - {{ model: m }}
+      - {{ name: m }}
   insecure_transport: {{ accept: plaintext, reason: "loopback test upstream" }}
 "#,
             signing = dir.join("signing.key").display(),
