@@ -1573,7 +1573,7 @@ async fn step_2b_reads_none_and_2c_reads_the_stored_id() {
         images,
         &cfg,
         Guard::from_config(&cfg.destinations()).expect("the guard"),
-        false,
+        None,
     )
     .await
     .expect("the bootstrap stage walks")
