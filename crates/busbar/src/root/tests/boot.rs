@@ -721,7 +721,7 @@ async fn the_admin_catalog_row_for_a_harness_signed_plugin(
     }
     app.plugins_dir = dir.clone();
     app.plugin_admission = Some(&crate::root::admission::ADMISSION);
-    let app = Arc::new(app);
+    let app = crate::root::real_store::hydrated(Arc::new(app)).await;
     let router = busbar_core_admin::build_router(app);
     let request = axum::http::Request::builder()
         .uri("/api/v1/admin/plugins?type=store")
