@@ -21,7 +21,7 @@ pub struct SectionPool {
 
 impl RequestRoutes {
     // Root lends the seat's section member sets once per generation, off the request path
-    // (`off_path::plane_request_admission`, `RequestRoutes::with_section_pools`).
+    // (`off_path::plane_request_admission`, `RequestRoutes::with_section_member_sets`).
 
     /// R5 gates a member set on its members only for the core kind `pool` (errata §2.3 R5).
     fn member_gated(&self, pool: &SectionPool) -> bool {
