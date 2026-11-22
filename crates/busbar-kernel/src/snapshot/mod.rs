@@ -83,6 +83,9 @@ pub async fn refresh_scrape_gauges(app: &App) -> Result<(), &'static str> {
         std::collections::HashMap::new();
 
     let view = app.engine_tables_view();
+    // The breaker serving records into, folded once per scrape by pool cell: a lane a seat walks
+    // is read there, a lane no seat walks from the lane store.
+    let served = crate::served_lanes::ServedLanes::by_cell(app, now);
     for (pool_name, member_idxs) in view.pools() {
         metrics::gauge!(POOL_QUEUED, "pool" => pool_name.to_string())
             .set(view.queued_depth(pool_name) as f64);
@@ -91,26 +94,22 @@ pub async fn refresh_scrape_gauges(app: &App) -> Result<(), &'static str> {
                 .entry(lane_idx)
                 .or_insert_with(|| app.store.snapshot(lane_idx, now));
 
-            let state_val = lane_state_value(
-                app.store.breaker_state_snapshot_in(pool_name, lane_idx),
-                app.store.cooldown_remaining_in(pool_name, lane_idx, now),
-                now,
-            );
-
-            let lane_label = view
+            let lane = view
                 .lane_view(lane_idx)
-                .expect("pool member lane index is in range")
-                .model
-                .to_string();
+                .expect("pool member lane index is in range");
+            let reading = match served.cell(pool_name, lane.model, lane.provider) {
+                Some(breaker) => LaneReading::served(breaker, now),
+                None => LaneReading::stored(app, pool_name, lane_idx, now),
+            };
+            let lane_label = lane.model.to_string();
             metrics::gauge!(
                 LANE_STATE,
                 "pool" => pool_name.to_string(),
                 "lane" => lane_label.clone()
             )
-            .set(state_val);
+            .set(reading.state);
 
-            let avail = app.store.classify(pool_name, lane_idx, now);
-            emit_lane_gauges(pool_name, &lane_label, snap, &avail, now);
+            emit_lane_gauges(pool_name, &lane_label, snap, &reading);
         }
     }
 
@@ -118,27 +117,66 @@ pub async fn refresh_scrape_gauges(app: &App) -> Result<(), &'static str> {
         let snap = snap_cache
             .entry(lane_idx)
             .or_insert_with(|| app.store.snapshot(lane_idx, now));
-        let state_val = lane_state_value(
-            app.store.breaker_state_snapshot_in("", lane_idx),
-            app.store.cooldown_remaining_in("", lane_idx, now),
-            now,
-        );
-        let lane_model = view
+        let lane = view
             .lane_view(lane_idx)
-            .expect("the routed lane index is in range")
-            .model
-            .to_string();
+            .expect("the routed lane index is in range");
+        let reading = match served.lane(lane.model, lane.provider) {
+            Some(breaker) => LaneReading::served(breaker, now),
+            None => LaneReading::stored(app, "", lane_idx, now),
+        };
+        let lane_model = lane.model.to_string();
         metrics::gauge!(
             LANE_STATE,
             "pool" => model.to_string(),
             "lane" => lane_model.clone()
         )
-        .set(state_val);
+        .set(reading.state);
 
-        let avail = app.store.classify("", lane_idx, now);
-        emit_lane_gauges(model, &lane_model, snap, &avail, now);
+        emit_lane_gauges(model, &lane_model, snap, &reading);
     }
     money_result
+}
+
+/// One lane cell's breaker gauges: the state (0 closed, 1 half-open, 2 open), whether it is
+/// available, and when it may recover (ms, 0 = no hint).
+struct LaneReading {
+    state: f64,
+    available: bool,
+    recovery_hint_ms: u64,
+}
+
+impl LaneReading {
+    /// The cell as the breaker serving records into holds it.
+    fn served(breaker: crate::served_lanes::ServedBreaker, now: u64) -> Self {
+        Self {
+            state: lane_state_value(breaker.state(now), breaker.cooldown_remaining_s, now),
+            available: breaker.usable,
+            recovery_hint_ms: if breaker.usable {
+                0
+            } else {
+                breaker.cooldown_remaining_s.saturating_mul(1000)
+            },
+        }
+    }
+
+    /// The cell `pool` (`""` = the lane's default cell) of a lane no seat walks, from the lane
+    /// store.
+    fn stored(app: &App, pool: &str, lane_idx: usize, now: u64) -> Self {
+        let avail = app.store.classify(pool, lane_idx, now);
+        Self {
+            state: lane_state_value(
+                app.store.breaker_state_snapshot_in(pool, lane_idx),
+                app.store.cooldown_remaining_in(pool, lane_idx, now),
+                now,
+            ),
+            available: avail.is_ok(),
+            recovery_hint_ms: avail
+                .as_ref()
+                .err()
+                .and_then(|u| u.recovery_hint_ms(now))
+                .unwrap_or(0),
+        }
+    }
 }
 
 fn lane_state_value(
@@ -159,24 +197,15 @@ fn emit_lane_gauges(
     pool_label: &str,
     lane_label: &str,
     snap: &busbar_kernel::store::LaneSnapshot,
-    avail: &Result<(), busbar_kernel::store::Unavailable>,
-    now: u64,
+    reading: &LaneReading,
 ) {
     let pool_l = metrics::Label::new("pool", pool_label.to_string());
     let lane_l = metrics::Label::new("lane", lane_label.to_string());
-    metrics::gauge!(LANE_AVAILABLE, vec![pool_l.clone(), lane_l.clone()]).set(if avail.is_ok() {
-        1.0
-    } else {
-        0.0
-    });
+    metrics::gauge!(LANE_AVAILABLE, vec![pool_l.clone(), lane_l.clone()])
+        .set(if reading.available { 1.0 } else { 0.0 });
 
-    let hint_ms = avail
-        .as_ref()
-        .err()
-        .and_then(|u| u.recovery_hint_ms(now))
-        .unwrap_or(0);
     metrics::gauge!(LANE_RECOVERY_HINT_MS, vec![pool_l.clone(), lane_l.clone()])
-        .set(hint_ms as f64);
+        .set(reading.recovery_hint_ms as f64);
     metrics::gauge!(LANE_INFLIGHT, vec![pool_l.clone(), lane_l.clone()]).set(snap.inflight as f64);
     if let Some(available) = snap.available {
         metrics::gauge!(LANE_AVAILABLE_PERMITS, vec![pool_l, lane_l]).set(available as f64);
