@@ -805,6 +805,14 @@ fn configured_after_store(
         });
     }
     for (name, def) in &cfg.export_defs {
+        // An instance no installed plugin answers to that its `uninstalled` acceptance lets the configuration
+        // skip was left out of `cfg.export.plugins` where the configuration resolved (`resolve_export_in`): it
+        // is not opened and exports nothing.
+        if def.uninstalled.is_some()
+            && !cfg.export.plugins.iter().any(|opened| opened.name == *name)
+        {
+            continue;
+        }
         out.push(Configured {
             kind: KindCode::Export,
             identity: def.module.clone(),
