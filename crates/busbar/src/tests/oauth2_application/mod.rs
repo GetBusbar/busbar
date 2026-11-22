@@ -127,10 +127,17 @@ fn serve_split(
     if tls {
         tokio::spawn(serve_tls(data, data_router));
     } else {
+        // The production listener stamps each request with its socket peer, which is what a
+        // registration is charged to; a bare `axum::serve` stamps none, so every caller would
+        // share the one budget of callers busbar cannot tell apart.
+        let data_router = data_router.layer(axum::middleware::from_fn(stamp_peer));
         tokio::spawn(async move {
-            axum::serve(data, data_router)
-                .await
-                .expect("serve the data listener");
+            axum::serve(
+                data,
+                data_router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+            )
+            .await
+            .expect("serve the data listener");
         });
     }
 }
@@ -226,6 +233,14 @@ async fn application_with_auth_plugin(
     build_application(None, None, false, Some(document), Some(library), None).await
 }
 
+/// The same build with its refusal returned, for a deployment the product refuses to build.
+async fn try_application_with_auth_plugin(
+    document: serde_json::Value,
+    library: &std::path::Path,
+) -> Result<Arc<App>, String> {
+    try_build_application(None, None, false, Some(document), Some(library), None).await
+}
+
 async fn build_application(
     oauth_as: Option<AsDeployment<'_>>,
     prior: Option<&App>,
@@ -234,6 +249,27 @@ async fn build_application(
     auth_library: Option<&std::path::Path>,
     admin_listen: Option<&str>,
 ) -> Arc<App> {
+    try_build_application(
+        oauth_as,
+        prior,
+        resource_auth,
+        document,
+        auth_library,
+        admin_listen,
+    )
+    .await
+    .expect("the actual product builds the OAuth deployment")
+}
+
+/// The product build, its refusal returned: the string `build_app_from_config_with_store` refuses with.
+async fn try_build_application(
+    oauth_as: Option<AsDeployment<'_>>,
+    prior: Option<&App>,
+    resource_auth: bool,
+    document: Option<serde_json::Value>,
+    auth_library: Option<&std::path::Path>,
+    admin_listen: Option<&str>,
+) -> Result<Arc<App>, String> {
     let hosted_credentials = auth_library.is_some();
     static BUILDING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _building = BUILDING.lock().await;
@@ -293,6 +329,12 @@ async fn build_application(
     }
     if let Some(deployment) = oauth_as {
         document["public_url"] = serde_json::json!(deployment.public_url);
+        // The protected resource the issuer issues for (its audience): the MCP plane instance
+        // (its section is `tools:`) at the issuer's origin. With no protected resource the
+        // issuer issues nothing and serves nothing.
+        if document.get("tools").is_none() {
+            document["tools"] = serde_json::json!({ "canonical_uri": deployment.public_url });
+        }
         document["oauth_as"] =
             serde_json::to_value(deployment.block.authoring(&busbar_kernel::seal::acquire()))
                 .expect("the OAuth config serializes");
@@ -553,8 +595,7 @@ async fn build_application(
         Some(opened_store),
         false,
     )
-    .await
-    .expect("the actual product builds the OAuth deployment");
+    .await?;
     limits.stage_boot();
     let price_store = app
         .governance
@@ -587,5 +628,16 @@ async fn build_application(
             .unwrap_or_else(|p| p.into_inner())
             .get_or_insert_with(|| Arc::clone(&app));
     }
-    app
+    Ok(app)
+}
+
+async fn stamp_peer(
+    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
+    mut request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    request
+        .extensions_mut()
+        .insert(busbar_kernel::auth::login_limits::ClientAddr(peer));
+    next.run(request).await
 }
