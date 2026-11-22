@@ -72,5 +72,5 @@ providers: |
   bedrock: { protocol: bedrock, base_url: "{MOCK}" }
 setup:
   - mint_key: { as: KEY, group: bench }
-llm_matrix:
+matrix:
   - { ingress: [openai], egress: [openai, anthropic], pad: [1024, 8192, 102400], key: "{KEY}", shape: { closed: 32 } }

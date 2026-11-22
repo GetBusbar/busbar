@@ -593,7 +593,7 @@ pub fn run_scenario(env: &Env, s: &Scenario, log: &mut dyn FnMut(&str)) -> Vec<C
         }
     };
     let mut cases = s.cases.clone();
-    for m in &s.llm_matrix {
+    for m in &s.matrix {
         match scenario::expand_matrix(m) {
             Ok(c) => cases.extend(c),
             Err(e) => return vec![failed(s, "-", e)],

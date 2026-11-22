@@ -20,6 +20,7 @@ mod procstat;
 mod report;
 mod run;
 mod scenario;
+mod search;
 
 use driver::{Plan, Proto, Req, Shape};
 use std::path::{Path, PathBuf};

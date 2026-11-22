@@ -35,5 +35,5 @@ providers: |
   openai: { protocol: openai, base_url: "{MOCK}" }
 setup:
   - mint_key: { as: KEY, group: bench }
-llm_matrix:
+matrix:
   - { ingress: [openai], egress: [openai], key: "{KEY}", shape: { closed: 32 } }
