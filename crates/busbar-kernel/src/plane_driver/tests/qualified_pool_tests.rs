@@ -272,7 +272,7 @@ fn scoped_headroom(session: bool, pool: &str, lane: &str, other: &str) {
         UnitMoney {
             key: r.key.clone(),
             cost: r.cost.clone(),
-            pool: pool.into(),
+            member_set: pool.into(),
             lane: lane.into(),
             classes: Arc::from(vec!["input".into(), "bytes".into(), "per_request".into()]),
             arrived: NOW,

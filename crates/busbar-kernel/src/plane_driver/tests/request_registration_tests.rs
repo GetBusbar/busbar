@@ -97,7 +97,7 @@ async fn command_uses_original_pool_chain_and_one_request_count() {
         .unwrap()
         .registration(&routes, None, "command")
         .unwrap();
-    assert_eq!(receipt.pool(), "seat\u{1f}command");
+    assert_eq!(receipt.member_set(), "seat\u{1f}command");
     assert!(!ctx.effects_allowed());
     let gov = Arc::new(
         GovState::new_with_core(crate::real_store::core().await, None, None)
@@ -114,7 +114,7 @@ async fn command_uses_original_pool_chain_and_one_request_count() {
         )
         .unwrap();
     assert_eq!(admitted.charge().chain(), Some(&plan));
-    assert_eq!(admitted.pool(), "seat\u{1f}command");
+    assert_eq!(admitted.member_set(), "seat\u{1f}command");
     assert!(Arc::ptr_eq(
         admitted.registered_command().unwrap(),
         &command
@@ -910,7 +910,7 @@ fn section_routes(scope_kind: &str) -> RequestRoutes {
     .unwrap()
     .with_registrations(upstreams)
     .unwrap()
-    .with_section_pools(BTreeMap::from([
+    .with_section_member_sets(BTreeMap::from([
         ("p".to_owned(), pool(true)),
         ("q".to_owned(), pool(false)),
     ]))
@@ -1044,7 +1044,7 @@ fn a_scope_local_unit_resolves_the_one_entry_the_grant_reaches_and_routes_nowher
         let (ctx, _lease) = context_with_key(unit + 1, pool_scoped("reach", grant));
         let local = allocation(ctx).local(&routes).unwrap();
         assert_eq!(local.domain(), &RequestDomain::Local, "{grant:?}");
-        assert_eq!(local.pool(), format!("seat{PLANE_LANE_SEP}"), "{grant:?}");
+        assert_eq!(local.member_set(), format!("seat{PLANE_LANE_SEP}"), "{grant:?}");
         assert!(
             local.member_grants().is_empty(),
             "{grant:?}: a local unit is granted no member"

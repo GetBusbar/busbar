@@ -47,7 +47,7 @@ pub struct Admit<'a> {
     pub classes: Arc<[String]>,
     /// The resolved caller key (the balance and the budget chain).
     pub key: Arc<VirtualKey>,
-    /// The generation's cost model the request was admitted under.
+    /// The generation's cost table the request was admitted under.
     pub cost: Arc<CostModel>,
     /// The in-flight exhaustion mode: the root always supplies `FinishUnit`.
     pub mode: ExhaustionMode,
@@ -257,7 +257,7 @@ impl PortBilling {
                 key,
                 cost,
                 lane: pool.clone(),
-                pool,
+                member_set: pool,
                 classes: Arc::clone(&classes),
                 arrived,
                 mode,

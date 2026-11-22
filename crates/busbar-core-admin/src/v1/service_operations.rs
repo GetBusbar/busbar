@@ -211,7 +211,7 @@ impl AdminService {
                 PoolMemberStatusView {
                     model: lane
                         .as_ref()
-                        .map(|l| l.model.to_string())
+                        .map(|l| l.member.to_string())
                         .unwrap_or_default(),
                     provider: lane
                         .as_ref()
@@ -244,9 +244,9 @@ impl AdminService {
     pub(crate) async fn list_pools_detailed(&self) -> Result<Page<PoolDetailView>, AdminError> {
         let view = self.app.engine_tables_view();
         let mut pool_views: Vec<PoolDetailView> = view
-            .pools()
+            .member_sets()
             .iter()
-            .map(|(name, _)| self.pool_detail(name, &view.pool_members(name)))
+            .map(|(name, _)| self.pool_detail(name, &view.member_set_members(name)))
             .collect();
         pool_views.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(Page::single(pool_views))

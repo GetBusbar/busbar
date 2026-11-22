@@ -16,7 +16,7 @@ pub(crate) fn refusal(kind: fn(String) -> TxnError, args: fmt::Arguments<'_>) ->
 
 pub fn pool_known(app: &App, p: &str) -> bool {
     app.engine_tables_view()
-        .pools()
+        .member_sets()
         .iter()
         .any(|(n, _)| *n == p)
 }

@@ -35,7 +35,7 @@ impl PlaneMoney {
             )));
         }
         let money = &open.money;
-        let (_, pool) = busbar_kernel_ledger::cost::split_plane_lane(&money.pool);
+        let (_, pool) = busbar_kernel_ledger::cost::split_plane_lane(&money.member_set);
         let attribution = busbar_kernel_audit::attribution(
             money.key.group.as_deref().unwrap_or_default(),
             pool,
@@ -64,7 +64,7 @@ impl PlaneMoney {
             || parts.final_target.is_some()
             || parts.far_end_answered
             || parts.caller_bytes_committed
-            || parts.request_pool != money.pool
+            || parts.request_pool != money.member_set
             || parts.session_origin.lane != money.lane
             || parts
                 .declared_classes
@@ -95,7 +95,7 @@ impl PlaneMoney {
         let chain = money.cost.admitted_chain(&money.key, plan).ok_or_else(|| {
             refused("selected admission chain no longer matches its original generation")
         })?;
-        let (_, pool) = busbar_kernel_ledger::cost::split_plane_lane(&money.pool);
+        let (_, pool) = busbar_kernel_ledger::cost::split_plane_lane(&money.member_set);
         let mut targets: Vec<_> = chain
             .iter()
             .filter(|bucket| bucket.applies_to_pool(pool))
@@ -149,7 +149,7 @@ impl PlaneMoney {
             || checkpoint.principal != request.key().id
             || checkpoint.group != request.key().group.as_deref().unwrap_or_default()
             || checkpoint.arrived != request.arrived()
-            || view.usage().request_pool != request.pool()
+            || view.usage().request_pool != request.member_set()
             || checkpoint.era() != request.charge().raw_era()
         {
             return Err(refused(

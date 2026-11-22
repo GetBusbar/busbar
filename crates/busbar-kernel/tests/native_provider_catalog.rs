@@ -184,16 +184,16 @@ fn native_catalog_resolves_real_pool_members_and_direct_models_without_a_legacy_
     assert!(plan.select("").is_none());
     assert!(plan.select("unknown").is_none());
     assert!(plan.select("wire-model-a").is_none());
-    assert!(matches!(&plan.pools()[fast].kind, RouteKind::NamedPool(name) if name == "fast"));
-    assert!(matches!(&plan.pools()[direct].kind, RouteKind::DirectModel(name) if name == "m0"));
+    assert!(matches!(&plan.member_sets()[fast].kind, RouteKind::NamedMemberSet(name) if name == "fast"));
+    assert!(matches!(&plan.member_sets()[direct].kind, RouteKind::DirectMember(name) if name == "m0"));
     let a = plan.target(fast, "chat\u{1f}m0").unwrap();
     let b = plan.target(fast, "chat\u{1f}m1").unwrap();
     assert_eq!(
-        (&*a.model, &*a.wire_model, &*a.dialect),
+        (&*a.member, &*a.wire_name, &*a.dialect),
         ("m0", "wire-model-a", "wire-a")
     );
     assert_eq!(
-        (&*b.model, &*b.wire_model, &*b.dialect),
+        (&*b.member, &*b.wire_name, &*b.dialect),
         ("m1", "wire-model-b", "wire-a")
     );
     assert!(plan.target(fast, "m0").is_none());
@@ -213,9 +213,9 @@ fn native_catalog_resolves_real_pool_members_and_direct_models_without_a_legacy_
         plan.target(slow, "chat\u{1f}m0").unwrap().credential_mode,
         busbar_contract::config::UpstreamCreds::Passthrough
     );
-    assert_eq!(plan.pools()[fast].config.members[0].weight, 7);
+    assert_eq!(plan.member_sets()[fast].config.members[0].weight, 7);
     assert_eq!(
-        plan.pools()[fast].config.members[0].tier.as_deref(),
+        plan.member_sets()[fast].config.members[0].tier.as_deref(),
         Some("standard")
     );
     assert_eq!(a.base_path, "/models");

@@ -83,7 +83,7 @@ pub async fn refresh_scrape_gauges(app: &App) -> Result<(), &'static str> {
         std::collections::HashMap::new();
 
     let view = app.engine_tables_view();
-    for (pool_name, member_idxs) in view.pools() {
+    for (pool_name, member_idxs) in view.member_sets() {
         metrics::gauge!(POOL_QUEUED, "pool" => pool_name.to_string())
             .set(view.queued_depth(pool_name) as f64);
         for lane_idx in member_idxs {
@@ -100,7 +100,7 @@ pub async fn refresh_scrape_gauges(app: &App) -> Result<(), &'static str> {
             let lane_label = view
                 .lane_view(lane_idx)
                 .expect("pool member lane index is in range")
-                .model
+                .member
                 .to_string();
             metrics::gauge!(
                 LANE_STATE,
@@ -114,7 +114,7 @@ pub async fn refresh_scrape_gauges(app: &App) -> Result<(), &'static str> {
         }
     }
 
-    for (model, lane_idx) in view.model_indices() {
+    for (model, lane_idx) in view.member_indices() {
         let snap = snap_cache
             .entry(lane_idx)
             .or_insert_with(|| app.store.snapshot(lane_idx, now));
@@ -126,7 +126,7 @@ pub async fn refresh_scrape_gauges(app: &App) -> Result<(), &'static str> {
         let lane_model = view
             .lane_view(lane_idx)
             .expect("the routed lane index is in range")
-            .model
+            .member
             .to_string();
         metrics::gauge!(
             LANE_STATE,

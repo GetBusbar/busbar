@@ -453,7 +453,7 @@ fn a_base_url_userinfo_is_stripped_never_sent_and_its_secret_never_rendered() {
         .into_owned();
     assert_eq!(dialled, "https://api.vendor.test:8443/v1");
     let lane = LaneInput {
-        model: "m0".into(),
+        member: "m0".into(),
         provider: "provider".into(),
         base_url: dialled,
         max_concurrent: 1,

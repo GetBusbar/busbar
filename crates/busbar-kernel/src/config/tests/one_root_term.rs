@@ -300,7 +300,7 @@ fn a_planes_own_members_feed_its_catalog_alone() {
         .expect("the plane's own member routes on it");
     let target = plan.target(direct, "dec\u{1f}m1").expect("its target");
     assert_eq!(
-        (&*target.wire_model, &*target.dialect),
+        (&*target.wire_name, &*target.dialect),
         ("wire-1", "wire-a")
     );
     assert_eq!(target.max_requests, 3, "core's member key is the member's");

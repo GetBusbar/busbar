@@ -56,8 +56,8 @@ fn a_group_and_a_single_member_route_through_one_registration_walk() {
     );
     assert_eq!(group.domain().name(), "q");
     assert_eq!(member.domain().name(), "m1");
-    assert_eq!(group.pool(), format!("seat{PLANE_LANE_SEP}q"));
-    assert_eq!(member.pool(), format!("seat{PLANE_LANE_SEP}m1"));
+    assert_eq!(group.member_set(), format!("seat{PLANE_LANE_SEP}q"));
+    assert_eq!(member.member_set(), format!("seat{PLANE_LANE_SEP}m1"));
     let walked = |receipt: &RequestMemberSetReceipt| {
         receipt
             .walk_key()

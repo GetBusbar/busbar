@@ -435,7 +435,7 @@ async fn catalog_allocated(collision: bool, rotated: bool) -> (CatalogSeat, Stri
     (
         CatalogSeat {
             sealed: staged.seal(&prepared).unwrap(),
-            pools: plan.pools().clone(),
+            pools: plan.member_sets().clone(),
             plan: Arc::new(plan),
         },
         fast,
@@ -885,7 +885,7 @@ fn the_configured_error_body_cap_reaches_both_egress_constructors() {
 
 /// OWED-095 G:35 (cut-root/TESTS.tsv:490): a fault on a route naming a model directly is recorded
 /// on the lane's default breaker cell. Natively a direct model route walks its own walk key (the
-/// catalog's `DirectModel` domain), whose cell is configured with the default ladder, never a named
+/// catalog's `DirectMember` domain), whose cell is configured with the default ladder, never a named
 /// pool's: the seat's real walk dials the direct route's member, the dial fails, and the fault
 /// lands on that cell (it trips), while the named pool's cell, with its own configured ladder, is
 /// untouched.
@@ -2056,11 +2056,11 @@ fn red_3g_deals_a_root_pool_named_after_a_knob_as_a_pool() {
         .remove("llm")
         .expect("the plane's catalog");
     let groups: Vec<&str> = plan
-        .pools()
+        .member_sets()
         .values()
         .filter_map(|pool| match &pool.kind {
-            RouteKind::NamedPool(name) => Some(name.as_str()),
-            RouteKind::DirectModel(_) => None,
+            RouteKind::NamedMemberSet(name) => Some(name.as_str()),
+            RouteKind::DirectMember(_) => None,
         })
         .collect();
     assert_eq!(
@@ -2071,7 +2071,7 @@ fn red_3g_deals_a_root_pool_named_after_a_knob_as_a_pool() {
     );
     for group in ["tier", "work"] {
         let key = plan.select(group).expect("the group routes on its plane");
-        let members: Vec<&str> = plan.pools()[key]
+        let members: Vec<&str> = plan.member_sets()[key]
             .config
             .members
             .iter()
