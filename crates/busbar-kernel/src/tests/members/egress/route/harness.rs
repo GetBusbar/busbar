@@ -573,7 +573,7 @@ enum Series {
 pub struct Recording(Arc<TestTelemetry>);
 
 /// One registered series, moved by the far end.
-struct Moved(Arc<TestTelemetry>, Series);
+struct Counted(Arc<TestTelemetry>, Series);
 
 impl TestTelemetry {
     pub fn new() -> Self {
@@ -641,7 +641,7 @@ impl Series {
     }
 }
 
-impl metrics::CounterFn for Moved {
+impl metrics::CounterFn for Counted {
     fn increment(&self, by: u64) {
         for _ in 0..by {
             self.0.counted(&self.1);
@@ -652,7 +652,7 @@ impl metrics::CounterFn for Moved {
     }
 }
 
-impl metrics::GaugeFn for Moved {
+impl metrics::GaugeFn for Counted {
     fn increment(&self, _: f64) {
         panic!("the depth gauge is set, never stepped: {:?}", self.1);
     }
@@ -671,8 +671,8 @@ impl metrics::GaugeFn for Moved {
 }
 
 impl Recording {
-    fn moved(&self, key: &metrics::Key) -> Option<Arc<Moved>> {
-        Series::of(key).map(|series| Arc::new(Moved(Arc::clone(&self.0), series)))
+    fn counted(&self, key: &metrics::Key) -> Option<Arc<Counted>> {
+        Series::of(key).map(|series| Arc::new(Counted(Arc::clone(&self.0), series)))
     }
 }
 
@@ -699,11 +699,11 @@ impl metrics::Recorder for Recording {
     ) {
     }
     fn register_counter(&self, key: &metrics::Key, _: &metrics::Metadata<'_>) -> metrics::Counter {
-        self.moved(key)
+        self.counted(key)
             .map_or_else(metrics::Counter::noop, metrics::Counter::from_arc)
     }
     fn register_gauge(&self, key: &metrics::Key, _: &metrics::Metadata<'_>) -> metrics::Gauge {
-        self.moved(key)
+        self.counted(key)
             .map_or_else(metrics::Gauge::noop, metrics::Gauge::from_arc)
     }
     fn register_histogram(
