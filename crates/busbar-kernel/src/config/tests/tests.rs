@@ -3026,13 +3026,16 @@ fn records_refuse_unknown_fields_and_bad_names() {
 
 /// C18: a record label is sealed into the audit chain and published, so it never names any head
 /// field core treats as a client's credential: every `CLIENT_CREDENTIAL_FIELDS` name (the one
-/// list), vendor key fields and the DPoP proof included, not a narrower copy of it.
+/// list), vendor key fields and the issuer owner's proof field (`issuer::seam::proof_field`, the
+/// real owner's `DPoP`) included, not a narrower copy of it.
 #[test]
 fn records_labels_refuse_every_client_credential_field() {
+    crate::issuer::issuer_seam_tests::owner();
+    let proof = crate::issuer::seam::proof_field().expect("the test owner names its proof field");
     for credential in crate::plane_driver::port::CLIENT_CREDENTIAL_FIELDS
         .iter()
         .copied()
-        .chain(["X-Goog-Api-Key", "DPoP"])
+        .chain(["X-Goog-Api-Key", "DPoP", proof])
     {
         let refused = parse_records(&format!("records:\n  labels: [{credential}]\n"))
             .expect_err("a credential header is never sealed");
