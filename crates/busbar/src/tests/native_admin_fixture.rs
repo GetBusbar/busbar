@@ -338,9 +338,9 @@ impl Kept {
         let published: Result<Arc<busbar_kernel::state::App>, TxnError> =
             busbar_kernel::config::transaction::config_reload_transaction(&self.app, |txn| {
                 let current = Arc::clone(txn.app());
-                let cfg = self
-                    .resolution
-                    .resolve_admitted(document, &self.plugins, &*current.root_rules);
+                let cfg =
+                    self.resolution
+                        .resolve_admitted(document, &self.plugins, &*current.root_rules);
                 let plugins = self.plugins.clone();
                 Ok(txn.store_write_async(async move {
                     let (mut next, rotation, limits) =
@@ -487,9 +487,8 @@ impl Resolution {
             )
             .expect("the serving generation's rules admit the document's plugins again"),
         );
-        let mut deploy =
-            busbar_kernel::config::deploy_from_deserializer(document, read.grammar())
-                .expect("the served admin deployment parses under its admitted read");
+        let mut deploy = busbar_kernel::config::deploy_from_deserializer(document, read.grammar())
+            .expect("the served admin deployment parses under its admitted read");
         read.attach(&mut deploy)
             .expect("the read attaches to the document parsed under it");
         let resolved = busbar_kernel::config::resolve_with_provider_planes(
