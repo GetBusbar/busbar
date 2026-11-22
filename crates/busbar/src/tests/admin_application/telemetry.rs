@@ -66,8 +66,15 @@ async fn served() -> (
     document["identity-providers"][operator] = json::json!({
         "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) },
     });
+    let config_path = directory.join("config.yaml");
+    std::fs::write(
+        &config_path,
+        json::to_vec_pretty(&document).expect("the document serializes"),
+    )
+    .expect("write the served configuration");
     let (addr, server, kept) = crate::distribution::rig::native_admin::serve(
-        crate::distribution::rig::native_admin::AdminServing::new(document, plugins),
+        crate::distribution::rig::native_admin::AdminServing::new(document, plugins)
+            .config_paths(Some(config_path), None),
     )
     .await
     .into_parts();
@@ -223,9 +230,22 @@ async fn info_process_generation_is_available_without_metrics_and_changes_on_res
         "info must not enable metrics"
     );
     assert!(busbar_kernel::snapshot::request_snapshot(32).is_none());
-    let mut next = (*handle.load()).clone();
-    next.config_version += 1;
-    handle.swap(Arc::new(next)).await;
+    let before = handle.load();
+    let reload = client
+        .post(format!("http://{addr}/api/v1/admin/config/reload"))
+        .bearer_auth(TOKEN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        reload.status(),
+        200,
+        "a real reload publishes the next generation"
+    );
+    assert!(
+        !Arc::ptr_eq(&before, &handle.load()),
+        "the reload published a new App"
+    );
     let reloaded = json::parse_value(
         &client
             .get(&info_url)
