@@ -112,6 +112,13 @@ async fn test_admin_v1_overlay_reset_hooks_reverts_to_base() {
         "advanced": {  },
         "identity-providers": {},
     });
+    // The admin hook wire takes no `insecure_transport` (a plaintext acceptance is the base file's
+    // alone), so the hook is served over TLS and the base file trusts that far end's private CA.
+    let hook_far_end = crate::test_common::upstream::Responder::start_tls(Default::default());
+    document["outbound"] = json::json!({"tls": {"destinations": [{
+        "match": "127.0.0.1",
+        "trust_anchors": [hook_far_end.ca_pem.clone().expect("the far end serves TLS")],
+    }]}});
     document["plugins"] = crate::root::test_plugins::config_document(
         &crate::root::test_plugins::trusted_config(&directory),
     );
@@ -174,7 +181,7 @@ async fn test_admin_v1_overlay_reset_hooks_reverts_to_base() {
         .body(
             json::json!({
                 "name": "runtime_gate",
-                "config": {"kind": "gate", "module": "webrequest", "insecure_transport": {"accept": "plaintext", "reason": "test fixture webrequest hook on loopback"}, "settings": {"url":"http://127.0.0.1:1/"}, "global": true}
+                "config": {"kind": "gate", "module": "webrequest", "settings": {"url": hook_far_end.url()}, "global": true}
             })
             .to_string(),
         )
