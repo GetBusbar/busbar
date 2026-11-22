@@ -214,6 +214,8 @@ pub(crate) fn compose_native(
     };
     let node = crate::root::plane_node::node();
     let post = Arc::new(crate::root::plane_node::NodeEndPost::new(Arc::clone(&node)));
+    // This generation's seats' walks record their dials on its units' records-to-be.
+    native.journal.bind(&post);
     let billing = busbar_kernel::plane_driver::port_billing::PortBilling::new(
         native_money(
             &node,
