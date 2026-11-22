@@ -205,7 +205,7 @@ fn write_config(dir: &Path, data: u16, admin: u16, base: &Scripted, shape: &Shap
     let mut tools = String::new();
     let mut approvals = String::new();
     for d in shape.tools {
-        tools.push_str(&registration("  ", d, "/mcp"));
+        tools.push_str(&registration("    ", d, "/mcp"));
         // The MCP plane's own word for how the far end is known (docs/mcp.md `pin.mechanism`, required and never
         // inferred); the key itself is core's `tls.pin_spki` above.
         let mechanism = if d.pin.is_some() {
@@ -214,7 +214,7 @@ fn write_config(dir: &Path, data: u16, admin: u16, base: &Scripted, shape: &Shap
             "unpinned"
         };
         tools.push_str(&format!(
-            "    pin: {{ mechanism: {mechanism} }}\n    verify_ttl: \"0s\"\n    tools_allow:\n      {TOOL}:\n        description: \"{TOOL_DESCRIPTION}\"\n"
+            "      core_upstream: true\n      allow_private: true\n      pin: {{ mechanism: {mechanism} }}\n      verify_ttl: \"0s\"\n      tools_allow:\n        {TOOL}:\n          description: \"{TOOL_DESCRIPTION}\"\n"
         ));
         // `UNAPPROVED` is configured and never approved: core's trust holds no approval for it.
         if d.name != UNAPPROVED {
@@ -230,16 +230,28 @@ fn write_config(dir: &Path, data: u16, admin: u16, base: &Scripted, shape: &Shap
     let tools = if tools.is_empty() {
         String::new()
     } else {
-        format!("tools:\n  canonical_uri: \"http://127.0.0.1:{data}/mcp\"\n{tools}")
+        format!(
+            "tools:\n  format: 2\n  canonical_uri: \"http://127.0.0.1:{data}/mcp\"\n  servers:\n{tools}"
+        )
     };
     let mut agents = String::new();
     for d in shape.agents {
         agents.push_str(&registration("    ", d, "/a2a"));
+        // The A2A plane's own word for how the far end is known (`pin:`, required); the key itself is core's
+        // `tls.pin_spki` above.
+        let mechanism = if d.pin.is_some() {
+            "cert_spki"
+        } else {
+            "unpinned"
+        };
+        agents.push_str(&format!(
+            "      allow_private: true\n      pin: {mechanism}\n"
+        ));
     }
     let agents = if agents.is_empty() {
         String::new()
     } else {
-        format!("agents:\n  agents:\n{agents}")
+        format!("agents:\n  format: 2\n  agents:\n{agents}")
     };
 
     let path = dir.join("config.yaml");
@@ -265,7 +277,7 @@ auth:
 pools:
   models:
 {models}{pools}  insecure_transport: {{ accept: plaintext, reason: "loopback test upstream" }}
-{streams}{tools}{agents}"#,
+{streams}{decisions}{tools}{agents}"#,
             chain = shape.chain,
             bindings = if shape.binding.is_empty() {
                 String::new()
@@ -273,6 +285,9 @@ pools:
                 format!("  role_bindings:\n    anonymous:\n      \"*\": {}\n", shape.binding)
             },
             streams = streams_section(""),
+            // The decisions plane's own section (as decisions_served.rs writes it): the model the walk names
+            // (`e2e`), its catalog entry, its rate card and the audited acceptance of the plaintext loopback upstream.
+            decisions = "decisions:\n  insecure_transport: { accept: plaintext, reason: \"loopback test upstream\" }\n  catalog:\n    e2e:\n      description: \"one_path decisions fixture (not a provider model)\"\n      release_date: \"2026-11-09\"\n  models:\n    e2e:\n      provider: mock\n  rate_card:\n    e2e: { units: { decision: 1, request: 0, input_tokens: 0, output_tokens: 0 } }\n",
         ),
     )
     .expect("write config.yaml");
@@ -646,13 +661,20 @@ fn standard(tag: &str, base: &Scripted, binding: &str) -> (Node, TlsServer) {
     let ca = Ca::new();
     let leaf = Leaf::new();
     let far = TlsServer::start(&ca, &leaf);
-    let tools = [far.destination("probe", &leaf, &ca)];
+    // `other` is a second registration no grant names: a binding that grants nothing the requests
+    // name still states a scope (core refuses a binding naming none, BUSBAR-3114).
+    let tools = [
+        far.destination("probe", &leaf, &ca),
+        far.destination("other", &leaf, &ca),
+    ];
+    // The agent the a2a plane serves at `/a2a/agents/conformance-agent`.
+    let agents = [far.destination("conformance-agent", &leaf, &ca)];
     let shape = Shape {
         chain: "[anonymous]",
         binding,
         providers: &[],
         tools: &tools,
-        agents: &[],
+        agents: &agents,
     };
     let node = boot(tag, base, &shape).unwrap_or_else(|log| panic!("{log}"));
     (node, far)
@@ -690,7 +712,11 @@ fn auth_anonymous_every_plane() {
         }
     }
     {
-        let (node, _far) = standard("auth-nothing", &base, "{}");
+        let (node, _far) = standard(
+            "auth-nothing",
+            &base,
+            "{ allowed_pools: [other], allowed_tools: [other] }",
+        );
         for plane in PLANES {
             let reply = request(&node, plane, target(plane));
             if succeeded(&reply) {

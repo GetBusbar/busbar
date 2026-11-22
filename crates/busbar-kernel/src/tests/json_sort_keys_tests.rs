@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! JSON-STACK §8 T5: the kernel's JSON facade emits the same bytes whether or not sonic-rs's
+//! JSON-STACK §8 T5: the JSON the kernel emits is the same bytes whether or not sonic-rs's
 //! `sort_keys` feature is on. `dist/default` unifies `sort_keys` into the kernel's sonic-rs through
 //! the llm plane (JSON-STACK §2.8 "Feature unification"); the kernel builds no owned
 //! `sonic_rs::Value` object, so nothing it emits may move. CI runs this test twice: in the root
 //! workspace run, and alone with `--features sonic-rs/sort_keys` (the QA tier's
-//! `kernel-sort-keys` step). Both runs compare against the same literals below.
+//! `kernel-sort-keys` step). Both runs compare against the same literals below. The kernel reads
+//! through its own facade ([`parse`], [`parse_str`]) and writes through the contract's.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -30,6 +31,7 @@ const TYPED_OUT: &str = r#"{"name":"n","count":7,"ratio":0.5,"tags":["b","a"],"b
 
 #[test]
 fn kernel_json_bytes_unchanged_with_sort_keys() {
+    use busbar_contract::json::{to_string, to_vec};
     // The typed round trip: parse::<T> then to_vec / to_string.
     let typed: Typed = parse(TYPED_IN).expect("the typed fixture parses");
     let bytes = to_vec(&typed).expect("the typed fixture serialises");
@@ -40,7 +42,7 @@ fn kernel_json_bytes_unchanged_with_sort_keys() {
     let parsed_str: Typed = parse_str(TYPED_OUT).expect("parse_str reads the same text");
     assert_eq!(parsed_str, typed);
 
-    // The one production caller, `ingress_error`: an error envelope through `to_string`.
+    // The one production writer, `ingress_error`: an error envelope.
     let (envelope, _) =
         crate::ingress::protocols::error_parts("openai", 400, "invalid_request", "bad");
     assert_eq!(

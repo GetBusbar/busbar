@@ -1908,16 +1908,19 @@ impl<K: Calls + ?Sized> Task<'_, K> {
     }
 }
 
-/// Whether a record write is bound to the verified caller by its own flags: a STORE or DELETE in the
-/// caller's scope (`LK_CALLER`, never the instance-wide host chain `LK_CHAIN`), a COMMIT whose every
-/// record is the caller's (`REC_CALLER`). A DATA unit drives no other write: its records are the
-/// caller's by the kernel's rule, not by the plane's choice. `None` for an intent that is no record
-/// write.
+/// Whether a write or wake is bound to the verified caller by its own flags: a STORE or DELETE in the
+/// caller's scope (`LK_CALLER`, never the instance-wide host chain `LK_CHAIN`), a SIGNAL that wakes
+/// only the caller's own held stream (`LK_CALLER`), a COMMIT whose every record is the caller's
+/// (`REC_CALLER`). A DATA unit drives no other write: its records are the caller's by the kernel's
+/// rule, not by the plane's choice. `None` for an intent that is no record write or caller wake.
 pub(crate) fn caller_scoped_write(intent: &Intent, lent: &Lent) -> Option<bool> {
     match intent {
         Intent::Store { flags, .. } | Intent::Delete { flags, .. } => {
             Some(flags & LK_CALLER != 0 && flags & LK_CHAIN == 0)
         }
+        // A wake of the caller's own held stream (the MCP 2024-11-05 HTTP+SSE GET): scoped to the
+        // verified subject, so it can wake only that caller's sessions.
+        Intent::Signal { flags, .. } => Some(flags & LK_CALLER != 0),
         Intent::Commit { ops, .. } => {
             let mut any = false;
             for rec in Records::new(lent.bytes(*ops)) {
