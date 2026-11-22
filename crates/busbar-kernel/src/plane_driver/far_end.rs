@@ -67,7 +67,7 @@ use busbar_kernel_egress::{
     attempt::attempt_cap_ms,
     ports::{
         disposition, net, Breaker, Classified, DestinationId, Dispatched, Disposition, Journal,
-        MemberPermits, Outcome, Permit, StatedLabels, Telemetry, UpstreamStatus,
+        MemberPermits, Outcome, Permit, StatedLabels, UpstreamStatus,
     },
     walk::budget_secs,
     Member, Pool, Shape, Shed, Step, Taken, Walk, WalkPorts,
@@ -76,6 +76,7 @@ use busbar_kernel_egress::{
 use super::hooks::{CandidateFacts, Constraint};
 use super::port_upstream::Need;
 use super::route::{FarEnd, FarMessage, FarPiece, OutboundRequest, Pick, RIDE_WEBSOCKET};
+use super::walk_telemetry::WalkTelemetry;
 
 use busbar_contract::conn::CONTENT_LENGTH;
 
@@ -297,7 +298,7 @@ pub struct Egress {
 
     pub journal: Arc<dyn Journal>,
 
-    pub telemetry: Arc<dyn Telemetry>,
+    pub telemetry: Arc<WalkTelemetry>,
 
     /// The pools, keyed by their names as shared text (made once, when the generation is built):
     /// a unit's route, its walk and its attempts share the key and copy no pool name.
@@ -498,7 +499,6 @@ impl Egress {
             breaker,
             capacity: self.capacity.as_ref(),
             clock: &self.clock,
-            telemetry: self.telemetry.as_ref(),
             pools: &self.pools,
         }
     }
@@ -666,8 +666,6 @@ struct Live {
     passthrough: bool,
 
     anchor_ms: u128,
-
-    anchor_us: u128,
 
     answered: bool,
 
@@ -1195,13 +1193,6 @@ fn shed_pick(shed: &Shed) -> Pick {
     }
 }
 
-/// `us` as an `f64`: exact below 2^53, as `us as f64` is, without a lossy cast.
-fn micros_f64(us: u64) -> f64 {
-    let high = u32::try_from(us >> 32).unwrap_or(u32::MAX);
-    let low = u32::try_from(us & 0xFFFF_FFFF).unwrap_or(u32::MAX);
-    f64::from(high) * 4_294_967_296.0 + f64::from(low)
-}
-
 fn class_code(class: Option<WireStatusClass>) -> u32 {
     u32::from(match class {
         Some(WireStatusClass::Success) | None => STATUS_SUCCESS,
@@ -1624,7 +1615,6 @@ impl EgressFarEnd<'_> {
             degraded,
             passthrough,
             anchor_ms: 0,
-            anchor_us: 0,
             answered: false,
             spent: false,
             delivered: false,
@@ -1709,7 +1699,10 @@ impl EgressFarEnd<'_> {
             Err(shed) => return exhausted(&shed),
         };
         walking.publish();
+        // The waiter counts in the node's depth for as long as it waits, and out on every exit.
+        let queued = self.egress.telemetry.parked(parked.pool());
         let waited = parked.wait(&ports).await;
+        drop(queued);
         let woke = waited.at();
         match walking.walk.waited(&ports, waited, token, woke) {
             Ok(taken) => self.admit_taken(taken, token.call()),
@@ -2535,7 +2528,6 @@ impl EgressFarEnd<'_> {
                         live.messages = websocket;
                         live.conn = Some(conn);
                         live.anchor_ms = now_ms;
-                        live.anchor_us = now_us;
                     }
                 }
                 if request.text && !request.body.is_empty() {
@@ -3031,7 +3023,7 @@ impl EgressFarEnd<'_> {
             };
         }
         if success {
-            let (mut reading, anchor_us, degraded) = {
+            let (mut reading, degraded) = {
                 let mut w = self.lock();
                 let Some(live) = w
                     .live
@@ -3040,7 +3032,7 @@ impl EgressFarEnd<'_> {
                 else {
                     return fail_over();
                 };
-                (Reading::take(self, live), live.anchor_us, live.degraded)
+                (Reading::take(self, live), live.degraded)
             };
             self.breaker()
                 .observe(&reading.pool, target.1, Outcome::Success, now, token);
@@ -3066,11 +3058,6 @@ impl EgressFarEnd<'_> {
                 }
                 return fail_over();
             }
-            let head_us = at.micros.saturating_sub(anchor_us);
-            e.telemetry.upstream_latency(
-                target.1,
-                micros_f64(u64::try_from(head_us).unwrap_or(u64::MAX)) / 1000.0,
-            );
             if !self.owns_attempt(target.0, target.1) {
                 return fail_over();
             }

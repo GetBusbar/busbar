@@ -1,0 +1,194 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! THE WALK'S COUNTERS, on the node's metric families: every attempt, classified failure and fresh
+//! trip under its pool and its member's configured name (the lane label), every failover under its
+//! pool, and each pool's live wait-terminal depth. The far end reports into them; the walk itself
+//! counts nothing.
+
+use std::collections::BTreeSet;
+
+use foldhash::HashMap;
+
+use busbar_kernel_egress::ports::{DestinationId, StatedLabels};
+
+/// The counters of one configured walk: its members' lane names and the words a plane may state.
+#[derive(Debug, Default)]
+pub struct WalkTelemetry {
+    pub(crate) names: HashMap<DestinationId, String>,
+    pub(crate) bound: LabelBound,
+}
+
+/// THE WORDS A PLANE MAY STATE AS ITS ATTEMPTS' COUNTER LABELS (`OnPieceOut::metric_pool` /
+/// `metric_lane`), bounded so no plane can mint a series per distinct string: per walk pool, the
+/// `pool` words (the configured pool labels and the entry names the walk over it can reach) and
+/// the `lane` words (those entry names), and the plane's declared lane vocabulary beside them
+/// (`PlaneTail::metric_lanes`). Empty: nothing stated is taken.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LabelBound {
+    pub(crate) reach: HashMap<String, (BTreeSet<String>, BTreeSet<String>)>,
+    pub(crate) vocabulary: BTreeSet<String>,
+}
+
+impl LabelBound {
+    #[must_use]
+    pub fn labels<'a>(
+        &self,
+        walked: &str,
+        own: (&'a str, &'a str),
+        stated: Option<&'a StatedLabels>,
+    ) -> (&'a str, &'a str, bool) {
+        let Some(stated) = stated else {
+            return (own.0, own.1, false);
+        };
+        let reach = self.reach.get(walked);
+        let mut refused = false;
+        let mut take =
+            |word: &'a Option<String>, ok: &dyn Fn(&str) -> bool, own: &'a str| match word {
+                Some(w) if ok(w) => w.as_str(),
+                Some(_) => {
+                    refused = true;
+                    own
+                }
+                None => own,
+            };
+        let pool = take(
+            &stated.pool,
+            &|w| reach.is_some_and(|(pools, _)| pools.contains(w)),
+            own.0,
+        );
+        let lane = take(
+            &stated.lane,
+            &|w| {
+                reach.is_some_and(|(_, entries)| entries.contains(w)) || self.vocabulary.contains(w)
+            },
+            own.1,
+        );
+        (pool, lane, refused)
+    }
+}
+
+impl WalkTelemetry {
+    /// The members' lane names, gathered once per configured walk.
+    #[must_use]
+    pub fn new(names: impl IntoIterator<Item = (DestinationId, String)>) -> Self {
+        WalkTelemetry {
+            names: names.into_iter().collect(),
+            bound: LabelBound::default(),
+        }
+    }
+
+    #[must_use]
+    pub fn labels<'a>(
+        &'a self,
+        pool: &'a str,
+        destination: DestinationId,
+        stated: Option<&'a StatedLabels>,
+    ) -> (&'a str, &'a str) {
+        let (pool, lane, refused) = self
+            .bound
+            .labels(pool, (pool, self.lane(destination)), stated);
+        if refused {
+            crate::telemetry::plugin_label_refused();
+        }
+        (pool, lane)
+    }
+
+    #[must_use]
+    pub fn lane(&self, destination: DestinationId) -> &str {
+        self.names.get(&destination).map_or("", String::as_str)
+    }
+
+    /// One upstream attempt was started against this member, under the labels its plane stated
+    /// where they are within the bound.
+    pub fn upstream_attempt_stated(
+        &self,
+        pool: &str,
+        destination: DestinationId,
+        stated: Option<&StatedLabels>,
+    ) {
+        let (pool, lane) = self.labels(pool, destination, stated);
+        crate::telemetry::upstream_attempt_on(pool, lane);
+    }
+
+    /// One attempt failed, with the disposition label the previous release used, under the labels
+    /// its plane stated where they are within the bound.
+    pub fn upstream_failure_stated(
+        &self,
+        pool: &str,
+        destination: DestinationId,
+        disposition: &'static str,
+        stated: Option<&StatedLabels>,
+    ) {
+        let (pool, lane) = self.labels(pool, destination, stated);
+        crate::telemetry::upstream_failure_on(pool, lane, disposition);
+    }
+
+    /// One attempt failed over to the next candidate, with the reason label.
+    pub fn failover(&self, pool: &str, reason: &'static str) {
+        crate::telemetry::failover_on(pool, reason);
+    }
+
+    /// A fresh Closed→Open trip: counted, and named once (BUSBAR-5038) so the operator learns
+    /// which target of which pool is down.
+    pub fn breaker_trip(&self, pool: &str, destination: DestinationId) {
+        let target = self.lane(destination);
+        crate::telemetry::breaker_trip_on(pool, target);
+        crate::diagnostics::diag_warn!(
+            crate::diagnostics::PLANE_BREAKER_TRIPPED,
+            pool,
+            target,
+            "a pool member's breaker tripped open; dispatches to it fast-fail until its half-open probe recovers it"
+        );
+    }
+
+    /// A fresh hard-down on a definitive auth/billing answer: counted as a trip, and named once
+    /// (BUSBAR-5039).
+    pub fn breaker_hard_down(&self, pool: &str, destination: DestinationId) {
+        let target = self.lane(destination);
+        crate::telemetry::breaker_trip_on(pool, target);
+        crate::diagnostics::diag_warn!(
+            crate::diagnostics::PLANE_BREAKER_HARD_DOWN,
+            pool,
+            target,
+            "a pool member answered a definitive auth/billing failure; its breaker is hard-down for the sticky cooldown"
+        );
+    }
+
+    /// A request parked in the wait terminal (`1`) or left it (`-1`). The node's depth (what
+    /// `/stats`, the scrape and the gauge read) counts every egress generation's waiters, so the
+    /// change is fed into it, and the gauge is set to the node's depth after it.
+    pub fn queued(&self, pool: &str, delta: i64) {
+        let node = crate::plane_driver::route_tables::change_pool_queued_depth(pool, delta);
+        crate::telemetry::pool_queued_on(pool, i64::try_from(node).unwrap_or(i64::MAX));
+    }
+
+    /// One waiter's place in the depth, for as long as the wait it is held across: counted in
+    /// here, counted back out on drop, so every exit of the wait (a won slot, the deadline, a
+    /// dropped wait) leaves the depth as it found it.
+    #[must_use]
+    pub fn parked<'a>(&'a self, pool: &'a str) -> Parked<'a> {
+        self.queued(pool, 1);
+        Parked {
+            telemetry: self,
+            pool,
+        }
+    }
+}
+
+/// One parked waiter's place in the node's depth, given back on drop ([`WalkTelemetry::parked`]).
+#[must_use]
+pub struct Parked<'a> {
+    telemetry: &'a WalkTelemetry,
+    pool: &'a str,
+}
+
+impl Drop for Parked<'_> {
+    fn drop(&mut self) {
+        self.telemetry.queued(self.pool, -1);
+    }
+}
+
+#[cfg(test)]
+#[path = "tests/walk_telemetry_tests.rs"]
+pub(crate) mod tests;

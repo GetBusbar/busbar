@@ -19,8 +19,7 @@ use busbar_contract::transport::ConnFacts;
 
 use busbar_kernel_egress::ports::{
     disposition, Admit, Breaker, Classified, DestinationId, Dispatched, Disposition,
-    DurabilityUnavailable, Journal, MemberPermits, Outcome, Permit, Telemetry, Unavailable,
-    UpstreamStatus,
+    DurabilityUnavailable, Journal, MemberPermits, Outcome, Permit, Unavailable, UpstreamStatus,
 };
 
 /// A clock on the harness's paused runtime, which a test can also move by hand: the host clock's manual mode,
@@ -524,58 +523,195 @@ impl Journal for TestJournal {
     }
 }
 
-/// What the counters were told.
+/// What the walk's counters were told. The far end moves the node's metric families through its
+/// concrete `WalkTelemetry`; while a node runs, the harness records those families on a local
+/// recorder ([`TestTelemetry::recording`]) and keeps what each move says, the member read back
+/// from the lane label the node names it by (its index, [`super::Node::walk_telemetry`]).
 #[derive(Debug, Default)]
 pub struct TestTelemetry {
     pub attempts: Mutex<Vec<(String, DestinationId)>>,
-    pub failures: Mutex<Vec<(String, DestinationId, &'static str)>>,
-    pub failovers: Mutex<Vec<(String, &'static str)>>,
+    pub failures: Mutex<Vec<Failed>>,
+    pub failovers: Mutex<Vec<FailedOver>>,
     pub trips: Mutex<Vec<(String, DestinationId)>>,
     pub queue_depth: Mutex<i64>,
     pub queue_parks: Mutex<usize>,
+    /// Each pool's depth as the gauge last read it: a move up is a park, a move down a leave.
+    depths: Mutex<HashMap<String, i64>>,
 }
+
+/// One counted upstream failure: its pool, its member and its disposition label.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Failed(pub String, pub DestinationId, pub String);
+
+impl PartialEq<(String, DestinationId, &str)> for Failed {
+    fn eq(&self, other: &(String, DestinationId, &str)) -> bool {
+        self.0 == other.0 && self.1 == other.1 && self.2 == other.2
+    }
+}
+
+/// One counted failover: its pool and its reason label.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FailedOver(pub String, pub String);
+
+impl PartialEq<(String, &str)> for FailedOver {
+    fn eq(&self, other: &(String, &str)) -> bool {
+        self.0 == other.0 && self.1 == other.1
+    }
+}
+
+/// One series of the walk's families, as its labels name it.
+#[derive(Debug)]
+enum Series {
+    Attempt(String, DestinationId),
+    Failure(String, DestinationId, String),
+    Failover(String, String),
+    Trip(String, DestinationId),
+    Queued(String),
+}
+
+/// The recorder a node runs under: every series of the walk's families lands in its telemetry.
+pub struct Recording(Arc<TestTelemetry>);
+
+/// One registered series, moved by the far end.
+struct Moved(Arc<TestTelemetry>, Series);
 
 impl TestTelemetry {
     pub fn new() -> Self {
         Self::default()
     }
+
+    /// The recorder to run a node under (`metrics::set_default_local_recorder`).
+    pub fn recording(this: &Arc<Self>) -> Recording {
+        Recording(Arc::clone(this))
+    }
+
+    fn counted(&self, series: &Series) {
+        match series {
+            Series::Attempt(pool, d) => lock(&self.attempts).push((pool.clone(), *d)),
+            Series::Failure(pool, d, label) => {
+                lock(&self.failures).push(Failed(pool.clone(), *d, label.clone()));
+            }
+            Series::Failover(pool, reason) => {
+                lock(&self.failovers).push(FailedOver(pool.clone(), reason.clone()));
+            }
+            Series::Trip(pool, d) => lock(&self.trips).push((pool.clone(), *d)),
+            Series::Queued(_) => {}
+        }
+    }
+
+    fn depth(&self, pool: &str, depth: i64) {
+        let mut depths = lock(&self.depths);
+        let before = depths.insert(pool.to_owned(), depth).unwrap_or(0);
+        *lock(&self.queue_depth) += depth - before;
+        if depth > before {
+            *lock(&self.queue_parks) += 1;
+        }
+    }
 }
 
-impl Telemetry for TestTelemetry {
-    fn upstream_attempt(&self, pool: &str, destination: DestinationId) {
-        self.attempts
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push((pool.to_string(), destination));
-    }
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
 
-    fn upstream_failure(&self, pool: &str, destination: DestinationId, label: &'static str) {
-        self.failures
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push((pool.to_string(), destination, label));
+impl Series {
+    /// The series `key` names, when it is one of the walk's families.
+    fn of(key: &metrics::Key) -> Option<Self> {
+        let label = |name: &str| {
+            key.labels()
+                .find(|l| l.key() == name)
+                .map(|l| l.value().to_owned())
+                .unwrap_or_default()
+        };
+        let member = || {
+            let lane = label("lane");
+            DestinationId::new(lane.parse().unwrap_or_else(|_| {
+                panic!("the harness names each member by its index, got the lane {lane:?}")
+            }))
+        };
+        Some(match key.name() {
+            crate::telemetry::UPSTREAM_ATTEMPTS_TOTAL => Series::Attempt(label("pool"), member()),
+            crate::telemetry::UPSTREAM_FAILURES_TOTAL => {
+                Series::Failure(label("pool"), member(), label("disposition"))
+            }
+            crate::snapshot::FAILOVERS_TOTAL => Series::Failover(label("pool"), label("reason")),
+            crate::snapshot::BREAKER_TRIPS_TOTAL => Series::Trip(label("pool"), member()),
+            crate::snapshot::POOL_QUEUED => Series::Queued(label("pool")),
+            _ => return None,
+        })
     }
+}
 
-    fn failover(&self, pool: &str, reason: &'static str) {
-        self.failovers
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push((pool.to_string(), reason));
-    }
-
-    fn breaker_trip(&self, pool: &str, destination: DestinationId) {
-        self.trips
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push((pool.to_string(), destination));
-    }
-
-    fn queued(&self, _pool: &str, delta: i64, _depth: i64) {
-        let mut depth = self.queue_depth.lock().unwrap_or_else(|e| e.into_inner());
-        *depth += delta;
-        if delta > 0 {
-            *self.queue_parks.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+impl metrics::CounterFn for Moved {
+    fn increment(&self, by: u64) {
+        for _ in 0..by {
+            self.0.counted(&self.1);
         }
+    }
+    fn absolute(&self, _: u64) {
+        panic!("the walk's counters only count up: {:?}", self.1);
+    }
+}
+
+impl metrics::GaugeFn for Moved {
+    fn increment(&self, _: f64) {
+        panic!("the depth gauge is set, never stepped: {:?}", self.1);
+    }
+    fn decrement(&self, _: f64) {
+        panic!("the depth gauge is set, never stepped: {:?}", self.1);
+    }
+    fn set(&self, value: f64) {
+        let Series::Queued(pool) = &self.1 else {
+            panic!("only the depth is a gauge: {:?}", self.1);
+        };
+        let depth = format!("{value}")
+            .parse::<i64>()
+            .unwrap_or_else(|_| panic!("a depth is a whole count, got {value}"));
+        self.0.depth(pool, depth);
+    }
+}
+
+impl Recording {
+    fn moved(&self, key: &metrics::Key) -> Option<Arc<Moved>> {
+        Series::of(key).map(|series| Arc::new(Moved(Arc::clone(&self.0), series)))
+    }
+}
+
+impl metrics::Recorder for Recording {
+    fn describe_counter(
+        &self,
+        _: metrics::KeyName,
+        _: Option<metrics::Unit>,
+        _: metrics::SharedString,
+    ) {
+    }
+    fn describe_gauge(
+        &self,
+        _: metrics::KeyName,
+        _: Option<metrics::Unit>,
+        _: metrics::SharedString,
+    ) {
+    }
+    fn describe_histogram(
+        &self,
+        _: metrics::KeyName,
+        _: Option<metrics::Unit>,
+        _: metrics::SharedString,
+    ) {
+    }
+    fn register_counter(&self, key: &metrics::Key, _: &metrics::Metadata<'_>) -> metrics::Counter {
+        self.moved(key)
+            .map_or_else(metrics::Counter::noop, metrics::Counter::from_arc)
+    }
+    fn register_gauge(&self, key: &metrics::Key, _: &metrics::Metadata<'_>) -> metrics::Gauge {
+        self.moved(key)
+            .map_or_else(metrics::Gauge::noop, metrics::Gauge::from_arc)
+    }
+    fn register_histogram(
+        &self,
+        _: &metrics::Key,
+        _: &metrics::Metadata<'_>,
+    ) -> metrics::Histogram {
+        metrics::Histogram::noop()
     }
 }
 

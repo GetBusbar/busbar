@@ -210,7 +210,9 @@ async fn an_open_error_abandons_its_dispatch_outside_the_state_mutex() {
 
 #[tokio::test]
 async fn an_unwinding_close_still_retires_the_detached_resources_outside_the_mutex() {
-    let (r, probe) = all_watching(Script::Silent);
+    let counters = WatchingCounters::default();
+    let _recording = metrics::set_default_local_recorder(&counters);
+    let (r, probe) = all_watching(Script::Silent, &counters);
     let far = Box::pin(r.egress.unit(route()));
     probe.state.store(
         (&far.state as *const Mutex<State>).cast_mut(),
@@ -350,40 +352,124 @@ impl Breaker for WatchingBreaker {
     }
 }
 
-struct WatchingTelemetry(Arc<Probe>);
-impl Telemetry for WatchingTelemetry {
-    fn upstream_attempt(&self, _: &str, _: DestinationId) {
-        self.0.check("attempt");
+/// THE WALK'S COUNTERS, WATCHED: the far end's concrete `WalkTelemetry` moves the node's metric
+/// families, so the test records them on a thread-local recorder and checks each move of a walk
+/// counter or the depth gauge against the watched far end's state mutex. One recorder per test:
+/// the counters keep the handles they first registered, so a test watching several far ends
+/// points the same recorder at each far end's probe in turn.
+#[derive(Clone, Default)]
+struct WatchingCounters(Arc<Mutex<Option<Arc<Probe>>>>);
+
+/// One of the walk's counters or its depth gauge, named for the effect a move of it checks.
+struct Watched(WatchingCounters, &'static str);
+
+impl WatchingCounters {
+    /// Check every later move against `probe`'s far end.
+    fn watch(&self, probe: &Arc<Probe>) {
+        *self.0.lock().unwrap() = Some(Arc::clone(probe));
     }
-    fn upstream_latency(&self, _: DestinationId, _: f64) {
-        self.0.check("latency");
+
+    fn moved(&self, effect: &'static str) {
+        let probe = self
+            .0
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("the walk's counters move only while a far end is watched");
+        probe.check(effect);
     }
-    fn upstream_failure(&self, _: &str, _: DestinationId, _: &'static str) {
-        self.0.check("failure");
+
+    /// The effect a series of `name` stands for: the walk's counters and its depth gauge.
+    fn effect(name: &str) -> Option<&'static str> {
+        match name {
+            crate::telemetry::UPSTREAM_ATTEMPTS_TOTAL => Some("attempt"),
+            crate::telemetry::UPSTREAM_FAILURES_TOTAL => Some("failure"),
+            crate::snapshot::FAILOVERS_TOTAL => Some("failover"),
+            crate::snapshot::BREAKER_TRIPS_TOTAL => Some("trip"),
+            crate::snapshot::POOL_QUEUED => Some("queued"),
+            _ => None,
+        }
     }
-    fn failover(&self, _: &str, _: &'static str) {
-        self.0.check("failover");
-    }
-    fn breaker_trip(&self, _: &str, _: DestinationId) {
-        self.0.check("trip");
-    }
-    fn queued(&self, _: &str, _: i64, _: i64) {
-        self.0.check("queued");
+
+    fn watched(&self, key: &metrics::Key) -> Option<Arc<Watched>> {
+        Self::effect(key.name()).map(|effect| Arc::new(Watched(self.clone(), effect)))
     }
 }
 
-fn all_watching(script: Script) -> (Rig, Arc<Probe>) {
+impl metrics::CounterFn for Watched {
+    fn increment(&self, _: u64) {
+        self.0.moved(self.1);
+    }
+    fn absolute(&self, _: u64) {
+        self.0.moved(self.1);
+    }
+}
+
+impl metrics::GaugeFn for Watched {
+    fn increment(&self, _: f64) {
+        self.0.moved(self.1);
+    }
+    fn decrement(&self, _: f64) {
+        self.0.moved(self.1);
+    }
+    fn set(&self, _: f64) {
+        self.0.moved(self.1);
+    }
+}
+
+impl metrics::Recorder for WatchingCounters {
+    fn describe_counter(
+        &self,
+        _: metrics::KeyName,
+        _: Option<metrics::Unit>,
+        _: metrics::SharedString,
+    ) {
+    }
+    fn describe_gauge(
+        &self,
+        _: metrics::KeyName,
+        _: Option<metrics::Unit>,
+        _: metrics::SharedString,
+    ) {
+    }
+    fn describe_histogram(
+        &self,
+        _: metrics::KeyName,
+        _: Option<metrics::Unit>,
+        _: metrics::SharedString,
+    ) {
+    }
+    fn register_counter(&self, key: &metrics::Key, _: &metrics::Metadata<'_>) -> metrics::Counter {
+        self.watched(key)
+            .map_or_else(metrics::Counter::noop, metrics::Counter::from_arc)
+    }
+    fn register_gauge(&self, key: &metrics::Key, _: &metrics::Metadata<'_>) -> metrics::Gauge {
+        self.watched(key)
+            .map_or_else(metrics::Gauge::noop, metrics::Gauge::from_arc)
+    }
+    fn register_histogram(
+        &self,
+        _: &metrics::Key,
+        _: &metrics::Metadata<'_>,
+    ) -> metrics::Histogram {
+        metrics::Histogram::noop()
+    }
+}
+
+fn all_watching(script: Script, counters: &WatchingCounters) -> (Rig, Arc<Probe>) {
     let (mut rig, probe) = watching(script);
     rig.egress.breaker = fixed_breaker(Arc::new(WatchingBreaker {
         inner: rig.book.clone(),
         probe: probe.clone(),
     }));
-    rig.egress.telemetry = Arc::new(WatchingTelemetry(probe.clone()));
+    counters.watch(&probe);
     (rig, probe)
 }
 
 #[tokio::test]
 async fn selection_classification_clock_and_telemetry_callbacks_leave_state_unlocked() {
+    let counters = WatchingCounters::default();
+    let _recording = metrics::set_default_local_recorder(&counters);
     let scripts = [
         Script::Answer(200, None, vec![b"body"]),
         Script::Answer(401, None, vec![b"denied"]),
@@ -398,7 +484,7 @@ async fn selection_classification_clock_and_telemetry_callbacks_leave_state_unlo
         Script::Refused,
     ];
     for script in scripts {
-        let (rig, probe) = all_watching(script);
+        let (rig, probe) = all_watching(script, &counters);
         let far = Box::pin(rig.egress.unit(route()));
         probe.state.store(
             (&far.state as *const Mutex<State>).cast_mut(),
@@ -426,7 +512,9 @@ async fn selection_classification_clock_and_telemetry_callbacks_leave_state_unlo
 
 #[tokio::test]
 async fn queued_selection_parking_waiting_and_recheck_leave_state_unlocked() {
-    let (mut rig, probe) = all_watching(Script::Answer(200, None, vec![b"body"]));
+    let counters = WatchingCounters::default();
+    let _recording = metrics::set_default_local_recorder(&counters);
+    let (mut rig, probe) = all_watching(Script::Answer(200, None, vec![b"body"]), &counters);
     rig.egress.pools.get_mut(POOL).unwrap().on_exhausted = OnExhausted::Queue { max_ms: 100 };
     let held = Arc::clone(&probe.slots)
         .try_acquire_owned()

@@ -11,8 +11,7 @@ use std::time::Instant;
 use busbar_contract::caps::{KernelSeal, Pass, Route};
 use busbar_contract::clock::HostClock;
 use busbar_kernel_egress::ports::{
-    Admit, Breaker, Classified, DestinationId, MemberPermits, Outcome, Telemetry, Unavailable,
-    UpstreamStatus,
+    Admit, Breaker, Classified, DestinationId, MemberPermits, Outcome, Unavailable, UpstreamStatus,
 };
 use busbar_kernel_egress::{Member, Pool, Step, Walk, WalkPorts};
 
@@ -59,15 +58,6 @@ impl Breaker for Open {
     fn refund_budget(&self, _: DestinationId) {}
 }
 
-struct Quiet;
-impl Telemetry for Quiet {
-    fn upstream_attempt(&self, _: &str, _: DestinationId) {}
-    fn upstream_failure(&self, _: &str, _: DestinationId, _: &'static str) {}
-    fn failover(&self, _: &str, _: &'static str) {}
-    fn breaker_trip(&self, _: &str, _: DestinationId) {}
-    fn queued(&self, _: &str, _: i64, _: i64) {}
-}
-
 /// The host clock with a sleep that never waits: the walk under test never parks.
 fn no_sleep(_: Instant) -> busbar_contract::clock::Sleep {
     Box::pin(async {})
@@ -85,7 +75,6 @@ fn main() {
         breaker: &Open,
         capacity: &MemberPermits::default(),
         clock: &clock,
-        telemetry: &Quiet,
         pools: &pools,
     };
     let token = Pass::<Route>::mint(&KernelSeal::acquire_for_kernel());

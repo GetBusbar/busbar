@@ -782,7 +782,7 @@ pub(super) fn ok_200() -> Option<(u32, u32)> {
 }
 
 pub(super) fn route_over(node: &Node, egress: &Egress, pool: &str) -> Routed {
-    node.rt.block_on(async {
+    node.run(async {
         tokio::time::timeout(
             Duration::from_secs(86_400),
             node.route_on(egress, pool, |_, _| {}),
@@ -1081,7 +1081,7 @@ fn test_permit_lifetime_during_stream() {
     let egress = node.egress();
     let token = Pass::<busbar_contract::caps::Route>::mint(&crate::seal::acquire());
     let far = egress.unit(node.unit_route("default"));
-    node.rt.block_on(async {
+    node.run(async {
         let Pick::Member { name, pool, .. } = far.member(&token, 1).await else {
             panic!("a member to send to");
         };

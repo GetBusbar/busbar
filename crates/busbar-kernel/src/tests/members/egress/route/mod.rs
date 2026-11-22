@@ -22,9 +22,10 @@ use busbar_contract::conn::{InstanceId, NeedId};
 use busbar_kernel_egress::pool::{Member, Pool};
 use busbar_kernel_egress::ports::{DestinationId, MemberPermits};
 use busbar_kernel_egress::select::{RequestCtx, WeightedFloor};
-use busbar_kernel_egress::walk::{Shape, Step, Taken, Walk, WalkPorts};
+use busbar_kernel_egress::walk::{Parked, Shape, Step, Taken, Waited, Walk, WalkPorts};
 use busbar_kernel_egress::wire::Shed;
 
+use crate::plane_driver::walk_telemetry::WalkTelemetry;
 use crate::plane_driver::{
     Egress, EgressFarEnd, FarEnd, FarPiece, MemberRoute, OutboundRequest, Pick, ResponseKeep,
     UnitRoute, DEFAULT_ERROR_BODY_MAX,
@@ -123,6 +124,33 @@ impl Node {
         node
     }
 
+    /// Run `work` on the node's runtime, the walk's counters recorded into [`Node::telemetry`].
+    pub fn run<F: std::future::Future>(&self, work: F) -> F::Output {
+        let recording = TestTelemetry::recording(&self.telemetry);
+        let _counted = metrics::set_default_local_recorder(&recording);
+        self.rt.block_on(work)
+    }
+
+    /// The walk's counters as the root builds them per configured walk: each member named by its
+    /// index, so [`TestTelemetry`] reads the member back from the lane label.
+    pub fn walk_telemetry(&self) -> WalkTelemetry {
+        WalkTelemetry::new(
+            (0..self.lanes.len()).map(|n| (DestinationId::new(n as u64), n.to_string())),
+        )
+    }
+
+    /// Wait out `parked` as the far end does: the waiter counts in the node's depth for as long as
+    /// it waits, and the `saturate_until_waited` slots are released once it has queued.
+    pub fn wait_parked<'p>(&self, parked: Parked<'p>, ports: &WalkPorts<'_>) -> Waited<'p> {
+        let recording = TestTelemetry::recording(&self.telemetry);
+        let _counted = metrics::set_default_local_recorder(&recording);
+        let telemetry = self.walk_telemetry();
+        let queued = telemetry.parked(parked.pool());
+        let waited = self.capacity.wait(&self.rt, parked.wait(ports));
+        drop(queued);
+        waited
+    }
+
     pub fn pool(&mut self, name: &str, members: Vec<Member>) -> &mut Self {
         self.pools.insert(name.into(), Pool::new(name, members));
         self
@@ -178,7 +206,7 @@ impl Node {
             capacity: Arc::new(self.capacity.permits()),
             clock: self.clock.host.clone(),
             journal: self.journal.clone(),
-            telemetry: self.telemetry.clone(),
+            telemetry: Arc::new(self.walk_telemetry()),
             pools: self.timed_pools(),
             routes: self
                 .lanes
@@ -224,7 +252,7 @@ impl Node {
 
     pub fn route_with(&self, pool: &str, before: impl FnMut(&Node, u32)) -> Routed {
         let egress = self.egress();
-        self.rt.block_on(self.route_on(&egress, pool, before))
+        self.run(self.route_on(&egress, pool, before))
     }
 
     pub async fn route_on(
@@ -305,7 +333,7 @@ impl Node {
         let egress = self.egress();
         let token = Pass::<Route>::mint(&crate::seal::acquire());
         let far: EgressFarEnd<'_> = egress.unit(self.unit_route(pool));
-        self.rt.block_on(async {
+        self.run(async {
             let Pick::Member { name, pool, .. } = far.member(&token, 1).await else {
                 panic!("a member to send to");
             };
@@ -325,7 +353,7 @@ impl Node {
         let egress = self.egress();
         let token = Pass::<Route>::mint(&crate::seal::acquire());
         let far: EgressFarEnd<'_> = egress.unit(self.unit_route(pool));
-        let first = self.rt.block_on(async {
+        let first = self.run(async {
             let Pick::Member { name, pool, .. } = far.member(&token, 1).await else {
                 panic!("a member to send to");
             };
@@ -387,7 +415,6 @@ fn ports<'p>(
         breaker: node.breaker.as_ref(),
         capacity: permits,
         clock: &node.clock.host,
-        telemetry: node.telemetry.as_ref(),
         pools,
     }
 }
@@ -442,7 +469,7 @@ impl Walker<'_> {
                     Ok(parked) => parked,
                     Err(shed) => return Step::Shed(shed),
                 };
-                let waited = node.capacity.wait(&node.rt, parked.wait(&ports));
+                let waited = node.wait_parked(parked, &ports);
                 let woke = waited.at();
                 match walk.waited(&ports, waited, token, woke) {
                     Ok(taken) => Step::Take(taken),
@@ -471,7 +498,10 @@ impl Walker<'_> {
         let parked = walk
             .park(&ports, &wait, token, at)
             .unwrap_or_else(|shed| panic!("expected a wait, got the shed {shed:?}"));
-        node.rt.block_on(async {
+        let telemetry = node.walk_telemetry();
+        node.run(async {
+            // Counted in as the far end counts a waiter, and out when the abandoned wait drops.
+            let _queued = telemetry.parked(parked.pool());
             let mut waiting = Box::pin(parked.wait(&ports));
             let waker = std::task::Waker::noop();
             let mut cx = std::task::Context::from_waker(waker);
