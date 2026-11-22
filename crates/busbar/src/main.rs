@@ -783,6 +783,36 @@ async fn run(
             // here as well.
             let provider_planes = root::min3_provider_plan::descriptors(&conversion_images)
                 .unwrap_or_else(|error| die(error));
+            // ADMIN-TOKEN-MIGRATE: step 2a opened the secret instances, so a 1.5.5 operator
+            // `token:` resolves now; from here the held plan carries its digest in
+            // `settings: {sha256}`, and the document is read again as step 5 writes it, so it is
+            // judged and its instances open on that document, never on the 1.5 `token:`.
+            let digested = root::migrate::digest_operator().unwrap_or_else(|error| die(error));
+            let (deploy, defs) = if digested {
+                let raw = busbar_kernel::appbuild::read_config_documents(
+                    &config_path,
+                    providers_override.as_deref(),
+                    ignore_overlay,
+                    config::EnvSubst::Strict,
+                    &config_rules.reader,
+                    busbar_kernel::appbuild::DocumentPatchLoad {
+                        patch: None,
+                        providers_patch: None,
+                        admission: None,
+                    },
+                )
+                .unwrap_or_else(|error| die(error));
+                let plugins = raw.plugins_block().unwrap_or_else(|error| die(error));
+                let read = conversion_images
+                    .prepared_read(&config::grammar::PhaseOneIn::of(&plugins))
+                    .unwrap_or_else(|error| die(error.0));
+                let loaded = raw
+                    .typed_prepared(std::sync::Arc::new(read))
+                    .unwrap_or_else(|error| die(error));
+                (loaded.deploy, loaded.defs)
+            } else {
+                (deploy, defs)
+            };
             let converting = tracing::subscriber::with_default(
                 tracing::subscriber::NoSubscriber::default(),
                 || config::resolve_with_provider_planes(&deploy, &defs, &provider_planes),
