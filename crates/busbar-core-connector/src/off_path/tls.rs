@@ -222,7 +222,7 @@ pub(crate) fn prepare_for_alpn(
     transport_capable: bool,
     alpn: &[&[u8]],
 ) -> Result<Arc<dyn ConnectionSecurity>, FailClosed> {
-    // TLS is the default: no config is a refusal, never a plaintext wrap (THREAT_MODEL T13).
+    // TLS is the default: no config is a refusal, never a plaintext wrap (threat analysis, T13).
     let Some(tls) = tls_cfg else {
         return Err(FailClosed::NoTls {
             label: label.to_string(),
