@@ -1,6 +1,8 @@
 name: hooks
 group: hooks
 description: Pool hooks on the request path - ranking (cheapest, least_busy) and the complexity hook.
+env:
+  BUSBAR_ADMIN_TOKEN: "{ADMIN_BEARER}"
 config: |
   listen: "{LISTEN}"
   admin_listen: "{ADMIN}"

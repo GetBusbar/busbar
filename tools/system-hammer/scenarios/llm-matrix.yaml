@@ -1,6 +1,9 @@
 name: llm-matrix
 group: llm
 description: All 36 dialect pairings, whole and streamed (72 cases; suite full).
+env:
+  BUSBAR_ADMIN_TOKEN: "{ADMIN_BEARER}"
+  HAMMER_BEDROCK_KEY: "AKIAHAMMERACCESSKEY:hammer-secret-access-key"
 config: |
   listen: "{LISTEN}"
   admin_listen: "{ADMIN}"

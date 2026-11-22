@@ -5,8 +5,8 @@
 //! histograms, per-second throughput windows and error accounting by status.
 //!
 //! Design rules, all for "the driver is never the bottleneck":
-//! * one hyper client connection per worker (h1) or `streams` workers per connection (h2), no
-//!   connection pool, no per-request allocation beyond the request head hyper needs;
+//! * one hyper client connection per worker (h1) or `h2_inflight` workers per connection (h2), no
+//!   shared connection set, no per-request allocation beyond the request head hyper needs;
 //! * every worker owns its histogram and window counters; they are merged once at the end;
 //! * request heads (URI, header map) and bodies (`Bytes`) are built once and cloned per send;
 //! * open-loop arrivals come from one pacing thread that releases semaphore permits at the
@@ -83,8 +83,8 @@ pub struct Plan {
     pub warmup: Duration,
     pub measure: Duration,
     pub timeout: Duration,
-    /// h2c: in-flight streams per connection.
-    pub h2_streams: usize,
+    /// h2c: in-flight requests per connection.
+    pub h2_inflight: usize,
 }
 
 impl Plan {
@@ -376,7 +376,7 @@ struct Ctx {
     rate: f64,
     seq: AtomicU64,
     first_error: std::sync::OnceLock<String>,
-    /// h2c: one connection slot per group of `h2_streams` workers, the only place an h2c worker
+    /// h2c: one connection slot per group of `h2_inflight` workers, the only place an h2c worker
     /// gets a connection from (a dead one is redialled once for its whole group).
     h2: Vec<tokio::sync::Mutex<Option<Sender>>>,
 }
@@ -560,7 +560,7 @@ pub async fn run(plan: Plan) -> (Outcome, Option<String>) {
         }
     };
     let permits = matches!(plan.shape, Shape::Open { .. }).then(|| Arc::new(Semaphore::new(0)));
-    let per_conn = plan.h2_streams.max(1);
+    let per_conn = plan.h2_inflight.max(1);
     let groups = match plan.proto {
         Proto::H1 => 0,
         Proto::H2c => workers.div_ceil(per_conn),
@@ -687,7 +687,7 @@ mod tests {
             warmup: Duration::from_millis(10),
             measure: Duration::from_millis(100),
             timeout: Duration::from_secs(1),
-            h2_streams: 1,
+            h2_inflight: 1,
         }
     }
 
@@ -794,7 +794,7 @@ mod tests {
             warmup: Duration::from_secs(5),
             measure: Duration::from_secs(5),
             timeout: Duration::from_secs(1),
-            h2_streams: 1,
+            h2_inflight: 1,
         };
         let ctx = ctx(plan, Vec::new(), 5);
         let p = Prepared {
@@ -876,7 +876,7 @@ mod tests {
         assert!(seen > 0, "expected error-text sites in driver.rs");
     }
 
-    /// h2c keeps `ceil(workers / h2_streams)` connections for the whole run: a stream that times
+    /// h2c keeps `ceil(workers / h2_inflight)` connections for the whole run: a stream that times
     /// out does not break its h2 connection, so no worker dials a private one.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn h2c_timeouts_keep_the_shared_connections() {
@@ -910,7 +910,7 @@ mod tests {
             warmup: Duration::ZERO,
             measure: Duration::from_secs(1),
             timeout: Duration::from_millis(50),
-            h2_streams: 4,
+            h2_inflight: 4,
         };
         let (out, _) = run(plan).await;
         assert!(out.errors.get("timeout").copied().unwrap_or(0) > 0);
