@@ -413,6 +413,9 @@ fn native_served(
     };
     if let Some(governance) = &app.governance {
         let post = Arc::new(super::plane_node::NodeEndPost::new(Arc::clone(node)));
+        if let Some(native) = &served.native {
+            native.seat_journal.bind(&post);
+        }
         let money = Arc::new(busbar_kernel::plane_driver::PlaneMoney::new(
             Arc::clone(governance),
             Arc::clone(&post) as Arc<dyn busbar_kernel::plane_driver::EndPost>,

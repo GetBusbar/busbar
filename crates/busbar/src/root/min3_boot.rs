@@ -288,6 +288,8 @@ pub(crate) struct Booted {
     pub(crate) connects: Arc<super::connect_mount::Seats>,
     pub(crate) config_version: u64,
     pub(crate) seats: Vec<PortSeat>,
+    /// The dispatch journal every seat's walk shares; the serving end post binds to it.
+    pub(crate) seat_journal: Arc<super::plane_seats::SeatJournal>,
     pub(crate) core: Arc<CoreSecrets>,
     pub(crate) resolver: Arc<busbar_kernel::config::secret::SecretResolver>,
     pub(crate) deployment: [u8; 16],
@@ -1795,6 +1797,7 @@ impl Steps<'_> {
             trust: self.seat.trust.clone(),
             registration_auth: self.seat.registration_auth.clone(),
             caller_grants,
+            journal: Arc::clone(&self.seat.journal),
         };
         let wiring = compose_seat(
             &seat,
@@ -3146,7 +3149,9 @@ pub(super) async fn finish_with_store(
              (nothing a plane sights is served on trust)"
         );
     }
+    let seat_journal = Arc::<super::plane_seats::SeatJournal>::default();
     let seat = SeatShared {
+        journal: Arc::clone(&seat_journal),
         upstreams: declared
             .iter()
             .map(|(name, split)| (name.clone(), Arc::new(split.definitions.clone())))
@@ -3758,6 +3763,7 @@ pub(super) async fn finish_with_store(
         connects,
         config_version: environment.app.config_version,
         seats,
+        seat_journal,
         core,
         deployment: walked.deployment,
         work: Arc::clone(&shared.work),
