@@ -656,6 +656,11 @@ impl Drop for Node {
 }
 
 impl Node {
+    /// The node's process id (its `/proc/<pid>` readings: resident memory).
+    pub fn pid(&self) -> u32 {
+        self.child.id()
+    }
+
     pub fn log(&self) -> String {
         std::fs::read_to_string(&self.log).unwrap_or_default()
     }
