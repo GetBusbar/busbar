@@ -55,7 +55,7 @@ impl RequestRoutes {
 
 impl RequestAllocation {
     /// The retained Task supplied FORWARD + W_UPSTREAM. A W_MEMBER may not select a different domain.
-    /// A command is never a pool member, so the pool selection does not decide it: the key's
+    /// A command is never a member set member, so the member set selection does not decide it: the key's
     /// own grant of the command in the seat's declared kind does (K2, PM ruling 2 on #462).
     /// No FarEnd, exchange or synthetic URL is minted for a configured command.
     pub fn registration(
