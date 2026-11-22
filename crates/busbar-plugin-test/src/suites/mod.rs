@@ -152,6 +152,12 @@ pub enum Expect<'a> {
     },
     NotMine,
     Rejected(u32),
+    /// A4: a responder image's (D_RESPONDER) OK answer, as the port decoded it under the field rule: exactly
+    /// these response fields `(lowercase name, value)` in this order, and this RSP_STATUS (or none).
+    Responded {
+        status: Option<u16>,
+        fields: &'a [(&'a str, &'a [u8])],
+    },
 }
 
 // Every suite runs describe/open/close through the registry (round 10: inline under entry::guard, I10). Each
