@@ -560,7 +560,7 @@ fn forward_order() {
         limits: Limits::Within,
         unit: Unit::Admitted,
     };
-    assert_eq!(decide_forward(Money::Unit, &ok), Ok(()));
+    assert_eq!(decide_forward(Money::Unit, true, &ok), Ok(()));
     let everything_wrong = ForwardFacts {
         scope: ScopeJudged::Denied,
         priced: false,
@@ -570,11 +570,11 @@ fn forward_order() {
         },
     };
     assert_eq!(
-        decide_forward(Money::Unit, &everything_wrong),
+        decide_forward(Money::Unit, true, &everything_wrong),
         Err(Refusal::ScopeDenied)
     );
     assert_eq!(
-        decide_forward(Money::None, &everything_wrong),
+        decide_forward(Money::None, true, &everything_wrong),
         Err(Refusal::ScopeDenied)
     );
     let unpriced = ForwardFacts {
@@ -582,11 +582,11 @@ fn forward_order() {
         ..everything_wrong
     };
     assert_eq!(
-        decide_forward(Money::Unit, &unpriced),
+        decide_forward(Money::Unit, true, &unpriced),
         Err(Refusal::Unpriced)
     );
     assert_eq!(
-        decide_forward(Money::None, &unpriced),
+        decide_forward(Money::None, true, &unpriced),
         Ok(()),
         "no money, nothing counted"
     );
@@ -595,7 +595,7 @@ fn forward_order() {
         ..unpriced
     };
     assert_eq!(
-        decide_forward(Money::Unit, &limited),
+        decide_forward(Money::Unit, true, &limited),
         Err(Refusal::InFlight)
     );
     let spent = ForwardFacts {
@@ -603,7 +603,7 @@ fn forward_order() {
         ..limited
     };
     assert_eq!(
-        decide_forward(Money::Unit, &spent),
+        decide_forward(Money::Unit, true, &spent),
         Err(Refusal::BudgetSpent {
             retry_after_s: None
         })
@@ -617,13 +617,14 @@ fn forward_order() {
         ),
     ] {
         assert_eq!(
-            decide_forward(Money::Unit, &ForwardFacts { limits, ..ok }),
+            decide_forward(Money::Unit, true, &ForwardFacts { limits, ..ok }),
             Err(refusal)
         );
     }
     assert_eq!(
         decide_forward(
             Money::Unit,
+            true,
             &ForwardFacts {
                 unit: Unit::Unwritable,
                 ..ok
@@ -867,6 +868,7 @@ fn stated(class: RouteClass, who: Who, scope: Scope, money: Money) -> RouteRecor
         scope,
         scope_stated: true,
         money,
+        charges: crate::auth::route_record::Charges::Every,
         caller_state: CallerState::Shared,
     }
 }
@@ -1480,7 +1482,7 @@ fn an_audience_bound_plane_takes_only_a_bound_credential() {
 fn a_governance_block_is_answered_by_its_row() {
     use crate::governance::LimitBlocked;
     let limit = |metric: &'static str, retry_after: Option<u64>| LimitBlocked::Limit {
-        group: "g".into(),
+        group: busbar_contract::kept::Text::fixed("g"),
         metric,
         window: retry_after.map(|_| "minute"),
         scope: None,
@@ -1489,8 +1491,8 @@ fn a_governance_block_is_answered_by_its_row() {
     };
     #[rustfmt::skip]
     let rows = [
-        (LimitBlocked::MissingGroup("g".into()), Refusal::GroupUnknown, 403),
-        (LimitBlocked::Disabled("g".into()), Refusal::GroupFrozen, 403),
+        (LimitBlocked::MissingGroup(busbar_contract::kept::Text::fixed("g")), Refusal::GroupUnknown, 403),
+        (LimitBlocked::Disabled(busbar_contract::kept::Text::fixed("g")), Refusal::GroupFrozen, 403),
         (limit("concurrent", None), Refusal::InFlight, 429),
         (limit("requests", Some(12)), Refusal::Window { retry_after_s: 12 }, 429),
         (limit("tokens", Some(3)), Refusal::Window { retry_after_s: 3 }, 429),

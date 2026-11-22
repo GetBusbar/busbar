@@ -132,6 +132,13 @@ pub(crate) fn capture(
             selection(&mut selections, &target.provider, &target.auth_selection)?;
         }
     }
+    // A provider's acceptance is its connection's own (PV-2): the provider's data dials read it (its catalog
+    // route's `accept`) whether or not an outbound binding toward a token endpoint does too. It is never the
+    // acceptance of an identity-providers instance the provider's `auth` names: judged from the config alone,
+    // before any instance is admitted.
+    identity_provider_acceptance_refusal(&cfg.min3.insecure_transport, &selections, &|name| {
+        cfg.identity_providers.contains_key(name)
+    })?;
     let kernel_seal = busbar_kernel::seal::acquire();
     let seal = busbar_contract::caps::Grant::<busbar_contract::caps::Sign>::mint(&kernel_seal);
     let mut operators = Vec::new();
@@ -279,26 +286,6 @@ pub(crate) fn capture(
             limits: implicit_limits(cfg, implicit),
         });
     }
-    // A provider acceptance no binding reads would sit unused: refused, as the loader refuses an
-    // acceptance none of an instance's declared endpoints needs (BUSBAR-3163).
-    for (section, provider) in cfg.min3.insecure_transport.keys() {
-        if &**section != busbar_kernel::config::min3::PROVIDERS_SECTION
-            || !selections.contains_key(&**provider)
-        {
-            continue;
-        }
-        if !bindings
-            .implicit
-            .iter()
-            .any(|one| one.provider_acceptance.as_deref() == Some(&**provider))
-        {
-            return Err(format!(
-                "BUSBAR-3163: providers.{provider}.insecure_transport is set, but the provider's auth is \
-                 no outbound style core binds for it (its own `auth:` style with a token_url), so nothing \
-                 reads the acceptance. Remove it, or set insecure_transport on the auth instance it names"
-            ));
-        }
-    }
     Ok(Plan {
         bindings,
         styles: admitted,
@@ -310,9 +297,39 @@ pub(crate) fn capture(
     })
 }
 
+/// BUSBAR-3163: `providers.<p>.insecure_transport` is refused when the provider's `auth` names an
+/// `identity-providers:` instance (`is_instance`; an authored instance wins over a style word of the same name).
+/// That instance dials the token endpoint and reads its own `insecure_transport`; the provider's would widen the
+/// provider's data dials instead of the endpoint the operator meant.
+fn identity_provider_acceptance_refusal(
+    accepted: &busbar_kernel::config::min3::InsecureTransportMap,
+    selections: &BTreeMap<String, ProviderAuthSelection>,
+    is_instance: &dyn Fn(&str) -> bool,
+) -> Result<(), String> {
+    for (provider, auth) in selections {
+        let ProviderAuthSelection::Instance(instance) = auth else {
+            continue;
+        };
+        let key: (Box<str>, Box<str>) = (
+            busbar_kernel::config::min3::PROVIDERS_SECTION.into(),
+            provider.as_str().into(),
+        );
+        if is_instance(instance) && accepted.contains_key(&key) {
+            return Err(format!(
+                "BUSBAR-3163: providers.{provider}.insecure_transport is set, but the provider's auth names the \
+                 identity-providers instance '{instance}', which dials the token endpoint and reads its own \
+                 acceptance. Remove providers.{provider}.insecure_transport and write \
+                 identity-providers.{instance}.insecure_transport instead"
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// The limits an implicit binding opens with, at boot and at `--validate` alike. No config block names an
-/// implicit binding: a catalog-styled `<p>-outbound` takes the provider's own `providers.<p>.insecure_transport`
-/// (loopback token endpoints only, judged at config load); every other one opens with verified TLS only.
+/// implicit binding: a catalog-styled `<p>-outbound` handed the provider's `token_url` takes the provider's own
+/// `providers.<p>.insecure_transport` (loopback token endpoints only, judged at config load); every other one,
+/// a `<p>-outbound` with no `token_url` included, opens with verified TLS only.
 pub(crate) fn implicit_limits(
     cfg: &RootCfg,
     implicit: &busbar_kernel::auth_bindings::ImplicitInstance,
@@ -513,5 +530,213 @@ mod tests {
         );
         assert!(schema_keys("not json").is_empty());
         assert!(schema_keys(r#"{"type":"object"}"#).is_empty());
+    }
+
+    /// `providers.p` as config.yaml writes it with `extra` keys and `insecure_transport`, resolved against a
+    /// catalog entry stating no `token_url`.
+    fn accepting_provider(extra: &str) -> RootCfg {
+        let grammar = busbar_kernel::config::Grammar::empty();
+        let deploy = busbar_kernel::config::deploy_from_yaml_str(
+            &format!(
+                "providers:\n  p:\n    api_key: none\n{extra}    insecure_transport: \
+                 {{ accept: plaintext, reason: \"lab\" }}\n"
+            ),
+            &grammar,
+        )
+        .unwrap_or_else(|e| panic!("the config parses: {e}"));
+        let catalog = busbar_kernel::config::providers::catalog_from_str(
+            "p:\n  protocol: openai\n  base_url: \"https://api.example.com\"\n",
+            &grammar,
+        )
+        .expect("the catalog parses");
+        busbar_kernel::config::resolve(&deploy, &catalog).expect("resolves")
+    }
+
+    /// PV2-SEC-IMPLICIT-ACCEPT: the limits the catalog-styled `<p>-outbound` login binding opens with. The
+    /// provider's acceptance reaches it only toward the provider's own `token_url`, which config load judged
+    /// loopback; with no `token_url` the style dials an endpoint no config states (jwt-bearer posts its signed
+    /// assertion to the service-account JSON's `token_uri`), so the binding opens with verified TLS only.
+    #[test]
+    fn the_login_binding_opens_with_the_providers_acceptance_only_toward_a_loopback_token_url() {
+        use busbar_plugin_abi::host_side::caller::Accept;
+        let login_accept = |cfg: &RootCfg| {
+            let entry = cfg.providers.get("p").expect("the entry resolves");
+            let providers = [ProviderView {
+                name: "p",
+                protocol: "openai",
+                base_url: Some(&entry.base_url),
+                auth: auth_bindings::ProviderAuth::Style("jwt-bearer"),
+                has_api_key: true,
+                token_url: entry.token_url.as_deref(),
+                scope: None,
+                subject: None,
+            }];
+            let members = [auth_bindings::MemberView {
+                member: "m",
+                plane: "llm",
+                image: "llm",
+                provider: "p",
+                dialect: None,
+            }];
+            let styles = [("oauth", vec!["jwt-bearer"])];
+            let bindings = auth_bindings::bind_providers(&auth_bindings::ProviderPlan {
+                members: &members,
+                providers: &providers,
+                rows: &[],
+                styles: &styles,
+                operator: &[],
+            })
+            .unwrap_or_else(|errors| panic!("binds: {errors:?}"));
+            let login = bindings
+                .implicit
+                .iter()
+                .find(|one| &*one.name == "p-outbound")
+                .expect("core opens the login binding");
+            implicit_limits(cfg, login).accept
+        };
+        let no_token_url = accepting_provider("");
+        assert_eq!(
+            busbar_kernel::appbuild::instance_limits(
+                &no_token_url,
+                busbar_kernel::config::min3::PROVIDERS_SECTION,
+                "p"
+            )
+            .accept,
+            Accept(Accept::PLAINTEXT),
+            "the connection's own acceptance stands for its data dials (PV-2)"
+        );
+        assert_eq!(
+            login_accept(&no_token_url),
+            Accept::default(),
+            "no token_url: the login binding opens with verified TLS only"
+        );
+        assert_eq!(
+            login_accept(&accepting_provider(
+                "    token_url: \"http://127.0.0.1:9/token\"\n"
+            )),
+            Accept(Accept::PLAINTEXT),
+            "a loopback token_url: the login binding takes the provider's acceptance"
+        );
+    }
+
+    /// PV2-SEC-IDP-REFUSAL: a provider whose `auth` names an `identity-providers:` instance dials its token
+    /// endpoint through that instance, which reads its own `insecure_transport`; the provider's acceptance would
+    /// widen the provider's data dials instead of the endpoint the operator meant. Refused (BUSBAR-3163) at plan
+    /// capture, naming both paths. A style word with no authored instance, a catalog style, no `auth`, or no
+    /// acceptance is not refused.
+    #[test]
+    fn a_provider_acceptance_is_refused_when_its_auth_names_an_identity_provider() {
+        let cfg = accepting_provider("");
+        let accepted = &cfg.min3.insecure_transport;
+        let idp = |name: &str| name == "corp-sso";
+        let select = |auth: ProviderAuthSelection| BTreeMap::from([("p".to_owned(), auth)]);
+        let refusal = identity_provider_acceptance_refusal(
+            accepted,
+            &select(ProviderAuthSelection::Instance("corp-sso".into())),
+            &idp,
+        )
+        .expect_err("an identity-providers instance: refused");
+        assert!(
+            refusal.starts_with(
+                "BUSBAR-3163: providers.p.insecure_transport is set, but the provider's auth names the \
+                 identity-providers instance 'corp-sso'"
+            ),
+            "{refusal}"
+        );
+        assert!(
+            refusal.contains("identity-providers.corp-sso.insecure_transport"),
+            "{refusal}"
+        );
+        for auth in [
+            ProviderAuthSelection::Instance("jwt-bearer".into()),
+            ProviderAuthSelection::Style("jwt-bearer".into()),
+            ProviderAuthSelection::Implicit,
+        ] {
+            assert_eq!(
+                identity_provider_acceptance_refusal(accepted, &select(auth), &idp),
+                Ok(())
+            );
+        }
+        assert_eq!(
+            identity_provider_acceptance_refusal(
+                &Default::default(),
+                &select(ProviderAuthSelection::Instance("corp-sso".into())),
+                &idp,
+            ),
+            Ok(()),
+            "no acceptance on the provider: nothing to refuse"
+        );
+    }
+
+    /// PV2-SEC-IDP-REFUSAL: the config the refusal guards, through the plan capture boot runs. A provider whose
+    /// `auth` names an `identity-providers:` instance and that writes its own `insecure_transport` is refused
+    /// (BUSBAR-3163 naming both paths) under the linked images; without the acceptance it is not.
+    #[cfg(distribution_root)]
+    #[test]
+    fn plan_capture_refuses_a_provider_acceptance_whose_auth_names_an_identity_provider() {
+        use crate::distribution::config_validation_application::{
+            boot_read, linked_provider_planes, Doc,
+        };
+        let operator = crate::root::test_plugins::bind_operator();
+        let defs = std::collections::HashMap::from([(
+            "p".to_owned(),
+            busbar_contract::yaml::from_str::<busbar_kernel::config::ProviderDef>(
+                "protocol: openai\nbase_url: \"https://api.example.com\"\n",
+            )
+            .expect("the fixture provider definition parses"),
+        )]);
+        let process = crate::root::boot::images::process().expect("the process plugin resources");
+        let plugins = busbar_kernel::config::PluginsCfg {
+            enabled: false,
+            ..Default::default()
+        };
+        let files = crate::root::boot::images::prepare(
+            &process,
+            &busbar_kernel::config::grammar::PhaseOneIn::of(&plugins),
+        )
+        .map_err(|refusal| refusal.0)
+        .expect("the linked images prepare as the start stage prepares them");
+        let capture_of = |acceptance: bool| {
+            let mut document = Doc::new()
+                .model("m", serde_json::json!({ "provider": "p" }))
+                .document();
+            document["identity-providers"] = serde_json::json!({ "corp-sso": {
+                "module": operator,
+                "settings": { "sha256": busbar_contract::redacted::sha256_hex(b"idp-refusal") },
+            } });
+            document["providers"]["p"] =
+                serde_json::json!({ "api_key": "none", "auth": "corp-sso" });
+            if acceptance {
+                document["providers"]["p"]["insecure_transport"] =
+                    serde_json::json!({ "accept": "plaintext", "reason": "lab token sidecar" });
+            }
+            let deploy = boot_read(document).expect("the document reads");
+            let resolved = busbar_kernel::config::resolve_with_provider_planes(
+                &deploy,
+                &defs,
+                &linked_provider_planes(),
+            )
+            .expect("the document resolves");
+            capture(&files, &resolved.config, &resolved.catalogs).map(|_| ())
+        };
+        let refusal =
+            capture_of(true).expect_err("the provider's acceptance is refused at plan capture");
+        assert!(
+            refusal.starts_with(
+                "BUSBAR-3163: providers.p.insecure_transport is set, but the provider's auth names the \
+                 identity-providers instance 'corp-sso'"
+            ),
+            "{refusal}"
+        );
+        assert!(
+            refusal.contains("identity-providers.corp-sso.insecure_transport"),
+            "{refusal}"
+        );
+        if let Err(refusal) = capture_of(false) {
+            assert!(
+                !refusal.contains("BUSBAR-3163"),
+                "no acceptance, nothing to refuse: {refusal}"
+            );
+        }
     }
 }

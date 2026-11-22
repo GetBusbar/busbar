@@ -38,6 +38,8 @@ async fn a_panicking_handler_fails_only_its_own_request() {
         settings.is_object(),
         "the actual store settings are an object"
     );
+    // 1.6.0 always needs an admin credential: bind the linked operator before the read.
+    crate::root::test_plugins::bind_operator();
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         serde_json::json!({
             "providers": {},
@@ -124,6 +126,20 @@ async fn a_panicking_handler_fails_only_its_own_request() {
     ];
     let (router, admin, handle) =
         busbar_kernel::build_split_routers_serving(Arc::new(app), routes, 1 << 20, 0, false);
+    // The product's listener admits every request and hands the plane routes its lease; this
+    // fixture serves the kernel router directly, so it admits the same way.
+    let admission = busbar_kernel::limits::process_admission::ProcessAdmission::new(
+        busbar_kernel::config::DEFAULT_MAX_INBOUND_CONCURRENT,
+    );
+    let router = router.layer(axum::middleware::from_fn(
+        move |mut req: axum::extract::Request, next: axum::middleware::Next| {
+            let lease = admission
+                .try_enter(busbar_kernel::limits::process_admission::AdmissionClass::Data)
+                .expect("the fixture's admission has room");
+            req.extensions_mut().insert(lease);
+            next.run(req)
+        },
+    ));
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();

@@ -105,18 +105,3 @@ pub(crate) fn core_answer(
         body: body(word(refusal), row.text.unwrap_or(text)),
     }
 }
-
-/// `auth::core_answer::client_refusal`: the `ClientRefusal` a row records and hands a plane to
-/// render: the row's own text when it has one, else `text`, owned for the record.
-#[cold]
-#[inline(never)]
-pub(crate) fn client_refusal(row: &Row, text: &str) -> crate::refusal::ClientRefusal {
-    crate::refusal::ClientRefusal {
-        status: row.status,
-        code: row.code,
-        text: match row.text {
-            Some(fixed) => fixed.into(),
-            None => text.to_owned().into(),
-        },
-    }
-}

@@ -33,7 +33,12 @@ fn reject(action: &str, resource: &str, actor: &str, e: &AdminError) -> Response
 }
 
 pub(crate) async fn info(State(handle): State<Arc<AppHandle>>) -> Response {
-    respond(StatusCode::OK, service(&handle).info().await)
+    let app = handle.load();
+    let not_ready = handle.readiness(&app);
+    respond(
+        StatusCode::OK,
+        AdminService::new(app).info(&not_ready).await,
+    )
 }
 
 /// The `?include=` decorations a list read asks for: a comma list whose every name is one of
@@ -338,9 +343,12 @@ pub(crate) async fn remove_plugin(
     let expected = query.get("expected_archive_sha256").cloned();
     if let Some(value) = &expected {
         if !valid_archive_sha256(value) {
-            return err_json(&AdminError::Validation(
-                "expected_archive_sha256 must be 64 lowercase hexadecimal characters".into(),
-            ));
+            return err_json_cond(
+                &AdminError::Validation(
+                    "expected_archive_sha256 must be 64 lowercase hexadecimal characters".into(),
+                ),
+                Cond::InvalidQueryValue,
+            );
         }
     }
 
@@ -366,9 +374,11 @@ pub(crate) async fn remove_plugin(
 
 pub(crate) async fn reload_plugins(
     State(handle): State<Arc<AppHandle>>,
+    headers: busbar_kernel::inbound::http_projection::AdminHeaders,
     axum::Extension(principal): axum::Extension<busbar_kernel::auth::AuthPrincipal>,
 ) -> Response {
     let actor = principal.actor_id().to_string();
+    let operation_key = super::generation::operation_key(&headers);
     let card_origin = format!("plugins/reload by {actor}");
 
     let out = busbar_kernel::config::transaction::config_reload_transaction(&handle, |txn| {
@@ -378,16 +388,18 @@ pub(crate) async fn reload_plugins(
                 let view = AdminService::new(snapshot).reload_store_plugins()?;
                 return Ok(Outcome::Value((None, Ok(view))));
             }
-            // The failure text can be a plugin's own words (an instance open it refused): it
-            // rides in `details`, never in the message (ADMIN-API-1.6 section 1.3).
+            // Configuration files that do not read are the host's own judgment: invalid config,
+            // nothing changed. A build refused after a clean read can be a plugin's own words (an
+            // instance open it refused): it rides in `details`, never in the message
+            // (ADMIN-API-1.6 section 1.3).
             let (next, gov_rotate, limits) =
-                Box::pin(rebuild_app_from_disk(&snapshot, "plugins.reload"))
+                Box::pin(rebuild_app_from_disk_staged(&snapshot, "plugins.reload"))
                     .await
-                    .map_err(|error| match error {
-                        AdminError::Validation(text) => {
+                    .map_err(|failure| match failure {
+                        RebuildFailure::Read(error) => error,
+                        RebuildFailure::Build(text) => {
                             AdminError::plugin_text(Cond::PluginRejected, Some(text), None, None)
                         }
-                        other => other,
                     })?;
             let installed = Arc::new(next);
 
@@ -417,13 +429,17 @@ pub(crate) async fn reload_plugins(
                 &actor,
             );
             match projected {
-                Ok(view) => ok_json(StatusCode::OK, &view),
+                Ok(mut view) => {
+                    view.operation_key = operation_key;
+                    ok_json(StatusCode::OK, &view)
+                }
                 Err(e) => err_json(&e),
             }
         }
 
         Ok((None, projected)) => match projected {
-            Ok(view) => {
+            Ok(mut view) => {
+                view.operation_key = operation_key;
                 audit::AUDIT.record_by(
                     "plugin.reload",
                     "plugin:dir",
@@ -432,9 +448,29 @@ pub(crate) async fn reload_plugins(
                 );
                 ok_json(StatusCode::OK, &view)
             }
-            Err(e) => reject("plugin.reload", "plugin:dir", &actor, &e),
+            Err(e) => reject_reload(&actor, &e),
         },
-        Err(e) => reject("plugin.reload", "plugin:dir", &actor, &e),
+        Err(e) => reject_reload(&actor, &e),
+    }
+}
+
+/// A refused plugin reload, audited. A validation refusal of the host's own (configuration files
+/// that do not read, a plugins: block that cannot be judged) is the declared `invalid_config`:
+/// nothing changed (whatever condition the read named for another operation). A plugin's own
+/// words keep their `plugin_rejected` condition.
+fn reject_reload(actor: &str, e: &AdminError) -> Response {
+    let bare = e.bare();
+    match bare {
+        AdminError::Validation(_) => {
+            audit::AUDIT.record_by(
+                "plugin.reload",
+                "plugin:dir",
+                audit::OUTCOME_REJECTED,
+                actor,
+            );
+            err_json_cond(bare, Cond::InvalidConfig)
+        }
+        _ => reject("plugin.reload", "plugin:dir", actor, e),
     }
 }
 
@@ -507,7 +543,8 @@ pub(crate) async fn rollback_plugin(
         let Some(overlay_path) = current.overlay_path.clone() else {
             return Err(AdminError::Validation(
                 busbar_kernel::config::overlay::NO_WRITABLE_OVERLAY_MSG.to_string(),
-            ));
+            )
+            .declared(Cond::NoDiskBase));
         };
         let snapshot = current.clone();
         Ok(txn.store_write_async(async move {
@@ -767,9 +804,12 @@ pub(crate) async fn get_usage(
         Some(v) => match v.parse::<u64>() {
             Ok(w) => Some(w),
             Err(_) => {
-                return err_json(&AdminError::Validation(
-                    "invalid `window`: expected a UTC-day bucket start epoch".into(),
-                ))
+                return err_json_cond(
+                    &AdminError::Validation(
+                        "invalid `window`: expected a UTC-day bucket start epoch".into(),
+                    ),
+                    Cond::InvalidQueryValue,
+                )
             }
         },
     };
@@ -779,9 +819,13 @@ pub(crate) async fn get_usage(
         Some(v) => match busbar_kernel::cost::EntryKey::parse_hex(v) {
             Some(key) => Some(key),
             None => {
-                return err_json(&AdminError::Validation(
-                    "invalid `as_of`: expected a 40-hex-digit rate-card history entry key".into(),
-                ))
+                return err_json_cond(
+                    &AdminError::Validation(
+                        "invalid `as_of`: expected a 40-hex-digit rate-card history entry key"
+                            .into(),
+                    ),
+                    Cond::InvalidQueryValue,
+                )
             }
         },
     };
@@ -1228,6 +1272,46 @@ where
     })
 }
 
+/// Whether `name`, with `parent` as its parent, hangs off a broken chain in `groups`: a parent that
+/// does not exist, or a chain that loops back.
+fn broken_tree(
+    groups: &std::collections::BTreeMap<String, busbar_kernel::config::GroupCfg>,
+    name: &str,
+    parent: Option<&str>,
+) -> bool {
+    let mut seen = vec![name];
+    let mut cursor = parent;
+    while let Some(current) = cursor {
+        if seen.contains(&current) {
+            return true;
+        }
+        let Some(group) = groups.get(current) else {
+            return true;
+        };
+        seen.push(current);
+        cursor = group.parent.as_deref();
+    }
+    false
+}
+
+/// A group candidate the tree judgment refused. A dangling or cyclic parent is the declared
+/// `invalid_tree`; any other refusal of the candidate (its name, its limits) keeps its own reason.
+fn group_candidate_refusal(
+    current: &busbar_kernel::state::App,
+    name: &str,
+    parent: Option<&str>,
+    error: busbar_kernel::config::transaction::TxnError,
+) -> AdminError {
+    let error = AdminError::from(error);
+    if matches!(error, AdminError::Validation(_))
+        && broken_tree(&current.groups_registry, name, parent)
+    {
+        error.declared(Cond::InvalidTree)
+    } else {
+        error
+    }
+}
+
 pub(crate) async fn register_group(
     State(handle): State<Arc<AppHandle>>,
     axum::Extension(principal): axum::Extension<busbar_kernel::auth::AuthPrincipal>,
@@ -1252,7 +1336,10 @@ pub(crate) async fn register_group(
             return Err(e);
         }
         let existed = current.groups_registry.contains_key(&txn_name);
-        let groups = build_with_group(current, &txn_name, cfg)?.groups_registry;
+        let parent = cfg.parent.clone();
+        let groups = build_with_group(current, &txn_name, cfg)
+            .map_err(|e| group_candidate_refusal(current, &txn_name, parent.as_deref(), e))?
+            .groups_registry;
         Ok(group_generation(
             current.clone(),
             groups,
@@ -1310,7 +1397,10 @@ pub(crate) async fn put_group(
         if let Some(e) = stale_if_match(expected, current.config_version) {
             return Err(e);
         }
-        let groups = build_with_group(current, &txn_name, cfg)?.groups_registry;
+        let parent = cfg.parent.clone();
+        let groups = build_with_group(current, &txn_name, cfg)
+            .map_err(|e| group_candidate_refusal(current, &txn_name, parent.as_deref(), e))?
+            .groups_registry;
         Ok(group_generation(
             current.clone(),
             groups,
@@ -1373,7 +1463,10 @@ pub(crate) async fn patch_group(
         }
 
         let merged = req.apply(existing.clone())?;
-        let groups = build_with_group(current, &txn_name, merged)?.groups_registry;
+        let parent = merged.parent.clone();
+        let groups = build_with_group(current, &txn_name, merged)
+            .map_err(|e| group_candidate_refusal(current, &txn_name, parent.as_deref(), e))?
+            .groups_registry;
         Ok(group_generation(
             current.clone(),
             groups,
@@ -1509,10 +1602,13 @@ pub(crate) async fn reset_overlay_section(
             .filter(|s| served(s))
             .map(|s| format!("`{}`", s.as_str()))
             .collect();
-        return err_json(&AdminError::Validation(format!(
-            "unknown overlay section `{section}`: expected {}",
-            overlay_names_sentence(&names)
-        )));
+        return err_json_cond(
+            &AdminError::Validation(format!(
+                "unknown overlay section `{section}`: expected {}",
+                overlay_names_sentence(&names)
+            )),
+            Cond::UnknownSection,
+        );
     };
     let resource = format!("overlay:{}", section.as_str());
     let expected = ok_or_respond!(if_match_version(&headers));
@@ -1575,7 +1671,8 @@ pub(crate) async fn reset_overlay_section(
                     "this busbar was started without config files (ephemeral mode); a per-section \
                      reset has no disk truth to revert to"
                         .into(),
-                ));
+                )
+                .declared(Cond::NoDiskBase));
             };
             let loaded_base = crate::v1::service::read_disk_generation(
                 &snapshot,
@@ -1583,7 +1680,8 @@ pub(crate) async fn reset_overlay_section(
                 crate::v1::service::overlay_anchor(&snapshot),
                 "config.clear_section",
             )
-            .await?;
+            .await
+            .map_err(disk_refusal)?;
 
 
 
@@ -1667,7 +1765,7 @@ pub(crate) async fn reset_overlay_section(
                     (app, rotate, limits)
                 })
             }).await
-            .map_err(AdminError::Validation)?;
+            .map_err(|text| AdminError::Validation(text).declared(Cond::InvalidConfig))?;
             let (built, gov_rotate, limits) = built;
             let installed = Arc::new(built);
 
@@ -1949,9 +2047,12 @@ pub(crate) async fn get_config_version(
     Path(v): Path<String>,
 ) -> Response {
     let Ok(v) = v.parse::<u64>() else {
-        return err_json(&AdminError::Validation(format!(
-            "config version must be a non-negative integer; got `{v}`"
-        )));
+        return err_json_cond(
+            &AdminError::Validation(format!(
+                "config version must be a non-negative integer; got `{v}`"
+            )),
+            Cond::NonNumericPath,
+        );
     };
     match handle.load().versions().get(v) {
         Some(cv) => {
@@ -2000,9 +2101,12 @@ pub(crate) async fn config_diff(
         q.get("from").and_then(|s| s.parse::<u64>().ok()),
         q.get("to").and_then(|s| s.parse::<u64>().ok()),
     ) else {
-        return err_json(&AdminError::Validation(
-            "`from` and `to` query params (version numbers) are required".into(),
-        ));
+        return err_json_cond(
+            &AdminError::Validation(
+                "`from` and `to` query params (version numbers) are required".into(),
+            ),
+            Cond::MissingRequiredQuery,
+        );
     };
     let app = handle.load();
 
@@ -2109,7 +2213,8 @@ pub(crate) async fn rollback_config(
                 target.global_hooks,
                 "config.rollback",
             ))
-            .await?;
+            .await
+            .map_err(disk_refusal)?;
             let installed = Arc::new(next);
 
             let p = installed.clone();
@@ -2186,8 +2291,10 @@ pub(crate) async fn put_auth(
     // asked, which a configuration transaction does not wait on): the candidate is the selected
     // configuration with the new chain, and the transaction below commits only on that same
     // version, so the guard's verdict is about the configuration it changes.
+    // An empty chain identifies no one (1.6.0 has no open admin posture), so it never survives: the
+    // caller would be locked out with everyone else.
     let judged = handle.load();
-    let survives = req.admin_auth.is_empty() || {
+    let survives = !req.admin_auth.is_empty() && {
         let mut candidate = busbar_kernel::state::App::clone(&judged);
         candidate.admin_chain = req.admin_auth.clone();
         busbar_kernel::auth::dry_run_admin_scope_for(
@@ -2208,41 +2315,56 @@ pub(crate) async fn put_auth(
         if let Some(e) = stale_if_match(Some(judged), current.config_version) {
             return Err(e);
         }
-
-
-
-
-
-
+        // ADMIN-API-1.6-ONE-MODEL §8.1: an empty chain is the removed open admin posture. It is
+        // the lock-out guard's terminal 409 whatever else the deployment allows, and changes
+        // nothing.
+        if req.admin_auth.is_empty() {
+            return Err(AdminError::Conflict(
+                "an empty admin_auth chain identifies no one: 1.6.0 has no open admin posture, so \
+                 it would lock every caller out of the admin API. Name at least one admin \
+                 provider; nothing was changed"
+                    .into(),
+            ));
+        }
         if current.overlay_path.is_none() {
             return Err(AdminError::Validation(
                 busbar_kernel::config::overlay::NO_WRITABLE_OVERLAY_MSG.to_string(),
             ));
         }
-
-
-
         let in_process = busbar_kernel::preflight::root_rows().in_process_auth;
+        // A defined `identity-providers.<name>` an admitted `kind: auth` plugin answers: the
+        // operator row (by its key or canonical name: a provider under another name backed by the
+        // operator module is the operator credential) or a native auth image. The candidate built
+        // below opens it exactly as a boot does, and refuses it if it cannot.
+        let defined = |name: &str| {
+            current.identity_providers.get(name).is_some_and(|def| {
+                let module = def.module.trim();
+                !module.is_empty()
+                    && (busbar_kernel::config::names_operator(module)
+                        || busbar_kernel::preflight::native_auth_answers(module))
+            })
+        };
         for name in &req.admin_auth {
             let known = name == busbar_kernel::config::KEYS_MODULE
                 || current.admin_modules.operator.is(name)
                 || current.admin_modules.modules.contains_key(name)
-                || in_process.is_some_and(|answers| answers(name));
+                || in_process.is_some_and(|answers| answers(name))
+                || defined(name);
             if !known {
                 return Err(AdminError::Validation(format!(
                     "admin_auth names '{name}', which no admitted `kind: auth` plugin answers to"
-                )));
+                ))
+                .declared(Cond::UnknownModule));
             }
         }
-        // An empty chain is refused by the kernel's one admission policy (409 conflict) at commit:
-        // 1.6.0 has no open admin posture (ADMIN-API-1.6-ONE-MODEL §8.1).
         if !survives {
             return Err(AdminError::Conflict(
                 "the new admin_auth chain would not grant THIS caller full scope — refusing to lock \
                  you out. Authenticate with a credential the new chain accepts (at full scope) and \
                  retry, or change the chain in config.yaml and restart"
                     .into(),
-            ));
+            )
+            .declared(Cond::LockoutSelf));
         }
 
         // A fresh configuration generation, never a clone of the serving App (its native admin
@@ -2368,26 +2490,53 @@ fn credential_flush_response(
     ok_json(StatusCode::OK, &json!({ "flushed": flushed }))
 }
 
+/// What a disk rebuild yields: the next App, its credential rotation and its limits.
+type Rebuilt = (
+    busbar_kernel::state::App,
+    Option<busbar_kernel::GovCredentialRotation>,
+    busbar_kernel::InstalledLimits,
+);
+
+/// Where a disk rebuild stopped: reading the configuration files (the host's own judgment of
+/// them), or building the App from a document that read clean (where an instance a plugin opens
+/// can refuse in its own words).
+pub(crate) enum RebuildFailure {
+    Read(AdminError),
+    Build(String),
+}
+
 #[cold]
 #[inline(never)]
 pub(crate) async fn rebuild_app_from_disk(
     current: &Arc<busbar_kernel::state::App>,
     operation: &'static str,
-) -> Result<
-    (
-        busbar_kernel::state::App,
-        Option<busbar_kernel::GovCredentialRotation>,
-        busbar_kernel::InstalledLimits,
-    ),
-    AdminError,
-> {
+) -> Result<Rebuilt, AdminError> {
+    Box::pin(rebuild_app_from_disk_staged(current, operation))
+        .await
+        .map_err(|failure| match failure {
+            RebuildFailure::Read(error) => error,
+            RebuildFailure::Build(text) => AdminError::Validation(text),
+        })
+}
+
+/// [`rebuild_app_from_disk`], telling a configuration that does not read from one whose build
+/// was refused.
+#[cold]
+#[inline(never)]
+pub(crate) async fn rebuild_app_from_disk_staged(
+    current: &Arc<busbar_kernel::state::App>,
+    operation: &'static str,
+) -> Result<Rebuilt, RebuildFailure> {
     let (Some(config_path), Some(_)) =
         (current.config_path.clone(), current.providers_path.clone())
     else {
-        return Err(AdminError::Validation(
-            "this busbar was started without config files (ephemeral mode); reload has no \
+        return Err(RebuildFailure::Read(
+            AdminError::Validation(
+                "this busbar was started without config files (ephemeral mode); reload has no \
                     disk truth to read"
-                .into(),
+                    .into(),
+            )
+            .declared(Cond::NoDiskBase),
         ));
     };
 
@@ -2409,9 +2558,13 @@ pub(crate) async fn rebuild_app_from_disk(
             .and_then(busbar_kernel::config::overlay::OverlayStore::from_core),
     };
     let mut loaded =
-        crate::v1::service::read_disk_generation(current, &config_path, overlay, operation).await?;
+        crate::v1::service::read_disk_generation(current, &config_path, overlay, operation)
+            .await
+            .map_err(RebuildFailure::Read)?;
 
-    let mut cfg = loaded.disk_candidate().map_err(AdminError::Validation)?;
+    let mut cfg = loaded
+        .disk_candidate()
+        .map_err(|text| RebuildFailure::Read(AdminError::Validation(text)))?;
 
     let base_hook_names = loaded.resource_ownership.hook_names().clone();
     let base_group_names = loaded.resource_ownership.group_names().clone();
@@ -2430,7 +2583,7 @@ pub(crate) async fn rebuild_app_from_disk(
         &current.root_rules,
     ))
     .await
-    .map_err(AdminError::Validation)
+    .map_err(RebuildFailure::Build)
     .map(|(mut app, rotate, limits)| {
         busbar_kernel::config::readback::ConfiguredView::capture_documents(
             &mut app,
@@ -2439,6 +2592,28 @@ pub(crate) async fn rebuild_app_from_disk(
         );
         (app, rotate, limits)
     })
+}
+
+/// The configuration files of a write's base that do not read: the declared `invalid_config`
+/// (nothing changed). A refusal that names its own condition keeps it.
+fn disk_refusal(error: AdminError) -> AdminError {
+    match error {
+        AdminError::Validation(_) => error.declared(Cond::InvalidConfig),
+        other => other,
+    }
+}
+
+/// A configuration reload's refusal. Files that do not read, and a build they do not pass, are the
+/// declared `invalid_config` (nothing changed); a refusal that names its own condition (the
+/// ephemeral mode's `no_disk_base`) keeps it.
+fn reload_refusal(failure: RebuildFailure) -> AdminError {
+    match failure {
+        RebuildFailure::Read(error @ AdminError::Validation(_)) => {
+            error.declared(Cond::InvalidConfig)
+        }
+        RebuildFailure::Read(error) => error,
+        RebuildFailure::Build(text) => AdminError::Validation(text).declared(Cond::InvalidConfig),
+    }
 }
 
 pub(crate) async fn reload_config(
@@ -2452,7 +2627,9 @@ pub(crate) async fn reload_config(
         let snapshot = txn.app().clone();
         Ok(txn.store_write_async(async move {
             let (next, gov_rotate, limits) =
-                Box::pin(rebuild_app_from_disk(&snapshot, "config.reload")).await?;
+                Box::pin(rebuild_app_from_disk_staged(&snapshot, "config.reload"))
+                    .await
+                    .map_err(reload_refusal)?;
 
             let installed = Arc::new(next);
 
@@ -2513,6 +2690,7 @@ pub(crate) async fn restart(
 ) -> Response {
     let actor = principal.actor_id().to_string();
     let expected = ok_or_respond!(boxed RestartIfMatch::read(&headers));
+    let operation_key = super::generation::operation_key(&headers);
     let req: RestartReq = if body.is_empty() {
         RestartReq::default()
     } else {
@@ -2559,14 +2737,16 @@ pub(crate) async fn restart(
         Err(error) => return reject("admin.restart", "process", &actor, &error),
     }
 
-    ok_json(
-        StatusCode::ACCEPTED,
-        &json!({
-            "restarting": true,
-            "note": "draining now; in-flight requests finish first. The process exits when the \
-                     drain completes and the supervisor restarts it."
-        }),
-    )
+    let mut view = json!({
+        "restarting": true,
+        "note": "draining now; in-flight requests finish first. The process exits when the \
+                 drain completes and the supervisor restarts it.",
+        "incarnation_before": super::generation::live_incarnation(),
+    });
+    if let Some(key) = operation_key {
+        view["operation_key"] = json!(key);
+    }
+    ok_json(StatusCode::ACCEPTED, &view)
 }
 
 /// The `POST /api/v1/admin/config/apply` body: a full proposed config (validate's exact shape).
@@ -2812,6 +2992,14 @@ pub(crate) async fn apply_config(
             );
             err_json_cond(&refusal, Cond::OperatorFilePolicy)
         }
+        // A document the transaction could not read, resolve or build is the declared
+        // `invalid_config`: nothing changed.
+        Err(e @ AdminError::Validation(_)) => reject(
+            "config.apply",
+            "config:body",
+            &actor,
+            &e.declared(Cond::InvalidConfig),
+        ),
         Err(e) => reject("config.apply", "config:body", &actor, &e),
     }
 }
@@ -3109,15 +3297,19 @@ pub(crate) async fn put_config_settings(
                 .into(),
         ));
     }
-    let req: busbar_kernel::config::overlay::RootSettings = match serde_json::from_value(raw) {
-        Ok(r) => r,
-        Err(e) => {
-            return err_json(&AdminError::Validation(format!(
-                "malformed config settings body: {}",
-                describe_body_error(&e)
-            )))
-        }
-    };
+    let req: busbar_kernel::config::overlay::RootSettings =
+        match busbar_kernel::config::overlay::RootSettings::deserialize_under(
+            raw,
+            &settings_sugars(&handle.load()),
+        ) {
+            Ok(r) => r,
+            Err(e) => {
+                return err_json(&AdminError::Validation(format!(
+                    "malformed config settings body: {}",
+                    describe_body_error(&e)
+                )))
+            }
+        };
     let reload_to_apply = reload_to_apply_fields(&req);
     let want = req.clone();
     let pending = reload_to_apply.clone();
@@ -3148,7 +3340,8 @@ pub(crate) async fn put_config_settings(
                     "this busbar was started without config files (ephemeral mode); \
                      /config/settings has no disk base to merge onto"
                         .into(),
-                ));
+                )
+                .declared(Cond::NoDiskBase));
             };
 
             let current_doc = match snapshot.overlay_path.as_deref() {
@@ -3170,7 +3363,8 @@ pub(crate) async fn put_config_settings(
                 crate::v1::service::overlay_anchor(&snapshot),
                 "config.settings",
             )
-            .await?;
+            .await
+            .map_err(disk_refusal)?;
             let next = Box::pin(async {
                 if let Some(doc) = loaded.overlay_doc.as_ref() {
                     loaded.resource_ownership.validate_named_maps(doc)?;
@@ -3211,7 +3405,7 @@ pub(crate) async fn put_config_settings(
                 })
             })
             .await
-            .map_err(AdminError::Validation)?;
+            .map_err(|text| AdminError::Validation(text).declared(Cond::InvalidConfig))?;
             let (mut next, gov_rotate, limits) = next;
             if let Some(store) = snapshot.overlay_path.as_deref() {
                 let mut own = busbar_kernel::plugin_routes::paths_awaiting_restart(
@@ -3393,7 +3587,8 @@ pub(crate) async fn patch_hook_settings(
         if current.config_version != expected_version {
             return Err(AdminError::Conflict(
                 "config changed during the settings change; retry".to_string(),
-            ));
+            )
+            .declared(Cond::SettingsPush));
         }
 
         let surface = build_with_hook(current, &txn_name, updated)?;
@@ -3483,9 +3678,12 @@ pub(crate) async fn plugin_schema(
     if let Some(source) = query.get("source") {
         if source == "linked_statement" {
             if query.contains_key("expected_archive_sha256") {
-                return err_json(&AdminError::Validation(
-                    "expected_archive_sha256 requires source=installed_archive".into(),
-                ));
+                return err_json_cond(
+                    &AdminError::Validation(
+                        "expected_archive_sha256 requires source=installed_archive".into(),
+                    ),
+                    Cond::InvalidQueryValue,
+                );
             }
             return match cached_linked_plugin_schema(&handle.load(), &name) {
                 Some(view) => ok_json(StatusCode::OK, &view),
@@ -3493,18 +3691,24 @@ pub(crate) async fn plugin_schema(
             };
         }
         if source != "installed_archive" {
-            return err_json(&AdminError::Validation(
-                "unknown schema source; expected installed_archive or linked_statement".into(),
-            ));
+            return err_json_cond(
+                &AdminError::Validation(
+                    "unknown schema source; expected installed_archive or linked_statement".into(),
+                ),
+                Cond::InvalidQueryValue,
+            );
         }
         let expected = query.get("expected_archive_sha256").cloned();
         if expected
             .as_deref()
             .is_some_and(|value| !valid_archive_sha256(value))
         {
-            return err_json(&AdminError::Validation(
-                "expected_archive_sha256 must be 64 lowercase hexadecimal characters".into(),
-            ));
+            return err_json_cond(
+                &AdminError::Validation(
+                    "expected_archive_sha256 must be 64 lowercase hexadecimal characters".into(),
+                ),
+                Cond::InvalidQueryValue,
+            );
         }
         let actor = principal.map_or_else(
             || "anonymous".to_string(),
@@ -3516,9 +3720,12 @@ pub(crate) async fn plugin_schema(
         return respond(StatusCode::OK, out);
     }
     if query.contains_key("expected_archive_sha256") {
-        return err_json(&AdminError::Validation(
-            "expected_archive_sha256 requires source=installed_archive".into(),
-        ));
+        return err_json_cond(
+            &AdminError::Validation(
+                "expected_archive_sha256 requires source=installed_archive".into(),
+            ),
+            Cond::InvalidQueryValue,
+        );
     }
     let current = handle.load();
 
@@ -4314,7 +4521,7 @@ pub(crate) fn openapi_doc() -> serde_json::Value {
                 }
             },
             "post": {
-                "summary": "Mint a virtual key. The secret is returned EXACTLY once. Honors an `Idempotency-Key` header (per-principal ~10min replay)",
+                "summary": "Mint a virtual key. The secret is returned EXACTLY once. Honors an `Idempotency-Key` header (per-principal ~10min replay of a settled answer; a retry whose first attempt never settled is refused in flight, never minted again; a malformed header is refused, never ignored)",
                 "security": [{"bearerAuth": []}],
                 RESPONSES_KEY: {
                     "201": {"description": "Created (body includes the once-shown secret)"},
@@ -4368,7 +4575,7 @@ pub(crate) fn openapi_doc() -> serde_json::Value {
         ap("/keys/{id}/rotate"),
         json!({
             "post": {
-                "summary": "Mint a fresh secret in place (same id, budgets, usage). The new secret is shown once; the old stops resolving. Honors an `Idempotency-Key` header (per-principal, op+id-scoped, ~10min replay)",
+                "summary": "Mint a fresh secret in place (same id, budgets, usage). The new secret is shown once; the old stops resolving. Honors an `Idempotency-Key` header (per-principal, op+id-scoped, ~10min replay of a settled answer; a retry whose first attempt never settled is refused in flight, never rotated again; a malformed header is refused, never ignored)",
                 "security": [{"bearerAuth": []}],
                 "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
                 RESPONSES_KEY: {
@@ -5221,6 +5428,8 @@ pub(crate) fn openapi_doc() -> serde_json::Value {
 
     super::config_forms::insert_core_components(&mut schemas);
     super::contract_metadata::complete(&mut paths, &mut schemas);
+    super::contract_metadata::plane_grants(&mut schemas);
+    super::contract_metadata::listener_surfaces(&mut paths, &mut schemas);
 
     for (path, item) in paths.iter_mut() {
         let Some(item) = item.as_object_mut() else {
@@ -5272,6 +5481,8 @@ pub(crate) fn openapi_doc() -> serde_json::Value {
         "paths": paths
     });
     super::evolution::mark_response_enums(&mut doc);
+    super::evolution::open_extensible_enums(&mut doc);
+    super::evolution::mark_time_units(&mut doc);
     doc
 }
 
@@ -5541,8 +5752,7 @@ fn live_stream_components(schemas: &mut serde_json::Map<String, serde_json::Valu
                            "description": described.join("; ")},
                 "message": {"type": "string",
                             "description": "Core-written English; never parsed."}
-            },
-            "additionalProperties": false
+            }
         }),
     );
 }

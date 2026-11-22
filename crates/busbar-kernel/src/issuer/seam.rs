@@ -28,7 +28,9 @@ pub struct IssuerBuild {
     /// The deployment's own public origin (`public_url`), the owner's only identity. Absent: no
     /// identity, so nothing is issued.
     pub public_url: Option<String>,
-    /// The audiences core configured on routes: the only resources a grant may name.
+    /// The route audiences the operator WROTE. They are not yet the resources a grant may name:
+    /// those are settled once, after the planes have opened and settled theirs
+    /// ([`IssuerSeam::settle`]).
     pub resources: Vec<String>,
     /// The handle of the previous generation, for the owner to carry its state over a reload.
     pub prior: Option<IssuerHandle>,
@@ -44,6 +46,9 @@ pub struct IssuerBuild {
 
 type IssuerBuildFn =
     fn(IssuerBuild) -> Pin<Box<dyn Future<Output = Result<IssuerHandle, String>> + Send>>;
+
+type IssuerSettleFn =
+    fn(&IssuerHandle, Vec<String>) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send>>;
 
 type IssuerCheckFn = fn(&busbar_contract::yaml::Value) -> Result<Vec<(String, SecretRef)>, String>;
 
@@ -61,8 +66,9 @@ pub struct Presentation<'a> {
 /// The facts the owner asserts about a credential it issued and still holds live.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Issued {
-    /// Who the grant was issued to.
-    pub subject: String,
+    /// Who the grant was issued to; `None` for a client-only grant, which acts for the client
+    /// itself (RFC 9068 section 2.2 `sub`). Read it through [`Issued::subject`].
+    pub subject: Option<String>,
     /// The client that obtained the grant (an opaque reference).
     pub client: String,
     /// The scopes the grant carries; core maps them through role bindings like any asserted role.
@@ -73,6 +79,13 @@ pub struct Issued {
     pub bound: bool,
     /// When the grant stops being live, in Unix seconds.
     pub live_until_s: u64,
+}
+
+impl Issued {
+    /// Who the grant acts for: its subject, or the client for a client-only grant.
+    pub fn subject(&self) -> &str {
+        self.subject.as_deref().unwrap_or(&self.client)
+    }
 }
 
 /// The owner's one answer about a [`Presentation`]. Only `Live` is ever an admission.
@@ -105,6 +118,14 @@ pub struct IssuerSeam {
     /// Build one generation ([`IssuerBuild`]): a handle, or why what was written cannot be served,
     /// naming the key. A refusal refuses boot or the apply; it is never a dormant handle.
     pub build: IssuerBuildFn,
+
+    /// Settle a built generation, exactly once, with its protected resources: the route audiences
+    /// written AND settled by the plane instances that serve HTTP routes, known only after the
+    /// planes opened. Until it is settled a generation fails closed: it issues nothing and admits
+    /// nothing; it may publish its identity and key set (metadata, JWKS), which a token verifier
+    /// opened before the planes reads. A second settlement naming other resources is refused; one naming the same is a
+    /// no-op. A refusal refuses boot or the apply.
+    pub settle: IssuerSettleFn,
 
     /// The owner's public routes on the data listener. Mounted at fixed paths on every boot; each
     /// handler reads the current generation's handle and answers as no route while it serves nothing.
@@ -143,6 +164,15 @@ pub fn seam() -> Option<&'static IssuerSeam> {
     SEAM.get()
 }
 
+/// Settle the generation `handle` with its protected resources ([`IssuerSeam::settle`]). Nothing to
+/// settle when this build links no owner or built no handle.
+pub async fn settle(handle: Option<&IssuerHandle>, resources: Vec<String>) -> Result<(), String> {
+    match (SEAM.get(), handle) {
+        (Some(seam), Some(handle)) => (seam.settle)(handle, resources).await,
+        _ => Ok(()),
+    }
+}
+
 /// The installed owner's raw user-input grammar, absent when this build links no owner.
 pub fn input_schema() -> Option<busbar_contract::json::Value> {
     SEAM.get().map(|owner| (owner.input_schema)())
@@ -158,8 +188,8 @@ pub fn mount(router: CoreRouter) -> CoreRouter {
 
 /// The exact paths the installed owner's public routes take on the data listener, read from what
 /// [`IssuerSeam::mount`] actually mounts (so the reservation can never disagree with the mount).
-/// Every one is core's on every boot, dormant or serving: a plane route on one of them is refused
-/// (`plane_driver::port_routes::plan`), whatever its method. Empty when this build links no owner.
+/// Every one is core's on every boot, dormant or serving: a driver-declared route on one of them is
+/// refused (the port-route planner), whatever its method. Empty when this build links no owner.
 pub fn public_paths() -> Vec<String> {
     let Some(seam) = SEAM.get() else {
         return Vec::new();

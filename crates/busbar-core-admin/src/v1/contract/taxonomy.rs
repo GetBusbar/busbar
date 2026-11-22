@@ -78,6 +78,9 @@ pub enum Cond {
     StaleIfMatch,
     ArchiveChanged,
     MalformedIfMatch,
+    /// A present `Idempotency-Key` header that fails THE ONE predicate (1..128 of
+    /// `A-Z a-z 0-9 . _ : -`): refused before any effect, never ignored.
+    MalformedIdempotencyKey,
     UnknownResource,
     MalformedBody,
     InvalidTree,
@@ -153,6 +156,7 @@ impl Cond {
             Cond::StaleIfMatch => "stale_if_match",
             Cond::ArchiveChanged => "archive_changed",
             Cond::MalformedIfMatch => "malformed_if_match",
+            Cond::MalformedIdempotencyKey => "malformed_idempotency_key",
             Cond::UnknownResource => "unknown_resource",
             Cond::MalformedBody => "malformed_body",
             Cond::InvalidTree => "invalid_tree",
@@ -206,6 +210,9 @@ impl Cond {
             Cond::ArchiveChanged => "reviewed plugin archive changed or is missing",
             Cond::StaleIfMatch => "stale `If-Match` (re-read and retry)",
             Cond::MalformedIfMatch => "malformed `If-Match` header",
+            Cond::MalformedIdempotencyKey => {
+                "malformed `Idempotency-Key` header (1..128 of `A-Z a-z 0-9 . _ : -`); nothing was done"
+            }
             Cond::UnknownResource => "unknown resource",
             Cond::MalformedBody => "malformed body / unknown field",
             Cond::InvalidTree => "invalid tree: dangling/cyclic parent or depth",
@@ -468,7 +475,7 @@ pub fn declared_errors(method: MethodTag, rel: &str) -> &'static [DocErr] {
             Conflict / NameCollision,
         ],
 
-        (Post, "/plugins/reload") => de![Validation / InvalidConfig],
+        (Post, "/plugins/reload") => de![Validation / InvalidConfig, Validation / PluginRejected,],
         (Post, "/plugins/rollback") => de![
             Validation / MalformedBody,
             Validation / MalformedIfMatch,
@@ -616,6 +623,7 @@ pub fn declared_errors(method: MethodTag, rel: &str) -> &'static [DocErr] {
             Validation / KeyExpiryFields,
             Validation / ParentWithoutGroup,
             Validation / InvalidTree,
+            Validation / MalformedIdempotencyKey,
             Conflict / GovernanceOff,
             Conflict / NoSigningKey,
             Conflict / IdempotencyInFlight,
@@ -654,6 +662,7 @@ pub fn declared_errors(method: MethodTag, rel: &str) -> &'static [DocErr] {
         (Post, "/keys/{id}/rotate") => de![
             Validation / Overlong,
             Validation / KeyExpiryFields,
+            Validation / MalformedIdempotencyKey,
             NotFound / UnknownResource,
             Conflict / GovernanceOff,
             Conflict / IdempotencyInFlight,

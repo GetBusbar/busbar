@@ -10,7 +10,9 @@
 //! are the walk's failures ([`Members::failed`], with the plane's class and Retry-After), anything else serves.
 //! [`run_attempts`] is that loop over two seams: [`Members`], the egress walk and its breaker, and [`UpSend`], the
 //! carrier. A send that fails before any reply fails the member over without asking the plane (nothing reached
-//! it). Probes ([`probe_member`], FB_PROBES) run the same exchange once against one member; a failed probe call
+//! it). The intents an answer to a reply piece states are resolved as the session's own are ([`Task::resolve`]):
+//! the answers they provoke (a TRUST_VERIFY's verdict, a LOOKUP's records) go on the attempt as that answer
+//! does, before the next piece is fed. Probes ([`probe_member`], FB_PROBES) run the same exchange once against one member; a failed probe call
 //! waits as `RetrySite::PlaneProbe` says ([`probe_wait`]).
 //!
 //! The plane's calls are synchronous entries made between awaits on the request's own task; the walk, the send
@@ -22,11 +24,11 @@ use std::time::Duration;
 
 use busbar_contract::transport::fields::lines;
 use busbar_kernel_egress::ports::Outcome;
-use busbar_plugin_abi::fail::refused::R_NO_ROUTE;
+use busbar_plugin_abi::fail::refused::{R_CONNECT_REQUIRED, R_NO_ROUTE};
 use busbar_plugin_abi::plane::{
     ATT_DECLINE, ATT_HARD, ATT_RETRY, FC_RETRY_ELSEWHERE, FC_SERVER, FROM_UPSTREAM, F_PROBE_OK,
     P_BODY, P_END, P_ERROR, P_HEAD, P_TRAILERS, TGT_CALLER_OWNED, W_AFFINITY, W_CAPABILITY,
-    W_MAX_TOKENS, W_MEMBER, W_MODEL, W_NEEDS, W_STICKY, W_STREAM, W_UPSTREAM,
+    W_MAX_TOKENS, W_MEMBER, W_MODEL, W_NEEDS, W_SIGHT, W_STICKY, W_STREAM, W_UPSTREAM,
 };
 use busbar_plugin_abi::records::{self, Reply, Writer};
 use busbar_plugin_abi::types::{Bytes, Pair, Str};
@@ -34,6 +36,7 @@ use busbar_ports::codec::plane::{encode_refusal, encode_upstream_head};
 use busbar_ports::plane::TargetIn;
 use busbar_ports::{FactVal, PortError};
 
+use super::port_intents::Resolver;
 use super::port_session::{
     hand_out, within_budget, AttemptItem, Calls, ClientSink, Effects, SessionError, Task, ToClient,
     UpExchange, Violation,
@@ -59,6 +62,10 @@ pub struct Wants {
     pub upstream: Option<Box<str>>,
     /// W_STICKY (or the older W_AFFINITY): the sticky-routing key (≤ 256 bytes).
     pub sticky: Option<Box<str>>,
+    /// W_SIGHT: the FORWARD is the operator's sighting fetch of its W_UPSTREAM member, never a
+    /// forwarded request. Only an operator egress walks it (`port_egress`); every other walk that
+    /// reads it reaches no member.
+    pub sight: bool,
     /// W_NEEDS: the capacities a member must carry to be walked, one per name, in the order first stated.
     pub needs: Vec<Need>,
 }
@@ -101,6 +108,7 @@ impl Wants {
                 (W_CAPABILITY, FactVal::Text(t)) => wants.capability = Some(t.clone()),
                 (W_MAX_TOKENS, FactVal::U(n)) => wants.max_tokens = Some(*n),
                 (W_UPSTREAM, FactVal::Text(t)) => wants.upstream = Some(t.clone()),
+                (W_SIGHT, FactVal::U(n)) => wants.sight = *n != 0,
                 (W_NEEDS, FactVal::Text(t)) => {
                     if let Some(need) = Need::read(t) {
                         wants.raise(need);
@@ -272,14 +280,16 @@ pub trait Members: Send {
         None
     }
 
-    /// Inspect the same configured walk that will choose the first member.
-    fn hook_candidates(&mut self, _wants: &Wants) -> Option<super::hooks::Candidates> {
-        None
+    /// Inspect the same configured walk that will choose the first member: its candidates, each
+    /// with its pricing lane, handed to `each` in pool order. `false` = there is none to inspect.
+    fn hook_candidates(
+        &mut self,
+        _wants: &Wants,
+        _each: &mut dyn FnMut(super::hooks::CandidateFacts, &busbar_contract::kept::Text),
+    ) -> bool {
+        false
     }
     fn hook_scope(&mut self, _wants: &Wants) -> Option<super::RoutedScope> {
-        None
-    }
-    fn hook_lane(&mut self, _wants: &Wants, _index: usize) -> Option<String> {
         None
     }
     /// False means no enforcing constraint was installed; core must not dial.
@@ -308,6 +318,12 @@ pub trait Members: Send {
     /// gives the unit, which the exhausted answer carries instead of "no route": `R_NOT_TRUSTED` when Verify
     /// refused every member in hand. `None` = the walk states none (the default).
     fn refusal(&self) -> Option<u32> {
+        None
+    }
+    /// The attempt just made was refused for want of the caller's own connection to a caller-mode
+    /// member's upstream (IF §12.12): the `RF_CONNECT_URL` core minted for the caller (empty = none could
+    /// be). The exchange then fails with it ([`run_attempts`]). `None` = it was not (the default).
+    fn connect_required(&self) -> Option<Box<str>> {
         None
     }
 }
@@ -470,6 +486,14 @@ pub enum Attempted {
     },
     /// No member is left.
     Exhausted { attempts: u32, local_quota: bool },
+    /// Core failed the exchange before anything was sent, for want of the caller's own connection to a
+    /// caller-mode member's upstream (`piece(FROM_UPSTREAM, 0, P_ERROR, REFUSAL R_CONNECT_REQUIRED,
+    /// RF_CONNECT_URL)`, IF §12.12), and the plane answered the client with it: what the client sees so far.
+    /// No member served and nothing is billed to one.
+    Refused {
+        client: Vec<ToClient>,
+        attempts: u32,
+    },
 }
 
 /// The reply's head as the piece it is fed in: H_STATUS, PAIR*.
@@ -521,15 +545,13 @@ fn failing(attempt: Option<&AttemptItem>) -> bool {
     attempt.is_some_and(|a| matches!(a.verdict, ATT_RETRY | ATT_HARD))
 }
 
-/// One `piece(FROM_UPSTREAM)`. `false` = stop reading: a failing verdict, or the client went away.
-async fn step<K: Calls + ?Sized>(
-    task: &mut Task<'_, K>,
+/// What one answer on the reply gives the attempt: its client items, its needs, its verdict, and (an upgrade
+/// session's) what it asks of the message exchange.
+fn take<K: Calls + ?Sized>(
+    task: &Task<'_, K>,
     fed: &mut Fed,
-    flags: u32,
-    bytes: &[u8],
-    effects: &dyn Effects,
-) -> Result<bool, SessionError> {
-    let mut answer = task.piece(FROM_UPSTREAM, 0, flags, bytes, effects)?;
+    mut answer: super::port_session::Answer,
+) {
     if task.carries_messages() {
         // An upgrade session: what the answer asks of its message exchange is kept for the relay.
         fed.asked.take(&mut answer);
@@ -546,6 +568,28 @@ async fn step<K: Calls + ?Sized>(
     );
     if answer.attempt.is_some() {
         fed.attempt = answer.attempt;
+    }
+}
+
+/// One `piece(FROM_UPSTREAM)`. `false` = stop reading: a failing verdict, or the client went away. The intents
+/// its answer states are resolved through `resolver` before the reply goes on, and every answer they provoke is
+/// taken as the piece's own; `None` (a probe: no caller, no records host) leaves them unresolved.
+async fn step<K: Calls + ?Sized>(
+    task: &mut Task<'_, K>,
+    fed: &mut Fed,
+    flags: u32,
+    bytes: &[u8],
+    resolver: Option<&Resolver<'_>>,
+    effects: &dyn Effects,
+) -> Result<bool, SessionError> {
+    let answer = task.piece(FROM_UPSTREAM, 0, flags, bytes, effects)?;
+    match resolver {
+        Some(resolver) if !answer.intents.is_empty() => {
+            for answer in task.resolve(answer, resolver, effects).await? {
+                take(task, fed, answer);
+            }
+        }
+        _ => take(task, fed, answer),
     }
     if failing(fed.attempt.as_ref()) {
         return Ok(false);
@@ -567,6 +611,7 @@ async fn step<K: Calls + ?Sized>(
 async fn feed<K: Calls + ?Sized, R: UpChunks>(
     task: &mut Task<'_, K>,
     mut reply: UpOpen<R>,
+    resolver: Option<&Resolver<'_>>,
     effects: &dyn Effects,
 ) -> Result<Fed, SessionError> {
     let mut fed = Fed::default();
@@ -574,7 +619,7 @@ async fn feed<K: Calls + ?Sized, R: UpChunks>(
     // An upgrade request's session (its client side takes messages): a 101 for the caller in the answer to
     // the far end's handshake answer commits the session to the relay.
     let caller = effects.client().and_then(|sink| sink.messages());
-    if !step(task, &mut fed, P_HEAD, head.as_bytes(), effects).await? {
+    if !step(task, &mut fed, P_HEAD, head.as_bytes(), resolver, effects).await? {
         // A failing verdict (the far end refused the handshake: the walk moves on), or the caller went
         // away as its 101 was handed over. Nothing was relayed; the far end is closed by its drop.
         return Ok(fed);
@@ -610,20 +655,31 @@ async fn feed<K: Calls + ?Sized, R: UpChunks>(
         };
         match next {
             Ok(Some(Chunk::Body(bytes))) => {
-                if !bytes.is_empty() && !step(task, &mut fed, P_BODY, &bytes, effects).await? {
+                if !bytes.is_empty()
+                    && !step(task, &mut fed, P_BODY, &bytes, resolver, effects).await?
+                {
                     return Ok(fed);
                 }
                 within_budget(effects)?;
             }
             Ok(Some(Chunk::Trailers(block))) => {
                 let bytes = trailer_piece(&block)?;
-                if !step(task, &mut fed, P_TRAILERS, bytes.as_bytes(), effects).await? {
+                if !step(
+                    task,
+                    &mut fed,
+                    P_TRAILERS,
+                    bytes.as_bytes(),
+                    resolver,
+                    effects,
+                )
+                .await?
+                {
                     return Ok(fed);
                 }
                 within_budget(effects)?;
             }
             Ok(None) => {
-                step(task, &mut fed, P_END, &[], effects).await?;
+                step(task, &mut fed, P_END, &[], resolver, effects).await?;
                 return Ok(fed);
             }
             Err(SendFailed) => {
@@ -636,7 +692,15 @@ async fn feed<K: Calls + ?Sized, R: UpChunks>(
                         "the upstream failed before its reply ended",
                     )
                     .map_err(|_| SessionError::Encode)?;
-                    step(task, &mut fed, P_ERROR, refusal.as_bytes(), effects).await?;
+                    step(
+                        task,
+                        &mut fed,
+                        P_ERROR,
+                        refusal.as_bytes(),
+                        resolver,
+                        effects,
+                    )
+                    .await?;
                 } else {
                     fed.broken = true;
                 }
@@ -644,6 +708,38 @@ async fn feed<K: Calls + ?Sized, R: UpChunks>(
             }
         }
     }
+}
+
+/// The exchange in hand failed for want of the caller's own connection (IF §12.12): the plane is told
+/// `piece(FROM_UPSTREAM, 0, P_ERROR)` with one REFUSAL `R_CONNECT_REQUIRED` and, when core minted one, the
+/// `RF_CONNECT_URL` where the caller consents. `Some` = the plane answered the client with it (what is left
+/// to hand out); `None` = it failed the attempt instead, and the walk moves on.
+async fn connect_refused<K: Calls + ?Sized>(
+    task: &mut Task<'_, K>,
+    url: &str,
+    resolver: &Resolver<'_>,
+    effects: &dyn Effects,
+) -> Result<Option<Vec<ToClient>>, SessionError> {
+    let refusal = crate::refusal::ClientRefusal {
+        status: 403,
+        code: R_CONNECT_REQUIRED,
+        text: std::borrow::Cow::Borrowed("a connection to the upstream is required"),
+    };
+    let mut bytes = Reply::new();
+    crate::connections::connect_required(&mut bytes, &refusal, url)
+        .map_err(|_| SessionError::Encode)?;
+    let mut fed = Fed::default();
+    step(
+        task,
+        &mut fed,
+        P_ERROR,
+        bytes.as_bytes(),
+        Some(resolver),
+        effects,
+    )
+    .await?;
+    let answered = fed.began || !fed.client.is_empty() || fed.gone;
+    Ok((answered && !failing(fed.attempt.as_ref())).then_some(fed.client))
 }
 
 fn exchange_zero(exchanges: Vec<UpExchange>) -> Result<UpExchange, SessionError> {
@@ -674,7 +770,8 @@ pub(crate) fn attempts_driven(data: Option<bool>, selected_attempts: bool) -> bo
     }
 }
 
-/// The attempt walk of one forwarded session (§8.6, §12.3).
+/// The attempt walk of one forwarded session (§8.6, §12.3). `resolver` is the session's own: the intents the
+/// plane states while it reads a reply are resolved in the caller's scope, as its other answers' are.
 pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
     task: &mut Task<'_, K>,
     wants: &Wants,
@@ -682,6 +779,7 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
     model: &str,
     members: &mut M,
     send: &mut S,
+    resolver: &Resolver<'_>,
     effects: &dyn Effects,
 ) -> Result<Attempted, SessionError> {
     let data = task.data().map(|data| data.selected().is_some());
@@ -750,10 +848,16 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
                 Ok(reply) => {
                     task.answered_attempt()?;
                     routed(effects, Some(&*member.upstream));
-                    feed(task, reply, effects).await?
+                    feed(task, reply, Some(resolver), effects).await?
                 }
                 Err(_) => {
                     task.finish_attempt()?;
+                    if let Some(url) = members.connect_required() {
+                        if let Some(client) = connect_refused(task, &url, resolver, effects).await?
+                        {
+                            return Ok(Attempted::Refused { client, attempts });
+                        }
+                    }
                     members.failed(&member, &unsent);
                     continue;
                 }
@@ -772,12 +876,17 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
             let exchange = exchange_zero(answer.exchanges)?;
             effects.dialled();
             let Ok(reply) = send.open(&member, exchange).await else {
+                if let Some(url) = members.connect_required() {
+                    if let Some(client) = connect_refused(task, &url, resolver, effects).await? {
+                        return Ok(Attempted::Refused { client, attempts });
+                    }
+                }
                 members.failed(&member, &unsent);
                 continue;
             };
             task.answered_attempt()?;
             routed(effects, Some(&*member.upstream));
-            feed(task, reply, effects).await?
+            feed(task, reply, Some(resolver), effects).await?
         };
         if fed.broken {
             routed(effects, None);
@@ -862,7 +971,7 @@ pub async fn probe_member<K: Calls + ?Sized, S: UpSend>(
     let Ok(reply) = send.open(member, exchange).await else {
         return Ok(ProbeOutcome::Unhealthy);
     };
-    let fed = feed(&mut task, reply, effects).await?;
+    let fed = feed(&mut task, reply, None, effects).await?;
     let last = task.end(effects)?;
     if let Some(a) = fed
         .attempt
@@ -902,4 +1011,4 @@ pub fn probe_wait(policy: &dyn RetryPolicy, attempt: u32, error: &PortError) -> 
 
 #[cfg(test)]
 #[path = "tests/port_upstream_tests.rs"]
-mod tests;
+pub(crate) mod tests;

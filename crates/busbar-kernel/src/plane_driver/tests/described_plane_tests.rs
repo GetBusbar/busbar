@@ -20,6 +20,7 @@ fn a_described_plane_s_row_is_built_from_its_describe_alone() {
             (PER_REQUEST, "count"),
         ],
         legacy: false,
+        required_sections: &["providers"],
         record_attributes: &[("member", Served), ("group", Named)],
     });
     assert_eq!(decl.key, "probe-instance");
@@ -48,6 +49,11 @@ fn a_described_plane_s_row_is_built_from_its_describe_alone() {
             },
         ],
         "every declared usage class is billable, in declared order, with its unit family"
+    );
+    assert_eq!(
+        decl.required_config_sections,
+        ["providers"],
+        "the sections it requires (D_REQUIRES_SECTION) are its row's required sections"
     );
     assert_eq!(
         decl.record_attributes,
@@ -80,9 +86,11 @@ fn the_plane_declaring_legacy_names_is_the_fallback_and_a_kindless_one_is_named_
         kinds: &[],
         classes: &[(PER_SESSION, "count"), (PER_REQUEST, "count")],
         legacy: true,
+        required_sections: &[],
         record_attributes: &[],
     });
     assert!(decl.fallback);
+    assert!(decl.required_config_sections.is_empty());
     assert_eq!(decl.subject_noun, "probe-legacy");
     assert_eq!(decl.fee_units, [PER_REQUEST, PER_SESSION]);
 }
