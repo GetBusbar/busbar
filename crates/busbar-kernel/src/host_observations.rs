@@ -292,7 +292,7 @@ impl KernelServices {
         caller: &Caller,
         ticket: Ticket,
         unit: Option<u64>,
-        observation: Observation,
+        observation: Observation<'static>,
         done: Done,
     ) -> Result<(), &'static str> {
         let pool = self.pool.as_ref().ok_or(REFUSED)?;

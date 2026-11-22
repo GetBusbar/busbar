@@ -278,7 +278,7 @@ fn the_native_operator_is_refused_under_a_saturated_admin_permit() {
         carried.native.is_none(),
         "nothing is prepared for completion"
     );
-    assert!(carried.strips.is_empty());
+    assert!(carried.strips.lines().next().is_none());
     assert_eq!(
         operator.calls.load(Ordering::SeqCst),
         1,

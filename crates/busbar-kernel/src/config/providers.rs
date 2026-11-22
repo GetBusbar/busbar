@@ -596,6 +596,16 @@ pub fn catalog_grammar_keys() -> &'static [&'static str] {
     super::grammar_fields::struct_keys(ProviderDefCore::deserialize)
 }
 
+/// Every key spelling the catalog reads: the typed grammar's keys and the second spellings it takes
+/// ([`CATALOG_ALIASES`], e.g. `url` for `base_url`). A catalog entry written with a second spelling is
+/// one the grammar reads, so a caller judging which keys the catalog reads must not call it stray.
+pub fn catalog_written_keys() -> impl Iterator<Item = &'static str> {
+    catalog_grammar_keys()
+        .iter()
+        .copied()
+        .chain(CATALOG_ALIASES.iter().map(|(written, _)| *written))
+}
+
 #[cfg(test)]
 pub(super) fn deploy_grammar_keys() -> &'static [&'static str] {
     super::grammar_fields::struct_keys(ProviderDeployCore::deserialize)

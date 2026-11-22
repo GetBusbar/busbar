@@ -368,7 +368,9 @@ async fn settle_sweep_bounded() {
     let store = durable_store().await;
     for n in 0..3 {
         let k = key("sweeper", &format!("old-{n}"));
-        let claim = durable::claim(store.as_ref(), &k, old).await.unwrap();
+        // The Store refuses a claim already past its expiry: claim now, date only the settle old
+        // (the sweep reads the settle time).
+        let claim = durable::claim(store.as_ref(), &k, now).await.unwrap();
         durable::settle(store.as_ref(), &claim, old + 1, &Settled::Answer(vec![1]))
             .await
             .unwrap();

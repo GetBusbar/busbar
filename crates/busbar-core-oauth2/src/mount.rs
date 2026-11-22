@@ -33,7 +33,8 @@ pub(crate) const PUBLIC_PATHS: [&str; 8] = [
 
 /// Whether a request matched to the public route at `path` is no route in the generation holding
 /// `handle` (`busbar_kernel::issuer::seam::IssuerSeam::no_route`): every path of a dormant issuer
-/// (or of a generation that built none), and the pushed authorization request endpoint unless the
+/// (or of a generation that built none), every path but its metadata and JWKS until the generation
+/// is settled with its protected resources, and the pushed authorization request endpoint unless the
 /// FAPI 2.0 posture is on. Core then binds the request as an unknown path, so its answer, the one
 /// 401 to a caller that has not authenticated and a 404 to one that has, is an unknown path's.
 pub(crate) fn seam_no_route(
@@ -43,7 +44,7 @@ pub(crate) fn seam_no_route(
     if !PUBLIC_PATHS.contains(&path) {
         return false;
     }
-    match handle.and_then(super::issuer::serving) {
+    match handle.and_then(|handle| super::issuer::answering(handle, path)) {
         None => true,
         Some(issuer) => path == PAR_PATH && !issuer.identity().fapi2(),
     }

@@ -178,7 +178,8 @@ fn the_start_cookie_carries_exactly_the_attributes_it_should() {
         ("http://localhost:8080", false),
     ] {
         let id = AsIdentity::from_cfg(&OauthAsCfg::default(), public_url).expect("valid issuer");
-        let c = start_cookie(&id, "deadbeef");
+        let cookie = start_cookie(&id, "deadbeef").expect("a representable cookie");
+        let c = cookie.to_str().expect("a visible-ASCII cookie");
 
         let mut jar = Jar::new(secure_expected);
         jar.store(&c, id.authorize_path());
@@ -191,7 +192,7 @@ fn the_start_cookie_carries_exactly_the_attributes_it_should() {
             id.token_path(),
             id.jwks_path(),
             id.metadata_path(),
-            "/v1/chat/completions",
+            "/v1/resource/items",
             "/",
             OPERATOR_CONSENT_PATH,
             OPERATOR_DEVICE_PATH,

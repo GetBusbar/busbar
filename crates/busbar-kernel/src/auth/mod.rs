@@ -383,22 +383,22 @@ async fn signed_replay_claimed(
     }
 }
 
-fn strike_named<'s>(
+/// Strike the lines `strips` names (each read lazily, as often as needed): the field lines are
+/// carried for the transport to strip, the query keys are taken out of the request's URI.
+fn strike_named<'s, I: Iterator<Item = (&'s str, StripPlace)>>(
     req: &mut Request<Body>,
     consumed: &mut ConsumedCredentials,
-    strips: impl Iterator<Item = &'s Strip> + Clone,
+    strips: impl Fn() -> I,
 ) {
     consumed.carry_iter(
-        strips
-            .clone()
-            .filter(|s| s.place == StripPlace::Field)
-            .filter_map(|s| HeaderName::from_bytes(s.name.as_bytes()).ok()),
+        strips()
+            .filter(|(_, place)| *place == StripPlace::Field)
+            .filter_map(|(name, _)| HeaderName::from_bytes(name.as_bytes()).ok()),
     );
-    let keys = strips.filter(|s| s.place == StripPlace::Query);
-    if keys.clone().next().is_none() {
+    if !strips().any(|(_, place)| place == StripPlace::Query) {
         return;
     }
-    let named = |key: &str| keys.clone().any(|s| s.name == key);
+    let named = |key: &str| strips().any(|(name, place)| place == StripPlace::Query && name == key);
     if let Some(uri) = without_query_where(req.uri(), &named) {
         *req.uri_mut() = uri;
     }
@@ -719,10 +719,6 @@ fn ingress_for_path(app: &crate::state::App, path: &str) -> crate::plane_driver:
     }
 }
 
-fn vendor_auth_failure_message(proto: &str) -> &'static str {
-    crate::ingress::protocols::vendor_auth_failure_message(proto)
-}
-
 pub fn auth_failure_status_and_kind(proto: &str) -> (StatusCode, &'static str) {
     let (status, kind) = crate::ingress::protocols::auth_failure_status_and_kind(proto);
     StatusCode::from_u16(status)
@@ -742,15 +738,11 @@ fn refuse_door((refuse, target): &RefusalDoor) -> Response {
     refuse(busbar_contract::caps::ReasonCode::Unauthenticated, target)
 }
 
-fn unauthorized_response(
-    app: &crate::state::App,
-    path: &str,
-    door: Option<&RefusalDoor>,
-) -> Response {
+fn unauthorized_response(door: Option<&RefusalDoor>) -> Response {
     if let Some(door) = door {
         return refuse_door(door);
     }
-    unauthorized_ingress_response(ingress_for_path(app, path))
+    unverified_response()
 }
 
 /// The one rendering of a sender-constraint refusal for the door and plane admission: the RFC 9728
@@ -791,11 +783,10 @@ fn sender_constraint_native(
     )
 }
 
-fn unauthorized_ingress_response(ingress: crate::plane_driver::dispatch::Ingress) -> Response {
-    let dialect = crate::ingress::native::envelope_dialect(ingress);
-    let message = vendor_auth_failure_message(dialect);
-    let (status, kind) = auth_failure_status_and_kind(dialect);
-    crate::ingress::native::native_error(ingress, status, kind, message)
+/// The one 401 of a caller that is not verified (D157, R06): core's answer, the same status, head
+/// fields and body bytes on every route and on none (`core_answer::unverified`).
+fn unverified_response() -> Response {
+    exchange::unverified(false)
 }
 
 /// The inbound candidate credential: the first credential on a configured carrier, the same
@@ -852,10 +843,42 @@ type AdminChainAnswer = (ChainVerdict, Option<busbar_contract::authz::Scope>);
 /// replay claim — the provider and the claim — which the admin door claims before admitting, and
 /// whether the walk was denied because a module answered NO VERDICT (the admin door then answers
 /// 503 with `Retry-After`, SIGN-auth-kind 2026-10-30).
+/// The lines an admin judgement names for the transport to strip: those the chain's positions
+/// named, then the identifying native position's own, read from its identity where it keeps them
+/// (never copied out).
+#[derive(Debug, Default)]
+pub(crate) struct AdminStrips {
+    named: Vec<Strip>,
+    identity: Option<busbar_ports::auth::Identity>,
+}
+
+impl AdminStrips {
+    /// A native identity's own lines alone.
+    fn of_identity(identity: &busbar_ports::auth::Identity) -> Self {
+        Self {
+            named: Vec::new(),
+            identity: Some(identity.clone()),
+        }
+    }
+
+    /// Every line, in order: name and place.
+    fn lines(&self) -> impl Iterator<Item = (&str, StripPlace)> {
+        let own = self
+            .identity
+            .iter()
+            .flat_map(busbar_ports::auth::Identity::strip)
+            .map(|name| (name, StripPlace::Field));
+        self.named
+            .iter()
+            .map(|strip| (&*strip.name, strip.place))
+            .chain(own)
+    }
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct AdminCarried {
     native: Option<std::sync::Arc<native_admin::PreparedIdentity>>,
-    strips: Vec<Strip>,
+    strips: AdminStrips,
     replay: Option<(String, Box<Replay>)>,
     no_verdict: bool,
     /// The closed 401 reason a presented `keys` admin credential was refused for.
@@ -867,7 +890,7 @@ fn carry_admin_outcome(
     name: &str,
     outcome: Judgement,
 ) -> (AuthVerdict, Option<Box<Replay>>) {
-    carried.strips.extend(outcome.strips);
+    carried.strips.named.extend(outcome.strips);
     if outcome.no_verdict {
         verify_without_verdict("admin", name, "no verdict");
         carried.no_verdict = true;
@@ -1023,9 +1046,8 @@ async fn run_admin_chain(
                         return (ChainVerdict::Denied, None);
                     }
                     let identity = prepared.identity();
-                    carried
-                        .strips
-                        .extend(identity.strip().map(|name| Strip::field(name.to_owned())));
+                    // The identity's own lines are read from it when they are struck.
+                    carried.strips.identity = Some(identity.clone());
                     let verdict = ChainVerdict::Identified {
                         module: admin_module(name),
                         principal: principal_of_identity(identity),
@@ -1264,7 +1286,7 @@ async fn judge_admin_door(
     headers: &HeaderMap,
     probe: bool,
     claim: bool,
-) -> Result<(AdminDoor, Vec<Strip>), VerifierUnavailable> {
+) -> Result<(AdminDoor, AdminStrips), VerifierUnavailable> {
     let (verdict, cap, replay, no_verdict, strips, denial) =
         judge_admin_chain(app, method, target, headers, probe).await;
     let verdict = admin_chain_outcome(verdict, no_verdict)?;
@@ -1355,7 +1377,7 @@ async fn judge_admin_chain(
     Option<busbar_contract::authz::Scope>,
     Option<(String, Box<Replay>)>,
     bool,
-    Vec<Strip>,
+    AdminStrips,
     Option<&'static str>,
 ) {
     let mut carried = AdminCarried::default();
@@ -1503,7 +1525,7 @@ pub async fn admin_verdict_for(
 async fn judge_admin_invocation(
     invocation: &native_admin::Invocation,
     headers: &HeaderMap,
-) -> Result<(AdminVerdict, Vec<Strip>, Option<AdminWho>), VerifierUnavailable> {
+) -> Result<(AdminVerdict, AdminStrips, Option<AdminWho>), VerifierUnavailable> {
     let app = &invocation.selected;
     let method = invocation.request.method();
     let target = invocation.request.target();
@@ -1514,7 +1536,7 @@ async fn judge_admin_invocation(
         headers,
         invocation.request.body(),
     ) {
-        return Ok((AdminDoor::Denied.into(), Vec::new(), None));
+        return Ok((AdminDoor::Denied.into(), AdminStrips::default(), None));
     }
     let mut carried = AdminCarried::default();
     let (verdict, cap) = run_admin_chain(
@@ -1715,17 +1737,11 @@ fn rate_limited_response() -> Response {
     response
 }
 
-pub(crate) fn unauthorized_with_completion_taps(
-    app: &std::sync::Arc<crate::state::App>,
-    path: &str,
-    door: Option<&RefusalDoor>,
-) -> Response {
-    scoped_unauthorized_with_completion_taps(app, path, door, None, false)
+pub(crate) fn unauthorized_with_completion_taps(door: Option<&RefusalDoor>) -> Response {
+    scoped_unauthorized_with_completion_taps(door, None, false)
 }
 
 pub(crate) fn scoped_unauthorized_with_completion_taps(
-    app: &std::sync::Arc<crate::state::App>,
-    path: &str,
     door: Option<&RefusalDoor>,
     admission: Option<&crate::plane_driver::dispatch::PlaneAdmission>,
     client_token_present: bool,
@@ -1734,7 +1750,7 @@ pub(crate) fn scoped_unauthorized_with_completion_taps(
         IdentityRefusal::Denied,
         admission,
         client_token_present,
-        || unauthorized_response(app, path, door),
+        || unauthorized_response(door),
     )
 }
 
@@ -2061,7 +2077,7 @@ async fn auth_middleware_held(
             busbar_contract::caps::StepName::Authenticate,
             busbar_contract::caps::ReasonCode::Unauthenticated,
         );
-        return Err(unauthorized_response(&app, req.uri().path(), None));
+        return Err(unauthorized_response(None));
     }
     let inbound_headers = inbound
         .as_ref()
@@ -2099,7 +2115,11 @@ async fn auth_middleware_held(
                 if physical_binding.is_some() {
                     return Err(admin_unauthorized_response());
                 }
-                return Ok(next.run(req).await);
+                // An issuer path this generation serves nothing at is no route at all: it takes
+                // the normal bar, as an unknown path does, instead of the declared bypass.
+                if !crate::issuer::seam::no_route(app.issuer(), path) {
+                    return Ok(next.run(req).await);
+                }
             }
             busbar_contract::route::RouteAuth::Admin => {
                 declared_admin = true;
@@ -2295,11 +2315,8 @@ async fn auth_middleware_held(
             let door = execution
                 .door_for(lease.generation())
                 .ok_or_else(admin_unauthorized_response)?;
-            let strips = prepared
-                .identity()
-                .strip()
-                .map(|name| Strip::field(name.to_owned()))
-                .collect();
+            // The identity's own lines, read from it when they are struck.
+            let strips = AdminStrips::of_identity(prepared.identity());
             (door, strips, execution.who())
         } else if let Some(admission) = inbound.as_ref().filter(|_| !deferred_core_admin) {
             let verdict = admission.admin_verdict();
@@ -2315,7 +2332,7 @@ async fn auth_middleware_held(
             if let Some(execution) = admission.admin_execution() {
                 req.extensions_mut().insert(execution);
             }
-            (verdict.door, Vec::new(), admission.admin_who())
+            (verdict.door, AdminStrips::default(), admission.admin_who())
         } else if app.native_admin.is_none() && physical_pending.is_none() {
             let headers = inbound_headers.unwrap_or_else(|| req.headers());
             let (verdict, cap, replay, no_verdict, strips, denial) =
@@ -2425,9 +2442,6 @@ async fn auth_middleware_held(
             }
             (verdict.door, strips, projected)
         };
-        if physical_pending.is_some() {
-            return Err(admin_unauthorized_response());
-        }
         let effect_context = if let Some(physical) = &physical_execution {
             effect::Context::from_physical(physical.clone())
                 .map_err(|_| admin_unauthorized_response())?
@@ -2449,12 +2463,17 @@ async fn auth_middleware_held(
             )
         };
         let authorized = admin_door_admits(&door, req.method().as_str(), path);
+        // A request the door admitted must have completed its claim by now; one the door refuses is
+        // answered below as the refusal it is (403 for an identified principal), never as a 401.
+        if authorized && physical_pending.is_some() {
+            return Err(admin_unauthorized_response());
+        }
         if path == crate::admin::gate::WHOAMI_PATH
             || (req.method() == axum::http::Method::POST && path == crate::admin::gate::KEYS_PATH)
         {
             req.extensions_mut().insert(AdminWhoSlot(who));
         }
-        strike_named(&mut req, &mut consumed, strips.iter());
+        strike_named(&mut req, &mut consumed, || strips.lines());
         req.extensions_mut().insert(consumed);
 
         if (presented && matches!(door, AdminDoor::Denied))
@@ -2566,11 +2585,7 @@ async fn auth_middleware_held(
     // (`NativeChain`) alone, before this router sees it. One reaching this layer with no native
     // admission was admitted by nobody: it is refused, and no chain runs here for it.
     let Some(inbound) = inbound.as_ref() else {
-        return Err(unauthorized_response(
-            &app,
-            path,
-            door(req.method()).as_ref(),
-        ));
+        return Err(unauthorized_response(door(req.method()).as_ref()));
     };
 
     let signed = inbound.inner.signed.then(|| inbound.verdict());
@@ -2594,13 +2609,7 @@ async fn auth_middleware_held(
             Some(verdict)
         }
         Ok(None) => None,
-        Err(()) => {
-            return Err(unauthorized_response(
-                &app,
-                path,
-                door(req.method()).as_ref(),
-            ))
-        }
+        Err(()) => return Err(unauthorized_response(door(req.method()).as_ref())),
     };
     let verdict = if let Some(verdict) = signed {
         verdict
@@ -2651,7 +2660,13 @@ async fn auth_middleware_held(
                 req.extensions_mut().insert(authority);
             }
             // The lines to strip are the admission's: the native chain named them.
-            strike_named(&mut req, &mut consumed, inbound.inner.strips.iter());
+            strike_named(&mut req, &mut consumed, || {
+                inbound
+                    .inner
+                    .strips
+                    .iter()
+                    .map(|strip| (&*strip.name, strip.place))
+            });
             req.extensions_mut().insert(consumed);
         }
         Err(refusal) => {
@@ -2659,7 +2674,7 @@ async fn auth_middleware_held(
                 refusal,
                 admission.as_ref(),
                 client_token.is_some(),
-                || unauthorized_with_completion_taps(&app, path, door(req.method()).as_ref()),
+                || unauthorized_with_completion_taps(door(req.method()).as_ref()),
             ));
         }
     }
@@ -2765,6 +2780,11 @@ mod plugin_chain_tests;
 #[cfg(test)]
 #[path = "tests/chain_walk_tests.rs"]
 mod chain_walk_tests;
+
+/// A4: a data chain's responders run apart from its verifiers and stamp the answer.
+#[cfg(test)]
+#[path = "tests/responder_chain_tests.rs"]
+mod responder_chain_tests;
 
 #[cfg(test)]
 #[path = "tests/no_axis_tests.rs"]
