@@ -642,7 +642,7 @@ impl Node {
         let refused = matches!(outcome, Outcome::Refused(..));
         let card = open.history.as_ref();
         let served = report.map(|report| report.lane.as_str());
-        Ok(AuditInputs {
+        let mut inputs = AuditInputs {
             subject: Subject::PrincipalId(open.principal.text().clone()),
             what: What {
                 unit_key: context.key,
@@ -668,11 +668,8 @@ impl Node {
                 stale_policy: false,
             },
             usage: RecordUsage {
-                lines: if refused {
-                    Vec::new()
-                } else {
-                    report.map(report_lines).unwrap_or_default()
-                },
+                // Filled in place below, straight into the record's own lines.
+                lines: Vec::new(),
                 tier_bp: 10_000,
                 fee_count: if refused {
                     0
@@ -702,7 +699,11 @@ impl Node {
                 delivery: None,
                 minted_via: ran.minted_via.clone(),
             },
-        })
+        };
+        if let Some(report) = report.filter(|_| !refused) {
+            report_lines(report, &mut inputs.usage.lines);
+        }
+        Ok(inputs)
     }
 
     #[must_use]
@@ -775,6 +776,13 @@ enum RetainedState {
         credit: Option<busbar_contract::storage::StorageCredit>,
     },
 }
+impl RetainedUnit {
+    /// Whether this entry holds a live native unit (the terminal book counts these).
+    fn is_native(&self) -> bool {
+        matches!(self.state, RetainedState::Native(_))
+    }
+}
+
 impl RetainedState {
     /// The live native unit, where this entry holds one.
     fn native_mut(&mut self) -> Option<&mut native::NativeUnit> {
@@ -1685,11 +1693,11 @@ pub(crate) fn audit_finish(finish: busbar_contract::FinishClass) -> RecordFinish
     }
 }
 
-/// The record's usage lines: one per non-zero counted class, into a Vec sized once for the
-/// report's classes (no collect, no regrowth).
-fn report_lines(report: &Report) -> Vec<RecordLine> {
+/// The record's usage lines: one per non-zero counted class, written straight into the record's
+/// own `lines`, reserved once for the report's classes (no collect, no regrowth, no second Vec).
+fn report_lines(report: &Report, lines: &mut Vec<RecordLine>) {
     let units = &report.usage.usage_units;
-    let mut lines = Vec::with_capacity(units.len());
+    lines.reserve(units.len());
     lines.extend(
         units
             .iter()
@@ -1703,7 +1711,6 @@ fn report_lines(report: &Report) -> Vec<RecordLine> {
                 })
             }),
     );
-    lines
 }
 
 pub(crate) fn card_in_force(

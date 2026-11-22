@@ -13,6 +13,16 @@ fn budget(entries: u32, operator: u32) -> std::sync::Arc<ProcessAdmission> {
     )
 }
 
+/// The units the rooms of both classes hold, walked room by room: the count `len` keeps must match.
+fn units_in_rooms(book: &TerminalBook) -> usize {
+    book.data
+        .entries
+        .iter()
+        .chain(book.operator.entries.iter())
+        .filter(|room| room.unit.is_some())
+        .count()
+}
+
 fn book(budget: &std::sync::Arc<ProcessAdmission>) -> TerminalBook {
     TerminalBook::new(
         budget.connection_storage(AdmissionClass::Data),
@@ -165,7 +175,7 @@ fn finite_horizon_finishes_despite_arrivals_and_removed_endpoint() {
     assert!(book.next(Some(3), upper).is_none());
     assert!(book.next(Some(u64::MAX), u64::MAX).is_none());
     assert!(book.next(None, 0).is_none());
-    assert_eq!(book.values().count(), book.len());
+    assert_eq!(units_in_rooms(&book), book.len());
 }
 
 #[test]
@@ -318,7 +328,7 @@ fn a_removed_key_reenters_and_the_walk_skips_removed_keys() {
         last = Some(key.get());
     }
     assert_eq!(walked, [1, 4, 6]);
-    assert_eq!(book.values().count(), 3);
+    assert_eq!(units_in_rooms(&book), 3);
     let again = unit(&node);
     let call = again.call;
     assert!(book
