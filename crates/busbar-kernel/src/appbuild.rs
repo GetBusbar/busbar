@@ -1148,11 +1148,31 @@ pub type CandidateFinish = Box<
         + Send,
 >;
 
+/// D295: one boot line a configured plane narrated, shown where it says.
+#[derive(Debug, PartialEq, Eq)]
+pub enum BootLine {
+    /// A line core writes to stderr.
+    Stderr(Box<str>),
+    /// An info event core logs.
+    Info(Box<str>),
+}
+
+/// D295: the root's sessionless `narrate` over one candidate's configured planes. The build hands it the lanes
+/// it holds (each member's name and its provider's base URL) and shows the answered lines at its summary point,
+/// in answer order. The boot lines of the `pools:` block are the plane's: core spells none of them.
+pub trait BootNarrator: Send + Sync {
+    fn narrate<'a>(
+        &'a self,
+        lanes: &'a [busbar_plugin_abi::plugin::Lane<'a>],
+    ) -> busbar_plugin_abi::host_side::caller::BoxFut<'a, Result<Vec<BootLine>, String>>;
+}
+
 /// Root-owned early resolver and late completion of one unpublished candidate.
 /// The containing transaction owns this object across awaits; response detachment does not abort it.
 pub struct CandidatePreparation {
     secret_resolver: Arc<config::secret::SecretResolver>,
     finish: CandidateFinish,
+    narrator: Option<Box<dyn BootNarrator>>,
 }
 
 impl CandidatePreparation {
@@ -1163,11 +1183,23 @@ impl CandidatePreparation {
         Self {
             secret_resolver,
             finish,
+            narrator: None,
         }
+    }
+
+    /// D295: this candidate's planes narrate its boot lines.
+    #[must_use]
+    pub fn narrated_by(mut self, narrator: Box<dyn BootNarrator>) -> Self {
+        self.narrator = Some(narrator);
+        self
     }
 
     pub fn secret_resolver(&self) -> Arc<config::secret::SecretResolver> {
         Arc::clone(&self.secret_resolver)
+    }
+
+    pub fn narrator(&self) -> Option<&dyn BootNarrator> {
+        self.narrator.as_deref()
     }
 
     pub fn finish<'a>(
@@ -1869,6 +1901,7 @@ pub async fn build_app_from_config_with_store(
             recover_usage_before_hydration,
             None,
             None,
+            None,
         )),
     )
     .await
@@ -1890,6 +1923,8 @@ pub struct BootBuild<'a> {
     pub boot_store: Arc<crate::persistence::facade::CoreStore>,
     /// The fully opened S5 secret view; application construction never reopens it.
     pub secret_resolver: Arc<config::secret::SecretResolver>,
+    /// D295: the boot's planes narrate its boot lines (`None`: no plane narrates).
+    pub narrator: Option<&'a dyn BootNarrator>,
 }
 
 pub async fn build_boot_app(
@@ -1911,6 +1946,7 @@ pub async fn build_boot_app(
             true,
             boot.judged,
             Some(boot.secret_resolver),
+            boot.narrator,
         )),
     )
     .await
@@ -1941,6 +1977,7 @@ async fn build_app_native(
     recover_usage_before_hydration: bool,
     judged: Option<config_validate::Judged>,
     opened_secrets: Option<Arc<config::secret::SecretResolver>>,
+    boot_narrator: Option<&dyn BootNarrator>,
 ) -> Result<(state::App, Option<GovCredentialRotation>, InstalledLimits), String> {
     if let Some(read) = cfg.grammar.prepared() {
         read.check_plugins(&plugins_cfg)?;
@@ -2156,27 +2193,6 @@ async fn build_app_native(
             err: 0,
             client_fault: 0,
         });
-
-        eprintln!(
-            "  model {} via {} ({}) max {}{}",
-            name,
-            member.provider,
-            busbar_kernel_egress::trust::net::strip_userinfo(
-                provider_cfg.base_url.trim_end_matches('/')
-            ),
-            // Show the operator-facing form: an omitted cap reads "unbounded", not 2^60.
-            match member.max_concurrent {
-                Some(n) => n.to_string(),
-                None => "unbounded".to_string(),
-            },
-            // Surface the alias→wire-id indirection at boot so an operator can see this lane sends a
-            // different wire id upstream than the config key it's filed under.
-            if member.wire_model == name {
-                String::new()
-            } else {
-                format!(" → upstream {}", member.wire_model)
-            }
-        );
     }
 
     // A member's window across its sets is the owning plane's judgment of its own block, made
@@ -2216,11 +2232,6 @@ async fn build_app_native(
                 weight: m.weight,
             });
         }
-        if let Some(ref on_exc) = set.on_exhausted {
-            let mode = on_exc.to_runtime();
-            tracing::info!(pool = %name, on_exhausted = ?mode, "pool exhaustion policy");
-        }
-
         set_inputs.push(PoolInput {
             name: name.to_owned(),
             members,
@@ -2232,27 +2243,26 @@ async fn build_app_native(
         });
     }
 
-    eprintln!(
-        "busbar: {} models, {} pools",
-        lane_inputs.len(),
-        set_inputs.len()
-    );
-    for p in &set_inputs {
-        let agg: u128 = p
-            .members
+    // D295: the boot lines of the lanes and member sets are the planes' (their `pools:` block): each
+    // configured plane narrates them over the lanes core holds, shown here in answer order.
+    let narrator = preparation
+        .as_ref()
+        .and_then(CandidatePreparation::narrator)
+        .or(boot_narrator);
+    if let Some(narrator) = narrator {
+        let held: Vec<busbar_plugin_abi::plugin::Lane<'_>> = lane_inputs
             .iter()
-            .map(|m| lane_inputs[m.lane_idx].max_concurrent as u128)
-            .sum();
-        eprintln!(
-            "  pool /{} = [{}] aggregate {}",
-            p.name,
-            p.members
-                .iter()
-                .map(|m| lane_inputs[m.lane_idx].model.clone())
-                .collect::<Vec<_>>()
-                .join(", "),
-            agg
-        );
+            .map(|lane| busbar_plugin_abi::plugin::Lane {
+                name: &lane.model,
+                base_url: &lane.base_url,
+            })
+            .collect();
+        for line in narrator.narrate(&held).await? {
+            match line {
+                BootLine::Stderr(text) => eprintln!("{text}"),
+                BootLine::Info(text) => tracing::info!("{text}"),
+            }
+        }
     }
 
     if let Some(banner) = open_relay_banner(auth_cfg.chain.is_empty()) {

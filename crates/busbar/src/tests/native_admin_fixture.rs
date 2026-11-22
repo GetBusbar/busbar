@@ -804,6 +804,7 @@ pub(crate) async fn prepare(serving: AdminServing) -> (busbar_kernel::state::App
             rules: &(Arc::clone(&rules) as Arc<dyn busbar_kernel::appbuild::RootRules>),
             boot_store: Arc::clone(&core),
             secret_resolver: ready.resolver(),
+            narrator: Some(&ready.narration()),
         })
         .await
         .expect("build the boot App over the application Store");
