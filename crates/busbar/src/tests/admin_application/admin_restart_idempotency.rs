@@ -156,7 +156,8 @@ async fn application(
         settings.is_object(),
         "the actual Store settings are an object"
     );
-    let operator = crate::root::test_plugins::bind_operator();
+    let plugin_config = plugins::trusted_config(directory);
+    let operator = crate::root::test_plugins::bind_operator_with_plugins(&plugin_config);
     let mut document = serde_json::json!({
         "providers": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
@@ -175,7 +176,6 @@ async fn application(
         .expect("the same actual admin deployment resolves");
     let rules = Arc::new(crate::root::door_steps::Rules::default())
         as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let plugin_config = plugins::trusted_config(directory);
     // A new namespace is provisioned once, with its creation witness, as a deployment's first
     // boot does; the restarted process reopens the retained namespace normally.
     let (store, rules, _owners) = if first {
