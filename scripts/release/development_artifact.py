@@ -13,7 +13,6 @@ import tarfile
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import build_closure
-import cargo_capture
 import native_provenance as p
 
 CAPTURE = (
@@ -50,7 +49,12 @@ def capture(directory, command):
     target = (
         command[command.index("--target") + 1] if "--target" in command else hosts[0]
     )
-    cargo_capture.capture(directory, command)
+    tool = Path(__file__).resolve().parents[2] / "tools/release-tools/Cargo.toml"
+    result = subprocess.run(
+        ["cargo", "run", "--locked", "--quiet", "--manifest-path", str(tool), "--bin", "cargo-capture", "--",
+         "--directory", str(directory), "--", *command]
+    )
+    p.require(result.returncode == 0, "Cargo capture refused")
     p.write(
         Path(directory) / "build-context.json",
         p.canonical(
