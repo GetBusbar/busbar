@@ -261,7 +261,7 @@ fn input() -> UpstreamIn<'static> {
     UpstreamIn {
         method: "POST",
         url: "https://a.test/chat",
-        headers: &[],
+        headers: busbar_ports::auth::Head::default(),
         body_sha256: None,
         caller_cred: &[],
         scope: None,

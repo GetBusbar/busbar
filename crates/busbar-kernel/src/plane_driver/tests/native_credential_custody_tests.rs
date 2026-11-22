@@ -384,7 +384,7 @@ async fn the_per_hop_binding_never_renders_the_secret_in_a_debug_line() {
     let input = UpstreamIn {
         method: "POST",
         url: "https://a.test/chat",
-        headers: &[],
+        headers: busbar_ports::auth::Head::default(),
         body_sha256: None,
         caller_cred: &[],
         scope: None,

@@ -201,7 +201,7 @@ fn input(scope: Option<&str>) -> UpstreamIn<'_> {
     UpstreamIn {
         method: "POST",
         url: "https://upstream/actual",
-        headers: &[],
+        headers: busbar_ports::auth::Head::default(),
         body_sha256: Some([1; 32]),
         caller_cred: &[],
         scope,

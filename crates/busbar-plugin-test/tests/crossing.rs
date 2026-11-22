@@ -383,7 +383,7 @@ fn upstream<'a>(headers: &'a [Pair<'a>], caller_cred: &'a [Pair<'a>]) -> Upstrea
     UpstreamIn {
         method: "POST",
         url: "https://provider.example/v1/messages",
-        headers,
+        headers: headers.into(),
         body_sha256: None,
         caller_cred,
         scope: None,
