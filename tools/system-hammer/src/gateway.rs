@@ -120,6 +120,14 @@ impl Gateway {
         for (k, v) in &spec.env {
             cmd.env(k, v);
         }
+        // Windows has no SIGTERM: the graceful stop is closing the gateway's console, which the
+        // engine drains on (CTRL_CLOSE_EVENT, main.rs shutdown_signal). The child gets a console of
+        // its own so that closing it reaches the gateway alone, never the hammer's.
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt as _;
+            cmd.creation_flags(windows_sys::Win32::System::Threading::CREATE_NEW_CONSOLE);
+        }
         let started = Instant::now();
         let child = cmd
             .spawn()
@@ -180,17 +188,13 @@ impl Gateway {
         all[all.len().saturating_sub(lines)..].join("\n")
     }
 
-    /// SIGTERM, then SIGKILL after 10 s.
+    /// The graceful stop (so the instrumented binary's profile is written at exit), then a hard
+    /// kill after 10 s.
     pub fn stop(&mut self) {
         if !self.alive() {
             return;
         }
-        if let Some(pid) = i32::try_from(self.pid)
-            .ok()
-            .and_then(rustix::process::Pid::from_raw)
-        {
-            let _ = rustix::process::kill_process(pid, rustix::process::Signal::TERM);
-        }
+        self.ask_to_stop();
         let deadline = Instant::now() + Duration::from_secs(10);
         while Instant::now() < deadline {
             if !self.alive() {
@@ -200,6 +204,32 @@ impl Gateway {
         }
         let _ = self.child.kill();
         let _ = self.child.wait();
+    }
+
+    /// SIGTERM, which the engine drains on.
+    #[cfg(unix)]
+    fn ask_to_stop(&self) {
+        if let Some(pid) = i32::try_from(self.pid)
+            .ok()
+            .and_then(rustix::process::Pid::from_raw)
+        {
+            let _ = rustix::process::kill_process(pid, rustix::process::Signal::TERM);
+        }
+    }
+
+    /// Close the gateway's own console (spawned with CREATE_NEW_CONSOLE in [`Gateway::boot`]):
+    /// `taskkill` without `/F` asks the console window to close, and the console sends the
+    /// gateway CTRL_CLOSE_EVENT, which the engine drains on. Windows allows the drain 5 s before
+    /// it ends the process. As on unix, a gateway still up at the deadline in [`Gateway::stop`] is
+    /// killed hard and that run writes no profile.
+    #[cfg(windows)]
+    fn ask_to_stop(&self) {
+        let _ = Command::new("taskkill")
+            .args(["/PID", self.pid.to_string().as_str()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
     }
 }
 
