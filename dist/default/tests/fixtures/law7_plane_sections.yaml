@@ -6,8 +6,9 @@ tools:
     t1: { core_upstream: true, url: "https://t.example/rpc", pin: { mechanism: unpinned } }
 agents:
   format: 2
+  insecure_transport: { accept: plaintext, reason: "loopback test agent" }
   agents:
-    a1: { url: "https://a.example/card", pin: unpinned }
+    billing: { url: "http://127.0.0.1:{agent_port}/a2a", allow_private: true, pin: jws_issuer_key }
 streams:
   insecure_transport: { accept: plaintext, reason: "loopback test upstream" }
   # The plane's own member, on its own provider `rt` (openai_realtime): `test-model` is the llm
