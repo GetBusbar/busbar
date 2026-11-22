@@ -113,6 +113,12 @@ pub fn challenge_field(refusal: Refusal, challenge: Option<&str>) -> Option<Vec<
     crate::cold::auth::answer::challenge_field(refusal, &refusal.row(true), challenge)
 }
 
+/// The `Allow` value of a methods mask: the methods it holds, in the vocabulary's order. A
+/// plane-rendered refusal carries the same bytes as core's own answer (`cold::auth::answer`).
+pub fn allow_value(methods: u32) -> Vec<u8> {
+    crate::cold::auth::answer::allow_value(methods)
+}
+
 /// The one answer to a caller that is not verified. `presented` changes what core records and,
 /// on a Bearer challenge, adds RFC 6750's `error="invalid_token"`; never the status or the body.
 pub fn unverified(presented: bool, challenge: Option<&str>) -> CoreAnswer {
