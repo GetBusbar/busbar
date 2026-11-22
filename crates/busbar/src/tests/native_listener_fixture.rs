@@ -829,6 +829,9 @@ pub(crate) const MODEL: &str = "fixture-model";
 pub(crate) const POOL: &str = "fixture";
 /// The serving fixture's one pool ([`with_native_fixture_serving`]): a request names it.
 pub(crate) const SERVING_POOL: &str = "served";
+/// The serving fixture's second pool over the same model: its own breaker cell, so a bench the
+/// first pool's lane earned does not reach it (`docs/circuit-breaker.md`: one cell per pool and lane).
+pub(crate) const SECOND_SERVING_POOL: &str = "served-apart";
 
 /// A test's card entry `units` (class -> rate) completed with every other open class the linked
 /// llm plane image declares (`D_USAGE_CLASS`), each at an explicit 0. A present card prices every
@@ -924,8 +927,8 @@ pub(crate) fn plane_deployment(upstream: &ScriptedUpstream) -> Deployment {
 /// The fixture serving one configured instance of the linked LLM plane (OpenAI dialect): the
 /// provider at the loopback `upstream` URL and `model` on it, priced by `card`, with the `keys`
 /// data chain over a configured signing key (`auth.signing_key: { file: .. }`, the documented
-/// reference) so [`NativeFixture::mint`] keys are verified, and one pool [`SERVING_POOL`] over
-/// `model`: a request names the pool, as callers address the gateway. Served and billed as
+/// reference) so [`NativeFixture::mint`] keys are verified, and two pools ([`SERVING_POOL`],
+/// [`SECOND_SERVING_POOL`]) over `model`: a request names the pool, as callers address the gateway. Served and billed as
 /// production composes it ([`served_over`]).
 pub(crate) async fn with_native_fixture_serving<F, Fut>(
     card: RateCard,
@@ -945,7 +948,10 @@ pub(crate) async fn with_native_fixture_serving<F, Fut>(
         model,
         upstream,
         &auth,
-        &format!("  {SERVING_POOL}:\n    members:\n      - {{ model: {model} }}\n"),
+        &format!(
+            "  {SERVING_POOL}:\n    members:\n      - {{ model: {model} }}\n  \
+             {SECOND_SERVING_POOL}:\n    members:\n      - {{ model: {model} }}\n"
+        ),
     );
     with_native_fixture(deployment, exercise).await;
     std::fs::remove_dir_all(&keys).expect("remove the signing key's directory");
@@ -1424,6 +1430,165 @@ async fn native_listener_fixture_gives_back_every_finished_calls_admission_promp
             fixture.node.native_open_unit_count(),
             0,
             "their money closed"
+        );
+
+        shutdown_tx.send(()).expect("signal the listener to stop");
+        tokio::time::timeout(Duration::from_secs(2), serving)
+            .await
+            .expect("the listener stops once shutdown fires")
+            .expect("the listener task joins");
+    })
+    .await;
+}
+
+/// A loopback upstream that holds its one session open: on the POST it signals `arrived`, then
+/// answers [`CHAT_ANSWER`] only once the test sends on `release`.
+struct HeldUpstream {
+    port: u16,
+    arrived: std::sync::mpsc::Receiver<()>,
+    release: std::sync::mpsc::Sender<()>,
+}
+
+impl HeldUpstream {
+    fn start() -> Self {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind the held upstream");
+        let port = listener.local_addr().expect("its address").port();
+        let (arrived_tx, arrived) = std::sync::mpsc::channel();
+        let (release, release_rx) = std::sync::mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            let Some(mut conn) = listener.incoming().flatten().next() else {
+                return;
+            };
+            let Some((head, _)) = crate::test_common::upstream::read_request(&mut conn) else {
+                return;
+            };
+            if head.starts_with("POST ") && arrived_tx.send(()).is_ok() && release_rx.recv().is_ok()
+            {
+                crate::test_common::upstream::respond(&mut conn, 200, CHAT_ANSWER);
+            }
+        });
+        Self {
+            port,
+            arrived,
+            release,
+        }
+    }
+}
+
+/// Every line the process's subscriber writes, kept for the test to read and echoed to stderr.
+#[derive(Clone, Default)]
+struct Captured(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for Captured {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        // Echoed, so a failing child still prints every line it logged.
+        std::io::Write::write_all(&mut std::io::stderr(), bytes)?;
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// LEDGER M-13, the session-unit half (cut-root SWEEP:463, the cut
+/// `a_session_terminal_stage_refusal_fails_finish`), end to end through the fixture: a session
+/// unit is admitted and its upstream session held open; the journal then stops staging, and the
+/// session ends. Its terminal stage is refused, so its finish fails (the connection ends with the
+/// terminal-stage failure), no audit line is sealed, the audit chain does not advance, and the
+/// unit is never retired as finished: its custody stays on the Node for the pulse.
+#[tokio::test]
+async fn a_session_terminal_stage_refusal_fails_finish() {
+    if !in_own_process() {
+        return;
+    }
+    let captured = Captured::default();
+    let lines = captured.clone();
+    tracing_subscriber::fmt()
+        .with_writer(move || lines.clone())
+        .with_ansi(false)
+        .init();
+    let upstream = HeldUpstream::start();
+    let deployment = plane_deployment(&ScriptedUpstream {
+        port: upstream.port,
+        posts: Arc::default(),
+    });
+    with_native_fixture(deployment, |fixture| async move {
+        let (shutdown_tx, shutdown_rx) = tokio::sync::broadcast::channel::<()>(1);
+        let (addr, serving) = fixture.spawn(recv_shutdown(shutdown_rx));
+        let before = sealed(&fixture).len();
+        let next_seq = || {
+            fixture
+                .book
+                .durability
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .record
+                .next_seq()
+        };
+        let chain = next_seq();
+        let call = tokio::spawn(chat(addr, POOL));
+        let HeldUpstream {
+            arrived, release, ..
+        } = upstream;
+        tokio::task::spawn_blocking(move || arrived.recv_timeout(STEP))
+            .await
+            .expect("the arrival wait joins")
+            .expect("the session reaches its upstream and is held open");
+        assert_ne!(
+            fixture.node.native_pending(),
+            0,
+            "the session unit is installed on the node while its session is open"
+        );
+
+        fixture
+            .book
+            .runtime_journal
+            .stop_staging()
+            .expect("the journal stops staging");
+        release.send(()).expect("release the held session");
+        let (status, body) = call.await.expect("the call joins");
+        assert_eq!(
+            status, 200,
+            "the answer was delivered before its end: {body}"
+        );
+
+        assert!(
+            sealed_since(&fixture, before).await.is_empty(),
+            "a refused terminal stage seals no line"
+        );
+        assert_eq!(
+            next_seq(),
+            chain,
+            "a refused terminal stage does not advance the chain"
+        );
+        assert_ne!(
+            fixture.node.native_pending() + fixture.node.terminal_pending(),
+            0,
+            "a unit whose terminal stage was refused is not retired as finished"
+        );
+        let failed = tokio::time::timeout(STEP, async {
+            loop {
+                let text = String::from_utf8_lossy(
+                    &captured
+                        .0
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner),
+                )
+                .into_owned();
+                if text.contains("native unit terminal stage refused") {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await;
+        assert!(
+            failed.is_ok(),
+            "the session unit's finish fails with its refused terminal stage"
         );
 
         shutdown_tx.send(()).expect("signal the listener to stop");
