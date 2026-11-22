@@ -2331,6 +2331,74 @@ mod breaker_across_applies {
         }
     }
 
+    /// D228: a hard-down the plane read states its reason in its own words, and the serving
+    /// breaker keeps that reason on the route's retained destination: the generation after an
+    /// apply that moves the route reads the same reason at its new destination, and no other
+    /// route reads it.
+    #[tokio::test]
+    async fn a_stated_hard_down_s_reason_follows_the_model_route_to_its_new_destination() {
+        let token = busbar_kernel::test_hooks::tokens::pass::<Route>();
+        let at = now();
+        let ((before, fast, _), (after, _, _)) = (
+            catalog_allocated(false, false).await,
+            catalog_allocated(false, true).await,
+        );
+        let (first, second) = (
+            seat(&upstreams(), Some(&before)),
+            seat(&upstreams(), Some(&after)),
+        );
+        let (model, moved) = (
+            first.pools[fast.as_str()].members[0].destination,
+            second.pools[fast.as_str()].members[0].destination,
+        );
+        assert_ne!(
+            model, moved,
+            "the reorder moves the model route's destination"
+        );
+        let retained = RetainedBreaker::new();
+        let one = generation(&first, Some(&before), &retained);
+        let recorded = (one.breaker)();
+        assert_eq!(recorded.hard_down_reason(model), None);
+        assert!(
+            recorded.observe_stated(
+                &fast,
+                model,
+                Outcome::HardDown,
+                Some("credential rejected"),
+                at,
+                &token
+            ),
+            "the stated hard-down trips the model route"
+        );
+        assert_eq!(
+            recorded.hard_down_reason(model).as_deref(),
+            Some("credential rejected"),
+            "the generation that recorded the hard-down reads its stated reason"
+        );
+
+        let two = generation(&second, Some(&after), &retained);
+        let live = (two.breaker)();
+        assert!(
+            live.cooldown_remaining(&fast, moved, at, &token) > 0,
+            "the model's hard-down follows its pool and member to its new destination"
+        );
+        assert_eq!(
+            live.hard_down_reason(moved).as_deref(),
+            Some("credential rejected"),
+            "the stated reason follows the model route to its new destination"
+        );
+        for association in after.sealed.associations.values() {
+            if association.destination != moved {
+                assert_eq!(
+                    live.hard_down_reason(association.destination),
+                    None,
+                    "{:?} reads no reason of the tripped model route's",
+                    association.destination
+                );
+            }
+        }
+    }
+
     /// G:36: a walk that began before an apply (its unit started and its member picked on the
     /// retiring generation) and fails after it records its outcome where the live generation reads
     /// it: on the same route at the destination the apply gave it.
