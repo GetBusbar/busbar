@@ -214,7 +214,10 @@ async fn the_fapi2_posture_adds_exactly_the_par_endpoint() {
 #[tokio::test]
 async fn the_mounted_surface_and_the_app_state_cannot_disagree() {
     busbar_kernel::snapshot::init_for_test(std::time::Duration::from_secs(3600));
-    let app = application(Some(deployed(&cfg())), None).await;
+    // A route admitting core-issued credentials is what makes the issuer serve (a chain-less
+    // deployment keeps it dormant, every path bound as no route), so the configured deployment
+    // is the one whose chain verifies the issuer's own tokens.
+    let app = super::application_with_resource_auth(Some(deployed(&cfg())), None, true).await;
     assert!(app.issuer().is_some(), "always built");
     let served = served_paths(&app);
     for path in inventory(&identity(&cfg())) {
