@@ -716,6 +716,10 @@ pub struct LimitView {
     /// Where `on_exhaust: downgrade` sends exhausted traffic. Present iff downgrading.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub downgrade_to: Option<String>,
+    /// What this budget running dry does to a live session or stream unit: `finish` lets it
+    /// finish. Absent = the unit is cut at the usage checkpoint (the default).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub on_exhaustion: Option<&'static str>,
 }
 
 impl LimitView {
@@ -734,6 +738,7 @@ impl LimitView {
                 busbar_kernel::config::groups::OnExhaust::Downgrade => "downgrade",
             }),
             downgrade_to: l.downgrade_to.as_ref().map(|s| s.value.clone()),
+            on_exhaustion: l.on_exhaustion.map(|e| e.as_str()),
         }
     }
 }
