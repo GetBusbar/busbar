@@ -117,6 +117,29 @@ pub struct DelegateMint<'a> {
     pub via: Option<&'a str>,
 }
 
+/// The claims as signed: the same names and order as [`DelegateClaims`], borrowed, so the signed
+/// payload is what serializing `DelegateClaims` writes.
+#[derive(Serialize)]
+struct WireClaims<'a> {
+    v: u64,
+    sub: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    g: Option<&'a str>,
+    j: &'a str,
+    #[serde(skip_serializing_if = "no_ancestors")]
+    ch: &'a [ChainLink],
+    sc: &'a DelegateScopes,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    a: Option<&'a str>,
+    iat: u64,
+    exp: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    c: Option<u64>,
+    kid: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    via: Option<&'a str>,
+}
+
 /// A minted delegate: the id (the revocation handle), the token (returned once, never logged)
 /// and its expiry.
 pub struct MintedDelegate {
@@ -252,8 +275,36 @@ impl DelegateKeyset {
     /// Mints a delegated token with the current key: makes its id, signs, and refuses a token
     /// longer than [`MAX_DELEGATE_TOKEN_BYTES`]. Writes nothing anywhere.
     pub fn mint(&self, m: &DelegateMint<'_>) -> Result<MintedDelegate, DelegateMintError> {
-        let _ = (&self.signing, &self.keys[0].id_mac, m);
-        todo!("A2-TOKEN red: mint is not built yet")
+        if m.exp <= m.iat || !chain_ok(m.ch) || !scopes_ok(m.sc) || m.c == Some(0) {
+            return Err(DelegateMintError::InvalidClaims);
+        }
+        let id = self.new_token_id(m.sub, m.exp)?;
+        let token = crate::cold::governance::state::signing_token(
+            &self.signing,
+            DELEGATE_TOKEN_PREFIX,
+            &WireClaims {
+                v: DELEGATE_TOKEN_VERSION,
+                sub: m.sub,
+                g: m.g,
+                j: &id,
+                ch: m.ch,
+                sc: m.sc,
+                a: m.a,
+                iat: m.iat,
+                exp: m.exp,
+                c: m.c,
+                kid: self.current_kid(),
+                via: m.via,
+            },
+        );
+        if token.len() > MAX_DELEGATE_TOKEN_BYTES {
+            return Err(DelegateMintError::TooLarge);
+        }
+        Ok(MintedDelegate {
+            id,
+            token,
+            exp: m.exp,
+        })
     }
 
     /// Verifies a `bbd_` token: strict decode, version, kid in this keyset, strict signature,
@@ -266,8 +317,47 @@ impl DelegateKeyset {
         now: u64,
         expected_aud: Option<&str>,
     ) -> Result<DelegateClaims, DelegateVerifyError> {
-        let _ = (self, token, now, expected_aud);
-        todo!("A2-TOKEN red: verify is not built yet")
+        let body = token
+            .strip_prefix(DELEGATE_TOKEN_PREFIX)
+            .ok_or(DelegateVerifyError::Malformed)?;
+        let (payload_b64, sig_b64) = body.split_once('.').ok_or(DelegateVerifyError::Malformed)?;
+        let payload = URL_SAFE_NO_PAD
+            .decode(payload_b64)
+            .map_err(|_| DelegateVerifyError::Malformed)?;
+        // decode_slice checks room against its length estimate (66 for 86 characters), so the
+        // stack buffer has that slack; exactly 64 decoded bytes are a signature.
+        let mut sig_buf = [0u8; 66];
+        let mut sig = [0u8; 64];
+        match URL_SAFE_NO_PAD.decode_slice(sig_b64, &mut sig_buf) {
+            Ok(64) => sig.copy_from_slice(&sig_buf[..64]),
+            _ => return Err(DelegateVerifyError::Malformed),
+        }
+        let claims: DelegateClaims =
+            busbar_contract::json::parse(&payload).map_err(|_| DelegateVerifyError::Malformed)?;
+        if claims.v != DELEGATE_TOKEN_VERSION {
+            return Err(DelegateVerifyError::UnsupportedVersion);
+        }
+        let key = self
+            .entry(&claims.kid)
+            .ok_or(DelegateVerifyError::UnknownKid)?;
+        key.verifying
+            .verify_strict(&payload, &sig)
+            .map_err(|_| DelegateVerifyError::BadSignature)?;
+        if claims.exp <= claims.iat
+            || !chain_ok(&claims.ch)
+            || !scopes_ok(&claims.sc)
+            || claims.c == Some(0)
+            || token_id_exp(&claims.j) != Some(claims.exp)
+        {
+            return Err(DelegateVerifyError::InvalidClaims);
+        }
+        if claims.exp <= now {
+            return Err(DelegateVerifyError::Expired);
+        }
+        if claims.a.as_deref() != expected_aud {
+            return Err(DelegateVerifyError::AudienceMismatch);
+        }
+        Ok(claims)
     }
 
     /// A fresh token id for root `sub` expiring at `exp`, MACed under the current key:
@@ -275,16 +365,35 @@ impl DelegateKeyset {
     /// truncated to 10). It states its own expiry and proves, with no lookup, that this fleet
     /// minted it for this root.
     pub fn new_token_id(&self, sub: &str, exp: u64) -> Result<String, RngError> {
-        let _ = (self, sub, exp);
-        todo!("A2-TOKEN red: token ids are not built yet")
+        let mut raw = [0u8; ID_LEN];
+        raw[..ID_EXP_LEN].copy_from_slice(&exp.to_be_bytes());
+        crypto::fill(&mut raw[ID_EXP_LEN..ID_EXP_LEN + ID_RANDOM_LEN])?;
+        let mac = id_mac(&self.keys[0].id_mac, sub, &raw);
+        raw[ID_EXP_LEN + ID_RANDOM_LEN..].copy_from_slice(&mac[..ID_MAC_LEN]);
+        let mut id = String::with_capacity(DELEGATE_ID_PREFIX.len() + ID_LEN.div_ceil(3) * 4);
+        id.push_str(DELEGATE_ID_PREFIX);
+        URL_SAFE_NO_PAD.encode_string(raw, &mut id);
+        Ok(id)
     }
 
     /// Whether `id` is a token id this keyset (current or verify-only) made for root `sub`. The
     /// MAC is compared in constant time; a changed expiry, random part or root fails it.
     #[must_use]
     pub fn token_id_belongs_to(&self, id: &str, sub: &str) -> bool {
-        let _ = (self, id, sub);
-        todo!("A2-TOKEN red: the id check is not built yet")
+        let Some(raw) = decode_token_id(id) else {
+            return false;
+        };
+        let tag = &raw[ID_EXP_LEN + ID_RANDOM_LEN..];
+        let mut any = false;
+        for key in &self.keys {
+            let mac = id_mac(&key.id_mac, sub, &raw);
+            any |= busbar_contract::constant_time_eq(&mac[..ID_MAC_LEN], tag);
+        }
+        any
+    }
+
+    fn entry(&self, kid: &str) -> Option<&KeyEntry> {
+        self.keys.iter().find(|k| k.kid == kid)
     }
 }
 
@@ -292,8 +401,10 @@ impl DelegateKeyset {
 /// nothing about who minted it: see [`DelegateKeyset::token_id_belongs_to`].
 #[must_use]
 pub fn token_id_exp(id: &str) -> Option<u64> {
-    let _ = id;
-    todo!("A2-TOKEN red: token ids are not built yet")
+    let raw = decode_token_id(id)?;
+    let mut exp = [0u8; ID_EXP_LEN];
+    exp.copy_from_slice(&raw[..ID_EXP_LEN]);
+    Some(u64::from_be_bytes(exp))
 }
 
 fn decode_token_id(id: &str) -> Option<[u8; ID_LEN]> {
@@ -308,6 +419,28 @@ fn decode_token_id(id: &str) -> Option<[u8; ID_LEN]> {
         }
         _ => None,
     }
+}
+
+/// HMAC-SHA256 over `sub || exp || random` (the id's first 20 bytes). The fixed-length tail makes
+/// the concatenation unambiguous.
+fn id_mac(key: &HmacSha256Key, sub: &str, raw: &[u8; ID_LEN]) -> [u8; 32] {
+    key.sign_parts(&[sub.as_bytes(), &raw[..ID_EXP_LEN + ID_RANDOM_LEN]])
+}
+
+/// `skip_serializing_if` for the borrowed `ch`: a token a stored key minted carries no `ch`.
+fn no_ancestors(ch: &&[ChainLink]) -> bool {
+    ch.is_empty()
+}
+
+fn chain_ok(ch: &[ChainLink]) -> bool {
+    ch.len() <= MAX_DELEGATE_CHAIN
+        && ch
+            .iter()
+            .all(|link| link.c != Some(0) && decode_token_id(&link.j).is_some())
+}
+
+fn scopes_ok(sc: &DelegateScopes) -> bool {
+    !sc.is_empty() && sc.values().all(|list| !list.is_empty())
 }
 
 /// sha256(label || secret): a seed derived from the signing secret under its own label, hashed as
