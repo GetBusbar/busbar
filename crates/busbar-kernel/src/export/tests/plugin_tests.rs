@@ -410,7 +410,7 @@ fn a_sink_that_will_not_open_refuses_naming_the_instance() {
 fn a_plugin_sink_sheds_deliveries_beyond_its_inflight_cap() {
     assert_eq!(
         MAX_INFLIGHT_PLUGIN_DELIVERIES,
-        busbar_plugin_loader::export_pump::MAX_QUEUED_LINES,
+        crate::export::pump::MAX_QUEUED_LINES,
         "the default admission is the pump's own queue bound"
     );
     assert_eq!(MAX_INFLIGHT_PLUGIN_DELIVERIES, 4096);
@@ -453,7 +453,7 @@ fn a_plugin_sink_sheds_deliveries_beyond_its_inflight_cap() {
 
 #[test]
 fn default_admission_is_per_instance_and_a_healthy_instance_accepts_a_full_queue() {
-    let queue = busbar_plugin_loader::export_pump::MAX_QUEUED_LINES;
+    let queue = crate::export::pump::MAX_QUEUED_LINES;
     let first = Admission::of("k9-tail", None);
     let second = Admission::of("k9-tail", None);
     let held: Vec<_> = (0..queue)
