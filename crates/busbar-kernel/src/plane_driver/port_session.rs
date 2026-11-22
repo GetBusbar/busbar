@@ -121,6 +121,12 @@ pub trait Calls {
         &[]
     }
 
+    /// The dialects the plane declares (D_DIALECT), in describe order: the only words a translation fact may
+    /// name (F_TRANSLATION_FROM, F_TRANSLATION_TO).
+    fn dialects(&self) -> &[Box<str>] {
+        &[]
+    }
+
     fn request(
         &self,
         req: &PlaneIn<'_>,
@@ -207,6 +213,10 @@ impl<'p> Calls for dyn PlanePort + 'p {
 
     fn fact_keys(&self) -> &[(u32, u32, Box<str>)] {
         PlanePort::fact_keys(self)
+    }
+
+    fn dialects(&self) -> &[Box<str>] {
+        PlanePort::dialects(self)
     }
 
     fn request(
