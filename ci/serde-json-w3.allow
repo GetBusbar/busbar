@@ -252,5 +252,4 @@ dist/default/tests/product/ledger_admin_views_legacy_leg.rs                     
 dist/default/tests/product/plugin_preflight_scan.rs                                        # D
 dist/default/tests/product/rate_apply_commit.rs                                            # D
 dist/default/tests/product/registry_cross_plane.rs                                         # D
-dist/default/tests/product/residual_envelope_cross_plane.rs                                # D
 dist/default/tests/provider_key_never_surfaces.rs                                          # D
