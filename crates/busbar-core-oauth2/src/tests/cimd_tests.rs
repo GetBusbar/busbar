@@ -350,7 +350,8 @@ async fn no_carried_need_and_no_table_both_fail_closed() {
         Some(Ok(())),
         "the document need is declared on the table's connector under its owner"
     );
-    std::thread::sleep(SETTLE);
+    // Yield the runtime for the settle, so a dial the fetch had left running could reach the far end.
+    tokio::time::sleep(SETTLE).await;
     assert_eq!(seen.load(Ordering::SeqCst), 0, "nothing was dialled");
 
     let why = super::unconnected()
