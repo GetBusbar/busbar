@@ -3399,3 +3399,152 @@ async fn two_sessions_on_one_key_both_stop() {
         );
     }
 }
+
+/// The audit rows a unit's post was handed: (action, resource, outcome, principal).
+#[derive(Default)]
+struct AuditedPost(std::sync::Mutex<Vec<(String, String, &'static str, String)>>);
+impl EndPost for AuditedPost {
+    fn post(&self, _: &UnitCtx, _: Ended) {}
+    fn audit(&self, action: &str, resource: &str, outcome: &'static str, principal: &str) {
+        self.0.lock().unwrap().push((
+            action.to_string(),
+            resource.to_string(),
+            outcome,
+            principal.to_string(),
+        ));
+    }
+}
+
+/// The counters recorded, by `name{label=value,..}`.
+#[derive(Default)]
+struct Counters(std::sync::Mutex<BTreeMap<String, Arc<AtomicU64>>>);
+impl Counters {
+    fn get(&self, series: &str) -> u64 {
+        self.0
+            .lock()
+            .unwrap()
+            .get(series)
+            .map_or(0, |n| n.load(Ordering::Relaxed))
+    }
+}
+impl metrics::Recorder for Counters {
+    fn describe_counter(
+        &self,
+        _: metrics::KeyName,
+        _: Option<metrics::Unit>,
+        _: metrics::SharedString,
+    ) {
+    }
+    fn describe_gauge(
+        &self,
+        _: metrics::KeyName,
+        _: Option<metrics::Unit>,
+        _: metrics::SharedString,
+    ) {
+    }
+    fn describe_histogram(
+        &self,
+        _: metrics::KeyName,
+        _: Option<metrics::Unit>,
+        _: metrics::SharedString,
+    ) {
+    }
+    fn register_counter(&self, key: &metrics::Key, _: &metrics::Metadata<'_>) -> metrics::Counter {
+        let labels = key
+            .labels()
+            .map(|l| format!("{}={}", l.key(), l.value()))
+            .collect::<Vec<_>>()
+            .join(",");
+        let cell = Arc::clone(
+            self.0
+                .lock()
+                .unwrap()
+                .entry(format!("{}{{{labels}}}", key.name()))
+                .or_default(),
+        );
+        metrics::Counter::from_arc(cell)
+    }
+    fn register_gauge(&self, _: &metrics::Key, _: &metrics::Metadata<'_>) -> metrics::Gauge {
+        metrics::Gauge::noop()
+    }
+    fn register_histogram(
+        &self,
+        _: &metrics::Key,
+        _: &metrics::Metadata<'_>,
+    ) -> metrics::Histogram {
+        metrics::Histogram::noop()
+    }
+}
+
+const OVERSHOOT: &str = "busbar_budget_overshoot_micros_total{limit=group:g@month}";
+
+/// SESSION-BUDGET-CUT (owner decision B+C guard rail 2): a live session running past a dry
+/// `on_exhaustion: finish` limit writes ONE audit row for the crossing, and each checkpoint adds the
+/// overshoot it makes beyond the last to `busbar_budget_overshoot_micros_total`, labelled by the
+/// limit (its group bucket), never by the key.
+#[tokio::test]
+async fn a_session_past_a_finish_limit_audits_the_crossing_once_and_counts_its_overshoot() {
+    let r = rig(Some(1), 0).await;
+    let post = Arc::new(AuditedPost::default());
+    let money = PlaneMoney::new(r.gov.clone(), post.clone());
+    money.open(
+        UnitKey::new(2),
+        UnitMoney {
+            cost: finish_cost(1),
+            ..r.unit.clone()
+        },
+    );
+    assert_eq!(money.session_opened(&ctx(2)), Ok(()));
+    let counters = Counters::default();
+    let verdicts = metrics::with_local_recorder(&counters, || {
+        [9_999, 15_000, 18_000, 18_000].map(|n| money.checkpoint(&ctx(2), &reported(n)))
+    });
+    assert_eq!(
+        verdicts,
+        [Checkpoint::Continue; 4],
+        "a dry finish limit never cuts the session"
+    );
+    assert_eq!(
+        counters.get(OVERSHOOT),
+        8_000,
+        "5_000 past the 10_000 micros limit, then 3_000 more, then nothing new"
+    );
+    let rows = post.0.lock().unwrap().clone();
+    assert_eq!(
+        rows,
+        vec![(
+            "budget_overshoot".to_string(),
+            "unit:2 limit:group:g@month overshoot_micros:5000".to_string(),
+            busbar_contract::vocab::OUTCOME_DEGRADED,
+            "k".to_string(),
+        )],
+        "one audit row for the unit's crossing of the limit, under the key"
+    );
+}
+
+/// SESSION-BUDGET-CUT: a request unit on a dry finish limit finishes (W2f) and is no overshoot: no
+/// audit row, nothing counted.
+#[tokio::test]
+async fn a_request_unit_on_a_finish_limit_records_no_overshoot() {
+    let r = rig(Some(1), 0).await;
+    let post = Arc::new(AuditedPost::default());
+    let money = PlaneMoney::new(r.gov.clone(), post.clone());
+    money.open(
+        UnitKey::new(3),
+        UnitMoney {
+            cost: finish_cost(1),
+            ..r.unit.clone()
+        },
+    );
+    let counters = Counters::default();
+    let verdict = metrics::with_local_recorder(&counters, || {
+        money.checkpoint(&ctx(3), &reported(1_000_000))
+    });
+    assert_eq!(
+        verdict,
+        Checkpoint::Continue,
+        "a request unit in flight finishes"
+    );
+    assert_eq!(counters.get(OVERSHOOT), 0);
+    assert!(post.0.lock().unwrap().is_empty(), "no overshoot audit row");
+}
