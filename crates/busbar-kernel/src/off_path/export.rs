@@ -13,7 +13,7 @@ use crate::export::plugin::{
     axis, Admission, Exports, PluginSink, Served, Unopened, MAX_INFLIGHT_PLUGIN_DELIVERIES,
 };
 use crate::export::projection::{
-    produced_fields, stream_produced, Member, Projection, FIELDS, PRODUCED_STREAMS,
+    produced_fields, stream_produced, Member, Projection, FIELDS, PRODUCED_FLOWS,
 };
 use crate::limits::admission::AdmissionGate;
 use crate::plugin_routes::{PluginHttpDispatch, RouteDecl, RouteKind};
@@ -56,7 +56,7 @@ pub fn configuration_capabilities() -> serde_json::Value {
             "privacy": "added timing fields contain generated identity, destination index, fixed outcomes and timings only; no body, headers, prompt, credential or provider error text; other span attributes retain the existing exporter policy",
             "metrics": "existing producer_drive and response_ready cumulative distributions are unchanged"
         },
-        "streams": PRODUCED_STREAMS.iter().map(|stream| {
+        "streams": PRODUCED_FLOWS.iter().map(|stream| {
             let produced = produced_fields(*stream);
             serde_json::json!({
                 "name": stream.as_token(),
@@ -141,7 +141,7 @@ pub(crate) fn resolve_projection(
     let subscribed: Vec<ExportStream> = match stream_tokens {
         None => {
             let produced: Vec<ExportStream> = module_carries
-                .unwrap_or(PRODUCED_STREAMS)
+                .unwrap_or(PRODUCED_FLOWS)
                 .iter()
                 .copied()
                 .filter(|s| stream_produced(*s))
@@ -154,7 +154,7 @@ pub(crate) fn resolve_projection(
                          deliver nothing while reporting success. The streams this release \
                          produces are: {}.",
                         tokens(module_carries.unwrap_or(&[])),
-                        tokens(PRODUCED_STREAMS)
+                        tokens(PRODUCED_FLOWS)
                     ))
                     .into(),
                 );
@@ -207,7 +207,7 @@ pub(crate) fn resolve_projection(
                          reporting success. It arrives in a later release. The streams this \
                          release produces are: {}.",
                         stream.as_token(),
-                        tokens(PRODUCED_STREAMS)
+                        tokens(PRODUCED_FLOWS)
                     ))
                         .into(),
                     );
@@ -430,8 +430,8 @@ impl<I: Iterator<Item = &'static str> + Clone> std::fmt::Display for Joined<I> {
     }
 }
 
-fn tokens(streams: &[ExportStream]) -> impl std::fmt::Display + '_ {
-    Joined(streams.iter().map(|s| s.as_token()))
+fn tokens(flows: &[ExportStream]) -> impl std::fmt::Display + '_ {
+    Joined(flows.iter().map(|s| s.as_token()))
 }
 
 fn subscribed_field_tokens(subscribed: &[ExportStream]) -> impl std::fmt::Display + '_ {
@@ -462,7 +462,7 @@ pub(crate) fn scrape_instance(
     };
     recorder.validate()?;
     let metrics = ExportStream::Metrics;
-    if !declared.is_some_and(|streams| streams.contains(&metrics)) {
+    if !declared.is_some_and(|flows| flows.contains(&metrics)) {
         return Err("a recorder declaration requires the metrics stream".into());
     }
     if !projection.wants_stream(metrics) {
@@ -528,20 +528,20 @@ pub(crate) fn probe(
     read: Option<&(dyn std::any::Any + Send + Sync)>,
 ) -> Option<Probed> {
     let axis = axis()?;
-    let (streams, mut problems, recorder) = match sink_settings(axis, module, settings) {
+    let (flows, mut problems, recorder) = match sink_settings(axis, module, settings) {
         Ok(cfg) => axis.probe(module, name, &cfg, read)?,
         Err(e) => {
             let written = settings.prepare();
-            let (streams, _, _) = axis.probe(module, name, &written, read)?;
-            (streams, vec![format!("export.{name}.settings: {e}")], None)
+            let (flows, _, _) = axis.probe(module, name, &written, read)?;
+            (flows, vec![format!("export.{name}.settings: {e}")], None)
         }
     };
-    let streams = streams.map(|b| declared_streams(&b));
+    let flows = flows.map(|b| declared_flows(&b));
     let recorder = honoured(module, recorder, settings, read).unwrap_or_else(|e| {
         problems.push(format!("export.{name}.settings: {e}"));
         None
     });
-    Some((streams, problems, recorder))
+    Some((flows, problems, recorder))
 }
 
 /// The host recorder backs busbar's own `/metrics`, so only a FIRST-PARTY row (linked, or dropped in
@@ -614,7 +614,7 @@ pub(crate) fn sink_settings_with_resolver(
 }
 
 /// The flows a sink declares, held for config resolution.
-pub(crate) fn declared_streams(bytes: &[u8]) -> Vec<ExportStream> {
+pub(crate) fn declared_flows(bytes: &[u8]) -> Vec<ExportStream> {
     bytes
         .iter()
         .filter_map(|&b| ExportStream::ALL.get(usize::from(b)).copied())
@@ -762,10 +762,10 @@ pub(crate) fn definition_requires_restart(
     boot: Option<(&str, Projection, &[u8])>,
     def: Option<&crate::config::ExportDefCfg>,
 ) -> bool {
-    let (module, projection, streams, def) = match (boot, def) {
+    let (module, projection, flows, def) = match (boot, def) {
         (None, None) => return false,
         (None, Some(_)) | (Some(_), None) => return true,
-        (Some((module, projection, streams)), Some(def)) => (module, projection, streams, def),
+        (Some((module, projection, flows)), Some(def)) => (module, projection, flows, def),
     };
     if def.module.trim() != module {
         return true;
@@ -774,7 +774,7 @@ pub(crate) fn definition_requires_restart(
     let desired = resolve_projection(
         name,
         module,
-        Some(&declared_streams(streams)),
+        Some(&declared_flows(flows)),
         def.streams.as_deref(),
         def.fields.as_deref(),
         false,
@@ -827,7 +827,7 @@ fn open_with(
         let projection = resolve_projection(
             name,
             module,
-            Some(&declared_streams(sink.streams())),
+            Some(&declared_flows(sink.streams())),
             def.streams.as_deref(),
             def.fields.as_deref(),
             false,
