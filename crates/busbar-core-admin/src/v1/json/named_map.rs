@@ -402,6 +402,12 @@ async fn apply(
         ));
     }
 
+    // The `If-Match` precondition answers before existence: a stale writer is told its version is
+    // stale whether or not the name is there. The transaction re-checks it under the write lock.
+    if let Some(e) = stale_if_match(expected, current.config_version) {
+        return reject(&e, Cond::StaleIfMatch, &actor);
+    }
+
     if mutation.requires_existing() && !section_contains(&current, section, &name) {
         return reject(
             &AdminError::not_found(format!("{} `{name}`", section.singular())),

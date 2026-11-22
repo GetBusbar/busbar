@@ -15,7 +15,10 @@ pub(crate) async fn forward(
     busbar_kernel::state::CurrentApp(app): busbar_kernel::state::CurrentApp,
     mut request: axum::extract::Request,
 ) -> Response {
-    let issuer = as_issuer(&app);
+    // Before its generation is settled, only its metadata and key set are answered.
+    let issuer = app
+        .issuer()
+        .and_then(|handle| super::issuer::answering(handle, request.uri().path()));
     // A registration is charged to its client address, resolved as the login limiter resolves it
     // (`client_address.trusted_proxies`, `client_address.header`).
     if let Some(issuer) = issuer {
@@ -135,8 +138,7 @@ pub(crate) async fn authorize_on(
         None => error_page(issuer.authorize(request, browser).await),
     };
     if minted {
-        let cookie = super::consent::start_cookie(issuer.identity(), &start);
-        let Ok(cookie) = axum::http::HeaderValue::try_from(cookie) else {
+        let Ok(cookie) = super::consent::start_cookie(issuer.identity(), &start) else {
             return not_representable();
         };
         response

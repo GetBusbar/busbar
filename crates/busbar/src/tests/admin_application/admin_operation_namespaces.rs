@@ -2,8 +2,6 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 use busbar_contract::json::{self, JsonValueTrait as _};
-use std::collections::HashSet;
-use std::sync::Arc;
 
 #[tokio::test]
 async fn create_and_rotate_operation_namespaces_survive_cache_loss() {
@@ -67,6 +65,7 @@ async fn create_and_rotate_operation_namespaces_survive_cache_loss() {
                 continue;
             }
             busbar_kernel::snapshot::init_for_test(std::time::Duration::from_secs(3600));
+            crate::dist_root_install::install();
             let (module, directory, settings) = crate::distribution::rig::actual_store(&format!(
                 "operation-namespaces-{create_first}-{lose_cache}"
             ));
@@ -79,7 +78,8 @@ async fn create_and_rotate_operation_namespaces_survive_cache_loss() {
             std::fs::write(&signing_key, hex::encode([9u8; 32]))
                 .expect("write the test signing input");
             std::fs::write(&operator_token, "admintok").expect("write the test operator input");
-            let operator = crate::root::test_plugins::bind_operator();
+            let plugin_config = crate::root::test_plugins::trusted_config(&directory);
+            let operator = crate::distribution::rig::native_admin::bind_operator(&plugin_config);
             let mut document = json::json!({
                 "providers": {},
                 "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
@@ -90,55 +90,15 @@ async fn create_and_rotate_operation_namespaces_survive_cache_loss() {
             document["identity-providers"][operator] = json::json!({
                 "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) },
             });
-            let deploy = busbar_kernel::config::deploy_from_deserializer(
-                &document,
-                &crate::root::boot::axis_test_grammar(),
+            // Served on its native admin listener, as the root serves it: the operator credential
+            // is judged by the native admin authority only on a request that listener admitted.
+            let (app, prepared) = crate::distribution::rig::native_admin::prepare(
+                crate::distribution::rig::native_admin::AdminServing::new(document, plugin_config),
             )
-            .expect("the actual admin deployment parses");
-            let config = busbar_kernel::config::resolve(&deploy, &Default::default())
-                .expect("the actual admin deployment resolves");
-            let rules = Arc::new(crate::root::door_steps::Rules::default())
-                as Arc<dyn busbar_kernel::appbuild::RootRules>;
-            let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-            let crate::root::min3_boot::fixture::Admitted {
-                core: anchor,
-                rules,
-            } = crate::root::min3_boot::fixture::open(&config, &plugin_config, rules.clone())
-                .await
-                .expect("the actual Store opens the configuration authority")
-                .admit()
-                .await;
-            let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(anchor.clone())
-                .expect("the actual Store supports conditional configuration records");
-            let (app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-                crate::root::test_plugins::plaintext_listeners(config),
-                plugin_config,
-                Some(overlay),
-                HashSet::new(),
-                HashSet::new(),
-                (None, None),
-                None,
-                &rules,
-                Some(anchor),
-                true,
-            )
-            .await
-            .expect("the real root composes the configured Store and admin application");
-            limits.stage_boot();
-            let _book = crate::root::boot::book(&app, &module)
-                .await
-                .expect("the actual row Store binds its rate history and usage recovery");
-            limits.keep().await.expect("the actual limits commit");
-            if let Some(rotate) = rotate {
-                rotate.await;
-            }
-            let app = crate::root::real_store::hydrated(Arc::new(app)).await;
+            .await;
             let gov = app.governance.as_ref().expect("actual governance").clone();
-            let router = busbar_kernel::build_router(app.clone());
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let mut addr = listener.local_addr().unwrap();
-            let mut server =
-                tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+            let served = prepared.serve(app).await;
+            let (addr, server, kept) = served.into_parts();
             let client = reqwest::Client::new();
             let created = json::parse_value(
                 &client
@@ -171,13 +131,17 @@ async fn create_and_rotate_operation_namespaces_survive_cache_loss() {
             );
             for first in [true, false] {
                 if !first && lose_cache {
-                    server.abort();
-                    let _ = server.await;
-                    let router = busbar_kernel::build_router(app.clone());
-                    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-                    addr = listener.local_addr().unwrap();
-                    server =
-                        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+                    // The replay cache forgets every completed answer once its window passes: a
+                    // probe a window ahead sweeps them, so the next request meets only the Store.
+                    let ahead = busbar_kernel::store::now()
+                        + busbar_core_admin::idempotency::IDEMPOTENCY_TTL_SECS;
+                    match kept
+                        .replays()
+                        .probe(("sweep".to_string(), "sweep".to_string()), ahead)
+                    {
+                        busbar_core_admin::idempotency::Probe::Reserved(r) => r.clear(),
+                        _ => panic!("a swept cache reserves its first sighting"),
+                    }
                 }
                 let create = first == create_first;
                 let request = if create {
@@ -222,6 +186,7 @@ async fn create_and_rotate_operation_namespaces_survive_cache_loss() {
             );
             server.abort();
             let _ = server.await;
+            drop(kept);
             println!("{witness}");
         }
     }

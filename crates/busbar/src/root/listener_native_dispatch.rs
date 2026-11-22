@@ -355,16 +355,24 @@ pub(super) async fn prepare(
                         (native.select)(binding.app(), &native.slot).ok_or(InputError::Invalid)?;
                     input_refused(ready.request, &slot, admission, refusal).await?
                 }
-                // A core route's own input refusal has no custody to answer under yet: the
+                // A core route's body over the cap is answered 413 at the gate, as a refusal
+                // nothing of which was judged: the body is the one fact the answer rests on, and
+                // it names no credential, route state or caller.
+                (RouteTarget::Core(_), _)
+                    if matches!(
+                        ready.refused,
+                        Some(busbar_kernel::auth::admission_table::Refusal::BodyTooLarge)
+                    ) =>
+                {
+                    let refusal = ready.refused.ok_or(InputError::Invalid)?;
+                    let response = answer::core(&binding, refusal, false, "", None)?;
+                    let owner = ready.request.refuse_at_gate()?;
+                    (response, ResponseAuthority::Gate(owner), None)
+                }
+                // A core route's request trailers have no custody to answer under yet: the
                 // request ends as it did before (the connection is stopped).
                 (RouteTarget::Core(_), _) if ready.refused.is_some() => {
-                    return Err(match ready.refused {
-                        Some(busbar_kernel::auth::admission_table::Refusal::BodyTooLarge) => {
-                            InputError::TooLarge
-                        }
-                        _ => InputError::Trailers,
-                    }
-                    .into())
+                    return Err(InputError::Trailers.into())
                 }
                 (RouteTarget::Plane(_), Some(admission)) => {
                     let slot =
