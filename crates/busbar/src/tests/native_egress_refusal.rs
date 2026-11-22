@@ -80,13 +80,12 @@ fn deployment() -> Deployment {
         sections: format!(
             "auth:\n  chain: [anonymous]\n  role_bindings:\n    anonymous:\n      \"*\": {{ \
              allowed_pools: [{POOL}] }}\nproviders:\n  upstream:\n    api_key: none\n{term}:\n  \
-             models:\n    {MODEL}:\n      provider: upstream\n  insecure_transport: {{ accept: \
-             plaintext, reason: \"the refused upstream is never reached\" }}\n  {POOL}:\n    \
+             models:\n    {MODEL}:\n      provider: upstream\n  {POOL}:\n    \
              members:\n      - {{ model: {MODEL} }}\n",
             term = busbar_contract::section::RESERVED_POOLS_KEY,
         ),
         catalog: format!(
-            "upstream:\n  protocol: openai\n  base_url: \"http://{REFUSED_AUTHORITY}\"\n  \
+            "upstream:\n  protocol: openai\n  base_url: \"https://{REFUSED_AUTHORITY}\"\n  \
              error_map: {{}}\n"
         ),
     }
@@ -142,7 +141,7 @@ async fn a_refused_native_dial_names_its_host_never_its_userinfo_and_is_rate_lim
             "the line names the dialled host: {line}"
         );
         assert!(
-            !line.contains('@') && !line.contains("http://") && !line.contains("/v1"),
+            !line.contains('@') && !line.contains("://") && !line.contains("/v1"),
             "the line names the authority alone, never a userinfo, scheme or path: {line}"
         );
 
