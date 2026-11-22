@@ -1644,10 +1644,45 @@ fn auth_settings_of(
     busbar_contract::json::from_value(&busbar_contract::json::Value::from(bound))
 }
 
-/// Refuses a dialect word (D_DIALECT) that two admitted planes declare. Red: no refusal yet.
+/// Refuses a dialect word (D_DIALECT) that two admitted planes declare, naming the word and both planes' blocks.
+/// A word belongs to one plane (`owned_word`, `judge_library` find the declarer of an entry's `protocol`), so a
+/// shared word would give the entry to whichever plane is admitted first. Unlike a hook word
+/// (`busbar_contract::hook_wire::words`), which is refused only when an entry uses it, this refuses at admission
+/// even if no `providers:` entry or registration names the word. `planes` holds one element per admitted plane
+/// image: a word a plane repeats, or states for several of its own instances, is its own and not shared.
+///
+/// # Errors
+/// The refusal text for the first shared word in word order, its two blocks in block order.
 pub fn refuse_shared_dialect_words(planes: &[LibraryPlane<'_>]) -> Result<(), String> {
-    let _ = planes;
-    Ok(())
+    let mut declarer: std::collections::BTreeMap<&str, &str> = std::collections::BTreeMap::new();
+    let mut shared: Option<(&str, &str, &str)> = None;
+    for plane in planes {
+        for &word in plane.dialects {
+            match declarer.entry(word) {
+                std::collections::btree_map::Entry::Vacant(slot) => {
+                    slot.insert(plane.block);
+                }
+                std::collections::btree_map::Entry::Occupied(first) => {
+                    if *first.get() != plane.block && shared.is_none_or(|(w, ..)| word < w) {
+                        let (low, high) = if *first.get() < plane.block {
+                            (*first.get(), plane.block)
+                        } else {
+                            (plane.block, *first.get())
+                        };
+                        shared = Some((word, low, high));
+                    }
+                }
+            }
+        }
+    }
+    match shared {
+        Some((word, first, second)) => Err(format!(
+            "the dialect word `{word}` is declared by two admitted planes, the plane of `{first}` and the plane \
+             of `{second}`: a word belongs to one plane, so a `providers:` entry speaking it could not be given \
+             to either. Load only one of the two planes, or use a plane image that does not declare `{word}`"
+        )),
+        None => Ok(()),
+    }
 }
 
 /// The words a plane declares, for a refusal: "`a`, `b`", or "no dialect word".

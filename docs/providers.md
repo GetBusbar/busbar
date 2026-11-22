@@ -21,6 +21,8 @@ Providers live in `providers.yaml` as a map of name → definition. The shipped 
 | `command` | no | A destination started as a local command instead of a URL (an MCP server over stdio, for example). An entry states `base_url`/`url` or `command`; stating neither is refused (``missing field `base_url` ``). |
 | `tls` | no | The connection's own trust (`trust`, `pin_spki`). Like `command`, it is read by the plane that reaches the entry: a plane that takes no such key refuses an entry it reaches that states one, so a pin is never silently ignored. |
 
+A protocol word declared by two loaded planes is refused at startup, naming both (BUSBAR-3412).
+
 The API key is **not** in this file. `config.yaml` supplies it as a secret reference (`api_key: { env: VAR }` / `{ file: /path }` / a secret plugin, or `none` for an upstream that takes no credential), so secrets never live in config.
 
 ## Add one in three steps

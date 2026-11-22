@@ -292,6 +292,12 @@ diagnostics! {
         "The migration removed `security.allow_metadata_hosts`, `security.allow_all_metadata` or a provider's `allow_metadata_hosts`, naming each removed entry. 1.6.0 refuses cloud metadata for every outbound connection and no configuration admits it; a destination the carve-out reached is now refused.",
         "If a removed entry reached an instance credential endpoint, move that workload to workload-identity federation (IRSA, AKS workload identity, GKE workload identity federation) through a projected token file.";
 
+    /// Two admitted planes declare one dialect word; the deployment is refused at admission.
+    CONFIG_DIALECT_WORD_SHARED = 3412, Config, Fatal, "dialect-word-shared-by-two-planes", "1.6.0", false,
+        "A protocol word is declared by two loaded planes",
+        "Two admitted planes declare the same upstream dialect word (the protocol a `providers:` entry speaks), so the entry could not be given to one of them. The message names the word and both planes. It is refused at startup, on `--validate` and on a configuration reload, even when no entry or registration uses the word.",
+        "Load only one of the two planes, or install a plane image that does not declare the word, then restart.";
+
     /// A plugin declares a retired ABI value or need shape; the plugin or need is refused.
     PLUGIN_DECLARES_RETIRED_ABI_VALUE = 6017, Plugins, Fatal, "plugin-declares-retired-abi-value", "1.6.0", false,
         "A plugin declares a retired ABI value",
