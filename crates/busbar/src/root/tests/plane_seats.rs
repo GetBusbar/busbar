@@ -271,6 +271,7 @@ fn shared(table: Option<ConnTable>) -> SeatShared {
         section_pools: BTreeMap::new(),
         trust: None,
         registration_auth: BTreeMap::new(),
+        caller_grants: None,
     }
 }
 
@@ -554,7 +555,8 @@ async fn catalog_composition_keeps_model_definitions_out_of_channel_registration
             "model destination became a CHANNEL registration"
         );
     }
-    assert_eq!(table.declared.lock().unwrap().len(), 5);
+    // The seat's five network members, each http(s): its own need and its WebSocket spelling's.
+    assert_eq!(table.declared.lock().unwrap().len(), 2 * 5);
 }
 
 #[tokio::test]
@@ -1078,6 +1080,7 @@ fn stdio(argv: &[&str]) -> UpstreamDef {
     UpstreamDef {
         resource: None,
         allow_private: false,
+        insecure_transport: None,
         name: "files".into(),
         url: None,
         command: Some(StdioCommand {
@@ -1134,9 +1137,14 @@ impl CommandAdmission {
             1,
             &caller,
             busbar_kernel::host_units::UnitRecord {
+                // A command is judged by the key's own grant of it in the seat's declared kind
+                // (K2, #462): the fixture key holds this command, by name, in the routes' kind.
                 principal: Some(Arc::new(busbar_contract::records::VirtualKey {
                     id: "command-fixture".into(),
                     enabled: true,
+                    allowed_scopes: Some(vec![busbar_contract::records::ScopeRef::pool(
+                        definition.name.as_ref(),
+                    )]),
                     ..Default::default()
                 })),
                 depth: 0,
@@ -1152,7 +1160,8 @@ impl CommandAdmission {
         let table = Arc::new(ConfiguredUpstreams::from_definitions(
             [(definition.name.clone(), definition.clone())].into(),
         ));
-        let routes = RequestRoutes::new("mcp", None, None, None)
+        // The seat states its walk kind as the plane's routes do; a seat stating none admits no command.
+        let routes = RequestRoutes::new("mcp", Some(Arc::from("pool")), None, None)
             .unwrap()
             .with_registrations(table)
             .unwrap();

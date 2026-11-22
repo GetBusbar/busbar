@@ -13,11 +13,13 @@ use busbar_kernel::diagnostics::{
 };
 use busbar_kernel::state::App;
 
+use crate::v1::contract::taxonomy::Cond;
 use crate::v1::contract::{
     AdminAuthView, AdminError, AuthView, BuildInfo, ClassUsage, ConfigValidateView,
     EffectiveConfigView, GroupView, HookHealthView, HookTransportView, HookView, InfoCrypto,
-    InfoView, InfoWarning, KeyUsageView, MemberUsageView, NamedDefView, Page, PluginView,
-    PoolDetailView, PoolMemberStatusView, ProviderView, UsageBreakdown, UsageView, UsageWindow,
+    InfoReadiness, InfoReadinessReason, InfoView, InfoWarning, KeyUsageView, MemberUsageView,
+    NamedDefView, Page, PluginView, PoolDetailView, PoolMemberStatusView, ProviderView,
+    UsageBreakdown, UsageView, UsageWindow,
 };
 use busbar_kernel::config::named_map::NamedMapSection;
 use busbar_kernel::config::{HookCfg, HookKind, HookStage, PromptAccess, UserAccess};
@@ -435,6 +437,28 @@ pub(crate) async fn read_grammar(
     fetch: busbar_kernel::config::grammar::Fetch,
     operation: &'static str,
 ) -> Result<Arc<busbar_kernel::config::grammar::PreparedConfigRead>, AdminError> {
+    read_grammar_pinned(
+        rules,
+        plugins,
+        std::collections::BTreeMap::new(),
+        blocked_metadata_hosts,
+        fetch,
+        operation,
+    )
+    .await
+}
+
+/// [`read_grammar`] for a read whose `plugins` block carries the Store's version `pins`: the
+/// admission records them, as boot's does, so the typed read's own block (the pins not folded in)
+/// and the build's block (folded or not) are judged against the same effective policy.
+pub(crate) async fn read_grammar_pinned(
+    rules: std::sync::Arc<dyn busbar_kernel::appbuild::RootRules>,
+    plugins: busbar_kernel::config::PluginsCfg,
+    pins: std::collections::BTreeMap<String, String>,
+    blocked_metadata_hosts: Vec<String>,
+    fetch: busbar_kernel::config::grammar::Fetch,
+    operation: &'static str,
+) -> Result<Arc<busbar_kernel::config::grammar::PreparedConfigRead>, AdminError> {
     let joined = |join_err: tokio::task::JoinError| {
         diag_error!(
             ADMIN_STORE_TASK_JOIN_FAILED,
@@ -456,25 +480,26 @@ pub(crate) async fn read_grammar(
     let gate = scan_gate(operation).await?;
     tokio::task::spawn_blocking(move || {
         let _gate = gate;
-        phase_one(&plugins, fetch, operation, rules.as_ref())
+        phase_one(&plugins, &pins, fetch, operation, rules.as_ref())
     })
     .await
     .map_err(joined)?
 }
 
-/// Phase 1 over `plugins` (its own directory, the version pins already applied), trimmed for an
-/// admin response. A refused scan is logged in full for the operator and answered with its class.
+/// Phase 1 over `plugins` (its own directory) with the Store's version `pins` (empty when the
+/// caller already applied them to `plugins`), trimmed for an admin response. A refused scan is
+/// logged in full for the operator and answered with its class.
 pub(crate) fn phase_one(
     plugins: &busbar_kernel::config::PluginsCfg,
+    pins: &std::collections::BTreeMap<String, String>,
     fetch: busbar_kernel::config::grammar::Fetch,
     operation: &'static str,
     rules: &dyn busbar_kernel::appbuild::RootRules,
 ) -> Result<Arc<busbar_kernel::config::grammar::PreparedConfigRead>, AdminError> {
-    let pins = std::collections::BTreeMap::new();
     busbar_kernel::config::grammar::prepare_read_for(&busbar_kernel::config::grammar::PhaseOneIn {
         plugins,
         dir: Path::new(&plugins.dir),
-        pins: &pins,
+        pins,
         fetch,
     }, rules)
     .map(busbar_kernel::config::grammar::PreparedConfigRead::trimmed)
@@ -521,9 +546,10 @@ pub(crate) async fn read_disk_generation(
     .await
     .map_err(AdminError::Validation)?;
     busbar_kernel::config::security_policy::precheck(current, &read.candidate)?;
-    let grammar = read_grammar(
+    let grammar = read_grammar_pinned(
         current.root_rules.clone(),
         read.candidate.plugins.clone(),
+        read.pins().clone(),
         read.candidate.blocked_metadata_hosts.clone(),
         busbar_kernel::config::grammar::Fetch::Reload,
         operation,
@@ -546,15 +572,22 @@ const FINGERPRINT_RACY_WINDOW: std::time::Duration = std::time::Duration::from_s
 /// What identifies one archive's bytes without reading them: device, inode, length, mtime and
 /// ctime (both to the nanosecond). A rewrite changes ctime (userspace cannot set it) and a
 /// replace changes the inode, so equal keys mean equal bytes once the file is past the racy window.
+///
+/// The window is judged at `reference` (epoch seconds), the clock reading that keys the catalog
+/// entry being proven, never a fresh reading per file: an unchanged archive then has one identity
+/// for every read that proves that entry. Judged at each read's own clock, a just-written archive
+/// switched from its content digest to its stat as it aged out of the window, so an unchanged
+/// directory looked changed (an extra scan, or a torn-read retry inside one scan). `reference` is
+/// at or before the read, so an archive settled at it is settled at the read.
 #[cfg(unix)]
-fn archive_stat_key(meta: &std::fs::Metadata) -> Option<String> {
+fn archive_stat_key(meta: &std::fs::Metadata, reference: u64) -> Option<String> {
     use std::os::unix::fs::MetadataExt as _;
     let changed = std::time::UNIX_EPOCH
         + std::time::Duration::new(
             u64::try_from(meta.ctime()).ok()?,
             u32::try_from(meta.ctime_nsec()).ok()?,
         );
-    let settled = std::time::SystemTime::now()
+    let settled = (std::time::UNIX_EPOCH + std::time::Duration::from_secs(reference))
         .duration_since(changed)
         .is_ok_and(|age| age >= FINGERPRINT_RACY_WINDOW);
     settled.then(|| {
@@ -572,7 +605,7 @@ fn archive_stat_key(meta: &std::fs::Metadata) -> Option<String> {
 }
 
 #[cfg(not(unix))]
-fn archive_stat_key(_: &std::fs::Metadata) -> Option<String> {
+fn archive_stat_key(_: &std::fs::Metadata, _: u64) -> Option<String> {
     static REPORTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     if !REPORTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
         tracing::warn!(
@@ -611,11 +644,13 @@ fn consistent_scan<T>(
 // must not invalidate inventory; archive bytes must, even with preserved size and mtime. A settled
 // archive is keyed by its stat (no read); one changed within the racy window, or on a platform
 // without ctime, is hashed by content (WASTE-CORE-LIFECYCLE W7). This runs on the transaction's
-// blocking worker.
-fn plugins_dir_fingerprint(
+// blocking worker. `reference` is the clock reading the racy window is judged at (see
+// `archive_stat_key`).
+fn plugins_dir_fingerprint_at(
     dir: &Path,
     is_tarball: &dyn Fn(&str) -> bool,
     max_bytes: u64,
+    reference: u64,
 ) -> std::io::Result<u64> {
     use busbar_contract::confined_path::{ConfinedPathError, ConfinedRoot, TrustedPath};
     let mut entries = Vec::new();
@@ -642,7 +677,7 @@ fn plugins_dir_fingerprint(
             if !meta.is_file() {
                 continue;
             }
-            let identity = match archive_stat_key(&meta) {
+            let identity = match archive_stat_key(&meta, reference) {
                 Some(stat) => stat,
                 None => {
                     let archive = match root.open(file) {
@@ -661,6 +696,16 @@ fn plugins_dir_fingerprint(
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     entries.hash(&mut hasher);
     Ok(hasher.finish())
+}
+
+/// The fingerprint judged at the caller's current clock reading.
+#[cfg(test)]
+fn plugins_dir_fingerprint(
+    dir: &Path,
+    is_tarball: &dyn Fn(&str) -> bool,
+    max_bytes: u64,
+) -> std::io::Result<u64> {
+    plugins_dir_fingerprint_at(dir, is_tarball, max_bytes, busbar_kernel::store::now())
 }
 
 pub fn auth_modules_compiled_in() -> Vec<&'static str> {
@@ -692,13 +737,15 @@ fn validate_plugin_filename_judged(
     if file.is_empty() || file.len() > MAX_PLUGIN_FILENAME_LEN {
         return Err(AdminError::Validation(format!(
             "plugin filename must be 1..={MAX_PLUGIN_FILENAME_LEN} chars"
-        )));
+        ))
+        .declared(Cond::InvalidFilename));
     }
 
     if file.contains('/') || file.contains('\\') || file.contains("..") {
         return Err(AdminError::Validation(
             "plugin filename must be a bare filename (no path separators or `..`)".into(),
-        ));
+        )
+        .declared(Cond::InvalidFilename));
     }
 
     let path = std::path::Path::new(file);
@@ -708,13 +755,15 @@ fn validate_plugin_filename_judged(
         _ => {
             return Err(AdminError::Validation(
                 "plugin filename must be a single, normal path component".into(),
-            ));
+            )
+            .declared(Cond::InvalidFilename));
         }
     }
     if !is_tarball(file)? {
         return Err(AdminError::Validation(
             "plugin filename must be a `.tar.gz` (or `.tgz`) signed plugin tarball".into(),
-        ));
+        )
+        .declared(Cond::InvalidFilename));
     }
     Ok(file.to_string())
 }
@@ -836,7 +885,8 @@ pub fn build_with_hook(current: &App, name: &str, cfg: HookCfg) -> Result<HookSu
             return Err(AdminError::Conflict(format!(
                 "hook `{name}` already exists with different kind/prompt/user grants; grants are \
                  immutable — delete and re-register to change them"
-            )));
+            ))
+            .declared(Cond::GrantChange));
         }
     }
 
@@ -911,7 +961,8 @@ pub(crate) fn build_without_group(
             "cannot delete group `{name}`: {bound_keys} key(s) are still bound to it; rebind those \
              keys to another group (PATCH /api/v1/admin/keys/{{id}} with `group`) or delete them \
              first"
-        )));
+        ))
+        .declared(Cond::BoundKeys));
     }
     let mut groups = current.groups_registry.clone();
     groups.remove(name);
@@ -926,7 +977,8 @@ pub(crate) fn build_without_group(
         return Err(AdminError::Conflict(format!(
             "cannot delete group `{name}`: {} (re-parent or remove the referencing group first)",
             errors.join("; ")
-        )));
+        ))
+        .declared(Cond::StillParent));
     }
     let mut next = current.clone();
     next.config_version = current.config_version.wrapping_add(1);
@@ -1391,6 +1443,12 @@ fn plugin_query(ptype: &str) -> Result<PluginQuery, AdminError> {
         "export" => Ok(PluginQuery::Catalog("export")),
         "plane" => Ok(PluginQuery::Catalog("plane")),
         "transport" => Ok(PluginQuery::Catalog("transport")),
+        "" => Err(AdminError::Validation(
+            "the `type` query parameter is required: `auth`, `hooks`, `secret`, `store`, \
+             `export`, `plane`, or `transport`"
+                .into(),
+        )
+        .declared(Cond::MissingRequiredQuery)),
         other => Err(AdminError::Validation(format!(
             "unknown plugin type `{other}`: expected `auth`, `hooks`, `secret`, `store`, `export`, `plane`, or `transport`"
         ))),
@@ -1543,7 +1601,10 @@ mod filename_policy_order_tests {
                 consulted.set(true);
                 Err(AdminError::Internal)
             });
-            assert!(matches!(error, Err(AdminError::Validation(_))), "{file}");
+            assert!(
+                matches!(&error, Err(e) if matches!(e.bare(), AdminError::Validation(_))),
+                "{file}"
+            );
             assert!(
                 !consulted.get(),
                 "unsafe names never reach the policy lookup"

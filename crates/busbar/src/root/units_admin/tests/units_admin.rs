@@ -270,6 +270,7 @@ async fn a_body_the_wrap_will_not_read_is_refused_rather_than_emptied() {
         inner,
         busbar_kernel::teller::Kernel::new(),
         4,
+        std::sync::Arc::new(busbar_core_admin::keys::KeyReplayCache::new()),
         move |dispatch| {
             units.admin.dispatch = dispatch;
             units
@@ -2017,8 +2018,7 @@ async fn real_admin_dispatch() -> RouterDispatch {
     crate::dist_root_install::install();
     // The linked operator credential is bound and opened by the app build from its settings: the
     // SHA-256 digest of the fixture admin token (governance holds no operator digest, MR-D).
-    busbar_kernel::preflight::install_operator(crate::root::auth_bindings::operator_binding());
-    let operator = busbar_kernel::config::operator_provider();
+    let operator = crate::root::test_plugins::bind_operator();
     let digest = busbar_contract::redacted::sha256_hex(b"admin-token");
     let library_path = crate::root::test_plugins::application_store_library();
     let module = crate::root::test_plugins::native_image(&library_path).name;
@@ -4549,6 +4549,7 @@ async fn a_unit_this_root_did_not_compose_is_not_sealed_as_an_admin_read() {
         inner,
         busbar_kernel::teller::Kernel::new(),
         1024,
+        std::sync::Arc::new(busbar_core_admin::keys::KeyReplayCache::new()),
         move |dispatch| {
             units.admin.dispatch = dispatch;
             let _ = kept.set(Arc::clone(&units.durability));
@@ -4618,6 +4619,7 @@ async fn a_claimed_length_is_checked_against_the_bytes_not_trusted() {
         inner,
         busbar_kernel::teller::Kernel::new(),
         4,
+        std::sync::Arc::new(busbar_core_admin::keys::KeyReplayCache::new()),
         move |dispatch| {
             units.admin.dispatch = dispatch;
             units

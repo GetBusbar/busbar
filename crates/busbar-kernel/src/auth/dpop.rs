@@ -192,6 +192,20 @@ pub(crate) async fn judge_method<'h>(
         };
     }
 
+    // Every field the deployment's data chain reads a credential from (`NativeChain::reads_header`:
+    // its members' D_CRED_HEADER and its `keys` member's carriers), every occurrence, in one pass
+    // over the head: the chain this head goes on to (BA-F-9) is never handed a bound token on any
+    // of them. `Authorization` is read as a bearer below.
+    let data_chain_bound = app.native_data.as_deref().is_some_and(|chain| {
+        headers.iter().any(|(name, value)| {
+            *name != AUTHORIZATION
+                && chain.reads_header(name.as_str())
+                && value.to_str().is_ok_and(is_dpop_bound)
+        })
+    });
+    if data_chain_bound {
+        return refused(Refusal::BoundBearer, surface, no_authorization_server);
+    }
     match bearer_constraint(headers, app.auth.carriers()) {
         SenderConstraint::Refused(reason) => refused(reason, surface, no_authorization_server),
         unconstrained => unconstrained,

@@ -375,6 +375,12 @@ impl NativeConnection {
         Ok(outcome)
     }
 
+    /// CALLED in `write_ready` before the socket is given the queue: a head whose sealed values are
+    /// not all covered yet stays in the queue (a refused head sends nothing).
+    pub(super) fn head_open(&self) -> bool {
+        self.wire.head_open()
+    }
+
     /// CALLED in `write_ready` after the socket took bytes (`self.flushed` moved): the delivery
     /// ledger learns what the operating system accepted.
     pub(super) fn socket_took(&mut self) {
@@ -509,20 +515,25 @@ impl NativeConnection {
         slots
             .admit(self.tls.is_some(), destination_accepts)
             .map_err(NativeFailure::outbound)?;
-        let records = self.head_records_with(head, &slots)?;
+        // What remains of the request's deadline as the head goes, on this drive's one clock reading.
+        let budget = head
+            .budget
+            .map(|deadline| deadline.saturating_duration_since(self.now().0));
+        let records = self.head_records_with(head, &slots, budget)?;
         self.wire.offer(slots);
         Ok(records)
     }
 
     /// `head_records` with the sealed records: the existing sizing and writing, plus one
     /// `H_SEALED_PAIR` or `H_SEALED_QUERY` per slot, in slot order, after the pairs and before
-    /// `H_BODY_LEN` / `H_BUDGET_NS`.
+    /// `H_BUDGET_NS` / `H_BODY_LEN`.
     fn head_records_with(
         &self,
         head: &NativeHead,
         slots: &Slots,
+        budget: Option<Duration>,
     ) -> Result<SecureVec, NativeFailure> {
-        let plain = self.head_records(head)?;
+        let plain = self.head_records(head, budget)?;
         if slots.is_empty() {
             return Ok(plain);
         }
@@ -535,7 +546,7 @@ impl NativeConnection {
         }
         let extent = extent
             .ok_or_else(|| NativeFailure::outbound("the request head is too large to encode"))?;
-        // The engine's own two records (`H_BODY_LEN`, `H_BUDGET_NS`) end the head: the sealed
+        // The engine's own two records (`H_BUDGET_NS`, `H_BODY_LEN`) end the head: the sealed
         // records go before them. `head_records` wrote them last, so the head is re-encoded with
         // the sealed records in their place.
         let tail = self.own_records_len(head)?;
@@ -567,8 +578,8 @@ impl NativeConnection {
         Ok(records)
     }
 
-    /// The encoded length of the engine's own trailing records of `head` (`H_BODY_LEN`,
-    /// `H_BUDGET_NS`), as `head_records` writes them.
+    /// The encoded length of the engine's own trailing records of `head` (`H_BUDGET_NS`,
+    /// `H_BODY_LEN`), as `head_records` writes them.
     fn own_records_len(&self, head: &NativeHead) -> Result<usize, NativeFailure> {
         let pod = record_size(std::mem::size_of::<busbar_plugin_abi::records::U64Rec>())
             .ok_or_else(|| NativeFailure::outbound("the request head is too large to encode"))?;
