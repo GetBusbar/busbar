@@ -1908,11 +1908,11 @@ impl<K: Calls + ?Sized> Task<'_, K> {
     }
 }
 
-/// Whether a record write is bound to the verified caller by its own flags: a STORE or DELETE in the
-/// caller's scope (`LK_CALLER`, never the instance-wide host chain `LK_CHAIN`), a COMMIT whose every
-/// record is the caller's (`REC_CALLER`). A DATA unit drives no other write: its records are the
-/// caller's by the kernel's rule, not by the plane's choice. `None` for an intent that is no record
-/// write.
+/// Whether a write or wake is bound to the verified caller by its own flags: a STORE or DELETE in the
+/// caller's scope (`LK_CALLER`, never the instance-wide host chain `LK_CHAIN`), a SIGNAL that wakes
+/// only the caller's own held stream (`LK_CALLER`), a COMMIT whose every record is the caller's
+/// (`REC_CALLER`). A DATA unit drives no other write: its records are the caller's by the kernel's
+/// rule, not by the plane's choice. `None` for an intent that is no record write or caller wake.
 pub(crate) fn caller_scoped_write(intent: &Intent, lent: &Lent) -> Option<bool> {
     match intent {
         Intent::Store { flags, .. } | Intent::Delete { flags, .. } => {
