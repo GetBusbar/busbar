@@ -31,6 +31,10 @@ pub(super) async fn serve_at(scopes: &[&str]) -> (String, String, ServedAdmin) {
     let operator = crate::distribution::rig::native_admin::bind_operator(&trusted());
     let credential = directory.join("operator-token");
     std::fs::write(&credential, OPERATOR).expect("write the operator input");
+    // The deployment's signing input: core's at-rest key derives from it, and the issuer seals the
+    // signing key it generates under that key (it never keeps a private key in the clear).
+    let signing_key = directory.join("signing-key");
+    std::fs::write(&signing_key, hex::encode([0x46u8; 32])).expect("write the signing input");
     let loopback = || {
         std::net::TcpListener::bind("127.0.0.1:0")
             .expect("bind a loopback probe")
@@ -55,7 +59,11 @@ pub(super) async fn serve_at(scopes: &[&str]) -> (String, String, ServedAdmin) {
         "store": { "module": store_module, "settings": store_settings },
         "plugins": crate::root::test_plugins::config_document(&trusted()),
         // The deliberate public posture on the data listener: the anonymous caller with no grant.
-        "auth": { "chain": ["anonymous"], "admin_auth": [operator] },
+        "auth": {
+            "chain": ["anonymous"],
+            "admin_auth": [operator],
+            "signing_key": { "file": signing_key },
+        },
         "identity-providers": {},
         "advanced": {},
     });
