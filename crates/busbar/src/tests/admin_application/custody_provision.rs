@@ -295,13 +295,9 @@ async fn auto_provision_stops_at_the_group_ceiling() {
     let crate::root::min3_boot::fixture::Admitted {
         core: anchor,
         rules,
-    } = crate::root::test_plugins::bootstrap_fresh_application_store(
-        &config,
-        &plugin_config,
-        &directory,
-    )
-    .await
-    .expect("the actual Store bootstraps its config authority");
+    } = crate::root::test_plugins::bootstrap_fresh_marked(&config, &plugin_config, &directory)
+        .await
+        .expect("the actual Store bootstraps its config authority");
     let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(anchor.clone())
         .expect("the actual Store supports conditional config records");
     let (app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
