@@ -31,6 +31,8 @@ pub(crate) struct Work<'a> {
     pub(crate) catalog: Option<catalog::Planned>,
     /// The side table of 1.5.5 credential slots core marks at the migrating bind (LEGACY-KEYFILE-MARKER r2).
     pub(crate) marks: Vec<legacy_credentials::Mark>,
+    /// The secret files the steps lift (a 1.5.5 provider URL's password), written before the text.
+    pub(crate) secrets: Vec<crate::settle::SecretFile>,
     /// The grammar the running step reads.
     pub(crate) step: Grammar,
     /// Every change of the chain so far, typed (M2.8).
@@ -249,6 +251,14 @@ fn v0(text: &str, work: &mut Work<'_>) -> Result<String, Refusal> {
         &work.facts.moves,
         work.report,
     );
+    crate::provider_userinfo::lift(
+        root,
+        template.resolved(),
+        &listed,
+        work.path,
+        work.report,
+        &mut work.secrets,
+    )?;
     let patched = patch::rewrite(text, template.tree(), &after, "config.yaml")?;
     if patched != text {
         template.parity(&patched, &after, work.facts.env, "config.yaml")?;
