@@ -6,6 +6,7 @@
 //! must not also be emitted as ordinary billable counts for the same economic event.
 
 use crate::{abi::mechanism::extensions, Count};
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 /// Host capability; advertised only after durable accounting admission is attached.
@@ -224,27 +225,31 @@ pub enum State {
 /// Adapter-authenticated ordering, used only under an operator-approved policy.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Revision {
-    /// Opaque original revision evidence; never inferred from count magnitude.
-    pub identity: Vec<u8>,
+pub struct Revision<'a> {
+    /// Opaque original revision evidence; never inferred from count magnitude. Lent by the
+    /// observer that holds it, or owned (a decoded one always is).
+    pub identity: Cow<'a, [u8]>,
     /// Strictly increasing order authenticated by the authorized adapter.
     pub order: u64,
 }
 
 /// A bounded observation without prices, bucket IDs or dispatch authority.
+///
+/// Its opaque byte fields are lent by the observer that holds them, or owned (a decoded
+/// observation always is: [`Observation::decode`]); either encodes the same bytes.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Observation {
+pub struct Observation<'a> {
     /// Wire version, independent of the plane ABI and `UnitCount` layout.
     pub version: u32,
     /// Original charging scope issued by the host.
     pub scope: ScopeId,
     /// Opaque economic event within the host-bound upstream account namespace.
-    pub event_key: Vec<u8>,
+    pub event_key: Cow<'a, [u8]>,
     /// Independent economic component of the event.
-    pub component_key: Vec<u8>,
+    pub component_key: Cow<'a, [u8]>,
     /// Authenticated revision identity/order, if the adapter supports corrections.
-    pub revision: Option<Revision>,
+    pub revision: Option<Revision<'a>>,
     /// Provisional snapshots never become additive charges.
     pub state: State,
     /// Exact nonnegative quantities indexed by declared billable class.
@@ -253,7 +258,7 @@ pub struct Observation {
     /// Index into host-approved accounting subjects; zero is the serving subject.
     pub rated_subject: u32,
     /// Bounded protected evidence reference, not original response or credentials.
-    pub evidence_ref: Vec<u8>,
+    pub evidence_ref: Cow<'a, [u8]>,
 }
 
 /// Content-free malformed/unbounded observation error.
@@ -266,19 +271,24 @@ impl std::fmt::Display for InvalidObservation {
 }
 impl std::error::Error for InvalidObservation {}
 
-impl Observation {
-    /// Construct an owned observation; final validation happens at encode and host decode.
-    pub fn new(scope: ScopeId, event_key: Vec<u8>, component_key: Vec<u8>) -> Self {
+impl<'a> Observation<'a> {
+    /// Construct an observation over its keys, lent or owned; final validation happens at encode
+    /// and host decode.
+    pub fn new(
+        scope: ScopeId,
+        event_key: impl Into<Cow<'a, [u8]>>,
+        component_key: impl Into<Cow<'a, [u8]>>,
+    ) -> Self {
         Self {
             version: 1,
             scope,
-            event_key,
-            component_key,
+            event_key: event_key.into(),
+            component_key: component_key.into(),
             revision: None,
             state: State::Provisional,
             counts: BTreeMap::new(),
             rated_subject: 0,
-            evidence_ref: Vec::new(),
+            evidence_ref: Cow::Borrowed(&[]),
         }
     }
     /// Add one exact class count; duplicate declarations are refused rather than overwritten.
@@ -299,14 +309,35 @@ impl Observation {
         self
     }
     /// Supply an authenticated correction identity and ordering.
-    pub fn revision(mut self, identity: Vec<u8>, order: u64) -> Self {
-        self.revision = Some(Revision { identity, order });
+    pub fn revision(mut self, identity: impl Into<Cow<'a, [u8]>>, order: u64) -> Self {
+        self.revision = Some(Revision {
+            identity: identity.into(),
+            order,
+        });
         self
     }
     /// Attach a protected reference to original usage evidence.
-    pub fn evidence(mut self, reference: Vec<u8>) -> Self {
-        self.evidence_ref = reference;
+    pub fn evidence(mut self, reference: impl Into<Cow<'a, [u8]>>) -> Self {
+        self.evidence_ref = reference.into();
         self
+    }
+    /// This observation with every byte field owned: what a durable record keeps.
+    #[must_use]
+    pub fn owned(&self) -> Observation<'static> {
+        Observation {
+            version: self.version,
+            scope: self.scope,
+            event_key: Cow::Owned(self.event_key.to_vec()),
+            component_key: Cow::Owned(self.component_key.to_vec()),
+            revision: self.revision.as_ref().map(|revision| Revision {
+                identity: Cow::Owned(revision.identity.to_vec()),
+                order: revision.order,
+            }),
+            state: self.state,
+            counts: self.counts.clone(),
+            rated_subject: self.rated_subject,
+            evidence_ref: Cow::Owned(self.evidence_ref.to_vec()),
+        }
     }
     /// Validate shape independently of host scope/class/subject authorization.
     pub fn validate(&self) -> Result<(), InvalidObservation> {

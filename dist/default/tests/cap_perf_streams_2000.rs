@@ -439,11 +439,13 @@ admin_require_mtls: false
 identity-providers:
   admin-tokens:
     module: admin-tokens
-    token: {{ env: BUSBAR_ADMIN_TOKEN }}
+    settings: {{ sha256: "057dc75b2213495a1119eae2d8ebdf2ad9dc8127a6678d473f2cc20d80571f10" }}
 auth:
-  chain: []
-  admin_auth:
-    - admin-tokens
+  chain: [anonymous]
+  admin_auth: [admin-tokens]
+  role_bindings:
+    anonymous:
+      "*": {{ allowed_pools: ["*"] }}
 limits:
   max_inbound_concurrent: {cap}
 providers:
