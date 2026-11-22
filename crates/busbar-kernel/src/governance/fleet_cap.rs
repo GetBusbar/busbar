@@ -22,7 +22,7 @@
 
 use super::{budget_window, whole_count, BudgetCell, GovState};
 use crate::persistence::fleet_caps::{Ask, Caps, Claimed, Figures, FleetCapStore};
-use busbar_kernel_ledger::cost::Money;
+use busbar_kernel_ledger::cost::{Money, MICROS_PER_CENT};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
@@ -37,6 +37,9 @@ struct Lease {
     granted: Figures,
     /// The fleet answered that it has no room for this node's need in this window.
     exhausted: bool,
+    /// The fleet's ungranted budget credit (the cap's minor units) as the ledger answered this
+    /// node's last claim; `None` until a claim is answered. Other nodes' claims only lower it.
+    room_spend: Option<u128>,
 }
 
 /// Why the lease refused one admission: the metric it is short in, and whether the fleet has
@@ -135,6 +138,34 @@ impl FleetCaps {
         };
         lease.exhausted && current.less(lease.base).spend >= lease.granted.spend
     }
+
+    /// A live session's read (SESSION-BUDGET-CUT): the most this node can still spend on the
+    /// bucket's budget cap, in micros: its own credit left plus the fleet's room as of its last
+    /// claim. `None`: no fleet bound (no claim answered in this window). The caller has checked
+    /// that fleet caps are on and the bucket caps a budget. A spend that cannot be derived reads
+    /// `Some(0)`, as admission refuses it.
+    fn session_room_micros(
+        &self,
+        bucket: &crate::cost::ChainBucket<'_>,
+        cell: Option<&BudgetCell>,
+        window: u64,
+        cost: &crate::cost::CostModel,
+    ) -> Option<i64> {
+        let caps = caps_of(bucket)?;
+        let Some(current) = figures(&caps, cell, window, cost) else {
+            return Some(0);
+        };
+        let leases = self.leases();
+        let lease = leases
+            .get(bucket.bucket_id)
+            .filter(|lease| lease.window == window && lease.caps == caps)?;
+        let left = lease
+            .granted
+            .spend
+            .saturating_sub(current.less(lease.base).spend)
+            .saturating_add(lease.room_spend?);
+        Some(i64::try_from(left).map_or(i64::MAX, |cents| cents.saturating_mul(MICROS_PER_CENT)))
+    }
 }
 
 impl GovState {
@@ -142,6 +173,22 @@ impl GovState {
     /// by several nodes (any store that is not `Durability::Ephemeral`).
     pub fn enable_fleet_caps(&self) {
         self.fleet.enabled.store(true, Ordering::Release);
+    }
+
+    /// The fleet's bound on a live session's remaining budget on `bucket` in `window` (this
+    /// node's credit left plus the fleet's room as of its last claim); `None` when it sets none.
+    pub(crate) fn fleet_session_room_micros(
+        &self,
+        cost: &crate::cost::CostModel,
+        bucket: &crate::cost::ChainBucket<'_>,
+        window: u64,
+    ) -> Option<i64> {
+        if !self.fleet.enabled() || bucket.budget_cap.is_none() {
+            return None;
+        }
+        let cells = self.budget.read(bucket.bucket_id);
+        self.fleet
+            .session_room_micros(bucket, cells.get(bucket.bucket_id), window, cost)
     }
 
     /// Whether this book enforces caps across the fleet.
@@ -241,7 +288,9 @@ impl GovState {
             } else {
                 base
             };
-            let claimed = ledger.claim(bucket_id, window, caps, ask, floor).await;
+            let claimed = ledger
+                .claim_with_room(bucket_id, window, caps, ask, floor)
+                .await;
             let mut leases = self.fleet.leases();
             let Some(lease) = leases
                 .get_mut(bucket_id)
@@ -250,11 +299,15 @@ impl GovState {
                 continue;
             };
             match claimed {
-                Ok(Claimed::Granted(more)) => {
+                Ok((Claimed::Granted(more), room)) => {
                     lease.granted = lease.granted.plus(more);
                     lease.exhausted = false;
+                    lease.room_spend = Some(room.spend);
                 }
-                Ok(Claimed::Exhausted(_)) => lease.exhausted = true,
+                Ok((Claimed::Exhausted(_), room)) => {
+                    lease.exhausted = true;
+                    lease.room_spend = Some(room.spend);
+                }
                 Err(error) => {
                     tracing::warn!(bucket = %bucket_id, %error, "fleet cap: no credit claimed; admissions on this bucket are refused until a claim succeeds");
                 }
@@ -300,6 +353,7 @@ impl Lease {
             base,
             granted: Figures::default(),
             exhausted: false,
+            room_spend: None,
         }
     }
 }
