@@ -127,3 +127,31 @@ fn only_a_gate_on_both_defaults_fails_open_by_default() {
         assert_eq!(hook.fails_open_by_default(), expected, "{body}");
     }
 }
+
+/// OUTPUT-GATE: `phase: [output]` names the output stage. An output gate that names no `on_error`
+/// fails closed (`reject`) whatever its prompt grant, and fires at that stage alone.
+#[test]
+fn an_output_gate_that_names_no_on_error_rejects() {
+    for body in [
+        r#"{"kind":"gate","module":"m","prompt":"ro","phase":["output"],"timeout_ms":200}"#,
+        r#"{"kind":"gate","module":"m","phase":["output"],"timeout_ms":200}"#,
+    ] {
+        let hook: HookCfg =
+            busbar_contract::json::parse_str(body).expect("`output` is a hook stage word");
+        assert_eq!(hook.on_error(), ON_ERROR_REJECT, "{body}");
+        assert!(!hook.fails_open_by_default(), "{body}");
+        let stages: Vec<&str> = hook
+            .resolved_stages()
+            .iter()
+            .map(|stage| stage.as_str())
+            .collect();
+        assert_eq!(stages, ["output"], "{body}");
+    }
+    // An omitted `phase:` never reaches the output stage: no existing hook becomes an output gate.
+    let hook: HookCfg =
+        busbar_contract::json::parse_str(r#"{"kind":"gate","module":"m"}"#).unwrap();
+    assert!(hook
+        .resolved_stages()
+        .iter()
+        .all(|stage| stage.as_str() != "output"));
+}
