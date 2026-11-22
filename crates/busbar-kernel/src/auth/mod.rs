@@ -2130,7 +2130,11 @@ async fn auth_middleware_held(
                 if physical_binding.is_some() {
                     return Err(admin_unauthorized_response());
                 }
-                return Ok(next.run(req).await);
+                // An issuer path this generation serves nothing at is no route at all: it takes
+                // the normal bar, as an unknown path does, instead of the declared bypass.
+                if !crate::issuer::seam::no_route(app.issuer(), path) {
+                    return Ok(next.run(req).await);
+                }
             }
             busbar_contract::route::RouteAuth::Admin => {
                 declared_admin = true;
