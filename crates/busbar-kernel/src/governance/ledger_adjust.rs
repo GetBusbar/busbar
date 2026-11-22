@@ -70,8 +70,8 @@ pub struct PricedBucket {
     pub requests: u64,
     /// Billable requests in the window: legacy flat requests plus named-plane request fees.
     pub billable_requests: u64,
-    /// The cell's counts priced at the card each era was earned under, fee included, or the one
-    /// function's refusal (a card silent about a lane or class, no card in force, out of range).
+    /// The cell's counts priced at the rate card each era was earned under, fee included, or the one
+    /// function's refusal (a rate card silent about a lane or class, no rate card in force, out of range).
     pub spend: Result<busbar_kernel_ledger::cost::Money, MoneyError>,
 }
 
@@ -80,18 +80,18 @@ pub struct PricedBucket {
 pub struct Adjustment<'a, T = i64> {
     /// The key whose counts are corrected.
     pub key_id: &'a str,
-    /// The pool the unit was dispatched through (Q64/Q67): a group bucket takes the correction only
-    /// if its pool participates, as the accrual did.
+    /// The member set the unit was dispatched through (Q64/Q67): a group bucket takes the correction only
+    /// if its member set participates, as the accrual did.
     pub pool: &'a str,
     /// The lane (model) the counts were earned on.
     pub model: &'a str,
-    /// THE ENTRY: the `effective_from` of the card entry the counts were priced with. It must be the
+    /// THE ENTRY: the `effective_from` of the rate card entry the counts were priced with. It must be the
     /// entry they were dated with at [`Self::card_epoch_ms`] (the latest era the epoch day's
     /// metering of the key and lane carries at or before it); any other is refused.
     pub entry_era: u64,
     /// Exact raw rate entry, when known. A missing identity retains legacy dating semantics.
     pub entry_id: Option<crate::cost::EntryId>,
-    /// THE CARD EPOCH: the corrected unit's arrival instant in milliseconds, whose card its counts
+    /// THE CARD EPOCH: the corrected unit's arrival instant in milliseconds, whose rate card its counts
     /// price at. It picks each bucket's window (the one holding it), the segment in that window,
     /// and the metering day — never the instant the correction is made.
     pub card_epoch_ms: u64,
@@ -130,7 +130,7 @@ pub enum AdjustRefused {
         /// The delta asked for.
         delta: Count,
     },
-    /// No rate-card entry covers the corrected unit's epoch: its card cannot be resolved.
+    /// No rate-card entry covers the corrected unit's epoch: its rate card cannot be resolved.
     NoCardInForce {
         /// The epoch, unix milliseconds.
         at: u64,
@@ -144,7 +144,7 @@ pub enum AdjustRefused {
         /// The `effective_from` of the entry the counts were dated with at the epoch.
         in_force: u64,
     },
-    /// The window holding the unit's epoch holds no count of its lane and card entry for a
+    /// The window holding the unit's epoch holds no count of its lane and rate card entry for a
     /// downward delta to move: the segment is gone, and the correction is never moved onto another
     /// window's counts.
     Unplaced {

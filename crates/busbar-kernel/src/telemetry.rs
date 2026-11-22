@@ -16,7 +16,7 @@ pub(crate) struct RequestFamily {
     pub(crate) producer_duration: [HistogramSlot; OUTCOMES.len()],
 }
 
-/// The banked slots for one mounted plane and declared dialect, at the fixed unresolved pool label
+/// The banked slots for one mounted plane and declared wire format, at the fixed unresolved member set label
 /// mounted ingress observes: `busbar_plane_requests_total` (per outcome),
 /// `busbar_plane_request_duration_seconds`, and the response-ready phase histogram.
 #[derive(Clone, Copy)]
@@ -52,15 +52,15 @@ pub(crate) struct AppSlots {
     /// plane's v1.5.4-identical series); the mounted planes emit their own `busbar_plane_*`
     /// families from `request_finished` instead.
     pub(crate) banked_plane: &'static str,
-    /// pool label (ingress convention: pools ∪ models ∪ "unresolved") → per-dialect request
-    /// families, indexed by position in the banked plane's declared dialects
+    /// member set label (ingress convention: member sets ∪ models ∪ "unresolved") → per-wire format request
+    /// families, indexed by position in the banked plane's declared wire formats
     /// ([`declared_dialects`]).
     pub(crate) request: HashMap<Box<str>, Box<[RequestFamily]>>,
-    /// engine pool label (pools ∪ models, matching `proxy::metric_pool_label`) → lane idx → family.
+    /// engine member set label (member sets ∪ models, matching `proxy::metric_pool_label`) → lane idx → family.
     pub(crate) lane: HashMap<Box<str>, HashMap<usize, LaneFamily>>,
-    /// engine pool label → failover-reason slots, indexed by position in [`REASONS`].
+    /// engine member set label → failover-reason slots, indexed by position in [`REASONS`].
     pub(crate) failover: HashMap<Box<str>, [CounterSlot; REASONS.len()]>,
-    /// mounted plane key → families, indexed by position in that plane's declared dialects.
+    /// mounted plane key → families, indexed by position in that plane's declared wire formats.
     pub(crate) mounted: HashMap<&'static str, Box<[MountedFamily]>>,
     /// lane idx -> `busbar_lane_request_duration_seconds` slot. Keyed by the lane id alone, so the
     /// request path hashes no label; `pool`, `target`, `model` and `instance` were attached when
@@ -314,18 +314,18 @@ pub(crate) type Handles<V> = std::sync::LazyLock<RwLock<LabelMap<V>>>;
 // keep the recorder handle each label set registered: a hit borrows the caller's labels and
 // allocates nothing; the first sight of a label set registers it once, in the cold module. Only
 // counters are kept: the recorder never deletes a counter, so a kept handle stays live (an idle
-// gauge is deleted, so the pool-depth gauge keeps its interned label value instead).
+// gauge is deleted, so the member set-depth gauge keeps its interned label value instead).
 
-/// `busbar_breaker_trips_total`: pool → lane → handle.
+/// `busbar_breaker_trips_total`: member set → lane → handle.
 pub(crate) static UNBANKED_BREAKER_TRIPS: Handles<LabelMap<metrics::Counter>> =
     std::sync::LazyLock::new(RwLock::default);
-/// `busbar_failovers_total`: pool → reason → handle.
+/// `busbar_failovers_total`: member set → reason → handle.
 pub(crate) static UNBANKED_FAILOVERS: Handles<HashMap<&'static str, metrics::Counter>> =
     std::sync::LazyLock::new(RwLock::default);
-/// `busbar_upstream_attempts_total`: pool → lane → handle.
+/// `busbar_upstream_attempts_total`: member set → lane → handle.
 pub(crate) static UNBANKED_ATTEMPTS: Handles<LabelMap<metrics::Counter>> =
     std::sync::LazyLock::new(RwLock::default);
-/// `busbar_upstream_failures_total`: pool → lane → disposition → handle.
+/// `busbar_upstream_failures_total`: member set → lane → disposition → handle.
 pub(crate) static UNBANKED_FAILURES: Handles<LabelMap<HashMap<&'static str, metrics::Counter>>> =
     std::sync::LazyLock::new(RwLock::default);
 /// `busbar_translations_total`: from → to → handle.
@@ -334,7 +334,7 @@ pub(crate) static UNBANKED_TRANSLATIONS: Handles<LabelMap<metrics::Counter>> =
 /// `busbar_unit_refusals_total`: instance -> reason -> handle.
 pub(crate) static UNBANKED_UNIT_REFUSALS: Handles<LabelMap<metrics::Counter>> =
     std::sync::LazyLock::new(RwLock::default);
-/// The pool-depth gauge's interned pool label values.
+/// The member set-depth gauge's interned member set label values.
 pub(crate) static POOL_LABELS: Handles<Arc<str>> = std::sync::LazyLock::new(RwLock::default);
 
 /// Bump the kept handle for `(a, b)`; false when that label set has none yet.

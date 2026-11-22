@@ -115,15 +115,15 @@ pub fn metering_row(
 /// The closed refusal set of this step: two refusals, and there is no third.
 ///
 /// They are kept apart rather than collapsed because they are different answers to different
-/// questions and they carry different statuses. A pool the caller may not reach is settled before
+/// questions and they carry different statuses. A member set the caller may not reach is settled before
 /// pricing is asked about at all; a name with no configured rate is a bad request, not an exhausted
 /// budget. Collapsing them would make two refusals indistinguishable to anything reading the record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VerifyRefusal<'n> {
-    /// The caller's key may not reach the pool it named, or a fallback pool reachable from it.
+    /// The caller's key may not reach the member set it named, or a fallback member set reachable from it.
     ///
     /// One refusal for both, on purpose: a denial must be indistinguishable from outside whether it
-    /// tripped on the requested pool or on a pool it would only have reached under exhaustion.
+    /// tripped on the requested member set or on a member set it would only have reached under exhaustion.
     NotAuthorized,
     /// A rate card is present and the name the caller supplied has no configured rate.
     NoRate {
