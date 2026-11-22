@@ -3,6 +3,8 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use busbar_contract::kept::off_path::text;
+use busbar_contract::kept::Text;
 use busbar_contract::records::ScopeRef;
 
 use crate::config::groups::LimitMetric;
@@ -89,6 +91,12 @@ pub struct GroupBucket {
     /// several budget limits merge into this bucket, the MOST RESTRICTIVE (minimum) cap's
     /// behavior governs - it is the one that actually blocks.
     pub downgrade_to: Option<ScopeRef>,
+    /// `bucket_id`, `scope`'s value and `downgrade_to`'s value as shared text, made once when the
+    /// model is resolved: a charge, a refusal or a unit's target names the bucket by sharing
+    /// these, never by copying them.
+    pub(crate) id_text: Text,
+    pub(crate) scope_text: Option<Text>,
+    pub(crate) downgrade_text: Option<Text>,
 }
 
 /// One resolved group: its enabled flag, in-flight cap, per-window enforcement buckets, and parent
@@ -105,6 +113,8 @@ pub struct GroupRuntime {
     /// order of first use). Empty for a group with only a `concurrent` limit (or none).
     pub buckets: Vec<GroupBucket>,
     pub parent: Option<usize>,
+    /// `name` as shared text, made once when the model is resolved.
+    pub(crate) name_text: Text,
 }
 
 /// One bucket of a resolved enforcement chain (borrowed views into the key / the `CostModel`).
@@ -125,8 +135,16 @@ pub(crate) struct ChainBucket<'a> {
     /// request was dispatched through that scope (today, always `kind: "pool"`). `None` = applies
     /// to every request through the group.
     pub scope: Option<&'a ScopeRef>,
-    /// The budget limit's `downgrade_to` scope, when it declared `on_exhaust: downgrade`.
-    pub downgrade_to: Option<&'a ScopeRef>,
+    /// A group bucket's id as the model's shared text; `None` for the key's own bucket, whose id
+    /// is the key's.
+    pub bucket_text: Option<&'a Text>,
+    /// `group_name` as the model's shared text.
+    pub group_text: Option<&'a Text>,
+    /// `scope`'s value as the model's shared text.
+    pub scope_text: Option<&'a Text>,
+    /// The budget limit's `downgrade_to` pool, when it declared `on_exhaust: downgrade`, as the
+    /// model's shared text.
+    pub downgrade_text: Option<&'a Text>,
 }
 
 impl ChainBucket<'_> {
@@ -142,7 +160,7 @@ pub(crate) struct Chain<'a> {
 }
 
 impl<'a> Chain<'a> {
-    pub fn iter(&self) -> impl Iterator<Item = &ChainBucket<'a>> {
+    pub fn iter(&self) -> std::slice::Iter<'_, ChainBucket<'a>> {
         self.buckets.iter()
     }
 
@@ -327,7 +345,13 @@ impl CostModel {
                         (_, None) => {}
                     }
                 }
+                for bucket in &mut buckets {
+                    bucket.id_text = text(&bucket.bucket_id);
+                    bucket.scope_text = bucket.scope.as_ref().map(|s| text(&s.value));
+                    bucket.downgrade_text = bucket.downgrade_to.as_ref().map(|s| text(&s.value));
+                }
                 GroupRuntime {
+                    name_text: text(name),
                     name: (*name).clone(),
                     enabled: g.enabled,
                     concurrent_cap,
@@ -493,7 +517,10 @@ impl CostModel {
                     tokens_cap: b.tokens_cap,
                     budget_cap: b.budget_cap,
                     scope: b.scope.as_ref(),
-                    downgrade_to: b.downgrade_to.as_ref(),
+                    bucket_text: Some(&b.id_text),
+                    group_text: Some(&g.name_text),
+                    scope_text: b.scope_text.as_ref(),
+                    downgrade_text: b.downgrade_text.as_ref(),
                 });
             }
         }
