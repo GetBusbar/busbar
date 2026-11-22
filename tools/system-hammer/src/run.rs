@@ -1103,7 +1103,7 @@ mod tests {
 
     #[test]
     fn contains_docs_do_not_claim_sampling() {
-        for src in [include_str!("scenario.rs"), include_str!("mock/llm.rs")] {
+        for src in [include_str!("scenario.rs"), include_str!("mock/shaped.rs")] {
             assert!(!src.contains("sampled answer") && !src.contains("checks sampled bodies"));
         }
     }
