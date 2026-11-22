@@ -10,7 +10,7 @@ slug: docs/1.6/errors/BUSBAR-3116
 
 ## What it means
 
-RETIRED. Nothing emits this code: auth is plane-agnostic, and no plane has a refusal of its own. An empty `auth.chain` is refused for every plane alike ("auth.chain is empty: no verifier, so nobody could be admitted"); an open deployment names `auth: { chain: [anonymous] }` and is narrowed by `role_bindings.anonymous`.
+RETIRED. Nothing emits this code: auth is plane-agnostic, and no plane has a refusal of its own. An empty `auth.chain` is refused for every plane alike ("auth.chain is empty: no verifier, so nobody could be admitted"); an open deployment names `auth: { chain: [anonymous] }` and is narrowed by `role_bindings.anonymous` on every plane.
 
 ## How to fix it
 
