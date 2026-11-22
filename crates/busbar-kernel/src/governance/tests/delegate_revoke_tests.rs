@@ -237,6 +237,47 @@ async fn a_delegate_revokes_itself_but_never_its_parent_or_a_sibling() {
 }
 
 #[tokio::test]
+async fn a_delegate_revokes_what_it_minted_but_never_a_grandchild_or_a_cousin() {
+    let core = crate::real_store::core().await;
+    let gov = node(core).await;
+    let now = crate::store::now();
+    let (key, _) = root(&gov, now).await;
+    let parent = delegate(&key, &[], now, now + TTL);
+    let uncle = delegate(&key, &[], now, now + TTL);
+    let child = delegate(&key, &[&parent], now, now + TTL);
+    let grandchild = delegate(&key, &[&parent, &child], now, now + TTL);
+    let cousin = delegate(&key, &[&uncle], now, now + TTL);
+    let caller = verify(&gov, &parent.token, now).expect("parent admitted");
+    let before = revision(&gov).await;
+
+    for other in [&grandchild.id, &cousin.id, &uncle.id] {
+        assert!(
+            matches!(
+                revoke(&gov, &caller, other, now).await,
+                Err(RevokeRefusal::NotFound)
+            ),
+            "a delegate revokes only an id whose MAC names it as minter"
+        );
+    }
+    assert_eq!(
+        revision(&gov).await,
+        before,
+        "a refused revoke writes nothing"
+    );
+
+    revoke(&gov, &caller, &child.id, now)
+        .await
+        .expect("a delegate may revoke a token it minted");
+    assert!(verify(&gov, &child.token, now).is_none());
+    assert!(
+        verify(&gov, &grandchild.token, now).is_none(),
+        "the grandchild dies with the child it descends from"
+    );
+    assert!(verify(&gov, &parent.token, now).is_some());
+    assert!(verify(&gov, &cousin.token, now).is_some());
+}
+
+#[tokio::test]
 async fn revoking_an_id_twice_writes_once() {
     let core = crate::real_store::core().await;
     let gov = node(core).await;
