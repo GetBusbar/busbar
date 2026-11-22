@@ -121,7 +121,7 @@ pub(crate) fn render(
 
 /// The FAMILY_* of a recorder family kind. Untyped families render as gauges: the MIN-3 snapshot has no
 /// untyped family.
-fn family_kind(kind: u8) -> u32 {
+pub(crate) fn family_kind(kind: u8) -> u32 {
     match busbar_contract::export_calls::type_word(kind) {
         Some("counter") => x::FAMILY_COUNTER,
         Some("histogram") => x::FAMILY_HISTOGRAM,
@@ -130,7 +130,7 @@ fn family_kind(kind: u8) -> u32 {
     }
 }
 
-fn number(v: &str) -> f64 {
+pub(crate) fn number(v: &str) -> f64 {
     v.trim().parse::<f64>().unwrap_or(f64::NAN)
 }
 
