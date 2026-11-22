@@ -2051,9 +2051,11 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             } else if answer
                 .exchanges
                 .iter()
-                .any(|exchange| exchange.id != 0 || (!messages && !exchange.msgs.is_empty()))
+                .any(|exchange| !messages && !exchange.msgs.is_empty())
             {
-                Some("the answer opens an exchange other than exchange 0")
+                // An exchange beyond exchange 0 (UP_NEW) is driven by the attempt walk: it is sent once the
+                // reply in hand has ended (`port_upstream::run_attempts`).
+                Some("the answer writes messages to an exchange")
             // The reads (LOOKUP, ENTITLE, JUDGE, and the destination's verification: TRUST,
             // TRUST_VERIFY), the handle that scopes an anonymous caller (HANDLE), and record writes
             // (STORE, DELETE, COMMIT) whose own flags bind every record to the caller
