@@ -46,7 +46,10 @@ admin_listen: "127.0.0.1:0"
 store: {module: memory}
 admin_require_mtls: false
 auth:
-  chain: []
+  chain: [anonymous]
+  role_bindings:
+    anonymous:
+      "*": { allowed_pools: ["*"] }
 providers:
   mock:
     api_key: { env: MOCK_KEY }
