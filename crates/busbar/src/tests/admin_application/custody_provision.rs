@@ -175,10 +175,11 @@ async fn mint_failure_after_the_provision_commit_still_records_the_committed_gro
         .await
         .expect("the actual admin surface answers");
     let status = response.status();
+    let body = response.text().await.expect("the answer body reads");
     assert_eq!(
         status,
         StatusCode::INTERNAL_SERVER_ERROR,
-        "the mint half fails, so the request fails"
+        "the mint half fails, so the request fails: {body}"
     );
 
     let live = handle.load();
