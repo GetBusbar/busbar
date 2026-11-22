@@ -7,10 +7,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use busbar_contract::secure::SecureVec;
-use busbar_contract::transport::wire::{ConnectionSecurity, SecuredIo};
+use busbar_contract::transport::wire::SecuredIo;
 use busbar_core_connector::framed_stream::session::{Inbound, TransportConn};
-use busbar_core_connector::raw_progress::{self, SessionIo};
+use busbar_core_connector::raw_progress::{self, SessionIo, TcpCarrier};
 use busbar_core_connector::response_delivery::DeliveryLedger;
+use busbar_core_connector::tls::{Secured, Security};
 use busbar_kernel::inbound::native::{
     AcceptedConnection, ArrivalRefusal, CompletingPhysicalRequest, PhysicalConnection,
     PhysicalListener, PhysicalRequest, StreamOwner,
@@ -90,6 +91,9 @@ pub(crate) struct NativeListener {
 pub(crate) struct OpenedConnection {
     pub(crate) ingress: NativeIngress,
     pub(crate) conn: TransportConn,
+    /// When the connection's first request head is due (`limits.request_body_read_timeout_secs`
+    /// after it was opened): until a head arrives, the connection is held to this one deadline.
+    pub(crate) first_head_due: Instant,
     pub(crate) io: SessionIo,
     pub(crate) progress: Arc<dyn busbar_contract::response_delivery::CarrierProgressReader>,
     pub(crate) delivery: DeliveryLedger,
@@ -183,27 +187,40 @@ impl NativeListener {
     pub(crate) async fn accepted(
         &self,
         stream: tokio::net::TcpStream,
-        security: Option<&dyn ConnectionSecurity>,
+        security: Option<&Security<TcpCarrier>>,
     ) -> Result<OpenedConnection, InputError> {
         let peer = Address::capture(stream.peer_addr().map_err(InputError::Io)?)?;
         let local = Address::capture(stream.local_addr().map_err(InputError::Io)?)?;
-        let storage = self.budget.connection_storage(self.class);
-        let raw = raw_progress::connection(raw_progress::tcp(stream), storage);
         let secured = match security {
-            None => SecuredIo::anonymous(raw),
-            Some(security) => {
-                tokio::time::timeout(self.limits.handshake_timeout, security.wrap(raw))
-                    .await
-                    .map_err(|_| InputError::Io(std::io::ErrorKind::TimedOut.into()))?
-                    .map_err(InputError::Io)?
-            }
+            None => Secured::plain(self.raw(stream)),
+            // A TLS peer speaks first (its ClientHello): nothing of the handshake (the connection's
+            // storage account, the rustls session and its buffers) is made until its first byte
+            // arrives, inside the same handshake bound a silent peer was always held to.
+            Some(security) => tokio::time::timeout(self.limits.handshake_timeout, async {
+                stream.readable().await?;
+                security.wrap(self.raw(stream)).await
+            })
+            .await
+            .map_err(|_| InputError::Io(std::io::ErrorKind::TimedOut.into()))?
+            .map_err(InputError::Io)?,
         };
         self.open(secured, peer.as_str(), local.as_str())
     }
 
+    /// The accepted socket under the connection's own storage account, observed unbuffered.
+    fn raw(
+        &self,
+        stream: tokio::net::TcpStream,
+    ) -> busbar_contract::transport::ConnectionIo<TcpCarrier> {
+        raw_progress::connection(
+            raw_progress::tcp(stream),
+            self.budget.connection_storage(self.class),
+        )
+    }
+
     fn open(
         &self,
-        mut io: SecuredIo,
+        mut io: SecuredIo<Secured<TcpCarrier>>,
         peer: &str,
         local: &str,
     ) -> Result<OpenedConnection, InputError> {
@@ -245,6 +262,12 @@ impl NativeListener {
         );
         // Empty: its arrays and its wake cell are made with the first response (allocation ruling).
         let delivery = DeliveryLedger::default();
+        // The connection's one opening reading: the transport's clock starts at it, and the first
+        // head is due by it plus the request bound (a connection that sends nothing is closed then).
+        let opened = Instant::now();
+        let first_head_due = opened
+            .checked_add(self.limits.request_timeout)
+            .ok_or(InputError::Capacity)?;
         let conn = TransportConn::begin(
             self.port.clone(),
             &ConnIn {
@@ -262,7 +285,7 @@ impl NativeListener {
                 mono_ns: busbar_plugin_abi::host_side::host_vt::vt::mono(),
             },
             self.limits.stall_ms,
-            Instant::now(),
+            opened,
             io.storage.clone(),
         )
         .map_err(InputError::Transport)?;
@@ -270,6 +293,7 @@ impl NativeListener {
         Ok(OpenedConnection {
             ingress,
             conn,
+            first_head_due,
             io: raw_progress::session(io),
             progress,
             delivery,
@@ -325,6 +349,9 @@ pub(crate) enum InputError {
     Body(axum::Error),
     FinalIntent(super::durability::response_intent::FinalIntentError),
     Delivery(busbar_contract::response_delivery::ResponseStop),
+    /// The unit's one audit line was refused at its terminal stage (the journal took no line): its
+    /// finish failed. Its money and line custody stay on the Node entry for the Node pulse.
+    TerminalStage,
 }
 
 impl std::fmt::Display for InputError {
@@ -340,6 +367,7 @@ impl std::fmt::Display for InputError {
             Self::Body(error) => write!(f, "native response body failed: {error}"),
             Self::FinalIntent(error) => write!(f, "native response intent failed: {error}"),
             Self::Delivery(reason) => write!(f, "native response delivery stopped: {reason:?}"),
+            Self::TerminalStage => f.write_str("native unit terminal stage refused"),
         }
     }
 }
@@ -363,7 +391,8 @@ impl InputError {
             | Self::Transport(_)
             | Self::Body(_)
             | Self::FinalIntent(_)
-            | Self::Delivery(_) => None,
+            | Self::Delivery(_)
+            | Self::TerminalStage => None,
         }
     }
 }
@@ -542,6 +571,24 @@ impl NativeIngress {
                                 })
                     })
                 };
+                // A head the admin surface serves nothing at is a route miss known now (refusal row 4):
+                // it is completed on its head and its caller judged by the operator chain, so a
+                // verified operator receives the surface's 404 and an unverified caller the one 401,
+                // as on any admin route; none of its body is taken into memory.
+                let unserved = !shed && !end_stream && !declared_over && {
+                    let binding = pending.binding();
+                    matches!(
+                        binding.route().target(),
+                        busbar_kernel::inbound::native::RouteTarget::Core(
+                            busbar_contract::route::RouteAuth::Admin
+                        )
+                    ) && busbar_core_admin::transport::misses(
+                        &binding.app().port_seats,
+                        &binding.route().line().route.path,
+                        &binding.head().method,
+                        &binding.head().target,
+                    )
+                };
                 self.slots.push(InputSlot {
                     stream,
                     deadline: arrival.map(|arrival| arrival.deadline()),
@@ -560,12 +607,14 @@ impl NativeIngress {
                         })
                     } else if declared_over {
                         Some(busbar_kernel::auth::admission_table::Refusal::BodyTooLarge)
+                    } else if unserved {
+                        Some(busbar_kernel::auth::admission_table::Refusal::NoRoute)
                     } else {
                         None
                     },
-                    answered_at_head: unverifiable || shed || declared_over,
+                    answered_at_head: unverifiable || shed || declared_over || unserved,
                 });
-                if end_stream || unverifiable || shed || declared_over {
+                if end_stream || unverifiable || shed || declared_over || unserved {
                     self.end(stream).map(Some)
                 } else {
                     Ok(None)
