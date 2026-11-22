@@ -62,8 +62,8 @@ pub(super) async fn serve_at(
             "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&credential) },
         });
     }
-    // A serving issuer needs a route audience: the staged `oauth-resource` verifier (audience =
-    // `public_url`) is the one registration_tests build on; chainless, the issuer is dormant.
+    // A serving issuer needs a route audience: build_application (resource_auth) stages a
+    // recording plane whose route audience is `public_url`; without one the issuer is dormant.
     let deployment = super::AsDeployment {
         public_url: &origin,
         block: &oauth,
