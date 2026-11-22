@@ -109,11 +109,19 @@ fn usage_cost(
     busbar_kernel::cost::CostModel::resolve_parts(Some(&card), 0, groups)
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn get_group_usage_reads_the_store_off_the_async_worker() {
-    const CHILD: &str = "BUSBAR_SERVICE_RECORD_READ_CHILD";
-    const WITNESS: &str = "actual Store read observations completed";
-    isolated!(CHILD, WITNESS, witness = "usage");
+/// What a usage test serves: the deployment over the actual native Store, its admin listener, and
+/// the recording wrapper the boot placed over the Store's backend before admitting it.
+struct ServedUsage {
+    served: crate::distribution::rig::native_admin::ServedAdmin,
+    store: Arc<RecordReads>,
+    started: Arc<tokio::sync::Notify>,
+    heard: Arc<AtomicBool>,
+}
+
+/// Serve the usage deployment over the native admin listener (the operator credential admits
+/// the requests), its Store's backend wrapped by [`RecordReads`] before the Store is admitted,
+/// with the group registry and cost the usage reads resolve.
+async fn serve_usage() -> ServedUsage {
     let groups = BTreeMap::from([("acme".to_string(), usage_group_cfg())]);
     crate::dist_root_install::install();
     let library_path = crate::root::test_plugins::application_store_library();
@@ -140,9 +148,8 @@ async fn get_group_usage_reads_the_store_off_the_async_worker() {
     let signing_key = directory.join("signing-key");
     std::fs::write(&operator_token, "admintok").unwrap();
     std::fs::write(&signing_key, hex::encode([9u8; 32])).unwrap();
-    let operator = crate::distribution::rig::native_admin::bind_operator(
-        &crate::root::test_plugins::trusted_config(&directory),
-    );
+    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
+    let operator = crate::distribution::rig::native_admin::bind_operator(&plugin_config);
     let mut document = serde_json::json!({
         "providers": {},
         "pools": {"rate_card": BTreeMap::from([("m", busbar_kernel::config::RateEntryCfg {
@@ -160,75 +167,68 @@ async fn get_group_usage_reads_the_store_off_the_async_worker() {
         &directory,
         &[("m", "usage-store-fixture")],
     );
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        document,
-        &crate::root::boot::axis_test_grammar(),
-    )
-    .expect("the product deployment parses");
-    let config = busbar_kernel::config::resolve(&deploy, &provider_defs)
-        .expect("the product deployment resolves");
-    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-    let rules = Arc::new(crate::root::door_steps::Rules::default())
-        as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let crate::root::min3_boot::fixture::Fixture {
-        backend: actual,
-        rules,
-        owners: _owners,
-    } = crate::root::min3_boot::fixture::open(&config, &plugin_config, rules.clone())
-        .await
-        .expect("the configured native backend opens");
     let started = Arc::new(tokio::sync::Notify::new());
     let heard = Arc::new(AtomicBool::new(false));
-    let store = Arc::new(RecordReads {
-        actual,
-        started: started.clone(),
-        word: std::sync::Mutex::new(None),
-        heard: heard.clone(),
-        fail_metering: AtomicBool::new(false),
-    });
-    let core = crate::root::real_store::core_over(store.clone()).await;
-    let (mut app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        None,
-        Default::default(),
-        Default::default(),
-        (None, None),
-        None,
-        &rules,
-        Some(core),
-        true,
+    let placed: Arc<std::sync::Mutex<Option<Arc<RecordReads>>>> = Arc::default();
+    let (wrapped_started, wrapped_heard, slot) =
+        (started.clone(), heard.clone(), Arc::clone(&placed));
+    let served = crate::distribution::rig::native_admin::serve(
+        crate::distribution::rig::native_admin::AdminServing::new(document, plugin_config)
+            .providers(provider_defs)
+            .decorate_store(move |actual| {
+                let store = Arc::new(RecordReads {
+                    actual,
+                    started: wrapped_started.clone(),
+                    word: std::sync::Mutex::new(None),
+                    heard: wrapped_heard.clone(),
+                    fail_metering: AtomicBool::new(false),
+                });
+                *slot.lock().unwrap() = Some(store.clone());
+                store
+            }),
     )
-    .await
-    .expect("the actual product builds the swap deployment");
-    limits.stage_boot();
-    let _book = crate::root::boot::book(&app, &module)
-        .await
-        .expect("the actual Store binds the node book and rates");
-    limits
-        .keep()
-        .await
-        .expect("the product limits commit after the actual book opens");
-    if let Some(rotate) = rotate {
-        rotate.await;
+    .await;
+    let store = placed
+        .lock()
+        .unwrap()
+        .take()
+        .expect("the boot opened the Store over the recording backend");
+    served
+        .edit_app(|app| {
+            app.cost = Arc::new(usage_cost(&groups));
+            app.groups_registry = groups;
+        })
+        .await;
+    ServedUsage {
+        served,
+        store,
+        started,
+        heard,
     }
-    app.cost = Arc::new(usage_cost(&groups));
-    app.groups_registry = groups;
+}
 
+#[tokio::test(flavor = "current_thread")]
+async fn get_group_usage_reads_the_store_off_the_async_worker() {
+    const CHILD: &str = "BUSBAR_SERVICE_RECORD_READ_CHILD";
+    const WITNESS: &str = "actual Store read observations completed";
+    isolated!(CHILD, WITNESS, witness = "usage");
+    let ServedUsage {
+        served,
+        store,
+        started,
+        heard,
+    } = serve_usage().await;
     let (tell, word) = tokio::sync::oneshot::channel();
     *store.word.lock().unwrap() = Some(word);
     let sibling = tokio::spawn(async move {
         started.notified().await;
         let _ = tell.send(());
     });
-    let router = busbar_kernel::build_router(Arc::new(app));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    let client = reqwest::Client::new();
-    let response = client
-        .get(format!("http://{addr}/api/v1/admin/groups/acme/usage"))
-        .header("authorization", "Bearer admintok")
+    let response = crate::root::test_plugins::operator_client()
+        .get(format!(
+            "http://{}/api/v1/admin/groups/acme/usage",
+            served.addr
+        ))
         .send()
         .await
         .unwrap();
@@ -241,7 +241,7 @@ async fn get_group_usage_reads_the_store_off_the_async_worker() {
     );
     sibling.abort();
     let _ = sibling.await;
-    server.abort();
+    served.stop().await;
     println!("{WITNESS}");
 }
 
@@ -250,106 +250,7 @@ async fn usage_read_store_failure_logs_the_real_error() {
     const CHILD: &str = "BUSBAR_SERVICE_RECORD_READ_CHILD";
     const WITNESS: &str = "actual Store read observations completed";
     isolated!(CHILD, WITNESS, witness = "usage");
-    let groups = BTreeMap::from([("acme".to_string(), usage_group_cfg())]);
-    crate::dist_root_install::install();
-    let library_path = crate::root::test_plugins::application_store_library();
-    let module = crate::root::test_plugins::native_image(&library_path).name;
-    let manifest = crate::root::test_plugins::native_manifest(
-        "store",
-        &library_path,
-        crate::root::test_plugins::FIXTURE_PUBLISHER,
-    );
-    let library = std::fs::read(library_path).expect("the actual store library reads");
-    let directory = plugins::scratch(&format!(
-        "admin-service-group-usage-{}",
-        busbar_kernel::door::op_id().counter()
-    ));
-    let archive = plugins::signed(&crate::dist_root_install::release_key(), manifest, &library);
-    std::fs::write(directory.join("store.tar.gz"), archive)
-        .expect("stage the actual store archive");
-    let settings = crate::root::test_plugins::application_store_settings(&directory);
-    assert!(
-        settings.is_object(),
-        "the actual store settings are an object"
-    );
-    let operator_token = directory.join("operator-token");
-    let signing_key = directory.join("signing-key");
-    std::fs::write(&operator_token, "admintok").unwrap();
-    std::fs::write(&signing_key, hex::encode([9u8; 32])).unwrap();
-    let operator = crate::distribution::rig::native_admin::bind_operator(
-        &crate::root::test_plugins::trusted_config(&directory),
-    );
-    let mut document = serde_json::json!({
-        "providers": {},
-        "pools": {"rate_card": BTreeMap::from([("m", busbar_kernel::config::RateEntryCfg {
-            input_utok: 10.0, output_utok: 10.0, ..Default::default()
-        })])},
-        "groups": {},
-        "auth": { "chain": [], "admin_auth": [operator], "signing_key": {"file": signing_key} },
-        "identity-providers": {},
-        "store": { "module": module, "settings": settings },
-        "advanced": {  },
-    });
-    document["identity-providers"][operator] = serde_json::json!({"module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) }});
-    let provider_defs = super::admin_usage_history::complete_usage_fixture(
-        &mut document,
-        &directory,
-        &[("m", "usage-store-fixture")],
-    );
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        document,
-        &crate::root::boot::axis_test_grammar(),
-    )
-    .expect("the product deployment parses");
-    let config = busbar_kernel::config::resolve(&deploy, &provider_defs)
-        .expect("the product deployment resolves");
-    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-    let rules = Arc::new(crate::root::door_steps::Rules::default())
-        as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let crate::root::min3_boot::fixture::Fixture {
-        backend: actual,
-        rules,
-        owners: _owners,
-    } = crate::root::min3_boot::fixture::open(&config, &plugin_config, rules.clone())
-        .await
-        .expect("the configured native backend opens");
-    let started = Arc::new(tokio::sync::Notify::new());
-    let heard = Arc::new(AtomicBool::new(false));
-    let store = Arc::new(RecordReads {
-        actual,
-        started: started.clone(),
-        word: std::sync::Mutex::new(None),
-        heard: heard.clone(),
-        fail_metering: AtomicBool::new(false),
-    });
-    let core = crate::root::real_store::core_over(store.clone()).await;
-    let (mut app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        None,
-        Default::default(),
-        Default::default(),
-        (None, None),
-        None,
-        &rules,
-        Some(core),
-        true,
-    )
-    .await
-    .expect("the actual product builds the swap deployment");
-    limits.stage_boot();
-    let _book = crate::root::boot::book(&app, &module)
-        .await
-        .expect("the actual Store binds the node book and rates");
-    limits
-        .keep()
-        .await
-        .expect("the product limits commit after the actual book opens");
-    if let Some(rotate) = rotate {
-        rotate.await;
-    }
-    app.cost = Arc::new(usage_cost(&groups));
-    app.groups_registry = groups;
+    let ServedUsage { served, store, .. } = serve_usage().await;
 
     #[derive(Clone)]
     struct Captured(Arc<std::sync::Mutex<Vec<u8>>>);
@@ -371,14 +272,8 @@ async fn usage_read_store_failure_logs_the_real_error() {
         .finish();
     let _capture = tracing::subscriber::set_default(subscriber);
     store.fail_metering.store(true, Ordering::SeqCst);
-    let router = busbar_kernel::build_router(Arc::new(app));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    let client = reqwest::Client::new();
-    let response = client
-        .get(format!("http://{addr}/api/v1/admin/usage"))
-        .header("authorization", "Bearer admintok")
+    let response = crate::root::test_plugins::operator_client()
+        .get(format!("http://{}/api/v1/admin/usage", served.addr))
         .send()
         .await
         .unwrap();
@@ -393,6 +288,6 @@ async fn usage_read_store_failure_logs_the_real_error() {
         messages.contains("usage.metering") && messages.contains("Unavailable"),
         "the real Store error and which read failed must be logged: {messages}"
     );
-    server.abort();
+    served.stop().await;
     println!("{WITNESS}");
 }
