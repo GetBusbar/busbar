@@ -279,6 +279,10 @@ pub(super) struct AttemptTiming {
     completed: Option<Option<u64>>,
     terminal: bool,
     note: Option<(AttemptLog, AttemptNote)>,
+    /// The request's `Server-Timing` upstream round-trip slot (`crate::router::upstream_rtt_slot`),
+    /// present only while the header measures this request: from this send to the far end's latest
+    /// boundary piece, so a whole answer counts its download. The last attempt recorded wins.
+    upstream: Option<Arc<std::sync::atomic::AtomicU64>>,
 }
 
 /// What the walk knows of an attempt when it is sent.
@@ -321,8 +325,9 @@ impl AttemptTiming {
                 },
             )
         });
+        let upstream = crate::router::upstream_rtt_slot();
         Self {
-            start: (recording || note.is_some()).then(traced_now),
+            start: (recording || note.is_some() || upstream.is_some()).then(traced_now),
             span,
             deadline: open.deadline,
             ready: false,
@@ -330,6 +335,7 @@ impl AttemptTiming {
             completed: None,
             terminal: false,
             note,
+            upstream,
         }
     }
 
@@ -364,7 +370,11 @@ impl AttemptTiming {
             return;
         }
         // One clock reading marks every boundary this piece crosses.
-        let at = self.since(traced_now());
+        let now = traced_now();
+        let at = self.since(now);
+        if let (Some(slot), Some(start), false) = (&self.upstream, self.start, cut) {
+            crate::router::record_upstream_rtt(slot, now.saturating_duration_since(start));
+        }
         if ready {
             self.mark(at, "response_ready_us");
             self.ready = true;
