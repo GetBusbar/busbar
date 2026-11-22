@@ -208,6 +208,13 @@ pub fn described_plane(plane: &DescribedPlane<'_>) -> &'static PlaneDecl {
         })
         .collect::<Vec<_>>()
         .leak();
+    // The metric words it states on core's series (D287): the row's, so core spells none.
+    let metric_labels: &'static [(&'static str, &'static str)] = plane
+        .metric_labels
+        .iter()
+        .map(|&(slot, word)| (leaked(slot), leaked(word)))
+        .collect::<Vec<_>>()
+        .leak();
     let declaration = PlaneDeclaration {
         key: leaked(plane.instance),
         fallback: plane.legacy,
@@ -227,6 +234,7 @@ pub fn described_plane(plane: &DescribedPlane<'_>) -> &'static PlaneDecl {
         required_config_sections,
         trust_keys: &[],
         caller_credential_refusal: None,
+        metric_labels,
         served_op_classes: &[],
         record_attributes,
     };

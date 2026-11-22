@@ -31,6 +31,7 @@ const fn plane(key: &'static str, term: &'static str) -> PlaneDeclaration {
         required_config_sections: &[],
         trust_keys: &[],
         caller_credential_refusal: None,
+        metric_labels: &[],
     }
 }
 

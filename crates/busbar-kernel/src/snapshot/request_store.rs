@@ -128,11 +128,10 @@ fn parse<'a>(labels: impl IntoIterator<Item = (&'a str, &'a str)>) -> Option<Par
                 u16::try_from(value.len()).expect("label is at most 256 bytes");
         }
     }
+    let phase = result.labels.value(1);
     if seen & 15 != 15
-        || !matches!(
-            result.labels.value(1),
-            crate::telemetry::PRODUCER_DRIVE | crate::telemetry::RESPONSE_READY
-        )
+        || !(phase == crate::telemetry::RESPONSE_READY
+            || crate::telemetry::producer_drive() == Some(phase))
     {
         return None;
     }

@@ -107,6 +107,9 @@ pub struct DescribedPlane<'a> {
     /// Its record attributes: each fact key it declared for core to fill (`D_FACT_KEY` with
     /// `FK_CORE_SERVED` or `FK_CORE_NAMED`), by its declared name, in declared order.
     pub record_attributes: &'a [(&'a str, busbar_contract::plane::AttributeSource)],
+    /// The metric words it states on core's series (`D_METRIC_LABEL`): `(slot, word)`, in declared
+    /// order, each slot once (`busbar_contract::plane::metric_labels`): its row's `metric_labels`.
+    pub metric_labels: &'a [(&'a str, &'a str)],
 }
 
 /// One declared usage class of a [`DescribedPlane`]: `(class, unit family)`.

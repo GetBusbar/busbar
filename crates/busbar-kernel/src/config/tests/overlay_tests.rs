@@ -185,6 +185,7 @@ static LEGACY_CLASS_PLANE: crate::plane_driver::registry::PlaneDecl =
             served_op_classes: &[],
             record_attributes: &[],
             caller_credential_refusal: None,
+            metric_labels: &[],
         },
         wire_format_names: |_| &[],
         provider_dialects: |_| &[],

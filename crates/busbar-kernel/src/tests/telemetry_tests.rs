@@ -49,6 +49,7 @@ static TELEMETRY_PLANE: crate::plane_driver::registry::PlaneDecl =
             served_op_classes: &[],
             record_attributes: &[],
             caller_credential_refusal: None,
+            metric_labels: crate::test_hooks::metric_words::FALLBACK,
         },
         wire_format_names: |_| &["telemetry-a", "telemetry-b"],
         provider_dialects: |_| &[],
@@ -996,7 +997,11 @@ fn phase_observations_follow_callsites_and_survive_reload_without_off_metrics_bu
         .flat_map(|f| &f.samples)
         .filter(|s| s.name.starts_with("busbar_request_phase_duration_"))
         .collect();
-    for (phase, count, sum) in [(PRODUCER_DRIVE, 6u64, 7000u64), (RESPONSE_READY, 5, 9000)] {
+    // The producer phase is named by the word the bound fallback plane states (D298).
+    let producer_drive = crate::test_hooks::metric_words::stated(
+        busbar_contract::plane::metric_labels::PRODUCER_DRIVE,
+    );
+    for (phase, count, sum) in [(producer_drive, 6u64, 7000u64), (RESPONSE_READY, 5, 9000)] {
         let total = |suffix: &str| -> u64 {
             phase_samples
                 .iter()
@@ -1047,6 +1052,7 @@ static TELEMETRY_MOUNTED_PHASE: crate::plane_driver::registry::PlaneDecl =
             served_op_classes: &[],
             record_attributes: &[],
             caller_credential_refusal: None,
+            metric_labels: &[],
         },
         wire_format_names: |_| &["telemetry-a", "telemetry-b"],
         provider_dialects: |_| &[],
