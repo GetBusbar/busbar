@@ -829,6 +829,9 @@ pub(crate) const MODEL: &str = "fixture-model";
 pub(crate) const POOL: &str = "fixture";
 /// The serving fixture's one pool ([`with_native_fixture_serving`]): a request names it.
 pub(crate) const SERVING_POOL: &str = "served";
+/// The serving fixture's second pool over the same model: its own breaker cell, so a bench the
+/// first pool's lane earned does not reach it (`docs/circuit-breaker.md`: one cell per pool and lane).
+pub(crate) const SECOND_SERVING_POOL: &str = "served-apart";
 
 /// A test's card entry `units` (class -> rate) completed with every other open class the linked
 /// llm plane image declares (`D_USAGE_CLASS`), each at an explicit 0. A present card prices every
@@ -924,8 +927,8 @@ pub(crate) fn plane_deployment(upstream: &ScriptedUpstream) -> Deployment {
 /// The fixture serving one configured instance of the linked LLM plane (OpenAI dialect): the
 /// provider at the loopback `upstream` URL and `model` on it, priced by `card`, with the `keys`
 /// data chain over a configured signing key (`auth.signing_key: { file: .. }`, the documented
-/// reference) so [`NativeFixture::mint`] keys are verified, and one pool [`SERVING_POOL`] over
-/// `model`: a request names the pool, as callers address the gateway. Served and billed as
+/// reference) so [`NativeFixture::mint`] keys are verified, and two pools ([`SERVING_POOL`],
+/// [`SECOND_SERVING_POOL`]) over `model`: a request names the pool, as callers address the gateway. Served and billed as
 /// production composes it ([`served_over`]).
 pub(crate) async fn with_native_fixture_serving<F, Fut>(
     card: RateCard,
@@ -945,7 +948,10 @@ pub(crate) async fn with_native_fixture_serving<F, Fut>(
         model,
         upstream,
         &auth,
-        &format!("  {SERVING_POOL}:\n    members:\n      - {{ model: {model} }}\n"),
+        &format!(
+            "  {SERVING_POOL}:\n    members:\n      - {{ model: {model} }}\n  \
+             {SECOND_SERVING_POOL}:\n    members:\n      - {{ model: {model} }}\n"
+        ),
     );
     with_native_fixture(deployment, exercise).await;
     std::fs::remove_dir_all(&keys).expect("remove the signing key's directory");
