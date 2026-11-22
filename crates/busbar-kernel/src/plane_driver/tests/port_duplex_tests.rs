@@ -1397,3 +1397,106 @@ fn c_session_order_timer_and_client_pieces_are_delivered_in_turn() {
         ]
     );
 }
+
+/// STREAMS-P3 §2.6 (a bridging plane opens its caller with events of its own): the answer that commits
+/// with RESPOND(101) may also carry MSG items. The caller gets the 101 first, then those messages in the
+/// order the plane wrote them, and only then anything the relay hands on.
+#[test]
+fn the_messages_of_the_committing_answer_follow_the_101_in_the_order_written() {
+    let ran = Session::new(
+        vec![says(TEXT, b"c"), Step::Caller(ClientEvent::Closed)],
+        vec![
+            [
+                commit(),
+                vec![
+                    It::Msg(TEXT, b"session.created"),
+                    It::Msg(BINARY, &[7]),
+                    It::Msg(TEXT, b"third"),
+                ],
+            ]
+            .concat(),
+            vec![It::Msg(TEXT, b"after")],
+            over(),
+        ],
+    )
+    .run();
+    assert!(ran.result.is_ok(), "{:?}", ran.result);
+    assert_eq!(
+        client_view(&ran.side_items),
+        [
+            "head 101".to_owned(),
+            format!("msg {TEXT} session.created"),
+            format!("msg {BINARY} \u{7}"),
+            format!("msg {TEXT} third"),
+            format!("msg {TEXT} after"),
+            "end".to_owned(),
+        ],
+        "the committing answer's messages follow its 101, in the plane's order"
+    );
+    assert_eq!(
+        ran.plane.handed()[1..],
+        [
+            (FROM_CLIENT, 0, P_TEXT | P_FIN, b"c".to_vec()),
+            (FROM_CLIENT, 0, P_END, Vec::new()),
+        ]
+    );
+}
+
+/// STREAMS-P3 §2.6 (one WAKE_AT for two deadlines): a session holds one wake time, the plane's last
+/// stated. A WAKE_AT replaces the one before it (an earlier deadline is armed over a later one), and the
+/// plane re-arms on every P_TIMER for its next deadline. A replaced wake time never fires: there is no
+/// second timer.
+#[test]
+fn one_wake_time_serves_two_deadlines_rearmed_on_each_timer_piece() {
+    let start = Instant::now();
+    let now = crate::store::monotonic_ns();
+    let ms = |n: u64| now + n * 1_000_000;
+    let (replaced, near, next) = (250, 50, 600);
+    let ran = Session::new(
+        vec![says(TEXT, b"c")],
+        vec![
+            [commit(), vec![It::WakeAt(ms(replaced))]].concat(),
+            // The caller's message brings an earlier deadline: it replaces the wake time.
+            vec![It::WakeAt(ms(near))],
+            // The earlier deadline is due: the plane re-arms for its next one.
+            vec![It::Msg(TEXT, b"near"), It::WakeAt(ms(next))],
+            [vec![It::Msg(TEXT, b"next")], over()].concat(),
+        ],
+    )
+    .run();
+    assert!(ran.result.is_ok(), "{:?}", ran.result);
+    let handed = ran.plane.handed();
+    let order: Vec<(u32, u32)> = handed[1..]
+        .iter()
+        .map(|(from, _, flags, _)| (*from, *flags))
+        .collect();
+    assert_eq!(
+        order,
+        [
+            (FROM_CLIENT, P_TEXT | P_FIN),
+            (FROM_CORE, P_TIMER),
+            (FROM_CORE, P_TIMER)
+        ],
+        "one timer piece per deadline the plane armed last"
+    );
+    let spans = ran.plane.spans.lock().unwrap().clone();
+    let first = spans[2].0.duration_since(start);
+    let second = spans[3].0.duration_since(start);
+    assert!(
+        first >= Duration::from_millis(near) && first < Duration::from_millis(replaced),
+        "the earlier deadline fired first and the replaced one did not: {first:?}"
+    );
+    assert!(
+        second >= Duration::from_millis(next),
+        "the re-armed deadline fired at its time, not at the replaced one: {second:?}"
+    );
+    assert_eq!(
+        client_view(&ran.side_items),
+        [
+            "head 101".to_owned(),
+            format!("msg {TEXT} near"),
+            format!("msg {TEXT} next"),
+            "end".to_owned(),
+        ]
+    );
+}
