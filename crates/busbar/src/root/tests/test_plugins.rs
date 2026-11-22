@@ -73,6 +73,13 @@ pub const PROMETHEUS_IMAGE: TestImage = TestImage {
     archive: "export-prometheus",
 };
 
+/// The request-log webhook exporter (the export-webhook row).
+pub const WEBHOOK_IMAGE: TestImage = TestImage {
+    kind: "export",
+    variable: "BUSBAR_TEST_EXPORT_WEBHOOK_CDYLIB",
+    archive: "export-webhook",
+};
+
 /// Stage every image in `images` into `directory`, each signed as [`FIXTURE_PUBLISHER`] with the key
 /// [`trusted_config`] trusts, its manifest completed from its stamp and header. Returns each image's
 /// stamped module name, in order. An unset or missing image fails naming its variable: never a skip.
