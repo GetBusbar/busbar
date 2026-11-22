@@ -1612,7 +1612,7 @@ impl MeterKeyRef<'_> {
 /// copied only when its cell is first created.
 enum PendingKey<'a> {
     Owned(MeterIdentity),
-    Probe(&'a MeterIdentity),
+    Probe(&'a mut MeterIdentity),
 }
 
 impl PendingKey<'_> {
@@ -1621,6 +1621,20 @@ impl PendingKey<'_> {
             Self::Owned(key) => key,
             Self::Probe(key) => key,
         }
+    }
+
+    /// Make this key its bucket's overflow sentinel in the key's own storage: the fixed key id
+    /// and labels, no group, the bucket, price date and version kept. A lookup by it then finds
+    /// the sentinel cell, and an owned key is made only when that cell is first created.
+    fn become_overflow_sentinel(&mut self) {
+        let key = match self {
+            Self::Owned(key) => key,
+            Self::Probe(key) => &mut **key,
+        };
+        busbar_contract::kept::set_text(&mut key.0, METERING_OVERFLOW_KEY_ID);
+        busbar_contract::kept::set_text(&mut key.2, METERING_OVERFLOW_LABEL);
+        busbar_contract::kept::set_text(&mut key.3, METERING_OVERFLOW_LABEL);
+        key.5.clear();
     }
 
     fn into_key(self) -> MeterIdentity {
@@ -1636,7 +1650,7 @@ impl PendingKey<'_> {
 
 fn accrue_pending_checked(
     pending: &mut HashMap<MeterIdentity, MeterCounts>,
-    key: PendingKey<'_>,
+    mut key: PendingKey<'_>,
     add: MeterCounts,
     cap: usize,
     coalesced: &Coalesced,
@@ -1653,17 +1667,18 @@ fn accrue_pending_checked(
         pending.insert(key.into_key(), add);
         return Ok(());
     }
-    let key = key.get();
-
     // The accumulator is at cap (a store outage): coalesce into the bucket's overflow sentinel.
-    if key.role.is_some() {
+    if key.get().role.is_some() {
         return Err(CountError::OutOfRange);
     }
-    let sentinel: MeterIdentity =
-        crate::cold::governance::state::mod_overflow_sentinel(&key.common).into();
-    pending.entry(sentinel).or_default().try_merge(&add)?;
+    let bucket = key.get().1;
+    key.become_overflow_sentinel();
+    match pending.get_mut(key.get()) {
+        Some(cell) => cell.try_merge(&add)?,
+        None => pending.entry(key.into_key()).or_default().try_merge(&add)?,
+    }
     metrics::counter!(crate::snapshot::METERING_PENDING_COALESCED_TOTAL).increment(1);
-    coalesced.note(key.1);
+    coalesced.note(bucket);
     Ok(())
 }
 
@@ -1808,7 +1823,7 @@ impl PendingMetering {
         units: impl Iterator<Item = (&'u String, Count)> + Clone,
     ) -> Result<(), CountError> {
         self.with_probe(key, |map, probe| {
-            if let Some(cell) = map.get_mut(probe) {
+            if let Some(cell) = map.get_mut(&*probe) {
                 return cell.try_merge_units(units);
             }
             let mut first = MeterCounts::default();
@@ -1828,7 +1843,7 @@ impl PendingMetering {
     fn with_probe<R>(
         &self,
         key: MeterKeyRef<'_>,
-        accrue: impl FnOnce(&mut HashMap<MeterIdentity, MeterCounts>, &MeterIdentity) -> R,
+        accrue: impl FnOnce(&mut HashMap<MeterIdentity, MeterCounts>, &mut MeterIdentity) -> R,
     ) -> R {
         thread_local! {
             static PROBE: std::cell::RefCell<MeterIdentity> = const {
@@ -1850,7 +1865,7 @@ impl PendingMetering {
                 .shard_for(key.key_id)
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            accrue(&mut map, &probe)
+            accrue(&mut map, &mut probe)
         })
     }
 
