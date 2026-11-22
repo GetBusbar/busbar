@@ -49,6 +49,24 @@ pub(crate) struct SelectedAuditIdentity {
     /// S14); absent from every checkpoint of a unit another credential admitted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub minted_via: Option<(String, String)>,
+    /// The delegated token the unit was admitted on (A2 v2 section 9), so a recovered unit seals
+    /// the same delegate tail it would have sealed live; absent from every checkpoint of a unit
+    /// another credential admitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delegate: Option<CapturedDelegate>,
+}
+
+/// The delegate tail a checkpoint captures: the fields of [`busbar_kernel_audit::DelegateFacts`],
+/// in its order. The token itself is never captured.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CapturedDelegate {
+    pub id: String,
+    pub chain: Vec<String>,
+    pub exp: u64,
+    pub audience: Option<String>,
+    pub ceiling: Option<u64>,
+    pub scope_digest: [u8; 32],
 }
 
 fn error(message: impl ToString) -> RecordStoreError {
@@ -274,6 +292,20 @@ pub(super) async fn recover(
             issuer: issuer.clone(),
             client: client.clone(),
         });
+    // A2 v2 section 9: the delegated token the unit was admitted on, as captured.
+    let delegate = facts
+        .selected_identity
+        .as_ref()
+        .filter(|_| billing.is_some())
+        .and_then(|identity| identity.delegate.as_ref())
+        .map(|delegate| busbar_kernel_audit::DelegateFacts {
+            id: delegate.id.clone(),
+            chain: delegate.chain.clone(),
+            exp: delegate.exp,
+            audience: delegate.audience.clone(),
+            ceiling: delegate.ceiling,
+            scope_digest: delegate.scope_digest,
+        });
     let parent = facts.parent.map(UnitKey::new);
     let origin = match facts.origin.as_str() {
         "client" => OriginKind::Client,
@@ -362,9 +394,7 @@ pub(super) async fn recover(
             boot_nonce,
             records,
             minted_via,
-            // Not captured in the checkpoint yet (card A2-AUDIT-S1): a recovered delegated unit's
-            // record seals no delegate tail.
-            delegate: None,
+            delegate,
             attribution: busbar_kernel_audit::attribution(
                 &snapshot.group,
                 "",
