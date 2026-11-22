@@ -1470,11 +1470,8 @@ impl PlaneMoney {
         let (_, pool) = busbar_kernel_ledger::cost::split_plane_lane(&m.pool);
         let remaining = self
             .gov
-            .budget_state(&m.cost, &m.key, m.arrived)
-            .into_iter()
-            .filter(|b| b.pool.as_deref().is_none_or(|p| p == pool))
-            .filter_map(|b| b.remaining_micros)
-            .min();
+            .session_budget_remaining(&m.cost, &m.key, m.arrived, pool)
+            .hard;
         let Some(remaining) = remaining else {
             return false;
         };
@@ -1667,7 +1664,9 @@ impl MoneySeam for PlaneMoney {
         if past_ceiling {
             return Checkpoint::Cut;
         }
-        if open.money.mode != ExhaustionMode::CutStream {
+        // A request unit finishes (W2f: exact admission, a unit in flight finishes). A live session or
+        // stream unit is cut at the checkpoint that dries a hard budget limit (SESSION-BUDGET-CUT).
+        if !open.session {
             return Checkpoint::Continue;
         }
         let money = Arc::clone(&open.money);
