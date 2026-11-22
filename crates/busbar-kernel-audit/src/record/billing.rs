@@ -374,155 +374,159 @@ impl PartitionedBillingV1 {
     }
 
     pub(crate) fn visit(&self, f: &mut impl FieldSink) {
-        let b = &self.0;
-        f.num("billing_version", 1);
-        f.num("billing_revision", b.revision);
-        f.text("billing_request_pool", &b.request_pool);
-        f.num("billing_routing_generation", b.routing_generation);
-        era(
-            f,
-            b.era,
-            "billing_era_at",
-            "billing_era_entry_present",
-            "billing_era_entry",
+        visit_facts(&self.0, self.1, f);
+    }
+}
+/// The record's fields in the recipe's order (§3.5), encoded from the facts passed in, as the
+/// journal and recipe tails are: every partition and every class is written, nothing is looked up.
+fn visit_facts(b: &BillingFacts, classes: u64, f: &mut impl FieldSink) {
+    f.num("billing_version", 1);
+    f.num("billing_revision", b.revision);
+    f.text("billing_request_pool", &b.request_pool);
+    f.num("billing_routing_generation", b.routing_generation);
+    era(
+        f,
+        b.era,
+        "billing_era_at",
+        "billing_era_entry_present",
+        "billing_era_entry",
+    );
+    f.text("billing_session_instance", &b.session_origin.instance);
+    f.text("billing_session_lane", &b.session_origin.lane);
+    opt_text(
+        f,
+        "billing_session_provider_present",
+        "billing_session_provider",
+        b.session_origin.provider.as_deref(),
+    );
+    f.num(
+        "billing_metered",
+        u64::from(b.logical_request != LogicalRequest::None),
+    );
+    let (request, preparation) = match b.logical_request {
+        LogicalRequest::None => ("none", 0),
+        LogicalRequest::HostOrigin => ("host_origin", 0),
+        LogicalRequest::DeliveredPreparation(n) => ("delivered_preparation", u64::from(n)),
+    };
+    f.text("billing_logical_request", request);
+    f.num("billing_logical_preparation", preparation);
+    f.text("billing_fee_state", b.fee.state.as_str());
+    opt_text(
+        f,
+        "billing_fee_lane_present",
+        "billing_fee_lane",
+        b.fee.lane.as_deref(),
+    );
+    era(
+        f,
+        b.fee.era,
+        "billing_fee_era_at",
+        "billing_fee_era_entry_present",
+        "billing_fee_era_entry",
+    );
+    let (disposition, reason) = match &b.disposition {
+        BillingDisposition::End => ("end", ""),
+        BillingDisposition::Failed => ("failed", ""),
+        BillingDisposition::Cancel(reason) => ("cancel", reason.as_str()),
+        BillingDisposition::RecoveredRunning => ("recovered_running", ""),
+    };
+    f.text("billing_disposition", disposition);
+    f.text("billing_reason", reason);
+    f.num("billing_far_end_answered", u64::from(b.far_end_answered));
+    f.num(
+        "billing_caller_bytes_committed",
+        u64::from(b.caller_bytes_committed),
+    );
+    f.num(
+        "billing_final_target_present",
+        u64::from(b.final_target.is_some()),
+    );
+    f.num(
+        "billing_final_target",
+        u64::from(b.final_target.unwrap_or(0)),
+    );
+    f.num("billing_partitions_count", b.partitions.len() as u64);
+    for p in &b.partitions {
+        let (scope, preparation, dispatch) = p.scope.spelled();
+        f.text("billing_partitions[].scope", scope);
+        f.num("billing_partitions[].preparation", u64::from(preparation));
+        f.num(
+            "billing_partitions[].dispatch_present",
+            u64::from(dispatch.is_some()),
         );
-        f.text("billing_session_instance", &b.session_origin.instance);
-        f.text("billing_session_lane", &b.session_origin.lane);
+        f.num(
+            "billing_partitions[].dispatch",
+            u64::from(dispatch.unwrap_or(0)),
+        );
+        f.text("billing_partitions[].kind", p.kind.as_str());
+        f.text("billing_partitions[].instance", &p.instance);
+        f.text("billing_partitions[].lane", &p.lane);
         opt_text(
             f,
-            "billing_session_provider_present",
-            "billing_session_provider",
-            b.session_origin.provider.as_deref(),
+            "billing_partitions[].provider_present",
+            "billing_partitions[].provider",
+            p.provider.as_deref(),
         );
-        f.num(
-            "billing_metered",
-            u64::from(b.logical_request != LogicalRequest::None),
-        );
-        let (request, preparation) = match b.logical_request {
-            LogicalRequest::None => ("none", 0),
-            LogicalRequest::HostOrigin => ("host_origin", 0),
-            LogicalRequest::DeliveredPreparation(n) => ("delivered_preparation", u64::from(n)),
-        };
-        f.text("billing_logical_request", request);
-        f.num("billing_logical_preparation", preparation);
-        f.text("billing_fee_state", b.fee.state.as_str());
         opt_text(
             f,
-            "billing_fee_lane_present",
-            "billing_fee_lane",
-            b.fee.lane.as_deref(),
+            "billing_partitions[].selected_pool_present",
+            "billing_partitions[].selected_pool",
+            p.selected_pool.as_deref(),
         );
-        era(
+        opt_text(
             f,
-            b.fee.era,
-            "billing_fee_era_at",
-            "billing_fee_era_entry_present",
-            "billing_fee_era_entry",
+            "billing_partitions[].resource_present",
+            "billing_partitions[].resource",
+            p.resource.as_deref(),
         );
-        let (disposition, reason) = match &b.disposition {
-            BillingDisposition::End => ("end", ""),
-            BillingDisposition::Failed => ("failed", ""),
-            BillingDisposition::Cancel(reason) => ("cancel", reason.as_str()),
-            BillingDisposition::RecoveredRunning => ("recovered_running", ""),
-        };
-        f.text("billing_disposition", disposition);
-        f.text("billing_reason", reason);
-        f.num("billing_far_end_answered", u64::from(b.far_end_answered));
-        f.num(
-            "billing_caller_bytes_committed",
-            u64::from(b.caller_bytes_committed),
+        f.text(
+            "billing_partitions[].transport",
+            p.transport.map_or("", Transport::as_str),
         );
-        f.num(
-            "billing_final_target_present",
-            u64::from(b.final_target.is_some()),
-        );
-        f.num(
-            "billing_final_target",
-            u64::from(b.final_target.unwrap_or(0)),
-        );
-        f.num("billing_partitions_count", b.partitions.len() as u64);
-        for p in &b.partitions {
-            let (scope, preparation, dispatch) = p.scope.spelled();
-            f.text("billing_partitions[].scope", scope);
-            f.num("billing_partitions[].preparation", u64::from(preparation));
-            f.num(
-                "billing_partitions[].dispatch_present",
-                u64::from(dispatch.is_some()),
-            );
-            f.num(
-                "billing_partitions[].dispatch",
-                u64::from(dispatch.unwrap_or(0)),
-            );
-            f.text("billing_partitions[].kind", p.kind.as_str());
-            f.text("billing_partitions[].instance", &p.instance);
-            f.text("billing_partitions[].lane", &p.lane);
-            opt_text(
+        f.text("billing_partitions[].finality", p.finality.as_str());
+        f.num("billing_partitions[].classes_count", p.classes.len() as u64);
+    }
+    f.num("billing_classes_count", classes);
+    for (index, p) in b.partitions.iter().enumerate() {
+        for (class, c) in &p.classes {
+            f.num("billing_classes[].partition", index as u64);
+            f.text("billing_classes[].class", class);
+            count(
                 f,
-                "billing_partitions[].provider_present",
-                "billing_partitions[].provider",
-                p.provider.as_deref(),
+                "billing_classes[].reported_present",
+                "billing_classes[].reported_count",
+                c.reported,
             );
-            opt_text(
+            count(
                 f,
-                "billing_partitions[].selected_pool_present",
-                "billing_partitions[].selected_pool",
-                p.selected_pool.as_deref(),
+                "billing_classes[].floor_present",
+                "billing_classes[].floor_count",
+                c.floor,
             );
-            opt_text(
+            count(
                 f,
-                "billing_partitions[].resource_present",
-                "billing_partitions[].resource",
-                p.resource.as_deref(),
+                "billing_classes[].estimated_present",
+                "billing_classes[].estimated_count",
+                c.estimated,
             );
-            f.text(
-                "billing_partitions[].transport",
-                p.transport.map_or("", Transport::as_str),
+            selected(
+                f,
+                "billing_classes[].selected_present",
+                "billing_classes[].selected_count",
+                "billing_classes[].selected_source",
+                c.selected,
             );
-            f.text("billing_partitions[].finality", p.finality.as_str());
-            f.num("billing_partitions[].classes_count", p.classes.len() as u64);
-        }
-        f.num("billing_classes_count", self.1);
-        for (index, p) in b.partitions.iter().enumerate() {
-            for (class, c) in &p.classes {
-                f.num("billing_classes[].partition", index as u64);
-                f.text("billing_classes[].class", class);
-                count(
-                    f,
-                    "billing_classes[].reported_present",
-                    "billing_classes[].reported_count",
-                    c.reported,
-                );
-                count(
-                    f,
-                    "billing_classes[].floor_present",
-                    "billing_classes[].floor_count",
-                    c.floor,
-                );
-                count(
-                    f,
-                    "billing_classes[].estimated_present",
-                    "billing_classes[].estimated_count",
-                    c.estimated,
-                );
-                selected(
-                    f,
-                    "billing_classes[].selected_present",
-                    "billing_classes[].selected_count",
-                    "billing_classes[].selected_source",
-                    c.selected,
-                );
-                selected(
-                    f,
-                    "billing_classes[].billed_present",
-                    "billing_classes[].billed_count",
-                    "billing_classes[].billed_source",
-                    c.billed,
-                );
-                f.text_fmt(
-                    "billing_classes[].rate_high_water",
-                    format_args!("{}", c.rate_high_water),
-                );
-            }
+            selected(
+                f,
+                "billing_classes[].billed_present",
+                "billing_classes[].billed_count",
+                "billing_classes[].billed_source",
+                c.billed,
+            );
+            f.text_fmt(
+                "billing_classes[].rate_high_water",
+                format_args!("{}", c.rate_high_water),
+            );
         }
     }
 }
