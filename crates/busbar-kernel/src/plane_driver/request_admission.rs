@@ -30,6 +30,7 @@ pub use crate::off_path::plane_request_admission::{
 pub use sections::{DeclaredGroup, SectionMemberSet};
 #[path = "request_current.rs"]
 mod current;
+pub(crate) use current::AdmittedScope;
 
 const REGISTERED: u8 = 0;
 const RESOLVING: u8 = 1;
@@ -240,12 +241,33 @@ impl RequestRoutes {
         selection: Option<&SelectedResources>,
         domain: &RequestDomain,
     ) -> MemberGrants {
+        self.member_walk_grants(key, selection, self.walked_member(domain.name()))
+    }
+
+    /// The registered member `name` walks on its own, by its index in the registration walk.
+    fn walked_member(&self, name: &str) -> Option<usize> {
+        match self.held(name) {
+            Some(Held::Member(at)) => Some(at),
+            _ => None,
+        }
+    }
+
+    /// [`Self::walk_grants`] for a domain already resolved: `member` is the registered member it
+    /// walks on its own ([`Self::walked_member`]), judged on that member's own name.
+    fn member_walk_grants(
+        &self,
+        key: &VirtualKey,
+        selection: Option<&SelectedResources>,
+        member: Option<usize>,
+    ) -> MemberGrants {
         let mut grants = self.member_grants(key, selection);
-        if let (Some(Held::Member(at)), Some((walk, _))) =
-            (self.held(domain.name()), &self.registration_lanes)
-        {
+        let named = member.and_then(|at| {
+            let registration = self.registration.as_ref()?;
+            Some((at, &*registration.members.get(at)?.upstream))
+        });
+        if let (Some((at, name)), Some((walk, _))) = (named, &self.registration_lanes) {
             let lanes = &self.member_lanes[at];
-            let reached = self.scope_admits(key, selection, domain.name())
+            let reached = self.scope_admits(key, selection, name)
                 && lanes.iter().all(|lane| {
                     selection.is_none_or(|selected| selected.grants_member(walk, lane))
                 });
