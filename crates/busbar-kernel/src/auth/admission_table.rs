@@ -882,6 +882,12 @@ pub fn decide(target: Target<'_>, facts: &Facts) -> Decision {
     }
     // Step 4.
     if plan.body == BodyAt::AfterVerify {
+        // A body refused for its shape (over the cap, trailers) waits for the grant's kind: a key
+        // that does not hold it is told so, not what is wrong with a request it may not make.
+        let shape_refused = matches!(facts.body, Some(BodyRead::OverCap | BodyRead::Trailers));
+        if shape_refused && plan.scope == JudgedAt::BeforeServe && facts.scope.is_none() {
+            return Decision::Run(Step::Scope);
+        }
         if let Some(decision) = body_step(facts, known) {
             return decision;
         }

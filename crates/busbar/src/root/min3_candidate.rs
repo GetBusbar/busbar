@@ -365,6 +365,10 @@ impl Candidate {
     ) -> busbar_plugin_abi::host_side::caller::BoxFut<'a, Result<(), String>> {
         Box::pin(async move {
             let Self { owner, ready, dest } = self;
+            busbar_kernel::config::readback::ConfiguredView::join_library(
+                app,
+                &ready.library_join(),
+            );
             let epoch = app
                 .prepared_generation()
                 .ok_or("native candidate has no durable publication reservation")?;

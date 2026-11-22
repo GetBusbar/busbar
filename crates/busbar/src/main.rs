@@ -792,6 +792,33 @@ async fn run(
             boot_instances
                 .check(&converting.config)
                 .unwrap_or_else(|error| die(error));
+            // The planned document is judged here as `--validate` and the serving boot judge it,
+            // before any instance opens: an instance settles (and may drop) a setting at open, and
+            // the rewritten document the restarted boot reads no longer holds what it dropped, so
+            // a reference at an undeclared field would be discarded unseen and never refused.
+            let offline_rules = |c: &config::RootCfg| {
+                root::door_steps::offline_root_rules(c).map_err(|errors| errors.join("\n  - "))
+            };
+            config_validate::check(
+                &converting.config,
+                config_validate::Check {
+                    plugins: &deploy.plugins,
+                    unset_env_vars: &[],
+                    root: &offline_rules,
+                    fetch: None,
+                    resolve_builtins: false,
+                    secret_axis: None,
+                },
+            )
+            .map(drop)
+            .unwrap_or_else(|refused| match refused {
+                config_validate::Refusal::Config(errors) => {
+                    die(format!("config validation failed:\n  - {}", errors.join("\n  - ")))
+                }
+                config_validate::Refusal::Root(e)
+                | config_validate::Refusal::Plugins(e)
+                | config_validate::Refusal::Unresolved(e) => die(e),
+            });
             let conversion = root::min3_boot::prepare_serving(
                 bootstrap_ready, &plugin_process, conversion_images, &converting.config,
                 &converting.catalogs, boot_guard,
@@ -1260,6 +1287,7 @@ async fn run(
         overlay: overlay_path,
         deploy,
         definitions: defs,
+        library_join: serving_ready.library_join(),
         base_hook_names,
         base_group_names,
         config_path: config_path.clone(),
@@ -1518,7 +1546,7 @@ async fn run(
         &app_handle,
         req_body_max,
         response_headers_cfg.server_timing,
-        root::listener::deferred_dispatch_layer,
+        root::units_admin::live::admin_dispatch_layer,
     )
     .layer(axum::Extension(probes.clone()));
     export::plugin::publish_observers(&app_handle.load()).unwrap_or_else(|e| die(e));
@@ -1978,13 +2006,9 @@ fn serve_thread_per_core(
 ) -> Vec<std::thread::JoinHandle<()>> {
     if tls_cfg.is_some() {
         let protocols: Vec<_> = alpn.iter().map(|value| value.as_bytes()).collect();
-        let _ = busbar_core_connector::tls::prepare_for_alpn(
-            &addr,
-            tls_cfg.as_ref(),
-            &secret_resolver,
-            true,
-            &protocols,
-        )
+        let _ = busbar_core_connector::tls::prepare_for_alpn::<
+            busbar_core_connector::raw_progress::TcpCarrier,
+        >(&addr, tls_cfg.as_ref(), &secret_resolver, true, &protocols)
         .unwrap_or_else(|e| die(e.to_string()));
     }
     let core_ids = core_affinity::get_core_ids().unwrap_or_default();
@@ -2096,13 +2120,9 @@ async fn serve_listener(
         }
         Some(tls) => {
             let protocols: Vec<_> = alpn.iter().map(|value| value.as_bytes()).collect();
-            let security = busbar_core_connector::tls::prepare_for_alpn(
-                &label,
-                Some(&tls),
-                &secret_resolver,
-                true,
-                &protocols,
-            )
+            let security = busbar_core_connector::tls::prepare_for_alpn::<
+                busbar_core_connector::raw_progress::TcpCarrier,
+            >(&label, Some(&tls), &secret_resolver, true, &protocols)
             .unwrap_or_else(|e| die(e.to_string()));
             let mtls = tls.client_ca.is_some();
             if log_at_info {

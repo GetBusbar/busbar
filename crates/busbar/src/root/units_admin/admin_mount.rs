@@ -129,6 +129,19 @@ impl AdminNode {
             .into_answer()
     }
 
+    /// A native request as the operator listener hands it over: its bound unit and the physical
+    /// owner the node completes once the credential earns its native execution.
+    #[cfg(test)]
+    pub(crate) async fn answer_physical(
+        &self,
+        request: AdminRequest,
+        physical: busbar_kernel::inbound::native::CompletingPhysicalRequest,
+    ) -> AdminAnswer {
+        self.answer_with_admission(request, None, Some(physical))
+            .await
+            .into_answer()
+    }
+
     async fn answer_with_admission(
         &self,
         request: AdminRequest,
@@ -1372,8 +1385,9 @@ pub(crate) fn mount_node(
 ) -> Result<axum::Router, busbar_kernel::persistence::scoped::Error> {
     let _ = (retired_operator_key, retired_breaker);
     let replay_store = live_replay_store(Arc::clone(&core))?;
-    // `GET /audit/stream` and `GET /records/stream` read this node's own chains; the router that
-    // judges their caller reaches them through this extension.
+    // `GET /audit/stream` and `GET /records/stream` (mounted inside the admin router's
+    // authentication by `live::admin_dispatch_layer`) read this node's own chains through this
+    // extension.
     let admin_router = admin_router.layer(axum::Extension(super::live::node_live(
         Arc::new(NodeAudit::new(Arc::clone(&book.durability))),
         live_planes(Arc::clone(app)),

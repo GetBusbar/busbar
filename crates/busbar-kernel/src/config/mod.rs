@@ -565,7 +565,8 @@ pub use busbar_kernel::config::auth::{
 
 pub use busbar_kernel::config::auth::{
     AuthCfg, AuthChainEntry, AuthDeployCfg, AuthMethodCfg, AuthMethods, AuthPolicyCfg, BindingMode,
-    BrowserLoginCfg, GlobalLimitCfg, IdentityProviderCfg, IdentityProviders, LoginLimitCfg,
+    BrowserLoginCfg, DelegatedInstanceCfg, DelegatedMintCfg, DelegatedPrincipalsCfg,
+    DelegatedRateCfg, GlobalLimitCfg, IdentityProviderCfg, IdentityProviders, LoginLimitCfg,
     LoginLimitsCfg, MintCeilingCfg, RoleBindingCfg, RoleBindings, SourceLimitCfg, VerbGrant,
     ALL_ADMIN_VERBS, DEFAULT_MAX_ADMIN_SCOPE, KEYS_MODULE,
 };
@@ -714,6 +715,7 @@ pub fn resolve_auth(
         unknown_key_refresh_s: auth.unknown_key_refresh_s,
         require_if_match: auth.require_if_match,
         signing_key: auth.signing_key.clone(),
+        signing_keys_verify_only: auth.signing_keys_verify_only.clone(),
         chain,
         admin_auth,
         role_bindings: auth.role_bindings.clone(),
@@ -1780,7 +1782,7 @@ pub fn resolve_export_in(
             errors,
         );
 
-        if crate::export::plugin::one_instance(module) {
+        if let Some(stated) = crate::export::plugin::one_instance(module, out.read.get()) {
             if seen_once.contains(&module) {
                 if !refused.contains(&module) {
                     refused.push(module);
@@ -1790,7 +1792,7 @@ pub fn resolve_export_in(
                         .map(|(n, d)| (n.clone(), d.settings.clone()))
                         .collect();
                     errors.extend(crate::export::plugin::check_one_instance(
-                        module, &instances,
+                        module, &instances, stated,
                     ));
                 }
                 continue;
@@ -2019,6 +2021,27 @@ pub fn resolve_with_provider_planes(
     // The section `hooks` is core's word, lifted off the plane's bag: judged from core's view.
     let core_sections = deploy.core_sections();
     for (instance, written) in &core_sections {
+        // `models` is the uniform member map (name -> entry) every plane's catalog and door read
+        // as a mapping: any other shape would be silently read as "no members", never refused.
+        if busbar_contract::yaml::ValueExt::get(
+            written,
+            busbar_contract::section::RESERVED_MODELS_KEY,
+        )
+        .is_some_and(|models| {
+            !models.is_null() && !busbar_contract::yaml::ValueExt::is_mapping(models)
+        }) {
+            let section = deploy
+                .grammar
+                .get()
+                .map_or(*instance, |grammar| grammar.section_key_of(instance));
+            errors.push(
+                coded::config_section_invalid(format!(
+                    "`{section}.{}:` must be a map of member name to entry",
+                    busbar_contract::section::RESERVED_MODELS_KEY
+                ))
+                .into(),
+            );
+        }
         let Some(listed) = busbar_contract::yaml::ValueExt::get(written, "hooks") else {
             continue;
         };
