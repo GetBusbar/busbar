@@ -2074,6 +2074,21 @@ impl Installer {
     }
 }
 
+/// Whether the node's bound money book can take a native entry's original capture now: the gate
+/// `install_native` reads right after the terminal book's (`original_ready`).
+fn original_chain_ready(installer: &Installer) -> bool {
+    installer
+        .node
+        .book
+        .get()
+        .expect("the installer binds the node's money book")
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .head
+        .original_ready()
+        .is_some_and(|ready| ready.is_ready())
+}
+
 /// One request on the keyed route, authorized by the Store-minted `token` and registered as the
 /// listener registers it (`listener_native_data`), with the stream owner and the plane's classes.
 struct Authorized {
@@ -2290,6 +2305,10 @@ async fn unbound_terminal_storage_refuses_before_effects() {
         installer.node.dial_storage().is_none(),
         "the node has no terminal book"
     );
+    assert!(
+        original_chain_ready(&installer),
+        "the money book's original chain is ready before the unbound book refuses"
+    );
     let request_before = rig.budget.used();
     match unit.install(&installer) {
         Ok(_) => panic!("a node with no terminal book admits a native unit"),
@@ -2314,9 +2333,19 @@ async fn unbound_terminal_storage_refuses_before_effects() {
 
     installer.node.rebind_terminal_storage(&installer.storage);
     assert!(
-        next.install(&installer).is_ok(),
-        "with its terminal storage bound the same node admits the next unit"
+        installer.node.dial_storage().is_some(),
+        "the rebound node has its terminal book"
     );
+    assert!(
+        original_chain_ready(&installer),
+        "the money book's original chain is still ready after the refusal and the rebind"
+    );
+    if let Err((error, handle)) = next.install(&installer) {
+        panic!(
+            "with its terminal storage bound the same node admits the next unit: {error:?} (entry made: {})",
+            handle.is_some()
+        );
+    }
     assert_eq!(installer.node.terminal_pending(), 1);
     println!("{TERMINAL_WITNESS}");
 }
