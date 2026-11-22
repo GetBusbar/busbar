@@ -90,6 +90,9 @@ pub(crate) struct NativeListener {
 pub(crate) struct OpenedConnection {
     pub(crate) ingress: NativeIngress,
     pub(crate) conn: TransportConn,
+    /// When the connection's first request head is due (`limits.request_body_read_timeout_secs`
+    /// after it was opened): until a head arrives, the connection is held to this one deadline.
+    pub(crate) first_head_due: Instant,
     pub(crate) io: SessionIo,
     pub(crate) progress: Arc<dyn busbar_contract::response_delivery::CarrierProgressReader>,
     pub(crate) delivery: DeliveryLedger,
@@ -245,6 +248,12 @@ impl NativeListener {
         );
         // Empty: its arrays and its wake cell are made with the first response (allocation ruling).
         let delivery = DeliveryLedger::default();
+        // The connection's one opening reading: the transport's clock starts at it, and the first
+        // head is due by it plus the request bound (a connection that sends nothing is closed then).
+        let opened = Instant::now();
+        let first_head_due = opened
+            .checked_add(self.limits.request_timeout)
+            .ok_or(InputError::Capacity)?;
         let conn = TransportConn::begin(
             self.port.clone(),
             &ConnIn {
@@ -262,7 +271,7 @@ impl NativeListener {
                 mono_ns: busbar_plugin_abi::host_side::host_vt::vt::mono(),
             },
             self.limits.stall_ms,
-            Instant::now(),
+            opened,
             io.storage.clone(),
         )
         .map_err(InputError::Transport)?;
@@ -270,6 +279,7 @@ impl NativeListener {
         Ok(OpenedConnection {
             ingress,
             conn,
+            first_head_due,
             io: raw_progress::session(io),
             progress,
             delivery,
