@@ -183,7 +183,7 @@ impl Case {
 
         let micros: Vec<(&'static str, Option<EntryKey>, Result<i128, MoneyError>)> = vec![
             (
-                "ledger  MeteredRow::spend_micros_at_card",
+                "ledger  MeteredRow::spend_micros_at_rate_card",
                 None,
                 metered_row(self.lane, units.clone(), self.fee_count)
                     .spend_micros_at_rate_card(&card)
