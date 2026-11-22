@@ -130,6 +130,8 @@ enum It {
     Attempt(u32, u32, u64),
     /// A USAGE the far end reported for `class` (SRC_REPORTED, scale 0): kept only for a declared class.
     Usage(&'static str, u64),
+    /// OUTPUT-GATE: the output document (`chat1.out`) stated of the answer's client records.
+    Output(&'static [u8]),
 }
 
 fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
@@ -174,6 +176,10 @@ fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
                 amount: *amount,
                 scale: 0,
                 source: busbar_plugin_abi::plane::SRC_REPORTED,
+            },
+            It::Output(bytes) => PlaneOut::Output {
+                content_type: "chat1.out",
+                bytes,
             },
         });
     }
@@ -2198,4 +2204,133 @@ fn a_stream_blocked_in_its_first_window_bills_the_usage_observed_so_far() {
         ),
         "the usage reported with the refused window is what the money was shown"
     );
+}
+
+/// OUTPUT-GATE-COVERAGE: a unit whose selection holds an output gate, shared with the carrier's and the duplex
+/// relay's tests. Its gate allows a window whose output document was stated and refuses one with none (as a gate
+/// granted the content that cannot be lent it does); every screen is logged (`None` = no document). `client` is
+/// the caller's side where the test has one; `window` the gate's `output_window_bytes`.
+pub(crate) struct Gated<'a> {
+    client: Option<&'a dyn ClientSink>,
+    window: u64,
+    screened: Mutex<Vec<Option<Vec<u8>>>>,
+}
+
+impl<'a> Gated<'a> {
+    pub(crate) fn new(client: Option<&'a dyn ClientSink>, window: u64) -> Self {
+        Self {
+            client,
+            window,
+            screened: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// Every output document the gate was shown, in order (`None` = none stated).
+    pub(crate) fn screened(&self) -> Vec<Option<Vec<u8>>> {
+        self.screened.lock().unwrap().clone()
+    }
+}
+
+impl Effects for Gated<'_> {
+    fn emit(&self, _: u64, _: &[u8]) {}
+    fn client(&self) -> Option<&dyn ClientSink> {
+        self.client
+    }
+    fn screens_output(&self) -> bool {
+        true
+    }
+    fn output_window(&self) -> u64 {
+        self.window
+    }
+    fn screen_output<'s>(
+        &'s self,
+        output: Option<(Arc<str>, busbar_contract::secure::SecureVec)>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), SessionError>> + Send + 's>>
+    {
+        let stated = output.map(|(_, document)| document.as_slice().to_vec());
+        let verdict = match stated {
+            Some(_) => Ok(()),
+            None => Err(SessionError::HookRefused(crate::refusal::ClientRefusal {
+                status: 503,
+                code: busbar_plugin_abi::fail::refused::R_POLICY,
+                text: std::borrow::Cow::Borrowed("the output gate is unavailable"),
+            })),
+        };
+        self.screened.lock().unwrap().push(stated);
+        Box::pin(std::future::ready(verdict))
+    }
+}
+
+/// OUTPUT-GATE-COVERAGE (pm/OUTPUT-GATE-DESIGN.md sections 3, 4, fail closed): the reply to an exchange the plane
+/// opened while it read the first (UP_NEW, a follow exchange) is content of the same answer. Once a window was
+/// refused in-stream (an earlier one released, the plane's error event handed on), the unit's screening has not
+/// ended: no follow exchange is opened and nothing of its reply reaches the client past the output gate.
+#[test]
+fn gated_unit_follow_exchange_reply_never_reaches_the_client_past_the_gate() {
+    let plane = forwarding();
+    queue(&plane, vec![head("one")]);
+    pieces(
+        &plane,
+        vec![
+            vec![
+                It::Respond(200),
+                It::Header("content-type", b"text/event-stream"),
+            ],
+            // The first window, stated, and a follow exchange opened beside it.
+            vec![
+                It::Body(b"data: safe\n\n"),
+                It::Output(b"safe"),
+                It::UpNew(1, 0, 0),
+                It::UpMethod("POST"),
+                It::UpPath("/more"),
+            ],
+            // The second window, stated not at all: refused in-stream.
+            vec![It::Body(b"data: secret\n\n")],
+            // The plane's in-dialect error event for the refusal.
+            vec![It::Body(b"event: error\n\n")],
+            // The follow exchange's reply, were it opened: head, body, end.
+            vec![],
+            vec![It::Body(b"data: follow\n\n")],
+            vec![It::End],
+        ],
+    );
+    let mut members = walk(&["a"]);
+    let (mut far, tap, _) = streamer(vec![
+        (
+            200,
+            vec![
+                Ok(Chunk::Body(b"1".to_vec())),
+                Ok(Chunk::Body(b"2".to_vec())),
+            ],
+        ),
+        (200, vec![Ok(Chunk::Body(b"3".to_vec()))]),
+    ]);
+    let gate = Gated::new(Some(&*tap as &dyn ClientSink), 1);
+    let mut task = begin(&plane);
+    let out = run_attempts(
+        &mut task,
+        &Wants::default(),
+        "chat",
+        "m",
+        &mut members,
+        &mut far,
+        &gate,
+    );
+    assert_eq!(
+        gate.screened(),
+        [Some(b"safe".to_vec()), None],
+        "the first window allowed, the second refused"
+    );
+    let got = tap.got.lock().unwrap().clone();
+    assert!(
+        !got.contains(&ToClient::Body(b"data: follow\n\n".to_vec())),
+        "the follow exchange's reply never reaches the client past the gate: {got:?}"
+    );
+    assert!(!got.contains(&ToClient::Body(b"data: secret\n\n".to_vec())));
+    assert_eq!(
+        flags_fed(&plane),
+        vec![P_HEAD, P_BODY, P_BODY, P_ERROR],
+        "no follow exchange is opened once a window was refused"
+    );
+    assert!(matches!(out, Ok(Attempted::Served { .. })), "{out:?}");
 }
