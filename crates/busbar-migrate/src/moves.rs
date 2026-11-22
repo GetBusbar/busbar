@@ -18,12 +18,12 @@
 //!   root `per_request_fee:` moves to `<term>.fees.per_request`.
 //! - **The 1.5.5 surface stays open** ([`keep_legacy_open`]): 1.5.5 served that plane's surface
 //!   for every document, and 1.6.0 opens a plane only when its section is written (LAW 7). A 1.5.5
-//!   document that names upstreams (root `providers:`) and leaves nothing for that plane to adopt
-//!   (no `models:`, no `pools:`) gets `<term>: {}`, so the upgraded node keeps serving it.
+//!   document that names upstreams (root `providers:`) and leaves nothing for that plane to adopt gets
+//!   `<term>: {}`, so the upgraded node keeps serving it.
 //! - **The one member shape** ([`GroupPaths`], `D_GROUP_PATH`): each group a plane declares is
-//!   written as the one group reader reads it (`{model: x}` members become `{name: x}`); a group that
+//!   written as the one group reader reads it (a member named by the legacy member key becomes `{name: x}`); a group that
 //!   reader refuses is removed with a warning, so an upgraded configuration is never refused for it.
-//! - **Ordering words** ([`Moves::strategy_words`]): a bare pool `hooks:` entry naming a word an
+//! - **Ordering words** ([`Moves::strategy_words`]): a bare group `hooks:` entry naming a word an
 //!   admitted hook image declares, and no hook of that name, is written `{strategy: <word>}`.
 //! - **Key carriers** ([`KeysCarriers`]): the fields 1.5.5's key reader took a key from (data the
 //!   distribution states, never a literal here), written into the keys instance's settings.
@@ -42,7 +42,7 @@ use crate::Refusal;
 const AUTH_INSTANCES: &str = "identity-providers";
 
 /// The keys core reserves inside every plane block (docs/configuration.md "Reserved names"): never a
-/// registration, so never a pool whose `hooks:` names an ordering word.
+/// registration, so never a group whose `hooks:` names an ordering word.
 const RESERVED_BLOCK_KEYS: [&str; 6] = [
     "hooks",
     "upstream_credentials",
@@ -58,8 +58,8 @@ const FEE_PER_REQUEST: &str = "per_request";
 /// The 1.5.5 root fee key.
 const LEGACY_FEE: &str = "per_request_fee";
 
-/// The 1.5.5 root card key, and the core-reserved card key in every plane block.
-const CARD: &str = "rate_card";
+/// The 1.5.5 root rate card key, and the core-reserved rate card key in every plane block.
+const RATE_CARD: &str = "rate_card";
 
 /// Core's root section of named upstreams (the generic providers library).
 const PROVIDERS: &str = "providers";
@@ -73,7 +73,7 @@ pub struct Moves {
     /// Every legacy root path an installed plane adopts (`D_ADOPTS_ROOT`).
     pub adopted: Vec<Adopted>,
     /// The one plane that declares legacy names, and its map; `None` while core still reads the
-    /// root card (nothing moves).
+    /// root rate card (nothing moves).
     pub legacy: Option<LegacyPlane>,
     /// The ordering words admitted hook images declare (`D_WORD`).
     pub strategy_words: Vec<String>,
@@ -96,7 +96,7 @@ pub struct Moves {
 
 /// Where one plane's member groups and registrations sit inside its block (`D_GROUP_PATH`,
 /// `D_UPSTREAM_PATH`, RFC 6901 pointers each ending in its only `*`). A plane that declares no group
-/// path keeps its groups under the block's reserved `pools:` word.
+/// path keeps its groups under the block's reserved group key.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GroupPaths {
     /// The plane's root term.
@@ -110,8 +110,8 @@ pub struct GroupPaths {
 /// One legacy root path a plane adopts (`D_ADOPTS_ROOT`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Adopted {
-    /// `AR_FROM`: the path from the document's root, one key per segment (`["models"]`,
-    /// `["limits", "default_max_tokens"]`).
+    /// `AR_FROM`: the path from the document's root, one key per segment
+    /// (`["limits", "default_max_tokens"]`).
     pub from: Vec<String>,
     /// The declaring plane's root term.
     pub term: String,
@@ -120,7 +120,7 @@ pub struct Adopted {
 }
 
 /// The plane an unqualified 1.5.5 lane belongs to (the one plane declaring `D_LEGACY_CLASS`), and
-/// its map: `(LG_FROM, LG_CLASS)`, a 1.5.5 column, card field or API member name to one of its
+/// its map: `(LG_FROM, LG_CLASS)`, a 1.5.5 column, rate card field or API member name to one of its
 /// declared usage classes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LegacyPlane {
@@ -139,9 +139,9 @@ impl LegacyPlane {
             .map(|(_, class)| class.as_str())
     }
 
-    /// Every class the map names that a card lane prices, in first-declared order. A fee unit
+    /// Every class the map names that a rate card lane prices, in first-declared order. A fee unit
     /// (`per_request`, `per_session`: core vocabulary) the map names for a 1.5.5 fee (its stored
-    /// column, its API member) is priced by the plane's `fees`, never by a lane, and a card naming
+    /// column, its API member) is priced by the plane's `fees`, never by a lane, and a rate card naming
     /// one is refused (BUSBAR-3118); the 1.5.5 fee itself moves to `fees` exactly.
     fn classes(&self) -> Vec<&str> {
         let mut out: Vec<&str> = Vec::new();
@@ -187,19 +187,19 @@ pub(crate) fn run(
     report: &mut Vec<String>,
 ) -> Result<(), Refusal> {
     for adopted in &moves.adopted {
-        // Money: while a plane declares the legacy names, the 1.5.5 root card and fee are its
-        // price table, converted exactly by `move_card` (every lane field to `units.<class>`, an
+        // Money: while a plane declares the legacy names, the 1.5.5 root rate card and fee are its
+        // price table, converted exactly by `move_rate_card` (every lane field to `units.<class>`, an
         // unmapped one refused); a raw adoption of either would carry the 1.5.5 field names
         // unpriced, so only the typed pass moves them.
         if moves.legacy.is_some()
-            && matches!(adopted.from.as_slice(), [root_key] if root_key == CARD || root_key == LEGACY_FEE)
+            && matches!(adopted.from.as_slice(), [root_key] if root_key == RATE_CARD || root_key == LEGACY_FEE)
         {
             continue;
         }
         adopt(root, adopted, report)?;
     }
     if let Some(legacy) = &moves.legacy {
-        move_card(root, legacy, report)?;
+        move_rate_card(root, legacy, report)?;
         keep_legacy_open(root, legacy, report)?;
     }
     for paths in &moves.groups {
@@ -352,28 +352,30 @@ fn adopt(root: &mut Pairs, adopted: &Adopted, report: &mut Vec<String>) -> Resul
     Ok(())
 }
 
-/// D3a: the 1.5.5 root card and fee move into the legacy plane's block.
-fn move_card(
+/// D3a: the 1.5.5 root rate card and fee move into the legacy plane's block.
+fn move_rate_card(
     root: &mut Pairs,
     legacy: &LegacyPlane,
     report: &mut Vec<String>,
 ) -> Result<(), Refusal> {
     let term = legacy.term.as_str();
-    let has_card = root.get_key(CARD).is_some_and(|card| !card.is_null());
+    let has_rate_card = root
+        .get_key(RATE_CARD)
+        .is_some_and(|table| !table.is_null());
     let has_fee = root.get_key(LEGACY_FEE).is_some_and(|fee| !fee.is_null());
-    if !has_card && !has_fee {
+    if !has_rate_card && !has_fee {
         return Ok(());
     }
     // Any refusal below discards the whole plan, edits included.
-    if let Some(Value::Map(card)) = root.get_key_mut(CARD) {
-        crate::migrate_1_6::spell_write_rate(card, report);
+    if let Some(Value::Map(table)) = root.get_key_mut(RATE_CARD) {
+        crate::migrate_1_6::spell_write_rate(table, report);
     }
-    let card = if has_card {
-        if lookup(root, &[term, CARD]).is_some_and(|value| !value.is_null()) {
-            return Err(occupied(&shown(&[term, CARD]), CARD));
+    let table = if has_rate_card {
+        if lookup(root, &[term, RATE_CARD]).is_some_and(|value| !value.is_null()) {
+            return Err(occupied(&shown(&[term, RATE_CARD]), RATE_CARD));
         }
-        root.get_key(CARD)
-            .map(|card| price_table(card, legacy))
+        root.get_key(RATE_CARD)
+            .map(|table| price_table(table, legacy))
             .transpose()?
     } else {
         None
@@ -386,10 +388,10 @@ fn move_card(
             LEGACY_FEE,
         ));
     }
-    if let Some(card) = card {
-        remove_kept(root, CARD);
+    if let Some(table) = table {
+        remove_kept(root, RATE_CARD);
         let block = map_at(root, term, true, term)?;
-        block.insert_key(CARD, card);
+        block.insert_key(RATE_CARD, table);
         report.push(format!(
             "rate_card moved to `{}.rate_card`: each lane field is now `units.<class>` at the same \
              figure, by the classes the plane declares for its 1.5.5 names, and each such class a \
@@ -414,7 +416,7 @@ fn move_card(
 /// The plane 1.5.5's surface belongs to (the one declaring legacy names) stays open on the
 /// upgraded document: 1.5.5 served it whatever the document wrote, and 1.6.0 opens a plane only
 /// when its section is present. When the document names upstreams (`providers:`) and the moves
-/// above left that plane no section (nothing adopted, no card, no fee, none written), its section
+/// above left that plane no section (nothing adopted, no rate card, no fee, none written), its section
 /// is written empty, so the plane is opened at its defaults and keeps serving those providers. A
 /// section the operator wrote, even blank, is kept as written.
 fn keep_legacy_open(
@@ -439,19 +441,19 @@ fn keep_legacy_open(
     Ok(())
 }
 
-/// The 1.5.5 card in the 1.6.0 lane form. `Err` for a lane 1.5.5 never wrote (a qualified one), a
+/// The 1.5.5 rate card in the 1.6.0 lane form. `Err` for a lane 1.5.5 never wrote (a qualified one), a
 /// field the plane's map names no class for, a templated or inexact rate, or a class priced twice.
-fn price_table(card: &Value, legacy: &LegacyPlane) -> Result<Value, Refusal> {
-    let Value::Map(lanes) = card else {
+fn price_table(table: &Value, legacy: &LegacyPlane) -> Result<Value, Refusal> {
+    let Value::Map(lanes) = table else {
         // Not a mapping: 1.5.5 refused it, and so does the strict parse, in its own words.
-        return Ok(card.clone());
+        return Ok(table.clone());
     };
     let mut out = Pairs::with_capacity(lanes.len());
     for (lane, entry) in lanes {
         let lane_text = lane.as_str().unwrap_or_default();
         if lane_text.contains(busbar_kernel::governance::PLANE_LANE_SEP) {
             return Err(Refusal::Config(format!(
-                "`rate_card.{}` names a qualified lane, which no 1.5.5 card held; move it to that \
+                "`rate_card.{}` names a qualified lane, which no 1.5.5 rate card held; move it to that \
                  plane's own `rate_card` by hand, then boot again; nothing was written",
                 escape_control(lane_text)
             )));
@@ -468,7 +470,7 @@ fn price_table(card: &Value, legacy: &LegacyPlane) -> Result<Value, Refusal> {
     Ok(Value::Map(out))
 }
 
-/// One lane: every field but `units` becomes `units.<class>` (the exact rate, as the card holds it)
+/// One lane: every field but `units` becomes `units.<class>` (the exact rate, as the rate card holds it)
 /// by the plane's map; each class the map names that the lane leaves unpriced is written at 0; the
 /// open classes the lane already priced follow.
 fn lane_units(lane: &str, fields: &Pairs, legacy: &LegacyPlane) -> Result<Pairs, Refusal> {
@@ -503,7 +505,7 @@ fn lane_units(lane: &str, fields: &Pairs, legacy: &LegacyPlane) -> Result<Pairs,
         }
         let (rate, _) = exact_rate(source).ok_or_else(|| {
             Refusal::Config(format!(
-                "`{path}` is not a rate the card can hold exactly; write it as an exact decimal \
+                "`{path}` is not a rate the rate card can hold exactly; write it as an exact decimal \
                  (at most three decimal places), then boot again; nothing was written"
             ))
         })?;
@@ -580,7 +582,7 @@ fn group_refusal(name: &str, entry: &Value) -> Option<String> {
 }
 
 /// THE ONE MEMBER SHAPE (ROOT-TERM-CUT; DESIGN E16): each group of `paths`' plane is written as every
-/// plane's group is read. A member written `{model: <x>, ..}` (the 1.5.5 llm spelling) becomes
+/// plane's group is read. A member written with the legacy member key (`{<key>: <x>, ..}`, the 1.5.5 spelling) becomes
 /// `{name: <x>, ..}` in place, its other keys as written. A group the one reader refuses (its
 /// `members` no list, a member naming no entry, a tier that is neither a word nor a `u32`) is one 1.5.5 skipped
 /// without a word: the upgrade removes it and says so, and the boot is never refused for it.
@@ -676,7 +678,7 @@ fn member_shape(root: &mut Pairs, paths: &GroupPaths, report: &mut Vec<String>) 
     }
 }
 
-/// A bare pool `hooks:` entry naming a declared ordering word, in any plane block, becomes
+/// A bare group `hooks:` entry naming a declared ordering word, in any plane block, becomes
 /// `{strategy: <word>}` unless a hook of that name is defined (then it names the hook, as written).
 fn structure_strategies(root: &mut Pairs, moves: &Moves, report: &mut Vec<String>) {
     let defined: Vec<String> = root
@@ -699,9 +701,11 @@ fn structure_strategies(root: &mut Pairs, moves: &Moves, report: &mut Vec<String
         let Some(Value::Map(block)) = root.get_key_mut(term.as_str()) else {
             continue;
         };
-        for (pool, entry) in block.iter_mut() {
-            let Some(pool) = pool.as_str() else { continue };
-            if RESERVED_BLOCK_KEYS.contains(&pool) || adopted.contains(&pool) {
+        for (group, entry) in block.iter_mut() {
+            let Some(group) = group.as_str() else {
+                continue;
+            };
+            if RESERVED_BLOCK_KEYS.contains(&group) || adopted.contains(&group) {
                 continue;
             }
             let Some(Value::Array(hooks)) = entry.get_mut("hooks") else {
@@ -719,7 +723,7 @@ fn structure_strategies(root: &mut Pairs, moves: &Moves, report: &mut Vec<String
                     "{}.{}.hooks: `{}` is now `{{strategy: {}}}`, the ordering an admitted hook \
                      plugin declares under that word (1.6.0 core reserves no ordering word)",
                     escape_control(term),
-                    escape_control(pool),
+                    escape_control(group),
                     escape_control(&word),
                     escape_control(&word)
                 ));

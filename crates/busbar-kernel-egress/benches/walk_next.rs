@@ -11,8 +11,8 @@ use std::time::Instant;
 use busbar_contract::caps::{KernelSeal, Pass, Route};
 use busbar_contract::clock::HostClock;
 use busbar_kernel_egress::ports::{
-    Admit, BoxFut, Breaker, Capacity, Classified, DestinationId, Outcome, Permit, PermitHandle,
-    Telemetry, Unavailable, UpstreamStatus,
+    Admit, Breaker, Classified, DestinationId, MemberPermits, Outcome, Telemetry, Unavailable,
+    UpstreamStatus,
 };
 use busbar_kernel_egress::{Member, Pool, Step, Walk, WalkPorts};
 
@@ -59,27 +59,6 @@ impl Breaker for Open {
     fn refund_budget(&self, _: DestinationId) {}
 }
 
-#[derive(Debug)]
-struct Slot(DestinationId);
-impl PermitHandle for Slot {
-    fn destination(&self) -> DestinationId {
-        self.0
-    }
-}
-
-struct Free;
-impl Capacity for Free {
-    fn try_acquire(&self, d: DestinationId) -> Option<Permit> {
-        Some(Permit::new(Box::new(Slot(d))))
-    }
-    fn acquire_any<'a>(
-        &'a self,
-        _: &'a [DestinationId],
-    ) -> BoxFut<'a, Option<(DestinationId, Permit)>> {
-        Box::pin(async { None })
-    }
-}
-
 struct Quiet;
 impl Telemetry for Quiet {
     fn upstream_attempt(&self, _: &str, _: DestinationId) {}
@@ -104,7 +83,7 @@ fn main() {
     let clock = HostClock::system(no_sleep);
     let ports = WalkPorts {
         breaker: &Open,
-        capacity: &Free,
+        capacity: &MemberPermits::default(),
         clock: &clock,
         telemetry: &Quiet,
         pools: &pools,
