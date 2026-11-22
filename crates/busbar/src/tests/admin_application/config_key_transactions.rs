@@ -5,8 +5,6 @@ use axum::http::StatusCode;
 use busbar_contract::json;
 use busbar_contract::json::JsonValueTrait as _;
 use busbar_contract::persistence::*;
-use busbar_core_admin::v1::contract::AdminError;
-use busbar_kernel::config::transaction::{config_transaction, Outcome};
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
     Arc,
@@ -35,7 +33,9 @@ async fn slow_store_read_does_not_stall_the_executor() {
         settings.is_object(),
         "the actual store settings are an object"
     );
-    let operator = crate::root::test_plugins::bind_operator();
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
     let mut document = serde_json::json!({
         "providers": {},
         "groups": {"team": {}},
@@ -191,30 +191,21 @@ async fn cap_is_read_from_the_post_lock_snapshot() {
     let served = prepared.serve(app).await;
     let app = served.current();
     let handle = std::sync::Arc::clone(served.handle());
-    let (addr, server, _book) = served.into_parts();
+    let (addr, server, kept) = served.into_parts();
     assert_eq!(mint(addr, "first", Some("team")).await, StatusCode::CREATED);
 
-    let lowering = {
-        let handle = handle.clone();
-        tokio::spawn(async move {
-            config_transaction::<_, _, AdminError>(&handle, |txn| {
-                let current = txn.app().clone();
-                Ok(txn.read_store(move || {
-                    std::thread::sleep(Duration::from_millis(300));
-                    let mut next = (*current).clone();
-                    next.config_version = current.config_version.wrapping_add(1);
-                    next.max_keys_per_principal = 1;
-                    let installed = Arc::new(next);
-                    Ok(Outcome::swap(installed.clone(), installed))
-                }))
-            })
-            .await
-        })
-    };
-
-    tokio::time::sleep(Duration::from_millis(80)).await;
-    let status = mint(addr, "second", Some("team")).await;
-    lowering.await.expect("join").expect("cap change commits");
+    // The mint arrives while the cap change holds the configuration lock; the change is a real
+    // fresh generation (built through the native candidate factory), lowering the cap to 1.
+    let minting = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        mint(addr, "second", Some("team")).await
+    });
+    kept.publish_variant(|next| {
+        std::thread::sleep(Duration::from_millis(300));
+        next.max_keys_per_principal = 1;
+    })
+    .await;
+    let status = minting.await.expect("mint joins");
 
     assert_eq!(
         handle.load().max_keys_per_principal,
@@ -663,6 +654,11 @@ fn disk_base(
     ))
     .unwrap();
     on_disk["plugins"] = serde_json::from_slice(&plugins).unwrap();
+    // The listeners serve plaintext as the served fixture does (`plaintext_listeners`): a
+    // configuration generation built from this file must state that acceptance itself.
+    let plaintext = serde_json::json!({"accept": ["plaintext"], "reason": "test fixture listener"});
+    on_disk["listen_insecure_transport"] = plaintext.clone();
+    on_disk["admin_listen_insecure_transport"] = plaintext;
     let config_path = directory.join("config.json");
     let providers_path = directory.join("providers.json");
     std::fs::write(&config_path, serde_json::to_vec_pretty(&on_disk).unwrap()).unwrap();
