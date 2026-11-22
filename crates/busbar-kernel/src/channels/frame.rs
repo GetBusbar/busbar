@@ -121,7 +121,7 @@ impl Framer {
         Ok(None)
     }
 
-    /// Test convenience over the same streaming parser; production never collects uncharged frames.
+    /// Test convenience over the same incremental parser; production never collects uncharged frames.
     #[cfg(test)]
     pub fn push(&mut self, mut bytes: &[u8]) -> Result<Vec<bytes::Bytes>, Overlong> {
         let mut out = Vec::new();

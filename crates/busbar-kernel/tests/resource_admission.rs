@@ -53,11 +53,11 @@ fn fact(value: &str, descriptor: u32) -> ResourceFact {
         },
         forwards: vec![ForwardFact {
             descriptor,
-            pool: value.into(),
+            member_set: value.into(),
             member: "plane/test\u{1f}shared".into(),
             upstream: "shared".into(),
-            dialect: "".into(),
-            model: "".into(),
+            wire_format: "".into(),
+            wire_name: "".into(),
             method: "POST".into(),
             target: "/generate".into(),
         }],
@@ -285,8 +285,8 @@ fn permitted_descriptor_moves_exact_exchange_into_validated_custody() {
         .validate(
             echo(&forward),
             &candidate,
-            descriptor.dialect(),
-            descriptor.model(),
+            descriptor.wire_format(),
+            descriptor.wire_name(),
             descriptor.upstream(),
             exchange(),
         )
@@ -307,8 +307,8 @@ fn echo_is_bound_to_invocation_and_inventory_not_just_numeric_descriptor() {
         forward.validate(
             echo(&other.forward(1).unwrap()),
             &descriptor.candidate(),
-            descriptor.dialect(),
-            descriptor.model(),
+            descriptor.wire_format(),
+            descriptor.wire_name(),
             descriptor.upstream(),
             exchange(),
         ),
@@ -345,8 +345,8 @@ fn actual_method_path_upstream_or_secondary_exchange_cannot_override_descriptor(
             forward.validate(
                 echo(&forward),
                 &descriptor.candidate(),
-                descriptor.dialect(),
-                descriptor.model(),
+                descriptor.wire_format(),
+                descriptor.wire_name(),
                 descriptor.upstream(),
                 changed,
             ),
@@ -358,8 +358,8 @@ fn actual_method_path_upstream_or_secondary_exchange_cannot_override_descriptor(
             forward.validate(
                 echo(&forward),
                 &descriptor.candidate(),
-                descriptor.dialect(),
-                descriptor.model(),
+                descriptor.wire_format(),
+                descriptor.wire_name(),
                 &upstream(),
                 exchange(),
             ),

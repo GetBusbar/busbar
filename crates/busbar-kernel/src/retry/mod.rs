@@ -62,12 +62,12 @@ pub(crate) const AUTH_WINDOW: Duration = Duration::from_secs(30);
 pub(crate) const EXPORT_ATTEMPTS: u32 = 3;
 /// Attempts a store, secret, auth-refresh or admin call gets (one call plus two retries).
 pub(crate) const CALL_ATTEMPTS: u32 = 3;
-/// Attempts a queued push gets in all before it is dropped (docs/a2a.mdx, push delivery: "at most three attempts in
+/// Attempts a queued push gets in all before it is dropped (the push delivery docs: "at most three attempts in
 /// all").
 pub(crate) const PUSH_ATTEMPTS: u32 = 3;
-/// The wait after a push's first failed attempt; it doubles once, to 500 ms (docs/a2a.mdx: "250 ms then 500 ms").
+/// The wait after a push's first failed attempt; it doubles once, to 500 ms (the push delivery docs: "250 ms then 500 ms").
 const PUSH_FIRST_WAIT: Duration = Duration::from_millis(250);
-/// The jitter a push wait carries on top of its base, as a fraction of it (docs/a2a.mdx: "up to 20% jitter").
+/// The jitter a push wait carries on top of its base, as a fraction of it (the push delivery docs: "up to 20% jitter").
 const PUSH_JITTER: f64 = 0.2;
 /// The `STREAM_CONTENT` id (IF §8.5): bounded by the redelivery horizon, not by a count.
 const STREAM_CONTENT: u32 = 9;

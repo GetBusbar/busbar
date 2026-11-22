@@ -14,24 +14,24 @@ pub use busbar_contract::{Direction, StreamId};
 /// permit rather than deadlocking on each other, and the count of parents waiting is a number the
 /// battery can read.
 #[derive(Debug)]
-pub struct NestedPool {
+pub struct NestedWorkerSet {
     permits: AtomicUsize,
     refusals: AtomicUsize,
     size: usize,
     max_depth: usize,
 }
 
-/// A nested child's place in the member set. Give it back when the child ends.
+/// A nested child's place in the worker set. Give it back when the child ends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[must_use = "a permit that is never given back shrinks the pool for good"]
+#[must_use = "a permit that is never given back shrinks the worker set for good"]
 pub struct NestedPermit {
     /// How deep the child is.
     pub depth: usize,
 }
 
-impl NestedPool {
+impl NestedWorkerSet {
     pub fn new(size: usize, max_depth: usize) -> Self {
-        NestedPool {
+        NestedWorkerSet {
             permits: AtomicUsize::new(size),
             refusals: AtomicUsize::new(0),
             size,

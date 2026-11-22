@@ -3,7 +3,7 @@
 
 //! Retained records (plane STORE `LK_RETAIN`, IF §8.6; the plane's `D_RETAIN_MAX`): at most `max` records of one
 //! instance, across every caller scope, the oldest-written out first. A plane holds caller-scoped records only
-//! and cannot list across callers, so the bound is core's to keep (PS-8: plane-a2a's 4,096 finished tasks).
+//! and cannot list across callers, so the bound is core's to keep (PS-8: a plane's 4,096 finished tasks).
 //!
 //! Rows, under [`RETAINED`] in the instance's host-private scope: the head `h` = `1 ‖ next seq (u64 BE) ‖ count
 //! (u64 BE)`, and one order row per retained write, `o ‖ seq (u64 BE)` = `SHA-256 of the stored record ‖ the

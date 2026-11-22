@@ -108,7 +108,7 @@ pub fn pair_door_refusals(
     if let Some(bare) = credentialed.iter().find(|id| !seen.contains(id)) {
         return Err(format!(
             "the door route {} {} takes a credential and has no refusal spec: its 401 would be \
-             worded in another plane's dialect",
+             worded in another plane's wire format",
             bare.method.as_str(),
             bare.path
         ));

@@ -3,7 +3,7 @@
 
 use super::*;
 
-use busbar_kernel::store::{LaneHealthSnapshot, PoolCellHealthSnapshot};
+use busbar_kernel::store::{LaneHealthSnapshot, MemberSetCellHealthSnapshot};
 
 #[cfg(any(test, feature = "test-support"))]
 use crate::diagnostics::{diag_warn, LANE_HARD_DOWN};
@@ -57,7 +57,7 @@ impl HealthState {
             lane.last_trip_at
                 .store(snap.last_trip_at, Ordering::Relaxed);
             for cs in &snap.cells {
-                self.pool_cell(&cs.pool, idx).restore(CellSnapshot {
+                self.member_set_cell(&cs.pool, idx).restore(CellSnapshot {
                     state: cs.breaker_state,
                     cooldown_until: cs.cooldown_until,
                     streak: cs.streak,
@@ -68,12 +68,12 @@ impl HealthState {
     }
 }
 
-pub(crate) type PoolCellMap = std::collections::HashMap<usize, Vec<(Box<str>, Arc<FsmCell>)>>;
+pub(crate) type MemberSetCellMap = std::collections::HashMap<usize, Vec<(Box<str>, Arc<FsmCell>)>>;
 
 pub struct HealthState {
     pub(crate) lanes: Vec<Arc<LaneState>>,
 
-    pub(crate) pool_cells: std::sync::RwLock<PoolCellMap>,
+    pub(crate) member_set_cells: std::sync::RwLock<MemberSetCellMap>,
 
     pub(crate) unit: Arc<BreakerUnit>,
 }
@@ -164,7 +164,7 @@ impl HealthState {
             .collect();
         Self {
             lanes: lane_states,
-            pool_cells: std::sync::RwLock::new(std::collections::HashMap::new()),
+            member_set_cells: std::sync::RwLock::new(std::collections::HashMap::new()),
             unit,
         }
     }
@@ -187,39 +187,39 @@ impl HealthState {
         &self.lanes[lane]
     }
 
-    pub(crate) fn cell(&self, pool: &str, lane: usize) -> Arc<FsmCell> {
-        if pool.is_empty() {
+    pub(crate) fn cell(&self, member_set: &str, lane: usize) -> Arc<FsmCell> {
+        if member_set.is_empty() {
             return Arc::clone(&self.lanes[lane].cell);
         }
-        self.pool_cell(pool, lane)
+        self.member_set_cell(member_set, lane)
     }
 
-    pub(crate) fn pool_cell(&self, pool: &str, lane: usize) -> Arc<FsmCell> {
+    pub(crate) fn member_set_cell(&self, member_set: &str, lane: usize) -> Arc<FsmCell> {
         let _t = crate::timeit!("store_cell_lookup");
         {
-            let cells = read_recover(&self.pool_cells);
+            let cells = read_recover(&self.member_set_cells);
             if let Some(per_lane) = cells.get(&lane) {
-                if let Some((_, c)) = per_lane.iter().find(|(p, _)| p.as_ref() == pool) {
+                if let Some((_, c)) = per_lane.iter().find(|(p, _)| p.as_ref() == member_set) {
                     return c.clone();
                 }
             }
         }
-        let mut cells = write_recover(&self.pool_cells);
+        let mut cells = write_recover(&self.member_set_cells);
         let per_lane = cells.entry(lane).or_default();
 
-        if let Some((_, c)) = per_lane.iter().find(|(p, _)| p.as_ref() == pool) {
+        if let Some((_, c)) = per_lane.iter().find(|(p, _)| p.as_ref() == member_set) {
             return c.clone();
         }
 
         let c = self
             .unit
-            .cell_seeded(pool, lane_destination(lane), |fresh| {
+            .cell_seeded(member_set, lane_destination(lane), |fresh| {
                 fresh.restore(CellSnapshot {
                     err: 0,
                     ..self.lanes[lane].cell.snapshot()
                 })
             });
-        per_lane.push((Box::from(pool), c.clone()));
+        per_lane.push((Box::from(member_set), c.clone()));
         c
     }
 
@@ -403,7 +403,7 @@ impl HealthState {
         if !self.lane_admissible(lane) {
             return false;
         }
-        let cells = read_recover(&self.pool_cells);
+        let cells = read_recover(&self.member_set_cells);
         match cells.get(&lane) {
             Some(per_lane) if !per_lane.is_empty() => {
                 per_lane.iter().any(|(_, cell)| cell.ready(now))
@@ -423,14 +423,14 @@ impl HealthState {
 
     pub(crate) fn close_all_cells(&self, lane: usize, close: impl Fn(&FsmCell)) {
         close(&self.get_lane(lane).cell);
-        let cells = read_recover(&self.pool_cells);
+        let cells = read_recover(&self.member_set_cells);
         for (_, cell) in cells.get(&lane).into_iter().flatten() {
             close(cell);
         }
     }
 
     fn lane_max<T: Ord>(&self, lane: usize, read: impl Fn(&FsmCell) -> T) -> T {
-        let cells = read_recover(&self.pool_cells);
+        let cells = read_recover(&self.member_set_cells);
         cells
             .get(&lane)
             .into_iter()

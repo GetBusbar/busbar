@@ -108,7 +108,7 @@ impl ConnectorPushSink {
                     },
                 )
                 .await?;
-            // Only a failure the receiver might not repeat is retried (docs/a2a.mdx, push delivery): a 5xx or a
+            // Only a failure the receiver might not repeat is retried (the push delivery docs): a 5xx or a
             // 429 is a failed attempt; any other answer (a 4xx, or a redirect, which is never followed) is the
             // receiver's refusal and ends the delivery.
             match answer.status {

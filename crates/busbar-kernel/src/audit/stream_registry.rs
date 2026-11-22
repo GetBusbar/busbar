@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 /// One appended record: the chain-assigned prelude (`scope`/`seq`/`prev_hash`/`hash`) plus the
-/// record's opaque pre-framed content suffix and the stream's framing declaration. Implements the
+/// record's opaque pre-framed content suffix and the framing declaration of the stream. Implements the
 /// real [`ChainedRecord`] so the ONE [`crate::audit`] verifier walks it unchanged.
 #[derive(Clone)]
 pub(crate) struct StreamRecord {
@@ -18,7 +18,7 @@ pub(crate) struct StreamRecord {
     pub(crate) hash: String,
     /// The record's OWN fields, already framed as a suffix (leading `|` for PipeSeparated).
     pub(crate) content: Vec<u8>,
-    /// The stream's prelude framing (carried per-record because the registry serves many flows).
+    /// The prelude framing of the record flow (carried per-record because the registry serves many flows).
     pub(crate) framing: Framing,
     /// Whether the scope participates in the digest (admin-style flows omit it).
     pub(crate) digests_scope: bool,
@@ -115,10 +115,10 @@ impl ChainedRecord for StreamRecord {
 
 pub(crate) type NativeDecode = fn(&str, &[u8]) -> RecordStoreResult<StreamRecord>;
 
-/// How a registered stream's stored body decodes back into its record.
+/// How the stored body of a registered flow decodes back into its record.
 #[derive(Clone)]
 pub(crate) enum Decode {
-    /// Decoded in core by the stream's own [`NativeDecode`].
+    /// Decoded in core by the flow's own [`NativeDecode`].
     Native(NativeDecode),
 }
 

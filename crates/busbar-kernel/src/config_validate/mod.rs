@@ -314,7 +314,7 @@ fn judge_with_plugins(
             }
 
             if crate::config::is_strategy_name(current) {
-                if !crate::preflight::builtin_ranking_known(current) {
+                if !crate::preflight::builtin_ordering_known(current) {
                     errors.push(coded::config_hook_invalid(format!(
                         "hook '{hook_name}' on_error names the built-in ranking strategy \
                          '{current}' but this binary was built WITHOUT the `hooks-ranking` \

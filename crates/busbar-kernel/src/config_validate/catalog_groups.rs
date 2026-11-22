@@ -296,7 +296,7 @@ fn judge_group(
     let strategy = pool_cfg.policy.native_name();
     if !matches!(pool_cfg.policy, crate::config::PoolPolicy::Named(_))
         && !plugins_enabled
-        && strategy.is_some_and(|n| !crate::preflight::builtin_ranking_known(n))
+        && strategy.is_some_and(|n| !crate::preflight::builtin_ordering_known(n))
     {
         errors.push(
             coded::config_pool_hooks_invalid(format!(
