@@ -38,7 +38,7 @@ use busbar_contract::json::JsonValueTrait as _;
 /// The operator token whose SHA-256 the fixture states as the operator's settings
 /// (`operator_identity_providers`): the kernel router below the mount judges the same credential
 /// the mount's door admits.
-const THE_OPERATORS_CREDENTIAL: &str = busbar_kernel::test_hooks::operator::TOKEN;
+const THE_OPERATORS_CREDENTIAL: &str = crate::root::test_plugins::OPERATOR_TOKEN;
 
 struct ADirectoryThatMintedIt;
 
