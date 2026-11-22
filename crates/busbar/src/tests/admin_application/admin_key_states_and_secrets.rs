@@ -516,9 +516,10 @@ async fn test_signed_mint_group_none_and_pool_acl_matrix() {
 
     let all_pools_id = no_group["id"].as_str().unwrap().to_string();
     let binding = gov.lookup_by_sub(&all_pools_id).expect("binding present");
-    assert!(
-        binding.allowed_scopes.is_none(),
-        "omitted allowed_pools = the empty-vec ALL encoding"
+    assert_eq!(
+        binding.allowed_scopes,
+        Some(Vec::new()),
+        "omitted allowed_pools = deny by default: scoped and empty, never unscoped"
     );
     assert!(binding.group.is_none(), "no group bound");
 
