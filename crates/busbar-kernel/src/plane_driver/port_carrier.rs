@@ -432,7 +432,16 @@ impl CarrierSession {
                 )
                 .await;
             let answer = match event {
-                Event::Expired => return Ok(()),
+                Event::Expired => {
+                    // The held session reached its bound (its DETACH ttl, or HELD_MAX): core ends it,
+                    // after the last messages its plane writes for the reason (D_ENDING, P_ENDING).
+                    if let Some(last) = task.ending(busbar_plugin_abi::plane::END_DEADLINE, effects)
+                    {
+                        Self::apply(task, last, ran, resolver, effects, books).await?;
+                        hand_out(effects, &mut ran.client).await;
+                    }
+                    return Ok(());
+                }
                 Event::Channel(exchange, Some(ChannelMsg::Message(bytes))) => {
                     task.piece(FROM_UPSTREAM, exchange, P_TEXT | P_FIN, &bytes, effects)?
                 }
