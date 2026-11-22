@@ -310,6 +310,14 @@ async fn try_build_application(
         if document.get("tools").is_none() {
             document["tools"] = serde_json::json!({ "canonical_uri": deployment.public_url });
         }
+        // The issuer seals a generated signing key under core's at-rest key, derived from
+        // `auth.signing_key`: a deployment that names none supplies that root.
+        if document["auth"].get("signing_key").is_none() {
+            let root = directory.join("signing-key");
+            std::fs::write(&root, hex::encode([0x4f_u8; 32]))
+                .expect("write the test signing input");
+            document["auth"]["signing_key"] = serde_json::json!({ "file": root });
+        }
         document["oauth_as"] =
             serde_json::to_value(deployment.block.authoring(&busbar_kernel::seal::acquire()))
                 .expect("the OAuth config serializes");
