@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! CREDIT: what a session may make the engine hold, and how a stream's window reopens.
+//! CREDIT: what a session may make the engine hold, and how a stream window reopens.
 //!
-//! A session that stated `S_MULTIPLEX` reopens a stream's far-end window only by the credit the
+//! A session that stated `S_MULTIPLEX` reopens a stream far-end window only by the credit the
 //! engine gives it (`emit` piece `CONSUMED`: the stream, and the count of inbound body bytes its
 //! reader has taken). It never reopens it on its own when it hands the engine a body piece. So
 //! the bytes the engine can be made to hold for one stream are bounded by the stream window the
@@ -18,7 +18,7 @@
 //! connection the connection window, so one request with a full window cannot fill the socket
 //! queue and starve its neighbours.
 //!
-//! Nothing here allocates. One [`Credit`] per connection, one [`StreamCredit`] in each stream's
+//! Nothing here allocates. One [`Credit`] per connection, one [`StreamCredit`] in each stream
 //! own slot.
 
 use super::records::Session;
@@ -33,16 +33,16 @@ const GRANT_SHARE: u64 = 2;
 /// its own. FAULT BadRecords.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Overrun {
-    /// One stream's window.
+    /// One stream window.
     Stream,
     /// The connection's window.
     Connection,
 }
 
-/// One stream's share of the windows.
+/// One stream share of the windows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct StreamCredit {
-    /// Body bytes handed up and not yet taken by the stream's reader.
+    /// Body bytes handed up and not yet taken by the stream reader.
     held: u64,
     /// Bytes the reader took that the transport has not been told about.
     owed: u64,
@@ -75,7 +75,7 @@ impl Credit {
         }
     }
 
-    /// The session carries several streams at once.
+    /// The session carries several lanes at once.
     pub(crate) const fn multiplexes(&self) -> bool {
         self.session.multiplexes()
     }
@@ -99,7 +99,7 @@ impl Credit {
         Ok(())
     }
 
-    /// The stream's reader took `len` of its held bytes. `Some(n)` = give the transport
+    /// The stream reader took `len` of its held bytes. `Some(n)` = give the transport
     /// `CONSUMED(stream, n)` now.
     pub(crate) fn taken(&mut self, stream: &mut StreamCredit, len: u64) -> Option<u64> {
         let len = len.min(stream.held);
@@ -111,7 +111,7 @@ impl Credit {
         stream.owed += len;
         self.owed += len;
         let stream_due = stream.owed >= u64::from(self.session.stream_window) / GRANT_SHARE;
-        // Many streams each owed a little can close the connection window with no stream due:
+        // Many lanes each owed a little can close the connection window with no stream due:
         // the connection's own share is checked too.
         let conn_due = self.owed >= u64::from(self.session.conn_window) / GRANT_SHARE;
         if stream.owed > 0 && (stream_due || conn_due) {
@@ -150,7 +150,7 @@ impl Credit {
         self.multiplexes() || self.outstanding == 0
     }
 
-    /// How many body bytes the engine may emit on a stream now. `stream_unsent` = the stream's
+    /// How many body bytes the engine may emit on a stream now. `stream_unsent` = the stream
     /// bytes queued and not yet taken by the socket; `conn_unsent` = the same over the connection.
     /// A session with one stream states no window: its body goes while the socket queue is empty
     /// (`u64::MAX`: the caller's own piece size is the bound) and waits while it is not.
@@ -260,10 +260,10 @@ mod tests {
     #[test]
     fn many_streams_owing_a_little_cannot_close_the_connection_window() {
         let mut credit = h2();
-        let mut streams = [StreamCredit::default(); 8];
+        let mut lanes = [StreamCredit::default(); 8];
         let some = MIB / 2 - 1024;
         let mut grants = 0_u64;
-        for stream in &mut streams {
+        for stream in &mut lanes {
             credit.received(stream, some).unwrap();
             if let Some(given) = credit.taken(stream, u64::from(some)) {
                 grants += given;
@@ -279,14 +279,11 @@ mod tests {
     #[test]
     fn the_connection_window_is_a_bound_too() {
         let mut credit = h2();
-        let mut streams = [StreamCredit::default(); 5];
-        for stream in &mut streams[..4] {
+        let mut lanes = [StreamCredit::default(); 5];
+        for stream in &mut lanes[..4] {
             credit.received(stream, MIB).unwrap();
         }
-        assert_eq!(
-            credit.received(&mut streams[4], 1),
-            Err(Overrun::Connection)
-        );
+        assert_eq!(credit.received(&mut lanes[4], 1), Err(Overrun::Connection));
     }
 
     #[test]

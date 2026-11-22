@@ -17,7 +17,7 @@ pub fn build_with_secrets(
     dest: std::sync::Arc<dyn busbar_kernel::host_services::DestJudge>,
     own_ports: &[u16],
     wake: crate::WakeTicket,
-    pool: crate::pool::PoolPosture,
+    reuse_set: crate::reuse::ReusePosture,
     spawn_secrets: crate::spawn_env::SpawnSecretFn,
 ) -> Result<std::sync::Arc<crate::Connector>, String> {
     let proxy = crate::proxy::from_env()
@@ -30,7 +30,7 @@ pub fn build_with_secrets(
     .map_err(|e| crate::cold::lines::prefixed("its connection security: ", &e))?;
     Ok(std::sync::Arc::new(
         connector
-            .pooling(pool)
+            .pooling(reuse_set)
             .proxying(proxy)
             .resolving_spawn_secrets(spawn_secrets),
     ))
