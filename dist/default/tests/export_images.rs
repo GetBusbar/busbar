@@ -268,7 +268,7 @@ fn the_request_paths_spans_reach_the_collector_as_1_5_5_named_them() {
         answered.push(format!("{} {}", row.path, reply.status));
     }
     let mut entries: Vec<&str> = rows.iter().filter_map(|r| r.entry).collect();
-    entries.sort_unstable();
+    entries.sort();
     entries.dedup();
     assert!(!entries.is_empty(), "the fixture names an entry span");
     let named = |name: &str| rows.iter().filter(|r| r.entry == Some(name)).count();
@@ -346,7 +346,7 @@ fn the_entry_span_is_chosen_by_head_fields_first() {
     let authorization = bearer(&token);
     let rows = rows();
     let mut entries: Vec<&str> = rows.iter().filter_map(|r| r.entry).collect();
-    entries.sort_unstable();
+    entries.sort();
     entries.dedup();
     let marker = rows
         .iter()
@@ -428,7 +428,7 @@ fn real_producer_span_records_survive_both_otlp_doors() {
     });
     let records = forwards(&spans);
     let mut identities: Vec<&[u8]> = records.iter().map(|s| s.span_id.as_slice()).collect();
-    identities.sort_unstable();
+    identities.sort();
     identities.dedup();
     assert_eq!(
         identities.len(),

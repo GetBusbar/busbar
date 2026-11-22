@@ -93,8 +93,8 @@ fn the_plane_describe_table_is_every_describe_tag() {
         listed.len(),
         "the table names every plane describe tag (plane::tag::LIST): add the new item's row"
     );
-    listed.sort_unstable();
-    tabled.sort_unstable();
+    listed.sort();
+    tabled.sort();
     assert_eq!(
         tabled, listed,
         "the table's values are the kind's describe tags"
@@ -124,7 +124,7 @@ fn no_two_plane_describe_items_share_a_number() {
 #[test]
 fn no_two_plane_tags_share_a_number() {
     let mut seen: Vec<u16> = plane::tag::LIST.to_vec();
-    seen.sort_unstable();
+    seen.sort();
     let dupes: Vec<String> = seen
         .windows(2)
         .filter(|w| w[0] == w[1])

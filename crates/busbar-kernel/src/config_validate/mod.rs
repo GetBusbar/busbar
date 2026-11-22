@@ -1304,7 +1304,7 @@ pub fn storeless_refusals(cfg: &RootCfg) -> Vec<String> {
             .flat_map(|card| card.keys())
             .map(|key| split_plane_lane(key).0)
             .collect();
-        planes.sort_unstable();
+        planes.sort();
         planes.dedup();
         refusals.push(format!(
             "rate_card ({}) prices usage, and priced usage is a spend ledger kept in the store; \

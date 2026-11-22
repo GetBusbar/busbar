@@ -125,7 +125,7 @@ impl SectionNames {
     /// Every recognized plane instance's name.
     pub(crate) fn instances(&self) -> Vec<&'static str> {
         let mut names: Vec<_> = self.0.values().copied().collect();
-        names.sort_unstable();
+        names.sort();
         names.dedup();
         names
     }
