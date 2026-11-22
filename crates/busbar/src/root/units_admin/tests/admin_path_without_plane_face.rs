@@ -1589,17 +1589,22 @@ async fn a_new_verb_past_the_nodes_mutation_budget_is_refused() {
         )
     };
     let budget = busbar_kernel::ratelimit::MutationClass::Crud.limit();
+    let mut seen = Vec::new();
     for i in 0..budget {
         let (status, body) = revoke().await;
         assert_ne!(status, 429, "call {i} is inside the budget: {body}");
+        seen.push(status);
     }
     let mut refused = None;
+    let mut last_body = String::new();
     for _ in 0..=budget {
         let answer = revoke().await;
+        seen.push(answer.0);
         if answer.0 == 429 {
             refused = Some(answer);
             break;
         }
+        last_body = answer.1;
     }
     assert_eq!(
         refused,
@@ -1608,7 +1613,8 @@ async fn a_new_verb_past_the_nodes_mutation_budget_is_refused() {
             r#"{"error":{"code":"rate_limited","message":"admin mutation rate limit exceeded; retry next minute"}}"#
                 .to_string()
         )),
-        "a call past the node's budget was admitted: the limiter forgot the window"
+        "a call past the node's budget was admitted: the limiter forgot the window \
+         (statuses {seen:?}, last body {last_body})"
     );
 }
 
