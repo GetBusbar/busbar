@@ -286,6 +286,7 @@ impl GovState {
             proof: Proof::Key(token),
             original,
             domain: Arc::clone(&self.denylist),
+            delegate: None,
         })
     }
 
