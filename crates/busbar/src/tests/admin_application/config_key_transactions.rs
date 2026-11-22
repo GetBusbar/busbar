@@ -5,8 +5,6 @@ use axum::http::StatusCode;
 use busbar_contract::json;
 use busbar_contract::json::JsonValueTrait as _;
 use busbar_contract::persistence::*;
-use busbar_core_admin::v1::contract::AdminError;
-use busbar_kernel::config::transaction::{config_transaction, Outcome};
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
     Arc,
@@ -35,7 +33,9 @@ async fn slow_store_read_does_not_stall_the_executor() {
         settings.is_object(),
         "the actual store settings are an object"
     );
-    let operator = crate::root::test_plugins::bind_operator();
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
     let mut document = serde_json::json!({
         "providers": {},
         "groups": {"team": {}},
@@ -47,6 +47,7 @@ async fn slow_store_read_does_not_stall_the_executor() {
     let signing_path = directory.join("transaction-signing.key");
     std::fs::write(&signing_path, [7_u8; 32]).unwrap();
     document["auth"]["signing_key"] = serde_json::json!({"file": signing_path});
+    let (config_path, providers_path) = disk_base(&directory, &document);
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         document.clone(),
         &crate::root::boot::axis_test_grammar(),
@@ -74,7 +75,7 @@ async fn slow_store_read_does_not_stall_the_executor() {
         Some(overlay),
         Default::default(),
         Default::default(),
-        (None, None),
+        (Some(config_path), Some(providers_path)),
         None,
         &rules,
         Some(core),
@@ -171,12 +172,14 @@ async fn cap_is_read_from_the_post_lock_snapshot() {
     let signing_path = directory.join("transaction-signing.key");
     std::fs::write(&signing_path, [7_u8; 32]).unwrap();
     document["auth"]["signing_key"] = serde_json::json!({"file": signing_path});
+    let (config_path, providers_path) = disk_base(&directory, &document);
     let (mut app, prepared) = crate::distribution::rig::native_admin::prepare(
         crate::distribution::rig::native_admin::AdminServing::new(
             document.clone(),
             crate::root::test_plugins::trusted_config(&directory),
         )
-        .without_overlay(),
+        .without_overlay()
+        .config_paths(Some(config_path), Some(providers_path)),
     )
     .await;
     app.max_keys_per_principal = 5;
@@ -188,30 +191,21 @@ async fn cap_is_read_from_the_post_lock_snapshot() {
     let served = prepared.serve(app).await;
     let app = served.current();
     let handle = std::sync::Arc::clone(served.handle());
-    let (addr, server, _book) = served.into_parts();
+    let (addr, server, kept) = served.into_parts();
     assert_eq!(mint(addr, "first", Some("team")).await, StatusCode::CREATED);
 
-    let lowering = {
-        let handle = handle.clone();
-        tokio::spawn(async move {
-            config_transaction::<_, _, AdminError>(&handle, |txn| {
-                let current = txn.app().clone();
-                Ok(txn.read_store(move || {
-                    std::thread::sleep(Duration::from_millis(300));
-                    let mut next = (*current).clone();
-                    next.config_version = current.config_version.wrapping_add(1);
-                    next.max_keys_per_principal = 1;
-                    let installed = Arc::new(next);
-                    Ok(Outcome::swap(installed.clone(), installed))
-                }))
-            })
-            .await
-        })
-    };
-
-    tokio::time::sleep(Duration::from_millis(80)).await;
-    let status = mint(addr, "second", Some("team")).await;
-    lowering.await.expect("join").expect("cap change commits");
+    // The mint arrives while the cap change holds the configuration lock; the change is a real
+    // fresh generation (built through the native candidate factory), lowering the cap to 1.
+    let minting = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        mint(addr, "second", Some("team")).await
+    });
+    kept.publish_variant(|next| {
+        std::thread::sleep(Duration::from_millis(300));
+        next.max_keys_per_principal = 1;
+    })
+    .await;
+    let status = minting.await.expect("mint joins");
 
     assert_eq!(
         handle.load().max_keys_per_principal,
@@ -314,12 +308,14 @@ async fn concurrent_mints_never_bind_a_deleted_group() {
         let signing_path = directory.join("transaction-signing.key");
         std::fs::write(&signing_path, [7_u8; 32]).unwrap();
         document["auth"]["signing_key"] = serde_json::json!({"file": signing_path});
+        let (config_path, providers_path) = disk_base(&directory, &document);
         let (mut app, prepared) = crate::distribution::rig::native_admin::prepare(
             crate::distribution::rig::native_admin::AdminServing::new(
                 document.clone(),
                 crate::root::test_plugins::trusted_config(&directory),
             )
-            .without_overlay(),
+            .without_overlay()
+            .config_paths(Some(config_path), Some(providers_path)),
         )
         .await;
         let g = app.governance.as_ref().expect("actual governance").clone();
@@ -373,12 +369,14 @@ async fn concurrent_mints_never_bind_a_deleted_group() {
         let signing_path = directory.join("transaction-signing.key");
         std::fs::write(&signing_path, [7_u8; 32]).unwrap();
         document["auth"]["signing_key"] = serde_json::json!({"file": signing_path});
+        let (config_path, providers_path) = disk_base(&directory, &document);
         let (mut app, prepared) = crate::distribution::rig::native_admin::prepare(
             crate::distribution::rig::native_admin::AdminServing::new(
                 document.clone(),
                 crate::root::test_plugins::trusted_config(&directory),
             )
-            .without_overlay(),
+            .without_overlay()
+            .config_paths(Some(config_path), Some(providers_path)),
         )
         .await;
         let g = app.governance.as_ref().expect("actual governance").clone();
@@ -643,4 +641,27 @@ impl PersistenceBackend for SlowStore {
     ) -> Call<'_, Decision> {
         Box::pin(async move { self.inner.commit(candidate, key).await })
     }
+}
+/// The `config.json` and `providers.json` a served App starts from: a group change builds its
+/// generation on the disk documents, so an App without them refuses it as ephemeral.
+fn disk_base(
+    directory: &std::path::Path,
+    document: &serde_json::Value,
+) -> (std::path::PathBuf, std::path::PathBuf) {
+    let mut on_disk = document.clone();
+    let plugins = json::to_vec_pretty(&crate::root::test_plugins::config_document(
+        &crate::root::test_plugins::trusted_config(directory),
+    ))
+    .unwrap();
+    on_disk["plugins"] = serde_json::from_slice(&plugins).unwrap();
+    // The listeners serve plaintext as the served fixture does (`plaintext_listeners`): a
+    // configuration generation built from this file must state that acceptance itself.
+    let plaintext = serde_json::json!({"accept": ["plaintext"], "reason": "test fixture listener"});
+    on_disk["listen_insecure_transport"] = plaintext.clone();
+    on_disk["admin_listen_insecure_transport"] = plaintext;
+    let config_path = directory.join("config.json");
+    let providers_path = directory.join("providers.json");
+    std::fs::write(&config_path, serde_json::to_vec_pretty(&on_disk).unwrap()).unwrap();
+    std::fs::write(&providers_path, b"{}").unwrap();
+    (config_path, providers_path)
 }

@@ -97,7 +97,7 @@ crate::kind! {
             pub authority: [u8; 16],
         }
         /// One R0 cell (MIGRATE-ON-BOOT r6 §4; replaces contract `legacy_row.rs` Cell, byte-identical to
-        /// `abi::sdk::store::cells`). kind = CELL_*; INT: tail = i64 LE; REAL: tail = f64 bits LE; TEXT/BLOB:
+        /// the `cells` module of the store SDK). kind = CELL_*; INT: tail = i64 LE; REAL: tail = f64 bits LE; TEXT/BLOB:
         /// tail = bytes; NULL: no tail. An R0 value is CELL records in the fixed column order of its table.
         pub struct CellRec {
             pub kind: u32,

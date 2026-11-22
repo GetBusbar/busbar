@@ -70,9 +70,15 @@ pub trait Wires: Send + Sync + 'static {
 }
 
 /// The plane's sessionless `demux` (§8.6 DemuxRec): where one framed inbound message goes. `None` = the plane wrote
-/// no DEMUX (slot 0, dropped and audited at debug). A native port error ends this generation.
+/// no DEMUX (slot 0, dropped and audited at debug). A native port error ends this generation. The DEMUX's
+/// tail is written into `tail`, the reader's own buffer (cleared first), reused message to message.
 pub trait Demuxer: Send + Sync + 'static {
-    fn demux(&self, key: &str, message: &[u8]) -> Result<Option<Demuxed>, busbar_ports::PortError>;
+    fn demux(
+        &self,
+        key: &str,
+        message: &[u8],
+        tail: &mut Vec<u8>,
+    ) -> Result<Option<Demuxed>, busbar_ports::PortError>;
 }
 
 /// What the driver says happened, for the audit chain and the sighting scheduler.
@@ -527,6 +533,8 @@ impl Run {
         });
         let mut check = tokio::time::Instant::now() + poll;
         let mut discard_tail = false;
+        // The plane's DEMUX tail of each message, written into one buffer the run reuses.
+        let mut tail = Vec::new();
         let end = 'reads: loop {
             if self.generation.stopping.load(Ordering::Acquire) {
                 break End::Wire;
@@ -543,7 +551,7 @@ impl Run {
                         let mut bytes = buf.as_ref();
                         loop {
                             match framer.feed(&mut bytes) {
-                                Ok(Some(message)) => self.deliver(message).await,
+                                Ok(Some(message)) => self.deliver(message, &mut tail).await,
                                 Ok(None) => break,
                                 Err(_) => { discard_tail = true; break 'reads End::Wire; }
                             }
@@ -561,7 +569,7 @@ impl Run {
         };
         if end == End::Wire && !discard_tail {
             if let Ok(Some(last)) = framer.finish() {
-                self.deliver(last).await;
+                self.deliver(last, &mut tail).await;
             }
         }
         drop(read);
@@ -591,14 +599,14 @@ impl Run {
     }
 
     /// One framed inbound message: asks the plane where it goes and routes it.
-    async fn deliver(&self, message: bytes::Bytes) {
+    async fn deliver(&self, message: bytes::Bytes, tail: &mut Vec<u8>) {
         let generation = &self.generation;
         if generation.stopping.load(Ordering::Acquire) {
             return;
         }
         // The plane's `demux` is one direct entry on this task (a panic answers FAULT, a stuck entry is the
         // watchdog's).
-        let routed = match self.shared.demuxer.demux(&generation.key, &message) {
+        let routed = match self.shared.demuxer.demux(&generation.key, &message, tail) {
             Ok(routed) => routed,
             Err(_) => {
                 generation.stopping.store(true, Ordering::Release);
@@ -628,7 +636,7 @@ impl Run {
         } else if demuxed.flags & DX_OUTSTANDING != 0 {
             match generation.link.head() {
                 Some(slot) => self.to_slot(slot, message),
-                None if demuxed.tail.is_empty() => {
+                None if tail.is_empty() => {
                     metrics::counter!(crate::snapshot::PLANE_CHANNEL_UNATTRIBUTED_TOTAL)
                         .increment(1);
                 }
@@ -637,7 +645,7 @@ impl Run {
                         &self.shared.budget,
                         generation.link.budget(),
                         generation.framing,
-                        &demuxed.tail,
+                        &tail[..],
                     )
                     .ok()
                     .is_some_and(|message| generation.link.write(message).is_ok());
@@ -652,14 +660,14 @@ impl Run {
                 self.shared.signals.signal_command(
                     self.shared.instance,
                     authority,
-                    &demuxed.tail,
+                    &tail[..],
                     P_SIGNAL | P_TEXT,
                     &message,
                 )
             } else {
                 self.shared.signals.signal(
                     self.shared.instance,
-                    &demuxed.tail,
+                    &tail[..],
                     generation.subject,
                     P_SIGNAL | P_TEXT,
                     &message,
