@@ -3,7 +3,7 @@
   "a1_hot_path": "A1 (hot-path purity: no dyn, boxed futures, OnceLock/OnceCell reads, Mutex/RwLock, tokio::spawn, serde_json, sonic_rs::Value or String building) has no scope yet: edge, unit, gov::cells and audit_host::append arrive in W3.6 and W6. It turns on for edge in W3.6/W6.5, unit in W6.6, audit_host::append in W6.7 and gov::cells in W6.9, each MR adding its module here. A2 path rules arrive with each fold MR in layering.json.",
   "a3_one_impl": {
     "traits": {
-      "crates/busbar-contract/src/conn.rs": ["LendCredential"],
+      "crates/busbar-contract/src/conn.rs": ["Conns", "DeclaredConns", "LendCredential", "PollConns"],
       "crates/busbar-contract/src/export_calls.rs": ["ExportAxis", "ExportObserver"],
       "crates/busbar-contract/src/persistence.rs": ["PersistenceBackend"],
       "crates/busbar-contract/src/persistence/conformance.rs": ["Subject"],
@@ -104,5 +104,9 @@
       "crates/busbar-kernel/src/trust/validate.rs": "trust::validate::Grant is one scope or egress grant a visibility check needs (Copy by design), not the capability token"
     }
   },
-  "admitted": {}
+  "admitted": {
+    "crates/busbar-contract/src/conn.rs Conns": "Owner ruling D229-PM (22 Nov, PM default): spec/arch/DESIGN-REFINE.md section 22 freezes this trait as a real boundary; its consumers (contract conn::admissions AdmissionAuthority, kernel plane_driver far_end Egress, core-oauth2) sit below busbar-core-connector and cannot name Connector, its one impl.",
+    "crates/busbar-contract/src/conn.rs DeclaredConns": "Owner ruling D229-PM (22 Nov, PM default): spec/arch/DESIGN-REFINE.md section 22 freezes this trait as a real boundary; its consumers (contract conn::admissions AdmissionAuthority, kernel plane_driver far_end Egress, core-oauth2) sit below busbar-core-connector and cannot name Connector, its one impl.",
+    "crates/busbar-contract/src/conn.rs PollConns": "Owner ruling D229-PM (22 Nov, PM default): spec/arch/DESIGN-REFINE.md section 22 freezes this trait as a real boundary; its consumers (contract conn::admissions AdmissionAuthority, kernel plane_driver far_end Egress, core-oauth2) sit below busbar-core-connector and cannot name Connector, its one impl."
+  }
 }

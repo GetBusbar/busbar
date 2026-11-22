@@ -174,6 +174,14 @@ pub trait Breaker: Send + Sync {
         self.suppressed_since(destination, now).is_some()
     }
 
+    /// Side-effect-free: the reason the last hard-down of `destination` stated, in the plane's
+    /// own words ([`Self::observe_stated`]); `None` while no hard-down stated one. A breaker that
+    /// keeps no reason reads none.
+    fn hard_down_reason(&self, destination: DestinationId) -> Option<String> {
+        let _ = destination;
+        None
+    }
+
     /// A health probe's answer, already classified, recorded on EVERY cell of `destination`: a
     fn probed(&self, destination: DestinationId, outcome: Outcome, now: u64, token: &Pass<Route>);
 
