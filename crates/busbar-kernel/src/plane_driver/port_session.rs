@@ -2028,15 +2028,18 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
                     .any(|item| matches!(item, ToClient::Msg { .. }))
             {
                 Some("the answer writes a message to the caller")
-            } else if answer.exchanges.iter().any(|exchange| exchange.id != 0) {
-                Some("the answer opens an exchange other than exchange 0")
+            // A further exchange (UP_NEW, an id other than 0: the call a verify-on-call look sends once its
+            // listing is judged, a listing's next page) is driven for a DATA unit: it goes to the member in
+            // hand, on the same attempt, under the unit's own admission (`port_upstream::further`), and the
+            // far end re-admits it there (`FarEnd::followup`). Messages on any exchange stay refused outside
+            // a message session.
             } else if !messages
                 && answer
                     .exchanges
                     .iter()
                     .any(|exchange| !exchange.msgs.is_empty())
             {
-                Some("the answer carries messages on exchange 0 outside a message session")
+                Some("the answer carries messages on an exchange outside a message session")
             // The reads (LOOKUP, ENTITLE, JUDGE, and the destination's verification: TRUST,
             // TRUST_VERIFY), the handle that scopes an anonymous caller (HANDLE), and record writes
             // (STORE, DELETE, COMMIT) whose own flags bind every record to the caller
