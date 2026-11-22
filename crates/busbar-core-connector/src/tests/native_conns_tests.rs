@@ -5061,3 +5061,43 @@ async fn a_proxy_judgement_refusal_keeps_its_typed_answer() {
         "the target is never dialled around a proxy that failed"
     );
 }
+
+/// A1 4.4: an open request body that was never ended is unfinished whatever was read of its answer: on release its
+/// connection is never kept for another exchange (its stream is reset, no end of the body is ever sent). The same
+/// exchange with its body ended (or whole) is kept.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn release_resets_an_unended_open_body_and_keeps_an_ended_one() {
+    use super::native_conns::{Exchange, State};
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    for open_body in [false, true] {
+        let conn = connected(addr).await;
+        let (_far, _) = listener.accept().unwrap();
+        let exchange = Exchange {
+            state: State::Dialled(conn),
+            sending: None,
+            stream: None,
+            ended: true,
+            failed: None,
+            cause: None,
+            refused: None,
+            key: Some(key(1)),
+            reopen: None,
+            kept: false,
+            redialled: false,
+            resend: false,
+            sealed: None,
+            evidence: smallvec::SmallVec::new(),
+            upgraded: None,
+            last_text: None,
+            closed_with: None,
+            judged_under: crate::guard::generation(),
+            open_body,
+        };
+        assert_eq!(
+            exchange.release().is_ok(),
+            !open_body,
+            "an answer read to its end is kept only when its request body is not left open (open_body {open_body})"
+        );
+    }
+}
