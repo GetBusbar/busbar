@@ -169,17 +169,24 @@ impl Served {
     }
 
     /// `body` with its `{store}`, `{plugins}` and `{identity-providers}` placeholders replaced by
-    /// those sections of the document this root was started from.
+    /// those sections of the document this root was started from, and `{document-without-operator}`
+    /// by that whole document with its identity-provider definitions removed (a complete
+    /// configuration that builds, minus the operator the files define).
     fn filled(&self, body: &str) -> String {
-        ["store", "plugins", "identity-providers"].into_iter().fold(
-            body.to_string(),
-            |body, section| {
+        let mut without_operator = self.document.clone();
+        without_operator["identity-providers"] = json::json!({});
+        let body = body.replace(
+            "{document-without-operator}",
+            &json::to_string(&without_operator).expect("the document serializes"),
+        );
+        ["store", "plugins", "identity-providers"]
+            .into_iter()
+            .fold(body, |body, section| {
                 body.replace(
                     &format!("{{{section}}}"),
                     &json::to_string(&self.document[section]).expect("a section serializes"),
                 )
-            },
-        )
+            })
     }
 
     /// A setup write that must succeed.
@@ -685,8 +692,8 @@ fn surface_cases() -> Vec<Case> {
         // configuration documents (the operator's definition is file policy)
         c!("admin_auth_lockout", "PUT", "/admin-auth", "/admin-auth", None, Some(r#"{"admin_auth":["keys"]}"#), CONFLICT, TERMINAL, "lockout_self"),
         c!("apply_invalid_config", "POST", "/config/apply", "/config/apply", None, Some(r#"{"config":{"not_a_config_key":true,"providers":{},"store":{store},"plugins":{plugins}},"providers":{}}"#), BAD, INVALID, "invalid_config"),
-        c!("apply_operator_file_policy", "POST", "/config/apply", "/config/apply", None, Some(r#"{"config":{"providers":{},"store":{store},"plugins":{plugins},"identity-providers":{}},"providers":{}}"#), CONFLICT, TERMINAL, "operator_file_policy"),
-        c!("validate_operator_file_policy", "POST", "/config/validate", "/config/validate", None, Some(r#"{"config":{"providers":{},"store":{store},"plugins":{plugins},"identity-providers":{}},"providers":{}}"#), CONFLICT, TERMINAL, "operator_file_policy"),
+        c!("apply_operator_file_policy", "POST", "/config/apply", "/config/apply", None, Some(r#"{"config":{document-without-operator},"providers":{}}"#), CONFLICT, TERMINAL, "operator_file_policy"),
+        c!("validate_operator_file_policy", "POST", "/config/validate", "/config/validate", None, Some(r#"{"config":{document-without-operator},"providers":{}}"#), CONFLICT, TERMINAL, "operator_file_policy"),
         c!("settings_operator_file_policy", "PUT", "/config/settings", "/config/settings", None, Some(r#"{"document_patch":{"set":{"/plugins/dir":"/srv/elsewhere"}}}"#), CONFLICT, TERMINAL, "operator_file_policy"),
         c!("tree_bad_view", "GET", "/config/tree", "/config/tree?view=bogus", None, None, BAD, INVALID, "invalid_query_value"),
         c!("tree_unknown_section", "GET", "/config/tree", "/config/tree?section=no_such_section", None, None, MISSING, NOT_FOUND, "unknown_resource"),
