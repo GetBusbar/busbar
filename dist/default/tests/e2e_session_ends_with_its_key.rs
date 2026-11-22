@@ -191,9 +191,10 @@ fn boot(tag: &str, rt: u16, chat: u16) -> Node {
         .staged_image("transport", WS_TRANSPORT_IMAGE)
         // The llm plane dials its plaintext loopback provider only under its own audited
         // acceptance.
+        // A second pool, `spare`, over the same model: a key granted both can be narrowed to it.
         .section(
             "pools:\n  models:\n    chat-model:\n      provider: mock\n  e2e:\n    members:\n      \
-             - { model: chat-model }\n  \
+             - { model: chat-model }\n  spare:\n    members:\n      - { model: chat-model }\n  \
              insecure_transport: { accept: plaintext, reason: \"loopback test upstream\" }\n",
         )
         // The fake Realtime provider is plaintext `ws://` on loopback: only the streaming plane's
@@ -664,6 +665,99 @@ fn goes_on_when_narrowed_elsewhere(tag: &str, door: Door, narrowing: &Value) {
 
 /// How long a live answer must stay open after a narrowing that leaves its scope.
 const NARROWED_GRACE: Duration = Duration::from_secs(2);
+
+/// A key granted `pools` and the session's model, with a live answer on `door`, is narrowed by
+/// `narrowing` so it no longer holds the scope the answer was admitted on: the answer ends, as
+/// revoked for a narrowed key, at the narrowing's one publication; a new request on the same door
+/// is refused; the cut unit settles once; and the same answer on a key nobody narrowed goes on.
+fn ends_when_narrowed(tag: &str, door: Door, pools: &[&str], narrowing: &Value) {
+    let runtime = runtime();
+    let provider = runtime.block_on(RtProvider::start());
+    let (chat, _hold) = held_stream_provider();
+    let node = boot(tag, provider.port, chat);
+    let grant = |name: &str| {
+        node.mint(&json!({
+            "name": name,
+            "allowed_pools": pools,
+            "allowed_streams": ["test-model"],
+        }))
+    };
+    let key = grant("e2e-cut");
+    let kept = grant("e2e-spared");
+
+    let mut live = open_live(&runtime, &node, &key, door);
+    let mut other = open_live(&runtime, &node, &kept, door);
+
+    let answer = node.operator(
+        "PATCH",
+        &format!("/api/v1/admin/keys/{}", key.id),
+        Some(narrowing),
+    );
+    assert_eq!(answer.status, 200, "the narrowing: {}", answer.text());
+
+    let what = "narrowed";
+    ends(&runtime, &mut live, what);
+    refused_anew(&runtime, &node, &key, door, what);
+    assert!(
+        said(&node, &key, what),
+        "the engine never said it ended a connection for the {what} key"
+    );
+    assert!(
+        !node
+            .log()
+            .lines()
+            .any(|line| line.contains("CR_REVOKED") && line.contains(&kept.id)),
+        "the engine ended a connection for a key nobody narrowed"
+    );
+    billed_once(&node, &key, door);
+
+    // The other key's answer is still live: nothing of it has settled.
+    let status = door.status();
+    assert_eq!(
+        node.records_of(&kept)
+            .iter()
+            .filter(|record| record["status"] == status)
+            .count(),
+        0,
+        "the other key's answer settled while still open"
+    );
+    if let Live::Session(session) = &mut other {
+        runtime.block_on(async {
+            session.close(None).await.expect("the other session closes");
+        });
+        node.settled_where(&kept, |record| record["status"] == status);
+    }
+}
+
+#[test]
+fn a_stream_ends_when_its_key_loses_its_pool() {
+    ends_when_narrowed(
+        "lifecycle-narrowed-pool-stream",
+        Door::Stream,
+        &["e2e"],
+        &json!({ "allowed_pools": [] }),
+    );
+}
+
+#[test]
+fn a_session_ends_when_its_key_loses_its_stream() {
+    ends_when_narrowed(
+        "lifecycle-narrowed-stream-session",
+        Door::Session,
+        &["e2e"],
+        &json!({ "allowed_streams": [] }),
+    );
+}
+
+#[test]
+fn a_stream_ends_when_its_key_is_narrowed_to_its_other_pool() {
+    ends_when_narrowed(
+        "lifecycle-narrowed-other-pool-stream",
+        Door::Stream,
+        &["e2e", "spare"],
+        &json!({ "allowed_pools": ["spare"] }),
+    );
+}
 
 #[test]
 fn a_revoked_key_ends_its_live_stream() {
