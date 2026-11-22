@@ -168,6 +168,30 @@
     "retired": false
   },
   {
+    "code": "BUSBAR-1015",
+    "number": 1015,
+    "class": "durability",
+    "slug": "readiness-durability-absent",
+    "title": "Not ready: governed admission has no durability journal",
+    "severity": "actionable",
+    "summary": "Governance is configured but this process bound its probes without a durability journal, so no governed request could be settled. /readyz answers 503 and GET /info readiness names this reason from the time the probes were bound (since_ms).",
+    "action": "Configure the store so the durability journal opens, then restart.",
+    "since": "1.6.0",
+    "retired": false
+  },
+  {
+    "code": "BUSBAR-1016",
+    "number": 1016,
+    "class": "durability",
+    "slug": "readiness-journal-refuses-money",
+    "title": "Not ready: the durability journal refuses money-bearing work",
+    "severity": "actionable",
+    "summary": "The durability journal refuses to stage spend (the store's in-flight queue is exhausted, or its flush is stalled or over its budget). /readyz answers 503 and GET /info readiness names this reason with the time the refusal began (since_ms).",
+    "action": "Check the store's latency and availability; readiness returns once the journal stages again.",
+    "since": "1.6.0",
+    "retired": false
+  },
+  {
     "code": "BUSBAR-2001",
     "number": 2001,
     "class": "audit",
@@ -2412,6 +2436,18 @@
     "retired": false
   },
   {
+    "code": "BUSBAR-5053",
+    "number": 5053,
+    "class": "proxy",
+    "slug": "readiness-no-usable-lanes",
+    "title": "Not ready: no usable lanes",
+    "severity": "actionable",
+    "summary": "Every member of every seat this generation published is suppressed by its breaker (an upstream outage the probes or traffic recorded). /healthz answers 503 \"no usable lanes\", /readyz answers 503 and GET /info readiness names this reason with the time the last usable lane went down (since_ms).",
+    "action": "Check the upstreams' availability; readiness returns once a half-open probe succeeds on any lane.",
+    "since": "1.6.0",
+    "retired": false
+  },
+  {
     "code": "BUSBAR-6001",
     "number": 6001,
     "class": "plugins",
@@ -2840,6 +2876,18 @@
     "severity": "benign_recurring",
     "summary": "A plane instance reported USAGE with a scale above 6. The ledger counts in micro-units, so busbar rounded the quantity half-even to six decimal places before checkpointing or billing it. Each rounding is audited as `plane_usage_rounded` (verdict `degraded`) under the request's principal, naming the unit and the class.",
     "action": "None needed for a plane that reports at most nine decimal places and tolerates micro-unit rounding. If the rounding matters, have the plane report in a coarser unit so the quantity fits six decimal places.",
+    "since": "1.6.0",
+    "retired": false
+  },
+  {
+    "code": "BUSBAR-7112",
+    "number": 7112,
+    "class": "plane",
+    "slug": "readiness-plane-not-open",
+    "title": "Not ready: a configured plane is not open",
+    "severity": "actionable",
+    "summary": "A plane configured in this generation has a door slot whose facing did not answer, so it serves nothing. /readyz answers 503 and GET /info readiness names this reason with the time the plane's door was first refused (since_ms), kept across reloads while it stays refused.",
+    "action": "Read the plane's own diagnostic for why its door did not open, fix it and reload.",
     "since": "1.6.0",
     "retired": false
   },
@@ -3646,6 +3694,30 @@
     "action": "Nothing emits this code.",
     "since": "1.6.0",
     "retired": true
+  },
+  {
+    "code": "BUSBAR-9027",
+    "number": 9027,
+    "class": "boot",
+    "slug": "readiness-stopping",
+    "title": "Not ready: the process is shutting down",
+    "severity": "actionable",
+    "summary": "/readyz answers 503 and GET /info readiness names this reason from the moment the shutdown began (since_ms). Listeners keep serving running requests until the drain ends; liveness is unaffected.",
+    "action": "Route new traffic to another instance until this one restarts.",
+    "since": "1.6.0",
+    "retired": false
+  },
+  {
+    "code": "BUSBAR-9028",
+    "number": 9028,
+    "class": "boot",
+    "slug": "readiness-unbound",
+    "title": "Not ready: the root has not bound this process's readiness inputs",
+    "severity": "actionable",
+    "summary": "/readyz answers 503 and GET /info readiness names this reason while the root has not yet bound the durability service the probes read (boot has not finished).",
+    "action": "Wait for boot to finish. If it persists, read the boot log for the step that did not complete.",
+    "since": "1.6.0",
+    "retired": false
   },
   {
     "code": "BUSBAR-9101",
