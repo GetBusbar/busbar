@@ -562,8 +562,12 @@ fn take<K: Calls + ?Sized>(
         fed.asked.take(&mut answer);
     }
     fed.client.extend(answer.client);
-    fed.follow
-        .extend(answer.exchanges.drain(..).filter(|exchange| exchange.id != 0));
+    fed.follow.extend(
+        answer
+            .exchanges
+            .drain(..)
+            .filter(|exchange| exchange.id != 0),
+    );
     fed.needs.extend(
         answer
             .facts
