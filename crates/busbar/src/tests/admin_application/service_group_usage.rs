@@ -163,9 +163,11 @@ async fn get_group_usage_splits_window_pool_buckets_and_derives_remaining() {
         .expect("the actual root built governance");
     let k = usage_key("acme");
     let now = busbar_kernel::store::now();
+    gov.prepare_fleet_caps(&app.cost, &k, "", now).await;
     gov.try_admit(&app.cost, &k, "frontier", now)
         .expect("frontier request admits");
     gov.record_usage(&app.cost, &k, "frontier", "m", &input_toks(100_000), now);
+    gov.prepare_fleet_caps(&app.cost, &k, "", now).await;
     gov.try_admit(&app.cost, &k, "value", now)
         .expect("value request admits");
     gov.record_usage(&app.cost, &k, "value", "m", &input_toks(50_000), now);
