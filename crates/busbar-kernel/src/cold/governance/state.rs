@@ -4,19 +4,18 @@
 //! `governance::state` cold code (see `crate::cold::governance`).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::AtomicI64;
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 
 use busbar_contract::count::{Count, COUNT_SCALE};
 use busbar_contract::kept::Text;
-use busbar_contract::records::ScopeRef;
 
-use crate::governance::{BudgetCell, LimitBlocked, MeterKey, UsageDelta};
+use crate::governance::exact_debt::ExactUsageDelta;
+use crate::governance::{LimitBlocked, MeterKey, UsageDelta};
 
 /// `mod`: an owned-message error's text, rendered once on the failure path (`rendered_error`).
 #[cold]
 pub(crate) fn mod_error_text(error: &dyn std::fmt::Display) -> String {
-    error.to_string()
+    format!("{error}")
 }
 
 /// `mod`: the per-bucket overflow sentinel a metering cell coalesces into once its shard is at cap.
@@ -39,30 +38,11 @@ pub(crate) fn mod_meter_key_first(key: &MeterKey) -> MeterKey {
     key.clone()
 }
 
-/// `state`: an admission refused because the key names a group this node does not have.
+/// `state`: an admission refused because the key names a group this node does not have: the name
+/// is the key's own plain string (no configured group holds it), made shared text here.
 #[cold]
 pub(crate) fn state_missing_group(group: &str) -> LimitBlocked {
-    LimitBlocked::MissingGroup(group.to_owned())
-}
-
-/// `state`: an admission refused by one limit bucket, naming its group, metric and window.
-#[cold]
-pub(crate) fn state_limit_blocked(
-    group: &str,
-    metric: &'static str,
-    window: Option<&'static str>,
-    scope: Option<&ScopeRef>,
-    downgrade_to: Option<&ScopeRef>,
-    retry_after: Option<u64>,
-) -> LimitBlocked {
-    LimitBlocked::Limit {
-        group: group.to_owned(),
-        metric,
-        window,
-        scope: scope.map(|s| s.value.clone()),
-        downgrade_to: downgrade_to.map(|s| s.value.clone()),
-        retry_after,
-    }
+    LimitBlocked::MissingGroup(Text::from(Arc::<str>::from(group)))
 }
 
 /// `state`: the one-fee-request unit map, built once per process.
@@ -76,40 +56,18 @@ pub(crate) fn state_per_request_one() -> BTreeMap<String, Count> {
     one
 }
 
-/// `state`: a bucket's cell, keyed once, the first time the bucket is charged: the one allocation
-/// of the bucket's name, which the map keeps as its key for the cell's life. It answers the key
-/// with the cell, so the charge that made it names it by sharing the key.
+/// `state`: the key's own budget bucket named by the key's id, made shared text: the one name a
+/// refusal or a first charge names that the cost model does not hold (a key's id is the key's own
+/// plain string).
 #[cold]
-pub(crate) fn state_fresh_cell<'m>(
-    map: &'m mut foldhash::HashMap<Text, BudgetCell>,
-    bucket: &str,
-    window: u64,
-) -> (Text, &'m mut BudgetCell) {
-    let name = Text::from(Arc::<str>::from(bucket));
-    let cell = map
-        .entry(name.clone())
-        .or_insert_with(|| BudgetCell::fresh(window));
-    (name, cell)
+pub(crate) fn state_key_bucket_name(id: &str) -> Text {
+    Text::from(Arc::<str>::from(id))
 }
 
 /// `state`: a bucket learns an owning group once, the first time it is charged through it.
 #[cold]
 pub(crate) fn state_owner_first(owners: &mut BTreeSet<String>, group: &str) {
     owners.insert(group.to_owned());
-}
-
-/// `state`: a group's concurrency gauge, keyed once, the first time the group is admitted.
-#[cold]
-pub(crate) fn state_concurrent_gauge_first(
-    gauges: &RwLock<foldhash::HashMap<String, Arc<AtomicI64>>>,
-    group: &str,
-) -> Arc<AtomicI64> {
-    gauges
-        .write()
-        .unwrap_or_else(|p| p.into_inner())
-        .entry(group.to_owned())
-        .or_default()
-        .clone()
 }
 
 /// `state`: a bucket's first authoritative observation total, keyed once per bucket.
@@ -130,7 +88,7 @@ pub(crate) fn state_observation_first(
 
 /// `state`: the one fee a failed request takes back from a window its cell already rolled past.
 #[cold]
-pub(crate) fn state_refund_delta(lane: Option<(&str, &str)>) -> UsageDelta {
+fn state_refund_delta(lane: Option<(&str, &str)>) -> UsageDelta {
     match lane {
         None => UsageDelta {
             billable_requests: -1,
@@ -149,6 +107,21 @@ pub(crate) fn state_refund_delta(lane: Option<(&str, &str)>) -> UsageDelta {
             }
         }
     }
+}
+
+/// `state`: that refund as the exact debts a rolled window parks: the plain debt and its twin
+/// dated to `era`, each made exact once, here, on the failed request's path.
+#[cold]
+pub(crate) fn state_refund_debt(
+    lane: Option<(&str, &str)>,
+    era: busbar_kernel_ledger::cost::RawRateEra,
+) -> (ExactUsageDelta, ExactUsageDelta) {
+    let taken_back = state_refund_delta(lane);
+    let dated = crate::off_path::governance::state::mod_dated_delta(&taken_back, era);
+    (
+        ExactUsageDelta::from_signed(&taken_back),
+        ExactUsageDelta::from_signed(&dated),
+    )
 }
 
 /// `signing`: the signed token text, `prefix` + base64url(payload) + `.` + base64url(signature),
