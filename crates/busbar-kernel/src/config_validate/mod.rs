@@ -1856,7 +1856,7 @@ pub(crate) use secret_refs::{keyless_credential_allowed, secret_refs};
 pub(crate) use undeclared_secret_refs::undeclared_secret_refs;
 
 mod check;
-pub use check::{check, check_with, no_root_rules, Check, Refusal};
+pub use check::{check, check_undeclared_references, check_with, no_root_rules, Check, Refusal};
 
 fn validate_providers_with(
     _known: &[&str],
