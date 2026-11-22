@@ -46,7 +46,6 @@ pub(crate) fn refuse_empty_boot_chain(app: &App) -> Result<(), String> {
 /// instance refuses the candidate, so no admin request is ever judged while its configured
 /// instance is unopened.
 pub(crate) fn install(app: &mut App, auth: Arc<AuthSet>, epoch: u64) -> Result<(), String> {
-    refuse_responder_authority(app, &auth)?;
     let mut chains = BTreeMap::new();
     let mut unset = BTreeSet::new();
     for name in &app.admin_chain {
@@ -78,11 +77,9 @@ pub(crate) fn install(app: &mut App, auth: Arc<AuthSet>, epoch: u64) -> Result<(
     // its chain here, under its own provider's bindings and ceiling. A request is judged only by
     // the positions `admin_chain` names; one it does not name is never asked.
     for (name, instance) in auth.in_opened_order() {
-        // A responder never identifies: it is no admin position (`refuse_responder_authority`).
         if chains.contains_key(name)
             || unset.contains(name)
             || instance.opened.methods & busbar_plugin_abi::auth::M_VERIFY == 0
-            || instance.opened.port.responder().is_some()
         {
             continue;
         }
@@ -127,41 +124,6 @@ pub(crate) fn install(app: &mut App, auth: Arc<AuthSet>, epoch: u64) -> Result<(
                 .map(|(name, instance)| (Box::from(name), instance.opened.who.instance)),
         ),
     ));
-    Ok(())
-}
-
-/// A4 design 3: a responder (D_RESPONDER) answers response fields and never identifies, so no admin authority
-/// may rest on one. A binding under `auth.role_bindings.<responder>` would grant to principals it never
-/// identifies, and a `max_admin_scope` on its definition caps an authority it can never hold: either refuses
-/// the candidate, at boot and on every reload. Naming one in `auth.admin_auth` is refused where the admin chain
-/// is assembled ([`AuthSet::operator_chain`]).
-fn refuse_responder_authority(app: &App, auth: &AuthSet) -> Result<(), String> {
-    use busbar_kernel::diagnostics::coded;
-    for (name, instance) in auth.in_opened_order() {
-        if instance.opened.port.responder().is_none() {
-            continue;
-        }
-        if app.role_bindings.contains_key(name) {
-            return Err(coded::config_role_binding_invalid(format_args!(
-                "auth.role_bindings.{name}: '{name}' is a responder (D_RESPONDER): it never \
-                 identifies anyone, so a binding under it grants nothing. Remove \
-                 auth.role_bindings.{name}"
-            ))
-            .to_string());
-        }
-        if app
-            .identity_providers
-            .get(name)
-            .is_some_and(|definition| definition.max_admin_scope.is_some())
-        {
-            return Err(coded::config_auth_policy_invalid(format_args!(
-                "identity-providers.{name}.max_admin_scope: '{name}' is a responder \
-                 (D_RESPONDER): it never identifies anyone, so it can hold no admin scope. Remove \
-                 max_admin_scope from identity-providers.{name}"
-            ))
-            .to_string());
-        }
-    }
     Ok(())
 }
 
