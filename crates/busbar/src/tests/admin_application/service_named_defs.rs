@@ -62,10 +62,21 @@ impl PersistenceBackend for OverlayReads {
     }
 }
 
+/// The named-map section these reads are served under. Core's own `/identity-providers` and
+/// `/export` named-map paths are removed in 1.6.0 (ADMIN-API-1.6 §0.2, CON-6): the named-map
+/// CRUD serves plane-owned sections only, so the reads go through the fixture plane's section
+/// (`admin_served_surface`'s `PROBE`), published and configured.
+fn section() -> busbar_kernel::config::named_map::NamedMapSection {
+    busbar_kernel::config::named_map::NamedMapSection::Plane(
+        super::admin_application_admin_served_surface::PROBE_SECTION,
+    )
+}
+
 /// The named-defs deployment served as the product serves it (`native_admin::prepare` and
 /// `serve`): its admin listener judges the operator credential through the native admin authority
-/// over the deployment's opened auth instances, and its configuration overlay is read through
-/// `OverlayReads` over a native test Store, as the served faulted-overlay tests read theirs.
+/// over the deployment's opened auth instances, its plane list holds the fixture plane with its
+/// section configured, and its configuration overlay is read through `OverlayReads` over a native
+/// test Store, as the served faulted-overlay tests read theirs.
 struct NamedDefs {
     addr: std::net::SocketAddr,
     server: tokio::task::JoinHandle<()>,
@@ -76,6 +87,13 @@ struct NamedDefs {
 
 async fn serve_named_defs() -> NamedDefs {
     crate::dist_root_install::install();
+    busbar_kernel::plane_driver::registry::publish_planes(&[
+        &super::admin_application_admin_served_surface::PROBE,
+    ]);
+    assert!(
+        busbar_kernel::config::named_map::NamedMapSection::sections().contains(&section()),
+        "the published plane's named-definition list is a named-map section"
+    );
     let library_path = crate::root::test_plugins::application_store_library();
     let module = crate::root::test_plugins::native_image(&library_path).name;
     let manifest = crate::root::test_plugins::native_manifest(
@@ -122,12 +140,15 @@ async fn serve_named_defs() -> NamedDefs {
     let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(core)
         .expect("actual Store overlay");
     let carried = overlay.clone();
-    let (app, prepared) = crate::distribution::rig::native_admin::prepare(
+    let (mut app, prepared) = crate::distribution::rig::native_admin::prepare(
         crate::distribution::rig::native_admin::AdminServing::new(document, plugin_config)
             .without_overlay()
             .edit(move |app| app.overlay_path = Some(carried)),
     )
     .await;
+    app.plane_sections
+        .get_or_insert_with(Default::default)
+        .insert(super::admin_application_admin_served_surface::PROBE_SECTION);
     let (addr, server, kept) = prepared.serve(app).await.into_parts();
     NamedDefs {
         addr,
@@ -168,7 +189,7 @@ async fn list_named_defs_reads_the_overlay_off_the_async_worker() {
         let _ = done.send(());
     });
     let client = reqwest::Client::new();
-    let root = busbar_kernel::config::named_map::NamedMapSection::Export.path_root();
+    let root = section().path_root();
     let response = client
         .get(format!("http://{addr}/api/v1/admin{root}"))
         .header("authorization", "Bearer admintok")
@@ -218,7 +239,7 @@ async fn get_named_def_reads_the_overlay_off_the_async_worker() {
         let _ = done.send(());
     });
     let client = reqwest::Client::new();
-    let root = busbar_kernel::config::named_map::NamedMapSection::Export.path_root();
+    let root = section().path_root();
     let response = client
         .get(format!("http://{addr}/api/v1/admin{root}/absent"))
         .header("authorization", "Bearer admintok")
@@ -253,14 +274,15 @@ async fn named_defs_still_flag_an_unparseable_overlay_entry() {
     } = serve_named_defs().await;
     busbar_kernel::config::overlay::persist_named_map_async(
         Some(&overlay),
-        busbar_kernel::config::named_map::NamedMapSection::Export,
+        section(),
         "broken",
-        Some(&serde_json::json!({"no_such_field": true})),
+        // A plane entry whose `timeout:` is no duration: the plane grammar cannot read it.
+        Some(&serde_json::json!({ (busbar_contract::section::ENTRY_TIMEOUT_KEY): true })),
     )
     .await
     .expect("the actual Store retains the unparseable definition");
     let client = reqwest::Client::new();
-    let root = busbar_kernel::config::named_map::NamedMapSection::Export.path_root();
+    let root = section().path_root();
     let response = client
         .get(format!("http://{addr}/api/v1/admin{root}"))
         .header("authorization", "Bearer admintok")
@@ -307,7 +329,7 @@ async fn named_defs_propagate_store_overlay_read_failures() {
     } = serve_named_defs().await;
     faults.fail.store(true, Ordering::SeqCst);
     let client = reqwest::Client::new();
-    let root = busbar_kernel::config::named_map::NamedMapSection::Export.path_root();
+    let root = section().path_root();
     for suffix in ["", "/absent"] {
         let response = client
             .get(format!("http://{addr}/api/v1/admin{root}{suffix}"))
