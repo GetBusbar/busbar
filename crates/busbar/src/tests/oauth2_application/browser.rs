@@ -22,6 +22,8 @@ pub(crate) struct Jar {
     /// stored only when it is (RFC 6265bis §5.5), which is what makes a `Secure` attribute on a
     /// plain-HTTP deployment show up here as a missing cookie rather than as nothing at all.
     secure_connection: bool,
+    /// The operator credential this browser presents to the admin pages (`/oauth/..`).
+    operator: Option<&'static str>,
 }
 
 impl Jar {
@@ -29,6 +31,15 @@ impl Jar {
         Self {
             cookies: Vec::new(),
             secure_connection,
+            operator: None,
+        }
+    }
+
+    /// A browser the operator drives: it presents the operator credential to the admin pages.
+    pub(crate) fn operator(secure_connection: bool) -> Self {
+        Self {
+            operator: Some(super::consent_tests::OPERATOR),
+            ..Self::new(secure_connection)
         }
     }
 
@@ -129,6 +140,11 @@ pub(crate) async fn send_as(
     let path = path_of(url);
     let post = method == reqwest::Method::POST;
     let mut req = client.request(method, url);
+    let bearer = bearer.or_else(|| {
+        path.starts_with("/oauth/")
+            .then_some(jar.operator)
+            .flatten()
+    });
     if let Some(bearer) = bearer {
         req = req.bearer_auth(bearer);
     }
