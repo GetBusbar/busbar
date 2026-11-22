@@ -1628,8 +1628,8 @@ mod caller_rig {
             busbar_kernel_breaker::Breaker::observe(&self.unit, pool, d, outcome, &self.cfg, now, t)
         }
 
-        fn suppressing(&self, d: DestinationId, now: u64) -> bool {
-            self.unit.suppressing(d, now)
+        fn suppressed_since(&self, d: DestinationId, now: u64) -> Option<u64> {
+            self.unit.suppressed_since(d, now)
         }
 
         fn probed(&self, d: DestinationId, outcome: Outcome, now: u64, t: &Pass<Route>) {

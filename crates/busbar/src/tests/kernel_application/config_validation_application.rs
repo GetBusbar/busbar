@@ -282,14 +282,27 @@ pub(crate) fn boot_read(document: serde_json::Value) -> Result<config::DeployCfg
         enabled: false,
         ..Default::default()
     };
-    boot_read_under(&plugins, document)
+    read_admitted_under(document, &plugins)
 }
 
-/// [`boot_read`] admitted under `plugins`: a deployment later built under the same plugins
-/// configuration (the build refuses one that changed after admission) is read under it.
+/// The boot read of a deployment that is built under `plugins`: the document states that very
+/// plugin policy, and its read is admitted under it, so the build judges the policy its read
+/// was admitted under (a read admitted under another policy is refused at build).
 pub(crate) fn boot_read_under(
+    mut document: serde_json::Value,
     plugins: &config::PluginsCfg,
+) -> Result<config::DeployCfg, Vec<String>> {
+    if document.get("plugins").is_none() {
+        document["plugins"] =
+            serde_json::to_value(crate::root::test_plugins::config_document(plugins))
+                .map_err(|e| vec![e.to_string()])?;
+    }
+    read_admitted_under(document, plugins)
+}
+
+fn read_admitted_under(
     document: serde_json::Value,
+    plugins: &config::PluginsCfg,
 ) -> Result<config::DeployCfg, Vec<String>> {
     crate::dist_root_install::install();
     crate::root::test_plugins::bind_operator();
@@ -2406,6 +2419,7 @@ fn gate_hook(plugin: &str, timeout_ms: u64) -> config::HookCfg {
         groups: Vec::new(),
         phase: Vec::new(),
         child_dispatch: None,
+        expose_message: false,
     }
 }
 
@@ -3731,6 +3745,7 @@ fn test_validate_runs_on_resolved_root_cfg_clean_config() {
     let yaml = operator
         + r#"
 listen: "0.0.0.0:8080"
+listen_insecure_transport: { accept: [plaintext], reason: "test fixture listener" }
 auth:
   chain:
     - keys
@@ -3834,6 +3849,7 @@ store:
 fn test_validate_accepts_plugin_backed_secret_module_config() {
     let yaml = r#"
 listen: "0.0.0.0:8080"
+listen_insecure_transport: { accept: [plaintext], reason: "test fixture listener" }
 providers:
   acme:
     api_key: { module: acme-vault, settings: { path: "secret/data/acme#key" } }
@@ -3864,6 +3880,7 @@ store:
 fn test_validate_runs_on_resolved_root_cfg_collects_new_surface_faults() {
     let yaml = r#"
 listen: "0.0.0.0:8080"
+listen_insecure_transport: { accept: [plaintext], reason: "test fixture listener" }
 auth:
   chain:
     - keys
