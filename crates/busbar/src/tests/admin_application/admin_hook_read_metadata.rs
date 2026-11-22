@@ -545,11 +545,19 @@ async fn test_admin_v1_config_effective_snapshot_no_secrets() {
         .unwrap()
         .iter()
         .any(|h| h["name"] == "g"));
-    assert!(body["global_hooks"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|n| n == "g"));
+    // `global_hooks` is set only by the admin overlay (kernel config/mod.rs); a document's
+    // `pools.hooks` is the llm plane section's own list and reads back under that section.
+    assert_eq!(
+        body["global_hooks"],
+        json::json!([]),
+        "a document's pools.hooks does not fill global_hooks: {text}"
+    );
+    assert!(
+        llm["hooks"]
+            .as_array()
+            .is_some_and(|hooks| hooks.iter().any(|n| n == "g")),
+        "the llm plane's own section carries hook `g`: {text}"
+    );
 
     for needle in ["admintok", "client_tokens", "api_key", "secret"] {
         assert!(
