@@ -18,7 +18,7 @@ R16	POST	/v1/audio/translations	llm	walk:pool	multipart-audio	401	401	200	403	RI
 R17	POST	/v1/audio/speech	llm	walk:pool	openai-speech	401	401	200	403	RIGHT	gap G5
 R18	POST	/v1/responses	llm	walk:pool	openai-responses	401	401	200	403	RIGHT	
 R19	POST	/v1/messages	llm	walk:pool	anthropic-chat	401	401	200	403	RIGHT	
-R19x	POST	/anything/v1/messages	-	none	anthropic-chat	401	401	404	404	BETTER	suffix match dropped (decision 13c): a named pool path only
+R19x	POST	/anything/v1/messages	-	none	anthropic-chat	401	401	404	403	BETTER	suffix match dropped (decision 13c): a named pool path only; the key without the grant is refused at Approve before the plane walks the path (GS-1), so it never learns which pools exist (GRANT-SCOPE rule 7)
 R20	POST	/v2/chat	llm	walk:pool	cohere-chat	401	401	200	403	RIGHT	
 R21	POST	/v2/embed	llm	walk:pool	cohere-embed	401	401	200	403	RIGHT	gap G5
 R22	POST	/v2/rerank	llm	walk:pool	cohere-rerank	401	401	200	403	RIGHT	gap G5
@@ -45,7 +45,7 @@ N08b	GET	/v1/realtime?model=voice-model	streaming	upgrade:streaming	-	401	401	10
 N09	POST	/v1/messages/count_tokens	llm	walk:pool	anthropic-count	401	401	200	403	NEW	not a v1.5.5 route (v1.5.5 answered its fallback 404); plane-llm declares it beside Messages, the same walk, no usage stated
 X01	GET	/nope	-	none	-	401	401	404	404	BETTER	gap G4: a good key on an unknown path is told 404
 X02	DELETE	/v1/chat/completions	-	wrong-method	-	401	401	405+Allow	405+Allow	BETTER	
-X03	POST	/v1/chat/completions	llm	walk:pool	oversized	401	401	413	413	RIGHT	answered, connection kept (gap G10)
+X03	POST	/v1/chat/completions	llm	walk:pool	oversized	401	401	413	403	BETTER	Approve refuses the key without the grant before the transport judges the body's size, as X04 (GS-1); the good key stays 413, answered, connection kept (gap G10)
 X04	POST	/v1/chat/completions	llm	walk:pool	trailers	401	401	400	403	BETTER	Approve refuses the key without the grant before the plane or the transport judges the request shape (GS-1); the good key stays 400, answered, connection kept (gap G10)
 
 v155_row	v155_route	listener	probe	body	outcome	reason
