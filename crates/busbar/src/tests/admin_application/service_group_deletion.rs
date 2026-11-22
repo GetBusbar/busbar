@@ -68,6 +68,7 @@ async fn build_without_group_removes_leaf() {
         &crate::root::test_plugins::trusted_config(&directory),
     );
     let mut document = serde_json::json!({
+        "listen": "127.0.0.1:0",
         "providers": {},
         "groups": groups,
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": {"file": signing_key} },
@@ -76,9 +77,10 @@ async fn build_without_group_removes_leaf() {
         "advanced": {  },
     });
     document["identity-providers"][operator] = serde_json::json!({"module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) }});
-    document["plugins"] =
-        serde_json::to_value(crate::root::test_plugins::trusted_config_document(&directory))
-            .unwrap();
+    document["plugins"] = serde_json::to_value(crate::root::test_plugins::trusted_config_document(
+        &directory,
+    ))
+    .unwrap();
     // The disk base holds no groups: the tree under test lives in the overlay persisted below.
     let mut disk = document.clone();
     disk["groups"] = serde_json::json!({});
