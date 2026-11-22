@@ -45,7 +45,7 @@ throughput windows.
 | `mock` | one hyper server (h1 + h2c, plaintext and TLS listeners) on its own runtime. Every far end but the six dialects is data, `far-ends.yaml` (counter, scenario variables, routes, reply: fixed, count, rpc, signed): the six LLM dialects whole/streamed/tool-call (shapes of the oracle mock that `tests/upgrade` vendors), MCP server, A2A agent (JWS-signed card), OAuth/OIDC IdP token endpoint, Vault KV v2, OTLP and webhook sinks, webrequest sidecar, decisions (jev/nanojev), streams session mint |
 | `gateway` | boots the binary (work dir, `config.yaml`, `providers.yaml`, `signing.key`, admin token, listener ports held until spawn), waits for `/healthz` from a listener the child itself owns; the shape of the upgrade harness's `Gateway::boot`, to be replaced by it when that lands |
 | `procstat` | process CPU time and RSS on Linux (`/proc`) and macOS (`proc_pidinfo`); listening-socket ownership (`/proc`, `lsof`) |
-| `scenario` | the data files: `scenarios/*.yaml` (config + setup + cases, or an `llm_matrix`), `scenarios/suites.yaml` |
+| `scenario` | the data files: `scenarios/*.yaml` (config + setup + cases, or a `matrix`), `scenarios/suites.yaml` |
 
 ## Scenario files
 
@@ -67,7 +67,7 @@ cases:                     # each measured separately against the same booted ga
     requests: [{ path: /mcp, headers: {...}, body: '...', contains: "ping: hammer", weight: 1 }]
     direct: { listener: mock, path: /mcp, body: '...' }    # the upstream request, for added latency
     background: { shape: {...}, requests: [...] }          # e.g. admin ops under load
-llm_matrix:                # generated LLM cases: ingress x egress x stream x pad x tools
+matrix:                    # generated shaped cases: ingress x egress x stream x pad x function_call
   - { ingress: [openai, anthropic], egress: [openai], stream: [false, true], key: "{KEY}" }
 ```
 

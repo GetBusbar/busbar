@@ -8,6 +8,7 @@
 //! text into content deltas, and matching a request path to a shape. Every answer is built ONCE
 //! at start (no per-request JSON work) for the configured pad and chunk count.
 
+use crate::search::memfind;
 use bytes::Bytes;
 use sonic_rs::{JsonContainerTrait as _, JsonValueMutTrait as _, Value};
 use std::collections::BTreeMap;
@@ -466,10 +467,6 @@ impl Shaped {
     }
 }
 
-pub fn memfind(hay: &[u8], needle: &[u8]) -> bool {
-    needle.is_empty() || hay.windows(needle.len()).any(|w| w == needle)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -477,14 +474,6 @@ mod tests {
 
     fn spec() -> Spec {
         crate::mock::far_end::shaped_spec().expect("far-ends.yaml has a shaped far end")
-    }
-
-    #[test]
-    fn memfind_matches_driver_semantics() {
-        assert!(memfind(b"abc", b"")); // red today: windows(0) panics
-        assert!(memfind(b"", b""));
-        assert!(memfind(b"xx\"tools\"", b"\"tools\""));
-        assert!(!memfind(b"ab", b"abc"));
     }
 
     #[test]
