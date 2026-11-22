@@ -932,6 +932,16 @@ crate::kind! {
             /// reads a caller's credential is not mounted: it is never served unbound. Absent: the plane
             /// states no resource. A describe written without it still loads.
             D_MOUNT = 0x01B4;
+            /// 1.6 growth (D287), describe, additive: one metric word the plane owns on core's series.
+            /// Nested, in order: ML_SLOT (TEXT: the slot core names, `busbar_contract::plane::metric_labels`:
+            /// `member_set_label`, `member_label`, `producer_drive` or `help.<family>`, at most 128 bytes)
+            /// and ML_WORD (TEXT, 1..=1024 bytes, no control character; a Prometheus label name for the
+            /// three named slots). Each slot at most once. Core reads the words of the fallback plane and
+            /// spells none of them itself. Absent: the plane states no metric word. A describe written
+            /// without it still loads.
+            D_METRIC_LABEL = 0x01B5;
+            ML_SLOT = 0x01B6;
+            ML_WORD = 0x01B7;
             /// 1.6 growth, describe: RFC 6901 pointer (same grammar and rules as D_UPSTREAM_PATH) to this plane's
             /// member groups. Core applies its group settings (breaker, on_exhausted, affinity, gates, tier) there
             /// and names no group key of its own. At most four.
