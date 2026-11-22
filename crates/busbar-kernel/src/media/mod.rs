@@ -75,7 +75,7 @@ impl<C: DatagramCarrier> Rendezvous<C> {
 impl<C: DatagramCarrier + ?Sized> Rendezvous<C> {
     /// A client's offer: bind/choose the listener, `TransportPort::begin(ROLE_DATAGRAM, CONN_ACCEPT)`,
     /// `event(Rendezvous(offer))`, return the transport's RENDEZVOUS text and a bridge that carries the datagram
-    /// session's streams to the plane session as exchange `exchange` (FROM_CLIENT pieces, EX_MSG back).
+    /// session's flows to the plane session as exchange `exchange` (FROM_CLIENT pieces, EX_MSG back).
     pub fn accept<'a>(
         &'a self,
         route: u32,
