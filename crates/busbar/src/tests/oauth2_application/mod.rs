@@ -315,6 +315,14 @@ async fn try_build_application(
                 "routes": { "2": { "audience": deployment.public_url } },
             });
         }
+        // The deployment's signing input: core's at-rest key derives from it, and the issuer seals
+        // the signing key it generates under that key (it never keeps a private key in the clear).
+        if document["auth"]["signing_key"].is_null() {
+            let signing_key = directory.join("signing-key");
+            std::fs::write(&signing_key, hex::encode([0x46u8; 32]))
+                .expect("write the signing input");
+            document["auth"]["signing_key"] = serde_json::json!({ "file": signing_key });
+        }
         document["oauth_as"] =
             serde_json::to_value(deployment.block.authoring(&busbar_kernel::seal::acquire()))
                 .expect("the OAuth config serializes");
