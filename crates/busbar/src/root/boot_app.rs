@@ -149,6 +149,10 @@ impl ProtectedRules {
 }
 
 impl RootRules for ProtectedRules {
+    fn restart_reader(&self) -> Option<&dyn RootRules> {
+        Some(&self.reader)
+    }
+
     fn prepare_read(
         &self,
         input: &config::grammar::PhaseOneIn<'_>,
