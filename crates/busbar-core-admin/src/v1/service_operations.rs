@@ -211,11 +211,11 @@ impl AdminService {
                 PoolMemberStatusView {
                     model: lane
                         .as_ref()
-                        .map(|l| l.model.to_string())
+                        .map(|l| l.member.to_string())
                         .unwrap_or_default(),
                     provider: lane
                         .as_ref()
-                        .map(|l| l.provider.to_string())
+                        .map(|l| l.route.to_string())
                         .unwrap_or_default(),
                     weight,
 
@@ -258,7 +258,7 @@ impl AdminService {
             std::collections::BTreeMap::new();
         for i in 0..view.lane_count() {
             if let Some(l) = view.lane_view(i) {
-                *counts.entry(l.provider.to_string()).or_insert(0) += 1;
+                *counts.entry(l.route.to_string()).or_insert(0) += 1;
             }
         }
         let providers = counts

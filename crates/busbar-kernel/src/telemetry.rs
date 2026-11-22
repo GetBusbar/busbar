@@ -238,7 +238,7 @@ pub fn upstream_attempt(app: &App, member_set_label: &str, lane_idx: usize) {
             member_set_label,
             app.engine_tables_view()
                 .lane_view(lane_idx)
-                .map(|lane| lane.model)
+                .map(|lane| lane.member)
                 .unwrap_or(""),
         )
     });
@@ -267,7 +267,7 @@ pub fn upstream_failure(
             member_set_label,
             app.engine_tables_view()
                 .lane_view(lane_idx)
-                .map(|lane| lane.model)
+                .map(|lane| lane.member)
                 .unwrap_or(""),
             disposition,
         )
@@ -295,7 +295,7 @@ pub fn breaker_trip(app: &App, member_set_label: &str, lane_idx: usize) {
             member_set_label,
             app.engine_tables_view()
                 .lane_view(lane_idx)
-                .map(|lane| lane.model)
+                .map(|lane| lane.member)
                 .unwrap_or(""),
         )
     });

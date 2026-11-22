@@ -39,7 +39,7 @@ pub async fn stats(
                 n,
                 members
                     .iter()
-                    .map(|&idx| view.lane_view(idx).map(|l| l.model).unwrap_or(""))
+                    .map(|&idx| view.lane_view(idx).map(|l| l.member).unwrap_or(""))
                     .collect(),
             )
         })

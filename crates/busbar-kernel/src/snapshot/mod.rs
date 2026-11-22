@@ -100,7 +100,7 @@ pub async fn refresh_scrape_gauges(app: &App) -> Result<(), &'static str> {
             let lane_label = view
                 .lane_view(lane_idx)
                 .expect("pool member lane index is in range")
-                .model
+                .member
                 .to_string();
             metrics::gauge!(
                 LANE_STATE,
@@ -126,7 +126,7 @@ pub async fn refresh_scrape_gauges(app: &App) -> Result<(), &'static str> {
         let lane_model = view
             .lane_view(lane_idx)
             .expect("the routed lane index is in range")
-            .model
+            .member
             .to_string();
         metrics::gauge!(
             LANE_STATE,
