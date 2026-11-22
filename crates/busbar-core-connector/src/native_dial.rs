@@ -1007,7 +1007,7 @@ impl NativeConnection {
             }
             if self.eof || self.phase == Phase::Closed {
                 return Poll::Ready(Err(NativeFailure::at(
-                    stage::FRAMER,
+                    stage::CONNECT,
                     "the far end closed the connection before the answer ended",
                 )));
             }
