@@ -55,6 +55,8 @@ const AUDIENCE_CHALLENGE: &str =
 /// The plane bound to no audience: a principal route that opens a unit, and a ticket route.
 const KEYED: &str = "/v1/messages";
 const TICKETED: &str = "/v1/realtime";
+/// The keyed plane's exact claim under the `/api/` root (the operator's prefix).
+const CLAIMED_UNDER_API: &str = "/api/door-route-test/evaluate";
 /// A path no route mounts.
 const UNROUTED: &str = "/no/such/route";
 /// The ticket store's host key input, as `min3_boot::ticket_store` derives it from a signing key.
@@ -456,6 +458,7 @@ impl Rig {
             vec![
                 route(1, AUTH_PRINCIPAL, KEYED),
                 route(2, AUTH_PRINCIPAL | AUTH_TICKET, TICKETED),
+                route(3, AUTH_PRINCIPAL, CLAIMED_UNDER_API),
             ],
             None,
             None,
@@ -1178,6 +1181,55 @@ async fn actual_inbound_foreign_binding_and_session_custody() {
     fields.push(("cookie".into(), b"keep".to_vec()));
     let admitted = rig.admitted(7, KEYED, fields).await;
     assert_eq!(admitted.withheld, vec![Box::<str>::from("authorization")]);
+}
+
+/// BA-F-9 (moved from the retired door router, `misc_router_door`): a plane's exact claim under
+/// the `/api/` root is the plane's own route at the native listener, judged at that route's own
+/// bar (the data chain's key), never at the operator chain the prefix otherwise answers to. With
+/// no credential it is the data route's one 401; with a key the plane's seat owns the request.
+#[tokio::test]
+async fn a_planes_exact_claim_under_the_api_root_is_admitted_at_its_own_bar() {
+    let rig = Rig::new().await;
+    let nobody = rig.unverified(1, CLAIMED_UNDER_API, Vec::new()).await;
+    assert_eq!(
+        nobody.header("www-authenticate"),
+        Some(&b"Bearer"[..]),
+        "the claimed path refuses at the data route's bar, not the operator's"
+    );
+
+    let (key, token) = rig.mint("api-claim").await;
+    let (mut request, _owner) = rig.arrive(3, CLAIMED_UNDER_API, bearer(&token));
+    assert_eq!(
+        rig.seat_of(&request).instance,
+        "plane-keyed",
+        "the claimed path is the plane's"
+    );
+    let authorization = match verify(&mut request).await {
+        Ok(authorization) => authorization,
+        Err(failed) => panic!("the claimed path is admitted at its own bar: {failed:?}"),
+    };
+    assert_eq!(authorization.key().id, key.id, "the data key admits it");
+    assert!(
+        request.complete(authorization).is_ok(),
+        "the authorization joins its own physical arrival"
+    );
+}
+
+/// BA-F-9 (moved from the retired door router, `misc_router_door`): the credential the native
+/// chain consumed on a plane's route is withheld from the plane, alone.
+#[tokio::test]
+async fn a_http_plane_receives_no_consumed_credential() {
+    let rig = Rig::new().await;
+    let (key, token) = rig.mint("api-claim-credential").await;
+    let mut fields = bearer(&token);
+    fields.push(("x-trace".into(), b"keep".to_vec()));
+    let admitted = rig.admitted(1, CLAIMED_UNDER_API, fields).await;
+    assert_eq!(admitted.key, key.id);
+    assert_eq!(
+        admitted.withheld,
+        vec![Box::<str>::from("authorization")],
+        "the consumed credential's carrier, and only it, is withheld from the plane"
+    );
 }
 
 /// OWED-095 G:161 (SECURITY-OWED row 32). At the native listener an unauthenticated call on an
