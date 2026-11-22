@@ -108,6 +108,9 @@ async fn serve_recorded(
     let served = prepared.serve(app).await;
     served
         .edit_app(|app| {
+            // The published selected policy is compiled for the cost model being replaced; a policy
+            // bound to another cost model cannot be published, so this edit retires it with its cost.
+            app.selected_policy = None;
             app.cost = Arc::new(usage_cost(&groups));
             app.groups_registry = groups;
         })
