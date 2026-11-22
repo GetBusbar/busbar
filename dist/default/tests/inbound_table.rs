@@ -1028,11 +1028,21 @@ fn inbound_table_a_key_reaches_only_the_kinds_it_is_granted() {
             format!(r#"{pool_list},"allowed_agents":[]"#),
         ),
     ];
+    // Every grant row is a route of the a2a plane, whose mount admits only a key minted for its
+    // resource indicator `<public_url>/a2a` (plane-a2a docs/a2a.md "The audience"), as the a2a
+    // rows of the first table: the grant is then the one thing that tells the callers apart.
+    let a2a_audience = format!("http://{}/a2a", booted.data);
     let keys: Vec<String> = callers
         .iter()
         .enumerate()
         .map(|(at, (_, grants))| {
-            mint_with_grants(&rt, &booted, &format!("grant-caller-{at}"), grants, None)
+            mint_with_grants(
+                &rt,
+                &booted,
+                &format!("grant-caller-{at}"),
+                grants,
+                Some(&a2a_audience),
+            )
         })
         .collect();
     let third = ROUTES.split("\n\n").nth(2).expect("the grant table");
