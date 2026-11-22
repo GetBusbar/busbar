@@ -24,7 +24,7 @@ mod stream_holds {
             holds.take_stalled(t0 + Duration::from_millis(5_000)),
             vec![3]
         );
-        // Reset streams leave the set: never reported twice.
+        // Reset lanes leave the set: never reported twice.
         assert!(holds.is_empty());
         assert!(holds.take_stalled(t0 + Duration::from_secs(60)).is_empty());
     }
