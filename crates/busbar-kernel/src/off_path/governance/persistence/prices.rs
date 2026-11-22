@@ -38,10 +38,10 @@ pub const PRICES: NamespaceId = NamespaceId(*b"busbar.prices1\0\0");
 #[serde(tag = "kind", rename_all = "snake_case")]
 #[serde(try_from = "EntryAuthorWire")]
 pub enum EntryAuthor {
-    /// The opening entry, written only when the history is empty: the booting node's card,
+    /// The opening entry, written only when the history is empty: the booting node's rate card,
     /// effective from instant zero.
     Opening {},
-    /// A change of the card a configuration resolved (boot, reload, apply, settings, plugin reload
+    /// A change of the rate card a configuration resolved (boot, reload, apply, settings, plugin reload
     /// or rollback, overlay or named-map write); the entry's `actor` names which, and who.
     Change,
     /// A bounded amend (the audited admin verb).
@@ -57,7 +57,7 @@ pub enum EntryAuthor {
         node_seq: u64,
         /// Whether it was that chain's opening entry.
         opening: bool,
-        /// A migrated amendment's reason digest, hex; `None` for a configured card.
+        /// A migrated amendment's reason digest, hex; `None` for a configured rate card.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
     },
@@ -138,16 +138,16 @@ pub struct StoredEntry {
     /// Why it exists.
     pub author: EntryAuthor,
     /// Who or what wrote it: "config/reload by <actor>", "boot of node <id>", ... The entry is
-    /// the audited record of a card change.
+    /// the audited record of a rate card change.
     pub actor: String,
     /// The key of the head it extended.
     pub base: Option<EntryKey>,
     /// The writer's durable node id.
     pub writer: u64,
-    /// The card fields that changed from the entry it extended (`rate_card`, `per_request_fee`,
+    /// The rate card fields that changed from the entry it extended (`rate_card`, `per_request_fee`,
     /// `planes.<p>.rate_card`, ...).
     pub set_fields: Vec<String>,
-    /// The whole card.
+    /// The whole rate card.
     pub card: CardFields,
     /// An optional signed-correction envelope, as opaque bytes.
     pub correction: Option<Vec<u8>>,
@@ -155,7 +155,7 @@ pub struct StoredEntry {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-/// `C` is the card in its canonical JSON form; the codec names that type only inside the
+/// `C` is the rate card in its canonical JSON form; the codec names that type only inside the
 /// statements that build or read an entry.
 struct EntryJson<C> {
     v: u32,
@@ -178,7 +178,7 @@ struct EntryJson<C> {
 impl StoredEntry {
     #[must_use]
     pub fn value(&self) -> Vec<u8> {
-        let card: json::Value = json::parse_value(&self.card.to_bytes()).unwrap_or_default();
+        let rate_card: json::Value = json::parse_value(&self.card.to_bytes()).unwrap_or_default();
         let json = EntryJson {
             v: 1,
             from: self.effective_from,
@@ -189,7 +189,7 @@ impl StoredEntry {
             base: self.base.map(|k| k.hex()),
             writer: self.writer,
             set: self.set_fields.clone(),
-            card,
+            card: rate_card,
             correction: self.correction.as_deref().map(hex::encode),
         };
         json::to_vec(&json).unwrap_or_default()
@@ -197,25 +197,28 @@ impl StoredEntry {
 
     pub fn from_value(key: EntryKey, value: &[u8]) -> std::result::Result<Self, String> {
         let json: EntryJson<busbar_contract::json::Value> = busbar_contract::json::parse(value)
-            .map_err(|e| format!("card entry {key}: not an entry: {e}"))?;
+            .map_err(|e| format!("rate-card entry {key}: not an entry: {e}"))?;
         if json.v != 1 {
-            return Err(format!("card entry {key}: version {} is not known", json.v));
+            return Err(format!(
+                "rate-card entry {key}: version {} is not known",
+                json.v
+            ));
         }
-        let card = CardFields::from_bytes(
+        let rate_card = CardFields::from_bytes(
             &busbar_contract::json::to_vec(&json.card)
-                .map_err(|e| format!("card entry {key}: {e}"))?,
+                .map_err(|e| format!("rate-card entry {key}: {e}"))?,
         )?;
         let base = match json.base {
             Some(hex) => Some(
                 EntryKey::parse_hex(&hex)
-                    .ok_or_else(|| format!("card entry {key}: base `{hex}` is not a key"))?,
+                    .ok_or_else(|| format!("rate-card entry {key}: base `{hex}` is not a key"))?,
             ),
             None => None,
         };
         let correction = match json.correction {
             Some(h) => Some(
                 hex::decode(&h)
-                    .map_err(|e| format!("card entry {key}: correction envelope: {e}"))?,
+                    .map_err(|e| format!("rate-card entry {key}: correction envelope: {e}"))?,
             ),
             None => None,
         };
@@ -229,7 +232,7 @@ impl StoredEntry {
             base,
             writer: json.writer,
             set_fields: json.set,
-            card,
+            card: rate_card,
             correction,
         })
     }
