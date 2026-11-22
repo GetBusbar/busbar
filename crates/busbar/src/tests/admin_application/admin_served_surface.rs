@@ -1189,18 +1189,6 @@ const UNREACHED: &[(&str, &str, &str, &str)] = &[
     ),
     (
         "POST",
-        "/keys",
-        "malformed_idempotency_key",
-        "a mint or rotate sent with a malformed `Idempotency-Key` header; the census sends no such header, and a_malformed_idempotency_key_is_refused_before_any_mint_or_rotate reaches it over the actual root",
-    ),
-    (
-        "POST",
-        "/keys/{id}/rotate",
-        "malformed_idempotency_key",
-        "a mint or rotate sent with a malformed `Idempotency-Key` header; the census sends no such header, and a_malformed_idempotency_key_is_refused_before_any_mint_or_rotate reaches it over the actual root",
-    ),
-    (
-        "POST",
         "/plugins/reload",
         "plugin_rejected",
         "a reload whose configuration files read clean and whose rebuild an admitted plugin then \
