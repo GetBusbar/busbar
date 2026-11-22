@@ -783,7 +783,7 @@ async fn walk<K: Calls + ?Sized, M: Members, S: UpSend>(
 
 async fn answer_session<K: Calls + ?Sized, M: Members, S: UpSend>(
     task: &mut Task<'_, K>,
-    answers: Vec<Answer>,
+    mut answers: Vec<Answer>,
     req: &PlaneIn<'_>,
     drive: &mut Drive<'_, M, S>,
 ) -> Result<Ran, SessionError> {
@@ -792,19 +792,24 @@ async fn answer_session<K: Calls + ?Sized, M: Members, S: UpSend>(
         ..Ran::default()
     };
     let mut forward = None;
-    let written = write_channels(task, &answers, drive.resolver, drive.effects).await?;
-    absorb(&mut ran, &mut forward, answers, drive.books);
-    absorb(&mut ran, &mut None, written, drive.books);
+    // The answers a failed channel write provoked follow the written ones and never forward.
+    let written = write_channels(task, &mut answers, drive.resolver, drive.effects).await?;
+    absorb(
+        &mut ran,
+        &mut forward,
+        answers.drain(..written),
+        drive.books,
+    );
+    absorb(&mut ran, &mut None, answers, drive.books);
     drive.effects.observed_usage(task.usage());
     hand_out(drive.effects, &mut ran.client).await;
     if let Some(forward) = forward {
         let wants = Wants::from_facts(&forward.wants);
         if task.is_command() {
             let answer = task.command(&wants, drive.dialect, drive.effects)?;
-            let answers = task.resolve(answer, drive.resolver, drive.effects).await?;
-            let written = write_channels(task, &answers, drive.resolver, drive.effects).await?;
+            let mut answers = task.resolve(answer, drive.resolver, drive.effects).await?;
+            write_channels(task, &mut answers, drive.resolver, drive.effects).await?;
             absorb(&mut ran, &mut None, answers, drive.books);
-            absorb(&mut ran, &mut None, written, drive.books);
             drive.effects.observed_usage(task.usage());
             hand_out(drive.effects, &mut ran.client).await;
         } else {
