@@ -189,7 +189,29 @@ fn check_native_topology(
         .and_then(|value| value.downcast_ref::<DoorConfig>())
         .ok_or("native candidate has no root configuration projection")?;
     let needs = config.listeners.as_ref().map_err(Clone::clone)?;
-    if !needs.needs.is_empty() || needs.binds.as_slice() != plan.binds() {
+    let boot = plan.binds();
+    // The root's own binds (`listen`, `admin_listen`) keep their boot sockets: their address and
+    // TLS are boot-applied settings the kernel reports as `reload_to_apply` (`config/restart.rs`
+    // `Root::changed`), so a candidate naming new ones installs and serves on the boot's sockets
+    // until the restart. Every other part of a bind, and every need's bind, is the topology.
+    use busbar_plugin_loader::boot::{BindOwner, InboundBind};
+    let same_bind = |next: &InboundBind, served: &InboundBind| match served.owner {
+        BindOwner::Root => {
+            next.owner == served.owner
+                && next.transport == served.transport
+                && next.at == served.at
+                && next.max_conns == served.max_conns
+        }
+        BindOwner::Need { .. } => next == served,
+    };
+    if !needs.needs.is_empty()
+        || needs.binds.len() != boot.len()
+        || !needs
+            .binds
+            .iter()
+            .zip(boot)
+            .all(|(next, served)| same_bind(next, served))
+    {
         return Err(
             "native listener topology changed; write the configuration file and restart".into(),
         );
