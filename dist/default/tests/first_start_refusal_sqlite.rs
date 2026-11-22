@@ -109,6 +109,8 @@ impl Fixture {
 
     /// A 1.6.0 document: no 1.5.5 root (`models:` is `pools.models` in 1.6.0), so each start is a
     /// first start of this namespace, never a 1.5.5 upgrade boot that converts and restarts.
+    /// `providers:` is the 1.6.0 core connection library (ARCH-PLAN D2), a section the admitted
+    /// llm plane requires (D_REQUIRES_SECTION), so the document carries it, empty.
     fn configure(&self, extra: &str) {
         let auth = if let Some(module) = &self.module {
             format!(
@@ -126,7 +128,8 @@ impl Fixture {
             self.dir.join("config.yaml"),
             format!(
                 "listen: \"127.0.0.1:{data}\"\nadmin_listen: \"127.0.0.1:{admin}\"\n\
-                 admin_require_mtls: false\nplugins: {plugins}\nstore: {store}\n{auth}{extra}",
+                 admin_require_mtls: false\nplugins: {plugins}\nstore: {store}\n{auth}\
+                 providers: {{}}\n{extra}",
                 data = self.data,
                 admin = self.admin,
                 plugins = common::plugins::trusted_config_document(&self.dir.join("plugins")),
