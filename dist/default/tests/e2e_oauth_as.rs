@@ -63,7 +63,7 @@ const CIMD_PATH: &str = "/oauth-client";
 fn issuing(tag: &str) -> Deployment {
     Deployment::new(tag).section(&format!(
         "tools:\n  canonical_uri: \"http://127.0.0.1:{{data_port}}/mcp\"\n  \
-         routes:\n    \"2\": {{ audience: \"http://127.0.0.1:{{data_port}}/mcp\" }}\n\
+         routes:\n    \"2\":\n      audience: \"http://127.0.0.1:{{data_port}}/mcp\"\n\
          oauth_as: {{ default_grant: [{SCOPE}] }}\n"
     ))
 }
