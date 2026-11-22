@@ -155,9 +155,17 @@ async fn actual_operator_and_signing_file_reload_preserves_governance_and_fails_
         .verify_token(old_token.expose(&busbar_kernel::seal::lend()), now, None)
         .is_some());
     std::fs::write(&signing_path, hex::encode([9u8; 32])).unwrap();
-    let (next, rotate, limits) = build(Some(&prior), &sha("tok-v2"))
+    let operator_change = match build(Some(&prior), &sha("tok-v2")).await {
+        Err(refusal) => refusal,
+        Ok(_) => panic!("a reload that changes the operator credential must be refused"),
+    };
+    assert!(
+        operator_change.contains("bound at process start"),
+        "{operator_change}"
+    );
+    let (next, rotate, limits) = build(Some(&prior), &sha("tok-v1"))
         .await
-        .expect("actual reload resolves both files");
+        .expect("actual reload resolves the rotated signing file");
     assert!(
         Arc::ptr_eq(next.governance.as_ref().unwrap(), &gov),
         "reload retains actual keys and ledgers"
@@ -183,7 +191,7 @@ async fn actual_operator_and_signing_file_reload_preserves_governance_and_fails_
     assert!(gov
         .verify_token(fresh.expose(&busbar_kernel::seal::lend()), now, None)
         .is_some());
-    for (credential, want) in [("tok-v1", false), ("tok-v2", true)] {
+    for (credential, want) in [("tok-v1", true), ("tok-v2", false)] {
         let mut headers = axum::http::HeaderMap::new();
         headers.insert(
             "authorization",
@@ -196,7 +204,7 @@ async fn actual_operator_and_signing_file_reload_preserves_governance_and_fails_
         );
     }
     std::fs::remove_file(&signing_path).unwrap();
-    let refusal = match build(Some(&next), &sha("tok-v2")).await {
+    let refusal = match build(Some(&next), &sha("tok-v1")).await {
         Err(refusal) => refusal,
         Ok(_) => panic!("missing signing ref must refuse reload"),
     };
@@ -213,6 +221,10 @@ async fn actual_operator_and_signing_file_reload_preserves_governance_and_fails_
             Ok(_) => panic!("blank operator credential hash must refuse cold boot"),
         };
         assert!(refusal.contains(operator), "{refusal}");
+        assert!(
+            refusal.contains("SHA-256 digest as 64 lowercase hex characters"),
+            "{refusal}"
+        );
     }
     println!("{WITNESS}");
 }
