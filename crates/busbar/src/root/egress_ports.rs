@@ -160,7 +160,10 @@ impl Telemetry for WalkTelemetry {
     fn queued(&self, group: &str, delta: i64, _depth: i64) {
         let node =
             busbar_kernel::plane_driver::route_tables::change_pool_queued_depth(group, delta);
-        busbar_kernel::telemetry::pool_queued_on(group, i64::try_from(node).unwrap_or(i64::MAX));
+        busbar_kernel::telemetry::member_set_queued_on(
+            group,
+            i64::try_from(node).unwrap_or(i64::MAX),
+        );
     }
 }
 

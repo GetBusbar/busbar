@@ -367,7 +367,7 @@ pub const HOST_METRICS: &[MetricDecl] = &[
         "Per-(pool,lane) available concurrency permits for a BOUNDED lane (scrape-time; unbounded lanes emit no sample)",
     ),
     row(
-        POOL_QUEUED,
+        MEMBER_SET_QUEUED,
         Gauge,
         &["pool"],
         Some(Unit::Count),

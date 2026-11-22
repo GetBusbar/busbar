@@ -244,7 +244,7 @@ pub fn member_set_label<'a>(app: &Arc<App>, name: &'a str) -> &'a str {
     if v.pools().iter().any(|(n, _)| *n == name) || v.model_index(name).is_some() {
         name
     } else {
-        crate::telemetry::POOL_LABEL_UNRESOLVED
+        crate::telemetry::MEMBER_SET_LABEL_UNRESOLVED
     }
 }
 
