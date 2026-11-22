@@ -499,6 +499,7 @@ auth:
 | Field | Type | Required | Default | Notes |
 |---|---|---|---|---|
 | `signing_key` | secret reference | **when `keys` is in the chain** | none | The ed25519 key Busbar signs + verifies virtual-key tokens with, as a secret reference (the canonical `{ module: <secret-plugin>, settings: {…} }` form, or a shorthand an admitted secret module declares; never an inline literal). Fleet-shared (every node verifying the same tokens resolves the same key). **Required whenever the data-plane chain names the built-in `keys` verifier**; its absence there fails `--validate`/boot. Busbar does **not** auto-generate one. Generate a key with `busbar --generate-signing-key`. Rotating it revokes every outstanding key. |
+| `signing_keys_verify_only` | list of secret references | none | At most 2 older delegate-signing keys, each parsed like `signing_key`. A delegated credential (`bbd_...`) verifies against `signing_key` plus these; minting uses `signing_key` only. Refused at load when a key equals `signing_key`, when more than 2 are listed, or when `signing_key` is absent. Used for rotation (see [Rotating the signing key](#rotating-the-signing-key-with-delegated-credentials)). |
 | `chain` | list of provider NAMES | **yes** | none | The ordered DATA-PLANE authentication chain: the **sole** authority over whether a data-plane request needs a credential (the admin token never gates the data plane; see the axis note below). Each entry is a bare NAME: a built-in (`keys`, or `anonymous` for callers presenting no credential) or a key of the top-level `identity-providers:` map. A name that is neither is a **hard startup error** (fail-closed: never a silently-skipped identity provider). An empty chain, or a config with no `auth:` block, is refused at boot: an open relay is written explicitly as `chain: [anonymous]`, granted under `role_bindings.anonymous`. When the chain names `keys`, a **usable admin mint path** must exist (an `admin-tokens` provider with its `settings`, or an admin provider granting `full`). Otherwise no virtual key could ever be minted and the data plane would reject every request, so it is a **hard startup error**. A configured auth plugin that cannot be loaded (missing/untrusted tarball, wrong kind, `plugins.enabled: false`, or an ABI failure) is likewise a **hard startup error**. |
 | `admin_auth` | list of provider NAMES | no | `[admin-tokens, keys]` | The chain gating `/api/v1/admin/*`, same bare-name references as `chain`. The `admin-tokens` provider carries the operator credential as the SHA-256 of the admin token in its `settings` (`settings: { sha256: "<64 lower-case hex>" }`). `[]` is refused at boot: there is no open admin posture. |
 | `role_bindings` | map | no | `{}` | Role policy, NESTED BY PROVIDER NAME: `role_bindings.<provider>.<role> -> { allowed_pools?, group?, admin_scope?, verbs? }`. Keying by NAME (not by the backing plugin's own name) is what lets two named providers share one module and still hold independent grants. See below. |
@@ -549,6 +550,33 @@ and nothing lists state across anonymous callers.
 `"issued": [{"kind": "sigv4", "public_id": ..., "secret": ...}]`, the access key id and secret
 access key (the secret shown once). Busbar verifies the inbound SigV4 signature natively
 (including body-hash integrity), then applies the key's group limits and pool ACL.
+
+#### `auth.policy.delegated_mint`: delegated credentials
+
+Lets a principal delegate a strict subset of its own authority as a Busbar-signed, short-lived, self-contained token (`bbd_...`). A delegate is a signed token, never a stored key: minting writes nothing, so nothing here counts live delegates. This block is the policy only; `enabled` gates the delegation endpoint and the host ops. Off by default.
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `enabled` | bool | `false` | Gates the endpoint and the ops. |
+| `principals` | `{groups, labels, ids}` | empty | Who may delegate. Empty with `enabled: true` is refused at load (nobody could delegate). |
+| `max_ttl` | duration | none | Longest delegate TTL. Required when `enabled`; above `24h` is refused at load; also clamped by `auth.policy.max_ttl`. |
+| `max_depth` | integer | `1` | Longest chain. `1` means a delegate cannot delegate; `1` to `3`, else refused at load. |
+| `require_ceiling` | bool | `false` | A delegate must carry a spend ceiling. |
+| `max_ceiling_micros` | integer | none | Upper bound on a delegate's spend ceiling (above zero). |
+| `rate` | `{max, window}` | `{max: 10, window: 1m}` | Mints per principal per window, counted per node; `window` is a duration. |
+| `instances` | map | empty | Host-op callers, each key a loaded plane instance (else refused at load). No per-instance keys exist yet; any key under an instance is refused. Absent: no plane may mint. |
+
+A reload is validated by the same rules. A reload that turns `enabled` off stops new mints at once and leaves live delegated tokens valid until they expire (`exp`) or are revoked.
+
+##### Rotating the signing key with delegated credentials
+
+Three steps; no delegate fails in any step, including a fleet that is mid-rollout:
+
+1. Add the NEW key to `auth.signing_keys_verify_only` on every node.
+2. Swap: put the new key in `auth.signing_key` and the OLD key in `auth.signing_keys_verify_only`, on every node.
+3. After `delegated_mint.max_ttl` has passed, remove the old key from `auth.signing_keys_verify_only`.
+
+Dropping the old key at once (emergency rotation) invalidates every live delegated token. Rotating `auth.signing_key` still revokes every stored `bbk_` key.
 
 #### `auth.role_bindings`: provider-scoped role policy
 

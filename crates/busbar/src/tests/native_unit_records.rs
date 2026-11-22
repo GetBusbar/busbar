@@ -25,7 +25,8 @@
 use super::*;
 
 use crate::native_listener_fixture::{
-    the_rest_free, with_native_fixture_serving, NativeFixture, RateCard, SERVING_POOL,
+    the_rest_free, with_native_fixture_serving, NativeFixture, RateCard, SECOND_SERVING_POOL,
+    SERVING_POOL,
 };
 use crate::root::units_admin::{AuditView, NodeAudit};
 use busbar_contract::caps::{Abort, Outcome, ReasonCode};
@@ -154,12 +155,17 @@ async fn exactly_one(
 }
 
 /// A chat request on `key` for the fixture's model; `stream` asks for SSE.
-fn chat(addr: std::net::SocketAddr, key: &str, stream: bool) -> reqwest::RequestBuilder {
+fn chat(
+    addr: std::net::SocketAddr,
+    key: &str,
+    pool: &str,
+    stream: bool,
+) -> reqwest::RequestBuilder {
     reqwest::Client::new()
         .post(format!("http://{addr}/v1/chat/completions"))
         .bearer_auth(key)
         .json(&busbar_contract::json::json!({
-            "model": SERVING_POOL,
+            "model": pool,
             "stream": stream,
             "messages": [{"role": "user", "content": "ping"}],
         }))
@@ -323,7 +329,7 @@ async fn served(
     key: &str,
 ) {
     let before = chain(fixture).len();
-    let response = chat(addr, key, false)
+    let response = chat(addr, key, SERVING_POOL, false)
         .send()
         .await
         .expect("the unit is answered");
@@ -401,7 +407,7 @@ async fn client_gone(
     released: &std::sync::atomic::AtomicUsize,
 ) {
     let before = chain(fixture).len();
-    let mut response = chat(addr, key, true)
+    let mut response = chat(addr, key, SERVING_POOL, true)
         .send()
         .await
         .expect("the stream opens");
@@ -457,7 +463,7 @@ async fn failed_upstream(
     key: &str,
 ) {
     let before = chain(fixture).len();
-    let response = chat(addr, key, false)
+    let response = chat(addr, key, SERVING_POOL, false)
         .send()
         .await
         .expect("the unit is answered");
@@ -509,7 +515,10 @@ async fn pulses_after_retirement(fixture: &NativeFixture, findings: &Findings) {
 /// The journal refuses every stage after the unit was admitted (money refuses a unit that would
 /// open on a closed journal, so the stage is stopped while the unit streams): the unit completes,
 /// stays installed with its custody, seals no record and is never retired, however often it is
-/// pulsed.
+/// pulsed. It runs on the second pool: the failed upstream before it benched the first pool's only
+/// lane for 15 s (one sub-threshold transient; `docs/circuit-breaker.md`, "On the LLM plane ... the
+/// sub-threshold cooldown is unchanged"), and the breaker keeps one cell per pool and lane, so this
+/// case is served and not refused.
 async fn refused_terminal_stage(
     fixture: &NativeFixture,
     findings: &Findings,
@@ -519,7 +528,7 @@ async fn refused_terminal_stage(
 ) {
     let before = chain(fixture).len();
     let installed = fixture.node.native_pending();
-    let mut response = chat(addr, key, true)
+    let mut response = chat(addr, key, SECOND_SERVING_POOL, true)
         .send()
         .await
         .expect("the stream opens");
@@ -593,7 +602,9 @@ async fn seals_exactly_one_record() {
     let found = Arc::clone(&findings);
     with_native_fixture_serving(card, MODEL, &url, |fixture| async move {
         let findings = found;
-        let key = fixture.mint("p084", &[SERVING_POOL]).await;
+        let key = fixture
+            .mint("p084", &[SERVING_POOL, SECOND_SERVING_POOL])
+            .await;
         let (shutdown_tx, shutdown_rx) = tokio::sync::broadcast::channel::<()>(1);
         let (addr, serving) = fixture.spawn(recv_shutdown(shutdown_rx));
 
