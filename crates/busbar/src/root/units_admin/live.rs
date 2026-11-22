@@ -30,7 +30,7 @@ use axum::http::{header, HeaderMap, HeaderValue};
 use axum::response::Response;
 use busbar_contract::json::{self, Value};
 use busbar_core_admin::v1::contract::{LIST_LIMIT_DEFAULT, LIST_LIMIT_MAX};
-use busbar_core_admin::v1::json::live::{Live, LiveStream, LiveStreams, CLOSE_REASONS};
+use busbar_core_admin::v1::json::live::{Live, LiveSource, LiveStream, CLOSE_REASONS};
 use busbar_core_admin::v1::records::RECORDS_WAIT_MAX_SECS;
 use busbar_kernel::audit::auditlog::{AuditQuery, AUDIT_LOG};
 use busbar_kernel::audit_ring::AuditPosition;
@@ -649,7 +649,7 @@ pub(crate) struct NodeLive {
     planes: PlaneLookup,
 }
 
-impl LiveStreams for NodeLive {
+impl LiveSource for NodeLive {
     fn open(
         &self,
         stream: LiveStream,
