@@ -269,7 +269,7 @@ pub fn no_default_admin_chain() -> String {
 }
 
 /// `auth.admin_auth: []`, the 1.5.5 open admin posture, which 1.6.0 removes
-/// (ADMIN-API-1.6-ONE-MODEL §8.1.1): boot and `busbar --validate` refuse it with this remedy, in the
+/// (the 1.6.0 admin API design, §8.1.1): boot and `busbar --validate` refuse it with this remedy, in the
 /// migrate-on-boot refusal format (`CONFIG:` first, the upgrade line last). It is never migrated:
 /// that would invent a credential or keep the admin API open.
 pub fn open_admin_posture_removed() -> String {

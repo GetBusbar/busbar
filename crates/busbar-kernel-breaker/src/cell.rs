@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The per-(pool, destination) circuit-breaker state machine.
+//! The per-(member set, destination) circuit-breaker state machine.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Mutex;
@@ -86,7 +86,7 @@ impl OutcomeWindow {
 #[path = "tests/window.rs"]
 mod window_tests;
 
-/// One breaker cell: the FSM state for a single `(pool, destination)` pair.
+/// One breaker cell: the FSM state for a single `(member set, destination)` pair.
 pub struct BreakerCell {
     breaker_state: AtomicU64,
     streak: AtomicU32,

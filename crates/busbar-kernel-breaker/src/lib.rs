@@ -38,7 +38,7 @@ use cell::{
 };
 use cfg::BreakerCfg;
 
-/// The pool-member locator, as the contract crate defines it. The egress unit names the same one,
+/// The member locator, as the contract crate defines it. The egress unit names the same one,
 pub use busbar_contract::DestinationId;
 
 /// The default sticky cooldown applied by a hard-down trip (1.5.5's `DEFAULT_HARD_DOWN_COOLDOWN_SECS`).
@@ -47,14 +47,14 @@ pub const DEFAULT_HARD_DOWN_COOLDOWN_SECS: u64 = 1800;
 /// The default absolute ceiling on an honored upstream requested wait (1.5.5's
 pub const DEFAULT_MAX_HONORED_RETRY_AFTER_SECS: u64 = 86_400;
 
-/// Why a `(pool, destination)` cannot admit right now, from the BREAKER's own point of view —
+/// Why a `(member set, destination)` cannot admit right now, from the BREAKER's own point of view —
 /// deliberately narrower than the egress unit's lane-availability taxonomy (`Unavailable` in
 /// 1.5.5's substrate), which also carries `AtCapacity`/`Shedding`/`Dead`: those are concurrency and
 /// operator-declaration facts the egress/admission units own, not this one.
 ///
 /// A member in any non-`Ready` state is EXCLUDED from the walk, never "ordered last and
 /// attempted" — the egress unit's selection filter is expected to drop anything this reports as
-/// not `Ready` before ranking, exactly as 1.5.5's `try_admit`/`lane_admissible` did.
+/// not `Ready` before ordering, exactly as 1.5.5's `try_admit`/`lane_admissible` did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LaneState {
     /// Would admit a request right now.
@@ -107,7 +107,7 @@ pub enum Outcome {
         /// The upstream's requested wait, in seconds.
         retry_after: Option<u64>,
     },
-    /// A definitive signal (bad key, billing exhausted): trips every pool cell for this
+    /// A definitive signal (bad key, billing exhausted): trips every member set cell for this
     /// destination, not just the one this attempt ran through — see [`BreakerUnit::hard_down_all`].
     HardDown,
     /// The request was too big for this destination, or the caller's own fault: record nothing,
@@ -121,10 +121,10 @@ mod sealed {
 
 /// The breaker unit's sealed trait shape (`docs/design/BUSBAR-1.6.0.md` THE DESIGN, §9: `Breaker::observe/
 pub trait Breaker: sealed::Sealed {
-    /// Record one classified [`Outcome`] against `(pool, destination)`, applying the state
+    /// Record one classified [`Outcome`] against `(member set, destination)`, applying the state
     fn observe(
         &self,
-        pool: &str,
+        member_set: &str,
         destination: DestinationId,
         outcome: Outcome,
         cfg: &BreakerCfg,
@@ -132,10 +132,10 @@ pub trait Breaker: sealed::Sealed {
         token: &Pass<Route>,
     ) -> bool;
 
-    /// This `(pool, destination)` cell's current [`LaneState`], folding in the destination's
+    /// This `(member set, destination)` cell's current [`LaneState`], folding in the destination's
     fn state(
         &self,
-        pool: &str,
+        member_set: &str,
         destination: DestinationId,
         now: u64,
         token: &Pass<Route>,
@@ -143,10 +143,10 @@ pub trait Breaker: sealed::Sealed {
 }
 
 /// One destination's breaker state: its lifetime budget, where one is declared, and its cells —
-/// the default cell (direct/ad-hoc routes, pool `""`), exactly as 1.5.5's `LaneState`-embedded
-/// default cell did, and one per named pool that has touched it, keyed by the pool name.
+/// the default cell (direct/ad-hoc routes, member set `""`), exactly as 1.5.5's `LaneState`-embedded
+/// default cell did, and one per named member set that has touched it, keyed by the member set name.
 ///
-/// A lookup is one `foldhash` of the borrowed pool name (none for the default cell), never a scan,
+/// A lookup is one `foldhash` of the borrowed member set name (none for the default cell), never a scan,
 /// and nothing on the hot path owns a copy of the name: only creating a cell spells it into a
 /// `Box<str>`. Every cell lives here, so a cell is reachable exactly when it is registered for the
 /// destination's hard-down fan-out ([`BreakerUnit::hard_down_all`]).
@@ -154,15 +154,15 @@ pub trait Breaker: sealed::Sealed {
 struct Destination {
     budget: Option<Arc<LifetimeBudget>>,
     default: Option<Arc<BreakerCell>>,
-    pools: foldhash::HashMap<Box<str>, Arc<BreakerCell>>,
+    member_sets: foldhash::HashMap<Box<str>, Arc<BreakerCell>>,
 }
 
 impl Destination {
-    fn cell(&self, pool: &str) -> Option<&Arc<BreakerCell>> {
-        if pool.is_empty() {
+    fn cell(&self, member_set: &str) -> Option<&Arc<BreakerCell>> {
+        if member_set.is_empty() {
             self.default.as_ref()
         } else {
-            self.pools.get(pool)
+            self.member_sets.get(member_set)
         }
     }
 }
@@ -171,7 +171,7 @@ impl Destination {
 /// with one folded multiply where the default SipHash would spend a keyed hash per admission.
 type Destinations = foldhash::HashMap<DestinationId, Destination>;
 
-/// The breaker unit: every `(pool, destination)` breaker cell plus every destination's lifetime
+/// The breaker unit: every `(member set, destination)` breaker cell plus every destination's lifetime
 pub struct BreakerUnit {
     destinations: RwLock<Destinations>,
     /// Atomics, not plain fields: a unit that outlives one configuration generation (the plane
@@ -224,8 +224,8 @@ impl BreakerUnit {
     }
 
     /// Declare `budget` as the destination's lifetime request budget, the same count every
-    /// destination handed it draws on: one model's `max_requests` is lane-global, spent and
-    /// refunded across every pool the model is a member of (docs/circuit-breaker.md).
+    /// destination handed it draws on: one destination's `max_requests` is lane-global, spent and
+    /// refunded across every member set the destination is a member of (docs/circuit-breaker.md).
     pub fn share_budget(&self, destination: DestinationId, budget: Arc<LifetimeBudget>) {
         self.destinations
             .write()
@@ -284,9 +284,9 @@ impl BreakerUnit {
         }
     }
 
-    /// The `(pool, destination)` cell, registered for the destination's hard-down fan-out
-    pub fn cell(&self, pool: &str, destination: DestinationId) -> Arc<BreakerCell> {
-        self.cell_with(pool, destination, |fresh, default| {
+    /// The `(member set, destination)` cell, registered for the destination's hard-down fan-out
+    pub fn cell(&self, member_set: &str, destination: DestinationId) -> Arc<BreakerCell> {
+        self.cell_with(member_set, destination, |fresh, default| {
             if let Some(default) = default {
                 fresh.restore(inherited(default));
                 fresh.carry_suppressed_since(default);
@@ -297,86 +297,90 @@ impl BreakerUnit {
     /// [`Self::cell`], with `seed` run on the cell exactly when THIS call creates it, before any
     pub fn cell_seeded(
         &self,
-        pool: &str,
+        member_set: &str,
         destination: DestinationId,
         seed: impl FnOnce(&BreakerCell),
     ) -> Arc<BreakerCell> {
-        self.cell_with(pool, destination, |fresh, _| seed(fresh))
+        self.cell_with(member_set, destination, |fresh, _| seed(fresh))
     }
 
-    /// The `(pool, destination)` cell if it exists, creating nothing.
-    fn existing(&self, pool: &str, destination: DestinationId) -> Option<Arc<BreakerCell>> {
-        self.read().get(&destination)?.cell(pool).cloned()
+    /// The `(member set, destination)` cell if it exists, creating nothing.
+    fn existing(&self, member_set: &str, destination: DestinationId) -> Option<Arc<BreakerCell>> {
+        self.read().get(&destination)?.cell(member_set).cloned()
     }
 
-    /// Run `f` on the `(pool, destination)` cell under the map's read lock, with no copy of the
+    /// Run `f` on the `(member set, destination)` cell under the map's read lock, with no copy of the
     fn on_cell<R>(
         &self,
-        pool: &str,
+        member_set: &str,
         destination: DestinationId,
         f: impl Fn(&BreakerCell) -> R,
     ) -> R {
-        if let Some(cell) = self.read().get(&destination).and_then(|d| d.cell(pool)) {
+        if let Some(cell) = self
+            .read()
+            .get(&destination)
+            .and_then(|d| d.cell(member_set))
+        {
             return f(cell);
         }
-        f(&self.cell(pool, destination))
+        f(&self.cell(member_set, destination))
     }
 
     /// The one creation path. `seed` runs on the cell exactly when THIS call creates it, under the
     fn cell_with(
         &self,
-        pool: &str,
+        member_set: &str,
         destination: DestinationId,
         seed: impl FnOnce(&BreakerCell, Option<&BreakerCell>),
     ) -> Arc<BreakerCell> {
-        if let Some(c) = self.existing(pool, destination) {
+        if let Some(c) = self.existing(member_set, destination) {
             return c;
         }
         let mut destinations = self.destinations.write().unwrap_or_else(|e| e.into_inner());
         let dest = destinations.entry(destination).or_default();
-        if let Some(c) = dest.cell(pool) {
+        if let Some(c) = dest.cell(member_set) {
             return Arc::clone(c);
         }
         let cell = BreakerCell::new();
         seed(
             &cell,
-            (!pool.is_empty())
+            (!member_set.is_empty())
                 .then(|| dest.cell(""))
                 .flatten()
                 .map(|c| &**c),
         );
         let cell = Arc::new(cell);
-        if pool.is_empty() {
+        if member_set.is_empty() {
             dest.default = Some(Arc::clone(&cell));
         } else {
-            let key = Box::from(pool);
-            dest.pools.insert(key, Arc::clone(&cell));
+            let key = Box::from(member_set);
+            dest.member_sets.insert(key, Arc::clone(&cell));
         }
         cell
     }
 
-    /// Whether a cell for this pool and destination already exists, without creating one.
+    /// Whether a cell for this member set and destination already exists, without creating one.
     #[cfg(test)]
-    pub(crate) fn has_cell(&self, pool: &str, destination: DestinationId) -> bool {
-        self.existing(pool, destination).is_some()
+    pub(crate) fn has_cell(&self, member_set: &str, destination: DestinationId) -> bool {
+        self.existing(member_set, destination).is_some()
     }
 
-    /// Trip EVERY existing pool cell for `destination` hard-down at once (the default `""`
+    /// Trip EVERY existing member set cell for `destination` hard-down at once (the default `""`
     pub fn hard_down_all(&self, destination: DestinationId, now: u64) -> bool {
         let cooldown = self.hard_down_cooldown_secs();
         self.fan_out(destination, |_, cell| cell.hard_down(now, cooldown))
     }
 
     /// Run `f` on `destination`'s default cell (created as [`Self::cell`] creates it), then on every
-    /// named pool's cell with its pool, in place under the map's read lock: no copy of the cell list
-    /// or of a pool name. `f` touches only the cell it is given (and, for a probe, the caller's
+    /// named member set's cell with its member set, in place under the map's read lock: no copy of the cell list
+    /// or of a member set name. `f` touches only the cell it is given (and, for a probe, the caller's
     /// policy lookup), never this unit, so it runs under the read lock without re-entering it.
     /// Returns `f`'s answer for the default cell.
     fn fan_out<R>(&self, destination: DestinationId, f: impl Fn(&str, &BreakerCell) -> R) -> R {
         let default = f("", &self.cell("", destination));
         if let Some(d) = self.read().get(&destination) {
-            for (pool, cell) in &d.pools {
-                let _ = f(pool, cell);
+            for (member_set, cell) in &d.member_sets {
+                let _ = f(member_set, cell);
             }
         }
         default
@@ -387,7 +391,7 @@ impl BreakerUnit {
         self.read().get(&destination).is_some_and(|d| {
             d.default
                 .iter()
-                .chain(d.pools.values())
+                .chain(d.member_sets.values())
                 .any(|cell| suppressed(cell, now).is_some())
         })
     }
@@ -400,7 +404,7 @@ impl BreakerUnit {
         self.read().get(&destination).and_then(|d| {
             d.default
                 .iter()
-                .chain(d.pools.values())
+                .chain(d.member_sets.values())
                 .filter(|cell| suppressed(cell, now).is_some())
                 .map(|cell| cell.suppressed_since())
                 .min()
@@ -429,8 +433,8 @@ impl BreakerUnit {
             }),
             Outcome::Transient { retry_after } | Outcome::RateLimit { retry_after } => {
                 let max_honored = self.max_honored_retry_after_secs();
-                self.fan_out(destination, |pool, cell| {
-                    if let Some(cfg) = cfg_of(pool) {
+                self.fan_out(destination, |member_set, cell| {
+                    if let Some(cfg) = cfg_of(member_set) {
                         let _ = cell.record_failure(now, &cfg, retry_after, max_honored);
                     }
                 });
@@ -441,14 +445,14 @@ impl BreakerUnit {
     /// Mutating admission attempt: wins-or-loses the single-flight probe, checking the destination's
     pub fn try_admit(
         &self,
-        pool: &str,
+        member_set: &str,
         destination: DestinationId,
         now: u64,
     ) -> Result<Admit, LaneState> {
         if self.budget_exhausted(destination) {
             return Err(LaneState::BudgetExhausted);
         }
-        self.on_cell(pool, destination, |cell| match cell.acquire(now) {
+        self.on_cell(member_set, destination, |cell| match cell.acquire(now) {
             ProbeAdmit::Denied(DeniedBy::Cooling { until }) => Err(LaneState::Suppressed { until }),
             ProbeAdmit::Denied(DeniedBy::ProbeInFlight) => Err(LaneState::ProbeInFlight),
             ProbeAdmit::ReadyNoProbe => Ok(Admit { probe_epoch: None }),
@@ -459,14 +463,14 @@ impl BreakerUnit {
     }
 
     /// Release a probe won by [`Self::try_admit`] but never dispatched (owner-checked: a stale,
-    pub fn release_probe(&self, pool: &str, destination: DestinationId, owned_epoch: u64) {
-        self.on_cell(pool, destination, |cell| {
+    pub fn release_probe(&self, member_set: &str, destination: DestinationId, owned_epoch: u64) {
+        self.on_cell(member_set, destination, |cell| {
             cell.release_probe_owned(owned_epoch)
         });
     }
 }
 
-/// What a named pool's cell is created carrying from the destination's default cell: its state,
+/// What a named member set's cell is created carrying from the destination's default cell: its state,
 fn inherited(default: &BreakerCell) -> CellSnapshot {
     CellSnapshot {
         err: 0,
@@ -485,7 +489,7 @@ impl sealed::Sealed for BreakerUnit {}
 impl Breaker for BreakerUnit {
     fn observe(
         &self,
-        pool: &str,
+        member_set: &str,
         destination: DestinationId,
         outcome: Outcome,
         cfg: &BreakerCfg,
@@ -496,13 +500,13 @@ impl Breaker for BreakerUnit {
             Outcome::RecordNothing => false,
             Outcome::HardDown => self.hard_down_all(destination, now),
             Outcome::Success => {
-                let _ = self.on_cell(pool, destination, |cell| cell.record_success(now));
+                let _ = self.on_cell(member_set, destination, |cell| cell.record_success(now));
                 false
             }
 
             Outcome::Transient { retry_after } | Outcome::RateLimit { retry_after } => {
                 let max_honored = self.max_honored_retry_after_secs();
-                self.on_cell(pool, destination, |cell| {
+                self.on_cell(member_set, destination, |cell| {
                     cell.record_failure(now, cfg, retry_after, max_honored)
                         .tripped()
                 })
@@ -512,7 +516,7 @@ impl Breaker for BreakerUnit {
 
     fn state(
         &self,
-        pool: &str,
+        member_set: &str,
         destination: DestinationId,
         now: u64,
         _token: &Pass<Route>,
@@ -520,11 +524,11 @@ impl Breaker for BreakerUnit {
         if self.budget_exhausted(destination) {
             return LaneState::BudgetExhausted;
         }
-        if let Some(cell) = self.existing(pool, destination) {
+        if let Some(cell) = self.existing(member_set, destination) {
             return lane_state_from_verdict(cell.verdict(now));
         }
 
-        let unborn = match (pool.is_empty(), self.existing("", destination)) {
+        let unborn = match (member_set.is_empty(), self.existing("", destination)) {
             (false, Some(default)) => inherited(&default),
             _ => CellSnapshot::default(),
         };
