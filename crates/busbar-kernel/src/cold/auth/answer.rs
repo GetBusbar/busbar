@@ -20,6 +20,8 @@ const INVALID_TOKEN: &[u8] = b"error=\"invalid_token\"";
 const INSUFFICIENT_SCOPE: &[u8] = b"error=\"insufficient_scope\"";
 
 /// The `error` auth-param `refusal`'s Bearer challenge carries, if any.
+#[cold]
+#[inline(never)]
 const fn error_param(refusal: Refusal) -> Option<&'static [u8]> {
     if matches!(refusal, Refusal::ScopeDenied) {
         Some(INSUFFICIENT_SCOPE)
