@@ -951,6 +951,9 @@ impl Effects for Metered<'_> {
     fn screens_output(&self) -> bool {
         self.inner.screens_output()
     }
+    fn output_window(&self) -> u64 {
+        self.inner.output_window()
+    }
     fn screen_output<'s>(
         &'s self,
         output: Option<(Arc<str>, busbar_contract::secure::SecureVec)>,

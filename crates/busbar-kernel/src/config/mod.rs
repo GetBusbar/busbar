@@ -738,9 +738,9 @@ pub use busbar_kernel::config::providers::{
 pub use busbar_kernel::config::hooks::{
     caller_in_hook_groups, default_on_error, default_policy_timeout_ms, is_reserved_hook_name,
     on_error_terminal, HookCfg, HookDefCfg, HookDefs, HookKind, HookStage, OnErrorCfg,
-    PromptAccess, UserAccess, ALL_HOOK_STAGES, CORE_HOOK_PHASES, DEFAULT_POLICY_TIMEOUT_MS,
-    FROZEN_HOOK_NAME_WORD_SPACE, ON_ERROR_FIRST, ON_ERROR_NOTHING, ON_ERROR_REJECT,
-    ON_ERROR_WEIGHTED, RESERVED_HOOK_NAMES,
+    PromptAccess, UserAccess, ALL_HOOK_STAGES, CORE_HOOK_PHASES, DEFAULT_OUTPUT_WINDOW_BYTES,
+    DEFAULT_POLICY_TIMEOUT_MS, FROZEN_HOOK_NAME_WORD_SPACE, ON_ERROR_FIRST, ON_ERROR_NOTHING,
+    ON_ERROR_REJECT, ON_ERROR_WEIGHTED, RESERVED_HOOK_NAMES,
 };
 pub use busbar_kernel::config::pools::{
     default_consecutive_n, default_cooldown, default_failover_timeout, default_max_cooldown,
@@ -1862,6 +1862,7 @@ fn hook_cfg_from_def(def: &HookDefCfg) -> Result<HookCfg, String> {
         kind: def.kind.unwrap_or(HookKind::Gate),
         plugin,
         timeout_ms: def.timeout_ms.unwrap_or(DEFAULT_POLICY_TIMEOUT_MS),
+        output_window_bytes: def.output_window_bytes,
         // Absent stays absent: `HookCfg::on_error` gives the default for the hook's prompt grant.
         on_error: def.on_error.as_ref().map(|o| o.as_name().to_string()),
         prompt: def.prompt.unwrap_or_default(),

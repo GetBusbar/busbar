@@ -790,7 +790,22 @@ fn judge_with_plugins(
 /// a hook that names no `output` stage is not judged here.
 pub fn validate_output_gate(name: &str, hook: &crate::config::HookCfg) -> Result<(), String> {
     if !hook.is_output_gate() {
-        return Ok(());
+        // The window holds back a screened stream: on any other hook it would be silently inert.
+        return match hook.output_window_bytes {
+            Some(_) => Err(format!(
+                "hook '{name}' states output_window_bytes, which only an output gate \
+                 (`phase: [output]`) holds"
+            )),
+            None => Ok(()),
+        };
+    }
+    let window = hook.output_window();
+    let most = crate::config::DEFAULT_OUTPUT_WINDOW_BYTES;
+    if !(1..=most).contains(&window) {
+        return Err(format!(
+            "hook '{name}' is an output gate (`phase: [output]`): its output_window_bytes \
+             ({window}) must be 1 to {most} (the most one output document carries)"
+        ));
     }
     let fault = if hook.kind != crate::config::HookKind::Gate {
         "it must be `kind: gate` (a `response` tap already observes how a request ended)"

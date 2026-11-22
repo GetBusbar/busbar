@@ -98,6 +98,7 @@ hooks.*.phase: list
 hooks.*.phase[]: one of request | candidate | routing | response | output
 hooks.*.kind: one of tap | gate
 hooks.*.timeout_ms: integer
+hooks.*.output_window_bytes: integer
 hooks.*.on_error: any
 hooks.*.on_empty: one of weighted | reject | first
 hooks.*.prompt: one of no | ro | rw

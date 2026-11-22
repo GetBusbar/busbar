@@ -897,10 +897,17 @@ crate::kind! {
             /// 1.6 growth, `request` answer under RQ_PROJECT: the content document (≤ 4 MiB) of D_CONTENT_TYPE.
             CONTENT = 0x015C;
             /// OUTPUT-GATE, `piece` answer of a unit whose request carried RQ_OUTPUT: the output document
-            /// (≤ 4 MiB) of D_OUTPUT_CONTENT_TYPE, stated once, in the answer that carries the to-client END
-            /// of the answered attempt. Core holds that attempt's to-client records until END, gates this
-            /// document, then releases them or renders the refusal. A plane that declared no output type
-            /// states none.
+            /// (≤ 4 MiB) of D_OUTPUT_CONTENT_TYPE, at most once per answer, stating the facts of the client
+            /// records that answer carries (the delta since the plane's last OUTPUT of the attempt). A whole
+            /// answer states it once, with the to-client END. A streamed answer states it with every answer
+            /// that carries client records (BODY, MSG) or the END. Core holds the attempt's client records
+            /// in a window (the smallest `output_window_bytes` of the unit's output gates): when the held
+            /// bytes reach it, or at END, it gates the window's OUTPUT documents as their concatenation in
+            /// order, led by the previous window's last one (the overlap), then releases the window or ends
+            /// the stream with the refusal; what an earlier window released stays released. So a plane's
+            /// output type is one whose concatenation is a document of that type (a JSON text sequence). A
+            /// window without any OUTPUT is refused (fail closed). OUTPUT in an answer with neither client
+            /// records nor the END is a fault. A plane that declared no output type states none.
             OUTPUT = 0x0176;
             /// 1.6 growth, describe: a legacy name of one of this plane's classes, for migrate. Nested, in order:
             /// LG_FROM (TEXT ≤ 64: a 1.5.5 column, rate-card field or API member name) and LG_CLASS (TEXT: one of
@@ -1047,7 +1054,7 @@ crate::kind! {
             RQ_RECOVERY: u32 = 2;
             RQ_AFFINITY: u32 = 4;
         /// OUTPUT-GATE: RQ_OUTPUT = the unit's frozen hook selection holds an output gate: keep the IR facts
-        /// of what the upstream answers and state OUTPUT with the to-client END. Never set when no output
+        /// of what the upstream answers and state OUTPUT (see OUTPUT: per answer of a stream). Never set when no output
         /// gate is selected (that unit is today's path, byte for byte).
             RQ_OUTPUT: u32 = 8;
         /// RouteRec.flags: ROUTE_CATALOG = a model listing; core answers it with render(RENDER_CATALOG).

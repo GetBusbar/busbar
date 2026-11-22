@@ -43,6 +43,7 @@ fn a_prompt_rw_hook_that_names_no_on_error_rejects() {
             phase: Vec::new(),
             kind: None,
             timeout_ms: None,
+            output_window_bytes: None,
             on_error: None,
             on_empty: None,
             prompt: Some(prompt),

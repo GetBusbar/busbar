@@ -218,6 +218,7 @@ pub(crate) fn configured(
         name: Arc::from("configured-name"),
         port,
         timeout: Duration::from_secs(1),
+        output_window: crate::config::DEFAULT_OUTPUT_WINDOW_BYTES,
         prompt,
         user,
         signals: RequestedSignals::default(),

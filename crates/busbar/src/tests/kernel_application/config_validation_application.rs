@@ -2474,6 +2474,7 @@ fn gate_hook(plugin: &str, timeout_ms: u64) -> config::HookCfg {
         kind: config::HookKind::Gate,
         plugin: plugin.to_string(),
         timeout_ms,
+        output_window_bytes: None,
         on_error: Some("weighted".to_string()),
         prompt: config::PromptAccess::No,
         user: config::UserAccess::No,
