@@ -1000,7 +1000,7 @@ mod tests;
 
 #[cfg(test)]
 #[path = "tests/migrate_moves.rs"]
-mod migrate_moves;
+pub(crate) mod migrate_moves;
 
 /// The config file as it stands on disk now, for a refusal that reports a position in it (G:18); `None` when the
 /// start recorded no config path or the file cannot be read.
