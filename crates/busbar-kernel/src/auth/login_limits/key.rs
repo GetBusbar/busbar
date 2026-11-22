@@ -88,7 +88,7 @@ impl StateKey {
 /// THE ACCOUNT NORMALISATION: NFKC_Casefold (default-ignorable code points dropped, compatibility
 /// and width folded, full case folding), then whitespace trimmed and collapsed, then one `DOMAIN\`
 /// prefix and one `@suffix` stripped. `Alice`, `ＡＬＩＣＥ`, `CORP\alice`, `alice@corp.example` and
-/// `al\u{200B}ice` are one account. Over-merging (`CORP\alice` with `EMEA\alice`) only makes that
+/// `b\u{200B}ob` are one account. Over-merging (`CORP\alice` with `EMEA\alice`) only makes that
 /// bucket stricter, inside busbar; it is accepted and documented.
 ///
 /// `f` is handed the normalised form, spelled in this thread's two reused scratch buffers.
