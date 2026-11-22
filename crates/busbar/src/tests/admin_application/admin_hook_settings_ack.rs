@@ -111,14 +111,23 @@ async fn test_admin_v1_hook_settings_patch_commit_on_ack_and_schema() {
         "advanced": {  },
         "identity-providers": {},
     });
+    document["plugins"] = crate::root::test_plugins::config_document(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
     document["identity-providers"][operator] = json::json!({
         "module": operator, "settings": { "sha256": crate::root::test_plugins::sha256(&std::fs::read(&operator_token).unwrap()) },
     });
+    // A hook write builds a fresh generation over the files the busbar started from.
+    let config_path = directory.join("config.json");
+    let providers_path = directory.join("providers.json");
+    std::fs::write(&config_path, json::to_vec_pretty(&document).unwrap()).unwrap();
+    std::fs::write(&providers_path, b"{}").unwrap();
     let (app, prepared) = crate::distribution::rig::native_admin::prepare(
         crate::distribution::rig::native_admin::AdminServing::new(
             document,
             crate::root::test_plugins::trusted_config(&directory),
-        ),
+        )
+        .config_paths(Some(config_path), Some(providers_path)),
     )
     .await;
     assert!(
@@ -145,7 +154,13 @@ async fn test_admin_v1_hook_settings_patch_commit_on_ack_and_schema() {
         .send()
         .await
         .unwrap();
-    assert_eq!(created.status().as_u16(), 201);
+    let created_status = created.status().as_u16();
+    assert_eq!(
+        created_status,
+        201,
+        "hook register answered: {:?}",
+        created.text().await
+    );
 
     // No configure push precedes the PATCH: the kernel no longer opens a hook into the App or pushes a
     // configuration to it (engine dad4e6ebd1: hook status answers the desired side only, the native
