@@ -269,9 +269,9 @@ async fn invoke(
         content,
         input.dialect,
     );
-    signals.push((abi::S_POOL, FactRef::Text(&input.scope.pool)));
+    signals.push((abi::S_POOL, FactRef::Text(&input.scope.member_set)));
     // The member group the request walks, as the generic view names it.
-    signals.push((abi::S_GROUP, FactRef::Text(&input.scope.pool)));
+    signals.push((abi::S_GROUP, FactRef::Text(&input.scope.member_set)));
     signals.push((abi::S_INGRESS_PROTOCOL, FactRef::Text(input.dialect)));
     if let Some(strategy) = &call.strategy {
         signals.push((abi::S_ROUTING_POLICY, FactRef::Text(strategy)));

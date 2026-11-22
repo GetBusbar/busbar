@@ -233,8 +233,10 @@ impl Node {
         'attempt: loop {
             attempt_no += 1;
             before(self, attempt_no);
-            let (member, pool) = match far.member(&token, attempt_no).await {
-                Pick::Member { name, pool, .. } => (name, pool),
+            let (member, member_set) = match far.member(&token, attempt_no).await {
+                Pick::Member {
+                    name, member_set, ..
+                } => (name, member_set),
                 Pick::Exhausted {
                     status,
                     retry_after,
@@ -259,8 +261,8 @@ impl Node {
                     })
                 }
             };
-            let destination = self.destination_of(&pool, &member);
-            let bound = request(&member, &pool, attempt_no);
+            let destination = self.destination_of(&member_set, &member);
+            let bound = request(&member, &member_set, attempt_no);
             self.sent_at
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -270,7 +272,7 @@ impl Node {
             }
             let mut served = Served {
                 destination,
-                pool: pool.as_str().to_owned(),
+                pool: member_set.as_str().to_owned(),
                 status: None,
                 pieces: 0,
             };
@@ -300,10 +302,13 @@ impl Node {
         let token = Pass::<Route>::mint(&crate::seal::acquire());
         let far: EgressFarEnd<'_> = egress.unit(self.unit_route(pool));
         self.rt.block_on(async {
-            let Pick::Member { name, pool, .. } = far.member(&token, 1).await else {
+            let Pick::Member {
+                name, member_set, ..
+            } = far.member(&token, 1).await
+            else {
                 panic!("a member to send to");
             };
-            assert!(far.send(&token, request(&name, &pool, 1)).await);
+            assert!(far.send(&token, request(&name, &member_set, 1)).await);
             let waker = std::task::Waker::noop();
             let mut cx = std::task::Context::from_waker(waker);
             let mut next = Box::pin(far.next(&token));
@@ -320,10 +325,13 @@ impl Node {
         let token = Pass::<Route>::mint(&crate::seal::acquire());
         let far: EgressFarEnd<'_> = egress.unit(self.unit_route(pool));
         let first = self.rt.block_on(async {
-            let Pick::Member { name, pool, .. } = far.member(&token, 1).await else {
+            let Pick::Member {
+                name, member_set, ..
+            } = far.member(&token, 1).await
+            else {
                 panic!("a member to send to");
             };
-            assert!(far.send(&token, request(&name, &pool, 1)).await);
+            assert!(far.send(&token, request(&name, &member_set, 1)).await);
             let first = far.next(&token).await.expect("the answer's first piece");
             assert!(!first.fail_over && !first.last, "{first:?}");
             let waker = std::task::Waker::noop();

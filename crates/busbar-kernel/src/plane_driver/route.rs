@@ -87,7 +87,7 @@ pub enum Pick {
         /// The member's configured name: the member set member's own shared name.
         name: Text,
         /// The member set's configured name: the member sets' own shared name for it.
-        pool: Text,
+        member_set: Text,
         /// Whether the member relays the caller's own credential to the far end (its upstream
         /// credentials are passthrough); the plane is told on every piece from this attempt on.
         passthrough: bool,
@@ -127,7 +127,7 @@ pub struct OutboundRequest {
     /// The member the walk picked: the pick's own shared name.
     pub member: Text,
     /// The member set the walk picked it from: the pick's own shared name.
-    pub pool: Text,
+    pub member_set: Text,
     /// The attempt's number, from `1`.
     pub attempt_no: u32,
     /// The verb.
@@ -159,7 +159,7 @@ pub struct OutboundRequest {
 pub struct RoutedScope {
     /// The member set label (routed-order planes: the global and this member set's hooks): the member set's shared
     /// name.
-    pub pool: busbar_contract::kept::Text,
+    pub member_set: busbar_contract::kept::Text,
     /// The container (gate-first planes: the hooks attached to this entry).
     pub container: busbar_contract::kept::Text,
 }

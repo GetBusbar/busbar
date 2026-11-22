@@ -37,7 +37,7 @@ fn token() -> Pass<Route> {
 fn member(name: &str) -> Pick {
     Pick::Member {
         name: name.into(),
-        pool: "pool".into(),
+        member_set: "pool".into(),
         passthrough: false,
         provider: "p".into(),
     }
@@ -195,7 +195,7 @@ fn the_same_member_in_two_pools_uses_each_pools_resolved_target() {
     for pool in ["fast", "careful"] {
         fake.picks.lock().unwrap().push_back(Pick::Member {
             name: "seat\u{1f}model".into(),
-            pool: pool.into(),
+            member_set: pool.into(),
             passthrough: false,
             provider: "configured".into(),
         });
@@ -431,7 +431,7 @@ fn an_exchange_is_sent_as_the_far_end_s_request_and_its_reply_is_read_piece_by_p
 fn the_request_carries_the_exchange_the_member_and_the_pool() {
     let request = request_of(&"lane:a".into(), &"pool".into(), 3, exchange()).unwrap();
     assert_eq!(request.member, "lane:a");
-    assert_eq!(request.pool, "pool");
+    assert_eq!(request.member_set, "pool");
     assert_eq!(request.attempt_no, 3);
     assert_eq!(request.verb, b"POST".to_vec());
     assert_eq!(request.target, b"/v1/chat".to_vec());
@@ -517,7 +517,7 @@ fn is_request_of_agrees_with_building_the_request_and_comparing_it() {
         for edit in [
             (|r: &mut OutboundRequest| r.member = format!("{}x", r.member).as_str().into())
                 as fn(&mut OutboundRequest),
-            |r| r.pool = format!("{}x", r.pool).as_str().into(),
+            |r| r.member_set = format!("{}x", r.member_set).as_str().into(),
             |r| r.verb.push(b'x'),
             |r| r.target.push(b'x'),
             |r| r.fields.push((b"x".to_vec(), b"y".to_vec())),

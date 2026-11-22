@@ -48,7 +48,7 @@ pub enum WalkBinding {
         name: String,
     },
     /// One walk of the seat's own egress, keyed exactly as its far end reports the walk a unit runs
-    /// under (`RoutedScope.pool`, no container): a provider-catalog member set or direct model. `label` is
+    /// under (`RoutedScope.member_set`, no container): a provider-catalog member set or direct model. `label` is
     /// the operator name the walk's counters carry; `config` is the named member set's own policy and
     /// gates, `None` for a direct model (no member set policy to inherit, no member set gates to run).
     Walk {

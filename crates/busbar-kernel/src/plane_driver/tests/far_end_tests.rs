@@ -1064,11 +1064,14 @@ async fn selected_registration_probes_retain_the_exact_pool_and_member() {
         )
         .expect("an explicitly unauthenticated registration is probeable");
     let token = token();
-    let Pick::Member { name, pool, .. } = far.member(&token, 1).await else {
+    let Pick::Member {
+        name, member_set, ..
+    } = far.member(&token, 1).await
+    else {
         panic!("selected member")
     };
     assert_eq!(name, "other\u{1f}m0");
-    assert_eq!(pool, "other");
+    assert_eq!(member_set, "other");
     assert!(rig
         .egress
         .probe_selected("other", "m0", destination, Duration::from_secs(1))
@@ -1238,7 +1241,7 @@ async fn followup_readmits_and_records_each_exchange_without_replaying_the_reque
     assert!(matches!(far.member(&t, 1).await, Pick::Member { .. }));
     let mut next = request();
     next.member = "m0".into();
-    next.pool = POOL.into();
+    next.member_set = POOL.into();
     next.target = b"/next".to_vec();
     next.body = b"second".to_vec();
     assert!(
@@ -1285,7 +1288,7 @@ async fn followup_refuses_a_changed_member_or_newly_open_breaker() {
         drain(&far, &t).await;
         let mut next = request();
         next.member = if changed_member { "other" } else { "m0" }.into();
-        next.pool = POOL.into();
+        next.member_set = POOL.into();
         if !changed_member {
             r.book
                 .cooldown
@@ -1314,7 +1317,7 @@ async fn followup_rechecks_authorization_before_opening_another_exchange() {
     r.auth.refuse.store(true, Ordering::SeqCst);
     let mut next = request();
     next.member = "m0".into();
-    next.pool = POOL.into();
+    next.member_set = POOL.into();
     assert!(!far.followup(&t, next).await);
     assert_eq!(r.auth.calls.load(Ordering::SeqCst), 2);
     assert_eq!(r.table.opened.lock().unwrap().len(), 1);
@@ -1345,7 +1348,7 @@ async fn host_member_binding_confines_candidates_dispatch_and_followup() {
     assert!(far.send(&t, request()).await);
     drain(&far, &t).await;
     let mut next = request();
-    next.pool = POOL.into();
+    next.member_set = POOL.into();
     next.member = "m1".into();
     assert!(far.followup(&t, next).await);
     drain(&far, &t).await;
@@ -1442,7 +1445,7 @@ async fn one_attempt_end_to_end() {
         far.member(&t, 1).await,
         Pick::Member {
             name: "m0".into(),
-            pool: POOL.into(),
+            member_set: POOL.into(),
             passthrough: false,
             provider: "p0".into(),
         }
@@ -1688,7 +1691,7 @@ async fn a_401_takes_the_member_down_and_is_relayed_to_the_plane() {
         far.member(&t, 1).await,
         Pick::Member {
             name: "m0".into(),
-            pool: POOL.into(),
+            member_set: POOL.into(),
             passthrough: false,
             provider: "p0".into(),
         }
@@ -2973,7 +2976,7 @@ async fn the_hooks_constraint_orders_and_restricts_the_pick() {
     let far = r.egress.unit(route()).described(described);
     let candidates = shown(&far, &t).expect("the walk names its pool's members");
     assert_eq!(
-        far.scope(&t).map(|scope| scope.pool),
+        far.scope(&t).map(|scope| scope.member_set),
         Some(Text::fixed(POOL))
     );
     let names: Vec<(usize, &str, &str)> = candidates

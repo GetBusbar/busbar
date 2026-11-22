@@ -653,7 +653,7 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
         if far
             .scope(self.0.token)
             .as_ref()
-            .is_none_or(|scope| scope.pool != key)
+            .is_none_or(|scope| scope.member_set != key)
         {
             return false;
         }
@@ -671,7 +671,7 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
             || far
                 .scope(self.0.token)
                 .as_ref()
-                .is_none_or(|scope| Some(scope.pool.as_str()) != request.walk_key())
+                .is_none_or(|scope| Some(scope.member_set.as_str()) != request.walk_key())
         {
             return false;
         }
@@ -739,17 +739,17 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
             match picked {
                 Pick::Member {
                     name,
-                    pool,
+                    member_set,
                     passthrough,
                     provider,
                 } => {
-                    let Some(target) = (s.targets)(&pool, &name) else {
+                    let Some(target) = (s.targets)(&member_set, &name) else {
                         continue;
                     };
-                    // The plane's candidate states its pool and member as its own text, and whether
+                    // The plane's candidate states its member set and member as its own text, and whether
                     // this attempt presents the caller's own credential (TGT_CALLER_OWNED).
                     let candidate = Candidate {
-                        member_set: pool.as_str().into(),
+                        member_set: member_set.as_str().into(),
                         upstream: String::from_utf8_lossy(operator_name(name.as_bytes())).into(),
                         qualified_member: name.as_str().into(),
                         identity: target.identity,
@@ -788,7 +788,7 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
                         continue;
                     }
                     // The names in hand are the pick's own: moved in, nothing copied.
-                    s.names.set((name, pool));
+                    s.names.set((name, member_set));
                     let preparation = s.preparations.get().checked_add(1)?;
                     s.preparations.set(preparation);
                     s.picked.set(Some(Picked {
@@ -892,7 +892,7 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
     }
 }
 
-/// The far end's request for `exchange` as `member` in `pool`, attempt `attempt`: the exchange moves
+/// The far end's request for `exchange` as `member` in `member_set`, attempt `attempt`: the exchange moves
 /// in, its header list, method, path, scope and body become the request's own with no copy, and its
 /// outbound mode is the request's `no_member_auth`. `None` = an exchange this carrier does not send
 /// (another carrier, no method or path).
@@ -904,7 +904,7 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
 /// transport's and are never taken from the plane's head (the connector drops them).
 fn request_of(
     member: &Text,
-    pool: &Text,
+    member_set: &Text,
     attempt: u32,
     exchange: UpExchange,
 ) -> Option<OutboundRequest> {
@@ -931,7 +931,7 @@ fn request_of(
     };
     Some(OutboundRequest {
         member: member.clone(),
-        pool: pool.clone(),
+        member_set: member_set.clone(),
         attempt_no: attempt,
         verb,
         target: path?.into_boxed_bytes().into_vec(),
@@ -958,7 +958,7 @@ fn sighting_fetch(exchange: &UpExchange) -> bool {
 pub(super) fn is_request_of(
     request: &OutboundRequest,
     member: &str,
-    pool: &str,
+    member_set: &str,
     exchange: &UpExchange,
 ) -> bool {
     if !matches!(exchange.carrier, CARRIER_DEFAULT | CARRIER_HTTP) {
@@ -968,7 +968,7 @@ pub(super) fn is_request_of(
         return false;
     };
     request.member == member
-        && request.pool == pool
+        && request.member_set == member_set
         && request.verb == method.as_bytes()
         && request.target == path.as_bytes()
         && request.fields == exchange.headers
@@ -1672,10 +1672,13 @@ impl ProbeSender {
             .ok_or(SendFailed)?
             .accepting(self.accept);
         let token = Pass::<Route>::mint_bound(self.kernel.seal(), self.kernel.next_call());
-        let Pick::Member { name, pool, .. } = far.member(&token, 1).await else {
+        let Pick::Member {
+            name, member_set, ..
+        } = far.member(&token, 1).await
+        else {
             return Err(SendFailed);
         };
-        let request = request_of(&name, &pool, 1, exchange).ok_or(SendFailed)?;
+        let request = request_of(&name, &member_set, 1, exchange).ok_or(SendFailed)?;
         let mut open = open_on(&far, &token, request, None).await?;
         let reply = UpReply {
             status: open.status,
