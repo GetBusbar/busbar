@@ -63,18 +63,10 @@ serde_json::json!({
         .expect("the group collision deployment resolves");
     let rules = Arc::new(crate::root::door_steps::Rules::default())
         as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let (app, rotate, limits) = crate::root::real_store::build_app(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        None,
-        Default::default(),
-        Default::default(),
-        (None, None),
-        None,
-        &rules,
-    )
-    .await
-    .expect("the actual product builds the swap deployment");
+    let (app, rotate, limits) =
+        crate::root::real_store::build_boot_generation(config, plugin_config, &rules)
+            .await
+            .expect("the actual product builds the swap deployment");
     limits.stage_boot();
     if !crate::root::kernel::ROOT_CARD.keeps_store() {
         crate::root::kernel::ROOT_CARD
