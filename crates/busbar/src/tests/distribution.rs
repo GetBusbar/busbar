@@ -291,6 +291,9 @@ mod admin_application_admin_key_mutation_gates;
 #[path = "admin_application/admin_key_store_selection.rs"]
 mod admin_application_admin_key_store_selection;
 
+#[path = "admin_application/admin_store_decorator.rs"]
+mod admin_application_admin_store_decorator;
+
 #[path = "admin_application/admin_named_map_scope.rs"]
 mod admin_application_admin_named_map_scope;
 
