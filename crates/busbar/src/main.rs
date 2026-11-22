@@ -1723,6 +1723,9 @@ async fn run(
             );
             native_listeners.push((bind, native, native_alpn));
         }
+        // The admin socket is bound before any data worker starts accepting, so the admin API is
+        // reachable by the time /healthz answers.
+        native_listeners.sort_by_key(|(bind, ..)| bind.at != "admin_listen");
         for (bind, native, native_alpn) in native_listeners {
             let addr = bind.listen.to_string();
             #[cfg(unix)]
