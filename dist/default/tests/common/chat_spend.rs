@@ -157,15 +157,17 @@ impl Gateway {
         std::fs::read_to_string(&self.log).unwrap_or_default()
     }
 
-    /// Wait until the data listener answers `/healthz`; `Err` carries the log when the process
-    /// exits first (a boot refusal).
+    /// Wait until the data listener answers `/healthz` and both listeners are logged as bound;
+    /// `Err` carries the log when the process exits first (a boot refusal).
     pub fn ready(&mut self) -> Result<(), String> {
         let deadline = Instant::now() + Duration::from_secs(60);
         loop {
             if self.child.try_wait().expect("try_wait").is_some() {
                 return Err(self.log());
             }
-            if super::boot::healthz_answers(self.data) {
+            if super::boot::healthz_answers(self.data)
+                && super::boot::log_shows_data_and_admin_listening(&self.log())
+            {
                 return Ok(());
             }
             assert!(
