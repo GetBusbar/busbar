@@ -35,8 +35,9 @@
 use super::*;
 use busbar_contract::json::JsonValueTrait as _;
 
-/// The fixture operator's credential, the one the shared test client presents: the wrap's door and
-/// the real surface behind it judge one and the same bearer.
+/// The operator token whose SHA-256 the fixture states as the operator's settings
+/// (`the_operators_identity_providers`): the kernel router below the mount judges the same credential
+/// the mount's door admits.
 const THE_OPERATORS_CREDENTIAL: &str = crate::root::test_plugins::OPERATOR_TOKEN;
 
 /// The `identity-providers` block whose operator `sha256` is the digest of
@@ -54,6 +55,9 @@ impl busbar_kernel_identity::RevocationView for ADirectoryThatMintedIt {
 }
 
 fn a_door_that_identifies_the_operator() -> crate::root::units_admin::AdminDoorFn {
+    // The operator's principal id is the bound claim's: read before the process start binds it, it
+    // is the unbound default and the door would grant the bound operator nothing.
+    crate::root::test_plugins::bind_operator();
     crate::root::units_admin::door_identifying(
         THE_OPERATORS_CREDENTIAL,
         busbar_kernel::config::operator_principal_id(),
@@ -652,7 +656,12 @@ impl busbar_kernel::persistence::recovery_api::Store for AnApplyingStore {
 
 async fn the_operators_rows_for(router: &axum::Router, resource: &str) -> Vec<(String, String)> {
     let (status, body) = audit_rows_for(router, resource).await;
-    assert_eq!(status, 200, "the audit page answers");
+    assert_eq!(
+        status,
+        200,
+        "the audit page answers: {}",
+        String::from_utf8_lossy(&body)
+    );
     let page: serde_json::Value = serde_json::from_slice(&body).expect("the audit page is JSON");
     page["items"]
         .as_array()
@@ -1589,22 +1598,17 @@ async fn a_new_verb_past_the_nodes_mutation_budget_is_refused() {
         )
     };
     let budget = busbar_kernel::ratelimit::MutationClass::Crud.limit();
-    let mut seen = Vec::new();
     for i in 0..budget {
         let (status, body) = revoke().await;
         assert_ne!(status, 429, "call {i} is inside the budget: {body}");
-        seen.push(status);
     }
     let mut refused = None;
-    let mut last_body = String::new();
     for _ in 0..=budget {
         let answer = revoke().await;
-        seen.push(answer.0);
         if answer.0 == 429 {
             refused = Some(answer);
             break;
         }
-        last_body = answer.1;
     }
     assert_eq!(
         refused,
@@ -1613,8 +1617,7 @@ async fn a_new_verb_past_the_nodes_mutation_budget_is_refused() {
             r#"{"error":{"code":"rate_limited","message":"admin mutation rate limit exceeded; retry next minute"}}"#
                 .to_string()
         )),
-        "a call past the node's budget was admitted: the limiter forgot the window \
-         (statuses {seen:?}, last body {last_body})"
+        "a call past the node's budget was admitted: the limiter forgot the window"
     );
 }
 
@@ -1998,7 +2001,12 @@ fn json_of(bytes: &[u8]) -> busbar_contract::json::Value {
 async fn rows_of(router: &axum::Router, resource: &str, principal: &str) -> Vec<(String, String)> {
     use busbar_contract::json::{JsonContainerTrait as _, JsonValueTrait as _};
     let (status, body) = audit_rows_for(router, resource).await;
-    assert_eq!(status, 200, "the audit page answers");
+    assert_eq!(
+        status,
+        200,
+        "the audit page answers: {}",
+        String::from_utf8_lossy(&body)
+    );
     json_of(&body)["items"]
         .as_array()
         .expect("the page carries items")
