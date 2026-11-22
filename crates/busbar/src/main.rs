@@ -1260,6 +1260,7 @@ async fn run(
         overlay: overlay_path,
         deploy,
         definitions: defs,
+        library_join: serving_ready.library_join(),
         base_hook_names,
         base_group_names,
         config_path: config_path.clone(),
@@ -1429,6 +1430,7 @@ async fn run(
     let auth_epoch = app
         .config_generation
         .load(std::sync::atomic::Ordering::Acquire);
+    root::min3_admin_auth::refuse_empty_boot_chain(&app).unwrap_or_else(|error| die(error));
     root::min3_admin_auth::install(&mut app, Arc::clone(&native.auth), auth_epoch)
         .unwrap_or_else(|error| die(error));
     let app = Arc::new(
@@ -1517,7 +1519,7 @@ async fn run(
         &app_handle,
         req_body_max,
         response_headers_cfg.server_timing,
-        root::listener::deferred_dispatch_layer,
+        root::units_admin::live::admin_dispatch_layer,
     )
     .layer(axum::Extension(probes.clone()));
     export::plugin::publish_observers(&app_handle.load()).unwrap_or_else(|e| die(e));
@@ -1744,6 +1746,7 @@ async fn run(
                     .unwrap_or_else(|error| die(format!("cannot bind {addr}: {error}")));
                 #[cfg(not(unix))]
                 let listener = root::listener::SocketAdmits::new(bind_listener(&addr).await);
+                tracing::debug!(listen = %addr, "admin listening through the connector");
                 admin = Some(Box::pin(serve_listener(
                     listener,
                     native,
@@ -1976,13 +1979,9 @@ fn serve_thread_per_core(
 ) -> Vec<std::thread::JoinHandle<()>> {
     if tls_cfg.is_some() {
         let protocols: Vec<_> = alpn.iter().map(|value| value.as_bytes()).collect();
-        let _ = busbar_core_connector::tls::prepare_for_alpn(
-            &addr,
-            tls_cfg.as_ref(),
-            &secret_resolver,
-            true,
-            &protocols,
-        )
+        let _ = busbar_core_connector::tls::prepare_for_alpn::<
+            busbar_core_connector::raw_progress::TcpCarrier,
+        >(&addr, tls_cfg.as_ref(), &secret_resolver, true, &protocols)
         .unwrap_or_else(|e| die(e.to_string()));
     }
     let core_ids = core_affinity::get_core_ids().unwrap_or_default();
@@ -2041,7 +2040,7 @@ fn serve_thread_per_core(
                         ))
                     });
                     watch.enrol(listener.stopper());
-                    tracing::debug!(listen = %listen, "data listener bound through the connector");
+                    tracing::debug!(listen = %listen, "data door listening through the connector");
                     serve_listener(
                         listener,
                         native,
@@ -2094,13 +2093,9 @@ async fn serve_listener(
         }
         Some(tls) => {
             let protocols: Vec<_> = alpn.iter().map(|value| value.as_bytes()).collect();
-            let security = busbar_core_connector::tls::prepare_for_alpn(
-                &label,
-                Some(&tls),
-                &secret_resolver,
-                true,
-                &protocols,
-            )
+            let security = busbar_core_connector::tls::prepare_for_alpn::<
+                busbar_core_connector::raw_progress::TcpCarrier,
+            >(&label, Some(&tls), &secret_resolver, true, &protocols)
             .unwrap_or_else(|e| die(e.to_string()));
             let mtls = tls.client_ca.is_some();
             if log_at_info {
