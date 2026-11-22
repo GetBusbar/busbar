@@ -610,7 +610,10 @@ async fn abandoned_rotate_finishes_replay_without_a_second_generation() {
     let (store, _handle, router, _book) = app().await;
     let seeded = body(mint(router.clone(), "custody:rotate-seed", "seed").await).await;
     signal(&store.settled).await;
-    let id = seeded["id"].as_str().unwrap().to_string();
+    let id = seeded["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the seed mint answers a key id: {seeded}"))
+        .to_string();
     store.pause_write.store(true, Ordering::SeqCst);
     let release = ReleaseOnDrop(store.write.clone());
     let caller = tokio::spawn(request(
@@ -671,7 +674,10 @@ async fn key_mutation_store_failures_each_record_a_refusal() {
     }
     let (store, _handle, router, _book) = app().await;
     let seeded = body(mint(router.clone(), "custody:errors-seed", "seed").await).await;
-    let id = seeded["id"].as_str().unwrap().to_string();
+    let id = seeded["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the seed mint answers a key id: {seeded}"))
+        .to_string();
     store.fail_read.store(true, Ordering::SeqCst);
     let update = request(
         router.clone(),
@@ -729,7 +735,10 @@ async fn failed_delete_records_the_revocation_that_already_applied() {
     }
     let (store, _handle, router, _book) = app().await;
     let seeded = body(mint(router.clone(), "custody:delete-seed", "seed").await).await;
-    let id = seeded["id"].as_str().unwrap().to_string();
+    let id = seeded["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the seed mint answers a key id: {seeded}"))
+        .to_string();
     store.fail_delete.store(true, Ordering::SeqCst);
     let response = request(
         router.clone(),
@@ -844,7 +853,10 @@ async fn lost_rotate_reply_does_not_release_a_committed_claim() {
     }
     let (store, _handle, router, _book) = app().await;
     let seeded = body(mint(router.clone(), "custody:lost-rotate-seed", "seed").await).await;
-    let id = seeded["id"].as_str().unwrap().to_string();
+    let id = seeded["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the seed mint answers a key id: {seeded}"))
+        .to_string();
     store.lose_write_reply.store(true, Ordering::SeqCst);
     let first = request(
         router.clone(),
