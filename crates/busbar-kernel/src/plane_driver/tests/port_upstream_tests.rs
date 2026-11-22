@@ -128,6 +128,8 @@ enum It {
     /// W_NEEDS as the plane states it: FACT_TEXT `<want-key>=<decimal>`.
     Need(&'static str),
     Attempt(u32, u32, u64),
+    /// A USAGE the far end reported for `class` (SRC_REPORTED, scale 0): kept only for a declared class.
+    Usage(&'static str, u64),
 }
 
 fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
@@ -167,6 +169,12 @@ fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
                 retry_after_s: *retry_after_s,
                 reason: "why",
             },
+            It::Usage(class, amount) => PlaneOut::Usage {
+                class,
+                amount: *amount,
+                scale: 0,
+                source: busbar_plugin_abi::plane::SRC_REPORTED,
+            },
         });
     }
 }
@@ -185,6 +193,8 @@ type PieceLog = Mutex<Vec<(u32, u32, u32, Vec<u8>)>>;
 #[derive(Default)]
 struct Plane {
     selected: bool,
+    /// The usage classes the plane declared at describe (none unless a test states them).
+    classes: &'static [&'static str],
     request: Vec<It>,
     upstream: Mutex<VecDeque<Vec<It>>>,
     pieces: Mutex<VecDeque<Vec<It>>>,
@@ -213,7 +223,14 @@ impl Calls for Plane {
             } else {
                 0
             },
-            Arc::default(),
+            self.classes
+                .iter()
+                .map(|class| busbar_ports::plane::UsageClass {
+                    class: (*class).into(),
+                    unit: 0,
+                    expected_units: None,
+                })
+                .collect(),
             Arc::default(),
         )
     }
@@ -1823,4 +1840,362 @@ async fn a_caller_owned_auth_hard_never_benches_the_member() {
             );
         }
     }
+}
+
+/// OUTPUT-GATE (pm/OUTPUT-GATE-DESIGN.md section 3, streamed text): a screened unit holds a streamed answer
+/// back one window at a time (`output_window_bytes`, in client bytes), screens the window's OUTPUT deltas as
+/// one document led by the previous window's last delta (the overlap), and releases it; the END closes the
+/// last window. A window the plane stated no OUTPUT for is screened as no document (its gates refuse it). A
+/// unit without an output gate holds nothing and screens nothing.
+#[tokio::test]
+async fn a_streamed_answer_is_screened_one_window_at_a_time() {
+    struct Screening {
+        gates: bool,
+        seen: Mutex<Vec<Option<Vec<u8>>>>,
+    }
+    impl Effects for Screening {
+        fn emit(&self, _: u64, _: &[u8]) {}
+        fn screens_output(&self) -> bool {
+            self.gates
+        }
+        fn output_window(&self) -> u64 {
+            10
+        }
+        fn screen_output<'s>(
+            &'s self,
+            output: Option<(Arc<str>, busbar_contract::secure::SecureVec)>,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<(), SessionError>> + Send + 's>,
+        > {
+            self.seen
+                .lock()
+                .unwrap()
+                .push(output.map(|(_, document)| document.as_slice().to_vec()));
+            Box::pin(std::future::ready(Ok(())))
+        }
+    }
+    let delta = |text: &str| busbar_contract::secure::SecureVec::from(text.as_bytes());
+    let kind = || Arc::<str>::from("chat1.out");
+    let effects = Screening {
+        gates: true,
+        seen: Mutex::default(),
+    };
+    let mut fed = super::Fed::default();
+
+    // Six bytes of a ten byte window: held, nothing screened.
+    fed.client.push(ToClient::Body(b"data:a".to_vec()));
+    fed.window.state(kind(), delta("a\n"));
+    assert!(!super::screened(&mut fed, &effects, false).await.unwrap());
+    assert!(effects.seen.lock().unwrap().is_empty());
+
+    // Twelve: the window is full, screened as its deltas in order, then released.
+    fed.client.push(ToClient::Body(b"data:b".to_vec()));
+    fed.window.state(kind(), delta("b\n"));
+    assert!(super::screened(&mut fed, &effects, false).await.unwrap());
+    assert_eq!(*effects.seen.lock().unwrap(), [Some(b"a\nb\n".to_vec())]);
+    fed.client.clear(); // handed to the client
+    fed.window.handed(&fed.client);
+
+    // The END closes the last window, led by the previous window's last delta.
+    fed.client.push(ToClient::Body(b"c".to_vec()));
+    fed.client.push(ToClient::End);
+    fed.window.state(kind(), delta("c\n"));
+    assert!(super::screened(&mut fed, &effects, false).await.unwrap());
+    assert_eq!(
+        effects.seen.lock().unwrap().last(),
+        Some(&Some(b"b\nc\n".to_vec()))
+    );
+    // Served: the END was screened already, nothing is screened twice.
+    assert!(super::screened(&mut fed, &effects, true).await.unwrap());
+    assert_eq!(effects.seen.lock().unwrap().len(), 2);
+
+    // A full window the plane stated no OUTPUT for: no document reaches the gates (they refuse it).
+    let mut silent = super::Fed::default();
+    silent.client.push(ToClient::Body(vec![b'x'; 10]));
+    assert!(super::screened(&mut silent, &effects, false).await.unwrap());
+    assert_eq!(effects.seen.lock().unwrap().last(), Some(&None));
+
+    // Zero cost: a unit without an output gate holds nothing and screens nothing.
+    let bare = Screening {
+        gates: false,
+        seen: Mutex::default(),
+    };
+    let mut unscreened = super::Fed::default();
+    unscreened.client.push(ToClient::Body(b"data:a".to_vec()));
+    assert!(super::screened(&mut unscreened, &bare, false)
+        .await
+        .unwrap());
+    assert!(bare.seen.lock().unwrap().is_empty());
+}
+
+/// OUTPUT-GATE (pm/OUTPUT-GATE-DESIGN.md section 3, streamed text): a window refused after an earlier window was
+/// released cannot become a fresh response (the client holds its head already). The refusal goes to the plane as
+/// one REFUSAL on `piece(FROM_UPSTREAM, P_ERROR)`, the plane's in-dialect error event ends the stream, the refused
+/// window never reaches the client and the far end is read no further. What was released stays released, and
+/// the member stays served.
+#[test]
+fn a_window_refused_after_an_earlier_one_was_released_ends_the_stream_with_the_planes_error_event()
+{
+    use busbar_plugin_abi::fail::refused::R_POLICY;
+    const TEXT: &str = "the request was refused by policy";
+    struct Screened {
+        tap: Arc<Tap>,
+        screens: Mutex<u32>,
+    }
+    impl Effects for Screened {
+        fn emit(&self, _: u64, _: &[u8]) {}
+        fn client(&self) -> Option<&dyn ClientSink> {
+            Some(&*self.tap)
+        }
+        fn screens_output(&self) -> bool {
+            true
+        }
+        fn output_window(&self) -> u64 {
+            1
+        }
+        fn screen_output<'s>(
+            &'s self,
+            _: Option<(Arc<str>, busbar_contract::secure::SecureVec)>,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<(), SessionError>> + Send + 's>,
+        > {
+            let mut screens = self.screens.lock().unwrap();
+            *screens += 1;
+            // The first window is allowed and released; the second is refused.
+            let verdict = if *screens == 1 {
+                Ok(())
+            } else {
+                Err(SessionError::HookRefused(crate::refusal::ClientRefusal {
+                    status: 403,
+                    code: R_POLICY,
+                    text: std::borrow::Cow::Borrowed(TEXT),
+                }))
+            };
+            Box::pin(std::future::ready(verdict))
+        }
+    }
+    let plane = forwarding();
+    queue(&plane, vec![head("one")]);
+    pieces(
+        &plane,
+        vec![
+            vec![
+                It::Respond(200),
+                It::Header("content-type", b"text/event-stream"),
+            ],
+            vec![It::Body(b"data: safe\n\n")],
+            vec![It::Body(b"data: secret\n\n")],
+            vec![It::Body(b"event: error\n\n"), It::End],
+        ],
+    );
+    let mut members = walk(&["a"]);
+    let (mut far, tap, seen) = streamer(vec![(
+        200,
+        vec![
+            Ok(Chunk::Body(b"1".to_vec())),
+            Ok(Chunk::Body(b"2".to_vec())),
+            Ok(Chunk::Body(b"3".to_vec())),
+        ],
+    )]);
+    let effects = Screened {
+        tap: Arc::clone(&tap),
+        screens: Mutex::new(0),
+    };
+    let mut task = begin(&plane);
+    let out = run_attempts(
+        &mut task,
+        &Wants::default(),
+        "chat",
+        "m",
+        &mut members,
+        &mut far,
+        &effects,
+    )
+    .expect("the stream ends in dialect: no fresh refusal once the head went out");
+    assert_eq!(flags_fed(&plane), vec![P_HEAD, P_BODY, P_BODY, P_ERROR]);
+    let mut refusal = busbar_plugin_abi::records::Reply::new();
+    busbar_ports::codec::plane::encode_refusal(&mut refusal, 403, R_POLICY, TEXT).unwrap();
+    assert_eq!(
+        plane.piece_log.lock().unwrap()[3].3,
+        refusal.as_bytes(),
+        "the gate's refusal, as one REFUSAL record for the plane to render in-stream"
+    );
+    let got = tap.got.lock().unwrap().clone();
+    assert!(matches!(got[0], ToClient::Head { status: 200, .. }));
+    assert_eq!(
+        &got[1..],
+        &[
+            ToClient::Body(b"data: safe\n\n".to_vec()),
+            ToClient::Body(b"event: error\n\n".to_vec()),
+            ToClient::End
+        ],
+        "the released window stays, the refused one never goes out, the error event ends the stream"
+    );
+    assert_eq!(
+        seen.lock().unwrap().len(),
+        2,
+        "the far end is read no further"
+    );
+    assert!(matches!(out, Attempted::Served { attempts: 1, .. }));
+    assert_eq!(members.served, vec!["a"]);
+    assert_eq!(*effects.screens.lock().unwrap(), 2);
+}
+
+/// An output gate that refuses every window it is shown, and what the money was shown of the session's usage.
+struct RefusingGate {
+    tap: Arc<Tap>,
+    screens: Mutex<u32>,
+    observed: Mutex<Vec<Vec<crate::plane_driver::usage::Reported>>>,
+}
+
+impl Effects for RefusingGate {
+    fn emit(&self, _: u64, _: &[u8]) {}
+    fn client(&self) -> Option<&dyn ClientSink> {
+        Some(&*self.tap)
+    }
+    fn screens_output(&self) -> bool {
+        true
+    }
+    fn output_window(&self) -> u64 {
+        1
+    }
+    fn screen_output<'s>(
+        &'s self,
+        _: Option<(Arc<str>, busbar_contract::secure::SecureVec)>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), SessionError>> + Send + 's>>
+    {
+        *self.screens.lock().unwrap() += 1;
+        Box::pin(std::future::ready(Err(SessionError::HookRefused(
+            crate::refusal::ClientRefusal {
+                status: 403,
+                code: busbar_plugin_abi::fail::refused::R_POLICY,
+                text: std::borrow::Cow::Borrowed("the request was refused by policy"),
+            },
+        ))))
+    }
+    fn observed_usage(&self, usage: &crate::plane_driver::usage::SessionUsage) {
+        self.observed.lock().unwrap().push(usage.last().to_vec());
+    }
+}
+
+/// A streamed answer whose first window (one byte) its output gate refuses, the far end having reported
+/// seven output tokens with it: the walk's end, the plane, the client tap, the far end's reads, the gate.
+fn first_window_refused() -> (
+    Result<Attempted, SessionError>,
+    Plane,
+    Arc<Tap>,
+    Seen,
+    RefusingGate,
+) {
+    let plane = Plane {
+        classes: &["text_tokens_out"],
+        ..forwarding()
+    };
+    queue(&plane, vec![head("one")]);
+    pieces(
+        &plane,
+        vec![
+            vec![
+                It::Respond(200),
+                It::Header("content-type", b"text/event-stream"),
+            ],
+            vec![
+                It::Usage("text_tokens_out", 7),
+                It::Body(b"data: secret\n\n"),
+            ],
+            vec![It::Body(b"data: more\n\n")],
+            vec![It::End],
+        ],
+    );
+    let mut members = walk(&["a"]);
+    let (mut far, tap, seen) = streamer(vec![(
+        200,
+        vec![
+            Ok(Chunk::Body(b"1".to_vec())),
+            Ok(Chunk::Body(b"2".to_vec())),
+            Ok(Chunk::Body(b"3".to_vec())),
+        ],
+    )]);
+    let gate = RefusingGate {
+        tap: Arc::clone(&tap),
+        screens: Mutex::new(0),
+        observed: Mutex::new(Vec::new()),
+    };
+    let out = {
+        let mut task = begin(&plane);
+        run_attempts(
+            &mut task,
+            &Wants::default(),
+            "chat",
+            "m",
+            &mut members,
+            &mut far,
+            &gate,
+        )
+    };
+    assert_eq!(members.served, vec!["a"], "the member answered: it served");
+    (out, plane, tap, seen, gate)
+}
+
+/// OUTPUT-GATE (pm/OUTPUT-GATE-DESIGN.md section 3): a stream refused in its first window, before anything
+/// went to the client, is the unit's answer: `Attempted::Blocked` at the gate's own status, which the plane
+/// renders as a whole response in the caller's dialect. The held window is dropped (the client tap got
+/// nothing, not even the head), no in-stream error event is asked of the plane, and the far end is read no
+/// further.
+#[test]
+fn a_stream_refused_in_its_first_window_is_the_units_answer_and_the_far_end_is_read_no_further() {
+    let (out, plane, tap, seen, gate) = first_window_refused();
+    match out {
+        Ok(Attempted::Blocked {
+            refusal,
+            member,
+            attempts,
+        }) => {
+            assert_eq!(refusal.status, 403, "the gate's own status");
+            assert_eq!(refusal.code, busbar_plugin_abi::fail::refused::R_POLICY);
+            assert_eq!(&*member, "a");
+            assert_eq!(attempts, 1);
+        }
+        other => panic!("a refused first window is Attempted::Blocked, got {other:?}"),
+    }
+    assert!(
+        tap.got.lock().unwrap().is_empty(),
+        "nothing of the refused answer reaches the client"
+    );
+    assert_eq!(
+        flags_fed(&plane),
+        vec![P_HEAD, P_BODY],
+        "no in-stream error event and no further piece"
+    );
+    assert_eq!(
+        seen.lock().unwrap().len(),
+        1,
+        "the far end is read no further"
+    );
+    assert_eq!(*gate.screens.lock().unwrap(), 1, "screened once");
+}
+
+/// OUTPUT-GATE (pm/OUTPUT-GATE-DESIGN.md section 3), money: a stream blocked in its first window was still
+/// answered by its upstream, so the money is the usage observed up to the block: the seven output tokens the
+/// far end reported with the refused window reached the money before the walk ended in `Blocked`.
+#[test]
+fn a_stream_blocked_in_its_first_window_bills_the_usage_observed_so_far() {
+    let (out, _, _, _, gate) = first_window_refused();
+    assert!(
+        matches!(out, Ok(Attempted::Blocked { .. })),
+        "blocked, not an error before money: {out:?}"
+    );
+    let observed = gate.observed.lock().unwrap();
+    assert_eq!(
+        observed.last().map(Vec::as_slice),
+        Some(
+            &[crate::plane_driver::usage::Reported {
+                class: "text_tokens_out".into(),
+                source: busbar_plugin_abi::plane::SRC_REPORTED,
+                amount: 7,
+                scale: 0,
+            }][..]
+        ),
+        "the usage reported with the refused window is what the money was shown"
+    );
 }

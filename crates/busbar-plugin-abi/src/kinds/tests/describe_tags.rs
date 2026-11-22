@@ -62,6 +62,7 @@ fn plane_describe_tags() -> Vec<(&'static str, u16)> {
         ("D_RETAIN_MAX", p::D_RETAIN_MAX),
         ("D_ROUTE_CHARGES", p::D_ROUTE_CHARGES),
         ("D_MOUNT", p::D_MOUNT),
+        ("D_OUTPUT_CONTENT_TYPE", p::D_OUTPUT_CONTENT_TYPE),
         ("D_HEAD_SPAN", p::D_HEAD_SPAN),
         ("HS_FIELD", p::HS_FIELD),
         ("HS_PREFIX", p::HS_PREFIX),

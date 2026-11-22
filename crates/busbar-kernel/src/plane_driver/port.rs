@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use busbar_contract::services::{Caller, Incarnation};
 use busbar_plugin_abi::fail::failed::F_INTERNAL;
-use busbar_plugin_abi::plane::{ADMIN_CARRIER_END, ADMIN_TICK, RQ_PROJECT};
+use busbar_plugin_abi::plane::{ADMIN_CARRIER_END, ADMIN_TICK, RQ_OUTPUT, RQ_PROJECT};
 use busbar_plugin_abi::records::{tag as g, Reply, U64Rec, Writer};
 use busbar_ports::plane::{PlaneIn, PlanePort};
 use busbar_ports::{CallCx, PortError};
@@ -1824,10 +1824,23 @@ async fn serve_session(
             .as_ref()
             .and_then(|u| u.journal.as_deref())
             .is_some_and(|journal| journal.keeps_end_user());
+    // OUTPUT-GATE: only a seat that holds an output gate asks the plane for its output (RQ_OUTPUT); every
+    // other unit is today's request, byte for byte.
+    let output = effects
+        .hooks
+        .as_ref()
+        .is_some_and(|hooks| hooks.binder.screens_output(route.route));
+    let mut flags = 0;
+    if project {
+        flags |= RQ_PROJECT;
+    }
+    if output {
+        flags |= RQ_OUTPUT;
+    }
     let query = http.query();
     let build = one_lifetime(|auth, identity, ticket_record| PlaneIn {
         route: route.route,
-        flags: if project { RQ_PROJECT } else { 0 },
+        flags,
         auth,
         method: http.method(),
         path: http.path(),
@@ -2131,6 +2144,11 @@ fn session_ending(ran: &Result<Ran, SessionError>) -> SessionEnding {
     use busbar_plugin_abi::fail::refused::R_NO_ROUTE;
     let (outcome, reason) = match ran {
         Ok(ran) if ran.exhausted => ("failed", Some(Reason::Refused(R_NO_ROUTE))),
+        // The unit's output gates refused what its member answered (pm/OUTPUT-GATE-DESIGN.md section 3).
+        Ok(Ran {
+            rejected_by_gate: Some(code),
+            ..
+        }) => ("rejected_by_gate", Some(Reason::Refused(*code))),
         Ok(_) => ("completed", None),
         Err(SessionError::CoreRefused(code)) => ("refused", Some(Reason::Refused(*code))),
         Err(SessionError::HookRefused(refusal) | SessionError::AdmissionRefused(refusal)) => {

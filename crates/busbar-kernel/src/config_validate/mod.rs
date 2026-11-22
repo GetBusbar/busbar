@@ -6,8 +6,9 @@ use busbar_kernel_identity::operator;
 
 use crate::config::RootCfg;
 use crate::diagnostics::{
-    coded, diag_warn, CONFIG_AUTH_CHAIN_FULL_SCOPE, CONFIG_OPEN_ADMIN_MINT, CONFIG_OPERATOR_INERT,
-    CONFIG_PASSTHROUGH_UNUSED_APIKEY, CONFIG_RATE_CARD_ALL_ZERO, CONFIG_RATE_CARD_MISSING,
+    coded, diag_warn, CONFIG_AUTH_CHAIN_FULL_SCOPE, CONFIG_HOOK_FAILS_OPEN_DEFAULT_DEADLINE,
+    CONFIG_OPEN_ADMIN_MINT, CONFIG_OPERATOR_INERT, CONFIG_PASSTHROUGH_UNUSED_APIKEY,
+    CONFIG_RATE_CARD_ALL_ZERO, CONFIG_RATE_CARD_MISSING,
 };
 use crate::plane_driver::registry::plane_decl_for;
 use busbar_contract::abi::export::CheckPhase;
@@ -245,6 +246,22 @@ fn judge_with_plugins(
     for (hook_name, hook) in &cfg.hooks {
         if let Err(refusal) = validate_hook_timeout(hook_name, hook.timeout_ms) {
             errors.push(coded::config_hook_invalid(refusal).into());
+        }
+        if let Err(refusal) = validate_output_gate(hook_name, hook) {
+            errors.push(coded::config_hook_invalid(refusal).into());
+        }
+        if hook.fails_open_by_default() {
+            let hook_name = hook_name.clone();
+            advisories.raise(move || {
+                diag_warn!(
+                    CONFIG_HOOK_FAILS_OPEN_DEFAULT_DEADLINE,
+                    "gate hook '{hook_name}' names no on_error and keeps the default {}ms deadline: \
+                     a failure or a missed deadline lets the request through unchecked. Set \
+                     `on_error: reject` and a `timeout_ms` the hook can meet on a gate that must \
+                     not be skipped, or write `on_error: nothing` where passing is intended.",
+                    crate::config::DEFAULT_POLICY_TIMEOUT_MS
+                )
+            });
         }
         if hook.plugin.trim().is_empty() {
             errors.push(
@@ -764,6 +781,57 @@ fn judge_with_plugins(
     } else {
         Err(errors)
     }
+}
+
+/// An output gate (`phase: [output]`, docs/hooks.md "Output gates") fails closed and only screens:
+/// it is a gate, `output` is its only stage, its failure posture is `reject`, it holds no rewrite
+/// grant, it states its own deadline, because a missed deadline refuses the response and the
+/// 1 ms default would refuse every one, and it holds `prompt: ro`, without which it would screen
+/// shapes only and never the output. Judged on the deploy path and on an admin hook write alike;
+/// a hook that names no `output` stage is not judged here.
+pub fn validate_output_gate(name: &str, hook: &crate::config::HookCfg) -> Result<(), String> {
+    if !hook.is_output_gate() {
+        // The window holds back a screened stream: on any other hook it would be silently inert.
+        return match hook.output_window_bytes {
+            Some(_) => Err(format!(
+                "hook '{name}' states output_window_bytes, which only an output gate \
+                 (`phase: [output]`) holds"
+            )),
+            None => Ok(()),
+        };
+    }
+    let window = hook.output_window();
+    let most = crate::config::DEFAULT_OUTPUT_WINDOW_BYTES;
+    if !(1..=most).contains(&window) {
+        return Err(format!(
+            "hook '{name}' is an output gate (`phase: [output]`): its output_window_bytes \
+             ({window}) must be 1 to {most} (the most one output document carries)"
+        ));
+    }
+    let fault = if hook.kind != crate::config::HookKind::Gate {
+        "it must be `kind: gate` (a `response` tap already observes how a request ended)"
+    } else if hook
+        .phase
+        .iter()
+        .any(|stage| *stage != crate::config::HookStage::Output)
+    {
+        "`output` must be its only phase (a gate decides at one stage)"
+    } else if hook.on_error() != crate::config::ON_ERROR_REJECT {
+        "its on_error must be `reject`: a failed or late output gate refuses the response"
+    } else if hook.prompt.can_rewrite() {
+        "it cannot hold `prompt: rw` (output is screened, never rewritten)"
+    } else if hook.timeout_ms == crate::config::DEFAULT_POLICY_TIMEOUT_MS {
+        "it must state its own timeout_ms: a missed deadline refuses the response, and the 1 ms \
+         default would refuse every one"
+    } else if !hook.prompt.sends_prompt() {
+        "it must hold `prompt: ro`: without it the gate is shown shapes only, never the output \
+         it screens"
+    } else {
+        return Ok(());
+    };
+    Err(format!(
+        "hook '{name}' is an output gate (`phase: [output]`): {fault}"
+    ))
 }
 
 pub fn validate_hook_timeout(name: &str, timeout_ms: u64) -> Result<(), String> {
@@ -2228,3 +2296,7 @@ mod member_tls_anchor_shadow_tests;
 #[cfg(test)]
 #[path = "tests/plaintext_listener_scope.rs"]
 mod plaintext_listener_scope;
+
+#[cfg(test)]
+#[path = "tests/output_gate_tests.rs"]
+mod output_gate_tests;
