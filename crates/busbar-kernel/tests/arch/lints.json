@@ -21,7 +21,6 @@
       "crates/busbar-kernel-audit/src/amend.rs": ["AmendSink"],
       "crates/busbar-kernel-audit/src/linked_walk.rs": ["Evidence", "LinkedRange", "TrustedHead", "WalkedLine"],
       "crates/busbar-kernel-audit/src/record.rs": ["Audit"],
-      "crates/busbar-kernel-egress/src/ports.rs": ["PermitHandle"],
       "crates/busbar-kernel-identity/src/lib.rs": ["RevocationView"],
       "crates/busbar-kernel/src/admission.rs": ["PluginAdmission"],
       "crates/busbar-kernel/src/audit/mod.rs": ["ChainedRecord"],
