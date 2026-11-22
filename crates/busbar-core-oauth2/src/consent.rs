@@ -256,17 +256,42 @@ pub(crate) fn start_of(headers: &http::HeaderMap) -> Option<String> {
 
 /// `Set-Cookie` for a fresh start cookie: on the issuer origin, scoped to the authorization path,
 /// `SameSite=Lax` (the flow starts with a cross-site top-level navigation, and comes back with one).
-pub(crate) fn start_cookie(identity: &crate::config::AsIdentity, start: &str) -> String {
+/// Spelled in the thread's reused text buffer; `Err` when the configured path is not representable
+/// in a header.
+pub(crate) fn start_cookie(
+    identity: &crate::config::AsIdentity,
+    start: &str,
+) -> Result<http::HeaderValue, http::header::InvalidHeaderValue> {
     let secure = if identity.issuer().starts_with("https://") {
         "; Secure"
     } else {
         ""
     };
-    format!(
-        "{START_COOKIE}={start}; Path={}; HttpOnly{secure}; SameSite=Lax; Max-Age={}",
-        identity.authorize_path(),
-        SESSION_TTL.as_secs(),
-    )
+    with_text(|cookie| {
+        use std::fmt::Write as _;
+        let _ = write!(
+            cookie,
+            "{START_COOKIE}={start}; Path={}; HttpOnly{secure}; SameSite=Lax; Max-Age={}",
+            identity.authorize_path(),
+            SESSION_TTL.as_secs(),
+        );
+        http::HeaderValue::from_str(cookie)
+    })
+}
+
+std::thread_local! {
+    /// The calling thread's text buffer for a header value spelled before it is handed over.
+    static TEXT: std::cell::Cell<String> = const { std::cell::Cell::new(String::new()) };
+}
+
+/// `f` over the calling thread's reused text buffer, handed over empty. A re-entrant call gets a
+/// fresh one; the buffer is kept for the thread's next call.
+fn with_text<R>(f: impl FnOnce(&mut String) -> R) -> R {
+    let mut text = TEXT.take();
+    text.clear();
+    let out = f(&mut text);
+    TEXT.set(text);
+    out
 }
 
 /// The trailing `busbar_consent=<T>` the consent page appended to a request, split off VERBATIM:
@@ -356,17 +381,22 @@ pub(crate) fn login_redirect(
     target: &str,
     session: &str,
 ) -> oauth_as::http::Response {
-    let target = format!(
-        "{login_url}?return={}&ref={}",
-        percent_encode(target),
-        percent_encode(session)
-    );
-    let response = http::Response::builder()
-        .status(http::StatusCode::FOUND)
-        .header(http::header::LOCATION, target)
-        .header(http::header::CACHE_CONTROL, "no-store")
-        .header(http::header::REFERRER_POLICY, "no-referrer")
-        .body(oauth_as::http::Body::empty());
+    // The Location is spelled in the thread's reused text buffer; the header keeps its own copy.
+    let response = with_text(|location| {
+        use std::fmt::Write as _;
+        let _ = write!(
+            location,
+            "{login_url}?return={}&ref={}",
+            percent_encode(target),
+            percent_encode(session)
+        );
+        http::Response::builder()
+            .status(http::StatusCode::FOUND)
+            .header(http::header::LOCATION, location.as_str())
+            .header(http::header::CACHE_CONTROL, "no-store")
+            .header(http::header::REFERRER_POLICY, "no-referrer")
+            .body(oauth_as::http::Body::empty())
+    });
     match response {
         Ok(r) => r,
 

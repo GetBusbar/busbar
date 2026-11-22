@@ -28,6 +28,8 @@ const DELTAS: usize = 8;
 
 const CHILD: &str = "BUSBAR_CAP_PERF_STREAMS_2000_CHILD";
 
+const ADMIN_TOKEN: &str = "cap-perf-streams-2000-admin";
+
 #[test]
 fn cap_perf_streams_2000() {
     if std::env::var_os(CHILD).is_some() {
@@ -85,6 +87,7 @@ fn cap_perf_streams_2000_body() {
             .env("BUSBAR_CONFIG", dir.join("config.yaml"))
             .env_remove("BUSBAR_PROVIDERS")
             .env("MOCK_KEY", "x")
+            .env("BUSBAR_ADMIN_TOKEN", ADMIN_TOKEN)
             .env("RUST_LOG", "warn")
             .stdout(log)
             .stderr(log_err)
@@ -433,8 +436,16 @@ fn write_configs(dir: &Path, data_port: u16, admin_port: u16, upstream_port: u16
 admin_listen: "127.0.0.1:{admin_port}"
 store: {{module: memory}}
 admin_require_mtls: false
+identity-providers:
+  admin-tokens:
+    module: admin-tokens
+    settings: {{ sha256: "057dc75b2213495a1119eae2d8ebdf2ad9dc8127a6678d473f2cc20d80571f10" }}
 auth:
-  chain: []
+  chain: [anonymous]
+  admin_auth: [admin-tokens]
+  role_bindings:
+    anonymous:
+      "*": {{ allowed_pools: ["*"] }}
 limits:
   max_inbound_concurrent: {cap}
 providers:

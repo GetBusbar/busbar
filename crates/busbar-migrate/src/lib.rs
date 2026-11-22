@@ -48,6 +48,7 @@ pub use moves::{Adopted, GroupPaths, InstalledExporter, KeysCarriers, LegacyPlan
 #[cfg(test)]
 mod ops;
 mod outbound_1_6;
+mod provider_userinfo;
 pub use outbound_1_6::{carried_provider_audit, CARRIED_PROVIDER_REASON};
 mod overlay;
 mod overlay_hooks;
@@ -239,9 +240,12 @@ pub struct Facts {
     /// Every key the 1.6.0 providers catalog reads: the catalog grammar's and the installed planes'
     /// declared keys (1k).
     pub catalog_keys: Vec<String>,
-    /// The environment (1t's interpolation, 1k's `BUSBAR_PROVIDERS`).
+    /// The environment (1t's interpolation, 1k's providers launch variable).
     pub env: Env,
-    /// The working directory a relative `BUSBAR_PROVIDERS` is read from, as 1.5.5 read it (1k).
+    /// The name of the 1.5.5 launch variable that selected the providers catalog (1k). The busbar root
+    /// owns the retired launch names; this crate spells none.
+    pub providers_env: &'static str,
+    /// The working directory a relative providers launch variable is read from, as 1.5.5 read it (1k).
     pub cwd: PathBuf,
     /// The linked store images declaring `store::FB_EPHEMERAL` (`Registry::ephemeral_stores`), the MIN-3 absent-store
     /// fact (IF §12.10 item 1): `Some` and the document names no store module, exactly one is named, zero or several
@@ -258,7 +262,11 @@ pub struct Facts {
 impl Facts {
     /// The facts with this process's environment and working directory.
     #[must_use]
-    pub fn of_process(open_units: Vec<String>, catalog_keys: Vec<String>) -> Self {
+    pub fn of_process(
+        open_units: Vec<String>,
+        catalog_keys: Vec<String>,
+        providers_env: &'static str,
+    ) -> Self {
         fn env(name: &str) -> Option<String> {
             std::env::var(name).ok()
         }
@@ -266,6 +274,7 @@ impl Facts {
             open_units,
             catalog_keys,
             env,
+            providers_env,
             cwd: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
             ephemeral_stores: None,
             moves: Moves::default(),
@@ -858,6 +867,7 @@ pub(crate) fn write_attempted(
             busbar_contract::crypto::sha256_parts(&[again.text.as_bytes()]),
         )?;
     }
+    write_secrets(&again.secrets)?;
     write_secrets(applied.secrets())?;
     if let Some(planned) = &again.catalog {
         catalog::write(planned)?;
@@ -939,6 +949,8 @@ struct Chained {
     catalog: Option<catalog::Planned>,
     marks: Vec<Mark>,
     changes: Vec<Change>,
+    /// The secret files the steps lift, written with the settled answers' (5a).
+    secrets: Vec<SecretFile>,
 }
 
 /// The steps of `ladder` from the source's grammar ([`version::detect`], the one place a version is
@@ -968,6 +980,7 @@ fn chain(
         report,
         catalog: None,
         marks: Vec::new(),
+        secrets: Vec::new(),
         step: start,
         changes: Vec::new(),
         typed: Vec::new(),
@@ -996,6 +1009,7 @@ fn chain(
         catalog: work.catalog,
         marks: work.marks,
         changes: work.changes,
+        secrets: work.secrets,
     })
 }
 
