@@ -2234,6 +2234,11 @@ mod work_budget;
 #[path = "tests/native_local_money.rs"]
 mod native_local_money;
 
+/// MONEY, UD-90: a migrated 1.5.5 LLM config is charged exactly as 1.5.5 charged it, on the fixture.
+#[cfg(all(test, distribution_root, unix, linked_section_pools))]
+#[path = "tests/migrate_money.rs"]
+mod migrate_money;
+
 /// MONEY, LEDGER M-1, M-2 and the ungrouped key (PROOF-081): what opens no money, on the fixture.
 #[cfg(all(test, distribution_root, unix))]
 #[path = "tests/native_opens_no_money.rs"]
