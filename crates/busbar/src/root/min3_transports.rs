@@ -49,7 +49,7 @@ const LIVE: &str = "limits.request_body_max_bytes";
 
 /// A settings bag without its [`LIVE`] path: what a runtime candidate must keep equal to the boot's.
 pub(super) fn restart_only(config: &[u8]) -> Result<Vec<u8>, String> {
-    use busbar_contract::json::{self, JsonValueMutTrait, JsonValueTrait};
+    use busbar_contract::json::{self, JsonValueMutTrait};
     let mut bag = json::parse_value(config).map_err(|error| error.to_string())?;
     if let Some(map) = bag.as_object_mut() {
         map.remove(&LIVE);
