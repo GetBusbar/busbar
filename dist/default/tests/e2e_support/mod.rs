@@ -391,6 +391,18 @@ impl Deployment {
         self.provider(name, protocol, base_url)
     }
 
+    /// A provider that takes no credential, as [`Deployment::keyless_provider`], that only a plane
+    /// other than llm reaches, as [`Deployment::non_llm_provider`].
+    pub fn keyless_non_llm_provider(
+        mut self,
+        name: &str,
+        protocol: &str,
+        base_url: &str,
+    ) -> Deployment {
+        self.non_llm.push(name.to_owned());
+        self.keyless_provider(name, protocol, base_url)
+    }
+
     /// One more key of provider `name`'s `providers.<name>` entry in config.yaml, as one flow-YAML line
     /// (`insecure_transport: { accept: plaintext, reason: "..." }`): what the operator's document states for it.
     pub fn provider_key(mut self, name: &str, line: &str) -> Deployment {
@@ -487,6 +499,80 @@ impl Deployment {
 
     /// Write the deployment, start the real binary on it and wait until both listeners serve.
     pub fn boot(self) -> Node {
+        let config = self.write();
+        let log = self.dir.join("node.log");
+        let out = std::fs::File::create(&log).expect("the node's log");
+        let mut command = self.command(&config);
+        command
+            .stdout(out.try_clone().expect("the node's log, twice"))
+            .stderr(out);
+        let mut node = Node {
+            child: command.spawn().expect("spawn busbar"),
+            dir: self.dir,
+            data: self.data,
+            admin: self.admin,
+            log,
+        };
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            if let Some(status) = node.child.try_wait().expect("try_wait") {
+                panic!("busbar exited before serving ({status:?})");
+            }
+            if common::boot::log_shows_data_and_admin_listening(&node.log())
+                && common::boot::healthz_answers(node.data)
+            {
+                return node;
+            }
+            assert!(Instant::now() < deadline, "busbar never served");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// Write the deployment and judge it with `--validate` on the real binary, as [`Deployment::boot`]
+    /// would start it: whether it passed, and everything it printed.
+    pub fn validate(self) -> (bool, String) {
+        let config = self.write();
+        let out = self
+            .command(&config)
+            .arg("--validate")
+            .output()
+            .expect("run --validate");
+        let _ = std::fs::remove_dir_all(&self.dir);
+        (
+            out.status.success(),
+            format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            ),
+        )
+    }
+
+    /// The real binary on this deployment's `config`, with the environment it runs in.
+    fn command(&self, config: &std::path::Path) -> Command {
+        let mut command = Command::new(common::boot::exe());
+        command
+            .env("BUSBAR_CONFIG", config)
+            .env_remove("BUSBAR_PROVIDERS")
+            .env("BUSBAR_ADMIN_TOKEN", ADMIN_TOKEN)
+            .env("MOCK_KEY", "k")
+            // `info`: the readiness wait reads the two `busbar listening` lines, logged at info.
+            .env("RUST_LOG", "info")
+            .stdin(Stdio::null());
+        if self.staged {
+            command.env(
+                common::credentials::HARNESS_FIRST_PARTY_KEY_ENV,
+                common::credentials::harness_release_key_hex(),
+            );
+        }
+        for (name, value) in &self.env {
+            command.env(name, value);
+        }
+        command
+    }
+
+    /// Write the deployment's `providers.yaml` and `config.yaml`; the path of `config.yaml`.
+    fn write(&self) -> PathBuf {
         let signing = common::chat_spend::signing_key(&self.dir);
         let mut catalog = String::new();
         let mut keyed = String::new();
@@ -571,48 +657,7 @@ limits:
             ),
         )
         .expect("write config.yaml");
-        let log = self.dir.join("node.log");
-        let out = std::fs::File::create(&log).expect("the node's log");
-        let mut command = Command::new(common::boot::exe());
-        command
-            .env("BUSBAR_CONFIG", &config)
-            .env_remove("BUSBAR_PROVIDERS")
-            .env("BUSBAR_ADMIN_TOKEN", ADMIN_TOKEN)
-            .env("MOCK_KEY", "k")
-            // `info`: the readiness wait reads the two `busbar listening` lines, logged at info.
-            .env("RUST_LOG", "info")
-            .stdin(Stdio::null())
-            .stdout(out.try_clone().expect("the node's log, twice"))
-            .stderr(out);
-        if self.staged {
-            command.env(
-                common::credentials::HARNESS_FIRST_PARTY_KEY_ENV,
-                common::credentials::harness_release_key_hex(),
-            );
-        }
-        for (name, value) in &self.env {
-            command.env(name, value);
-        }
-        let mut node = Node {
-            child: command.spawn().expect("spawn busbar"),
-            dir: self.dir,
-            data: self.data,
-            admin: self.admin,
-            log,
-        };
-        let deadline = Instant::now() + Duration::from_secs(60);
-        loop {
-            if let Some(status) = node.child.try_wait().expect("try_wait") {
-                panic!("busbar exited before serving ({status:?})");
-            }
-            if common::boot::log_shows_data_and_admin_listening(&node.log())
-                && common::boot::healthz_answers(node.data)
-            {
-                return node;
-            }
-            assert!(Instant::now() < deadline, "busbar never served");
-            std::thread::sleep(Duration::from_millis(50));
-        }
+        config
     }
 }
 
