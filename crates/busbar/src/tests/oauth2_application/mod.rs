@@ -287,8 +287,26 @@ async fn try_build_application(
         &store_library,
         crate::root::test_plugins::FIXTURE_PUBLISHER,
     );
-    let instance = busbar_kernel::door::op_id().counter();
-    let directory = plugins::scratch(&format!("oauth-application-{instance}"));
+    // The process-wide price authority binds the first Store built, and the protected boot inputs
+    // name its directory: every plain build in this process shares that namespace and carries the
+    // first application. Hosted-login and resource-auth builds provision their own new namespace.
+    let shared = !hosted_credentials && !resource_auth;
+    static NAMESPACE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    static FIRST: std::sync::Mutex<Option<Arc<App>>> = std::sync::Mutex::new(None);
+    let directory = if shared {
+        NAMESPACE
+            .get_or_init(|| plugins::scratch("oauth-application-shared"))
+            .clone()
+    } else {
+        let instance = busbar_kernel::door::op_id().counter();
+        plugins::scratch(&format!("oauth-application-{instance}"))
+    };
+    let first = if shared && prior.is_none() {
+        FIRST.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    } else {
+        None
+    };
+    let prior = prior.or(first.as_deref());
     let archive = plugins::signed(&crate::dist_root_install::release_key(), manifest, &library);
     std::fs::write(directory.join("store.tar.gz"), archive)
         .expect("stage the actual store archive");
@@ -599,7 +617,14 @@ async fn try_build_application(
     if let Some(rotate) = rotate {
         rotate.await;
     }
-    Ok(Arc::new(app))
+    let app = Arc::new(app);
+    if shared {
+        FIRST
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get_or_insert_with(|| Arc::clone(&app));
+    }
+    Ok(app)
 }
 
 async fn stamp_peer(
