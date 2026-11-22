@@ -482,7 +482,7 @@ impl Wire {
         // able to arrive. The stream's own held head is the only queue that is looked past.
         let held = self
             .at(stream)
-            .is_some_and(|at| !self.streams[at].slots.covered());
+            .is_some_and(|at| !self.lanes[at].slots.covered());
         let (flushed, queue_len) = if held { (0, 0) } else { (flushed, queue_len) };
         let stream_unsent = self
             .ledger
