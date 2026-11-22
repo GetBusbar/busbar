@@ -524,8 +524,10 @@ async fn an_upload_cannot_replace_the_anchor_with_a_target_only_the_running_pin_
         .build()
         .unwrap();
     let response = client.post(format!("http://{addr}/api/v1/admin/plugins")).header("authorization", "Bearer admintok").json(&json::json!({"file":"target.tar.gz", "tarball_b64":base64::engine::general_purpose::STANDARD.encode(&target)})).send().await.unwrap();
-    assert_eq!(response.status().as_u16(), 409);
-    let error = json::parse_value(&response.bytes().await.unwrap()).unwrap();
+    let status = response.status().as_u16();
+    let body = response.bytes().await.unwrap();
+    assert_eq!(status, 409, "{}", String::from_utf8_lossy(&body));
+    let error = json::parse_value(&body).unwrap();
     let message = error["error"]["message"].as_str().unwrap();
     assert!(
         message.contains("bootstrap dependency") && message.contains("install"),
