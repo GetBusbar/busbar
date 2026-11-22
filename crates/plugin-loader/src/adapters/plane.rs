@@ -955,7 +955,7 @@ struct Seen {
     demux: bool,
     resource_echo: bool,
     attempt_end: bool,
-    /// OUTPUT stated (once per answer, with the to-client END).
+    /// OUTPUT stated (once per answer, with its client records or the to-client END).
     output: bool,
     selected: bool,
     prepared: bool,
@@ -1083,8 +1083,9 @@ fn walk(
     if s.trailers && s.render != 4 {
         return Err(misplaced(t::TRAILERS));
     }
-    // The output document is the whole answered attempt: it rides the answer that ends it to the client.
-    if s.output && s.render != 4 {
+    // The output document states the facts of the client records it rides with (a streamed answer's
+    // delta, or a whole answer with its END): an OUTPUT with neither is a fault.
+    if s.output && !s.client {
         return Err(misplaced(t::OUTPUT));
     }
     if call == Call::Render && s.render != 4 {
@@ -1153,7 +1154,7 @@ fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason> {
         g::PAIR => upstream || flow,
         t::UP_BODY | t::UP_MSG | t::UP_END | t::UP_NEW | t::EX_MSG | t::UP_CUT => upstream || flow,
         g::CONVERSATION | t::PROJECT_FIELD | t::CONTENT => call == Call::Request,
-        // OUTPUT-GATE: once, in the upstream reply's answer that ends the attempt to the client.
+        // OUTPUT-GATE: once per answer, in the upstream reply's answers that carry client records or the END.
         t::OUTPUT => {
             call == Call::Piece(p::FROM_UPSTREAM) && !core::mem::replace(&mut s.output, true)
         }
@@ -2925,9 +2926,9 @@ mod tests {
     }
 
     /// OUTPUT-GATE (pm/OUTPUT-GATE-DESIGN.md section 2.4): the output document reaches core typed by the plane's
-    /// D_OUTPUT_CONTENT_TYPE, once, only in the upstream reply's answer that ends the attempt to the client. A
-    /// plane that declared no output type, a second OUTPUT, one without the END or one in any other answer is a
-    /// fault, delivered to nobody.
+    /// D_OUTPUT_CONTENT_TYPE, once per answer, only in the upstream reply's answers, with the client records or
+    /// the END it states the facts of. A plane that declared no output type, a second OUTPUT, one with neither or
+    /// one in any other answer is a fault, delivered to nobody.
     #[test]
     fn a_piece_answer_hands_on_the_declared_output_document_with_the_end() {
         let bare = Declaration::new(0, &[], &[]).unwrap();
@@ -2982,9 +2983,12 @@ mod tests {
         );
         // A plane that declared no output type states none.
         assert!(decode(bare, up, &answer(1, true)).is_err());
-        // Once, and only with the END of the attempt.
+        // Once per answer, and only with what it hands the client (a streamed answer's delta: see
+        // a_streamed_piece_answer_hands_on_its_output_delta_with_its_client_records).
         assert!(decode(declaration, up, &answer(2, true)).is_err());
-        assert!(decode(declaration, up, &answer(1, false)).is_err());
+        let mut unhanded = Reply::new();
+        unhanded.put(t::OUTPUT, b"{\"text\":\"hi\"}").unwrap();
+        assert!(decode(declaration, up, &unhanded).is_err());
         // Only in the upstream reply's answer.
         assert!(decode(declaration, Call::Request, &answer(1, true)).is_err());
         assert!(decode(declaration, Call::Piece(p::FROM_CORE), &answer(1, true)).is_err());
