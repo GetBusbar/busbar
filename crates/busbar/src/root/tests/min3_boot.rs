@@ -1597,3 +1597,47 @@ async fn step_2b_reads_none_and_2c_reads_the_stored_id() {
         "a 2c instance reads exactly the id the store keeps"
     );
 }
+
+/// BUSBAR-3412: the join of the admitted planes into the library (which boot, a runtime candidate such as a
+/// reload, and `--validate` all go through, `RegistrationLibrary::of`) refuses a dialect word two plane images
+/// declare, naming the word and both planes, even though no entry uses it.
+#[test]
+fn a_dialect_word_two_plane_images_declare_is_refused_at_the_library_join() {
+    let words = |words: &[&str]| words.iter().map(|w| (*w).to_owned()).collect::<Vec<_>>();
+    let planes = [
+        (
+            "llm-image",
+            ("models".to_owned(), words(&["openai", "gemini"])),
+        ),
+        (
+            "streams-image",
+            ("streams".to_owned(), words(&["openai", "openai_realtime"])),
+        ),
+    ];
+    let refused = refuse_shared_dialect_words(&planes).expect_err("a shared word is refused");
+    assert!(refused.starts_with("BUSBAR-3412: "), "{refused}");
+    assert!(refused.contains("`openai`"), "{refused}");
+    assert!(
+        refused.contains("`models`") && refused.contains("`streams`"),
+        "{refused}"
+    );
+    assert!(
+        !refused.contains("`gemini`") && !refused.contains("openai_realtime"),
+        "{refused}"
+    );
+}
+
+/// One plane image run as two instances declares its words once: it does not share them with itself.
+#[test]
+fn one_plane_image_run_twice_does_not_share_its_words() {
+    let words = vec!["openai".to_owned()];
+    let planes = [
+        ("llm-image", ("models".to_owned(), words.clone())),
+        ("llm-image", ("models-two".to_owned(), words)),
+        (
+            "streams-image",
+            ("streams".to_owned(), vec!["openai_realtime".to_owned()]),
+        ),
+    ];
+    refuse_shared_dialect_words(&planes).expect("one image's words are its own");
+}
