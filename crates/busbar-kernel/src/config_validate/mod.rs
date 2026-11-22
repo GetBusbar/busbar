@@ -213,19 +213,8 @@ fn judge_with_plugins(
     // #359 SEC-L1 (owner ruling L1 "Refuse, give remedy"; owner UD-22): a root listener with neither TLS nor
     // its explicit acceptance refuses with the one-line remedy unless it is bound only to loopback.
     errors.extend(crate::config::listener_acceptance::refusals(cfg));
-    match &cfg.auth {
-        None => errors.push(open_relay_by_omission(&cfg.listen)),
-        // An explicitly empty chain is refused at load, whichever planes have routes: the
-        // refusal never depends on what a slot happens to mount.
-        Some(auth) if auth.chain.is_empty() => {
-            errors.push(
-                coded::config_auth_chain_invalid(
-                    crate::auth::native_chain::EMPTY_CHAIN_REFUSED.to_owned(),
-                )
-                .into(),
-            );
-        }
-        Some(_) => {}
+    if cfg.auth.is_none() {
+        errors.push(open_relay_by_omission(&cfg.listen));
     }
 
     errors.extend(instance_ids::instance_id_collisions(cfg));
