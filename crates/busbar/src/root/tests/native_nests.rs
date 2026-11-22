@@ -270,7 +270,6 @@ mod nest_custody {
 
     use busbar_contract::kinds::codes::KindCode;
     use busbar_contract::services::Caller;
-    use busbar_kernel::config::groups::ExhaustionMode;
     use busbar_kernel::cost::CostModel;
     use busbar_kernel::host_services::{
         NativeInvocationAdmission, NestDone, NestRoute, ServingGeneration,
@@ -775,7 +774,6 @@ mod nest_custody {
                 classes: Arc::from(Vec::<String>::new()),
                 key: Arc::clone(key),
                 cost: Arc::clone(&self.cost),
-                mode: ExhaustionMode::FinishUnit,
                 arrived: ARRIVED,
             }
         }

@@ -13,7 +13,6 @@ use busbar_contract::records::VirtualKey;
 use busbar_contract::{Count, UnitKey};
 
 use super::cancel::{CancelBill, Checkpoint, MoneySeam};
-use crate::config::groups::ExhaustionMode;
 use crate::cost::CostModel;
 use crate::governance::unit_checkpoint::AuditFacts;
 use crate::governance::{AdmitGrant, GovState};
@@ -87,8 +86,6 @@ pub struct UnitMoney {
     pub classes: Arc<[String]>,
     /// The unit's arrival epoch, seconds: the window every figure of the unit files under.
     pub arrived: u64,
-    /// The unit's in-flight exhaustion mode: the root always supplies `FinishUnit` (no config key selects `CutStream`).
-    pub mode: ExhaustionMode,
     /// Who decides the unit's flat-fee refund, chosen by the root for the unit's plane.
     pub fee: FeeRefund,
     /// What the unit's admission charged ([`AdmitGrant::charge`](crate::governance::AdmitGrant::charge)):
@@ -178,7 +175,6 @@ impl ParentMoney {
             && self.money.pool == money.pool
             && self.money.arrived == money.arrived
             && self.money.charge == money.charge
-            && self.money.mode == money.mode
     }
 }
 
