@@ -4,7 +4,7 @@
 use super::*;
 
 use crate::appbuild::{
-    inert_durable_keys_banner, open_relay_banner, resolve_model_context_max,
+    inert_durable_keys_banner, open_relay_banner, resolve_member_context_max,
     stateful_plane_ephemeral_store_warn,
 };
 use crate::preflight::is_real_auth_plugin_ref;
@@ -176,7 +176,7 @@ fn test_resolve_model_context_max_explicit_wins_over_none() {
     let mut pools = HashMap::new();
     pools.insert("a".to_string(), pool(vec![member("m", Some(128_000))]));
     pools.insert("b".to_string(), pool(vec![member("m", None)]));
-    let resolved = resolve_model_context_max(&pools).expect("None must not override Some");
+    let resolved = resolve_member_context_max(&pools).expect("None must not override Some");
     assert_eq!(resolved.get("m"), Some(&Some(128_000)));
 }
 
@@ -185,7 +185,7 @@ fn test_resolve_model_context_max_identical_values_ok() {
     let mut pools = HashMap::new();
     pools.insert("a".to_string(), pool(vec![member("m", Some(64_000))]));
     pools.insert("b".to_string(), pool(vec![member("m", Some(64_000))]));
-    let resolved = resolve_model_context_max(&pools).expect("identical values must not conflict");
+    let resolved = resolve_member_context_max(&pools).expect("identical values must not conflict");
     assert_eq!(resolved.get("m"), Some(&Some(64_000)));
 }
 
@@ -195,7 +195,7 @@ fn test_resolve_model_context_max_conflict_is_loud() {
     pools.insert("a".to_string(), pool(vec![member("m", Some(128_000))]));
     pools.insert("b".to_string(), pool(vec![member("m", Some(32_000))]));
     let err =
-        resolve_model_context_max(&pools).expect_err("conflicting context_max must be rejected");
+        resolve_member_context_max(&pools).expect_err("conflicting context_max must be rejected");
     assert!(err.contains("conflicting context_max"), "got: {err}");
     assert!(err.contains('m'), "error must name the model; got: {err}");
     assert!(
@@ -209,7 +209,7 @@ fn test_resolve_model_context_max_none_everywhere() {
     let mut pools = HashMap::new();
     pools.insert("a".to_string(), pool(vec![member("m", None)]));
     pools.insert("b".to_string(), pool(vec![member("m", None)]));
-    let resolved = resolve_model_context_max(&pools).expect("all-None resolves to None");
+    let resolved = resolve_member_context_max(&pools).expect("all-None resolves to None");
     assert_eq!(resolved.get("m"), Some(&None));
 }
 
