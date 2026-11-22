@@ -44,17 +44,17 @@ fn three() -> Arc<ConfiguredUpstreams> {
 
 #[test]
 fn a_seat_walks_one_member_per_network_upstream_in_name_order_under_its_lane() {
-    let pool = SeatPool::of("mcp", &three()).expect("the seat composes");
-    assert_eq!(pool.pool, "mcp");
+    let pool = SeatPool::of("tools", &three()).expect("the seat composes");
+    assert_eq!(pool.pool, "tools");
     let names: Vec<&str> = pool.members.iter().map(|m| &*m.upstream).collect();
     assert_eq!(
         names,
         ["alpha", "beta"],
         "a command upstream is never walked"
     );
-    let walked = pool.pools.get("mcp").expect("the instance's pool");
+    let walked = pool.pools.get("tools").expect("the instance's pool");
     let lanes: Vec<&str> = walked.members.iter().map(|m| m.name.as_str()).collect();
-    assert_eq!(lanes, ["mcp\u{1f}alpha", "mcp\u{1f}beta"]);
+    assert_eq!(lanes, ["tools\u{1f}alpha", "tools\u{1f}beta"]);
     for (index, member) in pool.members.iter().enumerate() {
         assert_eq!(member.destination, DestinationId::new(index as u64));
         assert_eq!(member.need, NeedId(index as u32));
@@ -70,13 +70,13 @@ fn a_seat_walks_one_member_per_network_upstream_in_name_order_under_its_lane() {
         [
             ProbeTarget {
                 destination: DestinationId::new(0),
-                pool: "mcp".into(),
-                qualified_member: "mcp\u{1f}alpha".into()
+                pool: "tools".into(),
+                qualified_member: "tools\u{1f}alpha".into()
             },
             ProbeTarget {
                 destination: DestinationId::new(1),
-                pool: "mcp".into(),
-                qualified_member: "mcp\u{1f}beta".into()
+                pool: "tools".into(),
+                qualified_member: "tools\u{1f}beta".into()
             },
         ]
     );
@@ -85,7 +85,7 @@ fn a_seat_walks_one_member_per_network_upstream_in_name_order_under_its_lane() {
 #[test]
 fn an_upstream_pin_is_held_and_a_check_this_path_cannot_hold_refuses_the_seat() {
     let pinned = SeatPool::of(
-        "a2a",
+        "agents",
         &upstreams(json!({"agent": {"url": "https://agent.test", "tls": {"pin_spki": [PIN_HEX]}}})),
     )
     .expect("one pin composes");
@@ -97,7 +97,7 @@ fn an_upstream_pin_is_held_and_a_check_this_path_cannot_hold_refuses_the_seat() 
         .is_some_and(|pin| pin.starts_with("sha256/")));
 
     let refused = SeatPool::of(
-        "a2a",
+        "agents",
         &upstreams(json!({"agent": {
             "url": "https://agent.test",
             "tls": {"pin_spki": [PIN_HEX, OTHER_PIN_HEX]},
@@ -114,15 +114,15 @@ fn an_upstream_pin_is_held_and_a_check_this_path_cannot_hold_refuses_the_seat() 
 #[test]
 fn a_seat_reads_only_its_own_upstreams_as_targets() {
     let table: Arc<dyn Upstreams> = three();
-    let targets = upstream_targets("mcp", table);
-    assert!(targets("mcp", "mcp\u{1f}alpha").is_some());
-    assert!(targets("mcp", "mcp\u{1f}files").is_some());
-    assert!(targets("mcp", "mcp\u{1f}ghost").is_none());
-    assert!(targets("other", "mcp\u{1f}alpha").is_none());
-    assert!(targets("mcp", "other\u{1f}alpha").is_none());
-    assert!(targets("mcp", "alpha").is_none());
+    let targets = upstream_targets("tools", table);
+    assert!(targets("tools", "tools\u{1f}alpha").is_some());
+    assert!(targets("tools", "tools\u{1f}files").is_some());
+    assert!(targets("tools", "tools\u{1f}ghost").is_none());
+    assert!(targets("other", "tools\u{1f}alpha").is_none());
+    assert!(targets("tools", "other\u{1f}alpha").is_none());
+    assert!(targets("tools", "alpha").is_none());
     assert_eq!(
-        targets("mcp", "mcp\u{1f}alpha")
+        targets("tools", "tools\u{1f}alpha")
             .unwrap()
             .registered_upstream
             .as_deref(),
@@ -137,7 +137,7 @@ fn a_forward_on_a_seat_composed_from_its_upstreams_reaches_the_upstream() {
         .enable_all()
         .build()
         .expect("a runtime");
-    let pool = SeatPool::of("mcp", &three()).expect("the seat composes");
+    let pool = SeatPool::of("tools", &three()).expect("the seat composes");
     let conns = Arc::new(TestConns::new());
     let breaker = Arc::new(TestBreaker::new());
     let egress = Egress {
@@ -159,8 +159,8 @@ fn a_forward_on_a_seat_composed_from_its_upstreams_reaches_the_upstream() {
         Arc::new(crate::teller::Kernel::new()),
         pool.pool.clone(),
         Accept::default(),
-        upstream_targets("mcp", three()),
-        crate::plane_driver::verify_step::SeatVerify::new(None, "mcp"),
+        upstream_targets("tools", three()),
+        crate::plane_driver::verify_step::SeatVerify::new(None, "tools"),
     );
     let exchange = UpExchange {
         method: Some("POST".into()),
@@ -179,7 +179,7 @@ fn a_forward_on_a_seat_composed_from_its_upstreams_reaches_the_upstream() {
     let token = walk.token();
     let make =
         |wants: &Wants, receipt: Option<&RequestPoolReceipt>| walk.far_end(&facts, wants, receipt);
-    let verify = crate::plane_driver::verify_step::SeatVerify::new(None, "mcp");
+    let verify = crate::plane_driver::verify_step::SeatVerify::new(None, "tools");
     let walked = EgressWalk::new(&make, &token, walk.targets(), &verify);
     let (picked, status) = rt.block_on(async {
         let (mut members, mut send) = (walked.members(), walked.sender());
@@ -223,7 +223,7 @@ fn a_bound_walk_reaches_only_its_member_and_no_plane_want_widens_it() {
         .enable_all()
         .build()
         .expect("a runtime");
-    let pool = SeatPool::of("mcp", &three()).expect("the seat composes");
+    let pool = SeatPool::of("tools", &three()).expect("the seat composes");
     let egress = Egress {
         caller: InstanceId(1 << 40),
         conns: Arc::new(TestConns::new()).egress_conns(),
@@ -243,8 +243,8 @@ fn a_bound_walk_reaches_only_its_member_and_no_plane_want_widens_it() {
         Arc::new(crate::teller::Kernel::new()),
         pool.pool.clone(),
         Accept::default(),
-        upstream_targets("mcp", three()),
-        crate::plane_driver::verify_step::SeatVerify::new(None, "mcp"),
+        upstream_targets("tools", three()),
+        crate::plane_driver::verify_step::SeatVerify::new(None, "tools"),
     );
     assert!(walk.reaches_member("alpha") && walk.reaches_member("beta"));
     assert!(
@@ -264,7 +264,7 @@ fn a_bound_walk_reaches_only_its_member_and_no_plane_want_widens_it() {
         let make = |wants: &Wants, receipt: Option<&RequestPoolReceipt>| {
             walk.far_end_bound(&facts, Some("alpha"), wants, receipt)
         };
-        let verify = crate::plane_driver::verify_step::SeatVerify::new(None, "mcp");
+        let verify = crate::plane_driver::verify_step::SeatVerify::new(None, "tools");
         let walked = EgressWalk::new(&make, &token, walk.targets(), &verify);
         rt.block_on(async {
             let mut members = walked.members();
@@ -349,7 +349,7 @@ fn a_need_over_an_upgrade_framer_spells_the_base_url_in_its_scheme() {
 
 #[test]
 fn a_registration_member_rides_every_member_target_need() {
-    let pool = SeatPool::of("mcp", &three()).expect("the seat composes");
+    let pool = SeatPool::of("tools", &three()).expect("the seat composes");
     let mut needs = std::collections::BTreeSet::new();
     for member in &pool.members {
         let route = pool.routes.get(&member.destination).expect("a route");
@@ -397,7 +397,7 @@ fn a_registration_member_rides_every_member_target_need() {
 #[test]
 fn connection_route_binds_nested_declared_exchange_without_shared_auth_or_peer_identity() {
     let pool = SeatPool::of(
-        "mcp",
+        "tools",
         &upstreams(json!({"one": {
             "url": "https://resource.example/rpc",
             "allow_private": true,
