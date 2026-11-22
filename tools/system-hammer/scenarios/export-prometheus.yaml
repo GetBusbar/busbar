@@ -1,6 +1,8 @@
 name: export-prometheus
 group: exports
 description: openai>openai with the prometheus recorder on, plus a /metrics scrape case.
+env:
+  BUSBAR_ADMIN_TOKEN: "{ADMIN_BEARER}"
 config: |
   listen: "{LISTEN}"
   admin_listen: "{ADMIN}"

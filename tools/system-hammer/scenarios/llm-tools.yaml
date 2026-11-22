@@ -1,6 +1,9 @@
 name: llm-tools
 group: llm
 description: Tool declarations in, tool calls out (openai, anthropic, gemini ingress to openai; openai to anthropic and bedrock).
+env:
+  BUSBAR_ADMIN_TOKEN: "{ADMIN_BEARER}"
+  HAMMER_BEDROCK_KEY: "AKIAHAMMERACCESSKEY:hammer-secret-access-key"
 config: |
   listen: "{LISTEN}"
   admin_listen: "{ADMIN}"

@@ -4,6 +4,8 @@ description: openai>openai with keys auth, the valkey store plugin against valke
 plugins: [busbar-store-valkey]
 docker:
   - { var: VK_PORT, image: "valkey/valkey:8", port: 6379, ready_log: "Ready to accept connections" }
+env:
+  BUSBAR_ADMIN_TOKEN: "{ADMIN_BEARER}"
 config: |
   listen: "{LISTEN}"
   admin_listen: "{ADMIN}"

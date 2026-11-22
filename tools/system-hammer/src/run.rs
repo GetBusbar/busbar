@@ -120,7 +120,7 @@ pub struct CaseResult {
     pub first_error: Option<String>,
     /// Under load, microseconds.
     pub latency_us: Pcts,
-    /// Time to first body chunk under load (streams), microseconds.
+    /// Time to first body chunk under load (streamed answers), microseconds.
     pub first_byte_us: Pcts,
     /// c=1 through the gateway.
     pub probe_gateway_us: Pcts,
@@ -292,10 +292,10 @@ fn stage_plugins(s: &Scenario, env: &Env, work: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn admin_token() -> Result<String, String> {
+fn admin_bearer() -> Result<String, String> {
     let mut b = [0u8; 16];
     aws_lc_rs::rand::SecureRandom::fill(&aws_lc_rs::rand::SystemRandom::new(), &mut b)
-        .map_err(|_| "admin token: system RNG fill failed".to_string())?;
+        .map_err(|_| "admin bearer: system RNG fill failed".to_string())?;
     Ok(format!("hammer-admin-{}", hex(&b)))
 }
 
@@ -394,7 +394,7 @@ fn run_steps(
                     &[
                         (
                             "authorization".into(),
-                            format!("Bearer {}", vars["ADMIN_TOKEN"]),
+                            format!("Bearer {}", vars["ADMIN_BEARER"]),
                         ),
                         ("content-type".into(), "application/json".into()),
                     ],
@@ -442,7 +442,7 @@ fn run_steps(
                 {
                     h.push((
                         "authorization".into(),
-                        format!("Bearer {}", vars["ADMIN_TOKEN"]),
+                        format!("Bearer {}", vars["ADMIN_BEARER"]),
                     ));
                 }
                 if !body.is_empty()
@@ -505,7 +505,7 @@ fn reqs(
         {
             req.headers.push((
                 http::header::AUTHORIZATION,
-                http::HeaderValue::from_str(&format!("Bearer {}", vars["ADMIN_TOKEN"]))
+                http::HeaderValue::from_str(&format!("Bearer {}", vars["ADMIN_BEARER"]))
                     .map_err(|e| e.to_string())?,
             ));
         }
@@ -531,7 +531,7 @@ fn plan(
         warmup: Duration::from_secs_f64(warmup),
         measure: Duration::from_secs_f64(measure),
         timeout: Duration::from_secs(30),
-        h2_streams: 64,
+        h2_inflight: 64,
     }
 }
 
@@ -631,7 +631,7 @@ pub fn run_scenario(env: &Env, s: &Scenario, log: &mut dyn FnMut(&str)) -> Vec<C
     if let Err(e) = std::fs::write(work.join("signing.key"), &signing) {
         return vec![failed(s, "-", format!("signing.key: {e}"))];
     }
-    let token = match admin_token() {
+    let bearer = match admin_bearer() {
         Ok(t) => t,
         Err(e) => return vec![failed(s, "-", e)],
     };
@@ -651,7 +651,7 @@ pub fn run_scenario(env: &Env, s: &Scenario, log: &mut dyn FnMut(&str)) -> Vec<C
     vars.insert("WORK".into(), work.display().to_string());
     // The far ends' own variables (`far-ends.yaml`), the signing key's included.
     vars.extend(mock.vars.iter().cloned());
-    vars.insert("ADMIN_TOKEN".into(), token.clone());
+    vars.insert("ADMIN_BEARER".into(), bearer);
     vars.insert("FREE_PORT_A".into(), ports.ports[2].to_string());
     vars.insert("FREE_PORT_B".into(), ports.ports[3].to_string());
 
@@ -678,14 +678,8 @@ pub fn run_scenario(env: &Env, s: &Scenario, log: &mut dyn FnMut(&str)) -> Vec<C
     }
 
     let mut genv: Vec<(String, String)> = vec![
-        ("BUSBAR_ADMIN_TOKEN".into(), token.clone()),
-        ("HAMMER_ADMIN_TOKEN".into(), token),
         ("HAMMER_SIGNING_KEY".into(), signing.clone()),
         ("HAMMER_UPSTREAM_KEY".into(), "hammer-upstream-key".into()),
-        (
-            "HAMMER_BEDROCK_KEY".into(),
-            "AKIAHAMMERACCESSKEY:hammer-secret-access-key".into(),
-        ),
         ("BUSBAR_STATE_FILE".into(), String::new()),
     ];
     for (k, v) in &s.env {

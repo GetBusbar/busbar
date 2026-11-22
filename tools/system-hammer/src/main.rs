@@ -5,7 +5,7 @@
 //!
 //! ```text
 //! cargo run -p busbar-system-hammer --release -- --bin <busbar> --suite default
-//! cargo run -p busbar-system-hammer --release -- --bin <busbar> --scenario llm-openai-openai --long
+//! cargo run -p busbar-system-hammer --release -- --bin <busbar> --scenario <name> --long
 //! cargo run -p busbar-system-hammer --release -- selftest
 //! cargo run -p busbar-system-hammer --release -- --list
 //! ```
@@ -195,7 +195,7 @@ fn ceiling(
         warmup: Duration::from_secs_f64(0.5),
         measure: Duration::from_secs_f64(seconds),
         timeout: Duration::from_secs(10),
-        h2_streams: 64,
+        h2_inflight: 64,
     };
     let (out, _) = rt.block_on(driver::run(plan));
     report::DriverCeiling {
@@ -369,8 +369,8 @@ fn main() {
         a.label.clone()
     };
     let rep = report::RunReport {
-        tool: "busbar-system-hammer",
-        tool_version: env!("CARGO_PKG_VERSION"),
+        program: "busbar-system-hammer",
+        program_version: env!("CARGO_PKG_VERSION"),
         hammer_git_sha: report::hammer_git_sha(),
         started_unix,
         label,

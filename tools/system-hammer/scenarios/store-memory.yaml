@@ -3,6 +3,8 @@ group: stores
 description: openai>openai with keys auth, the compiled-in memory store (the baseline of the store row).
 
 
+env:
+  BUSBAR_ADMIN_TOKEN: "{ADMIN_BEARER}"
 config: |
   listen: "{LISTEN}"
   admin_listen: "{ADMIN}"
