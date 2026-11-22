@@ -18,9 +18,9 @@ pub(crate) struct StreamRecord {
     pub(crate) hash: String,
     /// The record's OWN fields, already framed as a suffix (leading `|` for PipeSeparated).
     pub(crate) content: Vec<u8>,
-    /// The stream's prelude framing (carried per-record because the registry serves many streams).
+    /// The stream's prelude framing (carried per-record because the registry serves many flows).
     pub(crate) framing: Framing,
-    /// Whether the scope participates in the digest (admin-style streams omit it).
+    /// Whether the scope participates in the digest (admin-style flows omit it).
     pub(crate) digests_scope: bool,
 }
 
