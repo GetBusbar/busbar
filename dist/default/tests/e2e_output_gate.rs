@@ -23,6 +23,10 @@ use e2e_support::{
 
 /// The gate's refusal message (shown: `expose_message: true`).
 const REFUSAL: &str = "the answer is withheld by the e2e output gate";
+/// What the caller reads as the refusal's message: core's own text of a policy refusal with the gate's
+/// shown message appended (IF §12.15: core appends the hook's MESSAGE to its own text, never replaces it).
+const SHOWN: &str =
+    "the request was refused by policy: the answer is withheld by the e2e output gate";
 /// The status the gate asks for (design section 3: the gate's status, clamped 400..=499).
 const STATUS: u16 = 403;
 /// What the model answers: text no refusal could contain, so a leak of the answer is seen.
@@ -134,7 +138,7 @@ fn refusal_in_dialect(dialect: &str, reply: &Reply) -> Result<(), String> {
         "cohere" => body["message"].as_str(),
         other => return Err(format!("no dialect {other}")),
     };
-    if message == Some(REFUSAL) {
+    if message == Some(SHOWN) {
         Ok(())
     } else {
         Err(format!(
