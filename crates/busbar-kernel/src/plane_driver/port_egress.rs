@@ -171,6 +171,9 @@ pub struct LaneBreaker<'s> {
     /// The Unix second the breaker began suppressing the member (0 = unknown start); `None`
     /// while no cell of it suppresses.
     pub suppressed_since: Option<u64>,
+    /// The member's cell in this pool admits a request now: not suppressed, no peer holding its
+    /// recovery probe, its lifetime budget not spent.
+    pub ready: bool,
     /// Whole seconds of cooldown the member's cell in this pool has left, or zero.
     pub cooldown_remaining_s: u64,
     /// While suppressed: the reason the member's last stated hard-down gave, in the plane's own
@@ -1581,6 +1584,7 @@ impl PortUpstream for PortEgress {
                     provider: route.provider.as_str(),
                     base_url: &route.base_url,
                     suppressed_since,
+                    ready: breaker.ready(pool.as_str(), member.destination, now, &token),
                     cooldown_remaining_s: breaker.cooldown_remaining(
                         pool.as_str(),
                         member.destination,
