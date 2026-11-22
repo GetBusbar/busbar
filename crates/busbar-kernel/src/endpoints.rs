@@ -67,7 +67,7 @@ pub async fn stats(
             // The served path counts into the walk's breaker, not the Store's own cells.
             if let Some((ok, err)) = view
                 .lane_view(i)
-                .and_then(|lane| seats_lifetime(&app, lane.model))
+                .and_then(|lane| seats_lifetime(&app, lane.member))
             {
                 snap.ok = ok;
                 snap.err = err;
