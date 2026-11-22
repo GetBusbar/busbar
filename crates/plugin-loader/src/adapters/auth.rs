@@ -1102,7 +1102,7 @@ mod tests {
     /// A4 design 3: D_RESPONDER is one non-zero mask of known method bits, on an image that reads no credential.
     #[test]
     fn a_responder_states_one_method_mask_and_reads_no_credential() {
-        use busbar_contract::route::{METHOD_ANY, METHOD_OPTIONS};
+        use busbar_contract::abi::transport::route::{METHOD_ANY, METHOD_OPTIONS};
         use busbar_plugin_abi::records::MaskRec;
         let mask = |w: &mut Reply, mask: u64| w.put_pod(t::D_RESPONDER, &MaskRec { mask }).unwrap();
         assert_eq!(decode_responder(recs(&Reply::new())).unwrap(), None);
