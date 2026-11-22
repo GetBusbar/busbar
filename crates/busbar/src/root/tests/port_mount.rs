@@ -1500,7 +1500,7 @@ mod native_route_plan {
 
     /// A ROUTE_CATALOG route lists, through `models_of` and the models plane's (fallback) qualifier,
     /// the governed key's view: the pools it is granted (a pool grant does not list the models behind it), every
-    /// pool and model for a key with no scope list, nothing for a key whose scope list is explicitly empty,
+    /// pool and model for the `*` grant, nothing for a key with no scope list or an explicitly empty one,
     /// and nothing for a request with no governance context.
     #[test]
     fn models_plane_qualifier_lists_the_fallback_catalog() {
@@ -1519,8 +1519,13 @@ mod native_route_plan {
             "a pool grant lists the pool, never the models it routes: those need their own grant"
         );
         assert_eq!(
-            super::super::models_of(&engine, Some(&key(None))),
-            ["fast", "slow", "alpha", "beta"]
+            super::super::models_of(&engine, Some(&key(Some(vec![ScopeRef::pool("*")])))),
+            ["fast", "slow", "alpha", "beta"],
+            "the `*` pool grant lists every pool and model"
+        );
+        assert!(
+            super::super::models_of(&engine, Some(&key(None))).is_empty(),
+            "a key stating no scope list is granted nothing (deny by default), so it lists nothing"
         );
         assert!(
             super::super::models_of(&engine, Some(&key(Some(Vec::new())))).is_empty(),
