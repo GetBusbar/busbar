@@ -10,7 +10,7 @@ slug: docs/1.6/errors/BUSBAR-7091
 
 ## What it means
 
-RETIRED. The shared spent-approval ledger could not be reached, so an approval redemption was REFUSED: a ledger that cannot say whether an approval was already spent must not be read as saying it was not (a double-spend on a money-moving tool is the defect the gate exists to stop).
+RETIRED. Nothing emits this code. It reported an approval redemption refused because the shared spent-approval ledger could not be reached.
 
 ## How to fix it
 
