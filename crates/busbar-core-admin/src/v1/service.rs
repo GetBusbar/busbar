@@ -496,9 +496,13 @@ pub(crate) fn phase_one(
 pub(crate) fn overlay_anchor(
     app: &App,
 ) -> Result<Arc<busbar_kernel::config::overlay::OverlayStore>, String> {
-    app.overlay_path.clone().ok_or_else(|| {
+    let store = app.overlay_path.clone().ok_or_else(|| {
         "running config has no Store overlay anchor; restart to bootstrap it".to_string()
-    })
+    })?;
+    // Only mutations anchor here (a reload resolves its own Store): the fresh Store the build
+    // reopens starts Idle, so the serving Store's quarantine is judged before it is left behind.
+    store.ensure_mutable()?;
+    Ok(store)
 }
 
 /// A RELOAD-CLASS READ OF THE DISK DOCUMENTS (SECRET-SHORTHAND-BOOT §3.11-3.12): `config.yaml` with
