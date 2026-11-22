@@ -198,6 +198,11 @@ fn check_native_topology(
 }
 
 impl busbar_kernel::appbuild::RootRules for Rules {
+    /// A restart judges the base policy afresh: the wrapped reader answers, not this wrapper.
+    fn restart_reader(&self) -> Option<&dyn busbar_kernel::appbuild::RootRules> {
+        self.reader.restart_reader()
+    }
+
     fn prepare_read(
         &self,
         input: &busbar_kernel::config::grammar::PhaseOneIn<'_>,
