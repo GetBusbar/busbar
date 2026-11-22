@@ -25,7 +25,7 @@ mod common;
 mod e2e_support;
 
 use busbar_contract::json::{json, JsonContainerTrait as _, JsonValueTrait as _, Value};
-use e2e_support::{bearer, post_json, send, streams_section, Deployment, Node, Reply, Scripted};
+use e2e_support::{bearer, post_json, send, Deployment, Node, Reply, Scripted};
 
 const MINT: &str = "/v1/realtime/client_secrets";
 const BODY: &[u8] = br#"{"session":{"type":"realtime","model":"test-model"}}"#;
@@ -49,12 +49,11 @@ fn boot(tag: &str, provider: &Scripted) -> Node {
     const LOOPBACK: &str =
         "insecure_transport: { accept: plaintext, reason: \"loopback scripted upstream\" }\n";
     Deployment::new(tag)
-        .keyless_provider("rt", "openai_realtime",&provider.url(""))
+        .non_llm_keyless_provider("rt", "openai_realtime", &provider.url(""))
         .section(&format!(
-            "pools:\n  models:\n    test-model:\n      provider: rt\n    other-model:\n      \
-             provider: rt\n  {LOOPBACK}"
+            "streams:\n  models:\n    test-model:\n      provider: rt\n    other-model:\n      \
+             provider: rt\n  session:\n    model: test-model\n  context_window_tokens: 16384\n  {LOOPBACK}"
         ))
-        .section(&streams_section(&format!("  {LOOPBACK}")))
         .boot()
 }
 
