@@ -111,7 +111,11 @@ async fn actual_store_queued_effect_rechecks_revoked_provider_and_preserves_comm
     let signing_key = directory.join("signing-key");
     std::fs::write(&operator_token, "admintok").unwrap();
     std::fs::write(&signing_key, hex::encode([9u8; 32])).unwrap();
-    let operator = crate::root::test_plugins::bind_operator();
+    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
+    // The start stage over this plugins block, as main runs it before any configuration is read:
+    // the dropped-in admin module is published as a native auth image, so its word answers the
+    // admin chain (the linked-only binding leaves it unresolved).
+    let operator = crate::root::test_plugins::bind_operator_with_plugins(&plugin_config);
     let mut document = serde_json::json!({
         "providers": {},
         "groups": {},
@@ -128,7 +132,6 @@ async fn actual_store_queued_effect_rechecks_revoked_provider_and_preserves_comm
     .expect("the product deployment parses");
     let config = busbar_kernel::config::resolve(&deploy, &Default::default())
         .expect("the product deployment resolves");
-    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
     let rules = Arc::new(crate::root::door_steps::Rules::default())
         as Arc<dyn busbar_kernel::appbuild::RootRules>;
     let (app, rotate, limits) = crate::root::real_store::build_app(
