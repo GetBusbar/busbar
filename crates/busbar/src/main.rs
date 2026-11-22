@@ -323,9 +323,8 @@ fn register_diagnostics() {
 }
 
 /// The cores this process may use, read once from the operating system
-/// ([`config::sections::data_workers`]): the non-Unix control runtime's size, and the data-plane
-/// worker count when no launch variable and no `advanced.worker_threads` chooses one
-/// ([`config::sections::resolve_data_workers`]).
+/// ([`config::sections::data_workers`]): the data-plane worker count and the non-Unix control
+/// runtime's size. No launch variable and no `advanced.worker_threads` chooses another.
 static WORKERS: std::sync::LazyLock<usize> =
     std::sync::LazyLock::new(config::sections::data_workers);
 
@@ -1080,17 +1079,9 @@ async fn run(
 
     // Data workers are created after Store recovery, on their own runtimes. The
     // control runtime and bootstrap plugin dispatcher already exist and keep their own budgets.
-    // The count is read once, here, in 1.5.5's order: BUSBAR_WORKER_THREADS, then
-    // `advanced.worker_threads`, then TOKIO_WORKER_THREADS, then the cores this process may use.
-    let workers = config::sections::resolve_data_workers(
-        deploy.advanced.worker_threads,
-        |name| std::env::var_os(name),
-        *WORKERS,
-    );
-    for note in &workers.notes {
-        tracing::warn!("{note}");
-    }
-    let data_workers = workers.count;
+    // The count is the cores this process may use: no launch variable and no
+    // `advanced.worker_threads` sizes the engine (UD-33).
+    let data_workers = *WORKERS;
     busbar_kernel::topology::set_data_workers(data_workers);
 
     let deregister_delay = deploy.shutdown.delay();
@@ -1156,7 +1147,6 @@ async fn run(
         crypto_backend = busbar_contract::crypto::BACKEND,
         crypto_module = busbar_contract::crypto::module_version(),
         data_workers,
-        data_workers_from = %workers.from,
         "busbar starting"
     );
 
