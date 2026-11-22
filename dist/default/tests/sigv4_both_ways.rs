@@ -694,7 +694,7 @@ impl Node {
     fn mint_aws_key(&self, admin_port: u16) -> json::Value {
         let r = self.mint(
             admin_port,
-            br#"{"name":"sigv4-both-ways","issue":["sigv4"]}"#,
+            br#"{"name":"sigv4-both-ways","allowed_pools":["*"],"issue":["sigv4"]}"#,
         );
         if r.status != 201 {
             self.fail(&format!(
