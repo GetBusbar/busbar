@@ -155,7 +155,7 @@ impl Need {
 /// One member the walk picked, as the plane's `Target` states it (operator vocabulary, never a plugin).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TargetIdentity {
-    /// A declared registration uses the requesting plane's dialect and request model.
+    /// A declared registration uses the requesting plane's wire format and request model.
     Registration,
     /// A provider model always uses the values resolved in this generation's catalog.
     Model { dialect: Box<str>, model: Box<str> },
@@ -176,7 +176,7 @@ pub fn target_flags(stated: u32, caller_owned: bool) -> u32 {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Candidate {
-    /// Exact pool and member returned by the admitted walk, before display-name conversion.
+    /// Exact member set and member returned by the admitted walk, before display-name conversion.
     pub pool: Box<str>,
     pub qualified_member: Box<str>,
     pub identity: TargetIdentity,
@@ -281,7 +281,7 @@ pub trait Members: Send {
     }
 
     /// Inspect the same configured walk that will choose the first member: its candidates, each
-    /// with its pricing lane, handed to `each` in pool order. `false` = there is none to inspect.
+    /// with its pricing lane, handed to `each` in member set order. `false` = there is none to inspect.
     fn hook_candidates(
         &mut self,
         _wants: &Wants,
@@ -297,7 +297,7 @@ pub trait Members: Send {
         false
     }
     /// The next member to try, `None` when the walk is exhausted. `wants.upstream` pins one member. The pick is
-    /// awaited on the session's task (the breaker's permit, the pool's terminal).
+    /// awaited on the session's task (the breaker's permit, the member set's terminal).
     fn next(&mut self, wants: &Wants) -> impl Future<Output = Option<Candidate>> + Send;
     /// The plane will not send to this member; it was never dialled.
     fn declined(&mut self, member: &Candidate);
