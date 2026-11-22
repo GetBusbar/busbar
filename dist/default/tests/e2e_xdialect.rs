@@ -224,6 +224,19 @@ fn e2e_xdialect_selftest_reports_every_planted_fault() {
         &["temperature", "audit row"],
     );
 
+    // A degraded row the case never declared dropped is a fault: the unit's AUDIT_DEGRADED rows
+    // are exactly the case's drops.
+    let mut extra = audit.clone();
+    extra.push(tree(&format!(
+        r#"{{"action":"egress.undeclared_unrepresentable","request_id":"{UNIT}"}}"#
+    )));
+    reported(
+        &cell,
+        &exchange(&carried, &extra),
+        4,
+        &["egress.undeclared_unrepresentable", "does not declare"],
+    );
+
     // 2. An invented member: beta was sent a `seed` nothing in the caller's request or the
     //    configuration explains.
     let invented = exchange(
