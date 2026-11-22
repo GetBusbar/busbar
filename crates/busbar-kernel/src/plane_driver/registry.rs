@@ -110,6 +110,45 @@ pub struct DescribedPlane<'a> {
     /// The metric words it states on core's series (`D_METRIC_LABEL`): `(slot, word)`, in declared
     /// order, each slot once (`busbar_contract::plane::metric_labels`): its row's `metric_labels`.
     pub metric_labels: &'a [(&'a str, &'a str)],
+    /// The upstream dialect words it declares (`D_DIALECT`), in declared order: the words a
+    /// provider entry's `protocol` names this plane by ([`DialectWords`]).
+    pub dialects: &'a [&'a str],
+}
+
+/// THE DIALECT WORDS THE ADMITTED PLANE IMAGES DECLARE (`D_DIALECT`), each with the one image that
+/// declares it. A provider entry's `protocol` names exactly one plane (the entry has no type or
+/// plane field), so a dialect word is declared by one admitted plane only: the same class as two
+/// planes claiming one root term. Core lists no word and reads none; it compares the images' own
+/// words. Every image is admitted through [`Self::admit`], linked and dropped in alike.
+#[derive(Debug, Default)]
+pub struct DialectWords {
+    /// `(word, instance)`, in admission order.
+    declared: Vec<(Box<str>, Box<str>)>,
+}
+
+impl DialectWords {
+    /// Admit `plane`'s dialect words. `Err` when an image admitted before it already declares one
+    /// of them, naming both images and the word; nothing of `plane` is recorded then. A word one
+    /// image repeats never reaches here: its describe is refused (`DescribeInvalid`).
+    pub fn admit(&mut self, plane: &DescribedPlane<'_>) -> Result<(), String> {
+        let taken = plane.dialects.iter().find_map(|word| {
+            self.declared
+                .iter()
+                .find(|(declared, _)| **declared == **word)
+        });
+        if let Some((word, first)) = taken {
+            return Err(format!(
+                "CONFIG: admitted planes `{first}` and `{second}` both declare the dialect `{word}`; \
+                 a provider's `protocol` names exactly one plane, so a dialect word may be declared \
+                 by one admitted plane only",
+                second = plane.instance,
+            ));
+        }
+        self.declared.extend(
+            (plane.dialects.iter()).map(|word| (Box::from(*word), Box::from(plane.instance))),
+        );
+        Ok(())
+    }
 }
 
 /// One declared usage class of a [`DescribedPlane`]: `(class, unit family)`.
@@ -622,3 +661,7 @@ mod published_trust_key_tests;
 #[cfg(test)]
 #[path = "tests/described_plane_tests.rs"]
 mod described_plane_tests;
+
+#[cfg(test)]
+#[path = "tests/dialect_words_unique.rs"]
+mod dialect_words_unique;
