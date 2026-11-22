@@ -529,9 +529,10 @@ impl LoginCookie {
     /// `base64url(JSON) "." base64url(HMAC(state key, base64url(JSON)))`: the method, the state,
     /// `refresh` and the issue time are all authenticated.
     fn encode(&self, seal: &CookieSeal) -> String {
-        let payload = B64.encode(json::to_vec(self).expect("serialize login cookie"));
-        let tag = B64.encode(seal.key.sign(payload.as_bytes()));
-        format!("{payload}.{tag}")
+        sealed(
+            &B64.encode(json::to_vec(self).expect("serialize login cookie")),
+            seal,
+        )
     }
     fn decode(raw: &str, seal: &CookieSeal) -> Option<Self> {
         let (payload, tag) = raw.split_once('.')?;
@@ -542,6 +543,46 @@ impl LoginCookie {
         let fresh = cookie.iat <= seal.now.saturating_add(LOGIN_COOKIE_SKEW_SECS)
             && seal.now.saturating_sub(cookie.iat) <= u64::from(LOGIN_COOKIE_MAX_AGE);
         fresh.then_some(cookie)
+    }
+}
+
+/// `payload "." base64url(HMAC(state key, payload))`: the one spelling of a sealed login cookie.
+fn sealed(payload: &str, seal: &CookieSeal) -> String {
+    let tag = B64.encode(seal.key.sign(payload.as_bytes()));
+    format!("{payload}.{tag}")
+}
+
+/// The login-cookie decoder for the engine fuzz harness (`fuzz/`; feature `fuzz`, off by default:
+/// no shipped build holds it). It adds no logic: the browser's cookie value goes through
+/// `LoginCookie::decode` exactly as `read_cookie`'s caller hands it over.
+#[cfg(feature = "fuzz")]
+pub mod fuzz_entry {
+    use std::sync::Arc;
+
+    use base64::Engine as _;
+    use busbar_kernel::auth::login_limits::key::StateKey;
+
+    use super::{sealed, CookieSeal, LoginCookie, B64};
+
+    fn seal(material: &[u8], now: u64) -> CookieSeal {
+        CookieSeal {
+            key: Arc::new(StateKey::derive(material)),
+            now,
+        }
+    }
+
+    /// Whether `raw` is accepted as a login cookie under the state key derived from `material`
+    /// at Unix time `now`.
+    #[must_use]
+    pub fn decode(material: &[u8], now: u64, raw: &str) -> bool {
+        LoginCookie::decode(raw, &seal(material, now)).is_some()
+    }
+
+    /// The cookie value sealing `body` (any bytes, base64url-encoded as the payload) under the key
+    /// derived from `material`: the input that reaches the JSON parse behind the MAC.
+    #[must_use]
+    pub fn seal_body(material: &[u8], body: &[u8]) -> String {
+        sealed(&B64.encode(body), &seal(material, 0))
     }
 }
 
@@ -855,9 +896,9 @@ fn render_key_issued(
     ))
 }
 
-fn page(card_inner: &str) -> String {
+fn page(panel_inner: &str) -> String {
     format!(
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">{HEAD}</head><body><div class=\"stack\"><div class=\"card\">{card_inner}</div></div></body></html>"
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">{HEAD}</head><body><div class=\"stack\"><div class=\"panel\">{panel_inner}</div></div></body></html>"
     )
 }
 

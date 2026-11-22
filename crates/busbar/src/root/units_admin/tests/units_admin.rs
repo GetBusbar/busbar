@@ -921,6 +921,9 @@ async fn the_refusal_the_loop_hands_back_is_the_frozen_envelope_byte_for_byte() 
 
 #[tokio::test]
 async fn a_caller_the_door_identifies_as_somebody_else_is_answered_with_the_scope_it_needed() {
+    // The refusal of an identified caller is audited (`admin.forbidden`) and a request whose audit
+    // row is unconfirmed is answered unavailable: the actual audit owner must be present.
+    let _app = an_application_whose_native_audit_owner_confirms_rows().await;
     let door = door_identifying("a-tenants-token", "acct:not-the-operator");
     let refused = answer_at_the_closed_door(door, Some("a-tenants-token")).await;
     assert_eq!(
@@ -1119,10 +1122,8 @@ fn the_one_rings_rows_by(principal: &str) -> Vec<busbar_kernel::audit_ring::Audi
         .collect()
 }
 
-#[tokio::test]
-async fn one_admin_unit_seals_exactly_one_entry_on_the_one_ring_and_a_read_seals_none() {
-    const WHO: &str = "operator-cifollow-one-entry";
-
+async fn an_application_whose_native_audit_owner_confirms_rows(
+) -> std::sync::Arc<busbar_kernel::state::App> {
     crate::dist_root_install::install();
     let library_path = crate::root::test_plugins::application_store_library();
     let module = crate::root::test_plugins::native_image(&library_path).name;
@@ -1200,8 +1201,16 @@ async fn one_admin_unit_seals_exactly_one_entry_on_the_one_ring_and_a_read_seals
     if let Some(rotate) = rotate {
         rotate.await;
     }
-    let _app = std::sync::Arc::new(built);
-    busbar_kernel::audit::auditlog::register_test_audit_stream(&_app).await;
+    let app = std::sync::Arc::new(built);
+    busbar_kernel::audit::auditlog::register_test_audit_stream(&app).await;
+    app
+}
+
+#[tokio::test]
+async fn one_admin_unit_seals_exactly_one_entry_on_the_one_ring_and_a_read_seals_none() {
+    const WHO: &str = "operator-cifollow-one-entry";
+
+    let _app = an_application_whose_native_audit_owner_confirms_rows().await;
     let linked = |entry: &busbar_kernel::audit_ring::AuditEntry| {
         let ring =
             busbar_kernel::audit::auditlog::AUDIT_LOG.list_filtered(0, usize::MAX, None, None);
@@ -2018,8 +2027,7 @@ async fn real_admin_dispatch() -> RouterDispatch {
     crate::dist_root_install::install();
     // The linked operator credential is bound and opened by the app build from its settings: the
     // SHA-256 digest of the fixture admin token (governance holds no operator digest, MR-D).
-    busbar_kernel::preflight::install_operator(crate::root::auth_bindings::operator_binding());
-    let operator = busbar_kernel::config::operator_provider();
+    let operator = crate::root::test_plugins::bind_operator();
     let digest = busbar_contract::redacted::sha256_hex(b"admin-token");
     let library_path = crate::root::test_plugins::application_store_library();
     let module = crate::root::test_plugins::native_image(&library_path).name;

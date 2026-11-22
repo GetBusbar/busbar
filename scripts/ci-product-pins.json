@@ -95,13 +95,13 @@
     {
       "repo": "busbar-plane-llm",
       "url": "https://git.getbusbar.dev/GetBusbar/busbar-plane-llm",
-      "commit": "ad0ba13cb487c5cea122f85bfb592bf581726d5e",
+      "commit": "d158580ee4a1a111e1b8a06151ba508c0e21189a",
       "package": "busbar-plane-llm-plugin",
       "kind": "plane",
       "alias": "llm",
       "image": "libbusbar_plane_llm_plugin.so",
       "declares": "plane-llm/declares.json",
-      "lock_sha256": "c1d495d1d29352b9e5ef16723e2265f6dc615dc597bed304dd249f3ec03d8a33"
+      "lock_sha256": "09584fe10102f018d2dc228a620bc9e5a804ca18e23a4ea34b1054502bbcb478"
     },
     {
       "repo": "busbar-secret-env",
@@ -163,14 +163,14 @@
     },
     {
       "repo": "busbar-transport-http",
-      "url": "https://github.com/GetBusbar/busbar-transport-http",
-      "commit": "666d6c4fff7ee19cb74e64c8c604af3df639abb7",
+      "url": "https://git.getbusbar.dev/GetBusbar/busbar-transport-http",
+      "commit": "55661d5b94735225c4f9d31db10ed209309be328",
       "package": "busbar-transport-http-plugin",
       "kind": "transport",
       "alias": "http",
       "image": "libbusbar_transport_http_plugin.so",
       "declares": "transport-http/declares.json",
-      "lock_sha256": "aa3072e25d4077482c680fa99d7081648b5c096cf42fc94c635d6024b1316ab4"
+      "lock_sha256": "778c819c6720dd54ddd17de226fbef329893c82b0eb9e54bba23708bf6ab0ae3"
     },
     {
       "repo": "busbar-transport-webrtc",
@@ -222,13 +222,13 @@
     {
       "repo": "busbar-auth-oidc",
       "url": "https://github.com/GetBusbar/busbar-auth-oidc",
-      "commit": "b8262d61503086355aa25169906c9c279cbe77d5",
+      "commit": "f769ed543bf934cc6bf603adb6af222bcc099775",
       "package": "busbar-auth-oidc-plugin",
       "kind": "auth",
       "alias": "oidc",
       "image": "libbusbar_auth_oidc_plugin.so",
       "declares": "auth-oidc/declares.json",
-      "lock_sha256": "99edb25340c4d6ecc56576fd3f19b62878b0e79ea62c5b3ed93f931ec04a6d72",
+      "lock_sha256": "7dfbcf7247656e3e2350fa024effadee9cc32fbd379232982844cc5489fd4e81",
       "former_names": [
         "busbar-auth-oidc-plugin"
       ]
@@ -247,7 +247,7 @@
     {
       "repo": "busbar-export-webhook",
       "url": "https://github.com/GetBusbar/busbar-export-webhook",
-      "commit": "45f7fec44356f2747afc2129b9114c7f84721c3c",
+      "commit": "edd1baead8a7a7ad28a4804dba9f1ee571408edc",
       "package": "busbar-export-webhook-plugin",
       "kind": "export",
       "alias": "request-log-webhook",
@@ -294,7 +294,7 @@
     {
       "repo": "busbar-plane-mcp",
       "url": "https://git.getbusbar.dev/GetBusbar/busbar-plane-mcp",
-      "commit": "bbaca1afc829418a4cb5e361c0a6b2407d16d55b",
+      "commit": "5d214fe67fe3888e42e3b983863e189aa66120eb",
       "package": "busbar-plane-mcp-plugin",
       "kind": "plane",
       "alias": "mcp",
@@ -305,7 +305,7 @@
     {
       "repo": "busbar-plane-streaming",
       "url": "https://github.com/GetBusbar/busbar-plane-streaming",
-      "commit": "471e9d74a209655317f7f9e664c4f3711b4e6fca",
+      "commit": "5f648f33584bdec801266b2c7f92ca1f6d3cf91d",
       "package": "busbar-plane-streaming-plugin",
       "kind": "plane",
       "alias": "streaming",

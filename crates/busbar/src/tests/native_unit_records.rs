@@ -25,7 +25,8 @@
 use super::*;
 
 use crate::native_listener_fixture::{
-    the_rest_free, with_native_fixture_serving, NativeFixture, RateCard, SERVING_POOL,
+    the_rest_free, with_native_fixture_serving, NativeFixture, RateCard, SECOND_SERVING_POOL,
+    SERVING_POOL,
 };
 use crate::root::units_admin::{AuditView, NodeAudit};
 use busbar_contract::caps::{Abort, Outcome, ReasonCode};
@@ -154,12 +155,17 @@ async fn exactly_one(
 }
 
 /// A chat request on `key` for the fixture's model; `stream` asks for SSE.
-fn chat(addr: std::net::SocketAddr, key: &str, stream: bool) -> reqwest::RequestBuilder {
+fn chat(
+    addr: std::net::SocketAddr,
+    key: &str,
+    pool: &str,
+    stream: bool,
+) -> reqwest::RequestBuilder {
     reqwest::Client::new()
         .post(format!("http://{addr}/v1/chat/completions"))
         .bearer_auth(key)
         .json(&busbar_contract::json::json!({
-            "model": SERVING_POOL,
+            "model": pool,
             "stream": stream,
             "messages": [{"role": "user", "content": "ping"}],
         }))
@@ -291,8 +297,10 @@ async fn upstream(
                             .await;
                     }
                     Upstream::Fail => {
-                        // An OpenAI-shaped transient server error: one is below the breaker's
-                        // default trip (three consecutive), so the lane stays in service.
+                        // An OpenAI-shaped transient server error. Below the trip it still
+                        // benches the pool's one member for its cooldown (an LLM pool's
+                        // sub-threshold bench, docs/circuit-breaker.md): no case after it in the
+                        // same fixture is served by the lane.
                         let body = r#"{"error":{"message":"upstream failed","type":"server_error","param":null,"code":null}}"#;
                         let _ = conn
                             .write_all(
@@ -323,7 +331,7 @@ async fn served(
     key: &str,
 ) {
     let before = chain(fixture).len();
-    let response = chat(addr, key, false)
+    let response = chat(addr, key, SERVING_POOL, false)
         .send()
         .await
         .expect("the unit is answered");
@@ -401,7 +409,7 @@ async fn client_gone(
     released: &std::sync::atomic::AtomicUsize,
 ) {
     let before = chain(fixture).len();
-    let mut response = chat(addr, key, true)
+    let mut response = chat(addr, key, SERVING_POOL, true)
         .send()
         .await
         .expect("the stream opens");
@@ -457,7 +465,7 @@ async fn failed_upstream(
     key: &str,
 ) {
     let before = chain(fixture).len();
-    let response = chat(addr, key, false)
+    let response = chat(addr, key, SERVING_POOL, false)
         .send()
         .await
         .expect("the unit is answered");
@@ -509,7 +517,10 @@ async fn pulses_after_retirement(fixture: &NativeFixture, findings: &Findings) {
 /// The journal refuses every stage after the unit was admitted (money refuses a unit that would
 /// open on a closed journal, so the stage is stopped while the unit streams): the unit completes,
 /// stays installed with its custody, seals no record and is never retired, however often it is
-/// pulsed.
+/// pulsed. It runs on the second pool: the failed upstream before it benched the first pool's only
+/// lane for 15 s (one sub-threshold transient; `docs/circuit-breaker.md`, "On the LLM plane ... the
+/// sub-threshold cooldown is unchanged"), and the breaker keeps one cell per pool and lane, so this
+/// case is served and not refused.
 async fn refused_terminal_stage(
     fixture: &NativeFixture,
     findings: &Findings,
@@ -519,7 +530,7 @@ async fn refused_terminal_stage(
 ) {
     let before = chain(fixture).len();
     let installed = fixture.node.native_pending();
-    let mut response = chat(addr, key, true)
+    let mut response = chat(addr, key, SECOND_SERVING_POOL, true)
         .send()
         .await
         .expect("the stream opens");
@@ -571,11 +582,34 @@ async fn refused_terminal_stage(
     });
 }
 
+/// The cases one fixture runs. The refused terminal stage has a fixture of its own: the failed
+/// upstream benches the pool's one member for its cooldown (docs/circuit-breaker.md: an LLM pool
+/// benches below the trip), so a unit opened after it is refused 503 by the walk before it streams,
+/// and the stage it should judge never runs. It is also the last case its journal can stage.
+#[derive(Clone, Copy)]
+enum Run {
+    /// Served, client gone, failed upstream and the pulses after retirement, in that order.
+    Ends,
+    /// A unit whose terminal stage the journal refuses, on a lane nothing failed on.
+    RefusedStage,
+}
+
 // A multi-thread runtime, as `main` boots on: the `{file:}` signing key is resolved by a
 // synchronous reader that hands the resolve to the boot's runtime and waits for it
 // (`BootSecrets::resolve_blocking`), which a current-thread runtime could never run.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn seals_exactly_one_record() {
+    judge(Run::Ends).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refused_terminal_stage_seals_nothing_and_keeps_its_custody() {
+    judge(Run::RefusedStage).await;
+}
+
+/// One fixture serving the card over the loopback upstream runs `run`'s cases, then the listener
+/// stops; any finding fails the test.
+async fn judge(run: Run) {
     let _ = tracing_subscriber::fmt().with_test_writer().try_init();
     let mode = Arc::new(std::sync::Mutex::new(Upstream::Answer));
     let released = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -593,18 +627,26 @@ async fn seals_exactly_one_record() {
     let found = Arc::clone(&findings);
     with_native_fixture_serving(card, MODEL, &url, |fixture| async move {
         let findings = found;
-        let key = fixture.mint("p084", &[SERVING_POOL]).await;
+        let key = fixture
+            .mint("p084", &[SERVING_POOL, SECOND_SERVING_POOL])
+            .await;
         let (shutdown_tx, shutdown_rx) = tokio::sync::broadcast::channel::<()>(1);
         let (addr, serving) = fixture.spawn(recv_shutdown(shutdown_rx));
 
-        served(&fixture, &findings, addr, &key).await;
-        *mode.lock().unwrap() = Upstream::Hold;
-        client_gone(&fixture, &findings, addr, &key, &released).await;
-        *mode.lock().unwrap() = Upstream::Fail;
-        failed_upstream(&fixture, &findings, addr, &key).await;
-        pulses_after_retirement(&fixture, &findings).await;
-        *mode.lock().unwrap() = Upstream::Gate;
-        refused_terminal_stage(&fixture, &findings, addr, &key, &gate).await;
+        match run {
+            Run::Ends => {
+                served(&fixture, &findings, addr, &key).await;
+                *mode.lock().unwrap() = Upstream::Hold;
+                client_gone(&fixture, &findings, addr, &key, &released).await;
+                *mode.lock().unwrap() = Upstream::Fail;
+                failed_upstream(&fixture, &findings, addr, &key).await;
+                pulses_after_retirement(&fixture, &findings).await;
+            }
+            Run::RefusedStage => {
+                *mode.lock().unwrap() = Upstream::Gate;
+                refused_terminal_stage(&fixture, &findings, addr, &key, &gate).await;
+            }
+        }
         // Named now: a teardown that fails after this still shows what the cases found.
         for finding in findings.all() {
             eprintln!("finding: {finding}");

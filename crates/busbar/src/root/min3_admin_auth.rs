@@ -18,6 +18,23 @@ use super::credentials::AppCredentials;
 use super::min3_auth::AuthSet;
 use super::min3_auth::{AuthOwners, OpenedAuth};
 
+/// The boot refuses an empty `auth.chain` in every shape, with the one text a slot that mounts a plane
+/// route gives ([`EMPTY_CHAIN_REFUSED`](busbar_kernel::auth::native_chain::EMPTY_CHAIN_REFUSED)): a
+/// candidate with no data route builds no data chain, so the refusal is made here, once, for the
+/// configuration the process boots. Admin apply does not come through here and keeps answering a
+/// `chain: []` document as before.
+pub(crate) fn refuse_empty_boot_chain(app: &App) -> Result<(), String> {
+    let empty = app
+        .config_projection
+        .as_ref()
+        .and_then(|value| value.downcast_ref::<super::door_steps::DoorConfig>())
+        .is_some_and(|config| config.data_chain.is_empty());
+    if empty {
+        return Err(busbar_kernel::auth::native_chain::EMPTY_CHAIN_REFUSED.to_owned());
+    }
+    Ok(())
+}
+
 /// Assemble every configured native admin position before this candidate is published.
 ///
 /// A position is left unset (it answers "not mine") only when it is the operator credential with
@@ -29,6 +46,7 @@ use super::min3_auth::{AuthOwners, OpenedAuth};
 /// instance refuses the candidate, so no admin request is ever judged while its configured
 /// instance is unopened.
 pub(crate) fn install(app: &mut App, auth: Arc<AuthSet>, epoch: u64) -> Result<(), String> {
+    refuse_responder_authority(app, &auth)?;
     let mut chains = BTreeMap::new();
     let mut unset = BTreeSet::new();
     for name in &app.admin_chain {
@@ -60,9 +78,11 @@ pub(crate) fn install(app: &mut App, auth: Arc<AuthSet>, epoch: u64) -> Result<(
     // its chain here, under its own provider's bindings and ceiling. A request is judged only by
     // the positions `admin_chain` names; one it does not name is never asked.
     for (name, instance) in auth.in_opened_order() {
+        // A responder never identifies: it is no admin position (`refuse_responder_authority`).
         if chains.contains_key(name)
             || unset.contains(name)
             || instance.opened.methods & busbar_plugin_abi::auth::M_VERIFY == 0
+            || instance.opened.port.responder().is_some()
         {
             continue;
         }
@@ -107,6 +127,41 @@ pub(crate) fn install(app: &mut App, auth: Arc<AuthSet>, epoch: u64) -> Result<(
                 .map(|(name, instance)| (Box::from(name), instance.opened.who.instance)),
         ),
     ));
+    Ok(())
+}
+
+/// A4 design 3: a responder (D_RESPONDER) answers response fields and never identifies, so no admin authority
+/// may rest on one. A binding under `auth.role_bindings.<responder>` would grant to principals it never
+/// identifies, and a `max_admin_scope` on its definition caps an authority it can never hold: either refuses
+/// the candidate, at boot and on every reload. Naming one in `auth.admin_auth` is refused where the admin chain
+/// is assembled ([`AuthSet::operator_chain`]).
+fn refuse_responder_authority(app: &App, auth: &AuthSet) -> Result<(), String> {
+    use busbar_kernel::diagnostics::coded;
+    for (name, instance) in auth.in_opened_order() {
+        if instance.opened.port.responder().is_none() {
+            continue;
+        }
+        if app.role_bindings.contains_key(name) {
+            return Err(coded::config_role_binding_invalid(format_args!(
+                "auth.role_bindings.{name}: '{name}' is a responder (D_RESPONDER): it never \
+                 identifies anyone, so a binding under it grants nothing. Remove \
+                 auth.role_bindings.{name}"
+            ))
+            .to_string());
+        }
+        if app
+            .identity_providers
+            .get(name)
+            .is_some_and(|definition| definition.max_admin_scope.is_some())
+        {
+            return Err(coded::config_auth_policy_invalid(format_args!(
+                "identity-providers.{name}.max_admin_scope: '{name}' is a responder \
+                 (D_RESPONDER): it never identifies anyone, so it can hold no admin scope. Remove \
+                 max_admin_scope from identity-providers.{name}"
+            ))
+            .to_string());
+        }
+    }
     Ok(())
 }
 

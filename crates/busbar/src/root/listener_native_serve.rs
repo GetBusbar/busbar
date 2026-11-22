@@ -66,8 +66,10 @@ async fn deliver(
     ResponseFinished::Delivered(prepared.send(&feeds).await)
 }
 
-/// An empty in-place slot for the future `make` returns (the slot's type is named by `make`).
-fn vacant<A, F: Future>(_make: impl FnOnce(A) -> F) -> Option<F> {
+/// An empty in-place slot for the future `make` returns (the slot's type is named by `make`). The
+/// future is boxed when its work starts and freed when it ends: a connection with no request in
+/// flight holds a null slot, not the room of the largest future it could run.
+fn vacant<A, F: Future>(_make: impl FnOnce(A) -> F) -> Option<Pin<Box<F>>> {
     None
 }
 
@@ -165,7 +167,9 @@ impl NativeCarrierRetired {
 pub(crate) async fn serve_admitted(
     mut admits: impl Admits,
     native: Arc<NativeListener>,
-    security: Option<Arc<dyn busbar_contract::transport::wire::ConnectionSecurity>>,
+    security: Option<
+        Arc<busbar_core_connector::tls::Security<busbar_core_connector::raw_progress::TcpCarrier>>,
+    >,
     node: Arc<Node>,
     shutdown: impl std::future::Future<Output = ()> + Send + 'static,
     mut balancer: Option<ConnBalancer>,
@@ -258,7 +262,9 @@ async fn accepted(
     admitted: Admitted,
     _count: Option<ConnCountGuard>,
     native: Arc<NativeListener>,
-    security: Option<Arc<dyn busbar_contract::transport::wire::ConnectionSecurity>>,
+    security: Option<
+        Arc<busbar_core_connector::tls::Security<busbar_core_connector::raw_progress::TcpCarrier>>,
+    >,
     node: Arc<Node>,
     core: Arc<CoreAudit>,
     stopped: watch::Receiver<bool>,
@@ -269,7 +275,10 @@ async fn accepted(
     let listener = Arc::clone(&native);
     let ended = async {
         let stream = tokio::net::TcpStream::from_std(admitted.stream).map_err(InputError::Io)?;
-        let opened = native.accepted(stream, security.as_deref()).await?;
+        // The handshake's future (TLS state included) is boxed and let go once the connection is
+        // open: the task holds the largest state of this block for the connection's whole life,
+        // and an idle connection must not hold the accept's.
+        let opened = Box::pin(native.accepted(stream, security.as_deref())).await?;
         Box::pin(supervise(opened, native, node, core, stopped, holders)).await
     }
     .await;
@@ -385,6 +394,7 @@ async fn supervise(
     let OpenedConnection {
         mut ingress,
         conn,
+        first_head_due,
         io,
         progress,
         delivery,
@@ -403,7 +413,8 @@ async fn supervise(
     let (mut lanes, session_lanes) = session::lanes();
     let (close, closed) = oneshot::channel();
     let mut close = Some(close);
-    let driver = session::drive(
+    // Boxed: the driver future is large and an idle connection holds only the pointer.
+    let mut driver = Box::pin(session::drive(
         conn,
         io,
         progress,
@@ -418,8 +429,7 @@ async fn supervise(
             // idle (`serve_admitted`).
             read_holders: Some(holders),
         },
-    );
-    let mut driver = std::pin::pin!(driver);
+    ));
     let mut driver_done = false;
     let mut input_open = true;
     // The request being prepared (one at a time) and the answer in flight, driven here in place;
@@ -450,6 +460,9 @@ async fn supervise(
     let mut request_due = None;
     let mut session_clock = std::pin::pin!(None::<Sleep>);
     let mut session_due = None;
+    // A connection that has not sent a complete request head is bounded by the request bound,
+    // read once at its start; the first head lifts it (that request has its own deadline).
+    let head_due = std::time::Instant::now().checked_add(native.limits.request_timeout);
     loop {
         if driver_done {
             for slot in &mut ingress.slots {
@@ -477,13 +490,13 @@ async fn supervise(
                 stop_connection(&ingress, &mut waiting, &mut close, CR_NORMAL);
                 continue;
             };
-            preparing.set(Some(prepare_one((
+            preparing.set(Some(Box::pin(prepare_one((
                 ready,
                 native.clone(),
                 node.clone(),
                 connection.clone(),
                 registrations,
-            ))));
+            )))));
         }
         if driver_done && preparing.is_none() && answering.is_none() && responses.is_empty() {
             break;
@@ -495,7 +508,11 @@ async fn supervise(
                 .slots
                 .iter()
                 .filter_map(super::InputSlot::next_deadline)
+                .chain(head_due.filter(|_| heads == 0 && adopted.is_none()))
                 .min()
+                // No head read yet: the connection is held to its first head's due time, so one
+                // that sends nothing (or never completes a head) is closed at the request bound.
+                .or_else(|| (heads == 0).then_some(first_head_due))
                 .map(tokio::time::Instant::from_std),
         );
         aim(
@@ -551,6 +568,67 @@ async fn supervise(
                 if changed.is_err() || *stopped.borrow() {
                     input_open = false;
                     stop_connection(&ingress, &mut waiting, &mut close, CR_DRAIN);
+                }
+            },
+            // Queued stream items are taken before the session's end: a clean end of the peer's
+            // writes leaves what it sent in the lane, and that is read and published, not dropped.
+            input = lanes.next_input(), if input_open && adopted.as_ref().is_none_or(|side| side.held.is_none()) => {
+                let Some(input) = input else { input_open = false; continue };
+                if let Some(side) = adopted.as_mut() {
+                    // After the hand-over: a message of the caller, its close, or its loss.
+                    side.held = Some(super::handover::event_of(input));
+                    continue;
+                }
+                if let Inbound::Head { stream, .. } = &input {
+                    heads += 1;
+                    waiting.push_back(Waiting { stream: *stream, ready: None });
+                }
+                let reset = match &input {
+                    Inbound::Reset { stream, .. } | Inbound::Stalled(stream) => Some(*stream),
+                    _ => None,
+                };
+                // The arrival's one monotonic reading: its deadline is derived from it and every
+                // call made for the request is handed it.
+                let Some(arrival) = busbar_kernel::inbound::native::Arrival::at(
+                    busbar_kernel::store::monotonic_ns(),
+                    native.limits.request_timeout,
+                ) else {
+                    failure.get_or_insert(InputError::Capacity);
+                    input_open = false;
+                    stop_connection(&ingress, &mut waiting, &mut close, CR_NORMAL);
+                    continue;
+                };
+                match ingress.accept(input, Some(arrival)) {
+                    Ok(Some(ready)) => {
+                        let stream = ready.request.binding().stream();
+                        if let Some(entry) = waiting.iter_mut().find(|entry| entry.stream == stream) {
+                            entry.ready = Some(ready);
+                        } else {
+                            failure.get_or_insert(InputError::Invalid);
+                            input_open = false;
+                            stop_connection(&ingress, &mut waiting, &mut close, CR_NORMAL);
+                        }
+                    },
+                    Ok(None) => {},
+                    Err(error) => {
+                        let reason = closed_for(&error);
+                        failure.get_or_insert(error);
+                        input_open = false;
+                        stop_connection(&ingress, &mut waiting, &mut close, reason);
+                    },
+                }
+                if let Some(stream) = reset {
+                    if let Some(index) = waiting.iter().position(|entry| entry.stream == stream) {
+                        waiting.remove(index);
+                        if let Some(owner) = ingress.slots.iter().find(|slot| slot.stream == stream).map(|slot| slot.owner.clone()) {
+                            if let Err(error) = ingress.retire(&owner) {
+                                let reason = closed_for(&error);
+                                failure.get_or_insert(error);
+                                input_open = false;
+                                stop_connection(&ingress, &mut waiting, &mut close, reason);
+                            }
+                        }
+                    }
                 }
             },
             outcome = &mut driver, if !driver_done => {
@@ -626,7 +704,7 @@ async fn supervise(
                             // The connection's one answer in flight is driven here; one that
                             // starts while another is still going runs as its own task.
                             Some(feeds) if answering.is_none() => {
-                                answering.set(Some(deliver((prepared, feeds))));
+                                answering.set(Some(Box::pin(deliver((prepared, feeds)))));
                             }
                             Some(feeds) => {
                                 responses.spawn(deliver((prepared, feeds)));
@@ -693,65 +771,6 @@ async fn supervise(
                     (Ok(permit), Some(event)) => { permit.send(event); },
                     // The plane session is over: nothing more of the caller is wanted.
                     _ => {},
-                }
-            },
-            input = lanes.next_input(), if input_open && adopted.as_ref().is_none_or(|side| side.held.is_none()) => {
-                let Some(input) = input else { input_open = false; continue };
-                if let Some(side) = adopted.as_mut() {
-                    // After the hand-over: a message of the caller, its close, or its loss.
-                    side.held = Some(super::handover::event_of(input));
-                    continue;
-                }
-                if let Inbound::Head { stream, .. } = &input {
-                    heads += 1;
-                    waiting.push_back(Waiting { stream: *stream, ready: None });
-                }
-                let reset = match &input {
-                    Inbound::Reset { stream, .. } | Inbound::Stalled(stream) => Some(*stream),
-                    _ => None,
-                };
-                // The arrival's one monotonic reading: its deadline is derived from it and every
-                // call made for the request is handed it.
-                let Some(arrival) = busbar_kernel::inbound::native::Arrival::at(
-                    busbar_kernel::store::monotonic_ns(),
-                    native.limits.request_timeout,
-                ) else {
-                    failure.get_or_insert(InputError::Capacity);
-                    input_open = false;
-                    stop_connection(&ingress, &mut waiting, &mut close, CR_NORMAL);
-                    continue;
-                };
-                match ingress.accept(input, Some(arrival)) {
-                    Ok(Some(ready)) => {
-                        let stream = ready.request.binding().stream();
-                        if let Some(entry) = waiting.iter_mut().find(|entry| entry.stream == stream) {
-                            entry.ready = Some(ready);
-                        } else {
-                            failure.get_or_insert(InputError::Invalid);
-                            input_open = false;
-                            stop_connection(&ingress, &mut waiting, &mut close, CR_NORMAL);
-                        }
-                    },
-                    Ok(None) => {},
-                    Err(error) => {
-                        let reason = closed_for(&error);
-                        failure.get_or_insert(error);
-                        input_open = false;
-                        stop_connection(&ingress, &mut waiting, &mut close, reason);
-                    },
-                }
-                if let Some(stream) = reset {
-                    if let Some(index) = waiting.iter().position(|entry| entry.stream == stream) {
-                        waiting.remove(index);
-                        if let Some(owner) = ingress.slots.iter().find(|slot| slot.stream == stream).map(|slot| slot.owner.clone()) {
-                            if let Err(error) = ingress.retire(&owner) {
-                                let reason = closed_for(&error);
-                                failure.get_or_insert(error);
-                                input_open = false;
-                                stop_connection(&ingress, &mut waiting, &mut close, reason);
-                            }
-                        }
-                    }
                 }
             },
         }

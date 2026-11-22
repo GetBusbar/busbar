@@ -96,7 +96,11 @@ async fn post_with_credential(
     let request = request
         .body(axum::body::Body::from(json::to_vec(body).unwrap()))
         .unwrap();
-    let response = router.clone().oneshot(request).await.unwrap();
+    let response = router
+        .clone()
+        .oneshot(super::charged_http_for_test(request).await)
+        .await
+        .unwrap();
     let status = response.status().as_u16();
     let body = axum::body::to_bytes(response.into_body(), 1 << 20)
         .await
@@ -152,6 +156,7 @@ async fn actual_retained_usage_resolution(compatibility_history: bool) {
     let config = busbar_kernel::config::resolve(&config, &Default::default()).unwrap();
     let rules: Arc<dyn busbar_kernel::appbuild::RootRules> =
         Arc::new(crate::root::door_steps::Rules::default());
+    let rules = crate::root::real_store::owned_rules(&config, &Default::default(), rules).await;
     let (mut app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
         crate::root::test_plugins::plaintext_listeners(config),
         Default::default(),

@@ -187,6 +187,18 @@ impl Workers {
 
     fn activate(&self, app: &busbar_kernel::state::App) {
         let next = generation(app).expect("native publication passed complete-owner checks");
+        // An App derived from the serving one by an in-place edit (no new configuration generation)
+        // shares its generation: that generation keeps serving, nothing is handed over.
+        if self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .active
+            .as_ref()
+            .is_some_and(|running| Arc::ptr_eq(&running.generation, &next))
+        {
+            return;
+        }
         let workers = next
             .prepared
             .lock()
@@ -353,6 +365,10 @@ impl Candidate {
     ) -> busbar_plugin_abi::host_side::caller::BoxFut<'a, Result<(), String>> {
         Box::pin(async move {
             let Self { owner, ready, dest } = self;
+            busbar_kernel::config::readback::ConfiguredView::join_library(
+                app,
+                &ready.library_join(),
+            );
             let epoch = app
                 .prepared_generation()
                 .ok_or("native candidate has no durable publication reservation")?;

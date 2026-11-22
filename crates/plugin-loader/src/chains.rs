@@ -131,7 +131,8 @@ use busbar_plugin_abi::host_side::pool::Pool;
 use busbar_plugin_abi::host_side::scrub::Scrub;
 use busbar_plugin_abi::host_side::watch::ENTRY_OPEN;
 use busbar_plugin_abi::records::{
-    tag, CoreCfgRec, MaskRec, MetricDecl, Rec, RecErr, Records, Reply, U64Rec, Writer,
+    tag, CoreCfgRec, FormatsRec, MaskRec, MetricDecl, Rec, RecErr, Records, Reply, U64Rec, Writer,
+    FMT_KNOWN,
 };
 use busbar_plugin_abi::types::{KindCode, Status};
 
@@ -186,6 +187,27 @@ fn retired_tags(kind: KindCode) -> &'static [u16] {
 
 fn invalid(field: &'static str, have: impl Into<String>, want: &str) -> Refusal {
     Refusal::new(RefusalCode::DescribeInvalid, field, have, want)
+}
+/// MIGRATE-INTERFACE M3: a D_FORMATS body is one FormatsRec; a current below its oldest, an unknown flag bit or a
+/// nonzero `_r` is DescribeInvalid. Core never judges a bag by it.
+pub(crate) fn decode_formats(rec: &Rec<'_>) -> Result<FormatsRec, Refusal> {
+    let bad = |have: &str, want: &str| invalid("describe.formats", have, want);
+    let rec = rec
+        .pod::<FormatsRec>()
+        .map_err(|_| bad("a body that is not one FormatsRec", "24 bytes"))?;
+    if rec.settings < rec.settings_oldest || rec.data < rec.data_oldest {
+        return Err(bad("a current below its oldest", "oldest <= current"));
+    }
+    if rec.flags & !FMT_KNOWN != 0 {
+        return Err(bad(
+            "an unknown flag bit",
+            "only FMT_* bits this core knows",
+        ));
+    }
+    if rec._r != 0 {
+        return Err(bad("a nonzero _r", "_r = 0"));
+    }
+    Ok(rec)
 }
 
 /// `[a-z_][a-z0-9_]{0,63}`.
@@ -253,6 +275,7 @@ pub(crate) fn decode_described(
     let retired = retired_tags(kind);
     let (mut methods, mut facts, mut schema) = (None, None, None);
     let mut metrics: Vec<MetricInfo> = Vec::new();
+    let mut formats_seen = false;
     let mut items = Vec::new();
     for rec in describe {
         let rec =
@@ -292,6 +315,13 @@ pub(crate) fn decode_described(
                 if schema.replace(Box::<str>::from(text)).is_some() {
                     return Err(invalid("describe.schema", "a second schema", "at most one"));
                 }
+            }
+            tag::D_FORMATS => {
+                if formats_seen {
+                    return Err(invalid("describe.formats", "a second item", "at most one"));
+                }
+                formats_seen = true;
+                decode_formats(&rec)?;
             }
             tag::D_METRIC => {
                 let metric = decode_metric(&rec, &metrics)?;
@@ -581,7 +611,7 @@ pub(crate) fn plan_order(
         for dep in deps(store)? {
             visit(dep, kinds, deps, &mut path, &mut placed, &mut plan)?;
         }
-        // Core's own sections the store boot needs (admin token, signing key): the secret instances
+        // Core's own sections the store boot needs (the admin credential, signing key): the secret instances
         // they name open in 2a too, after the store's own, each with its own dependencies first. A root that is
         // not a secret instance, or is already placed, is skipped by `visit`.
         for &root in roots {
@@ -1118,7 +1148,7 @@ impl Registry {
         }
         if flags & busbar_plugin_abi::plugin::OPEN_DRY_RUN != 0
             || (K::CODE == KindCode::Store
-                && p.described.facts & busbar_plugin_abi::store::F_BLOCKING_FILE != 0)
+                && p.described.facts & busbar_plugin_abi::kinds::store::store::F_BLOCKING_FILE != 0)
         {
             drv = drv.with_row(NeedRow::EMPTY);
         }

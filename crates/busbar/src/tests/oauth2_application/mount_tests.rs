@@ -102,9 +102,12 @@ fn inventory(id: &AsIdentity) -> Vec<String> {
 }
 
 fn served_paths(app: &busbar_kernel::state::App) -> std::collections::BTreeSet<String> {
+    // The issuer's routes are mounted on every boot; a dormant or FAPI-off one is bound as no
+    // route, so a path is SERVED only when it is mounted and the owner does not call it no route.
     busbar_kernel::base_data_core_lines(app)
         .into_iter()
         .map(|(path, _method, _auth)| path)
+        .filter(|path| !busbar_kernel::issuer::seam::no_route(app.issuer(), path))
         .collect()
 }
 
@@ -211,6 +214,8 @@ async fn the_fapi2_posture_adds_exactly_the_par_endpoint() {
 #[tokio::test]
 async fn the_mounted_surface_and_the_app_state_cannot_disagree() {
     busbar_kernel::snapshot::init_for_test(std::time::Duration::from_secs(3600));
+    // The fixture writes the protected resource and settles the issuer with it, so the configured
+    // deployment serves; a path is served only when the issuer does not bind it as no route.
     let app = application(Some(deployed(&cfg())), None).await;
     assert!(app.issuer().is_some(), "always built");
     let served = served_paths(&app);

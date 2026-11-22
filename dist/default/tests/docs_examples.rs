@@ -107,10 +107,18 @@ fn run_validate(config_path: &Path, providers_path: &Path) -> (i32, String, Stri
 
     let mut cmd = Command::new(common::boot::exe());
 
-    cmd.arg("--validate")
-        .arg("--providers")
-        .arg(providers_path)
-        .env("BUSBAR_CONFIG", effective);
+    cmd.arg("--validate").env("BUSBAR_CONFIG", effective);
+    // `--providers` is a 1.6 flag: a stamped document takes it; a 1.5.x one is upgraded from the
+    // catalog 1.5.5 read (BUSBAR_PROVIDERS) and refuses the flag.
+    let stamped = std::fs::read_to_string(effective)
+        .unwrap_or_default()
+        .lines()
+        .any(|line| line.starts_with("config_version:"));
+    if stamped {
+        cmd.arg("--providers").arg(providers_path);
+    } else {
+        cmd.env("BUSBAR_PROVIDERS", providers_path);
+    }
     for name in &referenced {
         cmd.env(
             name,
@@ -158,8 +166,8 @@ fn known_protocols() -> Vec<String> {
     let config = dir.join("config.yaml");
     std::fs::write(
         &config,
-        "listen: \"127.0.0.1:0\"\nstore: {module: memory}\nproviders:\n  probe:\n    api_key: { env: \
-         PROBE_KEY }\nmodels:\n  probe-model:\n    provider: probe\n",
+        "config_version: 1\nlisten: \"127.0.0.1:0\"\nstore: {module: memory}\nproviders:\n  probe:\n    api_key: { env: \
+         PROBE_KEY }\npools:\n  models:\n    probe-model:\n      provider: probe\n",
     )
     .unwrap();
     let (code, stdout, stderr) = run_validate(&config, &providers);
@@ -194,6 +202,13 @@ fn test_shipped_providers_catalog_valid() {
     assert!(defs.len() >= 10, "catalog should be non-trivial");
     let known = known_protocols();
     assert!(!known.is_empty(), "the binary knows at least one protocol");
+    // The pools plane judges its own words (the probe above); the plane that declares the section
+    // `tools` judges `mcp`, and the catalog says an entry does nothing until a loaded plane
+    // declares its word. Where that plane is linked, its word is known.
+    let known: Vec<String> = known
+        .into_iter()
+        .chain(cfg!(linked_section_tools).then(|| "mcp".to_string()))
+        .collect();
     for (name, def) in &defs {
         let protocol = def
             .at("protocol")
@@ -203,9 +218,11 @@ fn test_shipped_providers_catalog_valid() {
             known.iter().any(|k| k == protocol),
             "provider '{name}' names unknown protocol '{protocol}' (known: {known:?})"
         );
+        // `url` is `base_url`'s second spelling (one providers grammar).
         let base_url = def
             .at("base_url")
             .as_str()
+            .or_else(|| def.at("url").as_str())
             .unwrap_or_else(|| panic!("provider '{name}' names a base_url"));
         assert!(
             base_url.starts_with("https://"),

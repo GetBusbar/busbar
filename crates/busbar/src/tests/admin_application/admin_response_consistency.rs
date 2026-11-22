@@ -55,7 +55,7 @@ async fn admin_responses_are_private_and_snapshot_consistent() {
     });
     document["pools"] = json::json!({"models": { "test-model": { "provider": "test-provider" } }, "pa": { "members": [{ "model": "test-model" }] }});
     // The deployment's own request-body limit (the typed body-limit contract below).
-    document["limits"] = json::json!({ "request_body_max_bytes": 2048 });
+    document["limits"] = json::json!({ "request_body_max_bytes": busbar_kernel::config::REQUEST_BODY_MAX_BYTES_FLOOR });
     let (app, prepared) = crate::distribution::rig::native_admin::prepare(
         crate::distribution::rig::native_admin::AdminServing::new(
             document,
@@ -191,7 +191,7 @@ async fn admin_responses_are_private_and_snapshot_consistent() {
         client
             .post(format!("{root}/groups"))
             .bearer_auth("admintok")
-            .body("x".repeat(4096))
+            .body("x".repeat(busbar_kernel::config::REQUEST_BODY_MAX_BYTES_FLOOR + 1))
             .send()
             .await
             .unwrap(),
@@ -203,7 +203,7 @@ async fn admin_responses_are_private_and_snapshot_consistent() {
         client
             .post(format!("{root}/ledger/recovery/list"))
             .bearer_auth("admintok")
-            .body("x".repeat(4096))
+            .body("x".repeat(busbar_kernel::config::REQUEST_BODY_MAX_BYTES_FLOOR + 1))
             .send()
             .await
             .unwrap(),

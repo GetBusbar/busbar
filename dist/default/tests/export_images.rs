@@ -25,7 +25,9 @@ mod common;
 mod e2e_support;
 
 use busbar_contract::json::json;
-use e2e_support::{bearer, chat_answer, post_json, send, Deployment, Node, Reply, Scripted};
+use e2e_support::{
+    bearer, chat_answer, post_json, send, Deployment, Node, Reply, Scripted, ADMIN_TOKEN,
+};
 use opentelemetry_proto::tonic::common::v1::any_value::Value as AnyValue;
 use opentelemetry_proto::tonic::trace::v1::Span;
 use std::path::{Path, PathBuf};
@@ -488,12 +490,31 @@ fn real_producer_span_records_survive_both_otlp_doors() {
 #[test]
 fn every_config_change_on_an_export_bearing_node_applies_and_the_export_keeps_delivering() {
     let upstream = Scripted::start(200, &chat_answer(1, 1));
-    let gate = Scripted::start(200, &e2e_support::abstain());
+    // The admin API takes no `insecure_transport` (a plaintext acceptance is the base config file's
+    // alone), so the gate is served over TLS and the base file trusts its private CA for the loopback
+    // address alone.
+    let abstain = busbar_contract::json::parse_foreign(
+        &busbar_contract::json::to_vec(&e2e_support::abstain())
+            .expect("the abstain answer is JSON"),
+    )
+    .expect("the abstain answer reads as the responder's body");
+    let gate = common::upstream::Responder::start_tls(std::collections::BTreeMap::from([(
+        String::new(),
+        common::upstream::Answer::Http {
+            status: 200,
+            body: abstain,
+        },
+    )]));
+    let ca = gate.ca_pem.as_ref().expect("the gate is served over TLS");
     let (collector, seen) = common::otlp::collector();
     image(e2e_support::WEBREQUEST_HOOK_IMAGE);
     let node = otlp_on(
         served("otlp-reload", &upstream, "")
-            .staged_image("hook", e2e_support::WEBREQUEST_HOOK_IMAGE),
+            .staged_image("hook", e2e_support::WEBREQUEST_HOOK_IMAGE)
+            .section(&format!(
+                "outbound:\n  tls:\n    destinations:\n      - match: \"127.0.0.1\"\n        trust_anchors: [{ca}]\n",
+                ca = json!(ca),
+            )),
         collector,
     );
     let token = key(&node, "otlp-reload");
@@ -547,7 +568,7 @@ fn every_config_change_on_an_export_bearing_node_applies_and_the_export_keeps_de
                 "kind": "gate",
                 "timeout_ms": 2000,
                 "on_error": "reject",
-                "settings": { "url": gate.url("/decide") }
+                "settings": { "url": format!("{}/decide", gate.url()) }
             }
         })),
     );
@@ -557,7 +578,7 @@ fn every_config_change_on_an_export_bearing_node_applies_and_the_export_keeps_de
         "a hook settings patch",
         "PATCH",
         "/api/v1/admin/hooks/reload-gate/settings",
-        Some(&json!({ "settings": { "url": gate.url("/decide-again") } })),
+        Some(&json!({ "settings": { "url": format!("{}/decide-again", gate.url()) } })),
     );
     delivers("after the hook settings patch");
 
@@ -692,12 +713,15 @@ fn validate_orders_a_webhook_sinks_refusals_among_the_limits_as_before() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The prometheus sink as an operator configures it (operations.md: the data listener's `/metrics`
-/// exists only when a Prometheus export is configured).
+/// The prometheus sink as an operator configures it (operations.md: the metrics endpoint takes
+/// admin auth; the sink's scrape routes are served on the admin listener only).
 const SCRAPE_SINK: &str = "  metrics: { module: prometheus, settings: { buffer_seconds: 60 } }\n";
 
 /// The exposition content type of both scrape paths.
 const EXPOSITION: &str = "text/plain; version=0.0.4";
+
+/// The two scrape paths.
+const SCRAPE_PATHS: [&str; 2] = ["/metrics", "/metrics/hooks"];
 
 /// A node with the prometheus image dropped in as the release's own (only a first-party image is
 /// granted the host recorder `/metrics` renders) and the scrape sink configured.
@@ -709,10 +733,10 @@ fn prometheus_node(tag: &str, upstream: &Scripted) -> Node {
         .boot()
 }
 
-fn scrape(node: &Node, path: &str, token: &str) -> Reply {
+fn scrape(port: u16, path: &str, token: &str) -> Reply {
     let authorization = bearer(token);
     send(
-        node.data,
+        port,
         "GET",
         path,
         &[("Authorization", authorization.as_str())],
@@ -720,11 +744,12 @@ fn scrape(node: &Node, path: &str, token: &str) -> Reply {
     )
 }
 
-/// The scrape of `path` once the sink's registry has its first snapshot (until then it is 503).
-fn settled(node: &Node, path: &str, token: &str) -> Reply {
+/// The operator's scrape of `path` on the admin listener once the sink's registry has its first
+/// snapshot (until then the sink answers 503).
+fn settled(node: &Node, path: &str) -> Reply {
     let deadline = Instant::now() + e2e_support::WAIT;
     loop {
-        let reply = scrape(node, path, token);
+        let reply = scrape(node.admin, path, ADMIN_TOKEN);
         if reply.status != 503 {
             return reply;
         }
@@ -737,26 +762,52 @@ fn settled(node: &Node, path: &str, token: &str) -> Reply {
     }
 }
 
-/// G:176. A reload that removes the scrape sink keeps `/metrics/hooks` and drops `/metrics`, as
-/// 1.5.5 did; a reload that names a scrape sink again serves `/metrics` again. The export is the
-/// dropped-in prometheus image.
+/// G:176. The metrics endpoint takes admin auth, as in 1.5.5: the operator's `/metrics` and
+/// `/metrics/hooks` on the admin listener answer the exposition before the scrape sink is removed,
+/// after the reload that removes it (core's own encoder) and after the reload that names a scrape
+/// sink again (the sink); the data listener never serves either path, so a minted key is told 404
+/// throughout. No reload names a scrape path awaiting a restart. The export is the dropped-in
+/// prometheus image.
 #[test]
-fn a_reload_that_removes_the_scrape_sink_keeps_metrics_hooks_and_drops_metrics_as_1_5_5_did() {
+fn the_operators_metrics_answer_across_reloads_that_remove_and_re_add_the_scrape_sink() {
     let upstream = Scripted::start(200, &chat_answer(1, 1));
     let node = prometheus_node("metrics-reload", &upstream);
     let token = key(&node, "metrics-reload");
-    let exposition = |reply: &Reply, path: &str| {
-        assert_eq!(reply.status, 200, "GET {path}: {}", reply.text());
+    let exposition = |reply: &Reply, path: &str, when: &str| {
+        assert_eq!(
+            reply.status,
+            200,
+            "admin GET {path} {when}: {}",
+            reply.text()
+        );
         assert!(
             reply
                 .header("content-type")
                 .is_some_and(|value| value.starts_with(EXPOSITION)),
-            "GET {path} is the exposition: {:?}",
+            "admin GET {path} {when} is the exposition: {:?}",
             reply.header("content-type")
         );
     };
-    exposition(&settled(&node, "/metrics", &token), "/metrics");
-    exposition(&settled(&node, "/metrics/hooks", &token), "/metrics/hooks");
+    let served = |when: &str| {
+        for path in SCRAPE_PATHS {
+            exposition(&settled(&node, path), path, when);
+            let data = scrape(node.data, path, &token);
+            assert_eq!(
+                data.status,
+                404,
+                "data GET {path} {when} [a minted key]: the data listener does not serve the \
+                 scrape: {} {}",
+                data.status,
+                data.text()
+            );
+            assert!(
+                !data.text().contains("# TYPE"),
+                "data GET {path} {when}: the data listener leaks exposition:\n{}",
+                data.text()
+            );
+        }
+    };
+    served("with the scrape sink");
 
     let reload = |what: &str| {
         let reply = node.operator("POST", "/api/v1/admin/config/reload", None);
@@ -777,14 +828,7 @@ fn a_reload_that_removes_the_scrape_sink_keeps_metrics_hooks_and_drops_metrics_a
     assert_ne!(without, config, "the fixture names the export block");
     std::fs::write(node.config_path(), &without).expect("write the config without the sink");
     reload("that removes the scrape sink");
-    let metrics = scrape(&node, "/metrics", &token);
-    assert_eq!(
-        metrics.status,
-        404,
-        "/metrics followed the configuration in 1.5.5: removed, it is not found: {}",
-        metrics.text()
-    );
-    exposition(&scrape(&node, "/metrics/hooks", &token), "/metrics/hooks");
+    served("after the scrape sink is removed");
 
     std::fs::write(
         node.config_path(),
@@ -795,7 +839,7 @@ fn a_reload_that_removes_the_scrape_sink_keeps_metrics_hooks_and_drops_metrics_a
     )
     .expect("write the config naming a scrape sink again");
     reload("that names a scrape sink again");
-    let metrics = settled(&node, "/metrics", &token);
-    exposition(&metrics, "/metrics");
+    served("after a scrape sink is named again");
+    let metrics = settled(&node, "/metrics");
     assert!(metrics.text().contains("# TYPE "), "{}", metrics.text());
 }
