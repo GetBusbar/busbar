@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! What the native hook bindings share of the hook vocabulary: the signal catalog and its
-//! requested-signal mask, the pool strategy-word resolution, the bounded tap spawner and the
+//! requested-signal mask, the member set strategy-word resolution, the bounded tap spawner and the
 //! plugin text-cut report. The kernel opens no hook itself; the native bindings
 //! ([`crate::plane_driver::native_hook_bindings`]) are the only hook path.
 

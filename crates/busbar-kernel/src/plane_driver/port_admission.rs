@@ -28,7 +28,7 @@ pub(crate) fn scope_refusal() -> ClientRefusal {
 
 /// The head of a rendered admission refusal, given core's challenge when it is [`scope_refusal`]
 /// (owner rule 42, RFC 6750 §3.1): `WWW-Authenticate: Bearer error="insufficient_scope"`, the same
-/// bytes core's row 10 answers with, whatever dialect the plane wrote the body in. The listener
+/// bytes core's row 10 answers with, whatever wire format the plane wrote the body in. The listener
 /// writes the route's declared challenge parameters into it where the route declares one.
 pub(crate) fn challenge_scope_refusal(
     refusal: &ClientRefusal,
@@ -49,11 +49,11 @@ pub(crate) fn challenge_scope_refusal(
     }
 }
 
-/// The refusal of a forwarded name no route of the seat serves (no catalog walk, section pool,
+/// The refusal of a forwarded name no route of the seat serves (no catalog walk, section member set,
 /// member or registration holds it, or no name and no configured default): v1.5.5's 404 for an
 /// unknown model, reason `no_destination` (class NotFound). Decided before any money and before
 /// any upstream is dialled, so nothing is charged. `R_NOT_FOUND` lets the plane answer in its own
-/// dialect's not-found words; core's text names nothing.
+/// wire format's not-found words; core's text names nothing.
 pub(crate) fn no_destination_refusal() -> ClientRefusal {
     ClientRefusal {
         status: 404,
@@ -231,7 +231,7 @@ impl Pending {
     /// member on such a lane is never dialled: a call the engine cannot price is refused before
     /// it is served, never served as free (#42, fail-closed). No admission yet reads as unpriced.
     /// A counted unit (its route charges no money unit, DESIGN-REFINE MONEY-DECLARED-UNITS) is
-    /// priced at nothing whatever the card says, so no lane is unpriced for it.
+    /// priced at nothing whatever the rate card says, so no lane is unpriced for it.
     pub(crate) fn lane_unpriced(&self, lane: &str) -> bool {
         self.admitted.get().is_none_or(|admitted| {
             admitted.request.charges_money() && admitted.request.cost().model_unpriced(lane)
