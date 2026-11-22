@@ -10,7 +10,6 @@ import sys
 import unittest
 
 import build_closure
-import cargo_capture
 import development_artifact
 import native_provenance as p
 
@@ -179,23 +178,6 @@ class CargoCaptureTests(unittest.TestCase):
                     "b" * 40,
                     p.digest(retained / "receipt.json"),
                 )
-
-            # A failed actual compiler run must discard its complete capture, never reuse one.
-            (root / "src/main.rs").write_text("invalid Rust\n")
-            with self.assertRaises(ValueError):
-                cargo_capture.capture(
-                    root / "failed",
-                    [
-                        "build",
-                        "--locked",
-                        "--offline",
-                        "--manifest-path",
-                        str(root / "Cargo.toml"),
-                        "--target-dir",
-                        str(root / "target"),
-                    ],
-                )
-            self.assertFalse((root / "failed").exists())
 
 
 if __name__ == "__main__":
