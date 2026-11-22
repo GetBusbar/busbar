@@ -93,6 +93,10 @@ mod artifact_verifier_parity;
 #[cfg(feature = "pack")]
 #[deny(unsafe_code)]
 pub mod integer_token;
+/// A native image's Statement rendering, from its stamp and describe (no plugin memory is read).
+/// Ungated, as `pack_native`: it reads the stamp and the admitted describe only.
+#[deny(unsafe_code)]
+pub mod native_statement;
 // Ungated (no `pack` dependency: it reads the stamp and header only): the root's admission and inspect
 // judge whether an upload is a native image with `is_native`. `jsonschema` stays behind `pack`.
 #[deny(unsafe_code)]
