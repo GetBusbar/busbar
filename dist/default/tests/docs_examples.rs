@@ -167,7 +167,7 @@ fn known_protocols() -> Vec<String> {
     std::fs::write(
         &config,
         "config_version: 1\nlisten: \"127.0.0.1:0\"\nstore: {module: memory}\nproviders:\n  probe:\n    api_key: { env: \
-         PROBE_KEY }\nmodels:\n  probe-model:\n    provider: probe\n",
+         PROBE_KEY }\npools:\n  models:\n    probe-model:\n      provider: probe\n",
     )
     .unwrap();
     let (code, stdout, stderr) = run_validate(&config, &providers);
