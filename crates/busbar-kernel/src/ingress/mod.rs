@@ -8,14 +8,14 @@ use axum::{extract::OriginalUri, http::StatusCode, response::Response};
 
 use crate::state::App;
 
-pub fn pool_authorized(
+pub fn member_set_authorized(
     gov: &crate::governance::GovCtx,
-    pool: &str,
+    member_set: &str,
     proto: &str,
 ) -> Option<Response> {
     if let Some(key) = &gov.key {
-        if !crate::governance::pool_allowed(key, pool) {
-            tracing::info!(key_id = %key.id, pool = %pool, "governance: key not authorized for pool");
+        if !crate::governance::pool_allowed(key, member_set) {
+            tracing::info!(key_id = %key.id, member_set = %member_set, "governance: key not authorized for member set");
             return Some(ingress_error(
                 proto,
                 StatusCode::FORBIDDEN,
@@ -27,10 +27,10 @@ pub fn pool_authorized(
     None
 }
 
-pub fn fallback_pools_authorized(
+pub fn fallback_member_sets_authorized(
     app: &Arc<App>,
     gov: &crate::governance::GovCtx,
-    pool: &str,
+    member_set: &str,
     proto: &str,
 ) -> Option<Response> {
     let key = gov.key.as_ref()?;
@@ -39,11 +39,11 @@ pub fn fallback_pools_authorized(
     let view = app.engine_tables_view();
     // Walk the fallback chain until it ends, a member set is refused, or it loops. Brent's cycle check
     // holds one earlier chain member (moved in, never copied) instead of a set of visited names.
-    let mut anchor: std::borrow::Cow<'_, str> = std::borrow::Cow::Borrowed(pool);
-    let mut next = view.on_exhausted_fallback(pool)?;
+    let mut anchor: std::borrow::Cow<'_, str> = std::borrow::Cow::Borrowed(member_set);
+    let mut next = view.on_exhausted_fallback(member_set)?;
     let (mut power, mut steps) = (1_usize, 0_usize);
     loop {
-        if let Some(resp) = pool_authorized(gov, &next, proto) {
+        if let Some(resp) = member_set_authorized(gov, &next, proto) {
             return Some(resp);
         }
         if *anchor == *next {
@@ -93,27 +93,27 @@ impl std::fmt::Display for RefusalText<'_> {
                 group,
                 metric: "budget",
                 window,
-                scope: limit_pool,
+                scope: limit_scope,
                 ..
             } => write!(
                 f,
                 "You have exceeded your current quota (group '{group}' budget per {}{} \
                      exhausted). Please check your plan and billing details.",
                 window.unwrap_or("total"),
-                LimitScope(limit_pool),
+                LimitScope(limit_scope),
             ),
             LimitBlocked::Limit {
                 group,
                 metric,
                 window,
-                scope: limit_pool,
+                scope: limit_scope,
                 ..
             } => write!(
                 f,
                 "Rate limit exceeded (group '{group}': {metric} per {}{}). Please retry \
                      after the indicated time.",
                 window.unwrap_or("total"),
-                LimitScope(limit_pool),
+                LimitScope(limit_scope),
             ),
             LimitBlocked::Disabled(group) => write!(
                 f,
@@ -200,18 +200,18 @@ pub fn destination_guard(
     app: &Arc<App>,
     gov: &crate::governance::GovCtx,
     proto: &'static str,
-    pool: &str,
+    member_set: &str,
     started: Instant,
     charged_at: u64,
 ) -> Result<(), Box<Response>> {
-    let label = pool_label(app, pool);
-    if let Some(resp) = pool_authorized(gov, pool, proto) {
+    let label = member_set_label(app, member_set);
+    if let Some(resp) = member_set_authorized(gov, member_set, proto) {
         return Err(Box::new(finish_rejected(
             app, gov, proto, label, started, charged_at, resp,
         )));
     }
 
-    if let Some(resp) = fallback_pools_authorized(app, gov, pool, proto) {
+    if let Some(resp) = fallback_member_sets_authorized(app, gov, member_set, proto) {
         return Err(Box::new(finish_rejected(
             app, gov, proto, label, started, charged_at, resp,
         )));
@@ -221,16 +221,16 @@ pub fn destination_guard(
         && app.cost.pricing_enabled()
         && {
             let v = app.engine_tables_view();
-            !v.pools().iter().any(|(n, _)| *n == pool) && v.model_index(pool).is_none()
+            !v.pools().iter().any(|(n, _)| *n == member_set) && v.model_index(member_set).is_none()
         }
-        && app.cost.model_unpriced(pool)
+        && app.cost.model_unpriced(member_set)
     {
-        tracing::info!(model = %pool, "governance: no configured rate for model; rejecting (rate_card is authoritative and complete)");
+        tracing::info!(name = %member_set, "governance: no configured rate for name; rejecting (rate_card is authoritative and complete)");
         let resp = ingress_error(
             proto,
             StatusCode::BAD_REQUEST,
             busbar_contract::protocol::KIND_INVALID_REQUEST,
-            &crate::door::VerifyRefusal::NoRate { name: pool }.message(),
+            &crate::door::VerifyRefusal::NoRate { name: member_set }.message(),
         );
         return Err(Box::new(finish_rejected(
             app, gov, proto, label, started, charged_at, resp,
@@ -239,10 +239,10 @@ pub fn destination_guard(
     Ok(())
 }
 
-pub fn pool_label<'a>(app: &Arc<App>, model: &'a str) -> &'a str {
+pub fn member_set_label<'a>(app: &Arc<App>, name: &'a str) -> &'a str {
     let v = app.engine_tables_view();
-    if v.pools().iter().any(|(n, _)| *n == model) || v.model_index(model).is_some() {
-        model
+    if v.pools().iter().any(|(n, _)| *n == name) || v.model_index(name).is_some() {
+        name
     } else {
         crate::telemetry::POOL_LABEL_UNRESOLVED
     }
@@ -253,44 +253,51 @@ pub fn finish(
     app: &Arc<App>,
     _gov: &crate::governance::GovCtx,
     ingress_protocol: &str,
-    pool: &str,
+    member_set: &str,
     started: Instant,
     _charged_at: u64,
     resp: Response,
     charge: &crate::governance::FeeCharge,
 ) -> Response {
-    finish_inner(app, ingress_protocol, pool, started, resp, Some(charge))
+    finish_inner(
+        app,
+        ingress_protocol,
+        member_set,
+        started,
+        resp,
+        Some(charge),
+    )
 }
 
 pub fn finish_admitted(
     app: &Arc<App>,
     _gov: &crate::governance::GovCtx,
     ingress_protocol: &str,
-    pool: &str,
+    member_set: &str,
     started: Instant,
     _charged_at: u64,
     resp: Response,
     charged: Option<&crate::governance::FeeCharge>,
 ) -> Response {
-    finish_inner(app, ingress_protocol, pool, started, resp, charged)
+    finish_inner(app, ingress_protocol, member_set, started, resp, charged)
 }
 
 pub fn finish_rejected(
     app: &Arc<App>,
     _gov: &crate::governance::GovCtx,
     ingress_protocol: &str,
-    pool: &str,
+    member_set: &str,
     started: Instant,
     _charged_at: u64,
     resp: Response,
 ) -> Response {
-    finish_inner(app, ingress_protocol, pool, started, resp, None)
+    finish_inner(app, ingress_protocol, member_set, started, resp, None)
 }
 
 fn finish_inner(
     app: &Arc<App>,
     ingress_protocol: &str,
-    pool: &str,
+    member_set: &str,
     started: Instant,
     resp: Response,
     refund_on_non_2xx: Option<&crate::governance::FeeCharge>,
@@ -302,7 +309,7 @@ fn finish_inner(
         app,
         crate::plane_driver::dispatch::fallback_key(),
         ingress_protocol,
-        pool,
+        member_set,
         outcome,
         elapsed.as_secs_f64(),
     );
@@ -314,7 +321,7 @@ fn finish_inner(
         export_request_log(
             &app.exports,
             ingress_protocol,
-            pool,
+            member_set,
             outcome,
             elapsed.as_millis() as u64,
         );
@@ -335,7 +342,7 @@ fn finish_inner(
 fn export_request_log(
     exports: &crate::export::plugin::Exports,
     ingress_protocol: &str,
-    pool: &str,
+    member_set: &str,
     outcome: &str,
     latency_ms: u64,
 ) {
@@ -346,7 +353,7 @@ fn export_request_log(
             correlation_id: None,
             ts: busbar_kernel::store::now(),
             ingress_protocol: Some(ingress_protocol),
-            pool: Some(pool),
+            pool: Some(member_set),
             outcome,
             latency_ms,
             labels: &[],
@@ -354,7 +361,7 @@ fn export_request_log(
     );
 }
 
-/// An ingress refusal in the dialect `proto` names: written out of line, only when refused.
+/// An ingress refusal in the wire format `proto` names: written out of line, only when refused.
 pub fn ingress_error(proto: &str, status: StatusCode, kind: &str, message: &str) -> Response {
     crate::cold::ingress_error(proto, status, kind, message)
 }
