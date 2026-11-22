@@ -502,7 +502,7 @@ fn heterogeneous_pool_warning_survives_a_gate_refusal() {
         &dir,
         data_port,
         admin_port,
-        "  bad:\n    members:\n      - model: nope\n",
+        "  bad:\n    members:\n      - model: test-model\n        weight: 0\n",
     );
 
     let log_text = boot_heterogeneous_until_refused(&dir, &[]);
@@ -512,7 +512,7 @@ fn heterogeneous_pool_warning_survives_a_gate_refusal() {
         "a gate refusal keeps exactly one copy of the advisories; log:\n{log_text}"
     );
     let warned = line_of(&log_text, HETEROGENEOUS).expect("the advisory is printed");
-    let refused = line_of(&log_text, "effective configuration errors")
+    let refused = line_of(&log_text, "weight must be >= 1")
         .unwrap_or_else(|| panic!("the gate names its refusal; log:\n{log_text}"));
     assert!(
         warned < refused,
@@ -532,6 +532,19 @@ fn heterogeneous_pool_warning_is_printed_once_before_a_tls_refusal() {
         admin_port,
         "tls:\n  cert: {env: BB_T3_CERT}\n  key: {env: BB_T3_KEY}\n",
     );
+
+    // A listener with TLS has no plaintext to accept (BUSBAR-3172), and the loopback listener
+    // needs no acceptance: drop it so the refusal is the TLS bind's, after the semantic pass.
+    let config = dir.join("config.yaml");
+    let text = read_to_string(&config).replace(
+        "listen_insecure_transport: {accept: [plaintext], reason: \"loopback test listener\"}\n",
+        "",
+    );
+    assert!(
+        !text.contains("listen_insecure_transport"),
+        "the acceptance is dropped: {text}"
+    );
+    std::fs::write(&config, text).unwrap();
 
     let log_text =
         boot_heterogeneous_until_refused(&dir, &[("BB_T3_CERT", "junk"), ("BB_T3_KEY", "junk")]);
