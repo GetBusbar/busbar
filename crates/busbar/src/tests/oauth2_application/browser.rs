@@ -140,7 +140,11 @@ pub(crate) async fn send_as(
     let path = path_of(url);
     let post = method == reqwest::Method::POST;
     let mut req = client.request(method, url);
-    let bearer = bearer.or_else(|| path.starts_with("/oauth/").then_some(jar.operator).flatten());
+    let bearer = bearer.or_else(|| {
+        path.starts_with("/oauth/")
+            .then_some(jar.operator)
+            .flatten()
+    });
     if let Some(bearer) = bearer {
         req = req.bearer_auth(bearer);
     }
