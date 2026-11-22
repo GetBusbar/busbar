@@ -94,7 +94,7 @@ fn answered(
 #[test]
 fn body_pieces_are_one_line_and_respond_and_head_are_not_written() {
     let carriers = LineCarriers::new();
-    let me = owner("mcp");
+    let me = owner("tools");
     let line = answered(
         vec![
             PlaneOut::Respond { status: 200 },
@@ -113,7 +113,7 @@ fn body_pieces_are_one_line_and_respond_and_head_are_not_written() {
 #[test]
 fn an_answer_with_no_body_writes_no_line() {
     let carriers = LineCarriers::new();
-    let me = owner("mcp");
+    let me = owner("tools");
     let line = answered(
         vec![PlaneOut::Respond { status: 202 }, PlaneOut::End],
         &carriers,
@@ -125,7 +125,7 @@ fn an_answer_with_no_body_writes_no_line() {
 #[test]
 fn an_emit_goes_to_its_carrier_at_once_not_into_the_response_line() {
     let carriers = LineCarriers::new();
-    let me = owner("mcp");
+    let me = owner("tools");
     let (sink, seen) = recording();
     let id = carriers.open(&me, Arc::from("anon"), sink).get();
     let line = answered(
@@ -157,7 +157,7 @@ fn an_emit_to_a_carrier_another_instance_owns_is_dropped_and_counted() {
             bytes: b"x",
         }],
         &carriers,
-        &owner("mcp"),
+        &owner("tools"),
     );
     assert!(seen.lock().unwrap().is_empty());
     assert_eq!(carriers.dropped(), 1);
@@ -167,7 +167,7 @@ fn an_emit_to_a_carrier_another_instance_owns_is_dropped_and_counted() {
 #[test]
 fn a_message_item_has_no_line_form() {
     let carriers = LineCarriers::new();
-    let me = owner("mcp");
+    let me = owner("tools");
     let line = answered(
         vec![PlaneOut::Msg {
             flags: 1,
