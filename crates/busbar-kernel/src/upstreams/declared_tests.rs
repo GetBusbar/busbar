@@ -354,6 +354,7 @@ fn a_registration_names_a_library_entry_through_the_one_resolver() {
         &["/servers/*"],
         &library,
         Some(&referrer),
+        &busbar_contract::secret_ref::Sugars::default(),
         &anchor,
     )
     .unwrap();
@@ -390,6 +391,7 @@ fn a_registration_names_a_library_entry_through_the_one_resolver() {
         &["/servers/*"],
         &library,
         Some(&referrer),
+        &busbar_contract::secret_ref::Sugars::default(),
         &anchor,
     )
     .err()
@@ -398,9 +400,27 @@ fn a_registration_names_a_library_entry_through_the_one_resolver() {
     assert!(!refused.iter().any(|e| e.contains("evil")), "{refused:?}");
 
     // The library's plane keys are judged by the owning plane's schema: read without the planes, no plane key.
-    assert!(declared_with_library("p", &config, &["/servers/*"], &library, None, &anchor).is_err());
+    assert!(declared_with_library(
+        "p",
+        &config,
+        &["/servers/*"],
+        &library,
+        None,
+        &busbar_contract::secret_ref::Sugars::default(),
+        &anchor
+    )
+    .is_err());
     let plain = json!({"servers": {"s": {"provider": "plain-lib"}}});
-    assert!(declared_with_library("p", &plain, &["/servers/*"], &library, None, &anchor).is_ok());
+    assert!(declared_with_library(
+        "p",
+        &plain,
+        &["/servers/*"],
+        &library,
+        None,
+        &busbar_contract::secret_ref::Sugars::default(),
+        &anchor
+    )
+    .is_ok());
 
     // Without a library, a reference names nothing configured: refused, never served.
     assert!(declared("p", &plain, &["/servers/*"], &anchor).is_err());
