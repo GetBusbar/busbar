@@ -488,14 +488,15 @@ async fn run_pending_session<K: Calls + ?Sized, M: Members, S: UpSend>(
             .effects
             .hooks()
             .is_some_and(|hooks| hooks.binder.active(req.route));
-        let mut answers = if hooked {
-            task.resolve_before_hooks(first, drive.resolver, &buffered)
+        let mut answers = task.lend_answers();
+        let screened = if hooked {
+            task.resolve_before_hooks(first, &mut answers, drive.resolver, &buffered)
                 .await
         } else {
-            task.resolve_before_admission(first, drive.resolver, &buffered)
+            task.resolve_before_admission(first, &mut answers, drive.resolver, &buffered)
                 .await
-        }
-        .map_err(at("screen"))?;
+        };
+        screened.map_err(at("screen"))?;
         let wants = answers
             .iter()
             .find_map(|answer| answer.forward.as_ref())
@@ -552,16 +553,15 @@ async fn run_pending_session<K: Calls + ?Sized, M: Members, S: UpSend>(
         if let Some(stage) = stage {
             let observed = Observed::new(drive.effects, stage);
             buffered.release();
-            let mut resolved = None;
-            for answer in answers {
+            let mut resolved = task.lend_answers();
+            for answer in answers.drain(..) {
                 if let (Some(carrier), Some(forward)) = (drive.carrier, &answer.forward) {
                     carrier.map.point_wanted(&Wants::from_facts(&forward.wants));
                 }
-                gather(
-                    &mut resolved,
-                    task.resolve(answer, drive.resolver, &observed).await?,
-                );
+                task.resolve(answer, &mut resolved, drive.resolver, &observed)
+                    .await?;
             }
+            task.hand_back_answers(answers);
             let mut allowed = Drive {
                 resolver: drive.resolver,
                 members: drive.members.take(),
@@ -572,20 +572,19 @@ async fn run_pending_session<K: Calls + ?Sized, M: Members, S: UpSend>(
                 books: drive.books,
                 carrier: drive.carrier,
             };
-            drive_answers(&mut task, resolved.unwrap_or_default(), req, &mut allowed).await
+            drive_answers(&mut task, resolved, req, &mut allowed).await
         } else {
             buffered.release();
-            let mut resolved = None;
-            for answer in answers {
+            let mut resolved = task.lend_answers();
+            for answer in answers.drain(..) {
                 if let (Some(carrier), Some(forward)) = (drive.carrier, &answer.forward) {
                     carrier.map.point_wanted(&Wants::from_facts(&forward.wants));
                 }
-                gather(
-                    &mut resolved,
-                    task.resolve(answer, drive.resolver, drive.effects).await?,
-                );
+                task.resolve(answer, &mut resolved, drive.resolver, drive.effects)
+                    .await?;
             }
-            drive_answers(&mut task, resolved.unwrap_or_default(), req, &mut drive).await
+            task.hand_back_answers(answers);
+            drive_answers(&mut task, resolved, req, &mut drive).await
         }
     }
     .await;
@@ -616,15 +615,17 @@ async fn run_hook_session<K: Calls + ?Sized, M: Members, S: UpSend>(
         drive.books.end_user(user);
     }
     let outcome = async {
-        let mut answers = if hooks.binder.enforcing(req.route) && unbilled {
-            task.resolve_before_unbilled_hooks(first, drive.resolver, &buffered)
-                .await?
+        let mut answers = task.lend_answers();
+        if hooks.binder.enforcing(req.route) && unbilled {
+            task.resolve_before_unbilled_hooks(first, &mut answers, drive.resolver, &buffered)
+                .await?;
         } else if hooks.binder.enforcing(req.route) {
-            task.resolve_before_hooks(first, drive.resolver, &buffered)
-                .await?
+            task.resolve_before_hooks(first, &mut answers, drive.resolver, &buffered)
+                .await?;
         } else {
-            task.resolve(first, drive.resolver, &buffered).await?
-        };
+            task.resolve(first, &mut answers, drive.resolver, &buffered)
+                .await?;
+        }
         // This request's unit was open before its session began (it is not a pending admission).
         let stage = stage::enforce(
             hooks,
@@ -643,22 +644,16 @@ async fn run_hook_session<K: Calls + ?Sized, M: Members, S: UpSend>(
             && answers.iter().all(|answer| answer.forward.is_none());
         let observed = Observed::new(drive.effects, stage);
         buffered.release();
-        let mut resolved = None;
-        for answer in answers {
+        let mut resolved = task.lend_answers();
+        for answer in answers.drain(..) {
             if let (Some(carrier), Some(forward)) = (drive.carrier, &answer.forward) {
                 carrier.map.point_wanted(&Wants::from_facts(&forward.wants));
             }
-            gather(
-                &mut resolved,
-                task.resolve(answer, drive.resolver, &observed).await?,
-            );
+            task.resolve(answer, &mut resolved, drive.resolver, &observed)
+                .await?;
         }
-        if held_unshown
-            && resolved
-                .iter()
-                .flatten()
-                .any(|answer| answer.forward.is_some())
-        {
+        task.hand_back_answers(answers);
+        if held_unshown && resolved.iter().any(|answer| answer.forward.is_some()) {
             return Err(SessionError::NotDriven);
         }
         let mut allowed = Drive {
@@ -671,22 +666,13 @@ async fn run_hook_session<K: Calls + ?Sized, M: Members, S: UpSend>(
             books: drive.books,
             carrier: drive.carrier,
         };
-        drive_answers(&mut task, resolved.unwrap_or_default(), req, &mut allowed).await
+        drive_answers(&mut task, resolved, req, &mut allowed).await
     }
     .await;
     if let Err(error) = &outcome {
         failed(drive.books, task.usage(), error);
     }
     outcome
-}
-
-/// The answers resolved so far, gathered without a fresh buffer: the first resolution's own Vec
-/// becomes the list (the common one-answer case copies nothing) and later ones extend it.
-fn gather(resolved: &mut Option<Vec<Answer>>, more: Vec<Answer>) {
-    match resolved {
-        Some(held) => held.extend(more),
-        None => *resolved = Some(more),
-    }
 }
 
 /// The end user a plane projected on its request answer (PJ_END_USER), when it stated one.
@@ -712,7 +698,9 @@ async fn drive_task<K: Calls + ?Sized, M: Members, S: UpSend>(
             .map
             .point_wanted(&Wants::from_facts(&first_forward.wants));
     }
-    let answers = task.resolve(first, drive.resolver, drive.effects).await?;
+    let mut answers = task.lend_answers();
+    task.resolve(first, &mut answers, drive.resolver, drive.effects)
+        .await?;
     drive_answers(task, answers, req, drive).await
 }
 
@@ -800,16 +788,20 @@ async fn answer_session<K: Calls + ?Sized, M: Members, S: UpSend>(
         answers.drain(..written),
         drive.books,
     );
-    absorb(&mut ran, &mut None, answers, drive.books);
+    absorb(&mut ran, &mut None, answers.drain(..), drive.books);
+    task.hand_back_answers(answers);
     drive.effects.observed_usage(task.usage());
     hand_out(drive.effects, &mut ran.client).await;
     if let Some(forward) = forward {
         let wants = Wants::from_facts(&forward.wants);
         if task.is_command() {
             let answer = task.command(&wants, drive.dialect, drive.effects)?;
-            let mut answers = task.resolve(answer, drive.resolver, drive.effects).await?;
+            let mut answers = task.lend_answers();
+            task.resolve(answer, &mut answers, drive.resolver, drive.effects)
+                .await?;
             write_channels(task, &mut answers, drive.resolver, drive.effects).await?;
-            absorb(&mut ran, &mut None, answers, drive.books);
+            absorb(&mut ran, &mut None, answers.drain(..), drive.books);
+            task.hand_back_answers(answers);
             drive.effects.observed_usage(task.usage());
             hand_out(drive.effects, &mut ran.client).await;
         } else {
@@ -1026,8 +1018,11 @@ async fn exhausted<K: Calls + ?Sized>(
         return Ok(());
     }
     let answer = task.piece(FROM_CORE, 0, P_EXHAUSTED, arg.as_bytes(), drive.effects)?;
-    let answers = task.resolve(answer, drive.resolver, drive.effects).await?;
-    absorb(ran, &mut None, answers, drive.books);
+    let mut answers = task.lend_answers();
+    task.resolve(answer, &mut answers, drive.resolver, drive.effects)
+        .await?;
+    absorb(ran, &mut None, answers.drain(..), drive.books);
+    task.hand_back_answers(answers);
     if ran.client.len() == before {
         ran.client.extend(plain_refusal(&refusal));
     }

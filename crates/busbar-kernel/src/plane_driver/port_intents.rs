@@ -1740,10 +1740,11 @@ impl<K: Calls + ?Sized> Task<'_, K> {
     pub async fn resolve_before_hooks(
         &mut self,
         first: Answer,
+        answers: &mut Vec<Answer>,
         resolver: &Resolver<'_>,
         effects: &dyn Effects,
-    ) -> Result<Vec<Answer>, SessionError> {
-        self.resolve_stage(first, resolver, effects, Screen::Hooks)
+    ) -> Result<(), SessionError> {
+        self.resolve_stage(first, answers, resolver, effects, Screen::Hooks)
             .await
     }
 
@@ -1756,10 +1757,11 @@ impl<K: Calls + ?Sized> Task<'_, K> {
     pub async fn resolve_before_unbilled_hooks(
         &mut self,
         first: Answer,
+        answers: &mut Vec<Answer>,
         resolver: &Resolver<'_>,
         effects: &dyn Effects,
-    ) -> Result<Vec<Answer>, SessionError> {
-        self.resolve_stage(first, resolver, effects, Screen::UnbilledHooks)
+    ) -> Result<(), SessionError> {
+        self.resolve_stage(first, answers, resolver, effects, Screen::UnbilledHooks)
             .await
     }
 
@@ -1774,35 +1776,38 @@ impl<K: Calls + ?Sized> Task<'_, K> {
     pub async fn resolve_before_admission(
         &mut self,
         first: Answer,
+        answers: &mut Vec<Answer>,
         resolver: &Resolver<'_>,
         effects: &dyn Effects,
-    ) -> Result<Vec<Answer>, SessionError> {
-        self.resolve_stage(first, resolver, effects, Screen::Admission)
+    ) -> Result<(), SessionError> {
+        self.resolve_stage(first, answers, resolver, effects, Screen::Admission)
             .await
     }
 
-    /// Resolves the intents of `first` and of every answer their results provoke. Answers come back in delivery
-    /// order, `first` first, each with its intents taken (resolved), so the caller applies their client items,
-    /// forward and facts as it would any answer.
+    /// Resolves the intents of `first` and of every answer their results provoke. The answers are appended to
+    /// `answers` (the caller's buffer, usually the task's own, lent by `Task::lend_answers`) in delivery order,
+    /// `first` first, each with its intents taken (resolved), so the caller applies their client items,
+    /// forward and facts as it would any answer. Every resolve stage appends the same way.
     pub async fn resolve(
         &mut self,
         first: Answer,
+        answers: &mut Vec<Answer>,
         resolver: &Resolver<'_>,
         effects: &dyn Effects,
-    ) -> Result<Vec<Answer>, SessionError> {
-        self.resolve_stage(first, resolver, effects, Screen::Off)
+    ) -> Result<(), SessionError> {
+        self.resolve_stage(first, answers, resolver, effects, Screen::Off)
             .await
     }
 
     async fn resolve_stage(
         &mut self,
         first: Answer,
+        out: &mut Vec<Answer>,
         resolver: &Resolver<'_>,
         effects: &dyn Effects,
         screen: Screen,
-    ) -> Result<Vec<Answer>, SessionError> {
+    ) -> Result<(), SessionError> {
         let screening = screen != Screen::Off;
-        let mut out = Vec::new();
         // The task's queue, lent to this stage; an error ends the session, so only a stage that finishes hands it back.
         let mut queue = std::mem::take(&mut self.queue);
         queue.clear();
@@ -1904,7 +1909,7 @@ impl<K: Calls + ?Sized> Task<'_, K> {
             }
         }
         self.queue = queue;
-        Ok(out)
+        Ok(())
     }
 }
 
