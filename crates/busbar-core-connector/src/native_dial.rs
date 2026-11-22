@@ -1925,20 +1925,23 @@ fn field_block(records: &[u8]) -> Result<SecureVec, NativeFailure> {
             Err(error) => Some(Err(error)),
         })
     };
-    let mut nominated: Vec<&[u8]> = Vec::new();
+    // A first pass refuses a malformed field and notes whether a `connection` field names more
+    // hop-by-hop fields; its lists are read in place, from the records, never gathered.
+    let mut nominates = false;
     for pair in pairs() {
-        let (name, value) = pair.map_err(malformed)?;
-        if name.eq_ignore_ascii_case("connection") {
-            nominated.push(value);
-        }
+        let (name, _) = pair.map_err(malformed)?;
+        nominates |= name.eq_ignore_ascii_case("connection");
     }
     // Compared without case, in place: no lowered copy of the name is made.
     let kept = |name: &str| {
         !HOP_BY_HOP.iter().any(|hop| hop.eq_ignore_ascii_case(name))
-            && !nominated.iter().any(|list| {
-                list.split(|b| *b == b',')
-                    .any(|n| n.trim_ascii().eq_ignore_ascii_case(name.as_bytes()))
-            })
+            && !(nominates
+                && pairs().filter_map(Result::ok).any(|(field, list)| {
+                    field.eq_ignore_ascii_case("connection")
+                        && list
+                            .split(|b| *b == b',')
+                            .any(|n| n.trim_ascii().eq_ignore_ascii_case(name.as_bytes()))
+                }))
     };
     let mut size = 0_usize;
     for pair in pairs() {
