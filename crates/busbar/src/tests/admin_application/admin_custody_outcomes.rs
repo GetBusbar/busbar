@@ -292,9 +292,6 @@ async fn app() -> (
 ) {
     busbar_kernel::snapshot::init_for_test(Duration::from_secs(3600));
     crate::dist_root_install::install();
-    // The OIDC key-set fetch registers its sockets on the process reactor; without it no
-    // credential verifies.
-    crate::root::connector::install_io_reactor();
     let library = crate::root::test_plugins::application_store_library();
     let module = crate::root::test_plugins::native_image(&library).name;
     let manifest = crate::root::test_plugins::native_manifest("store", &library, "third-party");
@@ -315,7 +312,6 @@ async fn app() -> (
     std::fs::write(&signing, hex::encode([9u8; 32])).unwrap();
     let deploy=busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
         "providers":{},
-        "outbound":{"block_private_addresses":false},
         "identity-providers":{"custody-auth":{"module":oidc_module,"max_admin_scope":"full","settings":common::credentials::settings("api://admin-custody")}},
         "auth":{"chain":[],"admin_auth":["custody-auth"],"signing_key":{"file":signing},"role_bindings":{"custody-auth":{"custodians":{"admin_scope":"full"}}}},
         "store":{"module":module,"settings":settings},"advanced":{}
