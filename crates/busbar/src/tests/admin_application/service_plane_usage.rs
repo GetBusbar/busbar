@@ -77,10 +77,26 @@ fn planes() -> &'static PlaneKeys {
             .find(|row| row.fallback)
             .expect("an actual fallback plane")
             .key;
-        let mut nonfallback = rows.iter().filter(|row| !row.fallback);
-        let fee = nonfallback.next().expect("an actual nonfallback plane").key;
-        let free = nonfallback
-            .next()
+        // The fee plane is the one whose declaration counts `per_request` and ledgers `tool_calls`:
+        // its `fees:` and `rate_card:` are judged against that declaration (BUSBAR-3118), so it is
+        // chosen by what it declares, never by its place in key order.
+        let fee = rows
+            .iter()
+            .find(|row| {
+                !row.fallback
+                    && row
+                        .fee_units
+                        .contains(&busbar_kernel::plane_driver::registry::PER_REQUEST)
+                    && row
+                        .billable_classes
+                        .iter()
+                        .any(|class| class.class == "tool_calls")
+            })
+            .expect("an actual nonfallback plane that counts per_request and ledgers tool_calls")
+            .key;
+        let free = rows
+            .iter()
+            .find(|row| !row.fallback && row.key != fee)
             .expect("a second actual nonfallback plane")
             .key;
         busbar_kernel::plane_driver::registry::publish_planes(&rows);
