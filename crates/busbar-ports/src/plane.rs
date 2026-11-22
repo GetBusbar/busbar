@@ -514,6 +514,12 @@ pub trait PlanePort: Send + Sync + 'static {
     fn refusal_envelope(&self, _route: u32) -> bool {
         false
     }
+    /// D_ENDING: the plane answers core's end-with-reason (`P_ENDING`) and low-balance notice
+    /// (`P_LOW_BALANCE`) on its live sessions. Additive: a port that predates the item states it not,
+    /// and core ends its held units with no last message from it.
+    fn ending(&self) -> bool {
+        false
+    }
     /// D_ADMIN_OPENAPI: the OpenAPI fragment of the plane's ROUTE_ADMIN routes (round 8), for the admin document.
     fn admin_openapi(&self) -> Option<&str>;
     /// Charges this plane's image for a once rule core found one of its answers to break (IF §8.6: handled

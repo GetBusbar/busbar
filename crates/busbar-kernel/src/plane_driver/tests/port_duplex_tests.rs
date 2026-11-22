@@ -117,6 +117,8 @@ struct Plane {
     inside: AtomicUsize,
     /// The most `piece` calls ever in progress at once.
     most_inside: AtomicUsize,
+    /// The plane states D_ENDING: it answers core's end-with-reason (P_ENDING).
+    ending: bool,
 }
 
 impl Plane {
@@ -135,6 +137,10 @@ fn failed() -> PortError {
 
 impl Calls for Plane {
     type Session = ();
+
+    fn ending(&self) -> bool {
+        self.ending
+    }
 
     /// The usage classes this plane declared at describe: the only ones a session keeps.
     fn usage_metadata(&self) -> crate::plane_driver::port_session::UsageMetadata {
@@ -377,6 +383,8 @@ impl ClientSink for Side {
 struct Fx<'a> {
     side: &'a Side,
     shown: Mutex<Vec<Vec<(String, u64)>>>,
+    /// The unit reached its spend ceiling (the money cut it).
+    cut: bool,
 }
 
 impl<'a> Fx<'a> {
@@ -384,6 +392,7 @@ impl<'a> Fx<'a> {
         Self {
             side,
             shown: Mutex::new(Vec::new()),
+            cut: false,
         }
     }
 
@@ -416,6 +425,10 @@ impl Effects for Fx<'_> {
 
     fn observed_usage(&self, usage: &SessionUsage) {
         self.shown.lock().unwrap().push(totals(usage));
+    }
+
+    fn budget_cut(&self) -> bool {
+        self.cut
     }
 }
 
@@ -601,6 +614,8 @@ fn pieces(plane: &Plane, answers: Vec<Vec<It>>) {
 struct Session {
     plane: Plane,
     script: Arc<Script>,
+    /// The unit is over its spend ceiling from the start.
+    cut: bool,
 }
 
 struct Ran {
@@ -622,6 +637,7 @@ impl Session {
         Self {
             plane,
             script: Script::of(steps),
+            cut: false,
         }
     }
 
@@ -630,7 +646,7 @@ impl Session {
     }
 
     fn run_with(self, side: impl FnOnce(&mut Side), wire: impl FnOnce(&mut Wire)) -> Ran {
-        let Self { plane, script } = self;
+        let Self { plane, script, cut } = self;
         let mut caller = Side::new(&script);
         side(&mut caller);
         let mut far = Far::new(&script, vec![Ok(101)]);
@@ -638,7 +654,8 @@ impl Session {
         wire(&mut shaped);
         far.wire = Arc::new(shaped);
         let wire = Arc::clone(&far.wire);
-        let fx = Fx::new(&caller);
+        let mut fx = Fx::new(&caller);
+        fx.cut = cut;
         let mut members = walk(&["a"]);
         let (result, usage) = {
             let (mut task, _first) = Task::begin(&plane, &req(), b"", &fx).unwrap();
@@ -1417,4 +1434,76 @@ fn c_session_order_timer_and_client_pieces_are_delivered_in_turn() {
             "end".to_owned(),
         ]
     );
+}
+
+/// SESSION-BUDGET-CUT-S2: core ends a held unit with a reason. A message session whose unit is over its
+/// spend ceiling, on a plane that states D_ENDING, hands the plane `piece(FROM_CORE, 0, P_ENDING,
+/// EndingRec { reason: END_BUDGET_EXHAUSTED })` once; the plane's last message reaches the caller in its
+/// dialect, and only then does the session end, refused `R_BUDGET`.
+#[test]
+fn a_cut_session_hands_its_plane_the_reason_and_writes_its_last_message_before_the_end() {
+    let mut session = Session::new(
+        vec![],
+        vec![commit(), vec![It::Msg(TEXT, b"budget exhausted")]],
+    );
+    session.plane.ending = true;
+    session.cut = true;
+    let ran = session.run();
+    assert!(
+        matches!(
+            ran.result,
+            Err(SessionError::CoreRefused(code)) if code == busbar_plugin_abi::fail::refused::R_BUDGET
+        ),
+        "the session ends refused for budget: {:?}",
+        ran.result
+    );
+    let mut reason = vec![0u8; 8];
+    reason[..4].copy_from_slice(&busbar_plugin_abi::plane::END_BUDGET_EXHAUSTED.to_le_bytes());
+    let handed = ran.plane.handed();
+    assert_eq!(
+        handed.last(),
+        Some(&(FROM_CORE, 0, busbar_plugin_abi::plane::P_ENDING, reason)),
+        "the plane is told why core ends the unit, last"
+    );
+    assert_eq!(
+        handed
+            .iter()
+            .filter(|h| h.2 == busbar_plugin_abi::plane::P_ENDING)
+            .count(),
+        1,
+        "once"
+    );
+    assert_eq!(
+        client_view(&ran.side_items),
+        [
+            "head 101".to_owned(),
+            format!("msg {TEXT} budget exhausted")
+        ],
+        "the plane's last message is written before the end"
+    );
+}
+
+/// A plane that does not state D_ENDING is never sent P_ENDING: the cut session ends refused `R_BUDGET`
+/// with no last message, exactly as before.
+#[test]
+fn a_cut_session_on_a_plane_without_d_ending_ends_with_no_last_message() {
+    let mut session = Session::new(vec![], vec![commit()]);
+    session.cut = true;
+    let ran = session.run();
+    assert!(
+        matches!(
+            ran.result,
+            Err(SessionError::CoreRefused(code)) if code == busbar_plugin_abi::fail::refused::R_BUDGET
+        ),
+        "the session ends refused for budget: {:?}",
+        ran.result
+    );
+    assert!(
+        ran.plane
+            .handed()
+            .iter()
+            .all(|h| h.2 != busbar_plugin_abi::plane::P_ENDING),
+        "no P_ENDING is sent"
+    );
+    assert_eq!(client_view(&ran.side_items), ["head 101"]);
 }

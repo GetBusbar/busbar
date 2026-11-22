@@ -121,6 +121,11 @@ pub trait Calls {
         &[]
     }
 
+    /// D_ENDING: the plane answers core's end-with-reason (`P_ENDING`) on its live sessions.
+    fn ending(&self) -> bool {
+        false
+    }
+
     fn request(
         &self,
         req: &PlaneIn<'_>,
@@ -207,6 +212,10 @@ impl<'p> Calls for dyn PlanePort + 'p {
 
     fn fact_keys(&self) -> &[(u32, u32, Box<str>)] {
         PlanePort::fact_keys(self)
+    }
+
+    fn ending(&self) -> bool {
+        PlanePort::ending(self)
     }
 
     fn request(
@@ -1846,6 +1855,34 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
         pending.accept_admission()?;
         self.admitted = Some((admitted.request.clone(), pending.routes()));
         Ok(())
+    }
+
+    /// Core ends this live session itself, for `reason` (END_*): a plane that stated D_ENDING is handed
+    /// `piece(FROM_CORE, 0, P_ENDING, EndingRec)` once, and its answer (its last to-client records, in the
+    /// client's dialect) is returned for the driver to write before the end. `None`: the plane states no
+    /// D_ENDING, refused or failed the piece, or answered a record a last answer may not carry (an upstream
+    /// record, an intent, a FORWARD): the unit ends the same way, with no last message.
+    pub fn ending(&mut self, reason: u32, effects: &dyn Effects) -> Option<Answer> {
+        if !self.calls.ending() {
+            return None;
+        }
+        // EndingRec, `#[repr(C)]` little-endian: reason, then the reserved word (0).
+        let mut rec = [0u8; std::mem::size_of::<busbar_plugin_abi::plane::EndingRec>()];
+        rec[..4].copy_from_slice(&reason.to_le_bytes());
+        let answer = self
+            .piece(
+                FROM_CORE,
+                0,
+                busbar_plugin_abi::plane::P_ENDING,
+                &rec,
+                effects,
+            )
+            .ok()?;
+        let last_only = answer.forward.is_none()
+            && answer.exchanges.is_empty()
+            && answer.ex_msgs.is_empty()
+            && answer.intents.is_empty();
+        last_only.then_some(answer)
     }
 
     /// One `piece`.
