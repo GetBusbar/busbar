@@ -1057,6 +1057,7 @@ impl NativeConnection {
             let _ = self.emit(stream, wire::E_RESET, 0, &[]);
         }
         let _ = self.over(stream, false);
+        self.release_idle_answers();
     }
 
     /// The exchange on `stream` ended and its reader took everything: the stream is forgotten.
@@ -1069,6 +1070,23 @@ impl NativeConnection {
         {
             self.streams.swap_remove(at);
             let _ = self.over(stream, false);
+            self.release_idle_answers();
+        }
+    }
+
+    /// THE IDLE POINT of a dialled connection: with no stream left, the session's answer array and output
+    /// block (wiped) go with their charges, so what an idle connection is charged is never what its largest
+    /// answer needed. Anything an answer still holds is kept (`Held`), never cut.
+    fn release_idle_answers(&mut self) {
+        if !self.streams.is_empty() {
+            return;
+        }
+        if let Some(session) = self.session.as_mut() {
+            // Every answer was acted on by `apply_last`, which only reads the actions: with no stream left
+            // nothing waits on them, so they go (their bytes wiped) and then the storage goes.
+            let acts = session.actions();
+            acts.clear();
+            let _kept = acts.release_idle();
         }
     }
 
