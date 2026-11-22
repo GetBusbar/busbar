@@ -27,11 +27,8 @@ static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 /// Test builds count every allocation for the per-request work-budget gate (`perf/work-budget.toml`).
 #[cfg(all(not(target_env = "msvc"), test))]
 #[global_allocator]
-static GLOBAL: stats_alloc::StatsAlloc<
-    busbar_contract::size_census::Census<tikv_jemallocator::Jemalloc>,
-> = stats_alloc::StatsAlloc::new(busbar_contract::size_census::Census(
-    tikv_jemallocator::Jemalloc,
-));
+static GLOBAL: stats_alloc::StatsAlloc<tikv_jemallocator::Jemalloc> =
+    stats_alloc::StatsAlloc::new(tikv_jemallocator::Jemalloc);
 
 /// The allocator's build-time `malloc_conf` (`.cargo/config.toml` `JEMALLOC_SYS_WITH_MALLOC_CONF`)
 /// is the binary's, and the test build links the same jemalloc: what holds here holds in `busbar`.
