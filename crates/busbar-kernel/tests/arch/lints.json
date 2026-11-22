@@ -5,7 +5,6 @@
     "traits": {
       "crates/busbar-contract/src/conn.rs": ["Conns", "DeclaredConns", "LendCredential", "PollConns"],
       "crates/busbar-contract/src/export_calls.rs": ["ExportAxis", "ExportObserver"],
-      "crates/busbar-contract/src/persistence.rs": ["PersistenceBackend"],
       "crates/busbar-contract/src/persistence/conformance.rs": ["Subject"],
       "crates/busbar-contract/src/plugin_rows.rs": ["PluginRows"],
       "crates/busbar-contract/src/plugin_settings.rs": ["Custody"],
@@ -21,7 +20,6 @@
       "crates/busbar-kernel-audit/src/amend.rs": ["AmendSink"],
       "crates/busbar-kernel-audit/src/linked_walk.rs": ["Evidence", "LinkedRange", "TrustedHead", "WalkedLine"],
       "crates/busbar-kernel-audit/src/record.rs": ["Audit"],
-      "crates/busbar-kernel-egress/src/ports.rs": ["PermitHandle"],
       "crates/busbar-kernel-identity/src/lib.rs": ["RevocationView"],
       "crates/busbar-kernel/src/admission.rs": ["PluginAdmission"],
       "crates/busbar-kernel/src/audit/mod.rs": ["ChainedRecord"],
