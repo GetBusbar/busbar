@@ -57,7 +57,7 @@ async fn an_adjust_of_a_units_counts_moves_the_served_usage_figure() {
             input_utok: RATE_EARNED, output_utok: 0.0, ..Default::default()
         })])},
         "groups": {},
-        "auth": { "chain": [], "admin_auth": [operator], "signing_key": {"file": signing_key} },
+        "auth": { "chain": ["anonymous"], "admin_auth": [operator], "signing_key": {"file": signing_key} },
         "identity-providers": {},
         "store": { "module": module, "settings": settings },
         "advanced": {  },
