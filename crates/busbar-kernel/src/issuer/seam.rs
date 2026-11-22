@@ -29,7 +29,7 @@ pub struct IssuerBuild {
     /// identity, so nothing is issued.
     pub public_url: Option<String>,
     /// The route audiences the operator WROTE. They are not yet the resources a grant may name:
-    /// those are settled once, after the planes have opened and settled theirs
+    /// those are settled once, after the route owners have opened and settled theirs
     /// ([`IssuerSeam::settle`]).
     pub resources: Vec<String>,
     /// The handle of the previous generation, for the owner to carry its state over a reload.
@@ -120,10 +120,10 @@ pub struct IssuerSeam {
     pub build: IssuerBuildFn,
 
     /// Settle a built generation, exactly once, with its protected resources: the route audiences
-    /// written AND settled by the plane instances that serve HTTP routes, known only after the
-    /// planes opened. Until it is settled a generation fails closed: it issues nothing and admits
+    /// written AND settled by the instances that serve HTTP routes, known only after the
+    /// route owners opened. Until it is settled a generation fails closed: it issues nothing and admits
     /// nothing; it may publish its identity and key set (metadata, JWKS), which a token verifier
-    /// opened before the planes reads. A second settlement naming other resources is refused; one naming the same is a
+    /// opened before the route owners reads. A second settlement naming other resources is refused; one naming the same is a
     /// no-op. A refusal refuses boot or the apply.
     pub settle: IssuerSettleFn,
 
