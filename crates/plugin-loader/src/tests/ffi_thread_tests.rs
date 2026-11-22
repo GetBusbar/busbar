@@ -5,7 +5,7 @@ use std::sync::Mutex;
 
 use crate::ffi_thread::on_plugin_thread as run_plugin_lifecycle;
 
-use super::{on_plugin_thread, on_plugin_thread_in, Pool};
+use super::{on_plugin_thread, on_plugin_thread_in, Workers};
 
 static IDENTITY: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -35,7 +35,7 @@ fn workers_are_named_for_what_they_are() {
 
 #[test]
 fn a_worker_is_reused_across_sequential_calls() {
-    static OWN: Mutex<Pool> = Mutex::new(Pool::empty());
+    static OWN: Mutex<Workers> = Mutex::new(Workers::empty());
     let _serial = identity_lock();
     let first = on_plugin_thread_in(&OWN, || std::thread::current().id()).expect("no panic");
     let second = on_plugin_thread_in(&OWN, || std::thread::current().id()).expect("no panic");
@@ -47,7 +47,7 @@ fn a_worker_is_reused_across_sequential_calls() {
 
 #[test]
 fn a_panicking_job_is_caught_and_the_worker_survives() {
-    static OWN: Mutex<Pool> = Mutex::new(Pool::empty());
+    static OWN: Mutex<Workers> = Mutex::new(Workers::empty());
     let _serial = identity_lock();
     let before = on_plugin_thread_in(&OWN, || std::thread::current().id()).expect("no panic");
     let err = on_plugin_thread_in(&OWN, || panic!("plugin blew up"));
