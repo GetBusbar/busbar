@@ -408,7 +408,8 @@ async fn supervise(
     let (mut lanes, session_lanes) = session::lanes();
     let (close, closed) = oneshot::channel();
     let mut close = Some(close);
-    let driver = session::drive(
+    // Boxed: the driver future is large and an idle connection holds only the pointer.
+    let mut driver = Box::pin(session::drive(
         conn,
         io,
         progress,
@@ -423,8 +424,7 @@ async fn supervise(
             // idle (`serve_admitted`).
             read_holders: Some(holders),
         },
-    );
-    let mut driver = std::pin::pin!(driver);
+    ));
     let mut driver_done = false;
     let mut input_open = true;
     // The request being prepared (one at a time) and the answer in flight, driven here in place;
