@@ -387,7 +387,15 @@ impl GovState {
         let _correction = self.correction_claims.claim_async(id.into()).await;
         self.settle_correction_for_delete_async(id).await?;
         let _budget = self.hold_budget_flush_deletion(id);
-        self.settle_budget_flush_for_delete_async(id).await?;
+        if self.budget_fee_obligated(id) {
+            // FEE-DEBT r1: a native unit admitted on this key (the one its revocation cut
+            // included) still owns the key's cell. The key goes; the cell is kept below for
+            // the flusher to carry that unit's charge and refund to Applied, and the sweep
+            // retires it once the observer releases it. Nothing of it is discarded.
+            self.settle_budget_flights_for_delete_async(id).await?;
+        } else {
+            self.settle_budget_flush_for_delete_async(id).await?;
+        }
         let commit = self.core.identity().delete_key(id).await?;
         let revision = commit.revision;
         self.publish_identity(commit);
@@ -407,9 +415,13 @@ impl GovState {
         // The key is gone from the cache: a live connection admitted on it is cut.
         self.denylist.cut_lapsed(id);
         // Pending money custody was settled before the confirmed tombstone.
-        // Only the local memo/cell is retired; historical ledgers stay durable.
+        // Only the local memo/cell is retired; historical ledgers stay durable. A cell a
+        // correction or a native fee observer still owns stays until the sweep retires it.
         let mut cells = self.budget.write(id);
-        if !cells.get(id).is_some_and(|cell| cell.correction.is_some()) {
+        if !cells
+            .get(id)
+            .is_some_and(|cell| cell.correction.is_some() || cell.fee_obligations != 0)
+        {
             cells.remove(id);
         }
         drop(cells);
