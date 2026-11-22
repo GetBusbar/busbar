@@ -283,14 +283,15 @@ fn pin_fields() -> Vec<Value> {
     ]
 }
 
-fn table(view: &str, title: &str, fields: Vec<Value>) -> Value {
+fn table(view: &str, title: &str, fields: Vec<Value>, filters: &[&str]) -> Value {
+    let filters: Vec<Value> = filters.iter().map(|name| Value::from(*name)).collect();
     json::json!({
         "view": view,
         "title": title,
         "shape": "table",
         "fields": fields,
         "default_sort": "key",
-        "filters": ["instance", "counterparty", "state"],
+        "filters": filters,
         "time": null,
         "step_options": [],
     })
@@ -368,10 +369,30 @@ pub fn descriptors() -> Vec<Value> {
         field("document", "Document", "string", None, "dimension"),
     ];
     vec![
-        table("subjects", "Counterparties", subjects),
-        table("items", "Items at counterparties", items),
-        table("rulings", "Trust rulings", rulings),
-        table("documents", "Item documents", documents),
+        table(
+            "subjects",
+            "Counterparties",
+            subjects,
+            &["instance", "counterparty", "state"],
+        ),
+        table(
+            "items",
+            "Items at counterparties",
+            items,
+            &["instance", "counterparty", "state"],
+        ),
+        table(
+            "rulings",
+            "Trust rulings",
+            rulings,
+            &["instance", "counterparty"],
+        ),
+        table(
+            "documents",
+            "Item documents",
+            documents,
+            &["instance", "counterparty"],
+        ),
     ]
 }
 
