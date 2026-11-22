@@ -341,6 +341,7 @@ pub mod commit {
 
 impl Pod for RecHead {}
 impl Pod for EndpointRec {}
+impl Pod for BootLineRec {}
 impl Pod for FailRec {}
 impl Pod for TokenRec {}
 impl Pod for FactRec {}
