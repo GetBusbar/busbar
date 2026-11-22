@@ -171,7 +171,7 @@ pub struct ExportBinding {
 /// closes it explicitly.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SwapRefused {
-    /// The successor differs in flows, scopes, recorder needs, span records or custody ceiling.
+    /// The successor differs in streams, scopes, recorder needs, span records or custody ceiling.
     ShapeChanged,
     /// The door is draining or stopped.
     Stopping,
@@ -612,7 +612,7 @@ impl Shared {
 /// One export instance on the MIN-3 path, as the kernel's export lane drives it.
 pub struct PortDoor {
     shared: Arc<Shared>,
-    streams: Vec<u8>,
+    flows: Vec<u8>,
     routes: Vec<Route>,
     public_routes: Vec<String>,
     pump: Mutex<Option<std::thread::JoinHandle<()>>>,
@@ -622,18 +622,18 @@ impl std::fmt::Debug for PortDoor {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PortDoor")
             .field("instance", &self.shared.label)
-            .field("streams", &self.streams)
+            .field("flows", &self.flows)
             .finish_non_exhaustive()
     }
 }
 
 /// What a candidate's door owns of its own, built once when the candidate is prepared
-/// (`off_path::export_pump`): its label, its per-delivery deadline, the flows its mask names and
+/// (`off_path::export_pump`): its label, its per-delivery deadline, the streams its mask names and
 /// the routes its scopes mount.
 pub(crate) struct DoorParts {
     pub(crate) label: Box<str>,
     pub(crate) timeout: Duration,
-    pub(crate) streams: Vec<u8>,
+    pub(crate) flows: Vec<u8>,
     pub(crate) routes: Vec<Route>,
     pub(crate) public_routes: Vec<String>,
 }
@@ -714,7 +714,7 @@ impl PortDoor {
         let DoorParts {
             label,
             timeout,
-            streams,
+            flows,
             routes,
             public_routes,
         } = parts;
@@ -741,7 +741,7 @@ impl PortDoor {
         });
         Arc::new(Self {
             shared,
-            streams,
+            flows,
             routes,
             public_routes,
             pump: Mutex::new(None),
@@ -891,7 +891,7 @@ impl PortDoor {
     /// The streams this instance carries (its D_STREAMS mask), ascending.
     #[must_use]
     pub fn streams(&self) -> &[u8] {
-        &self.streams
+        &self.flows
     }
 
     /// Core mounts these immutable D_SCOPE paths and supplies each scope's snapshot.
@@ -958,7 +958,7 @@ impl PortDoor {
     /// Hand one already-projected JSON line for `stream` to the instance's queue, off the request path;
     /// `hold` is released when the line leaves the queue. A shed line was already reported here once.
     pub fn deliver(&self, stream: u8, line: Vec<u8>, hold: Box<dyn Send>) -> Queued {
-        if !self.streams.contains(&stream) {
+        if !self.flows.contains(&stream) {
             self.shed(ExportLossKind::CaptureRefused);
             return Queued::Shed;
         }
@@ -1033,8 +1033,8 @@ impl PortDoor {
     }
 }
 
-/// DES-454 §4.2 step 5: a successor serves in place of its predecessor only with the same flows, scopes,
-/// recorder needs, span records and custody ceiling, because the door's routes and flows stay as they are.
+/// DES-454 §4.2 step 5: a successor serves in place of its predecessor only with the same streams, scopes,
+/// recorder needs, span records and custody ceiling, because the door's routes and streams stay as they are.
 fn same_shape(served: &dyn ExportPort, next: &dyn ExportPort) -> bool {
     let recorder = |port: &dyn ExportPort| {
         port.recorder()
