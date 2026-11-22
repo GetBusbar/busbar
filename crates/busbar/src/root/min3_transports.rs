@@ -42,6 +42,21 @@ const DEALT: [&str; 4] = [
     "limits.upstream_request_timeout_secs",
 ];
 
+/// The [`DEALT`] path core enforces live from the running generation (`listener_native` reads it per request;
+/// `restart.rs` `Root::changed` does not name it). The boot's copy in a transport's settings bag follows the
+/// candidate, so it never gates one.
+const LIVE: &str = "limits.request_body_max_bytes";
+
+/// A settings bag without its [`LIVE`] path: what a runtime candidate must keep equal to the boot's.
+pub(super) fn restart_only(config: &[u8]) -> Result<Vec<u8>, String> {
+    use busbar_contract::json::{self, JsonValueMutTrait, JsonValueTrait};
+    let mut bag = json::parse_value(config).map_err(|error| error.to_string())?;
+    if let Some(map) = bag.as_object_mut() {
+        map.remove(&LIVE);
+    }
+    json::to_vec(&bag).map_err(|error| error.to_string())
+}
+
 /// One transport instance the MIN-3 boot opened.
 #[derive(Clone)]
 pub(crate) struct ServedTransport {

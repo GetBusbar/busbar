@@ -2370,10 +2370,22 @@ impl TransportSources {
             .filter(|one| one.kind == KindCode::Transport)
             .cloned()
             .collect();
-        if self.images != images.transport_images() || self.configured != transports {
-            return Err(
-                "native physical transport images or settings changed; restart required".into(),
-            );
+        let changed =
+            || "native physical transport images or settings changed; restart required".to_owned();
+        if self.images != images.transport_images() || self.configured.len() != transports.len() {
+            return Err(changed());
+        }
+        for (boot, next) in self.configured.iter().zip(&transports) {
+            let same = boot.kind == next.kind
+                && boot.identity == next.identity
+                && boot.name == next.name
+                && boot.limits == next.limits
+                && (boot.config == next.config
+                    || transports::restart_only(&boot.config)?
+                        == transports::restart_only(&next.config)?);
+            if !same {
+                return Err(changed());
+            }
         }
         Ok(())
     }
