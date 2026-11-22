@@ -86,7 +86,11 @@ pub(crate) fn route_lanes(
         });
     // The first member holding a name is the one a selector naming it walks.
     let mut member_at = BTreeMap::new();
-    for (at, member) in registration.iter().flat_map(|seat| seat.members.iter()).enumerate() {
+    for (at, member) in registration
+        .iter()
+        .flat_map(|seat| seat.members.iter())
+        .enumerate()
+    {
         member_at.entry(shared(&member.upstream)).or_insert(at);
     }
     Ok(RouteLanes {

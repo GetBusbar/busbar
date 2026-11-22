@@ -3140,7 +3140,8 @@ async fn a_far_request_opens_on_the_need_it_names() {
         None,
     );
     for route in r.egress.routes.values_mut() {
-        route.rides = std::collections::BTreeMap::from([(NeedId(3), super::ResponseKeep::default())]);
+        route.rides =
+            std::collections::BTreeMap::from([(NeedId(3), super::ResponseKeep::default())]);
     }
     let t = token();
     for (named, opened) in [(4, Some(3)), (0, Some(0)), (1, Some(0)), (9, None)] {
@@ -3171,8 +3172,10 @@ async fn a_far_request_on_a_spelled_need_dials_that_needs_base_url() {
         None,
     );
     for route in r.egress.routes.values_mut() {
-        route.rides = std::collections::BTreeMap::from([(NeedId(3), super::ResponseKeep::default())]);
-        route.spelled = std::collections::BTreeMap::from([(NeedId(3), "wss://a.test/v1/".to_string())]);
+        route.rides =
+            std::collections::BTreeMap::from([(NeedId(3), super::ResponseKeep::default())]);
+        route.spelled =
+            std::collections::BTreeMap::from([(NeedId(3), "wss://a.test/v1/".to_string())]);
     }
     let t = token();
     for (named, dialled) in [(4, "wss://a.test/v1/chat"), (0, "https://a.test/v1/chat")] {
@@ -4000,7 +4003,8 @@ async fn a_member_with_no_route_says_nothing_left() {
 async fn an_unbound_need_says_nothing_left() {
     let mut r = one_member();
     for route in r.egress.routes.values_mut() {
-        route.rides = std::collections::BTreeMap::from([(NeedId(3), super::ResponseKeep::default())]);
+        route.rides =
+            std::collections::BTreeMap::from([(NeedId(3), super::ResponseKeep::default())]);
     }
     let request = OutboundRequest {
         need: 9,
