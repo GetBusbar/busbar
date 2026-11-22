@@ -105,6 +105,7 @@ pub(crate) fn owner() -> IssuerHandle {
             judge: owner_judge,
             challenge: owner_challenge,
             no_route: |_, _| false,
+            protects: |_, _| false,
         });
     });
     Arc::new(())

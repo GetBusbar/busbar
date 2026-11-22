@@ -163,6 +163,16 @@ pub(crate) fn generation_of(handle: &IssuerHandle) -> Option<&Generation> {
     handle.downcast_ref::<Settling>()?.generation()
 }
 
+/// Whether `audience` is one of the protected resources `handle`'s generation was settled with:
+/// the delegate surface admits a token bound to one of them (`AudienceRule::Protected`). Unsettled,
+/// or a handle that is not this owner's: none is (fail closed).
+pub(crate) fn seam_protects(handle: Option<&IssuerHandle>, audience: &str) -> bool {
+    handle
+        .and_then(|handle| handle.downcast_ref::<Settling>())
+        .and_then(|settling| settling.settled.get())
+        .is_some_and(|(resources, _)| resources.iter().any(|resource| **resource == *audience))
+}
+
 /// The serving issuer of `handle`: `None` while it is dormant or unsettled (or the handle is not
 /// this owner's), and every path then answers as no route.
 pub(crate) fn serving(handle: &IssuerHandle) -> Option<&Issuer> {

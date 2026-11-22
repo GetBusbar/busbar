@@ -149,6 +149,12 @@ pub struct IssuerSeam {
     /// route at all ([`no_route`]), so it is answered exactly as an unknown path is and a caller
     /// learns nothing of which paths are the issuer's. `false` for a path that is not the owner's.
     pub no_route: fn(Option<&IssuerHandle>, &str) -> bool,
+
+    /// Whether an audience is one of the protected resources the generation whose handle is given
+    /// was settled with (`None`: the generation built no handle). Asked only by the delegate
+    /// surface's verifier (`AudienceRule::Protected`): a token bound to one of them may mint or
+    /// revoke a delegate there. Unsettled: none is.
+    pub protects: fn(Option<&IssuerHandle>, &str) -> bool,
 }
 
 static SEAM: OnceLock<IssuerSeam> = OnceLock::new();
@@ -171,6 +177,13 @@ pub async fn settle(handle: Option<&IssuerHandle>, resources: Vec<String>) -> Re
         (Some(seam), Some(handle)) => (seam.settle)(handle, resources).await,
         _ => Ok(()),
     }
+}
+
+/// Whether `audience` is one of the protected resources of the generation `handle` settled
+/// ([`IssuerSeam::protects`]). `false` when this build links no owner: nothing is protected.
+pub fn protects(handle: Option<&IssuerHandle>, audience: &str) -> bool {
+    SEAM.get()
+        .is_some_and(|seam| (seam.protects)(handle, audience))
 }
 
 /// The installed owner's raw user-input grammar, absent when this build links no owner.

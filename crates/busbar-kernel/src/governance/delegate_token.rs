@@ -326,6 +326,21 @@ impl DelegateKeyset {
         now: u64,
         expected_aud: Option<&str>,
     ) -> Result<DelegateClaims, DelegateVerifyError> {
+        self.verify_for(
+            token,
+            now,
+            super::signing::AudienceRule::Exact(expected_aud),
+        )
+    }
+
+    /// [`Self::verify`] under an audience rule: the delegate surface verifies with
+    /// [`super::signing::AudienceRule::Protected`], every other route with `Exact`.
+    pub fn verify_for(
+        &self,
+        token: &str,
+        now: u64,
+        rule: super::signing::AudienceRule<'_>,
+    ) -> Result<DelegateClaims, DelegateVerifyError> {
         let body = token
             .strip_prefix(DELEGATE_TOKEN_PREFIX)
             .ok_or(DelegateVerifyError::Malformed)?;
@@ -363,7 +378,7 @@ impl DelegateKeyset {
         if claims.exp <= now {
             return Err(DelegateVerifyError::Expired);
         }
-        if claims.a.as_deref() != expected_aud {
+        if !rule.admits(claims.a.as_deref()) {
             return Err(DelegateVerifyError::AudienceMismatch);
         }
         Ok(claims)

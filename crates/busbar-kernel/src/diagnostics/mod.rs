@@ -1748,6 +1748,90 @@ diagnostics! {
         "More than `auth.login_limits.global.max_failures_per_minute` credential sign-in failures happened on this node in one minute: the shape of a distributed password spray. busbar does not refuse everyone; while the alarm holds it cuts each source's failure ceiling to a quarter and its submission rate to a third, and records `auth.login_alarm`. Warned once per trip; the clear is logged at info.",
         "Investigate the spray (sources, targeted accounts in the audit log). Put a WAF rate limit in front of `POST /auth/token` if it persists.";
 
+    /// `POST /auth/delegate` refused: `auth.policy.delegated_mint` is not enabled (403).
+    DELEGATE_MINT_DISABLED = 4046, Auth, BenignRecurring, "delegate-mint-disabled", "1.6.0", false,
+        "Delegated mint refused: delegated_mint is disabled",
+        "A verified caller asked `POST /auth/delegate` for a delegated token, but `auth.policy.delegated_mint.enabled` is false, so nothing may delegate. Live delegated tokens stay valid until their expiry.",
+        "Enable `auth.policy.delegated_mint` if this deployment delegates credentials.";
+
+    /// `POST /auth/delegate` refused: the root key is not one of `delegated_mint.principals` (403).
+    DELEGATE_PRINCIPAL_NOT_ALLOWED = 4047, Auth, BenignRecurring, "delegate-principal-not-allowed", "1.6.0", false,
+        "Delegated mint refused: the key is not an allowed principal",
+        "The caller's root key is not listed by id, group or labels in `auth.policy.delegated_mint.principals`.",
+        "Add the key, its group or its labels to `delegated_mint.principals`, or mint with an allowed key.";
+
+    /// `POST /auth/delegate` refused: the caller class may not delegate (403).
+    DELEGATE_CALLER_REFUSED = 4048, Auth, BenignRecurring, "delegate-caller-refused", "1.6.0", false,
+        "Delegated mint refused: this kind of caller cannot delegate",
+        "Only a verified stored key (`bbk_`) or a delegated token (`bbd_`) may delegate. A synthesized principal, a ticket, a nested or hook child unit, an admin key and a credential verified under another governance are refused.",
+        "Mint with a stored data-plane key.";
+
+    /// `POST /auth/delegate` refused: the credential was presented sender-constrained (DPoP) (403).
+    DELEGATE_SENDER_CONSTRAINED = 4049, Auth, BenignRecurring, "delegate-sender-constrained", "1.6.0", false,
+        "Delegated mint refused: a sender-constrained presentation",
+        "A sender-constrained (DPoP) presentation never yields a plain bearer delegate, the same rule `/auth/token` applies.",
+        "Present the key as a plain bearer credential.";
+
+    /// `POST /auth/delegate` refused: the key's linked subject is held (403).
+    DELEGATE_SUBJECT_HELD = 4050, Auth, BenignRecurring, "delegate-subject-held", "1.6.0", false,
+        "Delegated mint refused: the key's subject is held",
+        "The root key's linked identity is held (a self-serve hold or an offboarding hold of its identity provider), so it may not delegate.",
+        "Release the hold if the subject is active.";
+
+    /// `POST /auth/delegate` refused: a scope asked for is invalid or not held by the caller (403).
+    DELEGATE_SCOPE_REFUSED = 4051, Auth, BenignRecurring, "delegate-scope-refused", "1.6.0", false,
+        "Delegated mint refused: a scope is invalid or not held",
+        "Every kind must be a plane-declared grant kind with an explicit, non-empty list, never `*`, and each scope must be one the caller holds.",
+        "Ask for a subset of the caller's own scopes.";
+
+    /// `POST /auth/delegate` refused: the audience asked for is not the caller's own (403).
+    DELEGATE_AUDIENCE_REFUSED = 4052, Auth, BenignRecurring, "delegate-audience-refused", "1.6.0", false,
+        "Delegated mint refused: the audience differs from the caller's",
+        "A delegate keeps its caller's audience. A stated `audience` other than the caller's own is refused.",
+        "Omit `audience`, or state the caller's own.";
+
+    /// `POST /auth/delegate` refused: the TTL is zero, above the cap, or the caller is expiring (403).
+    DELEGATE_TTL_REFUSED = 4053, Auth, BenignRecurring, "delegate-ttl-refused", "1.6.0", false,
+        "Delegated mint refused: the TTL is not allowed",
+        "`ttl_secs` must be above zero and at most min(`delegated_mint.max_ttl`, `auth.policy.max_ttl`); the expiry is also clamped to the caller's own, and a caller with no time left is refused.",
+        "Ask for a shorter TTL.";
+
+    /// `POST /auth/delegate` refused: the delegation chain would exceed `max_depth` (403).
+    DELEGATE_DEPTH_EXCEEDED = 4054, Auth, BenignRecurring, "delegate-depth-exceeded", "1.6.0", false,
+        "Delegated mint refused: delegation depth exceeded",
+        "A delegate of a delegate counts one level per ancestor; the chain may not exceed `delegated_mint.max_depth` (at most 3).",
+        "Mint from a shallower credential, or raise `max_depth`.";
+
+    /// `POST /auth/delegate` refused: a spend ceiling cannot be honoured (403).
+    DELEGATE_CEILING_REFUSED = 4055, Auth, BenignRecurring, "delegate-ceiling-refused", "1.6.0", false,
+        "Delegated mint refused: spend ceiling refused",
+        "The spend ceiling asked for (or required by `require_ceiling`) is not allowed: zero, above `max_ceiling_micros`, or not enforced by this build.",
+        "Omit or lower `spend_ceiling_micros`.";
+
+    /// `/auth/delegate` refused: the root key's per-node delegate rate is spent (429).
+    DELEGATE_RATE_LIMITED = 4056, Auth, BenignRecurring, "delegate-rate-limited", "1.6.0", false,
+        "Delegated mint or revoke refused: rate limited",
+        "Mints and revokes are counted per root key, per node, in memory, against `delegated_mint.rate`; the window is spent.",
+        "Retry after the window.";
+
+    /// `POST /auth/delegate` refused: the encoded token would exceed 4096 bytes (413).
+    DELEGATE_TOKEN_TOO_LARGE = 4057, Auth, BenignRecurring, "delegate-token-too-large", "1.6.0", false,
+        "Delegated mint refused: the token would be too large",
+        "An encoded delegated token above 4096 bytes is refused at mint.",
+        "Ask for fewer scopes.";
+
+    /// `/auth/delegate` refused: no delegate signer is available (503).
+    DELEGATE_SIGNER_UNAVAILABLE = 4058, Auth, Actionable, "delegate-signer-unavailable", "1.6.0", false,
+        "Delegated credential refused: no delegate signer",
+        "No `auth.signing_key` is configured or the delegate keyset could not sign, so no delegated token can be minted or verified.",
+        "Configure `auth.signing_key`.";
+
+    /// `DELETE /auth/delegate/{id}` refused: the store did not take the revoke entry (503).
+    DELEGATE_REVOKE_STORE_UNAVAILABLE = 4059, Auth, Actionable, "delegate-revoke-store-unavailable", "1.6.0", false,
+        "Delegated token revoke refused: the store is unavailable",
+        "A revoke writes one entry to the identity store; the store did not take it, so the token is not revoked.",
+        "Restore the core store and retry the revoke.";
+
     /// A login limiter is disabled by config.
     LOGIN_LIMITER_DISABLED = 4037, Auth, Actionable, "login-limiter-disabled", "1.6.0", false,
         "A login attempt limiter is disabled",
