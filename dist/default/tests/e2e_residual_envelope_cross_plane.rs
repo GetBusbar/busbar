@@ -1,12 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! An unmounted plane claims no path by URL shape, proved on the real binary: an admitted caller
-//! (a minted data key) posts a body over the cap to `/<plane key>` of each plane that mounts a
-//! path. Nothing mounted that path, so it is a residual path: the body limit refuses it with 413,
-//! in the widely-understood error envelope, and never answers it as a plane (no `jsonrpc`).
+//! An unmounted plane claims no path by URL shape, proved on the real binary with an admitted
+//! caller (a minted data key) posting a body over the cap.
 //!
-//! The 413 is only reachable through admission (an unverified caller gets the one 401 before the
+//! Route match comes before the body gate: the body limit belongs to a matched route, and a
+//! request that matches no route is refused from its headers alone, its body never read (D3310).
+//! So the 413 is proved where a route reads a body (the llm plane's `/v1/chat/completions`, the
+//! one plane this node mounts), and each `/<plane key>` of a plane that mounts a path elsewhere is
+//! a residual path here: it answers 404. Both refusals use the widely-understood error envelope,
+//! and the residual path is never answered as a plane (no `jsonrpc`).
+//!
+//! Only an admitted caller reaches either gate (an unverified caller gets the one 401 before the
 //! body is read, `e2e_unauthenticated.rs`), so this test boots the node and presents a valid key.
 
 #![cfg(unix)]
@@ -19,8 +24,11 @@ use busbar_contract::json::{self, json, JsonValueTrait};
 use e2e_support::{chat_answer, llm, post_json, Scripted, BODY_CAP};
 
 /// The registry keys of the planes the default binary links that mount a path of their own (the
-/// fallback plane mounts nothing).
+/// fallback plane mounts nothing). This node mounts none of them.
 const MOUNTING: [&str; 4] = ["mcp", "a2a", "decisions", "streaming"];
+
+/// The route the node mounts that reads a body after admission.
+const ROUTED: &str = "/v1/chat/completions";
 
 #[test]
 fn an_unmounted_plane_claims_no_path_by_url_shape() {
@@ -29,12 +37,26 @@ fn an_unmounted_plane_claims_no_path_by_url_shape() {
     let key = node.mint(&json!({ "name": "residual-envelope", "allowed_pools": ["*"] }));
     let body = vec![b'x'; BODY_CAP + 1];
 
+    let reply = post_json(node.data, ROUTED, &key.token, &body);
+    assert_eq!(
+        reply.status,
+        413,
+        "{ROUTED}: {}\nlog:\n{}",
+        reply.text(),
+        node.log()
+    );
+    let v = json::parse_value(&reply.body).expect("the refusal is JSON");
+    assert!(
+        json::pointer(&v, "/error/message").is_some(),
+        "the body limit answers the widely-understood envelope on `{ROUTED}`; got {v}"
+    );
+
     for plane in MOUNTING {
         let path = format!("/{plane}");
         let reply = post_json(node.data, &path, &key.token, &body);
         assert_eq!(
             reply.status,
-            413,
+            404,
             "{path}: {}\nlog:\n{}",
             reply.text(),
             node.log()
