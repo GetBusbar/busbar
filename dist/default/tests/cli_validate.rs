@@ -2487,7 +2487,12 @@ fn validate_and_boot_refuse_a_reference_at_an_undeclared_plugin_field() {
     while child.try_wait().expect("poll").is_none() {
         if std::time::Instant::now() > deadline {
             let _ = child.kill();
-            panic!("boot did not refuse the undeclared reference: it is still running");
+            let seen = child.wait_with_output().expect("killed boot output");
+            panic!(
+                "boot did not refuse the undeclared reference: it is still running\nstdout: {}\nstderr: {}",
+                String::from_utf8_lossy(&seen.stdout),
+                String::from_utf8_lossy(&seen.stderr)
+            );
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
