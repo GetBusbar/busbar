@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use busbar_core_connector::framed_stream::session::{Inbound, Payload};
 use busbar_kernel::limits::process_admission::{AdmissionClass, ProcessAdmission};
-use busbar_kernel::plane_driver::port_duplex::{ClientEvent, ClientMessages, Ending};
+use busbar_kernel::plane_driver::port_duplex::{ClientEvent, Ending};
 use busbar_kernel::plane_driver::port_session::{ClientSink, ToClient};
 use busbar_plugin_abi::transport::{MSG_BINARY, MSG_FIN, MSG_TEXT};
 
@@ -191,7 +191,7 @@ fn an_end_that_is_not_the_planes_orderly_one_is_not_written_as_an_end() {
     // transport writes as a failure's close (1011), never as a normal close (1000).
     let (http, pipe) = pipe();
     assert_eq!(hand(&pipe, vec![head(101)]), Poll::Ready(true));
-    pipe.ending(Ending::UpstreamFailed);
+    pipe.caller.ending(Ending::UpstreamFailed);
     assert_eq!(hand(&pipe, vec![ToClient::End]), Poll::Ready(false));
     assert_eq!(http.taken(), vec![head(101)]);
 }
@@ -201,7 +201,7 @@ fn the_callers_events_reach_the_plane_session_in_order_and_a_lost_connection_is_
     let (_http, pipe) = pipe();
     let caller = pipe.caller();
     let mut cx = Context::from_waker(Waker::noop());
-    assert_eq!(pipe.poll_message(&mut cx), Poll::Pending);
+    assert_eq!(pipe.caller.poll_message(&mut cx), Poll::Pending);
     let said = ClientEvent::Message {
         flags: MSG_TEXT | MSG_FIN,
         bytes: b"hi".to_vec(),
@@ -211,14 +211,20 @@ fn the_callers_events_reach_the_plane_session_in_order_and_a_lost_connection_is_
         caller.try_send(ClientEvent::Closed).is_err(),
         "one event is held at a time: the caller is read no faster than the plane takes it"
     );
-    assert_eq!(pipe.poll_message(&mut cx), Poll::Ready(said));
+    assert_eq!(pipe.caller.poll_message(&mut cx), Poll::Ready(said));
     caller.try_send(ClientEvent::Closed).unwrap();
-    assert_eq!(pipe.poll_message(&mut cx), Poll::Ready(ClientEvent::Closed));
-    assert_eq!(pipe.poll_message(&mut cx), Poll::Pending);
+    assert_eq!(
+        pipe.caller.poll_message(&mut cx),
+        Poll::Ready(ClientEvent::Closed)
+    );
+    assert_eq!(pipe.caller.poll_message(&mut cx), Poll::Pending);
     // The connection's supervisor lets its side go (the connection dropped, or was never adopted):
     // the plane session is told the caller is gone, which is what ends it and settles its unit.
     drop(caller);
-    assert_eq!(pipe.poll_message(&mut cx), Poll::Ready(ClientEvent::Gone));
+    assert_eq!(
+        pipe.caller.poll_message(&mut cx),
+        Poll::Ready(ClientEvent::Gone)
+    );
 }
 
 // ---- the session's limit ----------------------------------------------------------------------
@@ -234,7 +240,7 @@ fn bounded() -> (Arc<Http>, Arc<UpgradePipe>, tokio::time::Instant) {
 }
 
 async fn next_event(pipe: &UpgradePipe) -> ClientEvent {
-    std::future::poll_fn(|cx| pipe.poll_message(cx)).await
+    std::future::poll_fn(|cx| pipe.caller.poll_message(cx)).await
 }
 
 /// An upgraded session is bounded. A session idle at its limit (a caller that is connected and
@@ -352,11 +358,15 @@ async fn a_handed_over_session_leaves_its_limit_to_the_connections_supervisor() 
     let caller = pipe.caller();
     assert_eq!(hand(&pipe, vec![head(101)]), Poll::Ready(true));
     assert_eq!(
-        pipe.limit.hand_over(),
+        pipe.caller.limit().hand_over(),
         Some(until),
         "the supervisor is handed the plane's stated ceiling"
     );
-    assert_eq!(pipe.limit.hand_over(), None, "it is handed over once");
+    assert_eq!(
+        pipe.caller.limit().hand_over(),
+        None,
+        "it is handed over once"
+    );
     tokio::time::advance(LIMIT + LIMIT).await;
     assert_eq!(
         hand(&pipe, vec![msg(MSG_TEXT | MSG_FIN, b"x")]),
