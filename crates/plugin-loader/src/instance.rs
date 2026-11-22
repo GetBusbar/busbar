@@ -172,7 +172,7 @@ impl ImagesBuilder {
             })
             .collect();
         let blocking = described.kind == KindCode::Store
-            && described.facts & busbar_plugin_abi::store::F_BLOCKING_FILE != 0;
+            && described.facts & busbar_plugin_abi::kinds::store::store::F_BLOCKING_FILE != 0;
         let row = crate::watchdog::ceiling_row(&declared, blocking).map_err(|have| Refusal {
             code: RefusalCode::DescribeInvalid,
             field: "describe.ceiling",
@@ -345,7 +345,7 @@ impl Images {
             .filter(|e| {
                 matches!(e.signer, crate::admit::Signer::Linked)
                     && e.described.kind == KindCode::Store
-                    && e.described.facts & busbar_plugin_abi::store::FB_EPHEMERAL != 0
+                    && e.described.facts & busbar_plugin_abi::kinds::store::store::FB_EPHEMERAL != 0
             })
             .map(|e| &*e.identity)
             .collect()
@@ -789,7 +789,7 @@ impl Registry {
             .filter(|e| {
                 matches!(e.signer, crate::admit::Signer::Linked)
                     && e.described.kind == KindCode::Store
-                    && e.described.facts & busbar_plugin_abi::store::FB_EPHEMERAL != 0
+                    && e.described.facts & busbar_plugin_abi::kinds::store::store::FB_EPHEMERAL != 0
             })
             .map(|e| &*e.identity)
             .collect()
@@ -3010,7 +3010,7 @@ pub(crate) fn inspect_checks(identity: &str, described: &Described) -> Result<()
         })
         .collect();
     let blocking = described.kind == KindCode::Store
-        && described.facts & busbar_plugin_abi::store::F_BLOCKING_FILE != 0;
+        && described.facts & busbar_plugin_abi::kinds::store::store::F_BLOCKING_FILE != 0;
     crate::watchdog::ceiling_row(&declared, blocking)
         .map(drop)
         .map_err(|have| Refusal {
