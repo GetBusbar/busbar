@@ -203,7 +203,10 @@ pub(crate) mod fetch {
         CAUSE_CONNECT, CAUSE_DEADLINE, CAUSE_EXCHANGE, CAUSE_FRAMER, CAUSE_SECURITY,
         DIRECTION_OUTBOUND, EGRESS_DEFAULT,
     };
-    use busbar_contract::conn::{ConnCause, ConnError, ConnId, NeedRefusal, OpenDesc, PieceKind};
+    use busbar_contract::conn::{
+        ConnCause, ConnError, ConnId, Conns, DeclaredConns, NeedRefusal, OpenDesc, PieceKind,
+        PollConns,
+    };
     use busbar_contract::rendering::{ReadBlob, ReadNeed};
 
     use crate::fetch::Table;
@@ -261,7 +264,7 @@ pub(crate) mod fetch {
 
     impl Drop for Held<'_> {
         fn drop(&mut self) {
-            let _ = self.table.conns.close(self.table.owner, self.conn);
+            let _ = self.table.connector.close(self.table.owner, self.conn);
         }
     }
 
@@ -275,22 +278,27 @@ pub(crate) mod fetch {
             None => return Err(sending("the URL names no scheme")),
         };
 
-        table
-            .declared
-            .declare(table.owner, need_id, &need(&scheme), Some(url), None)
-            .map_err(|_| {
-                sending(
-                    &refused(table.declared.refusal(table.owner, need_id))
-                        .unwrap_or_else(|| CONNECTOR_REFUSED.to_owned()),
-                )
-            })?;
+        DeclaredConns::declare(
+            &*table.connector,
+            table.owner,
+            need_id,
+            &need(&scheme),
+            Some(url),
+            None,
+        )
+        .map_err(|_| {
+            sending(
+                &refused(table.connector.refusal(table.owner, need_id))
+                    .unwrap_or_else(|| CONNECTOR_REFUSED.to_owned()),
+            )
+        })?;
         let path = busbar_contract::net::parse_url(url)
             .map_err(|e| sending(&format!("the URL is not one busbar can request: {e}")))?
             .path;
 
         let fields: [(&str, &[u8]); 1] = [("accept", b"*/*")];
         let conn = table
-            .conns
+            .connector
             .open(
                 table.owner,
                 need_id,
@@ -304,22 +312,22 @@ pub(crate) mod fetch {
             )
             .map_err(|e| {
                 sending(
-                    &refused(table.declared.refusal(table.owner, need_id)).unwrap_or_else(
-                        || match e {
+                    &refused(table.connector.refusal(table.owner, need_id)).unwrap_or_else(|| {
+                        match e {
                             ConnError::Refused => CONNECTOR_REFUSED.to_owned(),
                             other => {
                                 format!("the connection could not be opened: {}", other.text())
                             }
-                        },
-                    ),
+                        }
+                    }),
                 )
             })?;
         let held = Held { table, conn };
         read_whole(&held, url, cap).await.map_err(|e| match e {
             Early::Said(said) => said,
             Early::Conn(e) => sending(
-                &refused(table.declared.conn_refusal(table.owner, conn))
-                    .or_else(|| caused(table.declared.cause(table.owner, conn), url))
+                &refused(table.connector.conn_refusal(table.owner, conn))
+                    .or_else(|| caused(table.connector.cause(table.owner, conn), url))
                     .unwrap_or_else(|| {
                         format!(
                             "the connection failed before the response head: {}",
@@ -414,9 +422,10 @@ pub(crate) mod fetch {
         let mut status: Option<u32> = None;
         let mut body: Vec<u8> = Vec::new();
         loop {
-            let piece =
-                std::future::poll_fn(|cx| table.conns.poll_read(table.owner, conn, cx, &mut buf))
-                    .await;
+            let piece = std::future::poll_fn(|cx| {
+                table.connector.poll_read(table.owner, conn, cx, &mut buf)
+            })
+            .await;
             let piece = match piece {
                 Ok(p) => p,
                 Err(e) if status.is_none() => return Err(Early::Conn(e)),
