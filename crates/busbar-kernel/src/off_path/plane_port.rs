@@ -81,11 +81,7 @@ impl PortSeat {
     /// ([`PortSeat::lane`]) rather than each unit spelling its own.
     #[must_use]
     pub fn instance_lane(instance: &str) -> busbar_contract::kept::Text {
-        let sep = crate::governance::PLANE_LANE_SEP;
-        let mut lane = String::with_capacity(instance.len() + sep.len_utf8());
-        lane.push_str(instance);
-        lane.push(sep);
-        busbar_contract::kept::Text::from(Arc::<str>::from(lane))
+        crate::off_path::host_services::instance_lane(instance)
     }
 }
 
