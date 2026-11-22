@@ -610,7 +610,7 @@ async fn run(
     ) {
         eprintln!("[info] {notice}");
     }
-    let providers_override = argv.providers.as_deref().map(std::path::PathBuf::from);
+    let providers_override = root::migrate::catalog_override(argv);
     let config_path =
         std::path::PathBuf::from(root::cli::resolve_config_path(argv.config.as_deref()));
     let ignore_overlay = config_only_requested(std::env::args());
@@ -766,9 +766,15 @@ async fn run(
         // kernel's sides, then 2a, 2b, the deployment point, 2c. A Store with no admitted MIN-3 image stops the boot.
         let conversion_images = file_images.clone();
         let (bootstrap_ready, store_admission) = root::min3_boot::prepare_bootstrap(
-            process_io.handle(), &plugin_process, file_images, &base_cfg, boot_guard.clone(), root::cli::argv().stdio,
+            process_io.handle(), &plugin_process, file_images, &base_cfg, boot_guard.clone(),
+            root::cli::argv().stdio.then_some(&deploy.instance_sections),
         ).await.unwrap_or_else(|error| die(store_boot_refusal(principal_transition.is_some(), error)))
             .unwrap_or_else(|| die("the configured Store has no admitted MIN-3 instance"));
+        // Armed before the converting branch: a refusal while converting (a config error in a
+        // pre-1.6.0 document) exits through `die` and must hand an unpublished first start over.
+        if let Some(admitted) = store_admission.store() {
+            root::exit::arm(&admitted);
+        }
         if bootstrap_ready.converting() {
             // The converting boot opens the deployment's own instances under its full resolved
             // configuration and provider catalogs, so every authored and implicit (provider) auth
@@ -802,7 +808,6 @@ async fn run(
             die("unstamped conversion returned without its required restart");
         }
         let anchor_store = store_admission.store().expect("confirmed Store admission");
-        root::exit::arm(&anchor_store);
         // Migrate-on-boot step 4 (MIGRATE-ON-BOOT r42 §3 4a, 4b): the 1.5.5 rows a store's data step
         // left under IMPORT become native records under this admission, sealed and verified, before
         // anything reads them. An empty IMPORT costs one one-row scan.
@@ -1726,6 +1731,9 @@ async fn run(
             );
             native_listeners.push((bind, native, native_alpn));
         }
+        // The admin listener binds before any data listener starts answering, so the admin API is
+        // up by the time /healthz is (the sort is stable: the rest keep their plan order).
+        native_listeners.sort_by_key(|(bind, ..)| bind.at != "admin_listen");
         for (bind, native, native_alpn) in native_listeners {
             let addr = bind.listen.to_string();
             #[cfg(unix)]
@@ -2236,6 +2244,11 @@ mod work_budget;
 #[cfg(all(test, distribution_root, unix))]
 #[path = "tests/native_local_money.rs"]
 mod native_local_money;
+
+/// MONEY, UD-90: a migrated 1.5.5 LLM config is charged exactly as 1.5.5 charged it, on the fixture.
+#[cfg(all(test, distribution_root, unix, linked_section_pools))]
+#[path = "tests/migrate_money.rs"]
+mod migrate_money;
 
 /// MONEY, LEDGER M-1, M-2 and the ungrouped key (PROOF-081): what opens no money, on the fixture.
 #[cfg(all(test, distribution_root, unix))]
