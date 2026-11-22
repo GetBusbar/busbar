@@ -20,8 +20,14 @@ decisions:
     jev-1:
       description: "Busbar Decisions HTTP relay test fixture (not a provider model)"
       release_date: "2026-11-09"
+    nano-1:
+      description: "Busbar Decisions nanojev relay test fixture (not a provider model)"
+      release_date: "2026-11-09"
   models:
     jev-1:
       provider: decide
+    nano-1:
+      provider: nano
   rate_card:
     jev-1: { units: { decision: 1, request: 0, input_tokens: 0, output_tokens: 0 } }
+    nano-1: { units: { decision: 1, request: 0, input_tokens: 0, output_tokens: 0 } }
