@@ -3,7 +3,7 @@
 
 //! THE HOST'S ONE REFRESHER: every value the host holds on a lease and renews off the request path
 //! (a plane member's upstream credential, a spawned program's environment, a plugin instance's own
-//! lent credentials) is kept here and renewed by a small bounded pool.
+//! lent credentials) is kept here and renewed by a small bounded set of workers.
 //!
 //! - An item is kept as a `Weak`, so it dies with the build that made it.
 //! - [`WORKERS`] threads take due items earliest deadline first. An item is never queued twice,

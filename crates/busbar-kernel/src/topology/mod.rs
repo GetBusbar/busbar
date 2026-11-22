@@ -9,7 +9,7 @@ pub fn set_data_workers(n: usize) {
 
 thread_local! {
     /// This thread's data-plane worker id (0..N), or `usize::MAX` on every non-worker thread
-    /// (the control runtime, the blocking pool). A plain `Cell` read — no atomic — because the id
+    /// (the control runtime, the blocking workers). A plain `Cell` read — no atomic — because the id
     /// is a per-thread constant after spawn.
     static WORKER_ID: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
 }

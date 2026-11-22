@@ -27,7 +27,7 @@ pub(crate) struct Inputs {
     pub(crate) facts: Facts,
     pub(crate) card: u64,
     /// The dated history the read resolves through, held so its address cannot be reused, with the
-    /// entry count it had and the card in force at the read.
+    /// entry count it had and the rate card in force at the read.
     pub(crate) history: Option<(Arc<History>, usize, Option<EntryId>)>,
 }
 

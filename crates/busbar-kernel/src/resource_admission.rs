@@ -141,7 +141,7 @@ fn add_size(total: &mut usize, bytes: usize, max: usize) -> Result<(), ResourceE
 
 impl ResourceInventory {
     /// Decode the pure plane's bounded inventory, then resolve every entry against the
-    /// host's admitted pool/full-member and upstream tables from the same generation.
+    /// host's admitted member set/full-member and upstream tables from the same generation.
     pub fn from_wire(
         caller: &Caller,
         epoch: u64,

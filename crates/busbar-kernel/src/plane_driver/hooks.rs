@@ -65,7 +65,7 @@ pub type HookRead = Arc<
 /// ONE CANDIDATE, as the walk reports it to the hooks: its configuration and its live signals.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CandidateFacts {
-    /// The member's stable index in the pool (what an order names).
+    /// The member's stable index in the member set (what an order names).
     pub idx: usize,
     /// The member's model: the operator's shared text, or the member's own name.
     pub model: Text,
@@ -107,7 +107,7 @@ pub struct Restrict {
     pub on_empty: PolicyOnError,
     /// The deciding hook.
     pub name: std::sync::Arc<str>,
-    /// Whether the pool's routing policy decided it (else a decision gate): which code its empty
+    /// Whether the member set's routing policy decided it (else a decision gate): which code its empty
     /// intersection reports under (BUSBAR-5023/5024 for a policy, 5020/5021 for a gate).
     pub by_policy: bool,
 }
@@ -142,19 +142,19 @@ fn admits(r: &Restrict, tags: &[String]) -> bool {
 /// THE CONSTRAINT THE HOOKS PUT ON THE WALK.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Constraint {
-    /// The members of the routed pool the walk may pick from (`None` = every one).
+    /// The members of the routed member set the walk may pick from (`None` = every one).
     pub keep: Option<Vec<usize>>,
     /// The order the walk tries them in (`None` = the walk's own pick): the deciding hook's own
     /// list of member indexes, moved out of its answer.
     pub order: Option<Vec<u32>>,
-    /// An unordered preferred set; all other kept members remain fallback. Ordinary ranking,
+    /// An unordered preferred set; all other kept members remain fallback. Ordinary ordering,
     /// configured tiers and weighted rotation apply inside each group; affinity keeps precedence.
     /// The deciding hook's own list of member indexes, moved out of its answer.
     pub prioritize: Option<Vec<u32>>,
     /// The deciding name of the installed order or preferred set: the strategy word of a bound
     /// strategy, else the hook name.
     pub policy: Option<std::sync::Arc<str>>,
-    /// Every restrict the hooks decided, re-applied to a fallback pool's members.
+    /// Every restrict the hooks decided, re-applied to a fallback member set's members.
     pub restricts: Vec<Restrict>,
 }
 
@@ -178,7 +178,7 @@ fn admitted_by_all(held: &[&Restrict], tags: &[String]) -> bool {
     held.iter().all(|one| admits(one, tags))
 }
 
-/// Whether `index` (a member's index in its pool) is one of `indexes` (a hook's list).
+/// Whether `index` (a member's index in its member set) is one of `indexes` (a hook's list).
 #[must_use]
 pub fn names_index(indexes: &[u32], index: usize) -> bool {
     indexes

@@ -4,7 +4,7 @@
 //! What the admitted plane images declared they bill, as a present rate card is judged against it
 //! (ARCH-DECISIONS 2: core asks the plane what it bills). Core names no plane here: each row is an
 //! instance name, the classes its image described (`D_USAGE_CLASS`) and whether it declared legacy
-//! names (`D_LEGACY_CLASS`), which makes it the plane an unqualified card lane belongs to. The rows
+//! names (`D_LEGACY_CLASS`), which makes it the plane an unqualified rate card lane belongs to. The rows
 //! come from the composition root, read from the images the configuration read admitted, never
 //! from a built-in table.
 
@@ -19,20 +19,20 @@ use crate::diagnostics::coded;
 /// One admitted plane instance's declared billable classes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PlaneUnits {
-    /// The instance's name: the `<plane>` of a plane-qualified card key.
+    /// The instance's name: the `<plane>` of a plane-qualified rate card key.
     pub instance: String,
     /// The top-level section its block (and so its own `rate_card:`) is written under: its root
     /// term, else its instance name.
     pub section: String,
     /// Every billable class its image declared at describe, in declared order.
     pub classes: Vec<String>,
-    /// Whether its image declared legacy names (`D_LEGACY_CLASS`): an unqualified card lane (a
+    /// Whether its image declared legacy names (`D_LEGACY_CLASS`): an unqualified rate card lane (a
     /// 1.5.5 lane) belongs to it.
     pub legacy: bool,
 }
 
 impl PlaneUnits {
-    /// The classes a card entry prices under its `units:`: every declared class except core's fee
+    /// The classes a rate card entry prices under its `units:`: every declared class except core's fee
     /// units (priced by `fees`) and the reserved token classes (priced by the entry's `*_utok`
     /// fields, which every entry carries).
     pub fn open_classes(&self) -> impl Iterator<Item = &str> + '_ {
@@ -60,11 +60,11 @@ pub fn install_declared_units(declared: DeclaredUnits) {
     let _ = DECLARED_UNITS.set(declared);
 }
 
-/// Fail closed (#42): a PRESENT card is the whole card, so every lane of a plane whose card is
-/// present must price each open class that plane's image declared. A lane the card is silent on,
+/// Fail closed (#42): a PRESENT rate card is the whole rate card, so every lane of a plane whose rate card is
+/// present must price each open class that plane's image declared. A lane the rate card is silent on,
 /// or an entry silent on a declared class, refuses the configuration (validate, apply and boot),
-/// naming the plane, the classes and the card entry: a session whose usage cannot be priced is
-/// never served. A plane whose card is absent is not judged (usage pricing off, as in 1.5.5; its
+/// naming the plane, the classes and the rate card entry: a session whose usage cannot be priced is
+/// never served. A plane whose rate card is absent is not judged (usage pricing off, as in 1.5.5; its
 /// usage is the accepted-usage rule's, never priced at 0). `lanes` are the configured lanes.
 pub(super) fn judge_declared_units(
     cfg: &RootCfg,
@@ -89,8 +89,8 @@ pub(super) fn judge_declared_units(
         }
     };
     for plane in &planes {
-        // A plane's own card is keyed by its instance (`<instance><SEP><lane>`, written under its
-        // section); the legacy plane also owns the unqualified lanes of a root (1.5.5) card.
+        // A plane's own rate card is keyed by its instance (`<instance><SEP><lane>`, written under its
+        // section); the legacy plane also owns the unqualified lanes of a root (1.5.5) rate card.
         let owners = std::iter::once(plane.instance.as_str()).chain(plane.legacy.then_some(""));
         for own in owners {
             judge_owner(plane, own, card, lanes, errors);
@@ -98,7 +98,7 @@ pub(super) fn judge_declared_units(
     }
 }
 
-/// [`judge_declared_units`] for the lanes `plane` owns under the card key `own` (its instance, or
+/// [`judge_declared_units`] for the lanes `plane` owns under the rate card key `own` (its instance, or
 /// `""` for the unqualified lanes of the legacy plane).
 fn judge_owner(
     plane: &PlaneUnits,

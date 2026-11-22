@@ -47,7 +47,7 @@ impl Credential {
 /// One library entry. Its name is its key in [`LibraryView::entries`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LibraryEntry {
-    /// The dialect word the entry speaks (its owning plane's).
+    /// The wire format word the entry speaks (its owning plane's).
     pub protocol: String,
     /// Stated in the operator's `providers:` (and so dialled), not only shipped in the catalog.
     pub deployed: bool,

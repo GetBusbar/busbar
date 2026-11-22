@@ -36,7 +36,7 @@ pub enum RouteKind {
     DirectModel(String),
 }
 
-/// A validated pool policy plus its routing domain, never an authorization receipt.
+/// A validated member set policy plus its routing domain, never an authorization receipt.
 #[derive(Clone, Debug)]
 pub struct CatalogPool {
     pub kind: RouteKind,
@@ -62,7 +62,7 @@ impl ProviderAuthSelection {
     }
 }
 
-/// One pool/member's exact native target. No secret, rate or host-origin data crosses to the plane.
+/// One member set/member's exact native target. No secret, rate or host-origin data crosses to the plane.
 #[derive(Clone, Debug)]
 pub struct ResolvedMember {
     pub model: String,
@@ -100,7 +100,7 @@ impl CatalogPlan {
         &self.pools
     }
 
-    /// Resolve only an authored pool/model name. Unknown/empty input grants no default route.
+    /// Resolve only an authored member set/model name. Unknown/empty input grants no default route.
     pub fn select(&self, configured: &str) -> Option<&str> {
         self.selectors.get(configured).map(String::as_str)
     }

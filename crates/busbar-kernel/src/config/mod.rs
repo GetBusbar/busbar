@@ -439,10 +439,10 @@ pub struct RootCfg {
     pub admin_auth: Vec<String>,
     /// The top-level `groups:` limit tree.
     pub groups: std::collections::BTreeMap<String, GroupCfg>,
-    /// THE CORE PRICE TABLE: every plane's own card (its block's `rate_card`, lifted into
+    /// THE CORE PRICE TABLE: every plane's own rate card (its block's `rate_card`, lifted into
     /// [`DeployCfg::plane_rate_cards`]) composed under plane-qualified lanes
     /// (`busbar_kernel_ledger::cost::compose_plane_cards`), the lanes the provider catalog qualifies its
-    /// members by. `None`: no plane writes a card (usage pricing off). There is no flat root card.
+    /// members by. `None`: no plane writes a rate card (usage pricing off). There is no flat root rate card.
     pub rate_card: Option<std::collections::BTreeMap<String, RateEntryCfg>>,
     /// Every other plane's own fees, by plane registry key. See `DeployCfg::plane_fees`.
     pub plane_fees: PlaneFeesMap,
@@ -512,7 +512,7 @@ pub struct RootCfg {
     pub export_defs: ExportDefs,
     /// EACH PLANE'S FAILOVER POOLS, by config section: the section's reserved `pools` sub-key,
     /// carried through `resolve` VERBATIM — operator intent, like `plane_defs` beside it, projected
-    /// onto `state::App::plane_pools` at build. A section with no pools has no entry.
+    /// onto `state::App::plane_pools` at build. A section with no member sets has no entry.
     pub plane_pools: std::collections::BTreeMap<
         &'static str,
         std::collections::BTreeMap<String, crate::config::pools::CandidatePoolCfg>,
@@ -954,7 +954,7 @@ pub struct DeployCfg {
     /// (`PlaneDeclaration::required_config_sections`); the pre-pass refuses such a document with
     /// serde's own missing-field message. No such plane: an omitted section reads empty.
     /// Each entry's keys beyond busbar's own are its options, read aside
-    /// ([`providers::deployments`]) for the plane that speaks its dialect to judge.
+    /// ([`providers::deployments`]) for the plane that speaks its wire format to judge.
     #[serde(default, deserialize_with = "providers::deployments")]
     pub providers: HashMap<String, ProviderDeploy>,
     /// The top-level `hooks:` NAMED-DEFINITION map (1.5.3): instance name → [`HookDefCfg`]. This
@@ -966,17 +966,17 @@ pub struct DeployCfg {
     /// The top-level `groups:` block - THE one limit tree. Optional; absent = no groups.
     #[serde(default)]
     pub groups: std::collections::BTreeMap<String, GroupCfg>,
-    /// Every plane's own card (#47), keyed by instance name: the reserved `rate_card:` sub-key of
+    /// Every plane's own rate card (#47), keyed by instance name: the reserved `rate_card:` sub-key of
     /// that plane's section, stripped off it before the plane parses the rest (#43). A lifted
     /// CARRIER, like the plane sections below; [`resolve`] composes them into [`RootCfg::rate_card`].
     #[serde(skip)]
     pub plane_rate_cards: PlaneRateCards,
     /// Every plane's own fees (#47): the reserved `fees:` sub-key of that plane's section, lifted
-    /// like its card.
+    /// like its rate card.
     #[serde(skip)]
     pub plane_fees: PlaneFeesMap,
     /// Every plane section's `insecure_transport` (TRANSPORT-SECURITY-POLICY §4): core's key, lifted off
-    /// that section like its card, so the plane never sees it. [`min3::parse_min3`] judges it into
+    /// that section like its rate card, so the plane never sees it. [`min3::parse_min3`] judges it into
     /// [`RootCfg::min3`] keyed (instance name, instance name).
     #[serde(skip)]
     pub plane_insecure_transport: PlaneInsecureTransport,
@@ -1234,7 +1234,7 @@ impl DeployCfg {
 
     /// Core's view of each plane section by instance name: the plane's bag with the section's
     /// core words ([`DeployCfg::plane_reserved`]) set back beside the plane's keys. What core reads
-    /// its own words from (the section `hooks`, pools, work bounds, the provider catalog's credential
+    /// its own words from (the section `hooks`, member sets, work bounds, the provider catalog's credential
     /// default); never what a plane is handed ([`DeployCfg::door_sections`]).
     #[must_use]
     pub fn core_sections(
@@ -1648,7 +1648,7 @@ pub use busbar_kernel::config::sections::{
 /// that refuses a second instance of its own module does so through its checks.
 ///
 /// Each sink's settings carry that instance's resolved [`crate::export::projection::Projection`] —
-/// the streams + fields THAT sink is granted. Core builds every payload TO that projection, so an
+/// the flows + fields THAT sink is granted. Core builds every payload TO that projection, so an
 /// ungranted field is never serialized and never crosses the ABI.
 #[derive(Debug, Clone, Default)]
 pub struct ExportCfg {
@@ -1693,7 +1693,7 @@ impl std::fmt::Debug for ExportRead {
 
 /// One `export:` instance served by a module on the export axis: its name, its definition as the
 /// operator wrote it (the `settings:` bag is the plugin's to read), and its projection resolved at
-/// CONFIG time. That projection is provisional — the sink's declared streams are known only once it
+/// CONFIG time. That projection is provisional — the sink's declared flows are known only once it
 /// is opened, where the projection is resolved again against them — and it is what the union's
 /// compute gate reads.
 #[derive(Debug, Clone)]
@@ -2457,11 +2457,11 @@ fn resolve_min3(deploy: &DeployCfg, errors: &mut Vec<String>) -> min3::Min3Confi
     parsed
 }
 
-/// The dialects a provider's `protocol` may name under one read, from what the admitted planes
+/// The wire formats a provider's `protocol` may name under one read, from what the admitted planes
 /// declare and never from a list of core's own: each new-interface plane image the read admitted
-/// with a provider schema states its dialects in its description (D_DIALECT), and a registered
-/// old-interface plane lists its provider dialects on its row. Old-interface rows first, in
-/// registration order; then each admitted plane's, in the order given; each dialect once. Built
+/// with a provider schema states its wire formats in its description (D_DIALECT), and a registered
+/// old-interface plane lists its provider wire formats on its row. Old-interface rows first, in
+/// registration order; then each admitted plane's, in the order given; each wire format once. Built
 /// once per resolve and dropped with it.
 fn supported_provider_dialects(
     planes: &[crate::plane_driver::provider_catalog::ProviderPlane],

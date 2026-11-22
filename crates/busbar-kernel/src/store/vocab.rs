@@ -175,7 +175,7 @@ impl Default for TripConfig {
     }
 }
 
-/// Breaker configuration per pool.
+/// Breaker configuration per member set.
 #[derive(Debug, Clone)]
 pub struct BreakerCfg {
     pub base_cooldown_secs: u64,
@@ -183,7 +183,7 @@ pub struct BreakerCfg {
     pub honor_retry_after: bool,
     pub trip: TripConfig,
     /// Whether a transient failure that did NOT breach the trip threshold still benches the cell
-    /// for a cooldown. See ADR-0002 / `docs/circuit-breaker.md`: `true` on a walked pool with
+    /// for a cooldown. See ADR-0002 / `docs/circuit-breaker.md`: `true` on a walked member set with
     /// siblings, `false` on a degenerate single-member cell (a plane relay leg) that would
     /// otherwise refuse every caller after one blip.
     pub bench_below_trip_threshold: bool,
@@ -224,7 +224,7 @@ pub struct LaneSnapshot {
     pub available: Option<usize>,
     /// True iff this lane is BOUNDED and has zero available permits — i.e. at its `max_concurrent`
     /// limit. Post the at-capacity-exhaustion fix, such a lane sheds/spills rather than queueing, so
-    /// this flag is the external signal that a pool is oversubscribed (not merely slow). This is the
+    /// this flag is the external signal that a member set is oversubscribed (not merely slow). This is the
     /// CAPACITY axis, deliberately kept INDEPENDENT of `availability`/`breaker_state`: a lane can
     /// be both breaker-Open AND at-capacity, and an operator must see both facts to understand why an
     /// Open lane's breaker never recovers (its recovery probe needs a dispatch it can never win).
@@ -232,7 +232,7 @@ pub struct LaneSnapshot {
     /// Lane-GLOBAL availability over the shared [`Unavailable`] taxonomy: the SAME
     /// classification `classify`/routing speaks, aggregated across the cells production routes through.
     /// `Ok(())` = the lane would admit; `Err(_)` carries the reason (and its `recovery_hint_ms`). This
-    /// is the ONE source `/stats` and (per-pool) `/metrics` render from, so observability cannot drift
+    /// is the ONE source `/stats` and (per-member set) `/metrics` render from, so observability cannot drift
     /// from behaviour. Breaker-first: an Open-and-at-capacity lane classifies `BreakerOpen`, while the
     /// orthogonal `at_capacity`/`breaker_state` fields still expose each axis independently.
     pub availability: Result<(), Unavailable>,
@@ -293,11 +293,11 @@ pub struct LaneHealthSnapshot {
     pub trips: u64,
     #[serde(default)]
     pub last_trip_at: u64,
-    /// Per-(pool) breaker cells for this lane.
+    /// Per-(member set) breaker cells for this lane.
     pub cells: Vec<PoolCellHealthSnapshot>,
 }
 
-/// One per-pool breaker cell's portable state (the FSM triple; windows/probe/SWRR stay ephemeral).
+/// One per-member set breaker cell's portable state (the FSM triple; windows/probe/SWRR stay ephemeral).
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct PoolCellHealthSnapshot {
     pub pool: String,

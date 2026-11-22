@@ -90,7 +90,7 @@ pub struct ExportBinding {
 /// closes it explicitly.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SwapRefused {
-    /// The successor differs in streams, scopes, recorder needs, span records or custody ceiling.
+    /// The successor differs in flows, scopes, recorder needs, span records or custody ceiling.
     ShapeChanged,
     /// The door is draining or stopped.
     Stopping,
@@ -547,7 +547,7 @@ impl std::fmt::Debug for PortDoor {
 }
 
 /// What a candidate's door owns of its own, built once when the candidate is prepared
-/// (`off_path::export_pump`): its label, its per-delivery deadline, the streams its mask names and
+/// (`off_path::export_pump`): its label, its per-delivery deadline, the flows its mask names and
 /// the routes its scopes mount.
 pub(crate) struct DoorParts {
     pub(crate) label: Box<str>,
@@ -932,8 +932,8 @@ impl ExportCalls for PortDoor {
     }
 }
 
-/// DES-454 §4.2 step 5: a successor serves in place of its predecessor only with the same streams, scopes,
-/// recorder needs, span records and custody ceiling, because the door's routes and streams stay as they are.
+/// DES-454 §4.2 step 5: a successor serves in place of its predecessor only with the same flows, scopes,
+/// recorder needs, span records and custody ceiling, because the door's routes and flows stay as they are.
 fn same_shape(served: &dyn ExportPort, next: &dyn ExportPort) -> bool {
     let recorder = |port: &dyn ExportPort| {
         port.recorder()

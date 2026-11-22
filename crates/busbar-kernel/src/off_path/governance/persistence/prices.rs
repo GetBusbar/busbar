@@ -38,10 +38,10 @@ pub const PRICES: NamespaceId = NamespaceId(*b"busbar.prices1\0\0");
 #[serde(tag = "kind", rename_all = "snake_case")]
 #[serde(try_from = "EntryAuthorWire")]
 pub enum EntryAuthor {
-    /// The opening entry, written only when the history is empty: the booting node's card,
+    /// The opening entry, written only when the history is empty: the booting node's rate card,
     /// effective from instant zero.
     Opening {},
-    /// A change of the card a configuration resolved (boot, reload, apply, settings, plugin reload
+    /// A change of the rate card a configuration resolved (boot, reload, apply, settings, plugin reload
     /// or rollback, overlay or named-map write); the entry's `actor` names which, and who.
     Change,
     /// A bounded amend (the audited admin verb).
@@ -57,7 +57,7 @@ pub enum EntryAuthor {
         node_seq: u64,
         /// Whether it was that chain's opening entry.
         opening: bool,
-        /// A migrated amendment's reason digest, hex; `None` for a configured card.
+        /// A migrated amendment's reason digest, hex; `None` for a configured rate card.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
     },
@@ -138,16 +138,16 @@ pub struct StoredEntry {
     /// Why it exists.
     pub author: EntryAuthor,
     /// Who or what wrote it: "config/reload by <actor>", "boot of node <id>", ... The entry is
-    /// the audited record of a card change.
+    /// the audited record of a rate card change.
     pub actor: String,
     /// The key of the head it extended.
     pub base: Option<EntryKey>,
     /// The writer's durable node id.
     pub writer: u64,
-    /// The card fields that changed from the entry it extended (`rate_card`, `per_request_fee`,
+    /// The rate card fields that changed from the entry it extended (`rate_card`, `per_request_fee`,
     /// `planes.<p>.rate_card`, ...).
     pub set_fields: Vec<String>,
-    /// The whole card.
+    /// The whole rate card.
     pub card: CardFields,
     /// An optional signed-correction envelope, as opaque bytes.
     pub correction: Option<Vec<u8>>,
@@ -155,7 +155,7 @@ pub struct StoredEntry {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-/// `C` is the card in its canonical JSON form; the codec names that type only inside the
+/// `C` is the rate card in its canonical JSON form; the codec names that type only inside the
 /// statements that build or read an entry.
 struct EntryJson<C> {
     v: u32,
