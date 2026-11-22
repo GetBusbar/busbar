@@ -31,6 +31,15 @@ pub(crate) const RESPONSES_KEY: &str = concat!("respon", "ses");
 
 pub(crate) struct JsonV1;
 
+/// The live feeds: mounted by the codec, named by no verb row (a stream is no operation).
+const PATH_AUDIT_STREAM: &str = "/audit/stream";
+const PATH_RECORDS_STREAM: &str = "/records/stream";
+
+/// The surface's routes the verb table does not name, relative to the surface prefix. With the
+/// table, the named-map sections and the planes' admin routes they are every path the surface
+/// serves ([`crate::transport::misses`]).
+pub(crate) const UNVERBED_PATHS: [&str; 2] = [PATH_AUDIT_STREAM, PATH_RECORDS_STREAM];
+
 impl AdminTransport for JsonV1 {
     fn name(&self) -> &'static str {
         "json/v1"
@@ -100,8 +109,8 @@ impl AdminTransport for JsonV1 {
             .route("/usage", get(get_usage))
             .route("/config", get(get_config))
             .route("/audit", get(get_audit))
-            .route("/audit/stream", get(live::audit_stream))
-            .route("/records/stream", get(live::records_stream))
+            .route(PATH_AUDIT_STREAM, get(live::audit_stream))
+            .route(PATH_RECORDS_STREAM, get(live::records_stream))
             .route(PATH_CONFIG_VALIDATE, post(validate_config))
             .route("/config/tree", get(config_tree::get))
             .route("/config/versions", get(list_config_versions))
