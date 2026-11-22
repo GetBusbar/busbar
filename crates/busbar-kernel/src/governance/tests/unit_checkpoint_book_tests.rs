@@ -141,7 +141,7 @@ fn cost(groups: &[&str]) -> crate::cost::CostModel {
 
 fn budget_refusal(group: &str) -> LimitBlocked {
     LimitBlocked::Limit {
-        group: group.into(),
+        group: busbar_contract::kept::off_path::text(group),
         metric: "budget",
         window: Some("total"),
         scope: None,
