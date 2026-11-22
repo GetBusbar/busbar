@@ -126,7 +126,7 @@ async fn actual_store_queued_effect_rechecks_revoked_provider_and_preserves_comm
     });
     document["identity-providers"][operator] = serde_json::json!({"module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) }});
     let served = crate::distribution::rig::native_admin::serve(
-        crate::distribution::rig::native_admin::AdminServing::new(document, plugin_config),
+        crate::distribution::rig::native_admin::AdminServing::new(&document, plugin_config),
     )
     .await;
     let (_addr, _serving, book) = served.into_parts();
