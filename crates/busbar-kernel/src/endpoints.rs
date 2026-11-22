@@ -61,15 +61,9 @@ pub async fn stats(
     };
 
     // Every seat's members folded once by lane: the breaker serving records into, read where a
-    // seat walks the lane (one map lookup per lane, no scan of the seats per lane).
-    let mut served = ServedLanes::default();
-    for upstream in app
-        .port_seats
-        .iter()
-        .filter_map(|seat| seat.upstream.as_ref())
-    {
-        upstream.lane_breakers(t, &mut |lane| served.fold(lane));
-    }
+    // seat walks the lane (one map lookup per lane, no scan of the seats per lane); a lane no
+    // seat walks keeps the lane store's reading.
+    let mut served = crate::served_lanes::ServedLanes::by_lane(&app, t);
 
     let lanes: Vec<Value> = (0..view.lane_count())
         .filter(|&i| lane_visible(i))
@@ -81,7 +75,9 @@ pub async fn stats(
                     snap.ok = ok;
                     snap.err = err;
                 }
-                served.overlay((lane.model, lane.provider), &mut snap, t);
+                if let Some(served) = served.take(lane.model, lane.provider) {
+                    served.overlay(&mut snap, t);
+                }
             }
             lane_body(snap, t)
         })
@@ -95,62 +91,6 @@ pub async fn stats(
         json!({ "pools": pools, "lanes": lanes }).to_string(),
     )
         .into_response()
-}
-
-/// One configured lane as the serving seats' breakers hold it, folded over every seat and pool
-/// that walks it ([`crate::plane_driver::port_egress::PortUpstream::lane_breakers`]).
-#[derive(Default)]
-struct ServedLane {
-    /// A cell of the lane is one its breaker does not suppress (best case across cells).
-    usable: bool,
-    /// The longest cooldown any cell of the lane has left, in whole seconds.
-    cooldown_remaining_s: u64,
-    /// The reason a suppressed member's stated hard-down gave.
-    reason: Option<String>,
-}
-
-/// The lanes the serving seats walk, keyed by the lane's configured (model, provider): built once
-/// per `/stats` read.
-#[derive(Default)]
-struct ServedLanes<'s>(foldhash::HashMap<(&'s str, &'s str), ServedLane>);
-
-impl<'s> ServedLanes<'s> {
-    fn fold(&mut self, lane: crate::plane_driver::port_egress::LaneBreaker<'s>) {
-        let held = self.0.entry((lane.model, lane.provider)).or_default();
-        held.usable |= lane.suppressed_since.is_none();
-        held.cooldown_remaining_s = held.cooldown_remaining_s.max(lane.cooldown_remaining_s);
-        if held.reason.is_none() {
-            held.reason = lane.reason;
-        }
-    }
-
-    /// `snap`'s breaker reading replaced by the serving breaker's where a seat walks its lane
-    /// (`lane`: its configured model and provider): a lane no seat walks keeps the lane store's.
-    /// A lane is dead while no cell of it is usable and a hard-down stated why.
-    fn overlay(
-        &mut self,
-        lane: (&'s str, &'s str),
-        snap: &mut busbar_kernel::store::LaneSnapshot,
-        t: u64,
-    ) {
-        let Some(lane) = self.0.remove(&lane) else {
-            return;
-        };
-        let dead_reason = lane.reason.filter(|_| !lane.usable);
-        snap.usable = lane.usable;
-        snap.dead = dead_reason.is_some();
-        snap.dead_reason = dead_reason.unwrap_or_default();
-        snap.cooldown_remaining_s = lane.cooldown_remaining_s;
-        snap.breaker_state = if lane.usable {
-            busbar_kernel::store::BreakerState::Closed
-        } else if lane.cooldown_remaining_s > 0 {
-            busbar_kernel::store::BreakerState::Open {
-                until: t.saturating_add(lane.cooldown_remaining_s),
-            }
-        } else {
-            busbar_kernel::store::BreakerState::HalfOpen
-        };
-    }
 }
 
 /// One lane's `/stats` record.

@@ -160,6 +160,8 @@ pub enum LaneHealth {
 /// the configured lane it serves and what the breaker serving records into says of it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LaneBreaker<'s> {
+    /// The pool whose walk reaches the member: the breaker cell the reading is of.
+    pub pool: &'s str,
     /// The lane's configured model: the member's operator name.
     pub model: &'s str,
     /// The configured provider the member is served by.
@@ -1573,6 +1575,7 @@ impl PortUpstream for PortEgress {
                 };
                 let suppressed_since = breaker.suppressed_since(member.destination, now);
                 visit(LaneBreaker {
+                    pool: pool.as_str(),
                     model: std::str::from_utf8(operator_name(member.name.as_str().as_bytes()))
                         .expect("a qualified UTF-8 member has a UTF-8 operator name"),
                     provider: route.provider.as_str(),
