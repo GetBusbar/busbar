@@ -1182,7 +1182,7 @@ fn scan_bound_carriers(
                 };
                 if super::dpop::is_dpop_bound(token)
                     || (refuse_core_signed
-                        && token.starts_with(crate::governance::signing::TOKEN_PREFIX))
+                        && crate::governance::delegate_token::is_core_signed(token))
                 {
                     return Err(DataRefused::Credential);
                 }
@@ -1585,6 +1585,12 @@ impl DataAuthorization {
     /// whichever is first. A live request goes on no longer than a new one would be admitted.
     pub fn standing_until(&self) -> Option<u64> {
         self.prepared.standing_until(&self.key)
+    }
+
+    /// The claims of the delegated token that admitted this request, when one did: its own id and
+    /// each ancestor id are watched beside the root key ([`RequestBinding::watch_revocation`]).
+    pub(crate) fn delegate(&self) -> Option<&crate::governance::delegate_token::DelegateClaims> {
+        self.prepared.delegate()
     }
 
     /// The verified identity: what the plane is given in place of the credential.
@@ -2385,6 +2391,7 @@ pub async fn verify_core_key(
         Arc::clone(binding),
         key,
         until,
+        prepared,
         lease,
     ))
 }

@@ -668,6 +668,9 @@ impl crate::governance::GovState {
             for subject in commit.denied {
                 self.denylist.insert(&subject);
             }
+            for id in &commit.revoked_tokens {
+                self.denylist.insert_token(id);
+            }
             for key in commit.keys {
                 if admit_key_row(&mut cache, &key) {
                     install_live_key(&mut cache, std::sync::Arc::new(key));
