@@ -134,6 +134,7 @@ fn all_hook_stages_lists_every_stage_variant() {
             HookStage::Candidate => "candidate",
             HookStage::Routing => "routing",
             HookStage::Response => "response",
+            HookStage::Output => "output",
         };
         assert_eq!(stage.as_str(), named);
     }
@@ -146,7 +147,7 @@ fn all_hook_stages_lists_every_stage_variant() {
     }
     assert_eq!(
         ALL_HOOK_STAGES.len(),
-        4,
+        5,
         "a stage was added: add it to ALL_HOOK_STAGES and bump this count, and do NOT add it to \
          CORE_HOOK_PHASES (see its FREEZE BLOCKER)"
     );
