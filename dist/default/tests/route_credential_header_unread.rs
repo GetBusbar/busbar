@@ -71,6 +71,7 @@ listen_insecure_transport: {{ accept: [plaintext], reason: "loopback test listen
 admin_listen: "127.0.0.1:{admin}"
 admin_listen_insecure_transport: {{ accept: [plaintext], reason: "loopback test admin listener" }}
 store: {{ module: memory }}
+providers: {{}}
 {operator}auth:
   chain: [anonymous]
   role_bindings:
