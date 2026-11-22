@@ -22,11 +22,11 @@ pub mod io_compat;
 pub mod listen;
 pub(crate) mod native_conns;
 pub mod native_dial;
-pub mod pool;
 pub mod process;
 pub mod proxy;
 pub mod proxy_route;
 pub mod raw_progress;
+pub mod reuse;
 pub mod secure_vec;
 pub mod socket;
 pub mod spawn_env;
@@ -58,7 +58,7 @@ pub(crate) use busbar_contract::conn::ConnError;
 use busbar_contract::transport::ConnFacts;
 
 use crate::cold::conns::verdict_reason;
-use crate::pool::{PoolPosture, Pools};
+use crate::reuse::{ReusePosture, ReuseSets};
 
 /// How the host wakes a caller's ticket, naming the caller that handed it the ticket: the supplier
 pub type WakeTicket = busbar_contract::conn::ConnWake;
@@ -263,7 +263,7 @@ fn carrier_window_admits(egress_class: u32) -> bool {
 ///
 /// THE ONE PLAINTEXT RULE (every class; SEC-2: nothing hard-coded exempt, not loopback): a dial
 /// that is not secured from its first byte is admitted only when its opener's core-held
-/// `insecure_transport.accept` admits plaintext to it ([`Planned::plaintext_accepted`], #297 model
+/// `insecure_transport.accept` admits plaintext to it ([`Planned::plaintext_accepted`], #297 option
 /// A) or an exact `outbound.tls.destinations` entry admits plaintext to it (`plain_admitted`, which a carrier that
 /// upgrades later also carries: its cleartext window is held on the connection instead,
 /// [`compose::Connection::hold_clear_window`]). `open-web` never admits plaintext.
@@ -455,7 +455,7 @@ fn same_anchors(
 
 /// The trust anchors sealed per REGISTRATION, by the need's owner, the need and the registration's
 /// name: its authority, its seal, and its name, made shared once as it is sealed (an open held to it
-/// shares the name in its pool key).
+/// shares the name in its reuse set key).
 pub(crate) type MemberAnchored =
     Mutex<ByMember<(String, Option<Arc<tls::client::Sealed>>, Arc<str>)>>;
 
@@ -765,8 +765,8 @@ pub struct Connector {
     wake: WakeTicket,
     judge: Arc<dyn DialJudge>,
     /// One listener per inbound need.
-    /// The per-worker pools of dialled connections.
-    pub(crate) pools: Pools,
+    /// The per-worker reuse sets of dialled connections.
+    pub(crate) reuse_sets: ReuseSets,
     /// The trust anchors each sealed destination's connections are held to.
     pub(crate) anchored: Anchored,
     /// The trust anchors each sealed REGISTRATION's own connections are held to: two registrations
@@ -780,7 +780,7 @@ pub struct Connector {
     /// The instances whose connections' authority the host writes
     pub(crate) authority_held: Mutex<HashSet<InstanceId>>,
     /// The instances whose core-held `insecure_transport.accept` holds `plaintext`
-    /// ([`DeclaredConns::accept_plaintext`], #297 model A): every open they make may dial plaintext.
+    /// ([`DeclaredConns::accept_plaintext`], #297 option A): every open they make may dial plaintext.
     pub(crate) plaintext_owners: Mutex<HashSet<InstanceId>>,
     /// THE ABI RULES FLAGGED, once per instance and code ([`Connector::flag_once`]): BUSBAR-6017 (a
     /// retired need shape), 6014 (a refused call) and 6015 (an honoured deprecated value), each
@@ -826,7 +826,7 @@ impl Default for Connector {
             tls_policy: None,
             wake: Arc::new(|_, _| {}),
             judge: Arc::new(LiteralsOnly(guard::Guard::default())),
-            pools: Pools::new(PoolPosture::NONE),
+            reuse_sets: ReuseSets::new(ReusePosture::NONE),
             anchored: Mutex::new(HashMap::new()),
             member_anchored: Mutex::default(),
             registered: Mutex::new(HashMap::new()),
@@ -939,7 +939,7 @@ impl Connector {
 
     /// Whether `caller`'s open of `desc` carries its owner's core-held plaintext acceptance: the
     /// opener stated it ([`OpenDesc::plaintext_accepted`]) or the host registered the owner's
-    /// acceptance ([`DeclaredConns::accept_plaintext`]). SEC-2 (#297 model A): nothing else does.
+    /// acceptance ([`DeclaredConns::accept_plaintext`]). SEC-2 (#297 option A): nothing else does.
     fn plaintext_accepted(&self, caller: InstanceId, desc: &OpenDesc<'_>) -> bool {
         desc.plaintext_accepted || self.owner_accepts_plaintext(caller)
     }
@@ -1013,10 +1013,10 @@ impl Connector {
         self
     }
 
-    /// Publish the effective boot's validated transport view, listener ports and pool posture
-    pub fn finalize_boot_metadata(&self, own_ports: &[u16], posture: PoolPosture) {
+    /// Publish the effective boot's validated transport view, listener ports and reuse set posture
+    pub fn finalize_boot_metadata(&self, own_ports: &[u16], posture: ReusePosture) {
         self.judge.own_ports_applied(own_ports);
-        self.pools.reconfigure(posture);
+        self.reuse_sets.reconfigure(posture);
         crate::off_path::conns::flush_native_idle(&self.native_idle, None);
     }
 
@@ -1058,8 +1058,8 @@ impl Connector {
 
     /// The same connector keeping dialled connections under `posture` (the deployment's
     #[must_use]
-    pub fn pooling(mut self, posture: PoolPosture) -> Self {
-        self.pools = Pools::new(posture);
+    pub fn pooling(mut self, posture: ReusePosture) -> Self {
+        self.reuse_sets = ReuseSets::new(posture);
         self
     }
 
