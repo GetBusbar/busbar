@@ -1012,7 +1012,7 @@ fn an_anonymous_binding_grants_only_the_kinds_a_loaded_plane_image_states() {
     assert!(!crate::governance::plane_declares_kind("pool"));
 }
 
-/// MCP-TOOLKIND: a plane checks grants under a kind no route of it states (plane-mcp asks under
+/// MCP-TOOLKIND: a plane checks grants under a kind no route of it states (plane-tools asks under
 /// `mcp_tool`; its routes walk `mcp_server`). The describe's `D_CHECKED_KIND` declares it with the
 /// route-stated kinds before role bindings are judged, so a per-name grant of it validates. A
 /// describe refused for a route without admission declares none of its checked kinds, a kind no
@@ -1419,6 +1419,7 @@ fn test_auth_policy_valid_block_passes() {
         ]),
         max_ttl: Some("90d".to_string()),
         mint_ceilings: ceilings,
+        ..Default::default()
     };
     let errs = policy_errors(&root_with_auth_policy(policy));
     assert!(errs.is_empty(), "a valid policy adds no error: {errs:?}");
@@ -1477,7 +1478,7 @@ fn test_validate_refuses_every_duration_past_the_runtime_horizon() {
         .is_some());
 }
 
-/// ROOT-TERM-CUT: the configured lanes are handed in (the llm plane's members, qualified by its
+/// ROOT-TERM-CUT: the configured lanes are handed in (the models plane's members, qualified by its
 /// plane), as each plane's configured definitions enumerate them; no core `models:` remains.
 fn validate_cost_metadata(
     cfg: &RootCfg,
@@ -1560,11 +1561,11 @@ const fn bc(
     crate::plane_driver::registry::BillableClass { class, family }
 }
 
-/// ROOT-TERM-CUT: the llm plane, judged like every plane: its card is its block's `pools.rate_card`,
+/// ROOT-TERM-CUT: the models plane, judged like every plane: its card is its block's `pools.rate_card`,
 /// each lane qualified by its plane and priced by `units.<class>` (no flat card, no `*_utok`).
-static LLM_PLANE: crate::plane_driver::registry::PlaneDeclaration =
+static MODELS_PLANE: crate::plane_driver::registry::PlaneDeclaration =
     crate::plane_driver::registry::PlaneDeclaration {
-        key: "llm",
+        key: "models",
         fallback: false,
         config_section: "pools",
         subject_noun: "model",
@@ -1579,7 +1580,7 @@ static LLM_PLANE: crate::plane_driver::registry::PlaneDeclaration =
         ..CLASS_PLANE
     };
 
-/// The llm plane's card as its `pools.rate_card` writes it, each lane qualified by its plane.
+/// The models plane's card as its `pools.rate_card` writes it, each lane qualified by its plane.
 fn llm_card(y: &str) -> std::collections::BTreeMap<String, config::RateEntryCfg> {
     busbar_contract::yaml::from_str::<std::collections::BTreeMap<String, config::RateEntryCfg>>(y)
         .expect("a card parses")
@@ -1588,9 +1589,9 @@ fn llm_card(y: &str) -> std::collections::BTreeMap<String, config::RateEntryCfg>
         .collect()
 }
 
-/// `lane` of the llm plane, qualified as the composed card and the ledger key it.
+/// `lane` of the models plane, qualified as the composed card and the ledger key it.
 fn llm_lane(lane: &str) -> String {
-    format!("{}{PLANE_LANE_SEP}{lane}", LLM_PLANE.key)
+    format!("{}{PLANE_LANE_SEP}{lane}", MODELS_PLANE.key)
 }
 
 fn plane_card(
@@ -1618,7 +1619,7 @@ fn a_card_missing_a_declared_class_warns_without_refusing_startup() {
         "m: { units: { input: 3, output: 0, cache_read: 0, cache_write: 3 } }\n",
     ));
     let (result, warnings) =
-        capture_rate_warnings(|| validate_cost_metadata(&cfg, &[], &[&LLM_PLANE]));
+        capture_rate_warnings(|| validate_cost_metadata(&cfg, &[], &[&MODELS_PLANE]));
     assert!(result.is_ok(), "{result:?}");
     assert!(
         warnings.contains("WARN") && warnings.contains("BUSBAR-3026"),
@@ -1642,7 +1643,7 @@ fn a_card_configuring_every_declared_class_passes_with_explicit_zero() {
          images: 0 } }\n",
     ));
     let (result, warnings) =
-        capture_rate_warnings(|| validate_cost_metadata(&cfg, &[], &[&LLM_PLANE]));
+        capture_rate_warnings(|| validate_cost_metadata(&cfg, &[], &[&MODELS_PLANE]));
     assert!(result.is_ok(), "{result:?}");
     assert!(!warnings.contains("BUSBAR-3026"), "{warnings}");
 }
@@ -1705,7 +1706,7 @@ fn a_model_lane_the_card_leaves_out_is_refused_while_no_card_only_warns() {
         "m2: { units: { input: 1, output: 0, cache_read: 0, cache_write: 1, search_units: 0, \
          images: 0 } }",
     ));
-    let errors = validate_cost_metadata(&cfg, &lanes, &[&LLM_PLANE])
+    let errors = validate_cost_metadata(&cfg, &lanes, &[&MODELS_PLANE])
         .expect_err("a present card that leaves model 'm1' out is refused");
     assert!(
         errors
@@ -1716,7 +1717,7 @@ fn a_model_lane_the_card_leaves_out_is_refused_while_no_card_only_warns() {
 
     cfg.rate_card = None;
     let (result, warnings) =
-        capture_rate_warnings(|| validate_cost_metadata(&cfg, &lanes, &[&LLM_PLANE]));
+        capture_rate_warnings(|| validate_cost_metadata(&cfg, &lanes, &[&MODELS_PLANE]));
     assert!(result.is_ok(), "no card is advisory only: {result:?}");
     assert!(
         warnings
@@ -1732,7 +1733,7 @@ fn a_present_card_refuses_every_configured_lane_it_does_not_name() {
     const A: &str = "a: { units: { input: 1, output: 0, cache_read: 0, cache_write: 1, \
                      search_units: 0, images: 0 } }";
     cfg.rate_card = Some(llm_card(A));
-    let errors = validate_cost_metadata(&cfg, &lanes, &[&LLM_PLANE])
+    let errors = validate_cost_metadata(&cfg, &lanes, &[&MODELS_PLANE])
         .expect_err("a present card silent about configured models is refused");
     assert_eq!(
         errors,
@@ -1757,7 +1758,7 @@ fn a_present_card_refuses_every_configured_lane_it_does_not_name() {
         .join("\n");
     cfg.rate_card = Some(llm_card(&pasted));
     let (result, warnings) =
-        capture_rate_warnings(|| validate_cost_metadata(&cfg, &lanes, &[&LLM_PLANE]));
+        capture_rate_warnings(|| validate_cost_metadata(&cfg, &lanes, &[&MODELS_PLANE]));
     assert!(result.is_ok(), "the pasted stub is accepted: {result:?}");
     assert!(
         !warnings.contains("BUSBAR-3026") && !warnings.contains("CONFIG_RATE_CARD_MISSING"),
@@ -1816,7 +1817,9 @@ fn a_named_lane_without_token_rates_is_accepted_as_in_1_5_5() {
         "a: { units: { input: 0, output: 1, cache_read: 0, cache_write: 0 } }\n\
          b: { units: { input: 1, output: 1, cache_read: 0, cache_write: 1 } }",
     ));
-    assert!(validate_cost_metadata(&cfg, &[llm_lane("a"), llm_lane("b")], &[&LLM_PLANE]).is_ok());
+    assert!(
+        validate_cost_metadata(&cfg, &[llm_lane("a"), llm_lane("b")], &[&MODELS_PLANE]).is_ok()
+    );
 }
 
 #[test]
@@ -1827,7 +1830,7 @@ fn missing_model_entries_refuse_while_unknown_models_and_invalid_rates_still_fai
         "a: { units: { input: 1, output: 0, cache_read: 0, cache_write: 1, search_units: 0, \
          images: 0 } }",
     ));
-    let refused = validate_cost_metadata(&cfg, &lanes, &[&LLM_PLANE])
+    let refused = validate_cost_metadata(&cfg, &lanes, &[&MODELS_PLANE])
         .expect_err("a present card silent about model 'b' is refused");
     assert_eq!(
         refused,
@@ -2043,7 +2046,7 @@ fn a_dropped_in_planes_declared_classes_are_honoured() {
 
 #[test]
 fn a_card_configuring_an_undeclared_class_fails_naming_it_and_the_declared_list() {
-    let declarations = &[&LLM_PLANE, &CLASS_PLANE];
+    let declarations = &[&MODELS_PLANE, &CLASS_PLANE];
     let mut cfg = make_root_cfg(HashMap::new());
     cfg.rate_card = Some(llm_card(
         "m: { units: { input: 3, output: 0, cache_read: 0, cache_write: 3, search_units: 0, \
@@ -2272,4 +2275,207 @@ fn grant_scope_a_wildcard_is_the_sole_entry_or_refused() {
     ] {
         assert!(!wildcard_refused(fine), "{fine}: {:?}", judged(fine));
     }
+}
+
+fn delegated(block: config::DelegatedMintCfg) -> Vec<String> {
+    policy_errors(&root_with_auth_policy(config::AuthPolicyCfg {
+        delegated_mint: block,
+        ..Default::default()
+    }))
+}
+
+fn enabled_block() -> config::DelegatedMintCfg {
+    config::DelegatedMintCfg {
+        enabled: true,
+        principals: config::DelegatedPrincipalsCfg {
+            ids: vec!["vk_parent".to_string()],
+            ..Default::default()
+        },
+        max_ttl: Some("15m".to_string()),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn delegated_mint_default_and_a_complete_block_pass() {
+    assert!(delegated(config::DelegatedMintCfg::default()).is_empty());
+    assert!(delegated(enabled_block()).is_empty());
+}
+
+#[test]
+fn delegated_mint_enabled_without_max_ttl_is_refused() {
+    let errs = delegated(config::DelegatedMintCfg {
+        max_ttl: None,
+        ..enabled_block()
+    });
+    assert!(errs
+        .iter()
+        .any(|e| e.contains("delegated_mint") && e.contains("max_ttl")));
+}
+
+#[test]
+fn delegated_mint_max_depth_outside_one_to_three_is_refused() {
+    for depth in [0, 4] {
+        let errs = delegated(config::DelegatedMintCfg {
+            max_depth: depth,
+            ..enabled_block()
+        });
+        assert!(
+            errs.iter().any(|e| e.contains("delegated_mint.max_depth")),
+            "depth {depth}: {errs:?}"
+        );
+    }
+    for depth in [1, 3] {
+        let errs = delegated(config::DelegatedMintCfg {
+            max_depth: depth,
+            ..enabled_block()
+        });
+        assert!(errs.is_empty(), "depth {depth}: {errs:?}");
+    }
+}
+
+#[test]
+fn delegated_mint_enabled_with_empty_principals_is_refused() {
+    let errs = delegated(config::DelegatedMintCfg {
+        principals: Default::default(),
+        ..enabled_block()
+    });
+    assert!(errs.iter().any(|e| e.contains("empty principals")));
+}
+
+#[test]
+fn delegated_mint_instance_that_is_not_loaded_is_refused() {
+    let mut block = enabled_block();
+    block
+        .instances
+        .insert("no-such-plane".to_string(), Default::default());
+    let errs = delegated(block);
+    assert!(errs
+        .iter()
+        .any(|e| e.contains("instances.no-such-plane") && e.contains("no loaded plane instance")));
+}
+
+#[test]
+fn delegated_mint_bad_durations_and_zero_bounds_are_refused() {
+    let errs = delegated(config::DelegatedMintCfg {
+        max_ttl: Some("wat".to_string()),
+        ..enabled_block()
+    });
+    assert!(errs
+        .iter()
+        .any(|e| e.contains("delegated_mint.max_ttl") && e.contains("not a valid duration")));
+    let errs = delegated(config::DelegatedMintCfg {
+        rate: config::DelegatedRateCfg {
+            max: 0,
+            window: "wat".to_string(),
+        },
+        ..enabled_block()
+    });
+    for needle in ["rate.max", "rate.window"] {
+        assert!(
+            errs.iter().any(|e| e.contains(needle)),
+            "{needle}: {errs:?}"
+        );
+    }
+}
+
+#[test]
+fn delegated_mint_instance_keys_are_not_yet_accepted() {
+    let text = "delegated_mint:\n  instances:\n    p:\n      extra_scopes: {}\n";
+    assert!(busbar_contract::yaml::from_str::<config::AuthPolicyCfg>(text).is_err());
+    let text = "delegated_mint:\n  enabled: true\n  max_ttl: 15m\n  rate: { max: 5, window: 1m }\n";
+    let parsed: config::AuthPolicyCfg = busbar_contract::yaml::from_str(text).unwrap();
+    assert_eq!(parsed.delegated_mint.max_depth, 1);
+    assert_eq!(parsed.delegated_mint.rate.max, 5);
+}
+
+fn verify_only_errors(
+    signing_key: Option<&str>,
+    verify_only: &[&str],
+    delegated: bool,
+) -> Vec<String> {
+    let reference = |name: &str| config::secret::descriptor_reference(name);
+    let mut auth = config::AuthCfg::default_none();
+    auth.signing_key = signing_key.map(reference);
+    auth.signing_keys_verify_only = verify_only.iter().map(|name| reference(name)).collect();
+    if delegated {
+        auth.policy.delegated_mint = enabled_block();
+    }
+    let mut cfg = make_root_cfg(HashMap::new());
+    cfg.auth = Some(auth);
+    validate(&cfg)
+        .err()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|e| e.contains("signing_keys_verify_only"))
+        .collect()
+}
+
+#[test]
+fn delegated_mint_verify_only_keys_up_to_two_distinct_pass() {
+    assert!(verify_only_errors(Some("K_CUR"), &[], true).is_empty());
+    assert!(verify_only_errors(Some("K_CUR"), &["K_OLD1"], true).is_empty());
+    assert!(verify_only_errors(Some("K_CUR"), &["K_OLD1", "K_OLD2"], true).is_empty());
+}
+
+#[test]
+fn delegated_mint_verify_only_keys_above_two_are_refused() {
+    let errs = verify_only_errors(Some("K_CUR"), &["K_OLD1", "K_OLD2", "K_OLD3"], true);
+    assert!(
+        errs.iter().any(|e| e.contains("at most 2")),
+        "three verify-only keys: {errs:?}"
+    );
+}
+
+#[test]
+fn delegated_mint_verify_only_key_equal_to_signing_key_is_refused() {
+    let errs = verify_only_errors(Some("K_CUR"), &["K_CUR"], true);
+    assert!(
+        errs.iter().any(|e| e.contains("equals auth.signing_key")),
+        "{errs:?}"
+    );
+}
+
+#[test]
+fn delegated_mint_verify_only_key_without_signing_key_is_refused() {
+    let errs = verify_only_errors(None, &["K_OLD1"], true);
+    assert!(
+        errs.iter()
+            .any(|e| e.contains("auth.signing_key is absent")),
+        "{errs:?}"
+    );
+}
+
+#[test]
+fn delegated_mint_verify_only_keys_parse_as_secret_refs_beside_signing_key() {
+    let parsed: config::AuthDeployCfg = busbar_contract::yaml::from_str(
+        "signing_key: { module: fixture-source, settings: { slot: CUR } }\n\
+         signing_keys_verify_only:\n  - { module: fixture-source, settings: { slot: OLD } }\n",
+    )
+    .unwrap();
+    assert_eq!(parsed.signing_keys_verify_only.len(), 1);
+    assert_ne!(
+        parsed.signing_key.unwrap(),
+        parsed.signing_keys_verify_only[0]
+    );
+}
+
+#[test]
+fn delegated_mint_max_ttl_above_24h_is_refused() {
+    for ttl in ["25h", "2d"] {
+        let errs = delegated(config::DelegatedMintCfg {
+            max_ttl: Some(ttl.to_string()),
+            ..enabled_block()
+        });
+        assert!(
+            errs.iter()
+                .any(|e| e.contains("delegated_mint.max_ttl") && e.contains("24h hard cap")),
+            "{ttl}: {errs:?}"
+        );
+    }
+    let errs = delegated(config::DelegatedMintCfg {
+        max_ttl: Some("24h".to_string()),
+        ..enabled_block()
+    });
+    assert!(errs.is_empty(), "24h is the cap itself: {errs:?}");
 }
