@@ -41,12 +41,19 @@ serde-saphyr = { version = "2.1.1", default-features = false, features = ["deser
 aws-lc-rs = { version = "1.19", default-features = false, features = ["aws-lc-sys"] }
 base64 = "0.22"
 crc32fast = "1"
-# Safe syscalls: kill the child, the clock tick and the page size (no libc, no unsafe).
-rustix = { version = "1", default-features = false, features = ["std", "process", "param"] }
 # The mock's TLS listener (MCP cert_spki pins, https JWKS): AWS-LC only, the one provider the product ships (busbar-crypto, 229).
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs"] }
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "aws_lc_rs", "pem"] }
+
+[target.'cfg(unix)'.dependencies]
+# Safe syscalls: SIGTERM the child, the clock tick and the page size (no libc, no unsafe).
+rustix = { version = "1", default-features = false, features = ["std", "process", "param"] }
+
+[target.'cfg(windows)'.dependencies]
+# The one process-creation flag the gateway is spawned with on Windows (CREATE_NEW_CONSOLE, its own
+# console, so closing that console stops it gracefully); a constant only, no call. Already in this lock.
+windows-sys = { version = "0.61", features = ["Win32_System_Threading"] }
 
 [profile.release]
 debug = "line-tables-only"
