@@ -67,6 +67,12 @@ async fn create_and_rotate_operation_namespaces_survive_cache_loss() {
                 continue;
             }
             busbar_kernel::snapshot::init_for_test(std::time::Duration::from_secs(3600));
+            // The admin application and the process start stamp, installed as main installs
+            // them before the admin surface can answer.
+            crate::dist_root_install::install();
+            busbar_core_admin::install();
+            busbar_core_admin::mark_start();
+            crate::root::connector::install_io_reactor();
             let (module, directory, settings) = crate::distribution::rig::actual_store(&format!(
                 "operation-namespaces-{create_first}-{lose_cache}"
             ));
