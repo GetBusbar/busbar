@@ -247,6 +247,8 @@ async fn test_scrape_gauges_uncapped_group_bucket_no_remaining() {
 #[allow(clippy::field_reassign_with_default)]
 async fn test_scrape_gauges_bucket_model_tier_and_key_labels() {
     crate::snapshot::init_for_test(Duration::from_secs(3600));
+    // The member label is the bound fallback plane's word (D298).
+    crate::test_hooks::bind_metric_words_plane();
 
     let mut key = sample_vkey("vk_bucket_test1");
     key.group = Some("growth".to_string());
@@ -637,6 +639,8 @@ fn phase_cells_survive_actual_pending_and_failed_recorder_installation() {
     if failing {
         metrics::set_global_recorder(metrics::NoopRecorder).unwrap();
     }
+    // The member set label is the bound fallback plane's word (D298).
+    crate::test_hooks::bind_metric_words_plane();
     let phase = crate::telemetry::histogram_slot(
         crate::telemetry::REQUEST_PHASE_DURATION,
         &[
@@ -1004,7 +1008,12 @@ macro_rules! gauge_plane {
                     served_op_classes: &[],
                     record_attributes: &[],
                     caller_credential_refusal: None,
-                    metric_labels: &[],
+                    // A fallback plane states busbar-plane-llm's metric words (D298).
+                    metric_labels: if $fallback {
+                        crate::test_hooks::metric_words::FALLBACK
+                    } else {
+                        &[]
+                    },
                 },
                 wire_format_names: |_| &[],
                 provider_dialects: |_| &[],
