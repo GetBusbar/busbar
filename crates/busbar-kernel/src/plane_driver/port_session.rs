@@ -2028,12 +2028,16 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
                     .any(|item| matches!(item, ToClient::Msg { .. }))
             {
                 Some("the answer writes a message to the caller")
+            // A further exchange (UP_NEW, id other than 0) is driven for a DATA unit: it is sent on the
+            // attempt's own member once the reply before it ended, re-admitted there under the unit's
+            // admitted request (`port_upstream::follow`, `FarEnd::followup`). Messages stay a message
+            // session's alone, on exchange 0 alone.
             } else if answer
                 .exchanges
                 .iter()
-                .any(|exchange| exchange.id != 0 || (!messages && !exchange.msgs.is_empty()))
+                .any(|exchange| !exchange.msgs.is_empty() && (!messages || exchange.id != 0))
             {
-                Some("the answer opens an exchange other than exchange 0")
+                Some("the answer writes messages to an exchange")
             // The reads (LOOKUP, ENTITLE, JUDGE, and the destination's verification: TRUST,
             // TRUST_VERIFY), the handle that scopes an anonymous caller (HANDLE), and record writes
             // (STORE, DELETE, COMMIT) whose own flags bind every record to the caller

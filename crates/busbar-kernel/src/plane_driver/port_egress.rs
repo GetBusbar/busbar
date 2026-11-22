@@ -1305,6 +1305,35 @@ impl<'s, 'w, F: FarEnd + Send> UpSend for WalkSend<'s, 'w, F> {
         opened.rest.queued = queued;
         Ok(opened)
     }
+
+    async fn follow<'a>(
+        &'a mut self,
+        _member: &'a Candidate,
+        exchange: UpExchange,
+    ) -> Result<UpOpen<Chunks<'a, F>>, SendFailed> {
+        let s = self.0;
+        if s.request_walk.is_some() && !s.admitted.get().is_some_and(AdmittedRequest::is_live) {
+            return Err(SendFailed);
+        }
+        // A sighting fetch is one plain request and reply; a further exchange carries no messages (a
+        // relay is exchange 0's alone).
+        if s.sight.get() || !exchange.msgs.is_empty() {
+            tracing::warn!(
+                "a further exchange is a sighting's or carries messages; it is not sent"
+            );
+            return Err(SendFailed);
+        }
+        let far = s.far.get().ok_or(SendFailed)?;
+        // The far end continues on the member whose response completed, or refuses: it re-checks the
+        // member, its breaker and the admission, and derives the credential again (`FarEnd::followup`).
+        let request = s.request(exchange).ok_or(SendFailed)?;
+        s.open_attempt(far);
+        if !far.followup(s.token, request).await {
+            failed_over(far, s.token, Some(&s.attempt));
+            return Err(SendFailed);
+        }
+        read_open(far, s.token, Some(&s.attempt)).await
+    }
 }
 
 /// The affinity key as the walk's sticky-routing number: the sanctioned hasher (foldhash, ruling 311) under its
