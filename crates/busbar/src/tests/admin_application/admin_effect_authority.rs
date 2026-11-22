@@ -288,7 +288,7 @@ async fn actual_store_queued_effect_rechecks_revoked_provider_and_preserves_comm
     // path and verifies that the transaction retains its typed Forbidden admission result.
     let cfg = busbar_kernel::config::resolve(
         &busbar_kernel::config::deploy_from_deserializer(
-            document,
+            document.clone(),
             &crate::root::boot::axis_test_grammar(),
         )
         .unwrap(),

@@ -4,7 +4,7 @@
 //! THE READ-ONLY TRUST HANDLE the admin read surface holds (TRUST-ADMIN-PRODUCER-DESIGN r3 §2.1).
 //!
 //! A concrete struct over the serving kernel, never a trait: it exposes the trust book's rows, the
-//! counterparties' facts, the standing attachment, the kept decisions (already redacted) and the
+//! counterparties' facts, the standing attachment, the kept rulings (already redacted) and the
 //! custody state. It cannot decide, admit or sight, so holding an `AppHandle` grants no trust
 //! mutation authority.
 
@@ -14,7 +14,7 @@ use super::book::{CounterpartyFacts, DecidedBy, KeyRow};
 use super::demotion::DemotionRow;
 use crate::host_services::KernelServices;
 
-/// Whether trust decisions can be kept durably (r3 §6).
+/// Whether trust rulings can be kept durably (r3 §6).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Custody {
     /// A decision record bound to a Store.
@@ -23,7 +23,7 @@ pub enum Custody {
     Unbound,
 }
 
-/// Why kept decisions could not be read.
+/// Why kept rulings could not be read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Unavailable(pub String);
 
@@ -140,7 +140,7 @@ impl TrustReadout {
         self.kernel.standing_attached()
     }
 
-    /// Whether decisions can be kept durably.
+    /// Whether rulings can be kept durably.
     #[must_use]
     pub fn custody(&self) -> Custody {
         if self.kernel.trust_decision_record().is_some() {
