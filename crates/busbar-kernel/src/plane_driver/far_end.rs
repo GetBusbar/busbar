@@ -66,8 +66,8 @@ use busbar_contract::transport::wire::{WireFault, WireStatus, WireStatusClass};
 use busbar_kernel_egress::{
     attempt::attempt_cap_ms,
     ports::{
-        disposition, net, Breaker, Capacity, Classified, DestinationId, Dispatched, Disposition,
-        Journal, Outcome, Permit, StatedLabels, Telemetry, UpstreamStatus,
+        disposition, net, Breaker, Classified, DestinationId, Dispatched, Disposition, Journal,
+        MemberPermits, Outcome, Permit, StatedLabels, Telemetry, UpstreamStatus,
     },
     walk::budget_secs,
     Member, Pool, Shape, Shed, Step, Taken, Walk, WalkPorts,
@@ -291,7 +291,7 @@ pub struct Egress {
 
     pub breaker: BreakerSource,
 
-    pub capacity: Arc<dyn Capacity>,
+    pub capacity: Arc<MemberPermits>,
 
     pub clock: HostClock,
 
@@ -1619,7 +1619,9 @@ impl EgressFarEnd<'_> {
             attempt,
             pool: member_set.clone(),
             destination: member.destination,
-            lane: member.lane,
+            // The member's name is its lane key (`plane<SEP>member`, as the seat built the
+            // pool): the dial names the lane it went to, shared, never copied.
+            lane: Some(member.name.clone()),
             unit: self.route.unit,
         };
         // The pick, the dispatch record and the live attempt share the member's, the member set's and
