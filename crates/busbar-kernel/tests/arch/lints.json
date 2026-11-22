@@ -5,7 +5,6 @@
     "traits": {
       "crates/busbar-contract/src/conn.rs": ["LendCredential"],
       "crates/busbar-contract/src/export_calls.rs": ["ExportAxis", "ExportObserver"],
-      "crates/busbar-contract/src/persistence.rs": ["PersistenceBackend"],
       "crates/busbar-contract/src/persistence/conformance.rs": ["Subject"],
       "crates/busbar-contract/src/plugin_rows.rs": ["PluginRows"],
       "crates/busbar-contract/src/plugin_settings.rs": ["Custody"],

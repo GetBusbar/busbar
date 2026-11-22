@@ -21,7 +21,7 @@ use busbar_core_connector::need::network::{
     BootstrapConnector, NetworkInputs, ServingConnector, SharedResolver,
 };
 use busbar_core_connector::need::{ConnectorIo, HostNeeds, NeedLimits};
-use busbar_kernel::auth::native_ticket::{IssuerBound, Issuers, Redeem, TicketDesk};
+use busbar_kernel::auth::native_ticket::{IssuerBound, Issuers, TicketDesk, TicketDoor};
 use busbar_kernel::channels::signals::SignalRegistry;
 use busbar_kernel::channels::SessionSignals;
 use busbar_kernel::config::{PluginsCfg, RootCfg};
@@ -175,7 +175,7 @@ fn ticket_store<R: PluginRecords + Clone + 'static>(
             ));
             TicketStore {
                 tickets: Arc::clone(&bound) as Arc<dyn Tickets>,
-                door: Some(bound as Arc<dyn Redeem>),
+                door: Some(bound as Arc<TicketDoor>),
             }
         }
         None => {
@@ -191,7 +191,7 @@ struct TicketStore {
     tickets: Arc<dyn Tickets>,
     /// The door the instance's native ticket routes redeem at ([`TicketDesk`]); `None`: the store is shut, and
     /// no ticket route of the instance is mounted.
-    door: Option<Arc<dyn Redeem>>,
+    door: Option<Arc<TicketDoor>>,
 }
 
 impl TicketStore {

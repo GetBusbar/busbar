@@ -25,7 +25,9 @@ use busbar_contract::kinds::codes::KindCode;
 use busbar_contract::route::{RouteAuth, METHOD_POST};
 use busbar_contract::services::Caller;
 use busbar_kernel::auth::native_data::{DataAuthorization, DataPreparationFailed, DataRefused};
-use busbar_kernel::auth::native_ticket::{IssuerBound, Issuers, Redeem, TicketDesk, TICKET_DOOR};
+use busbar_kernel::auth::native_ticket::{
+    IssuerBound, Issuers, TicketDesk, TicketDoor, TICKET_DOOR,
+};
 use busbar_kernel::governance::{GovState, NewKeySpec};
 use busbar_kernel::host_services::{KernelServices, NativeInvocationAdmission};
 use busbar_kernel::inbound::native::{Arrival, RouteTarget};
@@ -236,7 +238,7 @@ fn seat(
     routes: Vec<RouteInfo>,
     audience: Option<&str>,
     challenge: Option<&'static str>,
-    desk: Option<(Arc<dyn Redeem>, Arc<Issuers>)>,
+    desk: Option<(Arc<TicketDoor>, Arc<Issuers>)>,
 ) -> (PortSeat, NativeInvocationAdmission) {
     let caller = Caller::issue(
         &busbar_kernel::seal::acquire(),
@@ -460,7 +462,7 @@ impl Rig {
             None,
             None,
             Some((
-                Arc::clone(&tickets) as Arc<dyn Redeem>,
+                Arc::clone(&tickets) as Arc<TicketDoor>,
                 Arc::clone(&issuers),
             )),
         );
