@@ -793,7 +793,7 @@ pub(crate) fn native_candidate_factory(
     plan: &Arc<crate::root::min3_listener_plan::NativeListenerPlan>,
     node: &Arc<crate::root::plane_node::Node>,
     observers: &Arc<crate::root::export_observer::ExportObservers>,
-    services: &busbar_kernel::plane_driver::port_services::Services,
+    services: &Arc<crate::root::serve::Services>,
 ) -> Arc<crate::root::min3_candidate::Factory> {
     crate::root::min3_candidate::Factory::new(
         shared,
