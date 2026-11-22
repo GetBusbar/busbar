@@ -41,12 +41,20 @@ pub(crate) fn mount<T: AdminTransport>(router: CoreRouter, transport: &T) -> Cor
         prefix = %prefix,
         "native API surface mounted"
     );
-    router.nest(
-        &prefix,
-        transport.router(),
-        &SURFACE_METHODS,
-        RouteAuth::Admin,
-    )
+    router
+        .nest(
+            &prefix,
+            transport.router(),
+            &SURFACE_METHODS,
+            RouteAuth::Admin,
+        )
+        // The API root is the admin surface's: an unmatched `/api/...` path is judged by the
+        // operator chain and answered 404 in the admin envelope, never by the data chain.
+        .claim(
+            crate::v1::contract::API_ROOT,
+            &SURFACE_METHODS,
+            RouteAuth::Admin,
+        )
 }
 
 #[cfg(test)]
