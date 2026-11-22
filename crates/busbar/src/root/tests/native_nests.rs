@@ -1453,6 +1453,7 @@ mod nest_custody {
                     scope: None,
                     on_exhaust: None,
                     downgrade_to: None,
+                    on_exhaustion: None,
                 }],
                 ..GroupCfg::default()
             },
@@ -1895,6 +1896,7 @@ mod nest_custody {
                     scope: None,
                     on_exhaust: None,
                     downgrade_to: None,
+                    on_exhaustion: None,
                 }],
                 ..GroupCfg::default()
             },
