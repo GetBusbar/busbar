@@ -1281,7 +1281,7 @@ async fn an_operator_egress_reaches_only_the_one_named_member_an_operator_may_re
         OutboundRequest {
             text: false,
             member: busbar_contract::kept::Text::EMPTY,
-            pool: busbar_contract::kept::Text::EMPTY,
+            member_set: busbar_contract::kept::Text::EMPTY,
             attempt_no: 1,
             verb: b"POST".to_vec(),
             target: b"/connect".to_vec(),
@@ -1711,7 +1711,7 @@ mod walked_breaker {
         OutboundRequest {
             text: false,
             member: busbar_contract::kept::Text::EMPTY,
-            pool: busbar_contract::kept::Text::EMPTY,
+            member_set: busbar_contract::kept::Text::EMPTY,
             attempt_no: 1,
             verb: b"POST".to_vec(),
             target: b"/chat".to_vec(),

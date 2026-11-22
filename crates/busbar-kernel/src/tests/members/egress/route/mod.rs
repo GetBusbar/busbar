@@ -400,12 +400,12 @@ fn ports<'p>(
     }
 }
 
-fn request(member: &str, pool: &str, attempt_no: u32) -> OutboundRequest {
+fn request(member: &str, member_set: &str, attempt_no: u32) -> OutboundRequest {
     OutboundRequest {
         text: false,
         need: 0,
         member: member.into(),
-        pool: pool.into(),
+        member_set: member_set.into(),
         attempt_no,
         verb: b"POST".to_vec(),
         target: b"/v1/test".to_vec(),
