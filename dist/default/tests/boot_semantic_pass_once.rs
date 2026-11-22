@@ -33,6 +33,8 @@ fn a_fresh_instance_transition_that_serves_judges_its_configuration_once() {
     std::fs::create_dir_all(&dir).unwrap();
     let data_port = common::boot::free_port();
     let admin_port = common::boot::free_port();
+    let signing = common::chat_spend::signing_key(&dir);
+    let signing = signing.display();
     std::fs::write(
         dir.join("providers.yaml"),
         "first:\n  protocol: openai\n  base_url: \"http://127.0.0.1:9\"\n",
@@ -50,7 +52,8 @@ identity-providers:
     module: admin-tokens
     token: {{ env: BOOT_SEMANTIC_PASS_ONCE_ADMIN_TOKEN }}
 auth:
-  chain: []
+  chain: [keys]
+  signing_key: {{ file: "{signing}" }}
   admin_auth:
     - admin-tokens
 providers:
