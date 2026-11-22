@@ -6,7 +6,6 @@ use super::*;
 pub(crate) async fn protocol_dispatch(
     crate::state::CurrentApp(app): crate::state::CurrentApp,
     OriginalUri(uri): OriginalUri,
-    _body: axum::body::Bytes,
 ) -> Response {
     crate::fallback_error_response(
         &app.planes,
