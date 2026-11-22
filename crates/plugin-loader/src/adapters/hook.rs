@@ -101,7 +101,7 @@ impl<N: Needs> HookAdapter<N> {
         let status = answer.status;
         if status == Status::OK {
             if let Some(metrics) = &self.metrics {
-                record_metrics(answer, &**metrics)
+                record_metrics(answer, metrics)
                     .map_err(|e| PortError::Call(CallError::Fault(e)))?;
             }
             return decode_answer(answer.records(), &inst.scrub)
