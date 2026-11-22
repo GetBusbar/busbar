@@ -10,8 +10,8 @@
 #[path = "common/pools_block.rs"]
 mod pools_block;
 
-/// The llm plane's instance name: its block, card and fees are carried under it.
-const LLM: &str = "llm";
+/// The models plane's instance name: its block, card and fees are carried under it.
+const LLM: &str = "models";
 
 use busbar_kernel::plane_driver::registry::{publish_planes, PlaneDecl, PlaneDeclaration};
 
@@ -32,7 +32,7 @@ fn fixture_grammar() -> busbar_kernel::config::Grammar {
             ],
         )
         .expect("the fixture source declares its shorthand");
-    // The llm plane answers to `pools:`: the fixture's models and pools are its block.
+    // The models plane answers to `pools:`: the fixture's models and pools are its block.
     pools_block::with_planes(
         busbar_kernel::config::Grammar::new(sugars, std::collections::BTreeMap::new(), Vec::new()),
         &[(pools_block::POOLS, LLM)],
