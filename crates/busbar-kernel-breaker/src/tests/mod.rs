@@ -355,6 +355,27 @@ fn a_reachable_pool_cell_is_always_reachable_by_a_hard_down() {
 }
 
 #[test]
+fn a_stated_hard_down_keeps_the_reading_s_reason_on_its_destination() {
+    let unit = BreakerUnit::new();
+    let destination = DestinationId::new(5);
+    let other = DestinationId::new(6);
+    assert_eq!(unit.hard_down_reason(destination), None);
+    assert!(unit.hard_down_stated(destination, Some("credential rejected"), 1_000));
+    assert_eq!(
+        unit.hard_down_reason(destination).as_deref(),
+        Some("credential rejected")
+    );
+    assert!(unit.suppressing(destination, 1_001));
+    assert_eq!(unit.hard_down_reason(other), None);
+    let _ = unit.hard_down_stated(destination, None, 2_000);
+    assert_eq!(
+        unit.hard_down_reason(destination).as_deref(),
+        Some("credential rejected"),
+        "a hard-down that states no reason keeps the last stated one"
+    );
+}
+
+#[test]
 fn budget_spend_never_drives_the_counter_negative() {
     let budget = LifetimeBudget::limited(1);
     assert!(budget.spend());
