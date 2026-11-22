@@ -518,11 +518,12 @@ async fn an_export_route_is_mounted_only_on_the_listener_its_declaration_names()
                         request.binding().route().target(),
                         RouteTarget::Core(RouteAuth::Admin)
                     ),
+                    matches!(request.binding().route().target(), RouteTarget::Unrouted),
                     request.binding().route().line().claimant.clone(),
                 )
             })
     };
-    let Ok((admin, claimant)) = operator_head(1, OPERATOR) else {
+    let Ok((admin, _, claimant)) = operator_head(1, OPERATOR) else {
         panic!("the operator export route is mounted on the operator listener")
     };
     assert!(
@@ -530,9 +531,12 @@ async fn an_export_route_is_mounted_only_on_the_listener_its_declaration_names()
         "it is an operator core route: the admin chain judges it"
     );
     assert_eq!(claimant, Claimant::Clean("export/observer".to_owned()));
+    let Ok((own_admin, own_unrouted, _)) = operator_head(3, OWN) else {
+        panic!("a head off the operator table is answered, never dropped")
+    };
     assert!(
-        operator_head(3, OWN).is_err(),
-        "the instance's non-operator route is not mounted on the operator listener"
+        own_unrouted && !own_admin,
+        "the instance's non-operator route is not mounted on the operator listener: it is unrouted"
     );
 
     let mut hooked = (*app).clone();
