@@ -73,6 +73,13 @@ pub const PROMETHEUS_IMAGE: TestImage = TestImage {
     archive: "export-prometheus",
 };
 
+/// The request-log webhook exporter (the export-webhook row).
+pub const WEBHOOK_IMAGE: TestImage = TestImage {
+    kind: "export",
+    variable: "BUSBAR_TEST_EXPORT_WEBHOOK_CDYLIB",
+    archive: "export-webhook",
+};
+
 /// Stage every image in `images` into `directory`, each signed as [`FIXTURE_PUBLISHER`] with the key
 /// [`trusted_config`] trusts, its manifest completed from its stamp and header. Returns each image's
 /// stamped module name, in order. An unset or missing image fails naming its variable: never a skip.
@@ -407,6 +414,27 @@ pub fn release_policy(release: &SigningKey) -> TrustPolicy {
     }
 }
 
+/// Stage the separately built image `variable` names (`scripts/test-libs.sh`) under `directory` as
+/// a fixture-signed `kind` archive, as an operator drops it in; its stamp names the module. Unset
+/// is a failure naming the variable, never a skip.
+pub(crate) fn stage_dropped_in(directory: &Path, kind: &str, variable: &str) -> String {
+    let path = PathBuf::from(std::env::var_os(variable).unwrap_or_else(|| {
+        panic!("{variable} is unset: it names the image under test (. scripts/test-libs.sh && test_libs); this test never skips")
+    }));
+    assert!(
+        path.is_absolute() && path.is_file(),
+        "{variable} must name an existing image file, got {}",
+        path.display()
+    );
+    let manifest = native_manifest(kind, &path, FIXTURE_PUBLISHER);
+    let module = manifest.name.clone();
+    let bytes = std::fs::read(&path).expect("read the separately built image");
+    let archive = signed(&key(0x5a), manifest, &bytes);
+    std::fs::write(directory.join(format!("{module}.tar.gz")), archive)
+        .expect("stage the signed archive");
+    module
+}
+
 pub fn scratch(tag: &str) -> PathBuf {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let next = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -505,7 +533,7 @@ pub fn native_schema_bomb_path() -> Option<PathBuf> {
 /// The operator admin token an admin test presents, as `Authorization: Bearer`. 1.6 has no open
 /// admin posture (`admin_auth: []` is refused at boot, ADMIN-API-1.6-ONE-MODEL §8.1.1), so an
 /// admin test configures the operator credential and sends this token.
-const OPERATOR_TOKEN: &str = "admintok";
+pub const OPERATOR_TOKEN: &str = "admintok";
 
 /// The operator's 1.6 settings digest, `identity-providers.<operator>.settings.sha256`: the
 /// SHA-256 of [`OPERATOR_TOKEN`] as 64 lower-case hex characters.
