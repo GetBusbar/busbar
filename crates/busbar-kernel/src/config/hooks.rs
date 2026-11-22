@@ -47,7 +47,7 @@ pub struct HookDefCfg {
     #[serde(default)]
     pub timeout_ms: Option<u64>,
     /// Gate failure posture (`reject` | `nothing` | named fallback chain). Default `reject` for a
-    /// `prompt: rw` hook, `nothing` otherwise ([`default_on_error`]).
+    /// `prompt: rw` hook and an output gate, `nothing` otherwise ([`HookCfg::on_error`]).
     #[serde(default)]
     pub on_error: Option<OnErrorCfg>,
     /// Gate restrict empty-intersection behavior.
@@ -196,8 +196,10 @@ impl UserAccess {
     }
 }
 
-/// The pipeline stage a TAP observes (`at:`). Parsed now; the seam that fires taps at each stage
-/// lands in a later slice. Inert on a gate.
+/// A pipeline stage a hook names in `phase:`. The four core stages are what a TAP observes and are
+/// inert on a gate. `output` is the one gate stage: a gate whose `phase:` is `[output]` is an OUTPUT
+/// GATE, which screens what the upstream answered before the caller receives it (docs/hooks.md, "Output gates").
+/// It is not a core stage, so an omitted `phase:` never reaches it.
 #[derive(Debug, Deserialize, Serialize, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum HookStage {
@@ -205,6 +207,7 @@ pub enum HookStage {
     Candidate,
     Routing,
     Response,
+    Output,
 }
 
 impl HookStage {
@@ -214,6 +217,7 @@ impl HookStage {
             HookStage::Candidate => "candidate",
             HookStage::Routing => "routing",
             HookStage::Response => "response",
+            HookStage::Output => "output",
         }
     }
 }
@@ -223,6 +227,7 @@ pub const ALL_HOOK_STAGES: &[HookStage] = &[
     HookStage::Candidate,
     HookStage::Routing,
     HookStage::Response,
+    HookStage::Output,
 ];
 
 pub const CORE_HOOK_PHASES: &[HookStage] = &[
@@ -318,8 +323,8 @@ pub struct HookCfg {
     #[serde(default = "default_policy_timeout_ms")]
     pub timeout_ms: u64,
     /// Fallback when a GATE times out/errors/saturates, or its rewrite cannot be applied — a NAME
-    /// resolved against the same registry as any hook. Absent: [`default_on_error`] for this hook's
-    /// `prompt` grant (`reject` for `rw`, `nothing` otherwise); read it through
+    /// resolved against the same registry as any hook. Absent: `reject` for an output gate, else
+    /// [`default_on_error`] for this hook's `prompt` grant (`reject` for `rw`, `nothing` otherwise); read it through
     /// [`HookCfg::on_error`]. Reserved terminals:
     /// `nothing` (do not participate — a failing gate drops out and cannot displace another gate's
     /// verdict; the posture for non-routing gates like compressors) | `weighted` (same behavior,
@@ -453,9 +458,19 @@ impl HookCfg {
     /// The `on_error` this hook runs under: the configured one, else the default for its `prompt`
     /// grant ([`default_on_error`]).
     pub fn on_error(&self) -> &str {
-        self.on_error
-            .as_deref()
-            .unwrap_or_else(|| default_on_error(self.prompt))
+        self.on_error.as_deref().unwrap_or_else(|| {
+            if self.is_output_gate() {
+                ON_ERROR_REJECT
+            } else {
+                default_on_error(self.prompt)
+            }
+        })
+    }
+
+    /// Whether this hook screens output: it names the `output` stage. Such a hook is held to
+    /// [`crate::config_validate::validate_output_gate`] at load and fails closed by default.
+    pub fn is_output_gate(&self) -> bool {
+        self.phase.contains(&HookStage::Output)
     }
 
     /// Whether this is a gate that runs fail-open on defaults alone: no `on_error` of its own, a
@@ -464,7 +479,7 @@ impl HookCfg {
     pub fn fails_open_by_default(&self) -> bool {
         self.kind == HookKind::Gate
             && self.on_error.is_none()
-            && default_on_error(self.prompt) == ON_ERROR_NOTHING
+            && self.on_error() == ON_ERROR_NOTHING
             && self.timeout_ms == DEFAULT_POLICY_TIMEOUT_MS
     }
 

@@ -247,6 +247,9 @@ fn judge_with_plugins(
         if let Err(refusal) = validate_hook_timeout(hook_name, hook.timeout_ms) {
             errors.push(coded::config_hook_invalid(refusal).into());
         }
+        if let Err(refusal) = validate_output_gate(hook_name, hook) {
+            errors.push(coded::config_hook_invalid(refusal).into());
+        }
         if hook.fails_open_by_default() {
             let hook_name = hook_name.clone();
             advisories.raise(move || {
@@ -775,6 +778,38 @@ fn judge_with_plugins(
     } else {
         Err(errors)
     }
+}
+
+/// An output gate (`phase: [output]`, docs/hooks.md "Output gates") fails closed and only screens:
+/// it is a gate, `output` is its only stage, its failure posture is `reject`, it holds no rewrite
+/// grant, and it states its own deadline, because a missed deadline refuses the response and the
+/// 1 ms default would refuse every one. Judged on the deploy path and on an admin hook write alike;
+/// a hook that names no `output` stage is not judged here.
+pub fn validate_output_gate(name: &str, hook: &crate::config::HookCfg) -> Result<(), String> {
+    if !hook.is_output_gate() {
+        return Ok(());
+    }
+    let fault = if hook.kind != crate::config::HookKind::Gate {
+        "it must be `kind: gate` (a `response` tap already observes how a request ended)"
+    } else if hook
+        .phase
+        .iter()
+        .any(|stage| *stage != crate::config::HookStage::Output)
+    {
+        "`output` must be its only phase (a gate decides at one stage)"
+    } else if hook.on_error() != crate::config::ON_ERROR_REJECT {
+        "its on_error must be `reject`: a failed or late output gate refuses the response"
+    } else if hook.prompt.can_rewrite() {
+        "it cannot hold `prompt: rw` (output is screened, never rewritten)"
+    } else if hook.timeout_ms == crate::config::DEFAULT_POLICY_TIMEOUT_MS {
+        "it must state its own timeout_ms: a missed deadline refuses the response, and the 1 ms \
+         default would refuse every one"
+    } else {
+        return Ok(());
+    };
+    Err(format!(
+        "hook '{name}' is an output gate (`phase: [output]`): {fault}"
+    ))
 }
 
 pub fn validate_hook_timeout(name: &str, timeout_ms: u64) -> Result<(), String> {
