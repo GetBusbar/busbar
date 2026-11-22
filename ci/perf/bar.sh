@@ -6,7 +6,9 @@
 # tools/perf-bar/src/main.rs: the method, the counts and the server directory layout are stated
 # there). Runs on the measurement machine only, never on a laptop.
 #
-#   bar.sh <out.tsv> <reps> <server-dir> [<server-dir> ...]     (SMOKE=1 for a rehearsal)
+#   bar.sh <out.tsv> <reps> <fixture-dir> <server-dir> [<server-dir> ...]     (SMOKE=1 for a rehearsal)
+#
+# <fixture-dir> is the plane's perf fixtures on this machine (busbar-plane-llm testing/perf).
 set -eu
 out=$1
 shift
