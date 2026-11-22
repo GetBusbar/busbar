@@ -512,11 +512,15 @@ fn reads(node: &Node, when: &str) -> Reads {
 /// unchanged, every read still answers, and it still mints a key and reloads as the page says.
 #[test]
 fn e2e_boot_refusals_promised_c94_locked_refuses_admin_config_mutations_changes_nothing() {
+    let abstain = busbar_contract::json::parse_foreign(
+        &busbar_contract::json::to_vec(&abstain()).expect("the abstain answer is JSON"),
+    )
+    .expect("the abstain answer reads as the responder's body");
     let gate = Responder::start_tls(std::collections::BTreeMap::from([(
         String::new(),
         Answer::Http {
             status: 200,
-            body: abstain(),
+            body: abstain,
         },
     )]));
 
