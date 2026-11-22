@@ -121,8 +121,11 @@ fn declaration(context: &InvocationContext) -> RequestDeclaration {
 struct CapturedPost(bool);
 impl EndPost for CapturedPost {
     fn post(&self, _: &crate::teller::UnitCtx, _: crate::teller::Ended) {}
-    fn checkpoint_facts(&self, _: UnitKey) -> Option<Vec<u8>> {
-        self.0.then(|| vec![1])
+    fn checkpoint_facts(&self, _: UnitKey, out: &mut Vec<u8>) -> bool {
+        if self.0 {
+            out.push(1);
+        }
+        self.0
     }
 }
 async fn selected_fixture(
@@ -185,8 +188,9 @@ async fn selected_startup_terminal_captures_latest_original_audit_facts() {
     struct UpdatedPost(Arc<AtomicU8>);
     impl EndPost for UpdatedPost {
         fn post(&self, _: &crate::teller::UnitCtx, _: crate::teller::Ended) {}
-        fn checkpoint_facts(&self, _: UnitKey) -> Option<Vec<u8>> {
-            Some(vec![self.0.load(Ordering::Acquire)])
+        fn checkpoint_facts(&self, _: UnitKey, out: &mut Vec<u8>) -> bool {
+            out.push(self.0.load(Ordering::Acquire));
+            true
         }
     }
     let facts = Arc::new(AtomicU8::new(1));
