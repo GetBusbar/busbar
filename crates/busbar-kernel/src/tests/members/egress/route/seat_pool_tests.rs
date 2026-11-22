@@ -153,6 +153,7 @@ fn a_forward_on_a_seat_composed_from_its_upstreams_reaches_the_upstream() {
         stream_ceiling_secs: STREAM_CEILING_SECS,
         stated_ceiling_secs: 0,
         error_body_max: DEFAULT_ERROR_BODY_MAX,
+        request_body_max: crate::config::limits::default_request_body_max_bytes(),
     };
     let walk = PortEgress::new(
         Arc::new(egress),
@@ -237,6 +238,7 @@ fn a_bound_walk_reaches_only_its_member_and_no_plane_want_widens_it() {
         stream_ceiling_secs: STREAM_CEILING_SECS,
         stated_ceiling_secs: 0,
         error_body_max: DEFAULT_ERROR_BODY_MAX,
+        request_body_max: crate::config::limits::default_request_body_max_bytes(),
     };
     let walk = PortEgress::new(
         Arc::new(egress),

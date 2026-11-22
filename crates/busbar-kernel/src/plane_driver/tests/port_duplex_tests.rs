@@ -53,6 +53,7 @@ enum It {
     UpMsg(u32, &'static [u8]),
     UpBody(&'static [u8]),
     UpEnd,
+    UpCut,
     WakeAt(u64),
     Usage(&'static str, u64),
     Attempt(u32, u32),
@@ -82,6 +83,7 @@ fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
             },
             It::UpBody(bytes) => PlaneOut::UpBody(bytes),
             It::UpEnd => PlaneOut::UpEnd,
+            It::UpCut => PlaneOut::UpCut,
             It::WakeAt(at) => PlaneOut::WakeAt(*at),
             It::Usage(class, amount) => PlaneOut::Usage {
                 class,
@@ -424,6 +426,8 @@ impl Effects for Fx<'_> {
 struct Wire {
     written: Mutex<Vec<(u32, Vec<u8>)>>,
     closed: AtomicUsize,
+    /// Each close the engine asked for, in order: `true` = orderly (the plane's UP_END), `false` = a cut.
+    closes: Mutex<Vec<bool>>,
     /// How many messages the far end takes before a write fails (`None` = all).
     takes: Option<usize>,
     /// The code the far end closed with, where its failure is its own close with a code.
@@ -473,8 +477,10 @@ impl UpChunks for Rest {
         true
     }
 
-    async fn close(&mut self) {
+    async fn close(&mut self, orderly: bool) -> bool {
         self.wire.closed.fetch_add(1, Ordering::SeqCst);
+        self.wire.closes.lock().unwrap().push(orderly);
+        false
     }
 
     fn take_queued(&mut self) -> Vec<(u32, Vec<u8>)> {
@@ -1417,4 +1423,65 @@ fn c_session_order_timer_and_client_pieces_are_delivered_in_turn() {
             "end".to_owned(),
         ]
     );
+}
+
+/// The closes the engine asked of the far end in one run: `true` = orderly.
+fn closes(ran: &Ran) -> Vec<bool> {
+    ran.wire.closes.lock().unwrap().clone()
+}
+
+#[test]
+fn only_up_end_closes_the_far_end_in_order() {
+    let ran = Session::new(
+        vec![Step::Caller(ClientEvent::Closed)],
+        vec![commit(), over()],
+    )
+    .run();
+    assert!(ran.result.is_ok(), "{:?}", ran.result);
+    assert_eq!(
+        closes(&ran),
+        [true],
+        "UP_END is the plane's orderly end: the far end is closed once, in order"
+    );
+}
+
+#[test]
+fn up_cut_closes_the_far_end_as_a_cut() {
+    let ran = Session::new(
+        vec![Step::Caller(ClientEvent::Closed)],
+        vec![commit(), vec![It::UpCut, It::End, It::Finish]],
+    )
+    .run();
+    assert!(ran.result.is_ok(), "{:?}", ran.result);
+    assert_eq!(
+        closes(&ran),
+        [false],
+        "UP_CUT is not an orderly end: an open body is reset, never ended"
+    );
+}
+
+#[test]
+fn a_finish_without_up_end_closes_the_far_end_as_a_cut() {
+    let ran = Session::new(
+        vec![Step::Caller(ClientEvent::Closed)],
+        vec![commit(), vec![It::End, It::Finish]],
+    )
+    .run();
+    assert!(ran.result.is_ok(), "{:?}", ran.result);
+    assert_eq!(
+        closes(&ran),
+        [false],
+        "only UP_END ends cleanly: a FINISH without it lets the far end go as a cut"
+    );
+}
+
+#[test]
+fn a_cut_beside_an_end_in_one_answer_is_a_cut() {
+    let ran = Session::new(
+        vec![Step::Caller(ClientEvent::Closed)],
+        vec![commit(), vec![It::UpEnd, It::UpCut, It::End, It::Finish]],
+    )
+    .run();
+    assert!(ran.result.is_ok(), "{:?}", ran.result);
+    assert_eq!(closes(&ran), [false], "a cut wins over an end");
 }
