@@ -432,7 +432,7 @@ async fn test_admin_v1_audit_records_mutations() {
         .body(
             json::json!({
                 "name": name,
-                "config": {"kind": "tap", "module": "webrequest", "settings": {"url":"http://127.0.0.1:1/"}, "global": true}
+                "config": {"kind": "tap", "module": "webrequest", "insecure_transport": {"accept": "plaintext", "reason": "test fixture webrequest hook on loopback"}, "settings": {"url":"http://127.0.0.1:1/"}, "global": true}
             })
             .to_string(),
         )
@@ -629,7 +629,7 @@ async fn test_admin_v1_delete_hook_takes_effect_live() {
         .body(
             json::json!({
                 "name": "logger",
-                "config": {"kind": "tap", "module": "webrequest", "settings": {"url":"http://127.0.0.1:1/"}, "global": true}
+                "config": {"kind": "tap", "module": "webrequest", "insecure_transport": {"accept": "plaintext", "reason": "test fixture webrequest hook on loopback"}, "settings": {"url":"http://127.0.0.1:1/"}, "global": true}
             })
             .to_string(),
         )
@@ -1145,7 +1145,7 @@ async fn limit_zero_does_not_produce_a_self_referential_cursor() {
     let created = admin(client.post(format!("http://{addr}/api/v1/admin/hooks")))
         .header("content-type", "application/json")
         .body(
-            json::json!({"name": "lz-hook", "config": {"kind": "tap", "module": "webrequest", "settings": {"url":"http://127.0.0.1:1/"}}})
+            json::json!({"name": "lz-hook", "config": {"kind": "tap", "module": "webrequest", "insecure_transport": {"accept": "plaintext", "reason": "test fixture webrequest hook on loopback"}, "settings": {"url":"http://127.0.0.1:1/"}}})
                 .to_string(),
         )
         .send()
@@ -1393,7 +1393,7 @@ async fn test_admin_v1_hook_register_persists_to_overlay() {
         .body(
             json::json!({
                 "name": "persisted_gate",
-                "config": {"kind": "gate", "module": "webrequest", "settings": {"url":"http://127.0.0.1:1/"}, "global": true}
+                "config": {"kind": "gate", "module": "webrequest", "insecure_transport": {"accept": "plaintext", "reason": "test fixture webrequest hook on loopback"}, "settings": {"url":"http://127.0.0.1:1/"}, "global": true}
             })
             .to_string(),
         )
