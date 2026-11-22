@@ -188,7 +188,17 @@ async fn one_recorded_usage_is_one_number_on_every_surface() {
     .expect("the current deployment parses");
     let current = busbar_kernel::config::resolve(&current, &provider_defs)
         .expect("the current deployment resolves");
-    let (next, rotate, limits) = crate::root::real_store::build_app(
+    // The prepared boot App's rules carry no candidate producer (the native one exists only once
+    // it serves), so the rebuild owns the bootstrap view of its own configuration: the booted
+    // rules stay the policy, the Store is the booted App's own.
+    let rules = crate::root::real_store::owned_rules(&current, &plugin_config, rules).await;
+    let core = app
+        .governance
+        .as_ref()
+        .expect("the actual Store opened governance")
+        .core_store_handle()
+        .expect("the booted App's admitted CoreStore");
+    let (next, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
         crate::root::test_plugins::plaintext_listeners(current),
         plugin_config,
         None,
@@ -197,6 +207,8 @@ async fn one_recorded_usage_is_one_number_on_every_surface() {
         (None, None),
         Some(&app),
         &rules,
+        Some(core),
+        false,
     )
     .await
     .expect("the actual current configuration rebuilds against the same Store");
