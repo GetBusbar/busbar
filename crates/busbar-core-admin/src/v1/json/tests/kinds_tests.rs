@@ -193,6 +193,26 @@ fn runtime_plane_facts_match_the_declaration() {
     assert_eq!(facts["fallback"], json!(false));
 }
 
+/// D110: a plane kind's `/kinds` row names its plane by the registry key, exactly as declared: the
+/// row's `kind` is the key folded to the kind grammar, which a client cannot fold back.
+#[test]
+fn a_plane_kind_row_carries_its_registry_key() {
+    for configured in [false, true] {
+        let mut row = Map::new();
+        plane_row_members(&mut row, &FACTS_PLANE, configured);
+        assert_eq!(
+            row.get(&"plane").and_then(|v| v.as_str()),
+            Some("facts-plane"),
+            "the row serves the plane's registry key, not its folded kind"
+        );
+    }
+    assert_eq!(
+        plane_kind(FACTS_PLANE.key),
+        "facts_plane",
+        "the kind id is the folded key, so the key needs its own member"
+    );
+}
+
 // DD-5: a plane instance's describe serves the words a provider entry's `protocol` names it by, as
 // the plane's own image stated them (its D_DIALECT items, in describe order). The lists below are
 // the planes' own describe lists (plane-decisions `tail::DIALECTS`, plane-streaming `DIALECTS`, the
