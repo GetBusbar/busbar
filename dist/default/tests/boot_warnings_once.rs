@@ -29,8 +29,18 @@ fn auth_block(dir: &std::path::Path) -> String {
     let path = dir.join("signing.key");
     std::fs::write(&path, &key.stdout).unwrap();
     format!(
-        "identity-providers:\n  admin-tokens:\n    module: admin-tokens\n    token: {{ env: BUSBAR_ADMIN_TOKEN }}\n\
-         auth:\n  chain:\n    - keys\n  signing_key: {{ file: \"{}\" }}\n  admin_auth:\n    - admin-tokens\n",
+        concat!(
+            "identity-providers:\n",
+            "  admin-tokens:\n",
+            "    module: admin-tokens\n",
+            "    token: {{ env: BUSBAR_ADMIN_TOKEN }}\n",
+            "auth:\n",
+            "  chain:\n",
+            "    - keys\n",
+            "  signing_key: {{ file: '{}' }}\n",
+            "  admin_auth:\n",
+            "    - admin-tokens\n",
+        ),
         path.display()
     )
 }
