@@ -188,7 +188,7 @@ fn the_default_configuration_boots_with_the_unread_route_unmounted_and_says_so()
     );
     let nowhere = get(node.data, "/no/such/route", "");
     let (twilio, nowhere) = (status_and_body(&twilio), status_and_body(&nowhere));
-    assert!(twilio.0.contains(" 401 "), "{twilio:?}");
+    assert!(twilio.0.contains(" 404 "), "{twilio:?}");
     assert_eq!(
         twilio, nowhere,
         "the unmounted route answers exactly as no route does"
@@ -196,8 +196,9 @@ fn the_default_configuration_boots_with_the_unread_route_unmounted_and_says_so()
 }
 
 /// The rule is general: with `auth.chain: [anonymous]` nothing reads plane-llm's Bedrock route header
-/// (`authorization`, SigV4), so that route is unmounted too and a data request to it gets the 401 every
-/// unknown route gets (an anonymous chain reads no credential header).
+/// (`authorization`, SigV4), so that route is unmounted too and a data request to it gets the 404 every
+/// unknown route gets: the anonymous principal, bound by `role_bindings.anonymous`, is a verified caller,
+/// and a verified caller on no route is told 404 (spec/design/inb/LINE.md).
 #[test]
 fn every_route_whose_header_nothing_reads_is_unmounted_with_its_own_line() {
     let node = boot_default();
@@ -212,7 +213,7 @@ fn every_route_whose_header_nothing_reads_is_unmounted_with_its_own_line() {
     );
     let nowhere = send(node.data, "POST", "/no/such/route", "");
     let (data, nowhere) = (status_and_body(&data), status_and_body(&nowhere));
-    assert!(data.0.contains(" 401 "), "{data:?}");
+    assert!(data.0.contains(" 404 "), "{data:?}");
     assert_eq!(data, nowhere);
 }
 
@@ -229,7 +230,7 @@ fn with_an_operator_but_no_twilio_instance_the_twilio_route_is_unmounted() {
         "Connection: Upgrade\r\nUpgrade: websocket\r\nX-Twilio-Signature: c2lnbmF0dXJl\r\n",
     ));
     let nowhere = status_and_body(&get(node.data, "/no/such/route", ""));
-    assert!(twilio.0.contains(" 401 "), "{twilio:?}");
+    assert!(twilio.0.contains(" 404 "), "{twilio:?}");
     assert_eq!(twilio, nowhere);
     // SECURITY: the operator's admin token, presented on the data route whose header admin-tokens
     // reads (plane-llm's Bedrock route, `authorization`), is answered exactly as no route is.
