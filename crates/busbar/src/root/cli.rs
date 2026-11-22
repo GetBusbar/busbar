@@ -648,7 +648,6 @@ pub(crate) async fn validate_config_command() -> i32 {
         eprintln!("[warn] {note}");
     }
     let argv = argv();
-    let providers_override = argv.providers.as_deref().map(std::path::PathBuf::from);
     let config_path = std::path::PathBuf::from(resolve_config_path(argv.config.as_deref()));
     let ignore_overlay = argv.ignore_overlay;
 
@@ -685,6 +684,7 @@ pub(crate) async fn validate_config_command() -> i32 {
         return EXIT_FAILURE;
     }
 
+    let providers_override = crate::root::migrate::catalog_override(argv);
     let Validated {
         cfg,
         loaded,
