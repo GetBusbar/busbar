@@ -494,6 +494,15 @@ pub enum Attempted {
         client: Vec<ToClient>,
         attempts: u32,
     },
+    /// OUTPUT-GATE (pm/OUTPUT-GATE-DESIGN.md section 3, request/response): a member served and the unit's
+    /// output gates refused what it answered. Nothing of the answer reaches the client; the refusal is the
+    /// unit's answer, rendered by its plane in the caller's dialect, and the money is settled as served
+    /// (the upstream cost was incurred).
+    Blocked {
+        refusal: crate::refusal::ClientRefusal,
+        member: Box<str>,
+        attempts: u32,
+    },
 }
 
 /// The reply's head as the piece it is fed in: H_STATUS, PAIR*.
@@ -547,6 +556,9 @@ struct Fed {
     /// OUTPUT-GATE: the output document the plane stated with the attempt's END (under RQ_OUTPUT), until the
     /// unit's output gates read it.
     output: Option<(std::sync::Arc<str>, busbar_contract::secure::SecureVec)>,
+    /// OUTPUT-GATE: the unit's output gates refused the held items: they were dropped, and every later item
+    /// of the attempt is dropped as it comes. The walk answers the client with this refusal instead.
+    blocked: Option<crate::refusal::ClientRefusal>,
     /// OUTPUT-GATE: the unit's output gates allowed the held items ([`screened`]); from here on they go out
     /// as they come.
     screened: bool,
@@ -594,9 +606,16 @@ fn take<K: Calls + ?Sized>(
 /// OUTPUT-GATE (pm/OUTPUT-GATE-DESIGN.md section 3, request/response): a unit whose selection holds an
 /// output gate keeps the answered attempt's client items until their END (or, `ended`, until the attempt is
 /// served without one), then hands them on only once its output gates allowed the output document the plane
-/// stated with them. `Ok(false)` = still held. A refusal (`Err`) drops what was held: nothing of the answer
-/// reaches the client. A unit without an output gate holds nothing.
+/// stated with them. `Ok(false)` = nothing goes out now: still held, or refused. A refusal drops what was
+/// held and is kept as `fed.blocked` (every later item of the attempt is dropped too): nothing of the answer
+/// reaches the client, and the walk answers it with the refusal ([`Attempted::Blocked`]). It comes after the
+/// unit was admitted and its upstream answered, so it is the unit's answer, never a refusal before money. A
+/// unit without an output gate holds nothing.
 async fn screened(fed: &mut Fed, effects: &dyn Effects, ended: bool) -> Result<bool, SessionError> {
+    if fed.blocked.is_some() {
+        fed.client.clear();
+        return Ok(false);
+    }
     if fed.screened || !effects.screens_output() {
         return Ok(true);
     }
@@ -604,8 +623,15 @@ async fn screened(fed: &mut Fed, effects: &dyn Effects, ended: bool) -> Result<b
         return Ok(false);
     }
     fed.screened = true;
-    effects.screen_output(fed.output.take()).await?;
-    Ok(true)
+    match effects.screen_output(fed.output.take()).await {
+        Ok(()) => Ok(true),
+        Err(SessionError::HookRefused(refusal)) => {
+            fed.client.clear();
+            fed.blocked = Some(refusal);
+            Ok(false)
+        }
+        Err(error) => Err(error),
+    }
 }
 
 /// One `piece(FROM_UPSTREAM)`. `false` = stop reading: a failing verdict, or the client went away. The intents
@@ -946,7 +972,8 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
             // The plane opened more exchanges while it read this reply (UP_NEW: the call a look cleared):
             // each goes out once the one in hand has ended, and its reply is fed on its own id.
             while let Some(next) = fed.follow.pop_front() {
-                if fed.broken || fed.gone || failing(fed.attempt.as_ref()) {
+                if fed.broken || fed.gone || fed.blocked.is_some() || failing(fed.attempt.as_ref())
+                {
                     break;
                 }
                 effects.dialled();
@@ -994,6 +1021,13 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
         members.served(&member);
         // An answer served without its END to the client is screened whole all the same.
         screened(&mut fed, effects, true).await?;
+        if let Some(refusal) = fed.blocked.take() {
+            return Ok(Attempted::Blocked {
+                refusal,
+                member: member.upstream.clone(),
+                attempts,
+            });
+        }
         return Ok(Attempted::Served {
             client: fed.client,
             member: member.upstream.clone(),
