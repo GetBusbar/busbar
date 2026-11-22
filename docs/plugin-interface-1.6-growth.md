@@ -97,6 +97,12 @@ names; kind terms only); `D_PROVIDER_SCHEMA` = "the plane-owned keys of a provid
 | `V_METHOD` | 0x0119 | TEXT | VERIFY input (record form) |
 | `V_URL` | 0x011A | TEXT absolute URL | VERIFY input: scheme://authority/path?query as the client addressed it (proofs that bind the URL) |
 | `V_FIELD` | 0x011B | pair shape name → value | VERIFY input: every presented carrier declared by this instance, proof fields included, and nothing else |
+| `CHAIN_SEED` | 0x010E | bytes 1..=1024 | OUTBOUND answer of a STYLE_FRAME style only (required there, FAULT from any other style): the first state of the held stream's message chain. Opaque to core; it may carry the style's session material. Kept per far-end attempt, never cached or shared, wiped with the attempt. |
+| `FR_PAYLOAD` | 0x0136 | bytes | FRAME input: the message to wrap (possibly empty; an empty one without FRAME_LAST is passed to the style, which may refuse it) |
+| `FR_CHAIN` | 0x0137 | bytes 1..=1024 | FRAME input: the current chain state (CHAIN_SEED, then each FR_CHAIN_NEXT) |
+| `FR_HEAD` | 0x0138 | Pod `FrameRec { flags: u32, _r: u32 }` | FRAME input: flags `FRAME_LAST` 1 = the orderly end (empty payload; the answer is the terminator) |
+| `FR_OUT` | 0x0143 | bytes ≤ payload + 4 KiB | FRAME answer: the whole wrapped message; core writes it as one binary message on a message carrier |
+| `FR_CHAIN_NEXT` | 0x0144 | bytes 1..=1024 | FRAME answer: the next chain state; core replaces the state only on OK, so a failed call never advances the chain |
 
 ### FACT keys (new; verdict facts in a `verify` answer)
 - `VF_AUDIENCE: u32 = 0x105` (FACT_TEXT ≤ 512): the opaque audience the credential is bound to; core compares it with the route's configured audience (D6). Absent = unbound; a route with a configured audience then refuses.
@@ -105,6 +111,11 @@ names; kind terms only); `D_PROVIDER_SCHEMA` = "the plane-owned keys of a provid
 
 ### Consts (new)
 `CF_HEADER: u32 = 1`, `CF_QUERY: u32 = 2`, `CF_COOKIE: u32 = 3`, `CF_PROOF: u32 = 1`, `SP_WELL_KNOWN: u32 = 1`.
+`STYLE_FRAME: u64 = 8` (D_STYLE_FLAGS: the style wraps every message of a held stream; DescribeInvalid unless the image states
+`M_FRAME` and the same style also states `STYLE_PER_REQUEST`, and never with `STYLE_CALLER`), `M_FRAME: u64 = 1 << 5` (the optional
+async `frame` method, slot 5), `FRAME_LAST: u32 = 1`. Core never requires a custody read per frame; the plugin reads its credential
+through custody per call as `outbound` does. Until core frames held streams (A1-CORE-FRAME) the kernel refuses at boot any binding
+of a STYLE_FRAME style.
 
 ### Superseded (auth; still in the 1.6.0 interface)
 Tags: `D_CRED_HEADER` 0x0180, `L_CODE_CHALLENGE` 0x0129, `L_CODE_VERIFIER` 0x012B.

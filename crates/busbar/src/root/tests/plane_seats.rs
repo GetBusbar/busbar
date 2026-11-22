@@ -2785,6 +2785,7 @@ mod held_http_credential {
                     query: Vec::new(),
                     cache_s: 600,
                     grant_update: None,
+                    chain_seed: None,
                 })
             })
         }

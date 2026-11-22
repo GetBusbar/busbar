@@ -9,6 +9,8 @@ pub const POINT_PEER: u32 = 1;
 pub const POINT_HEAD: u32 = 2;
 /// [`AuthPoints`] bit of [`AuthPoint::HeadBody`].
 pub const POINT_HEAD_BODY: u32 = 4;
+/// Per-message auth on a held stream is built as the auth kind's STYLE_FRAME style and its `frame` method
+/// (busbar-plugin-abi `kinds/auth.rs`, M_FRAME), not as this point: this vestigial bit stays refused.
 /// [`AuthPoints`] bit of [`AuthPoint::Frame`]: RESERVED. No set may hold it yet
 pub const POINT_FRAME: u32 = 8;
 
