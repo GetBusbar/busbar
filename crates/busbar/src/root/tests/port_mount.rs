@@ -328,7 +328,7 @@ mod optional_principal {
 fn a_blocked_admission_is_answered_with_its_status_and_the_wait_it_names() {
     use busbar_kernel::governance::LimitBlocked;
     let limit = |metric, retry_after| LimitBlocked::Limit {
-        group: "g".into(),
+        group: busbar_contract::kept::Text::fixed("g"),
         metric,
         window: None,
         scope: None,
@@ -341,7 +341,9 @@ fn a_blocked_admission_is_answered_with_its_status_and_the_wait_it_names() {
     let waited = blocked_response(&limit("requests", Some(30)));
     assert_eq!(waited.status(), StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(waited.headers()[header::RETRY_AFTER], "30");
-    let frozen = blocked_response(&LimitBlocked::Disabled("g".into()));
+    let frozen = blocked_response(&LimitBlocked::Disabled(busbar_contract::kept::Text::fixed(
+        "g",
+    )));
     assert_eq!(frozen.status(), StatusCode::FORBIDDEN);
 }
 
@@ -356,7 +358,7 @@ fn a_blocked_admission_renders_as_the_budget_units_door_does() {
     use busbar_kernel::governance::LimitBlocked;
     use busbar_plugin_abi::fail::refused::{R_BUDGET, R_POLICY, R_RATE_LIMITED};
     let limit = |metric: &'static str, retry_after| LimitBlocked::Limit {
-        group: "g".into(),
+        group: busbar_contract::kept::Text::fixed("g"),
         metric,
         window: Some("day"),
         scope: None,
@@ -382,14 +384,18 @@ fn a_blocked_admission_renders_as_the_budget_units_door_does() {
     let (_, wait) = blocked_client(&limit("requests", Some(12)));
     assert_eq!(wait, Some(12), "a rate limit carries the wait it names");
 
-    let (frozen, wait) = blocked_client(&LimitBlocked::Disabled("g".into()));
+    let (frozen, wait) = blocked_client(&LimitBlocked::Disabled(
+        busbar_contract::kept::Text::fixed("g"),
+    ));
     assert_eq!(
         (frozen.code, frozen.status, wait),
         (R_POLICY, 403, None),
         "a disabled group is frozen"
     );
 
-    let (missing, wait) = blocked_client(&LimitBlocked::MissingGroup("g".into()));
+    let (missing, wait) = blocked_client(&LimitBlocked::MissingGroup(
+        busbar_contract::kept::Text::fixed("g"),
+    ));
     assert_eq!(missing.code, R_POLICY, "a missing group is a scope refusal");
     assert_ne!(
         missing.code, R_BUDGET,
@@ -400,7 +406,9 @@ fn a_blocked_admission_renders_as_the_budget_units_door_does() {
         "a missing group is never rate limited"
     );
     assert_eq!(wait, None, "a missing group names no wait");
-    let rendered = blocked_response(&LimitBlocked::MissingGroup("g".into()));
+    let rendered = blocked_response(&LimitBlocked::MissingGroup(
+        busbar_contract::kept::Text::fixed("g"),
+    ));
     assert!(
         rendered.headers().get(header::RETRY_AFTER).is_none(),
         "a missing group is answered with no Retry-After"
@@ -1339,7 +1347,6 @@ mod native_route_plan {
             caller_credential: None,
             ticket: None,
             host_ticket_admission: None,
-            consumed_fields: Vec::new(),
             engine: Arc::clone(&app) as Arc<dyn std::any::Any + Send + Sync>,
             slot: Arc::new(()),
             scheme: 0,
@@ -1674,7 +1681,7 @@ async fn record_unit_is_request_id() {
 
     // Refused.
     let mut refused = blocked_response(&busbar_kernel::governance::LimitBlocked::Limit {
-        group: "g".into(),
+        group: busbar_contract::kept::Text::fixed("g"),
         metric: "requests",
         window: None,
         scope: None,
