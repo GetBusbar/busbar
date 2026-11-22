@@ -24,13 +24,13 @@ Tighten the named binding (allowed_pools, a group with limits) or remove it to r
 
 ```text
 auth:
-  auth_chain: [oidc]
+  auth_chain: [<auth instance>]
 ```
 
 Busbar reports:
 
 ```text
-BUSBAR-3408: auth.role_bindings.oidc."*" was written by the migration to keep 1.5.5's access: every principal it identifies is admitted on every pool with no budget, as 1.5.5 admitted them. Tighten it (allowed_pools, a group with limits) or remove it to refuse them. See https://getbusbar.com/docs/1.6/errors/BUSBAR-3408
+BUSBAR-3408: auth.role_bindings.<auth instance>."*" was written by the migration to keep 1.5.5's access: every principal it identifies is admitted on every pool with no budget, as 1.5.5 admitted them. Tighten it (allowed_pools, a group with limits) or remove it to refuse them. See https://getbusbar.com/docs/1.6/errors/BUSBAR-3408
 ```
 
 ---
