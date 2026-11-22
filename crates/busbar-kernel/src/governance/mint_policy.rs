@@ -151,14 +151,14 @@ enum Pick<'p> {
 /// `a, b, c` for a refusal message (every kind's cap: `kind [a, b], kind [c]`). Formats straight
 /// from the policy; nothing is merged or copied.
 struct HeldUnion<'p> {
-    ceilings: &'p std::collections::BTreeMap<String, RoleCeiling>,
+    policy: &'p MintPolicy,
     roles: &'p [String],
     pick: Pick<'p>,
 }
 
 impl HeldUnion<'_> {
     fn held(&self) -> impl Iterator<Item = &RoleCeiling> {
-        self.roles.iter().filter_map(|r| self.ceilings.get(r))
+        self.policy.held(self.roles)
     }
 
     /// The de-duplicated values of one list across the held ceilings, `a, b, c`.
@@ -238,7 +238,7 @@ impl MintPolicy {
     /// One list of the held ceilings, for a refusal message.
     fn union<'p>(&'p self, roles: &'p [String], pick: Pick<'p>) -> HeldUnion<'p> {
         HeldUnion {
-            ceilings: &self.ceilings,
+            policy: self,
             roles,
             pick,
         }

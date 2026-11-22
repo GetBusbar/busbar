@@ -1241,8 +1241,21 @@ pub(crate) type GrantingBindings<'a> = smallvec::SmallVec<[&'a crate::config::Ro
 pub(crate) fn grant_union(
     granting: &[&crate::config::RoleBindingCfg],
 ) -> Option<Vec<busbar_contract::records::ScopeRef>> {
-    let mut union: Vec<busbar_contract::records::ScopeRef> = Vec::new();
-    for b in granting {
+    let Some((first, rest)) = granting.split_first() else {
+        return Some(Vec::new());
+    };
+    // The first binding's own grant list is the union's storage: de-duplicated in place (first
+    // seen order kept), then the other bindings' new scopes appended. Nothing is copied over.
+    let mut union = first.scope_grant()?;
+    let mut kept = 0;
+    for at in 0..union.len() {
+        if !union[..kept].contains(&union[at]) {
+            union.swap(kept, at);
+            kept += 1;
+        }
+    }
+    union.truncate(kept);
+    for b in rest {
         for scope in b.scope_grant()? {
             if !union.contains(&scope) {
                 union.push(scope);
@@ -1882,17 +1895,6 @@ impl PendingMetering {
         })
     }
 
-    /// Metering cells pending in the shards plus writes in flight: a count only, for the
-    /// shutdown drain's progress line (SHUTDOWN-HANG F4 "Progress"). Never on the request path.
-    #[must_use]
-    pub fn pending_cells(&self) -> usize {
-        let mut len = 0usize;
-        for shard in self.shards.iter() {
-            len += shard.lock().unwrap_or_else(|e| e.into_inner()).len();
-        }
-        len + self.flight.lock().unwrap_or_else(|p| p.into_inner()).len()
-    }
-
     /// Whether any overflow coalesce awaits a report (the flusher reads its clock only then).
     fn coalesced_unreported(&self) -> bool {
         self.coalesced
@@ -2002,22 +2004,67 @@ where
     })
 }
 
-/// The SHA-256 of `tag` followed by `value`'s JSON. The JSON is written whole into one buffer
-/// (`capacity` is the caller's estimate of its length) and hashed in one update. The bytes hashed
+/// The SHA-256 of `tag` followed by `value`'s JSON. The JSON is fed to the digest in fixed
+/// stack chunks ([`DigestChunks`]), never held whole in a per-call buffer. The bytes hashed
 /// are exactly those the streaming writer produces (the same serializer and formatter, only the
 /// sink differs): a byte array is written element by element, and feeding each element to the
 /// digest as an update of its own cost more than the hashing itself (SPEED-USAGECUST).
 pub(crate) fn json_digest<T: serde::Serialize + ?Sized>(
     tag: &[u8],
     value: &T,
-    capacity: usize,
 ) -> Result<[u8; 32], busbar_contract::json::Error> {
-    let mut text = Vec::with_capacity(tag.len().saturating_add(capacity));
-    text.extend_from_slice(tag);
-    busbar_contract::json::to_writer(&mut text, value)?;
-    let mut digest = crate::hashing::Sha256::new();
-    digest.update(&text);
-    Ok(digest.finalize())
+    let mut sink = DigestChunks {
+        digest: crate::hashing::Sha256::new(),
+        chunk: [0; DIGEST_CHUNK],
+        held: 0,
+    };
+    sink.digest.update(tag);
+    busbar_contract::json::to_writer(&mut sink, value)?;
+    Ok(sink.finish())
+}
+
+/// The bytes [`DigestChunks`] gathers before one digest update.
+const DIGEST_CHUNK: usize = 512;
+
+/// A JSON sink that feeds the digest in fixed chunks held on the stack: the serializer's many
+/// small writes become one update per chunk, and no per-call heap buffer holds the whole text.
+struct DigestChunks {
+    digest: crate::hashing::Sha256,
+    chunk: [u8; DIGEST_CHUNK],
+    held: usize,
+}
+
+impl DigestChunks {
+    fn finish(mut self) -> [u8; 32] {
+        self.digest.update(&self.chunk[..self.held]);
+        self.digest.finalize()
+    }
+}
+
+impl std::io::Write for DigestChunks {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let mut rest = bytes;
+        while !rest.is_empty() {
+            if self.held == 0 && rest.len() >= DIGEST_CHUNK {
+                // A write at least a chunk long goes straight in: nothing is held ahead of it.
+                self.digest.update(rest);
+                break;
+            }
+            let (taken, after) = rest.split_at(rest.len().min(DIGEST_CHUNK - self.held));
+            self.chunk[self.held..self.held + taken.len()].copy_from_slice(taken);
+            self.held += taken.len();
+            rest = after;
+            if self.held == DIGEST_CHUNK {
+                self.digest.update(&self.chunk);
+                self.held = 0;
+            }
+        }
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 /// [`rendered_error`] into the store's error type: `.map_err(store_error)`.

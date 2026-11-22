@@ -94,7 +94,7 @@ pub(crate) fn decode<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> RecordStor
     busbar_contract::json::parse(bytes).map_err(invalid)
 }
 fn fingerprint<T: Serialize>(kind: &[u8], value: &T) -> RecordStoreResult<[u8; 32]> {
-    json_digest(kind, value, 0).map_err(invalid)
+    json_digest(kind, value).map_err(invalid)
 }
 fn usage_fingerprint(custody: &UsageCustody) -> RecordStoreResult<[u8; 32]> {
     fingerprint(
