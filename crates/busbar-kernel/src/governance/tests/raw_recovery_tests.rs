@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
+use super::super::recovery::RecoveryEvent;
 use super::*;
 #[test]
 fn synthetic_original_values_keep_exact_submission_order_and_fingerprint() {

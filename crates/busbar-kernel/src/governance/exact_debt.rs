@@ -141,12 +141,6 @@ impl ExactUsageDelta {
             }
         }
     }
-    /// A signed delta handed over as exact debt: its model and unit names move into the debt,
-    /// none is copied. Equal to `from_signed` of the same delta.
-    pub(super) fn from_signed_owned(delta: UsageDelta) -> Self {
-        crate::off_path::governance::runtime::exact_debt_from_signed_owned(delta)
-            .expect("internally generated raw debt has a valid scale")
-    }
     pub(crate) fn of(cell: &BudgetCell, dated: bool) -> Self {
         let mut debt = Self::default();
         if !dated {
