@@ -719,10 +719,6 @@ fn ingress_for_path(app: &crate::state::App, path: &str) -> crate::plane_driver:
     }
 }
 
-fn vendor_auth_failure_message(proto: &str) -> &'static str {
-    crate::ingress::protocols::vendor_auth_failure_message(proto)
-}
-
 pub fn auth_failure_status_and_kind(proto: &str) -> (StatusCode, &'static str) {
     let (status, kind) = crate::ingress::protocols::auth_failure_status_and_kind(proto);
     StatusCode::from_u16(status)
@@ -742,15 +738,11 @@ fn refuse_door((refuse, target): &RefusalDoor) -> Response {
     refuse(busbar_contract::caps::ReasonCode::Unauthenticated, target)
 }
 
-fn unauthorized_response(
-    app: &crate::state::App,
-    path: &str,
-    door: Option<&RefusalDoor>,
-) -> Response {
+fn unauthorized_response(door: Option<&RefusalDoor>) -> Response {
     if let Some(door) = door {
         return refuse_door(door);
     }
-    unauthorized_ingress_response(ingress_for_path(app, path))
+    unverified_response()
 }
 
 /// The one rendering of a sender-constraint refusal for the door and plane admission: the RFC 9728
@@ -791,11 +783,10 @@ fn sender_constraint_native(
     )
 }
 
-fn unauthorized_ingress_response(ingress: crate::plane_driver::dispatch::Ingress) -> Response {
-    let wire_format = crate::ingress::native::envelope_wire_format(ingress);
-    let message = vendor_auth_failure_message(wire_format);
-    let (status, kind) = auth_failure_status_and_kind(wire_format);
-    crate::ingress::native::native_error(ingress, status, kind, message)
+/// The one 401 of a caller that is not verified (D157, R06): core's answer, the same status, head
+/// fields and body bytes on every route and on none (`core_answer::unverified`).
+fn unverified_response() -> Response {
+    exchange::unverified(false)
 }
 
 /// The inbound candidate credential: the first credential on a configured carrier, the same
@@ -1746,17 +1737,11 @@ fn rate_limited_response() -> Response {
     response
 }
 
-pub(crate) fn unauthorized_with_completion_taps(
-    app: &std::sync::Arc<crate::state::App>,
-    path: &str,
-    door: Option<&RefusalDoor>,
-) -> Response {
-    scoped_unauthorized_with_completion_taps(app, path, door, None, false)
+pub(crate) fn unauthorized_with_completion_taps(door: Option<&RefusalDoor>) -> Response {
+    scoped_unauthorized_with_completion_taps(door, None, false)
 }
 
 pub(crate) fn scoped_unauthorized_with_completion_taps(
-    app: &std::sync::Arc<crate::state::App>,
-    path: &str,
     door: Option<&RefusalDoor>,
     admission: Option<&crate::plane_driver::dispatch::PlaneAdmission>,
     client_token_present: bool,
@@ -1765,7 +1750,7 @@ pub(crate) fn scoped_unauthorized_with_completion_taps(
         IdentityRefusal::Denied,
         admission,
         client_token_present,
-        || unauthorized_response(app, path, door),
+        || unauthorized_response(door),
     )
 }
 
@@ -2092,7 +2077,7 @@ async fn auth_middleware_held(
             busbar_contract::caps::StepName::Authenticate,
             busbar_contract::caps::ReasonCode::Unauthenticated,
         );
-        return Err(unauthorized_response(&app, req.uri().path(), None));
+        return Err(unauthorized_response(None));
     }
     let inbound_headers = inbound
         .as_ref()
@@ -2600,11 +2585,7 @@ async fn auth_middleware_held(
     // (`NativeChain`) alone, before this router sees it. One reaching this layer with no native
     // admission was admitted by nobody: it is refused, and no chain runs here for it.
     let Some(inbound) = inbound.as_ref() else {
-        return Err(unauthorized_response(
-            &app,
-            path,
-            door(req.method()).as_ref(),
-        ));
+        return Err(unauthorized_response(door(req.method()).as_ref()));
     };
 
     let signed = inbound.inner.signed.then(|| inbound.verdict());
@@ -2628,13 +2609,7 @@ async fn auth_middleware_held(
             Some(verdict)
         }
         Ok(None) => None,
-        Err(()) => {
-            return Err(unauthorized_response(
-                &app,
-                path,
-                door(req.method()).as_ref(),
-            ))
-        }
+        Err(()) => return Err(unauthorized_response(door(req.method()).as_ref())),
     };
     let verdict = if let Some(verdict) = signed {
         verdict
@@ -2699,7 +2674,7 @@ async fn auth_middleware_held(
                 refusal,
                 admission.as_ref(),
                 client_token.is_some(),
-                || unauthorized_with_completion_taps(&app, path, door(req.method()).as_ref()),
+                || unauthorized_with_completion_taps(door(req.method()).as_ref()),
             ));
         }
     }
