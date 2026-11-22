@@ -2708,6 +2708,22 @@ fn prepare_serving_owned(
     } else {
         declared_planes(&registry, &mut instances, &library)?
     };
+    // The registrations' secret references resolve before anything serves, as `--validate` judges them
+    // (`plane_refusals`): an unset `env:`, a missing `file:` or an undeclared secret instance refuses
+    // the boot, never a member served with a credential it cannot read.
+    for split in declared.values() {
+        let owned = split.secret_refs();
+        let unresolved = busbar_kernel::config_validate::unresolved_refs(
+            owned.iter().map(|(what, r)| (what.clone(), r)),
+            &super::native_secrets::NATIVE,
+        );
+        if !unresolved.is_empty() {
+            return Err(format!(
+                "a registration's secret reference did not resolve: {}",
+                unresolved.join("; ")
+            ));
+        }
+    }
     // Each registration's `auth:` is bound before any seat composes over its table, and the
     // implicit instance its form needs is opened with the operator's: its credential stays a
     // reference the instance resolves through custody; the plane's bag never held it.
