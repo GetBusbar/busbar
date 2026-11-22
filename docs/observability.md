@@ -53,13 +53,13 @@ Per-lane fields:
 | `err` | Lifetime recorded upstream failures. |
 | `client_fault` | Lifetime 4xx responses attributed to callers (not counted against breaker). |
 | `usable` | `true` if the lane is Closed or HalfOpen in any cell. |
-| `dead` | `true` if permanently dead (restart to clear). |
-| `dead_reason` | `auth`, `billing`, or other hard-down reason. |
+| `dead` | `true` if permanently dead (restart to clear). An auth or billing hard-down recovers on a probe, so it never sets this. |
+| `dead_reason` | While the lane is hard-down (not `usable`): the reason the upstream's plane stated for the auth or billing fault. Empty otherwise. |
 | `cooldown_remaining_s` | Worst-case cooldown remaining across all cells (0 if Closed). |
 | `streak` | Current consecutive failure streak (worst across cells). |
 | `budget` | Remaining `max_requests` lifetime budget (`-1` = unlimited). |
 
-`/stats` is the first tool to reach for when diagnosing a degraded pool. Check `cooldown_remaining_s` (non-zero means a cell is Open and the value shows when it will try to recover), `streak` (growing streak suggests repeated probe failures), and `dead` + `dead_reason` (a hard problem requiring intervention).
+`/stats` is the first tool to reach for when diagnosing a degraded pool. Check `cooldown_remaining_s` (non-zero means a cell is Open and the value shows when it will try to recover), `streak` (growing streak suggests repeated probe failures), `dead` (a permanently dead lane, cleared by a restart) and `dead_reason` (an auth or billing hard-down: fix the credential or fund the account, and the next successful probe recovers it).
 
 ## /metrics
 
