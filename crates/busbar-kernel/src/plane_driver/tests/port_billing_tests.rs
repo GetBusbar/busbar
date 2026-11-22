@@ -16,6 +16,7 @@ use crate::config::groups::{ExhaustionMode, GroupCfg};
 use crate::cost::CostModel;
 use crate::door::UnitKeyMint;
 use crate::governance::{GovState, LimitBlocked};
+use crate::plane_driver::port::PortSeat;
 use crate::plane_driver::usage::{Ending, SessionUsage};
 use crate::plane_driver::{EndPost, PlaneMoney, UnitEnd};
 use crate::teller::{Ended, UnitCtx};
@@ -64,9 +65,9 @@ fn key(group: Option<&str>) -> Arc<VirtualKey> {
     })
 }
 
-fn admit<'a>(r: &Rig, group: Option<&str>) -> Admit<'a> {
+fn admit(r: &Rig, group: Option<&str>) -> Admit {
     Admit {
-        instance: "tools",
+        lane: PortSeat::instance_lane("tools"),
         classes: Arc::from(vec!["requests".to_string(), "tokens".to_string()]),
         key: key(group),
         cost: Arc::clone(&r.cost),
@@ -190,7 +191,7 @@ fn a_native_child_uses_the_live_parent_admission_and_cannot_change_its_key() {
         .child(
             parent.ctx.key,
             &key(None),
-            "other",
+            &PortSeat::instance_lane("other"),
             Arc::from(["tokens".into()]),
         )
         .unwrap();
@@ -208,13 +209,23 @@ fn a_native_child_uses_the_live_parent_admission_and_cannot_change_its_key() {
     };
     assert!(r
         .billing
-        .child(parent.ctx.key, &foreign, "other", Arc::from([]))
+        .child(
+            parent.ctx.key,
+            &foreign,
+            &PortSeat::instance_lane("other"),
+            Arc::from([])
+        )
         .is_err());
     assert_eq!(r.money.open_units(), 2, "refusal must open nothing");
     r.billing.settle(parent.ctx.key, super::end_of(200, true));
     assert!(r
         .billing
-        .child(parent.ctx.key, &key(None), "other", Arc::from([]))
+        .child(
+            parent.ctx.key,
+            &key(None),
+            &PortSeat::instance_lane("other"),
+            Arc::from([])
+        )
         .is_err());
     child
         .money
@@ -249,7 +260,12 @@ fn a_native_child_does_not_take_a_second_concurrency_hold() {
     assert!(r.billing.open(admit(&r, Some("g"))).is_err());
     let child = r
         .billing
-        .child(parent.ctx.key, &key(Some("g")), "other", Arc::from([]))
+        .child(
+            parent.ctx.key,
+            &key(Some("g")),
+            &PortSeat::instance_lane("other"),
+            Arc::from([]),
+        )
         .unwrap();
     r.billing.settle(parent.ctx.key, super::end_of(200, true));
     assert!(
@@ -272,9 +288,12 @@ fn a_native_child_does_not_take_a_second_concurrency_hold() {
 fn a_native_child_nested_after_the_budget_is_spent_is_refused_and_charged_nothing() {
     let (r, _gov, parent) = parent_with_its_budget_spent();
 
-    let child = r
-        .billing
-        .child(parent.ctx.key, &key(Some("g")), "other", Arc::from([]));
+    let child = r.billing.child(
+        parent.ctx.key,
+        &key(Some("g")),
+        &PortSeat::instance_lane("other"),
+        Arc::from([]),
+    );
     assert!(
         child.is_err(),
         "a child nested after its parent's budget is spent must be refused"
@@ -307,9 +326,12 @@ fn a_native_child_nested_after_budget_is_spent_is_refused_over_budget_and_billed
     let (entries, counts) = gov.pending_metering_totals();
     let requests = counts.requests;
 
-    let child = r
-        .billing
-        .child(parent.ctx.key, &key(Some("g")), "other", Arc::from([]));
+    let child = r.billing.child(
+        parent.ctx.key,
+        &key(Some("g")),
+        &PortSeat::instance_lane("other"),
+        Arc::from([]),
+    );
     assert!(
         matches!(child, Err(busbar_contract::caps::ReasonCode::OverBudget)),
         "a child nested after its parent's budget is spent is refused on that budget"
@@ -1087,7 +1109,7 @@ mod routed {
         let opened = b
             .billing
             .open(Admit {
-                instance: "tools",
+                lane: PortSeat::instance_lane("tools"),
                 classes: Arc::from(Vec::<String>::new()),
                 key: Arc::clone(&key),
                 cost: Arc::clone(&b.cost),
@@ -1097,7 +1119,12 @@ mod routed {
             .unwrap();
         let child = b
             .billing
-            .child(opened.ctx.key, &key, "other", Arc::from([]))
+            .child(
+                opened.ctx.key,
+                &key,
+                &PortSeat::instance_lane("other"),
+                Arc::from([]),
+            )
             .unwrap();
         for (unit, expected) in [
             (admitted(&routed).unit(), format!("seat{SEP}")),
