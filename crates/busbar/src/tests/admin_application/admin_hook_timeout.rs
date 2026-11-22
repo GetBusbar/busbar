@@ -124,7 +124,7 @@ async fn timeout_only_admin_put_refreshes_the_actual_policy_atomically() {
             document,
             crate::root::test_plugins::trusted_config(&directory),
         )
-        .assembled(|app| {
+        .edit_routes(|app| {
             let routes = metrics_routes();
             app.boot_route_paths = Arc::new(routes.paths());
             app.plugin_routes = routes;

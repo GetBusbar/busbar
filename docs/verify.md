@@ -118,7 +118,7 @@ cosign records each signature above in the public [Rekor](https://search.sigstor
 by the sha256 of `SHA256SUMS` or by the image digest. If you find a busbar release that has no log
 entry, or a log entry signed by our key with no matching release, tell security@getbusbar.com.
 
-## What a 1.6.0 release does not prove
+## Outside the 1.6.0 verification scope
 
 - **Reproducibility is not proven.** No independent rebuild comparison is published for 1.6.0.
 - **The release key is held by the release pipeline.** It signs only in the production release

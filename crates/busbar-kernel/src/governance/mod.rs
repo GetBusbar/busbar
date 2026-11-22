@@ -18,6 +18,8 @@ pub mod drain;
 mod current_credential_tests;
 pub(crate) mod exact_debt;
 pub mod fee_debt;
+// Fleet-exact hard caps on a shared store (BUDGET-FLEET-CAP).
+pub(crate) mod fleet_cap;
 pub mod persistence;
 pub mod principal_transition;
 pub mod recovery;
@@ -264,10 +266,9 @@ impl BudgetCell {
     }
 
     // `mutate` runs its closure on the cell and, when a correction branch exists, once more on
-    // the branch's copy, so the delta cannot move into the closure. It is converted here, once,
-    // by moving its names; the branch's run gets a copy made only when a branch exists.
-    fn park(&mut self, window: u64, delta: UsageDelta) {
-        let exact = ExactUsageDelta::from_signed_owned(delta);
+    // the branch's copy, so the debt cannot move into the closure: the branch's run gets a copy
+    // made only when a branch exists. The debt arrives exact, as its caller built it.
+    fn park(&mut self, window: u64, exact: ExactUsageDelta) {
         let mut branch_copy = self.correction.is_some().then(|| exact.clone());
         let mut first = Some(exact);
         self.mutate(|cell| {
@@ -277,8 +278,7 @@ impl BudgetCell {
         });
     }
 
-    fn park_eras(&mut self, window: u64, delta: UsageDelta) {
-        let exact = ExactUsageDelta::from_signed_owned(delta);
+    fn park_eras(&mut self, window: u64, exact: ExactUsageDelta) {
         let mut branch_copy = self.correction.is_some().then(|| exact.clone());
         let mut first = Some(exact);
         self.mutate(|cell| {
@@ -513,6 +513,7 @@ pub(crate) fn era_model(era: RawRateEra, model: &str) -> String {
     era_text(format_args!("{}{ERA_MODEL_SEP}{model}", EraTag(era)))
 }
 
+#[cfg(test)]
 fn dated_delta(delta: &UsageDelta, era: RawRateEra) -> UsageDelta {
     crate::off_path::governance::state::mod_dated_delta(delta, era)
 }
@@ -638,7 +639,8 @@ use crate::off_path::governance::test_recorders::whole_counts;
 
 /// Why an admission was refused by the group limit chain - carried to ingress so the rejection
 /// NAMES the exact blocking bucket (group + metric + window). Built only on the rejection path
-/// (cold), so the owned Strings are off the admit hot path.
+/// (cold). Every name is the cost model's shared text, or the key's own name for a refusal that
+/// names the key's bucket or group: a refusal copies no configured name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LimitBlocked {
     /// A specific limit bucket blocked: the owning group, the metric (`requests` | `tokens` |
@@ -647,22 +649,22 @@ pub enum LimitBlocked {
     /// traffic is capped), and - for a windowed limit - the seconds until its window rolls
     /// (`None` for `total`, which never rolls).
     Limit {
-        group: String,
+        group: Text,
         metric: &'static str,
         window: Option<&'static str>,
-        scope: Option<String>,
+        scope: Option<Text>,
         /// For a BUDGET block whose limit declared `on_exhaust: downgrade`: the pool ingress
         /// should re-admit + dispatch through instead of refusing. `None` = block.
-        downgrade_to: Option<String>,
+        downgrade_to: Option<Text>,
         retry_after: Option<u64>,
     },
     /// A group in the chain is FROZEN (`enabled: false`): every request charging through it is
     /// rejected while its history is kept.
-    Disabled(String),
+    Disabled(Text),
     /// The key names a `group` that does not exist in this node's config - FAIL-CLOSED
     /// (mint and boot validate this; it can only arise from a shared durable store whose keys
     /// reference a group another node's config no longer has).
-    MissingGroup(String),
+    MissingGroup(Text),
     /// The gateway is shutting down: governed admission closed at the drain's request cut.
     Draining,
     /// The terminal backlog (finished units awaiting settlement) reached its cap.
@@ -788,11 +790,15 @@ pub struct GovState {
 
     caches: Arc<RwLock<GovCaches>>,
 
-    concurrent: RwLock<HashMap<String, Arc<std::sync::atomic::AtomicI64>>>,
+    /// The in-flight gauges, keyed by the cost model's shared group name.
+    concurrent: RwLock<HashMap<Text, Arc<std::sync::atomic::AtomicI64>>>,
 
     /// The budget cells, keyed by the bucket's name as shared text: a charge, a flush flight and
     /// a fee capture name their bucket by sharing this key.
     pub(crate) budget: Sharded<BudgetCell, Text>,
+
+    /// This node's credit on the fleet's hard caps (BUDGET-FLEET-CAP); off unless enabled.
+    pub(crate) fleet: fleet_cap::FleetCaps,
 
     selected_rates: Arc<selected_resource::SelectedRates>,
 
@@ -816,6 +822,10 @@ pub struct GovState {
 
     /// FEE-DEBT r1 original producer identity, cell incarnations and the bound Node callback.
     fee_debt: fee_debt::FeeDebtProducer,
+
+    /// The config names no `store:` (UD-09): [`Self::core`] is this process's table, so a verb that
+    /// would keep a record past the process answers its refusal naming `store:`.
+    storeless: bool,
 
     pub(crate) deleting_budget_buckets: std::sync::Mutex<std::collections::BTreeSet<String>>,
 
@@ -1325,8 +1335,11 @@ pub(crate) fn issue_credential(
     crate::off_path::governance::state::mod_issue_credential(shape)
 }
 
+/// Whether `key` reaches the pool `pool`, judged by the one Approve rule
+/// ([`crate::plane_grants::grant::Grants::permits`]): deny by default, `["*"]` alone is every
+/// pool, an admin credential holds no data-plane grant.
 pub fn pool_allowed(key: &VirtualKey, pool: &str) -> bool {
-    key.scope_allowed("pool", pool)
+    crate::plane_grants::grant::Grants::of(key).permits("pool", pool)
 }
 
 pub fn budget_window(period: &str, now: u64) -> u64 {
@@ -2063,6 +2076,7 @@ pub async fn run_budget_flusher(
                 }
                 gov.flush_budgets_final().await;
                 gov.flush_metering_final().await;
+                release_current_fleet_caps(&gov, app.as_ref()).await;
                 break;
             }
         }
@@ -2102,6 +2116,26 @@ async fn drain_money(
         resume_current_correction_verdicts(gov, app).await;
         gov.flush_budgets_final().await;
         gov.flush_metering_final().await;
+        release_current_fleet_caps(gov, app).await;
+    }
+}
+
+/// BUDGET-FLEET-CAP: at graceful shutdown, hand the fleet back the credit this node was granted
+/// and never spent, against the cost model of the generation this ledger serves.
+async fn release_current_fleet_caps(
+    gov: &Arc<GovState>,
+    app: Option<&Arc<crate::state::AppHandle>>,
+) {
+    let Some(app) = app else {
+        return;
+    };
+    let snapshot = app.load();
+    if snapshot
+        .governance
+        .as_ref()
+        .is_some_and(|current| Arc::ptr_eq(current, gov))
+    {
+        gov.release_fleet_caps(&snapshot.cost).await;
     }
 }
 

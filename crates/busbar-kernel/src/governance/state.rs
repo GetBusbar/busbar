@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 use super::*;
+use busbar_contract::kept::Text;
 use busbar_contract::redacted::Secret;
 use busbar_kernel_ledger::cost::{
     fee_lane_of, plane_fee_lane, split_plane_lane, History, Money, MoneyError, MICROS_PER_CENT,
@@ -208,6 +209,7 @@ impl GovState {
             caches,
             concurrent: RwLock::default(),
             budget: Sharded::new(),
+            fleet: Default::default(),
             selected_rates: Arc::new(super::selected_resource::SelectedRates::new()),
             recovery_book: recovery::RecoveryBook::default(),
             correction_claims: claims::AsyncClaimSet::new(),
@@ -216,6 +218,7 @@ impl GovState {
             budget_flushes: std::sync::Mutex::new(std::collections::BTreeMap::new()),
             budget_flush_runner: BudgetFlushRunner::default(),
             fee_debt: super::fee_debt::FeeDebtProducer::default(),
+            storeless: false,
             deleting_budget_buckets: std::sync::Mutex::new(std::collections::BTreeSet::new()),
             pending_metering: PendingMetering::new(),
             unit_checkpoints,
@@ -978,21 +981,14 @@ impl GovState {
             .chain_carried(key, chain)
             .map_err(crate::cold::governance::state::state_missing_group)?;
         let blocked = |bucket: &crate::cost::ChainBucket<'_>, metric| {
-            crate::cold::governance::state::state_limit_blocked(
-                bucket.group_name.unwrap_or(bucket.bucket_id),
-                metric,
-                Some(bucket.window),
-                bucket.scope,
-                None,
-                None,
-            )
+            bucket_refusal(bucket, metric, None, None)
         };
         match store.has_accounting().await {
             Ok(false) => return Ok(()),
             Ok(true) => {}
             Err(_) => {
                 return Err(chain.iter().find(|b| b.applies_to_pool(pool)).map_or_else(
-                    || LimitBlocked::MissingGroup("accounting unavailable".into()),
+                    || LimitBlocked::MissingGroup(Text::fixed("accounting unavailable")),
                     |b| blocked(b, "budget"),
                 ))
             }
@@ -1205,16 +1201,24 @@ impl GovState {
         out
     }
 
-    fn concurrent_gauge(&self, group: &str) -> Arc<std::sync::atomic::AtomicI64> {
+    /// The group's in-flight gauge. A group admitted for the first time is keyed by the cost
+    /// model's shared name for it: the map keeps that text, never a copy.
+    fn concurrent_gauge(&self, group: &Text) -> Arc<std::sync::atomic::AtomicI64> {
         if let Some(g) = self
             .concurrent
             .read()
             .unwrap_or_else(|p| p.into_inner())
-            .get(group)
+            .get(group.as_str())
         {
-            return g.clone();
+            return Arc::clone(g);
         }
-        crate::cold::governance::state::state_concurrent_gauge_first(&self.concurrent, group)
+        Arc::clone(
+            self.concurrent
+                .write()
+                .unwrap_or_else(|p| p.into_inner())
+                .entry(group.clone())
+                .or_default(),
+        )
     }
 
     #[cfg(test)]
@@ -1279,7 +1283,7 @@ impl GovState {
         pool: &str,
         now: u64,
     ) -> Result<AdmitGrant, LimitBlocked> {
-        self.admit_checked(cost, key, pool, now, None, None)
+        self.admit_checked(cost, key, pool, now, None, None, true)
     }
 
     /// Admit a unit on the budget chain its admission already resolved (SINGLE-PATH SP-AD1): it is
@@ -1292,7 +1296,23 @@ impl GovState {
         now: u64,
         chain: Option<&crate::cost::ChainPlan>,
     ) -> Result<AdmitGrant, LimitBlocked> {
-        self.admit_checked(cost, key, pool, now, chain, None)
+        self.admit_checked(cost, key, pool, now, chain, None, true)
+    }
+
+    /// A counted unit (DESIGN-REFINE MONEY-DECLARED-UNITS): its route charges no money unit, so
+    /// it is admitted as [`Self::try_admit_planned`] admits a unit (frozen groups, concurrency, the
+    /// request and token windows, the one request it counts) with no budget judged. The flat fee is
+    /// charged and handed back exactly as any unit's: the unit's fee decider refunds it at its end
+    /// (its route charges no fee unit), so the unit settles at nothing.
+    pub(crate) fn try_admit_counted(
+        &self,
+        cost: &crate::cost::CostModel,
+        key: &VirtualKey,
+        pool: &str,
+        now: u64,
+        chain: Option<&crate::cost::ChainPlan>,
+    ) -> Result<AdmitGrant, LimitBlocked> {
+        self.admit_checked(cost, key, pool, now, chain, None, false)
     }
 
     /// FEE-DEBT r1: the native ordinary admission. The funded observer reserves one target per
@@ -1307,6 +1327,21 @@ impl GovState {
         chain: Option<&crate::cost::ChainPlan>,
         observer: &super::fee_debt::FeeDebtObserver,
     ) -> Result<AdmitGrant, super::fee_debt::ObservedAdmission> {
+        self.try_admit_observed_as(cost, key, pool, now, chain, observer, true)
+    }
+
+    /// [`Self::try_admit_observed`]; `money` false admits a counted unit
+    /// ([`Self::try_admit_counted`]): no budget is judged.
+    pub(crate) fn try_admit_observed_as(
+        &self,
+        cost: &crate::cost::CostModel,
+        key: &VirtualKey,
+        pool: &str,
+        now: u64,
+        chain: Option<&crate::cost::ChainPlan>,
+        observer: &super::fee_debt::FeeDebtObserver,
+        money: bool,
+    ) -> Result<AdmitGrant, super::fee_debt::ObservedAdmission> {
         let (_, lane_pool) = split_plane_lane(pool);
         let resolved = cost
             .chain_carried(key, chain)
@@ -1314,19 +1349,26 @@ impl GovState {
             .map_err(super::fee_debt::ObservedAdmission::Blocked)?;
         // The observer may walk the applicable buckets more than once; `prepare` takes a
         // cloneable iterator, which the carried chain's own iterator is not.
-        let mut applicable: smallvec::SmallVec<[&str; 16]> = smallvec::SmallVec::new();
+        // Each leg is named by the cost model's shared name for its bucket; the key's own bucket
+        // by the key's id, made shared text once, here.
+        let mut applicable: smallvec::SmallVec<[Text; 16]> = smallvec::SmallVec::new();
         for bucket in resolved.iter() {
             if bucket.applies_to_pool(lane_pool) {
-                applicable.push(bucket.bucket_id);
+                applicable.push(match bucket.bucket_text {
+                    Some(name) => name.clone(),
+                    None => crate::cold::governance::state::state_key_bucket_name(bucket.bucket_id),
+                });
             }
         }
         observer
-            .prepare(self, applicable.iter().copied())
+            .prepare(self, applicable.iter().cloned())
             .map_err(super::fee_debt::ObservedAdmission::Observer)?;
-        self.admit_checked(cost, key, pool, now, chain, Some(observer))
+        self.admit_checked(cost, key, pool, now, chain, Some(observer), money)
             .map_err(super::fee_debt::ObservedAdmission::Blocked)
     }
 
+    /// `money`: the unit's route charges a money unit, so its budget is judged; a counted unit's
+    /// is not (DESIGN-REFINE MONEY-DECLARED-UNITS). Everything else is judged and charged alike.
     fn admit_checked(
         &self,
         cost: &crate::cost::CostModel,
@@ -1335,6 +1377,7 @@ impl GovState {
         now: u64,
         carried: Option<&crate::cost::ChainPlan>,
         observer: Option<&super::fee_debt::FeeDebtObserver>,
+        money: bool,
     ) -> Result<AdmitGrant, LimitBlocked> {
         let (plane, pool) = split_plane_lane(pool);
 
@@ -1352,20 +1395,13 @@ impl GovState {
         for bucket in &buckets {
             let window = budget_window(bucket.window, now);
             if self.unresolved_unit_target(bucket.bucket_id, window) {
-                return Err(crate::cold::governance::state::state_limit_blocked(
-                    bucket.group_name.unwrap_or(bucket.bucket_id),
-                    "budget",
-                    Some(bucket.window),
-                    bucket.scope,
-                    None,
-                    None,
-                ));
+                return Err(bucket_refusal(bucket, "budget", None, None));
             }
         }
 
         for &gi in chain.group_indices() {
             if !groups[gi].enabled {
-                return Err(LimitBlocked::Disabled(groups[gi].name.clone()));
+                return Err(LimitBlocked::Disabled(groups[gi].name_text.clone()));
             }
         }
 
@@ -1377,7 +1413,7 @@ impl GovState {
             let Some(cap) = groups[gi].concurrent_cap else {
                 continue;
             };
-            let gauge = self.concurrent_gauge(&groups[gi].name);
+            let gauge = self.concurrent_gauge(&groups[gi].name_text);
             let cap = i64::try_from(cap).unwrap_or(i64::MAX);
             let admitted = gauge
                 .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| {
@@ -1387,7 +1423,7 @@ impl GovState {
             if !admitted {
                 drop(grant);
                 return Err(LimitBlocked::Limit {
-                    group: groups[gi].name.clone(),
+                    group: groups[gi].name_text.clone(),
                     metric: "concurrent",
                     window: None,
                     scope: None,
@@ -1441,19 +1477,40 @@ impl GovState {
             let map = guards[gi].as_deref().expect("guard held");
 
             if let Some((metric, refused)) =
-                bucket_blocked(bucket, map.get(bucket.bucket_id), window, cost, fee)
+                bucket_blocked(bucket, map.get(bucket.bucket_id), window, cost, fee, money)
             {
                 drop(guards);
                 drop(grant);
-                return Err(crate::cold::governance::state::state_limit_blocked(
-                    bucket.group_name.expect("only group buckets carry caps"),
+                return Err(bucket_refusal(
+                    bucket,
                     metric,
-                    Some(bucket.window),
-                    bucket.scope,
                     bucket
-                        .downgrade_to
+                        .downgrade_text
                         .filter(|_| metric == "budget" && !refused),
                     super::window_end(bucket.window, now).map(|end| end.saturating_sub(now).max(1)),
+                ));
+            }
+            // FLEET-EXACT (BUDGET-FLEET-CAP): on a shared store this node also spends only the
+            // credit the fleet granted it. A lease short of fleet credit waits out the window; a
+            // lease this node could not top up (the store failed) carries no retry time.
+            if let Err(short) =
+                self.fleet
+                    .check(bucket, map.get(bucket.bucket_id), window, cost, fee)
+            {
+                drop(guards);
+                drop(grant);
+                return Err(bucket_refusal(
+                    bucket,
+                    short.metric,
+                    bucket
+                        .downgrade_text
+                        .filter(|_| short.metric == "budget" && short.exhausted),
+                    if short.exhausted {
+                        super::window_end(bucket.window, now)
+                            .map(|end| end.saturating_sub(now).max(1))
+                    } else {
+                        None
+                    },
                 ));
             }
         }
@@ -1490,7 +1547,18 @@ impl GovState {
                     (name, cell)
                 }
                 None => {
-                    crate::cold::governance::state::state_fresh_cell(map, bucket.bucket_id, window)
+                    // A group bucket is keyed by the cost model's shared name for it; the key's
+                    // own bucket by the key's id, made shared text once, here.
+                    let name = match bucket.bucket_text {
+                        Some(name) => name.clone(),
+                        None => {
+                            crate::cold::governance::state::state_key_bucket_name(bucket.bucket_id)
+                        }
+                    };
+                    let cell = map
+                        .entry(name.clone())
+                        .or_insert_with(|| BudgetCell::fresh(window));
+                    (name, cell)
                 }
             };
             cell.mutate(|cell| {
@@ -1538,7 +1606,7 @@ impl GovState {
         key: &VirtualKey,
         pool: &str,
         now: u64,
-    ) -> Option<String> {
+    ) -> Option<Text> {
         let (plane, pool) = split_plane_lane(pool);
         let chain = cost.chain_carried(key, None).ok()?;
         let fee = cost.request_fee_on(plane);
@@ -1552,12 +1620,12 @@ impl GovState {
             let window = budget_window(bucket.window, now);
             let cells = self.budget.read(bucket.bucket_id);
             if let Some((metric, refused)) =
-                bucket_blocked(bucket, cells.get(bucket.bucket_id), window, cost, fee)
+                bucket_blocked(bucket, cells.get(bucket.bucket_id), window, cost, fee, true)
             {
                 return bucket
-                    .downgrade_to
+                    .downgrade_text
                     .filter(|_| metric == "budget" && !refused)
-                    .map(|to| to.value.clone());
+                    .cloned();
             }
         }
         None
@@ -1589,6 +1657,19 @@ impl GovState {
             };
             let window = budget_window(bucket.window, now);
             let cells = self.budget.read(bucket.bucket_id);
+            // FLEET-EXACT (BUDGET-FLEET-CAP): a child is refused once this node's fleet credit
+            // on the budget is spent, as one node refuses it once its own spend reaches the cap.
+            if self
+                .fleet
+                .budget_spent(bucket, cells.get(bucket.bucket_id), window, cost)
+            {
+                return Some(bucket_refusal(
+                    bucket,
+                    "budget",
+                    None,
+                    super::window_end(bucket.window, now).map(|end| end.saturating_sub(now).max(1)),
+                ));
+            }
             let Some(cell) = cells
                 .get(bucket.bucket_id)
                 .filter(|cell| cell.window_start >= window)
@@ -1608,11 +1689,9 @@ impl GovState {
                 });
             // A spend that cannot be derived refuses, as it does at admission.
             if derived.map_or(true, |spent| spent >= cap) {
-                return Some(crate::cold::governance::state::state_limit_blocked(
-                    bucket.group_name.expect("only group buckets carry caps"),
+                return Some(bucket_refusal(
+                    bucket,
                     "budget",
-                    Some(bucket.window),
-                    bucket.scope,
                     None,
                     super::window_end(bucket.window, now).map(|end| end.saturating_sub(now).max(1)),
                 ));
@@ -1645,9 +1724,10 @@ impl GovState {
                     refund_in_place(cell, lane, charge.era);
                 } else if cell.window_start > *window {
                     // A refund into a rolled window runs only for a request that failed.
-                    let taken_back = crate::cold::governance::state::state_refund_delta(lane);
-                    cell.park_eras(*window, dated_delta(&taken_back, charge.era));
-                    cell.park(*window, taken_back);
+                    let (plain, dated) =
+                        crate::cold::governance::state::state_refund_debt(lane, charge.era);
+                    cell.park_eras(*window, dated);
+                    cell.park(*window, plain);
                     cell.dirty = true;
                 }
             });
@@ -1679,9 +1759,10 @@ impl GovState {
                 } else if cell.window_start > *window {
                     cell.park(
                         *window,
-                        UsageDelta {
+                        ExactUsageDelta {
                             requests: -1,
-                            ..UsageDelta::default()
+                            billable_requests: 0,
+                            models: Vec::new(),
                         },
                     );
                     cell.dirty = true;
@@ -1773,6 +1854,17 @@ impl GovState {
     /// weakly. Given by value while the state is built, before it is shared, so every capture
     /// it ever offers has the owner; there is no later bind.
     #[must_use]
+    /// Marks this state as running on the process table of a config that names no `store:` (UD-09).
+    pub fn names_no_store(mut self) -> Self {
+        self.storeless = true;
+        self
+    }
+
+    /// Whether the config names no `store:`, so nothing kept here outlives this process (UD-09).
+    pub fn is_storeless(&self) -> bool {
+        self.storeless
+    }
+
     pub fn with_fee_debt_owner(
         mut self,
         owner: std::sync::Weak<dyn super::fee_debt::FeeDebtAssociate>,
@@ -2121,17 +2213,42 @@ impl GovState {
     }
 }
 
+/// The refusal naming the bucket that blocked, in its window: the cost model's shared names for
+/// its group, scope and downgrade pool. The key's own bucket has no group; it is named by the
+/// key's id, the one name here the model does not hold.
+fn bucket_refusal(
+    bucket: &crate::cost::ChainBucket<'_>,
+    metric: &'static str,
+    downgrade_to: Option<&Text>,
+    retry_after: Option<u64>,
+) -> LimitBlocked {
+    LimitBlocked::Limit {
+        group: match bucket.group_text {
+            Some(group) => group.clone(),
+            None => crate::cold::governance::state::state_key_bucket_name(bucket.bucket_id),
+        },
+        metric,
+        window: Some(bucket.window),
+        scope: bucket.scope_text.cloned(),
+        downgrade_to: downgrade_to.cloned(),
+        retry_after,
+    }
+}
+
 /// Admission's rule for one bucket: the metric that refuses one more request on it (`cell` is the
 /// bucket's cell, read in `window`; a cell of an older window counts nothing), and whether its
 /// spend could not be derived (`true` refuses on budget and never downgrades). Read under the
 /// write guards by [`GovState::admit_checked`] and under a read guard by
-/// [`GovState::budget_downgrade`], so both judge a bucket alike.
+/// [`GovState::budget_downgrade`], so both judge a bucket alike. `money` false (a counted unit,
+/// whose route charges no money unit) judges no budget: its spend is not derived and its cap refuses
+/// nothing.
 fn bucket_blocked(
     bucket: &crate::cost::ChainBucket<'_>,
     cell: Option<&BudgetCell>,
     window: u64,
     cost: &crate::cost::CostModel,
     fee: i64,
+    money: bool,
 ) -> Option<(&'static str, bool)> {
     let (requests, tokens, derived) = match cell {
         Some(cell) if cell.window_start >= window => (
@@ -2144,7 +2261,7 @@ fn bucket_blocked(
                     |branch| cell.total_tokens().max(branch.accepted.total_tokens()),
                 )
             }),
-            bucket.budget_cap.map_or(Ok(0), |_| {
+            bucket.budget_cap.filter(|_| money).map_or(Ok(0), |_| {
                 let before = cell.spend(cost, true).and_then(Money::minor_i64)?;
                 match &cell.correction {
                     Some(branch) => branch
@@ -2175,9 +2292,10 @@ fn bucket_blocked(
         .is_some_and(|cap| tokens >= whole_count(cap))
     {
         "tokens"
-    } else if bucket
-        .budget_cap
-        .is_some_and(|cap| refused || derived >= cap || derived.saturating_add(fee) > cap)
+    } else if money
+        && bucket
+            .budget_cap
+            .is_some_and(|cap| refused || derived >= cap || derived.saturating_add(fee) > cap)
     {
         "budget"
     } else {

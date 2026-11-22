@@ -21,9 +21,11 @@ use busbar_ports::plane::{PlaneIn, PlaneOut, TargetIn};
 use busbar_ports::PortError;
 
 use super::{caller_close_code, piece_flags, ClientEvent, ClientMessages, Ending, UpMessage};
+use crate::plane_driver::port_intents::Resolver;
 use crate::plane_driver::port_session::{
     finish, Calls, ClientSink, Effects, SessionError, Task, ToClient, UpExchange, Violation,
 };
+use crate::plane_driver::port_upstream::tests::NoIntents;
 use crate::plane_driver::port_upstream::{
     run_attempts, Attempted, Candidate, Chunk, Failure, Members, SendFailed, TargetIdentity,
     UpChunks, UpOpen, UpSend, Wants,
@@ -628,6 +630,7 @@ impl Session {
                 "model",
                 &mut members,
                 &mut far,
+                &Resolver::new(&NoIntents, None),
                 &fx,
             ));
             (result, totals(task.usage()))
@@ -772,6 +775,7 @@ fn a_far_end_that_refuses_the_handshake_is_answered_before_any_101() {
         "model",
         &mut members,
         &mut far,
+        &Resolver::new(&NoIntents, None),
         &fx,
     ));
     assert!(
