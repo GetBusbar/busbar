@@ -49,7 +49,7 @@ fn metrics_text_escapes_and_sanitises() {
         )],
     )];
     assert_eq!(
-        text(&families, Format::Prometheus),
+        text(&families, Format::PlainText),
         "# HELP bad_name_1_x line one\\nline \\\\ two \"quoted\"\n\
          # TYPE bad_name_1_x gauge\n\
          bad_name_1_x{_lead=\"a\\\"b\\\\c\\nd\",has_colon=\"plain\",_=\"empty\"} 1.5\n"
@@ -70,7 +70,7 @@ fn metrics_text_a_value_that_is_not_a_number_cannot_break_the_line() {
         ],
     )];
     assert_eq!(
-        text(&families, Format::Prometheus),
+        text(&families, Format::PlainText),
         "# HELP m \n# TYPE m untyped\nm NaN\nm +Inf\nm -Inf\nm 42\n"
     );
 }
@@ -102,7 +102,7 @@ fn metrics_histogram_cumulative_buckets() {
         ],
     )];
     assert_eq!(
-        text(&families, Format::Prometheus),
+        text(&families, Format::PlainText),
         "# HELP busbar_d_seconds d\n\
          # TYPE busbar_d_seconds histogram\n\
          busbar_d_seconds_bucket{pool=\"p\",le=\"0.1\"} 1\n\
@@ -116,7 +116,7 @@ fn metrics_histogram_cumulative_buckets() {
 #[test]
 fn metrics_openmetrics_ends_with_eof() {
     assert_eq!(text(&[], Format::OpenMetrics), "# EOF\n");
-    assert_eq!(text(&[], Format::Prometheus), "");
+    assert_eq!(text(&[], Format::PlainText), "");
     let one = [family(
         "g",
         Some("h"),
@@ -150,8 +150,8 @@ fn metrics_openmetrics_counter_family_drops_total_and_samples_keep_it() {
          busbar_bare_total 1\n# EOF\n"
     );
     // The 0.0.4 form keeps the names as the registry holds them.
-    assert!(text(&both, Format::Prometheus).contains("# TYPE busbar_requests_total counter\n"));
-    assert!(text(&both, Format::Prometheus).contains("busbar_bare 1\n"));
+    assert!(text(&both, Format::PlainText).contains("# TYPE busbar_requests_total counter\n"));
+    assert!(text(&both, Format::PlainText).contains("busbar_bare 1\n"));
 }
 
 #[test]
@@ -163,7 +163,7 @@ fn metrics_openmetrics_untyped_is_unknown() {
         vec![sample("u", &[], "1")],
     )];
     assert!(text(&f, Format::OpenMetrics).contains("# TYPE u unknown\n"));
-    assert!(text(&f, Format::Prometheus).contains("# TYPE u untyped\n"));
+    assert!(text(&f, Format::PlainText).contains("# TYPE u untyped\n"));
 }
 
 #[test]
@@ -180,7 +180,7 @@ fn metrics_text_keeps_the_recorders_order() {
         ),
         family("a", None, SCRAPE_KIND_GAUGE, vec![sample("a", &[], "3")]),
     ];
-    let out = text(&f, Format::Prometheus);
+    let out = text(&f, Format::PlainText);
     let (zb, za, a) = (
         out.find("z{k=\"b\"}").unwrap(),
         out.find("z{k=\"a\"}").unwrap(),
@@ -200,7 +200,7 @@ fn metrics_text_appends_and_never_shrinks_the_buffer() {
     let mut out = String::with_capacity(1024);
     out.push_str("keep\n");
     let before = out.capacity();
-    encode(&mut out, &f, Format::Prometheus).unwrap();
+    encode(&mut out, &f, Format::PlainText).unwrap();
     assert!(out.starts_with("keep\n# HELP g \n"));
     assert_eq!(
         out.capacity(),

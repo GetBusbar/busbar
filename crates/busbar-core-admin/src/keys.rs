@@ -167,7 +167,7 @@ impl CreateKeyReq {
             || self
                 .allowed_pools
                 .as_ref()
-                .is_some_and(|pools| !pools.is_empty());
+                .is_some_and(|list| !list.is_empty());
         if mixed {
             return Err(
                 "an `admin` key carries no other grant: no group, audience, pool or plane grant, and no issued credential"

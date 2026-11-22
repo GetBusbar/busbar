@@ -200,7 +200,7 @@ impl AdminService {
         })
     }
 
-    fn pool_detail(&self, name: &str, members: &[(usize, u32)]) -> PoolDetailView {
+    fn routing_detail(&self, name: &str, members: &[(usize, u32)]) -> PoolDetailView {
         let view = self.app.engine_tables_view();
         let now = busbar_kernel::store::now();
         let members = members
@@ -241,15 +241,15 @@ impl AdminService {
         }
     }
 
-    pub(crate) async fn list_pools_detailed(&self) -> Result<Page<PoolDetailView>, AdminError> {
+    pub(crate) async fn list_routing_detailed(&self) -> Result<Page<PoolDetailView>, AdminError> {
         let view = self.app.engine_tables_view();
-        let mut pool_views: Vec<PoolDetailView> = view
+        let mut details: Vec<PoolDetailView> = view
             .pools()
             .iter()
-            .map(|(name, _)| self.pool_detail(name, &view.pool_members(name)))
+            .map(|(name, _)| self.routing_detail(name, &view.pool_members(name)))
             .collect();
-        pool_views.sort_by(|a, b| a.name.cmp(&b.name));
-        Ok(Page::single(pool_views))
+        details.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(Page::single(details))
     }
 
     pub(crate) async fn list_providers(&self) -> Result<Page<ProviderView>, AdminError> {
@@ -550,7 +550,7 @@ impl AdminService {
             PluginQuery::Hooks => {
                 // 1.6.0: hooks are native images and nothing links one in, so no hook is listed
                 // `compiled-in`. `weighted` is a reserved on_error/on_empty terminal and the
-                // default pool ordering strategy, not a hook plugin; it has no catalog row.
+                // default member ordering strategy, not a hook plugin; it has no catalog row.
                 let mut externals: Vec<PluginView> = self
                     .app
                     .hook_registry
@@ -950,7 +950,7 @@ impl AdminService {
     ///   1. a hard cap on the DECODED tarball size, the admission's `max_tarball_bytes`
     ///      — the same ceiling `POST /plugins` (install) and the on-disk catalog scan both already
     ///      enforce, checked here BEFORE anything else, the unpack included;
-    ///   2. the admission's unpack itself streams each archive member through a
+    ///   2. the admission's unpack itself feeds each archive member through a
     ///      cap enforced DURING decompression (`read_entry_bounded`'s `.take(cap + 1)`) — a
     ///      decompression bomb fails fast, never after allocating the bomb — and rejects any
     ///      non-regular-file or path-traversal entry name outright, and errors immediately on a
@@ -1560,7 +1560,7 @@ pub(super) fn project_usage_rows_with_observations(
         std::collections::BTreeMap::new();
     for r in &rows {
         let priced_row = price_metering_row(&cost, view.as_ref(), window.start, r, false)?;
-        priced_by = priced_by.max(priced_row.card);
+        priced_by = priced_by.max(priced_row.rate_card);
         let row = priced_row.rollup;
         for aggregate in [
             &mut total,
@@ -1708,7 +1708,7 @@ const SERIES_INSTANCE_KIND: &str = "plane";
 
 /// The instance a metering row belongs to, derived at read from its plane-qualified `provider`
 /// by the rule `metering_lane` prices with: a non-fallback plane key names its own plane, and
-/// every other row belongs to the fallback (pools) plane. The accrual key is not touched.
+/// every other row belongs to the fallback plane. The accrual key is not touched.
 fn row_instance(provider: &str) -> String {
     use busbar_kernel::plane_driver::registry::{plane_decl_for, plane_decls};
     match plane_decl_for(provider) {
@@ -1837,7 +1837,7 @@ pub(super) fn project_usage_series(
                 continue;
             }
             let priced = price_metering_row(&cost, view.as_ref(), bucket, r, true)?;
-            priced_by = priced_by.max(priced.card);
+            priced_by = priced_by.max(priced.rate_card);
             fold_series(
                 &mut cells,
                 spec,
@@ -1932,7 +1932,7 @@ const METERING_DAY: u64 = busbar_kernel::governance::METERING_BUCKET_SECS;
 /// zero spend instead of a refusal.
 struct PricedRow {
     rollup: UsageRollup,
-    card: Option<busbar_kernel::cost::EntryKey>,
+    rate_card: Option<busbar_kernel::cost::EntryKey>,
     priced: bool,
 }
 
@@ -1960,7 +1960,7 @@ fn price_metering_row(
     };
     let at = row_priced_at_ms(window_start, r.priced_from_ms);
     let resolved = view
-        .map(|v| row_card(v, r, at))
+        .map(|v| row_rate_card(v, r, at))
         .transpose()
         .map_err(|e| usage_refusal("usage.price", &e))?;
     let mut priced = true;
@@ -1973,7 +1973,7 @@ fn price_metering_row(
                      classes: &std::collections::BTreeMap<String, Count>| {
         let metered = metered_row(cost, &lane, usage, classes);
         match match resolved {
-            Some((seq, card)) => metered.exact_at_card_seq(seq, card),
+            Some((seq, rate_card)) => metered.exact_at_card_seq(seq, rate_card),
             None => metered.exact_at_card(cost.card()),
         } {
             Ok(exact) => Ok(exact),
@@ -2029,7 +2029,7 @@ fn price_metering_row(
     project_reserved_counts(&lane, &raw, &mut row.usage)?;
     Ok(PricedRow {
         rollup: row,
-        card: resolved.map(|(seq, _)| seq),
+        rate_card: resolved.map(|(seq, _)| seq),
         priced,
     })
 }
@@ -2088,7 +2088,7 @@ fn price_selected_metering_row(
     ) {
         return Ok(PricedRow {
             rollup,
-            card: None,
+            rate_card: None,
             priced: true,
         });
     }
@@ -2096,18 +2096,19 @@ fn price_selected_metering_row(
     let resolved = if matches!(pricing, Pricing::SelectedFee { unknown, .. } if *unknown != 0) {
         None
     } else {
-        // Selected rows require the original exact identity; no timestamp/current-card fallback.
+        // Selected rows require the original exact identity: no fallback to
+        // a timestamp or the current rate card.
         EntryId::parse_metering_version(&r.pricing_version)
             .flatten()
             .and_then(|id| {
                 view.and_then(|v| busbar_kernel::cost::price_era(v, Some(id), r.priced_from_ms, at))
             })
     };
-    let Some((key, card)) = resolved else {
+    let Some((key, rate_card)) = resolved else {
         return if lenient {
             Ok(PricedRow {
                 rollup,
-                card: None,
+                rate_card: None,
                 priced: false,
             })
         } else {
@@ -2117,7 +2118,7 @@ fn price_selected_metering_row(
             ))
         };
     };
-    let mut tally = Tally::at_card_seq(key, card);
+    let mut tally = Tally::at_card_seq(key, rate_card);
     let result = match pricing {
         Pricing::SelectedUsage => tally.row(
             &lane,
@@ -2138,7 +2139,7 @@ fn price_selected_metering_row(
         Err(MoneyError::ClassUnpriced { .. } | MoneyError::LaneUnpriced { .. }) if lenient => {
             return Ok(PricedRow {
                 rollup,
-                card: Some(key),
+                rate_card: Some(key),
                 priced: false,
             });
         }
@@ -2146,7 +2147,7 @@ fn price_selected_metering_row(
     }
     if matches!(pricing, Pricing::SelectedUsage) {
         for (class, count) in &classes {
-            let mut term = Tally::at_card_seq(key, card);
+            let mut term = Tally::at_card_seq(key, rate_card);
             term.row(
                 &lane,
                 0,
@@ -2163,7 +2164,7 @@ fn price_selected_metering_row(
     }
     Ok(PricedRow {
         rollup,
-        card: Some(key),
+        rate_card: Some(key),
         priced: true,
     })
 }
@@ -2358,7 +2359,7 @@ fn observation_rollup(
 ) -> Result<(UsageRollup, std::collections::BTreeMap<String, Count>), AdminError> {
     let mut raw = std::collections::BTreeMap::new();
     let mut row = UsageRollup {
-        // The durable settlement is authoritative. Never reprice with a current card or
+        // The durable settlement is authoritative. Never reprice with a current rate card or
         // reapply its journal to ordinary metering; both would change a committed charge.
         exact: i128::try_from(record.spent_nanos)
             .ok()

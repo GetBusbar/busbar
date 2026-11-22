@@ -52,7 +52,7 @@ fn detach_observable() {
     let attached = list(&["a", "h", "b"]);
     let after = detach(&attached, "h").unwrap();
     assert_eq!(after, list(&["a", "b"]));
-    assert!(attachments_in(vec![(Point::Pools, after.clone())], "h").is_empty());
+    assert!(attachments_in(vec![(Point::Global, after.clone())], "h").is_empty());
     assert_eq!(
         detach(&after, "h"),
         None,
@@ -63,10 +63,10 @@ fn detach_observable() {
 #[test]
 fn attachments_cover_all_points() {
     for (target, point, pointer) in [
-        ("pools", Point::Pools, "/pools/hooks"),
+        ("pools", Point::Global, "/pools/hooks"),
         (
             "pools.fast",
-            Point::Pool("fast".into()),
+            Point::Definition("fast".into()),
             "/pools/fast/hooks",
         ),
         ("tools", Point::Section("tools".into()), "/tools/hooks"),
@@ -89,14 +89,14 @@ fn attachments_cover_all_points() {
 
     let views = attachments_in(
         vec![
-            (Point::Pools, list(&["x", "h"])),
-            (Point::Pool("fast".into()), list(&["h"])),
+            (Point::Global, list(&["x", "h"])),
+            (Point::Definition("fast".into()), list(&["h"])),
             (Point::Section("tools".into()), list(&["h", "y"])),
             (
                 Point::Instance("tools".into(), "search".into()),
                 list(&["y", "h"]),
             ),
-            (Point::Pool("slow".into()), list(&["y"])),
+            (Point::Definition("slow".into()), list(&["y"])),
         ],
         "h",
     );

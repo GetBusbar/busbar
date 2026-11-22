@@ -31,9 +31,9 @@ use crate::v1::service::AdminService;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Point {
     /// `pools`: fires for every pool.
-    Pools,
+    Global,
     /// `pools.<pool>`.
-    Pool(String),
+    Definition(String),
     /// `<section>`: a plane section's own list.
     Section(String),
     /// `<section>.<instance>`: one plane instance's list.
@@ -52,13 +52,13 @@ impl Point {
             return Err(bad());
         }
         if target == "pools" {
-            return Ok(Self::Pools);
+            return Ok(Self::Global);
         }
-        if let Some(pool) = target.strip_prefix("pools.") {
-            return if pool.is_empty() {
+        if let Some(name) = target.strip_prefix("pools.") {
+            return if name.is_empty() {
                 Err(bad())
             } else {
-                Ok(Self::Pool(pool.to_owned()))
+                Ok(Self::Definition(name.to_owned()))
             };
         }
         match target.split_once('.') {
@@ -76,8 +76,8 @@ impl Point {
             s.replace('~', "~0").replace('/', "~1")
         }
         match self {
-            Self::Pools => "/pools/hooks".into(),
-            Self::Pool(pool) => format!("/pools/{}/hooks", seg(pool)),
+            Self::Global => "/pools/hooks".into(),
+            Self::Definition(name) => format!("/pools/{}/hooks", seg(name)),
             Self::Section(section) => format!("/{}/hooks", seg(section)),
             Self::Instance(section, instance) => {
                 format!("/{}/{}/hooks", seg(section), seg(instance))
@@ -88,9 +88,9 @@ impl Point {
     /// The error for a point the running configuration does not have.
     fn missing(&self) -> (AdminError, Option<Cond>) {
         match self {
-            Self::Pools => (AdminError::Internal, None),
-            Self::Pool(pool) => (
-                AdminError::not_found(format!("pool `{pool}`")),
+            Self::Global => (AdminError::Internal, None),
+            Self::Definition(name) => (
+                AdminError::not_found(format!("pool `{name}`")),
                 Some(Cond::UnknownResource),
             ),
             Self::Section(section) => (
@@ -127,11 +127,11 @@ fn section_of<'a>(app: &'a App, key: &str) -> Option<&'a Value> {
 /// the configuration has no such point.
 pub(super) fn list_at(app: &App, point: &Point) -> Option<Vec<String>> {
     match point {
-        Point::Pools => Some(app.global_hooks.clone()),
-        Point::Pool(pool) => names(
+        Point::Global => Some(app.global_hooks.clone()),
+        Point::Definition(name) => names(
             section_of(app, "pools")?
                 .get("definitions")?
-                .get(pool)?
+                .get(name)?
                 .get("gates"),
         ),
         Point::Section(section) => names(
@@ -150,12 +150,12 @@ pub(super) fn list_at(app: &App, point: &Point) -> Option<Vec<String>> {
 
 /// Every attach point of the running configuration with its list, in a stable order.
 fn all_points(app: &App) -> Vec<(Point, Vec<String>)> {
-    let mut out = vec![(Point::Pools, app.global_hooks.clone())];
+    let mut out = vec![(Point::Global, app.global_hooks.clone())];
     if let Some(Value::Object(defs)) = section_of(app, "pools").and_then(|p| p.get("definitions")) {
-        let mut pools: Vec<_> = defs.keys().collect();
-        pools.sort();
-        for pool in pools {
-            let point = Point::Pool(pool.clone());
+        let mut defined: Vec<_> = defs.keys().collect();
+        defined.sort();
+        for name in defined {
+            let point = Point::Definition(name.clone());
             if let Some(list) = list_at(app, &point) {
                 out.push((point, list));
             }
@@ -198,8 +198,8 @@ pub(super) fn attachments_in(points: Vec<(Point, Vec<String>)>, hook: &str) -> V
         .filter_map(|(point, list)| {
             let position = list.iter().position(|n| n == hook)?;
             let (target, instance) = match point {
-                Point::Pools => ("pools".to_owned(), None),
-                Point::Pool(pool) => (format!("pools.{pool}"), None),
+                Point::Global => ("pools".to_owned(), None),
+                Point::Definition(name) => (format!("pools.{name}"), None),
                 Point::Section(section) => (section, None),
                 Point::Instance(section, instance) => {
                     (format!("{section}.{instance}"), Some(instance))
@@ -361,8 +361,8 @@ async fn edit(
 
 fn target_of(point: &Point) -> String {
     match point {
-        Point::Pools => "pools".into(),
-        Point::Pool(pool) => format!("pools.{pool}"),
+        Point::Global => "pools".into(),
+        Point::Definition(name) => format!("pools.{name}"),
         Point::Section(section) => section.clone(),
         Point::Instance(section, instance) => format!("{section}.{instance}"),
     }

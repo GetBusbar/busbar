@@ -276,7 +276,7 @@ fn plane_config(sections: &Map, decl: &PlaneDecl) -> Value {
 
 /// Each configured plane's own configuration keyed by its instance id, as `GET /config` carries
 /// it: the same `config` the plane's instance serves here, under the same secret rule, opaque to
-/// core (RULES D.1: a plane's block is handed over whole; core has no pools or models section).
+/// core (RULES D.1: a plane's block is handed over whole; core has no section of a plane's own).
 pub(crate) fn plane_configs(
     app: &App,
 ) -> Result<std::collections::BTreeMap<String, serde_json::Value>, AdminError> {
@@ -387,13 +387,13 @@ fn kinds_of(instances: &[Instance]) -> Vec<(String, &'static str)> {
     kinds.into_iter().collect()
 }
 
-/// The views an instance offers. Core's routing subsystem serves its pools and core's trust
+/// The views an instance offers. Core's routing subsystem serves its member view and core's trust
 /// subsystem its four trust views (TRUST-ADMIN-PRODUCER-DESIGN r3 §3.4); the rest of core's views
 /// arrive with the core instances (MR15) and plugin views with MIN-3 (MR16).
 fn views_of(instance: &Instance) -> Vec<Descriptor> {
     let declared = match (instance.category, instance.id.as_str()) {
         ("core", "process") => vec![nodes_descriptor()],
-        ("core", "routing") => vec![pools_descriptor()],
+        ("core", "routing") => vec![routing_descriptor()],
         ("core", "trust") => super::trust_inventory::descriptors(),
         _ => return Vec::new(),
     };
@@ -432,7 +432,7 @@ fn nodes_descriptor() -> Value {
     })
 }
 
-fn pools_descriptor() -> Value {
+fn routing_descriptor() -> Value {
     busbar_contract::json::json!({
         "view": "pools",
         "title": "Pool members",
@@ -505,15 +505,15 @@ async fn view_items(
             .collect());
     }
     if instance.category == "core" && instance.id == "routing" && view == "pools" {
-        let pools = crate::v1::service::AdminService::new(app)
-            .list_pools_detailed()
+        let detailed = crate::v1::service::AdminService::new(app)
+            .list_routing_detailed()
             .await
             .map_err(|_| ViewRefused::Failed)?;
         let mut rows = Vec::new();
-        for pool in pools.items {
-            let pool = super::config_tree::foreign(&pool);
-            let name = pool.get("name").cloned().unwrap_or_default();
-            for member in pool
+        for entry in detailed.items {
+            let entry = super::config_tree::foreign(&entry);
+            let name = entry.get("name").cloned().unwrap_or_default();
+            for member in entry
                 .get("members")
                 .and_then(|m| m.as_array())
                 .map(|m| m.to_vec())

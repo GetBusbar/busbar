@@ -3,7 +3,7 @@
 
 //! `GET /audit/stream` and `GET /records/stream` (owner rule 41): the admin audit log and the
 //! per-unit records as live `text/event-stream` answers. This module routes and documents them; the
-//! node that holds the chains serves them ([`LiveStreams`], supplied by the composition root as a
+//! node that holds the chains serves them ([`LiveSource`], supplied by the composition root as a
 //! request extension). The admin chain judges the caller before either handler runs, with the grant
 //! of the read each stream follows (`get_audit`, `get_records`): a stream is never wider than its
 //! read.
@@ -24,7 +24,7 @@ pub const AUDIT_STREAM: &str = "/audit/stream";
 /// The admin path of the records' stream, relative to the admin prefix.
 pub const RECORDS_STREAM: &str = "/records/stream";
 
-/// Each stream's absolute path and the read whose grant admits it: the stream is authorized as
+/// The absolute path of each stream and the read whose grant admits it: the stream is authorized as
 /// exactly that read, by name, so no grant reaches a stream that does not reach its read.
 pub const STREAM_READS: [(&str, &str); 2] = [
     ("/api/v1/admin/audit/stream", "/api/v1/admin/audit"),
@@ -40,8 +40,8 @@ pub enum LiveStream {
     Records,
 }
 
-/// The `reason` a stream's closing `close` event names, and what it means. Each ends that stream
-/// only: the caller reconnects with `Last-Event-ID` and misses nothing.
+/// The `reason` the closing `close` event of a stream names, and what it means. Each ends that
+/// stream only: the caller reconnects with `Last-Event-ID` and misses nothing.
 pub const CLOSE_REASONS: [(&str, &str); 4] = [
     (
         "slow_reader",
@@ -62,8 +62,8 @@ pub const CLOSE_REASONS: [(&str, &str); 4] = [
     ),
 ];
 
-/// What serves the two streams: the node that holds the audit log and the sealed records.
-pub trait LiveStreams: Send + Sync {
+/// What serves both live answers: the node that holds the audit log and the sealed records.
+pub trait LiveSource: Send + Sync {
     /// Answer one stream request from the query of its target and its headers (`Last-Event-ID`).
     fn open(
         &self,
@@ -75,7 +75,7 @@ pub trait LiveStreams: Send + Sync {
 
 /// The request extension the composition root lays over the admin router.
 #[derive(Clone)]
-pub struct Live(pub Arc<dyn LiveStreams>);
+pub struct Live(pub Arc<dyn LiveSource>);
 
 async fn open(
     stream: LiveStream,
