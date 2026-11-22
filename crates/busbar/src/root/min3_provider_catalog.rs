@@ -4,8 +4,8 @@
 //! Materialize the candidate's provider destinations without choosing a request route.
 //!
 //! Root supplies allocations from the same namespace as its actual registrations. This helper
-//! never allocates IDs, infers a registered name from a provider/model string, opens credentials,
-//! installs a table, or supplies a default pool. The model table is deliberately separate from
+//! never allocates IDs, infers a registered name from a provider/member string, opens credentials,
+//! installs a table, or supplies a default member group. The member table is deliberately separate from
 //! CHANNEL's registration table. Root retains both it and the exact target association with the
 //! candidate image lease, and publishes only after connector/money/hook preparation succeeds.
 
@@ -38,13 +38,13 @@ use super::min3_outbound_auth::{AdmittedStyle, Prepared, SelectedRow, Selection}
 pub(crate) struct Allocation {
     pub(crate) destination: DestinationId,
     pub(crate) need: NeedId,
-    /// The need the route's WebSocket spelling rides (`MemberRoute::ride_websocket`); held even when
+    /// The need the route's upgraded spelling rides (the kernel route's upgrade ride); held even when
     /// the base URL has no such spelling, so it is never another route's.
-    pub(crate) websocket: NeedId,
+    pub(crate) upgrade_need: NeedId,
     pub(crate) upstream: Box<str>,
 }
 
-/// Key is (actual walk pool, fully qualified logical member), never wire model/request alias.
+/// Key is (actual walk member group, fully qualified logical member), never wire member/request alias.
 pub(crate) type Allocations = BTreeMap<(String, String), Allocation>;
 
 /// The same association feeds resource inventory, actual egress and selected probes.
@@ -76,7 +76,7 @@ pub(crate) struct StagedCatalog {
     capacity: BTreeMap<DestinationId, Arc<Semaphore>>,
 }
 
-/// Fully associated routes, still unpublished. Root supplies the exact configured pool policies,
+/// Fully associated routes, still unpublished. Root supplies the exact configured member group policies,
 /// actual price/admission receipts, connector declarations and image lease before activation.
 pub(crate) struct SealedCatalog {
     pub(crate) instance: String,
@@ -84,7 +84,7 @@ pub(crate) struct SealedCatalog {
     pub(crate) targets: Targets,
     pub(crate) routes: BTreeMap<DestinationId, MemberRoute>,
     pub(crate) members: Vec<SeatMember>,
-    /// One semaphore per logical model, shared by that model's destinations across its pools.
+    /// One semaphore per logical member, shared by that member's destinations across its member groups.
     pub(crate) capacity: BTreeMap<DestinationId, Arc<Semaphore>>,
 }
 
@@ -95,7 +95,7 @@ impl StagedCatalog {
     }
 
     /// An exact auth association is required even for an explicitly keyless provider. A table
-    /// missing this pool/member/destination fails before any connector declaration or publication.
+    /// missing this member group/member/destination fails before any connector declaration or publication.
     pub(crate) fn seal(self, auth: &Prepared) -> Result<SealedCatalog, String> {
         let mut routes = BTreeMap::new();
         let mut members = Vec::new();
@@ -134,9 +134,9 @@ impl StagedCatalog {
                     .as_ref()
                     .map(|own| own.accept),
             };
-            // A WebSocket request to the model dials its provider's base URL in the WebSocket scheme
-            // (docs/voice.md: realtime sessions dial the model's provider), on the need allocated for it.
-            route.ride_websocket(row.allocation.websocket);
+            // An upgraded request to the member dials its provider's base URL in the upgraded scheme
+            // (an upgraded session dials the member's provider), on the need allocated for it.
+            route.ride_websocket(row.allocation.upgrade_need);
             routes.insert(row.allocation.destination, route);
             members.push(SeatMember {
                 destination: row.allocation.destination,
@@ -157,9 +157,9 @@ impl StagedCatalog {
             // cannot alter the actual entry from which this target was constructed.
             targets.insert(pair, (row.definition, row.target));
         }
-        let targets: Targets = Arc::new(move |pool, member| {
+        let targets: Targets = Arc::new(move |group, member| {
             targets
-                .get(&(pool.to_owned(), member.to_owned()))
+                .get(&(group.to_owned(), member.to_owned()))
                 .map(|(_, target)| target.clone())
         });
         Ok(SealedCatalog {
@@ -173,7 +173,7 @@ impl StagedCatalog {
     }
 }
 
-/// Build actual configured model entries once for this candidate. `registered` and its table
+/// Build actual configured member entries once for this candidate. `registered` and its table
 /// are the root's already allocated registration domain, not an operator-supplied list of IDs.
 /// Provider auth selections were resolved from this same candidate's admitted image descriptions.
 /// No selected request authority is created by this operation.
@@ -206,7 +206,7 @@ pub(crate) fn prepare(
     let mut names: BTreeSet<Box<str>> = registered_definitions.names().map(Box::from).collect();
     let mut rows = BTreeMap::new();
     let mut auth_rows = Vec::new();
-    let mut model_capacity = BTreeMap::<String, Arc<Semaphore>>::new();
+    let mut member_capacity = BTreeMap::<String, Arc<Semaphore>>::new();
     let mut capacity = BTreeMap::new();
     for (pair, target) in plan.targets() {
         let allocation = allocations
@@ -215,7 +215,7 @@ pub(crate) fn prepare(
         if !destinations.insert(allocation.destination) {
             return Err("catalog destination collision with another selected route".into());
         }
-        if !needs.insert(allocation.need) || !needs.insert(allocation.websocket) {
+        if !needs.insert(allocation.need) || !needs.insert(allocation.upgrade_need) {
             return Err("catalog need collision with another selected route".into());
         }
         if !names.insert(allocation.upstream.clone()) {
@@ -335,7 +335,7 @@ pub(crate) fn prepare(
                     "catalog concurrency limit is outside the runtime capacity range".into(),
                 );
             }
-            let slots = model_capacity
+            let slots = member_capacity
                 .entry(target.model.clone())
                 .or_insert_with(|| Arc::new(Semaphore::new(limit)));
             capacity.insert(allocation.destination, Arc::clone(slots));

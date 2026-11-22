@@ -155,14 +155,14 @@ pub(crate) struct NativeSlot {
     slot: Box<str>,
     prepared: Arc<PreparedListener>,
     data: Vec<(Arc<RouteBinding>, Arc<NativeDataRoute>)>,
-    /// The ROUTE_UPGRADE routes (§12.27) and their auth completions.
+    /// The ROUTE_UPGRADE routes (§12.27), each with its auth completion.
     upgrades: Vec<(Arc<RouteBinding>, Arc<NativeUpgradeRoute>)>,
-    /// The signed routes and their completions: the route's own chain as its signature verifier,
+    /// The signed routes, each with its completion: the route's own chain as its signature verifier,
     /// under the body bound that chain's instances state. A signed route has no data completion.
     signed: Vec<(Arc<RouteBinding>, Arc<NativeSignedRoute>)>,
-    /// The candidate's admitted instance declaring D_PROTOCOL `websocket`, the only carrier an
+    /// The candidate's admitted instance declaring the upgrade protocol, the only carrier an
     /// upgrade route can be handed to. `None`: every authorized upgrade request is answered 501.
-    websocket: Option<ServedTransport>,
+    upgrade_target: Option<ServedTransport>,
     /// The candidate's data chain: what judges a request no route matched, and a core keyed route.
     data_chain: Option<Arc<NativeChain>>,
     /// Every mounted plane route's `(methods, pattern)`: what a wrong method on a known path is.
@@ -229,8 +229,8 @@ impl NativeSlot {
             .map(|(_, upgrade)| Arc::clone(upgrade))
             .ok_or_else(|| "native request has no upgrade completion for its actual route".into())
     }
-    pub(crate) fn websocket(&self) -> Option<&ServedTransport> {
-        self.websocket.as_ref()
+    pub(crate) fn upgrade_target(&self) -> Option<&ServedTransport> {
+        self.upgrade_target.as_ref()
     }
     /// The signed-ingress completion of this request's route; `Err` when its route is not a
     /// signed route of this slot. A signed route is served through this and nothing else.
@@ -445,7 +445,7 @@ pub(crate) fn assemble_slot(
     guests: GuestList,
     mounts: DataMounts,
     owners: &SlotOwners,
-    websocket: Option<ServedTransport>,
+    upgrade_target: Option<ServedTransport>,
 ) -> Result<Arc<NativeSlot>, String> {
     let DataMounts {
         data: dispatch,
@@ -714,7 +714,7 @@ pub(crate) fn assemble_slot(
         data,
         upgrades,
         signed,
-        websocket,
+        upgrade_target,
         data_chain,
         patterns,
     }))
@@ -814,7 +814,7 @@ pub(crate) fn assemble_admin_slot(
         data: Vec::new(),
         upgrades: Vec::new(),
         signed: Vec::new(),
-        websocket: None,
+        upgrade_target: None,
         data_chain: None,
         patterns: Vec::new(),
     }))

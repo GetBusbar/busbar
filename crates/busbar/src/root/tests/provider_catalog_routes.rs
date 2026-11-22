@@ -93,7 +93,7 @@ fn allocated(plan: &CatalogPlan) -> Allocations {
                 Allocation {
                     destination: DestinationId::new(100 + i as u64),
                     need: NeedId(100 + i as u32),
-                    websocket: NeedId(200 + i as u32),
+                    upgrade_need: NeedId(200 + i as u32),
                     upstream: format!("catalog-{i}").into(),
                 },
             )
@@ -138,7 +138,7 @@ fn catalog_route_requires_the_actual_roots_allocation_for_every_pair() {
         Allocation {
             destination: DestinationId::new(999),
             need: NeedId(999),
-            websocket: NeedId(998),
+            upgrade_need: NeedId(998),
             upstream: "unowned".into(),
         },
     );

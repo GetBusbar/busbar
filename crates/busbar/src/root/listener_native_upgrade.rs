@@ -154,7 +154,7 @@ pub(super) async fn prepare(
     if let Some(until) = session_ends(tokio::time::Instant::now(), plane_ceiling_secs(&binding)) {
         super::handover::bound(&stream, until);
     }
-    let websocket = slot.websocket().cloned();
+    let websocket = slot.upgrade_target().cloned();
     super::data::prepare_for(
         request,
         slot,

@@ -38,7 +38,7 @@ pub(crate) struct LinkedCarrier {
 /// One carrier the build assigns to a SEPARATELY INSTALLED transport image, generated from
 /// `[package.metadata.busbar.installed-carriers]` into `$OUT_DIR/linked.rs` (`INSTALLED_CARRIERS`): the carrier number
 /// and the identity of the image that carries it. The carrier has a supplier exactly when an admitted image of that
-/// identity is installed (owner ruling: a former built-in such as the websocket transport is a separate plugin).
+/// identity is installed (owner ruling: a former built-in transport is a separate plugin).
 pub(crate) struct InstalledCarrier {
     pub(crate) carrier: u32,
     pub(crate) identity: &'static str,
@@ -168,8 +168,9 @@ impl Carriers<Arc<str>> {
     }
 
     /// Validation on DESCRIBED facts (nothing is opened: `--validate` opens nothing): every assigned image is an
-    /// admitted transport with the carrier's role, the client role for HTTP, gRPC and WebSocket and the datagram
-    /// role for WebRTC. `described` answers an identity's kind and describe facts, `None` when it is not admitted.
+    /// admitted transport with the carrier's role, the client role for every stream carrier and the datagram
+    /// role for `CARRIER_RTC`. `described` answers an identity's kind and describe facts, `None` when it is
+    /// not admitted.
     fn check(&self, described: impl Fn(&str) -> Option<(KindCode, u64)>) -> Result<(), String> {
         for (carrier, word) in CARRIERS {
             let Ok(identity) = self.get(carrier) else {
@@ -199,8 +200,8 @@ impl Carriers<Arc<str>> {
 }
 
 /// The carrier a plane claim's transport word means (the words planes claimed on with the old transports' scheme
-/// claims, dial decision v2 section 3.1): `http`, `https` and `sse` ride HTTP; `grpc` gRPC; `ws`, `wss` and
-/// `websocket` WebSocket; `webrtc` and `rtc` WebRTC. Any other word names no carrier.
+/// claims, dial decision v2 section 3.1): each word of the match below names its carrier. Any other word names
+/// no carrier.
 pub(crate) fn carrier_of_claim(word: &str) -> Option<u32> {
     match word.to_ascii_lowercase().as_str() {
         "http" | "https" | "sse" => Some(CARRIER_HTTP),
@@ -369,7 +370,7 @@ pub(crate) fn listing() -> Result<Vec<String>, String> {
 /// What the connector needs to know of a carrier's framing: whether it frames messages, and the head lines it
 /// writes itself on its opening, AS THE TRANSPORT DECLARES THEM (transport 2.1 `D_MESSAGES`, `D_OWNED_HEAD`).
 /// PHASE-1 BRIDGE (ARCH-E12): an image built before 2.1 declares neither; for it alone the facts its carrier
-/// number stood for are used. The bridge goes with `CARRIER_WEBSOCKET` in phase 2, once every transport repins.
+/// number stood for are used. The bridge goes with that carrier number in phase 2, once every transport repins.
 fn declared_framing(
     carrier: u32,
     port: &dyn busbar_ports::transport::TransportPort,

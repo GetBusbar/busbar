@@ -25,7 +25,7 @@ use super::min3_boot::Configured;
 struct CapturedTarget {
     instance: String,
     kind: SelectedTargetKind,
-    pool: String,
+    group: String,
     member: String,
     resource: Option<Box<str>>,
     attempt_accounting: bool,
@@ -50,7 +50,7 @@ impl CapturedSelectedPolicy {
             .map(|target| SelectedTargetConfig {
                 instance: &target.instance,
                 kind: target.kind,
-                walk: &target.pool,
+                walk: &target.group,
                 member: &target.member,
                 resource: target.resource.as_deref(),
                 attempt_accounting: target.attempt_accounting,
@@ -87,7 +87,7 @@ pub(crate) fn capture(
         }
     }
     let mut targets = Vec::new();
-    for (instance, pool) in registrations {
+    for (instance, seat) in registrations {
         let (_, supported) = admitted
             .get(instance.as_str())
             .ok_or("selected policy registration has no admitted plane")?;
@@ -96,7 +96,7 @@ pub(crate) fn capture(
             .ok_or("selected policy registration lost its declared definitions")?;
         targets.extend(registration_targets(
             instance,
-            pool,
+            seat,
             &declaration.definitions,
             *supported,
         )?);
@@ -108,11 +108,11 @@ pub(crate) fn capture(
         if plan.instance != *instance || plan.image != *identity {
             return Err("selected policy catalog differs from its actual candidate image".into());
         }
-        for ((pool, member), target) in plan.targets() {
+        for ((group, member), target) in plan.targets() {
             targets.push(CapturedTarget {
                 instance: instance.clone(),
                 kind: SelectedTargetKind::Model,
-                pool: pool.clone(),
+                group: group.clone(),
                 member: member.clone(),
                 resource: target.resource.clone(),
                 attempt_accounting: *supported,
@@ -127,14 +127,14 @@ pub(crate) fn capture(
 
 fn registration_targets(
     instance: &str,
-    pool: &SeatPool,
+    seat: &SeatPool,
     definitions: &ConfiguredUpstreams,
     attempt_accounting: bool,
 ) -> Result<Vec<CapturedTarget>, String> {
-    if pool.pool != instance {
-        return Err("selected policy registration pool belongs to another instance".into());
+    if seat.pool != instance {
+        return Err("selected policy registration seat belongs to another instance".into());
     }
-    pool.probe_members()
+    seat.probe_members()
         .into_iter()
         .map(|member| {
             let definition = definitions
@@ -143,7 +143,7 @@ fn registration_targets(
             Ok(CapturedTarget {
                 instance: instance.into(),
                 kind: SelectedTargetKind::Registration,
-                pool: member.pool,
+                group: member.pool,
                 member: member.qualified_member,
                 resource: definition.resource.clone(),
                 attempt_accounting,

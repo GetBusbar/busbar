@@ -40,7 +40,7 @@ pub(crate) fn refuse_empty_boot_chain(app: &App) -> Result<(), String> {
 /// A position is left unset (it answers "not mine") only when it is the operator credential with
 /// nothing to judge: no opened instance and no definition, or one carrying neither settings nor a
 /// token. That is the default configuration (`[<operator>, keys]`, no definition): it boots, and as
-/// in 1.5.5 with no admin token, a chain that identifies no one denies every admin request. Whether
+/// in 1.5.5 with no operator token, a chain that identifies no one denies every admin request. Whether
 /// the position is the operator's is read from the configured chain alone, never from whether a
 /// door-era row answered it. A position whose definition carries a credential and has no opened
 /// instance refuses the candidate, so no admin request is ever judged while its configured
@@ -62,7 +62,7 @@ pub(crate) fn install(app: &mut App, auth: Arc<AuthSet>, epoch: u64) -> Result<(
             tracing::warn!(
                 "auth.admin_auth: '{name}' has no admin credential configured: every admin API \
                  request is refused (401) until identity-providers.{name} is defined with \
-                 `settings: {{sha256: \"<SHA-256 of the admin token, 64 lower-case hex>\"}}`"
+                 `settings: {{sha256: \"<SHA-256 of the operator token, 64 lower-case hex>\"}}`"
             );
             unset.insert(name.clone());
             continue;
