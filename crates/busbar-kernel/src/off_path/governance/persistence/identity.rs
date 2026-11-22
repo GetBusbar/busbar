@@ -225,6 +225,7 @@ const KEY_FIELDS: &[&str] = &[
     "rotation_count",
     "migrated_from",
     "admin",
+    "aud",
 ];
 const CREDENTIAL_FIELDS: &[&str] = &[
     "id",
