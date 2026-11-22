@@ -5,83 +5,30 @@
 #![cfg(linked_section_pools)]
 
 mod common;
+mod e2e_support;
 
+use e2e_support::{bearer, chat_answer, llm, send, Scripted, ADMIN_TOKEN, CHAT, WAIT};
 use std::collections::BTreeSet;
-use std::io::Read;
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
-fn fixture_dir() -> PathBuf {
-    let d = std::env::temp_dir().join(format!(
-        "busbar-neutrality-fixture-{}-{}",
-        std::process::id(),
-        {
-            static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-            format!(
-                "{}-{}-{}",
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |d| d.as_nanos()),
-                line!(),
-                NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-            )
-        }
-    ));
-    std::fs::create_dir_all(&d).unwrap();
-    d
-}
+/// The variable a runner names the dropped-in prometheus export image by (the
+/// `export-prometheus` row of `scripts/test-libs.sh`).
+const PROMETHEUS_IMAGE: &str = "BUSBAR_TEST_EXPORT_PROMETHEUS_CDYLIB";
 
-fn free_port() -> u16 {
-    common::boot::free_port()
-}
+/// The prometheus sink as an operator configures it. The deployment names no `data_dir`.
+const EXPORT: &str =
+    "export:\n  metrics: { module: prometheus, settings: { buffer_seconds: 60 } }\n";
 
-fn write_configs(dir: &Path, data_port: u16, admin_port: u16) {
-    std::fs::write(
-        dir.join("providers.yaml"),
-        "mock:\n  protocol: anthropic\n  base_url: \"http://127.0.0.1:9\"\n",
-    )
-    .unwrap();
-    let signing_key = Command::new(common::boot::exe())
-        .arg("--generate-signing-key")
-        .output()
-        .expect("generate a signing key");
-    assert!(signing_key.status.success(), "--generate-signing-key");
-    std::fs::write(dir.join("signing.key"), &signing_key.stdout).unwrap();
-    std::fs::write(
-        dir.join("config.yaml"),
-        format!(
-            r#"listen: "127.0.0.1:{data_port}"
-listen_insecure_transport: {{accept: [plaintext], reason: "loopback test listener"}}
-admin_listen: "127.0.0.1:{admin_port}"
-store: {{module: memory}}
-admin_require_mtls: false
-identity-providers:
-  admin-tokens:
-    module: admin-tokens
-    token: {{ env: BUSBAR_ADMIN_TOKEN }}
-auth:
-  chain:
-    - keys
-  signing_key: {{ file: "{signing}" }}
-  admin_auth:
-    - admin-tokens
-export:
-  metrics: {{ module: prometheus, settings: {{ buffer_seconds: 60 }} }}
-providers:
-  mock:
-    api_key: {{ env: MOCK_KEY }}
-models:
-  test-model:
-    provider: mock
-"#,
-            signing = dir.join("signing.key").display()
-        ),
-    )
-    .unwrap();
-}
-
-const ADMIN_TOKEN: &str = "neutrality-fixture-admin";
+/// What the harness itself writes into a node's directory. Anything else after boot is
+/// something the node persisted.
+const HARNESS_ENTRIES: &[&str] = &[
+    "config.yaml",
+    "providers.yaml",
+    "signing.key",
+    "node.log",
+    "plugins/",
+];
 
 const LEDGER_SERIES: &[&str] = &[
     "busbar_ledger_",
@@ -104,88 +51,64 @@ const LEDGER_BOOT_WORDS: &[&str] = &[
 
 #[test]
 fn no_ledger_series_and_no_keyset_lines_without_data_dir() {
-    let dir = fixture_dir();
-    let data_port = free_port();
-    let admin_port = free_port();
-    write_configs(&dir, data_port, admin_port);
+    let upstream = Scripted::start(200, &chat_answer(1, 1));
+    let node = llm("no-data-dir", &upstream, None)
+        .staged_release_image("export", PROMETHEUS_IMAGE)
+        .section(EXPORT)
+        .boot();
+    let dir = node
+        .config_path()
+        .parent()
+        .expect("the node's directory")
+        .to_path_buf();
 
-    let log_path = dir.join("out.log");
-    let log = std::fs::File::create(&log_path).unwrap();
-    let log_err = log.try_clone().unwrap();
-
+    // The node is up: the directory holds what the harness wrote and nothing the node added.
     let before = snapshot(&dir);
+    let unexpected: Vec<&String> = before
+        .iter()
+        .filter(|p| !HARNESS_ENTRIES.contains(&p.as_str()) && !p.starts_with("plugins/"))
+        .collect();
     assert!(
-        before.len() >= 3,
-        "the fixture directory snapshotted to {} paths. A snapshot that sees nothing compares \
-         nothing, and this assertion would then pass on a node that wrote a whole ledger tree.",
+        before.len() >= 3 && unexpected.is_empty(),
+        "the directory of a node without a data dir holds only the harness's files after boot \
+         (and snapshots at least 3 paths, or the comparison below compares nothing); found {} \
+         paths, unexpected: {unexpected:?}",
         before.len()
     );
-    let mut child = Command::new(common::boot::exe())
-        .current_dir(&dir)
-        .env("BUSBAR_CONFIG", dir.join("config.yaml"))
-        .env_remove("BUSBAR_PROVIDERS")
-        .env("MOCK_KEY", "x")
-        .env("BUSBAR_ADMIN_TOKEN", ADMIN_TOKEN)
-        .env("RUST_LOG", "info")
-        .stdout(log)
-        .stderr(log_err)
-        .spawn()
-        .expect("spawn busbar");
 
-    let _dump = common::boot::DumpOnPanic(&log_path);
-
-    let booted = wait_for(Duration::from_secs(30), || {
-        if let Some(status) = child.try_wait().expect("try_wait") {
-            panic!(
-                "busbar exited before listening (status {status:?}); log:\n{}",
-                read_to_string(&log_path)
-            );
-        }
-        common::boot::healthz_answers(data_port)
-    });
-    assert!(
-        booted,
-        "busbar did not reach 'listening' (data and admin) within 30s; log:\n{}",
-        read_to_string(&log_path)
-    );
-
-    let (_, minted) = http_request(
-        &format!("127.0.0.1:{admin_port}"),
+    let key = node.mint(&busbar_contract::json::json!({ "name": "neutrality" }));
+    let authorization = bearer(&key.token);
+    let chat = send(
+        node.data,
         "POST",
-        "/api/v1/admin/keys",
-        Some(r#"{"name":"neutrality"}"#),
-        Some(ADMIN_TOKEN),
-    );
-    let token = minted
-        .split("\"token\":\"")
-        .nth(1)
-        .and_then(|rest| rest.split('"').next())
-        .unwrap_or_else(|| panic!("the admin API must mint a key: {minted}"))
-        .to_string();
-
-    let chat = http_request(
-        &format!("127.0.0.1:{data_port}"),
-        "POST",
-        "/v1/messages",
-        Some(
-            r#"{"model":"test-model","max_tokens":8,"messages":[{"role":"user","content":"hi"}]}"#,
-        ),
-        Some(&token),
+        "/v1/chat/completions",
+        &[
+            ("Authorization", authorization.as_str()),
+            ("Content-Type", "application/json"),
+        ],
+        CHAT,
     );
 
-    let admin_addr = format!("127.0.0.1:{admin_port}");
+    let operator = bearer(ADMIN_TOKEN);
     let mut status = 0u16;
     let mut body = String::new();
-    let ready = wait_for(Duration::from_secs(10), || {
-        let (s, b) = http_request(&admin_addr, "GET", "/metrics", None, Some(ADMIN_TOKEN));
-        status = s;
-        body = b;
-        s == 200
+    let ready = wait_for(WAIT, || {
+        let reply = send(
+            node.admin,
+            "GET",
+            "/metrics",
+            &[("Authorization", operator.as_str())],
+            &[],
+        );
+        status = reply.status;
+        body = reply.text();
+        status == 200
     });
     assert!(
         ready,
-        "GET /metrics never answered 200 within 10s (last status {status}); chat answered {chat:?}; \
-         mint answered {minted}; last exposition:\n{body}"
+        "GET /metrics never answered 200 within {WAIT:?} (last status {status}); chat answered {}; \
+         last exposition:\n{body}",
+        chat.status
     );
     assert!(
         !body.is_empty() && body.contains("# HELP"),
@@ -197,7 +120,8 @@ fn no_ledger_series_and_no_keyset_lines_without_data_dir() {
     assert!(
         body.contains("busbar_"),
         "the exposition must carry busbar's own series (a bare 200 proves nothing); chat answered \
-         {chat:?}; mint answered {minted}; exposition:\n{body}"
+         {}; exposition:\n{body}",
+        chat.status
     );
     let leaked: Vec<&str> = body
         .lines()
@@ -210,15 +134,7 @@ fn no_ledger_series_and_no_keyset_lines_without_data_dir() {
         leaked.join("\n")
     );
 
-    let pid = child.id().to_string();
-    let _ = Command::new("kill").arg("-TERM").arg(&pid).status();
-    let exited = wait_for(Duration::from_secs(15), || {
-        child.try_wait().expect("try_wait").is_some()
-    });
-    if !exited {
-        let _ = child.kill();
-    }
-    let log_text = read_to_string(&log_path);
+    let log_text = node.log();
     let leaked_lines: Vec<&str> = log_text
         .lines()
         .filter(|l| {
@@ -238,8 +154,8 @@ fn no_ledger_series_and_no_keyset_lines_without_data_dir() {
     let vanished: Vec<&String> = before.difference(&after).collect();
     assert!(
         appeared.is_empty(),
-        "a config WITHOUT a data dir persisted something. These paths did not exist before boot \
-         and exist after boot + one request + one scrape + a clean shutdown:\n{}\n\
+        "a config WITHOUT a data dir persisted something. These paths did not exist after boot \
+         and exist after one request + one scrape:\n{}\n\
          Durability is a data-dir property; without one the node holds its books in memory and \
          leaves the filesystem exactly as it found it.",
         appeared
@@ -257,8 +173,6 @@ fn no_ledger_series_and_no_keyset_lines_without_data_dir() {
             .collect::<Vec<_>>()
             .join("\n")
     );
-
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 fn snapshot(dir: &Path) -> BTreeSet<String> {
@@ -285,37 +199,6 @@ fn snapshot(dir: &Path) -> BTreeSet<String> {
     out
 }
 
-fn http_request(
-    addr: &str,
-    method: &str,
-    path: &str,
-    body: Option<&str>,
-    token: Option<&str>,
-) -> (u16, String) {
-    let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
-    rt.block_on(async {
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(30))
-            .build()
-            .expect("client");
-        let mut req = match method {
-            "POST" => client.post(format!("http://{addr}{path}")),
-            _ => client.get(format!("http://{addr}{path}")),
-        };
-        if let Some(t) = token {
-            req = req.header(reqwest::header::AUTHORIZATION, format!("Bearer {t}"));
-        }
-        if let Some(b) = body {
-            req = req
-                .header("content-type", "application/json")
-                .body(b.to_string());
-        }
-        let resp = req.send().await.expect("request");
-        let status = resp.status().as_u16();
-        (status, resp.text().await.unwrap_or_default())
-    })
-}
-
 fn wait_for(budget: Duration, mut cond: impl FnMut() -> bool) -> bool {
     let deadline = Instant::now() + budget;
     while Instant::now() < deadline {
@@ -325,12 +208,4 @@ fn wait_for(budget: Duration, mut cond: impl FnMut() -> bool) -> bool {
         std::thread::sleep(Duration::from_millis(50));
     }
     cond()
-}
-
-fn read_to_string(path: &Path) -> String {
-    let mut s = String::new();
-    if let Ok(mut f) = std::fs::File::open(path) {
-        let _ = f.read_to_string(&mut s);
-    }
-    s
 }
