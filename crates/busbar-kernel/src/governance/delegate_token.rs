@@ -55,11 +55,22 @@ const DELEGATE_SIGNING_LABEL: &[u8] = b"busbar/delegate/v1";
 /// Derivation label of the token id MAC key.
 const DELEGATE_ID_LABEL: &[u8] = b"busbar/delegate-id/v1";
 
-/// Token id layout: expiry (8 bytes, big-endian) || random (12) || truncated MAC (10).
+/// Token id layout: expiry (8 bytes, big-endian) || random (12) || root tag (10) || lineage tag
+/// (10). The root tag proves the id was minted for a root `sub` (a stored key revokes any id of its
+/// tree); the lineage tag also binds the minter (the minting delegate's `j`, empty for a stored
+/// key), so a delegate proves it minted an id without being able to claim its parent's or a
+/// sibling's, which it reads in its own `ch`.
 const ID_EXP_LEN: usize = 8;
 const ID_RANDOM_LEN: usize = 12;
 const ID_MAC_LEN: usize = 10;
-const ID_LEN: usize = ID_EXP_LEN + ID_RANDOM_LEN + ID_MAC_LEN;
+const ID_BODY_LEN: usize = ID_EXP_LEN + ID_RANDOM_LEN;
+const ID_ROOT_TAG: std::ops::Range<usize> = ID_BODY_LEN..ID_BODY_LEN + ID_MAC_LEN;
+const ID_LINEAGE_TAG: std::ops::Range<usize> = ID_BODY_LEN + ID_MAC_LEN..ID_LEN;
+const ID_LEN: usize = ID_BODY_LEN + 2 * ID_MAC_LEN;
+
+/// Domain bytes that keep the two id tags' MAC inputs apart under the one id key.
+const ID_ROOT_DOMAIN: &[u8] = b"r";
+const ID_LINEAGE_DOMAIN: &[u8] = b"m";
 
 /// Scopes a token grants: per plane-declared grant kind, an explicit non-empty list. Core names
 /// no kind.
@@ -170,9 +181,9 @@ impl std::fmt::Debug for MintedDelegate {
 /// A mint refusal.
 #[derive(Debug, PartialEq, Eq)]
 pub enum DelegateMintError {
-    /// The claims break a format rule: empty scopes or an empty kind, more than
-    /// [`MAX_DELEGATE_CHAIN`] ancestors, a ceiling of 0, an ancestor id that is not a token id, or
-    /// `exp` not after `iat`.
+    /// The claims break a format rule: empty scopes, an empty kind name or list, an empty or `*`
+    /// scope item, more than [`MAX_DELEGATE_CHAIN`] ancestors, a ceiling of 0, an ancestor id that
+    /// is not a token id or that expires before this token, or `exp` not after `iat`.
     InvalidClaims,
     /// The encoded token is longer than [`MAX_DELEGATE_TOKEN_BYTES`].
     TooLarge,
@@ -215,6 +226,10 @@ pub enum DelegateVerifyError {
     Expired,
     /// The audience claim does not match the boundary it was presented on.
     AudienceMismatch,
+    /// The encoded token is longer than [`MAX_DELEGATE_TOKEN_BYTES`] (refused before any decode).
+    TooLarge,
+    /// `iat` is later than this node's now.
+    NotYetIssued,
 }
 
 impl std::fmt::Display for DelegateVerifyError {
@@ -227,6 +242,8 @@ impl std::fmt::Display for DelegateVerifyError {
             DelegateVerifyError::InvalidClaims => "invalid delegated token claims",
             DelegateVerifyError::Expired => "token expired",
             DelegateVerifyError::AudienceMismatch => "audience mismatch",
+            DelegateVerifyError::TooLarge => "delegated token too large",
+            DelegateVerifyError::NotYetIssued => "delegated token issued in the future",
         })
     }
 }
@@ -284,10 +301,12 @@ impl DelegateKeyset {
     /// Mints a delegated token with the current key: makes its id, signs, and refuses a token
     /// longer than [`MAX_DELEGATE_TOKEN_BYTES`]. Writes nothing anywhere.
     pub fn mint(&self, m: &DelegateMint<'_>) -> Result<MintedDelegate, DelegateMintError> {
-        if m.exp <= m.iat || !chain_ok(m.ch) || !scopes_ok(m.sc) || m.c == Some(0) {
+        if m.exp <= m.iat || !chain_ok(m.ch, m.exp) || !scopes_ok(m.sc) || m.c == Some(0) {
             return Err(DelegateMintError::InvalidClaims);
         }
-        let id = self.new_token_id(m.sub, m.exp)?;
+        // The minter is the delegate whose link the mint appended last to `ch`; none for a stored key.
+        let minter = m.ch.last().map(|link| link.j.as_str());
+        let id = self.new_token_id(m.sub, minter, m.exp)?;
         let token = crate::cold::governance::state::signing_token(
             &self.signing,
             DELEGATE_TOKEN_PREFIX,
@@ -316,8 +335,9 @@ impl DelegateKeyset {
         })
     }
 
-    /// Verifies a `bbd_` token: strict decode, version, kid in this keyset, strict signature,
-    /// claim format, `exp > now`, and the audience against `expected_aud` (`None` = a plain data
+    /// Verifies a `bbd_` token: length (at most [`MAX_DELEGATE_TOKEN_BYTES`], before any
+    /// decode), strict decode, version, kid in this keyset, strict signature, claim format,
+    /// `exp > now`, `iat <= now` (no skew: the stored-key verifier allows none either), and the audience against `expected_aud` (`None` = a plain data
     /// route: the token must carry none; `Some(x)` = it must carry exactly `x`). Nothing is
     /// looked up beyond the keyset: the root row, deny entries and revoked ids are the caller's.
     pub fn verify(
@@ -341,6 +361,9 @@ impl DelegateKeyset {
         now: u64,
         rule: super::signing::AudienceRule<'_>,
     ) -> Result<DelegateClaims, DelegateVerifyError> {
+        if token.len() > MAX_DELEGATE_TOKEN_BYTES {
+            return Err(DelegateVerifyError::TooLarge);
+        }
         let body = token
             .strip_prefix(DELEGATE_TOKEN_PREFIX)
             .ok_or(DelegateVerifyError::Malformed)?;
@@ -368,7 +391,7 @@ impl DelegateKeyset {
             .verify_strict(&payload, &sig)
             .map_err(|_| DelegateVerifyError::BadSignature)?;
         if claims.exp <= claims.iat
-            || !chain_ok(&claims.ch)
+            || !chain_ok(&claims.ch, claims.exp)
             || !scopes_ok(&claims.sc)
             || claims.c == Some(0)
             || token_id_exp(&claims.j) != Some(claims.exp)
@@ -377,6 +400,9 @@ impl DelegateKeyset {
         }
         if claims.exp <= now {
             return Err(DelegateVerifyError::Expired);
+        }
+        if claims.iat > now {
+            return Err(DelegateVerifyError::NotYetIssued);
         }
         if !rule.admits(claims.a.as_deref()) {
             return Err(DelegateVerifyError::AudienceMismatch);
@@ -391,34 +417,60 @@ impl DelegateKeyset {
         self.entry(kid).map(|entry| entry.verifying.to_bytes())
     }
 
-    /// A fresh token id for root `sub` expiring at `exp`, MACed under the current key:
-    /// `dt_` + base64url(exp (8, big-endian) || random (12) || HMAC-SHA256(sub || exp || random)
-    /// truncated to 10). It states its own expiry and proves, with no lookup, that this fleet
-    /// minted it for this root.
-    pub fn new_token_id(&self, sub: &str, exp: u64) -> Result<String, RngError> {
+    /// A fresh token id for root `sub`, minted by `minter` (the minting delegate's `j`; `None` for
+    /// a stored key), expiring at `exp`, MACed under the current key:
+    /// `dt_` + base64url(exp (8, big-endian) || random (12) || root tag (10) || lineage tag (10)).
+    /// It states its own expiry and proves, with no lookup, that this fleet minted it for this
+    /// root ([`Self::token_id_belongs_to`]) and by this minter ([`Self::token_id_minted_by`]).
+    pub fn new_token_id(
+        &self,
+        sub: &str,
+        minter: Option<&str>,
+        exp: u64,
+    ) -> Result<String, RngError> {
         let mut raw = [0u8; ID_LEN];
         raw[..ID_EXP_LEN].copy_from_slice(&exp.to_be_bytes());
-        crypto::fill(&mut raw[ID_EXP_LEN..ID_EXP_LEN + ID_RANDOM_LEN])?;
-        let mac = id_mac(&self.keys[0].id_mac, sub, &raw);
-        raw[ID_EXP_LEN + ID_RANDOM_LEN..].copy_from_slice(&mac[..ID_MAC_LEN]);
+        crypto::fill(&mut raw[ID_EXP_LEN..ID_BODY_LEN])?;
+        let key = &self.keys[0].id_mac;
+        let root = id_root_mac(key, sub, &raw);
+        let lineage = id_lineage_mac(key, sub, minter, &raw);
+        raw[ID_ROOT_TAG].copy_from_slice(&root[..ID_MAC_LEN]);
+        raw[ID_LINEAGE_TAG].copy_from_slice(&lineage[..ID_MAC_LEN]);
         let mut id = String::with_capacity(DELEGATE_ID_PREFIX.len() + ID_LEN.div_ceil(3) * 4);
         id.push_str(DELEGATE_ID_PREFIX);
         URL_SAFE_NO_PAD.encode_string(raw, &mut id);
         Ok(id)
     }
 
-    /// Whether `id` is a token id this keyset (current or verify-only) made for root `sub`. The
-    /// MAC is compared in constant time; a changed expiry, random part or root fails it.
+    /// Whether `id` is a token id this keyset (current or verify-only) made for root `sub`, by
+    /// any minter in its tree: the check a stored key's revoke runs. The tag is compared in
+    /// constant time; a changed expiry, random part or root fails it.
     #[must_use]
     pub fn token_id_belongs_to(&self, id: &str, sub: &str) -> bool {
         let Some(raw) = decode_token_id(id) else {
             return false;
         };
-        let tag = &raw[ID_EXP_LEN + ID_RANDOM_LEN..];
         let mut any = false;
         for key in &self.keys {
-            let mac = id_mac(&key.id_mac, sub, &raw);
-            any |= busbar_contract::constant_time_eq(&mac[..ID_MAC_LEN], tag);
+            let mac = id_root_mac(&key.id_mac, sub, &raw);
+            any |= busbar_contract::constant_time_eq(&mac[..ID_MAC_LEN], &raw[ID_ROOT_TAG]);
+        }
+        any
+    }
+
+    /// Whether `id` is a token id this keyset made for root `sub` and minted by `minter` (a
+    /// delegate's `j`; `None` = the stored key itself): the check a delegate's revoke runs, so it
+    /// reaches only what it minted, never its parent's or a sibling's id. Constant time, as
+    /// [`Self::token_id_belongs_to`].
+    #[must_use]
+    pub fn token_id_minted_by(&self, id: &str, sub: &str, minter: Option<&str>) -> bool {
+        let Some(raw) = decode_token_id(id) else {
+            return false;
+        };
+        let mut any = false;
+        for key in &self.keys {
+            let mac = id_lineage_mac(&key.id_mac, sub, minter, &raw);
+            any |= busbar_contract::constant_time_eq(&mac[..ID_MAC_LEN], &raw[ID_LINEAGE_TAG]);
         }
         any
     }
@@ -452,10 +504,38 @@ fn decode_token_id(id: &str) -> Option<[u8; ID_LEN]> {
     }
 }
 
-/// HMAC-SHA256 over `sub || exp || random` (the id's first 20 bytes). The fixed-length tail makes
-/// the concatenation unambiguous.
-fn id_mac(key: &HmacSha256Key, sub: &str, raw: &[u8; ID_LEN]) -> [u8; 32] {
-    key.sign_parts(&[sub.as_bytes(), &raw[..ID_EXP_LEN + ID_RANDOM_LEN]])
+/// The root tag's MAC: HMAC-SHA256 over `"r" || len(sub) || sub || exp || random` (the id's first
+/// 20 bytes). The length prefix and the fixed-length tail keep the concatenation unambiguous.
+fn id_root_mac(key: &HmacSha256Key, sub: &str, raw: &[u8; ID_LEN]) -> [u8; 32] {
+    let sub_len = (sub.len() as u64).to_be_bytes();
+    key.sign_parts(&[
+        ID_ROOT_DOMAIN,
+        &sub_len,
+        sub.as_bytes(),
+        &raw[..ID_BODY_LEN],
+    ])
+}
+
+/// The lineage tag's MAC: HMAC-SHA256 over
+/// `"m" || len(sub) || sub || len(minter) || minter || exp || random`, the minter empty for a
+/// stored key (a delegate's `j` is never empty).
+fn id_lineage_mac(
+    key: &HmacSha256Key,
+    sub: &str,
+    minter: Option<&str>,
+    raw: &[u8; ID_LEN],
+) -> [u8; 32] {
+    let minter = minter.unwrap_or("");
+    let sub_len = (sub.len() as u64).to_be_bytes();
+    let minter_len = (minter.len() as u64).to_be_bytes();
+    key.sign_parts(&[
+        ID_LINEAGE_DOMAIN,
+        &sub_len,
+        sub.as_bytes(),
+        &minter_len,
+        minter.as_bytes(),
+        &raw[..ID_BODY_LEN],
+    ])
 }
 
 /// `skip_serializing_if` for the borrowed `ch`: a token a stored key minted carries no `ch`.
@@ -463,15 +543,24 @@ fn no_ancestors(ch: &&[ChainLink]) -> bool {
     ch.is_empty()
 }
 
-fn chain_ok(ch: &[ChainLink]) -> bool {
+/// At most [`MAX_DELEGATE_CHAIN`] ancestors, each a token id with no ceiling of 0 that lives at
+/// least as long as the token (`exp`): a child never outlives an ancestor.
+fn chain_ok(ch: &[ChainLink], exp: u64) -> bool {
     ch.len() <= MAX_DELEGATE_CHAIN
-        && ch
-            .iter()
-            .all(|link| link.c != Some(0) && decode_token_id(&link.j).is_some())
+        && ch.iter().all(|link| {
+            link.c != Some(0) && token_id_exp(&link.j).is_some_and(|ancestor| ancestor >= exp)
+        })
 }
 
+/// At least one kind; each kind named and its list non-empty; each item named and never `*`, so
+/// no token ever reads as "all".
 fn scopes_ok(sc: &DelegateScopes) -> bool {
-    !sc.is_empty() && sc.values().all(|list| !list.is_empty())
+    !sc.is_empty()
+        && sc.iter().all(|(kind, list)| {
+            !kind.is_empty()
+                && !list.is_empty()
+                && list.iter().all(|item| !item.is_empty() && item != "*")
+        })
 }
 
 /// sha256(label || secret): a seed derived from the signing secret under its own label, hashed as
@@ -486,7 +575,7 @@ fn labelled_seed(label: &[u8], secret: &[u8; 32]) -> busbar_contract::secure::Se
 /// The delegate signing key: Ed25519 of `sha256("busbar/delegate/v1" || secret)`. PANIC: every
 /// 32-byte seed is a valid RFC 8032 seed, so this fails only if the crypto backend refuses
 /// Ed25519 outright, and a node without its signing keys cannot run.
-fn delegate_signing_key(secret: &[u8; 32]) -> SigningKey {
+pub(super) fn delegate_signing_key(secret: &[u8; 32]) -> SigningKey {
     let seed = labelled_seed(DELEGATE_SIGNING_LABEL, secret);
     SigningKey::from_seed(&seed)
         .unwrap_or_else(|e| panic!("crypto backend refused an Ed25519 seed: {e}"))
