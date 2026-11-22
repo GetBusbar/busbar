@@ -179,12 +179,21 @@ async fn test_admin_v1_put_auth_dry_run_guard() {
     document["auth"]["role_bindings"] = json::json!({
         "test-scope-module": { "admins": { "admin_scope": "full" } },
     });
-    document["plugins"] = crate::root::test_plugins::trusted_config_document(&directory);
+    // An `admin_auth` change builds its generation on config.yaml (an ephemeral process has no
+    // disk base and refuses it), so the deployment is started from its files, as in production.
+    document["plugins"] = crate::root::test_plugins::config_document(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
+    let config_path = directory.join("config.json");
+    let providers_path = directory.join("providers.json");
+    std::fs::write(&config_path, json::to_vec_pretty(&document).unwrap()).unwrap();
+    std::fs::write(&providers_path, b"{}").unwrap();
     let (app, prepared) = crate::distribution::rig::native_admin::prepare(
         crate::distribution::rig::native_admin::AdminServing::new(
             document,
             crate::root::test_plugins::trusted_config(&directory),
-        ),
+        )
+        .config_paths(Some(config_path), Some(providers_path)),
     )
     .await;
     let served = prepared.serve(app).await;
@@ -246,12 +255,15 @@ async fn test_admin_v1_put_auth_dry_run_guard() {
     )
     .await
     .unwrap();
+    let status = r.status().as_u16();
+    let bytes = r.bytes().await.unwrap();
     assert_eq!(
-        r.status().as_u16(),
+        status,
         200,
-        "the surviving caller's change applies"
+        "the surviving caller's change applies: {}",
+        String::from_utf8_lossy(&bytes)
     );
-    let body = json::parse_value(&r.bytes().await.unwrap()).unwrap();
+    let body = json::parse_value(&bytes).unwrap();
     assert_eq!(body["applied"], true);
 
     let r = client
