@@ -89,9 +89,6 @@ pub struct VerifiedKeyAuthority {
     proof: Proof,
     original: Arc<VirtualKey>,
     domain: Arc<RevocationSync>,
-    /// The verified claims of a `bbd_` presentation (A2-VERIFY-USE admits them); `None` for a
-    /// stored key's `bbk_` token.
-    delegate: Option<DelegateClaims>,
 }
 
 impl VerifiedKeyAuthority {
@@ -99,14 +96,21 @@ impl VerifiedKeyAuthority {
         &self.original
     }
 
-    /// The presented delegate's claims, when the credential is a delegated token.
+    /// The presented delegate's claims, when the credential is a delegated `bbd_` token; `None`
+    /// for a stored key's `bbk_` token.
     pub(crate) fn delegate(&self) -> Option<&DelegateClaims> {
-        self.delegate.as_ref()
+        match &self.proof {
+            Proof::Key(_) => None,
+            Proof::Delegate(delegate) => Some(&delegate.claims),
+        }
     }
 
     /// The root generation the verified token was signed for.
     pub(crate) fn generation(&self) -> Option<&str> {
-        self.token.claims().generation.as_deref()
+        match &self.proof {
+            Proof::Key(token) => token.claims().generation.as_deref(),
+            Proof::Delegate(delegate) => delegate.claims.g.as_deref(),
+        }
     }
 
     /// The verified token's expiry (`exp`, Unix seconds).
@@ -120,7 +124,10 @@ impl VerifiedKeyAuthority {
     /// The verified token's audience claim, `None` for a plain data-plane token. The delegate
     /// service reads it to check audience transitions; a unit without this authority has none.
     pub(crate) fn audience(&self) -> Option<&str> {
-        self.token.claims().aud.as_deref()
+        match &self.proof {
+            Proof::Key(token) => token.claims().aud.as_deref(),
+            Proof::Delegate(delegate) => delegate.claims.a.as_deref(),
+        }
     }
 
     pub(super) fn into_original_key(self) -> Arc<VirtualKey> {
@@ -281,7 +288,6 @@ impl GovState {
             proof: Proof::Key(token),
             original,
             domain: Arc::clone(&self.denylist),
-            delegate: None,
         })
     }
 
@@ -325,7 +331,6 @@ impl GovState {
             })),
             original,
             domain: Arc::clone(&self.denylist),
-            delegate: None,
         })
     }
 }
