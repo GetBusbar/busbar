@@ -282,7 +282,7 @@ auth:
 pools:
   models:
 {models}{pools}  insecure_transport: {{ accept: plaintext, reason: "loopback test upstream" }}
-{streams}{tools}{agents}"#,
+{streams}{decisions}{tools}{agents}"#,
             chain = shape.chain,
             bindings = if shape.binding.is_empty() {
                 String::new()
@@ -291,6 +291,9 @@ pools:
             },
             // `voice-model`: `test-model` is the llm block's (on `mock`), and one model name is one lane.
             streams = streams_section(&["voice-model"], ""),
+            // The decisions plane's own section (as decisions_served.rs writes it): the model the walk names
+            // (`e2e`), its catalog entry, its rate card and the audited acceptance of the plaintext loopback upstream.
+            decisions = "decisions:\n  insecure_transport: { accept: plaintext, reason: \"loopback test upstream\" }\n  catalog:\n    e2e:\n      description: \"one_path decisions fixture (not a provider model)\"\n      release_date: \"2026-11-09\"\n  models:\n    e2e:\n      provider: mock\n  rate_card:\n    e2e: { units: { decision: 1, request: 0, input_tokens: 0, output_tokens: 0 } }\n",
         ),
     )
     .expect("write config.yaml");
@@ -664,13 +667,20 @@ fn standard(tag: &str, base: &Scripted, binding: &str) -> (Node, TlsServer) {
     let ca = Ca::new();
     let leaf = Leaf::new();
     let far = TlsServer::start(&ca, &leaf);
-    let tools = [far.destination("probe", &leaf, &ca)];
+    // `other` is a second registration no grant names: a binding that grants nothing the requests
+    // name still states a scope (core refuses a binding naming none, BUSBAR-3114).
+    let tools = [
+        far.destination("probe", &leaf, &ca),
+        far.destination("other", &leaf, &ca),
+    ];
+    // The agent the a2a plane serves at `/a2a/agents/conformance-agent`.
+    let agents = [far.destination("conformance-agent", &leaf, &ca)];
     let shape = Shape {
         chain: "[anonymous]",
         binding,
         providers: &[],
         tools: &tools,
-        agents: &[],
+        agents: &agents,
     };
     let node = boot(tag, base, &shape).unwrap_or_else(|log| panic!("{log}"));
     (node, far)
@@ -708,7 +718,11 @@ fn auth_anonymous_every_plane() {
         }
     }
     {
-        let (node, _far) = standard("auth-nothing", &base, "{}");
+        let (node, _far) = standard(
+            "auth-nothing",
+            &base,
+            "{ allowed_pools: [other], allowed_tools: [other] }",
+        );
         for plane in PLANES {
             let reply = request(&node, plane, target(plane));
             if succeeded(&reply) {
