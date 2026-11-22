@@ -122,6 +122,10 @@ mod virtual_key_wire {
         /// The admin grant (ADMIN-API r5 section 2.1); absent on every key without one.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub admin: Option<super::AdminGrant>,
+        /// The audience (protected resource) every token of this key is bound to; absent on a key
+        /// minted without one, so such a row is byte-identical to the pre-field shape.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub aud: Option<String>,
     }
 
     /// The per-kind wire partition: `(allowed_pools, {allowed_{kind}s → values})`. The map carries
@@ -201,6 +205,7 @@ mod virtual_key_wire {
                 rotation_count: self.rotation_count,
                 migrated_from: self.migrated_from.clone(),
                 admin: self.admin.clone(),
+                aud: self.aud.clone(),
             }
             .serialize(s)
         }
@@ -232,6 +237,7 @@ mod virtual_key_wire {
                 rotation_count: w.rotation_count,
                 migrated_from: w.migrated_from,
                 admin: w.admin,
+                aud: w.aud,
             })
         }
     }
@@ -328,6 +334,10 @@ pub struct VirtualKey {
     /// The admin grant (ADMIN-API r5 section 2.1): when set, this key is an admin credential.
     /// `None` on every data-plane key. Trailing field with a serde default, so no migration.
     pub admin: Option<AdminGrant>,
+    /// The audience (one protected resource URI) this key was minted for: every token of the key,
+    /// the rotated one included, is bound to it and admitted only at that mount. `None` = a plain
+    /// key whose tokens carry no audience. Set once at mint; rotation never changes it.
+    pub aud: Option<String>,
 }
 
 /// The admin grant a virtual key carries (ADMIN-API r5 section 2.1): a scope ceiling and the verbs
@@ -385,6 +395,7 @@ impl std::fmt::Debug for VirtualKey {
             .field("rotation_count", &self.rotation_count)
             .field("migrated_from", &self.migrated_from)
             .field("admin", &self.admin)
+            .field("aud", &self.aud)
             .finish()
     }
 }
