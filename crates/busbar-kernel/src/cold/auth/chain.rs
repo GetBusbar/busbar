@@ -14,9 +14,10 @@ pub(crate) fn refusal_door(
     target: &str,
 ) -> Option<crate::auth::RefusalDoor> {
     let refuse = core_routes.door_refusal(path, method)?;
+    // Copied once, straight into the wiping holder: no plain copy of the target is made.
     Some((
         refuse.clone(),
-        busbar_contract::secure::SecureString::from(target.to_owned()),
+        busbar_contract::secure::SecureString::from(target),
     ))
 }
 
