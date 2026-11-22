@@ -25,8 +25,6 @@ use crate::off_path::export::{
     route_decls_from, sink_settings_with_resolver, start_one, word_one_instance,
 };
 pub use crate::off_path::export::{open_prepared, requires_restart, start};
-#[cfg(test)]
-use busbar_contract::route::Route;
 
 /// Default per-instance admission: the pump's own queue bound, so a healthy instance is never shed below it.
 pub(crate) const MAX_INFLIGHT_PLUGIN_DELIVERIES: usize =
