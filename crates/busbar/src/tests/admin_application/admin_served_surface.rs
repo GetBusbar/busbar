@@ -27,7 +27,7 @@ const BAD_ETAG: &str = "not-an-etag";
 /// A key id that names no key.
 const MISSING_KEY: &str = "vk_0000000000000000";
 /// A section key no core section and no other plane takes: the fixture plane's.
-const PROBE_SECTION: &str = "p095-probe";
+pub(crate) const PROBE_SECTION: &str = "p095-probe";
 /// Well-formed keyset cursors (`k1.<op>.<filter digest>.<hex last key>`, key `a`) issued for
 /// another list, or under other filters, than the one each case sends them to.
 const GROUPS_CURSOR: &str = "k1.groups..61";
@@ -1794,8 +1794,9 @@ async fn keys_error_surface_is_byte_stable() {
 use busbar_kernel::plane_driver::registry::{PlaneDecl, PlaneDeclaration};
 
 /// A plane of kind plane, as a test binary registers one: it declares a named-definition list
-/// (and nothing in it), so core serves the named-map routes under its section.
-static PROBE: PlaneDecl = PlaneDecl {
+/// (and nothing in it), so core serves the named-map routes under its section. The named-defs
+/// overlay tests (`service_named_defs`) serve their reads under this same section.
+pub(crate) static PROBE: PlaneDecl = PlaneDecl {
     declaration: PlaneDeclaration {
         key: "p09542probe",
         fallback: false,
