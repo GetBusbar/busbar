@@ -5,8 +5,8 @@
 //! signature admits, and what a sender is told when it admits nothing. The verifier is the
 //! production one: the route's chain ([`ChainSignature`]) over a charged snapshot of the request,
 //! its one auth instance answering at the auth port, and the replay book the chain claims in. The
-//! instance's signature check is the Standard Webhooks test fixture
-//! (`ingress::standard_webhooks::check`: HMAC-SHA256 over `id.timestamp.body` in its parts,
+//! instance's signature check is the signed-instance test fixture
+//! (`auth::signed_instance::check`: HMAC-SHA256 over `id.timestamp.body` in its parts,
 //! constant-time, five minutes either way), so a wrong signature, a stale timestamp and a changed
 //! body are refused by real arithmetic.
 
@@ -33,9 +33,9 @@ use super::*;
 use crate::auth::admission_table::{decide, Authority, Decision, Refusal, Step, Target};
 use crate::auth::native_chain::{AuthInstance, AuthOwners, OpenedAuth};
 use crate::auth::reference_plane;
+use crate::auth::signed_instance::{check, TOLERANCE_S};
 use crate::auth::verdicts::{VerdictPolicy, Verdicts};
 use crate::inbound::request_snapshot::SnapshotInput;
-use crate::ingress::standard_webhooks::{check, TOLERANCE_S};
 use crate::issued::IssuedCredentials;
 use crate::limits::process_admission::{AdmissionClass, ProcessAdmission, RequestLease};
 use crate::plane_driver::port_intents::Namespace;
@@ -123,7 +123,7 @@ impl ReplayGuard for Book {
 }
 
 /// The route's one auth instance, at the auth port: it reads `webhook-signature`, covers the body
-/// up to [`BOUND`], checks the signature with core's Standard Webhooks check at the request's own
+/// up to [`BOUND`], checks the signature with the signed-instance fixture's check at the request's own
 /// clock reading, and binds each verified signature to a replay claim (unless `unbound`).
 struct Sender {
     calls: AtomicUsize,
