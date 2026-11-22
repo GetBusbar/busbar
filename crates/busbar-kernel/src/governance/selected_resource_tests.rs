@@ -14,7 +14,7 @@ impl SelectedRates {
         terms: impl IntoIterator<Item = RateTerms, IntoIter: ExactSizeIterator>,
         classes: &[C],
     ) -> Result<RateHold, RateRefusal> {
-        let shared: Vec<busbar_contract::kept::Text> = classes
+        let shared: Arc<[busbar_contract::kept::Text]> = classes
             .iter()
             .map(|class| busbar_contract::kept::off_path::text(class.as_ref()))
             .collect();
@@ -60,12 +60,20 @@ fn token(class: &str, amount: Option<i128>, authoritative: bool) -> EffectiveTok
     EffectiveToken {
         class,
         quantity: amount.map(|n| Count::from_integer(n).unwrap()),
+        counted: Count::ZERO,
         authoritative,
     }
 }
 
 fn view(amount: i128) -> EffectiveTokenView<'static> {
     EffectiveTokenView(vec![token(INPUT, Some(amount), true)])
+}
+
+/// A later batch of one attempt: `amount` beside the high-water `counted` its facts already hold.
+fn after(amount: i128, counted: Count) -> EffectiveTokenView<'static> {
+    let mut view = view(amount);
+    view.0[0].counted = counted;
+    view
 }
 
 fn reserve(rates: &Arc<SelectedRates>, terms: Vec<RateTerms>) -> RateHold {
@@ -177,7 +185,9 @@ fn commit_rechecks_cap_raised_after_reservation_without_double_rpm() {
     first.commit().unwrap();
     first.observe(&view(99)).unwrap();
     let mut delayed = reserve(&rates, vec![rpm.clone(), tpm.clone()]);
-    first.observe(&view(100)).unwrap();
+    first
+        .observe(&after(100, Count::from_integer(99).unwrap()))
+        .unwrap();
     assert_eq!(delayed.commit().unwrap_err().kind, RateRefusalKind::Tpm);
     let snapshot = inspect(&rates, rpm);
     assert_eq!(snapshot.committed_requests, 1);
@@ -199,6 +209,7 @@ fn commit_rechecks_terminal_unknown_and_arithmetic_exhaustion() {
             let over = EffectiveTokenView(vec![EffectiveToken {
                 class: INPUT,
                 quantity: Some(Count::from_micros(i128::MAX)),
+                counted: Count::ZERO,
                 authoritative: true,
             }]);
             first.observe(&over).unwrap();
@@ -229,13 +240,16 @@ fn highwater_never_refunds_downward_source_replacement_and_preserves_overshoot()
     held.commit().unwrap();
     held.observe(&EffectiveTokenView(vec![token(INPUT, Some(20), false)]))
         .unwrap();
-    held.observe(&view(14)).unwrap();
-    held.observe(&view(14)).unwrap();
+    held.observe(&after(14, Count::from_integer(20).unwrap()))
+        .unwrap();
+    held.observe(&after(14, Count::from_integer(20).unwrap()))
+        .unwrap();
     assert_eq!(
         inspect(&rates, tpm.clone()).known_tokens,
         Count::from_integer(20).unwrap()
     );
-    held.observe(&view(30)).unwrap();
+    held.observe(&after(30, Count::from_integer(20).unwrap()))
+        .unwrap();
     held.finish(TokenCoverage::Complete).unwrap();
     assert_eq!(
         inspect(&rates, tpm.clone()).known_tokens,
@@ -498,11 +512,13 @@ fn fractional_counts_reach_the_cap_without_rounding_or_clipping() {
     hold.observe(&EffectiveTokenView(vec![EffectiveToken {
         class: INPUT,
         quantity: Some(Count::from_micros(999_999)),
+        counted: Count::ZERO,
         authoritative: true,
     }]))
     .unwrap();
     drop(reserve(&rates, vec![tpm.clone()]));
-    hold.observe(&view(1)).unwrap();
+    hold.observe(&after(1, Count::from_micros(999_999)))
+        .unwrap();
     assert_eq!(
         rates.reserve_terms(vec![tpm], &[INPUT]).err().unwrap().kind,
         RateRefusalKind::Tpm
@@ -576,11 +592,13 @@ fn native_dynamic_physical_classes_survive_their_declaring_storage_and_reject_ne
         EffectiveToken {
             class: input.as_str(),
             quantity: Some(Count::from_integer(3).unwrap()),
+            counted: Count::ZERO,
             authoritative: true,
         },
         EffectiveToken {
             class: output.as_str(),
             quantity: Some(Count::ZERO),
+            counted: Count::ZERO,
             authoritative: true,
         },
     ]))
@@ -591,11 +609,13 @@ fn native_dynamic_physical_classes_survive_their_declaring_storage_and_reject_ne
             EffectiveToken {
                 class: input.as_str(),
                 quantity: Some(Count::from_integer(8).unwrap()),
+                counted: Count::from_integer(3).unwrap(),
                 authoritative: true
             },
             EffectiveToken {
                 class: later_generation_class.as_str(),
                 quantity: Some(Count::ZERO),
+                counted: Count::ZERO,
                 authoritative: true
             },
         ]))

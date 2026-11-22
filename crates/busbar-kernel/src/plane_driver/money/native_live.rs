@@ -6,6 +6,7 @@ use crate::governance::selected_resource::{
     CommittedRate, EffectiveToken, EffectiveTokenView, RateRejected, RateReservation, TokenCoverage,
 };
 use crate::governance::unit_checkpoint::partitions::ValidatedSelectedCheckpoint;
+use busbar_contract::Count;
 
 pub(crate) enum NativeCommitError {
     /// Refused before the rate was committed: the still-provisional reservation comes back (boxed:
@@ -246,7 +247,7 @@ impl NativeAttempt {
         .map_err(|_| NativeAttemptError::Usage)?;
         // The shared list itself: no class name is copied to observe.
         let physical_classes = Arc::clone(prepared.physical_classes());
-        let rate_view = effective_tokens(&physical_classes, &staged.partition);
+        let rate_view = effective_tokens(&physical_classes, before, &staged.partition);
         *parts
             .attempts
             .last_mut()
@@ -327,8 +328,12 @@ impl Drop for NativeAttempt {
     }
 }
 
+/// The declaration-aligned view of `attempt` (this batch staged) over `classes`: each class's
+/// rate high-water, beside the one `before` (the same attempt's facts before the batch) had
+/// already counted, so the rate hold keeps no per-class state of its own.
 pub(super) fn effective_tokens<'a>(
     classes: &'a [busbar_contract::kept::Text],
+    before: &AttemptPartition,
     attempt: &AttemptPartition,
 ) -> EffectiveTokenView<'a> {
     EffectiveTokenView(
@@ -341,6 +346,11 @@ pub(super) fn effective_tokens<'a>(
                     quantity: facts
                         .filter(|facts| facts.selected().is_some())
                         .map(|facts| facts.rate_high_water),
+                    counted: before
+                        .usage
+                        .classes
+                        .get(class)
+                        .map_or(Count::ZERO, |facts| facts.rate_high_water),
                     authoritative: facts.is_some_and(|facts| facts.reported.is_some()),
                 }
             })
