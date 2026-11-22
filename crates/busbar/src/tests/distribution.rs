@@ -318,6 +318,9 @@ mod admin_application_admin_usage_model_key;
 #[path = "kernel_application/auth_data_gate_tests.rs"]
 mod kernel_application_auth_data_gate_tests;
 
+#[path = "kernel_application/auth_delegate_routes_tests.rs"]
+mod kernel_application_auth_delegate_routes_tests;
+
 #[path = "kernel_application/central2_disk_config.rs"]
 mod kernel_application_central2_disk_config;
 
