@@ -239,7 +239,7 @@ fn write_configs(
         }
     };
     let (catalog, routing) = upstream.map_or_else(
-        || ("{}\n".to_owned(), String::new()),
+        || ("{}\n".to_owned(), "providers: {}\n".to_owned()),
         |upstream| {
             // The provider's credential goes only over TLS: the upstream is a TLS responder, and the
             // one trust store (`outbound.tls`, docs/configuration.md) trusts its private CA for that
