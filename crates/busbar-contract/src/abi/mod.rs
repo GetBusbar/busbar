@@ -132,7 +132,6 @@ pub mod plane;
 pub mod secret;
 /// The shapes the memory ABI's connection table carries that the retired HOT lane named first.
 pub mod shared;
-pub mod store;
 pub mod transport;
 pub mod versions;
 

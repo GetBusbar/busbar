@@ -162,6 +162,28 @@ The store reported a time-guard failure whose observation came from another cloc
 
 **What to do:** Check the store plugin and its clock authority. Capture the log line (store, writer, slot, observed authority and time, the guard) and reconcile the held operation.
 
+<a id="readiness-durability-absent"></a>
+### BUSBAR-1015 — Not ready: governed admission has no durability journal
+
+- **Severity:** actionable
+- **Since:** 1.6.0
+- **Slug:** `readiness-durability-absent`
+
+Governance is configured but this process bound its probes without a durability journal, so no governed request could be settled. /readyz answers 503 and GET /info readiness names this reason from the time the probes were bound (since_ms).
+
+**What to do:** Configure the store so the durability journal opens, then restart.
+
+<a id="readiness-journal-refuses-money"></a>
+### BUSBAR-1016 — Not ready: the durability journal refuses money-bearing work
+
+- **Severity:** actionable
+- **Since:** 1.6.0
+- **Slug:** `readiness-journal-refuses-money`
+
+The durability journal refuses to stage spend (the store's in-flight queue is exhausted, or its flush is stalled or over its budget). /readyz answers 503 and GET /info readiness names this reason with the time the refusal began (since_ms).
+
+**What to do:** Check the store's latency and availability; readiness returns once the journal stages again.
+
 ## 2xxx — Audit chain
 
 <a id="audit-chain-verify-failed"></a>
@@ -2227,6 +2249,17 @@ The engine's local outbound framer could not render the request before any answe
 
 **What to do:** Inspect the framing fault and the named pool and member in the log. Report a reproducible local framing failure with the engine version and request shape, excluding credentials and secret content.
 
+<a id="readiness-no-usable-lanes"></a>
+### BUSBAR-5053 — Not ready: no usable lanes
+
+- **Severity:** actionable
+- **Since:** 1.6.0
+- **Slug:** `readiness-no-usable-lanes`
+
+Every member of every seat this generation published is suppressed by its breaker (an upstream outage the probes or traffic recorded). /healthz answers 503 "no usable lanes", /readyz answers 503 and GET /info readiness names this reason with the time the last usable lane went down (since_ms).
+
+**What to do:** Check the upstreams' availability; readiness returns once a half-open probe succeeds on any lane.
+
 ## 6xxx — Plugins
 
 <a id="plugins-fetch-reload-miss"></a>
@@ -2626,6 +2659,17 @@ A plane instance reported USAGE (or an expected or observed count) under a billa
 A plane instance reported USAGE with a scale above 6. The ledger counts in micro-units, so busbar rounded the quantity half-even to six decimal places before checkpointing or billing it. Each rounding is audited as `plane_usage_rounded` (verdict `degraded`) under the request's principal, naming the unit and the class.
 
 **What to do:** None needed for a plane that reports at most nine decimal places and tolerates micro-unit rounding. If the rounding matters, have the plane report in a coarser unit so the quantity fits six decimal places.
+
+<a id="readiness-plane-not-open"></a>
+### BUSBAR-7112 — Not ready: a configured plane is not open
+
+- **Severity:** actionable
+- **Since:** 1.6.0
+- **Slug:** `readiness-plane-not-open`
+
+A plane configured in this generation has a door slot whose facing did not answer, so it serves nothing. /readyz answers 503 and GET /info readiness names this reason with the time the plane's door was first refused (since_ms), kept across reloads while it stays refused.
+
+**What to do:** Read the plane's own diagnostic for why its door did not open, fix it and reload.
 
 ## 8xxx — Governance & cost
 
@@ -3367,6 +3411,28 @@ This dataset's records are being converted to a newer format by another process 
 RETIRED. Nothing emits this code: the restore quarantine and its --restore-quarantine flag were removed.
 
 **What to do:** Nothing emits this code.
+
+<a id="readiness-stopping"></a>
+### BUSBAR-9027 — Not ready: the process is shutting down
+
+- **Severity:** actionable
+- **Since:** 1.6.0
+- **Slug:** `readiness-stopping`
+
+/readyz answers 503 and GET /info readiness names this reason from the moment the shutdown began (since_ms). Listeners keep serving running requests until the drain ends; liveness is unaffected.
+
+**What to do:** Route new traffic to another instance until this one restarts.
+
+<a id="readiness-unbound"></a>
+### BUSBAR-9028 — Not ready: the root has not bound this process's readiness inputs
+
+- **Severity:** actionable
+- **Since:** 1.6.0
+- **Slug:** `readiness-unbound`
+
+/readyz answers 503 and GET /info readiness names this reason while the root has not yet bound the durability service the probes read (boot has not finished).
+
+**What to do:** Wait for boot to finish. If it persists, read the boot log for the step that did not complete.
 
 <a id="cli-unrecognized-argument"></a>
 ### BUSBAR-9101 — The command line names an argument busbar does not know

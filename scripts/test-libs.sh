@@ -128,11 +128,34 @@ test_libs() { # test_libs [name...]: the named libraries, or every row of the ta
   if [ "$want" = "  " ] || [ "${want#* issuer-squat-plane }" != "$want" ]; then
     test_issuer_squat_plane || { echo "test-libs: issuer-squat-plane (BUSBAR_TEST_PLANE_ISSUER_SQUAT_CDYLIB) NOT provisioned"; failed=1; }
   fi
+  # The replacement hook is built from this tree: with every row, or when named.
+  if [ "$want" = "  " ] || [ "${want#* replacement-hook }" != "$want" ]; then
+    test_replacement_hook || { echo "test-libs: replacement-hook (BUSBAR_TEST_HOOK_REPLACEMENT_CDYLIB) NOT provisioned"; failed=1; }
+  fi
   # The loader's example cdylibs are built into the job's own target directory: with every row, or when named.
   if [ "$want" = "  " ] || [ "${want#* loader-examples }" != "$want" ]; then
     test_loader_examples || { echo "test-libs: loader-examples NOT provisioned"; failed=1; }
   fi
   return "$failed"
+}
+
+# The SDK test kit's replacement hook image (crates/busbar-plugin-test/tests/fixtures/replacement_hook.rs; P095-25):
+# a second dropped-in hook, distinct from every product hook, so the admin hook replacement test swaps a live hook's
+# module to another image (two archives of one image are one plugin claimed twice, which the loader refuses). Built
+# from this tree in the debug profile, in the recording plane's target directory (one SDK test kit build); the test
+# stages it signed under the fixture publisher. Never a row of dist/default and never a release artifact. Writes
+# BUSBAR_TEST_HOOK_REPLACEMENT_CDYLIB and its ci-reports/house/replacement-hook.sha256.
+test_replacement_hook() {
+  local root out image
+  root=${CI_PROJECT_DIR:-$(git rev-parse --show-toplevel)} || return 1
+  out=${TEST_LIBS_OUT:-$root/target/test-libs}/recording-plane
+  cargo build --locked --manifest-path "$root/Cargo.toml" -p busbar-plugin-test --example replacement_hook --target-dir "$out" || return 1
+  image=$out/debug/examples/libreplacement_hook.so
+  test -f "$image" || { echo "test-libs: busbar-plugin-test built no $image"; return 1; }
+  export BUSBAR_TEST_HOOK_REPLACEMENT_CDYLIB=$image
+  mkdir -p "$root/ci-reports/house"
+  sha256sum "$image" > "$root/ci-reports/house/replacement-hook.sha256"
+  echo "test-libs: BUSBAR_TEST_HOOK_REPLACEMENT_CDYLIB=$image (built from this tree; not shipping evidence)"
 }
 
 # The loader's example cdylibs (crates/plugin-loader/tests/fixtures: native_schema_bomb, ...). The root tests find them

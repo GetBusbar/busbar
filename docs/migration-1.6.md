@@ -581,7 +581,7 @@ Core owns the whole command line; no plugin of any kind defines a flag.
 
 - `busbar --stdio` serves the one configured plane line route on the process's own stdin and
   stdout, for a host that runs Busbar as a child process. There is no `--mcp-stdio`. See
-  [the MCP stdio entry point](https://github.com/GetBusbar/busbar-plane-mcp/blob/main/docs/mcp.md#inbound-busbar---stdio).
+  [the MCP stdio entry point](https://github.com/GetBusbar/busbar-plane-tools/blob/main/docs/mcp.md#inbound-busbar---stdio).
 - `--migrate-config`, `--migrate-overlay` and `--safe-mode` are gone, as described above.
   `--config-only` replaces `--safe-mode` and `--ignore-overlay`, which are usage errors naming it.
 
@@ -750,10 +750,17 @@ cannot be built (a `signing_key` that does not resolve or is not a P-256 key, an
   history or artifacts (read a task with `GetTask`). A non-empty `contextId`, a set
   `statusTimestampAfter` and `includeArtifacts: true` are refused with `INVALID_PARAMS`. A
   caller holding more than 256 tasks across all agents is refused (`UNSUPPORTED_OPERATION`)
-  rather than given a truncated list. See [`ListTasks`](https://github.com/GetBusbar/busbar-plane-a2a/blob/main/docs/a2a.md#listtasks).
+  rather than given a truncated list. See [`ListTasks`](https://github.com/GetBusbar/busbar-plane-agents/blob/main/docs/a2a.md#listtasks).
 - **Plane trust approvals are keyed by plane instance name** and their digests are written
   `sha256:<hex>`. A 1.5.5 A2A `fingerprint` in another form reads as drift until you approve the
   agent again.
+- **A loopback browser `Origin` is no longer admitted implicitly.** 1.5.5 admitted
+  `http://localhost`, `http://127.0.0.1` and `http://[::1]` on every listener, so a tunnel
+  (ngrok, cloudflared) that reaches a public listener from loopback bypassed the DNS-rebinding
+  defence. In 1.6.0 an `Origin` is admitted only when it is listed exactly, scheme and port
+  included, in the MCP section's `allowed_origins`. A local inspector or dev UI that drove the
+  deployment from a browser is refused until you list its origin, e.g.
+  `allowed_origins: ["http://localhost:6274"]`. Agents send no `Origin` and are unaffected.
 
 ### Support policy
 

@@ -68,6 +68,8 @@ pub struct Declared {
     pub definitions: ConfiguredUpstreams,
     pub origins: BTreeMap<Box<str>, String>,
     pub parsed: BTreeMap<Box<str>, UpstreamCfg>,
+    /// Each registration naming a `providers:` entry (`provider: <name>`): (its path, the entry's name).
+    pub references: Vec<(String, String)>,
     retained: BTreeMap<String, Map>,
     /// The operator's block as written, less every retained registration's core fields: the only source a
     /// plane's migrate may move a registration's connection values from (DESIGN-REFINE §17).
@@ -354,7 +356,9 @@ fn scalar_in(value: &Value, scalar: &Value) -> bool {
             .is_some_and(|items| items.iter().any(|item| item == scalar))
 }
 
-/// Split this instance's admitted registration objects from the plane's opaque settings.
+/// Split this instance's admitted registration objects from the plane's opaque settings, outside any read: no
+/// shorthand grammar, so each registration's secret references are canonical ([`declared_with_library`] reads under
+/// the grammar of the read the block belongs to).
 pub fn declared(
     instance: &str,
     authored: &Value,
@@ -366,7 +370,15 @@ pub fn declared(
         shipped: &empty,
         deployed: &empty,
     };
-    declared_with_library(instance, authored, pointers, &library, None, anchor)
+    declared_with_library(
+        instance,
+        authored,
+        pointers,
+        &library,
+        None,
+        &busbar_contract::secret_ref::Sugars::default(),
+        anchor,
+    )
 }
 
 /// [`declared`] over the `providers:` connection library (ARCH-PLAN D2, D2a): a registration writing
@@ -375,12 +387,14 @@ pub fn declared(
 /// `referrer` (this plane among the admitted ones) the entry belongs to the plane declaring its `protocol`, a
 /// reference may not restate it, and the entry's plane-owned keys are judged by the owning plane's
 /// D_PROVIDER_SCHEMA and lent to the registration's visible copy where it does not write them itself.
+/// Each registration's `auth:` secret reference is read under `sugars`, the grammar of the read the block belongs to.
 pub fn declared_with_library(
     instance: &str,
     authored: &Value,
     pointers: &[&str],
     library: &crate::config::providers::Library<'_>,
     referrer: Option<&crate::config::providers::Referrer<'_>>,
+    sugars: &busbar_contract::secret_ref::Sugars,
     anchor: &dyn Fn(&str) -> Result<Arc<TrustAnchor>, String>,
 ) -> Result<Declared, Vec<String>> {
     let members = registrations(authored, pointers)?;
@@ -391,6 +405,7 @@ pub fn declared_with_library(
     let mut parsed = BTreeMap::new();
     let mut retained = BTreeMap::new();
     let mut lent = BTreeMap::new();
+    let mut references = Vec::new();
     let mut refused = Vec::new();
     for (name, path, value) in members {
         let at = format!("{instance}{path}");
@@ -451,14 +466,14 @@ pub fn declared_with_library(
             }
         };
         let entry = Value::from(connection_core);
-        let cfg = match parse_upstream_entry(&at, &entry) {
+        let cfg = match parse_upstream_entry(&at, &entry, sugars) {
             Ok(cfg) => cfg,
             Err(mut errors) => {
                 refused.append(&mut errors);
                 continue;
             }
         };
-        match UpstreamDef::from_config_at(&name, &at, &entry, &cfg, anchor) {
+        match UpstreamDef::from_config_at(&name, &at, &entry, &cfg, sugars, anchor) {
             Ok(mut def) => {
                 def.insecure_transport = acceptance;
                 if let (Some(auth), Some(config)) = (def.auth.as_mut(), cfg.auth.as_ref()) {
@@ -469,6 +484,9 @@ pub fn declared_with_library(
                 definitions.insert(name.clone().into_boxed_str(), Arc::new(def));
                 parsed.insert(name.clone().into_boxed_str(), cfg);
                 origins.insert(name.into_boxed_str(), path.clone());
+                if let Some(provider) = connection.provider {
+                    references.push((at, provider));
+                }
             }
             Err(mut errors) => {
                 refused.append(&mut errors);
@@ -506,6 +524,7 @@ pub fn declared_with_library(
         definitions: ConfiguredUpstreams::from_definitions(definitions),
         origins,
         parsed,
+        references,
         retained,
         legacy,
         lent,

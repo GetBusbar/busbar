@@ -28,8 +28,6 @@ use crate::{files, Facts, Refusal};
 
 /// The planned catalog's file name, beside config.yaml.
 pub(crate) const FILE: &str = "providers.busbar-1.6.yaml";
-/// The 1.5.5 launch variable that selected the catalog.
-const ENV_PROVIDERS: &str = "BUSBAR_PROVIDERS";
 /// The most catalog bytes the upgrade reads.
 const MAX_CATALOG_BYTES: u64 = 64 * 1024 * 1024;
 
@@ -54,7 +52,7 @@ enum Selected {
 
 /// The catalog source 1.5.5 selected, and which input selected it.
 fn source(dir: &Path, resolved: &Value, facts: &Facts) -> (PathBuf, Selected) {
-    let from_env = (facts.env)(ENV_PROVIDERS).filter(|value| !value.is_empty());
+    let from_env = (facts.env)(facts.providers_env).filter(|value| !value.is_empty());
     match (
         &from_env,
         resolved.get("providers_file").and_then(Value::as_str),
@@ -77,7 +75,7 @@ pub(crate) fn resolved(config: &Path, resolved: &Value, facts: &Facts) -> Result
     };
     let (source, _) = source(&dir, resolved, facts);
     let shown = source.display().to_string();
-    let raw = read(&source)?;
+    let raw = read(&source, facts.providers_env)?;
     Ok(Template::read(&raw, facts.env, &shown)?.resolved().clone())
 }
 
@@ -95,7 +93,7 @@ pub(crate) fn plan(
     };
     let (source, selected) = source(&dir, resolved, facts);
     let shown = source.display().to_string();
-    let raw = read(&source)?;
+    let raw = read(&source, facts.providers_env)?;
     let template = Template::read(&raw, facts.env, &shown)?;
     let mut after = template.tree().clone();
     let changes = strip(&mut after, &facts.catalog_keys, &shown)?;
@@ -103,14 +101,16 @@ pub(crate) fn plan(
         if selected == Selected::Env {
             let absolute = source.to_str().ok_or_else(|| {
                 Refusal::Config(format!(
-                    "{ENV_PROVIDERS} names a catalog whose path is not UTF-8 ({shown}); set \
-                     `providers_file:` in config.yaml by hand, then boot again"
+                    "{providers_env} names a catalog whose path is not UTF-8 ({shown}); set \
+                     `providers_file:` in config.yaml by hand, then boot again",
+                    providers_env = facts.providers_env
                 ))
             })?;
             name_catalog(root, absolute)?;
             report.push(format!(
-                "providers_file: set to {absolute}, the catalog {ENV_PROVIDERS} selected (1.6.0 \
-                 does not read {ENV_PROVIDERS}; remove it from the launcher)"
+                "providers_file: set to {absolute}, the catalog {providers_env} selected (1.6.0 \
+                 does not read {providers_env}; remove it from the launcher)",
+                providers_env = facts.providers_env
             ));
         }
         return Ok(None);
@@ -204,11 +204,11 @@ fn strip(catalog: &mut Value, keys: &[String], shown: &str) -> Result<Vec<String
 }
 
 /// The catalog's bytes, bounded, as UTF-8; 1.5.5's refusal when it cannot be read.
-fn read(source: &Path) -> Result<String, Refusal> {
+fn read(source: &Path, providers_env: &str) -> Result<String, Refusal> {
     let refused = |error: &dyn std::fmt::Display| {
         Refusal::Config(format!(
             "cannot read providers file '{}': {error} (set `providers_file:` in config.yaml, or \
-             {ENV_PROVIDERS})",
+             {providers_env})",
             source.display()
         ))
     };
