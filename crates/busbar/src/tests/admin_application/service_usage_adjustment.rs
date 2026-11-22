@@ -49,7 +49,8 @@ async fn an_adjust_of_a_units_counts_moves_the_served_usage_figure() {
     let signing_key = directory.join("signing-key");
     std::fs::write(&operator_token, "admintok").unwrap();
     std::fs::write(&signing_key, hex::encode([9u8; 32])).unwrap();
-    let operator = crate::root::test_plugins::bind_operator();
+    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
+    let operator = crate::distribution::rig::native_admin::bind_operator(&plugin_config);
     let mut document = serde_json::json!({
         "providers": {},
         "pools": {"rate_card": BTreeMap::from([(LANE, busbar_kernel::config::RateEntryCfg {
@@ -67,39 +68,20 @@ async fn an_adjust_of_a_units_counts_moves_the_served_usage_figure() {
         &directory,
         &[(LANE, PROVIDER)],
     );
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        document.clone(),
-        &crate::root::boot::axis_test_grammar(),
-    )
-    .expect("the product deployment parses");
-    let config = busbar_kernel::config::resolve(&deploy, &provider_defs)
-        .expect("the product deployment resolves");
-    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
     let rules = Arc::new(crate::root::door_steps::Rules::default())
         as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let (mut app, rotate, limits) = crate::root::real_store::build_app(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config.clone(),
-        None,
-        Default::default(),
-        Default::default(),
-        (None, None),
-        None,
-        &rules,
+    // Served on the native admin listener, where the operator credential is judged (a plain
+    // `axum::serve` of `build_router` has no native admin authority and answers it 401). The
+    // fixture boots the Store, binds the node book and the rate history at the earned rate.
+    let (app, prepared) = crate::distribution::rig::native_admin::prepare(
+        crate::distribution::rig::native_admin::AdminServing::new(
+            document.clone(),
+            plugin_config.clone(),
+        )
+        .without_overlay()
+        .providers(provider_defs.clone()),
     )
-    .await
-    .expect("the actual product builds the swap deployment");
-    limits.stage_boot();
-    let _book = crate::root::boot::book(&app, &module)
-        .await
-        .expect("the actual Store binds the node book and rate history");
-    limits
-        .keep()
-        .await
-        .expect("the actual boot card commits after the book opens");
-    if let Some(rotate) = rotate {
-        rotate.await;
-    }
+    .await;
     document["pools"]["rate_card"] = serde_json::to_value(BTreeMap::from([(
         LANE,
         busbar_kernel::config::RateEntryCfg {
@@ -108,11 +90,6 @@ async fn an_adjust_of_a_units_counts_moves_the_served_usage_figure() {
         },
     )]))
     .unwrap();
-    let provider_defs = super::admin_usage_history::complete_usage_fixture(
-        &mut document,
-        &directory,
-        &[(LANE, PROVIDER)],
-    );
     let current = busbar_kernel::config::deploy_from_deserializer(
         document,
         &crate::root::boot::axis_test_grammar(),
@@ -120,7 +97,10 @@ async fn an_adjust_of_a_units_counts_moves_the_served_usage_figure() {
     .expect("the current deployment parses");
     let current = busbar_kernel::config::resolve(&current, &provider_defs)
         .expect("the current deployment resolves");
-    let (next, rotate, limits) = crate::root::real_store::build_app(
+    // The candidate's secrets (the signing key file) open through the root's own bootstrap
+    // owners of the current document; the serving App's rules carry no secret plan.
+    let owned = crate::root::real_store::owned_rules(&current, &plugin_config, rules).await;
+    let (next, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
         crate::root::test_plugins::plaintext_listeners(current),
         plugin_config,
         None,
@@ -128,7 +108,9 @@ async fn an_adjust_of_a_units_counts_moves_the_served_usage_figure() {
         Default::default(),
         (None, None),
         Some(&app),
-        &rules,
+        &owned,
+        Some(prepared.core()),
+        false,
     )
     .await
     .expect("the actual current configuration rebuilds against the same Store");
@@ -139,7 +121,7 @@ async fn an_adjust_of_a_units_counts_moves_the_served_usage_figure() {
     if let Some(rotate) = rotate {
         rotate.await;
     }
-    app = next;
+    let app = next;
     let gov = app
         .governance
         .as_ref()
@@ -207,15 +189,8 @@ async fn an_adjust_of_a_units_counts_moves_the_served_usage_figure() {
         gov.flush_budgets_final().await > 0,
         "the actual Store confirms the recorded budget before correction"
     );
-    let (router, handle) = busbar_kernel::build_router_with_limits(
-        crate::root::real_store::hydrated(Arc::new(app)).await,
-        1 << 20,
-        0,
-        false,
-    );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let served = prepared.serve(app).await;
+    let addr = served.addr;
     let client = reqwest::Client::new();
     async fn total(client: &reqwest::Client, addr: std::net::SocketAddr, day: u64) -> json::Value {
         let response = client
@@ -286,9 +261,9 @@ async fn an_adjust_of_a_units_counts_moves_the_served_usage_figure() {
             .expect("governance restarts against the same actual Store"),
     );
     assert!(Arc::ptr_eq(&restarted.core_store_handle().unwrap(), &calls));
-    let mut next = (*handle.load()).clone();
+    let mut next = (*served.handle().load()).clone();
     next.governance = Some(restarted);
-    handle.swap(Arc::new(next)).await;
+    served.handle().swap(Arc::new(next)).await;
     let again = total(&client, addr, day).await;
     assert_eq!(
         (
@@ -298,6 +273,6 @@ async fn an_adjust_of_a_units_counts_moves_the_served_usage_figure() {
         (800, 2_000),
         "the adjustment row is durable: a restart serves the same figure"
     );
-    server.abort();
+    served.stop().await;
     println!("{WITNESS}");
 }
