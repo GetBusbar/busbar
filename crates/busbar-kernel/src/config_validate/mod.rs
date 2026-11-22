@@ -1638,6 +1638,11 @@ fn judge_operator(cfg: &RootCfg, errors: &mut Vec<String>, advisories: &mut Advi
     }
 
     let no_operator = operator_provider().is_empty();
+    // The upgrade boot of an unstamped config.yaml reads the planned document, whose operator
+    // definition still carries the 1.5.5 `token:` reference: step 5 resolves it once the secret
+    // instances open and writes its digest in its place (ADMIN-TOKEN-MIGRATE), refusing one that
+    // does not resolve, so here it is that migration's source, not a 1.5 credential to refuse.
+    let upgrading = busbar_contract::upgrade::unstamped();
     for (name, def) in &cfg.identity_providers {
         if def.token.is_none() {
             continue;
@@ -1649,6 +1654,9 @@ fn judge_operator(cfg: &RootCfg, errors: &mut Vec<String>, advisories: &mut Advi
                 errors,
                 operator::misplaced_definition_token(operator_provider(), name, def.module.trim()),
             );
+            continue;
+        }
+        if upgrading && !no_operator {
             continue;
         }
         crate::audit::auditlog::record_operator(
