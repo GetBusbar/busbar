@@ -636,7 +636,7 @@ pub fn price_era<'v>(
     view.card_for_raw_era(era, wall_at)
 }
 
-impl HistoryView<'_> {
+impl<'a> HistoryView<'a> {
     fn card_after_amendments<'v>(
         &'v self,
         original: &'v PriceEntry,
@@ -664,7 +664,7 @@ impl HistoryView<'_> {
     }
 
     /// The entry this view resolved to at `t`, whole.
-    pub fn entry_at(&self, t: u64) -> Option<&PriceEntry> {
+    pub fn entry_at(&self, t: u64) -> Option<&'a PriceEntry> {
         let key = self.index.live.highest(t, self.bound()?)?;
         by_key(self.entries, &key)
     }
