@@ -758,24 +758,22 @@ fn insecure_transport_of(path: &str, value: &YamlValue) -> Result<InsecureTransp
 }
 
 /// The section word a provider's own `insecure_transport` is keyed by in [`InsecureTransportMap`]: (`providers`,
-/// `<p>`), the acceptance of the outbound auth binding core opens for provider `<p>` (`<p>-outbound`).
+/// `<p>`), the acceptance of that connection (PV-2): every dial to the provider's own destination is judged by it
+/// (never another provider's of the same plane), and so is the outbound auth binding core opens for provider `<p>`
+/// (`<p>-outbound`) toward its token endpoint.
 pub const PROVIDERS_SECTION: &str = "providers";
 
-/// LOOPBACK ONLY: the refusal of `providers.<name>.insecure_transport` unless the provider's effective
-/// `token_url` (the entry's own over its catalog's) names a loopback host. The acceptance exists for a token
-/// endpoint served in plaintext on the node's own host; plaintext toward any other host is never accepted for
-/// it, whatever the entry says (docs/configuration.md "The plaintext rule"). Loopback is a loopback address
-/// literal (127.0.0.0/8, `::1`, an IPv4-mapped loopback) or `localhost`, read on the URL; the connector judges
-/// the located address again at every dial and sends the credential in clear to loopback alone.
+/// LOOPBACK ONLY: the refusal of `providers.<name>.insecure_transport` when the provider's effective `token_url`
+/// (the entry's own over its catalog's) names a host that is not loopback. The acceptance is the connection's own
+/// (PV-2); where the provider also has a token endpoint, that endpoint takes the same acceptance, and plaintext
+/// toward a token endpoint on any other host is never accepted, whatever the entry says (docs/configuration.md
+/// "The plaintext rule"). A provider with no `token_url` is not refused here. Loopback is a loopback address
+/// literal (127.0.0.0/8, `::1`, an IPv4-mapped loopback) or `localhost`, read on the URL; the connector judges the
+/// located address again at every dial and sends a credential in clear to loopback alone (LOOPBACK-PLAINTEXT).
 #[must_use]
 pub fn provider_acceptance_refusal(name: &str, token_url: Option<&str>) -> Option<String> {
     let at = format!("providers.{name}.insecure_transport");
-    let Some(url) = token_url else {
-        return Some(format!(
-            "BUSBAR-3163: {at} is set, but the provider has no token_url: the acceptance is only for the \
-             provider's own token endpoint on a loopback host. Remove {at}"
-        ));
-    };
+    let url = token_url?;
     let loopback = busbar_contract::net::url_host(url).is_some_and(|host| {
         let host = host.strip_suffix('.').unwrap_or(&host);
         host.eq_ignore_ascii_case("localhost")
@@ -1106,10 +1104,38 @@ pub fn instance_acceptances(cfg: &super::RootCfg) -> Vec<Announced> {
         .collect()
 }
 
+impl Announced {
+    /// `<kind>:<instance>`: which instance's acceptance this is, whatever it accepts.
+    #[must_use]
+    pub fn instance_key(&self) -> &str {
+        self.resource
+            .split_once(":accept=")
+            .map_or(self.resource.as_str(), |(key, _)| key)
+    }
+}
+
+/// The `<kind>:<instance>` of every acceptance the last generation build of this process announced.
+static IN_FORCE: std::sync::Mutex<BTreeSet<String>> = std::sync::Mutex::new(BTreeSet::new());
+
+/// The `<kind>:<instance>` keys of `previous` (the acceptances in force at the last generation build) that
+/// `now` no longer carries: each was removed by the configuration `now` was built from, in key order.
+#[must_use]
+pub fn removed_acceptances(previous: &BTreeSet<String>, now: &[Announced]) -> Vec<String> {
+    let kept: BTreeSet<&str> = now.iter().map(Announced::instance_key).collect();
+    previous
+        .iter()
+        .filter(|key| !kept.contains(key.as_str()))
+        .cloned()
+        .collect()
+}
+
 /// A generation build (every boot and every kept reload): each [`instance_acceptances`] row is logged as its
-/// BUSBAR-3162 line and audited as `config.insecure_transport_accepted`, as a plane seat's acceptance is.
+/// BUSBAR-3162 line and audited as `config.insecure_transport_accepted`, as a plane seat's acceptance is; an
+/// acceptance the last build carried and this one does not is audited `config.insecure_transport_removed`
+/// (resource `<kind>:<instance>`, TRANSPORT-SECURITY-POLICY §4 "Visibility").
 pub fn announce_instances(cfg: &super::RootCfg) {
-    for one in instance_acceptances(cfg) {
+    let rows = instance_acceptances(cfg);
+    for one in &rows {
         tracing::warn!("{}", one.line);
         crate::audit_ring::AUDIT.record_by(
             super::listener_acceptance::INSECURE_ACCEPTED,
@@ -1118,6 +1144,22 @@ pub fn announce_instances(cfg: &super::RootCfg) {
             "system",
         );
     }
+    let mut in_force = IN_FORCE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    for key in removed_acceptances(&in_force, &rows) {
+        tracing::info!("{key}: its insecure_transport acceptance was removed");
+        crate::audit_ring::AUDIT.record_by(
+            super::listener_acceptance::INSECURE_REMOVED,
+            &key,
+            crate::audit_ring::OUTCOME_APPLIED,
+            "system",
+        );
+    }
+    *in_force = rows
+        .iter()
+        .map(|one| one.instance_key().to_owned())
+        .collect();
 }
 
 /// Each registration's own hook attach list, keyed `<term>/<member>`: what core hands the hook

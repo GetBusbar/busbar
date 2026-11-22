@@ -25,6 +25,32 @@ pub fn is_reserved(key: &str) -> bool {
         || crate::config::prepass::PLANE_CARD_KEYS.contains(&key)
 }
 
+/// Whether a depth-1 entry of the block written under `section` may not take the name `key`. A
+/// block written under core's own word `pools` holds its pools at its top (`docs/configuration.md`,
+/// "Reserved names"; [`crate::config::prepass::section_core_words`]): there only the words core
+/// holds at the block's top are refused, and a pool may take a pool setting's word (`tier`, `work`,
+/// `breaker`, ...) as its name, as a 1.5.5 pool could.
+#[must_use]
+pub fn is_reserved_in(section: &str, key: &str) -> bool {
+    if section == busbar_contract::section::RESERVED_POOLS_KEY {
+        crate::config::prepass::section_core_words(section).contains(&key)
+            || crate::config::prepass::PLANE_CARD_KEYS.contains(&key)
+    } else {
+        is_reserved(key)
+    }
+}
+
+/// What a depth-1 entry of the block written under `section` is called in a refusal: a pool in a
+/// block written under `pools` (its pools at its top), else an entry.
+#[must_use]
+pub fn entry_noun(section: &str) -> &'static str {
+    if section == busbar_contract::section::RESERVED_POOLS_KEY {
+        "pool"
+    } else {
+        "entry"
+    }
+}
+
 /// The shape a reserved knob's value has, as the kernel reads it.
 #[derive(Debug, Clone, Copy)]
 enum Shape {
@@ -145,7 +171,7 @@ impl<'de> Visitor<'de> for Read<'_> {
             if out.contains_key(&key) {
                 return Err(de::Error::custom(duplicate_entry(&key)));
             }
-            let value = match key.as_str().filter(|k| is_reserved(k)) {
+            let value = match key.as_str().filter(|k| is_reserved_in(section, k)) {
                 Some(name) => map.next_value_seed(Read::Entry {
                     section,
                     noun,

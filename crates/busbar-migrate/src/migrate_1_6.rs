@@ -47,8 +47,15 @@ pub(crate) fn run(
     unfold_zero_cache_write(root, resolved, report);
     drop_hostless_metadata_entries(root, resolved, report);
     price_open_units(root, facts, report)?;
+    write_absent_auth(root, resolved, report);
     bind_ungoverned_principals(root, report);
     keep_pool_reach(root, report);
+    crate::former_builtins::carry_exporters(
+        root,
+        resolved,
+        &facts.moves.installed_exporters,
+        report,
+    );
     crate::former_builtins::report_plugins(resolved, facts.moves.modules.as_deref(), report);
     Ok(())
 }
@@ -498,19 +505,27 @@ fn retire_metadata_carve_outs(root: &mut Pairs, report: &mut Vec<String>) {
     ));
 }
 
-/// #358 (owner ruling L1: refuse, give remedy, no auto-write): 1.5.5 ran a config with no `auth:`
-/// block, or a null one, as an open relay, and 1.6.0 refuses to boot it (BUSBAR-8014). The upgrade
-/// writes nothing for it, never an open relay: it reports one action item carrying the boot
-/// refusal's remedy. Decided on the resolved document, as 1.5.5 decided it.
-pub(crate) fn report_absent_auth(resolved: &Value, report: &mut Vec<String>) {
+/// MIG-155-SHAPES (owner, 20 Nov: "old settings are migrated, never refused"): 1.5.5 ran a config
+/// with no `auth:` block, or a null one, as an open relay, and 1.6.0 refuses to boot one by omission
+/// (BUSBAR-8014). The upgrade writes the explicit spelling of what 1.5.5 served,
+/// `auth: { chain: [anonymous] }`, and [`bind_ungoverned_principals`] then writes the binding that
+/// keeps the 1.5.5 reach (`role_bindings.anonymous."*": { allowed_pools: ["*"] }`). One loud
+/// BUSBAR-8014 line says the node still serves callers that present no credential and how to close
+/// it. Decided on the resolved document, as 1.5.5 decided it.
+fn write_absent_auth(root: &mut Pairs, resolved: &Value, report: &mut Vec<String>) {
     const CODE: busbar_contract::diagnostic::Banner =
         busbar_kernel::diagnostics::OPEN_RELAY_NO_AUTH.banner();
     if resolved.get("auth").is_some_and(|auth| !auth.is_null()) {
         return;
     }
+    let mut auth = Pairs::new();
+    auth.insert_key("chain", Value::Array(vec![Value::from("anonymous")]));
+    root.insert_key("auth", Value::Map(auth));
     report.push(format!(
-        "{CODE}: no `auth:` block: 1.5.5 ran this config as an open relay; 1.6.0 refuses to boot \
-         it and the upgrade writes nothing for you; {}",
+        "{CODE}: no `auth:` block: 1.5.5 ran this config as an open relay, so the upgrade wrote \
+         `auth: {{ chain: [anonymous] }}` and a `role_bindings.anonymous` binding granting every \
+         pool, which keeps serving callers that present no credential exactly as 1.5.5 did. \
+         Anyone who can reach the listener can spend the configured provider credentials: {}",
         busbar_kernel::config_validate::OPEN_RELAY_REMEDY
     ));
 }

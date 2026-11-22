@@ -36,6 +36,8 @@ use super::pkce;
 
 #[path = "connect_url.rs"]
 pub(super) mod connect_url;
+#[path = "present.rs"]
+pub(super) mod present;
 use crate::plane_grants::{core_caller, core_name};
 use crate::plugin_records::{CommitOp, CommitOutcome, PluginRecords, RecordsDenied, Scope};
 use crate::upstreams::{UpstreamAuth, Upstreams};

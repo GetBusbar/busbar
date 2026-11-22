@@ -21,7 +21,7 @@
 #![cfg(unix)]
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use busbar_contract::conn::PieceKind;
 use busbar_contract::storage::{StorageAccount, StorageDenied, StorageSource};
@@ -119,7 +119,7 @@ impl Rig {
                 target: target.as_bytes().to_vec(),
                 fields,
                 body_len: None,
-                budget: Some(Duration::from_secs(20)),
+                budget: Some(Instant::now() + Duration::from_secs(20)),
                 sealed_in_clear,
             });
             let stream =
