@@ -12,6 +12,9 @@ pub use crate::abi::sdk::plane::conditional::{Decision, Expected};
 /// Retain active records: only terminal rows older than the cutoff are eligible for removal.
 pub const RETENTION_TERMINAL_ONLY: u32 = 1;
 
+/// Diagnostic for reuse of a logical operation identity with a different body.
+pub const DIAG_OPID_CONFLICT: &str = "STORE_OPID_CONFLICT";
+
 /// Shared conditional host-record codec.
 pub mod conditional;
 /// Shared logical operation fingerprints and replay results.
@@ -40,7 +43,7 @@ impl std::fmt::Display for RecordFailure {
         match self {
             Self::Failed(t) => write!(f, "the store failed the op: {t}"),
             Self::Refused(t) => write!(f, "the store refused the op: {t}"),
-            Self::Conflict => f.write_str(crate::abi::store::DIAG_OPID_CONFLICT),
+            Self::Conflict => f.write_str(DIAG_OPID_CONFLICT),
             Self::Overloaded => f.write_str("the store is at its in-flight limit"),
             Self::Fault(t) => write!(f, "the store faulted: {t}"),
         }
