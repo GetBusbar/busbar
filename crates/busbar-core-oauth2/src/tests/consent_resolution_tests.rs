@@ -64,7 +64,7 @@ async fn a_request_without_a_redirect_uri_names_the_registered_destination() {
                 token_endpoint_auth_method: Some("none".to_string()),
                 grant_types: None,
                 response_types: Some(vec!["code".to_string()]),
-                client_name: Some("Look-alike Tool".to_string()),
+                client_name: Some("Look-alike App".to_string()),
                 scope: Some("read".to_string()),
                 software_statement: None,
             },
@@ -86,7 +86,7 @@ async fn a_request_without_a_redirect_uri_names_the_registered_destination() {
     );
     assert_eq!(
         pending.client_name.as_deref(),
-        Some("Look-alike Tool"),
+        Some("Look-alike App"),
         "the consent screen names the client by the name it registered (self-asserted)"
     );
 }
