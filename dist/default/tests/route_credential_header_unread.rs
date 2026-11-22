@@ -2,10 +2,11 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! A PLANE ROUTE NO OPENED AUTH INSTANCE CAN JUDGE IS NOT MOUNTED, AND THE BOOT GOES ON (engine owner's ruling on
-//! IF §12.11 "Route credential header": migrate, never refuse). The default configuration names no auth instance that
-//! reads plane-streaming's `/twilio/{call_id}` credential header (`x-twilio-signature`), so the default binary boots,
-//! logs one line naming the route and the header, and answers a request to that route with the very bytes it answers
-//! a request to no route at all: nothing tells an unauthenticated caller the route exists, and nothing reaches the
+//! IF §12.11 "Route credential header": migrate, never refuse). plane-streaming's `/twilio/{call_id}` is a signed
+//! route (caller class CALLER_SIGNED, no credential header of its own: D6, spec/ARCH-PLAN.md), and the default
+//! configuration binds it to no auth instance (`routes.5.auth_instances`), so the default binary boots, logs one line
+//! naming the route and the binding it lacks, and answers a request to that route with the very bytes it answers a
+//! request to no route at all: nothing tells an unauthenticated caller the route exists, and nothing reaches the
 //! plane.
 
 #![cfg(unix)]
@@ -19,8 +20,10 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-const LINE: &str =
-    "route 'streaming/5' is not served: no configured auth instance reads 'x-twilio-signature'";
+const PLANE_SECTIONS: &str = include_str!("fixtures/law7_plane_sections.yaml");
+
+const LINE: &str = "route 'streaming/5' (/twilio/{call_id}) is not served: a signed route is served only once \
+                    `routes.5.auth_instances` in its plane's section binds it to its auth instances";
 
 struct Node {
     process: boot::Reap,
@@ -61,7 +64,18 @@ fn boot_with(operator: &str) -> Node {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("the test's work directory");
     let (data, admin) = (boot::free_port(), boot::free_port());
-    std::fs::write(dir.join("providers.yaml"), "{}\n").expect("providers.yaml");
+    // LAW 7: a plane whose section is absent opens no instance, so the routes under test (streaming/5,
+    // llm/7) exist only when the document states those planes: the streaming sections from the shared
+    // fixture and an llm `pools:` section over one keyless mock provider.
+    let planes = PLANE_SECTIONS
+        .replace("{data_port}", &data.to_string())
+        .replace("{admin_port}", &admin.to_string());
+    std::fs::write(
+        dir.join("providers.yaml"),
+        "mock:\n  protocol: openai\n  base_url: \"http://127.0.0.1:9\"\n  error_map: {}\n\
+         decide:\n  protocol: jev\n  base_url: \"http://127.0.0.1:9\"\n",
+    )
+    .expect("providers.yaml");
     std::fs::write(
         dir.join("config.yaml"),
         format!(
@@ -76,7 +90,21 @@ store: {{ module: memory }}
   role_bindings:
     anonymous:
       "*": {{ allowed_pools: ["*"] }}
-{admin_auth}"#,
+{admin_auth}providers:
+  mock:
+    api_key: none
+  decide:
+    api_key: none
+    auth: bearer
+pools:
+  models:
+    test-model:
+      provider: mock
+  insecure_transport: {{ accept: plaintext, reason: "loopback test upstream" }}
+  e2e:
+    members:
+      - {{ model: test-model }}
+{planes}"#,
             admin_auth = if operator.is_empty() {
                 ""
             } else {
@@ -161,7 +189,7 @@ fn the_default_configuration_boots_with_the_unread_route_unmounted_and_says_so()
     );
     let nowhere = get(node.data, "/no/such/route", "");
     let (twilio, nowhere) = (status_and_body(&twilio), status_and_body(&nowhere));
-    assert!(twilio.0.contains(" 401 "), "{twilio:?}");
+    assert!(twilio.0.contains(" 404 "), "{twilio:?}");
     assert_eq!(
         twilio, nowhere,
         "the unmounted route answers exactly as no route does"
@@ -169,8 +197,9 @@ fn the_default_configuration_boots_with_the_unread_route_unmounted_and_says_so()
 }
 
 /// The rule is general: with `auth.chain: [anonymous]` nothing reads plane-llm's Bedrock route header
-/// (`authorization`, SigV4), so that route is unmounted too and a data request to it gets the 401 every
-/// unknown route gets (an anonymous chain reads no credential header).
+/// (`authorization`, SigV4), so that route is unmounted too and a data request to it gets the 404 every
+/// unknown route gets: the anonymous principal, bound by `role_bindings.anonymous`, is a verified caller,
+/// and a verified caller on no route is told 404 (spec/design/inb/LINE.md).
 #[test]
 fn every_route_whose_header_nothing_reads_is_unmounted_with_its_own_line() {
     let node = boot_default();
@@ -185,7 +214,7 @@ fn every_route_whose_header_nothing_reads_is_unmounted_with_its_own_line() {
     );
     let nowhere = send(node.data, "POST", "/no/such/route", "");
     let (data, nowhere) = (status_and_body(&data), status_and_body(&nowhere));
-    assert!(data.0.contains(" 401 "), "{data:?}");
+    assert!(data.0.contains(" 404 "), "{data:?}");
     assert_eq!(data, nowhere);
 }
 
@@ -202,7 +231,7 @@ fn with_an_operator_but_no_twilio_instance_the_twilio_route_is_unmounted() {
         "Connection: Upgrade\r\nUpgrade: websocket\r\nX-Twilio-Signature: c2lnbmF0dXJl\r\n",
     ));
     let nowhere = status_and_body(&get(node.data, "/no/such/route", ""));
-    assert!(twilio.0.contains(" 401 "), "{twilio:?}");
+    assert!(twilio.0.contains(" 404 "), "{twilio:?}");
     assert_eq!(twilio, nowhere);
     // SECURITY: the operator's admin token, presented on the data route whose header admin-tokens
     // reads (plane-llm's Bedrock route, `authorization`), is answered exactly as no route is.
