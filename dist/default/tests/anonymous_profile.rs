@@ -32,7 +32,8 @@ use std::time::{Duration, Instant};
 
 use busbar_contract::json::{json, JsonContainerTrait as _, JsonValueTrait as _, Value};
 use e2e_support::{
-    bearer, chat_answer, send, streams_section, Reply, Scripted, ADMISSION_STATUSES,
+    bearer, chat_answer, realtime_entries, send, streams_section, Reply, Scripted,
+    ADMISSION_STATUSES,
 };
 
 /// The operator's token, and its SHA-256 as the admin-tokens plugin's settings state it (the
@@ -294,10 +295,13 @@ fn write_config(
     } else {
         String::new()
     };
+    // The streaming plane's own provider `rt` beside the llm plane's `mock`: its member is on a provider
+    // speaking its own word (a mint dials neither).
+    let (realtime_entry, realtime_keyed) = realtime_entries(&upstream.url(""));
     std::fs::write(
         dir.join("providers.yaml"),
         format!(
-            "mock:\n  protocol: openai\n  base_url: \"{}\"\n  error_map: {{}}\n",
+            "mock:\n  protocol: openai\n  base_url: \"{}\"\n  error_map: {{}}\n{realtime_entry}",
             upstream.url("")
         ),
     )
@@ -326,7 +330,7 @@ auth:
 providers:
   mock:
     api_key: {{ env: MOCK_KEY }}
-pools:
+{realtime_keyed}pools:
   models:
     test-model:
       provider: mock
@@ -339,7 +343,8 @@ pools:
   # The upstream is plaintext loopback: only the llm plane's own audited acceptance admits that dial.
   insecure_transport: {{ accept: plaintext, reason: "loopback test upstream" }}
 {streams}{extra}"#,
-            streams = streams_section(""),
+            // `voice-model`: `test-model` is the llm block's (on `mock`), and one model name is one lane.
+            streams = streams_section(&["voice-model"], ""),
         ),
     )
     .expect("write config.yaml");
