@@ -186,11 +186,11 @@ fn usage_class_undeclared_is_noted_once_cut_and_escaped() {
     usage.refuse_undeclared(&"y".repeat(MAX_CLASS * 2));
     usage.refuse_undeclared("later");
     assert_eq!(usage.undeclared(), Some("y".repeat(MAX_CLASS).as_str()));
-    assert_eq!(&*audited_class("Bad\nrow é"), "?ad?row??");
-    assert_eq!(
-        &*audited_class("cache_write_30m:a.b"),
-        "cache_write_30m:a.b"
-    );
+    let mut row = String::new();
+    audited_class("Bad\nrow é", &mut row);
+    assert_eq!(row, "?ad?row??");
+    audited_class("cache_write_30m:a.b", &mut row);
+    assert_eq!(row, "cache_write_30m:a.b");
 }
 
 /// Declared classes keep exact money: the accepted values are billed once, exactly as reported,

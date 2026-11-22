@@ -93,18 +93,18 @@ pub struct SessionUsage {
 
 /// A refused class as an audit row may name it: at most [`MAX_CLASS`] bytes (the describe's name
 /// limit), every byte outside `[a-z0-9_.:]` written `?`, so plane text never shapes the row.
-#[must_use]
-pub fn audited_class(class: &str) -> String {
+/// Written into `row` (cleared first): the session's own kept text, not a buffer of this call.
+pub fn audited_class(class: &str, row: &mut String) {
     // One byte per character kept: the row is sized once, exactly.
     let kept = class.chars().take(MAX_CLASS);
-    let mut row = String::with_capacity(kept.clone().count());
+    row.clear();
+    row.reserve_exact(kept.clone().count());
     for c in kept {
         row.push(match c {
             'a'..='z' | '0'..='9' | '_' | '.' | ':' => c,
             _ => '?',
         });
     }
-    row
 }
 
 impl SessionUsage {
@@ -158,7 +158,7 @@ impl SessionUsage {
     /// ends at its first refusal and is audited once.
     pub fn refuse_undeclared(&mut self, class: &str) {
         if self.undeclared.is_none() {
-            self.undeclared = Some(audited_class(class));
+            audited_class(class, self.undeclared.insert(String::new()));
         }
     }
 
