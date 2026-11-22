@@ -660,13 +660,16 @@ async fn test_admin_v1_distinct_issuer_connectors_obey_verbs_and_revoke_independ
         .send()
         .await
         .unwrap();
+    let revoked_status = revoked.status().as_u16();
+    let revoked_bytes = revoked.bytes().await.unwrap();
     assert_eq!(
-        revoked.status().as_u16(),
+        revoked_status,
         200,
-        "operator removes only connector A's issuer from the actual admin chain"
+        "operator removes only connector A's issuer from the actual admin chain: {}",
+        String::from_utf8_lossy(&revoked_bytes)
     );
-    cells.push(json::json!({"check":"operator-revokes-only-A-issuer","method":"PUT","path":"/api/v1/admin/admin-auth","status":revoked.status().as_u16()}));
-    let body = json::parse_value(&revoked.bytes().await.unwrap()).unwrap();
+    cells.push(json::json!({"check":"operator-revokes-only-A-issuer","method":"PUT","path":"/api/v1/admin/admin-auth","status":revoked_status}));
+    let body = json::parse_value(&revoked_bytes).unwrap();
     assert_eq!(body["applied"], true);
     for attempt in 0..2 {
         let a = client
