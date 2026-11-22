@@ -200,28 +200,16 @@ impl Fixture {
 }
 
 fn assert_totals(view: &json::Value, count: u64) {
-    // A class netted to zero is absent from the served view (contract: absent when the row carries none).
+    // A class netted to zero is absent from the served view (D138).
     let count = (count != 0).then_some(count);
-    assert_eq!(
-        view["total"]["classes"]["input"]["count"].as_u64(),
-        count
-    );
+    assert_eq!(view["total"]["classes"]["input"]["count"].as_u64(), count);
     assert_eq!(view["total"]["spend_micros"].as_u64(), Some(0));
     assert_eq!(view["by_member"].as_array().unwrap().len(), 1);
-    assert_eq!(
-        view["by_member"][0]["classes"]["input"]["count"].as_u64(),
-        count
-    );
+    assert_eq!(view["by_member"][0]["classes"]["input"]["count"].as_u64(), count);
     assert_eq!(view["by_key"].as_array().unwrap().len(), 1);
-    assert_eq!(
-        view["by_key"][0]["classes"]["input"]["count"].as_u64(),
-        count
-    );
+    assert_eq!(view["by_key"][0]["classes"]["input"]["count"].as_u64(), count);
     let json = json::to_value(view).expect("usage wire view");
-    assert_eq!(
-        json["total"]["classes"]["input"]["count"].as_u64(),
-        count
-    );
+    assert_eq!(json["total"]["classes"]["input"]["count"].as_u64(), count);
 }
 
 #[tokio::test]
