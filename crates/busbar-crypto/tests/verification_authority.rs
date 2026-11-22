@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-use busbar_crypto::verification::{Authority, Context, Failure, Operation, Phase, Unavailable};
+use busbar_crypto::verification::{Context, Failure, Operation, Phase, Unavailable};
 use std::cell::RefCell;
 
 struct Admission {
@@ -9,7 +9,7 @@ struct Admission {
     visits: RefCell<Vec<(Operation, Phase)>>,
 }
 
-impl Authority for Admission {
+impl Admission {
     fn check(&self, operation: Operation, phase: Phase) -> Result<(), Unavailable> {
         self.visits.borrow_mut().push((operation, phase));
         if self.deny == Some(phase) {
@@ -28,7 +28,7 @@ fn revoked_authority_never_publishes_a_digest() {
             visits: RefCell::new(Vec::new()),
         };
         assert_eq!(
-            Context::new(&authority).sha256(b"abc"),
+            Context::new(&|operation, phase| authority.check(operation, phase)).sha256(b"abc"),
             Err(Failure::AuthorityUnavailable)
         );
         assert_eq!(
@@ -46,7 +46,11 @@ fn invalid_signature_still_checks_authority_after_the_primitive() {
         visits: RefCell::new(Vec::new()),
     };
     assert_eq!(
-        Context::new(&authority).verify_ed25519(&signer.verifying_key(), b"x", &[0; 64]),
+        Context::new(&|operation, phase| authority.check(operation, phase)).verify_ed25519(
+            &signer.verifying_key(),
+            b"x",
+            &[0; 64]
+        ),
         Err(Failure::AuthorityUnavailable)
     );
     assert_eq!(
