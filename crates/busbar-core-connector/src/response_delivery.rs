@@ -5,7 +5,7 @@
 //!
 //! An accepted connection is driven by the same driver as a dialled one
 //! ([`crate::outbound::wire::Wire`], here with [`Role::Answer`]): every answer of the transport is
-//! checked against the output model (L1 to L7, L9) and placed for the connection as one run, and the
+//! checked against the output rules (L1 to L7, L9) and placed for the connection as one run, and the
 //! delivery state machine ([`crate::outbound::delivery`]) says, per answer, how much of it the
 //! operating system accepted. [`DeliveryLedger`] is that driver for one accepted connection, with the
 //! one thing the dial does not have: each answer's OWNER, the request's side in the root, which reads
@@ -266,12 +266,12 @@ struct Answer {
     cell: Option<Arc<Cell>>,
     /// A dialled session's stream (`STREAM_OPENED`): it never has an owner here.
     opened: bool,
-    /// The transport sent the stream's end mark.
+    /// The transport sent the stream end mark.
     ended: bool,
     /// The engine cut the owner's answer short itself (its feed went away): how much of it the socket
     /// had taken then.
     cut: Option<Sent>,
-    /// `emit(E_RESET)` went at this time: the transport owes the stream's end mark.
+    /// `emit(E_RESET)` went at this time: the transport owes the stream end mark.
     reset_at: Option<Instant>,
     /// The owner was told a body byte of the answer is out.
     body_told: bool,
@@ -449,7 +449,7 @@ impl DeliveryLedger {
         self.identity = Some(identity);
         self.answers[at].cell = Some(Arc::clone(&cell));
         // A stream that ended before its request was admitted (the caller reset it at once) has its
-        // verdict already: admission finds it ended. Streams below this one can no longer be
+        // verdict already: admission finds it ended. Lanes below this one can no longer be
         // admitted: theirs are let go.
         self.settle();
         Ok(ResponseHandles {
@@ -548,7 +548,7 @@ impl DeliveryLedger {
     }
 
     /// The owner asked to stop the answer on `stream`. `true` = the engine emits `E_RESET` now (the
-    /// transport then owes the stream's end mark); `false` = the transport already ended the stream,
+    /// transport then owes the stream end mark); `false` = the transport already ended the stream,
     /// or was already told: nothing is emitted on it again.
     pub(crate) fn stop(&mut self, stream: u64, reason: ResponseStop, now: Instant) -> bool {
         let Some(at) = self.at(stream) else {
@@ -561,6 +561,24 @@ impl DeliveryLedger {
         }
         answer.reset_at = Some(now);
         true
+    }
+
+    /// THE CALLER'S SIDE IS GONE (the far end sent EOF): every answer still open and not ended is
+    /// stopped for its owner as a cancelled one (`emit(E_RESET)` follows through the control path),
+    /// so a silent owner does not keep the unit alive to its deadline. The first reason wins, and an
+    /// answer whose verdict is final is left as it is.
+    pub(crate) fn caller_eof(&mut self) {
+        for answer in &self.answers {
+            if answer.ended {
+                continue;
+            }
+            if let Some(cell) = &answer.cell {
+                let mut state = lock(&cell.state);
+                if state.snapshot.terminal.is_none() {
+                    state.cancel.get_or_insert(ResponseStop::Cancelled);
+                }
+            }
+        }
     }
 
     /// The engine reset `stream` itself at its stall deadline (`emit(E_RESET, RESET_STALLED)`).
@@ -666,7 +684,7 @@ impl DeliveryLedger {
                 }
             }
         }
-        // ONE MECHANISM, BOTH ROLES: the answer carried body of streams the engine has left (the
+        // ONE MECHANISM, BOTH ROLES: the answer carried body of lanes the engine has left (the
         // caller's upload for an answer that was reset, refused or already complete). Nobody will
         // hold those bytes against a window, and a session that multiplexes reopens a window by
         // the engine's credit alone: every such byte is owed now, exactly as the dial gives it
@@ -771,7 +789,7 @@ impl DeliveryLedger {
         self.wire.reads_socket()
     }
 
-    /// How much of `stream`'s answer the operating system accepted, as it stands.
+    /// How much of `stream` answer the operating system accepted, as it stands.
     #[cfg(test)]
     pub(crate) fn state_of(&self, stream: u64) -> Sent {
         self.wire.state_of(stream)

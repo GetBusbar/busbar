@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 use super::*;
+use busbar_contract::kept::Text;
 use busbar_contract::redacted::Secret;
 use busbar_kernel_ledger::cost::{
     fee_lane_of, plane_fee_lane, split_plane_lane, History, Money, MoneyError, MICROS_PER_CENT,
@@ -377,8 +378,8 @@ impl GovState {
         self.denylist.contains(sub)
     }
 
-    /// Have `cut` fired when `key` is revoked, when its row is published disabled, rotated or
-    /// deleted, or when `until` (the admitted standing's expiry, Unix seconds) passes (at once, if
+    /// Have `cut` fired when `key` is revoked, when its row is published disabled, rotated,
+    /// deleted or bound to another group, or when `until` (the admitted standing's expiry, Unix seconds) passes (at once, if
     /// any already has), for as long as the returned watch is held: how a live connection learns
     /// that a key one of its requests was admitted on no longer stands, here or on a peer (read
     /// by the revocation re-sync).
@@ -980,21 +981,14 @@ impl GovState {
             .chain_carried(key, chain)
             .map_err(crate::cold::governance::state::state_missing_group)?;
         let blocked = |bucket: &crate::cost::ChainBucket<'_>, metric| {
-            crate::cold::governance::state::state_limit_blocked(
-                bucket.group_name.unwrap_or(bucket.bucket_id),
-                metric,
-                Some(bucket.window),
-                bucket.scope,
-                None,
-                None,
-            )
+            bucket_refusal(bucket, metric, None, None)
         };
         match store.has_accounting().await {
             Ok(false) => return Ok(()),
             Ok(true) => {}
             Err(_) => {
                 return Err(chain.iter().find(|b| b.applies_to_pool(pool)).map_or_else(
-                    || LimitBlocked::MissingGroup("accounting unavailable".into()),
+                    || LimitBlocked::MissingGroup(Text::fixed("accounting unavailable")),
                     |b| blocked(b, "budget"),
                 ))
             }
@@ -1207,16 +1201,24 @@ impl GovState {
         out
     }
 
-    fn concurrent_gauge(&self, group: &str) -> Arc<std::sync::atomic::AtomicI64> {
+    /// The group's in-flight gauge. A group admitted for the first time is keyed by the cost
+    /// model's shared name for it: the map keeps that text, never a copy.
+    fn concurrent_gauge(&self, group: &Text) -> Arc<std::sync::atomic::AtomicI64> {
         if let Some(g) = self
             .concurrent
             .read()
             .unwrap_or_else(|p| p.into_inner())
-            .get(group)
+            .get(group.as_str())
         {
-            return g.clone();
+            return Arc::clone(g);
         }
-        crate::cold::governance::state::state_concurrent_gauge_first(&self.concurrent, group)
+        Arc::clone(
+            self.concurrent
+                .write()
+                .unwrap_or_else(|p| p.into_inner())
+                .entry(group.clone())
+                .or_default(),
+        )
     }
 
     #[cfg(test)]
@@ -1347,14 +1349,19 @@ impl GovState {
             .map_err(super::fee_debt::ObservedAdmission::Blocked)?;
         // The observer may walk the applicable buckets more than once; `prepare` takes a
         // cloneable iterator, which the carried chain's own iterator is not.
-        let mut applicable: smallvec::SmallVec<[&str; 16]> = smallvec::SmallVec::new();
+        // Each leg is named by the cost model's shared name for its bucket; the key's own bucket
+        // by the key's id, made shared text once, here.
+        let mut applicable: smallvec::SmallVec<[Text; 16]> = smallvec::SmallVec::new();
         for bucket in resolved.iter() {
             if bucket.applies_to_pool(lane_pool) {
-                applicable.push(bucket.bucket_id);
+                applicable.push(match bucket.bucket_text {
+                    Some(name) => name.clone(),
+                    None => crate::cold::governance::state::state_key_bucket_name(bucket.bucket_id),
+                });
             }
         }
         observer
-            .prepare(self, applicable.iter().copied())
+            .prepare(self, applicable.iter().cloned())
             .map_err(super::fee_debt::ObservedAdmission::Observer)?;
         self.admit_checked(cost, key, pool, now, chain, Some(observer), money)
             .map_err(super::fee_debt::ObservedAdmission::Blocked)
@@ -1388,20 +1395,13 @@ impl GovState {
         for bucket in &buckets {
             let window = budget_window(bucket.window, now);
             if self.unresolved_unit_target(bucket.bucket_id, window) {
-                return Err(crate::cold::governance::state::state_limit_blocked(
-                    bucket.group_name.unwrap_or(bucket.bucket_id),
-                    "budget",
-                    Some(bucket.window),
-                    bucket.scope,
-                    None,
-                    None,
-                ));
+                return Err(bucket_refusal(bucket, "budget", None, None));
             }
         }
 
         for &gi in chain.group_indices() {
             if !groups[gi].enabled {
-                return Err(LimitBlocked::Disabled(groups[gi].name.clone()));
+                return Err(LimitBlocked::Disabled(groups[gi].name_text.clone()));
             }
         }
 
@@ -1413,7 +1413,7 @@ impl GovState {
             let Some(cap) = groups[gi].concurrent_cap else {
                 continue;
             };
-            let gauge = self.concurrent_gauge(&groups[gi].name);
+            let gauge = self.concurrent_gauge(&groups[gi].name_text);
             let cap = i64::try_from(cap).unwrap_or(i64::MAX);
             let admitted = gauge
                 .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| {
@@ -1423,7 +1423,7 @@ impl GovState {
             if !admitted {
                 drop(grant);
                 return Err(LimitBlocked::Limit {
-                    group: groups[gi].name.clone(),
+                    group: groups[gi].name_text.clone(),
                     metric: "concurrent",
                     window: None,
                     scope: None,
@@ -1481,13 +1481,11 @@ impl GovState {
             {
                 drop(guards);
                 drop(grant);
-                return Err(crate::cold::governance::state::state_limit_blocked(
-                    bucket.group_name.expect("only group buckets carry caps"),
+                return Err(bucket_refusal(
+                    bucket,
                     metric,
-                    Some(bucket.window),
-                    bucket.scope,
                     bucket
-                        .downgrade_to
+                        .downgrade_text
                         .filter(|_| metric == "budget" && !refused),
                     super::window_end(bucket.window, now).map(|end| end.saturating_sub(now).max(1)),
                 ));
@@ -1501,13 +1499,11 @@ impl GovState {
             {
                 drop(guards);
                 drop(grant);
-                return Err(crate::cold::governance::state::state_limit_blocked(
-                    bucket.group_name.expect("only group buckets carry caps"),
+                return Err(bucket_refusal(
+                    bucket,
                     short.metric,
-                    Some(bucket.window),
-                    bucket.scope,
                     bucket
-                        .downgrade_to
+                        .downgrade_text
                         .filter(|_| short.metric == "budget" && short.exhausted),
                     if short.exhausted {
                         super::window_end(bucket.window, now)
@@ -1551,7 +1547,18 @@ impl GovState {
                     (name, cell)
                 }
                 None => {
-                    crate::cold::governance::state::state_fresh_cell(map, bucket.bucket_id, window)
+                    // A group bucket is keyed by the cost model's shared name for it; the key's
+                    // own bucket by the key's id, made shared text once, here.
+                    let name = match bucket.bucket_text {
+                        Some(name) => name.clone(),
+                        None => {
+                            crate::cold::governance::state::state_key_bucket_name(bucket.bucket_id)
+                        }
+                    };
+                    let cell = map
+                        .entry(name.clone())
+                        .or_insert_with(|| BudgetCell::fresh(window));
+                    (name, cell)
                 }
             };
             cell.mutate(|cell| {
@@ -1599,7 +1606,7 @@ impl GovState {
         key: &VirtualKey,
         pool: &str,
         now: u64,
-    ) -> Option<String> {
+    ) -> Option<Text> {
         let (plane, pool) = split_plane_lane(pool);
         let chain = cost.chain_carried(key, None).ok()?;
         let fee = cost.request_fee_on(plane);
@@ -1616,9 +1623,9 @@ impl GovState {
                 bucket_blocked(bucket, cells.get(bucket.bucket_id), window, cost, fee, true)
             {
                 return bucket
-                    .downgrade_to
+                    .downgrade_text
                     .filter(|_| metric == "budget" && !refused)
-                    .map(|to| to.value.clone());
+                    .cloned();
             }
         }
         None
@@ -1656,11 +1663,9 @@ impl GovState {
                 .fleet
                 .budget_spent(bucket, cells.get(bucket.bucket_id), window, cost)
             {
-                return Some(crate::cold::governance::state::state_limit_blocked(
-                    bucket.group_name.expect("only group buckets carry caps"),
+                return Some(bucket_refusal(
+                    bucket,
                     "budget",
-                    Some(bucket.window),
-                    bucket.scope,
                     None,
                     super::window_end(bucket.window, now).map(|end| end.saturating_sub(now).max(1)),
                 ));
@@ -1684,11 +1689,9 @@ impl GovState {
                 });
             // A spend that cannot be derived refuses, as it does at admission.
             if derived.map_or(true, |spent| spent >= cap) {
-                return Some(crate::cold::governance::state::state_limit_blocked(
-                    bucket.group_name.expect("only group buckets carry caps"),
+                return Some(bucket_refusal(
+                    bucket,
                     "budget",
-                    Some(bucket.window),
-                    bucket.scope,
                     None,
                     super::window_end(bucket.window, now).map(|end| end.saturating_sub(now).max(1)),
                 ));
@@ -1721,9 +1724,10 @@ impl GovState {
                     refund_in_place(cell, lane, charge.era);
                 } else if cell.window_start > *window {
                     // A refund into a rolled window runs only for a request that failed.
-                    let taken_back = crate::cold::governance::state::state_refund_delta(lane);
-                    cell.park_eras(*window, dated_delta(&taken_back, charge.era));
-                    cell.park(*window, taken_back);
+                    let (plain, dated) =
+                        crate::cold::governance::state::state_refund_debt(lane, charge.era);
+                    cell.park_eras(*window, dated);
+                    cell.park(*window, plain);
                     cell.dirty = true;
                 }
             });
@@ -1755,9 +1759,10 @@ impl GovState {
                 } else if cell.window_start > *window {
                     cell.park(
                         *window,
-                        UsageDelta {
+                        ExactUsageDelta {
                             requests: -1,
-                            ..UsageDelta::default()
+                            billable_requests: 0,
+                            models: Vec::new(),
                         },
                     );
                     cell.dirty = true;
@@ -2205,6 +2210,28 @@ impl GovState {
                 );
             }
         }
+    }
+}
+
+/// The refusal naming the bucket that blocked, in its window: the cost model's shared names for
+/// its group, scope and downgrade pool. The key's own bucket has no group; it is named by the
+/// key's id, the one name here the model does not hold.
+fn bucket_refusal(
+    bucket: &crate::cost::ChainBucket<'_>,
+    metric: &'static str,
+    downgrade_to: Option<&Text>,
+    retry_after: Option<u64>,
+) -> LimitBlocked {
+    LimitBlocked::Limit {
+        group: match bucket.group_text {
+            Some(group) => group.clone(),
+            None => crate::cold::governance::state::state_key_bucket_name(bucket.bucket_id),
+        },
+        metric,
+        window: Some(bucket.window),
+        scope: bucket.scope_text.cloned(),
+        downgrade_to: downgrade_to.cloned(),
+        retry_after,
     }
 }
 

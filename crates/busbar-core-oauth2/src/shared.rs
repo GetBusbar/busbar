@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-use std::collections::BTreeMap;
+use std::borrow::{Borrow, Cow};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -272,6 +273,167 @@ impl Times {
     }
 }
 
+/// A record a [`Bucket`] holds, named by one of its own fields.
+pub(crate) trait Record {
+    fn id(&self) -> &str;
+}
+
+impl Record for IssuedToken {
+    fn id(&self) -> &str {
+        &self.access_token
+    }
+}
+
+impl Record for RefreshTokenRecord {
+    fn id(&self) -> &str {
+        &self.refresh_token
+    }
+}
+
+impl Record for AuthorizationCodeRecord {
+    fn id(&self) -> &str {
+        &self.code
+    }
+}
+
+impl Record for PushedAuthorizationRequest {
+    fn id(&self) -> &str {
+        &self.request_uri
+    }
+}
+
+impl Record for DeviceGrant {
+    fn id(&self) -> &str {
+        &self.device_code
+    }
+}
+
+impl Record for ConsentRecord {
+    fn id(&self) -> &str {
+        &self.consent_id
+    }
+}
+
+/// A record ordered and looked up by its own id, so the set holding it needs no key beside it.
+struct ById<R>(R);
+
+impl<R: Record> PartialEq for ById<R> {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.id() == other.0.id()
+    }
+}
+
+impl<R: Record> Eq for ById<R> {}
+
+impl<R: Record> PartialOrd for ById<R> {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl<R: Record> Ord for ById<R> {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.0.id().cmp(other.0.id())
+    }
+}
+
+impl<R: Record> Borrow<str> for ById<R> {
+    fn borrow(&self) -> &str {
+        self.0.id()
+    }
+}
+
+/// One kind of a bucket's records, keyed by each record's own id: the record moves in whole and
+/// its id is the key, never a copy of it. Stored as the map `{id: record}` it always was.
+pub(crate) struct Records<R>(BTreeSet<ById<R>>);
+
+impl<R> Default for Records<R> {
+    fn default() -> Self {
+        Self(BTreeSet::new())
+    }
+}
+
+impl<R: Record> Records<R> {
+    /// Holds `record` under its own id, in place of any record with that id.
+    pub(crate) fn insert(&mut self, record: R) {
+        self.0.replace(ById(record));
+    }
+
+    pub(crate) fn get(&self, id: &str) -> Option<&R> {
+        self.0.get(id).map(|r| &r.0)
+    }
+
+    pub(crate) fn remove(&mut self, id: &str) -> Option<R> {
+        self.0.take(id).map(|r| r.0)
+    }
+
+    pub(crate) fn keys(&self) -> impl Iterator<Item = &str> {
+        self.0.iter().map(|r| r.0.id())
+    }
+
+    pub(crate) fn values(&self) -> impl Iterator<Item = &R> {
+        self.0.iter().map(|r| &r.0)
+    }
+
+    pub(crate) fn into_values(self) -> impl Iterator<Item = R> {
+        self.0.into_iter().map(|r| r.0)
+    }
+
+    pub(crate) fn retain(&mut self, mut keep: impl FnMut(&R) -> bool) {
+        self.0.retain(|r| keep(&r.0));
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.0.clear();
+    }
+}
+
+impl<R: Record + Serialize> Serialize for Records<R> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.collect_map(self.0.iter().map(|r| (r.0.id(), &r.0)))
+    }
+}
+
+impl<'de, R: Record + Deserialize<'de>> Deserialize<'de> for Records<R> {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Visit<R>(std::marker::PhantomData<R>);
+
+        impl<'de, R: Record + Deserialize<'de>> serde::de::Visitor<'de> for Visit<R> {
+            type Value = Records<R>;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a map of records, each under its own id")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut records = Records::default();
+                while let Some((key, record)) = map.next_entry::<Cow<'de, str>, R>()? {
+                    if key != record.id() {
+                        return Err(serde::de::Error::custom(
+                            "oauth_as store: a stored record is not under its own id",
+                        ));
+                    }
+                    records.insert(record);
+                }
+                Ok(records)
+            }
+        }
+
+        d.deserialize_map(Visit(std::marker::PhantomData))
+    }
+}
+
 /// EVERYTHING ONE CLIENT HOLDS, swapped whole.
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -281,12 +443,12 @@ pub(crate) struct Bucket {
     pub(crate) client: Option<Client>,
     pub(crate) client_barrier: Option<Times>,
     pub(crate) consent_barriers: BTreeMap<String, Times>,
-    pub(crate) tokens: BTreeMap<String, IssuedToken>,
-    pub(crate) refresh: BTreeMap<String, RefreshTokenRecord>,
-    pub(crate) codes: BTreeMap<String, AuthorizationCodeRecord>,
-    pub(crate) pushed: BTreeMap<String, PushedAuthorizationRequest>,
-    pub(crate) devices: BTreeMap<String, DeviceGrant>,
-    pub(crate) consents: BTreeMap<String, ConsentRecord>,
+    pub(crate) tokens: Records<IssuedToken>,
+    pub(crate) refresh: Records<RefreshTokenRecord>,
+    pub(crate) codes: Records<AuthorizationCodeRecord>,
+    pub(crate) pushed: Records<PushedAuthorizationRequest>,
+    pub(crate) devices: Records<DeviceGrant>,
+    pub(crate) consents: Records<ConsentRecord>,
 }
 
 impl Bucket {
@@ -1341,8 +1503,8 @@ impl Shared {
                     bucket
                         .b
                         .tokens
-                        .retain(|_, t| t.family_id.as_deref() != Some(family_id));
-                    bucket.b.refresh.retain(|_, r| r.family_id != family_id);
+                        .retain(|t| t.family_id.as_deref() != Some(family_id));
+                    bucket.b.refresh.retain(|r| r.family_id != family_id);
                     removed = (before - bucket.b.tokens.len() - bucket.b.refresh.len()) as u64;
                     request_body.predicates.push(Predicate {
                         schema: atomic_schema("bucket"),
@@ -1388,18 +1550,21 @@ impl Shared {
         normalized: &str,
         device_code: &str,
     ) -> Result<(), StorageError> {
-        self.cas_cell::<Option<String>, ()>("uc", digest_key(normalized), now_secs(), |held, _| {
-            match held.as_deref() {
+        self.cas_cell::<Option<Cow<'_, str>>, ()>(
+            "uc",
+            digest_key(normalized),
+            now_secs(),
+            |held, _| match held.as_deref() {
                 Some(owner) if owner != device_code => Err(StorageError::new(
                     "user code is already indexed for a different device_code",
                 )),
                 Some(_) => Ok(Swap::Keep(())),
                 None => {
-                    *held = Some(device_code.to_string());
+                    *held = Some(Cow::Borrowed(device_code));
                     Ok(Swap::Write(()))
                 }
-            }
-        })
+            },
+        )
         .await
     }
 
@@ -1652,12 +1817,12 @@ pub(crate) struct IndexRow<S = String> {
 pub(crate) fn bucket_holds(b: &Bucket, ix: &str, key: &str) -> bool {
     let is = |value: &str| digest(value) == key;
     match ix {
-        "tok" => b.tokens.keys().any(|k| is(k)),
-        "rt" => b.refresh.keys().any(|k| is(k)),
-        "code" => b.codes.keys().any(|k| is(k)),
-        "par" => b.pushed.keys().any(|k| is(k)),
-        "dev" => b.devices.keys().any(|k| is(k)),
-        "cons" => b.consents.keys().any(|k| is(k)),
+        "tok" => b.tokens.keys().any(is),
+        "rt" => b.refresh.keys().any(is),
+        "code" => b.codes.keys().any(is),
+        "par" => b.pushed.keys().any(is),
+        "dev" => b.devices.keys().any(is),
+        "cons" => b.consents.keys().any(is),
         _ => {
             b.tokens
                 .values()
@@ -1800,7 +1965,7 @@ impl Storage for SharedStorage {
         let client = grant.client_id.as_str();
         s.index("dev", &grant.device_code, client, now).await?;
         s.update(client, now, |b, _| {
-            b.devices.insert(grant.device_code.clone(), grant.clone());
+            b.devices.insert(grant.clone());
             Ok(Swap::Write(()))
         })
         .await?;
@@ -1866,8 +2031,7 @@ impl Storage for SharedStorage {
                 if !is_expected(b) {
                     return Ok(Swap::Keep(false));
                 }
-                b.devices
-                    .insert(updated.device_code.clone(), updated.clone());
+                b.devices.insert(updated.clone());
                 Ok(Swap::Write(true))
             })
             .await?;
@@ -1883,7 +2047,7 @@ impl Storage for SharedStorage {
         self.shared.index("code", &record.code, client, now).await?;
         self.shared
             .update(client, now, |b, _| {
-                b.codes.insert(record.code.clone(), record.clone());
+                b.codes.insert(record.clone());
                 Ok(Swap::Write(()))
             })
             .await
@@ -1903,7 +2067,7 @@ impl Storage for SharedStorage {
                     Some(current) if current.state == *expected => {}
                     _ => return Ok(Swap::Keep(false)),
                 }
-                b.codes.insert(updated.code.clone(), updated.clone());
+                b.codes.insert(updated.clone());
                 Ok(Swap::Write(true))
             })
             .await
@@ -1932,7 +2096,7 @@ impl Storage for SharedStorage {
                 if b.barred(None, record.pushed_at) {
                     return Ok(Swap::Keep(WriteOutcome::RefusedRevoked));
                 }
-                b.pushed.insert(record.request_uri.clone(), record.clone());
+                b.pushed.insert(record.clone());
                 Ok(Swap::Write(WriteOutcome::Applied))
             })
             .await
@@ -1961,7 +2125,7 @@ impl Storage for SharedStorage {
         self.put_guarded(
             g,
             |b| {
-                b.tokens.insert(access.to_string(), token.clone());
+                b.tokens.insert(token.clone());
             },
             |b| b.tokens.remove(access).is_some(),
         )
@@ -2002,7 +2166,7 @@ impl Storage for SharedStorage {
         self.put_guarded(
             g,
             |b| {
-                b.refresh.insert(rt.to_string(), record.clone());
+                b.refresh.insert(record.clone());
             },
             |b| b.refresh.remove(rt).is_some(),
         )
@@ -2048,10 +2212,10 @@ impl Storage for SharedStorage {
                 {
                     return Ok(Swap::Keep(false));
                 }
-                b.refresh.insert(spent.refresh_token.clone(), spent.clone());
-                b.tokens.insert(access.access_token.clone(), access.clone());
+                b.refresh.insert(spent.clone());
+                b.tokens.insert(access.clone());
                 if let Some(n) = next {
-                    b.refresh.insert(n.refresh_token.clone(), n.clone());
+                    b.refresh.insert(n.clone());
                 }
                 Ok(Swap::Write(true))
             })
@@ -2101,8 +2265,7 @@ impl Storage for SharedStorage {
         s.index("cons", &record.consent_id, client, now).await?;
         s.index_subject(&record.subject, client, now).await?;
         s.update(client, now, |b, _| {
-            b.consents
-                .insert(record.consent_id.to_string(), record.clone());
+            b.consents.insert(record.clone());
             Ok(Swap::Write(()))
         })
         .await
@@ -2128,8 +2291,7 @@ impl Storage for SharedStorage {
                 (None, None) => {}
                 _ => return Ok(Swap::Keep(false)),
             }
-            b.consents
-                .insert(updated.consent_id.to_string(), updated.clone());
+            b.consents.insert(updated.clone());
             Ok(Swap::Write(true))
         })
         .await
@@ -2215,12 +2377,12 @@ impl Storage for SharedStorage {
                 let before = b.records();
                 let of_grant = |client: &ClientId, s: Option<&str>| *client == cid && s == Some(subject.as_str());
                 b.tokens
-                    .retain(|_, t| !of_grant(&t.client_id, t.subject.as_deref()));
+                    .retain(|t| !of_grant(&t.client_id, t.subject.as_deref()));
                 b.refresh
-                    .retain(|_, r| !of_grant(&r.client_id, r.subject.as_deref()));
+                    .retain(|r| !of_grant(&r.client_id, r.subject.as_deref()));
                 b.codes
-                    .retain(|_, c| !of_grant(&c.client_id, Some(c.subject.as_str())));
-                b.devices.retain(|_, d| {
+                    .retain(|c| !of_grant(&c.client_id, Some(c.subject.as_str())));
+                b.devices.retain(|d| {
                     let gone = d.client_id == cid
                         && matches!(&d.state, DeviceGrantState::Approved { subject: s } if *s == subject);
                     !gone

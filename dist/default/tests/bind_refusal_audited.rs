@@ -17,6 +17,34 @@ const ADMIN_TOKEN: &str = "bind-refusal-audited-admin-token";
 
 const REFUSED_URL: &str = "http://127.0.0.1:9/sidecar";
 
+/// The variable `scripts/test-libs.sh` names the request-log-webhook export image by. 1.6.0 ships
+/// the former built-in sinks as installed plugins, so the sink under test is staged, not linked.
+const WEBHOOK_IMAGE: &str = "BUSBAR_TEST_EXPORT_WEBHOOK_CDYLIB";
+
+/// Stage the webhook export image under `dir/plugins`, signed under the fixture publisher.
+fn stage_webhook(dir: &Path) {
+    let library = PathBuf::from(std::env::var_os(WEBHOOK_IMAGE).unwrap_or_else(|| {
+        panic!("{WEBHOOK_IMAGE} is unset: it names the export image under test (. scripts/test-libs.sh && test_libs); this test never skips")
+    }));
+    assert!(
+        library.is_absolute() && library.is_file(),
+        "{WEBHOOK_IMAGE} names an existing absolute image: {}",
+        library.display()
+    );
+    let manifest =
+        common::plugins::native_manifest("export", &library, common::plugins::FIXTURE_PUBLISHER);
+    let name = manifest.name.clone();
+    let bytes = std::fs::read(&library).expect("the image reads");
+    let archive = common::plugins::signed(
+        &common::credentials::harness_release_key(),
+        manifest,
+        &bytes,
+    );
+    std::fs::create_dir_all(dir.join("plugins")).unwrap();
+    std::fs::write(dir.join("plugins").join(format!("{name}.tar.gz")), archive)
+        .expect("stage the signed archive");
+}
+
 fn fixture_dir() -> PathBuf {
     let d = std::env::temp_dir().join(format!(
         "busbar-bind-refusal-audited-{}-{}",
@@ -30,6 +58,7 @@ fn fixture_dir() -> PathBuf {
 }
 
 fn write_configs(dir: &Path, data_port: u16, admin_port: u16) {
+    stage_webhook(dir);
     std::fs::write(
         dir.join("providers.yaml"),
         "mock:\n  protocol: anthropic\n  base_url: \"http://127.0.0.1:9\"\n",
@@ -47,6 +76,7 @@ fn write_configs(dir: &Path, data_port: u16, admin_port: u16) {
             r#"listen: "127.0.0.1:{data_port}"
 admin_listen: "127.0.0.1:{admin_port}"
 store: {{module: memory}}
+plugins: {plugins}
 admin_require_mtls: false
 identity-providers:
   admin-tokens:
@@ -59,7 +89,7 @@ auth:
   admin_auth:
     - admin-tokens
 export:
-  hook: {{ module: request-log-webhook, settings: {{ url: "{REFUSED_URL}" }} }}
+  hook: {{ module: request-log-webhook, settings: {{ url: "{REFUSED_URL}" }}, insecure_transport: {{ accept: plaintext, reason: "loopback test sink" }} }}
 providers:
   mock:
     api_key: {{ env: MOCK_KEY }}
@@ -68,6 +98,7 @@ models:
     provider: mock
 "#,
             key = dir.join("signing.key").display(),
+            plugins = common::plugins::trusted_config_document(&dir.join("plugins")),
         ),
     )
     .unwrap();
@@ -102,7 +133,35 @@ fn admin_get(port: u16, path: &str) -> Option<(u16, String)> {
         .nth(1)?
         .parse()
         .ok()?;
-    Some((status, body.to_string()))
+    let chunked = head.lines().any(|line| {
+        line.split_once(':').is_some_and(|(name, value)| {
+            name.trim().eq_ignore_ascii_case("transfer-encoding")
+                && value.trim().eq_ignore_ascii_case("chunked")
+        })
+    });
+    let body = if chunked {
+        dechunk(body)
+    } else {
+        body.to_string()
+    };
+    Some((status, body))
+}
+
+/// A chunked body's payload (RFC 9112 §7.1): each `<hex size>[;ext]\r\n<data>\r\n` up to the zero-size chunk.
+fn dechunk(mut rest: &str) -> String {
+    let mut out = String::new();
+    while let Some((size, after)) = rest.split_once("\r\n") {
+        let size = size.split(';').next().unwrap_or("").trim();
+        let Ok(n) = usize::from_str_radix(size, 16) else {
+            break;
+        };
+        if n == 0 || after.len() < n {
+            break;
+        }
+        out.push_str(&after[..n]);
+        rest = after[n..].strip_prefix("\r\n").unwrap_or(&after[n..]);
+    }
+    out
 }
 
 #[test]

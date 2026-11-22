@@ -3,21 +3,6 @@
 
 //! process: stub.
 
-/// The other addresses a name resolved to (not the one the dial pinned, none the node itself):
-/// collected once per judged dial, when its answer arrives.
-pub(crate) fn also_reachable(
-    at: std::net::SocketAddr,
-    addrs: &[std::net::IpAddr],
-    mut reachable: impl FnMut(std::net::SocketAddr) -> bool,
-) -> Vec<std::net::SocketAddr> {
-    addrs
-        .iter()
-        .map(|ip| std::net::SocketAddr::new(*ip, at.port()))
-        .filter(|a| *a != at)
-        .filter(|a| reachable(*a))
-        .collect()
-}
-
 /// The name a judged dial asks the resolver for, owned once (the resolver's answer keeps it): only a
 /// name already in ASCII form is copied here; a converted one is moved in by its caller.
 pub(crate) fn resolver_name(ascii: &str) -> String {
@@ -32,7 +17,7 @@ pub fn build_with_secrets(
     dest: std::sync::Arc<dyn busbar_kernel::host_services::DestJudge>,
     own_ports: &[u16],
     wake: crate::WakeTicket,
-    pool: crate::pool::PoolPosture,
+    reuse_set: crate::reuse::ReusePosture,
     spawn_secrets: crate::spawn_env::SpawnSecretFn,
 ) -> Result<std::sync::Arc<crate::Connector>, String> {
     let proxy = crate::proxy::from_env()
@@ -45,7 +30,7 @@ pub fn build_with_secrets(
     .map_err(|e| crate::cold::lines::prefixed("its connection security: ", &e))?;
     Ok(std::sync::Arc::new(
         connector
-            .pooling(pool)
+            .pooling(reuse_set)
             .proxying(proxy)
             .resolving_spawn_secrets(spawn_secrets),
     ))

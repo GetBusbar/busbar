@@ -289,7 +289,7 @@ fn an_attached_channel_is_a_p_channel_piece_on_its_exchange_carrying_the_attachm
     let script = Script {
         request: vec![It::Channel {
             exchange: 4,
-            key: "mcp",
+            key: "tools",
         }],
         ..Script::default()
     };
@@ -303,7 +303,7 @@ fn an_attached_channel_is_a_p_channel_piece_on_its_exchange_carrying_the_attachm
     .unwrap();
     assert_eq!(
         *host.seen.lock().unwrap(),
-        vec![(4, "mcp".to_owned(), CARRIER_STDIO)]
+        vec![(4, "tools".to_owned(), CARRIER_STDIO)]
     );
     let got = script.pieces.lock().unwrap().clone();
     assert_eq!(got.len(), 1);
@@ -350,7 +350,7 @@ fn ch_ready_reaches_the_held_channel_of_that_exchange_and_an_unheld_one_is_dropp
     let script = Script {
         request: vec![It::Channel {
             exchange: 4,
-            key: "mcp",
+            key: "tools",
         }],
         ..Script::default()
     };
@@ -381,7 +381,7 @@ fn a_held_channel_is_written_to_through_the_task_and_dropped_with_it() {
     let script = Script {
         request: vec![It::Channel {
             exchange: 4,
-            key: "mcp",
+            key: "tools",
         }],
         ..Script::default()
     };
@@ -531,16 +531,18 @@ fn demux_answers_the_slot_flags_and_tail_and_no_record_is_slot_zero() {
         demux: r.as_bytes().to_vec(),
         tick: Vec::new(),
     };
-    let d = demux(&port, "mcp", b"{}").unwrap().unwrap();
+    let mut tail = Vec::new();
+    let d = demux(&port, "tools", b"{}", &mut tail).unwrap().unwrap();
     assert_eq!(
-        (d.slot, d.flags, &d.tail[..]),
+        (d.slot, d.flags, &tail[..]),
         (0, DX_OUTSTANDING, &b"fallback"[..])
     );
     let none = FakePort {
         demux: Vec::new(),
         tick: Vec::new(),
     };
-    assert!(demux(&none, "mcp", b"{}").unwrap().is_none());
+    assert!(demux(&none, "tools", b"{}", &mut tail).unwrap().is_none());
+    assert!(tail.is_empty(), "no DEMUX leaves no tail");
 }
 
 #[test]
@@ -608,7 +610,7 @@ fn a_ch_ready_the_channel_refuses_is_a_p_error_on_that_exchange_and_releases_the
         let script = Script {
             request: vec![It::Channel {
                 exchange: 4,
-                key: "mcp",
+                key: "tools",
             }],
             ..Script::default()
         };

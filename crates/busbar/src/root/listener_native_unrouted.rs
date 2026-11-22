@@ -37,8 +37,15 @@ pub(super) async fn prepare(
         let response = answer::unverified(&binding, &[], None)?;
         return Ok((response, request.refuse_unrouted()?));
     };
+    // A4 design 3, preflight reachability: the chain's responders run before a wrong method or an unknown
+    // path is decided, on any path (so an allowed origin's preflight learns nothing of the route table). A
+    // status a responder named is core's answer: that status, an empty body, nothing routed.
+    if let Some(status) = answer::respond(&binding, &chain).await? {
+        let response = answer::responded(&binding, status)?;
+        return Ok((response, request.refuse_unrouted()?));
+    }
     let carriers = withheld_carriers(&chain, None);
-    let target = match allowed_methods(&slot, path_of(&binding.head().target)) {
+    let target = match allowed_methods(&slot, answer::path_of(&binding.head().target)) {
         Some(allow) => Target::WrongMethod { allow },
         None => Target::NoRoute,
     };
@@ -80,9 +87,4 @@ pub(super) async fn prepare(
     let (refusal, verified) = refusal;
     let response = answer::core(&binding, refusal, verified, "", None)?;
     Ok((response, request.refuse_unrouted()?))
-}
-
-/// The path of a request target: what precedes its query.
-fn path_of(target: &str) -> &str {
-    target.split_once('?').map_or(target, |(path, _)| path)
 }

@@ -611,7 +611,7 @@ pub(crate) fn plan_order(
         for dep in deps(store)? {
             visit(dep, kinds, deps, &mut path, &mut placed, &mut plan)?;
         }
-        // Core's own sections the store boot needs (admin token, signing key): the secret instances
+        // Core's own sections the store boot needs (the admin credential, signing key): the secret instances
         // they name open in 2a too, after the store's own, each with its own dependencies first. A root that is
         // not a secret instance, or is already placed, is skipped by `visit`.
         for &root in roots {
@@ -1148,7 +1148,7 @@ impl Registry {
         }
         if flags & busbar_plugin_abi::plugin::OPEN_DRY_RUN != 0
             || (K::CODE == KindCode::Store
-                && p.described.facts & busbar_plugin_abi::store::F_BLOCKING_FILE != 0)
+                && p.described.facts & busbar_plugin_abi::kinds::store::store::F_BLOCKING_FILE != 0)
         {
             drv = drv.with_row(NeedRow::EMPTY);
         }
