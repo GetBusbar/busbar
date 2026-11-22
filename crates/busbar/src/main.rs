@@ -1098,7 +1098,6 @@ async fn run(
         crypto_backend = busbar_contract::crypto::BACKEND,
         crypto_module = busbar_contract::crypto::module_version(),
         data_workers,
-        data_workers_from = %workers.from,
         "busbar starting"
     );
 
