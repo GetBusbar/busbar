@@ -60,17 +60,24 @@ pub async fn stats(
             .any(|(_, members)| members.contains(&i))
     };
 
+    // Every seat's members folded once by lane: the breaker serving records into, read where a
+    // seat walks the lane (one map lookup per lane, no scan of the seats per lane); a lane no
+    // seat walks keeps the lane store's reading.
+    let mut served = crate::served_lanes::ServedLanes::by_lane(&app, t);
+
     let lanes: Vec<Value> = (0..view.lane_count())
         .filter(|&i| lane_visible(i))
         .map(|i| {
             let mut snap = app.store.snapshot(i, t);
-            // The served path counts into the walk's breaker, not the Store's own cells.
-            if let Some((ok, err)) = view
-                .lane_view(i)
-                .and_then(|lane| seats_lifetime(&app, lane.model))
-            {
-                snap.ok = ok;
-                snap.err = err;
+            if let Some(lane) = view.lane_view(i) {
+                // The served path counts into the walk's breaker, not the Store's own cells.
+                if let Some((ok, err)) = seats_lifetime(&app, lane.model) {
+                    snap.ok = ok;
+                    snap.err = err;
+                }
+                if let Some(served) = served.take(lane.model, lane.provider) {
+                    served.overlay(&mut snap, t);
+                }
             }
             lane_body(snap, t)
         })
