@@ -1133,6 +1133,11 @@ pub struct AuditRequest {
     failed: AtomicBool,
     /// The request has written an audit row (or tried to: an enqueue that failed fails the request).
     recorded: AtomicBool,
+    /// The admin request id in scope when the request began: a row written on a task the request
+    /// handed its work to (a spawned key mutation, a config transaction) carries it too.
+    request_id: Option<String>,
+    /// The caller's correlation in scope when the request began, carried the same way.
+    correlation: Option<crate::admin::gate::Correlation>,
 }
 
 tokio::task_local! {
@@ -1257,10 +1262,14 @@ pub fn note_sections_changed(sections: Vec<String>) {
 /// Fill what `row` leaves unset from the request in flight: its id, the caller's own id and trace id, its
 /// `Idempotency-Key` and the operation it created, whether it was admitted on `If-Match: *`, and, on an applied row only (a rejected one changed nothing), the generation and sections it changed.
 pub(crate) fn stamp_request_context(row: &mut AuditRowInput) {
+    let request = current_request();
     if row.request_id.is_none() {
-        row.request_id = crate::admin::gate::request_id_in_scope();
+        row.request_id = crate::admin::gate::request_id_in_scope()
+            .or_else(|| request.as_ref().and_then(|r| r.request_id.clone()));
     }
-    if let Some(correlation) = crate::admin::gate::correlation_in_scope() {
+    let correlation = crate::admin::gate::correlation_in_scope()
+        .or_else(|| request.as_ref().and_then(|r| r.correlation.clone()));
+    if let Some(correlation) = correlation {
         if row.client_request_id.is_none() {
             row.client_request_id = correlation.client_request_id;
         }
@@ -1268,7 +1277,7 @@ pub(crate) fn stamp_request_context(row: &mut AuditRowInput) {
             row.trace_id = correlation.trace.map(|trace| trace.trace_id);
         }
     }
-    let Some(request) = current_request() else {
+    let Some(request) = request else {
         return;
     };
     let (key, operation, unconditional, generation, sections) = {
@@ -1350,7 +1359,11 @@ fn request_confirmation() -> Option<Arc<AtomicBool>> {
 pub async fn confirmed_request<F: std::future::Future>(
     future: F,
 ) -> (F::Output, RecordStoreResult<()>) {
-    let request = Arc::new(AuditRequest::default());
+    let request = Arc::new(AuditRequest {
+        request_id: crate::admin::gate::request_id_in_scope(),
+        correlation: crate::admin::gate::correlation_in_scope(),
+        ..AuditRequest::default()
+    });
     let result = scope_request(Some(request.clone()), future).await;
     let confirmations = request
         .confirmations
