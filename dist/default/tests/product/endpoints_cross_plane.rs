@@ -97,12 +97,11 @@ pools:
     document["advanced"] = serde_json::json!({});
     // 1.6.0 always needs an admin credential: bind the linked operator before the read.
     crate::root::test_plugins::bind_operator();
-    let plugin_config = plugins::trusted_config(&directory);
-    let read = crate::root::boot::axis_test_read(&plugin_config);
-    let mut deploy = busbar_kernel::config::deploy_from_deserializer(document, read.grammar())
-        .expect("the product deployment parses");
-    read.attach(&mut deploy)
-        .expect("the document was parsed under the admitted read");
+    let deploy = busbar_kernel::config::deploy_from_deserializer(
+        document,
+        &crate::root::boot::axis_test_grammar(),
+    )
+    .expect("the product deployment parses");
     let config = busbar_kernel::config::resolve(
         &deploy,
         &std::collections::HashMap::from([(
@@ -112,6 +111,7 @@ pools:
         )]),
     )
     .expect("the product deployment resolves");
+    let plugin_config = plugins::trusted_config(&directory);
     let rules = Arc::new(crate::root::door_steps::Rules::default())
         as Arc<dyn busbar_kernel::appbuild::RootRules>;
     let (app, rotate, limits) = crate::root::real_store::build_app(
@@ -850,11 +850,12 @@ pools:
     document["advanced"] = serde_json::json!({});
     // 1.6.0 always needs an admin credential: bind the linked operator before the read.
     crate::root::test_plugins::bind_operator();
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        document,
-        &crate::root::boot::axis_test_grammar(),
-    )
-    .expect("the product deployment parses");
+    let plugin_config = plugins::trusted_config(&directory);
+    let read = crate::root::boot::axis_test_read(&plugin_config);
+    let mut deploy = busbar_kernel::config::deploy_from_deserializer(document, read.grammar())
+        .expect("the product deployment parses");
+    read.attach(&mut deploy)
+        .expect("the document was parsed under the admitted read");
     let config = busbar_kernel::config::resolve(
         &deploy,
         &std::collections::HashMap::from([(
@@ -864,7 +865,6 @@ pools:
         )]),
     )
     .expect("the product deployment resolves");
-    let plugin_config = plugins::trusted_config(&directory);
     let rules = Arc::new(crate::root::door_steps::Rules::default())
         as Arc<dyn busbar_kernel::appbuild::RootRules>;
     let (app, rotate, limits) = crate::root::real_store::build_app(
