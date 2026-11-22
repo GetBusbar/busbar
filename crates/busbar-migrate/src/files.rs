@@ -135,15 +135,11 @@ pub(crate) fn create_like(config: &Path, bytes: &[u8]) -> Result<PathBuf, Refusa
     create_like_at(config, config, bytes)
 }
 
-/// 5a2 and 5b: write `bytes` to `<target>.busbar-new.<pid>` (`O_EXCL`) with `model`'s permission
+/// 5a2 and 5b: write `bytes` to `<target>.busbar-new.<pid>` (`O_EXCL`) with `like`'s permission
 /// bits (set by `fchmod`, not left to the umask) and, where this process may, its owner; fsynced.
 /// The caller renames it over `target`.
-pub(crate) fn create_like_at(
-    model: &Path,
-    target: &Path,
-    bytes: &[u8],
-) -> Result<PathBuf, Refusal> {
-    let source = fs::metadata(model).map_err(|error| io_refusal(model, "cannot stat", &error))?;
+pub(crate) fn create_like_at(like: &Path, target: &Path, bytes: &[u8]) -> Result<PathBuf, Refusal> {
+    let source = fs::metadata(like).map_err(|error| io_refusal(like, "cannot stat", &error))?;
     let mode = source.permissions().mode() & 0o7777;
     let fresh = sibling(target, &format!(".busbar-new.{}", std::process::id()));
     let _ = fs::remove_file(&fresh);
@@ -169,7 +165,7 @@ pub(crate) fn create_like_at(
                 "{} did not take the mode {mode:o} of {} (it has {set:o}); the upgrade keeps \
                  the source's mode. Nothing was renamed",
                 fresh.display(),
-                model.display()
+                like.display()
             )));
         }
         file.write_all(bytes)

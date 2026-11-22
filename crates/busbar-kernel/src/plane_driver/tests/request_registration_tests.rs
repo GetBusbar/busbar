@@ -910,7 +910,7 @@ fn section_routes(scope_kind: &str) -> RequestRoutes {
     .unwrap()
     .with_registrations(upstreams)
     .unwrap()
-    .with_section_pools(BTreeMap::from([
+    .with_section_member_sets(BTreeMap::from([
         ("p".to_owned(), pool(true)),
         ("q".to_owned(), pool(false)),
     ]))
