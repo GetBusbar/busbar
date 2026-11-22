@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::config::ExportDefCfg;
-use crate::export::pump::{AppendBytes, AppendDenied, DestAppend, PortDoor};
+use crate::export::pump::{BoundDisk, PortDoor};
 use busbar_contract::export_calls::{
     ExportDropReason, ExportLossKind, ExportObservation, ExportObserver,
 };
@@ -88,13 +88,20 @@ impl ExportPort for Port {
     }
 }
 
-/// No destination is bound: the port only ACKs, so the pump never appends.
-struct NoDisk;
+/// The instance of every door these tests prepare: the real binder holds no binding for it.
+const INSTANCE: u64 = 1;
 
-impl DestAppend for NoDisk {
-    fn append(&self, _: u32, _: AppendBytes<'_>) -> Result<(), AppendDenied> {
-        Err(AppendDenied::Foreign)
-    }
+/// A real bound disk with no destination bound: the kernel binder over nothing, written through the host's
+/// disk lane. The port only ACKs, so the pump never appends (an append would be refused as `Foreign`).
+fn no_disk() -> Arc<BoundDisk> {
+    let binder: Arc<dyn crate::plugin_config::ConfigBinder> = Arc::new(
+        crate::plugin_config::Binder::new(Arc::default(), Vec::new()),
+    );
+    Arc::new(BoundDisk::new(
+        INSTANCE,
+        binder,
+        Arc::new(crate::host_disk::DiskLane::default()),
+    ))
 }
 
 /// The losses one instance's door reported, in order; custody and held gauges are not losses.
@@ -146,7 +153,7 @@ fn door_over(
     PortDoor::prepare(
         label,
         port,
-        Arc::new(NoDisk),
+        no_disk(),
         &InstanceLimits::default(),
         seen,
         clock(),

@@ -173,7 +173,7 @@ impl NativeExport {
             .open_export_reserved(prepared, &needs, &serving.owners.prefix.refs())
             .await
             .expect("the installed native Export opens through production Needs");
-        let disk = Arc::new(crate::root::exports::ports::BoundDisk::new(
+        let disk = Arc::new(busbar_kernel::export::pump::BoundDisk::new(
             instance_id,
             Arc::clone(&built.binder),
             crate::root::linked::disk_lane(),
