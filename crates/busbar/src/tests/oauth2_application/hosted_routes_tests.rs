@@ -118,7 +118,7 @@ async fn auth_token_absent_from_admin_router() {
         "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) },
     });
     // Served through the native listeners: an admin request is admitted by the native admin
-    // authority first, so a 404 below is the admin router answering past admission (D139).
+    // authority first, so the checks below run past admission (D139, D278).
     let served = crate::distribution::rig::native_admin::serve(
         crate::distribution::rig::native_admin::AdminServing::new(
             document,
@@ -128,16 +128,39 @@ async fn auth_token_absent_from_admin_router() {
     .await;
     let client = reqwest::Client::new();
 
+    // The physical admin listener refuses every non-admin path 401 before routing (D278), so no
+    // admitted 404 exists. Absence is proven instead: the same operator bearer is admitted on a
+    // served admin path, and /auth/token answers byte-for-byte what an unknown path answers.
+    let control = client
+        .get(format!("http://{}/api/v1/admin/info", served.addr))
+        .bearer_auth("oauth-hosted-route-operator")
+        .send()
+        .await
+        .unwrap();
+    assert_ne!(
+        control.status().as_u16(),
+        401,
+        "the operator bearer is admitted on a served admin path (control)"
+    );
     let admin_hit = client
         .get(format!("http://{}/auth/token", served.addr))
         .bearer_auth("oauth-hosted-route-operator")
         .send()
         .await
         .unwrap();
+    let unknown = client
+        .get(format!("http://{}/auth/tokenz", served.addr))
+        .bearer_auth("oauth-hosted-route-operator")
+        .send()
+        .await
+        .unwrap();
+    let admin_status = admin_hit.status().as_u16();
+    assert_eq!(admin_status, 401, "the admin listener refuses /auth/token");
+    assert_eq!(unknown.status().as_u16(), admin_status);
     assert_eq!(
-        admin_hit.status().as_u16(),
-        404,
-        "/auth/token is data-plane only; it must be absent from the admin router"
+        admin_hit.bytes().await.unwrap(),
+        unknown.bytes().await.unwrap(),
+        "/auth/token is data-plane only; the admin listener answers it as an unknown path"
     );
     let data_hit = client
         .get(format!("http://{}/auth/token", served.data_addr))
