@@ -50,6 +50,17 @@ pub(crate) struct ServedTransport {
     pub(crate) port: Arc<dyn TransportPort>,
 }
 
+impl ServedTransport {
+    /// This instance takes a connection over for the HTTP upgrade token `word`: it declares it
+    /// (D_UPGRADE_WORD, ASCII case-insensitive as RFC 9110 §7.8 compares protocol names).
+    pub(crate) fn takes_upgrade(&self, word: &str) -> bool {
+        self.port
+            .upgrade_words()
+            .iter()
+            .any(|declared| declared.eq_ignore_ascii_case(word))
+    }
+}
+
 /// The unique instance declaring this protocol in an already validated generation table.
 pub(crate) fn declaring<'t>(
     served: &'t [ServedTransport],
