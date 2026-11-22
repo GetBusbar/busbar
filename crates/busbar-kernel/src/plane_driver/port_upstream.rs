@@ -466,6 +466,19 @@ pub trait UpSend: Send {
         exchange: UpExchange,
     ) -> impl Future<Output = Result<UpOpen<Self::Rest<'a>>, SendFailed>> + Send + 'a;
 
+    /// A further exchange of the attempt in hand (UP_NEW: an id other than 0), sent to the same member once the
+    /// reply before it ended. It is not a new attempt: the far end re-admits it on the member in hand and
+    /// re-derives the member's credential (`FarEnd::followup`). The default (a carrier with no follow-up) sends
+    /// none.
+    fn open_further<'a>(
+        &'a mut self,
+        member: &'a Candidate,
+        exchange: UpExchange,
+    ) -> impl Future<Output = Result<UpOpen<Self::Rest<'a>>, SendFailed>> + Send + 'a {
+        let _ = (member, exchange);
+        std::future::ready(Err(SendFailed))
+    }
+
     /// The carrier's own reading of the reply it last opened, by the request path's table: a probe's finding
     /// where the plane states no reading of the answer ([`probe_member`]). `None` (the default) = it keeps none.
     fn reading(&self) -> Option<Outcome> {

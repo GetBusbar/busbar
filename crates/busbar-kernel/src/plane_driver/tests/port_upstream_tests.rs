@@ -983,6 +983,141 @@ fn the_far_end_s_reply_is_fed_back_as_head_then_body_then_end() {
     assert_eq!(recs.next().unwrap().unwrap().tag, g::PAIR);
 }
 
+/// A far end that answers exchange 0 and the further exchanges of the attempt in hand, and keeps which exchange
+/// each send was: (`further`, exchange id, member, path, body).
+struct Further {
+    replies: VecDeque<Result<UpReply, SendFailed>>,
+    sent: Vec<(bool, u32, String, String, Vec<u8>)>,
+}
+
+impl Further {
+    fn sent(&mut self, further: bool, c: &Candidate, ex: &UpExchange) {
+        self.sent.push((
+            further,
+            ex.id,
+            c.upstream.to_string(),
+            ex.path.as_deref().unwrap_or_default().to_string(),
+            ex.body.clone(),
+        ));
+    }
+
+    fn next_reply(&mut self) -> Result<UpOpen<Whole>, SendFailed> {
+        self.replies
+            .pop_front()
+            .unwrap_or(Err(SendFailed))
+            .map(UpReply::opened)
+    }
+}
+
+impl UpSend for Further {
+    type Rest<'a> = Whole;
+
+    async fn open<'a>(
+        &'a mut self,
+        c: &'a Candidate,
+        ex: UpExchange,
+    ) -> Result<UpOpen<Whole>, SendFailed> {
+        self.sent(false, c, &ex);
+        self.next_reply()
+    }
+
+    async fn open_further<'a>(
+        &'a mut self,
+        c: &'a Candidate,
+        ex: UpExchange,
+    ) -> Result<UpOpen<Whole>, SendFailed> {
+        self.sent(true, c, &ex);
+        self.next_reply()
+    }
+}
+
+/// IF plane.rs `UpNew`: an exchange the plane opens while it reads exchange 0's reply (the call a verify-on-call
+/// look sends on its own exchange once the listing is judged) is sent to the same member as a further exchange
+/// of the attempt in hand, never a new attempt, and its reply is fed back under its own id; the member serves.
+#[test]
+fn a_further_exchange_the_plane_opens_is_sent_to_the_same_member_and_fed_under_its_id() {
+    let plane = Plane {
+        request: vec![It::Forward],
+        ..Plane::default()
+    };
+    queue(&plane, vec![head("look")]);
+    pieces(
+        &plane,
+        vec![
+            vec![],
+            vec![],
+            vec![
+                It::UpNew(0x100, 0, 0),
+                It::UpMethod("POST"),
+                It::UpPath("/call"),
+                It::UpBody(b"call"),
+                It::UpEnd,
+            ],
+            vec![],
+            vec![],
+            vec![It::Respond(200), It::Body(b"called"), It::End],
+        ],
+    );
+    let mut members = walk(&["a", "b"]);
+    let mut far = Further {
+        replies: vec![reply(200, b"listing"), reply(200, b"result")].into(),
+        sent: Vec::new(),
+    };
+    let mut task = begin(&plane);
+    let out = run_attempts(
+        &mut task,
+        &Wants::default(),
+        "chat",
+        "m",
+        &mut members,
+        &mut far,
+        &Quiet,
+    )
+    .unwrap();
+    assert_eq!(
+        far.sent,
+        vec![
+            (false, 0, "a".to_string(), "/look".to_string(), Vec::new()),
+            (
+                true,
+                0x100,
+                "a".to_string(),
+                "/call".to_string(),
+                b"call".to_vec()
+            ),
+        ],
+        "the further exchange goes to the member in hand, after exchange 0"
+    );
+    let log = plane.piece_log.lock().unwrap();
+    let shape: Vec<(u32, u32, u32)> = log.iter().map(|p| (p.0, p.1, p.2)).collect();
+    assert_eq!(
+        shape,
+        vec![
+            (FROM_UPSTREAM, 0, P_HEAD),
+            (FROM_UPSTREAM, 0, P_BODY),
+            (FROM_UPSTREAM, 0, P_END),
+            (FROM_UPSTREAM, 0x100, P_HEAD),
+            (FROM_UPSTREAM, 0x100, P_BODY),
+            (FROM_UPSTREAM, 0x100, P_END),
+        ]
+    );
+    assert_eq!(log[4].3, b"result".to_vec());
+    assert!(members.failed.is_empty(), "{:?}", members.failed);
+    assert_eq!(members.served, vec!["a"]);
+    match out {
+        Attempted::Served {
+            client, attempts, ..
+        } => {
+            assert_eq!(attempts, 1, "a further exchange is not a new attempt");
+            assert!(
+                client.contains(&ToClient::Body(b"called".to_vec())),
+                "{client:?}"
+            );
+        }
+        other => panic!("the member serves: {other:?}"),
+    }
+}
+
 #[test]
 fn a_send_that_fails_before_any_reply_fails_over_without_asking_the_plane() {
     let plane = Plane {
