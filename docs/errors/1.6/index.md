@@ -26,6 +26,8 @@ The thousands digit is the area.
 | [BUSBAR-1012](/docs/1.6/errors/BUSBAR-1012/) | A live store commit was answered STALE: the slot queue invariant was broken | 1.6.0 |
 | [BUSBAR-1013](/docs/1.6/errors/BUSBAR-1013/) | A self-fenced store commit's readback could not decide whether it applied | 1.6.0 |
 | [BUSBAR-1014](/docs/1.6/errors/BUSBAR-1014/) | The store answered an inconsistent time-guard failure | 1.6.0 |
+| [BUSBAR-1015](/docs/1.6/errors/BUSBAR-1015/) | Not ready: governed admission has no durability journal | 1.6.0 |
+| [BUSBAR-1016](/docs/1.6/errors/BUSBAR-1016/) | Not ready: the durability journal refuses money-bearing work | 1.6.0 |
 
 ## 2xxx: Audit chain
 
@@ -50,6 +52,7 @@ The thousands digit is the area.
 | [BUSBAR-2056](/docs/1.6/errors/BUSBAR-2056/) | A crashed predecessor on this host was not sealed | 1.6.0 |
 | [BUSBAR-2057](/docs/1.6/errors/BUSBAR-2057/) | Sealing a crashed predecessor is failing and is retried | 1.6.0 |
 | [BUSBAR-2059](/docs/1.6/errors/BUSBAR-2059/) | An amendment record names a class this build does not know | 1.6.0 |
+| [BUSBAR-2060](/docs/1.6/errors/BUSBAR-2060/) | Records have not been committed for longer than the stall limit; requests that need a record are refused | 1.6.0 |
 
 ## 3xxx: Config
 
@@ -232,6 +235,7 @@ The thousands digit is the area.
 | [BUSBAR-5050](/docs/1.6/errors/BUSBAR-5050/) | Routing policy made no choice and no member has a known routing cost | 1.6.0 |
 | [BUSBAR-5051](/docs/1.6/errors/BUSBAR-5051/) | An outbound dial was refused | 1.6.0 |
 | [BUSBAR-5052](/docs/1.6/errors/BUSBAR-5052/) | The local egress framer failed | 1.6.0 |
+| [BUSBAR-5053](/docs/1.6/errors/BUSBAR-5053/) | Not ready: no usable lanes | 1.6.0 |
 
 ## 6xxx: Plugins
 
@@ -278,6 +282,7 @@ The thousands digit is the area.
 | [BUSBAR-7108](/docs/1.6/errors/BUSBAR-7108/) | A plane's destination judge is not installed (every JUDGE answers internal) | 1.6.0 |
 | [BUSBAR-7110](/docs/1.6/errors/BUSBAR-7110/) | A plane reported usage for a class it never declared (the usage is dropped) | 1.6.0 |
 | [BUSBAR-7111](/docs/1.6/errors/BUSBAR-7111/) | A plane reported usage with a scale past micro-units (the quantity is rounded) | 1.6.0 |
+| [BUSBAR-7112](/docs/1.6/errors/BUSBAR-7112/) | Not ready: a configured plane is not open | 1.6.0 |
 
 ## 8xxx: Governance & cost
 
@@ -355,6 +360,8 @@ The thousands digit is the area.
 | [BUSBAR-9024](/docs/1.6/errors/BUSBAR-9024/) | More expired writers remain than one start closes (the next start continues) | 1.6.0 |
 | [BUSBAR-9025](/docs/1.6/errors/BUSBAR-9025/) | Waiting on another owner's record-format conversion of this dataset (no listener bound yet) | 1.6.0 |
 | [BUSBAR-9026](/docs/1.6/errors/BUSBAR-9026/) | This node is in restore quarantine: the Store was restored and is not yet declared — RETIRED *(retired)* | 1.6.0 |
+| [BUSBAR-9027](/docs/1.6/errors/BUSBAR-9027/) | Not ready: the process is shutting down | 1.6.0 |
+| [BUSBAR-9028](/docs/1.6/errors/BUSBAR-9028/) | Not ready: the root has not bound this process's readiness inputs | 1.6.0 |
 | [BUSBAR-9101](/docs/1.6/errors/BUSBAR-9101/) | The command line names an argument busbar does not know | 1.6.0 |
 | [BUSBAR-9102](/docs/1.6/errors/BUSBAR-9102/) | A command's arguments do not fit together | 1.6.0 |
 | [BUSBAR-9103](/docs/1.6/errors/BUSBAR-9103/) | A command-line flag is missing its value — RETIRED *(retired)* | 1.6.0 |

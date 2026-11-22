@@ -55,11 +55,14 @@ pub(crate) async fn built_in(
     build: busbar_kernel::issuer::seam::IssuerBuild,
     custody: Option<std::sync::Arc<crate::issuer::KeyCustody>>,
 ) -> Result<busbar_kernel::issuer::seam::IssuerHandle, String> {
-    crate::issuer::generation::<crate::NoConnections>(build, custody)
-        .await
-        .map(|generation| {
-            std::sync::Arc::new(generation) as busbar_kernel::issuer::seam::IssuerHandle
-        })
+    // As core makes it: built, then settled once with the routes' audiences.
+    let resources = build.resources.clone();
+    let handle = crate::issuer::seam_build::<crate::NoConnections>(
+        busbar_kernel::issuer::seam::IssuerBuild { custody, ..build },
+    )
+    .await?;
+    crate::issuer::seam_settle::<crate::NoConnections>(&handle, resources).await?;
+    Ok(handle)
 }
 
 /// One generation built from `build` with [`custody`], as core's handle, or the owner's refusal.

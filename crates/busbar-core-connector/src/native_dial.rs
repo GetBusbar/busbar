@@ -5,7 +5,7 @@
 //! (ABI-MIN3-INTERFACE §8.7 ROLE_CLIENT; dial decision v2, sections 2 and 3; deletion plan step E2).
 //!
 //! Core owns the socket, the connection security and the judgement of the address; the framer turns core's
-//! request head and body into bytes and the far end's bytes back into streams. This file drives that:
+//! request head and body into bytes and the far end's bytes back into lanes. This file drives that:
 //!
 //! 1. [`locate`]: the destination URL by core's scheme table (a scheme, whether it is secured, its default port
 //!    and the carrier it means; anything else is refused).
@@ -24,7 +24,7 @@
 //! MEMORY (the owner's allocation ruling): nothing is made for a dialled connection before it is used. The
 //! socket and the TLS state are made by `dial`; the framer's session at the first exchange; the outbound byte
 //! buffer and the per-stream inbox when bytes are queued, each released (wiped, then its memory given back) when
-//! it empties. Every buffer that held request or answer bytes is a [`SecureVec`], wiped in one block. No pool,
+//! it empties. Every buffer that held request or answer bytes is a [`SecureVec`], wiped in one block. No reuse set,
 //! no table, no cap of its own: what a session can make the engine hold is bounded by the windows the session
 //! itself stated (`outbound::credit`), per stream and per connection.
 
@@ -122,7 +122,7 @@ pub struct NativeCarrier {
     pub port: Arc<dyn TransportPort>,
     /// `busbar_plugin_abi::plane::CARRIER_*`.
     pub carrier: u32,
-    /// `limits.stream_stall_ms` for the session's held streams (`None` = the kind's default).
+    /// `limits.stream_stall_ms` for the session's held lanes (`None` = the kind's default).
     pub stall_ms: Option<u32>,
     /// The transport frames messages, not a byte stream (its describe states `D_MESSAGES`): an exchange it
     /// carries opens with an upgrade, carries messages both ways after it, and its connection is never kept.
@@ -455,7 +455,7 @@ enum Inbound {
     Body {
         bytes: SecureVec,
         taken: usize,
-        /// The piece ends its message (a message stream's `MSG_FIN`; always, on a byte stream).
+        /// The piece ends its message (a message stream `MSG_FIN`; always, on a byte stream).
         last: bool,
         /// The kind of the message the piece belongs to, as the transport stated it (`MSG_TEXT`: `true`;
         /// `MSG_BINARY`: `false`). `None` on a byte stream, and on a piece no kind was stated for.
@@ -484,7 +484,7 @@ struct Stream {
     arriving: Option<bool>,
     /// The kind of the message the body piece last handed up belongs to ([`Inbound::Body`]'s `text`).
     last_text: Option<bool>,
-    /// The code of the STREAM_RESET that was handed up as the stream's failure; `None` until then, and
+    /// The code of the STREAM_RESET that was handed up as the stream failure; `None` until then, and
     /// for a stream that ended in order.
     close_code: Option<u32>,
 }
@@ -503,7 +503,7 @@ impl Stream {
         }
     }
 
-    /// One STREAM_BODY for this stream's reader. `messages` = the stream carries messages (a message-framing
+    /// One STREAM_BODY for this stream reader. `messages` = the stream carries messages (a message-framing
     /// upstream): the piece ends its message only with `MSG_FIN`, and is of the kind its flags state. The
     /// transport states the kind on every fragment; a fragment that states none belongs to the message
     /// that is arriving, and outside a message it has no kind (it is never taken for text).
@@ -628,7 +628,7 @@ pub struct NativeConnection {
     sock: Registered<TcpStream>,
     /// The steps below the session: connect, the proxy's own TLS, the CONNECT, the target's TLS.
     dialling: Dialling,
-    /// Delivery, sealed values, credit and lending state of this connection's streams.
+    /// Delivery, sealed values, credit and lending state of this connection's lanes.
     wire: Wire,
     /// Which of the name's admitted addresses is connected to, when.
     race: Race,
@@ -661,7 +661,7 @@ pub struct NativeConnection {
     session: Option<TransportConn>,
     /// Bytes for the socket (ciphertext under TLS), wiped as the socket takes them, released when empty.
     out: SecureVec,
-    streams: Vec<Stream>,
+    lanes: Vec<Stream>,
     /// The framer's WAKE_AT, as a host instant, and the timer that fires it.
     wake: Option<Pin<Box<tokio::time::Sleep>>>,
     /// The far end ended its stream.
@@ -838,7 +838,7 @@ impl NativeConnection {
             storage,
             session: None,
             out: SecureVec::new(),
-            streams: Vec::new(),
+            lanes: Vec::new(),
             wake: None,
             eof: false,
             closing: false,
@@ -905,7 +905,7 @@ impl NativeConnection {
             Err(failure) => return Poll::Ready(Err(self.fail(failure))),
         };
         drop(records);
-        self.streams.push(Stream::new(stream));
+        self.lanes.push(Stream::new(stream));
         if !body_follows {
             self.wire.emitting_end(stream);
             if let Err(failure) = self.emit(stream, wire::E_END, 0, &[]) {
@@ -937,7 +937,7 @@ impl NativeConnection {
         if let Err(failure) = self.progress(cx) {
             return Poll::Ready(Err(failure));
         }
-        let Some(at) = self.streams.iter().position(|one| one.id == stream) else {
+        let Some(at) = self.lanes.iter().position(|one| one.id == stream) else {
             return Poll::Ready(Err(NativeFailure::outbound(
                 "a body for a stream that is not open",
             )));
@@ -945,7 +945,7 @@ impl NativeConnection {
         // The room is the session's own windows (per stream and per connection), never a figure of the
         // engine's: one request with a full window cannot fill the socket queue and starve the others.
         let room = self.body_room(stream);
-        if self.streams[at].full || (room == 0 && !bytes.is_empty()) {
+        if self.lanes[at].full || (room == 0 && !bytes.is_empty()) {
             return Poll::Pending;
         }
         let take = bytes.len().min(room);
@@ -980,7 +980,7 @@ impl NativeConnection {
         loop {
             if let Some(piece) = self.take_piece(stream, buf) {
                 // The reader took body bytes: on a multiplexed session that is the credit that reopens the
-                // stream's window (`CONSUMED`), given once half the window is owed.
+                // stream window (`CONSUMED`), given once half the window is owed.
                 if let Ok(taken) = &piece {
                     if taken.kind == PieceKind::Body && taken.len > 0 {
                         if let Err(failure) = self.give_credit(stream, taken.len) {
@@ -1007,7 +1007,7 @@ impl NativeConnection {
             }
             if self.eof || self.phase == Phase::Closed {
                 return Poll::Ready(Err(NativeFailure::at(
-                    stage::FRAMER,
+                    stage::CONNECT,
                     "the far end closed the connection before the answer ended",
                 )));
             }
@@ -1045,11 +1045,11 @@ impl NativeConnection {
     /// Core is done with `stream` before its end (the caller went away): `emit(stream, E_RESET)` and forget it.
     pub fn reset(&mut self, stream: u64) {
         self.drive();
-        let Some(at) = self.streams.iter().position(|one| one.id == stream) else {
+        let Some(at) = self.lanes.iter().position(|one| one.id == stream) else {
             return;
         };
-        let over = self.streams[at].over;
-        self.streams.swap_remove(at);
+        let over = self.lanes[at].over;
+        self.lanes.swap_remove(at);
         if !over && self.session.as_ref().is_some_and(TransportConn::is_live) {
             // Code 0: core's own cancel, no wire code (the framer maps it to its protocol's cancel). Only this
             // stream is reset: the others on the connection finish.
@@ -1057,18 +1057,36 @@ impl NativeConnection {
             let _ = self.emit(stream, wire::E_RESET, 0, &[]);
         }
         let _ = self.over(stream, false);
+        self.release_idle_answers();
     }
 
     /// The exchange on `stream` ended and its reader took everything: the stream is forgotten.
     pub fn finish(&mut self, stream: u64) {
         self.drive();
         if let Some(at) = self
-            .streams
+            .lanes
             .iter()
             .position(|one| one.id == stream && one.over && one.inbox.is_empty())
         {
-            self.streams.swap_remove(at);
+            self.lanes.swap_remove(at);
             let _ = self.over(stream, false);
+            self.release_idle_answers();
+        }
+    }
+
+    /// THE IDLE POINT of a dialled connection: with no stream left, the session's answer array and output
+    /// block (wiped) go with their charges, so what an idle connection is charged is never what its largest
+    /// answer needed. Anything an answer still holds is kept (`Held`), never cut.
+    fn release_idle_answers(&mut self) {
+        if !self.lanes.is_empty() {
+            return;
+        }
+        if let Some(session) = self.session.as_mut() {
+            // Every answer was acted on by `apply_last`, which only reads the actions: with no stream left
+            // nothing waits on them, so they go (their bytes wiped) and then the storage goes.
+            let acts = session.actions();
+            acts.clear();
+            let _kept = acts.release_idle();
         }
     }
 
@@ -1089,10 +1107,10 @@ impl NativeConnection {
     /// Live, no stream open, nothing queued for the socket: the next exchange to the same destination may ride it.
     #[must_use]
     pub fn reusable(&self) -> bool {
-        self.streams.is_empty() && self.session_reusable()
+        self.lanes.is_empty() && self.session_reusable()
     }
 
-    /// The session carries several streams at once and takes another now: a second exchange may open
+    /// The session carries several lanes at once and takes another now: a second exchange may open
     /// while one is open. The session's own statement (`SESSION`, `STREAM_BUSY`, `NO_NEW_STREAMS`),
     /// never the protocol's name.
     #[must_use]
@@ -1416,7 +1434,7 @@ impl NativeConnection {
                     break;
                 }
                 // A refused handshake keeps rustls's words plus the remedy core states for an unknown issuer or a CA
-                // served as the leaf (docs/mcp.md "A self-signed upstream"), as every dialled handshake does.
+                // served as the leaf (the operator docs, "A self-signed upstream"), as every dialled handshake does.
                 let state = tls.process_new_packets().map_err(|error| {
                     NativeFailure::at(stage::SECURITY, crate::cold::tls::handshake_refusal(&error))
                 })?;
@@ -1539,18 +1557,18 @@ impl NativeConnection {
     /// Act on the session's last answer, in order. `Ok(Some(stream))` = it carried STREAM_OPENED.
     ///
     /// Everything the answer writes or states about the connection goes through the outbound driver first
-    /// (`apply_outbound`): the parts are checked against the output model, the sealed grammar and the
+    /// (`apply_outbound`): the parts are checked against the output rules, the sealed grammar and the
     /// windows, then queued for the socket as one run with the sealed values in place. A breach writes
     /// nothing of the answer. What is left here is what the far end sent up: heads, bodies, trailers, ends
-    /// and resets for the streams' readers, the transport's timer, and its per-stream backpressure.
+    /// and resets for the lanes' readers, the transport's timer, and its per-stream backpressure.
     fn apply_last(&mut self) -> Result<Option<u64>, NativeFailure> {
         let outcome = self.apply_outbound()?;
         let opened = outcome.opened;
-        // A message-framing upstream's body pieces are messages: a piece ends its frame only with MSG_FIN.
+        // A message-framing upstream body pieces are messages: a piece ends its frame only with MSG_FIN.
         let messages = self.frames_messages();
         let Self {
             session,
-            streams,
+            lanes,
             wake,
             reading,
             ..
@@ -1565,7 +1583,7 @@ impl NativeConnection {
                 Act::Session(_)
                 | Act::Opened(_)
                 | Act::Busy
-                | Act::NoNewStreams
+                | Act::NoNewLanes
                 | Act::WirePart { .. }
                 | Act::WireSealed(_)
                 | Act::WireEnd { .. }
@@ -1584,12 +1602,12 @@ impl NativeConnection {
                     ));
                 }
                 Act::Full(stream) => {
-                    if let Some(one) = streams.iter_mut().find(|one| one.id == *stream) {
+                    if let Some(one) = lanes.iter_mut().find(|one| one.id == *stream) {
                         one.full = true;
                     }
                 }
                 Act::Writable(stream) => {
-                    if let Some(one) = streams.iter_mut().find(|one| one.id == *stream) {
+                    if let Some(one) = lanes.iter_mut().find(|one| one.id == *stream) {
                         one.full = false;
                     }
                 }
@@ -1598,7 +1616,7 @@ impl NativeConnection {
                     end_stream,
                     head,
                 } => {
-                    let Some(one) = stream_of(streams, *stream) else {
+                    let Some(one) = stream_of(lanes, *stream) else {
                         continue;
                     };
                     let inbound = head_of(head.as_slice(), one.answered)?;
@@ -1613,32 +1631,32 @@ impl NativeConnection {
                     bytes,
                     flags,
                 } => {
-                    let Some(one) = stream_of(streams, *stream) else {
+                    let Some(one) = stream_of(lanes, *stream) else {
                         continue;
                     };
                     one.push_body(messages, *flags, bytes.as_slice());
                 }
                 Act::Trailers { stream, pairs } => {
-                    let Some(one) = stream_of(streams, *stream) else {
+                    let Some(one) = stream_of(lanes, *stream) else {
                         continue;
                     };
                     one.inbox
                         .push_back(Inbound::Trailers(field_block(pairs.as_slice())?));
                 }
                 Act::End(stream) => {
-                    if let Some(one) = stream_of(streams, *stream) {
+                    if let Some(one) = stream_of(lanes, *stream) {
                         one.inbox.push_back(Inbound::End);
                     }
                 }
                 Act::Reset { stream, code, .. } => {
-                    if let Some(one) = stream_of(streams, *stream) {
+                    if let Some(one) = stream_of(lanes, *stream) {
                         one.inbox.push_back(Inbound::Reset(*code));
                     }
                 }
             }
         }
         // Last, because giving credit is a call into the session and replaces the answer just
-        // acted on: the body bytes this answer carried for streams the engine has left are
+        // acted on: the body bytes this answer carried for lanes the engine has left are
         // credited in full now (no reader will ever take them), so the connection's window does
         // not shrink behind a request that was cancelled or failed over.
         self.credit_left(&outcome.left)?;
@@ -1647,21 +1665,21 @@ impl NativeConnection {
 
     /// Whether `stream` has a piece waiting.
     fn take_piece_ready(&self, stream: u64) -> bool {
-        self.streams
+        self.lanes
             .iter()
             .any(|one| one.id == stream && !one.inbox.is_empty())
     }
 
     /// The next waiting piece of `stream`, copied into `buf` (and released from the inbox once whole).
     fn take_piece(&mut self, stream: u64, buf: &mut [u8]) -> Option<Result<Piece, NativeFailure>> {
-        let one = self.streams.iter_mut().find(|one| one.id == stream)?;
+        let one = self.lanes.iter_mut().find(|one| one.id == stream)?;
         take_from(one, buf)
     }
 
-    /// The length of the field block of `stream`'s head, when the head is its next waiting piece: what a reader
+    /// The length of the field block of `stream` head, when the head is its next waiting piece: what a reader
     /// that takes the head whole sizes its buffer by (a FETCH, which holds the head to its own cap).
     pub(crate) fn waiting_head_len(&self, stream: u64) -> Option<usize> {
-        let one = self.streams.iter().find(|one| one.id == stream)?;
+        let one = self.lanes.iter().find(|one| one.id == stream)?;
         match one.inbox.front()? {
             Inbound::Head { block, .. } => Some(block.len()),
             _ => None,
@@ -1682,30 +1700,30 @@ impl NativeConnection {
         self.apply_last().map(|_| ())
     }
 
-    /// `stream`'s [`Stream::last_text`]: the kind of the message its body piece last handed up belongs to.
+    /// `stream` [`Stream::last_text`]: the kind of the message its body piece last handed up belongs to.
     /// `None` on a byte stream, before any body piece, and for a stream the connection no longer has.
     pub(crate) fn message_text(&self, stream: u64) -> Option<bool> {
-        let one = self.streams.iter().find(|one| one.id == stream)?;
+        let one = self.lanes.iter().find(|one| one.id == stream)?;
         one.last_text
     }
 
-    /// `stream`'s [`Stream::close_code`]: the code of the STREAM_RESET its reader was handed as the
-    /// stream's failure. Asked right after that read: the stream is still the connection's then (it is
+    /// `stream` [`Stream::close_code`]: the code of the STREAM_RESET its reader was handed as the
+    /// stream failure. Asked right after that read: the stream is still the connection's then (it is
     /// forgotten by `reset`, which the exchange calls as it lets the connection go).
     pub(crate) fn close_code(&self, stream: u64) -> Option<u32> {
-        let one = self.streams.iter().find(|one| one.id == stream)?;
+        let one = self.lanes.iter().find(|one| one.id == stream)?;
         one.close_code
     }
 
     fn inbox_pieces(&self) -> usize {
-        self.streams.iter().map(|one| one.inbox.len()).sum()
+        self.lanes.iter().map(|one| one.inbox.len()).sum()
     }
 
     /// Plaintext for the socket, through TLS where secured.
     /// Write what the socket takes now; wake on writability while bytes remain.
     fn write_ready(&mut self, cx: &mut Context<'_>) -> Result<(), NativeFailure> {
         let before = self.flushed;
-        while !self.out.is_empty() && !self.socket_connecting() {
+        while !self.out.is_empty() && !self.socket_connecting() && !self.head_open() {
             let want = self.out.len();
             let out = &self.out;
             match self
@@ -1756,9 +1774,9 @@ impl NativeConnection {
         // Every open request's delivery verdict is frozen as the socket's progress stands, and every
         // sealed value still held for it is wiped. A stream whose values the exchange takes back to send
         // again (`stream_over(stream, true)`) is read before this by `Exchange::attempt_failed`: the
-        // streams are therefore left to the exchanges, and only the bytes go.
+        // lanes are therefore left to the exchanges, and only the bytes go.
         self.wire_failed(&failure);
-        self.streams.clear();
+        self.lanes.clear();
         self.out.clear();
         self.out.shrink_when_empty(0);
         failure
@@ -1846,17 +1864,17 @@ impl Drop for NativeConnection {
         // The buffers wipe themselves; the inboxes hold `SecureVec`s; the sealed values' slots wipe when the
         // driver lets go of them. Nothing else holds request bytes.
         self.outbound_gone(Reason::CallerGone);
-        self.streams.clear();
+        self.lanes.clear();
     }
 }
 
 /// The open stream `id`. `None` = the engine has left it (its reader went away, or it was sent again
 /// elsewhere) and the far end's last facts about it are arriving late: on a connection other requests
 /// share, a fact about a stream that was once open never faults the connection for arriving late. The
-/// output model's own breaches (a part, a sealed mark or an end mark for a stream that is not open) are
+/// output rules' own breaches (a part, a sealed mark or an end mark for a stream that is not open) are
 /// the driver's and do.
-fn stream_of(streams: &mut [Stream], id: u64) -> Option<&mut Stream> {
-    streams.iter_mut().find(|one| one.id == id)
+fn stream_of(lanes: &mut [Stream], id: u64) -> Option<&mut Stream> {
+    lanes.iter_mut().find(|one| one.id == id)
 }
 
 /// A STREAM_HEAD's records as the piece handed up: H_STATUS, then PAIR* as the field block (hop-by-hop fields
@@ -1970,7 +1988,7 @@ fn retry_after(block: &[u8]) -> Option<u64> {
         })
 }
 
-/// Core's class of an HTTP status (the fee decision's leg): 2xx success, 4xx the caller's, 5xx the far end's.
+/// Core's class of an HTTP status (the leg of the fee decision): 2xx success, 4xx the caller's, 5xx the far end's.
 fn class_of(status: u32) -> WireStatusClass {
     match status {
         200..=299 => WireStatusClass::Success,

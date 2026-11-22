@@ -326,6 +326,7 @@ async fn info_is_node_identity_and_nodes_are_a_process_view() {
             "engine_identity",
             "incarnation",
             "node_id",
+            "readiness",
             "started_at_ms",
             "version",
             "warnings",
@@ -356,6 +357,10 @@ async fn info_is_node_identity_and_nodes_are_a_process_view() {
         "build.hook_plugins is the linked hook rows: {info:?}"
     );
     assert_eq!(info["build"]["weighted_floor"], true, "{info:?}");
+    assert!(
+        info["readiness"]["ready"].is_boolean() && info["readiness"]["reasons"].is_array(),
+        "readiness is {{ready, reasons[]}} from the inputs /readyz judges: {info:?}"
+    );
     assert_eq!(
         info["warnings"],
         json::json!([]),

@@ -321,7 +321,7 @@ For the enterprise plugins this means:
 
 | Plugin | 1.6.0 limit |
 |---|---|
-| Microsoft SQL Server Store | Strict TDS 8.0 (TLS before any TDS traffic) only: SQL Server 2022 or later on Windows, SQL Server 2025 or later on Linux, and Azure SQL Database (not yet verified live). SQL Server 2016 to 2019, and other servers that need TDS 7.x PRELOGIN encryption, are not supported. |
+| Microsoft SQL Server Store | Strict TDS 8.0 (TLS before any TDS traffic) only: SQL Server 2022 or later on Windows, SQL Server 2025 or later on Linux, and Azure SQL Database. SQL Server 2016 to 2019, and other servers that need TDS 7.x PRELOGIN encryption, are not supported. |
 | Active Directory auth | LDAP simple bind only, over LDAPS or StartTLS. No Kerberos/GSSAPI bind, no LDAP channel binding, and no domain-controller discovery through DNS: name the domain controllers explicitly. |
 | MongoDB Store | A seed list only (`mongodb://host1,host2,...`). `mongodb+srv://` is refused because it needs SRV and TXT lookups. No SCRAM-PLUS. |
 
@@ -454,7 +454,7 @@ schema, and no single fleet member's `describe`, could ever enumerate the valid 
 fleet at template-authoring time. A fleet template using `x-busbar-ref` is validated per-member, at
 apply time, against that member's own admin API listing.
 
-### `x-busbar-restart-required`: restart scoping
+### Restart scoping
 
 Whether a settings change needs a process restart to take effect is a property of the ENGINE's
 binding lifecycle for that plugin `kind`, not something a plugin author has visibility into:
@@ -477,14 +477,6 @@ The export row is the setting-schema default. At runtime, settings of an existin
 same module are offered through live refresh; a refused refresh retains its prior settings. Export
 instance membership, module and streams/fields projections remain restart-to-apply for push delivery;
 the named-map admin response reports pending changes through `reload_to_apply` and `note`.
-
-A per-field `x-busbar-restart-required` overrides the kind default, but only in ONE direction
-without qualification: `true` (more restart-cautious than the kind default) is always honored. The
-safe direction to be wrong in is an unnecessary restart. `false` against a kind default of `true`
-(claiming a `store`/`secret` field is hot-appliable) is honored ONLY when the manifest's trust
-verdict is `trusted` AND `publisher == "busbar"`. That is the same trust+publisher gate
-`schema_derived` uses, for the same reason: a third-party claim in the direction that could cause a silently-dropped
-setting is not trusted; a claim in the fail-safe direction is.
 
 ## Signing and packaging
 
