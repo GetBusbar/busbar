@@ -309,6 +309,7 @@ async fn safe_anchor_and_nonanchor_rollbacks_preserve_the_existing_pin_merge() {
         let operator = crate::distribution::rig::native_admin::bind_operator(&plugins_cfg);
         let mut document = busbar_contract::json::to_value(&serde_json::json!({
             "providers": {},
+            "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture data listener" },
             "groups": {},
             "auth": { "chain": ["keys"], "admin_auth": [operator], "signing_key": {"file": signing_key} },
             "identity-providers": {},

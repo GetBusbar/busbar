@@ -63,13 +63,27 @@ mod native_egress_guard;
 /// The carriers the root assigned at boot and the account every native dial's framer session is charged to.
 pub(crate) struct Natives {
     pub(crate) carriers: Vec<NativeCarrier>,
+    /// Each carrier's client head lines (its transport's `ROLE_CLIENT` defaults), as a head's
+    /// defaults: index for index with `carriers`, made once when the carriers are set.
+    pub(crate) client_lines: Vec<Arc<[(Vec<u8>, Vec<u8>)]>>,
     pub(crate) storage: StorageSource,
 }
 
 impl Natives {
     /// The instance that carries `carrier`, if the build assigned one.
     pub(crate) fn carrier(&self, carrier: u32) -> Option<&NativeCarrier> {
-        self.carriers.iter().find(|one| one.carrier == carrier)
+        self.carriers.get(self.carrier_at(carrier)?)
+    }
+
+    /// The client head lines of the instance that carries `carrier`, shared.
+    pub(crate) fn client_lines(&self, carrier: u32) -> Option<&Arc<[(Vec<u8>, Vec<u8>)]>> {
+        self.client_lines.get(self.carrier_at(carrier)?)
+    }
+
+    /// Where the instance that carries `carrier` sits in `carriers` (and `client_lines`): the
+    /// build assigns a handful of carriers, looked up by their number.
+    fn carrier_at(&self, carrier: u32) -> Option<usize> {
+        self.carriers.iter().position(|one| one.carrier == carrier)
     }
 }
 
@@ -1161,17 +1175,13 @@ impl super::Connector {
             (named, _) => named,
         };
         let located = super::native_dial::locate(target).map_err(|_| ConnError::Refused)?;
-        let carrier = self
+        let lines = self
             .native
             .get()
-            .and_then(|natives| natives.carrier(located.carrier))
+            .and_then(|natives| natives.client_lines(located.carrier))
             .ok_or(ConnError::Refused)?;
         Ok(busbar_contract::conn::HeadDefaults {
-            lines: crate::off_path::conns::native_defaults(
-                carrier
-                    .port
-                    .defaults(busbar_plugin_abi::transport::ROLE_CLIENT),
-            ),
+            lines: Arc::clone(lines),
             states_length: true,
         })
     }
