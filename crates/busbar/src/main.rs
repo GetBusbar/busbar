@@ -1260,6 +1260,7 @@ async fn run(
         overlay: overlay_path,
         deploy,
         definitions: defs,
+        library_join: serving_ready.library_join(),
         base_hook_names,
         base_group_names,
         config_path: config_path.clone(),
@@ -1518,7 +1519,7 @@ async fn run(
         &app_handle,
         req_body_max,
         response_headers_cfg.server_timing,
-        root::listener::deferred_dispatch_layer,
+        root::units_admin::live::admin_dispatch_layer,
     )
     .layer(axum::Extension(probes.clone()));
     export::plugin::publish_observers(&app_handle.load()).unwrap_or_else(|e| die(e));

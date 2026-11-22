@@ -627,13 +627,17 @@ pub(crate) fn linked_modules(read: Option<&(dyn std::any::Any + Send + Sync)>) -
         .unwrap_or_default()
 }
 
-pub(crate) fn one_instance(module: &str) -> bool {
-    axis().is_some_and(|axis| axis.one_instance(module))
+pub(crate) fn one_instance(
+    module: &str,
+    read: Option<&(dyn std::any::Any + Send + Sync)>,
+) -> Option<String> {
+    axis().and_then(|axis| axis.one_instance(module, read))
 }
 
 pub(crate) fn check_one_instance(
     module: &str,
     instances: &[(String, busbar_contract::plugin_settings::Settings)],
+    stated: String,
 ) -> Vec<String> {
     let names: Vec<String> = instances.iter().map(|(n, _)| n.clone()).collect();
     let found = axis()
@@ -655,7 +659,8 @@ pub(crate) fn check_one_instance(
                 &instances,
             )
         })
-        .unwrap_or_default();
+        .filter(|lines| !lines.is_empty())
+        .unwrap_or_else(|| vec![stated]);
     word_one_instance(module, &names, found)
 }
 
