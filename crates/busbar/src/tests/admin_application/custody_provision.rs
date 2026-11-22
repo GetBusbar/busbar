@@ -287,14 +287,39 @@ async fn auto_provision_stops_at_the_group_ceiling() {
         "store": { "module": module, "settings": settings },
         "advanced": {  },
     });
-    let document = json::parse_value(
+    let mut document = json::parse_value(
         serde_json::to_string(&document)
             .expect("the deployment document renders")
             .as_bytes(),
     )
     .expect("the deployment document is JSON");
-    let (address, serving, kept) =
-        crate::distribution::rig::actual_root(document, &directory, &module).await;
+    document["plugins"] = crate::root::test_plugins::config_document(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
+    // A group change (mint auto-provisioning) builds its generation over the files the App was
+    // started from: the root is started from files that define exactly these groups, and those
+    // files carry the plaintext acceptance every fixture listener carries.
+    let mut file_document = document.clone();
+    file_document["listen_insecure_transport"] =
+        json::json!({ "accept": ["plaintext"], "reason": "test fixture listener" });
+    let config_path = directory.join("config.json");
+    let providers_path = directory.join("providers.json");
+    std::fs::write(
+        &config_path,
+        json::to_vec_pretty(&file_document).expect("the file document renders"),
+    )
+    .expect("write the configuration file the root is started from");
+    std::fs::write(&providers_path, b"{}").expect("write the providers file");
+    let (address, serving, kept) = crate::distribution::rig::native_admin::serve(
+        crate::distribution::rig::native_admin::AdminServing::new(
+            document,
+            crate::root::test_plugins::trusted_config(&directory),
+        )
+        .base_groups(std::iter::once("team".to_owned()).collect())
+        .config_paths(Some(config_path), Some(providers_path)),
+    )
+    .await
+    .into_parts();
 
     const SUBJECT: &str = "test:ceiling-audit";
     static ACCEPTED: std::sync::OnceLock<
