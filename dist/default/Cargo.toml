@@ -622,7 +622,7 @@ busbar-store-postgres = { git = "https://github.com/GetBusbar/busbar-store-postg
 # Published MIN-3 LLM implementation, linked through its PLUGIN header. 8ca02fb (line/all) states its root term
 # `pools`, its legacy classes (D_LEGACY_CLASS), adopted roots and its member and group paths (NEEDS 780).
 # d158580 (card/T33-S1) states the section it requires, `providers` (D_REQUIRES_SECTION).
-busbar-plane-llm = { git = "https://github.com/GetBusbar/busbar-plane-llm", rev = "22972acbe81f88205e18ccf6a0feb26916a1cbb1" }
+busbar-plane-llm = { git = "https://github.com/GetBusbar/busbar-plane-llm", rev = "cf851877fca30d7bcf448d72aa9e6700ee733a83" }
 # ── External plugin crates: ONE pin each (ONE HOME PER FACT); members use `workspace = true` ──
 busbar-auth-admin-tokens = { git = "https://github.com/GetBusbar/busbar-auth-admin-tokens", rev = "46414579bd5d01c0b98e0e2e87cb5ab2e4f4b071" }
 busbar-auth-admin-tokens-plugin = { git = "https://github.com/GetBusbar/busbar-auth-admin-tokens", rev = "46414579bd5d01c0b98e0e2e87cb5ab2e4f4b071" }
@@ -701,7 +701,7 @@ busbar-plane-mcp = { git = "https://github.com/GetBusbar/busbar-plane-mcp", rev 
 busbar-plane-decisions = { git = "https://github.com/GetBusbar/busbar-plane-decisions", rev = "d73ca0639049ca5c51545d752dd224cec5c2adbd" }
 # Published MIN-3 A2A implementation, linked through its PLUGIN header. 1cf5f98 (card/A2A-CONNECT-SIGHT on
 # the line pin 51d391a) states W_SIGHT on its connect FORWARD: the operator's sighting fetch of the agent's card.
-busbar-plane-a2a = { git = "https://github.com/GetBusbar/busbar-plane-a2a", rev = "d805ff312bcde71f8787d8411e0954de7c09c8a2" }
+busbar-plane-a2a = { git = "https://github.com/GetBusbar/busbar-plane-a2a", rev = "72e1fe3e64763c319b5f51935682444f6628ff2e" }
 # Published MIN-3 streaming implementation and its matching dropped-in artifact. 8f49dba declares only its
 # far-end words (openai_realtime, gemini_live: A3-STREAMS-OWN-WORDS) and refuses a session.model that is not a
 # streams.models member (PV-7).
