@@ -20,7 +20,11 @@ pub mod pkce {
 // The 401 challenge of a route whose chain admits core-issued credentials.
 mod challenge;
 mod cold;
+mod confusables;
 mod hosted_login;
+/// The hosted-login cookie decoder for the engine fuzz harness (feature `fuzz`, off by default).
+#[cfg(feature = "fuzz")]
+pub use hosted_login::fuzz_entry as hosted_login_fuzz;
 // Core's issuer of OAuth grants: its build, generation hand-over and sweep; its request path is
 // the marked `issuer::serve`.
 pub mod issuer;
@@ -126,9 +130,11 @@ pub fn install<C: Connections>() {
         input_schema: config::input_schema,
         check: config::seam_check,
         build: issuer::seam_build::<C>,
+        settle: issuer::seam_settle::<C>,
         mount: mount::seam_mount,
         mount_operator: mount::seam_mount_operator,
         judge: issuer::seam_judge,
         challenge: challenge::seam_challenge,
+        no_route: mount::seam_no_route,
     });
 }

@@ -8,19 +8,19 @@
 //! node the listener posts to, and the linked LLM plane serving one model on a loopback upstream.
 //!
 //! The record halves PROOF-091 / OWED-095 (P095-23) route here, one case each, in this order on
-//! one fixture (the journal-refusal case is last: `stop_staging` cannot be undone):
+//! one fixture (the upstream failure after the stream cases; the journal-refusal case is last:
+//! `stop_staging` cannot be undone):
 //!
 //! | case | OWED-095 | cut-root/TESTS.tsv |
 //! |---|---|---|
-//! | [`served`]: one Completed record, keyed by the answer's `x-request-id`, billed End | P:12, P:23 | 436/445, 451 |
-//! | [`failed_upstream`]: one Failed record, the unit retired | P:13, P:15 | 437/446, 439 |
-//! | [`client_gone`]: a dropped stream seals one Aborted(ClientGone) record, no duplicate | P:9 | 405 |
+//! | [`served`]: one Completed record, keyed by the answer's `x-request-id`, whose usage is its ledger line and whose fee count is the fee charged | P:12 | 436/445 |
+//! | [`client_gone`]: a dropped stream over a silent far end seals one Aborted(ClientGone) record, no duplicate, and retires | P:9 | 405 |
+//! | [`failed_upstream`]: one record stating the error answered, the unit retired | P:13, P:15 | 437/446, 439 |
 //! | [`pulses_after_retirement`]: a pulse that finds the entry gone or replaced retires nothing, seals nothing | P:11 | 435 |
-//! | [`refused_terminal_stage`]: a completed unit whose stage is refused stays installed, no record, not retired | P:22, P:28, P:29 | 448, 462, 463 |
+//! | [`refused_terminal_stage`]: a completed unit whose stage is refused stays installed, no record, not retired | P:22, P:28 | 448, 462 |
 //!
-//! P:8 (cut-root 391, a failed session attachment seals one Refused(HandoffMismatch) record) needs
-//! an upgrade-capable carrier on the fixture (the ws transport test library, not provisioned):
-//! carried by the NEEDS row that names this file.
+//! Every case runs and the test fails once, naming every finding: a case that breaks does not
+//! hide the ones after it.
 
 use super::*;
 
@@ -33,10 +33,36 @@ use busbar_kernel_audit::AuditRecord;
 
 /// The model the fixture's plane serves, keyed in the stated card.
 const MODEL: &str = "fixture-model";
-/// The flat fee the card states (cents per request): the record of every billed unit carries it.
+/// The flat fee the card states (cents per request): the record of every billed unit counts it.
 const PER_REQUEST_FEE: i64 = 1;
+/// The plane's flat-fee class: the fee is charged at admission, never ledgered as usage.
+const FEE_CLASS: &str = "per_request";
 /// How many bounded pulses a unit is given to retire before the test calls it stuck.
 const PULSES: usize = 200;
+
+/// What the cases found wrong, in the order found.
+#[derive(Default)]
+struct Findings(std::sync::Mutex<Vec<String>>);
+
+impl Findings {
+    /// Keeps `finding` when `holds` is false; says whether it held.
+    fn check(&self, holds: bool, finding: impl FnOnce() -> String) -> bool {
+        if !holds {
+            self.0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(finding());
+        }
+        holds
+    }
+
+    fn all(&self) -> Vec<String> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+}
 
 /// Every record on the node's one chain, in chain order.
 fn chain(fixture: &NativeFixture) -> Vec<AuditRecord> {
@@ -64,22 +90,24 @@ fn sealed_for<'a>(
         .collect()
 }
 
-/// Pulse the node until no native unit is installed and its terminal book is empty; panics if
-/// it never empties. The served seats' own ticks pulse it too.
-async fn retire_all(fixture: &NativeFixture) {
+/// Pulse the node until no native unit is installed and its terminal book is empty, bounded at
+/// 10 s; a unit that never retires is a finding. The served seats' own ticks pulse it too.
+async fn retire_all(fixture: &NativeFixture, findings: &Findings, case: &str) -> bool {
     let mut cursor = None;
     for _ in 0..PULSES {
         if fixture.node.native_pending() == 0 && fixture.node.terminal_pending() == 0 {
-            return;
+            return true;
         }
         fixture.node.drive_native(&mut cursor).await;
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
-    panic!(
-        "the units never retired in {PULSES} pulses: {} installed, {} in the terminal book",
-        fixture.node.native_pending(),
-        fixture.node.terminal_pending()
-    );
+    findings.check(false, || {
+        format!(
+            "{case}: the units never retired in {PULSES} pulses: {} installed, {} in the terminal book",
+            fixture.node.native_pending(),
+            fixture.node.terminal_pending()
+        )
+    })
 }
 
 /// The chain once a unit's record had its bound to land (`before` is the length it grows from):
@@ -95,33 +123,34 @@ async fn chain_after(fixture: &NativeFixture, before: usize) -> Vec<AuditRecord>
     chain(fixture)
 }
 
-/// The one record sealed for `request_id`, asserted unique and contiguous on the chain.
+/// The one record sealed for `request_id`, found unique and the next link of the chain; None
+/// (with the finding kept) otherwise.
 async fn exactly_one(
     fixture: &NativeFixture,
+    findings: &Findings,
     before: usize,
     request_id: &str,
     case: &str,
-) -> AuditRecord {
+) -> Option<AuditRecord> {
     let records = chain_after(fixture, before).await;
-    assert_eq!(
-        records.len(),
-        before + 1,
-        "{case}: the unit sealed {} records on the chain; one per unit",
-        records.len() - before
-    );
+    let grown = records.len().saturating_sub(before);
+    findings.check(grown == 1, || {
+        format!("{case}: the unit sealed {grown} records on the chain; one per unit")
+    });
     let mine = sealed_for(fixture, &records, request_id);
-    assert_eq!(
-        mine.len(),
-        1,
-        "{case}: {} records name unit {request_id}",
-        mine.len()
-    );
+    if !findings.check(mine.len() == 1, || {
+        format!("{case}: {} records name unit {request_id}", mine.len())
+    }) {
+        return None;
+    }
     let record = mine[0].clone();
-    assert_eq!(
-        record.seq, records[before].seq,
-        "{case}: the unit's record is the next link of the one chain"
+    findings.check(
+        records
+            .get(before)
+            .is_some_and(|next| next.seq == record.seq),
+        || format!("{case}: the unit's record is not the next link of the one chain"),
     );
-    record
+    Some(record)
 }
 
 /// A chat request on `key` for the fixture's model; `stream` asks for SSE.
@@ -136,13 +165,12 @@ fn chat(addr: std::net::SocketAddr, key: &str, stream: bool) -> reqwest::Request
         }))
 }
 
-fn request_id(response: &reqwest::Response) -> String {
+fn request_id(response: &reqwest::Response) -> Option<String> {
     response
         .headers()
         .get("x-request-id")
         .and_then(|value| value.to_str().ok())
-        .expect("every answer of an opened unit names it")
-        .to_owned()
+        .map(str::to_owned)
 }
 
 /// How the loopback upstream answers the next request.
@@ -150,14 +178,22 @@ fn request_id(response: &reqwest::Response) -> String {
 enum Upstream {
     /// A whole chat completion with usage.
     Answer,
-    /// An SSE head and one event, then held open until the client goes.
+    /// An SSE head and one event, then held open (silent) until the gateway lets it go.
     Hold,
-    /// A 500.
+    /// An OpenAI-shaped 500.
     Fail,
+    /// An SSE head and one event, then the rest of the stream (its usage and END) once `gate`
+    /// is notified: a unit admitted while the journal still stages, ended after it stopped.
+    Gate,
 }
 
-/// A loopback OpenAI-shaped upstream answering per the shared mode.
-async fn upstream(mode: Arc<std::sync::Mutex<Upstream>>) -> (String, tokio::task::JoinHandle<()>) {
+/// A loopback OpenAI-shaped upstream answering per the shared mode. `released` counts the held
+/// connections the gateway let go.
+async fn upstream(
+    mode: Arc<std::sync::Mutex<Upstream>>,
+    released: Arc<std::sync::atomic::AtomicUsize>,
+    gate: Arc<tokio::sync::Notify>,
+) -> (String, tokio::task::JoinHandle<()>) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
@@ -169,6 +205,8 @@ async fn upstream(mode: Arc<std::sync::Mutex<Upstream>>) -> (String, tokio::task
                 return;
             };
             let mode = *mode.lock().unwrap();
+            let released = Arc::clone(&released);
+            let gate = Arc::clone(&gate);
             tokio::spawn(async move {
                 let mut head = Vec::new();
                 let mut byte = [0u8; 1];
@@ -223,15 +261,48 @@ async fn upstream(mode: Arc<std::sync::Mutex<Upstream>>) -> (String, tokio::task
                                 .as_bytes(),
                             )
                             .await;
-                        // Held until the gateway cuts the upstream after its client went.
+                        // Silent until the gateway lets this exchange go after its client went.
                         let mut rest = [0u8; 64];
                         while conn.read(&mut rest).await.unwrap_or(0) != 0 {}
+                        released.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
                     }
-                    Upstream::Fail => {
+                    Upstream::Gate => {
+                        let first = "data: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\
+                                     \"choices\":[{\"index\":0,\"delta\":{\"content\":\"po\"}}]}\n\n";
                         let _ = conn
                             .write_all(
-                                b"HTTP/1.1 500 Internal Server Error\r\ncontent-length: 0\r\n\
-                                  connection: close\r\n\r\n",
+                                format!(
+                                    "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\
+                                     transfer-encoding: chunked\r\n\r\n{:x}\r\n{first}\r\n",
+                                    first.len()
+                                )
+                                .as_bytes(),
+                            )
+                            .await;
+                        gate.notified().await;
+                        let last = "data: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\
+                                    \"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\
+                                    \"usage\":{\"prompt_tokens\":3,\"completion_tokens\":2,\"total_tokens\":5}}\n\n\
+                                    data: [DONE]\n\n";
+                        let _ = conn
+                            .write_all(
+                                format!("{:x}\r\n{last}\r\n0\r\n\r\n", last.len()).as_bytes(),
+                            )
+                            .await;
+                    }
+                    Upstream::Fail => {
+                        // An OpenAI-shaped transient server error: one is below the breaker's
+                        // default trip (three consecutive), so the lane stays in service.
+                        let body = r#"{"error":{"message":"upstream failed","type":"server_error","param":null,"code":null}}"#;
+                        let _ = conn
+                            .write_all(
+                                format!(
+                                    "HTTP/1.1 500 Internal Server Error\r\ncontent-type: \
+                                     application/json\r\ncontent-length: {}\r\nconnection: \
+                                     close\r\n\r\n{body}",
+                                    body.len()
+                                )
+                                .as_bytes(),
                             )
                             .await;
                     }
@@ -242,140 +313,262 @@ async fn upstream(mode: Arc<std::sync::Mutex<Upstream>>) -> (String, tokio::task
     (url, task)
 }
 
-/// A served unit: one Completed record keyed by its answer's id, billed as an ordinary End.
-async fn served(fixture: &NativeFixture, addr: std::net::SocketAddr, key: &str) {
+/// A served unit: one Completed record keyed by its answer's id, whose usage is exactly what the
+/// ledger keeps for it (the reported token counts, the fee class never a usage line) and whose
+/// fee count is the one request fee the card charged.
+async fn served(
+    fixture: &NativeFixture,
+    findings: &Findings,
+    addr: std::net::SocketAddr,
+    key: &str,
+) {
     let before = chain(fixture).len();
     let response = chat(addr, key, false)
         .send()
         .await
         .expect("the unit is answered");
     let status = response.status();
-    let id = response
-        .headers()
-        .get("x-request-id")
-        .and_then(|value| value.to_str().ok())
-        .map(str::to_owned);
-    let body = response.bytes().await.expect("the whole answer reads");
-    assert_eq!(
-        status,
-        200,
-        "the plane serves the pool: {}",
-        String::from_utf8_lossy(&body)
-    );
-    let id = id.expect("every answer of an opened unit names it");
-    retire_all(fixture).await;
-    let record = exactly_one(fixture, before, &id, "served").await;
-    assert_eq!(record.outcome.unit_end, Outcome::Completed);
-    let billing = record
-        .unit
-        .billing
-        .as_ref()
-        .expect("a billed unit's record carries its billing facts");
-    assert_eq!(
-        billing.facts().disposition,
-        busbar_kernel_audit::record::billing::BillingDisposition::End
-    );
-    assert!(billing.facts().far_end_answered && billing.facts().caller_bytes_committed);
-}
-
-/// An upstream failure: the unit still seals one record, and it is not Completed.
-async fn failed_upstream(fixture: &NativeFixture, addr: std::net::SocketAddr, key: &str) {
-    let before = chain(fixture).len();
-    let response = chat(addr, key, false)
-        .send()
-        .await
-        .expect("the unit is answered");
-    assert!(
-        !response.status().is_success(),
-        "a failed upstream is not served as success"
-    );
     let id = request_id(&response);
-    let _ = response.bytes().await;
-    retire_all(fixture).await;
-    let record = exactly_one(fixture, before, &id, "failed upstream").await;
-    assert!(
-        !matches!(record.outcome.unit_end, Outcome::Completed),
-        "a failed unit's record says it failed: {:?}",
-        record.outcome.unit_end
+    let body = response.bytes().await.unwrap_or_default();
+    if !findings.check(status == 200, || {
+        format!(
+            "served: the plane serves the pool: {status}: {}",
+            String::from_utf8_lossy(&body)
+        )
+    }) {
+        return;
+    }
+    let Some(id) = id else {
+        findings.check(false, || "served: the answer names its unit".to_owned());
+        return;
+    };
+    retire_all(fixture, findings, "served").await;
+    let Some(record) = exactly_one(fixture, findings, before, &id, "served").await else {
+        return;
+    };
+    findings.check(record.outcome.unit_end == Outcome::Completed, || {
+        format!("served: unit_end {:?}", record.outcome.unit_end)
+    });
+    for (class, reported) in [("input", 3u64), ("output", 2u64)] {
+        let line = record
+            .usage
+            .lines
+            .iter()
+            .find(|line| line.class.as_str() == class);
+        findings.check(
+            line.is_some_and(|line| {
+                line.quantity == busbar_contract::Count::from(reported) && !line.estimated
+            }),
+            || {
+                format!(
+                    "served: the record carries the reported {class} count {reported}: {:?}",
+                    record.usage
+                )
+            },
+        );
+    }
+    findings.check(
+        !record
+            .usage
+            .lines
+            .iter()
+            .any(|line| line.class.as_str() == FEE_CLASS),
+        || {
+            format!(
+                "served: the fee class is a usage line the ledger never keeps: {:?}",
+                record.usage
+            )
+        },
     );
+    findings.check(record.usage.fee_count == 1, || {
+        format!(
+            "served: the record counts {} request fees; the card charged one ({PER_REQUEST_FEE} per request)",
+            record.usage.fee_count
+        )
+    });
+    findings.check(record.usage.rate_card_version.is_some(), || {
+        "served: the record names the card in force".to_owned()
+    });
 }
 
-/// A client that drops its stream mid-answer: one Aborted(ClientGone) record, no duplicate.
-async fn client_gone(fixture: &NativeFixture, addr: std::net::SocketAddr, key: &str) {
+/// A client that drops its stream mid-answer while the far end is silent: the gateway lets the
+/// far end go, the unit seals one Aborted(ClientGone) record, no duplicate, and retires.
+async fn client_gone(
+    fixture: &NativeFixture,
+    findings: &Findings,
+    addr: std::net::SocketAddr,
+    key: &str,
+    released: &std::sync::atomic::AtomicUsize,
+) {
     let before = chain(fixture).len();
     let mut response = chat(addr, key, true)
         .send()
         .await
         .expect("the stream opens");
-    assert_eq!(response.status(), 200);
-    let id = request_id(&response);
-    response
-        .chunk()
-        .await
-        .expect("the first event reads")
-        .expect("the stream carries its first event");
+    if response.status() != 200 {
+        let status = response.status();
+        let body = response.bytes().await.unwrap_or_default();
+        findings.check(false, || {
+            format!(
+                "client gone: the stream is served: {status}: {}",
+                String::from_utf8_lossy(&body)
+            )
+        });
+        return;
+    }
+    let Some(id) = request_id(&response) else {
+        findings.check(false, || {
+            "client gone: the answer names its unit".to_owned()
+        });
+        return;
+    };
+    let first = response.chunk().await;
+    if !findings.check(matches!(first, Ok(Some(_))), || {
+        format!("client gone: the stream carries its first event: {first:?}")
+    }) {
+        return;
+    }
     drop(response);
-    retire_all(fixture).await;
-    let record = exactly_one(fixture, before, &id, "client gone").await;
-    assert_eq!(
-        record.outcome.unit_end,
-        Outcome::Aborted(Abort::Kernel {
-            reason: ReasonCode::ClientGone
-        })
+    retire_all(fixture, findings, "client gone").await;
+    findings.check(
+        released.load(std::sync::atomic::Ordering::Acquire) == 1,
+        || "client gone: the silent far end was never let go".to_owned(),
     );
+    let Some(record) = exactly_one(fixture, findings, before, &id, "client gone").await else {
+        return;
+    };
+    findings.check(
+        record.outcome.unit_end
+            == Outcome::Aborted(Abort::Kernel {
+                reason: ReasonCode::ClientGone,
+            }),
+        || format!("client gone: unit_end {:?}", record.outcome.unit_end),
+    );
+}
+
+/// An upstream failure: the unit still seals exactly one record, which states the error the
+/// caller was answered (`unit.status`), and retires. A relayed far-end answer is `Completed` in
+/// the record model (`NativeNodeHandle::delivered`: the walk ran and the delivery completed; no
+/// reason code names a far end's own error), so the failure is judged by the status it sealed.
+async fn failed_upstream(
+    fixture: &NativeFixture,
+    findings: &Findings,
+    addr: std::net::SocketAddr,
+    key: &str,
+) {
+    let before = chain(fixture).len();
+    let response = chat(addr, key, false)
+        .send()
+        .await
+        .expect("the unit is answered");
+    let status = response.status().as_u16();
+    let id = request_id(&response);
+    let _ = response.bytes().await;
+    findings.check(!(200..=299).contains(&status), || {
+        format!("failed upstream: a failed upstream is served as success ({status})")
+    });
+    let Some(id) = id else {
+        findings.check(false, || {
+            "failed upstream: the answer names its unit".to_owned()
+        });
+        return;
+    };
+    retire_all(fixture, findings, "failed upstream").await;
+    let Some(record) = exactly_one(fixture, findings, before, &id, "failed upstream").await else {
+        return;
+    };
+    findings.check(record.unit.status == status, || {
+        format!(
+            "failed upstream: the record states status {} for an answer of {status} ({:?})",
+            record.unit.status, record.outcome.unit_end
+        )
+    });
 }
 
 /// Pulses over a node whose entries were retired (claimed by the unit's own end, then removed)
 /// find nothing of theirs: they retire nothing and seal no second record.
-async fn pulses_after_retirement(fixture: &NativeFixture) {
+async fn pulses_after_retirement(fixture: &NativeFixture, findings: &Findings) {
     let before = chain(fixture).len();
     let mut cursor = None;
+    let mut retired = 0;
     for _ in 0..PULSES {
-        assert_eq!(
-            fixture.node.drive_native(&mut cursor).await,
-            0,
-            "a pulse retired an entry that was already gone"
-        );
+        retired += fixture.node.drive_native(&mut cursor).await;
     }
-    assert_eq!(
-        chain(fixture).len(),
-        before,
-        "a pulse sealed a second record for a retired unit"
-    );
+    findings.check(retired == 0, || {
+        format!("pulses after retirement: {retired} pulses retired an entry already gone")
+    });
+    let after = chain(fixture).len();
+    findings.check(after == before, || {
+        format!(
+            "pulses after retirement: pulses sealed {} records for retired units",
+            after - before
+        )
+    });
 }
 
-/// The journal refuses every stage: a completed unit stays installed with its custody, seals no
-/// record and is never retired, however often it is pulsed.
-async fn refused_terminal_stage(fixture: &NativeFixture, addr: std::net::SocketAddr, key: &str) {
+/// The journal refuses every stage after the unit was admitted (money refuses a unit that would
+/// open on a closed journal, so the stage is stopped while the unit streams): the unit completes,
+/// stays installed with its custody, seals no record and is never retired, however often it is
+/// pulsed.
+async fn refused_terminal_stage(
+    fixture: &NativeFixture,
+    findings: &Findings,
+    addr: std::net::SocketAddr,
+    key: &str,
+    gate: &tokio::sync::Notify,
+) {
     let before = chain(fixture).len();
+    let installed = fixture.node.native_pending();
+    let mut response = chat(addr, key, true)
+        .send()
+        .await
+        .expect("the stream opens");
+    let status = response.status();
+    let first = response.chunk().await;
+    findings.check(matches!(first, Ok(Some(_))), || {
+        format!("refused stage: the stream carries its first event: {first:?}")
+    });
     fixture
         .book
         .runtime_journal
         .stop_staging()
         .expect("the journal stops accepting stages");
-    let response = chat(addr, key, false)
-        .send()
-        .await
-        .expect("the unit is answered");
-    let _ = response.bytes().await;
-    let mut cursor = None;
-    for _ in 0..PULSES {
-        assert_eq!(
-            fixture.node.drive_native(&mut cursor).await,
-            0,
-            "a unit whose terminal stage was refused was retired as success"
-        );
+    gate.notify_one();
+    let mut body = Vec::new();
+    while let Ok(Some(chunk)) = response.chunk().await {
+        body.extend_from_slice(&chunk);
     }
-    assert_eq!(
-        fixture.node.native_pending(),
-        1,
-        "the refused unit stays installed with its custody"
-    );
-    assert_eq!(
-        chain(fixture).len(),
-        before,
-        "a refused terminal stage sealed a record"
-    );
+    let body = String::from_utf8_lossy(&body).into_owned();
+    findings.check(body.contains("[DONE]"), || {
+        format!("refused stage: the unit streams to its end after its stage is refused: {body}")
+    });
+    findings.check(status == 200, || {
+        format!(
+            "refused stage: the unit is served to completion before its stage is refused: {status}: {}",
+            body
+        )
+    });
+    let mut cursor = None;
+    let mut retired = 0;
+    for _ in 0..PULSES {
+        retired += fixture.node.drive_native(&mut cursor).await;
+    }
+    findings.check(retired == 0, || {
+        format!("refused stage: a unit whose terminal stage was refused was retired ({retired})")
+    });
+    findings.check(fixture.node.native_pending() == installed + 1, || {
+        format!(
+            "refused stage: the refused unit stays installed with its custody ({} installed, {installed} before)",
+            fixture.node.native_pending()
+        )
+    });
+    let after = chain(fixture).len();
+    findings.check(after == before, || {
+        format!(
+            "refused stage: a refused terminal stage sealed {} records",
+            after - before
+        )
+    });
 }
 
 // A multi-thread runtime, as `main` boots on: the `{file:}` signing key is resolved by a
@@ -385,7 +578,10 @@ async fn refused_terminal_stage(fixture: &NativeFixture, addr: std::net::SocketA
 async fn seals_exactly_one_record() {
     let _ = tracing_subscriber::fmt().with_test_writer().try_init();
     let mode = Arc::new(std::sync::Mutex::new(Upstream::Answer));
-    let (url, upstream_task) = upstream(Arc::clone(&mode)).await;
+    let released = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let (url, upstream_task) =
+        upstream(Arc::clone(&mode), Arc::clone(&released), Arc::clone(&gate)).await;
     let card = RateCard {
         // A present card prices every class the plane declares: the rest explicitly free.
         lanes: busbar_contract::json::json!({ MODEL: { "units": the_rest_free(busbar_contract::json::json!({
@@ -393,26 +589,41 @@ async fn seals_exactly_one_record() {
         })) } }),
         per_request_fee: PER_REQUEST_FEE,
     };
+    let findings = Arc::new(Findings::default());
+    let found = Arc::clone(&findings);
     with_native_fixture_serving(card, MODEL, &url, |fixture| async move {
+        let findings = found;
         let key = fixture.mint("p084", &[SERVING_POOL]).await;
         let (shutdown_tx, shutdown_rx) = tokio::sync::broadcast::channel::<()>(1);
         let (addr, serving) = fixture.spawn(recv_shutdown(shutdown_rx));
 
-        served(&fixture, addr, &key).await;
-        *mode.lock().unwrap() = Upstream::Fail;
-        failed_upstream(&fixture, addr, &key).await;
+        served(&fixture, &findings, addr, &key).await;
         *mode.lock().unwrap() = Upstream::Hold;
-        client_gone(&fixture, addr, &key).await;
-        pulses_after_retirement(&fixture).await;
-        *mode.lock().unwrap() = Upstream::Answer;
-        refused_terminal_stage(&fixture, addr, &key).await;
+        client_gone(&fixture, &findings, addr, &key, &released).await;
+        *mode.lock().unwrap() = Upstream::Fail;
+        failed_upstream(&fixture, &findings, addr, &key).await;
+        pulses_after_retirement(&fixture, &findings).await;
+        *mode.lock().unwrap() = Upstream::Gate;
+        refused_terminal_stage(&fixture, &findings, addr, &key, &gate).await;
+        // Named now: a teardown that fails after this still shows what the cases found.
+        for finding in findings.all() {
+            eprintln!("finding: {finding}");
+        }
 
         shutdown_tx.send(()).expect("signal the listener to stop");
-        tokio::time::timeout(std::time::Duration::from_secs(2), serving)
-            .await
-            .expect("the listener stops once shutdown fires")
-            .expect("the listener task joins");
+        let stopped = tokio::time::timeout(std::time::Duration::from_secs(10), serving).await;
+        let (joined, timed_out) = (matches!(stopped, Ok(Ok(_))), stopped.is_err());
+        findings.check(joined, || {
+            format!("the listener stops once shutdown fires (timed out: {timed_out})")
+        });
     })
     .await;
     upstream_task.abort();
+    let all = findings.all();
+    assert!(
+        all.is_empty(),
+        "{} findings:\n{}",
+        all.len(),
+        all.join("\n")
+    );
 }

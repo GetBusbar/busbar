@@ -61,6 +61,14 @@ pub fn publish_shutdown(request: ShutdownRequest) {
     let _ = SHUTDOWN.set(request);
 }
 
+/// The process's shutdown input, for work that must end when the node starts to drain (a live
+/// stream); `None` before the composition root has published it (and in a process that never
+/// does: a test router).
+#[must_use]
+pub fn shutdown_requests() -> Option<tokio::sync::watch::Receiver<ShutdownIntent>> {
+    SHUTDOWN.get().map(ShutdownRequest::subscribe)
+}
+
 pub fn drain_released_at_exit() {
     DRAIN_AT_EXIT.store(true, Ordering::Release);
 }

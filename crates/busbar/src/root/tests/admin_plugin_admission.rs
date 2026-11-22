@@ -35,6 +35,41 @@ async fn isolated_card_case(name: &str) -> bool {
     false
 }
 
+/// A case that serves more than one admission deployment: each serving is a phase, run in an
+/// isolated child of its own (a deployment boots once per process). In the parent every phase
+/// runs in turn and `None` is returned; in a phase child its phase is returned.
+async fn isolated_card_phase(name: &str, phases: &[&'static str]) -> Option<&'static str> {
+    const CHILD: &str = "BUSBAR_NATIVE_CARD_FIXTURE_CHILD";
+    let module = module_path!().split_once("::").unwrap().1;
+    let test = format!("{module}::{name}");
+    let running = std::env::var(CHILD).ok();
+    for &phase in phases {
+        let witness = format!("native card fixture entered: {test} phase {phase}");
+        let tag = format!("{test}#{phase}");
+        if running.as_deref() == Some(tag.as_str()) {
+            println!("{witness}");
+            return Some(phase);
+        }
+    }
+    for &phase in phases {
+        let witness = format!("native card fixture entered: {test} phase {phase}");
+        let output = tokio::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &test, "--nocapture"])
+            .env(CHILD, format!("{test}#{phase}"))
+            .kill_on_drop(true)
+            .output()
+            .await
+            .expect("the isolated native fixture phase starts");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success() && stdout.contains(&witness),
+            "phase {phase}: {stdout}\n{stderr}"
+        );
+    }
+    None
+}
+
 fn tmp_plugins_dir(tag: &str) -> PathBuf {
     use std::sync::atomic::{AtomicU64, Ordering};
     static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -147,136 +182,72 @@ async fn serve_admission(
     serve_admission_with_inputs(dir, cfg, registry, None).await
 }
 
+/// The admission deployment, booted in the production order and served on its native listeners
+/// (`distribution::rig::native_admin`): the operator credential is judged by the native admin
+/// authority on the `admin_listen` listener, as at boot. An App served by `build_router` under a
+/// plain `axum::serve` has no native admin authority, so its operator credential answers 401.
+///
+/// The deployment boots once per process (each case runs in an isolated child, a case that
+/// serves twice runs each serving in a phase child of its own) and serves for the rest of it.
+/// The admission under test reads `dir` under the posture `cfg`, set on the built App as the
+/// previous fixture set them.
 async fn serve_admission_with_inputs(
     dir: PathBuf,
     cfg: busbar_kernel::config::PluginsCfg,
     registry: Option<Arc<dyn busbar_contract::plugin_rows::PluginRows>>,
     disk_paths: Option<(PathBuf, PathBuf)>,
 ) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
-    busbar_core_admin::install();
-
-    busbar_kernel::preflight::install_operator(crate::root::auth_bindings::operator_binding());
     crate::dist_root_install::install();
+    // The deployment boots on its linked images alone (its Store is the linked one), as the
+    // previous fixture did; the admission under test reads `dir` under `cfg` once it serves.
+    let boot_plugins = busbar_kernel::config::PluginsCfg {
+        enabled: false,
+        ..Default::default()
+    };
+    let operator = crate::distribution::rig::native_admin::bind_operator(&boot_plugins);
     let module = crate::root::test_plugins::linked_store_module();
     let settings: serde_json::Value = serde_json::from_str(
         &std::env::var("BUSBAR_GOVERNANCE_TEST_STORE_SETTINGS").unwrap_or_else(|_| "{}".into()),
     )
     .expect("actual store settings are JSON");
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        serde_json::json!({
-            "providers": {},
-            "auth": {"chain": [], "admin_auth": [busbar_kernel::config::operator_provider()]},
-            "store": {"module": module, "settings": settings},
-            "advanced": {}
-        }),
-        &crate::root::boot::axis_test_grammar(),
-    )
-    .expect("the admission deployment parses");
-    let mut resolved = busbar_kernel::config::resolve(&deploy, &Default::default()).unwrap();
-    let admin_token_file = dir.with_extension("admin-token");
-    std::fs::write(&admin_token_file, b"admintok").unwrap();
-    resolved
-        .auth
-        .as_mut()
-        .expect("configured authentication")
-        .admin_auth[0]
-        .token = Some(crate::root::test_plugins::source_reference(
-        crate::root::native_secrets::linked_for_tests(),
-        busbar_contract::plugin_settings::sugar_words::SUGAR_ROLE_PATH,
-        admin_token_file.to_string_lossy(),
-    ));
-    let rules = Arc::new(crate::root::door_steps::Rules::hearing(
-        crate::root::connector::dest_judge(&resolved),
-    )) as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    static CORE: tokio::sync::OnceCell<crate::root::min3_boot::fixture::Admitted> =
-        tokio::sync::OnceCell::const_new();
-    let opened = CORE
-        .get_or_try_init(|| async {
-            let opened = crate::root::min3_boot::fixture::open(
-                &resolved,
-                &Default::default(),
-                rules.clone(),
-            )
-            .await?
-            .admit()
-            .await;
-            let core = opened.core.clone();
-            crate::root::boot::bind_plugin_floor(core.clone()).await?;
-            crate::root::kernel::ROOT_CARD
-                .keep_in_store(core.clone(), busbar_kernel::door::op_id().counter())?;
-            Ok::<_, String>(opened)
-        })
+    let document = serde_json::json!({
+        "providers": {},
+        "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
+        "auth": {"chain": [], "admin_auth": [operator]},
+        "store": {"module": module, "settings": settings},
+        "advanced": {}
+    });
+    let mut serving =
+        crate::distribution::rig::native_admin::AdminServing::new(document, boot_plugins);
+    if disk_paths.is_none() {
+        serving = serving.without_overlay();
+    }
+    let serving = serving.edit(move |app| {
+        app.governance
+            .as_ref()
+            .expect("the configured admission Store")
+            .set_signing_key(Some(
+                busbar_kernel::governance::signing::TokenSigner::from_secret_bytes(
+                    &[9u8; 32],
+                    busbar_kernel::governance::signing::DEFAULT_KID,
+                ),
+            ));
+        app.plugins_dir = dir;
+        app.plugins_cfg = cfg;
+        app.plugin_admission = Some(&ADMISSION);
+        if let Some(registry) = registry {
+            app.plugin_registry = registry;
+        }
+        if let Some((config, providers)) = disk_paths {
+            app.config_path = Some(config);
+            app.providers_path = Some(providers);
+        }
+    });
+    let (addr, handle, kept) = crate::distribution::rig::native_admin::serve(serving)
         .await
-        .expect("the fixture admits and binds its actual native Store");
-    let core = opened.core.clone();
-    let rules = crate::root::min3_boot::fixture::carry(opened.rules.clone(), rules);
-    let (mut app, rotation, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-        crate::root::test_plugins::plaintext_listeners(resolved),
-        Default::default(),
-        None,
-        Default::default(),
-        Default::default(),
-        (None, None),
-        None,
-        &rules,
-        Some(core),
-        false,
-    )
-    .await
-    .expect("the real product builds the admission deployment");
-    std::fs::remove_file(admin_token_file).unwrap();
-    limits.stage_boot();
-    if crate::root::kernel::ROOT_CARD.card_store().is_none() {
-        crate::root::kernel::ROOT_CARD
-            .boot_in_store(None)
-            .await
-            .expect("the actual admission Store boots its rate-card history");
-    }
-    limits.keep().await.unwrap();
-    if let Some(rotate) = rotation {
-        rotate.await;
-    }
-    let configured = app
-        .governance
-        .as_ref()
-        .expect("the configured admission Store");
-    let core = configured
-        .core_store_handle()
-        .expect("native admission Store");
-    configured.set_signing_key(Some(
-        busbar_kernel::governance::signing::TokenSigner::from_secret_bytes(
-            &[9u8; 32],
-            busbar_kernel::governance::signing::DEFAULT_KID,
-        ),
-    ));
-    app.plugins_dir = dir;
-    app.plugins_cfg = cfg;
-    app.plugin_admission = Some(&ADMISSION);
-    if let Some(registry) = registry {
-        app.plugin_registry = registry;
-    }
-    if let Some((config, providers)) = disk_paths {
-        app.overlay_path = Some(
-            busbar_kernel::config::overlay::OverlayStore::from_core(core).expect(
-                "the disk-backed admission deployment has its actual writable Store overlay",
-            ),
-        );
-        app.config_path = Some(config);
-        app.providers_path = Some(providers);
-    }
-    let app = Arc::new(app);
-    busbar_kernel::boot::hydrate_all(&app)
-        .await
-        .expect("the admission application hydrates its actual audit stream");
-    let (router, _handle) = busbar_kernel::build_router_with_limits(
-        app,
-        256 * 1024 * 1024,
-        0,
-        busbar_kernel::config::DEFAULT_RESPONSE_HEADERS_SERVER_TIMING,
-    );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let handle = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        .into_parts();
+    // The deployment serves until this isolated process exits.
+    std::mem::forget(kept);
     (addr, handle)
 }
 
@@ -603,7 +574,7 @@ fn sealed_tarball_expiring(expires: u64) -> Vec<u8> {
     };
     use crate::root::loader::sign::{canonical_manifest_bytes, sha256_hex, FIRST_PARTY_PUBLISHER};
     let (root, signer) = (
-        SigningKey::from_bytes(&[0x31; 32]),
+        crate::dist_root_install::release_key(),
         SigningKey::from_bytes(&[0x32; 32]),
     );
     let envelope = |signed: busbar_contract::json::Value, by: &SigningKey| {
@@ -976,7 +947,11 @@ async fn test_admin_v1_plugin_install_list_reload_remove() {
         .await
         .unwrap();
     let items = list["items"].as_array().unwrap();
-    assert_eq!(items[0]["name"], linked_store_key());
+    let linked_row = items
+        .iter()
+        .find(|p| p["loader"] == "compiled-in")
+        .expect("compiled-in row present");
+    assert_eq!(linked_row["name"], linked_store_key());
     let dyn_row = items
         .iter()
         .find(|p| p["loader"] == "dynamic-library")
@@ -1470,9 +1445,14 @@ async fn test_admin_v1_plugins_inspect_previews_without_installing() {
 
 #[tokio::test]
 async fn test_admin_v1_plugin_schema_round_trips_from_manifest() {
-    if !isolated_card_case("test_admin_v1_plugin_schema_round_trips_from_manifest").await {
+    let Some(phase) = isolated_card_phase(
+        "test_admin_v1_plugin_schema_round_trips_from_manifest",
+        &["manifest", "rescanned", "corrupt"],
+    )
+    .await
+    else {
         return;
-    }
+    };
     crate::dist_root_install::install();
     let schema = serde_json::json!({
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -1487,104 +1467,114 @@ async fn test_admin_v1_plugin_schema_round_trips_from_manifest() {
     m.settings_schema = Some(schema.to_string());
     let tarball = unsigned_tarball(m, &lib);
     let file = "acme-store-withschema.tar.gz";
-    let dir = tmp_plugins_dir("schema");
-
-    std::fs::write(dir.join(file), &tarball).unwrap();
-    let registry = scanned_registry(&dir);
-    let (addr, handle) = serve_with_plugins_dir_and_registry(dir.clone(), registry).await;
     let client = reqwest::Client::new();
 
-    let got_resp = client
-        .get(format!(
-            "http://{addr}/api/v1/admin/plugins/acme-store-withschema/schema"
-        ))
-        .header("authorization", "Bearer admintok")
-        .send()
-        .await
-        .unwrap();
-    let got_status = got_resp.status();
-    let got: serde_json::Value = got_resp.json().await.unwrap();
-    assert_eq!(got_status.as_u16(), 200, "schema get body: {got}");
-    assert_eq!(got["name"], "acme-store-withschema");
-    assert_eq!(got["schema"], schema);
-    assert_eq!(got["schema_error"], serde_json::Value::Null);
-    assert_eq!(got["source"], "manifest");
+    match phase {
+        "manifest" => {
+            let dir = tmp_plugins_dir("schema");
+            std::fs::write(dir.join(file), &tarball).unwrap();
+            let registry = scanned_registry(&dir);
+            let (addr, handle) = serve_with_plugins_dir_and_registry(dir.clone(), registry).await;
+            let got_resp = client
+                .get(format!(
+                    "http://{addr}/api/v1/admin/plugins/acme-store-withschema/schema"
+                ))
+                .header("authorization", "Bearer admintok")
+                .send()
+                .await
+                .unwrap();
+            let got_status = got_resp.status();
+            let got: serde_json::Value = got_resp.json().await.unwrap();
+            assert_eq!(got_status.as_u16(), 200, "schema get body: {got}");
+            assert_eq!(got["name"], "acme-store-withschema");
+            assert_eq!(got["schema"], schema);
+            assert_eq!(got["schema_error"], serde_json::Value::Null);
+            assert_eq!(got["source"], "manifest");
 
-    assert_eq!(got["trust"]["verdict"], "unverified");
+            assert_eq!(got["trust"]["verdict"], "unverified");
 
-    handle.abort();
+            let _ = std::fs::remove_dir_all(&dir);
+            handle.abort();
+        }
+        "rescanned" => {
+            // The same directory, rescanned once a plugin without a schema joined it.
+            let dir = tmp_plugins_dir("schema");
+            std::fs::write(dir.join(file), &tarball).unwrap();
+            let no_schema_tarball = admin_test_tarball("acme-store-junk", "junkstore");
+            std::fs::write(dir.join("acme-store-junk.tar.gz"), &no_schema_tarball).unwrap();
+            let registry2 = scanned_registry(&dir);
+            let (addr2, handle2) =
+                serve_with_plugins_dir_and_registry(dir.clone(), registry2).await;
+            let got2: serde_json::Value = client
+                .get(format!(
+                    "http://{addr2}/api/v1/admin/plugins/acme-store-junk/schema"
+                ))
+                .header("authorization", "Bearer admintok")
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            assert_eq!(got2["schema"], serde_json::Value::Null);
 
-    let no_schema_tarball = admin_test_tarball("acme-store-junk", "junkstore");
-    std::fs::write(dir.join("acme-store-junk.tar.gz"), &no_schema_tarball).unwrap();
-    let registry2 = scanned_registry(&dir);
-    let (addr2, handle2) = serve_with_plugins_dir_and_registry(dir.clone(), registry2).await;
-    let got2: serde_json::Value = client
-        .get(format!(
-            "http://{addr2}/api/v1/admin/plugins/acme-store-junk/schema"
-        ))
-        .header("authorization", "Bearer admintok")
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(got2["schema"], serde_json::Value::Null);
+            let got1_again: serde_json::Value = client
+                .get(format!(
+                    "http://{addr2}/api/v1/admin/plugins/acme-store-withschema/schema"
+                ))
+                .header("authorization", "Bearer admintok")
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            assert_eq!(got1_again["schema"], schema);
 
-    let got1_again: serde_json::Value = client
-        .get(format!(
-            "http://{addr2}/api/v1/admin/plugins/acme-store-withschema/schema"
-        ))
-        .header("authorization", "Bearer admintok")
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(got1_again["schema"], schema);
+            let _ = std::fs::remove_dir_all(&dir);
+            handle2.abort();
+        }
+        _ => {
+            let bad_lib = b"junk library bytes for acme-store-badschema (never dlopened)".to_vec();
+            let mut bad_m = test_manifest("acme-store-badschema", "badschema", "acme", "1.0.0");
+            bad_m.settings_schema = Some("{ not valid json".into());
+            let bad_tarball = unsigned_tarball(bad_m, &bad_lib);
+            let bad_dir = tmp_plugins_dir("badschema");
+            std::fs::write(bad_dir.join("acme-store-badschema.tar.gz"), &bad_tarball).unwrap();
+            let bad_registry = scanned_registry(&bad_dir);
+            let (bad_addr, bad_handle) =
+                serve_with_plugins_dir_and_registry(bad_dir.clone(), bad_registry).await;
+            let got_bad: serde_json::Value = client
+                .get(format!(
+                    "http://{bad_addr}/api/v1/admin/plugins/acme-store-badschema/schema"
+                ))
+                .header("authorization", "Bearer admintok")
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            assert_eq!(got_bad["schema"], serde_json::Value::Null);
+            assert!(
+                got_bad["schema_error"].as_str().is_some(),
+                "corrupt settings_schema reports schema_error, not a bare null: {got_bad}"
+            );
 
-    let _ = std::fs::remove_dir_all(&dir);
-    handle2.abort();
+            let missing = client
+                .get(format!(
+                    "http://{bad_addr}/api/v1/admin/plugins/nope/schema"
+                ))
+                .header("authorization", "Bearer admintok")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(missing.status().as_u16(), 404);
 
-    let bad_lib = b"junk library bytes for acme-store-badschema (never dlopened)".to_vec();
-    let mut bad_m = test_manifest("acme-store-badschema", "badschema", "acme", "1.0.0");
-    bad_m.settings_schema = Some("{ not valid json".into());
-    let bad_tarball = unsigned_tarball(bad_m, &bad_lib);
-    let bad_dir = tmp_plugins_dir("badschema");
-    std::fs::write(bad_dir.join("acme-store-badschema.tar.gz"), &bad_tarball).unwrap();
-    let bad_registry = scanned_registry(&bad_dir);
-    let (bad_addr, bad_handle) =
-        serve_with_plugins_dir_and_registry(bad_dir.clone(), bad_registry).await;
-    let got_bad: serde_json::Value = client
-        .get(format!(
-            "http://{bad_addr}/api/v1/admin/plugins/acme-store-badschema/schema"
-        ))
-        .header("authorization", "Bearer admintok")
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(got_bad["schema"], serde_json::Value::Null);
-    assert!(
-        got_bad["schema_error"].as_str().is_some(),
-        "corrupt settings_schema reports schema_error, not a bare null: {got_bad}"
-    );
-
-    let missing = client
-        .get(format!(
-            "http://{bad_addr}/api/v1/admin/plugins/nope/schema"
-        ))
-        .header("authorization", "Bearer admintok")
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(missing.status().as_u16(), 404);
-
-    let _ = std::fs::remove_dir_all(&bad_dir);
-    bad_handle.abort();
+            let _ = std::fs::remove_dir_all(&bad_dir);
+            bad_handle.abort();
+        }
+    }
 }
 
 #[tokio::test]
@@ -1658,34 +1648,41 @@ async fn test_admin_v1_plugin_install_corrupt_existing_tarball_blocks_publish() 
 
 #[tokio::test]
 async fn test_admin_v1_plugin_install_rejections() {
-    if !isolated_card_case("test_admin_v1_plugin_install_rejections").await {
+    let Some(phase) = isolated_card_phase(
+        "test_admin_v1_plugin_install_rejections",
+        &["unsigned-ok", "strict"],
+    )
+    .await
+    else {
         return;
-    }
+    };
     crate::dist_root_install::install();
-    let dir = tmp_plugins_dir("rej");
-    let (addr, handle) = serve_with_plugins_dir(dir.clone()).await;
-    let client = reqwest::Client::new();
+    if phase == "unsigned-ok" {
+        let dir = tmp_plugins_dir("rej");
+        let (addr, handle) = serve_with_plugins_dir(dir.clone()).await;
+        let client = reqwest::Client::new();
 
-    let bad = client
-        .post(format!("http://{addr}/api/v1/admin/plugins"))
-        .header("authorization", "Bearer admintok")
-        .json(&Upload::raw("x.tar.gz", "!!!not base64!!!"))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(bad.status().as_u16(), 400);
-    let b: serde_json::Value = bad.json().await.unwrap();
-    assert_eq!(b["error"]["code"], "invalid_request");
+        let bad = client
+            .post(format!("http://{addr}/api/v1/admin/plugins"))
+            .header("authorization", "Bearer admintok")
+            .json(&Upload::raw("x.tar.gz", "!!!not base64!!!"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad.status().as_u16(), 400);
+        let b: serde_json::Value = bad.json().await.unwrap();
+        assert_eq!(b["error"]["code"], "invalid_request");
 
-    let (status, _) = install(addr, "nope.tar.gz", b"not a tarball").await;
-    assert_eq!(status, 400);
-    assert_eq!(
-        std::fs::read_dir(&dir).unwrap().count(),
-        0,
-        "nothing published"
-    );
-
-    {
+        let (status, _) = install(addr, "nope.tar.gz", b"not a tarball").await;
+        assert_eq!(status, 400);
+        assert_eq!(
+            std::fs::read_dir(&dir).unwrap().count(),
+            0,
+            "nothing published"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        handle.abort();
+    } else {
         let strict_dir = tmp_plugins_dir("strict");
         let (strict_addr, strict_handle) =
             serve_admission(strict_dir.clone(), strict_posture(), None).await;
@@ -1704,9 +1701,6 @@ async fn test_admin_v1_plugin_install_rejections() {
         let _ = std::fs::remove_dir_all(&strict_dir);
         strict_handle.abort();
     }
-
-    let _ = std::fs::remove_dir_all(&dir);
-    handle.abort();
 }
 
 #[test]
@@ -1731,16 +1725,16 @@ async fn a_bootstrap_archive_upload_and_rollback_refuse_a_changed_base_pin_befor
     crate::dist_root_install::install();
     let dir = tmp_plugins_dir("bootstrap-archive-mutation");
     let key = SigningKey::from_bytes(&[0x38; 32]);
-    let first = signed_tarball(
-        &key,
-        test_manifest("acme-store-anchor", "anchor", "acme", "1.0.0"),
-        b"first native image",
-    );
-    let changed = signed_tarball(
-        &key,
-        test_manifest("acme-store-anchor", "anchor", "acme", "1.1.0"),
-        b"changed native image",
-    );
+    // The overlay bootstrap policy reads the image's compatibility stamp, so the archive carries
+    // the actual stamped Store image; the changed archive differs in its manifest.
+    let library = crate::root::test_plugins::application_store_library();
+    let image = crate::root::test_plugins::native_image(&library);
+    let bytes = std::fs::read(&library).expect("the actual Store artifact reads");
+    let first_manifest = crate::root::test_plugins::native_manifest("store", &library, "acme");
+    let mut changed_manifest = first_manifest.clone();
+    changed_manifest.description = "changed archive".into();
+    let first = crate::root::test_plugins::signed(&key, first_manifest, &bytes);
+    let changed = crate::root::test_plugins::signed(&key, changed_manifest, &bytes);
     let file = "anchor.tar.gz";
     std::fs::write(dir.join(file), &first).unwrap();
     let config = dir.with_extension("config.yaml");
@@ -1749,9 +1743,9 @@ async fn a_bootstrap_archive_upload_and_rollback_refuse_a_changed_base_pin_befor
     let write_base = |hash: &str| {
         let document = serde_json::json!({"providers":{},
             "providers_file": providers,
-            "store":{"module":"anchor","settings":{}},
+            "store":{"module":image.name,"settings":{"db_path":dir.join("application.sqlite")}},
             "plugins":{"enabled":true,"dir":dir,
-                "trust":{"publishers":[{"name":"acme","plugins":["acme-store-anchor"],"keys":[{"public_key":hex::encode(key.verifying_key().to_bytes()),"revoked":false}]}]},
+                "trust":{"publishers":[{"name":"acme","plugins":[image.name],"keys":[{"public_key":hex::encode(key.verifying_key().to_bytes()),"revoked":false}]}]},
                 "fetch":[{"url":"https://plugins.invalid/anchor.tar.gz","sha256":hash}]}});
         std::fs::write(
             &config,
@@ -1761,6 +1755,7 @@ async fn a_bootstrap_archive_upload_and_rollback_refuse_a_changed_base_pin_befor
     };
     write_base(&crate::root::loader::sign::sha256_hex(&first));
     let mut posture = publisher_posture("acme", &key);
+    posture.trust.publishers[0].plugins.push(image.name.clone());
     posture.enabled = true;
     posture.dir = dir.display().to_string();
     let (addr, handle) = serve_admission_with_inputs(

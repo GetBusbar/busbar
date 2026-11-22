@@ -74,6 +74,7 @@ static WIDGET_PLANE: PlaneDecl = PlaneDecl {
         trust_keys: &[],
         caller_credential_refusal: None,
         served_op_classes: &[],
+        record_attributes: &[],
     },
     wire_format_names: |_| &["widgetrpc"],
     provider_dialects: |_| &[],
@@ -469,6 +470,7 @@ fn r2_a_mounted_plane_with_no_admission_refuses_boot() {
             trust_keys: &[],
             caller_credential_refusal: None,
             served_op_classes: &[],
+            record_attributes: &[],
         },
         wire_format_names: |_| &["widgetrpc"],
         provider_dialects: |_| &[],
@@ -536,6 +538,7 @@ fn r2_a_mounted_plane_with_no_admission_refuses_boot() {
             trust_keys: &[],
             caller_credential_refusal: None,
             served_op_classes: &[],
+            record_attributes: &[],
         },
         wire_format_names: |_| &["widgetrpc"],
         provider_dialects: |_| &[],
@@ -593,6 +596,7 @@ async fn r2_boot_a_plane_whose_start_errs_refuses_boot() {
             trust_keys: &[],
             caller_credential_refusal: None,
             served_op_classes: &[],
+            record_attributes: &[],
         },
         wire_format_names: |_| &["refrpc"],
         provider_dialects: |_| &[],
@@ -620,6 +624,8 @@ async fn r2_boot_a_plane_whose_start_errs_refuses_boot() {
     };
     register_planes();
     let store = crate::root::test_plugins::linked_store_module();
+    // 1.6.0 always needs an admin credential: bind the linked operator before the read.
+    crate::root::test_plugins::bind_operator();
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         serde_json::json!({
             "providers": {},
@@ -692,6 +698,7 @@ async fn r2_boot_a_plane_whose_start_errs_refuses_boot() {
             trust_keys: &[],
             caller_credential_refusal: None,
             served_op_classes: &[],
+            record_attributes: &[],
         },
         wire_format_names: |_| &["cleanrpc"],
         provider_dialects: |_| &[],
@@ -744,6 +751,7 @@ async fn r2_boot_a_plane_whose_hydrate_errs_refuses_boot() {
             trust_keys: &[],
             caller_credential_refusal: None,
             served_op_classes: &[],
+            record_attributes: &[],
         },
         wire_format_names: |_| &["refrpc"],
         provider_dialects: |_| &[],
@@ -771,6 +779,8 @@ async fn r2_boot_a_plane_whose_hydrate_errs_refuses_boot() {
     };
     register_planes();
     let store = crate::root::test_plugins::linked_store_module();
+    // 1.6.0 always needs an admin credential: bind the linked operator before the read.
+    crate::root::test_plugins::bind_operator();
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         serde_json::json!({
             "providers": {},
