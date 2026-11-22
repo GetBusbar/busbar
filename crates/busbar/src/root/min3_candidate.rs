@@ -16,6 +16,9 @@ pub(crate) struct NativeGeneration {
     /// that authorize the slot dispatchers, for exactly this generation's lifetime.
     _services: Arc<super::serve::Services>,
     prepared: Mutex<Option<PreparedWorkers>>,
+    /// The boot generation: its workers run under main's own shutdown owner, so it holds none
+    /// to start, and publishing it again (the App it rides swapped whole) changes nothing.
+    boot: bool,
 }
 
 impl std::fmt::Debug for NativeGeneration {
@@ -84,6 +87,7 @@ fn install(
     config.native_generation = Some(Arc::new(NativeGeneration {
         native,
         _services: services,
+        boot: workers.is_none(),
         prepared: Mutex::new(workers),
     }));
     app.config_projection = Some(Arc::new(config));
@@ -187,12 +191,16 @@ impl Workers {
 
     fn activate(&self, app: &busbar_kernel::state::App) {
         let next = generation(app).expect("native publication passed complete-owner checks");
-        let workers = next
+        let taken = next
             .prepared
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
-            .expect("native publication retained dormant workers");
+            .take();
+        let workers = match taken {
+            Some(workers) => workers,
+            None if next.boot => return,
+            None => panic!("native publication retained dormant workers"),
+        };
         // AppHandle holds its application lock through both callback phases.
         let mut retiring = self
             .retiring
