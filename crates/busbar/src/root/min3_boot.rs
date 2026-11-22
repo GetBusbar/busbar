@@ -2482,7 +2482,7 @@ pub(crate) async fn prepare_bootstrap(
     file_images: super::boot::images::FileImages,
     cfg: &RootCfg,
     guard: Guard,
-    stdio: bool,
+    stdio: Option<&std::collections::BTreeMap<&'static str, busbar_contract::yaml::Value>>,
 ) -> Result<Option<(BootstrapReady, Startup)>, String> {
     let protected_images = Arc::new(file_images.protect(cfg)?);
     let protected_instances = Arc::new(super::boot::inputs::BootInstances::capture(cfg));
@@ -2507,9 +2507,11 @@ pub(crate) async fn prepare_bootstrap(
         .map(|(identity, alias)| PlaneImage { identity, alias })
         .collect();
     // WP1-GAP r3 §1.3, A-C4, B1: `--stdio` is judged over the admitted planes' describe here, before
-    // `build` and the boot plan open any instance, so a refusal leaves the Store untouched.
-    if stdio {
-        stdio_line_plane(&images, &planes, &cfg.instance_sections())?;
+    // `build` and the boot plan open any instance, so a refusal leaves the Store untouched. The
+    // planes it chooses among are the ones the document writes (LAW 7): `cfg` is the Store bootstrap
+    // projection, which carries no plane section, so the caller hands the document's own.
+    if let Some(sections) = stdio {
+        stdio_line_plane(&images, &planes, sections)?;
     }
     let built = build(process, guard, cfg, images)?;
     if let Some(store) = cfg.store.as_ref() {
