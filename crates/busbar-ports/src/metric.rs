@@ -34,13 +34,13 @@ pub const INSTANCE_LABEL: &str = "instance";
 /// The most label sets one metric holds per instance (IF §12.17).
 pub const MAX_LABEL_SETS: usize = 256;
 /// The most label keys one declaration names.
-pub const MAX_LABEL_KEYS: usize = 8;
+const MAX_LABEL_KEYS: usize = 8;
 /// The most bytes of one label value core keeps (cut at a char boundary).
 pub const LABEL_VALUE_MAX: usize = 64;
 /// The audit reason written the first time an instance's metric passes [`MAX_LABEL_SETS`].
-pub const CARDINALITY_REASON: &str = "plugin_metric_cardinality";
+const CARDINALITY_REASON: &str = "plugin_metric_cardinality";
 /// The audit reason written the first time an instance reports a metric id it did not declare (records.rs METRIC).
-pub const UNDECLARED_REASON: &str = "plugin_metric_undeclared";
+const UNDECLARED_REASON: &str = "plugin_metric_undeclared";
 
 /// Core's audit of a plugin's metric refusal: `(kind word, instance name, reason)`. Given when the recorder is made;
 /// called cold, at most once per (instance, metric) and reason.
