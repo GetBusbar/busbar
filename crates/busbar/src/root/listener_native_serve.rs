@@ -167,7 +167,7 @@ impl NativeCarrierRetired {
 pub(crate) async fn serve_admitted(
     mut admits: impl Admits,
     native: Arc<NativeListener>,
-    security: Option<Arc<dyn busbar_contract::transport::wire::ConnectionSecurity>>,
+    security: Option<Arc<busbar_core_connector::tls::Tls>>,
     node: Arc<Node>,
     shutdown: impl std::future::Future<Output = ()> + Send + 'static,
     mut balancer: Option<ConnBalancer>,
@@ -260,7 +260,7 @@ async fn accepted(
     admitted: Admitted,
     _count: Option<ConnCountGuard>,
     native: Arc<NativeListener>,
-    security: Option<Arc<dyn busbar_contract::transport::wire::ConnectionSecurity>>,
+    security: Option<Arc<busbar_core_connector::tls::Tls>>,
     node: Arc<Node>,
     core: Arc<CoreAudit>,
     stopped: watch::Receiver<bool>,

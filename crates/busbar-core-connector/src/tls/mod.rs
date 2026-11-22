@@ -20,6 +20,7 @@ mod write_progress_tests;
 mod funding_tests;
 
 use crate::io_compat::IoCompat;
+use crate::raw_progress::RawCarrier;
 use busbar_contract::transport::wire::{ConnectionSecurity, SecuredIo, SecuredIoFut};
 use busbar_kernel::config::secret::SecretResolver;
 use busbar_kernel::config::sections::TlsCfg;
@@ -67,6 +68,125 @@ async fn expect_h2_preface<S: futures::io::AsyncRead + Unpin>(io: &mut S) -> std
 struct Preface<S> {
     io: S,
     replayed: usize,
+}
+
+impl<S> Preface<S> {
+    /// A stream with no preface consumed: every read goes straight to `io`.
+    fn passthrough(io: S) -> Self {
+        Self {
+            io,
+            replayed: H2_PREFACE.len(),
+        }
+    }
+}
+
+/// The TLS stream as a session reads it: the tracked rustls stream over the observed carrier.
+type TlsLayer<S> = Preface<IoCompat<write_progress::TrackedTls<RawCarrier<S>>>>;
+
+/// The stream above connection security, over the observed carrier `S`: either that carrier
+/// itself (an audited plaintext listener) or TLS over it. Held by value in
+/// [`SecuredIo`]; the TLS session's state is the one allocation a TLS connection makes for it.
+pub struct Secured<S>(Layer<S>);
+
+enum Layer<S> {
+    Plain(IoCompat<RawCarrier<S>>),
+    Tls(Box<TlsLayer<S>>),
+}
+
+impl<S> Secured<S> {
+    /// The observed carrier itself, with no security layer.
+    #[must_use]
+    pub(crate) fn plain(carrier: RawCarrier<S>) -> Self {
+        Self(Layer::Plain(IoCompat::new(carrier)))
+    }
+
+    fn tls(io: TlsLayer<S>) -> Self {
+        Self(Layer::Tls(Box::new(io)))
+    }
+}
+
+impl<S> std::fmt::Debug for Secured<S> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let layer = match &self.0 {
+            Layer::Plain(_) => "plain",
+            Layer::Tls(_) => "tls",
+        };
+        f.debug_tuple("Secured").field(&layer).finish()
+    }
+}
+
+impl<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin> futures::io::AsyncRead
+    for Secured<S>
+{
+    fn poll_read(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut [u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        match &mut self.get_mut().0 {
+            Layer::Plain(io) => futures::io::AsyncRead::poll_read(std::pin::Pin::new(io), cx, buf),
+            Layer::Tls(io) => {
+                futures::io::AsyncRead::poll_read(std::pin::Pin::new(&mut **io), cx, buf)
+            }
+        }
+    }
+}
+
+impl<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin> futures::io::AsyncWrite
+    for Secured<S>
+{
+    fn poll_write(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        match &mut self.get_mut().0 {
+            Layer::Plain(io) => {
+                futures::io::AsyncWrite::poll_write(std::pin::Pin::new(io), cx, buf)
+            }
+            Layer::Tls(io) => {
+                futures::io::AsyncWrite::poll_write(std::pin::Pin::new(&mut **io), cx, buf)
+            }
+        }
+    }
+    fn poll_write_vectored(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        bufs: &[std::io::IoSlice<'_>],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        match &mut self.get_mut().0 {
+            Layer::Plain(io) => {
+                futures::io::AsyncWrite::poll_write_vectored(std::pin::Pin::new(io), cx, bufs)
+            }
+            Layer::Tls(io) => futures::io::AsyncWrite::poll_write_vectored(
+                std::pin::Pin::new(&mut **io),
+                cx,
+                bufs,
+            ),
+        }
+    }
+    fn poll_flush(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        match &mut self.get_mut().0 {
+            Layer::Plain(io) => futures::io::AsyncWrite::poll_flush(std::pin::Pin::new(io), cx),
+            Layer::Tls(io) => {
+                futures::io::AsyncWrite::poll_flush(std::pin::Pin::new(&mut **io), cx)
+            }
+        }
+    }
+    fn poll_close(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        match &mut self.get_mut().0 {
+            Layer::Plain(io) => futures::io::AsyncWrite::poll_close(std::pin::Pin::new(io), cx),
+            Layer::Tls(io) => {
+                futures::io::AsyncWrite::poll_close(std::pin::Pin::new(&mut **io), cx)
+            }
+        }
+    }
 }
 
 impl<S: futures::io::AsyncRead + Unpin> futures::io::AsyncRead for Preface<S> {
@@ -137,8 +257,14 @@ impl Tls {
     }
 }
 
-impl ConnectionSecurity for Tls {
-    fn wrap<'a>(&'a self, io: busbar_contract::transport::ConnectionIo) -> SecuredIoFut<'a> {
+impl<S> ConnectionSecurity<RawCarrier<S>, Secured<S>> for Tls
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin + 'static,
+{
+    fn wrap<'a>(
+        &'a self,
+        io: busbar_contract::transport::ConnectionIo<RawCarrier<S>>,
+    ) -> SecuredIoFut<'a, Secured<S>> {
         Box::pin(async move {
             let plan = busbar_contract::crypto::tls::write_progress::server_plan(&self.config)
                 .map_err(std::io::Error::other)?;
@@ -147,7 +273,7 @@ impl ConnectionSecurity for Tls {
                 .try_reserve(plan.requested_bytes())
                 .map_err(std::io::Error::other)?;
             let storage = io.storage;
-            let tokio_io = IoCompat::new(io.io);
+            let tokio_io = io.io;
             let acceptor = tokio_rustls::TlsAcceptor::from(self.config.clone());
             let funded = write_progress::handshake(credit, || acceptor.accept(tokio_io)).await?;
             let session = funded.stream().get_ref().1;
@@ -173,7 +299,7 @@ impl ConnectionSecurity for Tls {
             let mut io = IoCompat::new(tls_stream);
             if !known_h2 {
                 return Ok(SecuredIo {
-                    io: Box::new(io),
+                    io: Secured::tls(Preface::passthrough(io)),
                     peer_certificate,
                     progress,
                     storage,
@@ -182,7 +308,7 @@ impl ConnectionSecurity for Tls {
             }
             expect_h2_preface(&mut io).await?;
             Ok(SecuredIo {
-                io: Box::new(Preface { io, replayed: 0 }),
+                io: Secured::tls(Preface { io, replayed: 0 }),
                 peer_certificate,
                 progress,
                 storage,
@@ -252,7 +378,7 @@ pub fn prepare(
     tls_cfg: Option<&TlsCfg>,
     resolver: &SecretResolver,
     transport_capable: bool,
-) -> Result<Arc<dyn ConnectionSecurity>, FailClosed> {
+) -> Result<Arc<Tls>, FailClosed> {
     crate::off_path::tls::prepare(label, tls_cfg, resolver, transport_capable)
 }
 
@@ -264,7 +390,7 @@ pub fn prepare_for_alpn(
     resolver: &SecretResolver,
     transport_capable: bool,
     alpn: &[&[u8]],
-) -> Result<Arc<dyn ConnectionSecurity>, FailClosed> {
+) -> Result<Arc<Tls>, FailClosed> {
     crate::off_path::tls::prepare_for_alpn(label, tls_cfg, resolver, transport_capable, alpn)
 }
 
