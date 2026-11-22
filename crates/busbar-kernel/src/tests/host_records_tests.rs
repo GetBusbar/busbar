@@ -14,7 +14,7 @@ fn queue(
     p.enqueue(
         &Arc::from(instance),
         kind,
-        key,
+        &Arc::from(key),
         &Arc::new(RecordBytes::new(value).unwrap()),
     )
 }
