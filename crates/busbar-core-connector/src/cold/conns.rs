@@ -76,7 +76,15 @@ pub(crate) fn no_native_carrier(carrier: u32) {
 
 /// The far end reset a native stream with `code`: written only as the stream fails.
 #[cold]
-pub(crate) fn native_reset(code: u32) -> crate::native_dial::NativeFailure {
+pub(crate) fn native_reset(code: u32, far_end_closed: bool) -> crate::native_dial::NativeFailure {
+    if far_end_closed {
+        // The framer reset the stream because the far end closed the connection on it: the
+        // connection failed, not the framer.
+        return crate::native_dial::NativeFailure::at(
+            crate::native_dial::stage::CONNECT,
+            format!("the far end closed the connection before the answer ended (code {code})"),
+        );
+    }
     crate::native_dial::NativeFailure::at(
         crate::native_dial::stage::FRAMER,
         format!("the far end reset the stream (code {code})"),
