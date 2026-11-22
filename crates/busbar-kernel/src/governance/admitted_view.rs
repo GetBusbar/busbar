@@ -20,7 +20,7 @@ pub enum AdmissionViewUnavailable {
 }
 
 impl GovState {
-    /// No key/pool/time overrides: all identity and window facts come from the same admission.
+    /// No key/member set/time overrides: all identity and window facts come from the same admission.
     /// The shared synchronous observation cache has the same custody limits as `budget_state`.
     pub fn admitted_view(
         &self,
@@ -40,12 +40,12 @@ impl GovState {
             .cost()
             .admitted_chain(request.key(), plan)
             .ok_or(AdmissionViewUnavailable::WrongChain)?;
-        let (_, pool) = busbar_kernel_ledger::cost::split_plane_lane(request.pool());
+        let (_, member_set) = busbar_kernel_ledger::cost::split_plane_lane(request.pool());
         let buckets = || {
             chain
                 .iter()
                 .copied()
-                .filter(|bucket| bucket.applies_to_pool(pool))
+                .filter(|bucket| bucket.applies_to_pool(member_set))
         };
         let mut budgets =
             self.ordinary_budget_state_buckets(request.cost(), buckets(), request.arrived());
