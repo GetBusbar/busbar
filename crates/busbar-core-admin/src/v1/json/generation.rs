@@ -404,9 +404,14 @@ pub(super) fn matched_row(req: &Request, rel: &str) -> Option<&'static crate::ve
 }
 
 /// A request the idempotency layer answered from its retained result: the original request
-/// performed (and audited) the operation; the replay performs nothing.
+/// performed (and audited) the operation; the replay performs nothing. A self-idempotent verb
+/// (mint, rotate) replays from its own slot and marks the answer itself.
 pub(super) fn replayed(response: &Response) -> bool {
     response.headers().contains_key(REPLAYED)
+        || response
+            .extensions()
+            .get::<crate::keys::ReplayedKeyAnswer>()
+            .is_some()
 }
 
 fn self_idempotent(req: &Request, rel: &str) -> bool {
