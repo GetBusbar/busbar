@@ -5435,6 +5435,7 @@ pub(crate) fn openapi_doc() -> serde_json::Value {
     );
 
     super::config_forms::insert_core_components(&mut schemas);
+    super::contract_metadata::metrics_operations(&mut paths);
     super::contract_metadata::complete(&mut paths, &mut schemas);
     super::contract_metadata::plane_grants(&mut schemas);
     super::contract_metadata::listener_surfaces(&mut paths, &mut schemas);
