@@ -1435,7 +1435,7 @@ crate::kind! {
 
                 pub fn request<'o>(
                     &self,
-                    buf: &'o mut crate::host_side::pool::PooledOut,
+                    buf: &'o mut crate::host_side::out_bufs::HostOut,
                     req: &PlaneReq<'_>,
                     body: &[u8],
                 ) -> Result<
@@ -1464,7 +1464,7 @@ crate::kind! {
 
                 pub fn render<'o>(
                     &self,
-                    buf: &'o mut crate::host_side::pool::PooledOut,
+                    buf: &'o mut crate::host_side::out_bufs::HostOut,
                     req: &PlaneReq<'_>,
                     what: u32,
                     arg: &[u8],
@@ -1480,7 +1480,7 @@ crate::kind! {
                 pub fn admin<'a, N: crate::host_side::needs::Needs>(
                     &'a self,
                     drv: &'a mut crate::host_side::driver::Driver<'a, N>,
-                    req: crate::host_side::pool::PooledOut,
+                    req: crate::host_side::out_bufs::HostOut,
                     op: u32,
                 ) -> impl core::future::Future<
                     Output = Result<crate::host_side::answer::OwnedAnswer, crate::fail::CallError>,
@@ -1498,7 +1498,7 @@ crate::kind! {
 
                 pub fn probe<'o>(
                     &self,
-                    buf: &'o mut crate::host_side::pool::PooledOut,
+                    buf: &'o mut crate::host_side::out_bufs::HostOut,
                     target: &Target<'_>,
                 ) -> Result<
                     (Option<SessionHandle>, crate::host_side::answer::Answer<'o>),
@@ -1524,7 +1524,7 @@ crate::kind! {
                 }
 
                 pub fn select_resources<'o>(
-                    &self, buf: &'o mut crate::host_side::pool::PooledOut,
+                    &self, buf: &'o mut crate::host_side::out_bufs::HostOut,
                     mode: u32, req: &PlaneReq<'_>, body: &[u8],
                 ) -> Result<crate::host_side::answer::Answer<'o>, crate::fail::CallError> {
                     use crate::types::Bytes;
@@ -1547,7 +1547,7 @@ crate::kind! {
 
                 pub fn demux<'o>(
                     &self,
-                    buf: &'o mut crate::host_side::pool::PooledOut,
+                    buf: &'o mut crate::host_side::out_bufs::HostOut,
                     key: &str,
                     message: &[u8],
                 ) -> Result<crate::host_side::answer::Answer<'o>, crate::fail::CallError> {
@@ -1579,7 +1579,7 @@ crate::kind! {
 
                 pub fn channel<'o>(
                     &mut self,
-                    buf: &'o mut crate::host_side::pool::PooledOut,
+                    buf: &'o mut crate::host_side::out_bufs::HostOut,
                     target: &Target<'_>,
                 ) -> Result<crate::host_side::answer::Answer<'o>, crate::fail::CallError> {
                     use crate::fail::{CallError, FaultReason};
@@ -1601,7 +1601,7 @@ crate::kind! {
 
                 pub fn upstream<'o>(
                     &mut self,
-                    buf: &'o mut crate::host_side::pool::PooledOut,
+                    buf: &'o mut crate::host_side::out_bufs::HostOut,
                     target: &Target<'_>,
                 ) -> Result<crate::host_side::answer::Answer<'o>, crate::fail::CallError> {
                     crate::host_side::proxy::sync(&self.inst, crate::host_side::proxy::entry(M_UPSTREAM), buf, |lease| {
@@ -1613,7 +1613,7 @@ crate::kind! {
 
                 pub fn piece<'o>(
                     &mut self,
-                    buf: &'o mut crate::host_side::pool::PooledOut,
+                    buf: &'o mut crate::host_side::out_bufs::HostOut,
                     from: u32,
                     exchange: u32,
                     flags: u32,
@@ -1649,7 +1649,7 @@ crate::kind! {
                 /// left to cancel.
                 pub fn end<'o>(
                     self,
-                    buf: &'o mut crate::host_side::pool::PooledOut,
+                    buf: &'o mut crate::host_side::out_bufs::HostOut,
                 ) -> Result<crate::host_side::answer::Answer<'o>, crate::fail::CallError> {
                     let SessionHandle { inst, session } = self;
                     crate::host_side::proxy::sync(
@@ -1662,7 +1662,7 @@ crate::kind! {
 
                 pub fn rewrite<'o>(
                     &mut self,
-                    buf: &'o mut crate::host_side::pool::PooledOut,
+                    buf: &'o mut crate::host_side::out_bufs::HostOut,
                     conversation: &[u8],
                 ) -> Result<crate::host_side::answer::Answer<'o>, crate::fail::CallError> {
                     use crate::types::Bytes;

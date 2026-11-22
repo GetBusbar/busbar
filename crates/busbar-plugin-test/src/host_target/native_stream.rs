@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! Native message-stream conformance (WS-NATIVE-SUBJECT r2).
-//! This is a bounded host target, not the production listener or a WebSocket implementation.
+//! This is a bounded host target, not the production listener or a protocol implementation.
 //! Signed packages use the production parser and admission boundary, with explicit trust and build identity.
 
 use std::collections::{HashMap, VecDeque};
@@ -92,7 +92,7 @@ pub enum Failure {
 pub struct StreamLimits {
     pub header_bytes: usize,
     pub header_fields: usize,
-    pub streams: usize,
+    pub stream_count: usize,
     pub messages: usize,
     pub message_bytes: usize,
     pub assembly_bytes: usize,
@@ -111,7 +111,7 @@ impl StreamLimits {
         let counts = [
             self.header_bytes,
             self.header_fields,
-            self.streams,
+            self.stream_count,
             self.messages,
             self.message_bytes,
             self.assembly_bytes,
@@ -137,7 +137,7 @@ impl StreamLimits {
                 self.header_fields,
                 std::mem::size_of::<httparse::Header<'_>>(),
             ),
-            (self.streams, std::mem::size_of::<(u64, Stream)>()),
+            (self.stream_count, std::mem::size_of::<(u64, Stream)>()),
             (self.messages, std::mem::size_of::<Message>()),
             (self.output_records, std::mem::size_of::<Output>()),
             (self.wire_records, std::mem::size_of::<Wire>()),
@@ -543,14 +543,14 @@ struct Stream {
     kind: Option<u32>,
     bytes: Vec<u8>,
     held: bool,
-    /// The session ended this stream's output (WIRE_END): nothing more is emitted on it, and what the
+    /// The session ended the output of this stream (WIRE_END): nothing more is emitted on it, and what the
     /// far end still sends for it is read and dropped.
     ended: bool,
 }
 struct EchoState {
-    streams: HashMap<u64, Stream>,
+    open: HashMap<u64, Stream>,
     queue: VecDeque<Message>,
-    max_streams: usize,
+    max_open: usize,
     max_messages: usize,
     max_message: usize,
     max_assembly: usize,
@@ -559,11 +559,11 @@ struct EchoState {
     queued: usize,
 }
 impl EchoState {
-    fn new(streams: usize, messages: usize, bytes: usize) -> Self {
+    fn new(stream_count: usize, messages: usize, bytes: usize) -> Self {
         Self {
-            streams: HashMap::new(),
+            open: HashMap::new(),
             queue: VecDeque::new(),
-            max_streams: streams,
+            max_open: stream_count,
             max_messages: messages,
             max_message: bytes,
             max_assembly: bytes,
@@ -576,10 +576,10 @@ impl EchoState {
         if id == 0 {
             return Err(Failure::Shape);
         }
-        if !self.streams.contains_key(&id) && self.streams.len() >= self.max_streams {
+        if !self.open.contains_key(&id) && self.open.len() >= self.max_open {
             return Err(Failure::Limit);
         }
-        Ok(self.streams.entry(id).or_default())
+        Ok(self.open.entry(id).or_default())
     }
     fn body(&mut self, stream: u64, flags: u32, bytes: &[u8]) -> Result<(), Failure> {
         if flags == 0 {
@@ -590,10 +590,10 @@ impl EchoState {
         {
             return Err(Failure::Shape);
         }
-        if self.streams.get(&stream).is_some_and(|s| s.ended) {
+        if self.open.get(&stream).is_some_and(|s| s.ended) {
             return Ok(());
         }
-        let existing = self.streams.get(&stream).map_or(0, |s| s.bytes.len());
+        let existing = self.open.get(&stream).map_or(0, |s| s.bytes.len());
         let total = existing.checked_add(bytes.len()).ok_or(Failure::Limit)?;
         let assembly = self
             .assembly
@@ -637,22 +637,20 @@ impl EchoState {
         Ok(())
     }
     fn writable(&mut self, stream: u64) {
-        if let Some(s) = self.streams.get_mut(&stream) {
+        if let Some(s) = self.open.get_mut(&stream) {
             s.held = false;
         }
     }
-    /// The session ended `stream`'s output: its queued and half-assembled messages can no longer be
+    /// The session ended the output of `stream`: its queued and half-assembled messages can no longer be
     /// echoed, so they go; the stream stays known until the far end's side of it ends too. A stream this
     /// host has seen nothing of yet (an adopted upgrade's stream before its first message) is noted the
     /// same way, within the stream bound: past it the next body for the stream is refused as over the limit.
     fn output_ended(&mut self, stream: u64) {
-        if stream == 0
-            || (!self.streams.contains_key(&stream) && self.streams.len() >= self.max_streams)
-        {
+        if stream == 0 || (!self.open.contains_key(&stream) && self.open.len() >= self.max_open) {
             return;
         }
         self.end(stream);
-        self.streams.insert(
+        self.open.insert(
             stream,
             Stream {
                 ended: true,
@@ -664,13 +662,13 @@ impl EchoState {
         let i = self
             .queue
             .iter()
-            .position(|m| self.streams.get(&m.stream).is_some_and(|s| !s.held))?;
+            .position(|m| self.open.get(&m.stream).is_some_and(|s| !s.held))?;
         let m = self.queue.remove(i)?;
         self.queued -= m.bytes.len();
         Some(m)
     }
     fn end(&mut self, stream: u64) {
-        if let Some(s) = self.streams.remove(&stream) {
+        if let Some(s) = self.open.remove(&stream) {
             self.assembly -= s.bytes.len();
         }
         self.queue.retain(|m| {
@@ -742,8 +740,8 @@ impl Batch {
                 flags,
                 bytes,
             } => Output::Body(stream, flags, bytes.to_vec()),
-            TransportOut::StreamEnd(s) | TransportOut::StreamReset { stream: s, .. } => {
-                Output::End(s)
+            TransportOut::StreamEnd(id) | TransportOut::StreamReset { stream: id, .. } => {
+                Output::End(id)
             }
             TransportOut::StreamFull(s) => Output::Full(s),
             TransportOut::StreamWritable(s) => Output::Writable(s),
@@ -791,7 +789,7 @@ struct Driver {
 }
 impl Driver {
     fn new(limits: &StreamLimits) -> Self {
-        let mut echoes = EchoState::new(limits.streams, limits.messages, limits.message_bytes);
+        let mut echoes = EchoState::new(limits.stream_count, limits.messages, limits.message_bytes);
         echoes.max_assembly = limits.assembly_bytes;
         echoes.max_queued = limits.queued_bytes;
         Self {
@@ -821,7 +819,7 @@ impl Driver {
             if self.closed {
                 return Err(Failure::Shape);
             }
-            // The E_CLOSE answer: parts, the end marks of the streams the close ends, then at most one
+            // The E_CLOSE answer: parts, the end mark of each stream the close ends, then at most one
             // CLOSE.
             if matches!(call, Call::Close)
                 && !matches!(out, Output::Write(_) | Output::WireEnd(..) | Output::Close)
@@ -854,17 +852,17 @@ impl Driver {
                     self.closed = true;
                     self.progress = self.progress.saturating_add(1);
                 }
-                Output::Head(s, ended) => {
-                    self.echoes.stream(s)?;
+                Output::Head(id, ended) => {
+                    self.echoes.stream(id)?;
                     if ended {
-                        self.echoes.end(s);
+                        self.echoes.end(id);
                     }
                 }
                 Output::Body(s, flags, bytes) => {
                     self.echoes.body(s, flags, &bytes)?;
                     self.progress = self.progress.saturating_add(bytes.len() as u64);
                     // The bytes are taken (held for the echo within this host's own bounds, or dropped):
-                    // a multiplexing session is owed that much credit, an ended stream's tail included.
+                    // a multiplexing session is owed that much credit, the tail of an ended stream included.
                     if self.multiplex && !bytes.is_empty() {
                         let taken = bytes.len() as u64;
                         match self.owed.iter_mut().find(|(id, _)| *id == s) {
@@ -874,7 +872,7 @@ impl Driver {
                     }
                 }
                 Output::End(s) => {
-                    if self.echoes.streams.contains_key(&s) {
+                    if self.echoes.open.contains_key(&s) {
                         self.progress = self.progress.saturating_add(1);
                     }
                     self.echoes.end(s);

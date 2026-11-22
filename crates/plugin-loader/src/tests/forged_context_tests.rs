@@ -24,7 +24,7 @@ use busbar_plugin_abi::fail::{CallError, Fail, FaultReason};
 use busbar_plugin_abi::host::Host;
 use busbar_plugin_abi::host_side::caller::{CallStack, Caller, InstanceLimits};
 use busbar_plugin_abi::host_side::driver::{Driver, Image, Instance, InstanceParts};
-use busbar_plugin_abi::host_side::pool::Pool;
+use busbar_plugin_abi::host_side::out_bufs::BufQueues;
 use busbar_plugin_abi::host_side::scrub::Scrub;
 use busbar_plugin_abi::host_side::HOST;
 use busbar_plugin_abi::need::ChainBytes;
@@ -214,7 +214,7 @@ fn leads_with_forged(bytes: &[u8]) -> bool {
 fn a_forged_context_in_a_session_call_answers_fault_and_quarantines() {
     let inst = hosted();
     let proxy = Proxy::bind(Arc::clone(&inst)).expect("a plane instance");
-    let mut buf = Pool::global().acquire(MAX_OUT);
+    let mut buf = BufQueues::global().acquire(MAX_OUT);
     let (session, answer) = proxy
         .request(&mut buf, Mono::NONE, &req(), b"")
         .expect("the request opens its session");
@@ -223,14 +223,14 @@ fn a_forged_context_in_a_session_call_answers_fault_and_quarantines() {
     drop(buf);
 
     // The control: the same non-lifecycle call without the forged context is OK and the instance stays live.
-    let mut buf = Pool::global().acquire(MAX_OUT);
+    let mut buf = BufQueues::global().acquire(MAX_OUT);
     let honest = session_calls::upstream(&mut session, &mut buf, Mono::NONE, &target(0))
         .expect("an honest upstream answers");
     assert!(honest.is_ok());
     drop(buf);
     assert!(inst.is_live(), "an honest call is not a fault");
 
-    let mut buf = Pool::global().acquire(MAX_OUT);
+    let mut buf = BufQueues::global().acquire(MAX_OUT);
     let forged = session_calls::upstream(&mut session, &mut buf, Mono::NONE, &target(FORGE)).err();
     assert!(
         leads_with_forged(buf.bytes()),
@@ -244,7 +244,7 @@ fn a_forged_context_in_a_session_call_answers_fault_and_quarantines() {
     drop(buf);
     assert!(!inst.is_live(), "the forging instance was not quarantined");
 
-    let mut buf = Pool::global().acquire(MAX_OUT);
+    let mut buf = BufQueues::global().acquire(MAX_OUT);
     assert_eq!(
         session_calls::upstream(&mut session, &mut buf, Mono::NONE, &target(0)).err(),
         Some(CallError::Quarantined),
@@ -279,7 +279,7 @@ fn a_forged_context_in_an_async_final_answer_answers_fault_and_quarantines() {
     let needs = crate::chains::DeniedNeeds;
     let admin = |op: u32| {
         let mut drv = Driver::new(&needs, caller(&inst));
-        let arg = Pool::global().acquire(MAX_OUT);
+        let arg = BufQueues::global().acquire(MAX_OUT);
         futures::executor::block_on(proxy.admin(&mut drv, Mono::NONE, arg, op))
     };
 
@@ -307,7 +307,7 @@ fn a_forged_context_in_a_plain_call_answers_fault_and_quarantines() {
     let inst = hosted();
     let proxy = Proxy::bind(Arc::clone(&inst)).expect("a plane instance");
 
-    let mut buf = Pool::global().acquire(MAX_OUT);
+    let mut buf = BufQueues::global().acquire(MAX_OUT);
     let honest = proxy
         .render(&mut buf, Mono::NONE, &req(), 0, b"")
         .expect("an honest render answers");
@@ -315,7 +315,7 @@ fn a_forged_context_in_a_plain_call_answers_fault_and_quarantines() {
     drop(buf);
     assert!(inst.is_live(), "an honest call is not a fault");
 
-    let mut buf = Pool::global().acquire(MAX_OUT);
+    let mut buf = BufQueues::global().acquire(MAX_OUT);
     let forged = proxy.render(&mut buf, Mono::NONE, &req(), FORGE, b"").err();
     assert!(
         leads_with_forged(buf.bytes()),
@@ -329,7 +329,7 @@ fn a_forged_context_in_a_plain_call_answers_fault_and_quarantines() {
     drop(buf);
     assert!(!inst.is_live(), "the forging instance was not quarantined");
 
-    let mut buf = Pool::global().acquire(MAX_OUT);
+    let mut buf = BufQueues::global().acquire(MAX_OUT);
     assert_eq!(
         proxy.render(&mut buf, Mono::NONE, &req(), 0, b"").err(),
         Some(CallError::Quarantined),

@@ -54,7 +54,7 @@ pub struct Caller<'a> {
     /// caller connections (§12.12), tickets (§12.11), login state (§12.6), queued pushes (§12.9), the trust
     /// book (§12.14). Never a runtime id and never a config hash.
     pub name: &'a str,
-    /// Runtime only (in-memory tables: bindings, pools, caches, watchdog). Allocated by the registry before
+    /// Runtime only (in-memory tables: bindings, connection sets, caches, watchdog). Allocated by the registry before
     /// `describe`/`open` run, so open chains have it too. Never persisted.
     pub instance: u64,
     /// The instance's watchdog slot (§10.6).

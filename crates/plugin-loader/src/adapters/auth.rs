@@ -16,7 +16,7 @@ use busbar_plugin_abi::host_side::answer::Answer;
 use busbar_plugin_abi::host_side::caller::{BoxFut, Caller};
 use busbar_plugin_abi::host_side::driver::{Driver, Instance};
 use busbar_plugin_abi::host_side::needs::Needs;
-use busbar_plugin_abi::host_side::pool::{sync_out, Pool, PooledOut};
+use busbar_plugin_abi::host_side::out_bufs::{sync_out, BufQueues, HostOut};
 use busbar_plugin_abi::host_side::scrub::{fail_text, Scrub};
 #[cfg(test)]
 use busbar_plugin_abi::records::Reply;
@@ -376,8 +376,8 @@ impl Encode for Nothing {
 
 /// The chain's request buffer with `e` written into it. Done synchronously, before any box is built, so no
 /// request view is held across an await.
-fn chain_req(max_out: usize, e: &impl Encode) -> Result<PooledOut, PortError> {
-    let mut req = Pool::global().acquire(max_out);
+fn chain_req(max_out: usize, e: &impl Encode) -> Result<HostOut, PortError> {
+    let mut req = BufQueues::global().acquire(max_out);
     e.encode(&mut req).map_err(|_| over_max_out())?;
     Ok(req)
 }

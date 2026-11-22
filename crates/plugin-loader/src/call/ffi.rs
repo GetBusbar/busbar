@@ -19,7 +19,7 @@
 //! - `busbar_ffi::host::{ChainBufs, OutLease, Started<K>}` as today.
 //! - the host half (`busbar_plugin_abi::host_side`): `entry::guard`, `entry::guard_fixed`,
 //!   `driver::Instance::live::<K>` (public), `driver::Instance::charge`, `driver::Driver::run`,
-//!   `driver::First`, `proxy::staged` (public), `pool::PooledOut`, `answer::{Answer, OwnedAnswer}`.
+//!   `driver::First`, `proxy::staged` (public), `pool::HostOut`, `answer::{Answer, OwnedAnswer}`.
 
 use std::sync::Arc;
 
@@ -27,7 +27,7 @@ use busbar_plugin_abi::fail::CallError;
 use busbar_plugin_abi::host_side::answer::OwnedAnswer;
 use busbar_plugin_abi::host_side::driver::{Driver, First, Instance};
 use busbar_plugin_abi::host_side::needs::Needs;
-use busbar_plugin_abi::host_side::pool::PooledOut;
+use busbar_plugin_abi::host_side::out_bufs::HostOut;
 use busbar_plugin_abi::types::{Bytes, Pair, Status, Str};
 
 pub use busbar_ffi::host::{ChainBufs, OutLease};
@@ -142,7 +142,7 @@ pub(crate) fn starts<'i, K: Kind>(
 
 /// The chain's request block lent as buffer 0 (no copy, given back to the pool when the token retires).
 #[inline(always)]
-pub(crate) fn staged(req: &mut PooledOut) -> (ChainBufs, usize) {
+pub(crate) fn staged(req: &mut HostOut) -> (ChainBufs, usize) {
     busbar_plugin_abi::host_side::proxy::staged(req)
 }
 
@@ -151,13 +151,13 @@ pub(crate) async fn run<'a, 'i, K, N, F>(
     drv: &'a mut Driver<'a, N>,
     entry: u8,
     max_out: usize,
-    req: PooledOut,
+    req: HostOut,
     start: F,
 ) -> Result<OwnedAnswer, CallError>
 where
     K: Kind,
     N: Needs,
-    F: FnOnce(&mut PooledOut, &mut OutLease) -> First<'i, K> + Send,
+    F: FnOnce(&mut HostOut, &mut OutLease) -> First<'i, K> + Send,
 {
     drv.run::<K, F>(entry, max_out, req, start)
         .await
@@ -170,7 +170,7 @@ where
 pub(crate) fn guard<R>(
     slot: u32,
     entry: u8,
-    out: &mut PooledOut,
+    out: &mut HostOut,
     call: impl FnOnce(&mut OutLease) -> R,
 ) -> Option<R> {
     busbar_plugin_abi::host_side::entry::guard(slot, entry, out, call)

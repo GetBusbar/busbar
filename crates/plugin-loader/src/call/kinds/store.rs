@@ -7,7 +7,7 @@ use busbar_plugin_abi::fail::CallError;
 use busbar_plugin_abi::host_side::answer::{Answer, OwnedAnswer};
 use busbar_plugin_abi::host_side::driver::Driver;
 use busbar_plugin_abi::host_side::needs::Needs;
-use busbar_plugin_abi::host_side::pool::PooledOut;
+use busbar_plugin_abi::host_side::out_bufs::HostOut;
 
 use crate::call::{self, Frame, Mono};
 
@@ -25,7 +25,7 @@ impl Proxy {
         &'a self,
         drv: &'a mut Driver<'a, N>,
         at: Mono,
-        req: PooledOut,
+        req: HostOut,
     ) -> impl std::future::Future<Output = Result<OwnedAnswer, CallError>> + Send + 'a {
         call::chain(&self.to, drv, READ, at, (), req, true)
     }
@@ -35,7 +35,7 @@ impl Proxy {
         &'a self,
         drv: &'a mut Driver<'a, N>,
         at: Mono,
-        req: PooledOut,
+        req: HostOut,
     ) -> impl std::future::Future<Output = Result<OwnedAnswer, CallError>> + Send + 'a {
         call::chain(&self.to, drv, SCAN, at, (), req, true)
     }
@@ -45,7 +45,7 @@ impl Proxy {
         &'a self,
         drv: &'a mut Driver<'a, N>,
         at: Mono,
-        cand: PooledOut,
+        cand: HostOut,
     ) -> impl std::future::Future<Output = Result<OwnedAnswer, CallError>> + Send + 'a {
         call::chain(&self.to, drv, COMMIT, at, (), cand, true)
     }
@@ -55,13 +55,13 @@ impl Proxy {
         &'a self,
         drv: &'a mut Driver<'a, N>,
         at: Mono,
-        dataset: PooledOut,
+        dataset: HostOut,
     ) -> impl std::future::Future<Output = Result<OwnedAnswer, CallError>> + Send + 'a {
         call::chain(&self.to, drv, CLOCK, at, (), dataset, true)
     }
 
     /// No arguments.
-    pub fn info<'o>(&self, buf: &'o mut PooledOut) -> Result<Answer<'o>, CallError> {
+    pub fn info<'o>(&self, buf: &'o mut HostOut) -> Result<Answer<'o>, CallError> {
         call::plain(
             &self.to,
             INFO,

@@ -7,7 +7,7 @@
 //! WBS rule 10: each arm is ignored for the task that lands the last piece it needs; that task writes
 //! the arm's body and un-ignores it in its own MR (red first, then green).
 
-use busbar_plugin_abi::host::{Pool, PooledOut};
+use busbar_plugin_abi::host::{BufQueues, HostOut};
 use busbar_plugin_abi::records::{tag, Records, Writer};
 
 /// A block drawn from the pool is zero over its whole capacity, so an answer that claims `len = cap` parses
@@ -16,7 +16,9 @@ use busbar_plugin_abi::records::{tag, Records, Writer};
 fn a_fresh_miss_parses_as_zero() {
     const CREDENTIAL: &[u8] = b"Authorization: Bearer 9f8e7d6c";
     // More blocks than the queue can hold at once: some are misses, some reuses; all must be zero.
-    let drawn: Vec<PooledOut> = (0..512).map(|_| Pool::global().acquire(1 << 20)).collect();
+    let drawn: Vec<HostOut> = (0..512)
+        .map(|_| BufQueues::global().acquire(1 << 20))
+        .collect();
     for buf in &drawn {
         assert_eq!(buf.capacity(), 4096, "every entry buffer starts at 4 KiB");
         assert!(buf.whole().iter().all(|&b| b == 0));
@@ -29,11 +31,11 @@ fn a_fresh_miss_parses_as_zero() {
         );
     }
     drop(drawn);
-    let mut used = Pool::global().acquire(1 << 20);
+    let mut used = BufQueues::global().acquire(1 << 20);
     used.put(tag::FACT_TEXT, CREDENTIAL).expect("fits");
     drop(used);
     for _ in 0..512 {
-        let buf = Pool::global().acquire(1 << 20);
+        let buf = BufQueues::global().acquire(1 << 20);
         assert!(!buf
             .whole()
             .windows(CREDENTIAL.len())

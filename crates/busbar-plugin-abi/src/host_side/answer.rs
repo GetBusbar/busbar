@@ -17,7 +17,7 @@
 use zerocopy::FromBytes;
 
 use crate::fail::{FAIL_FACT_KEYS, FAIL_TEXT_WIRE_MAX, FaultReason};
-use crate::host_side::pool::PooledOut;
+use crate::host_side::out_bufs::HostOut;
 use crate::records::{FactRec, FailRec, MetricObs, RecErr, RecHead, Records, U32Rec, tag};
 use crate::types::Status;
 
@@ -251,13 +251,13 @@ impl<'o> Answer<'o> {
 /// An async answer: owns its pooled buffer.
 pub struct OwnedAnswer {
     status: Status,
-    buf: PooledOut,
+    buf: HostOut,
     layout: Layout,
 }
 impl OwnedAnswer {
     /// Validates the terminal answer in `buf` (as `Answer::parse`: an async chain opens no session, so a TOKEN
     /// in its final answer is FAULT UnknownTag) and keeps it; on a FAULT the buffer drops (zeroed, released).
-    pub fn new(status: Status, buf: PooledOut) -> Result<OwnedAnswer, FaultReason> {
+    pub fn new(status: Status, buf: HostOut) -> Result<OwnedAnswer, FaultReason> {
         let layout = layout(status, buf.bytes(), Caller::Other)?;
         Ok(OwnedAnswer {
             status,
@@ -341,7 +341,7 @@ pub fn decode_metrics(
 mod tests {
     use super::*;
     use crate::fail::fact::{FACT_BACKEND_STATUS, FACT_RETRY_AFTER_S};
-    use crate::host_side::pool::Pool;
+    use crate::host_side::out_bufs::BufQueues;
     use crate::records::{Reply, TokenRec, Writer};
     use zerocopy::IntoBytes;
 
@@ -410,7 +410,7 @@ mod tests {
             "a sync call that opens nothing"
         );
         assert!(Answer::parse_opener(Status::OK, r.as_bytes()).is_ok());
-        let mut buf = Pool::global().acquire(1 << 20);
+        let mut buf = BufQueues::global().acquire(1 << 20);
         crate::records::RawWrite::room(&mut buf, r.len()).expect("room");
         crate::records::RawWrite::append(&mut buf, r.as_bytes());
         assert_eq!(
@@ -611,7 +611,7 @@ mod tests {
 
     #[test]
     fn an_owned_answer_reborrows_its_validated_layout() {
-        let mut buf = Pool::global().acquire(1 << 20);
+        let mut buf = BufQueues::global().acquire(1 << 20);
         let r = {
             let mut r = fail(Status::FAILED, 7, "down");
             error(&mut r, 42);
@@ -627,7 +627,7 @@ mod tests {
             (a.fail_error(), a.fail_fact(FACT_RETRY_AFTER_S)),
             (42, Some(9))
         );
-        let bad = Pool::global().acquire(1 << 20);
+        let bad = BufQueues::global().acquire(1 << 20);
         assert_eq!(
             OwnedAnswer::new(Status::REFUSED, bad).err(),
             Some(FaultReason::MissingFail)

@@ -350,7 +350,7 @@ crate::kind! {
 
                 pub fn verify<'o>(
                     &self,
-                    buf: &'o mut crate::host_side::pool::PooledOut,
+                    buf: &'o mut crate::host_side::out_bufs::HostOut,
                     req: &AuthReq<'_>,
                 ) -> Result<crate::host_side::answer::Answer<'o>, crate::fail::CallError> {
                     crate::host_side::proxy::sync(&self.inst, crate::host_side::proxy::entry(M_VERIFY), buf, |lease| {
@@ -361,7 +361,7 @@ crate::kind! {
                 pub fn login<'a, N: crate::host_side::needs::Needs>(
                     &'a self,
                     drv: &'a mut crate::host_side::driver::Driver<'a, N>,
-                    req: crate::host_side::pool::PooledOut,
+                    req: crate::host_side::out_bufs::HostOut,
                     step: u32,
                 ) -> impl core::future::Future<
                     Output = Result<crate::host_side::answer::OwnedAnswer, crate::fail::CallError>,
@@ -380,7 +380,7 @@ crate::kind! {
                 pub fn outbound<'a, N: crate::host_side::needs::Needs>(
                     &'a self,
                     drv: &'a mut crate::host_side::driver::Driver<'a, N>,
-                    req: crate::host_side::pool::PooledOut,
+                    req: crate::host_side::out_bufs::HostOut,
                 ) -> impl core::future::Future<
                     Output = Result<crate::host_side::answer::OwnedAnswer, crate::fail::CallError>,
                 > + Send
@@ -398,7 +398,7 @@ crate::kind! {
                 pub fn refresh<'a, N: crate::host_side::needs::Needs>(
                     &'a self,
                     drv: &'a mut crate::host_side::driver::Driver<'a, N>,
-                    req: crate::host_side::pool::PooledOut,
+                    req: crate::host_side::out_bufs::HostOut,
                 ) -> impl core::future::Future<
                     Output = Result<crate::host_side::answer::OwnedAnswer, crate::fail::CallError>,
                 > + Send
@@ -413,7 +413,7 @@ crate::kind! {
                 pub fn serve<'a, N: crate::host_side::needs::Needs>(
                     &'a self,
                     drv: &'a mut crate::host_side::driver::Driver<'a, N>,
-                    req: crate::host_side::pool::PooledOut,
+                    req: crate::host_side::out_bufs::HostOut,
                 ) -> impl core::future::Future<
                     Output = Result<crate::host_side::answer::OwnedAnswer, crate::fail::CallError>,
                 > + Send

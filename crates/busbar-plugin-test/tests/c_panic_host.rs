@@ -72,10 +72,10 @@ fn every_host_fn_panicking_inside_a_real_entry_answers_its_fallback() {
     use busbar_plugin_abi::host::{alg, crypto_status};
     use busbar_plugin_abi::host_side::entry;
     use busbar_plugin_abi::host_side::host_vt::{conformance, HOST};
-    use busbar_plugin_abi::host_side::pool::Pool;
+    use busbar_plugin_abi::host_side::out_bufs::BufQueues;
 
     let fns = HOST.fns();
-    let mut out = Pool::global().acquire(4096);
+    let mut out = BufQueues::global().acquire(4096);
     let faults_before = HOST_FAULTS[HOST_PANIC].load(Relaxed);
     let (answers, caught) = entry::guard(0x00C0_FFEE, 1, &mut out, |_| {
         let before = conformance::caught();

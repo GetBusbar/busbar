@@ -111,7 +111,7 @@ crate::kind! {
                 pub fn resolve<'a, N: crate::host_side::needs::Needs>(
                     &'a self,
                     drv: &'a mut crate::host_side::driver::Driver<'a, N>,
-                    req: crate::host_side::pool::PooledOut,
+                    req: crate::host_side::out_bufs::HostOut,
                 ) -> impl core::future::Future<
                     Output = Result<crate::host_side::answer::OwnedAnswer, crate::fail::CallError>,
                 > + Send

@@ -196,7 +196,7 @@ fn a_scan_request_carries_after_only_with_its_flag() {
 
 #[test]
 fn the_clock_request_is_the_dataset_s_sixteen_bytes() {
-    let mut w = busbar_plugin_abi::host_side::pool::Pool::global().acquire(4096);
+    let mut w = busbar_plugin_abi::host_side::out_bufs::BufQueues::global().acquire(4096);
     encode_dataset(&mut w, &DatasetId([9; 16])).unwrap();
     assert_eq!(w.bytes(), &[9u8; 16][..]);
 }

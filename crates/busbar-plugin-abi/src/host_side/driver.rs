@@ -31,7 +31,7 @@ use crate::host_side::needs::{
     ConnId, DirNeed, FetchNeed, NeedErr, NeedOut, Needs, OpenNeed, RES_FIXED, RecordNeed, TlsMode,
     status_of,
 };
-use crate::host_side::pool::{ChainBufs, Pool, PooledOut};
+use crate::host_side::out_bufs::{BufQueues, ChainBufs, HostOut};
 use crate::host_side::scrub::Scrub;
 use crate::host_side::watch::{self, ENTRY_CANCEL, ENTRY_RESUME};
 use crate::need::{NeedRec, dir, egress, need_flag, need_status, op};
@@ -257,7 +257,7 @@ impl Drop for Instance {
         let _migration = crate::host_side::entry::MigrationScope::deny();
         let closed: Arc<dyn Any + Send + Sync> = Arc::new(());
         let mut live = Some(core::mem::replace(&mut self.live, closed));
-        let mut out = Pool::global().acquire(self.max_out);
+        let mut out = BufQueues::global().acquire(self.max_out);
         let _ = crate::host_side::entry::guard(
             self.slot,
             crate::host_side::watch::ENTRY_CLOSE,
@@ -351,12 +351,12 @@ impl<'a, N: Needs> Driver<'a, N> {
         &mut self,
         entry: u8,
         max_out: usize,
-        req: PooledOut,
+        req: HostOut,
         start: F,
     ) -> Result<Finished<K>, CallError>
     where
         K: Kind,
-        F: FnOnce(&mut PooledOut, &mut OutLease) -> First<'i, K> + Send,
+        F: FnOnce(&mut HostOut, &mut OutLease) -> First<'i, K> + Send,
     {
         let caller = &self.caller;
         let mut guard: ChainGuard<'_, 'i, N, K> = ChainGuard {
@@ -367,8 +367,8 @@ impl<'a, N: Needs> Driver<'a, N> {
             needed: false,
             bufs: ChainBufs {
                 req,
-                out: [Pool::global().acquire(max_out), PooledOut::default()],
-                results: PooledOut::default(),
+                out: [BufQueues::global().acquire(max_out), HostOut::default()],
+                results: HostOut::default(),
             },
         };
         let first = {
@@ -700,7 +700,7 @@ pub(crate) fn step<R>(
     slot: u32,
     entry: u8,
     migration: Option<&Arc<crate::host_side::entry::StoreMigrationAdmission>>,
-    out: &mut PooledOut,
+    out: &mut HostOut,
     call: impl FnOnce(&mut OutLease) -> R,
 ) -> Option<R> {
     let _outermost = Outermost::enter();
@@ -775,7 +775,7 @@ async fn run_needs<N: Needs>(
     needs: &N,
     cx: &Caller<'_>,
     answer: &[u8],
-    results: &mut PooledOut,
+    results: &mut HostOut,
     count: usize,
     max_out: usize,
 ) -> Result<(), FaultReason> {

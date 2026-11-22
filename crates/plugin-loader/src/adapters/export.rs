@@ -25,7 +25,7 @@ use busbar_plugin_abi::host_side::answer::Answer;
 use busbar_plugin_abi::host_side::caller::{BoxFut, Caller};
 use busbar_plugin_abi::host_side::driver::Driver;
 use busbar_plugin_abi::host_side::needs::Needs;
-use busbar_plugin_abi::host_side::pool::{sync_bufs, Pool};
+use busbar_plugin_abi::host_side::out_bufs::{sync_bufs, BufQueues};
 use busbar_plugin_abi::host_side::scrub::fail_text;
 use busbar_plugin_abi::kinds::export::export::{
     tag, CustodyRec, RecorderRec, ScopeRec, CUSTODY_ACCEPTED, FB_SPAN_RECORDS, M_CONFIRM, M_RENDER,
@@ -329,7 +329,7 @@ impl<N: Needs> ExportPort for ExportAdapter<N> {
     ) -> BoxFut<'a, Result<Delivered, PortError>> {
         Box::pin(async move {
             let inst = self.proxy.instance();
-            let mut req = Pool::global().acquire(inst.max_out);
+            let mut req = BufQueues::global().acquire(inst.max_out);
             encode_batch(&mut req, lines).map_err(|_| too_big())?;
             let caller = Caller {
                 plugin: &inst.identity,
@@ -379,7 +379,7 @@ impl<N: Needs> ExportPort for ExportAdapter<N> {
     fn confirm(&self, cx: CallCx, delivery: u64) -> BoxFut<'_, Result<Custody, PortError>> {
         Box::pin(async move {
             let inst = self.proxy.instance();
-            let req = Pool::global().acquire(inst.max_out);
+            let req = BufQueues::global().acquire(inst.max_out);
             let caller = Caller {
                 plugin: &inst.identity,
                 kind: KindCode::Export,

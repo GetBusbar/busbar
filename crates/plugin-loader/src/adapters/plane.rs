@@ -25,7 +25,7 @@ use busbar_plugin_abi::host_side::answer::Answer;
 use busbar_plugin_abi::host_side::caller::{BoxFut, Caller};
 use busbar_plugin_abi::host_side::driver::Driver;
 use busbar_plugin_abi::host_side::needs::Needs;
-use busbar_plugin_abi::host_side::pool::{sync_out, Pool};
+use busbar_plugin_abi::host_side::out_bufs::{sync_out, BufQueues};
 use busbar_plugin_abi::host_side::scrub::{fail_text, Scrub};
 use busbar_plugin_abi::plane::{self as p, tag as t, PlaneReq, Target};
 use busbar_plugin_abi::records::{
@@ -2631,7 +2631,7 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
     ) -> BoxFut<'a, Result<Vec<u8>, PortError>> {
         Box::pin(async move {
             let max_out = self.live()?;
-            let mut req = Pool::global().acquire(max_out);
+            let mut req = BufQueues::global().acquire(max_out);
             copy_records(&mut req, arg)?;
             let mut drv = Driver::new(&*self.needs, self.caller(&cx));
             let owned = self

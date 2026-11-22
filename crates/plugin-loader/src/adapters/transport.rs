@@ -17,7 +17,7 @@ use busbar_plugin_abi::fail::fact::{FACT_BACKEND_STATUS, FACT_RETRY_AFTER_S};
 use busbar_plugin_abi::fail::failed::F_LIMIT;
 use busbar_plugin_abi::fail::{CallError, FaultReason};
 use busbar_plugin_abi::host_side::answer::Answer;
-use busbar_plugin_abi::host_side::pool::{sync_out, PooledOut};
+use busbar_plugin_abi::host_side::out_bufs::{sync_out, HostOut};
 use busbar_plugin_abi::host_side::scrub::{fail_text, Scrub};
 use busbar_plugin_abi::records::{tag as generic, Rec, RecErr, Records, Reply, U32Rec, Writer};
 use busbar_plugin_abi::transport::{
@@ -129,10 +129,7 @@ impl TransportAdapter {
         s: &mut TransportSession,
         call: Call<'_>,
         sink: &mut dyn FnMut(TransportOut<'_>),
-        f: impl for<'o> FnOnce(
-            &mut TransportSession,
-            &'o mut PooledOut,
-        ) -> Result<Answer<'o>, CallError>,
+        f: impl for<'o> FnOnce(&mut TransportSession, &'o mut HostOut) -> Result<Answer<'o>, CallError>,
     ) -> Result<(), PortError> {
         sync_out(self.max_out, |out| {
             let a = f(s, out).map_err(PortError::Call)?;
@@ -337,7 +334,7 @@ impl TransportPort for TransportAdapter {
 
     /// The argument is one record (R6b): EVENT_PATH and EVENT_KEYING through the §8.8 encoders, EV_RENDEZVOUS
     /// one generic TEXT. It is written into a `Reply`, which zeroes its bytes on growth and drop (I11: the
-    /// keying material). `impl Writer for PooledOut` is on dev; moving this onto the thread's `args` buffer is a later
+    /// keying material). `impl Writer for HostOut` is on dev; moving this onto the thread's `args` buffer is a later
     /// optimisation, not a correctness gap.
     fn event(
         &self,

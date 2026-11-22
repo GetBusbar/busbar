@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Host-owned output buffers and the process-wide buffer pool (IF §10.1; W1-H1).
+//! Host-owned output buffers and the process-wide buffer queues (IF §10.1; W1-H1).
 //!
 //! UNSAFE-MIN r3.1 (owner-approved, later than the IF): an entry's out buffer reaches the plugin only as a
 //! busbar-ffi `OutLease`, which owns a `Vec<u8>` for the entry and does `grow` itself. So an `OutBuf` is backed
 //! by a `Vec<u8>` allocated zeroed over its whole length (`vec![0u8; cap]` is `alloc_zeroed`), where the IF wrote
 //! `Vec<u64>`: the records reader copies every Pod out (`read_from_prefix`), so no reader relies on the 8-byte
-//! alignment, and a `Vec<u64>` cannot be handed to busbar-ffi without a copy. `PooledOut::lend` moves the buffer
+//! alignment, and a `Vec<u64>` cannot be handed to busbar-ffi without a copy. `HostOut::lend` moves the buffer
 //! into the lease for one entry and takes it back after (`OutLease::into_buf`), applying the plugin-stated length
 //! through the H1/H2 clamp. The buffer's length is its capacity (`own_cap`, host state); nothing here calls
 //! `with_capacity`, `reserve`, `set_len` or `MaybeUninit` (C-ZEROIZE-FRESH).
@@ -51,12 +51,12 @@ fn wipe(bytes: &mut [u8]) {
 /// (round 6: the capacity is never counted as exposed, so zeroing stays O(bytes written)). Implements `Writer` (so the §8.8 encoders write into it). Capacity is always one of
 /// the four class sizes (4 KiB, 64 KiB, 1 MiB, 16 MiB) or, above 16 MiB (store only, ≤ max_out), exact.
 /// **Growth** (Host::grow, a Writer write past capacity, NeedOut appends): take a buffer of the smallest class
-/// that fits `len + need` from the pool (or allocate one), copy `[0, min(len, own_cap))`, zero the old buffer over
+/// that fits `len + need` from the queues (or allocate one), copy `[0, min(len, own_cap))`, zero the old buffer over
 /// `[0, high_water)`, release the old buffer to its own class queue, carry `high_water = min(len, own_cap)` over.
 /// Never `Vec::reserve`/`realloc` (I11). Over max_out: no growth, `grow` returns false.
 /// **Round 23 (binding r4 H2, ABI-DECISION.md:215 "zero-initialized on growth, so no uninitialised byte is ever
 /// read"), normative: every OutBuf allocation is zeroed over its whole capacity** (`vec![0u64; cap / 8]`, which
-/// is `alloc_zeroed`: fresh pages from the OS cost no write), on a pool miss, on growth into a class whose queue
+/// is `alloc_zeroed`: fresh pages from the OS cost no write), on a queue miss, on growth into a class whose queue
 /// is empty, and for the exact-size store buffers above 16 MiB. `Vec::with_capacity` (or `set_len`, or
 /// `MaybeUninit` storage) exposed as `cap` is forbidden: the host parses `[0, min(out.len, own_cap))` with
 /// `out.len` set by the plugin, and only `[0, high_water)` is ever re-zeroed, so the claims below that
@@ -106,25 +106,25 @@ impl OutBuf {
     }
 }
 
-/// A pooled OutBuf. Drop zeroes `[0, high_water)` (I11: credentials pass through every kind's buffers — WRITE
+/// A queued OutBuf. Drop zeroes `[0, high_water)` (I11: credentials pass through every kind's buffers — WRITE
 /// args, FETCH headers, SET_HEADER, STATE, STORE values; O(bytes written)) and releases it to the queue of
 /// **its current class** (a buffer that grew is in the larger class's queue, never the class it started in),
 /// from whatever thread drops it. A buffer never exposes bytes past its own capacity (the host reads
 /// `min(out.len, own_cap)`, r4 H2; `own_cap` from host state), so neither stale bytes nor memory past the block
-/// can be parsed. Every PooledOut handed to an
+/// can be parsed. Every HostOut handed to an
 /// entry has ≥ 4 KiB capacity, so a FAIL record always fits (§3.2).
 #[derive(Default)]
-pub struct PooledOut {
+pub struct HostOut {
     buf: Option<OutBuf>,
-    /// The pool it returns to (`Pool::global()` when none: a handle built by `Default` holds no buffer).
-    pool: Option<&'static Pool>,
+    /// The queues it returns to (`BufQueues::global()` when none: a handle built by `Default` holds no buffer).
+    queues: Option<&'static BufQueues>,
 }
-impl PooledOut {
+impl HostOut {
     /// The empty handle, usable in a `const` thread-local.
-    pub(crate) const fn empty() -> PooledOut {
-        PooledOut {
+    pub(crate) const fn empty() -> HostOut {
+        HostOut {
             buf: None,
-            pool: None,
+            queues: None,
         }
     }
 
@@ -153,12 +153,12 @@ impl PooledOut {
         Some((core::mem::take(&mut held.buf), len))
     }
     /// Zeroes what the block exposed and frees it, never to a queue (a sync answer that grew: the thread does
-    /// not keep it and neither does the pool). The handle is empty after.
+    /// not keep it and neither does the queues). The handle is empty after.
     fn discard(&mut self) {
         if let Some(mut held) = self.buf.take() {
             held.clear();
             if let Some(observer) = OBSERVER.get() {
-                observer(PoolEvent::Released {
+                observer(BufEvent::Released {
                     block: held.buf.as_ptr().addr(),
                     bytes: &held.buf,
                 });
@@ -172,7 +172,7 @@ impl PooledOut {
         self.append(bytes);
         Ok(())
     }
-    /// Round 9: false for the empty handle (`PooledOut::default()`: no buffer, Drop does nothing, no queue op).
+    /// Round 9: false for the empty handle (`HostOut::default()`: no buffer, Drop does nothing, no queue op).
     pub fn is_held(&self) -> bool {
         self.buf.is_some()
     }
@@ -222,8 +222,8 @@ impl PooledOut {
         Some(answer)
     }
 
-    fn pool(&self) -> &'static Pool {
-        self.pool.unwrap_or_else(Pool::global)
+    fn queues(&self) -> &'static BufQueues {
+        self.queues.unwrap_or_else(BufQueues::global)
     }
 
     /// Up to `n` writable bytes after the written ones (grown like any write, within max_out), counted as
@@ -249,7 +249,7 @@ impl PooledOut {
     }
 }
 
-impl RawWrite for PooledOut {
+impl RawWrite for HostOut {
     fn written(&self) -> usize {
         self.buf.as_ref().map_or(0, |held| held.len)
     }
@@ -257,7 +257,7 @@ impl RawWrite for PooledOut {
     /// written bytes copied over, the old block zeroed over what was written and released to its own class.
     /// Never `reserve`/`realloc` (I11). Over max_out: Full, nothing changed. An empty handle has no room.
     fn room(&mut self, need: usize) -> Result<(), Full> {
-        let pool = self.pool();
+        let queues = self.queues();
         let held = self.buf.as_mut().ok_or(Full)?;
         let want = held.len.checked_add(need).ok_or(Full)?;
         if want <= held.cap() {
@@ -266,19 +266,19 @@ impl RawWrite for PooledOut {
         if want > held.max_out {
             return Err(Full);
         }
-        let mut grown = pool.take(want, held.max_out);
+        let mut grown = queues.take(want, held.max_out);
         if let (Some(dst), Some(src)) = (grown.buf.get_mut(..held.len), held.buf.get(..held.len)) {
             dst.copy_from_slice(src);
         }
         grown.len = held.len;
         grown.raise(held.len);
         let old = core::mem::replace(held, grown);
-        pool.release(old);
+        queues.release(old);
         Ok(())
     }
     fn append(&mut self, bytes: &[u8]) {
         let Some(held) = self.buf.as_mut() else {
-            assert!(bytes.is_empty(), "a write into an empty PooledOut");
+            assert!(bytes.is_empty(), "a write into an empty HostOut");
             return;
         };
         let end = held.len + bytes.len();
@@ -311,7 +311,7 @@ impl RawWrite for PooledOut {
 /// Every write goes through records.rs's own sink helpers, in place: a whole record (`put_parts`), or a nested
 /// record opened, filled and back-patched in this buffer (`put_nested_in`, `put_metric_in`), with no scratch
 /// allocation on the §8.8 encoder path. A nested write that runs out of room is truncated, which zeroes it.
-impl Writer for PooledOut {
+impl Writer for HostOut {
     fn put_parts(&mut self, tag: u16, parts: &[&[u8]]) -> Result<(), Full> {
         put_parts(self, tag, parts)
     }
@@ -363,69 +363,69 @@ impl Writer for PooledOut {
     }
 }
 
-impl Drop for PooledOut {
+impl Drop for HostOut {
     fn drop(&mut self) {
         if let Some(held) = self.buf.take() {
-            self.pool().release(held);
+            self.queues().release(held);
         }
     }
 }
 
-/// Pool sizing. `inflight` = the number of concurrently live async chains the pool keeps allocation-free
-/// (config `plugins.pool.inflight`, default 1,024; boot sets it ≥ the connector's request concurrency limit).
+/// BufQueues sizing. `inflight` = the number of concurrently live async chains the queues keep allocation-free
+/// (default 1,024; boot sets it ≥ the connector's request concurrency limit).
 /// Each live chain holds at most 4 buffers (§10.1 ChainBufs; round 9: 2 until its first NEED), almost always class 0.
 /// Queue capacities: class 0 (4 KiB) = 4 × inflight; class 1 (64 KiB) = inflight / 4; class 2 (1 MiB) = 16;
 /// class 3 (16 MiB) = 2. Retained bytes are therefore bounded: at the default 16 MiB + 16 MiB + 16 MiB + 32 MiB
 /// = 80 MiB worst case, and only what was actually used (buffers are allocated lazily, on a miss).
 #[derive(Clone, Copy, Debug)]
-pub struct PoolCaps {
+pub struct BufQueueCaps {
     pub inflight: u32,
 }
-impl Default for PoolCaps {
+impl Default for BufQueueCaps {
     fn default() -> Self {
-        PoolCaps { inflight: 1024 }
+        BufQueueCaps { inflight: 1024 }
     }
 }
 
-/// The process-wide buffer pool: one bounded lock-free MPMC queue (`crossbeam_queue::ArrayQueue<OutBuf>`,
-/// AGREED 209: a crate, not ours) per size class, capacities from PoolCaps. acquire = one pop of the class that
+/// The process-wide buffer queues: one bounded lock-free MPMC queue (`crossbeam_queue::ArrayQueue<OutBuf>`,
+/// AGREED 209: a crate, not ours) per size class, capacities from BufQueueCaps. acquire = one pop of the class that
 /// fits (a miss allocates, zeroed over the whole capacity, round 23: warm-up, or more than `inflight` chains
-/// live; counted in `plugin_pool_miss_total`);
+/// live; counted in [`BufQueues::misses`]);
 /// release = zero the prefix, then one push to the buffer's current class, or free the buffer when that queue
-/// is full (counted in `plugin_pool_drop_total`). Buffers carry no thread affinity, so a chain that starts on
-/// worker A and ends on worker B returns its buffers to the shared queue. Buffers above 16 MiB are never pooled.
-pub struct Pool {
+/// is full (counted in [`BufQueues::drops`]). Buffers carry no thread affinity, so a chain that starts on
+/// worker A and ends on worker B returns its buffers to the shared queue. Buffers above 16 MiB are never queued.
+pub struct BufQueues {
     queues: [ArrayQueue<OutBuf>; 4],
     misses: AtomicU64,
     drops: AtomicU64,
 }
 
-static GLOBAL: OnceLock<Pool> = OnceLock::new();
+static GLOBAL: OnceLock<BufQueues> = OnceLock::new();
 
-/// C-CANCEL-OPEN (IF §14 round 8: "a pool instrumented to record acquire/release"): one block leaving or coming
-/// back to a pool, as the process's [`observe_pool`] observer sees it, on the thread that moved it.
+/// C-CANCEL-OPEN (IF §14 round 8: queues instrumented to record acquire and release): one block leaving or coming
+/// back to the queues, as the process's [`observe_bufs`] observer sees it, on the thread that moved it.
 #[derive(Clone, Copy, Debug)]
-pub enum PoolEvent<'a> {
-    /// A block left the pool for an acquire or a growth (popped, or allocated zeroed on a miss): its address.
+pub enum BufEvent<'a> {
+    /// A block left the queues for an acquire or a growth (popped, or allocated zeroed on a miss): its address.
     Taken { block: usize },
     /// A block came back: its address and its whole bytes, after the release zeroed what it exposed and before it
     /// is pushed to its queue or freed.
     Released { block: usize, bytes: &'a [u8] },
 }
 
-static OBSERVER: OnceLock<for<'a> fn(PoolEvent<'a>)> = OnceLock::new();
+static OBSERVER: OnceLock<for<'a> fn(BufEvent<'a>)> = OnceLock::new();
 
-/// Installs the process's one pool observer (a conformance probe: production installs none, and every take and
+/// Installs the process's one buffer observer (a conformance probe: production installs none, and every take and
 /// release then costs one load). The first call wins; later ones are ignored.
-pub fn observe_pool(observer: for<'a> fn(PoolEvent<'a>)) {
+pub fn observe_bufs(observer: for<'a> fn(BufEvent<'a>)) {
     let _ = OBSERVER.set(observer);
 }
 
-impl Pool {
-    /// A pool sized by `caps` (tests build their own and leak it; production has the one global).
-    pub(crate) fn new(caps: PoolCaps) -> Pool {
+impl BufQueues {
+    /// Queues sized by `caps` (tests build their own and leak it; production has the one global).
+    pub(crate) fn new(caps: BufQueueCaps) -> BufQueues {
         let inflight = usize::try_from(caps.inflight).unwrap_or(usize::MAX).max(1);
-        Pool {
+        BufQueues {
             queues: [
                 ArrayQueue::new(inflight.saturating_mul(4)),
                 ArrayQueue::new((inflight / 4).max(1)),
@@ -436,13 +436,13 @@ impl Pool {
             drops: AtomicU64::new(0),
         }
     }
-    pub fn global() -> &'static Pool {
-        GLOBAL.get_or_init(|| Pool::new(PoolCaps::default()))
+    pub fn global() -> &'static BufQueues {
+        GLOBAL.get_or_init(|| BufQueues::new(BufQueueCaps::default()))
     }
-    pub fn acquire(&'static self, max_out: usize) -> PooledOut {
-        PooledOut {
+    pub fn acquire(&'static self, max_out: usize) -> HostOut {
+        HostOut {
             buf: Some(self.take(CLASSES[0], max_out)),
-            pool: Some(self),
+            queues: Some(self),
         }
     }
     /// A buffer holding `bytes` verbatim (an `open` request: the bound config is not a record frame), growing up
@@ -451,7 +451,7 @@ impl Pool {
         &'static self,
         max_out: usize,
         bytes: &[u8],
-    ) -> Result<PooledOut, crate::records::Full> {
+    ) -> Result<HostOut, crate::records::Full> {
         let mut out = self.acquire(max_out);
         out.room(bytes.len())?;
         out.append(bytes);
@@ -461,13 +461,13 @@ impl Pool {
         self.misses.load(Ordering::Relaxed)
     }
     /// Buffers freed because their class queue was full, or because they are not a class size (above 16 MiB, or
-    /// a block busbar-ffi's `grow` sized): `plugin_pool_drop_total`.
+    /// a block busbar-ffi's `grow` sized).
     pub fn drops(&self) -> u64 {
         self.drops.load(Ordering::Relaxed)
     }
 
     /// A block of the smallest class that fits `want` (one pop; a miss allocates it zeroed), or an exact zeroed
-    /// block above 16 MiB (never pooled). Every block comes back with `len = high_water = 0`.
+    /// block above 16 MiB (never queued). Every block comes back with `len = high_water = 0`.
     fn take(&self, want: usize, max_out: usize) -> OutBuf {
         let buf = match CLASSES.iter().position(|&size| size >= want) {
             None => OutBuf::zeroed(want.next_multiple_of(8), max_out),
@@ -483,7 +483,7 @@ impl Pool {
             },
         };
         if let Some(observer) = OBSERVER.get() {
-            observer(PoolEvent::Taken {
+            observer(BufEvent::Taken {
                 block: buf.buf.as_ptr().addr(),
             });
         }
@@ -495,7 +495,7 @@ impl Pool {
     fn release(&self, mut buf: OutBuf) {
         buf.clear();
         if let Some(observer) = OBSERVER.get() {
-            observer(PoolEvent::Released {
+            observer(BufEvent::Released {
                 block: buf.buf.as_ptr().addr(),
                 bytes: &buf.buf,
             });
@@ -511,10 +511,10 @@ impl Pool {
 }
 
 /// Where busbar-ffi hands back a chain's request block (`take_block`) once the chain's token retired and it zeroed
-/// the request bytes: back to the global pool's queue of its class, as a release does (a block of no class is
+/// the request bytes: back to the global queue of its class, as a release does (a block of no class is
 /// freed). The block is all zero when it arrives, so the release has nothing to wipe.
 pub(crate) fn give_back(block: Vec<u8>) {
-    Pool::global().release(OutBuf {
+    BufQueues::global().release(OutBuf {
         buf: block,
         len: 0,
         high_water: 0,
@@ -523,23 +523,23 @@ pub(crate) fn give_back(block: Vec<u8>) {
 }
 
 /// One thread's two sync buffers. A sync call borrows them in place for its length; a nested sync call on the same
-/// thread finds them borrowed (C-NESTED) and takes fresh pooled buffers instead.
+/// thread finds them borrowed (C-NESTED) and takes fresh queued buffers instead.
 struct SyncBufs {
-    args: PooledOut,
-    out: PooledOut,
+    args: HostOut,
+    out: HostOut,
 }
 
 std::thread_local! {
-    /// The thread's sync buffers; their destructor zeroes and releases both at thread exit (PooledOut's Drop).
+    /// The thread's sync buffers; their destructor zeroes and releases both at thread exit (HostOut's Drop).
     static SYNC: RefCell<SyncBufs> = const {
-        RefCell::new(SyncBufs { args: PooledOut::empty(), out: PooledOut::empty() })
+        RefCell::new(SyncBufs { args: HostOut::empty(), out: HostOut::empty() })
     };
 }
 
 /// After a sync call, on return and on unwind: zero what the call wrote and empty the buffer; a buffer that grew
 /// past class 0 for a large answer is freed (zeroed first), so no thread keeps a large block, and the next call
-/// on the thread takes a class-0 block from the pool again.
-fn settle(buf: &mut PooledOut) {
+/// on the thread takes a class-0 block from the queues again.
+fn settle(buf: &mut HostOut) {
     buf.reset();
     if buf.capacity() > CLASSES[0] {
         buf.discard();
@@ -548,12 +548,12 @@ fn settle(buf: &mut PooledOut) {
 
 /// A thread buffer lent to one sync call in place: ready for `max_out` on the way in, settled on the way out (on
 /// return and on unwind).
-struct Lent<'b>(&'b mut PooledOut);
+struct Lent<'b>(&'b mut HostOut);
 
 impl<'b> Lent<'b> {
-    fn new(buf: &'b mut PooledOut, max_out: usize) -> Self {
+    fn new(buf: &'b mut HostOut, max_out: usize) -> Self {
         if !buf.is_held() {
-            *buf = Pool::global().acquire(max_out);
+            *buf = BufQueues::global().acquire(max_out);
         }
         buf.set_max_out(max_out);
         Lent(buf)
@@ -574,42 +574,42 @@ fn reachable() -> bool {
 
 /// `sync_bufs` for a sync call with no records argument (transport session methods, plane steps, auth `verify`):
 /// only the thread's answer buffer is lent, in place, and settled, under the same rules (nested, or the thread
-/// exiting: a fresh pooled buffer).
-pub fn sync_out<R>(max_out: usize, f: impl FnOnce(&mut PooledOut) -> R) -> R {
+/// exiting: a fresh queued buffer).
+pub fn sync_out<R>(max_out: usize, f: impl FnOnce(&mut HostOut) -> R) -> R {
     if !reachable() {
-        return f(&mut Pool::global().acquire(max_out));
+        return f(&mut BufQueues::global().acquire(max_out));
     }
     SYNC.with(|cell| match cell.try_borrow_mut() {
         Ok(mut bufs) => {
             let out = Lent::new(&mut bufs.out, max_out);
             f(&mut *out.0)
         }
-        Err(_) => f(&mut Pool::global().acquire(max_out)),
+        Err(_) => f(&mut BufQueues::global().acquire(max_out)),
     })
 }
 
-/// Sync calls: each thread keeps two PooledOuts in a thread-local for its sync entries (a sync call never
+/// Sync calls: each thread keeps two HostOuts in a thread-local for its sync entries (a sync call never
 /// crosses a thread, I5): `args` for a records argument core encodes (hook view, render arg, transport event)
-/// and `out` for the answer. Taken from `Pool::global()` once; no queue op per sync call. A thread-local buffer
+/// and `out` for the answer. Taken from `BufQueues::global()` once; no queue op per sync call. A thread-local buffer
 /// that grew past class 0 for a large answer is zeroed and freed after the call (`settle`), so no thread keeps
-/// a large block and no later call on it pays for one; the next call takes a class-0 block from the pool.
+/// a large block and no later call on it pays for one; the next call takes a class-0 block from the queues.
 /// **Per-call zeroing (round 6, I11):** when `f` returns (so every `Answer` borrowing `out` is gone, which the
 /// borrow checker enforces), both buffers are `reset()`: zero `[0, min(max(len, high_water), own_cap))` and `len = 0`, where
 /// `high_water` is the furthest byte this call wrote or exposed through `grow` (reset to 0 by `reset`). That is
 /// O(bytes the call touched), never the 4 KiB capacity: a no-op `verify` answer zeroes about 100 bytes, inside
 /// the 22 ns gate. A failed call's discarded bytes were already zeroed plugin-side (§6.4 step 2), so a credential
 /// a sync method wrote never outlives its call in either case. The thread-local holder's destructor zeroes and
-/// releases both on thread exit. Nested sync entries on one thread (C-NESTED) take fresh buffers from the pool
+/// releases both on thread exit. Nested sync entries on one thread (C-NESTED) take fresh buffers from the queues
 /// instead (zeroed on Drop as usual).
 pub fn sync_bufs<R>(
     max_out: usize,
-    f: impl FnOnce(&mut PooledOut /* args */, &mut PooledOut /* out */) -> R,
+    f: impl FnOnce(&mut HostOut /* args */, &mut HostOut /* out */) -> R,
 ) -> R {
     // Nested, or the thread is exiting: fresh buffers, zeroed and released on drop.
     if !reachable() {
         return f(
-            &mut Pool::global().acquire(max_out),
-            &mut Pool::global().acquire(max_out),
+            &mut BufQueues::global().acquire(max_out),
+            &mut BufQueues::global().acquire(max_out),
         );
     }
     SYNC.with(|cell| match cell.try_borrow_mut() {
@@ -619,13 +619,13 @@ pub fn sync_bufs<R>(
             f(&mut *args.0, &mut *out.0)
         }
         Err(_) => f(
-            &mut Pool::global().acquire(max_out),
-            &mut Pool::global().acquire(max_out),
+            &mut BufQueues::global().acquire(max_out),
+            &mut BufQueues::global().acquire(max_out),
         ),
     })
 }
 
-/// The buffers one async chain owns, all from `Pool::global()`: `req` (the §8.8 request records), `out` (two,
+/// The buffers one async chain owns, all from `BufQueues::global()`: `req` (the §8.8 request records), `out` (two,
 /// ping-pong) and `results` (NEED_RES). **Round 9: at most 4, lazily.** `acquire` pops `req` and `out[0]` only
 /// (2 queue ops); `out[1]` and `results` stay empty handles until the driver's first NEED calls `on_need`, which
 /// pops both (2 more). A never-NEED chain therefore does 2 pops at start and 2 pushes at drop. Empty handles drop
@@ -633,25 +633,25 @@ pub fn sync_bufs<R>(
 // Default: four empty handles.
 #[derive(Default)]
 pub struct ChainBufs {
-    pub req: PooledOut,
-    pub out: [PooledOut; 2],
-    pub results: PooledOut,
+    pub req: HostOut,
+    pub out: [HostOut; 2],
+    pub results: HostOut,
 }
 impl ChainBufs {
     pub fn acquire(max_out: usize) -> Self {
-        let pool = Pool::global();
+        let queues = BufQueues::global();
         ChainBufs {
-            req: pool.acquire(max_out),
-            out: [pool.acquire(max_out), PooledOut::empty()],
-            results: PooledOut::empty(),
+            req: queues.acquire(max_out),
+            out: [queues.acquire(max_out), HostOut::empty()],
+            results: HostOut::empty(),
         }
     }
     /// Idempotent: acquires `out[1]` and `results` (class fitting `max_out`'s first class) if not held.
     pub fn on_need(&mut self, max_out: usize) {
-        let pool = Pool::global();
+        let queues = BufQueues::global();
         for buf in [&mut self.out[1], &mut self.results] {
             if !buf.is_held() {
-                *buf = pool.acquire(max_out);
+                *buf = queues.acquire(max_out);
             }
         }
     }
@@ -663,8 +663,8 @@ mod tests {
     use crate::records::{Records, tag};
 
     /// A pool of its own, so counters and queues are this test's alone.
-    fn pool(inflight: u32) -> &'static Pool {
-        Box::leak(Box::new(Pool::new(PoolCaps { inflight })))
+    fn pool(inflight: u32) -> &'static BufQueues {
+        Box::leak(Box::new(BufQueues::new(BufQueueCaps { inflight })))
     }
 
     fn all_zero(bytes: &[u8]) -> bool {
@@ -673,7 +673,7 @@ mod tests {
 
     #[test]
     fn flat_words_rollback_in_the_real_pooled_sink() {
-        let mut out = PooledOut {
+        let mut out = HostOut {
             buf: Some(OutBuf::zeroed(20, 20)),
             pool: Some(pool(1)),
         };
@@ -712,7 +712,7 @@ mod tests {
             "a miss is allocated zeroed over its whole capacity"
         );
         assert_eq!(pool.misses(), 1);
-        let empty = PooledOut::default();
+        let empty = HostOut::default();
         assert!(!empty.is_held());
         assert_eq!(empty.capacity(), 0);
         assert!(empty.bytes().is_empty() && empty.whole().is_empty());
@@ -788,7 +788,7 @@ mod tests {
     #[test]
     fn a_full_queue_frees_the_block_and_counts_it() {
         let pool = pool(1); // class 0 holds 4
-        let bufs: Vec<PooledOut> = (0..5).map(|_| pool.acquire(1 << 20)).collect();
+        let bufs: Vec<HostOut> = (0..5).map(|_| pool.acquire(1 << 20)).collect();
         drop(bufs);
         assert_eq!(pool.drops(), 1);
         assert_eq!(pool.misses(), 5);
@@ -879,14 +879,14 @@ mod tests {
 
     #[test]
     fn a_lent_buffer_comes_back_with_its_capacity() {
-        let mut buf = Pool::global().acquire(1 << 20);
+        let mut buf = BufQueues::global().acquire(1 << 20);
         let cap = buf.capacity();
         assert_eq!(buf.lend(|lease| lease.len()), Some(0));
         assert_eq!(buf.capacity(), cap);
         assert!(buf.bytes().is_empty());
         assert!(all_zero(buf.whole()));
         assert_eq!(
-            PooledOut::default().lend(|_| ()),
+            HostOut::default().lend(|_| ()),
             None,
             "an empty handle lends nothing"
         );
@@ -962,7 +962,7 @@ mod tests {
 
     #[test]
     fn a_lend_zeroes_host_bytes_not_yet_reset_and_no_more() {
-        let mut buf = Pool::global().acquire(1 << 20);
+        let mut buf = BufQueues::global().acquire(1 << 20);
         buf.put(tag::TEXT, b"a request the host staged")
             .expect("fits");
         assert_eq!(buf.lend(|lease| lease.len()), Some(0));
@@ -971,7 +971,7 @@ mod tests {
 
     #[test]
     fn a_taken_block_holds_only_its_written_bytes_and_comes_back_to_the_pool() {
-        let mut buf = Pool::global().acquire(1 << 20);
+        let mut buf = BufQueues::global().acquire(1 << 20);
         buf.put(tag::TEXT, b"request").expect("fits");
         let written = buf.bytes().len();
         // Written into spare room but never committed: exposed, not part of the request.
@@ -1001,7 +1001,7 @@ mod tests {
 
     #[test]
     fn no_uninitialised_storage_in_this_file() {
-        let source = include_str!("pool.rs");
+        let source = include_str!("out_bufs.rs");
         let code: String = source
             .lines()
             .filter(|line| !line.trim_start().starts_with("//"))
@@ -1015,7 +1015,7 @@ mod tests {
             ".reserve(",
             "realloc",
         ] {
-            assert!(!code.contains(banned), "pool.rs uses {banned}");
+            assert!(!code.contains(banned), "out_bufs.rs uses {banned}");
         }
     }
 }

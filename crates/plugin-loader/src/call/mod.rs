@@ -31,7 +31,7 @@ use busbar_plugin_abi::fail::{CallError, FaultReason};
 use busbar_plugin_abi::host_side::answer::{Answer, OwnedAnswer};
 use busbar_plugin_abi::host_side::driver::{Driver, Instance};
 use busbar_plugin_abi::host_side::needs::Needs;
-use busbar_plugin_abi::host_side::pool::PooledOut;
+use busbar_plugin_abi::host_side::out_bufs::HostOut;
 use busbar_plugin_abi::types::Pair;
 
 pub use ffi::{Call, Kind, Live, LiveSession};
@@ -91,7 +91,7 @@ pub fn plain<
     at: Mono,
     frame: &Frame<'_, H, T, B>,
     list: &[Pair<'_>],
-    buf: &'o mut PooledOut,
+    buf: &'o mut HostOut,
 ) -> Result<Answer<'o>, CallError> {
     let inst = &*to.inst;
     if !inst.is_live() {
@@ -121,7 +121,7 @@ pub fn opens<
     at: Mono,
     frame: &Frame<'_, H, T, B>,
     list: &[Pair<'_>],
-    buf: &'o mut PooledOut,
+    buf: &'o mut HostOut,
 ) -> Result<(Option<Sess<K>>, Answer<'o>), CallError> {
     let inst = &*to.inst;
     if !inst.is_live() {
@@ -160,7 +160,7 @@ pub fn on<
     at: Mono,
     frame: &Frame<'_, H, T, B>,
     list: &[Pair<'_>],
-    buf: &'o mut PooledOut,
+    buf: &'o mut HostOut,
 ) -> Result<Answer<'o>, CallError> {
     let Sess { inst, session } = s;
     let inst = &**inst;
@@ -232,7 +232,7 @@ pub fn ends<
     method: u8,
     at: Mono,
     frame: &Frame<'_, H, T, B>,
-    buf: &'o mut PooledOut,
+    buf: &'o mut HostOut,
 ) -> Result<Answer<'o>, CallError> {
     let Sess { inst, session } = s;
     let inst = &*inst;
@@ -266,7 +266,7 @@ pub async fn chain<
     method: u8,
     at: Mono,
     head: H,
-    req: PooledOut,
+    req: HostOut,
     lends: bool,
 ) -> Result<OwnedAnswer, CallError> {
     let inst = &*to.inst;

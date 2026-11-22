@@ -13,8 +13,8 @@ use core::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
 use busbar_plugin_abi::host::{
-    CallStack, Caller, ConnId, DirNeed, Driver, FetchNeed, First, InstanceLimits, NeedErr, NeedOut,
-    Needs, OpenNeed, Pool, RecordNeed, TlsMode,
+    BufQueues, CallStack, Caller, ConnId, DirNeed, Driver, FetchNeed, First, InstanceLimits,
+    NeedErr, NeedOut, Needs, OpenNeed, RecordNeed, TlsMode,
 };
 use busbar_plugin_abi::records::tag;
 use busbar_plugin_abi::types::KindCode;
@@ -143,7 +143,7 @@ fn a_chain_cancelled_mid_chain_drops_its_future_once() {
     let stalled = Stalled::default();
     {
         let mut drv = Driver::new(&stalled, caller());
-        let req = Pool::global().acquire(1 << 20);
+        let req = BufQueues::global().acquire(1 << 20);
         let mut fut = pin!(drv.run(0, 1 << 20, req, |_, lease| first(fx::start(
             &instance, b"secret", lease
         ))));
@@ -163,7 +163,7 @@ fn a_chain_cancelled_mid_chain_drops_its_future_once() {
     let mut needs = FakeNeeds::new();
     FakeNeeds::secret(&mut needs, "/k", b"v");
     let mut drv = Driver::new(&needs, caller());
-    let req = Pool::global().acquire(1 << 20);
+    let req = BufQueues::global().acquire(1 << 20);
     let mut fut = pin!(drv.run(0, 1 << 20, req, |_, lease| first(fx::start(
         &instance, b"secret", lease
     ))));
