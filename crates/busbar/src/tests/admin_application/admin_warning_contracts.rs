@@ -169,6 +169,9 @@ async fn test_get_config_settings_warns_when_overlay_is_unreadable() {
     document["identity-providers"][operator] = json::json!({
         "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) },
     });
+    document["plugins"] = crate::root::test_plugins::config_document(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         &document,
         &crate::root::boot::axis_test_grammar(),
