@@ -79,7 +79,7 @@ The environment variables Busbar reads by design (excluding test-only `BUSBAR_T_
 | *(each provider's `api_key: { env: VAR }` reference)* | secret resolution at boot | The env var **named by** the secret reference holds that provider's upstream credential. Resolved once at boot per provider; unset is a fatal boot error (use `api_key: none` for a keyless upstream). |
 | *(any `${VAR}` in `config.yaml`)* | config load | Expanded before YAML is parsed. Unset → fatal boot error. |
 
-`ADMIN_TOKEN_SHA256` is not special-cased in the code. It appears in the shipped `config.yaml` only as the `${...}` interpolation that fills the operator credential's digest (`identity-providers.admin-tokens.settings.sha256`). Any variable name works.
+`ADMIN_TOKEN_SHA256` is not special-cased in the code. The examples on this page use it only as the `${...}` interpolation that fills the operator credential's digest (`identity-providers.admin-tokens.settings.sha256`). Any variable name works.
 
 **CLI flags for the input files (1.6.0).** `-c`/`--config <path>` (also `--config=<path>`) points
 Busbar at config.yaml, taking precedence over `BUSBAR_CONFIG`; `--providers <path>` (also
