@@ -775,6 +775,22 @@ async fn run(
             root::exit::arm(&admitted);
         }
         if bootstrap_ready.converting() {
+            // ADMIN-TOKEN-MIGRATE: step 2a opened the secret instances, so a 1.5.5 operator
+            // `token:` in the held plan resolves now and the plan carries step 5's
+            // `settings: {sha256}` in its place, as `--validate` judges it: the document read
+            // again is the one step 5 writes, judged and opened below.
+            let (deploy, defs) = match root::migrate::digest_held() {
+                Ok(false) => (deploy, defs),
+                Ok(true) => {
+                    let held = config_rules
+                        .read_held(&config_path, providers_override.as_deref(), ignore_overlay)
+                        .unwrap_or_else(|error| {
+                            die(boot_error("upgraded configuration load refused", error))
+                        });
+                    (held.deploy, held.defs)
+                }
+                Err(error) => die(error),
+            };
             // The converting boot opens the deployment's own instances under its full resolved
             // configuration and provider catalogs, so every authored and implicit (provider) auth
             // binding opens and settles its converting CONFIG (a 1.5.5 key file among them). No
