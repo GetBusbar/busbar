@@ -83,7 +83,11 @@ impl SeatPool {
                 u32::try_from(members.len()).map_err(|_| "too many upstreams".to_owned())?;
             let destination = DestinationId::new(u64::from(index));
             let lane = format!("{instance}{}{name}", crate::governance::PLANE_LANE_SEP);
-            walked.push(busbar_kernel_egress::Member::new(destination, lane, 1));
+            // The lane the verify step seals for this member: its record names it as the target.
+            let sealed = crate::Registration::new().lane(&lane);
+            let mut member = busbar_kernel_egress::Member::new(destination, lane, 1);
+            member.lane = sealed;
+            walked.push(member);
             routes.insert(
                 destination,
                 MemberRoute {
