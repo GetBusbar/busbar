@@ -455,6 +455,21 @@ impl Plan {
         Ok(())
     }
 
+    /// The planned config.yaml as the converting boot reads it before any secret instance is open:
+    /// the 1.5.5 admin token reference in the `settings: {sha256}` shape the strict read takes,
+    /// the reference unresolved. `None` when the plan carries no such definition. The plan itself
+    /// is unchanged: step 5 re-plans from the same bytes and resolves the real digest.
+    ///
+    /// # Errors
+    /// As [`Plan::judge_operator_tokens`].
+    #[cold]
+    #[inline(never)]
+    pub fn planned_judged(&self) -> Result<Option<String>, Refusal> {
+        entered!(other);
+        let judged = admin_token::judge_operator_tokens(&self.planned, &self.facts)?;
+        Ok((judged != self.planned).then_some(judged))
+    }
+
     /// The stamped document [`write`] puts in place of config.yaml.
     #[must_use]
     pub fn planned(&self) -> &str {
