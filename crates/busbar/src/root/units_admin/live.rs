@@ -19,18 +19,18 @@
 //! stream is its task, its queue and its body.
 
 use std::convert::Infallible;
-use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 use tokio::time::Instant;
 
-use axum::http::{header, HeaderMap, HeaderValue};
+use axum::extract::Extension;
+use axum::http::{header, HeaderMap, HeaderValue, Uri};
 use axum::response::Response;
 use busbar_contract::json::{self, Value};
-use busbar_core_admin::v1::contract::{LIST_LIMIT_DEFAULT, LIST_LIMIT_MAX};
-use busbar_core_admin::v1::json::live::{Live, LiveSource, LiveStream, CLOSE_REASONS};
+use busbar_core_admin::v1::contract::{AdminError, LIST_LIMIT_DEFAULT, LIST_LIMIT_MAX};
+use busbar_core_admin::v1::json::live::CLOSE_REASONS;
 use busbar_core_admin::v1::records::RECORDS_WAIT_MAX_SECS;
 use busbar_kernel::audit::auditlog::{AuditQuery, AUDIT_LOG};
 use busbar_kernel::audit_ring::AuditPosition;
@@ -643,36 +643,63 @@ pub(crate) async fn audit_stream(
 // The node's streams
 // ------------------------------------------------------------------------------------------------
 
-/// The node's two streams, over its own sealed chain and the plane declarations it serves.
+/// The node's two streams, over its own sealed chain and the plane declarations it serves: the
+/// request extension [`super::mount_node`] lays over the admin router.
+#[derive(Clone)]
 pub(crate) struct NodeLive {
     audit: Arc<dyn AuditView>,
     planes: PlaneLookup,
 }
 
-impl LiveSource for NodeLive {
-    fn open(
-        &self,
-        stream: LiveStream,
-        query: Option<&str>,
-        headers: &HeaderMap,
-    ) -> Pin<Box<dyn Future<Output = Response> + Send + 'static>> {
-        let query = query.map(str::to_owned);
-        let headers = headers.clone();
-        let view = Arc::clone(&self.audit);
-        let planes = Arc::clone(&self.planes);
-        let drain = busbar_core_admin::restart::shutdown_requests();
-        Box::pin(async move {
-            match stream {
-                LiveStream::Audit => audit_stream(query.as_deref(), &headers, WAIT, drain).await,
-                LiveStream::Records => {
-                    records_stream(view, planes, query.as_deref(), &headers, WAIT, drain).await
-                }
-            }
-        })
-    }
+/// This node's streams, served by the routes [`admin_dispatch_layer`] mounts.
+pub(crate) fn node_live(audit: Arc<dyn AuditView>, planes: PlaneLookup) -> NodeLive {
+    NodeLive { audit, planes }
 }
 
-/// The request extension that serves this node's streams on its admin router.
-pub(crate) fn node_live(audit: Arc<dyn AuditView>, planes: PlaneLookup) -> Live {
-    Live(Arc::new(NodeLive { audit, planes }))
+/// The admin router's composition layer: mounts both streams inside its authentication and
+/// inbound admission, so the admin chain judges each caller with the grant of the read the stream
+/// follows (`STREAM_READS`) before a handler runs, then prepares dispatch as every listener does.
+pub(crate) fn admin_dispatch_layer(
+    router: axum::Router<Arc<busbar_kernel::state::AppHandle>>,
+) -> axum::Router<Arc<busbar_kernel::state::AppHandle>> {
+    use busbar_contract::surface::ADMIN_PREFIX;
+    use busbar_core_admin::v1::json::live::{AUDIT_STREAM, RECORDS_STREAM};
+    crate::root::listener::deferred_dispatch_layer(
+        router
+            .route(
+                &format!("{ADMIN_PREFIX}{AUDIT_STREAM}"),
+                axum::routing::get(serve_audit),
+            )
+            .route(
+                &format!("{ADMIN_PREFIX}{RECORDS_STREAM}"),
+                axum::routing::get(serve_records),
+            ),
+    )
+}
+
+/// The answer on a router whose node binds no chain (no money book, so no [`NodeLive`]).
+fn no_chain() -> Response {
+    busbar_core_admin::v1::json::err_json(&AdminError::not_found(
+        "live stream: this node binds no audit chain",
+    ))
+}
+
+async fn serve_audit(live: Option<Extension<NodeLive>>, uri: Uri, headers: HeaderMap) -> Response {
+    if live.is_none() {
+        return no_chain();
+    }
+    let drain = busbar_core_admin::restart::shutdown_requests();
+    audit_stream(uri.query(), &headers, WAIT, drain).await
+}
+
+async fn serve_records(
+    live: Option<Extension<NodeLive>>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    let Some(Extension(NodeLive { audit, planes })) = live else {
+        return no_chain();
+    };
+    let drain = busbar_core_admin::restart::shutdown_requests();
+    records_stream(audit, planes, uri.query(), &headers, WAIT, drain).await
 }
