@@ -258,6 +258,7 @@ store: {{ module: memory }}
 outbound:
   block_private_addresses: false
 public_url: "http://127.0.0.1:{data}"
+providers: {{}}
 identity-providers:
   admin-tokens:
     module: admin-tokens
