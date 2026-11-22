@@ -251,18 +251,17 @@ async fn test_admin_v1_config_validate_dry_run() {
         .unwrap();
     let st = resp.status().as_u16();
     let v = json::parse_value(&resp.bytes().await.unwrap()).unwrap();
-    assert_eq!(st, 200, "{v}");
+    assert_eq!(st, 400, "{v}");
     assert_eq!(
-        v["ok"], false,
-        "a secret module the CLI cannot resolve must not validate green here: {v}"
+        v["code"], "BUSBAR-8105",
+        "validate refuses what apply refuses: an unadmitted secret module is a read-time refusal: {v}"
     );
     assert!(
-        v["errors"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|e| e.as_str().unwrap_or("").contains("acme-vault")),
-        "the unresolvable secret module is named: {v}"
+        v["error"]["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("secrets.acme-vault.module: 'acme-vault' is not an admitted secret image"),
+        "the refusal names secrets.acme-vault.module as not an admitted secret image: {v}"
     );
 
     handle.abort();
