@@ -114,16 +114,6 @@ async fn serve_with_effect(
     }
 }
 
-/// The response when it succeeded; a refusal fails the test with its status and its body.
-async fn succeeded(response: reqwest::Response) -> reqwest::Response {
-    if response.status().is_success() {
-        return response;
-    }
-    let status = response.status();
-    let body = response.text().await.unwrap_or_default();
-    panic!("{status}: {body}");
-}
-
 #[tokio::test]
 async fn failed_reply_after_effect_is_replayed_without_a_second_effect() {
     isolated!(CHILD, WITNESS, witness = "generation");
@@ -247,7 +237,7 @@ async fn generation_etag_moves_on_write_and_if_match_guards() {
         .send()
         .await
         .unwrap();
-    succeeded(wrote).await;
+    assert!(wrote.status().is_success(), "{}", wrote.status());
     let after = s.get("/groups").send().await.unwrap();
     let moved = after.headers()["etag"].to_str().unwrap().to_string();
     assert_ne!(etag, moved, "a publication moves the generation");
@@ -297,7 +287,7 @@ async fn require_if_match_428() {
         .send()
         .await
         .unwrap();
-    succeeded(allowed).await;
+    assert!(allowed.status().is_success(), "{}", allowed.status());
     s.finish();
     println!("{WITNESS}");
 }
@@ -314,7 +304,7 @@ async fn idempotent_replay_every_mutation() {
         .send()
         .await
         .unwrap();
-    let first = succeeded(first).await;
+    assert!(first.status().is_success(), "{}", first.status());
     assert!(first.headers().get("idempotent-replayed").is_none());
     let first_status = first.status();
     let first_body = first.bytes().await.unwrap();
@@ -368,7 +358,7 @@ async fn audit_generation_is_the_durable_generation_not_the_process_counter() {
         .send()
         .await
         .unwrap();
-    succeeded(wrote).await;
+    assert!(wrote.status().is_success(), "{}", wrote.status());
     let read = |path: &'static str| {
         let request = s.get(path);
         async move { json::parse_value(&request.send().await.unwrap().bytes().await.unwrap()).unwrap() }
@@ -460,7 +450,7 @@ async fn restart_if_match_takes_the_generation_etag_and_the_version_form() {
         .send()
         .await
         .unwrap();
-    succeeded(wrote).await;
+    assert!(wrote.status().is_success(), "{}", wrote.status());
     let (status, body) = restart(etag).await;
     assert_eq!(status, 409, "{body:?}");
     assert_eq!(
@@ -499,7 +489,7 @@ async fn original_precondition_replays_original_generation_after_other_publicati
         .send()
         .await
         .unwrap();
-    let first = succeeded(first).await;
+    assert!(first.status().is_success(), "{}", first.status());
     let status = first.status();
     let etag = first.headers()["etag"].clone();
     assert_ne!(original, etag);
@@ -868,7 +858,7 @@ async fn idempotency_binding_keeps_query_and_body_boundaries() {
         .send()
         .await
         .unwrap();
-    let first = succeeded(first).await;
+    assert!(first.status().is_success(), "{}", first.status());
     let first_status = first.status();
     let first_body = first.bytes().await.unwrap();
 
