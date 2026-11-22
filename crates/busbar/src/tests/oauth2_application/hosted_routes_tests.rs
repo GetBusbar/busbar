@@ -237,9 +237,19 @@ async fn core_route_bypass_is_exact_in_path_and_method() {
         (reqwest::Method::GET, "/HEALTHZ"),
         (reqwest::Method::GET, "/AUTH/TOKEN"),
         (reqwest::Method::GET, "/.well-known"),
+        // The exact GET on the metadata path is the issuer's own route, served under a
+        // `public_url` (OAUTH-CORE S2); only its near misses take the normal bar.
+        (
+            reqwest::Method::POST,
+            "/.well-known/oauth-authorization-server",
+        ),
         (
             reqwest::Method::GET,
-            "/.well-known/oauth-authorization-server",
+            "/.well-known/oauth-authorization-server/",
+        ),
+        (
+            reqwest::Method::GET,
+            "/.well-known/oauth-authorization-serverx",
         ),
         (reqwest::Method::GET, "/oauth"),
         (reqwest::Method::GET, "/oauth/authorize"),
