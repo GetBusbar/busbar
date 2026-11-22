@@ -397,8 +397,17 @@ pub(super) async fn prepare(
                     (response, ResponseAuthority::Gate(owner), None)
                 }
                 // A core route's request trailers have no custody to answer under yet: the
-                // request ends as it did before (the connection is stopped).
-                (RouteTarget::Core(_), _) if ready.refused.is_some() => {
+                // request ends as it did before (the connection is stopped). An admin head the
+                // surface serves nothing at (row 4, ended on its head without its body) goes on to
+                // the admin route below: its caller is judged there and the surface answers it.
+                (RouteTarget::Core(auth), _)
+                    if ready.refused.is_some()
+                        && !(matches!(auth, RouteAuth::Admin)
+                            && matches!(
+                                ready.refused,
+                                Some(busbar_kernel::auth::admission_table::Refusal::NoRoute)
+                            )) =>
+                {
                     return Err(InputError::Trailers.into())
                 }
                 (RouteTarget::Plane(_), Some(admission)) => {
