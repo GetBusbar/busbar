@@ -186,8 +186,8 @@ impl NativeSlot {
     }
 
     /// The audiences a visit to core's `/auth/connect` may be bound to ([`busbar_kernel::connections::ConnectSeats::audiences`]).
-    pub(crate) fn connect_audiences(&self) -> impl Iterator<Item = &str> {
-        self.connect_audiences.iter().map(|audience| &**audience)
+    pub(crate) fn connect_audiences(&self) -> &[Box<str>] {
+        &self.connect_audiences
     }
 
     /// The methods mask of every mounted route whose pattern matches `path` (0 = no such path).

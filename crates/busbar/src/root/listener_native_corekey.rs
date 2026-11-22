@@ -42,10 +42,10 @@ pub(super) async fn prepare(
     let on_connect = binding
         .snapshot()
         .is_ok_and(|snapshot| snapshot.path() == CONNECT_PATH);
-    let audiences = slot
-        .iter()
-        .filter(|_| on_connect)
-        .flat_map(|slot| slot.connect_audiences());
+    let audiences = match slot.as_ref() {
+        Some(slot) if on_connect => slot.connect_audiences(),
+        _ => &[],
+    };
     let verified = verify_core_key_for(
         &chain,
         &binding,
