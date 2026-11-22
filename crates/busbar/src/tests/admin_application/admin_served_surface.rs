@@ -150,18 +150,24 @@ impl Served {
         })
     }
 
-    /// `body` with its `{store}`, `{plugins}` and `{identity-providers}` placeholders replaced by
-    /// those sections of the document this root was started from.
+    /// `body` with its `{store}`, `{plugins}`, `{identity-providers}` and listener-acceptance
+    /// placeholders replaced by those sections of the document this root was started from (a
+    /// candidate that omits the listeners' stated acceptance is refused as BUSBAR-3172 first).
     fn filled(&self, body: &str) -> String {
-        ["store", "plugins", "identity-providers"].into_iter().fold(
-            body.to_string(),
-            |body, section| {
-                body.replace(
-                    &format!("{{{section}}}"),
-                    &json::to_string(&self.document[section]).expect("a section serializes"),
-                )
-            },
-        )
+        [
+            "store",
+            "plugins",
+            "identity-providers",
+            "listen_insecure_transport",
+            "admin_listen_insecure_transport",
+        ]
+        .into_iter()
+        .fold(body.to_string(), |body, section| {
+            body.replace(
+                &format!("{{{section}}}"),
+                &json::to_string(&self.document[section]).expect("a section serializes"),
+            )
+        })
     }
 
     /// A setup write that must succeed.
@@ -661,8 +667,8 @@ fn surface_cases() -> Vec<Case> {
         // configuration documents (the operator's definition is file policy)
         c!("admin_auth_lockout", "PUT", "/admin-auth", "/admin-auth", None, Some(r#"{"admin_auth":["keys"]}"#), CONFLICT, TERMINAL, "lockout_self"),
         c!("apply_invalid_config", "POST", "/config/apply", "/config/apply", None, Some(r#"{"config":{"not_a_config_key":true,"providers":{},"store":{store},"plugins":{plugins}},"providers":{}}"#), BAD, INVALID, "invalid_config"),
-        c!("apply_operator_file_policy", "POST", "/config/apply", "/config/apply", None, Some(r#"{"config":{"providers":{},"store":{store},"plugins":{plugins},"identity-providers":{identity-providers}},"providers":{}}"#), CONFLICT, TERMINAL, "operator_file_policy"),
-        c!("validate_operator_file_policy", "POST", "/config/validate", "/config/validate", None, Some(r#"{"config":{"providers":{},"store":{store},"plugins":{plugins},"identity-providers":{identity-providers}},"providers":{}}"#), CONFLICT, TERMINAL, "operator_file_policy"),
+        c!("apply_operator_file_policy", "POST", "/config/apply", "/config/apply", None, Some(r#"{"config":{"providers":{},"store":{store},"plugins":{plugins},"identity-providers":{identity-providers},"listen_insecure_transport":{listen_insecure_transport},"admin_listen_insecure_transport":{admin_listen_insecure_transport}},"providers":{}}"#), CONFLICT, TERMINAL, "operator_file_policy"),
+        c!("validate_operator_file_policy", "POST", "/config/validate", "/config/validate", None, Some(r#"{"config":{"providers":{},"store":{store},"plugins":{plugins},"identity-providers":{identity-providers},"listen_insecure_transport":{listen_insecure_transport},"admin_listen_insecure_transport":{admin_listen_insecure_transport}},"providers":{}}"#), CONFLICT, TERMINAL, "operator_file_policy"),
         c!("settings_operator_file_policy", "PUT", "/config/settings", "/config/settings", None, Some(r#"{"document_patch":{"set":{"/plugins/dir":"/srv/elsewhere"}}}"#), CONFLICT, TERMINAL, "operator_file_policy"),
         c!("tree_bad_view", "GET", "/config/tree", "/config/tree?view=bogus", None, None, BAD, INVALID, "invalid_query_value"),
         c!("tree_unknown_section", "GET", "/config/tree", "/config/tree?section=no_such_section", None, None, MISSING, NOT_FOUND, "unknown_resource"),
@@ -1114,6 +1120,54 @@ async fn every_admin_error_surface_answers_its_declared_status() {
 /// The declared responses no case of [`surface_cases`] reaches, each with what reaching it needs.
 /// An entry here that the operation no longer declares fails the census, so the list cannot rot.
 const UNREACHED: &[(&str, &str, &str, &str)] = &[
+    (
+        "POST",
+        "/hooks",
+        "hook_no_ack",
+        "a hook write whose candidate configuration the build refuses at an instance open; no hook image of this build refuses its own open, and the unit test service_tests hook_candidate_refusal covers the mapping",
+    ),
+    (
+        "POST",
+        "/hooks",
+        "config_candidate_refused",
+        "a hook write whose candidate configuration the build refuses at another instance open or at validation; the served fixtures build every candidate clean, and the unit test service_tests hook_candidate_refusal covers the mapping",
+    ),
+    (
+        "PUT",
+        "/hooks/{name}",
+        "hook_no_ack",
+        "a hook write whose candidate configuration the build refuses at an instance open; no hook image of this build refuses its own open, and the unit test service_tests hook_candidate_refusal covers the mapping",
+    ),
+    (
+        "PUT",
+        "/hooks/{name}",
+        "config_candidate_refused",
+        "a hook write whose candidate configuration the build refuses at another instance open or at validation; the served fixtures build every candidate clean, and the unit test service_tests hook_candidate_refusal covers the mapping",
+    ),
+    (
+        "DELETE",
+        "/hooks/{name}",
+        "config_candidate_refused",
+        "a hook write whose candidate configuration the build refuses at another instance open or at validation; the served fixtures build every candidate clean, and the unit test service_tests hook_candidate_refusal covers the mapping",
+    ),
+    (
+        "PATCH",
+        "/hooks/{name}/settings",
+        "config_candidate_refused",
+        "a hook write whose candidate configuration the build refuses at another instance open or at validation; the served fixtures build every candidate clean, and the unit test service_tests hook_candidate_refusal covers the mapping",
+    ),
+    (
+        "POST",
+        "/keys",
+        "malformed_idempotency_key",
+        "a mint or rotate sent with a malformed `Idempotency-Key` header; the census sends no such header, and a_malformed_idempotency_key_is_refused_before_any_mint_or_rotate reaches it over the actual root",
+    ),
+    (
+        "POST",
+        "/keys/{id}/rotate",
+        "malformed_idempotency_key",
+        "a mint or rotate sent with a malformed `Idempotency-Key` header; the census sends no such header, and a_malformed_idempotency_key_is_refused_before_any_mint_or_rotate reaches it over the actual root",
+    ),
     (
         "POST",
         "/plugins/reload",
