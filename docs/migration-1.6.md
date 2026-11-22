@@ -667,6 +667,10 @@ cannot be built (a `signing_key` that does not resolve or is not a P-256 key, an
   throttled. See the changelog for the limits and audit records.
 - **An identity provider that is unavailable answers `503`, not `401`.** A rejected credential is
   still `401`.
+- **New: delegated credentials (`POST /auth/delegate`, `DELETE /auth/delegate/{id}`).** Off until
+  `auth.policy.delegated_mint.enabled` is set; nothing changes for a 1.5.5 configuration. The
+  path `/auth/delegate` and every path under it are core's: no plane or plugin route answers there. See
+  [delegated credentials](delegated-credentials.md).
 - `POST /api/v1/admin/ledger/amend-rate-history` needs only a `full` admin grant;
   `auth.operator_pub` is gone, so stop signing corrections.
 
