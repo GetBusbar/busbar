@@ -34,10 +34,10 @@ fn builder() -> ImagesBuilder {
 fn a_second_plane_declaring_a_legacy_class_is_refused() {
     let mut images = builder();
     images
-        .admit_described("llm", &[0; 64], &[], Signer::Linked, plane(true))
+        .admit_described("models", &[0; 64], &[], Signer::Linked, plane(true))
         .expect("the first plane declaring D_LEGACY_CLASS admits");
     images
-        .admit_described("mcp", &[0; 64], &[], Signer::Linked, plane(false))
+        .admit_described("tools", &[0; 64], &[], Signer::Linked, plane(false))
         .expect("a plane declaring none admits beside it");
     let refused = images
         .admit_described("other", &[0; 64], &[], Signer::Linked, plane(true))
@@ -46,7 +46,7 @@ fn a_second_plane_declaring_a_legacy_class_is_refused() {
         (refused.code, refused.field),
         (RefusalCode::DescribeInvalid, "describe.legacy_class")
     );
-    assert!(refused.have.contains("`llm`"), "{}", refused.have);
+    assert!(refused.have.contains("`models`"), "{}", refused.have);
     let images = images.finish();
     assert_eq!(images.identities().count(), 2);
 }
