@@ -1051,5 +1051,5 @@ fn with_snapshot<R>(families: &[Family], f: impl FnOnce(&[FamilyIn<'_>]) -> R) -
 }
 
 #[cfg(test)]
-#[path = "tests/export_pump_tests.rs"]
+#[path = "tests/pump_tests.rs"]
 mod tests;
