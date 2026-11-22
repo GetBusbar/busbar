@@ -146,7 +146,9 @@ impl Node {
         let _counted = metrics::set_default_local_recorder(&recording);
         let telemetry = self.walk_telemetry();
         let queued = telemetry.parked(parked.pool());
-        let waited = self.capacity.wait(&self.rt, parked.wait(ports));
+        let waited = self
+            .capacity
+            .release_once_queued(&self.rt, parked.wait(ports));
         drop(queued);
         waited
     }
