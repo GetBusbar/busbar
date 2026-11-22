@@ -68,6 +68,11 @@ fn describe(verdict: &Result<VerifyAnswer, PortError>) -> String {
         Ok(VerifyAnswer::NotMine) => "not mine".to_owned(),
         Ok(VerifyAnswer::Refused { code, text }) => format!("rejected (code {code}, {text:?})"),
         Ok(VerifyAnswer::IssuedWanted(id)) => format!("issued wanted {id:?}"),
+        Ok(VerifyAnswer::Responded(r)) => format!(
+            "responded (status {:?}, {} fields)",
+            r.status(),
+            r.fields().count()
+        ),
         Ok(VerifyAnswer::KeysStale) => "keys stale".to_owned(),
         Err(e) => format!("port error {e:?}"),
     }

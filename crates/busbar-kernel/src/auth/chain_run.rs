@@ -340,6 +340,9 @@ async fn settle(
                 return Ok(Verdict::Identity(id));
             }
             VerifyAnswer::NotMine => return Ok(Verdict::NotMine),
+            // A4: a responder never identifies and is never walked as a verifier (its answer is a stamp, run
+            // before the verifiers); one met here is refused, fail closed, and nothing of its answer is cached.
+            VerifyAnswer::Responded(_) => return Ok(rejected(BAD_CREDENTIAL)),
             VerifyAnswer::Refused { code, text } => return Ok(Verdict::Rejected { code, text }),
             VerifyAnswer::IssuedWanted(id) => {
                 let Some(kind) = instance.port.issued_kind().filter(|_| issued.is_none()) else {
