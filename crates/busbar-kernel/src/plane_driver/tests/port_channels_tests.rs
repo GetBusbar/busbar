@@ -297,6 +297,7 @@ fn an_attached_channel_is_a_p_channel_piece_on_its_exchange_carrying_the_attachm
     let (mut task, first) = Task::begin(&script, &req(), b"", &Quiet).unwrap();
     finish(task.resolve(
         first,
+        &mut Vec::new(),
         &Resolver::new(&NoStore, None).with_channels(&host),
         &Quiet,
     ))
@@ -333,7 +334,7 @@ fn a_channel_that_cannot_attach_is_a_p_error_with_a_refusal_on_that_exchange() {
             resolver
         };
         let (mut task, first) = Task::begin(&script, &req(), b"", &Quiet).unwrap();
-        finish(task.resolve(first, &resolver, &Quiet)).unwrap();
+        finish(task.resolve(first, &mut Vec::new(), &resolver, &Quiet)).unwrap();
         let got = script.pieces.lock().unwrap().clone();
         assert_eq!((got[0].1, got[0].2), (2, P_ERROR));
         let rec = Records::new(&got[0].3).next().unwrap().unwrap();
@@ -369,6 +370,7 @@ fn ch_ready_reaches_the_held_channel_of_that_exchange_and_an_unheld_one_is_dropp
     let (mut task, first) = Task::begin(&script, &req(), b"", &Quiet).unwrap();
     finish(task.resolve(
         first,
+        &mut Vec::new(),
         &Resolver::new(&NoStore, None).with_channels(&host),
         &Quiet,
     ))
@@ -389,6 +391,7 @@ fn a_held_channel_is_written_to_through_the_task_and_dropped_with_it() {
     let (mut task, first) = Task::begin(&script, &req(), b"", &Quiet).unwrap();
     finish(task.resolve(
         first,
+        &mut Vec::new(),
         &Resolver::new(&NoStore, None).with_channels(&host),
         &Quiet,
     ))
@@ -623,6 +626,7 @@ fn a_ch_ready_the_channel_refuses_is_a_p_error_on_that_exchange_and_releases_the
         let (mut task, first) = Task::begin(&script, &req(), b"", &Quiet).unwrap();
         finish(task.resolve(
             first,
+            &mut Vec::new(),
             &Resolver::new(&NoStore, None).with_channels(&host),
             &Quiet,
         ))
