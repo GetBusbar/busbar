@@ -846,7 +846,7 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
             };
             let owned = super::port_egress::OwnedPreparation::new(prepared, task.data().cloned());
             effects.dialled();
-            let opened = match send.open_selected(owned).await {
+            let opened = match crate::router::timed_upstream(send.open_selected(owned)).await {
                 Ok(opened) => opened,
                 Err(error) => {
                     use super::port_egress::SelectedFailure;
@@ -901,7 +901,8 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
             }
             let exchange = exchange_zero(answer.exchanges)?;
             effects.dialled();
-            let Ok(reply) = send.open(&member, exchange).await else {
+            let Ok(reply) = crate::router::timed_upstream(send.open(&member, exchange)).await
+            else {
                 if let Some(url) = members.connect_required() {
                     if let Some(client) = connect_refused(task, &url, resolver, effects).await? {
                         return Ok(Attempted::Refused { client, attempts });
