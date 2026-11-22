@@ -608,6 +608,7 @@ fn step_alone(step: Step, source: &str, facts: &Facts) -> Result<(String, Vec<Ch
         report: &mut report,
         catalog: None,
         marks: Vec::new(),
+        secrets: Vec::new(),
         step: step.from,
         changes: Vec::new(),
         typed: Vec::new(),
