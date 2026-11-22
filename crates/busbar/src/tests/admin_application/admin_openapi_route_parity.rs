@@ -103,12 +103,24 @@ async fn test_admin_v1_openapi_paths_all_resolve() {
     document["identity-providers"][operator] = serde_json::json!({
         "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) },
     });
-    // Each actual plane supplies its own valid configuration through its kind test fixture. The
-    // linked plane doors that supplied them are gone and no native plane fixture exists yet: a
-    // nonfallback plane declaration with no fixture fails the census below.
-    // The census owns coverage, but has no knowledge of any plane's configuration grammar.
-    let mut fixtures: std::collections::BTreeMap<&'static str, serde_json::Value> =
-        std::collections::BTreeMap::new();
+    // The plane sections are the ones the real binary admits in dist/default's inbound table
+    // test: one shared fixture, read and not edited. A nonfallback plane declaration with no
+    // section there fails the census below.
+    let planes: serde_json::Map<String, serde_json::Value> = busbar_contract::yaml::from_str(
+        &include_str!("../../../../../dist/default/tests/fixtures/law7_plane_sections.yaml")
+            .replace("{data_port}", "0")
+            .replace("{admin_port}", "0"),
+    )
+    .expect("the shared plane sections fixture parses");
+    let mut fixtures: std::collections::BTreeMap<&'static str, serde_json::Value> = planes
+        .into_iter()
+        .filter_map(|(section, value)| {
+            busbar_kernel::plane_driver::registry::plane_decls()
+                .iter()
+                .find(|declaration| declaration.config_section == section)
+                .map(|declaration| (declaration.config_section, value))
+        })
+        .collect();
     let declarations = busbar_kernel::plane_driver::registry::plane_decls();
     let expected: std::collections::BTreeSet<_> = declarations
         .iter()
