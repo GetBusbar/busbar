@@ -4,6 +4,7 @@
 //! Retained signed credential authority for later checks against current hydrated policy.
 //! This is credential evidence only; the auth owner must bind it to the original request.
 
+use super::delegate_token::DelegateClaims;
 use super::revocation::RevocationSync;
 use super::signing::VerifiedToken;
 use super::{GovState, VirtualKey};
@@ -56,6 +57,9 @@ pub struct VerifiedKeyAuthority {
     token: VerifiedToken,
     original: Arc<VirtualKey>,
     domain: Arc<RevocationSync>,
+    /// The verified claims of a `bbd_` presentation (A2-VERIFY-USE admits them); `None` for a
+    /// stored key's `bbk_` token.
+    delegate: Option<DelegateClaims>,
 }
 
 impl VerifiedKeyAuthority {
@@ -63,9 +67,25 @@ impl VerifiedKeyAuthority {
         &self.original
     }
 
+    /// The presented delegate's claims, when the credential is a delegated token.
+    pub(crate) fn delegate(&self) -> Option<&DelegateClaims> {
+        self.delegate.as_ref()
+    }
+
+    /// The root generation the verified token was signed for.
+    pub(crate) fn generation(&self) -> Option<&str> {
+        self.token.claims().generation.as_deref()
+    }
+
     /// The verified token's expiry (`exp`, Unix seconds).
     pub(crate) fn expires_at(&self) -> u64 {
         self.token.claims().exp
+    }
+
+    /// The verified token's audience claim, `None` for a plain data-plane token. The delegate
+    /// service reads it to check audience transitions; a unit without this authority has none.
+    pub(crate) fn audience(&self) -> Option<&str> {
+        self.token.claims().aud.as_deref()
     }
 
     pub(super) fn into_original_key(self) -> Arc<VirtualKey> {
@@ -129,6 +149,7 @@ impl GovState {
             token,
             original,
             domain: Arc::clone(&self.denylist),
+            delegate: None,
         })
     }
 }

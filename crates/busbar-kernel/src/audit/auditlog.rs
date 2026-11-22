@@ -414,6 +414,7 @@ pub const AUDIT_ACTIONS: &[&str] = &[
     "config.tls_trust_anchor",
     "credential.at_rest.open",
     "credential.at_rest.rewrap",
+    "credential.delegate",
     "delete_hooks_name_attachments_target",
     "diagnostic.raised",
     "egress.credential_in_clear_admitted",
