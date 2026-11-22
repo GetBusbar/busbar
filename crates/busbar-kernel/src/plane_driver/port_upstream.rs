@@ -280,14 +280,16 @@ pub trait Members: Send {
         None
     }
 
-    /// Inspect the same configured walk that will choose the first member.
-    fn hook_candidates(&mut self, _wants: &Wants) -> Option<super::hooks::Candidates> {
-        None
+    /// Inspect the same configured walk that will choose the first member: its candidates, each
+    /// with its pricing lane, handed to `each` in pool order. `false` = there is none to inspect.
+    fn hook_candidates(
+        &mut self,
+        _wants: &Wants,
+        _each: &mut dyn FnMut(super::hooks::CandidateFacts, &busbar_contract::kept::Text),
+    ) -> bool {
+        false
     }
     fn hook_scope(&mut self, _wants: &Wants) -> Option<super::RoutedScope> {
-        None
-    }
-    fn hook_lane(&mut self, _wants: &Wants, _index: usize) -> Option<String> {
         None
     }
     /// False means no enforcing constraint was installed; core must not dial.
@@ -537,6 +539,11 @@ struct Fed {
     /// The needs the answers stated beside their verdict (W_NEEDS): raised for the later members when the
     /// attempt failed FC_RETRY_ELSEWHERE.
     needs: Vec<Need>,
+    /// The exchange the replies being fed answer (0 for the attempt's first).
+    on: u32,
+    /// The exchanges the answers opened beyond exchange 0 (UP_NEW), in the order they began: each is sent
+    /// once the reply in hand has ended, and its reply is fed on its own id.
+    follow: std::collections::VecDeque<UpExchange>,
 }
 
 fn failing(attempt: Option<&AttemptItem>) -> bool {
@@ -555,6 +562,12 @@ fn take<K: Calls + ?Sized>(
         fed.asked.take(&mut answer);
     }
     fed.client.extend(answer.client);
+    fed.follow.extend(
+        answer
+            .exchanges
+            .drain(..)
+            .filter(|exchange| exchange.id != 0),
+    );
     fed.needs.extend(
         answer
             .facts
@@ -580,7 +593,7 @@ async fn step<K: Calls + ?Sized>(
     resolver: Option<&Resolver<'_>>,
     effects: &dyn Effects,
 ) -> Result<bool, SessionError> {
-    let answer = task.piece(FROM_UPSTREAM, 0, flags, bytes, effects)?;
+    let answer = task.piece(FROM_UPSTREAM, fed.on, flags, bytes, effects)?;
     match resolver {
         Some(resolver) if !answer.intents.is_empty() => {
             for answer in task.resolve(answer, resolver, effects).await? {
@@ -608,11 +621,21 @@ async fn step<K: Calls + ?Sized>(
 /// to render in-stream); cut before, the member fails over.
 async fn feed<K: Calls + ?Sized, R: UpChunks>(
     task: &mut Task<'_, K>,
-    mut reply: UpOpen<R>,
+    reply: UpOpen<R>,
     resolver: Option<&Resolver<'_>>,
     effects: &dyn Effects,
 ) -> Result<Fed, SessionError> {
-    let mut fed = Fed::default();
+    feed_on(task, reply, Fed::default(), resolver, effects).await
+}
+
+/// [`feed`] for the reply to exchange `fed.on`: its answers are added to what `fed` already holds.
+async fn feed_on<K: Calls + ?Sized, R: UpChunks>(
+    task: &mut Task<'_, K>,
+    mut reply: UpOpen<R>,
+    mut fed: Fed,
+    resolver: Option<&Resolver<'_>>,
+    effects: &dyn Effects,
+) -> Result<Fed, SessionError> {
     let head = head_piece(reply.status, &reply.headers)?;
     // An upgrade request's session (its client side takes messages): a 101 for the caller in the answer to
     // the far end's handshake answer commits the session to the relay.
@@ -823,7 +846,7 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
             };
             let owned = super::port_egress::OwnedPreparation::new(prepared, task.data().cloned());
             effects.dialled();
-            let opened = match send.open_selected(owned).await {
+            let opened = match crate::router::timed_upstream(send.open_selected(owned)).await {
                 Ok(opened) => opened,
                 Err(error) => {
                     use super::port_egress::SelectedFailure;
@@ -846,7 +869,12 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
                 Ok(reply) => {
                     task.answered_attempt()?;
                     routed(effects, Some(&*member.upstream));
-                    feed(task, reply, Some(resolver), effects).await?
+                    let fed = feed(task, reply, Some(resolver), effects).await?;
+                    // A selected attempt owns one prepared send: a further exchange has none to ride.
+                    if !fed.follow.is_empty() {
+                        return Err(SessionError::NotDriven);
+                    }
+                    fed
                 }
                 Err(_) => {
                     task.finish_attempt()?;
@@ -873,7 +901,8 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
             }
             let exchange = exchange_zero(answer.exchanges)?;
             effects.dialled();
-            let Ok(reply) = send.open(&member, exchange).await else {
+            let Ok(reply) = crate::router::timed_upstream(send.open(&member, exchange)).await
+            else {
                 if let Some(url) = members.connect_required() {
                     if let Some(client) = connect_refused(task, &url, resolver, effects).await? {
                         return Ok(Attempted::Refused { client, attempts });
@@ -884,7 +913,22 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
             };
             task.answered_attempt()?;
             routed(effects, Some(&*member.upstream));
-            feed(task, reply, Some(resolver), effects).await?
+            let mut fed = feed(task, reply, Some(resolver), effects).await?;
+            // The plane opened more exchanges while it read this reply (UP_NEW: the call a look cleared):
+            // each goes out once the one in hand has ended, and its reply is fed on its own id.
+            while let Some(next) = fed.follow.pop_front() {
+                if fed.broken || fed.gone || failing(fed.attempt.as_ref()) {
+                    break;
+                }
+                effects.dialled();
+                fed.on = next.id;
+                let Ok(reply) = send.open(&member, next).await else {
+                    fed.broken = true;
+                    break;
+                };
+                fed = feed_on(task, reply, fed, Some(resolver), effects).await?;
+            }
+            fed
         };
         if fed.broken {
             routed(effects, None);

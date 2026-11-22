@@ -919,7 +919,7 @@ pub(crate) fn governed_key(
             return Err(DataRefused::Binding);
         }
         let principal = super::Principal {
-            id: issued.subject.clone(),
+            id: issued.subject.as_ref().unwrap_or(&issued.client).clone(),
             name: None,
             roles: issued.scopes.clone(),
             ttl_secs: None,
@@ -2064,6 +2064,14 @@ impl NativeDataAllocation {
                 };
                 if proof.physical.start_execution(&proof).is_err() {
                     return Err(refuse());
+                }
+                // The scope the plane admitted the request on, now resolved, joins the watch
+                // made at its admission: a narrowing of the key that takes it away cuts.
+                if let Some(scope) = crate::plane_driver::request_admission::AdmittedScope::of(
+                    &proof.authorization.route.owners.routes,
+                    &proof.money,
+                ) {
+                    proof.binding().hold_admitted_scope(scope);
                 }
                 commit_audit.executing().map_err(|_| refuse())?;
                 retained.set(proof).map_err(|_| refuse())?;

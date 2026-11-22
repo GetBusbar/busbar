@@ -490,12 +490,31 @@ fn real_producer_span_records_survive_both_otlp_doors() {
 #[test]
 fn every_config_change_on_an_export_bearing_node_applies_and_the_export_keeps_delivering() {
     let upstream = Scripted::start(200, &chat_answer(1, 1));
-    let gate = Scripted::start(200, &e2e_support::abstain());
+    // The admin API takes no `insecure_transport` (a plaintext acceptance is the base config file's
+    // alone), so the gate is served over TLS and the base file trusts its private CA for the loopback
+    // address alone.
+    let abstain = busbar_contract::json::parse_foreign(
+        &busbar_contract::json::to_vec(&e2e_support::abstain())
+            .expect("the abstain answer is JSON"),
+    )
+    .expect("the abstain answer reads as the responder's body");
+    let gate = common::upstream::Responder::start_tls(std::collections::BTreeMap::from([(
+        String::new(),
+        common::upstream::Answer::Http {
+            status: 200,
+            body: abstain,
+        },
+    )]));
+    let ca = gate.ca_pem.as_ref().expect("the gate is served over TLS");
     let (collector, seen) = common::otlp::collector();
     image(e2e_support::WEBREQUEST_HOOK_IMAGE);
     let node = otlp_on(
         served("otlp-reload", &upstream, "")
-            .staged_image("hook", e2e_support::WEBREQUEST_HOOK_IMAGE),
+            .staged_image("hook", e2e_support::WEBREQUEST_HOOK_IMAGE)
+            .section(&format!(
+                "outbound:\n  tls:\n    destinations:\n      - match: \"127.0.0.1\"\n        trust_anchors: [{ca}]\n",
+                ca = json!(ca),
+            )),
         collector,
     );
     let token = key(&node, "otlp-reload");
@@ -549,11 +568,7 @@ fn every_config_change_on_an_export_bearing_node_applies_and_the_export_keeps_de
                 "kind": "gate",
                 "timeout_ms": 2000,
                 "on_error": "reject",
-                "settings": { "url": gate.url("/decide") },
-                "insecure_transport": {
-                    "accept": "plaintext",
-                    "reason": "loopback scripted gate"
-                }
+                "settings": { "url": format!("{}/decide", gate.url()) }
             }
         })),
     );
@@ -563,7 +578,7 @@ fn every_config_change_on_an_export_bearing_node_applies_and_the_export_keeps_de
         "a hook settings patch",
         "PATCH",
         "/api/v1/admin/hooks/reload-gate/settings",
-        Some(&json!({ "settings": { "url": gate.url("/decide-again") } })),
+        Some(&json!({ "settings": { "url": format!("{}/decide-again", gate.url()) } })),
     );
     delivers("after the hook settings patch");
 
