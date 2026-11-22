@@ -1131,6 +1131,8 @@ pub struct AuditRequest {
     confirmations: Mutex<Vec<Arc<AtomicBool>>>,
     context: Mutex<RequestAudit>,
     failed: AtomicBool,
+    /// The request has written an audit row (or tried to: an enqueue that failed fails the request).
+    recorded: AtomicBool,
 }
 
 tokio::task_local! {
@@ -1158,6 +1160,39 @@ pub fn scope_request_sync<T>(request: Option<Arc<AuditRequest>>, work: impl FnOn
     match request {
         Some(request) => AUDIT_REQUEST.sync_scope(request, work),
         None => work(),
+    }
+}
+
+/// What the rows of the admin request in flight read from its task: its id, its correlation and its
+/// [`AuditRequest`]. Captured before the request's work moves onto a blocking worker, where task-locals
+/// do not follow, so a row written there carries its request id and key and counts as the request's row.
+pub struct RowScope {
+    request_id: Option<String>,
+    correlation: Option<crate::admin::gate::Correlation>,
+    request: Option<Arc<AuditRequest>>,
+}
+
+impl RowScope {
+    /// The scope of the request in flight (each part `None` outside one).
+    #[must_use]
+    pub fn current() -> Self {
+        Self {
+            request_id: crate::admin::gate::request_id_in_scope(),
+            correlation: crate::admin::gate::correlation_in_scope(),
+            request: current_request(),
+        }
+    }
+
+    /// Run `work` inside this scope.
+    pub fn enter<T>(self, work: impl FnOnce() -> T) -> T {
+        let Self {
+            request_id,
+            correlation,
+            request,
+        } = self;
+        crate::admin::gate::in_request_scope_sync(request_id, correlation, move || {
+            scope_request_sync(request, work)
+        })
     }
 }
 
@@ -1275,6 +1310,18 @@ pub fn emit_row_at(mut row: AuditRowInput, at_ms: u64) {
     drain_pending_audit();
     enqueue_pending_audit(ADMIN_LOG, suffix, EventOrigin::Mutation);
     drain_pending_audit();
+}
+
+fn note_request_row() {
+    if let Some(request) = current_request() {
+        request.recorded.store(true, Ordering::Release);
+    }
+}
+
+/// Whether the request in flight has written an admin audit row: a write that wrote none records
+/// its one row before it answers (one row per authorized write, docs/admin-api.md "Audit").
+pub fn request_recorded_row() -> bool {
+    current_request().is_some_and(|request| request.recorded.load(Ordering::Acquire))
 }
 
 fn request_failed() {
@@ -1587,6 +1634,7 @@ fn pending_audit(
     suffix: Vec<u8>,
     origin: EventOrigin,
 ) -> RecordStoreResult<PendingAudit> {
+    note_request_row();
     let mut operation = [0; 16];
     busbar_contract::crypto::fill(&mut operation).map_err(|error| {
         request_failed();
