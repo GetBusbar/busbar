@@ -196,9 +196,9 @@ impl NativeRequestMoney {
                 TargetIdentity::Registration => TargetKind::Registration,
                 TargetIdentity::Catalog { .. } => TargetKind::Model,
             },
-            // The instance's name is the caller's own and the request's pool is the checkpoint's
-            // own: both shared. The walk's names are learned with this attempt: one shared text
-            // each, made here, shared by every later copy of the checkpoint.
+            // The instance's name is the caller's own and the request's member set is the
+            // checkpoint's own: both shared. The walk's names are learned with this attempt: one
+            // shared text each, made here, shared by every later copy of the checkpoint.
             instance: self.request.context().instance_name(),
             selected_pool: partition_pool(&self.request, &parts.request_pool, selected.pool()),
             resource: selected.resource().map(shared_name),
@@ -311,11 +311,11 @@ fn preparation_follows(limit: u32, attempts: &[AttemptPartition], preparation: u
 
 fn member_granted(
     grants: &crate::plane_driver::request_admission::MemberGrants,
-    pool: &str,
+    member_set: &str,
     member: &str,
 ) -> bool {
     grants
-        .get(pool)
+        .get(member_set)
         .is_some_and(|members| members.iter().any(|held| *held == member))
 }
 use busbar_plugin_abi::records::RecErr;
@@ -484,20 +484,21 @@ fn stage_attempt_facts(
 #[path = "native_attempt_tests.rs"]
 mod tests;
 
-/// The pool a selected attempt partition records: an instance-qualified identity
-/// (`instance\u{1f}pool`, required by the partition rule of ddd61a377f), never an internal walk
-/// key (request_admission: "Operator domain is distinct from the internal walk key"). Every walk
-/// key is internal: a seat walks its own pool under the bare instance (`SeatMemberSet::of`), a catalog
-/// pool under a length-framed key (`provider_catalog::walk_key`). An attempt in the request's own
-/// walk records the request's own qualified pool (`instance\u{1f}domain`). Any other walk key is
-/// recorded as it is, and the partition rule judges it.
+/// The member set a selected attempt partition records: an instance-qualified identity
+/// (`instance\u{1f}member set`, required by the partition rule of ddd61a377f), never an
+/// internal walk key (request_admission: "Operator domain is distinct from the internal walk
+/// key"). Every walk key is internal: a seat walks its own member set under the bare instance
+/// (`SeatMemberSet::of`), a catalog member set under a length-framed key
+/// (`provider_catalog::walk_key`). An attempt in the request's own walk records the request's
+/// own qualified member set (`instance\u{1f}domain`). Any other walk key is recorded as it is,
+/// and the partition rule judges it.
 fn partition_pool(
     request: &AdmittedRequest,
     request_pool: &busbar_contract::kept::Text,
     walk_pool: &str,
 ) -> busbar_contract::kept::Text {
     if request.walk_key() == Some(walk_pool) {
-        // The checkpoint holds the request's own pool name already: share it.
+        // The checkpoint holds the request's own member set name already: share it.
         if *request_pool == request.member_set() {
             request_pool.clone()
         } else {

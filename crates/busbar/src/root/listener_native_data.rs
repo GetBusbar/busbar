@@ -1116,7 +1116,7 @@ pub(super) async fn prepare_for(
                             client: Some(client),
                             carrier: seat.carrier.clone(),
                             intents: seat.intents.clone(),
-                            models: Vec::new(),
+                            members: Vec::new(),
                             deadline: Some(deadline),
                         },
                         authority,

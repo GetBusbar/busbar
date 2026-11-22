@@ -247,8 +247,8 @@ impl PortBilling {
             mode,
             arrived,
         } = admit;
-        let pool = super::money::instance_lane(instance);
-        let grant = self.gov.try_admit(&cost, &key, &pool, arrived)?;
+        let lane = super::money::instance_lane(instance);
+        let grant = self.gov.try_admit(&cost, &key, &lane, arrived)?;
         let unit = self.keys.mint();
         let charge = grant.charge().clone();
         self.money.open_admitted(
@@ -256,8 +256,8 @@ impl PortBilling {
             UnitMoney {
                 key,
                 cost,
-                lane: pool.clone(),
-                member_set: pool,
+                lane: lane.clone(),
+                member_set: lane,
                 classes: Arc::clone(&classes),
                 arrived,
                 mode,

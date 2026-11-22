@@ -685,7 +685,7 @@ impl PortDriver {
             client,
             carrier,
             intents,
-            models,
+            members,
             invocation,
             admission: pending_admission,
             deadline,
@@ -723,7 +723,7 @@ impl PortDriver {
                 client,
                 carrier,
                 intents,
-                models,
+                members,
                 invocation,
                 pending_admission,
                 hook_binder,
@@ -1595,7 +1595,7 @@ pub struct ServeIn<'a> {
     pub intents: Arc<dyn IntentHost>,
     /// The members of the route's walk kind a ROUTE_CATALOG route lists (the principal's granted view,
     /// `endpoints::catalog_names`); empty for any other route.
-    pub models: Vec<String>,
+    pub members: Vec<String>,
     /// The request's own deadline, whatever admitted it (LEDGER S-C7): a LOOKUP's wait and the walk end at it.
     /// A DATA request's binding states one as well; the earlier of the two holds. `None`: the route layer
     /// states none (the request's future is still dropped at whatever bounds it).
@@ -1706,7 +1706,7 @@ struct Serving {
     client: Option<Arc<dyn ClientSink>>,
     carrier: Option<Arc<PortCarrier>>,
     intents: Arc<dyn IntentHost>,
-    models: Vec<String>,
+    members: Vec<String>,
     invocation: Option<crate::host_services::InvocationContext>,
     pending_admission: Option<Arc<super::port_admission::Pending>>,
     hook_binder: Option<Arc<super::native_hook_bindings::Bindings>>,
@@ -1735,7 +1735,7 @@ async fn serve_session(
         client,
         carrier,
         intents,
-        models,
+        members,
         invocation,
         pending_admission,
         hook_binder,
@@ -1865,7 +1865,7 @@ async fn serve_session(
         // wire format, no session runs. The rendered answer goes where a session's would: to the route
         // layer's client sink when it gave one (it waits for the head there), else into `Ran`.
         let mut names: smallvec::SmallVec<[&str; 32]> = smallvec::SmallVec::new();
-        names.extend(models.iter().map(String::as_str));
+        names.extend(members.iter().map(String::as_str));
         return match catalog(port, &req, &names, &effects) {
             Ok(mut client) => {
                 hand_out(&effects, &mut client).await;
@@ -2027,11 +2027,11 @@ async fn drive_session(
             // The admission key is plane-qualified (`<plane>\x1f<member set>`); the span carries the
             // member set as the operator named it.
             let qualified = admitted.request.member_set();
-            let pool = qualified
+            let member_set = qualified
                 .split_once(crate::telemetry::KEY_SEP)
-                .map_or(qualified, |(_, pool)| pool);
-            if !pool.is_empty() {
-                forward.record("pool", pool);
+                .map_or(qualified, |(_, member_set)| member_set);
+            if !member_set.is_empty() {
+                forward.record("pool", member_set);
             }
         }
     }
@@ -2220,9 +2220,9 @@ fn summarize(
             request_id,
             unit_id: unit.map(|key| key.get()),
             requested: admitted.and_then(|request| request.requested()),
-            pool: admitted
+            member_set: admitted
                 .map(|request| request.member_set())
-                .filter(|pool| !pool.is_empty()),
+                .filter(|member_set| !member_set.is_empty()),
             key_id: admitted.map(|request| request.key().id.as_str()),
             governance,
             downgraded_to: admitted.and_then(|request| request.downgraded()),
@@ -2579,7 +2579,7 @@ mod forward_span {
             client: None,
             carrier: None,
             intents: Arc::new(NoIntents),
-            models: Vec::new(),
+            members: Vec::new(),
             deadline: None,
         };
         tracing::subscriber::with_default(subscriber, || {

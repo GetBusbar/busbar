@@ -745,7 +745,7 @@ impl WalkEnd {
 async fn walk<K: Calls + ?Sized, M: Members, S: UpSend>(
     task: &mut Task<'_, K>,
     wants: &Wants,
-    model: &str,
+    wire_name: &str,
     members: &mut M,
     send: &mut S,
     (carrier, dialect, resolver, effects): (
@@ -762,7 +762,7 @@ async fn walk<K: Calls + ?Sized, M: Members, S: UpSend>(
                 task,
                 wants,
                 dialect,
-                model,
+                wire_name,
                 &mut mapped,
                 send,
                 resolver,
@@ -773,7 +773,7 @@ async fn walk<K: Calls + ?Sized, M: Members, S: UpSend>(
         }
         None => {
             let walked = run_attempts(
-                task, wants, dialect, model, members, send, resolver, effects,
+                task, wants, dialect, wire_name, members, send, resolver, effects,
             )
             .await?;
             Ok((walked, WalkEnd::of(&*members)))
@@ -811,9 +811,9 @@ async fn answer_session<K: Calls + ?Sized, M: Members, S: UpSend>(
             let (Some(members), Some(send)) = (drive.members.take(), drive.send.take()) else {
                 return Err(SessionError::NotDriven);
             };
-            let model = wants.member.clone().unwrap_or_default();
+            let wire_name = wants.member.clone().unwrap_or_default();
             let seams = (drive.carrier, drive.dialect, drive.resolver, drive.effects);
-            let walked = walk(task, &wants, &model, &mut *members, &mut *send, seams).await;
+            let walked = walk(task, &wants, &wire_name, &mut *members, &mut *send, seams).await;
             drive.members = Some(members);
             drive.send = Some(send);
             let (walked, end) = walked?;
@@ -908,8 +908,8 @@ impl Effects for Metered<'_> {
     fn hooks(&self) -> Option<&super::port_hooks::Invocation> {
         self.inner.hooks()
     }
-    fn routing(&self, attempt: u32, model: &str, remaining: Option<usize>, failed: Option<&str>) {
-        self.inner.routing(attempt, model, remaining, failed);
+    fn routing(&self, attempt: u32, member: &str, remaining: Option<usize>, failed: Option<&str>) {
+        self.inner.routing(attempt, member, remaining, failed);
     }
     fn response(&self, status: u16) {
         self.inner.response(status);

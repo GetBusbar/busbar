@@ -288,7 +288,7 @@ impl NativeNests {
             client: Some(Arc::clone(&reply) as Arc<dyn ClientSink>),
             carrier: seat.carrier.clone(),
             intents: Arc::clone(&seat.intents),
-            models: Vec::new(),
+            members: Vec::new(),
             // A host-bound child ends at its grant's deadline (never later than the asking
             // chain's); an ordinary child states none of its own.
             deadline: nest.constraints.as_ref().map(|c| c.deadline),

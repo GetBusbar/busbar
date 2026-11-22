@@ -291,7 +291,7 @@ async fn a_lookup_within_a_non_data_admission_ends_at_the_request_deadline() {
             client: None,
             carrier: None,
             intents: Arc::clone(&records) as Arc<dyn IntentHost>,
-            models: Vec::new(),
+            members: Vec::new(),
             deadline: Some(deadline),
         })
         .await;
