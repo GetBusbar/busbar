@@ -1259,9 +1259,11 @@ mod native_candidate_factory_tests {
         });
         let served = serve(AdminServing::new(document, trusted)).await;
         let current = served.current();
-        let cfg = served
-            .resolution
-            .resolve_admitted(&served.plugins, &*current.root_rules);
+        let cfg = served.resolution.resolve_admitted(
+            &served.resolution.document,
+            &served.plugins,
+            &*current.root_rules,
+        );
         let preparation = current
             .root_rules
             .prepare_candidate(&cfg, &served.plugins)
