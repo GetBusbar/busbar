@@ -1,6 +1,9 @@
 name: llm-bodies
 group: llm
 description: Request bodies of 1 KiB, 8 KiB and 100 KiB, openai ingress to openai (passthrough) and to anthropic (translated).
+env:
+  BUSBAR_ADMIN_TOKEN: "{ADMIN_BEARER}"
+  HAMMER_BEDROCK_KEY: "AKIAHAMMERACCESSKEY:hammer-secret-access-key"
 config: |
   listen: "{LISTEN}"
   admin_listen: "{ADMIN}"

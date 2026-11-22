@@ -1,6 +1,9 @@
 name: llm-core
 group: llm
 description: Every ingress dialect to openai and openai to every egress, whole and streamed, keys auth.
+env:
+  BUSBAR_ADMIN_TOKEN: "{ADMIN_BEARER}"
+  HAMMER_BEDROCK_KEY: "AKIAHAMMERACCESSKEY:hammer-secret-access-key"
 config: |
   listen: "{LISTEN}"
   admin_listen: "{ADMIN}"

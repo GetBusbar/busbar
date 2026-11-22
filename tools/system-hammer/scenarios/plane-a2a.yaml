@@ -1,6 +1,8 @@
 name: plane-a2a
 group: planes
 description: A2A tasks (message/send) through the a2a plane to one pinned, approved agent.
+env:
+  BUSBAR_ADMIN_TOKEN: "{ADMIN_BEARER}"
 config: |
   listen: "{LISTEN}"
   admin_listen: "{ADMIN}"

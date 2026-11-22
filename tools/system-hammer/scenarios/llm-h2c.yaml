@@ -1,6 +1,9 @@
 name: llm-h2c
 group: llm
 description: openai to openai over h2c (prior knowledge) and HTTP/1.1 at c=128, plus an open-loop 500 rps / 64-connection row.
+env:
+  BUSBAR_ADMIN_TOKEN: "{ADMIN_BEARER}"
+  HAMMER_BEDROCK_KEY: "AKIAHAMMERACCESSKEY:hammer-secret-access-key"
 config: |
   listen: "{LISTEN}"
   admin_listen: "{ADMIN}"

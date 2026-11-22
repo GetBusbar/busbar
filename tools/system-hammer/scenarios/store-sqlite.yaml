@@ -3,6 +3,8 @@ group: stores
 description: openai>openai with keys auth, the sqlite store plugin.
 plugins: [busbar-store-sqlite]
 
+env:
+  BUSBAR_ADMIN_TOKEN: "{ADMIN_BEARER}"
 config: |
   listen: "{LISTEN}"
   admin_listen: "{ADMIN}"

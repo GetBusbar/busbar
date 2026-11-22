@@ -2,6 +2,8 @@ name: hooks-webrequest
 group: hooks
 description: The webrequest gate (dynamic busbar-hook-webrequest plugin) calling the mock sidecar on every request.
 plugins: [busbar-hook-webrequest]
+env:
+  BUSBAR_ADMIN_TOKEN: "{ADMIN_BEARER}"
 config: |
   listen: "{LISTEN}"
   admin_listen: "{ADMIN}"

@@ -1,6 +1,8 @@
 name: export-webhook
 group: exports
 description: "openai>openai with the request-log webhook sink. It only dials https public hosts, so against the loopback mock it boots but delivers nothing (mock webhook hits stay 0): this measures the request-path cost of the sink, not delivery."
+env:
+  BUSBAR_ADMIN_TOKEN: "{ADMIN_BEARER}"
 config: |
   listen: "{LISTEN}"
   admin_listen: "{ADMIN}"

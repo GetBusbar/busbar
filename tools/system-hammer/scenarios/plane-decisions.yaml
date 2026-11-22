@@ -1,6 +1,8 @@
 name: plane-decisions
 group: planes
 description: Decisions plane, jev (POST /v1/systemone) and nanojev (POST /api/evaluate) relays.
+env:
+  BUSBAR_ADMIN_TOKEN: "{ADMIN_BEARER}"
 config: |
   listen: "{LISTEN}"
   admin_listen: "{ADMIN}"

@@ -4,6 +4,8 @@ description: openai>openai with keys auth, the postgres store plugin against pos
 plugins: [busbar-store-postgres]
 docker:
   - { var: PG_PORT, image: "postgres:16", port: 5432, env: { POSTGRES_PASSWORD: hammer }, ready_log: "database system is ready to accept connections", ready_count: 2 }
+env:
+  BUSBAR_ADMIN_TOKEN: "{ADMIN_BEARER}"
 config: |
   listen: "{LISTEN}"
   admin_listen: "{ADMIN}"

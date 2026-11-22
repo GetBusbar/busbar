@@ -1,6 +1,8 @@
 name: export-otlp
 group: exports
 description: openai>openai with OTLP traces to the mock collector (plaintext loopback).
+env:
+  BUSBAR_ADMIN_TOKEN: "{ADMIN_BEARER}"
 config: |
   listen: "{LISTEN}"
   admin_listen: "{ADMIN}"

@@ -75,7 +75,7 @@ pub struct DockerService {
     /// A substring of the container log that means ready (else: the port accepts).
     #[serde(default)]
     pub ready_log: Option<String>,
-    /// How many times `ready_log` must appear (postgres logs it twice).
+    /// How many times `ready_log` must appear (an image that restarts after its init pass logs it twice).
     #[serde(default = "one")]
     pub ready_count: usize,
 }
@@ -95,7 +95,7 @@ pub enum Step {
         save_as: String,
         group: String,
     },
-    /// The audience-bound bearer a plane ingress (mcp, a2a, streams) takes: the minted key's
+    /// The audience-bound bearer a plane's own ingress takes: the minted key's
     /// claims plus `a: <aud>`, re-signed with the node signing key.
     AudienceToken {
         #[serde(rename = "as")]

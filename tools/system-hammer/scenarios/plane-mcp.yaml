@@ -1,6 +1,8 @@
 name: plane-mcp
 group: planes
 description: MCP tool calls through the mcp plane to one registered server (tools/call, tools/list).
+env:
+  BUSBAR_ADMIN_TOKEN: "{ADMIN_BEARER}"
 config: |
   listen: "{LISTEN}"
   admin_listen: "{ADMIN}"

@@ -4,6 +4,8 @@ description: openai>openai with keys auth, the mysql store plugin against mysql 
 plugins: [busbar-store-mysql]
 docker:
   - { var: MY_PORT, image: "mysql:8", port: 3306, env: { MYSQL_ROOT_PASSWORD: hammer, MYSQL_DATABASE: busbar }, ready_log: "ready for connections. Version", ready_count: 2 }
+env:
+  BUSBAR_ADMIN_TOKEN: "{ADMIN_BEARER}"
 config: |
   listen: "{LISTEN}"
   admin_listen: "{ADMIN}"
