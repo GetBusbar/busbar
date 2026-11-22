@@ -112,16 +112,11 @@ fn admit(r: &Rig) {
     r.money.open(UnitKey::new(1), unit);
 }
 
-async fn rig(budget_cents: Option<u64>, fee: i64, mode: ExhaustionMode) -> Rig {
-    rig_with(budget_cents, fee, mode, FeeRefund::CallerStatus).await
+async fn rig(budget_cents: Option<u64>, fee: i64) -> Rig {
+    rig_with(budget_cents, fee, FeeRefund::CallerStatus).await
 }
 
-async fn rig_with(
-    budget_cents: Option<u64>,
-    fee: i64,
-    mode: ExhaustionMode,
-    rule: FeeRefund,
-) -> Rig {
+async fn rig_with(budget_cents: Option<u64>, fee: i64, rule: FeeRefund) -> Rig {
     let gov = Arc::new(
         GovState::new_with_core(crate::real_store::core().await, None, None)
             .await
@@ -141,7 +136,6 @@ async fn rig_with(
             busbar_contract::plane::PER_REQUEST.to_string(),
         ]),
         arrived: NOW,
-        mode,
         fee: rule,
         charge: Default::default(),
     };
@@ -175,7 +169,7 @@ async fn usage(r: &Rig) -> (Count, i64) {
 
 #[tokio::test]
 async fn the_end_ledgers_the_last_reported_counts_once() {
-    let r = rig(None, 0, ExhaustionMode::FinishUnit).await;
+    let r = rig(None, 0).await;
     for n in [10, 60, 100] {
         assert_eq!(
             r.money.checkpoint(&ctx(1), &reported(n)),
@@ -203,7 +197,7 @@ async fn the_end_ledgers_the_last_reported_counts_once() {
 
 #[tokio::test]
 async fn an_estimate_never_bills() {
-    let r = rig(None, 0, ExhaustionMode::FinishUnit).await;
+    let r = rig(None, 0).await;
     let estimated = [UnitCount {
         class: INPUT,
         source: UNITS_ESTIMATED,
@@ -216,7 +210,7 @@ async fn an_estimate_never_bills() {
 
 #[tokio::test]
 async fn a_cancel_bill_is_ledgered_and_the_end_adds_nothing() {
-    let r = rig(None, 0, ExhaustionMode::FinishUnit).await;
+    let r = rig(None, 0).await;
     let _ = r.money.checkpoint(&ctx(1), &reported(80));
     r.money.cancelled(
         &ctx(1),
@@ -240,7 +234,7 @@ async fn a_cancel_bill_is_ledgered_and_the_end_adds_nothing() {
 
 #[tokio::test]
 async fn an_undelivered_end_refunds_the_flat_fee() {
-    let r = rig(None, 5, ExhaustionMode::FinishUnit).await;
+    let r = rig(None, 5).await;
     admit(&r);
     assert_eq!(usage(&r).await.1, 5);
     r.money.settle_end(UnitKey::new(1), 503);
@@ -253,7 +247,7 @@ async fn an_undelivered_end_refunds_the_flat_fee() {
 
 #[tokio::test]
 async fn a_delivered_end_keeps_the_flat_fee() {
-    let r = rig(None, 5, ExhaustionMode::FinishUnit).await;
+    let r = rig(None, 5).await;
     admit(&r);
     r.money.settle_end(UnitKey::new(1), 200);
     assert_eq!(usage(&r).await.1, 5);
@@ -291,7 +285,7 @@ fn ended(caller_status: u32, refused_unspent: bool) -> UnitEnd {
 
 #[tokio::test]
 async fn a_refused_unspent_end_releases_its_request_count() {
-    let r = rig_with(None, 5, ExhaustionMode::FinishUnit, plane_fees()).await;
+    let r = rig_with(None, 5, plane_fees()).await;
     admit(&r);
     assert_eq!(requests(&r).await, 1, "admission counted the request");
     r.money.settle_end_as(UnitKey::new(1), ended(403, true));
@@ -302,7 +296,7 @@ async fn a_refused_unspent_end_releases_its_request_count() {
 #[tokio::test]
 async fn a_failed_end_keeps_its_request_count() {
     for rule in [FeeRefund::CallerStatus, plane_fees()] {
-        let r = rig_with(None, 5, ExhaustionMode::FinishUnit, rule).await;
+        let r = rig_with(None, 5, rule).await;
         admit(&r);
         r.money.settle_end_as(UnitKey::new(1), ended(503, false));
         assert_eq!(requests(&r).await, 1, "a failure is counted");
@@ -312,7 +306,7 @@ async fn a_failed_end_keeps_its_request_count() {
 
 #[tokio::test]
 async fn a_refused_end_that_reported_units_keeps_its_request_count() {
-    let r = rig_with(None, 5, ExhaustionMode::FinishUnit, plane_fees()).await;
+    let r = rig_with(None, 5, plane_fees()).await;
     admit(&r);
     let _ = r.money.checkpoint(&ctx(1), &reported(10));
     r.money.settle_end_as(UnitKey::new(1), ended(403, true));
@@ -325,7 +319,7 @@ async fn a_refused_end_that_reported_units_keeps_its_request_count() {
 
 #[tokio::test]
 async fn a_plane_that_reports_no_fee_unit_has_its_fee_refunded() {
-    let r = rig_with(None, 5, ExhaustionMode::FinishUnit, plane_fees()).await;
+    let r = rig_with(None, 5, plane_fees()).await;
     admit(&r);
     let _ = r.money.checkpoint(&ctx(1), &[fee_reported(0)]);
     r.money.settle_end(UnitKey::new(1), 200);
@@ -338,7 +332,7 @@ async fn a_plane_that_reports_no_fee_unit_has_its_fee_refunded() {
 
 #[tokio::test]
 async fn a_plane_that_reports_its_fee_unit_keeps_the_fee() {
-    let r = rig_with(None, 5, ExhaustionMode::FinishUnit, plane_fees()).await;
+    let r = rig_with(None, 5, plane_fees()).await;
     admit(&r);
     let _ = r.money.checkpoint(&ctx(1), &[fee_reported(1)]);
     r.money.settle_end(UnitKey::new(1), 503);
@@ -347,7 +341,7 @@ async fn a_plane_that_reports_its_fee_unit_keeps_the_fee() {
 
 #[tokio::test]
 async fn a_fee_unit_count_is_never_ledgered_as_usage() {
-    let r = rig_with(None, 5, ExhaustionMode::FinishUnit, plane_fees()).await;
+    let r = rig_with(None, 5, plane_fees()).await;
     admit(&r);
     let report = [
         UnitCount {
@@ -393,13 +387,7 @@ fn a_later_window() -> u64 {
 
 #[tokio::test]
 async fn test_flat_fee_charge_and_refund_use_charged_at_window() {
-    let r = rig_with(
-        Some(1_000_000),
-        30,
-        ExhaustionMode::FinishUnit,
-        plane_fees(),
-    )
-    .await;
+    let r = rig_with(Some(1_000_000), 30, plane_fees()).await;
     let today = a_later_window();
     admit(&r);
     assert_eq!(
@@ -430,7 +418,7 @@ async fn test_flat_fee_charge_and_refund_use_charged_at_window() {
 
 #[tokio::test]
 async fn test_nonstream_token_fee_uses_charged_at_window_not_clock() {
-    let r = rig_with(Some(1_000_000), 0, ExhaustionMode::FinishUnit, plane_fees()).await;
+    let r = rig_with(Some(1_000_000), 0, plane_fees()).await;
     let today = a_later_window();
     let report = [
         UnitCount {
@@ -473,7 +461,7 @@ async fn the_fee_unit_is_one_per_delivered_request_that_routed_upstream() {
         (404, Some(0), 0, "routed upstream, but undelivered (404)"),
         (503, None, 0, "neither delivered nor routed"),
     ] {
-        let r = rig_with(None, 5, ExhaustionMode::FinishUnit, plane_fees()).await;
+        let r = rig_with(None, 5, plane_fees()).await;
         admit(&r);
         assert_eq!(usage(&r).await.1, 5, "{why}: the admission charged the fee");
         if let Some(n) = report {
@@ -494,7 +482,7 @@ async fn metering_rows(r: &Rig) -> Vec<busbar_contract::records::MeteringRow> {
 
 #[tokio::test]
 async fn a_delivered_zero_token_unit_meters_one_request() {
-    let r = rig(None, 0, ExhaustionMode::FinishUnit).await;
+    let r = rig(None, 0).await;
     r.money.served(&ctx(1), "m", "acme");
     r.money.settle_end(UnitKey::new(1), 200);
     let rows = metering_rows(&r).await;
@@ -510,7 +498,7 @@ async fn a_delivered_zero_token_unit_meters_one_request() {
 #[tokio::test]
 async fn a_door_unit_arriving_at_a_bucket_boundary_is_metered_in_the_bucket_it_arrived_in() {
     use crate::governance::metering_bucket;
-    let r = rig(None, 0, ExhaustionMode::FinishUnit).await;
+    let r = rig(None, 0).await;
     let arrived = metering_bucket(NOW) - 1;
     assert_ne!(
         metering_bucket(arrived),
@@ -556,7 +544,7 @@ async fn a_door_unit_arriving_at_a_bucket_boundary_is_metered_in_the_bucket_it_a
 
 #[tokio::test]
 async fn a_stream_cut_by_its_far_end_bills_and_meters_what_its_plane_ledgered() {
-    let r = rig_with(None, 5, ExhaustionMode::FinishUnit, plane_fees()).await;
+    let r = rig_with(None, 5, plane_fees()).await;
     admit(&r);
     let report = [
         UnitCount {
@@ -605,7 +593,7 @@ async fn a_stream_cut_by_its_far_end_bills_and_meters_what_its_plane_ledgered() 
 
 #[tokio::test]
 async fn a_failed_over_unit_ledgers_and_meters_under_the_serving_member() {
-    let r = rig(None, 0, ExhaustionMode::FinishUnit).await;
+    let r = rig(None, 0).await;
     let _ = r.money.checkpoint(&ctx(1), &reported(40));
     r.money.served(&ctx(1), "m2", "fallback");
     r.money.settle_end(UnitKey::new(1), 200);
@@ -637,7 +625,7 @@ async fn a_failed_over_unit_ledgers_and_meters_under_the_serving_member() {
 
 #[tokio::test]
 async fn a_plane_lane_unit_meters_on_the_planes_row() {
-    let r = rig(None, 0, ExhaustionMode::FinishUnit).await;
+    let r = rig(None, 0).await;
     r.money.served(&ctx(1), "tp\u{1f}srv_read", "unused");
     r.money.settle_end(UnitKey::new(1), 200);
     let rows = metering_rows(&r).await;
@@ -654,7 +642,7 @@ async fn a_plane_lane_unit_meters_on_the_planes_row() {
 
 #[tokio::test]
 async fn a_plane_named_lane_is_the_units_ledger_lane_not_its_route_entry() {
-    let r = rig(None, 0, ExhaustionMode::FinishUnit).await;
+    let r = rig(None, 0).await;
     r.money.open(
         UnitKey::new(1),
         UnitMoney {
@@ -706,7 +694,7 @@ async fn a_plane_named_lane_is_the_units_ledger_lane_not_its_route_entry() {
 async fn a_plane_units_declared_class_counts_reach_its_metering_row() {
     const CALLS: u32 = 0;
     const BYTES: u32 = 1;
-    let r = rig_with(None, 0, ExhaustionMode::FinishUnit, plane_fees()).await;
+    let r = rig_with(None, 0, plane_fees()).await;
     r.money.open(
         UnitKey::new(1),
         UnitMoney {
@@ -764,7 +752,7 @@ async fn a_plane_units_declared_class_counts_reach_its_metering_row() {
 
 #[tokio::test]
 async fn a_unit_naming_no_lane_keeps_its_route_entry() {
-    let r = rig(None, 0, ExhaustionMode::FinishUnit).await;
+    let r = rig(None, 0).await;
     r.money.laned(&ctx(1), "");
     r.money.served(&ctx(1), "tp\u{1f}srv", "srv");
     assert_eq!(
@@ -809,7 +797,7 @@ async fn billing_off_serves_free_writes_its_metering_row_reading_zero_yet_still_
         (false, CostModel::resolve_parts(None, 0, &groups)),
         (true, CostModel::resolve_parts(Some(&card), 0, &groups)),
     ] {
-        let mut r = rig(None, 0, ExhaustionMode::FinishUnit).await;
+        let mut r = rig(None, 0).await;
         assert_eq!(cost.pricing_enabled(), billed);
         r.cost = Arc::new(cost);
         r.unit.cost = r.cost.clone();
@@ -863,7 +851,7 @@ async fn billing_off_serves_free_writes_its_metering_row_reading_zero_yet_still_
 
 #[tokio::test]
 async fn an_undelivered_end_meters_nothing() {
-    let r = rig(None, 0, ExhaustionMode::FinishUnit).await;
+    let r = rig(None, 0).await;
     r.money.served(&ctx(1), "m", "acme");
     r.money.settle_end(UnitKey::new(1), 503);
     assert!(metering_rows(&r).await.is_empty());
@@ -882,14 +870,14 @@ async fn a_cancelled_stream_meters_only_a_reported_bill() {
             .collect(),
         unread: None,
     };
-    let r = rig(None, 0, ExhaustionMode::FinishUnit).await;
+    let r = rig(None, 0).await;
     r.money.served(&ctx(1), "m", "acme");
     r.money.cancelled(&ctx(1), &bill(vec![(INPUT, 0)]));
     assert!(
         metering_rows(&r).await.is_empty(),
         "a zero bill meters nothing"
     );
-    let r = rig(None, 0, ExhaustionMode::FinishUnit).await;
+    let r = rig(None, 0).await;
     r.money.served(&ctx(1), "m", "acme");
     r.money.cancelled(&ctx(1), &bill(vec![(INPUT, 30)]));
     let rows = metering_rows(&r).await;
@@ -898,7 +886,7 @@ async fn a_cancelled_stream_meters_only_a_reported_bill() {
 
 #[tokio::test]
 async fn unit_spend_ceiling_cuts_independently_and_preserves_incurred_usage() {
-    let r = rig(None, 0, ExhaustionMode::FinishUnit).await;
+    let r = rig(None, 0).await;
     r.money.limit_unit_spend(UnitKey::new(1), 50).unwrap();
     assert!(r.money.limit_unit_spend(UnitKey::new(1), 100).is_err());
     assert_eq!(
@@ -915,7 +903,7 @@ async fn unit_spend_ceiling_cuts_independently_and_preserves_incurred_usage() {
 
 #[tokio::test]
 async fn unit_spend_ceiling_includes_request_fee() {
-    let r = rig(None, 1, ExhaustionMode::FinishUnit).await;
+    let r = rig(None, 1).await;
     r.money.limit_unit_spend(UnitKey::new(1), 10_050).unwrap();
     assert_eq!(
         r.money.checkpoint(&ctx(1), &reported(49)),
@@ -926,7 +914,7 @@ async fn unit_spend_ceiling_includes_request_fee() {
 
 #[tokio::test]
 async fn finish_unit_never_cuts() {
-    let r = rig(Some(1), 0, ExhaustionMode::FinishUnit).await;
+    let r = rig(Some(1), 0).await;
     assert_eq!(
         r.money.checkpoint(&ctx(1), &reported(1_000_000)),
         Checkpoint::Continue
@@ -935,7 +923,7 @@ async fn finish_unit_never_cuts() {
 
 #[tokio::test]
 async fn cut_stream_cuts_at_the_tightest_budget() {
-    let r = rig(Some(1), 0, ExhaustionMode::CutStream).await;
+    let r = rig(Some(1), 0).await;
     assert_eq!(r.money.session_opened(&ctx(1)), Ok(()));
     assert_eq!(
         r.money.checkpoint(&ctx(1), &reported(9_999)),
@@ -950,7 +938,7 @@ async fn cut_stream_cuts_at_the_tightest_budget() {
         source: UNITS_ESTIMATED,
         amount: 1_000_000,
     }];
-    let r = rig(Some(1), 0, ExhaustionMode::CutStream).await;
+    let r = rig(Some(1), 0).await;
     assert_eq!(r.money.session_opened(&ctx(1)), Ok(()));
     assert_eq!(
         r.money.checkpoint(&ctx(1), &estimated),
@@ -961,7 +949,7 @@ async fn cut_stream_cuts_at_the_tightest_budget() {
 
 #[tokio::test]
 async fn cut_stream_without_a_budget_never_cuts() {
-    let r = rig(None, 0, ExhaustionMode::CutStream).await;
+    let r = rig(None, 0).await;
     assert_eq!(
         r.money
             .checkpoint(&ctx(1), &reported(i64::MAX as u64 / 1_000_000)),
@@ -971,7 +959,7 @@ async fn cut_stream_without_a_budget_never_cuts() {
 
 #[tokio::test]
 async fn an_abandoned_end_goes_to_the_roots_posting_site() {
-    let r = rig(None, 0, ExhaustionMode::FinishUnit).await;
+    let r = rig(None, 0).await;
     r.money.abandoned(&ctx(1), Ended::AlreadySettled);
     assert_eq!(r.posted.0.load(Ordering::SeqCst), 1);
     assert_eq!(
@@ -994,33 +982,31 @@ fn bill(cause: ReasonCode, amount: u64) -> CancelBill {
 
 #[tokio::test]
 async fn a_report_that_overflows_is_unpriced_and_never_kept() {
-    for mode in [ExhaustionMode::FinishUnit, ExhaustionMode::CutStream] {
-        let r = rig(None, 0, mode).await;
-        let _ = r.money.checkpoint(&ctx(1), &reported(40));
-        let twice = [
-            UnitCount {
-                class: INPUT,
-                source: UNITS_REPORTED,
-                amount: u64::MAX,
-            },
-            UnitCount {
-                class: INPUT,
-                source: UNITS_REPORTED,
-                amount: 2,
-            },
-        ];
-        assert_eq!(
-            r.money.checkpoint(&ctx(1), &twice),
-            Checkpoint::Unpriced,
-            "{mode:?}"
-        );
-        r.money.settle_end(UnitKey::new(1), 200);
-        assert_eq!(
-            usage(&r).await.0,
-            Count::from(40u64),
-            "{mode:?}: the last report that added up"
-        );
-    }
+    let r = rig(None, 0).await;
+    let _ = r.money.checkpoint(&ctx(1), &reported(40));
+    let twice = [
+        UnitCount {
+            class: INPUT,
+            source: UNITS_REPORTED,
+            amount: u64::MAX,
+        },
+        UnitCount {
+            class: INPUT,
+            source: UNITS_REPORTED,
+            amount: 2,
+        },
+    ];
+    assert_eq!(
+        r.money.checkpoint(&ctx(1), &twice),
+        Checkpoint::Unpriced,
+        "a request unit"
+    );
+    r.money.settle_end(UnitKey::new(1), 200);
+    assert_eq!(
+        usage(&r).await.0,
+        Count::from(40u64),
+        "the last report that added up"
+    );
 }
 
 #[tokio::test]
@@ -1043,7 +1029,7 @@ async fn class_sums_are_checked_without_a_saturating_fallback() {
 
 #[tokio::test]
 async fn every_path_ledgers_a_unit_exactly_once_and_closes_it() {
-    let r = rig(None, 0, ExhaustionMode::FinishUnit).await;
+    let r = rig(None, 0).await;
     let _ = r.money.checkpoint(&ctx(1), &reported(10));
     r.money.finished(&ctx(1));
     r.money.settle_end(UnitKey::new(1), 200);
@@ -1054,7 +1040,7 @@ async fn every_path_ledgers_a_unit_exactly_once_and_closes_it() {
         "complete"
     );
 
-    let r = rig(None, 0, ExhaustionMode::FinishUnit).await;
+    let r = rig(None, 0).await;
     let _ = r.money.checkpoint(&ctx(1), &reported(20));
     r.money.finished(&ctx(1));
     r.money.abandoned(&ctx(1), Ended::AlreadySettled);
@@ -1065,7 +1051,7 @@ async fn every_path_ledgers_a_unit_exactly_once_and_closes_it() {
         "abandon after finish"
     );
 
-    let r = rig(None, 0, ExhaustionMode::FinishUnit).await;
+    let r = rig(None, 0).await;
     let _ = r.money.checkpoint(&ctx(1), &reported(30));
     r.money.abandoned(&ctx(1), Ended::AlreadySettled);
     assert_eq!(
@@ -1083,7 +1069,7 @@ async fn every_path_ledgers_a_unit_exactly_once_and_closes_it() {
         "abandon then bill"
     );
 
-    let r = rig(None, 0, ExhaustionMode::FinishUnit).await;
+    let r = rig(None, 0).await;
     let _ = r.money.checkpoint(&ctx(1), &reported(30));
     r.money
         .cancelled(&ctx(1), &bill(ReasonCode::ClientGone, 25));
@@ -1094,7 +1080,7 @@ async fn every_path_ledgers_a_unit_exactly_once_and_closes_it() {
         "bill then abandon"
     );
 
-    let r = rig(None, 0, ExhaustionMode::FinishUnit).await;
+    let r = rig(None, 0).await;
     let _ = r.money.checkpoint(&ctx(1), &reported(30));
     r.money
         .cancelled(&ctx(1), &bill(ReasonCode::DeadlineExceeded, 5));
@@ -1108,7 +1094,7 @@ async fn every_path_ledgers_a_unit_exactly_once_and_closes_it() {
 
 #[tokio::test]
 async fn a_cancelled_undelivered_unit_is_refunded_once_and_an_abandoned_one_never() {
-    let r = rig(None, 5, ExhaustionMode::FinishUnit).await;
+    let r = rig(None, 5).await;
     admit(&r);
     r.money.cancelled(
         &ctx(1),
@@ -1126,7 +1112,7 @@ async fn a_cancelled_undelivered_unit_is_refunded_once_and_an_abandoned_one_neve
     r.money.settle_end(UnitKey::new(1), 504);
     assert_eq!(usage(&r).await.1, 0, "and once");
 
-    let r = rig(None, 5, ExhaustionMode::FinishUnit).await;
+    let r = rig(None, 5).await;
     admit(&r);
     r.money.abandoned(&ctx(1), Ended::AlreadySettled);
     assert_eq!(
@@ -1146,7 +1132,7 @@ fn floor(class: u32, amount: u64) -> UnitCount {
 
 #[tokio::test]
 async fn a_floor_count_bills_like_a_reported_one() {
-    let r = rig(None, 0, ExhaustionMode::FinishUnit).await;
+    let r = rig(None, 0).await;
     let _ = r.money.checkpoint(&ctx(1), &[floor(INPUT, 51)]);
     r.money.settle_end(UnitKey::new(1), 200);
     assert_eq!(
@@ -1183,7 +1169,7 @@ async fn a_cancel_bill_carries_the_floor_counts_and_never_an_estimate() {
 
 #[tokio::test]
 async fn a_fee_unit_floor_count_keeps_the_fee() {
-    let r = rig_with(None, 5, ExhaustionMode::FinishUnit, plane_fees()).await;
+    let r = rig_with(None, 5, plane_fees()).await;
     admit(&r);
     let _ = r.money.checkpoint(&ctx(1), &[floor(FEE_UNIT, 1)]);
     r.money.settle_end(UnitKey::new(1), 503);
@@ -1192,13 +1178,13 @@ async fn a_fee_unit_floor_count_keeps_the_fee() {
 
 #[tokio::test]
 async fn a_session_on_a_unit_with_no_money_facts_is_refused() {
-    let r = rig(None, 5, ExhaustionMode::FinishUnit).await;
+    let r = rig(None, 5).await;
     assert_eq!(r.money.session_opened(&ctx(2)), Err(ReasonCode::Unpriced));
 }
 
 #[tokio::test]
 async fn a_session_writes_one_line_of_its_last_cumulative_counts_at_its_end() {
-    let r = rig(None, 0, ExhaustionMode::FinishUnit).await;
+    let r = rig(None, 0).await;
     assert_eq!(r.money.session_opened(&ctx(1)), Ok(()));
     for n in [30, 75, 120] {
         assert_eq!(
@@ -1230,7 +1216,7 @@ async fn a_session_writes_one_line_of_its_last_cumulative_counts_at_its_end() {
 #[tokio::test]
 async fn a_cancelled_side_does_not_replace_the_sessions_line() {
     for cause in [ReasonCode::ClientGone, ReasonCode::OverBudget] {
-        let r = rig(None, 0, ExhaustionMode::FinishUnit).await;
+        let r = rig(None, 0).await;
         assert_eq!(r.money.session_opened(&ctx(1)), Ok(()));
         let _ = r.money.checkpoint(&ctx(1), &reported(90));
         r.money.cancelled(
@@ -1261,7 +1247,7 @@ async fn a_cancelled_side_does_not_replace_the_sessions_line() {
 
 #[tokio::test]
 async fn an_abandoned_session_is_billed_by_its_cleanup_and_closes() {
-    let r = rig(None, 0, ExhaustionMode::FinishUnit).await;
+    let r = rig(None, 0).await;
     assert_eq!(r.money.session_opened(&ctx(1)), Ok(()));
     let _ = r.money.checkpoint(&ctx(1), &reported(55));
     r.money.abandoned(&ctx(1), Ended::AlreadySettled);
@@ -1274,7 +1260,7 @@ async fn an_abandoned_session_is_billed_by_its_cleanup_and_closes() {
 
 #[tokio::test]
 async fn a_sessions_line_carries_reported_and_floor_counts_never_an_estimate() {
-    let r = rig(None, 0, ExhaustionMode::FinishUnit).await;
+    let r = rig(None, 0).await;
     assert_eq!(r.money.session_opened(&ctx(1)), Ok(()));
     let _ = r.money.checkpoint(
         &ctx(1),
@@ -1331,7 +1317,6 @@ async fn a_session_whose_open_failed_is_refunded_its_per_session_fee() {
                     PER_SESSION.to_string(),
                 ]),
                 arrived: NOW,
-                mode: ExhaustionMode::FinishUnit,
                 fee: plane_fees(),
                 charge: Default::default(),
             },
@@ -1546,7 +1531,7 @@ async fn the_checkpoint_check_agrees_with_the_checked_sums() {
 
 #[tokio::test]
 async fn units_over_every_shard_are_counted_and_closed() {
-    let r = rig(None, 0, ExhaustionMode::FinishUnit).await;
+    let r = rig(None, 0).await;
     let money = PlaneMoney::new(r.gov.clone(), r.posted.clone());
     let keys: Vec<u64> = (1..=3 * super::SHARDS as u64).collect();
     for k in &keys {
@@ -1567,7 +1552,7 @@ async fn units_over_every_shard_are_counted_and_closed() {
 
 #[tokio::test]
 async fn served_requests_keep_each_units_pinned_group_until_settlement() {
-    let r = rig(None, 0, ExhaustionMode::FinishUnit).await;
+    let r = rig(None, 0).await;
     let mut later_key = (*r.key).clone();
     later_key.group = Some("later".into());
     r.money.open(
@@ -1622,13 +1607,13 @@ fn child(r: &Rig, parent: &ParentMoney, id: u64) -> Result<(), ReasonCode> {
 
 #[tokio::test]
 async fn admitted_child_prices_nonzero_usage_under_exactly_one_real_fee() {
-    let baseline = rig_with(None, 0, ExhaustionMode::FinishUnit, plane_fees()).await;
+    let baseline = rig_with(None, 0, plane_fees()).await;
     let _ = baseline.money.checkpoint(&ctx(1), &reported(1_000_000));
     baseline.money.settle_end(UnitKey::new(1), 200);
     let priced = usage(&baseline).await.1;
     assert!(priced > 0, "the media control has a real nonzero price");
 
-    let r = rig_with(None, 5, ExhaustionMode::FinishUnit, plane_fees()).await;
+    let r = rig_with(None, 5, plane_fees()).await;
     let parent = admit_parent(&r);
     child(&r, &parent, 2).expect("borrow real admission");
     assert_eq!(
@@ -1670,7 +1655,7 @@ async fn admitted_child_prices_nonzero_usage_under_exactly_one_real_fee() {
 #[tokio::test]
 async fn parent_and_all_children_must_finish_refundable_before_the_single_refund() {
     for child_first in [false, true] {
-        let r = rig_with(None, 5, ExhaustionMode::FinishUnit, plane_fees()).await;
+        let r = rig_with(None, 5, plane_fees()).await;
         let parent = admit_parent(&r);
         child(&r, &parent, 2).unwrap();
         child(&r, &parent, 3).unwrap();
@@ -1709,7 +1694,7 @@ async fn parent_and_all_children_must_finish_refundable_before_the_single_refund
 
 #[tokio::test]
 async fn child_cancellation_bills_its_actual_media_once_and_keeps_an_incurred_fee() {
-    let r = rig_with(None, 5, ExhaustionMode::FinishUnit, plane_fees()).await;
+    let r = rig_with(None, 5, plane_fees()).await;
     let parent = admit_parent(&r);
     child(&r, &parent, 2).unwrap();
     let _ = r
@@ -1727,7 +1712,7 @@ async fn child_cancellation_bills_its_actual_media_once_and_keeps_an_incurred_fe
 
 #[tokio::test]
 async fn abandoned_child_closes_fee_participation_once_without_inventing_a_refund() {
-    let r = rig_with(None, 5, ExhaustionMode::FinishUnit, plane_fees()).await;
+    let r = rig_with(None, 5, plane_fees()).await;
     let parent = admit_parent(&r);
     child(&r, &parent, 2).unwrap();
     let _ = r.money.checkpoint(&ctx(2), &reported(55));
@@ -1744,7 +1729,7 @@ async fn abandoned_child_closes_fee_participation_once_without_inventing_a_refun
 
 #[tokio::test]
 async fn parent_money_requires_the_actual_live_governor_registration() {
-    let r = rig(None, 5, ExhaustionMode::FinishUnit).await;
+    let r = rig(None, 5).await;
     assert!(
         r.money.parent_money(UnitKey::new(1), &r.key).is_err(),
         "ordinary open is not an admission"
@@ -1760,7 +1745,7 @@ async fn parent_money_requires_the_actual_live_governor_registration() {
         r.money.parent_money(UnitKey::new(1), &foreign).is_err(),
         "foreign billing key"
     );
-    let other = rig(None, 5, ExhaustionMode::FinishUnit).await;
+    let other = rig(None, 5).await;
     let _other_parent = admit_parent(&other);
     assert!(
         child(&other, &parent, 2).is_err(),
@@ -1795,7 +1780,7 @@ async fn parent_money_requires_the_actual_live_governor_registration() {
 
 #[tokio::test]
 async fn selecting_a_parent_lane_does_not_invalidate_real_admission_provenance() {
-    let r = rig(None, 5, ExhaustionMode::FinishUnit).await;
+    let r = rig(None, 5).await;
     let parent = admit_parent(&r);
     r.money.served(&ctx(1), "m2", "provider");
     r.money.laned(&ctx(1), "m");
@@ -1812,7 +1797,7 @@ async fn selecting_a_parent_lane_does_not_invalidate_real_admission_provenance()
 
 #[tokio::test]
 async fn child_exit_authority_requires_a_real_matching_live_child_even_after_parent_closes() {
-    let r = rig(None, 5, ExhaustionMode::FinishUnit).await;
+    let r = rig(None, 5).await;
     let parent = admit_parent(&r);
     assert_eq!(r.money.validate_parent(&parent, &r.key), Ok(()));
     assert!(r
@@ -1835,7 +1820,7 @@ async fn child_exit_authority_requires_a_real_matching_live_child_even_after_par
         .money
         .validate_child(&parent, UnitKey::new(1), &r.key)
         .is_err());
-    let other = rig(None, 5, ExhaustionMode::FinishUnit).await;
+    let other = rig(None, 5).await;
     let other_parent = admit_parent(&other);
     child(&other, &other_parent, 2).unwrap();
     assert!(r
@@ -1871,7 +1856,7 @@ async fn child_exit_authority_requires_a_real_matching_live_child_even_after_par
 #[tokio::test]
 async fn the_real_governor_concurrency_grant_lives_through_every_unit_and_frees_at_the_last_settlement(
 ) {
-    let mut r = rig(None, 5, ExhaustionMode::FinishUnit).await;
+    let mut r = rig(None, 5).await;
     let groups = BTreeMap::from([(
         "g".to_string(),
         GroupCfg {
@@ -1920,7 +1905,7 @@ async fn the_real_governor_concurrency_grant_lives_through_every_unit_and_frees_
 
 #[tokio::test]
 async fn a_units_own_exit_authority_requires_its_actual_registered_governor_grant() {
-    let r = rig(None, 5, ExhaustionMode::FinishUnit).await;
+    let r = rig(None, 5).await;
     let grant = Arc::new(r.gov.try_admit(&r.cost, &r.key, "", NOW).unwrap());
     assert!(
         r.money
@@ -2006,13 +1991,13 @@ fn adopt(r: &Rig, reservation: ReservationMoney, id: u64) -> Result<(), Returned
 
 #[tokio::test]
 async fn reserved_admission_becomes_priced_media_after_the_original_mint_has_settled() {
-    let baseline = rig_with(None, 0, ExhaustionMode::FinishUnit, plane_fees()).await;
+    let baseline = rig_with(None, 0, plane_fees()).await;
     let _ = baseline.money.checkpoint(&ctx(1), &reported(1_000_000));
     baseline.money.settle_end(UnitKey::new(1), 200);
     let priced = usage(&baseline).await.1;
     assert!(priced > 0);
 
-    let r = rig_with(None, 5, ExhaustionMode::FinishUnit, plane_fees()).await;
+    let r = rig_with(None, 5, plane_fees()).await;
     let reservation = reserve_parent(&r);
     let parent = r.money.parent_money(UnitKey::new(1), &r.key).unwrap();
     let _ = r.money.checkpoint(&ctx(1), &[fee_reported(1)]);
@@ -2077,7 +2062,7 @@ async fn reserved_admission_becomes_priced_media_after_the_original_mint_has_set
 #[tokio::test]
 async fn unused_reservation_expiry_preserves_the_original_parents_fee_decision() {
     for incurred in [false, true] {
-        let r = rig_with(None, 5, ExhaustionMode::FinishUnit, plane_fees()).await;
+        let r = rig_with(None, 5, plane_fees()).await;
         let reservation = reserve_parent(&r);
         let _ = r
             .money
@@ -2114,7 +2099,7 @@ async fn unused_reservation_expiry_preserves_the_original_parents_fee_decision()
 #[tokio::test]
 async fn rejected_reserved_adoption_returns_the_unchanged_real_token_for_retry_or_cleanup() {
     for retry in [false, true] {
-        let r = rig_with(None, 5, ExhaustionMode::FinishUnit, plane_fees()).await;
+        let r = rig_with(None, 5, plane_fees()).await;
         let reservation = reserve_parent(&r);
         r.money.settle_end(UnitKey::new(1), 503);
         let mut foreign_key = r.key.as_ref().clone();
@@ -2195,7 +2180,7 @@ async fn rejected_reserved_adoption_returns_the_unchanged_real_token_for_retry_o
 
 #[tokio::test]
 async fn reserving_requires_the_actual_live_original_admission() {
-    let r = rig(None, 5, ExhaustionMode::FinishUnit).await;
+    let r = rig(None, 5).await;
     assert!(
         r.money.reserve_admission(UnitKey::new(1), &r.key).is_err(),
         "ordinary open has no actual grant"
@@ -2231,7 +2216,7 @@ async fn reserving_requires_the_actual_live_original_admission() {
 #[tokio::test]
 async fn the_actual_reservation_grant_holds_concurrency_across_settled_mint_and_adoption() {
     for consume in [false, true] {
-        let mut r = rig_with(None, 5, ExhaustionMode::FinishUnit, plane_fees()).await;
+        let mut r = rig_with(None, 5, plane_fees()).await;
         let groups = BTreeMap::from([(
             "g".to_string(),
             GroupCfg {
@@ -2287,7 +2272,7 @@ async fn the_actual_reservation_grant_holds_concurrency_across_settled_mint_and_
 #[tokio::test]
 async fn reserved_ticket_adoption_checks_receiving_authority_and_binding() {
     for mismatch in 0..13 {
-        let r = rig(None, 7, ExhaustionMode::FinishUnit).await;
+        let r = rig(None, 7).await;
         let kernel = crate::teller::Kernel::new();
         let source_call = kernel.next_call();
         let store: Arc<crate::persistence::facade::CoreStore> = crate::real_store::core().await;
@@ -2417,7 +2402,7 @@ async fn reserved_ticket_adoption_checks_receiving_authority_and_binding() {
 
 #[tokio::test]
 async fn reserved_ticket_holder_clones_share_one_financial_token() {
-    let r = rig(None, 7, ExhaustionMode::FinishUnit).await;
+    let r = rig(None, 7).await;
     let kernel = crate::teller::Kernel::new();
     let identity = VerifiedTicketIdentity {
         id: "one-take".into(),
@@ -2467,7 +2452,7 @@ async fn reserved_ticket_holder_clones_share_one_financial_token() {
 #[tokio::test]
 async fn exact_decimal_checkpoints_survive_settlement_flush_and_governor_reopen() {
     use crate::cost::{MeteredRow, Tally, STANDARD_TIER_BP};
-    let mut r = rig(None, 0, ExhaustionMode::FinishUnit).await;
+    let mut r = rig(None, 0).await;
     let rates = BTreeMap::from([(
         "m".into(),
         crate::config::RateEntryCfg {
@@ -2557,7 +2542,7 @@ async fn exact_decimal_checkpoints_survive_settlement_flush_and_governor_reopen(
 
 #[tokio::test]
 async fn exact_store_range_checks_estimates_separately_from_reported_counts() {
-    let r = rig(None, 0, ExhaustionMode::FinishUnit).await;
+    let r = rig(None, 0).await;
     let maximum = Count::from_micros(i128::from(i64::MAX));
     let units = [
         UnitCount::from_count(INPUT, UNITS_ESTIMATED, maximum).unwrap(),
@@ -2574,7 +2559,7 @@ async fn exact_store_range_checks_estimates_separately_from_reported_counts() {
 
 #[tokio::test]
 async fn host_measurement_context_requires_live_original_admission() {
-    let r = rig(None, 0, ExhaustionMode::FinishUnit).await;
+    let r = rig(None, 0).await;
     let seal = crate::seal::acquire();
     assert!(
         matches!(
@@ -2601,7 +2586,7 @@ async fn host_measurement_context_requires_live_original_admission() {
 
 #[tokio::test]
 async fn host_measurement_request_refused_before_admission_never_resurrects() {
-    let r = rig(None, 0, ExhaustionMode::FinishUnit).await;
+    let r = rig(None, 0).await;
     let money = Arc::new(PlaneMoney::new(r.gov.clone(), r.posted.clone()));
     let seal = crate::seal::acquire();
     let unit = UnitKey::new(91);
@@ -2628,7 +2613,7 @@ async fn host_measurement_request_refused_before_admission_never_resurrects() {
 
 #[tokio::test]
 async fn host_measurement_request_admitted_then_retired_before_first_query_is_not_pending() {
-    let r = rig(None, 0, ExhaustionMode::FinishUnit).await;
+    let r = rig(None, 0).await;
     let money = Arc::new(PlaneMoney::new(r.gov.clone(), r.posted.clone()));
     let seal = crate::seal::acquire();
     for (id, observe_admission) in [(92, false), (93, true)] {
@@ -2652,7 +2637,7 @@ async fn host_measurement_request_admitted_then_retired_before_first_query_is_no
 
 #[tokio::test]
 async fn host_measurement_request_cancellation_and_scope_drop_revoke_pending_authority() {
-    let r = rig(None, 0, ExhaustionMode::FinishUnit).await;
+    let r = rig(None, 0).await;
     let money = Arc::new(PlaneMoney::new(r.gov.clone(), r.posted.clone()));
     let seal = crate::seal::acquire();
     for id in 94..=96 {
@@ -2753,7 +2738,7 @@ impl crate::governance::recovery::RecoverySink for HeldRecovery {
 /// (lane `""`, plane fee units only) must leave the key and its group priced, not LaneUnpriced.
 #[tokio::test]
 async fn a_laneless_failed_unit_checkpoint_leaves_the_key_and_group_priced() {
-    let r = rig_with(Some(1_000), 5, ExhaustionMode::FinishUnit, plane_fees()).await;
+    let r = rig_with(Some(1_000), 5, plane_fees()).await;
     r.gov
         .attach_recovery_sink(Arc::new(HeldRecovery::default()))
         .await
@@ -2803,7 +2788,7 @@ fn exit_evidence(r: &Rig) -> Vec<crate::plane_driver::OpenUnitEvidence> {
 /// between admit and open makes admitted_not_open = 1. Never a wrap, never a panic.
 #[tokio::test]
 async fn exit_evidence_counts_admissions_not_opens() {
-    let r = rig_with(None, 5, ExhaustionMode::FinishUnit, plane_fees()).await;
+    let r = rig_with(None, 5, plane_fees()).await;
     let parent = admit_parent(&r);
     child(&r, &parent, 2).expect("first child");
     child(&r, &parent, 3).expect("second child");
@@ -2862,7 +2847,7 @@ async fn exit_evidence_counts_admissions_not_opens() {
 /// live admission until both have ended.
 #[tokio::test]
 async fn a_child_keeps_the_admission_live_until_both_have_ended() {
-    let r = rig_with(None, 5, ExhaustionMode::FinishUnit, plane_fees()).await;
+    let r = rig_with(None, 5, plane_fees()).await;
     let parent = admit_parent(&r);
     child(&r, &parent, 2).expect("child");
     drop(parent);
@@ -2883,7 +2868,7 @@ async fn a_child_keeps_the_admission_live_until_both_have_ended() {
 /// admission counted; reporting it ledgers nothing; once it has ended it is reported no more.
 #[tokio::test]
 async fn open_at_exit_reports_a_unit_open_at_shutdown_once_and_never_once_ended() {
-    let r = rig(None, 0, ExhaustionMode::FinishUnit).await;
+    let r = rig(None, 0).await;
     // The rig opened unit 1 with no admission; unit 2 is a governed unit.
     let grant = Arc::new(r.gov.try_admit(&r.cost, &r.key, "", NOW).expect("admitted"));
     r.money
@@ -2960,7 +2945,7 @@ async fn open_at_exit_reports_a_unit_open_at_shutdown_once_and_never_once_ended(
 /// while the unit runs, its exit line carries the staged revision and no persisted one.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_live_count_falls_only_after_the_terminal_stage() {
-    let r = rig_with(Some(1_000), 5, ExhaustionMode::FinishUnit, plane_fees()).await;
+    let r = rig_with(Some(1_000), 5, plane_fees()).await;
     r.gov
         .attach_recovery_sink(Arc::new(HeldRecovery::default()))
         .await
@@ -3028,7 +3013,7 @@ async fn the_live_count_falls_only_after_the_terminal_stage() {
 /// its flat fee stay charged.
 #[tokio::test]
 async fn an_estimate_only_native_unit_bills_no_usage_and_keeps_its_request_charge() {
-    let r = rig(None, 5, ExhaustionMode::FinishUnit).await;
+    let r = rig(None, 5).await;
     admit(&r);
     let estimated = [UnitCount {
         class: INPUT,
@@ -3054,7 +3039,7 @@ async fn an_estimate_only_native_unit_bills_no_usage_and_keeps_its_request_charg
 #[tokio::test]
 async fn an_uncounted_native_unit_nothing_ran_under_is_charged_nothing() {
     for status in [200u32, 204, 403] {
-        let r = rig_with(None, 5, ExhaustionMode::FinishUnit, plane_fees()).await;
+        let r = rig_with(None, 5, plane_fees()).await;
         admit(&r);
         assert_eq!(requests(&r).await, 1, "admission counted the request");
         r.money.settle_end_as(
@@ -3079,7 +3064,7 @@ async fn an_uncounted_native_unit_nothing_ran_under_is_charged_nothing() {
         assert_eq!(r.money.open_units(), 0);
     }
     // The same unit, when something ran under it, keeps its request.
-    let r = rig_with(None, 5, ExhaustionMode::FinishUnit, plane_fees()).await;
+    let r = rig_with(None, 5, plane_fees()).await;
     admit(&r);
     r.money.settle_end_as(
         UnitKey::new(1),
@@ -3101,7 +3086,7 @@ async fn an_uncounted_native_unit_nothing_ran_under_is_charged_nothing() {
 /// the plane's flat fee is not kept for it.
 #[tokio::test]
 async fn an_estimate_only_native_local_answer_keeps_its_request_under_the_plane_fee_rule() {
-    let r = rig_with(None, 5, ExhaustionMode::FinishUnit, plane_fees()).await;
+    let r = rig_with(None, 5, plane_fees()).await;
     admit(&r);
     let estimated = [UnitCount {
         class: INPUT,
@@ -3129,7 +3114,7 @@ async fn an_estimate_only_native_local_answer_keeps_its_request_under_the_plane_
 /// that bills nothing (count_tokens, 19 Nov 17:47: "counted as a request, no token billing").
 #[tokio::test]
 async fn an_uncounted_native_local_answer_that_ran_is_charged_no_money_and_keeps_its_request() {
-    let r = rig_with(None, 5, ExhaustionMode::FinishUnit, plane_fees()).await;
+    let r = rig_with(None, 5, plane_fees()).await;
     admit(&r);
     r.money.settle_end_as(
         UnitKey::new(1),
@@ -3149,7 +3134,7 @@ async fn an_uncounted_native_local_answer_that_ran_is_charged_no_money_and_keeps
 async fn an_ungrouped_key_is_never_blocked_and_its_spend_accrues_uncapped() {
     const ADMITS: u64 = 500;
     const FEE_CENTS: i64 = 30;
-    let r = rig(Some(1), FEE_CENTS, ExhaustionMode::FinishUnit).await;
+    let r = rig(Some(1), FEE_CENTS).await;
     let ungrouped = Arc::new(VirtualKey {
         id: "ungrouped".into(),
         generation_hash: "h:ungrouped".into(),
@@ -3187,7 +3172,7 @@ async fn an_ungrouped_key_is_never_blocked_and_its_spend_accrues_uncapped() {
 #[tokio::test]
 async fn a_unit_ended_by_any_failure_after_its_report_bills_the_last_accepted_report_once() {
     for status in [499u32, 500, 502, 503, 504] {
-        let r = rig(None, 0, ExhaustionMode::FinishUnit).await;
+        let r = rig(None, 0).await;
         assert_eq!(
             r.money.checkpoint(&ctx(1), &reported(40)),
             Checkpoint::Continue
@@ -3216,7 +3201,7 @@ async fn a_unit_ended_by_any_failure_after_its_report_bills_the_last_accepted_re
 /// nothing.
 #[tokio::test]
 async fn a_unit_buried_after_its_plane_finished_bills_its_report_once() {
-    let r = rig(None, 0, ExhaustionMode::FinishUnit).await;
+    let r = rig(None, 0).await;
     let _ = r.money.checkpoint(&ctx(1), &reported(55));
     r.money.finished(&ctx(1));
     r.money.abandoned(&ctx(1), Ended::AlreadySettled);
@@ -3240,7 +3225,7 @@ async fn a_unit_buried_after_its_plane_finished_bills_its_report_once() {
 /// arrival (what the idle maintenance of the old driver did), and its request stays charged.
 #[tokio::test]
 async fn a_dropped_native_stream_is_billed_once_by_its_cancel_bill() {
-    let r = rig(None, 5, ExhaustionMode::FinishUnit).await;
+    let r = rig(None, 5).await;
     admit(&r);
     let _ = r.money.checkpoint(&ctx(1), &reported(30));
     r.money.abandoned(&ctx(1), Ended::AlreadySettled);
@@ -3262,7 +3247,7 @@ async fn a_dropped_native_stream_is_billed_once_by_its_cancel_bill() {
 /// has no budget to spend.
 #[tokio::test]
 async fn the_child_budget_read_refuses_only_a_spent_budget_and_changes_nothing() {
-    let r = rig(Some(10), 5, ExhaustionMode::FinishUnit).await;
+    let r = rig(Some(10), 5).await;
     let spent = |at: u64| r.gov.budget_spent(&r.cost, &r.key, "", at);
     assert!(spent(NOW).is_none(), "nothing is spent yet");
     drop(
@@ -3351,7 +3336,7 @@ fn finish_cost(budget_cents: u64) -> Arc<CostModel> {
 /// checkpoint by default, with no exhaustion mode chosen for the unit.
 #[tokio::test]
 async fn a_session_on_a_dry_budget_is_cut_by_default() {
-    let r = rig(Some(1), 0, ExhaustionMode::FinishUnit).await;
+    let r = rig(Some(1), 0).await;
     assert_eq!(r.money.session_opened(&ctx(1)), Ok(()));
     assert_eq!(
         r.money.checkpoint(&ctx(1), &reported(9_999)),
@@ -3369,21 +3354,19 @@ async fn a_session_on_a_dry_budget_is_cut_by_default() {
 /// the unit carries.
 #[tokio::test]
 async fn a_request_unit_finishes_on_a_dry_budget() {
-    for mode in [ExhaustionMode::FinishUnit, ExhaustionMode::CutStream] {
-        let r = rig(Some(1), 0, mode).await;
-        assert_eq!(
-            r.money.checkpoint(&ctx(1), &reported(1_000_000)),
-            Checkpoint::Continue,
-            "{mode:?}: a request unit in flight finishes"
-        );
-    }
+    let r = rig(Some(1), 0).await;
+    assert_eq!(
+        r.money.checkpoint(&ctx(1), &reported(1_000_000)),
+        Checkpoint::Continue,
+        "a request unit in flight finishes"
+    );
 }
 
 /// SESSION-BUDGET-CUT: `on_exhaustion: finish` on the limit lets a live session on it run on when
 /// the limit runs dry.
 #[tokio::test]
 async fn a_session_on_a_dry_finish_limit_runs_on() {
-    let r = rig(Some(1), 0, ExhaustionMode::FinishUnit).await;
+    let r = rig(Some(1), 0).await;
     let money = PlaneMoney::new(r.gov.clone(), r.posted.clone());
     money.open(
         UnitKey::new(2),
@@ -3403,7 +3386,7 @@ async fn a_session_on_a_dry_finish_limit_runs_on() {
 /// SESSION-BUDGET-CUT: two live sessions on one key both stop once the key's budget is dry.
 #[tokio::test]
 async fn two_sessions_on_one_key_both_stop() {
-    let r = rig(Some(1), 0, ExhaustionMode::FinishUnit).await;
+    let r = rig(Some(1), 0).await;
     r.money.open(UnitKey::new(2), r.unit.clone());
     for unit in [1, 2] {
         assert_eq!(r.money.session_opened(&ctx(unit)), Ok(()));
