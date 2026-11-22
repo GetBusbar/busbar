@@ -318,7 +318,10 @@ pub(crate) async fn inspect_plugin(
 pub(super) async fn inspect_candidate(
     inspect: impl FnOnce() -> Result<serde_json::Value, AdminError> + Send + 'static,
 ) -> Response {
-    match tokio::task::spawn_blocking(inspect).await {
+    // The inspection's `plugin.inspect` row is the request's one row: it is written inside the
+    // request's scope (its id and key), so the write is not audited a second time.
+    let scope = busbar_kernel::audit::auditlog::RowScope::current();
+    match tokio::task::spawn_blocking(move || scope.enter(inspect)).await {
         Ok(view) => respond(StatusCode::OK, view),
         Err(join_err) => {
             diag_error!(
