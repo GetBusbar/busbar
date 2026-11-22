@@ -513,6 +513,10 @@ async fn build_application(
         (opened_store, None)
     };
     let carried = authorization_server.as_deref().or(prior);
+    // A plain build over the shared namespace carries the first application's Store and rules
+    // only: the planes a deployment mounts are fixed at its boot, so each configuration is a
+    // fresh boot over that one Store, never a reload that holds the new plane for restart.
+    let build_prior = if shared { None } else { carried };
     let opened_store = match opened_store {
         Some(opened) => opened,
         None => {
@@ -544,7 +548,7 @@ async fn build_application(
         HashSet::new(),
         HashSet::new(),
         (None, None),
-        carried,
+        build_prior,
         &rules,
         Some(opened_store),
         false,
