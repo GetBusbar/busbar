@@ -81,6 +81,7 @@ mod view;
 
 /// The exact count type the one function prices — re-exported so a caller driving a
 pub use busbar_contract::count::Count;
+pub(crate) use history::Cover;
 pub use history::{
     price_era, Author, EntryId, EntryKey, History, HistorySeq, HistoryView, PriceEntry,
     PriceEntryDraft, RawRateEra, ENTRY_ID_LEN, ENTRY_KEY_LEN,
