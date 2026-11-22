@@ -359,11 +359,15 @@ fi
 # here exactly as it joined the instrumented build, and BOLT's emit-relocs path is unchanged by it.
 # shellcheck disable=SC2086  # TARGET_FLAG is deliberately unquoted (see its definition)
 CAPTURE="${BUSBAR_CARGO_CAPTURE_DIR:-$WORK/cargo-final}"
+# Built before, and apart from, the measured build: no profile, remap flags or receipt wrapper.
+cargo build --locked -p busbar-release-tools --bin cargo-capture --target-dir target/release-tools \
+  || pgo_fail "could not build the cargo-capture tool"
+CARGO_CAPTURE="$(pwd)/target/release-tools/debug/cargo-capture"
 scripts/release/cargo-capture.sh begin "$CAPTURE" dist/default/Cargo.toml "$TARGET" \
   || pgo_fail "could not record the locked metadata before the optimized build"
 BUSBAR_PROVENANCE_SOURCE="$RECEIPT_SOURCE" BUSBAR_PROVENANCE_WRAPPER=1 RUSTC_WRAPPER="$RECEIPT_WRAPPER" \
 RUSTFLAGS="-Cprofile-use=$MERGED $REMAP_FLAGS${EMIT_RELOCS:+ $EMIT_RELOCS}${LSE_FLAG:+ $LSE_FLAG}${CRT_FLAG:+ $CRT_FLAG}" \
-  python3 scripts/release/cargo_capture.py --directory "${BUSBAR_CARGO_CAPTURE_DIR:-$WORK/cargo-final}" -- \
+  "$CARGO_CAPTURE" --directory "${BUSBAR_CARGO_CAPTURE_DIR:-$WORK/cargo-final}" -- \
   build --release --locked --manifest-path dist/default/Cargo.toml --bin busbar $TARGET_FLAG --target-dir target/pgo \
   || pgo_fail "optimized (-Cprofile-use) build failed"
 scripts/release/cargo-capture.sh end "$CAPTURE" dist/default/Cargo.toml "$TARGET" \
