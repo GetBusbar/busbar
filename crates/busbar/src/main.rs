@@ -607,7 +607,7 @@ async fn run(
     ) {
         eprintln!("[info] {notice}");
     }
-    let providers_override = argv.providers.as_deref().map(std::path::PathBuf::from);
+    let providers_override = root::migrate::catalog_override(argv);
     let config_path =
         std::path::PathBuf::from(root::cli::resolve_config_path(argv.config.as_deref()));
     let ignore_overlay = config_only_requested(std::env::args());
@@ -2233,6 +2233,11 @@ mod work_budget;
 #[cfg(all(test, distribution_root, unix))]
 #[path = "tests/native_local_money.rs"]
 mod native_local_money;
+
+/// MONEY, UD-90: a migrated 1.5.5 LLM config is charged exactly as 1.5.5 charged it, on the fixture.
+#[cfg(all(test, distribution_root, unix, linked_section_pools))]
+#[path = "tests/migrate_money.rs"]
+mod migrate_money;
 
 /// MONEY, LEDGER M-1, M-2 and the ungrouped key (PROOF-081): what opens no money, on the fixture.
 #[cfg(all(test, distribution_root, unix))]

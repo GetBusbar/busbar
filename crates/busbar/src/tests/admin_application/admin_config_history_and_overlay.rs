@@ -172,7 +172,8 @@ async fn test_admin_v1_config_versions_rollback_and_diff() {
 
     let body = json::json!({
         "name": "rbk",
-        "config": {"kind": "tap", "module": "webrequest", "settings": {"url":"http://127.0.0.1:1/"}}
+        "config": {"kind": "tap", "module": "webrequest", "settings": {"url":"http://127.0.0.1:1/"},
+            "insecure_transport": {"accept": "plaintext", "reason": "test fixture: the hook is never dialled"}}
     });
     let created = admin(client.post(format!("http://{addr}/api/v1/admin/hooks")))
         .header("content-type", "application/json")
@@ -379,7 +380,7 @@ async fn test_admin_v1_config_plane_golden_path() {
     std::fs::write(&providers_path, b"{}").unwrap();
     let (app, prepared) = crate::distribution::rig::native_admin::prepare(
         crate::distribution::rig::native_admin::AdminServing::new(
-            document,
+            document.clone(),
             crate::root::test_plugins::trusted_config(&directory),
         )
         .config_paths(Some(config_path), Some(providers_path)),
@@ -431,7 +432,8 @@ async fn test_admin_v1_config_plane_golden_path() {
         .header("content-type", "application/json")
         .body(
             json::json!({"name": name, "config":
-                    {"kind": "gate", "module": "webrequest", "settings": {"url":"http://127.0.0.1:1/"}, "global": true}})
+                    {"kind": "gate", "module": "webrequest", "settings": {"url":"http://127.0.0.1:1/"},
+                     "insecure_transport": {"accept": "plaintext", "reason": "test fixture: the hook is never dialled"}, "global": true}})
             .to_string(),
         )
         .send()
@@ -612,7 +614,7 @@ async fn test_admin_v1_config_apply_preserves_the_persisted_overlay() {
     std::fs::write(&providers_path, b"{}").unwrap();
     let (app, prepared) = crate::distribution::rig::native_admin::prepare(
         crate::distribution::rig::native_admin::AdminServing::new(
-            document,
+            document.clone(),
             crate::root::test_plugins::trusted_config(&directory),
         )
         .config_paths(Some(config_path), Some(providers_path)),
@@ -660,7 +662,7 @@ async fn test_admin_v1_config_apply_preserves_the_persisted_overlay() {
         .post(format!("http://{addr}/api/v1/admin/config/apply"))
         .header("authorization", "Bearer admintok")
         .header("content-type", "application/json")
-        .body(json::json!({"config": {"providers": {}, "listen_insecure_transport": {"accept": ["plaintext"], "reason": "test fixture data listener"}, "auth": auth, "identity-providers": identity_providers, "store": {"module": module, "settings": settings}, "plugins":crate::root::test_plugins::config_document(&crate::root::test_plugins::trusted_config(&directory))}}).to_string())
+        .body(json::json!({"config": {"providers": {}, "listen_insecure_transport": document["listen_insecure_transport"], "auth": document["auth"], "identity-providers": document["identity-providers"], "store": {"module": module, "settings": settings}, "plugins": crate::root::test_plugins::config_document(&crate::root::test_plugins::trusted_config(&directory))}}).to_string())
         .send()
         .await
         .unwrap();
