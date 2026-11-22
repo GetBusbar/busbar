@@ -496,9 +496,23 @@ impl NativeFramers {
         )
     }
 
-    /// The instance declaring D_PROTOCOL `protocol` (an upgrade target), if one is admitted.
-    pub(crate) fn for_protocol(&self, protocol: &str) -> Option<ServedTransport> {
-        super::min3_boot::transports::declaring(&self.served, protocol).cloned()
+    /// The admitted instance a ROUTE_UPGRADE connection is handed to: the one declaring an HTTP upgrade word
+    /// (D_UPGRADE_WORD), if any. A listener hands an upgraded connection to one instance, so two admitted
+    /// instances that both take upgrades refuse the candidate, naming both.
+    pub(crate) fn for_upgrade(&self) -> Result<Option<ServedTransport>, String> {
+        let mut takers = self
+            .served
+            .iter()
+            .filter(|one| !one.port.upgrade_words().is_empty());
+        let one = takers.next();
+        if let (Some(one), Some(other)) = (one, takers.next()) {
+            return Err(format!(
+                "transport instances `{}` and `{}` both declare an upgrade word: a listener hands an upgraded \
+                 connection to one instance; remove one of the two images",
+                one.instance, other.instance
+            ));
+        }
+        Ok(one.cloned())
     }
 
     /// Exactly one instance explicitly declares this configuration slot. Image names, ALPN and

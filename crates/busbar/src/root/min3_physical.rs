@@ -160,9 +160,9 @@ pub(crate) struct NativeSlot {
     /// The signed routes and their completions: the route's own chain as its signature verifier,
     /// under the body bound that chain's instances state. A signed route has no data completion.
     signed: Vec<(Arc<RouteBinding>, Arc<NativeSignedRoute>)>,
-    /// The candidate's admitted instance declaring D_PROTOCOL `websocket`, the only carrier an
+    /// The candidate's admitted instance declaring an upgrade word (D_UPGRADE_WORD), the only carrier an
     /// upgrade route can be handed to. `None`: every authorized upgrade request is answered 501.
-    websocket: Option<ServedTransport>,
+    upgrade_carrier: Option<ServedTransport>,
     /// The candidate's data chain: what judges a request no route matched, and a core keyed route.
     data_chain: Option<Arc<NativeChain>>,
     /// Every mounted plane route's `(methods, pattern)`: what a wrong method on a known path is.
@@ -229,8 +229,8 @@ impl NativeSlot {
             .map(|(_, upgrade)| Arc::clone(upgrade))
             .ok_or_else(|| "native request has no upgrade completion for its actual route".into())
     }
-    pub(crate) fn websocket(&self) -> Option<&ServedTransport> {
-        self.websocket.as_ref()
+    pub(crate) fn upgrade_carrier(&self) -> Option<&ServedTransport> {
+        self.upgrade_carrier.as_ref()
     }
     /// The signed-ingress completion of this request's route; `Err` when its route is not a
     /// signed route of this slot. A signed route is served through this and nothing else.
@@ -445,7 +445,7 @@ pub(crate) fn assemble_slot(
     guests: GuestList,
     mounts: DataMounts,
     owners: &SlotOwners,
-    websocket: Option<ServedTransport>,
+    upgrade_carrier: Option<ServedTransport>,
 ) -> Result<Arc<NativeSlot>, String> {
     let DataMounts {
         data: dispatch,
@@ -714,7 +714,7 @@ pub(crate) fn assemble_slot(
         data,
         upgrades,
         signed,
-        websocket,
+        upgrade_carrier,
         data_chain,
         patterns,
     }))
@@ -814,7 +814,7 @@ pub(crate) fn assemble_admin_slot(
         data: Vec::new(),
         upgrades: Vec::new(),
         signed: Vec::new(),
-        websocket: None,
+        upgrade_carrier: None,
         data_chain: None,
         patterns: Vec::new(),
     }))

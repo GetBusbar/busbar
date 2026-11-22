@@ -350,7 +350,7 @@ impl InputError {
     /// own doing: a full gateway (row 1), a body over the cap (row 6), request trailers (row 8).
     /// `None`: the connection's failure, or the engine's; there is no client to answer. The
     /// supervisor answers a row on the request's own stream and keeps the connection (an
-    /// HTTP/2 connection's other streams are untouched); it stops the connection only on `None`.
+    /// HTTP/2 connection's other requests are untouched); it stops the connection only on `None`.
     pub(crate) fn refusal(&self) -> Option<busbar_kernel::auth::admission_table::Refusal> {
         use busbar_kernel::auth::admission_table::Refusal;
         match self {
@@ -387,7 +387,7 @@ struct InputSlot {
     carrier_reported: bool,
     /// The request's own input refused it (a body over the cap, request trailers): the rest of
     /// its body is discarded unbuffered, and at its end the request is answered with this row
-    /// instead of being served. The connection, and its other streams, are untouched.
+    /// instead of being served. The connection, and its other requests, are untouched.
     refused: Option<busbar_kernel::auth::admission_table::Refusal>,
     /// The request was answered on its head ([`HeadScreen`]): its input was completed empty,
     /// and whatever body its client still sends is discarded as it arrives.
@@ -498,7 +498,7 @@ impl NativeIngress {
                 self.last_head = stream;
                 // A full gateway answers (refusal row 1): the head is taken under a lease that
                 // holds no place in the process count and room for one head only, the request is
-                // answered 503 on its own stream, and the connection and its other streams go on.
+                // answered 503 on its own stream, and the connection and its other requests go on.
                 let (request, shed) = match self.budget.try_enter(self.class) {
                     Ok(request) => (request, false),
                     Err(_) => (

@@ -267,7 +267,7 @@ impl Outlet<'_> {
     }
 
     /// Give the session `piece`. At most one body piece is gathered: an answer with a second is a
-    /// longer one, and it streams instead of being held whole ahead of the session.
+    /// longer one, and it is passed on piece by piece instead of being held whole ahead of the session.
     async fn send(&mut self, piece: Piece) -> Result<(), InputError> {
         if self.fed.is_none()
             && (piece.piece != E_BODY || !self.ready.iter().any(|held| held.piece == E_BODY))
@@ -536,7 +536,7 @@ impl RegisteredResponse {
             }
         };
         // The request's deadline (`limits.request_timeout`) bounds the WHOLE answer, an upgraded
-        // one included: a WebSocket session is closed (1000) when it passes. The owner decided an
+        // one included: an upgraded session is closed when it passes. The owner decided an
         // upgraded session is bounded by its plane's ceiling, not by this; it stays until the
         // request's effect gate (`NativeDataEffectGate`, `Phase::Executing`) follows the same
         // bound, else a session would be relayed past the time its usage can be stated

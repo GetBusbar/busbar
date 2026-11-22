@@ -5,13 +5,13 @@
 //! data route a plane declares (`PortRoutes.data`, slice 8) becomes one [`PlaneRouteSpec`] per HTTP verb of its
 //! method mask; the handler turns the request into a [`ServeIn`] and runs [`PortDriver::serve`] (admission, the whole
 //! session, the books) on its own task. The session hands the client's items to a sink as the plane writes them: the
-//! first head decides the response and the body streams after it (a reply is no longer joined into one body); a
+//! first head decides the response and the body follows it piece by piece (a reply is no longer joined into one body); a
 //! request the session answered without a head (an admission refusal, a plane that wrote nothing) is one buffered
 //! response.
 //!
-//! - ROUTE_CATALOG routes are mounted like any data route; the principal's model list is handed to the plane's
-//!   `render(RENDER_CATALOG)` (`ServeIn.models`, core's `catalog_names`). A request with no governance context lists
-//!   nothing (fail closed), never every model.
+//! - ROUTE_CATALOG routes are mounted like any data route; the principal's member list is handed to the
+//!   plane's `render(RENDER_CATALOG)` (`ServeIn`'s catalog names, core's `catalog_names`). A request with no governance
+//!   context lists nothing (fail closed), never every member.
 //! - A route the data chain does not gate (OPTIONAL, or PRINCIPAL beside TICKET) takes the principal its credential
 //!   names, as the native chain resolved it before the plane saw a byte ([`seen_of`]; the mount runs no chain of
 //!   its own): an anonymous request stays anonymous and a credential nothing resolved is a refusal of the route's
@@ -21,9 +21,9 @@
 //! - ROUTE_ADMIN is served on the admin listener, not here (`port_admin`, installed at boot).
 //!
 //! - ROUTE_UPGRADE (§12.27) is sealed as a line of its plane ([`guest_lines`]) and served by the native listener:
-//!   the route's auth chain first, then [`upgrade_step`]: 400 for a request that does not ask for websocket, 501
-//!   when no admitted instance declares D_PROTOCOL `websocket`, else the hand-over seam
-//!   ([`UpgradeStep::HandOver`]), whose adopter is linked with the websocket transport (E9b). Core's refusal comes before the plane's `request`, which
+//!   the route's auth chain first, then [`upgrade_step`]: 400 for a request that does not ask to switch to a word
+//!   the listener's upgrade transport declares (D_UPGRADE_WORD), 501 when no admitted instance declares one, else
+//!   the hand-over seam ([`UpgradeStep::HandOver`]), whose adopter is linked with that transport (E9b). Core's refusal comes before the plane's `request`, which
 //!   is never called for it; the plane only renders it.
 //!
 //! A request is not a billed unit on this path yet (`unit: None`: audit rows only), and a FORWARD walks only when
@@ -152,7 +152,7 @@ fn walks_core_table(route: &Mounted) -> bool {
 }
 
 /// The same native route table admitted by the driver seals physical listener claims. The
-/// route id is the renderer's native selector; native render has no legacy dialect number.
+/// route id is the renderer's native selector; native render has no legacy wire-format number.
 /// A route in `route_chains` runs its own effective chain; every other one runs `chain`.
 ///
 /// A listing (`ROUTE_CATALOG`) that more than one plane declares on one path, under one verb set,
@@ -569,9 +569,9 @@ fn app_of(engine: &Arc<dyn std::any::Any + Send + Sync>) -> Option<Arc<App>> {
     }
 }
 
-/// The model names a ROUTE_CATALOG route lists: the governed principal's view of the request's engine
+/// The member names a ROUTE_CATALOG route lists: the governed principal's view of the request's engine
 /// snapshot. A request that carries no governance context lists nothing.
-fn models_of(engine: &Arc<dyn std::any::Any + Send + Sync>, gov: Option<&GovCtx>) -> Vec<String> {
+fn members_of(engine: &Arc<dyn std::any::Any + Send + Sync>, gov: Option<&GovCtx>) -> Vec<String> {
     let (Some(app), Some(gov)) = (app_of(engine), gov) else {
         return Vec::new();
     };
@@ -975,8 +975,8 @@ async fn answer(
     // its bound auth instance on the native path, before the plane sees a byte; here an AUTH_SIGNED_INGRESS route
     // states no verified sighting, so it admits nothing.
     let signed = None;
-    let models = if route.catalog {
-        models_of(&ctx.engine, ctx.gov.as_ref())
+    let members = if route.catalog {
+        members_of(&ctx.engine, ctx.gov.as_ref())
     } else {
         Vec::new()
     };
@@ -986,7 +986,7 @@ async fn answer(
     let client = seeing(Arc::new(pipe), route_step.as_ref());
     let served_route = route.route;
     let (seat, route) = (seat.clone(), route.clone());
-    // The session outlives this call when its reply streams, so it owns everything it borrows.
+    // The session outlives this call when its reply is still being written, so it owns everything it borrows.
     let mut session = tokio::spawn(async move {
         let creds = Credentials {
             bearer: bearer.as_deref().map(Presented::new),
@@ -1012,7 +1012,7 @@ async fn answer(
             client: Some(client),
             carrier: seat.carrier.clone(),
             intents: Arc::clone(&seat.intents),
-            models,
+            models: members,
             // A mounted route's request states no deadline of its own here.
             deadline: None,
         };
@@ -1057,22 +1057,27 @@ async fn answer(
     response
 }
 
-/// §12.27 step 1's header test: the request asks to switch protocols to websocket
-/// (`connection` lists the `upgrade` token and `upgrade` lists `websocket`, both case-insensitive).
-pub(crate) fn asks_websocket<'a>(headers: impl Iterator<Item = (&'a str, &'a [u8])>) -> bool {
-    fn lists(value: &[u8], token: &str) -> bool {
-        std::str::from_utf8(value).is_ok_and(|value| {
-            value
-                .split(',')
-                .any(|item| item.trim().eq_ignore_ascii_case(token))
-        })
+/// §12.27 step 1's header test: the request asks to switch protocols to a word `carrier` takes
+/// (`connection` lists the `upgrade` token and `upgrade` lists a word the listener's upgrade transport
+/// declares, D_UPGRADE_WORD; both case-insensitive). Core names no protocol: the words are the
+/// transport's. A listener with no upgrade transport takes no word, so any switch it is asked for is
+/// one it cannot carry (step 2's 501), never a request that does not ask (400).
+pub(crate) fn asks_upgrade<'a>(
+    headers: impl Iterator<Item = (&'a str, &'a [u8])>,
+    carrier: Option<&super::min3_boot::transports::ServedTransport>,
+) -> bool {
+    fn lists(value: &[u8], wanted: impl Fn(&str) -> bool) -> bool {
+        std::str::from_utf8(value)
+            .is_ok_and(|value| value.split(',').any(|item| wanted(item.trim())))
     }
     let (mut connection, mut upgrade) = (false, false);
     for (name, value) in headers {
         if name.eq_ignore_ascii_case("connection") {
-            connection |= lists(value, "upgrade");
+            connection |= lists(value, |item| item.eq_ignore_ascii_case("upgrade"));
         } else if name.eq_ignore_ascii_case("upgrade") {
-            upgrade |= lists(value, "websocket");
+            upgrade |= lists(value, |item| {
+                !item.is_empty() && carrier.is_none_or(|carrier| carrier.takes_upgrade(item))
+            });
         }
     }
     connection && upgrade
@@ -1085,11 +1090,11 @@ pub(crate) fn asks_websocket<'a>(headers: impl Iterator<Item = (&'a str, &'a [u8
 /// listener lacks. A refusal is written before any 101 as a plain status
 /// response the plane renders (`render(RENDER_REFUSAL)`), and the plane's `request` is never called.
 pub(crate) enum UpgradeStep<'a> {
-    /// The request does not ask to switch to websocket (400 R_INVALID), or no admitted instance on
-    /// this listener declares D_PROTOCOL `websocket` (501 R_UNSUPPORTED).
+    /// The request does not ask to switch to a word the listener takes (400 R_INVALID), or no admitted
+    /// instance on this listener declares an upgrade word, D_UPGRADE_WORD (501 R_UNSUPPORTED).
     Refuse(busbar_kernel::refusal::ClientRefusal),
     /// Hand the request to this instance (§12.27 steps 2-5). THE HAND-OVER SEAM for the step that
-    /// links the websocket transport (E9b): the request is consumed once with the kernel's
+    /// links the upgrade transport (E9b): the request is consumed once with the kernel's
     /// `CompletingPhysicalRequest::complete_upgrade(authorization)`, whose `PhysicalUpgrade` carries
     /// the charged head, the verified identity, the governed key and the plane route. The carrier
     /// then calls the plane's `request` on that head with an empty body, commits on its
@@ -1107,11 +1112,11 @@ pub(crate) use busbar_kernel::auth::admission_table::{
 
 pub(crate) fn upgrade_step(
     asks: bool,
-    websocket: Option<&super::min3_boot::transports::ServedTransport>,
+    carrier: Option<&super::min3_boot::transports::ServedTransport>,
 ) -> UpgradeStep<'_> {
     use busbar_kernel::refusal::ClientRefusal;
     use busbar_plugin_abi::fail::refused::{R_INVALID, R_UNSUPPORTED};
-    match (asks, websocket) {
+    match (asks, carrier) {
         (false, _) => UpgradeStep::Refuse(ClientRefusal {
             status: 400,
             code: R_INVALID,
@@ -1122,7 +1127,7 @@ pub(crate) fn upgrade_step(
             code: R_UNSUPPORTED,
             text: NO_UPGRADE_TRANSPORT.into(),
         }),
-        (true, Some(websocket)) => UpgradeStep::HandOver(websocket),
+        (true, Some(carrier)) => UpgradeStep::HandOver(carrier),
     }
 }
 

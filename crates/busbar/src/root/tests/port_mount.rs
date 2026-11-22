@@ -464,8 +464,16 @@ mod upgrade {
     use crate::root::min3_boot::transports::tests::framer;
     use crate::root::min3_boot::transports::ServedTransport;
 
+    /// The header test against a listener whose upgrade transport declares the word `websocket`.
     fn asks(fields: &[(&str, &str)]) -> bool {
-        asks_websocket(fields.iter().map(|(name, value)| (*name, value.as_bytes())))
+        let carrier = ServedTransport {
+            instance: Arc::from("transport-ws"),
+            port: crate::root::min3_boot::transports::tests::upgrader(&["websocket"]),
+        };
+        asks_upgrade(
+            fields.iter().map(|(name, value)| (*name, value.as_bytes())),
+            Some(&carrier),
+        )
     }
 
     #[test]
@@ -600,7 +608,7 @@ mod upgrade {
 /// `serve::data_mounts` seals for a serving generation (the guest list the native listener matches a
 /// head against, and the refusals it renders by path); the admin routes are the ones the candidate
 /// publishes with its seats (`export::plugin::assemble_routes`); the catalog is what core lists for a
-/// ROUTE_CATALOG route (`models_of`).
+/// ROUTE_CATALOG route (`members_of`).
 mod native_route_plan {
     use std::sync::{Arc, Mutex};
 
@@ -1498,7 +1506,7 @@ mod native_route_plan {
         )
     }
 
-    /// A ROUTE_CATALOG route lists, through `models_of` and the models plane's (fallback) qualifier,
+    /// A ROUTE_CATALOG route lists, through `members_of` and the models plane's (fallback) qualifier,
     /// the governed key's view: the pools it is granted (a pool grant does not list the models behind it), every
     /// pool and model for the `*` grant, nothing for a key with no scope list or an explicitly empty one,
     /// and nothing for a request with no governance context.
@@ -1514,25 +1522,25 @@ mod native_route_plan {
             })),
         };
         assert_eq!(
-            super::super::models_of(&engine, Some(&key(Some(vec![ScopeRef::pool("fast")])))),
+            super::super::members_of(&engine, Some(&key(Some(vec![ScopeRef::pool("fast")])))),
             ["fast"],
             "a pool grant lists the pool, never the models it routes: those need their own grant"
         );
         assert_eq!(
-            super::super::models_of(&engine, Some(&key(Some(vec![ScopeRef::pool("*")])))),
+            super::super::members_of(&engine, Some(&key(Some(vec![ScopeRef::pool("*")])))),
             ["fast", "slow", "alpha", "beta"],
             "the `*` pool grant lists every pool and model"
         );
         assert!(
-            super::super::models_of(&engine, Some(&key(None))).is_empty(),
+            super::super::members_of(&engine, Some(&key(None))).is_empty(),
             "a key stating no scope list is granted nothing (deny by default), so it lists nothing"
         );
         assert!(
-            super::super::models_of(&engine, Some(&key(Some(Vec::new())))).is_empty(),
+            super::super::members_of(&engine, Some(&key(Some(Vec::new())))).is_empty(),
             "an explicit empty scope list sees no pool and so no model"
         );
         assert!(
-            super::super::models_of(&engine, None).is_empty(),
+            super::super::members_of(&engine, None).is_empty(),
             "no governance context lists nothing"
         );
     }

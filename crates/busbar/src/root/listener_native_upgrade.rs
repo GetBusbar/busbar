@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! A native ROUTE_UPGRADE request (§12.27; owner decision 18: the WebSocket hand-over is built for
+//! A native ROUTE_UPGRADE request (§12.27; owner decision 18: the upgrade hand-over is built for
 //! 1.6.0).
 //!
 //! AN UPGRADE REQUEST IS ADMITTED BY THE SAME ADMISSION AS ANY REQUEST. It is a data request whose
@@ -12,15 +12,15 @@
 //! path ([`super::data::prepare_for`]) with the two things an upgrade adds to it:
 //!
 //! 1. core's own refusals before any 101 ([`judge`]), answered only to a verified caller and
-//!    rendered by the route's plane: 400 for a request that does not ask to switch to websocket,
-//!    501 when the listener has no transport that can carry it;
+//!    rendered by the route's plane: 400 for a request that does not ask to switch to a word the
+//!    listener's upgrade transport declares, 501 when the listener has no transport that can carry it;
 //! 2. the caller's side of the session ([`super::handover::UpgradePipe`]): the plane's answer is
 //!    HTTP's until it commits with RESPOND(101), which it does only as its answer to a far end
 //!    that accepted the upstream handshake. A budget refusal, a scope refusal, a far end that
 //!    cannot be dialled or refuses, an exhausted walk: each is an ordinary HTTP answer BEFORE any
 //!    101, never a 101 followed by a close.
 //!
-//! After the 101 the connection is handed to the websocket transport ([`super::handover::adopt`],
+//! After the 101 the connection is handed to the upgrade transport ([`super::handover::adopt`],
 //! called by the connection's supervisor when the HTTP transport answers UPGRADE) and the session
 //! is relayed message by message through the plane (`busbar_kernel::plane_driver::port_duplex`),
 //! which is what meters it. The unit settles when the answer's delivery ends, on every path: the
@@ -48,22 +48,22 @@ use crate::root::port_mount::{self, UpgradeStep};
 
 /// What an upgrade request adds to the data path's preparation.
 pub(super) struct UpgradeRequest {
-    /// The listener's admitted websocket transport, if it has one.
-    pub(super) websocket: Option<ServedTransport>,
+    /// The listener's admitted upgrade transport (it declares D_UPGRADE_WORD), if it has one.
+    pub(super) carrier: Option<ServedTransport>,
 }
 
 /// What core does with a verified upgrade request before any 101 (§12.27 steps 1 and 2).
 pub(super) struct UpgradeTerms {
     /// Core's refusal: answered only to a verified caller, rendered by the route's plane.
     pub(super) refused: Option<Refusal>,
-    /// The websocket transport the connection is handed to; `None` exactly when refused.
+    /// The upgrade transport the connection is handed to; `None` exactly when refused.
     pub(super) carrier: Option<ServedTransport>,
 }
 
-/// Judges a verified upgrade request: `asks` = its head asks to switch to websocket, `websocket`
-/// = the listener's admitted websocket transport, `stream` = the stream it arrived on.
+/// Judges a verified upgrade request: `asks` = its head asks to switch to a word the listener takes,
+/// `carrier` = the listener's admitted upgrade transport, `stream` = the stream it arrived on.
 ///
-/// The order is the decision's: a request that does not ask to switch is 400 whatever the
+/// The order is the ruling's: a request that does not ask to switch is 400 whatever the
 /// listener has; one the listener cannot carry is 501. Both are judged before anything is counted
 /// against the key (the data path answers them before it completes the request's admission).
 ///
@@ -71,12 +71,12 @@ pub(super) struct UpgradeTerms {
 /// serves the upgraded answer as its stream 1, and the delivery entry of an answer on any other
 /// stream cannot be renamed yet (delivery evidence E.5). Refusing it here is before the unit, the
 /// dial and the 101; switching it would be a 101 that the adopt step then has to cut.
-pub(super) fn judge(asks: bool, websocket: Option<&ServedTransport>, stream: u64) -> UpgradeTerms {
+pub(super) fn judge(asks: bool, carrier: Option<&ServedTransport>, stream: u64) -> UpgradeTerms {
     let refused = |row| UpgradeTerms {
         refused: Some(row),
         carrier: None,
     };
-    match port_mount::upgrade_step(asks, websocket) {
+    match port_mount::upgrade_step(asks, carrier) {
         UpgradeStep::Refuse(refusal) if refusal.status == 400 => refused(Refusal::NotAnUpgrade),
         UpgradeStep::Refuse(_) => refused(Refusal::NoUpgradeTransport),
         UpgradeStep::HandOver(_) if stream != ADOPTED_STREAM => {
@@ -133,8 +133,8 @@ pub(super) fn session_ends(
 /// under the refusal's custody, or the executing request with its settlement (the unit's one
 /// terminal, driven when the answer's delivery ends).
 ///
-/// The carrier of a hand-over is the listener's own admitted websocket transport
-/// ([`NativeSlot::websocket`]), and the adopt step is the connection supervisor's.
+/// The carrier of a hand-over is the listener's own admitted upgrade transport
+/// ([`NativeSlot::upgrade_carrier`]), and the adopt step is the connection supervisor's.
 pub(super) async fn prepare(
     request: CompletingPhysicalRequest,
     slot: Arc<NativeSlot>,
@@ -154,13 +154,13 @@ pub(super) async fn prepare(
     if let Some(until) = session_ends(tokio::time::Instant::now(), plane_ceiling_secs(&binding)) {
         super::handover::bound(&stream, until);
     }
-    let websocket = slot.websocket().cloned();
+    let carrier = slot.upgrade_carrier().cloned();
     super::data::prepare_for(
         request,
         slot,
         node,
         stream,
-        Some(UpgradeRequest { websocket }),
+        Some(UpgradeRequest { carrier }),
     )
     .await
 }
@@ -231,7 +231,7 @@ async fn unadmitted(
     };
     let head = Arc::clone(authorization.snapshot());
     let withheld = Arc::clone(authorization.withheld());
-    let row = if port_mount::asks_websocket(head.headers()) {
+    let row = if port_mount::asks_upgrade(head.headers(), slot.upgrade_carrier()) {
         Refusal::NoUpgradeTransport
     } else {
         Refusal::NotAnUpgrade

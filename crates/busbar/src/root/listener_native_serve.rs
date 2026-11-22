@@ -431,7 +431,7 @@ async fn supervise(
     let mut responses = JoinSet::new();
     let mut failure = None;
     // The connection after a committed upgrade's hand-over (`listener_native_handover.rs`): the
-    // websocket transport's session is driven in the HTTP session's place, and what it hands up is
+    // upgrade transport's session is driven in the HTTP session's place, and what it hands up is
     // the caller's side of the one upgraded session, not a new request.
     let mut adopted: Option<AdoptedSide> = None;
     // What the connection was asked and what it answered, and how its session ended: a request
@@ -558,7 +558,7 @@ async fn supervise(
             outcome = &mut driver, if !driver_done => {
                 // §12.27 step 3: the HTTP transport answered UPGRADE to a committed upgrade's 101.
                 // The connection, its counters, its progress reader and the upgraded answer go to
-                // the websocket transport; this supervisor goes on with them.
+                // the upgrade transport; this supervisor goes on with them.
                 let outcome = match outcome {
                     session::Outcome::Upgraded(upgrade) => {
                         let owners: Vec<Arc<StreamOwner>> =
