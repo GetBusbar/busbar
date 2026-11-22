@@ -66,8 +66,9 @@ pub struct Presentation<'a> {
 /// The facts the owner asserts about a credential it issued and still holds live.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Issued {
-    /// Who the grant was issued to.
-    pub subject: String,
+    /// Who the grant was issued to; `None` for a client-only grant, which acts for the client
+    /// itself (RFC 9068 section 2.2 `sub`). Read it through [`Issued::subject`].
+    pub subject: Option<String>,
     /// The client that obtained the grant (an opaque reference).
     pub client: String,
     /// The scopes the grant carries; core maps them through role bindings like any asserted role.
@@ -78,6 +79,13 @@ pub struct Issued {
     pub bound: bool,
     /// When the grant stops being live, in Unix seconds.
     pub live_until_s: u64,
+}
+
+impl Issued {
+    /// Who the grant acts for: its subject, or the client for a client-only grant.
+    pub fn subject(&self) -> &str {
+        self.subject.as_deref().unwrap_or(&self.client)
+    }
 }
 
 /// The owner's one answer about a [`Presentation`]. Only `Live` is ever an admission.
