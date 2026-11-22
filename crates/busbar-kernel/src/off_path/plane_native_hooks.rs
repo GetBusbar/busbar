@@ -21,8 +21,8 @@ use crate::cost::CostModel;
 use crate::governance::GovState;
 use crate::hooks::RequestedSignals;
 use crate::plane_driver::native_hook_bindings::{
-    Attached, Bindings, Bound, Calls, Chosen, Frozen, Inputs, OpenedHook, PoolTable, SeatScope,
-    Selections, WalkBinding, WalkPlan, WalkTables,
+    Attached, Bindings, Bound, Calls, Chosen, Frozen, Inputs, OpenedHook, PoolTable, SeatPlane,
+    SeatScope, Selections, WalkBinding, WalkPlan, WalkTables,
 };
 use crate::plane_driver::port_hooks::{Call, RouteCounters, Taps};
 
@@ -280,11 +280,14 @@ impl WalkPlan {
 
     /// Freeze only attachment policy. Expanded runtime use additionally requires the sealed
     /// admitted-request observer; these tables never reconstruct its key, charge chain or scope.
+    /// `output`: the output document type the seat's plane states (D_OUTPUT_CONTENT_TYPE); `None` = it
+    /// states none, and an output gate attached anywhere in these tables is refused.
     pub fn bind(
         &self,
         hooks: &HookRegistry,
         opened: &BTreeMap<String, OpenedHook>,
         words: &BTreeMap<String, Vec<Box<str>>>,
+        output: Option<&str>,
     ) -> Result<WalkTables, String> {
         let calls = Calls {
             hooks,
@@ -292,8 +295,8 @@ impl WalkPlan {
             words,
         };
         let default = default_hook(hooks)?;
-        let global = Attached::build(&calls, &self.global)?;
-        let section = Attached::build(&calls, &self.section)?;
+        let global = Attached::build(&calls, &self.global, output)?;
+        let section = Attached::build(&calls, &self.section, output)?;
         let mut walks: BTreeMap<String, BTreeMap<String, PoolTable>> = BTreeMap::new();
         for walk in &self.walks {
             let (pool, container) = walk.scope();
@@ -303,6 +306,7 @@ impl WalkPlan {
                 walk.pool(),
                 default,
                 [&global, &section],
+                output,
             )
             .map_err(|why| {
                 format!("native hook walk pool `{pool}` container `{container}`: {why}")
@@ -317,12 +321,16 @@ impl WalkPlan {
         let active = global.active() || section.active() || pools().any(PoolTable::active);
         let enforcing =
             global.enforcing() || section.enforcing() || pools().any(PoolTable::enforcing);
+        let screening = !global.outputs.is_empty()
+            || !section.outputs.is_empty()
+            || pools().any(|pool| !pool.attached.outputs.is_empty());
         Ok(WalkTables {
             global,
             section,
             walks,
             active,
             enforcing,
+            screening,
         })
     }
 }
@@ -411,18 +419,21 @@ impl Inputs {
         self.plan.walks.iter().any(|walk| walk.walks_pool(name))
     }
 
-    pub fn bind(
+    /// `plane`: the seat plane's admitted routes and the output document type it states (a bare route list:
+    /// a plane that states no output).
+    pub fn bind<'p>(
         &self,
-        routes: Vec<u32>,
+        plane: impl Into<SeatPlane<'p>>,
         opened: &BTreeMap<String, OpenedHook>,
         words: &BTreeMap<String, Vec<Box<str>>>,
         governance: Arc<GovState>,
         cost: Arc<CostModel>,
         amendments: Arc<NodeAmendments>,
     ) -> Result<Bindings, String> {
+        let SeatPlane { routes, output } = plane.into();
         let tables = self
             .plan
-            .bind(&self.hooks, opened, words)
+            .bind(&self.hooks, opened, words, output)
             .map_err(|why| format!("native seat `{}`: {why}", self.section))?;
         if tables.active() && routes.is_empty() {
             return Err(format!(
@@ -653,7 +664,9 @@ impl Bound {
 }
 
 impl Attached {
-    fn build(calls: &Calls<'_>, names: &[String]) -> Result<Self, String> {
+    /// `output`: the type of the output document the plane serving these attachments states
+    /// (D_OUTPUT_CONTENT_TYPE); `None` = it states none.
+    fn build(calls: &Calls<'_>, names: &[String], output: Option<&str>) -> Result<Self, String> {
         let mut out = Self::default();
         // Validate every named attachment before role filtering; an unrepresentable name cannot
         // vanish through the legacy filter_map helpers.
@@ -662,14 +675,25 @@ impl Attached {
                 return Err(format!("hook attachment `{name}` has no definition"));
             };
             // An output gate screens what the upstream answered, which only a plane that states
-            // its output can hand core; no plane states it yet, so attaching one is refused here
-            // rather than bound as a request-stage gate or left inert (docs/hooks.md "Output gates").
-            if hook.is_output_gate() {
+            // its output can hand core; where it states none, attaching one is refused here rather
+            // than bound as a request-stage gate or left inert (docs/hooks.md "Output gates").
+            if hook.is_output_gate() && output.is_none() {
                 return Err(format!(
                     "hook attachment `{name}` is an output gate, and the plane serving this scope \
                      does not state its output: an output gate cannot be attached here"
                 ));
             }
+        }
+        // An output gate decides at POINT_ROUTE, as a request gate does, but on the unit's answer.
+        for name in names {
+            let Some(hook) = calls.hooks.get(name).filter(|hook| hook.is_output_gate()) else {
+                continue;
+            };
+            out.outputs.push(Bound::new(
+                calls.named(name, POINT_ROUTE)?,
+                Some(hook),
+                calls.hooks,
+            ));
         }
         for (name, hook) in decision_definitions(calls.hooks, names) {
             out.gates.push(Bound::new(
@@ -678,7 +702,9 @@ impl Attached {
                 calls.hooks,
             ));
         }
-        for (name, hook) in rewrite_definitions(calls.hooks, names, |_, h| h.prompt.can_rewrite()) {
+        for (name, hook) in rewrite_definitions(calls.hooks, names, |_, h| {
+            h.prompt.can_rewrite() && !h.is_output_gate()
+        }) {
             out.rewrites.push(Bound::new(
                 calls.named(name, POINT_REWRITE)?,
                 Some(hook),
@@ -701,11 +727,12 @@ impl Attached {
         out.gates.sort_by_key(|b| b.priority);
         out.rewrites.sort_by_key(|b| b.priority);
         out.taps.sort_by_key(|(_, b)| b.priority);
+        out.outputs.sort_by_key(|b| b.priority);
         Ok(out)
     }
 
     fn active(&self) -> bool {
-        self.enforcing() || !self.taps.is_empty()
+        self.enforcing() || !self.taps.is_empty() || !self.outputs.is_empty()
     }
 
     fn enforcing(&self) -> bool {
@@ -721,6 +748,7 @@ impl PoolTable {
         pool: Option<&crate::config::PoolCfg>,
         default: Option<&str>,
         outer: [&Attached; 2],
+        output: Option<&str>,
     ) -> Result<Self, String> {
         let policy = if let Some(pool) = pool {
             if let Some((name, hook)) = inherited_ordering(pool, calls.hooks, default) {
@@ -737,7 +765,8 @@ impl PoolTable {
         } else {
             None
         };
-        let attached = Attached::build(calls, pool.map_or(&[][..], |p| p.gates.as_slice()))?;
+        let attached =
+            Attached::build(calls, pool.map_or(&[][..], |p| p.gates.as_slice()), output)?;
         let counters = pool.map(|_| {
             let deciding = outer
                 .into_iter()
@@ -799,8 +828,11 @@ fn decision_definitions<'a>(
         .iter()
         .filter_map(|name| {
             let hook = hooks.get(name)?;
-            (hook.kind == crate::config::HookKind::Gate && !hook.prompt.can_rewrite())
-                .then_some((name.as_str(), hook))
+            // An output gate decides on the answer only (`Attached::outputs`), never on the request.
+            (hook.kind == crate::config::HookKind::Gate
+                && !hook.prompt.can_rewrite()
+                && !hook.is_output_gate())
+            .then_some((name.as_str(), hook))
         })
         .collect()
 }
@@ -894,6 +926,9 @@ impl Attached {
         for (_, bound) in &self.taps {
             bound.group_names(names);
         }
+        for bound in &self.outputs {
+            bound.group_names(names);
+        }
     }
 }
 
@@ -923,6 +958,7 @@ impl WalkTables {
         let mut candidate = Vec::new();
         let mut routing = Vec::new();
         let mut response = Vec::new();
+        let mut output = Vec::new();
         for attached in [&self.global, &self.section]
             .into_iter()
             .chain(selected.map(|pool| &pool.attached))
@@ -936,6 +972,12 @@ impl WalkTables {
             gates.extend(
                 attached
                     .gates
+                    .iter()
+                    .filter_map(|b| b.select(group, tree).map(|c| (b.priority, c))),
+            );
+            output.extend(
+                attached
+                    .outputs
                     .iter()
                     .filter_map(|b| b.select(group, tree).map(|c| (b.priority, c))),
             );
@@ -955,6 +997,7 @@ impl WalkTables {
             }
         }
         gates.sort_by_key(|(priority, _)| *priority);
+        output.sort_by_key(|(priority, _)| *priority);
         Ok(Chosen {
             rewrites: rewrites.into(),
             gates: gates.into_iter().map(|(_, c)| c).collect(),
@@ -968,6 +1011,7 @@ impl WalkTables {
                 .and_then(|pool| pool.policy.as_ref())
                 .and_then(|b| b.select(group, tree)),
             counters: selected.and_then(|pool| pool.counters.clone()),
+            output: output.into_iter().map(|(_, c)| c).collect(),
         })
     }
 

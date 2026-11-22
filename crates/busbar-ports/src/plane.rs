@@ -75,6 +75,13 @@ pub enum PlaneOut<'o> {
         content_type: &'o str,
         bytes: &'o [u8],
     },
+    /// OUTPUT-GATE, OUTPUT (`piece` answer from upstream of a unit whose request carried RQ_OUTPUT): the plane's
+    /// output document, of the type it declared (D_OUTPUT_CONTENT_TYPE, `output_content_type`), stated once with
+    /// the to-client END of the answered attempt.
+    Output {
+        content_type: &'o str,
+        bytes: &'o [u8],
+    },
     /// Selected exchange-zero correlation; host authority is retained separately.
     SelectedResource(busbar_plugin_abi::fallback_usage::SelectedResource<'o>),
     PreparedEstimates(busbar_plugin_abi::fallback_usage::PreparedEstimates<'o>),
