@@ -142,7 +142,7 @@ impl<N: Needs> AuthAdapter<N> {
         Err(self.plugin_error(&a))
     }
 
-    /// The sync verify, inline on the thread-local sync buffers (no pool, no box).
+    /// The sync verify, inline on the thread-local sync buffers (no shared buffer, no box).
     fn verify_sync(
         &self,
         at: Mono,
