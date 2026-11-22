@@ -957,6 +957,8 @@ struct Seen {
     attempt_end: bool,
     /// OUTPUT stated (once per answer, with its client records or the to-client END).
     output: bool,
+    /// OUTPUT_UNREAD stated (once per answer, with its client records).
+    unread: bool,
     selected: bool,
     prepared: bool,
     channel: bool,
@@ -1051,6 +1053,7 @@ fn walk(
             t::PROJECT_FIELD => project_field(&rec, declaration).map_err(fault)?,
             t::CONTENT => content(&rec, declaration).map_err(fault)?,
             t::OUTPUT => output(&rec, declaration).map_err(fault)?,
+            t::OUTPUT_UNREAD => output_unread(&rec, declaration).map_err(fault)?,
             g::FACT | g::FACT_TEXT if fact_key(&rec).map_err(fault)? == p::W_NEEDS => {
                 need(&rec, declaration).map_err(fault)?
             }
@@ -1087,6 +1090,9 @@ fn walk(
     // delta, or a whole answer with its END): an OUTPUT with neither is a fault.
     if s.output && !s.client {
         return Err(misplaced(t::OUTPUT));
+    }
+    if s.unread && !s.client {
+        return Err(misplaced(t::OUTPUT_UNREAD));
     }
     if call == Call::Render && s.render != 4 {
         return Err(misplaced(t::END));
@@ -1157,6 +1163,10 @@ fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason> {
         // OUTPUT-GATE: once per answer, in the upstream reply's answers that carry client records or the END.
         t::OUTPUT => {
             call == Call::Piece(p::FROM_UPSTREAM) && !core::mem::replace(&mut s.output, true)
+        }
+        // OUTPUT-GATE: as OUTPUT, once per answer: the answer hands out content its OUTPUT does not state.
+        t::OUTPUT_UNREAD => {
+            call == Call::Piece(p::FROM_UPSTREAM) && !core::mem::replace(&mut s.unread, true)
         }
         t::ATTEMPT => call == Call::Upstream || call == Call::Piece(p::FROM_UPSTREAM),
         t::CHANNEL => flow || call == Call::Probe || call == Call::Channel,
@@ -1708,6 +1718,16 @@ fn output<'o>(rec: &Rec<'o>, declaration: Declaration<'o>) -> Result<PlaneOut<'o
         content_type,
         bytes: rec.body,
     })
+}
+
+/// OUTPUT_UNREAD (OUTPUT-GATE): the answer hands the client content its OUTPUT does not state. Empty; only from a
+/// plane that declared an output type (one that did not states no OUTPUT and none of this).
+fn output_unread<'o>(rec: &Rec<'o>, declaration: Declaration<'o>) -> Result<PlaneOut<'o>, RecErr> {
+    declaration
+        .output_content_type()
+        .ok_or(RecErr::Unknown(t::OUTPUT_UNREAD))?;
+    check(rec.body.is_empty())?;
+    Ok(PlaneOut::OutputUnread)
 }
 
 fn check(ok: bool) -> Result<(), RecErr> {

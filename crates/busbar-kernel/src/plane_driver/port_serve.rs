@@ -37,7 +37,8 @@ use super::port_carrier::{write_channels, CarrierSession, Mapped};
 use super::port_intents::{Detach, Namespace, Resolver};
 use super::port_money::{AuditRow, PortMoney};
 use super::port_session::{
-    hand_out, Answer, Calls, ClientSink, Effects, Forward, SessionError, Task, ToClient, Violation,
+    hand_out, screen_out, Answer, Calls, ClientSink, Effects, Forward, OutputWindow, SessionError,
+    Task, ToClient, Violation,
 };
 use super::port_upstream::{run_attempts, Attempted, Members, UpSend, Wants};
 use super::usage::{Ending, SessionUsage, UsageInvalid};
@@ -355,6 +356,9 @@ pub struct Ran {
     /// answered before any of it went out; the refusal's code. Its rendering is in `client`, and the unit
     /// ends `rejected_by_gate`.
     pub rejected_by_gate: Option<u32>,
+    /// OUTPUT-GATE: what the plane stated of the client items this session hands out outside an upstream reply
+    /// (a local answer, a command, a carrier's message, the END answer), screened as they go out ([`release`]).
+    pub(super) output: OutputWindow,
     /// WAKE_AT and DETACH, for the session loop (slice 7's left list).
     pub wake_at: Option<u64>,
     pub detach: Option<Detach>,
@@ -403,6 +407,12 @@ pub(super) fn absorb(
 ) {
     for answer in answers {
         ran.client.extend(answer.client);
+        if let Some((content_type, bytes)) = answer.output {
+            ran.output.state(content_type, bytes);
+        }
+        if answer.unread {
+            ran.output.said_unread();
+        }
         for row in &answer.audits {
             books.audit(row);
         }
@@ -800,7 +810,11 @@ async fn answer_session<K: Calls + ?Sized, M: Members, S: UpSend>(
     absorb(&mut ran, &mut forward, answers, drive.books);
     absorb(&mut ran, &mut None, written, drive.books);
     drive.effects.observed_usage(task.usage());
-    hand_out(drive.effects, &mut ran.client).await;
+    release(task, req, drive.effects, &mut ran).await?;
+    // OUTPUT-GATE: a local answer its output gates refused is the unit's answer: nothing is forwarded.
+    if ran.rejected_by_gate.is_some() {
+        forward = None;
+    }
     if let Some(forward) = forward {
         let wants = Wants::from_facts(&forward.wants);
         if task.is_command() {
@@ -810,7 +824,7 @@ async fn answer_session<K: Calls + ?Sized, M: Members, S: UpSend>(
             absorb(&mut ran, &mut None, answers, drive.books);
             absorb(&mut ran, &mut None, written, drive.books);
             drive.effects.observed_usage(task.usage());
-            hand_out(drive.effects, &mut ran.client).await;
+            release(task, req, drive.effects, &mut ran).await?;
         } else {
             let (Some(members), Some(send)) = (drive.members.take(), drive.send.take()) else {
                 return Err(SessionError::NotDriven);
@@ -828,9 +842,10 @@ async fn answer_session<K: Calls + ?Sized, M: Members, S: UpSend>(
                     attempts,
                     ..
                 } => {
+                    // Screened window by window as the reply was fed (`port_upstream`).
                     ran.client.extend(client);
                     drive.effects.observed_usage(task.usage());
-                    hand_out(drive.effects, &mut ran.client).await;
+                    passed(drive.effects, &mut ran).await;
                     ran.member = Some(member);
                     ran.attempts = attempts;
                 }
@@ -838,7 +853,8 @@ async fn answer_session<K: Calls + ?Sized, M: Members, S: UpSend>(
                 Attempted::Refused { client, attempts } => {
                     ran.client.extend(client);
                     drive.effects.observed_usage(task.usage());
-                    hand_out(drive.effects, &mut ran.client).await;
+                    // Core's own refusal, rendered: not content an output gate screens.
+                    passed(drive.effects, &mut ran).await;
                     ran.attempts = attempts;
                 }
                 // The unit's output gates refused what the member answered: the refusal, rendered by the
@@ -851,7 +867,7 @@ async fn answer_session<K: Calls + ?Sized, M: Members, S: UpSend>(
                     ran.client
                         .extend(task.render_refusal(req, &refusal, drive.effects));
                     drive.effects.observed_usage(task.usage());
-                    hand_out(drive.effects, &mut ran.client).await;
+                    passed(drive.effects, &mut ran).await;
                     ran.member = Some(member);
                     ran.attempts = attempts;
                     ran.rejected_by_gate = Some(refusal.code);
@@ -863,6 +879,8 @@ async fn answer_session<K: Calls + ?Sized, M: Members, S: UpSend>(
                     ran.attempts = attempts;
                     ran.exhausted = true;
                     exhausted(task, req, drive.seams(), &mut ran, end, local_quota).await?;
+                    // Core's own refusal, rendered: not content an output gate screens.
+                    ran.output.handed(&ran.client);
                 }
             }
         }
@@ -884,8 +902,53 @@ async fn answer_session<K: Calls + ?Sized, M: Members, S: UpSend>(
     absorb(&mut ran, &mut None, [last], drive.books);
     ran.usage = task.usage().clone();
     drive.effects.observed_usage(task.usage());
-    hand_out(drive.effects, &mut ran.client).await;
+    release(task, req, drive.effects, &mut ran).await?;
     Ok(ran)
+}
+
+/// Hands on what `ran` holds for the client with nothing screened (an upstream reply its window screened
+/// already, core's own refusal), and counts it as gone out.
+async fn passed(effects: &dyn Effects, ran: &mut Ran) {
+    let releasing = effects.client().is_some() && !ran.client.is_empty();
+    hand_out(effects, &mut ran.client).await;
+    ran.output.released |= releasing;
+    ran.output.handed(&ran.client);
+}
+
+/// OUTPUT-GATE (pm/OUTPUT-GATE-DESIGN.md sections 3, 4, fail closed): hands on the client items the session's
+/// own answers added to `ran` (a local answer, a command's, a carrier's, the END answer's) once the unit's
+/// output gates allowed what the plane stated of them ([`screen_out`]). Refused before anything went out: the
+/// refusal, rendered by the plane in the caller's dialect, is the unit's answer, as for a refused upstream
+/// answer. Refused after: the items are dropped and the response ends with what was released. Once refused,
+/// nothing the plane answers later reaches the client. A unit without an output gate screens nothing.
+async fn release<K: Calls + ?Sized>(
+    task: &Task<'_, K>,
+    req: &PlaneIn<'_>,
+    effects: &dyn Effects,
+    ran: &mut Ran,
+) -> Result<(), SessionError> {
+    let from = ran.output.counted.min(ran.client.len());
+    if ran.rejected_by_gate.is_some() {
+        ran.client.truncate(from);
+    } else {
+        let new = ran.client.get(from..).unwrap_or_default();
+        match screen_out(effects, &mut ran.output, new).await {
+            Ok(()) => {}
+            Err(SessionError::HookRefused(refusal)) => {
+                ran.rejected_by_gate = Some(refusal.code);
+                if ran.output.released {
+                    ran.client.truncate(from);
+                } else {
+                    ran.client.clear();
+                    ran.client
+                        .extend(task.render_refusal(req, &refusal, effects));
+                }
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    passed(effects, ran).await;
+    Ok(())
 }
 
 /// The session's effects with its money metered: every USAGE the session accepts goes to the books as it is
