@@ -809,7 +809,7 @@ dependencies = [
 [[package]]
 name = "busbar-plane-mcp"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-plane-mcp?rev=bbaca1afc829418a4cb5e361c0a6b2407d16d55b#bbaca1afc829418a4cb5e361c0a6b2407d16d55b"
+source = "git+https://github.com/GetBusbar/busbar-plane-mcp?rev=2f5b0e5fda8d7b5dae3c2bad315fcdc5c015f3a9#2f5b0e5fda8d7b5dae3c2bad315fcdc5c015f3a9"
 dependencies = [
  "base64 0.22.1",
  "busbar-contract",
@@ -982,7 +982,7 @@ dependencies = [
 [[package]]
 name = "busbar-transport-http"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-transport-http?rev=f7deeddbc0e32026194948e7779f183f370049d5#f7deeddbc0e32026194948e7779f183f370049d5"
+source = "git+https://github.com/GetBusbar/busbar-transport-http?rev=cf4f4ef327f829216a67bb628c08005a80195605#cf4f4ef327f829216a67bb628c08005a80195605"
 dependencies = [
  "busbar-plugin-abi",
  "bytes",
