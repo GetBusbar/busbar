@@ -19,7 +19,7 @@ const MAX_SEMAPHORE_PERMITS: usize = tokio::sync::Semaphore::MAX_PERMITS;
 
 const MAX_DURATION_SECS: u64 = 30 * 365 * 86_400;
 
-const MAX_DURATION_MS: u64 = MAX_DURATION_SECS * 1_000;
+pub(crate) const MAX_DURATION_MS: u64 = MAX_DURATION_SECS * 1_000;
 
 pub use busbar_contract::net::{extract_normalized_host, host_is_private_or_loopback, scheme_is};
 pub use busbar_kernel_egress::trust::net::ssrf_blocked_host;
@@ -1245,6 +1245,90 @@ fn judge_plane_card(
     gaps
 }
 
+/// UD-09 (owner; RULES D12, G): config is literal, so a config that names no `store:` has no store
+/// and core boots without one. What it may not do is keep a durable record nowhere: every feature
+/// that keeps records past this process is refused here, one refusal per feature, each naming the
+/// feature's own key and `store:` as the remedy. `--validate` and the boot judge with this one
+/// function, so they say the same refusals (the UD-66 lesson). Empty when nothing needs a store.
+///
+/// The features, read off what takes the application store: keys minted by the admin API (the
+/// data-plane chain's `keys` member), a group's limits and its auto-provisioned children's limits
+/// (usage and spend ledgers), priced usage (a plane's `rate_card` and `fees`: a ledger that is not
+/// kept is not a ledger), and the core OAuth issuer (`oauth_as:`: its clients, grants and tokens).
+/// The admin config overlay and admin key minting are refused at their verbs, naming `store:`.
+pub fn storeless_refusals(cfg: &RootCfg) -> Vec<String> {
+    const REMEDY: &str =
+        "this config names no `store:`; add a `store:` block naming a store module";
+    let mut refusals = Vec::new();
+    if let Some(auth) = cfg.auth.as_ref() {
+        for entry in auth
+            .chain
+            .iter()
+            .filter(|entry| entry.module == crate::config::KEYS_MODULE)
+        {
+            refusals.push(format!(
+                "auth.chain names `{}`: keys minted by the admin API are kept in the store, and \
+                 {REMEDY}, or take `{}` out of auth.chain",
+                entry.name, entry.name
+            ));
+        }
+        let signs_in = auth
+            .chain
+            .iter()
+            .any(|entry| auth.methods.contains_key(&entry.name));
+        if signs_in && auth.policy.self_mint != Some(false) {
+            refusals.push(format!(
+                "auth.policy.self_mint: users who sign in through identity-providers mint keys \
+                 that are kept in the store, and {REMEDY}, or set auth.policy.self_mint: false"
+            ));
+        }
+    }
+    for (name, group) in &cfg.groups {
+        if !group.limits.is_empty() {
+            refusals.push(format!(
+                "groups.{name} sets limits: a group's usage and spend are kept in the store, and \
+                 {REMEDY}, or remove groups.{name}.limits"
+            ));
+        }
+        if group.child_default.is_some() {
+            refusals.push(format!(
+                "groups.{name}.child_default provisions groups that are kept in the store, and \
+                 {REMEDY}, or remove groups.{name}.child_default"
+            ));
+        }
+    }
+    if cfg.rate_card.as_ref().is_some_and(|card| !card.is_empty()) {
+        let mut planes: Vec<&str> = cfg
+            .rate_card
+            .iter()
+            .flat_map(|card| card.keys())
+            .map(|key| split_plane_lane(key).0)
+            .collect();
+        planes.sort_unstable();
+        planes.dedup();
+        refusals.push(format!(
+            "rate_card ({}) prices usage, and priced usage is a spend ledger kept in the store; \
+             {REMEDY}, or remove the rate_card",
+            planes.join(", ")
+        ));
+    }
+    for (plane, fees) in &cfg.plane_fees {
+        if fees.per_request != 0 || fees.per_session != 0 {
+            refusals.push(format!(
+                "{plane}.fees prices usage, and priced usage is a spend ledger kept in the store; \
+                 {REMEDY}, or remove {plane}.fees"
+            ));
+        }
+    }
+    if cfg.oauth_as.is_some() {
+        refusals.push(format!(
+            "oauth_as: the core OAuth issuer keeps its clients, grants and tokens in the store; \
+             {REMEDY}, or remove oauth_as"
+        ));
+    }
+    refusals
+}
+
 fn validate_plane_fees(
     d: &crate::plane_driver::registry::PlaneDeclaration,
     f: &busbar_kernel_ledger::cost::PlaneFees,
@@ -1395,7 +1479,11 @@ fn judge_cost_model(cfg: &RootCfg, errors: &mut Vec<String>, advisories: &mut Ad
     }
 
     match &cfg.store {
-        None => errors.push(coded::config_store_invalid(crate::config::store_required()).into()),
+        None => errors.extend(
+            storeless_refusals(cfg)
+                .into_iter()
+                .map(|refusal| coded::config_store_invalid(refusal).into()),
+        ),
         Some(store) if store.module.trim().is_empty() => {
             errors.push(
                 coded::config_store_invalid(
@@ -1548,8 +1636,16 @@ fn judge_operator(cfg: &RootCfg, errors: &mut Vec<String>, advisories: &mut Advi
 
     let no_operator = operator_provider().is_empty();
     for (name, def) in &cfg.identity_providers {
-        if def.token.is_none() || !(no_operator || crate::config::names_operator(def.module.trim()))
-        {
+        if def.token.is_none() {
+            continue;
+        }
+        // A `token:` is the operator credential's word: on any other definition it is refused,
+        // naming the definition, whether or not the auth chain references it.
+        if !no_operator && !crate::config::names_operator(def.module.trim()) {
+            refuse(
+                errors,
+                operator::misplaced_definition_token(operator_provider(), name, def.module.trim()),
+            );
             continue;
         }
         crate::audit::auditlog::record_operator(
@@ -1752,7 +1848,7 @@ pub use instance_ids::{instance_id_collisions, CORE_INSTANCES};
 
 pub(crate) mod secret_refs;
 mod undeclared_secret_refs;
-pub use secret_refs::builtins_resolve;
+pub use secret_refs::{builtins_resolve, unresolved_refs};
 pub(crate) use secret_refs::{keyless_credential_allowed, secret_refs};
 pub(crate) use undeclared_secret_refs::undeclared_secret_refs;
 
@@ -1967,6 +2063,10 @@ mod tests;
 #[cfg(test)]
 #[path = "tests/store_required_tests.rs"]
 mod store_required_tests;
+
+#[cfg(test)]
+#[path = "tests/literal_store.rs"]
+mod literal_store;
 
 #[cfg(test)]
 #[path = "tests/core_reads_no_plane_block.rs"]

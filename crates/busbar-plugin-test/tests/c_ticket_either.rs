@@ -143,7 +143,7 @@ fn ticket_either_arms() {
         TICKET_DOOR,
     };
     use busbar_kernel::auth::route_record::{
-        CallerState, Money, RouteClass, RouteRecord, Scope, Who,
+        CallerState, Charges, Money, RouteClass, RouteRecord, Scope, Who,
     };
     use busbar_kernel::persistence::facade::CoreStore;
     use busbar_kernel::plane_grants::{SealedTickets, TicketMint, Tickets};
@@ -214,6 +214,7 @@ fn ticket_either_arms() {
         scope: Scope::none(),
         scope_stated: true,
         money: Money::Unit,
+        charges: Charges::Every,
         caller_state: CallerState::Shared,
     };
     assert!(

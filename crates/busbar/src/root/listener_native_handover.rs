@@ -436,6 +436,10 @@ impl ClientSink for UpgradePipe {
     fn messages(&self) -> Option<&dyn ClientMessages> {
         Some(self)
     }
+
+    fn cut(&self) -> Option<tokio_util::sync::CancellationToken> {
+        self.http.cut()
+    }
 }
 
 impl ClientMessages for UpgradePipe {

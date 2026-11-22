@@ -31,11 +31,13 @@ async fn the_actual_builder_wires_the_snapshot_ownership_fields() {
         settings.is_object(),
         "the actual store settings are an object"
     );
+    // 1.6.0 always needs an admin credential: bind the linked operator before the read.
+    crate::root::test_plugins::bind_operator();
     let deploy = kernel::config::deploy_from_deserializer(
         serde_json::json!({
             "public_url": "https://assembly.example",
             "providers": {},
-            "auth": { "chain": [] },
+            "auth": crate::root::test_plugins::operator_auth(), "identity-providers": crate::root::test_plugins::operator_identity_providers(),
             "store": { "module": module, "settings": settings },
             "advanced": {  },
         }),
@@ -47,18 +49,10 @@ async fn the_actual_builder_wires_the_snapshot_ownership_fields() {
     let plugin_config = crate::root::test_plugins::trusted_config(&directory);
     let rules =
         Arc::new(crate::root::door_steps::Rules::default()) as Arc<dyn kernel::appbuild::RootRules>;
-    let (app, rotate, limits) = crate::root::real_store::build_app(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        None,
-        Default::default(),
-        Default::default(),
-        (None, None),
-        None,
-        &rules,
-    )
-    .await
-    .expect("the actual product builds the host deployment");
+    let (app, rotate, limits, reader) =
+        crate::root::real_store::build_app_reading(config, plugin_config, (None, None), &rules)
+            .await
+            .expect("the actual product builds the host deployment");
     if !crate::root::kernel::ROOT_CARD.keeps_store() {
         limits.stage_boot();
         if !crate::root::kernel::ROOT_CARD.keeps_store() {
@@ -82,7 +76,11 @@ async fn the_actual_builder_wires_the_snapshot_ownership_fields() {
     if let Some(rotate) = rotate {
         rotate.await;
     }
-    assert!(Arc::ptr_eq(&app.root_rules, &rules));
+    // The fixture wraps the caller's rules in a reader that carries the secret view: the App
+    // holds exactly that reader, and the reader applies exactly the caller's rules.
+    let given: Arc<dyn kernel::appbuild::RootRules> = reader.clone();
+    assert!(Arc::ptr_eq(&app.root_rules, &given));
+    assert!(Arc::ptr_eq(reader.policy(), &rules));
     assert_eq!(app.public_url.as_deref(), Some("https://assembly.example"));
     assert_eq!(
         app.config_version, 0,

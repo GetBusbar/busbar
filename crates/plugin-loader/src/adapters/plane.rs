@@ -39,7 +39,7 @@ use crate::instance::ErrorBook;
 use busbar_ports::codec::fallback_usage::Declaration;
 use busbar_ports::codec::plane::decode_provider_schema;
 use busbar_ports::plane::{
-    PlaneIn, PlaneOut, PlanePort, PlaneSession, RouteInfo, TargetIn, UsageClass,
+    HeadSpan, PlaneIn, PlaneOut, PlanePort, PlaneSession, RouteInfo, TargetIn, UsageClass,
 };
 use busbar_ports::PluginCode;
 use busbar_ports::{CallCx, FactRef, PortError};
@@ -97,6 +97,10 @@ pub struct PlaneDescribe {
     /// across every caller scope, the oldest-written out first. `None`: the plane states none (a describe
     /// written before the item), and an LK_RETAIN STORE fails.
     pub retain_max: Option<u64>,
+    /// D_REQUIRES_SECTION*: the top-level config sections this plane requires a document to carry, in
+    /// declared order, none twice. Empty: the plane requires none (a describe written
+    /// before the item). Core refuses a document omitting one with the grammar's missing-field text.
+    pub required_sections: Vec<Box<str>>,
     /// D_CHECKED_KIND, one per kind: the scope kinds the plane checks a caller's grant under that no
     /// route's admission states. Core declares them beside the route-stated kinds. Empty: the plane
     /// states none (a describe written before the item).
@@ -126,6 +130,34 @@ pub struct PlaneDescribe {
     /// per name at bind and reads no word of it. Empty: the plane states none (a describe written before
     /// the item), and its routes open core's `forward` span alone.
     pub route_spans: Vec<(u32, Box<str>)>,
+    /// D_HEAD_SPAN*: the head-field rules of the entry-span choice, in describe order, at most 64.
+    /// Empty: the plane states none, and its routes open their D_ROUTE_SPAN alone.
+    pub head_spans: Vec<HeadSpan>,
+    /// D_ROUTE_CHARGES*: (route, the money units it may charge), at most one per route, each on a
+    /// declared route whose admission moves money and naming only declared usage classes
+    /// (`vocab::route1::charges`). A route without one charges every declared class; one with no
+    /// name is a counted unit (DESIGN-REFINE MONEY-DECLARED-UNITS).
+    pub route_charges: Vec<(u32, Arc<[Box<str>]>)>,
+    /// D_MOUNT, at most once: the path below core's `public_url` at which the instance is one protected
+    /// resource ([`mount_ok`]). `None`: the plane states none (a describe written before the item).
+    pub mount: Option<Box<str>>,
+}
+
+/// D_MOUNT's grammar: `/` then one or more `/`-separated segments of RFC 3986 unreserved characters
+/// (`[A-Za-z0-9._~-]`), none empty, `.` or `..` (so the resource `<public_url><mount>` is a path no
+/// normalisation moves), no trailing `/`, at most 128 bytes.
+fn mount_ok(mount: &str) -> bool {
+    mount.len() <= 128
+        && mount.strip_prefix('/').is_some_and(|path| {
+            path.split('/').all(|segment| {
+                !segment.is_empty()
+                    && segment != "."
+                    && segment != ".."
+                    && segment
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"._~-".contains(&b))
+            })
+        })
 }
 
 /// The spans core opens itself: a plane may not state either as a route's entry span.
@@ -138,6 +170,66 @@ fn name_ok(w: &str, max: usize, extra: &[u8]) -> bool {
         && b[0].is_ascii_lowercase()
         && b.iter()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || extra.contains(c))
+}
+
+/// One D_HEAD_SPAN rule, its nested records in order: HS_FIELD, HS_PREFIX?, HS_SPAN?, HS_ROUTE+. A
+/// field name off `[a-z0-9-]{1,128}`, a prefix outside 1..=128 bytes, a span name off D_ROUTE_SPAN's
+/// grammar or one of core's own spans, an `own` other than 0 or 1, a route named twice, no route
+/// or a record out of that order is refused. Whether each route is declared is judged once the
+/// describe is whole.
+fn head_span(body: &[u8]) -> Result<HeadSpan, DescribeInvalid> {
+    let bad = DescribeInvalid("describe.head_span");
+    let parts = Records::new(body)
+        .collect::<Result<Vec<Rec<'_>>, RecErr>>()
+        .map_err(|_| bad)?;
+    let mut at = 0;
+    let mut next_if = |tag: u16| {
+        let r = parts.get(at).filter(|r| r.tag == tag)?;
+        at += 1;
+        Some(r)
+    };
+    let field = next_if(t::HS_FIELD).ok_or(bad)?.text().map_err(|_| bad)?;
+    let lower = |c: u8| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-';
+    if !(1..=128).contains(&field.len()) || !field.bytes().all(lower) {
+        return Err(bad);
+    }
+    let prefix = match next_if(t::HS_PREFIX) {
+        Some(r) => {
+            let prefix = r.text().map_err(|_| bad)?;
+            if !(1..=128).contains(&prefix.len()) {
+                return Err(bad);
+            }
+            Some(prefix.into())
+        }
+        None => None,
+    };
+    let span = match next_if(t::HS_SPAN) {
+        Some(r) => {
+            let name = r.text().map_err(|_| bad)?;
+            if !name_ok(name, 32, b"_") || CORE_SPANS.contains(&name) {
+                return Err(bad);
+            }
+            Some(name.into())
+        }
+        None => None,
+    };
+    let mut routes: Vec<(u32, bool)> = Vec::new();
+    while let Some(r) = next_if(t::HS_ROUTE) {
+        let on: p::HeadRouteRec = r.pod().map_err(|_| bad)?;
+        if on.own > 1 || routes.iter().any(|(route, _)| *route == on.route) {
+            return Err(bad);
+        }
+        routes.push((on.route, on.own == 1));
+    }
+    if routes.is_empty() || at != parts.len() {
+        return Err(bad);
+    }
+    Ok(HeadSpan {
+        field: field.into(),
+        prefix,
+        span,
+        routes: routes.into(),
+    })
 }
 
 /// A dotted config path (D_ADOPTS_ROOT): 1..=128 bytes of dot-separated `[a-z0-9_-]` segments.
@@ -188,7 +280,10 @@ pub fn decode_describe(
     let mut attempt_classes: Vec<Box<str>> = Vec::new();
     let mut headers: Vec<(u32, &str)> = Vec::new();
     let mut resource_routes: Vec<(u32, Vec<Box<str>>)> = Vec::new();
+    // D_ROUTE_CHARGES bodies, judged once the routes, their admissions and the classes are known.
+    let mut charges: Vec<&[u8]> = Vec::new();
     let (mut public_url_path, mut caller_upstreams_path) = (false, false);
+    let mut route_auth_path = false;
     for rec in describe {
         let rec = rec.map_err(|_| DescribeInvalid("describe"))?;
         match rec.tag {
@@ -355,6 +450,16 @@ pub fn decode_describe(
                     return Err(bad);
                 }
             }
+            t::D_REQUIRES_SECTION => {
+                let bad = DescribeInvalid("describe.requires_section");
+                let section = rec.text().map_err(|_| bad)?;
+                if !name_ok(section, 32, b"_")
+                    || d.required_sections.iter().any(|s| s.as_ref() == section)
+                {
+                    return Err(bad);
+                }
+                d.required_sections.push(section.into());
+            }
             t::D_CHECKED_KIND => {
                 let bad = DescribeInvalid("describe.checked_kind");
                 let kind = rec.text().map_err(|_| bad)?;
@@ -365,13 +470,18 @@ pub fn decode_describe(
                 }
                 d.checked_kinds.push(kind.into());
             }
-            // Plane 2.0: the positions core writes `public_url` and the caller's upstreams at
-            // (`chains::prepare_with_id`): an RFC 6901 pointer to a member, each at most once.
-            t::D_PUBLIC_URL_PATH | t::D_CALLER_UPSTREAMS_PATH => {
+            // Plane 2.0: the positions core writes `public_url`, the caller's upstreams and (1.6 growth) its
+            // route auth facts at (`chains::prepare_with_id`): an RFC 6901 pointer to a member, each at most once.
+            t::D_PUBLIC_URL_PATH | t::D_CALLER_UPSTREAMS_PATH | t::D_ROUTE_AUTH_PATH => {
                 let (bad, seen) = if rec.tag == t::D_PUBLIC_URL_PATH {
                     (
                         DescribeInvalid("describe.public_url_path"),
                         &mut public_url_path,
+                    )
+                } else if rec.tag == t::D_ROUTE_AUTH_PATH {
+                    (
+                        DescribeInvalid("describe.route_auth_path"),
+                        &mut route_auth_path,
                     )
                 } else {
                     (
@@ -451,8 +561,19 @@ pub fn decode_describe(
                 let bad = DescribeInvalid("describe.fact_key");
                 let (k, tail) = rec.pod_tail::<p::KeyDeclRec>().map_err(|_| bad)?;
                 let name = core::str::from_utf8(tail).map_err(|_| bad)?;
+                // A record attribute (FK_CORE_SERVED or FK_CORE_NAMED) is text core fills, never a
+                // label the plane states: exactly one of the two, with FK_TEXT and without FK_LABEL,
+                // and each source named by at most one key.
+                let core_fill = k.flags & (p::FK_CORE_SERVED | p::FK_CORE_NAMED);
+                let fill_bad = core_fill != 0
+                    && (core_fill == p::FK_CORE_SERVED | p::FK_CORE_NAMED
+                        || k.flags & p::FK_TEXT == 0
+                        || k.flags & p::FK_LABEL != 0
+                        || d.fact_keys.iter().any(|(_, f, _)| f & core_fill != 0));
                 if !(p::FACT_KEY_FIRST..=p::FACT_KEY_LAST).contains(&k.key)
-                    || k.flags & !(p::FK_TEXT | p::FK_LABEL) != 0
+                    || k.flags & !(p::FK_TEXT | p::FK_LABEL | p::FK_CORE_SERVED | p::FK_CORE_NAMED)
+                        != 0
+                    || fill_bad
                     || !name_ok(name, 64, b"_.")
                     || d.fact_keys.len() == 64
                     || d.fact_keys
@@ -483,6 +604,21 @@ pub fn decode_describe(
                     return Err(bad);
                 }
                 d.route_spans.push((h.route, name.into()));
+            }
+            t::D_ROUTE_CHARGES => charges.push(rec.body),
+            t::D_MOUNT => {
+                let bad = DescribeInvalid("describe.mount");
+                let mount = rec.text().map_err(|_| bad)?;
+                if !mount_ok(mount) || d.mount.replace(mount.into()).is_some() {
+                    return Err(bad);
+                }
+            }
+            t::D_HEAD_SPAN => {
+                let rule = head_span(rec.body)?;
+                if d.head_spans.len() == 64 {
+                    return Err(DescribeInvalid("describe.head_span"));
+                }
+                d.head_spans.push(rule);
             }
             t::D_LEGACY_CLASS => {
                 let bad = DescribeInvalid("describe.legacy_class");
@@ -583,6 +719,14 @@ pub fn decode_describe(
     {
         return Err(DescribeInvalid("describe.route_span"));
     }
+    if !d
+        .head_spans
+        .iter()
+        .flat_map(|rule| rule.routes.iter())
+        .all(|(route, _)| d.routes.iter().any(|r| r.route == *route))
+    {
+        return Err(DescribeInvalid("describe.head_span"));
+    }
     for (route, name) in headers {
         let r = d.routes.iter_mut().find(|r| r.route == route);
         match r {
@@ -639,6 +783,7 @@ pub fn decode_describe(
     {
         return Err(DescribeInvalid("describe.legacy_class"));
     }
+    route_charges(&mut d, &charges)?;
     d.attempt_classes = attempt_classes.into();
     Declaration::new(facts, &d.usage_classes, &d.attempt_classes)
         .map_err(|_| DescribeInvalid("describe.attempt_class"))?;
@@ -649,6 +794,44 @@ pub fn decode_describe(
     decode_provider_schema(describe).map_err(|_| DescribeInvalid("describe.provider_schema"))?;
     route_admission_rules(&d, methods)?;
     Ok(d)
+}
+
+/// DESIGN-REFINE MONEY-DECLARED-UNITS: each D_ROUTE_CHARGES item names a declared route whose
+/// admission moves money, at most once, and only classes this describe declares (the contract's one
+/// function, `vocab::route1::charges`). Judged after the walk, so the items may stand in any order.
+fn route_charges(d: &mut PlaneDescribe, bodies: &[&[u8]]) -> Result<(), DescribeInvalid> {
+    let bad = DescribeInvalid("describe.route_charges");
+    for body in bodies {
+        let route = body
+            .get(..4)
+            .map(|id| u32::from_le_bytes([id[0], id[1], id[2], id[3]]))
+            .ok_or(bad)?;
+        let money = d
+            .route_admissions
+            .iter()
+            .find(|a| a.route == route)
+            .map(|a| a.money);
+        let declared = |class: &str| d.usage_classes.iter().any(|u| &*u.class == class);
+        let (route, names) = route1::charges(body, money, &declared).map_err(|fault| {
+            tracing::error!(
+                route,
+                ?fault,
+                "a plane route's money units break a load rule: the image is refused"
+            );
+            bad
+        })?;
+        if !d.routes.iter().any(|r| r.route == route)
+            || d.route_charges.iter().any(|(r, _)| *r == route)
+        {
+            return Err(bad);
+        }
+        let names = names
+            .map(|name| name.map(Box::<str>::from))
+            .collect::<Result<Arc<[Box<str>]>, _>>()
+            .map_err(|_| bad)?;
+        d.route_charges.push((route, names));
+    }
+    Ok(())
 }
 
 /// Plane 2.0: a route is one D_ROUTE and exactly one D_ROUTE_ADMISSION, every field stated, no default.
@@ -2090,6 +2273,10 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
             .map(|(_, name)| &**name)
     }
 
+    fn head_spans(&self) -> &[HeadSpan] {
+        &self.describe.head_spans
+    }
+
     fn fact_keys(&self) -> &[(u32, u32, Box<str>)] {
         &self.describe.fact_keys
     }
@@ -2100,6 +2287,14 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
             .iter()
             .find(|(declared, _)| *declared == route)
             .map(|(_, class)| *class)
+    }
+
+    fn route_charges(&self, route: u32) -> Option<&[Box<str>]> {
+        self.describe
+            .route_charges
+            .iter()
+            .find(|(declared, _)| *declared == route)
+            .map(|(_, names)| &names[..])
     }
 
     fn dialects(&self) -> &[Box<str>] {
@@ -2143,6 +2338,10 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
 
     fn checked_kinds(&self) -> &[Box<str>] {
         &self.describe.checked_kinds
+    }
+
+    fn mount(&self) -> Option<&str> {
+        self.describe.mount.as_deref()
     }
 
     fn refusal_envelope(&self, route: u32) -> bool {
@@ -2862,6 +3061,29 @@ mod tests {
             ])
             .err(),
             Some(callers)
+        );
+    }
+
+    /// PLUG-NEEDS-2 r24: D_ROUTE_AUTH_PATH, the position core writes its route auth facts at, is an
+    /// RFC 6901 pointer to a member, at most once.
+    #[test]
+    fn a_plane_stating_its_route_auth_path_loads_and_a_bad_or_second_position_refuses() {
+        let stated = |items: &[(u16, &str)]| {
+            let mut r = Reply::new();
+            route(&mut r, 1, POST, 0, p::AUTH_PRINCIPAL, "/v1/message");
+            for (tag, text) in items {
+                r.put_text(*tag, text).unwrap();
+            }
+            describe(&r, p::ALL, 0)
+        };
+        assert!(stated(&[(t::D_ROUTE_AUTH_PATH, "/route_auth")]).is_ok());
+        let bad_path = DescribeInvalid("describe.route_auth_path");
+        for bad in ["", "route_auth", "/a~2b"] {
+            assert_eq!(stated(&[(t::D_ROUTE_AUTH_PATH, bad)]).err(), Some(bad_path));
+        }
+        assert_eq!(
+            stated(&[(t::D_ROUTE_AUTH_PATH, "/a"), (t::D_ROUTE_AUTH_PATH, "/b")]).err(),
+            Some(bad_path)
         );
     }
 

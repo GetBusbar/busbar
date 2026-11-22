@@ -596,6 +596,16 @@ pub fn catalog_grammar_keys() -> &'static [&'static str] {
     super::grammar_fields::struct_keys(ProviderDefCore::deserialize)
 }
 
+/// Every key spelling the catalog reads: the typed grammar's keys and the second spellings it takes
+/// ([`CATALOG_ALIASES`], e.g. `url` for `base_url`). A catalog entry written with a second spelling is
+/// one the grammar reads, so a caller judging which keys the catalog reads must not call it stray.
+pub fn catalog_written_keys() -> impl Iterator<Item = &'static str> {
+    catalog_grammar_keys()
+        .iter()
+        .copied()
+        .chain(CATALOG_ALIASES.iter().map(|(written, _)| *written))
+}
+
 #[cfg(test)]
 pub(super) fn deploy_grammar_keys() -> &'static [&'static str] {
     super::grammar_fields::struct_keys(ProviderDeployCore::deserialize)
@@ -1579,7 +1589,6 @@ fn connection_key(key: &str, style_keys: &[&str]) -> bool {
 struct Split {
     core: busbar_contract::json::Map,
     plane: busbar_contract::json::Map,
-    auth_settings: busbar_contract::json::Map,
     credential: Option<busbar_contract::json::Value>,
     protocol: Option<String>,
     refused: Vec<String>,
@@ -1592,7 +1601,7 @@ fn split(entry: &busbar_contract::json::Map, entry_at: &str, style_keys: &[&str]
         if key == LIBRARY_CREDENTIAL_KEY {
             out.credential = (!value.is_null()).then(|| value.clone());
         } else if style_keys.contains(&key) {
-            out.auth_settings.insert(&key, value.clone());
+            // The binding's settings leave through `auth_settings_of`, not through this split.
         } else if key == LIBRARY_PROTOCOL_KEY {
             match value.as_str() {
                 Some(word) if !word.is_empty() => out.protocol = Some(word.to_owned()),
@@ -1617,6 +1626,22 @@ fn split(entry: &busbar_contract::json::Map, entry_at: &str, style_keys: &[&str]
         }
     }
     out
+}
+
+/// The entry's keys the bound auth style declares, as the opaque settings carrier the auth image is handed.
+/// Err = those keys do not form a settings object.
+fn auth_settings_of(
+    entry: &busbar_contract::json::Map,
+    style_keys: &[&str],
+) -> Result<busbar_contract::plugin_settings::Settings, busbar_contract::json::Error> {
+    use busbar_contract::json::JsonContainerTrait as _;
+    let mut bound = busbar_contract::json::Map::new();
+    for (key, value) in entry.iter() {
+        if style_keys.contains(&key) {
+            bound.insert(&key, value.clone());
+        }
+    }
+    busbar_contract::json::from_value(&busbar_contract::json::Value::from(bound))
 }
 
 /// The words a plane declares, for a refusal: "`a`, `b`", or "no dialect word".
@@ -1781,9 +1806,7 @@ pub fn resolve_connection(
     }
 
     // The binding's settings leave as the opaque settings carrier the auth image is handed.
-    let auth_settings = busbar_contract::json::from_value::<
-        busbar_contract::plugin_settings::Settings,
-    >(&busbar_contract::json::Value::from(parts.auth_settings));
+    let auth_settings = auth_settings_of(&entry, style_keys);
     match auth_settings {
         Ok(auth_settings) if refused.is_empty() => Ok(Connection {
             provider,

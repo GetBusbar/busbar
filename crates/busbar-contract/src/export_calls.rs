@@ -194,16 +194,18 @@ pub trait ExportCalls: Send + Sync {
     fn scrape(&self, families: &[Family]) -> Result<Vec<u8>, String>;
 
     /// Render the HOOK `families` (`/metrics/hooks`) as this instance's exposition text, through
-    fn scrape_hooks(&self, families: &[Family]) -> Result<Vec<u8>, String> {
+    fn scrape_hooks(&self, families: &[Family]) -> Result<Vec<u8>, std::borrow::Cow<'static, str>> {
         let _ = families;
-        Err("this instance renders no hook families".to_string())
+        Err(std::borrow::Cow::Borrowed(
+            "this instance renders no hook families",
+        ))
     }
 
     /// Ask the instance for its `status` (what it reports when the host renders its status
     fn status(&self) -> Option<Vec<u8>>;
 
     /// Dispatch one request to the instance's own routes, through `serve`. The host enforced
-    fn serve(&self, req: &ServeRequest<'_>) -> Result<Served, String>;
+    fn serve(&self, req: &ServeRequest<'_>) -> Result<Served, std::borrow::Cow<'static, str>>;
 
     /// The admission this instance stated for its deliveries: whether it takes deliveries this run,
     fn admission(&self) -> Option<(bool, u64, String)> {
@@ -309,7 +311,11 @@ impl RecorderRequirements {
             let Some(value) = settings.get(setting) else {
                 continue;
             };
-            let Some(stated) = value.as_u64() else {
+            // A number carried over from the kernel's tree keeps its lexeme, which `as_u64` does
+            // not read; the lexeme as an unsigned integer is the same exact reading either way.
+            let Some(stated) = value.as_u64().or_else(|| {
+                crate::json::number_text(value).and_then(|text| text.parse::<u64>().ok())
+            }) else {
                 return Err(format!(
                     "settings.{setting}: the recorder's {field} is not an unsigned integer"
                 ));
@@ -333,6 +339,23 @@ impl RecorderRequirements {
         }
         Ok(self)
     }
+}
+
+/// The instance's public settings as the facade's object, carried as JSON text. The kernel's
+/// settings tree keeps a number as its lexeme token, which `json::to_value` would rebuild as a
+/// token object rather than a number; written out and parsed back it is the integer the operator
+/// wrote.
+///
+/// # Errors
+/// A value that does not write as a JSON object.
+pub fn stated_settings<T: serde::Serialize>(view: &T) -> Result<crate::json::Map, String> {
+    use crate::json::JsonContainerTrait as _;
+    let text = serde_json::to_string(view).map_err(|e| e.to_string())?;
+    crate::json::parse_str::<crate::json::Value>(&text)
+        .map_err(|e| e.to_string())?
+        .as_object()
+        .cloned()
+        .ok_or_else(|| "settings are not an object".to_owned())
 }
 
 /// Validate the admitted declaration protocol version. Absence opts out.

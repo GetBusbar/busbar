@@ -427,6 +427,19 @@ busbar-transport-stdio = "stdio transport-stdio busbar-transport-stdio-plugin"
 busbar-transport-tcp = "since 1.6.0 the engine itself listens on and dials every TCP socket; nothing changes for a listener or an upstream"
 busbar-transport-stdio = "since 1.6.0 the engine itself runs and frames `transport: stdio` child-process servers; a line may be at most 4 MiB (the plugin's line limit setting is no longer read)"
 
+# THE EXPORTERS 1.5.5 LINKED IN that this distribution ships as SEPARATELY INSTALLED plugins (owner ruling:
+# former built-ins are separate plugins; UD-36, UD-64): packaging data, read by src/linked_gen.rs
+# `installed_exporter_rows` into `INSTALLED_EXPORTERS` (root/migrate.rs names no plugin). Each key is the export
+# image's identity (plugins.yaml `repo`, its manifest name), its value the `module:` words a 1.5.5 config named it
+# by. The 1.6.0 upgrade carries a 1.5.5 instance naming one as `uninstalled: { accept: skip, reason }` and names
+# the identity to install; the boot skips it with a warning until that plugin is installed. A linked row can
+# never be listed here. No `#` or `=` in a value.
+[package.metadata.busbar.installed-exporters]
+busbar-export-prometheus = "prometheus"
+busbar-export-otlp = "otlp"
+busbar-export-webhook = "request-log-webhook"
+busbar-export-file = "request-log-file"
+
 [build-dependencies]
 serde_json = { workspace = true }
 
@@ -608,7 +621,7 @@ busbar-store-sqlite = { git = "https://git.getbusbar.dev/GetBusbar/busbar-store-
 busbar-store-postgres = { git = "https://git.getbusbar.dev/GetBusbar/busbar-store-postgres", rev = "866ba48118354123b06be367e9fc470b82dd94e0" }
 # Published MIN-3 LLM implementation, linked through its PLUGIN header. 8ca02fb (line/all) states its root term
 # `pools`, its legacy classes (D_LEGACY_CLASS), adopted roots and its member and group paths (NEEDS 780).
-busbar-plane-llm = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-llm", rev = "ada0133f45a9a69a71a15615441aa0092038eb29" }
+busbar-plane-llm = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-llm", rev = "3dad7513618d5e7ae562f8c3ba08a64985516072" }
 # ── External plugin crates: ONE pin each (ONE HOME PER FACT); members use `workspace = true` ──
 busbar-auth-admin-tokens = { git = "https://git.getbusbar.dev/GetBusbar/busbar-auth-admin-tokens", rev = "ae496297e158b3b8314f1a76fe2de9abc7f8e7e1" }
 busbar-auth-admin-tokens-plugin = { git = "https://git.getbusbar.dev/GetBusbar/busbar-auth-admin-tokens", rev = "ae496297e158b3b8314f1a76fe2de9abc7f8e7e1" }
@@ -677,13 +690,15 @@ busbar-transport-webrtc = { git = "https://github.com/GetBusbar/busbar-transport
 # a parented upserted plane record is keyed on its own id, so get/delete by (kind, id) reach it.
 # Explicit usage cleanup preserves billing; unsigned expiry cells retain permanent node claims.
 busbar-store-memory = { git = "https://github.com/GetBusbar/busbar-store-memory", rev = "9325a2fda51411ff2773af17fb89c8981fc0fc6e" }
-# Published MIN-3 MCP implementation, linked through its PLUGIN header.
-busbar-plane-mcp = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-mcp", rev = "c283684658ea1b6c8cdf31a5a6e7b0d8aa0487ae" }
+# Published MIN-3 MCP implementation, linked through its PLUGIN header. bbaca1a (card/A2A-SIGHT-REBASE on
+# the line pin c283684) states W_SIGHT on its connect FORWARD: the operator's sighting fetch of the server's tools/list.
+busbar-plane-mcp = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-mcp", rev = "bbaca1afc829418a4cb5e361c0a6b2407d16d55b" }
 # Published MIN-3 decisions implementation, linked through its PLUGIN header. 096aaef states its members
 # at D_UPSTREAM_PATH /models/* (ROOT-TERM-CUT G4, CM-1): `decisions.models` routes through the provider catalog.
 busbar-plane-decisions = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-decisions", rev = "2c8bb0839f676c9921c9a5ee802ac026e552b4ba" }
-# Published MIN-3 A2A implementation, linked through its PLUGIN header.
-busbar-plane-a2a = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-a2a", rev = "51d391a5f9155d2ab28f0f9835ba4558a792b946" }
+# Published MIN-3 A2A implementation, linked through its PLUGIN header. 1cf5f98 (card/A2A-CONNECT-SIGHT on
+# the line pin 51d391a) states W_SIGHT on its connect FORWARD: the operator's sighting fetch of the agent's card.
+busbar-plane-a2a = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-a2a", rev = "1cf5f9894f42f0f539d869238add3d29d36aea1c" }
 # Published MIN-3 streaming implementation and its matching dropped-in artifact.
 busbar-plane-streaming = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-streaming", rev = "471e9d74a209655317f7f9e664c4f3711b4e6fca" }
 # Its cdylib twin, at the SAME rev: the voice conformance harness builds it in THIS workspace

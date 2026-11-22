@@ -58,6 +58,26 @@ const API_REVISION_DIGESTS: &[(u32, &str)] = &[
         12,
         "91ff28b6d18141c19bce3ed64755af6552a8df50936241bc69cb529c4d3011f3",
     ),
+    (
+        13,
+        "26501233f2bc55ebefb1382177b6b86929ae7d386122f65cd1965bd7aa81c6a7",
+    ),
+    (
+        14,
+        "55a1d017db3d5c7b345e3da2dd906ba01c193d1abf2ba96084fcfec43880a2c2",
+    ),
+    (
+        15,
+        "a4ac5dcc5f9f1e458281aa7daefd0ccc2704391ee0376a58316a714557f58425",
+    ),
+    (
+        16,
+        "44db33669292109dc255fd61e465a25892a3926c1c301a5dd2676f95931744f7",
+    ),
+    (
+        17,
+        "fec6473fefe1a2dbaf62a2dcc7c28659312f060add0579b3afcfc582a9bf1f7f",
+    ),
 ];
 
 const COMMITTED_OPENAPI: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/v1/json/openapi.json");

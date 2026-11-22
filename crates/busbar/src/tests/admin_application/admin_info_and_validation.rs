@@ -319,12 +319,14 @@ async fn info_is_node_identity_and_nodes_are_a_process_view() {
         [
             "api_revision",
             "build",
+            "config_digest",
             "config_generation",
             "crypto",
             "deployment_id",
             "engine_identity",
             "incarnation",
             "node_id",
+            "readiness",
             "started_at_ms",
             "version",
             "warnings",
@@ -355,6 +357,10 @@ async fn info_is_node_identity_and_nodes_are_a_process_view() {
         "build.hook_plugins is the linked hook rows: {info:?}"
     );
     assert_eq!(info["build"]["weighted_floor"], true, "{info:?}");
+    assert!(
+        info["readiness"]["ready"].is_boolean() && info["readiness"]["reasons"].is_array(),
+        "readiness is {{ready, reasons[]}} from the inputs /readyz judges: {info:?}"
+    );
     assert_eq!(
         info["warnings"],
         json::json!([]),
@@ -613,8 +619,8 @@ async fn process_state_crypto_members() {
     );
     assert_eq!(
         crypto["api"].as_u64(),
-        Some(3),
-        "api is the backend contract's API, 3 in 1.6.0: {crypto:?}"
+        Some(4),
+        "api is the backend contract's API, 4 in 1.6.0: {crypto:?}"
     );
     assert_eq!(
         crypto["api"].as_u64(),
