@@ -595,14 +595,20 @@ impl NativeDataRoute {
     /// kind this route names ([`super::native_keys::holds_record_scope`]), or, on a listing other
     /// planes declare too, of one of their walk kinds (each of them lists that kind's members on
     /// this one line). One rule for every route, listings included: a key that holds none is
-    /// refused 403 before the plane is asked anything.
+    /// refused 403 before the plane is asked anything. On a walked route that names a kind, a
+    /// key whose list of the seat's kind names no item the walk holds is refused the same way
+    /// (DESIGN-REFINE GS-1, [`RequestRoutes::names_a_held_item`]): no request on it can reach
+    /// anything, so its shape is never judged first.
     pub(crate) fn holds_scope(&self, key: &VirtualKey) -> bool {
-        super::native_keys::holds_record_scope(&self.record, key)
+        (super::native_keys::holds_record_scope(&self.record, key)
             || self
                 .owners
                 .listing_kinds
                 .iter()
-                .any(|kind| crate::plane_grants::grant::holds_kind(key, kind))
+                .any(|kind| crate::plane_grants::grant::holds_kind(key, kind)))
+            && (self.admission != Admission::Walk
+                || self.record.scope.is_none()
+                || self.owners.routes.names_a_held_item(key))
     }
 
     /// The `WWW-Authenticate` text of this route's 401: its record's challenge with the plane
