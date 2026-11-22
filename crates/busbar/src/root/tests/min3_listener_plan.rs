@@ -126,7 +126,7 @@ fn native_plan_records_the_admitted_websocket_upgrade_target() {
         &NativeFramers::new(vec![initial("http", &["listen"])]),
     )
     .unwrap();
-    assert!(none.websocket.is_none());
+    assert!(none.upgrade_target.is_none());
     let websocket = ServedTransport {
         instance: Arc::from("transport-ws"),
         port: crate::root::min3_boot::transports::tests::framer(&["WebSocket"]),
@@ -137,7 +137,7 @@ fn native_plan_records_the_admitted_websocket_upgrade_target() {
         &NativeFramers::new(vec![initial("http", &["listen"]), websocket]),
     )
     .unwrap();
-    assert!(Arc::ptr_eq(&some.websocket.unwrap().port, &port));
+    assert!(Arc::ptr_eq(&some.upgrade_target.unwrap().port, &port));
 }
 
 #[test]
