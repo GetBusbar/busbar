@@ -49,22 +49,22 @@ impl Plan {
                 )?,
             );
         }
-        // A pool attachment cannot disappear because no native seat walks that pool: every pool of a
-        // plane's provider catalog is the plane's own, so that plane's seat must run its hooks.
+        // A member group attachment cannot disappear because no native seat walks that group: every
+        // member group of a plane's provider catalog is the plane's own, so that plane's seat must run its hooks.
         for (instance, plan) in catalogs.into_iter().flat_map(|catalogs| catalogs.iter()) {
-            for pool in plan.pools().values() {
+            for group in plan.pools().values() {
                 let busbar_kernel::plane_driver::provider_catalog::RouteKind::NamedPool(name) =
-                    &pool.kind
+                    &group.kind
                 else {
                     continue;
                 };
-                if (!pool.config.gates.is_empty() || pool.config.policy.native_name().is_some())
+                if (!group.config.gates.is_empty() || group.config.policy.native_name().is_some())
                     && !inputs
                         .get(instance)
                         .is_some_and(|seat: &Inputs| seat.walks_pool(name))
                 {
                     return Err(format!(
-                        "native hook pool `{name}` of plane `{instance}` has no configured plane walk"
+                        "native hook member group `{name}` of plane `{instance}` has no configured plane walk"
                     ));
                 }
             }
@@ -196,7 +196,7 @@ impl Environment {
         })
     }
 
-    pub(super) fn check_pools(&self, instances: &[Configured]) -> Result<(), String> {
+    pub(super) fn check_groups(&self, instances: &[Configured]) -> Result<(), String> {
         self.plan.check_instances(instances)
     }
 }
