@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! CLIENT-CERT DIGESTS for the pool key (IF 13): OPEN and FETCH never resolve a certificate just to
-//! look up the pool.
+//! CLIENT-CERT DIGESTS for the reuse set key (IF 13): OPEN and FETCH never resolve a certificate just to
+//! look up the reuse set.
 //!
 //! Keyed by `(instance, handle)`; an entry stores the custody generation it was hashed at and the
 //! SHA-256 of the value. A lookup is one shard read lock and a compare with
