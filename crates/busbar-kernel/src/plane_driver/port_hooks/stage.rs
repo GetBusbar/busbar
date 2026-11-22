@@ -176,6 +176,23 @@ impl Stage {
             });
         }
     }
+    /// The stage's own records, where [`Stage::report`] puts them, but moved: a stage whose unit is
+    /// not open yet hands its list over whole (no record is copied into the waiting list); every
+    /// other destination reads them in place. The state only leaves [`Waiting::Unit`], so a stage
+    /// found past it here is reported as any other.
+    fn report_ran(&self, mut ran: Vec<busbar_kernel_audit::record::HookApplied>) {
+        if let (false, Some(early)) = (self.no_unit, &self.early) {
+            if let Waiting::Unit(records) = &mut *early.lock() {
+                if records.is_empty() {
+                    *records = ran;
+                } else {
+                    records.append(&mut ran);
+                }
+                return;
+            }
+        }
+        self.report(&ran);
+    }
     /// The request's unit is open: the records its hooks made before that are handed to the
     /// journal, in the order they were made, and every later one goes straight to it. The
     /// records are handed over under their lock, so a tap that finishes meanwhile is recorded
@@ -649,7 +666,7 @@ pub(crate) async fn enforce<K: Calls + ?Sized, M: Members, S: UpSend>(
         Ok(())
     }
     .await;
-    stage.report(&ran);
+    stage.report_ran(ran);
     if result.is_err() {
         // Refused (or failed) before any unit opened: the records of the hooks that ran, the
         // refusing hook's among them, go to the refusal's custody. With the unit already open
