@@ -1587,6 +1587,12 @@ impl DataAuthorization {
         self.prepared.standing_until(&self.key)
     }
 
+    /// The claims of the delegated token that admitted this request, when one did: its own id and
+    /// each ancestor id are watched beside the root key ([`RequestBinding::watch_revocation`]).
+    pub(crate) fn delegate(&self) -> Option<&crate::governance::delegate_token::DelegateClaims> {
+        self.prepared.delegate()
+    }
+
     /// The verified identity: what the plane is given in place of the credential.
     pub fn identity(&self) -> &busbar_ports::auth::Identity {
         self.prepared.identity()
@@ -2385,6 +2391,7 @@ pub async fn verify_core_key(
         Arc::clone(binding),
         key,
         until,
+        prepared,
         lease,
     ))
 }
