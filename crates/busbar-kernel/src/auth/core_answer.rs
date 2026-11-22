@@ -149,46 +149,7 @@ pub fn record_before_verification(refusal: Refusal) -> crate::refusal::ClientRef
 /// the end is not used: `core` is returned as is.
 #[must_use]
 pub fn in_dialect(core: CoreAnswer, refusal: Refusal, rendered: Vec<ToClient>) -> CoreAnswer {
-    let mut items = rendered.into_iter();
-    let Some(ToClient::Head { status, fields }) = items.next() else {
-        return core;
-    };
-    let unverified = matches!(
-        refusal,
-        Refusal::Unverified { .. } | Refusal::DigestMismatch
-    );
-    if status != core.status && !(unverified && (400..500).contains(&status)) {
-        return core;
-    }
-    let mut body = Vec::new();
-    for item in items {
-        match item {
-            ToClient::Body(piece) => body.extend_from_slice(&piece),
-            ToClient::End => {}
-            ToClient::Head { .. } | ToClient::Msg { .. } | ToClient::Trailers(_) => return core,
-        }
-    }
-    if body.is_empty() {
-        return core;
-    }
-    let mut answer = core;
-    for (name, value) in fields {
-        match answer
-            .fields
-            .iter_mut()
-            .find(|(fixed, _)| fixed.eq_ignore_ascii_case(&name))
-        {
-            // The body's content type is the plane's; every other header the row fixes is core's.
-            Some((fixed, fixed_value)) if fixed.eq_ignore_ascii_case(CONTENT_TYPE) => {
-                *fixed_value = value;
-            }
-            Some(_) => {}
-            None => answer.fields.push((name, value)),
-        }
-    }
-    answer.status = status;
-    answer.body = body;
-    answer
+    crate::cold::auth::answer::in_dialect(core, refusal, rendered)
 }
 
 /// The `ClientRefusal` a row records and hands a plane to render. `text`: the words of a row that

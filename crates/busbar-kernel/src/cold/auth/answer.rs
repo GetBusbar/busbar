@@ -9,6 +9,7 @@ use crate::auth::core_answer::{
     escape_into, rejected, word, CoreAnswer, ALLOW, CONTENT_TYPE, GENERIC_CHALLENGE, JSON,
     RETRY_AFTER, WWW_AUTHENTICATE,
 };
+use crate::plane_driver::port_session::ToClient;
 use crate::plane_driver::HeadFields;
 use busbar_contract::route::{
     METHOD_DELETE, METHOD_GET, METHOD_HEAD, METHOD_PATCH, METHOD_POST, METHOD_PUT,
@@ -146,4 +147,59 @@ pub fn allow_value(methods: u32) -> Vec<u8> {
         }
     }
     out
+}
+
+/// `core` in its route's dialect (`auth::core_answer::in_dialect`): the body, content type and
+/// dialect head fields of `rendered` are the plane's, the rest stays core's. Written out of line:
+/// it runs only on a refusal.
+#[cold]
+#[inline(never)]
+pub(crate) fn in_dialect(
+    core: CoreAnswer,
+    refusal: Refusal,
+    rendered: Vec<ToClient>,
+) -> CoreAnswer {
+    let mut items = rendered.into_iter();
+    let Some(ToClient::Head { status, fields }) = items.next() else {
+        return core;
+    };
+    let unverified = matches!(
+        refusal,
+        Refusal::Unverified { .. } | Refusal::DigestMismatch
+    );
+    if status != core.status && !(unverified && (400..500).contains(&status)) {
+        return core;
+    }
+    let mut body = Vec::new();
+    let only_body = items
+        .try_for_each(|item| match item {
+            ToClient::Body(piece) => {
+                body.extend_from_slice(&piece);
+                Some(())
+            }
+            ToClient::End => Some(()),
+            ToClient::Head { .. } | ToClient::Msg { .. } | ToClient::Trailers(_) => None,
+        })
+        .is_some();
+    if !only_body || body.is_empty() {
+        return core;
+    }
+    let mut answer = core;
+    fields.into_iter().for_each(|(name, value)| {
+        match answer
+            .fields
+            .iter_mut()
+            .find(|(fixed, _)| fixed.eq_ignore_ascii_case(&name))
+        {
+            // The body's content type is the plane's; every other header the row fixes is core's.
+            Some((fixed, fixed_value)) if fixed.eq_ignore_ascii_case(CONTENT_TYPE) => {
+                *fixed_value = value;
+            }
+            Some(_) => {}
+            None => answer.fields.push((name, value)),
+        }
+    });
+    answer.status = status;
+    answer.body = body;
+    answer
 }
