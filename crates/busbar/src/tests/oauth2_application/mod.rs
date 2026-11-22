@@ -341,9 +341,8 @@ async fn try_build_application(
     // deployment's public URL below.
     let recording = resource_auth.then(|| {
         let image = std::path::PathBuf::from(
-            std::env::var_os("BUSBAR_TEST_PLANE_RECORDING_CDYLIB").expect(
-                "BUSBAR_TEST_PLANE_RECORDING_CDYLIB names the recording plane image",
-            ),
+            std::env::var_os("BUSBAR_TEST_PLANE_RECORDING_CDYLIB")
+                .expect("BUSBAR_TEST_PLANE_RECORDING_CDYLIB names the recording plane image"),
         );
         let manifest = crate::root::test_plugins::native_manifest(
             "plane",
