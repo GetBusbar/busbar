@@ -368,7 +368,7 @@ struct RewrapStore {
     listings: AtomicUsize,
     fail_listing: AtomicBool,
     // Where each refused identity listing was asked from (diagnostic for the first-reload assert).
-    listing_callers: std::sync::Mutex<Vec<String>>,
+    listing_callers: std::sync::Mutex<Vec<std::backtrace::Backtrace>>,
     deny_rewrap: AtomicBool,
     fail_writes: AtomicBool,
 }
@@ -399,16 +399,14 @@ impl PersistenceBackend for RewrapStore {
             if request.namespace == busbar_kernel::governance::persistence::identity::NAMESPACE {
                 self.listings.fetch_add(1, Ordering::SeqCst);
                 if self.fail_listing.load(Ordering::SeqCst) {
-                    let trace = std::backtrace::Backtrace::force_capture().to_string();
-                    let frames: Vec<&str> = trace
-                        .lines()
-                        .filter(|line| line.contains("busbar"))
-                        .take(24)
-                        .collect();
-                    self.listing_callers
+                    // Captured unresolved (cheap); rendered only if the first-reload assert fails.
+                    let mut callers = self
+                        .listing_callers
                         .lock()
-                        .unwrap_or_else(|p| p.into_inner())
-                        .push(frames.join("\n"));
+                        .unwrap_or_else(|p| p.into_inner());
+                    if callers.len() < 3 {
+                        callers.push(std::backtrace::Backtrace::force_capture());
+                    }
                     return Err(Failure::Unavailable);
                 }
             }
