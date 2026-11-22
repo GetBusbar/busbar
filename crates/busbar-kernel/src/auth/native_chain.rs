@@ -5,8 +5,8 @@
 //! Root supplies opened ports and frozen policy; no prepared identity is accepted as input.
 
 use super::chain_run::{
-    AuthServices, ChainEnd, ChainInstance, IdentityPolicy, Request, Verdict,
-    prepare_snapshot as verify_snapshot, run_owned_chain,
+    prepare_snapshot as verify_snapshot, run_owned_chain, AuthServices, ChainEnd, ChainInstance,
+    IdentityPolicy, Request, Verdict,
 };
 use super::native_admin::PreparedAnswer;
 use super::native_policy::ChainPolicy;
@@ -18,8 +18,8 @@ use crate::plane_driver::port_intents::Namespace;
 use crate::plane_grants::{KeyRefresh, ReplayGuard};
 use busbar_plugin_abi::host_side::caller::{Caller, InstanceLimits};
 use busbar_plugin_abi::types::KindCode;
-use busbar_ports::CallCx;
 use busbar_ports::auth::{AuthIn, AuthPort, Responded, Verify, VerifyAnswer};
+use busbar_ports::CallCx;
 use foldhash::HashMap;
 use std::hash::Hasher;
 use std::sync::Arc;
@@ -239,7 +239,8 @@ pub const EMPTY_CHAIN_REFUSED: &str = "auth.chain is empty: no verifier, so nobo
      `chain: [anonymous]`, and grant it under `role_bindings.anonymous`";
 
 /// The boot line when the chain admits `anonymous` and its binding places it in no group.
-pub const ANONYMOUS_UNLIMITED: &str = "auth.chain admits `anonymous` and `role_bindings.anonymous` names no group: an open relay \
+pub const ANONYMOUS_UNLIMITED: &str =
+    "auth.chain admits `anonymous` and `role_bindings.anonymous` names no group: an open relay \
      with no rate, concurrency or budget limit";
 
 impl NativeChain {
