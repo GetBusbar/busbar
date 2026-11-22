@@ -71,7 +71,8 @@ fn boot_with(operator: &str) -> Node {
         .replace("{admin_port}", &admin.to_string());
     std::fs::write(
         dir.join("providers.yaml"),
-        "mock:\n  protocol: openai\n  base_url: \"http://127.0.0.1:9\"\n  error_map: {}\n",
+        "mock:\n  protocol: openai\n  base_url: \"http://127.0.0.1:9\"\n  error_map: {}\n\
+         decide:\n  protocol: jev\n  base_url: \"http://127.0.0.1:9\"\n",
     )
     .expect("providers.yaml");
     std::fs::write(
@@ -91,6 +92,9 @@ store: {{ module: memory }}
 {admin_auth}providers:
   mock:
     api_key: none
+  decide:
+    api_key: none
+    auth: bearer
 pools:
   models:
     test-model:
