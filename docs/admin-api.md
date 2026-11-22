@@ -153,6 +153,16 @@ Every list endpoint speaks one envelope: `{ "items": [...], "next_cursor": "..."
 
 ### Audit coverage and bounded range retrieval
 
+Every admin write an authorized caller sends writes exactly one audit row, whether
+its handler applies it (`outcome: "applied"`) or refuses it (`"rejected"`). The
+row's `action` is the one the operation states in the served document as
+`x-busbar-audit-action` (beside `x-busbar-verb`), and the row carries the request's
+`request_id` (its `X-Request-Id` answer header) and its `Idempotency-Key`. An
+operation with no `x-busbar-audit-action` (the stateless `POST /config/validate`
+dry run) writes no row. A request refused for its scope is not that operation's
+row: it records `admin.forbidden`, once per principal per rate window, so a client
+that keeps hammering a forbidden write cannot flood the log.
+
 `GET /audit` is the newest-first (or, with `order=asc`, oldest-first feed), filtered
 keyset list of the admin audit (`semantics: "keyset"`). Its `returned_from` and
 `returned_to` identify the actual page bounds; `retained_from`, `retained_to` and
@@ -360,7 +370,7 @@ What a client does with it:
 | 9 | `provider_protocols` on the describe of a plane instance (`GET /kinds/{kind}/instances/{id}`): the words a provider entry's `protocol` names that plane by |
 | 11 | `engine_identity` on `GET /info` (`{identity, public_key, observed_at_ms, signature}`): proof of the identity the engine holds across restarts, under a key derived from `auth.signing_key`; see `GET /info` below |
 | 12 | The reason `config_candidate_refused` (400 `invalid_request`, `details: {cause, detail}`): a hook write (`POST /hooks`, `PUT` and `DELETE /hooks/{name}`, `PATCH /hooks/{name}/settings`) whose configuration candidate was refused other than by the edited hook's own open; `hook_no_ack` is declared on `POST /hooks` and `PUT /hooks/{name}` |
-| 13 | `GET /records` items name no `model` or `pool` member (RULES D.6: the core admin wire names no plane fact): a record's plane facts are its `attributes`, as its kind's `/kinds` `record_attributes` declare them (the llm plane: `model`, `pool`), and `attr.<name>=<value>` replaces the `model` filter (pre-release removal, like revisions 1 to 8) |
+| 13 | `GET /records` items name no `model` or `pool` member (RULES D.6: the core admin wire names no plane fact): a record's plane facts are its `attributes`, as its kind's `/kinds` `record_attributes` declare them (the llm plane: `model`, `pool`), and `attr.<name>=<value>` replaces the `model` filter (removed outright, like revisions 1 to 8) |
 | 13 | Every list is a keyset list bound to its query: `cursor_mismatch` (400) is declared on every paged list, `limit` is an integer parameter refused when malformed on every list, and `GET /trust` takes `cursor` and `limit` and answers `{items, next_cursor}` (replacing `{keys}`). See Pagination |
 | 13 | `GET /audit/stream` and `GET /records/stream`: the admin audit log and the per-unit records as live `text/event-stream` answers, resumed with `Last-Event-ID` (see [Live streams](#live-streams-get-auditstream-and-get-recordsstream)) |
 | 16 | The document states the wire it serves (CONSOLE-API-GAPS #2, #3, #16): every extensible enum is an open string, `type` plus `x-busbar-known-values` in place of a closed `enum` (the values and the wire are unchanged; a client keeps a value it does not know); `x-busbar-unit` (`s`, `ms` or `us`) on every time member; `root_term`, `grant_field` and `served` on each plane row of `GET /kinds`, declared; `runtime.plane` of a plane describe is `{facts, routes, last_refresh}`, declared (the always-empty `collisions`, `claims` and `egress` are no longer served); the plane grants `allowed_<root term>` declared on `POST /keys` and on every key view; `GET /healthz`, `GET /livez`, `GET /readyz`, `GET /metrics` and `GET /metrics/hooks` are operations of the document |
