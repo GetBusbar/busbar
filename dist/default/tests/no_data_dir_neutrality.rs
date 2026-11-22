@@ -7,10 +7,27 @@
 mod common;
 mod e2e_support;
 
-use e2e_support::{bearer, chat_answer, llm, send, Scripted, ADMIN_TOKEN, CHAT, WAIT};
+use busbar_contract::json::{json, Value};
+use e2e_support::{bearer, send, Deployment, Scripted, ADMIN_TOKEN, WAIT};
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::{Duration, Instant};
+
+/// One Anthropic provider (`mock`, at the scripted far end), the model `test-model` on it and
+/// the pool `e2e` over it: the deployment the request below is served by.
+const POOLS: &str = "pools:\n  models:\n    test-model:\n      provider: mock\n  \
+     insecure_transport: { accept: plaintext, reason: \"loopback scripted upstream\" }\n  \
+     e2e:\n    members:\n      - { model: test-model }\n";
+
+/// An Anthropic Messages answer reporting one input and one output token.
+fn message_answer() -> Value {
+    json!({
+        "id": "msg_neutrality", "type": "message", "role": "assistant", "model": "test-model",
+        "content": [{"type": "text", "text": "ok"}],
+        "stop_reason": "end_turn", "stop_sequence": null,
+        "usage": {"input_tokens": 1, "output_tokens": 1}
+    })
+}
 
 /// The variable a runner names the dropped-in prometheus export image by (the
 /// `export-prometheus` row of `scripts/test-libs.sh`).
@@ -51,8 +68,10 @@ const LEDGER_BOOT_WORDS: &[&str] = &[
 
 #[test]
 fn no_ledger_series_and_no_keyset_lines_without_data_dir() {
-    let upstream = Scripted::start(200, &chat_answer(1, 1));
-    let node = llm("no-data-dir", &upstream, None)
+    let upstream = Scripted::start(200, &message_answer());
+    let node = Deployment::new("no-data-dir")
+        .keyless_provider("mock", "anthropic", &upstream.url(""))
+        .section(POOLS)
         .staged_release_image("export", PROMETHEUS_IMAGE)
         .section(EXPORT)
         .boot();
@@ -69,24 +88,36 @@ fn no_ledger_series_and_no_keyset_lines_without_data_dir() {
         .filter(|p| !HARNESS_ENTRIES.contains(&p.as_str()) && !p.starts_with("plugins/"))
         .collect();
     assert!(
-        before.len() >= 3 && unexpected.is_empty(),
-        "the directory of a node without a data dir holds only the harness's files after boot \
-         (and snapshots at least 3 paths, or the comparison below compares nothing); found {} \
-         paths, unexpected: {unexpected:?}",
+        before.len() >= 3,
+        "the fixture directory snapshotted to {} paths. A snapshot that sees nothing compares \
+         nothing, and this assertion would then pass on a node that wrote a whole ledger tree.",
         before.len()
     );
+    assert!(
+        unexpected.is_empty(),
+        "the directory of a node without a data dir holds only the harness's files after boot; \
+         unexpected: {unexpected:?}"
+    );
 
-    let key = node.mint(&busbar_contract::json::json!({ "name": "neutrality" }));
+    let key = node.mint(&json!({ "name": "neutrality", "allowed_pools": ["e2e"] }));
     let authorization = bearer(&key.token);
     let chat = send(
         node.data,
         "POST",
-        "/v1/chat/completions",
+        "/v1/messages",
         &[
             ("Authorization", authorization.as_str()),
+            ("anthropic-version", "2023-06-01"),
             ("Content-Type", "application/json"),
         ],
-        CHAT,
+        br#"{"model":"e2e","max_tokens":8,"messages":[{"role":"user","content":"hi"}]}"#,
+    );
+    assert_eq!(
+        chat.status,
+        200,
+        "the one request is served (a refused request meters nothing, and the books it would \
+         have written are what this test looks for): {}",
+        chat.text()
     );
 
     let operator = bearer(ADMIN_TOKEN);
