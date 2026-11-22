@@ -121,16 +121,11 @@ fn no_ledger_series_and_no_keyset_lines_without_data_dir() {
     );
 
     let operator = bearer(ADMIN_TOKEN);
+    let scrape = [("Authorization", operator.as_str())];
     let mut status = 0u16;
     let mut body = String::new();
     let ready = wait_for(WAIT, || {
-        let reply = send(
-            node.admin,
-            "GET",
-            "/metrics",
-            &[("Authorization", operator.as_str())],
-            &[],
-        );
+        let reply = send(node.admin, "GET", "/metrics", &scrape, &[]);
         status = reply.status;
         body = reply.text();
         status == 200
