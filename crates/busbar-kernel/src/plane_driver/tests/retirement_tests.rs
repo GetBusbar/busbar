@@ -324,9 +324,9 @@ impl Breaker for WatchingBreaker {
         self.probe.check("observe");
         self.inner.observe(pool, destination, outcome, now, token)
     }
-    fn suppressing(&self, destination: DestinationId, now: u64) -> bool {
-        self.probe.check("suppressing");
-        self.inner.suppressing(destination, now)
+    fn suppressed_since(&self, destination: DestinationId, now: u64) -> Option<u64> {
+        self.probe.check("suppressed_since");
+        self.inner.suppressed_since(destination, now)
     }
     fn probed(&self, destination: DestinationId, outcome: Outcome, now: u64, token: &Pass<Route>) {
         self.probe.check("probed");
