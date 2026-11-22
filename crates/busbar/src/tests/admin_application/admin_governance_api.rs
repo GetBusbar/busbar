@@ -122,10 +122,23 @@ async fn test_governance_admin_api() {
     document["identity-providers"][operator] = json::json!({
         "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) },
     });
-    let (addr, handle, _book) =
-        crate::distribution::rig::actual_root(document, &directory, &module).await;
+    assert_eq!(
+        document["store"]["module"].as_str(),
+        Some(module.as_str()),
+        "the document configures the Store staged for it"
+    );
+    let served = crate::distribution::rig::native_admin::serve(
+        crate::distribution::rig::native_admin::AdminServing::new(
+            document,
+            crate::root::test_plugins::trusted_config(&directory),
+        ),
+    )
+    .await;
+    let data_addr = served.data_addr;
+    let (addr, handle, _book) = served.into_parts();
     let client = reqwest::Client::new();
     let base = format!("http://{addr}");
+    let data_base = format!("http://{data_addr}");
 
     let r = client
         .post(format!("{base}/api/v1/admin/keys"))
@@ -173,7 +186,7 @@ async fn test_governance_admin_api() {
     assert_eq!(r.status().as_u16(), 200);
 
     let r = client
-        .post(format!("{base}/allowedpool/v1/messages"))
+        .post(format!("{data_base}/allowedpool/v1/messages"))
         .bearer_auth(&secret)
         .body("{}")
         .send()
