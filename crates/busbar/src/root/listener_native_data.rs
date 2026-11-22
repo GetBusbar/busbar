@@ -154,7 +154,8 @@ impl DataSettlement {
         self.ordinary
             .request_terminal(request, end)
             .map_err(|_| InputError::Invalid)?;
-        if !self.node.seal_ended() {
+        // A refused stage fails the finish; the Node entry keeps its custody for the pulse.
+        if !self.node.seal_ended()? {
             let _ = self.billing.drive_ordinary_terminal(&self.ordinary);
         }
         Ok(())
@@ -259,8 +260,9 @@ impl DataSettlement {
             self.node
                 .refused(delivery.key().unit, snapshot, sealed, answered, outcome)?;
             self.export_log(answered, None);
-            // Staged now, as an admitted unit's end is; the Node pulse retries a step that fails.
-            let _ = self.node.seal_ended();
+            // Staged now, as an admitted unit's end is: a refused stage fails the finish, and the
+            // Node pulse retries the same step.
+            self.node.seal_ended()?;
             return Ok(());
         }
         let admitted = self.authority.admitted().ok_or(InputError::Invalid)?;
@@ -1149,8 +1151,9 @@ pub(super) async fn prepare_for(
                 ordinary
                     .request_terminal(&admitted.request, end_of(502, ran))
                     .map_err(|_| InputError::Invalid)?;
-                // Transferred and sealed together: the checkpoint never waits on its line.
-                if !native_node.seal_ended() {
+                // Transferred and sealed together: the checkpoint never waits on its line. A refused
+                // stage leaves the reached entry its custody (this path fails below either way).
+                if matches!(native_node.seal_ended(), Ok(false)) {
                     let _ = billing.drive_ordinary_terminal(&ordinary);
                 }
             }
