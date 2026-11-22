@@ -97,7 +97,10 @@ async fn an_adjust_of_a_units_counts_moves_the_served_usage_figure() {
     .expect("the current deployment parses");
     let current = busbar_kernel::config::resolve(&current, &provider_defs)
         .expect("the current deployment resolves");
-    let (next, rotate, limits) = crate::root::real_store::build_app(
+    // The candidate's secrets (the signing key file) open through the root's own bootstrap
+    // owners of the current document; the serving App's rules carry no secret plan.
+    let owned = crate::root::real_store::owned_rules(&current, &plugin_config, rules).await;
+    let (next, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
         crate::root::test_plugins::plaintext_listeners(current),
         plugin_config,
         None,
@@ -105,7 +108,9 @@ async fn an_adjust_of_a_units_counts_moves_the_served_usage_figure() {
         Default::default(),
         (None, None),
         Some(&app),
-        &rules,
+        &owned,
+        Some(prepared.core()),
+        false,
     )
     .await
     .expect("the actual current configuration rebuilds against the same Store");
@@ -194,15 +199,8 @@ async fn an_adjust_of_a_units_counts_moves_the_served_usage_figure() {
             .send()
             .await
             .unwrap();
-        let status = response.status().as_u16();
-        let body = response.bytes().await.unwrap();
-        assert_eq!(
-            status,
-            200,
-            "the usage read answers: {}",
-            String::from_utf8_lossy(&body)
-        );
-        json::parse_value(&body).unwrap()["total"].clone()
+        assert_eq!(response.status().as_u16(), 200);
+        json::parse_value(&response.bytes().await.unwrap()).unwrap()["total"].clone()
     }
     let before = total(&client, addr, day).await;
     assert_eq!(
