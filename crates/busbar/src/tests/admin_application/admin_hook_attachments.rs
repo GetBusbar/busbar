@@ -111,6 +111,7 @@ async fn serve(name: &str, require_if_match: bool) -> Served {
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key },
                   "require_if_match": require_if_match },
         "store": { "module": module, "settings": settings },
+        "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture data listener" },
         "advanced": {  },
         "identity-providers": {},
         "hooks": { "base": { "kind": "tap", "module": "webrequest", "insecure_transport": {"accept": "plaintext", "reason": "test fixture webrequest hook on loopback"}, "settings": {"url": "http://127.0.0.1:1/"} } },
