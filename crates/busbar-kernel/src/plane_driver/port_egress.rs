@@ -142,6 +142,18 @@ pub struct SessionFacts {
     /// Where the walk notes its attempts for the unit's `busbar::request` summary
     /// ([`super::timing::UnitSummary`]); `None` while the summary is off: the walk keeps none.
     pub(crate) log: Option<AttemptLog>,
+    /// The request's verified ID_SUBJECT (`None` = no principal, or the anonymous one): whose own connection a
+    /// caller-mode member presents on the customer walk. Never read by an operator egress.
+    pub subject: Option<Arc<str>>,
+}
+
+/// A seat's lane health ([`PortUpstream::usable`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LaneHealth {
+    /// A member is one its breaker does not suppress.
+    Usable,
+    /// Every member is suppressed; the last of them since this Unix second (0 = unknown start).
+    DownSince(u64),
 }
 
 /// The production seam of `PortDriver::serve`: runs one session's walk. The seat holds it as a trait object, so this
@@ -154,10 +166,11 @@ pub trait PortUpstream: Send + Sync {
         None
     }
     /// THE SEAT'S LANE HEALTH at `now` (whole wall seconds, the breaker's scale), as the live
-    /// generation reads it: `None` = this walk has no member; `Some(true)` = one of its members is
-    /// one its breaker does not suppress (probes and traffic record into that breaker);
-    /// `Some(false)` = the breaker holds every member off. Reads only; admits nothing.
-    fn usable(&self, _now: u64) -> Option<bool> {
+    /// generation reads it: `None` = this walk has no member; `Some(LaneHealth::Usable)` = one of
+    /// its members is one its breaker does not suppress (probes and traffic record into that
+    /// breaker); `Some(LaneHealth::DownSince(s))` = the breaker holds every member off, the last
+    /// of them since Unix second `s` (0 when every start is unknown). Reads only; admits nothing.
+    fn usable(&self, _now: u64) -> Option<LaneHealth> {
         None
     }
     fn walk<'a>(
@@ -671,9 +684,14 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
         self.0.far.get()?.failure(self.0.token)
     }
 
-    fn hook_candidates(&mut self, wants: &Wants) -> Option<super::hooks::Candidates> {
-        let far = self.0.inspected(wants)?;
-        far.candidates(self.0.token)
+    fn hook_candidates(
+        &mut self,
+        wants: &Wants,
+        each: &mut dyn FnMut(super::hooks::CandidateFacts, &Text),
+    ) -> bool {
+        self.0
+            .inspected(wants)
+            .is_some_and(|far| far.candidates(self.0.token, each))
     }
 
     fn hook_scope(&mut self, wants: &Wants) -> Option<super::RoutedScope> {
@@ -681,16 +699,11 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
         far.scope(self.0.token)
     }
 
-    fn hook_lane(&mut self, wants: &Wants, index: usize) -> Option<String> {
-        let far = self.0.inspected(wants)?;
-        far.candidate_lane(self.0.token, index)
-    }
-
     fn hook_constrain(&mut self, wants: &Wants, constraint: super::hooks::Constraint) -> bool {
         let Some(far) = self.0.inspected(wants) else {
             return false;
         };
-        if far.candidates(self.0.token).is_none() {
+        if !far.candidates(self.0.token, &mut |_, _| {}) {
             return false;
         }
         far.constrain(self.0.token, constraint);
@@ -865,8 +878,17 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
     fn refusal(&self) -> Option<u32> {
         let s = self.0;
         // No verified member remained: the unit is refused as not trusted, alike on every plane.
-        (s.untrusted.get() && !s.verified.get())
-            .then_some(busbar_plugin_abi::fail::refused::R_NOT_TRUSTED)
+        if s.untrusted.get() && !s.verified.get() {
+            return Some(busbar_plugin_abi::fail::refused::R_NOT_TRUSTED);
+        }
+        // The last member wanted the caller's own connection, which the caller does not hold.
+        self.connect_required()
+            .map(|_| busbar_plugin_abi::fail::refused::R_CONNECT_REQUIRED)
+    }
+
+    fn connect_required(&self) -> Option<Box<str>> {
+        let s = self.0;
+        s.far.get()?.connect_required(s.token)
     }
 }
 
@@ -1421,6 +1443,7 @@ impl PortEgress {
             .unwrap_or(&self.pool);
         // The unit routes under the pools' own shared name for its pool.
         let mut route = route_of(self.egress.pool_name(pool), facts.unit, self.accept, wants);
+        route.subject = facts.subject.clone();
         if let Some(receipt) = receipt {
             route.native_member_grants = Some(Arc::clone(receipt.shared_member_grants()));
             route.authorization = facts
@@ -1429,10 +1452,21 @@ impl PortEgress {
                 .map(|pending| Arc::clone(pending.context().generation().core().units()));
         }
         if let Some(member) = bound {
-            route.member_grants = Some(std::collections::BTreeMap::from([(
-                route.pool.as_str().to_owned(),
-                vec![member.to_owned()],
-            )]));
+            // The bound member, named by the pool's own shared texts: no name is copied.
+            let named = self
+                .egress
+                .pools
+                .get(route.pool.as_str())
+                .and_then(|pool| {
+                    pool.admissible_members().iter().find(|m| {
+                        super::route::operator_name(m.name.as_bytes()) == member.as_bytes()
+                    })
+                })
+                .map(|m| m.name.clone());
+            route.bound = Some(super::far_end::Bound {
+                pool: route.pool.clone(),
+                member: named,
+            });
         }
         self.egress.unit(route).needing(&wants.needs)
     }
@@ -1465,16 +1499,21 @@ impl PortUpstream for PortEgress {
         (self.targets)(pool, qualified_member)
     }
 
-    fn usable(&self, now: u64) -> Option<bool> {
+    fn usable(&self, now: u64) -> Option<LaneHealth> {
         let breaker = (self.egress.breaker)();
-        let mut members = self
+        let mut down = None;
+        for member in self
             .egress
             .pools
             .values()
             .flat_map(|pool| pool.members.iter())
-            .peekable();
-        members.peek()?;
-        Some(members.any(|member| !breaker.suppressing(member.destination, now)))
+        {
+            match breaker.suppressed_since(member.destination, now) {
+                None => return Some(LaneHealth::Usable),
+                Some(since) => down = Some(down.map_or(since, |last: u64| last.max(since))),
+            }
+        }
+        down.map(LaneHealth::DownSince)
     }
 
     fn walk<'a>(

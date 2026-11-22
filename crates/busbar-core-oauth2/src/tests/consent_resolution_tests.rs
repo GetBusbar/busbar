@@ -36,3 +36,57 @@ async fn a_consent_page_refuses_framing() {
         "frame-ancestors 'none'"
     );
 }
+
+/// #437: an authorization request may omit `redirect_uri` when the client registered exactly one
+/// (RFC 6749 s3.1.2.3), and the credential then goes to that one. The consent screen names where
+/// it goes from the client's registration, never "(unnamed)".
+#[tokio::test]
+async fn a_request_without_a_redirect_uri_names_the_registered_destination() {
+    let cfg = crate::config::OauthAsCfg {
+        default_grant: vec!["read".to_string()],
+        ..Default::default()
+    };
+    let identity =
+        crate::config::AsIdentity::from_cfg(&cfg, "https://gw.example.com").expect("valid");
+    let issuer = crate::issuer::Issuer::build(
+        identity,
+        None,
+        vec!["https://gw.example.com/rpc".to_string()],
+        crate::cimd::unconnected(),
+    )
+    .await
+    .expect("the issuer builds");
+    let registered = issuer
+        .server()
+        .register_dynamic_client(
+            &oauth_as::registration::ClientMetadata {
+                redirect_uris: vec!["https://app.example.com/callback".to_string()],
+                token_endpoint_auth_method: Some("none".to_string()),
+                grant_types: None,
+                response_types: Some(vec!["code".to_string()]),
+                client_name: Some("Look-alike Tool".to_string()),
+                scope: Some("read".to_string()),
+                software_statement: None,
+            },
+            None,
+        )
+        .await
+        .expect("registers");
+    let target = format!(
+        "/authorize?response_type=code&client_id={}",
+        registered.client_id
+    );
+
+    let pending = pending_request(&issuer, &target)
+        .await
+        .expect("the request resolves");
+    assert_eq!(
+        pending.redirect_host, "app.example.com",
+        "the consent screen must name the registered destination the credential is sent to"
+    );
+    assert_eq!(
+        pending.client_name.as_deref(),
+        Some("Look-alike Tool"),
+        "the consent screen names the client by the name it registered (self-asserted)"
+    );
+}

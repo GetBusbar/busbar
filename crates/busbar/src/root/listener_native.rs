@@ -870,3 +870,7 @@ mod tests;
 #[cfg(test)]
 #[path = "tests/listener_native_auth.rs"]
 mod auth_tests;
+
+#[cfg(test)]
+#[path = "tests/listener_native_framed.rs"]
+mod framed_tests;
