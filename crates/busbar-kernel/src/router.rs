@@ -39,6 +39,20 @@ pub(crate) fn record_upstream_rtt(slot: &std::sync::atomic::AtomicU64, rtt: std:
     slot.store(us, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// Run one upstream exchange (its dial through its answer's head) and record its round trip when
+/// `Server-Timing` is measuring this request. Off, or outside a measured request, it reads no
+/// clock and adds nothing around `exchange`.
+pub(crate) async fn timed_upstream<F: std::future::Future>(exchange: F) -> F::Output {
+    let Some(slot) = upstream_rtt_slot() else {
+        return exchange.await;
+    };
+    let started = crate::store::monotonic_ns();
+    let out = exchange.await;
+    let rtt_ns = crate::store::monotonic_ns().saturating_sub(started);
+    record_upstream_rtt(&slot, std::time::Duration::from_nanos(rtt_ns));
+    out
+}
+
 static SERVER_TIMING_ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 
 /// Set once at boot from `advanced.response_headers.server_timing` (restart-to-apply), for the
@@ -53,7 +67,7 @@ pub fn configure_server_timing(enabled: bool) {
 /// [`ServerTiming::measure`] (`PlaneUnits::attempts`). A request that dispatched no upstream call
 /// reports its full processing time. W3C `dur` is milliseconds, written at µs precision.
 #[derive(Debug, Clone)]
-struct ServerTiming {
+pub struct ServerTiming {
     /// The request's one start reading of the node's monotonic clock, in nanoseconds.
     start_ns: u64,
     upstream_us: std::sync::Arc<std::sync::atomic::AtomicU64>,
@@ -61,9 +75,32 @@ struct ServerTiming {
 
 impl ServerTiming {
     fn now() -> Self {
+        Self::arrived_at(crate::store::monotonic_ns())
+    }
+
+    fn arrived_at(start_ns: u64) -> Self {
         Self {
-            start_ns: crate::store::monotonic_ns(),
+            start_ns,
             upstream_us: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(NO_UPSTREAM_RTT)),
+        }
+    }
+
+    /// The measurement of a request a listener serves straight to its plane (no router of this
+    /// module in front of it), started from the arrival reading the request already carries.
+    /// `None` when `Server-Timing` is off: such a request records nothing and stamps nothing.
+    #[must_use]
+    pub fn for_arrival(arrived_ns: u64) -> Option<Self> {
+        SERVER_TIMING_ENABLED
+            .get()
+            .copied()
+            .unwrap_or(false)
+            .then(|| Self::arrived_at(arrived_ns))
+    }
+
+    /// Stamp `Server-Timing: busbar;dur=<ms>` as of now on a response head.
+    pub fn stamp(&self, headers: &mut axum::http::HeaderMap) {
+        if let Ok(v) = axum::http::HeaderValue::from_str(self.value().as_str()) {
+            headers.insert(axum::http::HeaderName::from_static(HEADER_SERVER_TIMING), v);
         }
     }
 
@@ -337,10 +374,7 @@ pub(crate) async fn server_timing(
 ) -> axum::response::Response {
     let timing = ServerTiming::now();
     let mut resp = timing.measure(next.run(req)).await;
-    if let Ok(v) = axum::http::HeaderValue::from_str(timing.value().as_str()) {
-        resp.headers_mut()
-            .insert(axum::http::HeaderName::from_static(HEADER_SERVER_TIMING), v);
-    }
+    timing.stamp(resp.headers_mut());
     resp
 }
 
