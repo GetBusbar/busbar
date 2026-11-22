@@ -41,7 +41,7 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for WarnMessages {
 async fn test_create_key_unconfigured_allowed_pool_is_nonfatal_and_quiet() {
     const CHILD: &str = "BUSBAR_ADMIN_WARN_329652D07E39";
     const WITNESS: &str = "actual root case test_create_key_unconfigured_allowed_pool_is_nonfatal_and_quiet completed";
-    isolated!(CHILD, WITNESS);
+    isolated!(CHILD, WITNESS, own_dispatcher);
     busbar_kernel::snapshot::init_for_test(std::time::Duration::from_secs(3600));
     let (module, directory, settings) = crate::distribution::rig::actual_store(
         "test_create_key_unconfigured_allowed_pool_is_nonfatal_and_quiet-actual-store",
@@ -145,7 +145,7 @@ async fn test_get_config_settings_warns_when_overlay_is_unreadable() {
     const CHILD: &str = "BUSBAR_ADMIN_WARN_BCF3907FB745";
     const WITNESS: &str =
         "actual root case test_get_config_settings_warns_when_overlay_is_unreadable completed";
-    isolated!(CHILD, WITNESS);
+    isolated!(CHILD, WITNESS, own_dispatcher);
     busbar_kernel::snapshot::init_for_test(std::time::Duration::from_secs(3600));
     let (module, directory, settings) = crate::distribution::rig::actual_store(
         "test_get_config_settings_warns_when_overlay_is_unreadable-actual-store",
@@ -169,6 +169,9 @@ async fn test_get_config_settings_warns_when_overlay_is_unreadable() {
     document["identity-providers"][operator] = json::json!({
         "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) },
     });
+    document["plugins"] = crate::root::test_plugins::config_document(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         &document,
         &crate::root::boot::axis_test_grammar(),

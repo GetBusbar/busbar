@@ -1,0 +1,23 @@
+[package]
+name = "busbar-release-tools"
+version = "1.6.0"
+publish = false            # internal workspace tool; never goes to crates.io
+edition = "2021"
+rust-version = "1.97"
+description = "The release scripts' evidence tools, ported from scripts/release/*.py (NOPY-RELEASE-SCRIPTS): `cargo-capture --directory DIR -- build --locked ...` records the locked Cargo metadata, Cargo.lock and JSON messages of the final build."
+license = "Apache-2.0"
+
+[lib]
+path = "src/lib.rs"
+bench = false
+
+[[bin]]
+name = "cargo-capture"
+path = "src/main.rs"
+bench = false
+
+[dependencies]
+busbar-json = { path = "../../crates/busbar-json" }
+
+[lints]
+workspace = true
