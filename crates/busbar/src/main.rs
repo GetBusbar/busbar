@@ -806,7 +806,10 @@ async fn run(
                     root: &offline_rules,
                     fetch: None,
                     resolve_builtins: false,
-                    secret_axis: None,
+                    // The native secret images this boot published (`publish_secrets` above), as
+                    // `--validate` judges them: a linked `env`/`file` reference is served with no
+                    // plugin directory read.
+                    secret_axis: Some(&root::native_secrets::NATIVE),
                 },
             )
             .map(drop)
