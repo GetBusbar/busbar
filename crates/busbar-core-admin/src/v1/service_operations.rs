@@ -100,9 +100,40 @@ fn refusal_text(refusal: &Refusal) -> String {
 /// The `library` member of the effective config: each entry of the generation's connection library,
 /// by name, projected without any credential reference (PV-12, D25).
 pub(crate) fn library_entry_views(
-    _library: &busbar_kernel::config::library_view::LibraryView,
+    library: &busbar_kernel::config::library_view::LibraryView,
 ) -> Vec<crate::v1::contract::LibraryEntryView> {
-    Vec::new()
+    use crate::v1::contract::{
+        InsecureTransportView, LibraryCredentialView, LibraryEntryView, LibraryReferencesView,
+    };
+    use busbar_kernel::config::library_view::Credential;
+    library
+        .entries
+        .iter()
+        .map(|(name, entry)| LibraryEntryView {
+            name: name.clone(),
+            protocol: entry.protocol.clone(),
+            deployed: entry.deployed,
+            credential: match &entry.credential {
+                Credential::None => LibraryCredentialView::None,
+                Credential::Inline => LibraryCredentialView::Inline,
+                Credential::Instance(instance) => LibraryCredentialView::Instance {
+                    instance: instance.to_string(),
+                },
+            },
+            allow_private: entry.allow_private,
+            insecure_transport: entry.insecure_transport.as_ref().map(|accepted| {
+                InsecureTransportView {
+                    accept: accepted.accept_words(),
+                    reason: accepted.reason.to_string(),
+                }
+            }),
+            host: entry.host.clone(),
+            references: LibraryReferencesView {
+                count: entry.references.len(),
+                paths: entry.references.clone(),
+            },
+        })
+        .collect()
 }
 
 fn plugin_io_failed(operation: &'static str, error: std::io::Error) -> AdminError {
