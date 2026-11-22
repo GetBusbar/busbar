@@ -353,6 +353,58 @@ pub(crate) fn digest_for_validate() -> Result<bool, String> {
     }
 }
 
+/// The converting boot's judgement of its held 1.5.5 document (ADMIN-TOKEN-MIGRATE): validation is
+/// asked as of the document boot's step 5 writes, with each operator `token:` standing as
+/// `settings: {sha256}` (judged with the digest of no token, as `--validate` judges it, because no
+/// secret instance is open yet), never refused for the 1.5 `token:` that write replaces. The
+/// reference itself stays in `cfg` for the open that resolves it: it is set aside for `judge` and put
+/// back, slot for slot, before this returns. A configuration with no such `token:` is judged as it is.
+pub(crate) fn judged_as_stamped<R>(
+    cfg: &mut busbar_kernel::config::RootCfg,
+    judge: impl FnOnce(&busbar_kernel::config::RootCfg) -> R,
+) -> R {
+    use busbar_contract::plugin_settings::Settings;
+    let (key, digest) = busbar_migrate::JUDGED_DIGEST;
+    let judged = || {
+        let mut map = serde_json::Map::new();
+        map.insert(key.to_owned(), serde_json::Value::from(digest));
+        Settings::from(map)
+    };
+    let mut set_aside = Vec::new();
+    operator_slots(cfg, &mut |token, settings| {
+        set_aside.push(token.take().map(|held| (held, std::mem::replace(settings, judged()))));
+    });
+    let verdict = judge(cfg);
+    let mut back = set_aside.into_iter();
+    operator_slots(cfg, &mut |token, settings| {
+        if let Some(Some((held, written))) = back.next() {
+            *token = Some(held);
+            *settings = written;
+        }
+    });
+    verdict
+}
+
+/// Every `token`/`settings` pair of an operator-module definition or auth entry of `cfg`, in one fixed order.
+fn operator_slots(
+    cfg: &mut busbar_kernel::config::RootCfg,
+    each: &mut dyn FnMut(&mut Option<busbar_contract::secret_ref::SecretRef>, &mut busbar_contract::plugin_settings::Settings),
+) {
+    use busbar_kernel::config::names_operator;
+    for def in cfg.identity_providers.values_mut() {
+        if names_operator(def.module.trim()) {
+            each(&mut def.token, &mut def.settings);
+        }
+    }
+    if let Some(auth) = cfg.auth.as_mut() {
+        for entry in auth.admin_auth.iter_mut().chain(auth.chain.iter_mut()) {
+            if names_operator(entry.module.trim()) {
+                each(&mut entry.token, &mut entry.settings);
+            }
+        }
+    }
+}
+
 pub(crate) fn held_in(plan: Option<&Plan>, path: &Path) -> Option<SecureString> {
     plan.and_then(|plan| plan.held(path))
         .map(SecureString::from)

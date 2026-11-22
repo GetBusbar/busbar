@@ -799,17 +799,20 @@ async fn run(
             let offline_rules = |c: &config::RootCfg| {
                 root::door_steps::offline_root_rules(c).map_err(|errors| errors.join("\n  - "))
             };
-            config_validate::check(
-                &converting.config,
-                config_validate::Check {
-                    plugins: &deploy.plugins,
-                    unset_env_vars: &[],
-                    root: &offline_rules,
-                    fetch: None,
-                    resolve_builtins: false,
-                    secret_axis: None,
-                },
-            )
+            let mut converting = converting;
+            root::migrate::judged_as_stamped(&mut converting.config, |judged| {
+                config_validate::check(
+                    judged,
+                    config_validate::Check {
+                        plugins: &deploy.plugins,
+                        unset_env_vars: &[],
+                        root: &offline_rules,
+                        fetch: None,
+                        resolve_builtins: false,
+                        secret_axis: None,
+                    },
+                )
+            })
             .map(drop)
             .unwrap_or_else(|refused| match refused {
                 config_validate::Refusal::Config(errors) => {

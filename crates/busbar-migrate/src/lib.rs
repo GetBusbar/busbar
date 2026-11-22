@@ -27,7 +27,7 @@ use std::path::{Path, PathBuf};
 
 mod absent_store;
 mod admin_token;
-pub use admin_token::Operator;
+pub use admin_token::{Operator, JUDGED_DIGEST};
 mod attempt;
 mod body_cap;
 mod catalog;
