@@ -404,13 +404,18 @@ fn boot(tag: &str, upstream: &Upstream) -> Node {
 
 /// A key granted the server and its tool, minted for the door's audience (RFC 8707).
 async fn mint(node: &Node, name: &str) -> String {
+    mint_for(node, name, &node.door()).await
+}
+
+/// [`mint`] for `audience`.
+async fn mint_for(node: &Node, name: &str, audience: &str) -> String {
     let resp = client()
         .post(node.admin_url("/api/v1/admin/keys"))
         .bearer_auth(ADMIN_TOKEN)
         .json(&json!({
             "name": name,
             "allowed_tools": [SERVER, published(TOOL)],
-            "audience": node.door(),
+            "audience": audience,
         }))
         .send()
         .await
@@ -577,5 +582,30 @@ async fn e2e_caller_connection_a_call_with_no_connection_answers_core_s_connect_
         location.contains(&redirect)
             || location.contains(&redirect.replace(':', "%3A").replace('/', "%2F")),
         "with core's callback as the redirect URI: {location}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e2e_caller_connection_a_key_bound_to_another_audience_cannot_visit_the_connect_address() {
+    let upstream = Upstream::start();
+    let node = boot("connect-foreign", &upstream);
+    let alice = mint(&node, "e2e-caller-connection-alice").await;
+    let stranger =
+        mint_for(&node, "e2e-caller-connection-stranger", "https://other.example/mcp").await;
+
+    let (status, body) = call(&node, &alice).await;
+    let address = connect_url(&node, status, &body);
+
+    // A key bound to an audience no seat holds is the one 401, and spends nothing.
+    let (status, location) = visit(&address, &stranger).await;
+    assert_eq!(
+        (status, location.as_deref()),
+        (401, None),
+        "a key bound to another audience is not admitted on the connect route"
+    );
+    let (status, location) = visit(&address, &alice).await;
+    assert_eq!(
+        status, 303,
+        "the refused visit left the address unspent for its caller: {location:?}"
     );
 }
