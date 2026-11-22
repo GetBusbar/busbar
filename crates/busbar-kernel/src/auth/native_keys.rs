@@ -299,6 +299,19 @@ pub(crate) fn admit_issued(
     }
 }
 
+/// The token of an `authorization` value that is a plain bearer: scheme `Bearer`, a token that is
+/// not empty and is not one of core's own prefixed credentials. `None` for any other value.
+fn bearer_of(value: &[u8]) -> Option<&str> {
+    std::str::from_utf8(value).ok().filter(|value| {
+        value.split_once(' ').is_some_and(|(scheme, token)| {
+            let token = token.trim();
+            scheme.eq_ignore_ascii_case("Bearer")
+                && !token.is_empty()
+                && !token.starts_with(TOKEN_PREFIX)
+        })
+    })
+}
+
 /// What core's issuer answers for the bearers a head presents (`cred_header`: the route's own
 /// credential header). `Ok(Some)`: one bearer is a credential it issued and holds live, and it is
 /// the head's one credential; `Ok(None)`: the issuer issued none of them (or there is no issuer),
@@ -327,32 +340,33 @@ pub(crate) async fn issued(
     }
     let (bearers, others) = snapshot
         .with_auth_input(|request| {
-            let mut bearers: Vec<busbar_contract::secure::SecureString> = Vec::new();
-            let mut others = 0usize;
-            for field in request.headers {
-                let name = field.name.get();
-                if !name.eq_ignore_ascii_case("authorization") {
-                    if !field.value.get().is_empty()
-                        && (chain.reads_header(name)
-                            || cred_header.is_some_and(|header| header.eq_ignore_ascii_case(name)))
-                    {
-                        others += 1;
-                    }
-                    continue;
-                }
-                let bearer = std::str::from_utf8(field.value.get()).ok().filter(|value| {
-                    value.split_once(' ').is_some_and(|(scheme, token)| {
-                        let token = token.trim();
-                        scheme.eq_ignore_ascii_case("Bearer")
-                            && !token.is_empty()
-                            && !token.starts_with(TOKEN_PREFIX)
+            let bearers: Vec<busbar_contract::secure::SecureString> = request
+                .headers
+                .iter()
+                .filter(|field| field.name.get().eq_ignore_ascii_case("authorization"))
+                .filter_map(|field| bearer_of(field.value.get()))
+                .map(busbar_contract::secure::SecureString::from)
+                .collect();
+            let authorizations = request
+                .headers
+                .iter()
+                .filter(|field| field.name.get().eq_ignore_ascii_case("authorization"))
+                .count();
+            // Another credential beside the bearers: an `authorization` that is not a plain core
+            // bearer, or a header the chain reads or the credential header names.
+            let others = authorizations - bearers.len()
+                + request
+                    .headers
+                    .iter()
+                    .filter(|field| !field.name.get().eq_ignore_ascii_case("authorization"))
+                    .filter(|field| {
+                        let name = field.name.get();
+                        !field.value.get().is_empty()
+                            && (chain.reads_header(name)
+                                || cred_header
+                                    .is_some_and(|header| header.eq_ignore_ascii_case(name)))
                     })
-                });
-                match bearer {
-                    Some(value) => bearers.push(busbar_contract::secure::SecureString::from(value)),
-                    None => others += 1,
-                }
-            }
+                    .count();
             (bearers, others)
         })
         .map_err(|_| DataRefused::Capacity)?;
