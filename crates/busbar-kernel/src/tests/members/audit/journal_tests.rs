@@ -762,3 +762,202 @@ fn unit_id_null_without_boot_nonce() {
     record.recipe = busbar_kernel_audit::Recipe::V6;
     assert_eq!(record.unit_id(), None, "a record sealed before v7");
 }
+
+/// RED (A2 v2 section 9, tests 10): a unit admitted on a delegated token seals the delegate tail
+/// built from the token's verified claims. Its journal body is the body the same record sealed
+/// without the tail (byte for byte what it was before the tail existed) followed by an empty
+/// records tail, the text `delegate`, the token id, the ancestor count and ids, `exp`, the
+/// audience and the ceiling (each behind its present flag) and the 32-byte scope digest
+/// (docs/audit-chain-digest-v7.md). It round-trips to the sealed record, digests every member,
+/// composes after the minted-via tail, and publishes the scope digest as the very `sc_digest` the
+/// token's `credential.delegate` mint row carries. A record without it frames no delegate field.
+#[test]
+fn the_delegate_tail_is_sealed_journalled_digested_and_bound_to_the_mint_row() {
+    use crate::governance::delegate_mint::sc_digest_hex;
+    use crate::governance::delegate_token::{
+        ChainLink, DelegateKeyset, DelegateMint, DelegateScopes,
+    };
+    use busbar_kernel_audit::record::UnitFacts;
+    use busbar_kernel_audit::{Audit, DelegateFacts, MintedVia};
+    fn text(out: &mut Vec<u8>, value: &str) {
+        out.extend_from_slice(&u32::try_from(value.len()).unwrap().to_be_bytes());
+        out.extend_from_slice(value.as_bytes());
+    }
+    const IAT: u64 = 1_700_000_000;
+    const EXP: u64 = IAT + 900;
+    const AUD: &str = "urn:test:mcp";
+
+    let keys = DelegateKeyset::new(&[7; 32], &[]).expect("delegate keyset");
+    let sc = DelegateScopes::from([(
+        "a2audit_tool".to_owned(),
+        ["b", "a"].into_iter().map(str::to_owned).collect(),
+    )]);
+    let ch = [ChainLink {
+        j: keys.new_token_id("vk_root", EXP).expect("an id"),
+        c: Some(9_000_000),
+    }];
+    let minted = keys
+        .mint(&DelegateMint {
+            sub: "vk_root",
+            g: None,
+            ch: &ch,
+            sc: &sc,
+            a: Some(AUD),
+            iat: IAT,
+            exp: EXP,
+            c: Some(5_000_000),
+            via: None,
+        })
+        .expect("mint");
+    let claims = keys
+        .verify(&minted.token, IAT, Some(AUD))
+        .expect("the delegate verifies");
+    let facts = claims.audit_facts();
+    assert_eq!(facts.id, minted.id);
+    assert_eq!(facts.chain, [ch[0].j.clone()]);
+    assert_eq!(facts.exp, EXP);
+    assert_eq!(facts.audience.as_deref(), Some(AUD));
+    assert_eq!(facts.ceiling, Some(5_000_000));
+
+    // Each record is the first of its own chain, so two seals of one unit differ only by the tail.
+    let seal = |delegate: Option<DelegateFacts>, minted_via: Option<MintedVia>| {
+        let mut chain = AuditChain::new().sealing_as(SEALING_NODE);
+        let mut inputs = super::sign_tests::rich_inputs(1);
+        inputs.unit = UnitFacts {
+            delegate,
+            minted_via,
+            ..UnitFacts::at(1_700_000_000_501)
+        };
+        Audit::seal(
+            &mut chain,
+            inputs,
+            &Pass::<AuditStep>::mint(&crate::seal::acquire()),
+        )
+    };
+    let plain = seal(None, None);
+    let delegated = seal(Some(facts.clone()), None);
+
+    let mut expected = journal_body(&plain).unwrap();
+    expected.extend_from_slice(&0u64.to_be_bytes());
+    expected.extend_from_slice(&0u64.to_be_bytes());
+    text(&mut expected, "delegate");
+    text(&mut expected, &minted.id);
+    expected.extend_from_slice(&1u64.to_be_bytes());
+    text(&mut expected, &ch[0].j);
+    expected.extend_from_slice(&EXP.to_be_bytes());
+    expected.extend_from_slice(&1u64.to_be_bytes());
+    text(&mut expected, AUD);
+    expected.extend_from_slice(&1u64.to_be_bytes());
+    expected.extend_from_slice(&5_000_000u64.to_be_bytes());
+    expected.extend_from_slice(&32u32.to_be_bytes());
+    expected.extend_from_slice(&facts.scope_digest);
+    let body = journal_body(&delegated).unwrap();
+    assert_eq!(
+        body, expected,
+        "the delegated body is the plain body followed by the documented tail"
+    );
+    let back = from_journal_body(&body, &declared)
+        .expect("a body carrying the delegate tail decodes")
+        .expect("it is an audit record");
+    assert_eq!(back, delegated, "the journal lost or changed the tail");
+    assert_eq!(AuditChain::digest_of(&back), delegated.hash);
+    assert!(AuditChain::verify_chain(std::slice::from_ref(&back)).is_ok());
+    assert_ne!(delegated.hash, plain.hash, "the tail cannot be dropped");
+    // Changing any one member of the tail breaks the sealed digest.
+    let tampered: [(&str, fn(&mut DelegateFacts)); 7] = [
+        ("id", |d| d.id.push('x')),
+        ("chain id", |d| d.chain[0].push('x')),
+        ("chain dropped", |d| d.chain.clear()),
+        ("exp", |d| d.exp += 1),
+        ("audience", |d| d.audience = None),
+        ("ceiling", |d| d.ceiling = Some(5_000_001)),
+        ("scope digest", |d| d.scope_digest[31] ^= 1),
+    ];
+    for (member, tamper) in tampered {
+        let mut forged = delegated.clone();
+        tamper(
+            forged
+                .unit
+                .delegate
+                .as_mut()
+                .expect("the delegated record seals a tail"),
+        );
+        assert_ne!(
+            AuditChain::digest_of(&forged),
+            delegated.hash,
+            "changing the delegate {member} kept the sealed digest"
+        );
+        assert!(
+            AuditChain::verify_chain(std::slice::from_ref(&forged)).is_err(),
+            "a record whose delegate {member} changed still verifies"
+        );
+    }
+    let mut torn = body.clone();
+    torn.pop();
+    assert!(
+        from_journal_body(&torn, &declared).is_err(),
+        "a torn delegate tail"
+    );
+
+    let names = |record: &busbar_kernel_audit::AuditRecord| -> Vec<&'static str> {
+        super::digest_fields(record)
+            .iter()
+            .map(|field| field.name)
+            .collect()
+    };
+    assert!(
+        !names(&plain)
+            .iter()
+            .any(|name| name.starts_with("delegate")),
+        "a record admitted on no delegated token frames no delegate field"
+    );
+    let fields = super::digest_fields(&delegated);
+    for member in [
+        "delegate",
+        "delegate_id",
+        "delegate_chain_count",
+        "delegate_exp",
+        "delegate_audience",
+        "delegate_ceiling",
+        "delegate_scope_digest",
+    ] {
+        assert!(
+            fields.iter().any(|field| field.name == member),
+            "{member} is digested"
+        );
+    }
+
+    // After the minted-via tail, when the unit has both.
+    let both = seal(
+        Some(facts.clone()),
+        Some(MintedVia {
+            issuer: "oauth_as".into(),
+            client: "client-1".into(),
+        }),
+    );
+    let tail = names(&both);
+    let via = tail.iter().position(|name| *name == "minted_via_client");
+    let mark = tail.iter().position(|name| *name == "delegate");
+    assert!(
+        via.zip(mark).is_some_and(|(via, mark)| via < mark),
+        "the delegate tail follows the minted-via tail: {tail:?}"
+    );
+    let back = from_journal_body(&journal_body(&both).unwrap(), &declared)
+        .unwrap()
+        .unwrap();
+    assert_eq!(back, both);
+    assert_eq!(AuditChain::digest_of(&back), both.hash);
+
+    // The record publishes the digest its token's mint row carries as `sc_digest`.
+    let published: json::Value = json::parse_value(
+        busbar_kernel_audit::expose::range_body(std::slice::from_ref(&delegated), 1, 1).as_bytes(),
+    )
+    .unwrap();
+    let record = &published["records"][0];
+    assert_eq!(record["delegate_id"], minted.id.as_str(), "{record}");
+    assert_eq!(
+        record["delegate_scope_digest"],
+        sc_digest_hex(&sc).as_str(),
+        "the record's scope digest is the mint row's sc_digest: {record}"
+    );
+}

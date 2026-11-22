@@ -409,6 +409,20 @@ pub(crate) fn project(record: &AuditRecord, planes: Planes<'_>) -> (UnitRecord, 
                 issuer: minted.issuer.clone(),
                 client: minted.client.clone(),
             }),
+        // A2 v2 section 9: the delegated token the unit was admitted on, as sealed; its scope
+        // digest is the `sc_digest` of the token's `credential.delegate` mint row.
+        delegate: record
+            .unit
+            .delegate
+            .as_ref()
+            .map(|delegate| wire::UnitDelegate {
+                id: delegate.id.clone(),
+                chain: delegate.chain.clone(),
+                exp: delegate.exp,
+                audience: delegate.audience.clone(),
+                ceiling: delegate.ceiling,
+                scope_digest: hex::encode(delegate.scope_digest),
+            }),
         // §3.5: what `records.user` and `records.labels` sealed, from the record's own bytes; a
         // record sealed before either was on, or with both off, keeps neither.
         user: record.unit.records.user.clone(),
