@@ -493,11 +493,16 @@ fn every_config_change_on_an_export_bearing_node_applies_and_the_export_keeps_de
     // The admin API takes no `insecure_transport` (a plaintext acceptance is the base config file's
     // alone), so the gate is served over TLS and the base file trusts its private CA for the loopback
     // address alone.
+    let abstain = busbar_contract::json::parse_foreign(
+        &busbar_contract::json::to_vec(&e2e_support::abstain())
+            .expect("the abstain answer is JSON"),
+    )
+    .expect("the abstain answer reads as the responder's body");
     let gate = common::upstream::Responder::start_tls(std::collections::BTreeMap::from([(
         String::new(),
         common::upstream::Answer::Http {
             status: 200,
-            body: e2e_support::abstain(),
+            body: abstain,
         },
     )]));
     let ca = gate.ca_pem.as_ref().expect("the gate is served over TLS");
