@@ -184,8 +184,12 @@ fn native_catalog_resolves_real_pool_members_and_direct_models_without_a_legacy_
     assert!(plan.select("").is_none());
     assert!(plan.select("unknown").is_none());
     assert!(plan.select("wire-model-a").is_none());
-    assert!(matches!(&plan.member_sets()[fast].kind, RouteKind::NamedMemberSet(name) if name == "fast"));
-    assert!(matches!(&plan.member_sets()[direct].kind, RouteKind::DirectMember(name) if name == "m0"));
+    assert!(
+        matches!(&plan.member_sets()[fast].kind, RouteKind::NamedMemberSet(name) if name == "fast")
+    );
+    assert!(
+        matches!(&plan.member_sets()[direct].kind, RouteKind::DirectMember(name) if name == "m0")
+    );
     let a = plan.target(fast, "chat\u{1f}m0").unwrap();
     let b = plan.target(fast, "chat\u{1f}m1").unwrap();
     assert_eq!(

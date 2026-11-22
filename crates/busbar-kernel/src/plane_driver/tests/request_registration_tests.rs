@@ -1044,7 +1044,11 @@ fn a_scope_local_unit_resolves_the_one_entry_the_grant_reaches_and_routes_nowher
         let (ctx, _lease) = context_with_key(unit + 1, pool_scoped("reach", grant));
         let local = allocation(ctx).local(&routes).unwrap();
         assert_eq!(local.domain(), &RequestDomain::Local, "{grant:?}");
-        assert_eq!(local.member_set(), format!("seat{PLANE_LANE_SEP}"), "{grant:?}");
+        assert_eq!(
+            local.member_set(),
+            format!("seat{PLANE_LANE_SEP}"),
+            "{grant:?}"
+        );
         assert!(
             local.member_grants().is_empty(),
             "{grant:?}: a local unit is granted no member"
