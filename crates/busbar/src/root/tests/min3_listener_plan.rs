@@ -404,7 +404,13 @@ mod signed_route_needs_binding {
             5,
             &bound(&["signer"])
         ));
-        assert!(signed_unbound_line("voice", 5, "/twilio/{call}").contains("is not served"));
+        let line = signed_unbound_line("voice", 5, "/twilio/{call}");
+        assert!(line.contains("is not served"));
+        // The operator's reason, in the words the admission table states it with.
+        assert!(
+            line.contains("no signature verifier is configured for this route"),
+            "{line}"
+        );
     }
 
     #[test]

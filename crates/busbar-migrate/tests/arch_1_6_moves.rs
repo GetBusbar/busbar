@@ -114,7 +114,7 @@ fn legacy_plane(map: &[(&str, &str)]) -> LegacyPlane {
 /// What a build whose plane declares `xyz`, adopts `models` and a limits key, and maps its legacy
 /// names, hands the upgrade.
 fn declared(map: &[(&str, &str)]) -> Facts {
-    let mut facts = Facts::of_process(Vec::new(), vec!["protocol".to_owned()]);
+    let mut facts = Facts::of_process(Vec::new(), vec!["protocol".to_owned()], "BUSBAR_PROVIDERS");
     facts.env = no_env;
     let adopt = |from: &[&str], into: &[&str]| Adopted {
         from: from.iter().map(|s| (*s).to_owned()).collect(),
@@ -380,7 +380,7 @@ fn a_1_5_5_providers_only_config_keeps_the_legacy_plane_open() {
 fn arch_1_6_moves_nothing_without_declarations() {
     let dir = Dir::new();
     let path = dir.deployment(SOURCE);
-    let mut facts = Facts::of_process(Vec::new(), vec!["protocol".to_owned()]);
+    let mut facts = Facts::of_process(Vec::new(), vec!["protocol".to_owned()], "BUSBAR_PROVIDERS");
     facts.env = no_env;
     let planned = plan(&Inputs::new(&path, &facts, &accept)).expect("plans");
     let doc: Value = yaml::from_str(planned.planned()).expect("parses");
@@ -453,7 +453,7 @@ fn arch_1_6_moves_a_1_5_5_ledger_round_trips_with_identical_totals() {
             bucket: "b1".to_owned(),
             key_id: "k1".to_owned(),
             provider: "vertex".to_owned(),
-            model: "gemini".to_owned(),
+            lane: "gemini".to_owned(),
             key_group_at_use: "g".to_owned(),
             pricing_version: "v1".to_owned(),
             units: counts(3, 1_250_000_000, 2_000_000, 7_000_000, 0),
@@ -463,7 +463,7 @@ fn arch_1_6_moves_a_1_5_5_ledger_round_trips_with_identical_totals() {
             bucket: "b1".to_owned(),
             key_id: "k2".to_owned(),
             provider: "vertex".to_owned(),
-            model: "flash".to_owned(),
+            lane: "flash".to_owned(),
             key_group_at_use: "g".to_owned(),
             pricing_version: "v1".to_owned(),
             units: counts(1, u64::MAX / 4, 1, 0, 9_000_000),
@@ -475,7 +475,7 @@ fn arch_1_6_moves_a_1_5_5_ledger_round_trips_with_identical_totals() {
         window_start: 1_700_000_000,
         headless: false,
         head: counts(4, 0, 0, 0, 0),
-        models: vec![
+        lanes: vec![
             ("gemini".to_owned(), counts(3, 5, 6, 7, 8)),
             ("flash".to_owned(), counts(1, 1, 0, 0, 2)),
         ],
@@ -501,7 +501,7 @@ fn arch_1_6_moves_a_1_5_5_ledger_round_trips_with_identical_totals() {
     let sources: Vec<Units> = metering
         .iter()
         .map(|row| row.units)
-        .chain(usage.models.iter().map(|(_, units)| *units))
+        .chain(usage.lanes.iter().map(|(_, units)| *units))
         .collect();
     let column = |pick: fn(&Units) -> u64| -> u64 { sources.iter().map(pick).sum() };
     let totals = units::totals(&rows).expect("totals");
@@ -816,7 +816,7 @@ fn written(store: &Import) -> Vec<(String, u64, Vec<(String, u64)>)> {
             Native::Metering(row) => {
                 let mut classes = row.classes.clone();
                 classes.sort();
-                Some((row.model.clone(), row.units.requests, classes))
+                Some((row.lane.clone(), row.units.requests, classes))
             }
             _ => None,
         })

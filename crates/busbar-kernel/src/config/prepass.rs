@@ -41,6 +41,9 @@ pub(crate) struct Lifted {
     sections: Vec<&'static str>,
     /// The required top-level sections ([`SectionNames::required_sections`]) the document wrote.
     required_seen: Vec<&'static str>,
+    /// The crypto backend's root section ([`SectionNames::backend_section`]) as written, raw;
+    /// `None` when the document has none (or the backend owns none).
+    backend_section: Option<busbar_contract::yaml::Value>,
 }
 
 impl Lifted {
@@ -53,6 +56,7 @@ impl Lifted {
         deploy.plane_reserved = self.plane_reserved;
         deploy.plane_registration_hooks = self.plane_registration_hooks;
         deploy.instance_sections = self.instance_sections;
+        deploy.backend_section = self.backend_section;
     }
 }
 
@@ -112,7 +116,7 @@ pub const PLANE_ROUTES_KEY: &str = "routes";
 /// here (DESIGN-REFINE §17).
 pub const PLANE_ROUTE_AUDIENCE_KEY: &str = "audience";
 
-/// Every word core owns in a plane section: its card and fees, its transport acceptance and its
+/// Every word core owns in a plane section: its rate card and fees, its transport acceptance and its
 /// routes (each route's `auth_instances` and `audience`). None reaches the plane's bag, so a
 /// plane's settled bag states none but a route audience its migrate adds; the migrator's
 /// write-back of a settled plane block keeps them as the operator wrote them.
@@ -157,6 +161,24 @@ fn negative_fee(fees: &busbar_contract::yaml::Value) -> Option<String> {
     })
 }
 
+/// A plane's `rate_card:`, each lane read under its model: a lane the rate card cannot hold is refused
+/// naming the model it prices (`model '<name>': ...`).
+fn read_card(
+    card: busbar_contract::yaml::Value,
+) -> Result<std::collections::BTreeMap<String, super::RateEntryCfg>, String> {
+    use busbar_contract::yaml::{from_value, Value};
+    let Value::Map(lanes) = card else {
+        return from_value(card).map_err(|e| e.to_string());
+    };
+    let mut card = std::collections::BTreeMap::new();
+    for (model, lane) in lanes {
+        let model: String = from_value(model).map_err(|e| e.to_string())?;
+        let lane = from_value(lane).map_err(|e| format!("model '{model}': {e}"))?;
+        card.insert(model, lane);
+    }
+    Ok(card)
+}
+
 fn plane_remainder_in<'de, D: Deserializer<'de>>(
     section_key: &'static str,
     plane: &str,
@@ -177,7 +199,8 @@ fn plane_remainder_in<'de, D: Deserializer<'de>>(
         D::Error::custom(format!("{section_key}.{key}: {e}"))
     };
     if let Some(card) = take(card_key) {
-        let card = busbar_contract::yaml::from_value(card).map_err(|e| fail(card_key, e))?;
+        let card = read_card(card)
+            .map_err(|why| D::Error::custom(format!("{section_key}.{card_key}: {why}")))?;
         lifted.plane_rate_cards.insert(plane.to_string(), card);
     }
     if let Some(fees) = take(fees_key) {
@@ -220,9 +243,9 @@ fn plane_remainder_in<'de, D: Deserializer<'de>>(
 /// "Reserved at the top of every plane section" and "Reserved settings Busbar owns"; ARCH-PLAN
 /// D1): the all-section `hooks` attach list, the `upstream_credentials` default, the
 /// `usage_observations` accounting policy, the section's `pools` and its `work` bounds. Lifted
-/// off the plane's bag into [`super::DeployCfg::plane_reserved`], beside the card, fees, transport
+/// off the plane's bag into [`super::DeployCfg::plane_reserved`], beside the rate card, fees, transport
 /// acceptance and routes: a plane is handed none of them. A block written under core's own word
-/// `pools` (the root term of a plane whose block IS its pools) has its pools at its top, so there
+/// `pools` (the root term of a plane whose block IS its member sets) has its member sets at its top, so there
 /// only the three section words are core's, as the validator's deal reads it.
 pub const PLANE_SECTION_CORE_WORDS: [&str; 5] = [
     busbar_contract::section::REGISTRATION_HOOKS_KEY,
@@ -262,6 +285,8 @@ pub fn plane_bag(
 enum KeyOutcome<V, S> {
     Forward(V),
     Lift(S),
+    /// The crypto backend's own root section: read raw, never by core.
+    Backend(S),
 }
 
 struct KeySeed<'a, S> {
@@ -290,14 +315,11 @@ impl<'de, S: DeserializeSeed<'de>> Visitor<'de> for KeySeed<'_, S> {
     }
 
     fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
-        if let Some(required) = self
-            .names
-            .required_sections()
-            .iter()
-            .copied()
-            .find(|s| *s == v)
-        {
+        if let Some(required) = self.names.is_required_section(v) {
             self.required_seen.push(required);
+        }
+        if self.names.backend_section() == Some(v) && !super::recognizer::is_core_key(v) {
+            return Ok(KeyOutcome::Backend(self.inner));
         }
         if v == "upstreams" {
             return Err(E::custom("unknown field `upstreams`: move each entry's dial settings into the registration that uses it, under that plane's declared registration path"));
@@ -383,6 +405,18 @@ impl<'de, M: MapAccess<'de>> MapAccess<'de> for LiftingMap<'_, M> {
                     })?;
                     seed = returned;
                 }
+                Some(KeyOutcome::Backend(returned)) => {
+                    let key = self
+                        .names
+                        .backend_section()
+                        .expect("a backend key is the backend's section");
+                    if self.seen_lifted.contains(&key) {
+                        return Err(Self::Error::duplicate_field(key));
+                    }
+                    self.seen_lifted.push(key);
+                    self.lifted.backend_section = self.inner.next_value_seed(RawBlock)?;
+                    seed = returned;
+                }
             }
         }
     }
@@ -396,6 +430,17 @@ impl<'de, M: MapAccess<'de>> MapAccess<'de> for LiftingMap<'_, M> {
 
     fn size_hint(&self) -> Option<usize> {
         self.inner.size_hint()
+    }
+}
+
+/// A block read raw, as written: `None` when it is explicitly null.
+struct RawBlock;
+
+impl<'de> DeserializeSeed<'de> for RawBlock {
+    type Value = Option<busbar_contract::yaml::Value>;
+
+    fn deserialize<D: Deserializer<'de>>(self, de: D) -> Result<Self::Value, D::Error> {
+        busbar_contract::yaml::untyped_option(de)
     }
 }
 
@@ -461,12 +506,16 @@ fn read_document<'de, M: MapAccess<'de>, T: Deserialize<'de>>(
         lifted: &mut lifted,
         seen_lifted: Vec::new(),
     }))?;
-    // A section an admitted plane requires (its describe's D_REQUIRES_SECTION, the row's
+    // A section a plane this document opens requires (its describe's D_REQUIRES_SECTION, the row's
     // `required_config_sections`) that the document omits is refused with the grammar's own
-    // missing-field text: 1.5.5's bytes for `providers`. A section no admitted plane requires may
-    // be omitted.
+    // missing-field text: 1.5.5's bytes for `providers`. A plane is opened only by its own section
+    // (LAW 7: no section, no plane), so a linked plane the document never writes requires nothing,
+    // and a section no opened plane requires may be omitted.
     if let Some(missing) = (names.required_sections().iter().copied())
-        .find(|section| !lifted.required_seen.contains(section))
+        .find(|(instance, section)| {
+            lifted.sections.contains(instance) && !lifted.required_seen.contains(section)
+        })
+        .map(|(_, section)| section)
     {
         return Err(M::Error::missing_field(missing));
     }

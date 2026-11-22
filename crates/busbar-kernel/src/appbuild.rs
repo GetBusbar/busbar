@@ -138,9 +138,9 @@ fn catalog_lanes(
         .collect())
 }
 
-/// Every named pool of every plane's provider catalog, by its configured name, in name order. The
+/// Every named member set of every plane's provider catalog, by its configured name, in name order. The
 /// lane tables (and every reader of them: the money path's unpriced-model refusal, group budget
-/// references, `/stats`, `/metrics`) know a pool by that name alone, so two planes configuring one
+/// references, `/stats`, `/metrics`) know a member set by that name alone, so two planes configuring one
 /// name are refused rather than merged.
 fn catalog_pools(catalogs: &ProviderCatalogs) -> Result<Vec<(&str, &config::PoolCfg)>, String> {
     let mut pools = std::collections::BTreeMap::<&str, (&str, &config::PoolCfg)>::new();
@@ -163,9 +163,9 @@ fn catalog_pools(catalogs: &ProviderCatalogs) -> Result<Vec<(&str, &config::Pool
         .collect())
 }
 
-/// The all-pools upstream-credential default the lane tables report (`App::upstream_creds`: the
+/// The all-member sets upstream-credential default the lane tables report (`App::upstream_creds`: the
 /// keys-versus-passthrough boot warning and the admin auth view). It is each plane's block default,
-/// which that plane's direct-model walks carry (a direct model has no pool of its own to override
+/// which that plane's direct-model walks carry (a direct model has no member set of its own to override
 /// it). Planes stating different defaults report the one that forwards or binds caller
 /// credentials, so neither reader hides it: passthrough if any plane states it, else connection if
 /// any does, else own.
@@ -428,7 +428,19 @@ impl RawDocuments<'_> {
         self,
         read: Arc<config::grammar::PreparedConfigRead>,
     ) -> Result<LoadedConfig, String> {
-        read.check_plugins(&self.plugins_block()?)?;
+        self.typed_prepared_pinned(read, &std::collections::BTreeMap::new())
+    }
+
+    /// [`Self::typed_prepared`] where the read was admitted under the Store's version pins: the
+    /// document's own `plugins:` block is held to the same pins before it is compared.
+    pub fn typed_prepared_pinned(
+        self,
+        read: Arc<config::grammar::PreparedConfigRead>,
+        pins: &std::collections::BTreeMap<String, String>,
+    ) -> Result<LoadedConfig, String> {
+        let mut block = self.plugins_block()?;
+        config::overlay::apply_plugin_versions(&mut block, pins);
+        read.check_plugins(&block)?;
         let mut loaded = self.typed(read.grammar())?;
         read.attach(&mut loaded.deploy)?;
         Ok(loaded)
@@ -958,7 +970,11 @@ impl DiskRead {
             },
         )?;
         let mut loaded = match read {
-            Some(read) => raw.typed_prepared(read)?,
+            Some(read) => {
+                let none = std::collections::BTreeMap::new();
+                let pins = doc.as_ref().map_or(&none, |doc| &doc.plugin_versions);
+                raw.typed_prepared_pinned(read, pins)?
+            }
             None => raw.typed(grammar)?,
         };
         // A stored patch from an earlier binary that moves the operator credential is refused at
@@ -2104,7 +2120,7 @@ async fn build_app_native(
     let mut by_model = HashMap::new();
 
     // Core charges no flat fee of its own (ROOT-TERM-CUT): a plane's per-request fee is that
-    // plane's (`plane_fees`, applied below), so the root card's flat figure is the absent fee, 0.
+    // plane's (`plane_fees`, applied below), so the root rate card's flat figure is the absent fee, 0.
     let cost = crate::cost::CostModel::resolve_parts(cfg.rate_card.as_ref(), 0, &cfg.groups);
     let cost = Arc::new(cost.with_plane_fees(&cfg.plane_fees));
 
@@ -2135,7 +2151,7 @@ async fn build_app_native(
     provider_credentials_resolve(&cfg.providers, &secret_resolver)?;
 
     // The lane tables are read from the provider catalogs this configuration resolved (each
-    // plane's own members and pools, ROOT-TERM-CUT G4), the same plan the seat egress walks.
+    // plane's own members and member sets, ROOT-TERM-CUT G4), the same plan the seat egress walks.
     let catalogs = cfg.grammar.provider_catalogs().cloned().unwrap_or_default();
     for (model, member) in catalog_lanes(&catalogs)? {
         let Some(provider_cfg) = cfg.providers.get(&member.provider) else {
@@ -2804,6 +2820,7 @@ async fn build_app_native(
     // initial default with its actual CLI/env provenance; subsequent generations inherit it.
     if let Some(prior) = prior {
         app.providers_override.clone_from(&prior.providers_override);
+        app.retired_launch_env.clone_from(&prior.retired_launch_env);
     }
     app.config_pending_restart = prior
         .map(|app| app.config_pending_restart.clone())

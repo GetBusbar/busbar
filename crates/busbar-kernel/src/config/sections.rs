@@ -260,9 +260,8 @@ pub struct AdvancedCfg {
     pub wait_for_commit: bool,
     /// The data-plane worker count (`advanced.worker_threads`), a positive integer: `0`, a
     /// negative number and a non-number are refused when the configuration is read, naming the
-    /// key. Read once at start ([`resolve_data_workers`]): `BUSBAR_WORKER_THREADS` wins over it,
-    /// it wins over `TOKIO_WORKER_THREADS`, and absent means the cores this process may use
-    /// ([`data_workers`]). Not in the settings patch: a running engine cannot change it.
+    /// key. Accepted and never read: the data-plane worker count is the cores this process may
+    /// use ([`data_workers`]) whatever this says. Not in the settings patch.
     #[serde(
         default,
         deserialize_with = "deserialize_worker_threads",
@@ -474,89 +473,12 @@ pub const MAX_WORKER_THREADS: usize = u16::MAX as usize;
 /// `std::thread::available_parallelism` reads the process's CPU affinity and, on Linux, the
 /// cgroup v1/v2 CPU quota, so a container gets its CPU limit and a pinned process its cpuset.
 /// Where the operating system cannot say, one worker. Never more than the runtime can run
-/// ([`MAX_WORKER_THREADS`]). A launch variable or `advanced.worker_threads` overrides it
-/// ([`resolve_data_workers`]).
+/// ([`MAX_WORKER_THREADS`]). Nothing overrides it.
 #[must_use]
 pub fn data_workers() -> usize {
     std::thread::available_parallelism()
         .map_or(1, std::num::NonZeroUsize::get)
         .min(MAX_WORKER_THREADS)
-}
-
-/// The launch variable that wins over `advanced.worker_threads` (1.5.5's order).
-pub const WORKER_THREADS_ENV: &str = "BUSBAR_WORKER_THREADS";
-/// Tokio's own launch variable, which `advanced.worker_threads` wins over (1.5.5's order).
-pub const TOKIO_WORKER_THREADS_ENV: &str = "TOKIO_WORKER_THREADS";
-
-/// What chose the data-plane worker count.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WorkersFrom {
-    /// A launch variable ([`WORKER_THREADS_ENV`] or [`TOKIO_WORKER_THREADS_ENV`]).
-    Variable(&'static str),
-    /// `advanced.worker_threads`.
-    Setting,
-    /// The cores this process may use ([`data_workers`]).
-    Available,
-}
-
-impl std::fmt::Display for WorkersFrom {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Variable(name) => f.write_str(name),
-            Self::Setting => f.write_str("advanced.worker_threads"),
-            Self::Available => f.write_str("the CPU cores this process may use"),
-        }
-    }
-}
-
-/// The data-plane worker count decided at start, what chose it, and one line for each launch
-/// variable that was set but could not be read.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DataWorkers {
-    pub count: usize,
-    pub from: WorkersFrom,
-    pub notes: Vec<String>,
-}
-
-/// THE DATA-PLANE WORKER COUNT, the one place it is decided, read once at start in 1.5.5's order:
-/// [`WORKER_THREADS_ENV`] when it is a positive integer, else `advanced.worker_threads`, else
-/// [`TOKIO_WORKER_THREADS_ENV`] when it is a positive integer, else `available` (the cores this
-/// process may use, [`data_workers`]). A variable that is set but is not a positive integer is
-/// said (never echoing its value) and the next source decides, as 1.5.5 did. Every source is held
-/// to [`MAX_WORKER_THREADS`].
-#[must_use]
-pub fn resolve_data_workers(
-    configured: Option<std::num::NonZeroUsize>,
-    variable: impl Fn(&str) -> Option<std::ffi::OsString>,
-    available: usize,
-) -> DataWorkers {
-    let mut notes = Vec::new();
-    let mut read = |name: &'static str| {
-        let value = variable(name)?;
-        let parsed = value
-            .to_str()
-            .and_then(|v| v.trim().parse::<std::num::NonZeroUsize>().ok());
-        if parsed.is_none() {
-            notes.push(format!(
-                "{name} is set but is not a positive integer (at least one); it is ignored"
-            ));
-        }
-        parsed
-    };
-    let (count, from) = if let Some(n) = read(WORKER_THREADS_ENV) {
-        (n.get(), WorkersFrom::Variable(WORKER_THREADS_ENV))
-    } else if let Some(n) = configured {
-        (n.get(), WorkersFrom::Setting)
-    } else if let Some(n) = read(TOKIO_WORKER_THREADS_ENV) {
-        (n.get(), WorkersFrom::Variable(TOKIO_WORKER_THREADS_ENV))
-    } else {
-        (available, WorkersFrom::Available)
-    };
-    DataWorkers {
-        count: count.clamp(1, MAX_WORKER_THREADS),
-        from,
-        notes,
-    }
 }
 
 /// What a refused `advanced.worker_threads` is said to need: the key, by name.
@@ -830,10 +752,10 @@ impl TryFrom<RecordsDoc> for RecordsCfg {
 ///
 /// `units:` prices the OPEN meter classes a plane declares on this lane (for example
 /// `search_units`, `hops`), keyed by the class string, each rate in micro-units per unit like
-/// the four above but parsed EXACTLY, with no float, straight into the card's integer nano-unit
+/// the four above but parsed EXACTLY, with no float, straight into the rate card's integer nano-unit
 /// representation ([`UnitRate`]). Absent ⇒ no open class is priced
 /// here, and a hit on one refuses (#42). A reserved class named under `units:` is refused at boot
-/// (it would be priced twice). Omitted from the serialized form when empty, so an existing card
+/// (it would be priced twice). Omitted from the serialized form when empty, so an existing rate card
 /// round-trips byte-identically.
 #[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Default)]
 #[serde(deny_unknown_fields)]
@@ -846,8 +768,40 @@ pub struct RateEntryCfg {
     pub cache_read_utok: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_write_utok: Option<f64>,
-    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "std::collections::BTreeMap::is_empty",
+        deserialize_with = "units_by_class"
+    )]
     pub units: std::collections::BTreeMap<String, UnitRate>,
+}
+
+/// `units:` as written, each rate read under its class: a rate the rate card cannot hold is refused
+/// naming the class it prices (`units.<class>: ...`), on every path that reads a lane.
+fn units_by_class<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<std::collections::BTreeMap<String, UnitRate>, D::Error> {
+    struct ByClass;
+    impl<'de> serde::de::Visitor<'de> for ByClass {
+        type Value = std::collections::BTreeMap<String, UnitRate>;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a map from a meter class to its rate")
+        }
+        fn visit_map<A: serde::de::MapAccess<'de>>(
+            self,
+            mut map: A,
+        ) -> Result<Self::Value, A::Error> {
+            let mut units = std::collections::BTreeMap::new();
+            while let Some(class) = map.next_key::<String>()? {
+                let rate = map.next_value::<UnitRate>().map_err(|e| {
+                    <A::Error as serde::de::Error>::custom(format_args!("units.{class}: {e}"))
+                })?;
+                units.insert(class, rate);
+            }
+            Ok(units)
+        }
+    }
+    d.deserialize_map(ByClass)
 }
 
 impl RateEntryCfg {
@@ -857,7 +811,7 @@ impl RateEntryCfg {
         self.cache_write_utok.unwrap_or(self.input_utok)
     }
 
-    /// Whether this lane prices the token classes under `units` (the 1.6.0 card, ROOT-TERM-CUT:
+    /// Whether this lane prices the token classes under `units` (the 1.6.0 rate card, ROOT-TERM-CUT:
     /// `units.{input,output,cache_read,cache_write}`): it names one of them there. Such a lane
     /// prices each token class only by `units`, and one it leaves out is UNPRICED, never 0. Any other
     /// lane keeps the 1.5.5 reading of the four `*_utok` fields (an omitted tier prices at 0).
@@ -911,7 +865,7 @@ impl RateEntryCfg {
 
     pub fn raw_tier_rates(&self) -> busbar_contract::billing::RawTierRates {
         if self.prices_tokens_by_units() {
-            // Exact: each rate is the integer nano-units the card parsed, never a float.
+            // Exact: each rate is the integer nano-units the rate card parsed, never a float.
             let unit = |class: &str| self.units.get(class).map(|rate| rate.nanos_per_unit());
             let [input, output, cache_read, cache_write] = busbar_contract::records::RESERVED_UNITS;
             return busbar_contract::billing::RawTierRates {
@@ -933,7 +887,7 @@ impl RateEntryCfg {
 
 /// The models of a root `rate_card:` mapping whose `cache_write_utok` is the number 0 (`0` or
 /// `0.0`). In a root `rate_card:` that spelling is 1.5.5's "no separate write tariff" (1.5.5 billed
-/// Chat cache writes inside the input and wrote `0` into every card), never a free write class. The
+/// Chat cache writes inside the input and wrote `0` into every rate card), never a free write class. The
 /// one predicate both the startup/migration unfold and the reload refusal use, so they cover the
 /// same keys: root entries only (plane `rate_card:` blocks are not 1.5.5 shapes), and only a
 /// number (a non-number is refused downstream as written).
@@ -972,7 +926,7 @@ pub fn rate_entry_per_mtok(r: &RateEntryCfg) -> f64 {
 /// may back MULTIPLE named instances: two `request-log-webhook`s shipping to two different URLs is a
 /// real deployment (app logs + SIEM) that the type-keyed shape could not express at all.
 ///
-/// The four modules map onto the export-ABI streams: `prometheus` → Metrics (PULL
+/// The four modules map onto the export-ABI flows: `prometheus` → Metrics (PULL
 /// `/metrics`), `request-log-webhook` / `request-log-file` → Logs (PUSH per request), `otlp` →
 /// Traces. `otlp` ABSORBS the DELETED `observability:` block's only remaining field (`otlp_url`), so
 /// `export:` is now the single telemetry-egress surface.
@@ -984,7 +938,7 @@ pub struct ExportDefCfg {
     pub module: String,
     /// `streams:` — WHAT this sink subscribes to, as tokens of the frozen
     /// `busbar_contract::export_stream::ExportStream` vocabulary. Each stream carries DOCUMENTED
-    /// DEFAULT FIELDS. Absent ⇒ the streams the instance's `module:` itself carries (which is what
+    /// DEFAULT FIELDS. Absent ⇒ the flows the instance's `module:` itself carries (which is what
     /// every pre-projection config means), never "nothing".
     ///
     /// Deserialized as RAW STRINGS, not as the typed enum, so every diagnostic is ours: serde's
@@ -994,7 +948,7 @@ pub struct ExportDefCfg {
     #[serde(default)]
     pub streams: Option<Vec<String>>,
     /// `fields:` — an optional EXHAUSTIVE OVERRIDE of what this sink receives. If present it fully
-    /// REPLACES the subscribed streams' default field sets; it is never additive.
+    /// REPLACES the subscribed flows' default field sets; it is never additive.
     ///
     /// THE ASYMMETRY WITH `hooks:` IS DELIBERATE AND IS A SECURITY PROPERTY. `hooks:` lists COMBINE
     /// ADDITIVELY (see busbar-core's `config::overlay`) because hooks compose BEHAVIOUR. Projections

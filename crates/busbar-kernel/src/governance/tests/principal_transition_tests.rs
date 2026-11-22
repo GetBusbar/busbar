@@ -2129,7 +2129,7 @@ async fn fresh_record_bootstrap_refuses_durable_unattested_existing_and_wrong_st
         &sha(),
         &[],
         false,
-        "a2a",
+        "agents",
         &sha()
     )
     .await
@@ -2141,7 +2141,7 @@ async fn fresh_record_bootstrap_refuses_durable_unattested_existing_and_wrong_st
         &sha(),
         &[],
         true,
-        "a2a",
+        "agents",
         &sha()
     )
     .await
@@ -2154,7 +2154,7 @@ async fn fresh_record_bootstrap_refuses_durable_unattested_existing_and_wrong_st
         &sha(),
         &[],
         true,
-        "a2a",
+        "agents",
         &sha()
     )
     .await
@@ -2178,7 +2178,7 @@ async fn fresh_record_bootstrap_refuses_durable_unattested_existing_and_wrong_st
         &sha(),
         &[],
         true,
-        "a2a",
+        "agents",
         &sha(),
     )
     .await
@@ -2189,7 +2189,7 @@ async fn fresh_record_bootstrap_refuses_durable_unattested_existing_and_wrong_st
         &sha(),
         &[],
         true,
-        "a2a",
+        "agents",
         &sha()
     )
     .await
@@ -2210,7 +2210,7 @@ async fn fresh_record_bootstrap_consumes_real_baseline_witness_once_and_scopes_c
         &sha(),
         &[],
         true,
-        "a2a",
+        "agents",
         &sha(),
     )
     .await
@@ -2223,14 +2223,14 @@ async fn fresh_record_bootstrap_consumes_real_baseline_witness_once_and_scopes_c
         .await
         .is_err());
     let caller = busbar_contract::services::Caller::for_test(
-        Arc::from("a2a"),
+        Arc::from("agents"),
         busbar_contract::kinds::codes::KindCode::Plane,
     );
     assert!(!grant.accepts(&caller));
     grant.bind_caller(&caller).unwrap();
     assert!(grant.accepts(&caller));
     let replacement = busbar_contract::services::Caller::for_test(
-        Arc::from("a2a"),
+        Arc::from("agents"),
         busbar_contract::kinds::codes::KindCode::Plane,
     );
     assert!(!grant.accepts(&replacement));
@@ -2301,7 +2301,7 @@ async fn native_guard_validates_exact_baseline_and_refuses_missing_or_changed_id
                 panic!("body chunks only put")
             };
             NativeMutation::Put {
-                schema,
+                schema: schema.into_owned(),
                 key,
                 value: busbar_contract::Secret::new(value),
             }

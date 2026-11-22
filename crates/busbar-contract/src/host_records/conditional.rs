@@ -11,6 +11,7 @@ use crate::kinds::codes::extensions;
 use crate::records::size_limits::HARD_MAX_BYTES;
 use crate::records::OpId;
 use crate::secure::{SecureString, SecureVec};
+use std::borrow::Cow;
 use zeroize::Zeroize;
 
 /// The request and result codec version.
@@ -27,8 +28,8 @@ pub use crate::host_records::{Decision, Expected};
 /// One exact, opaque record comparison.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Predicate {
-    /// The record schema.
-    pub schema: String,
+    /// The record schema: a declared schema's own fixed name, or a decoded one.
+    pub schema: Cow<'static, str>,
     /// The opaque key; never interpreted as text.
     pub key: Vec<u8>,
     /// The required pre-mutation value.
@@ -41,7 +42,7 @@ pub enum Mutation {
     /// Store a nonempty record. Empty legacy puts mean deletion, so use `Delete` explicitly.
     Put {
         /// The record schema.
-        schema: String,
+        schema: Cow<'static, str>,
         /// The opaque key.
         key: Vec<u8>,
         /// The record bytes.
@@ -50,14 +51,14 @@ pub enum Mutation {
     /// Remove the record, if present.
     Delete {
         /// The record schema.
-        schema: String,
+        schema: Cow<'static, str>,
         /// The opaque key.
         key: Vec<u8>,
     },
     /// Delete every key with this raw prefix and exact byte length in the named schema.
     DeleteRange {
         /// The record schema.
-        schema: String,
+        schema: Cow<'static, str>,
         /// The opaque byte prefix.
         prefix: Vec<u8>,
         /// Exact key byte length, checked for the platform and at least the prefix length.
@@ -70,8 +71,8 @@ impl Mutation {
     #[must_use]
     pub fn address(&self) -> (&str, &[u8]) {
         match self {
-            Self::Put { schema, key, .. } | Self::Delete { schema, key } => (schema, key),
-            Self::DeleteRange { schema, prefix, .. } => (schema, prefix),
+            Self::Put { schema, key, .. } | Self::Delete { schema, key } => (&**schema, key),
+            Self::DeleteRange { schema, prefix, .. } => (&**schema, prefix),
         }
     }
 }
@@ -89,9 +90,18 @@ pub struct Request {
     pub mutations: Vec<Mutation>,
 }
 
+/// Wipe a decoded schema name and empty it. A declared one is fixed program text: there is
+/// nothing to wipe, so it is only let go.
+fn wipe_schema(schema: &mut Cow<'static, str>) {
+    match schema {
+        Cow::Owned(owned) => owned.zeroize(),
+        Cow::Borrowed(_) => *schema = Cow::Borrowed(""),
+    }
+}
+
 impl Zeroize for Predicate {
     fn zeroize(&mut self) {
-        self.schema.zeroize();
+        wipe_schema(&mut self.schema);
         self.key.zeroize();
         self.expected.zeroize();
     }
@@ -100,16 +110,16 @@ impl Zeroize for Mutation {
     fn zeroize(&mut self) {
         match self {
             Self::Put { schema, key, value } => {
-                schema.zeroize();
+                wipe_schema(schema);
                 key.zeroize();
                 value.zeroize();
             }
             Self::Delete { schema, key } => {
-                schema.zeroize();
+                wipe_schema(schema);
                 key.zeroize();
             }
             Self::DeleteRange { schema, prefix, .. } => {
-                schema.zeroize();
+                wipe_schema(schema);
                 prefix.zeroize();
             }
         }
@@ -133,7 +143,7 @@ impl Request {
         }
         let mut predicates = std::collections::HashSet::new();
         for predicate in &self.predicates {
-            if !predicates.insert((predicate.schema.as_str(), predicate.key.as_slice())) {
+            if !predicates.insert((&*predicate.schema, predicate.key.as_slice())) {
                 return Err("duplicate record transaction predicate address");
             }
             if let Expected::Bytes(bytes) = &predicate.expected {
@@ -199,7 +209,7 @@ impl Request {
     pub fn carrier(&self) -> Option<(&str, &[u8])> {
         self.predicates
             .first()
-            .map(|p| (p.schema.as_str(), p.key.as_slice()))
+            .map(|p| (&*p.schema, p.key.as_slice()))
     }
 
     /// Canonical body fingerprint used by the existing applied-only dedupe log.
@@ -286,7 +296,7 @@ impl Request {
             };
             request.predicates.reserve(1);
             request.predicates.push(Predicate {
-                schema: schema.into_string(),
+                schema: Cow::Owned(schema.into_string()),
                 key: key.into_vec(),
                 expected,
             });
@@ -314,16 +324,16 @@ impl Request {
             request.mutations.reserve(1);
             request.mutations.push(match tag {
                 0 => Mutation::Put {
-                    schema: schema.into_string(),
+                    schema: Cow::Owned(schema.into_string()),
                     key: key.into_vec(),
                     value: value.into_vec(),
                 },
                 1 => Mutation::Delete {
-                    schema: schema.into_string(),
+                    schema: Cow::Owned(schema.into_string()),
                     key: key.into_vec(),
                 },
                 2 => Mutation::DeleteRange {
-                    schema: schema.into_string(),
+                    schema: Cow::Owned(schema.into_string()),
                     prefix: key.into_vec(),
                     exact_key_length,
                 },

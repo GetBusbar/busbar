@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Cold code of `crate::export_pump`: the text of a refusal or a failed start, spelled only when
+//! Cold code of `crate::export::pump`: the text of a refusal or a failed start, spelled only when
 //! one happens.
 
 use busbar_ports::PortError;
@@ -38,16 +38,4 @@ pub(crate) fn start_failed(label: &str, error: &std::io::Error) -> String {
 #[cold]
 pub(crate) fn thread_name(label: &str) -> String {
     format!("export-{label}")
-}
-
-/// A hook scrape of an instance that mounts no hook scope.
-#[cold]
-pub(crate) fn no_hook_families() -> String {
-    "this instance renders no hook families".to_string()
-}
-
-/// A serve of a route an export instance never owns.
-#[cold]
-pub(crate) fn serves_no_routes() -> String {
-    "a MIN-3 export instance serves no routes of its own".to_string()
 }

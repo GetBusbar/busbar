@@ -33,6 +33,16 @@ fn posted(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
         .collect()
 }
 
+/// A forwarded submission as plain pairs, to compare.
+fn plain(
+    submitted: &[(String, busbar_contract::redacted::Secret<String>)],
+) -> Vec<(String, String)> {
+    submitted
+        .iter()
+        .map(|(k, v)| (k.clone(), v.expose(&crate::seal::lend()).clone()))
+        .collect()
+}
+
 // ---- the account key -------------------------------------------------------------------------
 
 #[test]
@@ -99,7 +109,7 @@ fn undeclared_extra_fields_do_not_change_the_key_and_are_not_forwarded() {
     .unwrap();
     assert_eq!(c.account.as_deref(), Some("alice"));
     assert_eq!(
-        c.forwarded,
+        plain(&c.forwarded),
         posted(&[("username", "alice"), ("password", "pw")]),
         "declared names only, in declared order"
     );
@@ -172,11 +182,11 @@ impl CredentialDoor for Fake {
         &'a self,
         _: &'a str,
         _: String,
-        submitted: Vec<(String, String)>,
+        submitted: Vec<(String, busbar_contract::redacted::Secret<String>)>,
     ) -> DoorFuture<'a, (LoginJudged, Option<RejectHint>)> {
         Box::pin(async move {
             self.calls.fetch_add(1, Ordering::SeqCst);
-            lock(&self.seen).push(submitted);
+            lock(&self.seen).push(plain(&submitted));
             if let Some(g) = &self.gate {
                 g.notified().await;
             }

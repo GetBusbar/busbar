@@ -116,19 +116,16 @@ fn proto_b() -> &'static str {
 
 #[test]
 fn test_validate_rejects_bad_protocol() {
-    let mut providers = HashMap::new();
-    let bad = make_provider("nope", "https://api.example.com", "API_KEY");
-    providers.insert("bad".to_string(), bad);
-
-    let ok = make_provider(
-        proto_a(),
-        "https://api.vendor-a.example.com",
-        "VENDOR_A_KEY",
-    );
-    providers.insert("good".to_string(), ok);
-
-    let cfg = make_root_cfg(providers);
-    let errs = validate(&cfg).expect_err("unknown protocol must fail validation");
+    // KA-F34 (D62): the protocol is judged at resolve, against the planes the read admitted, for
+    // every provider a model reaches.
+    let errs = Doc::new()
+        .provider("bad", "nope", "https://api.example.com")
+        .provider("good", proto_a(), "https://api.vendor-a.example.com")
+        .model("bad_model", make_model("bad", 10))
+        .model("good_model", make_model("good", 10))
+        .read()
+        .err()
+        .expect("unknown protocol must fail resolve");
     assert!(
         errs.iter()
             .any(|e| e.contains("unknown protocol 'nope'") && e.contains("'bad'")),
@@ -157,16 +154,18 @@ fn test_validate_rejects_bad_protocol() {
 
 #[test]
 fn test_error_map_invalid_class_message_lists_full_valid_set() {
-    let mut providers = HashMap::new();
-    let mut p = make_provider(proto_a(), "https://api.example.com", "API_KEY");
-
-    p.error_map.clear();
-    p.error_map
-        .insert("429".to_string(), "not_a_class".to_string());
-    providers.insert("bad".to_string(), p);
-
-    let cfg = make_root_cfg(providers);
-    let errs = validate(&cfg).expect_err("invalid StatusClass must fail validation");
+    // KA-F34 (D62): the class words are judged at resolve, for every provider a model reaches.
+    let errs = Doc::new()
+        .provider_mapping(
+            "bad",
+            proto_a(),
+            "https://api.example.com",
+            ("429", "not_a_class"),
+        )
+        .model("bad_model", make_model("bad", 10))
+        .read()
+        .err()
+        .expect("invalid StatusClass must fail resolve");
 
     let msg = errs
         .iter()
@@ -311,49 +310,11 @@ fn test_validate_token_url_ssrf_and_scheme() {
         "uppercase HTTPS token_url must not trip the scheme guard; got: {up:?}"
     );
 
-    for scheme in ["http", "HTTP"] {
-        let errs = build(&format!("{scheme}://token.example.com/oauth"));
-        assert!(
-            errs.iter()
-                .any(|e| e.contains("token_url") && e.contains("https")),
-            "{scheme}:// public token_url must be rejected; got: {errs:?}"
-        );
-    }
-
-    // SEC-2 (#297 model A): no private or loopback host is exempt from TLS for a token endpoint.
-    for tu in [
-        "http://\x310.0.0.5/oauth2/token",
-        "http://\x3172.16.4.2/token",
-        "http://\x3192.168.1.20:8080/token",
-        "http://127.0.0.1:9000/token",
-        "http://[::1]:9000/token",
-        "http://localhost:9000/token",
-        "http://example.com/token",
-    ] {
-        let errs = build(tu);
-        let want = format!(
-            "provider 'entra' token_url must use https (got '{tu}'); it carries the client secret, and no private or loopback host is exempt"
-        );
-        assert!(
-            errs.iter().any(|e| *e == want),
-            "an http token_url must be refused whatever its host ({tu}); got: {errs:?}"
-        );
-    }
-
-    for host in ["169.254.169.254", "metadata.google.internal"] {
-        let errs = build(&format!("https://{host}/token"));
-        assert!(
-            errs.iter()
-                .any(|e| e.contains("token_url") && e.contains("metadata")),
-            "token_url at {host} must be SSRF-blocked; got: {errs:?}"
-        );
-    }
-
-    let ws = build("   ");
-    assert!(
-        ws.iter().any(|e| e.contains("token_url")),
-        "whitespace-only token_url must be rejected as missing; got: {ws:?}"
-    );
+    // KA-F34 (spec/ARCH-PLAN.md): core reads no token endpoint; the auth image declares it in `check`
+    // and the loader refuses a plaintext one (BUSBAR-3160, any host, no loopback exemption) and a
+    // cloud-metadata one (BUSBAR-3132) at open. Those refusals are proved where they live, in
+    // plugin-loader `transport_endpoint_tests` (`transport_plaintext_refused_at_check`,
+    // `transport_no_loopback_exemption`, `a_declared_cloud_metadata_endpoint_is_refused_at_open`).
 }
 
 /// One refusal is core's (a pool named like a provider), one is the llm plane's (a member naming
