@@ -19,6 +19,8 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+const PLANE_SECTIONS: &str = include_str!("fixtures/law7_plane_sections.yaml");
+
 const LINE: &str =
     "route 'streaming/5' is not served: no configured auth instance reads 'x-twilio-signature'";
 
@@ -61,7 +63,17 @@ fn boot_with(operator: &str) -> Node {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("the test's work directory");
     let (data, admin) = (boot::free_port(), boot::free_port());
-    std::fs::write(dir.join("providers.yaml"), "{}\n").expect("providers.yaml");
+    // LAW 7: a plane whose section is absent opens no instance, so the routes under test (streaming/5,
+    // llm/7) exist only when the document states those planes: the streaming sections from the shared
+    // fixture and an llm `pools:` section over one keyless mock provider.
+    let planes = PLANE_SECTIONS
+        .replace("{data_port}", &data.to_string())
+        .replace("{admin_port}", &admin.to_string());
+    std::fs::write(
+        dir.join("providers.yaml"),
+        "mock:\n  protocol: openai\n  base_url: \"http://127.0.0.1:9\"\n  error_map: {}\n",
+    )
+    .expect("providers.yaml");
     std::fs::write(
         dir.join("config.yaml"),
         format!(
@@ -76,7 +88,18 @@ store: {{ module: memory }}
   role_bindings:
     anonymous:
       "*": {{ allowed_pools: ["*"] }}
-{admin_auth}"#,
+{admin_auth}providers:
+  mock:
+    api_key: none
+pools:
+  models:
+    test-model:
+      provider: mock
+  insecure_transport: {{ accept: plaintext, reason: "loopback test upstream" }}
+  e2e:
+    members:
+      - {{ model: test-model }}
+{planes}"#,
             admin_auth = if operator.is_empty() {
                 ""
             } else {
