@@ -176,14 +176,32 @@ async fn application(
     let rules = Arc::new(crate::root::door_steps::Rules::default())
         as Arc<dyn busbar_kernel::appbuild::RootRules>;
     let plugin_config = plugins::trusted_config(directory);
-    let crate::root::min3_boot::fixture::Fixture {
-        backend,
-        rules,
-        owners: _owners,
-    } = crate::root::min3_boot::fixture::open(&config, &plugin_config, rules.clone())
-        .await
-        .expect("the actual Store reopens the configuration authority");
-    let store = crate::root::real_store::core_over(backend).await;
+    // A new namespace is provisioned once, with its creation witness, as a deployment's first
+    // boot does; the restarted process reopens the retained namespace normally.
+    let (store, rules, _owners) = if first {
+        let crate::root::min3_boot::fixture::Admitted { core, rules } =
+            crate::root::test_plugins::bootstrap_fresh_application_store(
+                &config,
+                &plugin_config,
+                directory,
+            )
+            .await
+            .expect("the actual Store provisions the configuration authority");
+        (core, rules, None)
+    } else {
+        let crate::root::min3_boot::fixture::Fixture {
+            backend,
+            rules,
+            owners,
+        } = crate::root::min3_boot::fixture::open(&config, &plugin_config, rules.clone())
+            .await
+            .expect("the actual Store reopens the configuration authority");
+        (
+            crate::root::real_store::core_over(backend).await,
+            rules,
+            Some(owners),
+        )
+    };
     let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(store.clone())
         .expect("the actual Store supports conditional configuration records");
     let (app, rotation, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
