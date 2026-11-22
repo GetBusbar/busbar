@@ -28,6 +28,14 @@ impl RequestRoutes {
         pool.member_granted && self.scope_kind.as_deref() == Some(POOL_KIND)
     }
 
+    /// Whether `item` is a member a member-granted section pool is granted on (#108, R5): the
+    /// names such a pool is reached by, besides the ones the walk's `held` lookup holds.
+    pub(super) fn section_member_named(&self, item: &str) -> bool {
+        self.section_pools
+            .values()
+            .any(|pool| self.member_gated(pool) && pool.members.iter().any(|member| member == item))
+    }
+
     /// Whether `key` may route over section pool `name` (`DoorPools::pool_granted`): an ordinary
     /// pool on its own name; a member-granted pool on any member the key grants, never on its
     /// name (#108, R5).

@@ -66,6 +66,22 @@ impl<'k> Grants<'k> {
         !self.admin && !kind.is_empty() && !matches!(self.kind(kind), Reach::None)
     }
 
+    /// Whether the grant reaches an item of `kind` that `held` names, judged before the plane
+    /// names the item (DESIGN-REFINE GS-1): `["*"]` reaches every item; a list reaches one only
+    /// where `held` names at least one listed item, so a list naming none of them reaches nothing
+    /// whatever the request asks for. Necessary, never sufficient, like [`Self::holds_kind`].
+    #[must_use]
+    pub fn reaches_any(&self, kind: &str, held: impl Fn(&str) -> bool) -> bool {
+        if self.admin || kind.is_empty() {
+            return false;
+        }
+        match self.kind(kind) {
+            Reach::All => true,
+            Reach::Listed => self.of_kind(kind).any(held),
+            Reach::None => false,
+        }
+    }
+
     /// What the grant reaches of `kind`.
     fn kind(&self, kind: &str) -> Reach {
         let (mut names, mut all) = (0usize, false);
