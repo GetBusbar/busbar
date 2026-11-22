@@ -530,7 +530,11 @@ impl Stream {
 }
 
 /// The next waiting piece of `one`, copied into `buf` (and released from the inbox once whole).
-fn take_from(one: &mut Stream, buf: &mut [u8]) -> Option<Result<Piece, NativeFailure>> {
+fn take_from(
+    one: &mut Stream,
+    buf: &mut [u8],
+    far_end_closed: bool,
+) -> Option<Result<Piece, NativeFailure>> {
     let id = StreamId(one.id);
     let first = one.inbox.front_mut()?;
     let piece = match first {
@@ -601,7 +605,7 @@ fn take_from(one: &mut Stream, buf: &mut [u8]) -> Option<Result<Piece, NativeFai
             // Kept for the reader: on a message wire it is the code the far end closed with.
             one.close_code = Some(code);
             one.inbox.clear();
-            return Some(Err(crate::cold::conns::native_reset(code)));
+            return Some(Err(crate::cold::conns::native_reset(code, far_end_closed)));
         }
     };
     one.inbox.pop_front();
@@ -1655,7 +1659,7 @@ impl NativeConnection {
     /// The next waiting piece of `stream`, copied into `buf` (and released from the inbox once whole).
     fn take_piece(&mut self, stream: u64, buf: &mut [u8]) -> Option<Result<Piece, NativeFailure>> {
         let one = self.streams.iter_mut().find(|one| one.id == stream)?;
-        take_from(one, buf)
+        take_from(one, buf, self.eof)
     }
 
     /// The length of the field block of `stream`'s head, when the head is its next waiting piece: what a reader
