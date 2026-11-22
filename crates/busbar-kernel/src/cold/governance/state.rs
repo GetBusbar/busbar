@@ -169,13 +169,6 @@ pub(crate) fn tickets_encoded_record(
     busbar_contract::Secret::new(bytes)
 }
 
-/// `tickets`: the consumer body a ticket's spend hands back to its caller, who owns it: copied
-/// once per redemption, off the record the spend kept.
-#[cold]
-pub(crate) fn tickets_record_body(body: &[u8]) -> Vec<u8> {
-    body.to_vec()
-}
-
 /// `tickets`: the audit resource of a ticket refused because its signing key rotated.
 #[cold]
 pub(crate) fn tickets_rotated_resource(sub: &str) -> String {
