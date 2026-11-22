@@ -22,8 +22,7 @@ fn resolved(sections: &str) -> RootCfg {
     linked::install();
     let yaml = format!(
         "store: {{module: memory}}\n\
-         providers:\n  acme: {{ api_key: none }}\n\
-         pools:\n  models:\n    m: {{ provider: acme }}\n{sections}"
+         providers:\n  acme: {{ api_key: none }}\n{sections}"
     );
     let deploy =
         busbar_kernel::config::deploy_from_yaml_str(&yaml, &crate::root::boot::axis_test_grammar())
@@ -41,6 +40,9 @@ fn resolved(sections: &str) -> RootCfg {
     );
     let mut cfg = busbar_kernel::config::resolve(&deploy, &defs)
         .unwrap_or_else(|e| panic!("the document resolves: {e:?}"));
+    // The admin chain defaults to `[<operator>, keys]`: bind the linked operator as process start
+    // does before `default_none` reads it.
+    plugins::bind_operator();
     let mut auth = busbar_kernel::config::AuthCfg::default_none();
     auth.chain = vec![busbar_kernel::config::AuthChainEntry::bare("keys")];
     let credentials = plugins::scratch("plane-integration-credentials");
