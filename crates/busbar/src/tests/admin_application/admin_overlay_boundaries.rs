@@ -38,7 +38,7 @@ async fn test_admin_v1_overlay_reset_groups_reverts_to_base() {
         "providers": {},
         "outbound": { "block_private_addresses": false },
         "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture data listener" },
-        "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
+        "auth": { "chain": ["anonymous"], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
         "identity-providers": {},
@@ -513,7 +513,7 @@ async fn test_admin_v1_config_settings_survives_a_real_store_reload() {
     let mut document = json::json!({
         "providers": {},
         "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture data listener" },
-        "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
+        "auth": { "chain": ["anonymous"], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
         "identity-providers": {},
