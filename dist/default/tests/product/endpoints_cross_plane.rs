@@ -83,11 +83,21 @@ async fn build_product(
         crate::root::min3_boot::fixture::resources().expect("the test process's resources");
     let images = crate::root::boot::images::fixture(process, &plugins)
         .expect("the fixture's admitted images supply its grammar");
-    let deploy = busbar_kernel::config::deploy_from_yaml_str(
+    // The document is typed under the read that holds the admitted images, as the boot types it:
+    // only that attached read retains the resolved provider catalogs the App's lane and pool
+    // tables are built from (a merely bound grammar retains none: no lanes, no pools).
+    let read = Arc::new(
+        images
+            .prepared_read(&busbar_kernel::config::grammar::PhaseOneIn::of(&plugins))
+            .expect("the admitted images' prepared read"),
+    );
+    let mut deploy = busbar_kernel::config::deploy_from_yaml_str(
         &serde_json::to_string(&document).expect("the deployment serializes"),
-        &images.grammar,
+        read.grammar(),
     )
     .expect("the product deployment parses");
+    read.attach(&mut deploy)
+        .expect("the read attaches to the document parsed under it");
     let protocol = crate::distribution::config_validation_application::proto_a();
     let defs = std::collections::HashMap::from([(
         "fixture".to_string(),
@@ -121,7 +131,7 @@ async fn build_product(
         images.clone(),
         &cfg,
         guard.clone(),
-        false,
+        None,
     )
     .await
     .expect("admit the signed application Store")
@@ -583,10 +593,13 @@ async fn test_v1_models_restricted_key_sees_only_reachable_names() {
         key: Some(vkey(&["pool-a"])),
     };
     let ids = models_ids(app, gov).await;
+    // A name is listed exactly when admission would approve the key's call of it (COMPLIANCE L2):
+    // a pool grant routes its members but does not make them callable by their own names.
     assert_eq!(
         ids,
-        ["pool-a", "model-a0", "model-a1"],
-        "hidden pool and its private lane must not leak; got {ids:?}"
+        ["pool-a"],
+        "hidden pool and its private lane must not leak, nor a member the key cannot call by \
+         name; got {ids:?}"
     );
 }
 
@@ -681,7 +694,7 @@ async fn test_v1_models_appends_its_own_plane_generations_listed_names() {
     };
     assert_eq!(
         models_ids(Arc::clone(&app), pools_only).await,
-        ["pool-a", "model-a0", "model-a1"],
+        ["pool-a"],
         "a key granting only pools sees no listed name"
     );
     let mut granted = (*vkey(&["pool-a"])).clone();
@@ -698,7 +711,7 @@ async fn test_v1_models_appends_its_own_plane_generations_listed_names() {
     };
     assert_eq!(
         models_ids(app, granted).await,
-        ["pool-a", "model-a0", "model-a1", "listed-a"],
+        ["pool-a", "listed-a"],
         "a grant of the plane's scope kind names what it sees"
     );
 }
