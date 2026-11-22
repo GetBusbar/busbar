@@ -11,7 +11,7 @@ fleet-manifest:
   script:
     - if green_skip; then green_exit; fi
     # fleet/deps.toml [min3-closure] and plugins.yaml: 33 ported, 2 archived, headroom excluded.
-    - k cargo run --locked --quiet -p busbar-ci-checks -- fleet-manifest export-streams
+    - k cargo run --locked --quiet -p busbar-ci-checks -- fleet-manifest export-stream
     - k_done
 
 # --- core's own tree: red until the owning task lands (allow_failure until then, then drop the line) ---------

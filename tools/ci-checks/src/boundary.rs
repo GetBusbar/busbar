@@ -5,7 +5,7 @@
 //! nothing about specific plugins, only kinds" and "plugins know only how to talk to core").
 //!
 //! Over core's tree (`core-boundary`), every Rust file of the repository but `dist/` (composition) and test code
-//! (S1; MGR-C1: no list of scanned paths, so a file no card owns is scanned too). Core speaks the seven kinds,
+//! (S1; MGR-C1: no list of scanned paths, so a file no task owns is scanned too). Core speaks the seven kinds,
 //! the ONE-PATH steps and its generic services, nothing specific (owner rule, ONE-PATH.md):
 //! - S1: the §15.8 identity rule (`core_scan.rs`) over that whole scope, not the old crate list;
 //! - S2 concept-words: no plugin concept word in an identifier, a string literal or a comment. The words are
@@ -21,16 +21,16 @@
 //!   unpacking, signature check), no branch (`if`/`while` conditions incl. `let` patterns, `match` scrutinee,
 //!   arms and guards, `matches!`) reads whether a plugin was linked or dropped in
 //!   (owner, ONE-PATH.md: "core <> 7 kinds <> drop in or compiled in (same thing)").
-//! - S12 issuer-plane-blind: `busbar-core-oauth2` (tests included) names no plane word; S2 allows `oauth`,
-//!   `dpop`, `cimd` inside that crate only. R22 keeps the kernel's `oauth_as:` block, so S12 does not ask the
-//!   kernel to drop that identifier.
+//! - S12 issuer-plane-blind: core's issuer crate (a `plugins.yaml` entry's `issuer_crate:`, tests included)
+//!   names no plane word; S2 allows that entry's vocabulary inside that crate only. R22 keeps the kernel's
+//!   top-level issuer block, so S12 does not ask the kernel to drop that identifier.
 //!
 //! Over a plugin repository (`plugin-boundary <repo-dir>`, run from the plugin's CI):
 //! - S7 planes-no-auth: a plane names no authn item or word outside a third-party payload module;
 //! - S8 auth-no-planes: an auth plugin names no plane and no route;
 //! - S9 plugin-deps: `Cargo.lock` holds no other plugin's repository, no `busbar-ports`, one engine rev, and
-//!   no auth repo carries a `*-oauth-as` crate or states `D_SERVE_PUBLIC` with a well-known
-//!   authorization-server path, and the repo's own crates depend on no engine crate but `busbar-plugin-abi`, `busbar-plugin-test`,
+//!   no auth repo carries a `-<alias>-as` crate of an issuer entry or states `D_SERVE_PUBLIC` with one of
+//!   its `issuer_paths:`, and the repo's own crates depend on no engine crate but `busbar-plugin-abi`, `busbar-plugin-test`,
 //!   `busbar-crypto-backend`;
 //! - S10 fs-by-capability: file access only in a repo whose manifest declares the filesystem need
 //!   (`[package.metadata.busbar] needs = ["filesystem"]`), never by repo name (CC-64).
@@ -53,11 +53,9 @@ use super::fleet::parse_registry;
 use super::plugin_rules::{fs_lines, is_plugin_crate, KINDS};
 use super::{is_test, item_attrs, rel, rust_files, scan_source, sorted_entries, Outcome};
 
-/// Core words a plugin may never claim: `provider(s)`, the generic connection library (D2). `pool(s)` is not
-/// one (E18-C1, M14): a pool is the llm plane's word, refused even as a reserved key.
+/// Core words a plugin may never claim: `provider(s)`, the generic connection library (D2). A word a plane
+/// claims is never one of them, even where core reserves it as a block key (E18-C1, M14).
 pub(crate) const CORE_WORDS: [&str; 2] = ["provider", "providers"];
-/// Core compounds a plugin word may sit inside: the rate card is core money (D3).
-const CORE_COMPOUNDS: [&str; 1] = ["rate_card"];
 /// S4's subject: core's authn, ingress and validation code. `(path, stem)`: a directory or file, or (stem)
 /// every file whose path starts with it.
 const S4_SCOPE: [(&str, bool); 6] = [
@@ -100,13 +98,13 @@ const AUTHN_WORDS: [&str; 7] = [
 ];
 /// S6: the only home of a chain runner's callers.
 const CHAIN_HOME: &str = "crates/busbar-kernel/src/auth/native_";
-/// S7: authn items and words a plane never states (core authenticates, then calls the plane).
+/// S7: authn items and words a plane never states (core authenticates, then calls the plane), beside each
+/// issuer entry's `resource_paths:`.
 const PLANE_AUTH_ITEMS: [&str; 2] = ["D_ROUTE_CRED_HEADER", "D_ROUTE_CHALLENGE"];
-const PLANE_AUTH_WORDS: [&str; 8] = [
+const PLANE_AUTH_WORDS: [&str; 7] = [
     "bearer",
     "www-authenticate",
     "resource_metadata",
-    "oauth-protected-resource",
     "authorization_servers",
     "canonical_uri",
     "issuer",
@@ -126,15 +124,9 @@ const PLUGIN_ENGINE_DEPS: [&str; 3] = [
 const NEVER_IN_PLUGIN: [&str; 1] = ["busbar-ports"];
 /// S10: the manifest need that grants file access.
 const FS_NEED: &str = "filesystem";
-/// S2/S12: core's own issuance crate. The words in [`ISSUER_WORDS`] are core's protocol words inside it only.
-const ISSUER_CRATE: &str = "crates/busbar-core-oauth2/";
-/// S2: the concept words (the oauth auth plugin's vocabulary) that are core's own issuance protocol words
-/// inside [`ISSUER_CRATE`]; everywhere else in the S1 scope, the kernel included, they stay refused.
-const ISSUER_WORDS: [&str; 3] = ["oauth", "dpop", "cimd"];
-/// S9: a crate name an auth repo never carries (core serves the authorization server, not a plugin), and the
-/// well-known authorization-server paths an auth repo never serves on the public listener.
-const AUTH_NEVER_CRATE_SUFFIX: &str = "-oauth-as";
-const AUTH_SERVER_PATHS: [&str; 2] = ["oauth-authorization-server", "openid-configuration"];
+/// S9: the suffix of an authorization-server crate (`-<alias>-as`), which no auth repo carries for a
+/// protocol core serves itself.
+const SERVER_CRATE_SUFFIX: &str = "-as";
 const SERVE_PUBLIC: &str = "D_SERVE_PUBLIC";
 
 // ---- the generated vocabulary ---------------------------------------------------------------------------------
@@ -150,9 +142,28 @@ pub(crate) struct Vocab {
     pub planes: BTreeMap<String, String>,
     /// S1: the §15.8 identity words.
     pub identity: BTreeSet<String>,
+    /// S2: core's compound words (`core_compounds:`), normalized: a concept word inside one is core's.
+    pub compounds: Vec<String>,
+    /// S2, S7, S9, S12: the protocols core serves itself (each entry naming an `issuer_crate:`).
+    pub issuers: Vec<Issuer>,
 }
 
-/// Lower-case letters and digits only: `token_input`, `TokenInput` and `token-input` are one word.
+/// One protocol core serves itself, as its `plugins.yaml` entry states it.
+#[derive(Debug, Default)]
+pub(crate) struct Issuer {
+    /// Core's crate that serves it, as a path prefix from the repository root (`crates/<crate>/`).
+    pub dir: String,
+    /// The entry's vocabulary, normalized: core's own words inside [`Issuer::dir`] only (S2).
+    pub words: Vec<String>,
+    /// The authorization-server crate suffix no auth repo carries (`-<alias>-as`, S9).
+    pub server_crate: String,
+    /// The well-known authorization-server paths core serves (S9).
+    pub server_paths: Vec<String>,
+    /// The well-known protected-resource paths a plane never states (S7).
+    pub resource_paths: Vec<String>,
+}
+
+/// Lower-case letters and digits only: `price_table`, `PriceTable` and `price-table` are one word.
 pub(crate) fn normalize(word: &str) -> String {
     word.chars()
         .filter(char::is_ascii_alphanumeric)
@@ -166,9 +177,26 @@ impl Vocab {
         let core: BTreeSet<String> = CORE_WORDS.iter().map(|w| normalize(w)).collect();
         let mut vocab = Vocab {
             identity: super::fleet::plugin_words(plugins_yaml, extra),
+            compounds: registry
+                .core_compounds
+                .iter()
+                .map(|c| normalize(c))
+                .collect(),
             ..Vocab::default()
         };
         for entry in &registry.entries {
+            if let Some(issuer_crate) = &entry.issuer_crate {
+                vocab.issuers.push(Issuer {
+                    dir: format!("crates/{issuer_crate}/"),
+                    words: entry.vocabulary.iter().map(|w| normalize(w)).collect(),
+                    server_crate: format!(
+                        "-{}{SERVER_CRATE_SUFFIX}",
+                        entry.alias.as_deref().unwrap_or(&entry.repo)
+                    ),
+                    server_paths: entry.issuer_paths.clone(),
+                    resource_paths: entry.resource_paths.clone(),
+                });
+            }
             let plane = entry.kind.as_deref() == Some("plane");
             let mut names: Vec<&String> = vec![&entry.repo];
             names.extend(entry.manifest_name.iter());
@@ -204,7 +232,7 @@ impl Vocab {
 }
 
 /// The words of `text`, lower-cased: split at anything that is not a letter or digit and at camel-case
-/// boundaries (`AgentCard` is `agent card`, `MCPServer` is `mcp server`; `a2a` stays one word).
+/// boundaries (`PriceTable` is `price table`, `HTTPServer` is `http server`; `s3` stays one word).
 pub(crate) fn words_of(text: &str) -> Vec<String> {
     let chars: Vec<char> = text.chars().collect();
     let mut out = Vec::new();
@@ -232,13 +260,17 @@ pub(crate) fn words_of(text: &str) -> Vec<String> {
 }
 
 /// Each listed word found in `words` as a run of whole words whose letters joined are the word
-/// (`o` `auth` is `oauth`, `token` `input` is `token_input`), outside the core compounds. Values are the
-/// words as declared, in order of first appearance.
-pub(crate) fn listed_in(words: &[String], list: &BTreeMap<String, String>) -> Vec<String> {
+/// (`price` `table` is `price_table`), outside the `compounds` (normalized: core's own compound words).
+/// Values are the words as declared, in order of first appearance.
+pub(crate) fn listed_in(
+    words: &[String],
+    list: &BTreeMap<String, String>,
+    compounds: &[String],
+) -> Vec<String> {
     let longest = list.keys().map(String::len).max().unwrap_or(0);
     let mut masked = vec![false; words.len()];
-    for compound in CORE_COMPOUNDS.iter().map(|c| normalize(c)) {
-        for (start, end) in runs(words, |joined| joined == compound, compound.len()) {
+    for compound in compounds {
+        for (start, end) in runs(words, |joined| joined == compound.as_str(), compound.len()) {
             masked[start..end].fill(true);
         }
     }
@@ -316,6 +348,7 @@ pub(crate) fn concept_hits(
     text: &str,
     file: Option<&syn::File>,
     list: &BTreeMap<String, String>,
+    compounds: &[String],
 ) -> Vec<(usize, String)> {
     let mut skip = Vec::new();
     if let Some(file) = file {
@@ -327,48 +360,51 @@ pub(crate) fn concept_hits(
         if skip.iter().any(|(a, b)| (*a..=*b).contains(&number)) {
             continue;
         }
-        for word in listed_in(&words_of(line), list) {
+        for word in listed_in(&words_of(line), list, compounds) {
             hits.push((number, word));
         }
     }
     hits
 }
 
-/// The concept words as S2 reads them inside the issuer crate: core's issuance protocol words are allowed.
-fn issuer_concept(list: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+/// The concept words as S2 reads them inside an issuer crate: the protocol words core serves are its own.
+fn issuer_concept(list: &BTreeMap<String, String>, issuer: &Issuer) -> BTreeMap<String, String> {
     let mut out = list.clone();
-    for word in ISSUER_WORDS {
-        out.remove(&normalize(word));
+    for word in &issuer.words {
+        out.remove(word);
     }
     out
 }
 
-/// S12 issuer-plane-blind: the issuer crate (tests included) holds no plane root term, plane key or plane name
-/// (the generated word list of S2, plus the planes' names). The issuance words of [`ISSUER_WORDS`] are its own.
-/// DESIGN-REFINE R22 keeps the kernel's top-level `oauth_as:` block, so the kernel is not asked to drop that
-/// identifier here; the kernel's oauth words stay refused by S2.
+/// S12 issuer-plane-blind: each issuer crate (tests included) holds no plane root term, plane key or plane
+/// name (the generated word list of S2, plus the planes' names). Its entry's vocabulary is its own.
+/// DESIGN-REFINE R22 keeps the kernel's top-level issuer block, so the kernel is not asked to drop that
+/// identifier here; the kernel's issuance words stay refused by S2.
 pub(crate) fn issuer_blind(root: &Path, vocab: &Vocab) -> Outcome {
-    let dir = root.join(ISSUER_CRATE.trim_end_matches('/'));
-    if !dir.is_dir() {
-        return Ok(Vec::new());
-    }
-    let mut list = issuer_concept(&vocab.concept);
-    list.extend(vocab.planes.clone());
-    let mut files = Vec::new();
-    walk_repo(&dir, &mut files)?;
     let mut findings = Vec::new();
-    for file in files
-        .iter()
-        .filter(|f| f.extension().is_some_and(|e| e == "rs"))
-    {
-        let relative = rel(root, file);
-        let text = std::fs::read_to_string(file).map_err(|error| format!("{relative}: {error}"))?;
-        // No parse: test items and files are read too, so no test range is skipped.
-        for (line, word) in concept_hits(&text, None, &list) {
-            findings.push(format!(
-                "{relative}:{line}: the plane word `{word}` in the issuer crate \
-                 (S12 issuer-plane-blind)"
-            ));
+    for issuer in &vocab.issuers {
+        let dir = root.join(issuer.dir.trim_end_matches('/'));
+        if !dir.is_dir() {
+            continue;
+        }
+        let mut list = issuer_concept(&vocab.concept, issuer);
+        list.extend(vocab.planes.clone());
+        let mut files = Vec::new();
+        walk_repo(&dir, &mut files)?;
+        for file in files
+            .iter()
+            .filter(|f| f.extension().is_some_and(|e| e == "rs"))
+        {
+            let relative = rel(root, file);
+            let text =
+                std::fs::read_to_string(file).map_err(|error| format!("{relative}: {error}"))?;
+            // No parse: test items and files are read too, so no test range is skipped.
+            for (line, word) in concept_hits(&text, None, &list, &vocab.compounds) {
+                findings.push(format!(
+                    "{relative}:{line}: the plane word `{word}` in the issuer crate \
+                     (S12 issuer-plane-blind)"
+                ));
+            }
         }
     }
     Ok(findings)
@@ -757,7 +793,7 @@ pub(crate) fn plane_abi_hits(file: &syn::File) -> Vec<(usize, String)> {
     let authn = word_list(&AUTHN_WORDS);
     let mut hits = Vec::new();
     for (line, text) in production_live(file) {
-        for word in listed_in(&words_of(&text), &authn) {
+        for word in listed_in(&words_of(&text), &authn, &[]) {
             hits.push((line, format!("the authn word `{word}` in `{text}`")));
         }
     }
@@ -833,7 +869,7 @@ impl ArrivalBranches {
         let mut text = Vec::new();
         live_tokens(tokens, &mut text);
         for (line, token) in text {
-            for word in listed_in(&words_of(&token), &self.words) {
+            for word in listed_in(&words_of(&token), &self.words, &[]) {
                 self.hits
                     .push((line, format!("`{word}` in {site} (`{token}`)")));
             }
@@ -937,13 +973,18 @@ pub(crate) fn core_file_findings(rel: &str, text: &str, vocab: &Vocab) -> Vec<St
         }
     }
     let issuer_list;
-    let list = if rel.starts_with(ISSUER_CRATE) {
-        issuer_list = issuer_concept(&vocab.concept);
-        &issuer_list
-    } else {
-        &vocab.concept
+    let list = match vocab
+        .issuers
+        .iter()
+        .find(|issuer| rel.starts_with(&issuer.dir))
+    {
+        Some(issuer) => {
+            issuer_list = issuer_concept(&vocab.concept, issuer);
+            &issuer_list
+        }
+        None => &vocab.concept,
     };
-    let concept: Vec<(usize, String)> = concept_hits(text, file, list)
+    let concept: Vec<(usize, String)> = concept_hits(text, file, list, &vocab.compounds)
         .into_iter()
         .map(|(line, word)| (line, format!("`{word}`")))
         .collect();
@@ -1146,8 +1187,8 @@ fn parse_lock(text: &str) -> Vec<LockPackage> {
     packages
 }
 
-/// The repository a git source names (`git+https://host/Org/busbar-auth-oauth.git?rev=..#..` is
-/// `busbar-auth-oauth`), and its rev.
+/// The repository a git source names (`git+https://host/Org/busbar-store-x.git?rev=..#..` is
+/// `busbar-store-x`), and its rev.
 fn git_repo(source: &str) -> Option<(String, String)> {
     let url = source.strip_prefix("git+")?;
     let (url, rev) = url.split_once('#').unwrap_or((url, ""));
@@ -1259,9 +1300,12 @@ pub(crate) fn declares_fs_need(manifest: &str) -> bool {
     false
 }
 
-/// S7 over one plane source file.
-pub(crate) fn plane_auth_hits(file: &syn::File) -> Vec<(usize, String)> {
-    let words = word_list(&PLANE_AUTH_WORDS);
+/// S7 over one plane source file: the fixed authn words, and each issuer entry's protected-resource paths.
+pub(crate) fn plane_auth_hits(file: &syn::File, issuers: &[Issuer]) -> Vec<(usize, String)> {
+    let mut words = word_list(&PLANE_AUTH_WORDS);
+    for path in issuers.iter().flat_map(|issuer| &issuer.resource_paths) {
+        words.insert(normalize(path), path.clone());
+    }
     let toks = production_live(file);
     let mut hits = Vec::new();
     for (line, text) in &toks {
@@ -1269,7 +1313,7 @@ pub(crate) fn plane_auth_hits(file: &syn::File) -> Vec<(usize, String)> {
             hits.push((*line, format!("the authn item `{text}`")));
             continue;
         }
-        for word in listed_in(&words_of(text), &words) {
+        for word in listed_in(&words_of(text), &words, &[]) {
             hits.push((*line, format!("the authn word `{word}` in `{text}`")));
         }
     }
@@ -1315,7 +1359,7 @@ pub(crate) fn auth_plane_hits(
     list.extend(word_list(&AUTH_NEVER));
     let mut hits = Vec::new();
     for (line, text) in production_live(file) {
-        for word in listed_in(&words_of(&text), &list) {
+        for word in listed_in(&words_of(&text), &list, &[]) {
             hits.push((line, format!("the plane word `{word}` in `{text}`")));
         }
     }
@@ -1363,7 +1407,11 @@ pub(crate) fn scan_plugin_repo(repo: &Path, vocab: &Vocab) -> Outcome {
     if kind == "auth" {
         for path in paths.iter().filter(|p| p.ends_with("Cargo.toml")) {
             if let Some(name) = package_name(&read(path)?) {
-                if name.ends_with(AUTH_NEVER_CRATE_SUFFIX) {
+                if vocab
+                    .issuers
+                    .iter()
+                    .any(|issuer| name.ends_with(&issuer.server_crate))
+                {
                     findings.push(format!(
                         "{}: an auth repo carries the crate `{name}`; core serves the authorization \
                          server, never a plugin (S9 plugin-deps)",
@@ -1415,7 +1463,7 @@ pub(crate) fn scan_plugin_repo(repo: &Path, vocab: &Vocab) -> Outcome {
                 .any(|p| stem == *p || stem.ends_with(&format!("_{p}")))
         });
         let hits: Vec<(usize, String, &str)> = match kind.as_str() {
-            "plane" if !payload => plane_auth_hits(&file)
+            "plane" if !payload => plane_auth_hits(&file, &vocab.issuers)
                 .into_iter()
                 .map(|(line, note)| (line, note, "S7 planes-no-auth"))
                 .collect(),
@@ -1432,7 +1480,12 @@ pub(crate) fn scan_plugin_repo(repo: &Path, vocab: &Vocab) -> Outcome {
             let live = production_live(&file);
             let serves = live.iter().find(|(_, text)| text == SERVE_PUBLIC);
             let path = live.iter().any(|(_, text)| {
-                text.contains('"') && AUTH_SERVER_PATHS.iter().any(|p| text.contains(p))
+                text.contains('"')
+                    && vocab
+                        .issuers
+                        .iter()
+                        .flat_map(|issuer| &issuer.server_paths)
+                        .any(|p| text.contains(p.as_str()))
             });
             if let (Some((line, _)), true) = (serves, path) {
                 findings.push(format!(

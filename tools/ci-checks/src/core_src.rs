@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Source checks over core: C-TRANSPORT test 11 (TRANSPORT-SECURITY-POLICY §8), C-EXPORT-STREAMS's
+//! Source checks over core: C-TRANSPORT test 11 (TRANSPORT-SECURITY-POLICY §8), the C-EXPORT-STREAM
 //! one-definition check (IF §14), C-NO-LICENCE (a) with its round-30 scope and its tree-wide half,
 //! and the per-file LOC report (IF §15 rule 7; IF rule 15: `test_host.rs` counts as test code). Each
 //! is a `syn` or token scan.
@@ -157,7 +157,7 @@ pub(crate) fn transport_findings(files: &[(String, String)]) -> Vec<String> {
     findings
 }
 
-// ---- C-EXPORT-STREAMS one-definition ------------------------------------------------------------------
+// ---- C-EXPORT-STREAM one-definition ------------------------------------------------------------------
 
 /// `enum ExportStream` occurs exactly once in core (no copy under `abi/`, none in `crates/plugin-abi`).
 pub(crate) fn export_stream_findings(files: &[(String, String)]) -> Vec<String> {
@@ -180,7 +180,7 @@ pub(crate) fn export_stream_findings(files: &[(String, String)]) -> Vec<String> 
         Vec::new()
     } else {
         vec![format!(
-            "`enum ExportStream` is defined {} times ({}); exactly one is allowed (C-EXPORT-STREAMS)",
+            "`enum ExportStream` is defined {} times ({}); exactly one is allowed (C-EXPORT-STREAM)",
             sites.len(),
             sites.join(", ")
         )]
@@ -473,7 +473,7 @@ pub(crate) fn c_transport(root: &Path) -> Outcome {
     Ok(transport_findings(&core_files(root)?))
 }
 
-pub(crate) fn export_streams(root: &Path) -> Outcome {
+pub(crate) fn export_stream(root: &Path) -> Outcome {
     Ok(export_stream_findings(&core_files(root)?))
 }
 

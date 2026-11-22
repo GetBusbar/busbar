@@ -31,8 +31,8 @@
 //!   (`migrate_size.rs`).
 //! - `fleet-manifest`: `fleet/deps.toml`'s `[min3-closure]` and `plugins.yaml`'s 33 ported repos
 //!   (IF §15 rules 1a, 1b).
-//! - `c-transport`, `export-streams`, `no-licence`, `core-scan`: source checks over core (C-TRANSPORT
-//!   test 11, C-EXPORT-STREAMS, C-NO-LICENCE (a), the §15.8 core scan). `loc-report` prints per-file
+//! - `c-transport`, `export-stream`, `no-licence`, `core-scan`: source checks over core (C-TRANSPORT
+//!   test 11, C-EXPORT-STREAM, C-NO-LICENCE (a), the §15.8 core scan). `loc-report` prints per-file
 //!   production and test lines (a report, no gate).
 //! - `core-boundary`, `plugin-boundary <repo-dir>`: the core/plugin boundary rules S1-S10 (`boundary.rs`).
 //! - `no-known-red`: no known-red, baseline or allow-failure list of failing tests (TST-8, busbar#280;
@@ -76,7 +76,7 @@ const CHECKS: [&str; 20] = [
     "crypto-graph",
     "fleet-manifest",
     "c-transport",
-    "export-streams",
+    "export-stream",
     "no-licence",
     "core-scan",
     "rule-13",
@@ -170,7 +170,7 @@ fn main() -> ExitCode {
             "fleet-manifest" => fleet::fleet_manifest(&root),
             "c-alias" => fleet::c_alias(&root, rest),
             "c-transport" => core_src::c_transport(&root),
-            "export-streams" => core_src::export_streams(&root),
+            "export-stream" => core_src::export_stream(&root),
             "no-licence" => core_src::no_licence(&root),
             "core-scan" => core_scan::core_scan(&root, rest),
             "rule-13" => rule13::rule_13(&root),
