@@ -72,7 +72,7 @@ fn malformed_or_retired_inputs_are_refused_without_mutating_the_authored_documen
 #[test]
 fn an_unknown_export_module_is_refused_at_boot_without_mutating_the_authored_document() {
     crate::dist_root_install::install();
-    let source = "export: {7: {module: unknown-sink, settings: {keep: original}}}\n";
+    let source = "export: {\"7\": {module: unknown-sink, settings: {keep: original}}}\n";
     let dir = std::env::temp_dir().join(format!("busbar-c3-boot-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("config.yaml");
