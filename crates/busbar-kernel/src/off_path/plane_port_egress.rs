@@ -103,7 +103,7 @@ impl SeatPool {
                         kept: Vec::new(),
                         denied: Vec::new(),
                     },
-                    rides: Vec::new(),
+                    rides: std::collections::BTreeMap::new(),
                     anchors: busbar_contract::transport::trust::Anchors {
                         extra_anchors: def
                             .tls
@@ -115,8 +115,9 @@ impl SeatPool {
                         client_identity,
                         private_reach: def.allow_private,
                     },
-                    ride_anchors: Vec::new(),
-                    spelled: Vec::new(),
+                    ride_anchors: std::collections::BTreeMap::new(),
+                    spelled: std::collections::BTreeMap::new(),
+                    websocket: None,
                     // The registration's own acceptance judges every dial to it; one stating none is judged by
                     // its plane section's (the unit's).
                     accept: def.insecure_transport.as_ref().map(|own| own.accept),
