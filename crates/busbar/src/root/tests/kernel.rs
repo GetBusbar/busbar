@@ -617,15 +617,7 @@ async fn actual_card_store_and_root_rate_apply_gate_the_real_app_generation_comm
         &crate::root::boot::axis_test_grammar(),
     )
     .expect("the actual product deployment parses");
-    let config = busbar_kernel::config::resolve(&deploy, &Default::default())
-        .expect("the actual product deployment resolves");
-    let judge = crate::root::connector::dest_judge(&config);
-    crate::root::connector::boot(
-        tokio::runtime::Handle::current(),
-        &crate::root::policy::client_settings(&config.limits),
-        judge,
-        &[],
-    );
+    // The process connector is already built: `dist_root_install::install()` above boots it once.
     let plugins = crate::root::test_plugins::trusted_config_with_key(
         &directory,
         &crate::root::test_plugins::key(0x5a),

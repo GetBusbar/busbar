@@ -119,19 +119,20 @@ providers:
     api_key: {{ env: LEAKCHECK_KEY }}
   dead:
     api_key: {{ env: LEAKCHECK_KEY }}
-models:
-  ok-model:
-    provider: ok
-  refused-model:
-    provider: refusing
-  dead-model:
-    provider: dead
 pools:
+  models:
+    ok-model:
+      provider: ok
+    refused-model:
+      provider: refusing
+    dead-model:
+      provider: dead
   everyone:
     members:
       - model: ok-model
       - model: refused-model
       - model: dead-model
+  insecure_transport: {{ accept: plaintext, reason: "loopback test upstream" }}
 "#,
             signing = dir.join("signing.key").display(),
             sha = common::plugins::sha256(ADMIN_TOKEN.as_bytes()),
