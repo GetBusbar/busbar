@@ -16,7 +16,9 @@ use oauth_as::store::{RevocationWindow, Storage, StorageError, WriteOutcome};
 use oauth_as::token::{IssuedToken, RefreshTokenRecord};
 
 use busbar_contract::conn::codes::{DIRECTION_OUTBOUND, EGRESS_OPEN_WEB};
-use busbar_contract::conn::{ConnError, ConnId, NeedId, OpenDesc, PieceKind};
+use busbar_contract::conn::{
+    ConnError, ConnId, Conns as _, DeclaredConns, NeedId, OpenDesc, PieceKind, PollConns as _,
+};
 use busbar_contract::rendering::{ReadBlob, ReadNeed};
 
 use crate::Table;
@@ -236,7 +238,7 @@ struct Held<'a> {
 
 impl Drop for Held<'_> {
     fn drop(&mut self) {
-        let _ = self.table.conns.close(self.table.owner, self.conn);
+        let _ = self.table.connector.close(self.table.owner, self.conn);
     }
 }
 
@@ -248,42 +250,54 @@ impl CimdFetch for ConnectorFetch {
         Box::pin(async move {
             let table = (self.table)()
                 .ok_or_else(|| "no connection table is installed for the fetch".to_string())?;
-            let failed = |e: ConnError| format!("fetching `{url}` failed: {e}");
-
-            if table.declared.declared(table.owner, DOCUMENT_NEED) != Some(Ok(())) {
-                table
-                    .declared
-                    .declare(table.owner, DOCUMENT_NEED, &document_need(), None, None)
-                    .map_err(failed)?;
-            }
-            let started = tokio::time::Instant::now();
-            let deadline = started + FETCH_TIMEOUT;
-            let answer_by = started + ANSWER_DEADLINE;
-
-            let path = busbar_contract::net::parse_url(url)
-                .map_err(|e| format!("`{url}` does not read as a URL: {e}"))?
-                .path;
-            let conn = table
-                .conns
-                .open(
-                    table.owner,
-                    DOCUMENT_NEED,
-                    &OpenDesc {
-                        target: url,
-                        timeout_ms: u64::try_from(FETCH_TIMEOUT.as_millis()).unwrap_or(u64::MAX),
-                        method: b"GET",
-                        head_target: path.as_bytes(),
-                        ..OpenDesc::default()
-                    },
-                )
-                .map_err(failed)?;
-            let held = Held {
-                table: &table,
-                conn,
-            };
-            read_document(&held, url, answer_by, deadline).await
+            fetch_document(&table, url).await
         })
     }
+}
+
+/// THE ONE FETCH OF A CLIENT METADATA DOCUMENT at `url` through `table`'s connector: the document
+/// need is declared under the table's owner on first use, `url` is opened exactly as spelled (the
+/// connector's destination guard judges it, never this crate), and the answer is read to its end
+/// under the answer deadline (3 s) and the fetch timeout (10 s). A redirect, a non-200 answer and a
+/// document over 5 KiB are refused; the connection is closed on every outcome.
+pub async fn fetch_document(table: &Table, url: &str) -> Result<Vec<u8>, String> {
+    let failed = |e: ConnError| format!("fetching `{url}` failed: {e}");
+
+    if table.connector.declared(table.owner, DOCUMENT_NEED) != Some(Ok(())) {
+        // By path: the connector's inherent two-argument `declare` shadows the need's declaration.
+        DeclaredConns::declare(
+            &*table.connector,
+            table.owner,
+            DOCUMENT_NEED,
+            &document_need(),
+            None,
+            None,
+        )
+        .map_err(failed)?;
+    }
+    let started = tokio::time::Instant::now();
+    let deadline = started + FETCH_TIMEOUT;
+    let answer_by = started + ANSWER_DEADLINE;
+
+    let path = busbar_contract::net::parse_url(url)
+        .map_err(|e| format!("`{url}` does not read as a URL: {e}"))?
+        .path;
+    let conn = table
+        .connector
+        .open(
+            table.owner,
+            DOCUMENT_NEED,
+            &OpenDesc {
+                target: url,
+                timeout_ms: u64::try_from(FETCH_TIMEOUT.as_millis()).unwrap_or(u64::MAX),
+                method: b"GET",
+                head_target: path.as_bytes(),
+                ..OpenDesc::default()
+            },
+        )
+        .map_err(failed)?;
+    let held = Held { table, conn };
+    read_document(&held, url, answer_by, deadline).await
 }
 
 async fn read_document(
@@ -306,11 +320,11 @@ async fn read_document(
         };
         let piece = tokio::time::timeout_at(
             until,
-            std::future::poll_fn(|cx| table.conns.poll_read(table.owner, conn, cx, &mut buf)),
+            std::future::poll_fn(|cx| table.connector.poll_read(table.owner, conn, cx, &mut buf)),
         )
         .await
         .map_err(|_| format!("fetching `{url}` failed: {missed}"))?
-        .map_err(|e| match table.conns.failure_cause(table.owner, conn) {
+        .map_err(|e| match table.connector.failure_cause(table.owner, conn) {
             // The connection's own cause says which step failed; the error alone does not.
             Some(cause) if !cause.text.is_empty() => {
                 format!("fetching `{url}` failed: {e}: {}", cause.text)

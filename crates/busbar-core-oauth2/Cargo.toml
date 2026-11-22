@@ -20,6 +20,9 @@ fuzz = []
 hex = { workspace = true }
 busbar-kernel = { path = "../busbar-kernel", default-features = false }
 busbar-contract = { path = "../busbar-contract" }
+# The one connector a client metadata document is fetched through. One-way: busbar-core-connector
+# names nothing in this crate.
+busbar-core-connector = { path = "../busbar-core-connector" }
 axum = { workspace = true }
 base64 = { workspace = true }
 oauth-as = { workspace = true }

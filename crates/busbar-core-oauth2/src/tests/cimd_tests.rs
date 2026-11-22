@@ -9,8 +9,8 @@ use oauth_as::scope::ScopeSet;
 use oauth_as::store::Storage as _;
 
 use super::{
-    document_need, is_cimd_client_id, materialize, site_of, CimdFetch, CimdStore, ConnectorFetch,
-    DOCUMENT_NEED, FETCH_TIMEOUT, MAX_DOCUMENT_BYTES,
+    document_need, is_cimd_client_id, materialize, site_of, CimdFetch, CimdStore, DOCUMENT_NEED,
+    FETCH_TIMEOUT, MAX_DOCUMENT_BYTES,
 };
 
 const URL: &str = "https://client.example/oauth-client";
@@ -280,217 +280,29 @@ async fn the_store_wins_and_every_cimd_failure_reads_as_an_unknown_client() {
     assert!(fetch.called.load(Ordering::SeqCst));
 }
 
-use std::sync::Mutex;
-use std::task::{Context, Poll};
-
 use busbar_contract::conn::codes::{DIRECTION_OUTBOUND, EGRESS_OPEN_WEB};
-use busbar_contract::conn::{
-    ConnError, ConnId, Conns, DeclaredConns, InstanceId, NeedId, OpenDesc, Piece, PieceKind,
-    PollConns, Ticket,
-};
-use busbar_contract::ids::StreamId;
-use busbar_contract::rendering::ReadNeed;
-use busbar_contract::transport::ConnFacts;
+use busbar_contract::conn::{DeclaredConns as _, InstanceId};
+use busbar_core_connector::Connector;
 
 const OWNER: InstanceId = InstanceId(0);
 
-struct Script {
-    open: Result<(), ConnError>,
-    pieces: Vec<(PieceKind, Option<u32>, Vec<u8>)>,
-}
+/// Long enough for a dial already under way to reach the counting listener.
+const SETTLE: std::time::Duration = std::time::Duration::from_millis(200);
 
-type Declared = (InstanceId, NeedId, ReadNeed, Option<String>);
-
-type Opened = (InstanceId, NeedId, String, Vec<u8>, Vec<u8>);
-
-/// A connection table that records what the fetch asked of it and answers from a [`Script`].
-#[derive(Default)]
-struct Recorder {
-    script: Mutex<Option<Script>>,
-    declared: Mutex<Vec<Declared>>,
-    opened: Mutex<Vec<Opened>>,
-    closed: Mutex<Vec<ConnId>>,
-    refuse_declare: bool,
-    /// The far end never answers: every read waits, as on an address that drops the connection
-    /// attempt or a name whose resolution stalls.
-    silent: bool,
-}
-
-impl Recorder {
-    fn answering(
-        open: Result<(), ConnError>,
-        pieces: Vec<(PieceKind, Option<u32>, Vec<u8>)>,
-    ) -> Arc<Self> {
-        Arc::new(Self {
-            script: Mutex::new(Some(Script { open, pieces })),
-            ..Self::default()
-        })
-    }
-
-    fn ok(status: u32, body: &[u8]) -> Arc<Self> {
-        Self::answering(
-            Ok(()),
-            vec![
-                (
-                    PieceKind::Fields,
-                    Some(status),
-                    b"content-type: application/json\r\n".to_vec(),
-                ),
-                (PieceKind::Body, None, body.to_vec()),
-                (PieceKind::Completion, None, Vec::new()),
-            ],
-        )
-    }
-}
-
-impl Conns for Recorder {
-    fn open(
-        &self,
-        caller: InstanceId,
-        need: NeedId,
-        desc: &OpenDesc<'_>,
-    ) -> Result<ConnId, ConnError> {
-        self.opened.lock().unwrap().push((
-            caller,
-            need,
-            desc.target.to_string(),
-            desc.method.to_vec(),
-            desc.head_target.to_vec(),
-        ));
-        let script = self.script.lock().unwrap();
-        script
-            .as_ref()
-            .map_or(Err(ConnError::Refused), |s| s.open)
-            .map(|()| ConnId(7))
-    }
-    fn write(
-        &self,
-        _: InstanceId,
-        _: ConnId,
-        _: &[u8],
-        _: bool,
-        _: bool,
-    ) -> Result<usize, ConnError> {
-        Err(ConnError::Closed)
-    }
-    fn read(&self, _: InstanceId, _: ConnId, _: Ticket, _: &mut [u8]) -> Result<Piece, ConnError> {
-        Err(ConnError::Closed)
-    }
-    fn wait(&self, _: InstanceId, _: &[ConnId], _: Ticket) -> Result<usize, ConnError> {
-        Err(ConnError::Closed)
-    }
-    fn facts(&self, _: InstanceId, _: ConnId) -> Result<ConnFacts, ConnError> {
-        Err(ConnError::Closed)
-    }
-    fn close(&self, _: InstanceId, conn: ConnId) -> Result<(), ConnError> {
-        self.closed.lock().unwrap().push(conn);
-        Ok(())
-    }
-}
-
-impl DeclaredConns for Recorder {
-    fn declare(
-        &self,
-        owner: InstanceId,
-        need: NeedId,
-        spec: &ReadNeed,
-        target: Option<&str>,
-        _: Option<&str>,
-    ) -> Result<(), ConnError> {
-        self.declared
-            .lock()
-            .unwrap()
-            .push((owner, need, spec.clone(), target.map(str::to_string)));
-        if self.refuse_declare {
-            Err(ConnError::Refused)
-        } else {
-            Ok(())
+/// A loopback far end that counts every connection it accepts: its port and the count.
+fn counting_listener() -> (u16, Arc<std::sync::atomic::AtomicUsize>) {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let port = l.local_addr().expect("its address").port();
+    let seen = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counting = Arc::clone(&seen);
+    std::thread::spawn(move || {
+        for s in l.incoming() {
+            if s.is_ok() {
+                counting.fetch_add(1, Ordering::SeqCst);
+            }
         }
-    }
-    fn declared(&self, owner: InstanceId, need: NeedId) -> Option<Result<(), ConnError>> {
-        let declared = self.declared.lock().unwrap();
-        declared
-            .iter()
-            .any(|(o, n, _, _)| *o == owner && *n == need)
-            .then_some(if self.refuse_declare {
-                Err(ConnError::Refused)
-            } else {
-                Ok(())
-            })
-    }
-    fn serves_scheme(&self, _: &str) -> bool {
-        true
-    }
-}
-
-impl PollConns for Recorder {
-    fn failure_cause(
-        &self,
-        _: busbar_contract::conn::InstanceId,
-        _: busbar_contract::conn::ConnId,
-    ) -> Option<busbar_contract::conn::ConnCause> {
-        None
-    }
-    fn poll_read(
-        &self,
-        _: InstanceId,
-        _: ConnId,
-        _: &mut Context<'_>,
-        buf: &mut [u8],
-    ) -> Poll<Result<Piece, ConnError>> {
-        if self.silent {
-            return Poll::Pending;
-        }
-        let mut script = self.script.lock().unwrap();
-        let Some(script) = script.as_mut() else {
-            return Poll::Ready(Err(ConnError::Closed));
-        };
-        if script.pieces.is_empty() {
-            return Poll::Ready(Err(ConnError::Closed));
-        }
-        let (kind, status_code, bytes) = script.pieces.remove(0);
-        buf[..bytes.len()].copy_from_slice(&bytes);
-        Poll::Ready(Ok(Piece {
-            kind,
-            stream: StreamId(0),
-            len: bytes.len(),
-            end: true,
-            status: None,
-            status_code,
-            status_namespace: None,
-            retry_after_secs: None,
-            fault: None,
-            reason: None,
-            declared_len: None,
-        }))
-    }
-}
-
-thread_local! {
-    /// The table the next `fetch_over` hands the fetch: `ConnectorFetch` reads its table through
-    /// a plain `fn`, as production's `Connections::table` is one.
-    static TABLE: std::cell::RefCell<Option<Arc<Recorder>>> = const { std::cell::RefCell::new(None) };
-}
-
-fn current_table() -> Option<crate::Table> {
-    TABLE.with(|t| {
-        t.borrow().as_ref().map(|r| crate::Table {
-            owner: OWNER,
-            declared: Arc::clone(r) as Arc<dyn DeclaredConns>,
-            conns: Arc::clone(r) as Arc<dyn PollConns>,
-        })
-    })
-}
-
-async fn fetch_over(table: &Arc<Recorder>, url: &str) -> Result<Vec<u8>, String> {
-    TABLE.with(|t| *t.borrow_mut() = Some(Arc::clone(table)));
-    let got = ConnectorFetch {
-        table: current_table,
-    }
-    .fetch(url)
-    .await;
-    TABLE.with(|t| *t.borrow_mut() = None);
-    got
+    });
+    (port, seen)
 }
 
 #[test]
@@ -512,104 +324,40 @@ fn the_document_need_is_outbound_https_in_the_open_web_class() {
     assert_eq!(FETCH_TIMEOUT, std::time::Duration::from_secs(10));
 }
 
-#[tokio::test]
-async fn the_fetch_declares_its_need_and_opens_the_client_id_on_the_table() {
-    let table = Recorder::ok(200, br#"{"client_id":"x"}"#);
-    let body = fetch_over(&table, URL)
-        .await
-        .expect("a 200 document is fetched");
-    assert_eq!(body, br#"{"client_id":"x"}"#);
-
-    let declared = table.declared.lock().unwrap();
-    assert_eq!(declared.len(), 1, "the need is declared once");
-    assert_eq!(declared[0].0, OWNER);
-    assert_eq!(declared[0].1, DOCUMENT_NEED);
-    assert_eq!(declared[0].2, document_need());
-    assert_eq!(declared[0].3, None, "no configured target");
-
-    let opened = table.opened.lock().unwrap();
-    assert_eq!(opened.len(), 1);
-    assert_eq!(opened[0].0, OWNER);
-    assert_eq!(opened[0].1, DOCUMENT_NEED);
-    assert_eq!(
-        opened[0].2, URL,
-        "the URL is opened exactly as the request spelled it"
-    );
-    assert_eq!(opened[0].3, b"GET");
-    assert_eq!(opened[0].4, b"/oauth-client");
-    assert_eq!(
-        *table.closed.lock().unwrap(),
-        vec![ConnId(7)],
-        "the connection is closed"
-    );
-}
-
-#[tokio::test]
-async fn every_destination_is_the_tables_to_refuse() {
-    for client_id in [
-        "https://localhost/oauth-client",
-        "https://127.0.0.1/oauth-client",
-        "https://[::1]/oauth-client",
-        "https://169.254.169.254/latest/meta-data/iam/security-credentials/",
-        "https://metadata.google.internal/computeMetadata/v1/",
-        "https://\x3100.64.1.1/oauth-client",
-    ] {
-        let table = Recorder::answering(Err(ConnError::Refused), Vec::new());
-        let why = fetch_over(&table, client_id)
-            .await
-            .expect_err("the connector refused the open");
-        assert!(
-            why.contains(ConnError::Refused.text()),
-            "{client_id}: {why}"
-        );
-        let opened = table.opened.lock().unwrap();
-        assert_eq!(
-            opened.iter().map(|o| o.2.as_str()).collect::<Vec<_>>(),
-            vec![client_id],
-            "`{client_id}` must be put to the connector's guard, not judged here"
-        );
-    }
-}
-
+/// THE FETCH FAILS CLOSED ON THE REAL CONNECTOR: the document need is declared on the table's
+/// connector under its owner, a connector no https transport was handed over to opens nothing (the
+/// fetch fails in the connector's words and nothing is dialled), and with no table installed there
+/// is no fetch at all. The exchange with a far end (the request on the wire, the destination
+/// guard's refusals, redirects, failures, the document ceiling and a far end that never answers) is
+/// proved over the default distribution's linked http image (`dist/default/tests/cimd_fetch.rs`).
 #[tokio::test]
 async fn no_carried_need_and_no_table_both_fail_closed() {
-    let table = Arc::new(Recorder {
-        refuse_declare: true,
-        ..Recorder::default()
-    });
-    fetch_over(&table, URL)
+    let table = crate::Table {
+        owner: OWNER,
+        connector: Arc::new(Connector::new()),
+    };
+    let (port, seen) = counting_listener();
+    let url = format!("https://127.0.0.1:{port}/oauth-client");
+    let why = super::fetch_document(&table, &url)
         .await
-        .expect_err("the need was refused");
-    assert!(table.opened.lock().unwrap().is_empty());
+        .expect_err("no transport carries the document need");
+    assert!(
+        why.starts_with(&format!("fetching `{url}` failed: ")),
+        "the connector's refusal is the fetch's: {why}"
+    );
+    assert_eq!(
+        table.connector.declared(OWNER, DOCUMENT_NEED),
+        Some(Ok(())),
+        "the document need is declared on the table's connector under its owner"
+    );
+    std::thread::sleep(SETTLE);
+    assert_eq!(seen.load(Ordering::SeqCst), 0, "nothing was dialled");
 
     let why = super::unconnected()
         .fetch(URL)
         .await
         .expect_err("no table, no fetch");
     assert!(why.contains("no connection table"), "{why}");
-}
-
-#[tokio::test]
-async fn redirects_failures_and_oversized_documents_are_refused() {
-    let big = vec![b'x'; MAX_DOCUMENT_BYTES + 1];
-    for (table, expected) in [
-        (Recorder::ok(302, b""), "a redirect"),
-        (Recorder::ok(404, b""), "HTTP 404"),
-        (Recorder::ok(200, &big), "document ceiling"),
-    ] {
-        let why = fetch_over(&table, URL).await.expect_err("refused");
-        assert!(why.contains(expected), "expected `{expected}`: {why}");
-        assert_eq!(*table.closed.lock().unwrap(), vec![ConnId(7)]);
-    }
-
-    let at = vec![b'x'; MAX_DOCUMENT_BYTES];
-    assert_eq!(
-        fetch_over(&Recorder::ok(200, &at), URL)
-            .await
-            .unwrap()
-            .len(),
-        MAX_DOCUMENT_BYTES
-    );
 }
 
 struct Counting {
@@ -866,37 +614,6 @@ async fn an_abandoned_fetch_leaves_no_flight_behind() {
         .unwrap_or_else(|p| p.into_inner())
         .len();
     assert_eq!(left, 0, "{left} abandoned flights are still held");
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_far_end_that_never_answers_lets_its_fetch_go_early() {
-    let table = Arc::new(Recorder {
-        script: Mutex::new(Some(Script {
-            open: Ok(()),
-            pieces: Vec::new(),
-        })),
-        silent: true,
-        ..Recorder::default()
-    });
-    let got = tokio::time::timeout(std::time::Duration::from_secs(5), fetch_over(&table, URL))
-        .await
-        .expect("a far end that never answers lets the fetch go within five seconds");
-    got.expect_err("nothing was answered");
-    assert_eq!(
-        *table.closed.lock().unwrap(),
-        vec![ConnId(7)],
-        "the connection is closed"
-    );
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_far_end_that_answers_is_read_to_its_end() {
-    let table = Recorder::ok(200, br#"{"client_id":"x"}"#);
-    let body = tokio::time::timeout(std::time::Duration::from_secs(5), fetch_over(&table, URL))
-        .await
-        .expect("answered at once")
-        .expect("a 200 document is fetched");
-    assert_eq!(body, br#"{"client_id":"x"}"#);
 }
 
 struct AddressesNeverAnswer {
