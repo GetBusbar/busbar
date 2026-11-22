@@ -22,30 +22,36 @@ fn key<'a>(root_term: Option<&'a str>, instance: &'a str) -> &'a str {
 #[test]
 fn a_plane_answers_to_its_alias_else_its_identity() {
     let sections = plane_sections(
-        [("busbar-plane-mcp", "mcp", None), ("acme-plane", "", None)],
+        [
+            ("busbar-plane-tools", "tools", None),
+            ("acme-plane", "", None),
+        ],
         core,
         key,
     )
     .expect("distinct instance names");
     assert_eq!(
-        sections.identity_of_section("mcp"),
-        Some("busbar-plane-mcp")
+        sections.identity_of_section("tools"),
+        Some("busbar-plane-tools")
     );
     assert_eq!(
         sections.identity_of_section("acme-plane"),
         Some("acme-plane")
     );
     assert_eq!(
-        sections.identity_of_section("busbar-plane-mcp"),
+        sections.identity_of_section("busbar-plane-tools"),
         None,
         "an aliased plane answers to its alias only"
     );
     assert_eq!(
-        sections.identity_of_section("tools"),
+        sections.identity_of_section("interactions"),
         None,
         "a dev shape names no plane (rule R)"
     );
-    assert_eq!(sections.names().collect::<Vec<_>>(), ["acme-plane", "mcp"]);
+    assert_eq!(
+        sections.names().collect::<Vec<_>>(),
+        ["acme-plane", "tools"]
+    );
 }
 
 /// DESIGN-REFINE G2: a section is keyed by the root term the plane states; a plane stating none,
@@ -54,8 +60,8 @@ fn a_plane_answers_to_its_alias_else_its_identity() {
 fn a_planes_section_key_is_its_root_term() {
     let sections = plane_sections(
         [
-            ("busbar-plane-mcp", "mcp", Some("tools")),
-            ("busbar-plane-llm", "llm", Some("store")),
+            ("busbar-plane-models", "models", Some("pools")),
+            ("busbar-plane-tools", "tools", Some("store")),
             ("acme-plane", "", None),
         ],
         core,
@@ -66,13 +72,13 @@ fn a_planes_section_key_is_its_root_term() {
         sections.section_keys().collect::<Vec<_>>(),
         [
             ("acme-plane", "acme-plane"),
-            ("llm", "llm"),
-            ("tools", "mcp")
+            ("pools", "models"),
+            ("tools", "tools")
         ]
     );
     assert_eq!(
-        sections.identity_of_section("mcp"),
-        Some("busbar-plane-mcp"),
+        sections.identity_of_section("models"),
+        Some("busbar-plane-models"),
         "the instance name stays the identity's name"
     );
 }
@@ -81,7 +87,7 @@ fn a_planes_section_key_is_its_root_term() {
 fn two_planes_stating_one_root_term_are_refused_naming_both() {
     let refused = plane_sections(
         [
-            ("one", "mcp", Some("tools")),
+            ("one", "tools", Some("tools")),
             ("two", "tools2", Some("tools")),
         ],
         core,
@@ -94,7 +100,7 @@ fn two_planes_stating_one_root_term_are_refused_naming_both() {
          remove one"
     );
     let against_a_name = plane_sections(
-        [("one", "tools", None), ("two", "mcp", Some("tools"))],
+        [("one", "tools", None), ("two", "tools2", Some("tools"))],
         core,
         key,
     )
@@ -107,11 +113,15 @@ fn two_planes_stating_one_root_term_are_refused_naming_both() {
 
 #[test]
 fn two_planes_answering_one_instance_name_are_refused() {
-    let refused =
-        plane_sections([("one", "llm", None), ("two", "llm", None)], core, key).unwrap_err();
+    let refused = plane_sections(
+        [("one", "models", None), ("two", "models", None)],
+        core,
+        key,
+    )
+    .unwrap_err();
     assert_eq!(
         refused.to_string(),
-        "the plane images `one` and `two` both answer to the instance name `llm`; remove one"
+        "the plane images `one` and `two` both answer to the instance name `models`; remove one"
     );
 }
 
@@ -171,16 +181,19 @@ fn a_line_route_is_read_from_the_admitted_describe() {
 /// A-C4: judged over the admitted planes, before any instance opens.
 #[test]
 fn stdio_binds_exactly_one_line_plane() {
-    assert_eq!(stdio_instance([("llm", false), ("mcp", true)]), Ok("mcp"));
     assert_eq!(
-        stdio_instance([("llm", false)]).unwrap_err().to_string(),
+        stdio_instance([("models", false), ("tools", true)]),
+        Ok("tools")
+    );
+    assert_eq!(
+        stdio_instance([("models", false)]).unwrap_err().to_string(),
         "`--stdio`: no configured plane serves a line route"
     );
     assert_eq!(
-        stdio_instance([("mcp", true), ("a2a", true)])
+        stdio_instance([("tools", true), ("agents", true)])
             .unwrap_err()
             .to_string(),
-        "`--stdio`: several configured planes serve a line route: a2a, mcp"
+        "`--stdio`: several configured planes serve a line route: agents, tools"
     );
 }
 
