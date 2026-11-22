@@ -17,8 +17,8 @@ use crate::plane_driver::port_intents::Namespace;
 
 fn who() -> Namespace {
     Namespace {
-        plugin: "plane-llm".into(),
-        name: "llm".into(),
+        plugin: "plane-models".into(),
+        name: "models".into(),
         instance: 1,
         slot: 0,
     }
@@ -59,13 +59,18 @@ async fn fixture() -> Fixture {
 }
 
 fn rows(core: &Arc<CoreStore>) -> ScopedStore {
-    ScopedStore::host_private(Arc::clone(core), "llm", [WORK_SCHEMA.as_str().to_string()]).unwrap()
+    ScopedStore::host_private(
+        Arc::clone(core),
+        "models",
+        [WORK_SCHEMA.as_str().to_string()],
+    )
+    .unwrap()
 }
 
 async fn stored(core: &Arc<CoreStore>, reference: &str) -> Option<Work> {
     let key = crate::host_work::parse_reference(reference.as_bytes())?;
     let row = rows(core).get(WORK_SCHEMA.as_str(), &key).await.unwrap()?;
-    Work::read(&Arc::from("llm"), key, row.expose(&crate::seal::lend()))
+    Work::read(&Arc::from("models"), key, row.expose(&crate::seal::lend()))
 }
 
 #[tokio::test]
@@ -312,8 +317,8 @@ async fn settled_and_foreign_rows_are_not_recoverable() {
     let alice = subject_identity("alice");
     let reference = f.work.open(&who.caller(), &alice, "/jobs/4").await.unwrap();
     let other = Namespace {
-        plugin: "plane-llm".into(),
-        name: "llm-2".into(),
+        plugin: "plane-models".into(),
+        name: "models-2".into(),
         instance: 2,
         slot: 0,
     };
