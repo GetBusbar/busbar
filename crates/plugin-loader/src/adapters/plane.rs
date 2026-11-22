@@ -141,6 +141,10 @@ pub struct PlaneDescribe {
     /// D_MOUNT, at most once: the path below core's `public_url` at which the instance is one protected
     /// resource ([`mount_ok`]). `None`: the plane states none (a describe written before the item).
     pub mount: Option<Box<str>>,
+    /// D_METRIC_LABEL*: (slot, word), in describe order, each slot at most once
+    /// (`busbar_contract::plane::metric_labels`): the words the plane owns on core's series. Empty: the
+    /// plane states none (a describe written before the item).
+    pub metric_labels: Vec<(Box<str>, Box<str>)>,
 }
 
 /// D_MOUNT's grammar: `/` then one or more `/`-separated segments of RFC 3986 unreserved characters
