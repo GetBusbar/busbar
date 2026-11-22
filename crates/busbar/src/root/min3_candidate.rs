@@ -418,6 +418,7 @@ fn native_served(
     app: &busbar_kernel::state::App,
     node: &Arc<super::plane_node::Node>,
 ) -> super::serve::Served {
+    let journal = Arc::clone(&native.journal);
     let mut served = super::serve::Served {
         ports: native.seats.clone(),
         native: Some(native),
@@ -425,6 +426,8 @@ fn native_served(
     };
     if let Some(governance) = &app.governance {
         let post = Arc::new(super::plane_node::NodeEndPost::new(Arc::clone(node)));
+        // This generation's seats' walks record their dials on its units' records-to-be.
+        journal.bind(&post);
         let money = Arc::new(busbar_kernel::plane_driver::PlaneMoney::new(
             Arc::clone(governance),
             Arc::clone(&post) as Arc<dyn busbar_kernel::plane_driver::EndPost>,
