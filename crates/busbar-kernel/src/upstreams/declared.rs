@@ -470,7 +470,7 @@ pub fn declared_with_library(
                 continue;
             }
         };
-        match UpstreamDef::from_config_at(&name, &at, &entry, &cfg, anchor) {
+        match UpstreamDef::from_config_at(&name, &at, &entry, &cfg, sugars, anchor) {
             Ok(mut def) => {
                 def.insecure_transport = acceptance;
                 if let (Some(auth), Some(config)) = (def.auth.as_mut(), cfg.auth.as_ref()) {

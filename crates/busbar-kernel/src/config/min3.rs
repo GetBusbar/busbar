@@ -733,21 +733,32 @@ fn auth_secret(
     let Some(value) = value.filter(|value| !value.is_null()) else {
         return Err(format!("`{at}.auth.{key}` must be a secret reference"));
     };
-    let read = |value: &JsonValue| -> Result<SecretRef, json::Error> {
-        let text = json::to_vec(value)?;
-        let mut reader = json::Deserializer::from_slice(&text);
-        let reference: SecretRef =
-            busbar_contract::secret_ref::context::deserialize(&mut reader, sugars)?;
-        reader.end()?;
-        Ok(reference)
-    };
-    match read(value) {
+    match registration_secret_ref(value, sugars) {
         Ok(SecretRef::None) => Err(format!(
             "`{at}.auth.{key}` is `none`, which names no credential; drop `{at}.auth` for an upstream that takes none"
         )),
         Ok(reference) => Ok(reference),
         Err(e) => Err(format!("`{at}.auth.{key}` must be a secret reference: {e}")),
     }
+}
+
+/// One secret reference a registration writes (`auth:` forms, `command.env`, `tls.client_identity`), read
+/// under `sugars`, the grammar of the read the registration belongs to: a shorthand the admitted secret modules
+/// declare reads here as it reads everywhere else in the document. Read through its text, as
+/// [`json::from_value`] reads a tree.
+///
+/// # Errors
+/// The value is not a secret reference under `sugars`.
+pub(crate) fn registration_secret_ref(
+    value: &JsonValue,
+    sugars: &Sugars,
+) -> Result<SecretRef, json::Error> {
+    let text = json::to_vec(value)?;
+    let mut reader = json::Deserializer::from_slice(&text);
+    let reference: SecretRef =
+        busbar_contract::secret_ref::context::deserialize(&mut reader, sugars)?;
+    reader.end()?;
+    Ok(reference)
 }
 
 /// Parses every instance's `insecure_transport` (TRANSPORT-SECURITY-POLICY §4; see [`parse_min3`]): every
