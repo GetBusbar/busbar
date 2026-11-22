@@ -62,6 +62,7 @@ fn isolated() -> bool {
 struct PlaneKeys {
     pools: &'static str,
     fee: &'static str,
+    session: &'static str,
     free: &'static str,
 }
 
@@ -94,13 +95,30 @@ fn planes() -> &'static PlaneKeys {
             })
             .expect("an actual nonfallback plane that counts per_request and ledgers tool_calls")
             .key;
+        // The session plane is the one whose declaration counts `per_session`: a session fee on any
+        // other plane is refused (BUSBAR-3118), so it is chosen by what it declares too.
+        let session = rows
+            .iter()
+            .find(|row| {
+                !row.fallback
+                    && row
+                        .fee_units
+                        .contains(&busbar_kernel::plane_driver::registry::PER_SESSION)
+            })
+            .expect("an actual nonfallback plane that counts per_session")
+            .key;
         let free = rows
             .iter()
             .find(|row| !row.fallback && row.key != fee)
             .expect("a second actual nonfallback plane")
             .key;
         busbar_kernel::plane_driver::registry::publish_planes(&rows);
-        PlaneKeys { pools, fee, free }
+        PlaneKeys {
+            pools,
+            fee,
+            session,
+            free,
+        }
     })
 }
 
@@ -138,10 +156,16 @@ fn priced(
         .section_key_of(planes().fee)
         .to_owned();
     document[pools]["fees"] = serde_json::json!({ "per_request": prices.pools_fee });
-    document[fee.as_str()]["fees"] = serde_json::json!({
-        "per_request": prices.fee.per_request,
-        "per_session": prices.fee.per_session,
-    });
+    document[fee.as_str()]["fees"] = serde_json::json!({ "per_request": prices.fee.per_request });
+    if prices.fee.per_session != 0 {
+        // The session fee is the session plane's own: only a plane that declares `per_session`
+        // counts it, and the document's other planes refuse it (BUSBAR-3118).
+        let session = crate::root::boot::axis_test_grammar()
+            .section_key_of(planes().session)
+            .to_owned();
+        document[session.as_str()]["fees"] =
+            serde_json::json!({ "per_session": prices.fee.per_session });
+    }
     if let Some(per_call) = prices.per_call_micros {
         document[fee.as_str()]["rate_card"] =
             serde_json::json!({ "srv.read": { "units": { "tool_calls": per_call } } });
@@ -304,6 +328,12 @@ async fn read(
         crate::root::kernel::ROOT_CARD
             .keep_in_store(prepared.core(), busbar_kernel::door::op_id().counter())
             .expect("the actual Store binds the rate-card history");
+        // Bound is not loaded: the boot opens the bound history over the boot card (staged by the
+        // App's own limits), and the served limits are confirmed against that open history.
+        crate::root::kernel::ROOT_CARD
+            .boot_bound_store()
+            .await
+            .expect("the bound rate-card history opens over the boot card");
     }
     let served = prepared.serve(app).await;
     let addr = served.addr;
@@ -549,13 +579,22 @@ fn carded_cost(
             entry(&[("tool_calls", per_call_micros)]),
         ),
     ]);
-    let fees = busbar_kernel::config::PlaneFeesMap::from([(
+    let mut fees = busbar_kernel::config::PlaneFeesMap::from([(
         fee_plane.to_string(),
         PlaneFees {
             per_request,
-            per_session,
+            per_session: 0,
         },
     )]);
+    if per_session != 0 {
+        // The session fee is the session plane's own (the plane that declares `per_session`).
+        fees.entry(planes().session.to_string())
+            .or_insert(PlaneFees {
+                per_request: 0,
+                per_session: 0,
+            })
+            .per_session = per_session;
+    }
     busbar_kernel::cost::CostModel::resolve_parts(
         Some(&card),
         5,
@@ -634,7 +673,7 @@ async fn serve_calls_view(prices: fn() -> Prices, calls: &[Call]) -> (i64, Usage
                     &cost,
                     &key,
                     "sessions",
-                    &plane_fee_lane(fee_plane),
+                    &plane_fee_lane(planes().session),
                     &units(&[(PER_SESSION, 1)]),
                     now,
                 );
