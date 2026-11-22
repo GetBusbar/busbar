@@ -231,7 +231,8 @@ async fn test_admin_v1_config_settings_persist_failure_does_not_rotate_gov_crede
         &crate::root::test_plugins::trusted_config(&directory),
     );
     document["identity-providers"][operator] = json::json!({
-        "module": operator, "token": { "file": token_path },
+        "module": operator,
+        "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&token_path) },
     });
     let dir = directory.clone();
     let upstream_key = directory.join("provider-key");
