@@ -298,6 +298,9 @@ async fn forbidden_admin_requests_audit_once_per_window() {
             "an authenticated unbound role is forbidden even on an actual ReadOnly GET"
         );
     }
+    busbar_kernel::audit::auditlog::flush_pending()
+        .await
+        .expect("native audit publication");
     let n = busbar_kernel::audit::auditlog::AUDIT_LOG
         .list_filtered(0, busbar_kernel::audit_ring::MAX_AUDIT_ENTRIES, None, None)
         .iter()
@@ -345,7 +348,10 @@ async fn the_admin_gate_admits_only_the_listed_verbs() {
     .await;
     assert_ne!(listed, 401, "the actual named role authenticates");
     assert_ne!(listed, 403, "the actual named verb passes authorization");
-    for (method, needed) in [("POST", "full"), ("GET", "read-only")] {
+    for (method, needed, verb) in [
+        ("POST", "full", "post_keys"),
+        ("GET", "read-only", "get_keys"),
+    ] {
         let (refused, body) = call(
             served.addr,
             method,
@@ -358,12 +364,33 @@ async fn the_admin_gate_admits_only_the_listed_verbs() {
             refused, 403,
             "{method}: the actual role's list does not name this verb"
         );
+        let envelope = busbar_contract::json::parse_value(body.as_bytes())
+            .expect("the actual refusal is the JSON admin envelope");
+        let error = &envelope["error"];
         assert_eq!(
-            body,
-            format!(
-                "{{\"error\":{{\"code\":\"forbidden\",\"message\":\"this endpoint requires the `{needed}` admin scope\"}}}}"
-            ),
-            "the actual refusal keeps the existing scope envelope byte for byte"
+            error["code"].as_str(),
+            Some("forbidden"),
+            "{method}: {body}"
+        );
+        assert_eq!(
+            error["reason"].as_str(),
+            Some("insufficient_scope"),
+            "{method}: {body}"
+        );
+        assert_eq!(
+            error["message"].as_str(),
+            Some(format!("insufficient scope: this endpoint requires `{needed}`").as_str()),
+            "the served refusal keeps the unit path scope message byte for byte: {body}"
+        );
+        assert_eq!(
+            error["details"]["required_scope"].as_str(),
+            Some(needed),
+            "{method}: {body}"
+        );
+        assert_eq!(
+            error["details"]["required_verb"].as_str(),
+            Some(verb),
+            "{method}: the refusal names the verb the role's list lacks: {body}"
         );
     }
     served.stop().await;
@@ -414,7 +441,8 @@ fn actual_operator_requests_keep_credentials_out_of_core_logs() {
                 settings.is_object(),
                 "the actual store settings are an object"
             );
-            let operator = crate::root::test_plugins::bind_operator();
+            let plugin_config = crate::root::test_plugins::trusted_config(&directory);
+            let operator = crate::root::test_plugins::bind_operator_with_plugins(&plugin_config);
             assert!(!operator.is_empty(), "the actual root registers its operator product");
             let credential = directory.join("operator-credential");
             std::fs::write(&credential, EXPECTED).expect("write the normal operator secret file");
@@ -424,7 +452,10 @@ fn actual_operator_requests_keep_credentials_out_of_core_logs() {
             let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
                 "providers": {},
                 "identity-providers": {
-                    (operator): { "module": operator, "token": { "file": credential } }
+                    (operator): {
+                        "module": operator,
+                        "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&credential) }
+                    }
                 },
                 "auth": {
                     "chain": [], "admin_auth": [operator], "signing_key": { "file": signing },
@@ -438,7 +469,6 @@ fn actual_operator_requests_keep_credentials_out_of_core_logs() {
             .expect("the product deployment parses");
             let config = busbar_kernel::config::resolve(&deploy, &Default::default())
                 .expect("the product deployment resolves");
-            let plugin_config = crate::root::test_plugins::trusted_config(&directory);
             let rules = Arc::new(crate::root::door_steps::Rules::default())
                 as Arc<dyn busbar_kernel::appbuild::RootRules>;
             let crate::root::min3_boot::fixture::Fixture { backend: anchor, rules,

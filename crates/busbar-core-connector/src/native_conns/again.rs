@@ -91,7 +91,7 @@ impl Exchange {
                 .is_some_and(|sending| sending.head.is_some());
         // Nothing is ever sent again once a piece of its answer was handed to the caller.
         if decision.resend && has_head && !answered {
-            // The sealed values come back from the failed connection, rewound: from the stream's slots, or
+            // The sealed values come back from the failed connection, rewound: from the stream slots, or
             // (a busy connection, no stream opened) as the transport's answer handed them back. A head
             // whose values were already wiped is not sent again: it would go without them.
             let sealed = shared::with_conn(&mut self.state, |conn| match stream {
@@ -102,7 +102,7 @@ impl Exchange {
             if let Some(sealed) = sealed {
                 self.sealed = Some(sealed);
                 // The failed connection is dropped here: closed, its buffers wiped. A busy one is live and
-                // goes on serving the streams it has; it is left to them (dropping this exchange's hold).
+                // goes on serving the lanes it has; it is left to them (dropping this exchange's hold).
                 self.state = State::Gone;
                 self.stream = None;
                 if let Some(sending) = self.sending.as_mut() {
@@ -126,7 +126,7 @@ impl Exchange {
     /// go of as soon as the request can no longer be sent again. `force` = the exchange is over.
     pub(super) fn let_go_of_head(&mut self, force: bool) {
         // Already let go of: the head, the body's share and the sealed values went together, and the
-        // stream's values were wiped then (a stream is opened only for a head still held). Nothing is
+        // stream values were wiped then (a stream is opened only for a head still held). Nothing is
         // left to decide, so a piece read after that asks the connection nothing.
         if self.sending.is_none() {
             return;

@@ -345,7 +345,7 @@ pub fn piece<'o>(
     call::on(s, PIECE, at, &frame, &[], buf)
 }
 
-/// `piece` on caller-owned fixed storage: one call, no pool, no growth.
+/// `piece` on caller-owned fixed storage: one call, no shared buffer, no growth.
 pub fn piece_fixed<'o>(
     s: &mut SessionHandle,
     buf: &'o mut [u8],

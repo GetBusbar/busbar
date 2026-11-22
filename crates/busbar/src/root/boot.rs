@@ -1125,6 +1125,25 @@ pub(crate) fn axis_test_grammar() -> busbar_kernel::config::Grammar {
     .expect("the actual linked images describe the fixture grammar")
 }
 
+/// The prepared read a fixture deployment is typed and resolved under: the linked images and the
+/// staged plugins admitted by `plugins`, with the admitted planes' provider descriptions the
+/// provider catalogs (and so the lane tables) are built from. A document parsed under a bare
+/// grammar resolves no plane catalog, so it serves no model lane.
+#[cfg(test)]
+pub(crate) fn axis_test_read(
+    plugins: &PluginsCfg,
+) -> Arc<busbar_kernel::config::grammar::PreparedConfigRead> {
+    let process =
+        crate::root::min3_boot::fixture::resources().expect("the test process's resources");
+    let images = images::fixture(process, plugins)
+        .expect("the fixture's admitted images supply its grammar");
+    Arc::new(
+        images
+            .prepared_read(&busbar_kernel::config::grammar::PhaseOneIn::of(plugins))
+            .expect("the admitted images' prepared read"),
+    )
+}
+
 /// The grammar of a read that loads no plugin: the linked secret rows' words alone.
 pub(crate) fn linked_grammar() -> busbar_kernel::config::Grammar {
     let sugars = crate::root::native_secrets::NATIVE.sugars();
