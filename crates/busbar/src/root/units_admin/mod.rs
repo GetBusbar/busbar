@@ -633,9 +633,9 @@ async fn render_audit_view(
     }
 }
 
-pub(crate) type PoolKnown = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+pub(crate) type GroupKnown = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
-fn no_pools() -> PoolKnown {
+fn no_groups() -> GroupKnown {
     Arc::new(|_| false)
 }
 
@@ -657,7 +657,7 @@ pub(crate) struct CoreGovernance {
 
     granted: VerbScope,
 
-    pools: PoolKnown,
+    groups: GroupKnown,
 
     adjuster: adjust::UsageAdjuster,
 
@@ -701,7 +701,7 @@ impl CoreGovernance {
                 principal: String::new(),
             },
             granted: VerbScope::ReadOnly,
-            pools: no_pools(),
+            groups: no_groups(),
             adjuster: adjust::no_ledger(),
             planes: no_planes(),
             records: None,
@@ -763,8 +763,8 @@ impl CoreGovernance {
     }
 
     #[must_use]
-    pub(crate) fn pooled(mut self, pools: PoolKnown) -> Self {
-        self.pools = pools;
+    pub(crate) fn grouped(mut self, groups: GroupKnown) -> Self {
+        self.groups = groups;
         self
     }
 
@@ -872,7 +872,7 @@ impl busbar_core_admin::Governance for CoreGovernance {
                 scope,
                 &self.attribution.principal,
                 self.replay_store.as_ref(),
-                &*self.pools,
+                &*self.groups,
                 &self.adjuster,
             )
             .await;
@@ -2101,7 +2101,7 @@ pub(crate) struct AdminBinding {
 
     pub replay_store: Option<bound::ReplayStore>,
 
-    pub pools: PoolKnown,
+    pub groups: GroupKnown,
 
     pub adjuster: adjust::UsageAdjuster,
 
@@ -2135,7 +2135,7 @@ impl AdminBinding {
             amendments: None,
             node_amendments: None,
             replay_store: None,
-            pools: no_pools(),
+            groups: no_groups(),
             adjuster: adjust::no_ledger(),
             planes: no_planes(),
             records: None,
@@ -2147,8 +2147,8 @@ impl AdminBinding {
 
     #[cfg(test)]
     #[must_use]
-    pub(crate) fn with_pools(mut self, pools: PoolKnown) -> Self {
-        self.pools = pools;
+    pub(crate) fn with_groups(mut self, groups: GroupKnown) -> Self {
+        self.groups = groups;
         self
     }
 
@@ -2518,7 +2518,7 @@ pub(crate) async fn route(
         )
         .noting(binding.node_amendments.clone())
         .granted(granted)
-        .pooled(Arc::clone(&binding.pools))
+        .grouped(Arc::clone(&binding.groups))
         .adjusting(Arc::clone(&binding.adjuster))
         .planed(Arc::clone(&binding.planes), binding.records.clone())
         .trusting(binding.trust.clone())

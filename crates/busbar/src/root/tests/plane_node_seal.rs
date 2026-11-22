@@ -51,15 +51,15 @@ fn audit_rate_card_provenance_keeps_the_actual_key_across_peer_insertion() {
         Arc::new(history.clone()),
         history.head().unwrap(),
     );
-    assert_eq!(card_in_force(Some(&before), 0), Some(original.0));
+    assert_eq!(rate_card_in_force(Some(&before), 0), Some(original.0));
     history.insert(EntryKey::new(200, [2; 8], 0), draft(200));
     assert_eq!(history.entry(&original).unwrap().seq().get(), 2);
     let after = crate::root::kernel::PinnedHistory::for_test(
         Arc::new(history.clone()),
         history.head().unwrap(),
     );
-    assert_eq!(card_in_force(Some(&after), 0), Some(original.0));
-    assert_eq!(card_in_force(None, 0), None);
+    assert_eq!(rate_card_in_force(Some(&after), 0), Some(original.0));
+    assert_eq!(rate_card_in_force(None, 0), None);
     let zero = pinned(vec![(0, configured(1))]);
-    assert_eq!(card_in_force(Some(&zero), 0), Some([0; 20]));
+    assert_eq!(rate_card_in_force(Some(&zero), 0), Some([0; 20]));
 }

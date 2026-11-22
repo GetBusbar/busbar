@@ -30,7 +30,7 @@ use super::InputError;
 use crate::root::durability::response_intent::{
     ResponseConnection, ResponseDisposition, ResponseFinalizer, ResponsePlan, ResponseRecord,
 };
-use crate::root::plane_node::{card_in_force, policy_in_force, Node};
+use crate::root::plane_node::{policy_in_force, rate_card_in_force, Node};
 
 /// Root chooses the explicit response class; a missing DATA execution can never become None-unit.
 pub(super) enum ResponseAuthority {
@@ -137,7 +137,7 @@ fn hook_refusal_line(
     hooks: Vec<HookApplied>,
 ) -> Result<AuditInputs, &'static str> {
     let registered = node.checked_arrived()?;
-    let card = crate::root::kernel::ROOT_CARD.pin();
+    let rate_card = crate::root::kernel::ROOT_CARD.pin();
     let (kernel, _) = node.kernel_and_keys();
     Ok(AuditInputs {
         subject: Subject::PrincipalId(Text::from(Arc::<str>::from(principal))),
@@ -165,11 +165,11 @@ fn hook_refusal_line(
             lines: Vec::new(),
             tier_bp: 10_000,
             fee_count: 0,
-            rate_card_version: card_in_force(card.as_ref(), registered.ms()),
+            rate_card_version: rate_card_in_force(rate_card.as_ref(), registered.ms()),
             bucket_chain_ref: String::new(),
         },
         controls: Controls {
-            policy_epoch: policy_in_force(card.as_ref(), registered.ms()),
+            policy_epoch: policy_in_force(rate_card.as_ref(), registered.ms()),
             hooks_applied: hooks,
             ..Controls::default()
         },

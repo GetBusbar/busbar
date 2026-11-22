@@ -367,7 +367,7 @@ impl AdminNode {
     ) -> Option<AuditRecord> {
         use busbar_kernel_audit::{AuditInputs, Controls, OutcomeFacts, Subject, Usage, What};
         let mono = mono?;
-        let card = crate::root::kernel::ROOT_CARD.pin();
+        let rate_card = crate::root::kernel::ROOT_CARD.pin();
         let arrived_ms = arrived_at.saturating_mul(1_000);
         let subject =
             principal.map_or(Subject::Arrival, |p| Subject::PrincipalId(p.text().clone()));
@@ -400,14 +400,17 @@ impl AdminNode {
                 lines: Vec::new(),
                 tier_bp: 10_000,
                 fee_count: 0,
-                rate_card_version: crate::root::plane_node::card_in_force(
-                    card.as_ref(),
+                rate_card_version: crate::root::plane_node::rate_card_in_force(
+                    rate_card.as_ref(),
                     arrived_ms,
                 ),
                 bucket_chain_ref: String::new(),
             },
             controls: Controls {
-                policy_epoch: crate::root::plane_node::policy_in_force(card.as_ref(), arrived_ms),
+                policy_epoch: crate::root::plane_node::policy_in_force(
+                    rate_card.as_ref(),
+                    arrived_ms,
+                ),
                 ..Controls::default()
             },
             correlation_label: None,
@@ -1394,8 +1397,8 @@ pub(crate) fn mount_node(
                 })
             }));
             let live = Arc::clone(app);
-            units.admin.pools = Arc::new(move |pool: &str| {
-                busbar_kernel::governance::group_provision::pool_known(&live.load(), pool)
+            units.admin.groups = Arc::new(move |group: &str| {
+                busbar_kernel::governance::group_provision::pool_known(&live.load(), group)
             });
 
             units.admin.ledger = Arc::new(super::CountsLedger::new(Arc::clone(app)));

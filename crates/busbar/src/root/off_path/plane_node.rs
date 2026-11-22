@@ -15,7 +15,7 @@ use foldhash::HashMap;
 
 use crate::root::durability::core_audit::RefusalCount;
 use crate::root::plane_node::{
-    card_in_force, policy_in_force, Node, NodeEndPost, REFUSALS_OP_CLASS,
+    policy_in_force, rate_card_in_force, Node, NodeEndPost, REFUSALS_OP_CLASS,
 };
 
 impl NodeEndPost {
@@ -105,7 +105,7 @@ impl Node {
         to_ms: u64,
         mono: u64,
     ) -> AuditInputs {
-        let card = crate::root::kernel::ROOT_CARD.pin();
+        let rate_card = crate::root::kernel::ROOT_CARD.pin();
         AuditInputs {
             subject: Subject::Aggregate,
             what: What {
@@ -132,11 +132,11 @@ impl Node {
                 lines: Vec::new(),
                 tier_bp: 10_000,
                 fee_count: 0,
-                rate_card_version: card_in_force(card.as_ref(), to_ms),
+                rate_card_version: rate_card_in_force(rate_card.as_ref(), to_ms),
                 bucket_chain_ref: String::new(),
             },
             controls: Controls {
-                policy_epoch: policy_in_force(card.as_ref(), to_ms),
+                policy_epoch: policy_in_force(rate_card.as_ref(), to_ms),
                 ..Controls::default()
             },
             correlation_label: None,
