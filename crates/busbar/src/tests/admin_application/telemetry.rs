@@ -2,7 +2,6 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 use busbar_contract::json::JsonContainerTrait as _;
-use std::collections::HashSet;
 use std::sync::Arc;
 
 use busbar_contract::json::{self, JsonValueTrait};
@@ -44,6 +43,16 @@ async fn served() -> (
     crate::distribution::rig::native_admin::Kept,
     Scratch,
 ) {
+    let (served, scratch) = served_admin(false).await;
+    let (addr, server, kept) = served.into_parts();
+    (addr, server, kept, scratch)
+}
+
+/// [`served`] with both listeners kept: the deployment admits the operator credential and, when
+/// `native_keys`, the keys the Store mints (`admin_auth: [operator, "keys"]`).
+async fn served_admin(
+    native_keys: bool,
+) -> (crate::distribution::rig::native_admin::ServedAdmin, Scratch) {
     let (module, directory, settings) =
         crate::distribution::rig::actual_store("telemetry-admin-actual-store");
     assert!(
@@ -66,90 +75,14 @@ async fn served() -> (
     document["identity-providers"][operator] = json::json!({
         "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) },
     });
-    let (addr, server, kept) = crate::distribution::rig::native_admin::serve(
-        crate::distribution::rig::native_admin::AdminServing::new(document, plugins),
-    )
-    .await
-    .into_parts();
-    (addr, server, kept, Scratch(directory))
-}
-
-async fn application_with_native_keys(
-    native_keys: bool,
-) -> (Arc<busbar_kernel::state::App>, Scratch) {
-    let (module, directory, settings) =
-        crate::distribution::rig::actual_store("telemetry-admin-actual-store");
-    assert!(
-        settings.is_object(),
-        "the actual Store settings are an object"
-    );
-    let signing_key = directory.join("signing-key");
-    let operator_token = directory.join("operator-token");
-    std::fs::write(&signing_key, hex::encode([7u8; 32])).expect("write the test signing input");
-    std::fs::write(&operator_token, "admintok").expect("write the test operator input");
-    let operator = crate::distribution::rig::native_admin::bind_operator(
-        &crate::root::test_plugins::trusted_config(&directory),
-    );
-    let mut document = json::json!({
-        "providers": {},
-        "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
-        "store": { "module": module, "settings": settings },
-        "advanced": {  },
-        "identity-providers": {},
-    });
-    document["identity-providers"][operator] = json::json!({
-        "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) },
-    });
     if native_keys {
         document["auth"]["admin_auth"] = json::json!([operator, "keys"]);
     }
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        &document,
-        &crate::root::boot::axis_test_grammar(),
+    let served = crate::distribution::rig::native_admin::serve(
+        crate::distribution::rig::native_admin::AdminServing::new(document, plugins),
     )
-    .expect("the actual admin deployment parses");
-    let config = busbar_kernel::config::resolve(&deploy, &Default::default())
-        .expect("the actual admin deployment resolves");
-    let rules = Arc::new(crate::root::door_steps::Rules::default())
-        as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-    let crate::root::min3_boot::fixture::Admitted {
-        core: anchor,
-        rules,
-    } = crate::root::min3_boot::fixture::open(&config, &plugin_config, rules.clone())
-        .await
-        .expect("the actual Store opens the configuration authority")
-        .admit()
-        .await;
-    let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(anchor.clone())
-        .expect("the actual Store supports conditional configuration records");
-    let (app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        Some(overlay),
-        HashSet::new(),
-        HashSet::new(),
-        (None, None),
-        None,
-        &rules,
-        Some(anchor),
-        true,
-    )
-    .await
-    .expect("the real root composes the configured Store and admin application");
-    limits.stage_boot();
-    let _book = crate::root::boot::book(&app, &module)
-        .await
-        .expect("the actual Store binds rate-card history and usage recovery before activation");
-    limits.keep().await.expect("the actual limits commit");
-    if let Some(rotate) = rotate {
-        rotate.await;
-    }
-    let app = Arc::new(app);
-    busbar_kernel::boot::hydrate_all(&app)
-        .await
-        .expect("the actual Store hydrates");
-    (app, Scratch(directory))
+    .await;
+    (served, Scratch(directory))
 }
 
 #[path = "metrics_authorization.rs"]

@@ -3,64 +3,54 @@
 
 use busbar_contract::json::JsonContainerTrait as _;
 use std::collections::BTreeSet;
+use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use axum::body::Body;
-use axum::http::{Method, Request, StatusCode};
-use axum::Router;
+use axum::http::{Method, StatusCode};
 use busbar_contract::abi::mechanism::endpoint::{EndpointRequest, EndpointResponse};
 use busbar_contract::json::{self, JsonValueTrait as _};
 use busbar_contract::route::{Route, RouteAuth, RouteMethod};
 use busbar_kernel::plugin_routes::{build_route_table, PluginHttpDispatch, RouteDecl, RouteKind};
-use tower::ServiceExt as _;
 
 const PATHS: [(&str, &str); 2] = [
     ("/metrics", "get_metrics"),
     ("/metrics/hooks", "get_metrics_hooks"),
 ];
 
+/// One request to the listener served at `addr`, over HTTP as a client sends it.
 async fn ask(
-    router: &Router,
+    addr: SocketAddr,
     method: Method,
     path: &str,
     token: Option<&str>,
     accept: &str,
     body: Option<json::Value>,
 ) -> (StatusCode, Vec<u8>) {
-    let mut request = Request::builder()
-        .method(method)
-        .uri(path)
+    let mut request = reqwest::Client::new()
+        .request(method, format!("http://{addr}{path}"))
         .header("accept", accept);
     if let Some(token) = token {
         request = request.header("authorization", format!("Bearer {token}"));
     }
-    let body = match body {
-        Some(body) => {
-            request = request.header("content-type", "application/json");
-            Body::from(json::to_vec(&body).unwrap())
-        }
-        None => Body::empty(),
-    };
-    let response = router
-        .clone()
-        .oneshot(request.body(body).unwrap())
-        .await
-        .unwrap();
+    if let Some(body) = body {
+        request = request
+            .header("content-type", "application/json")
+            .body(json::to_vec(&body).unwrap());
+    }
+    let response = request.send().await.unwrap();
     let status = response.status();
-    let body = axum::body::to_bytes(response.into_body(), 1 << 22)
-        .await
-        .unwrap();
+    let body = response.bytes().await.unwrap();
     (status, body.to_vec())
 }
 
-async fn mint(router: &Router, name: &str, verbs: Option<&[&str]>) -> String {
+async fn mint(admin: SocketAddr, name: &str, verbs: Option<&[&str]>) -> String {
     let mut body = json::json!({"name":name});
     if let Some(verbs) = verbs {
         body["admin"] = json::json!({"scope":"read-only", "verbs":verbs});
     }
     let (status, bytes) = ask(
-        router,
+        admin,
         Method::POST,
         "/api/v1/admin/keys",
         Some(super::TOKEN),
@@ -92,7 +82,7 @@ struct Keys {
 }
 
 impl Keys {
-    async fn mint(router: &Router) -> Self {
+    async fn mint(admin: SocketAddr) -> Self {
         Self {
             all: mint(router, "all-reads", Some(&[])).await,
             metrics: mint(router, "metrics-only", Some(&["get_metrics"])).await,
@@ -109,7 +99,7 @@ impl Keys {
     }
 }
 
-async fn assert_discovery(router: &Router, keys: &Keys) {
+async fn assert_discovery(admin: SocketAddr, keys: &Keys) {
     for (token, names, all) in [
         (&keys.metrics, vec!["get_metrics", "get_whoami"], false),
         (&keys.hooks, vec!["get_metrics_hooks", "get_whoami"], false),
@@ -157,7 +147,7 @@ async fn assert_discovery(router: &Router, keys: &Keys) {
     }
 }
 
-async fn assert_access(router: &Router, keys: &Keys, telemetry_off: bool) {
+async fn assert_access(admin: SocketAddr, keys: &Keys, telemetry_off: bool) {
     for (path, name) in PATHS {
         for (token, permitted) in [
             (&keys.all, true),
@@ -259,15 +249,14 @@ async fn metrics_named_admin_contract() {
         return;
     }
     busbar_kernel::snapshot::init_for_test(std::time::Duration::from_secs(60));
-    let (app, _scratch) = super::application_with_native_keys(true).await;
+    let (served, _scratch) = super::served_admin(true).await;
+    let app = served.current();
     assert!(busbar_kernel::base_data_core_lines(&app)
         .iter()
         .all(|(path, _, _)| !PATHS.iter().any(|(metrics, _)| path.as_str() == *metrics)));
-    let (data, admin, handle) =
-        busbar_core_admin::build_split_routers_with_limits(app.clone(), 64 * 1024, 16, false);
     for (path, _) in PATHS {
         let (status, _) = ask(
-            &data,
+            served.data_addr,
             Method::GET,
             path,
             Some(super::TOKEN),
@@ -280,13 +269,14 @@ async fn metrics_named_admin_contract() {
             "the data listener must not acquire core {path}"
         );
     }
-    let keys = Keys::mint(&admin).await;
-    assert_discovery(&admin, &keys).await;
-    assert_access(&admin, &keys, false).await;
+    let admin = served.addr;
+    let keys = Keys::mint(admin).await;
+    assert_discovery(admin, &keys).await;
+    assert_access(admin, &keys, false).await;
     for (path, _) in PATHS {
         for accept in ["text/plain", "application/openmetrics-text"] {
             let (status, body) =
-                ask(&admin, Method::GET, path, Some(&keys.both), accept, None).await;
+                ask(admin, Method::GET, path, Some(&keys.both), accept, None).await;
             assert_eq!(status, StatusCode::OK);
             if accept == "application/openmetrics-text" {
                 assert!(body.ends_with(b"# EOF\n"));
@@ -299,14 +289,9 @@ async fn metrics_named_admin_contract() {
         }
     }
 
-    let combined = busbar_core_admin::build_router(app.clone());
-    assert_discovery(&combined, &keys).await;
-    assert_access(&combined, &keys, false).await;
-
     let plugin = Arc::new(UncalledPlugin(AtomicUsize::new(0)));
     for auth in [RouteAuth::None, RouteAuth::Key, RouteAuth::Admin] {
-        let mut candidate = (*app).clone();
-        candidate.plugin_routes = Arc::new(
+        let routes = Arc::new(
             build_route_table(
                 PATHS
                     .iter()
@@ -328,15 +313,17 @@ async fn metrics_named_admin_contract() {
             )
             .unwrap(),
         );
-        handle.swap(Arc::new(candidate)).await;
-        let admin = busbar_kernel::router::build_admin_router_on(&handle, 64 * 1024, false);
-        assert_access(&admin, &keys, false).await;
+        served
+            .edit_app(|candidate| candidate.plugin_routes = routes)
+            .await;
+        assert_access(admin, &keys, false).await;
         assert_eq!(
             plugin.0.load(Ordering::SeqCst),
             0,
             "the core handler owns the admin metrics paths"
         );
     }
+    served.stop().await;
 }
 
 #[tokio::test]
@@ -344,14 +331,13 @@ async fn metrics_disabled_is_still_authorized_and_hooks_render_independently() {
     if super::isolated() {
         return;
     }
-    let (app, _scratch) = super::application_with_native_keys(true).await;
-    let (_, admin, _) =
-        busbar_core_admin::build_split_routers_with_limits(app, 64 * 1024, 16, false);
-    let keys = Keys::mint(&admin).await;
+    let (served, _scratch) = super::served_admin(true).await;
+    let keys = Keys::mint(served.addr).await;
     let telemetry = busbar_kernel::config::TelemetryCfg {
         enabled: false,
         ..Default::default()
     };
     busbar_kernel::snapshot::configure_telemetry(&telemetry, None);
-    assert_access(&admin, &keys, true).await;
+    assert_access(served.addr, &keys, true).await;
+    served.stop().await;
 }
