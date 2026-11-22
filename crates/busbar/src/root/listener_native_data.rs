@@ -84,7 +84,7 @@ struct RequestLog {
     unit_id: Option<String>,
 }
 
-/// The outcome the unit's line seals for a refusal decided before money, read from the decision's
+/// The outcome the unit's line seals for a refusal decided before money, read from the ruling's
 /// generic refusal code (the one vocabulary every refusal source answers in, IF §12.15): a name no
 /// route serves, a key without a grant of it, a hook's veto, money, the caller's credential. A
 /// decision that is not a refusal of the caller (a failure answered as one, a code no row names)
@@ -125,7 +125,7 @@ impl DataSettlement {
 
     /// The unit's request-log record, to the generation's `logs` sinks, as its answer ends: its
     /// id, the member group it walked, how it was answered and its label facts.
-    fn export_log(&self, answered: crate::root::plane_node::Measured, pool: Option<&str>) {
+    fn export_log(&self, answered: crate::root::plane_node::Measured, group: Option<&str>) {
         let Some(log) = &self.log else {
             return;
         };
@@ -133,7 +133,7 @@ impl DataSettlement {
             &log.app,
             &busbar_kernel::export::NativeRequestLog {
                 correlation_id: log.unit_id.as_deref(),
-                pool: pool.filter(|pool| !pool.is_empty()),
+                pool: group.filter(|group| !group.is_empty()),
                 status: answered.status,
                 latency_ms: answered.total_us / 1_000,
                 labels: &self.labels,
@@ -703,7 +703,7 @@ fn denied(
 /// The answer to a preparation the route's chain or key policy refused, by the refusal table: the
 /// one 401 for a caller that is not verified (with the route's declared challenge), 503 when the
 /// verifier could not answer, 409 for a replay; and for a verified caller 403, rendered by the
-/// route's plane in its dialect. A failure that is no row of the table (the request ended, a
+/// route's plane in its own wire format. A failure that is no row of the table (the request ended, a
 /// foreign input) has no answer: the request is cancelled.
 pub(super) fn refuse_prepared(
     request: CompletingPhysicalRequest,
@@ -749,7 +749,7 @@ pub(super) fn refuse_prepared(
             }),
         )?
     } else if let RouteTarget::Plane(target) = binding.route().target() {
-        // Before verification: core's row, in the route's dialect where its plane renders every
+        // Before verification: core's row, in the route's wire format where its plane renders every
         // refusal there (D_REFUSAL_ENVELOPE).
         super::answer::before_verification(
             &binding,
@@ -921,8 +921,8 @@ pub(super) async fn prepare_for(
         Some(asked) => {
             let head = binding.snapshot().map_err(|_| InputError::Capacity)?;
             let terms = super::upgrade::judge(
-                crate::root::port_mount::asks_websocket(head.headers()),
-                asked.websocket.as_ref(),
+                crate::root::port_mount::asks_upgrade(head.headers(), asked.carrier.as_ref()),
+                asked.carrier.as_ref(),
                 binding.stream(),
             );
             if let Some(refusal) = terms.refused {
