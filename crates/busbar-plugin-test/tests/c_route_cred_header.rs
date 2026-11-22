@@ -2,11 +2,11 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! C-ROUTE-CRED-HEADER (ABI-MIN3-INTERFACE §14): D_ROUTE_CRED_HEADER routes and `routes.<id>.auth_instances`
-//! (§12.11; K8 + L8). The plane-streaming image arm is on #217.
+//! (§12.11; K8 + L8). The plane-streams image arm is on #217.
 //!
 //! W1-K8B's arms are the effective-chain rule at config load (`busbar_kernel::auth::route_chain`): (c) which
 //! instances reach the twilio route and which reach a data-chain route, (d) and (e) the two CONFIG texts. Arms
-//! (a), (b), (f) and (g) need the plane-streaming and auth-webhook-signature images.
+//! (a), (b), (f) and (g) need the plane-streams and auth-webhook-signature images.
 //!
 //! WBS rule 10: each arm is ignored for the task that lands the last piece it needs; that task writes
 //! the arm's body and un-ignores it in its own MR (red first, then green).
@@ -19,7 +19,7 @@ fn headers(names: &[&str]) -> Vec<Box<str>> {
 
 fn twilio_route<'a>(auth_instances: Option<&'a [Box<str>]>) -> RouteAuth<'a> {
     RouteAuth {
-        plane: "streaming",
+        plane: "streams",
         id: "twilio",
         cred_header: Some("x-twilio-signature"),
         auth_instances,
@@ -55,7 +55,7 @@ fn the_route_header_selects_its_readers_and_never_joins_the_data_chain() {
         "a config with no data chain still serves the twilio route"
     );
     let realtime = RouteAuth {
-        plane: "streaming",
+        plane: "streams",
         id: "realtime",
         cred_header: None,
         auth_instances: None,
@@ -111,7 +111,7 @@ fn a_route_header_no_instance_reads_refuses_config() {
     }];
     assert_eq!(
         effective_chain(twilio_route(None), &configured, &["key"]),
-        Err("route 'streaming/twilio' takes its credential in 'x-twilio-signature' and no configured auth \
+        Err("route 'streams/twilio' takes its credential in 'x-twilio-signature' and no configured auth \
              instance reads it; configure one or set routes.twilio.auth_instances"
             .to_owned())
     );
