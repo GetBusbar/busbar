@@ -5,7 +5,9 @@
 //! as an effective key that never carries more than both the token and the root's current grant.
 
 use super::current_credential::CurrentCredentialRefusal as Refusal;
-use super::delegate_token::{ChainLink, DelegateKeyset, DelegateMint, DelegateScopes};
+use super::delegate_token::{
+    ChainLink, DelegateKeyset, DelegateMint, DelegateMintError, DelegateScopes, MintedDelegate,
+};
 use super::signing::{TokenSigner, DEFAULT_KID};
 use super::{GovState, NewKeySpec, VirtualKey};
 use crate::plane_grants::grant::Grants;
@@ -85,6 +87,10 @@ impl<'a> Delegate<'a> {
     }
 
     fn mint(&self, root: &VirtualKey) -> String {
+        self.try_mint(root).expect("mint delegate").token
+    }
+
+    fn try_mint(&self, root: &VirtualKey) -> Result<MintedDelegate, DelegateMintError> {
         let keyset = DelegateKeyset::new(&SECRET, &[]).expect("keyset");
         let sc: DelegateScopes = self
             .sc
@@ -96,20 +102,17 @@ impl<'a> Delegate<'a> {
                 )
             })
             .collect();
-        keyset
-            .mint(&DelegateMint {
-                sub: &root.id,
-                g: super::binding_generation(&root.generation_hash),
-                ch: &self.ch,
-                sc: &sc,
-                a: self.a,
-                iat: START,
-                exp: END,
-                c: self.c,
-                via: None,
-            })
-            .expect("mint delegate")
-            .token
+        keyset.mint(&DelegateMint {
+            sub: &root.id,
+            g: super::binding_generation(&root.generation_hash),
+            ch: &self.ch,
+            sc: &sc,
+            a: self.a,
+            iat: START,
+            exp: END,
+            c: self.c,
+            via: None,
+        })
     }
 }
 
@@ -187,8 +190,14 @@ async fn delegate_with_a_star_scope_or_a_ceiling_is_refused() {
         gov.verify_token_authority(&plain, START, None).is_some(),
         "the same root admits a plain delegate"
     );
-    let star = Delegate::of(&[("pool", &["*"])]).mint(&root);
-    assert!(gov.verify_token_authority(&star, START, None).is_none());
+    // No `*` token exists to present: the fleet refuses to mint one, and the keyset verifier
+    // refuses a signed one with the claim format (delegate_token_tests).
+    assert_eq!(
+        Delegate::of(&[("pool", &["*"])])
+            .try_mint(&root)
+            .map(|minted| minted.exp),
+        Err(DelegateMintError::InvalidClaims)
+    );
     let mut capped = Delegate::of(&[("pool", &["a"])]);
     capped.c = Some(5);
     let capped = capped.mint(&root);
@@ -196,7 +205,7 @@ async fn delegate_with_a_star_scope_or_a_ceiling_is_refused() {
     let keyset = DelegateKeyset::new(&SECRET, &[]).expect("keyset");
     let mut chained = Delegate::of(&[("pool", &["a"])]);
     chained.ch = vec![ChainLink {
-        j: keyset.new_token_id(&root.id, END).expect("id"),
+        j: keyset.new_token_id(&root.id, None, END).expect("id"),
         c: Some(7),
     }];
     let chained = chained.mint(&root);
