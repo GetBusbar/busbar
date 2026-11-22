@@ -152,12 +152,23 @@ pub fn named_class(name: &str) -> Option<busbar_kernel::ratelimit::MutationClass
 /// exactly the grants that reach that read reach it.
 #[must_use]
 pub fn name_at(method: &str, path: &str) -> Option<&'static str> {
+    row_at(method, path).map(|entry| entry.name)
+}
+
+/// The audit action the operation at `method path` records, accepted or refused, one row per
+/// request ([`VerbRow::audit_action`], `x-busbar-audit-action`); `None` for a read.
+#[must_use]
+pub fn audit_action_at(method: &str, path: &str) -> Option<&'static str> {
+    row_at(method, path).and_then(|entry| entry.audit_action)
+}
+
+fn row_at(method: &str, path: &str) -> Option<&'static VerbRow> {
     let target = operation_target(path);
     let path = crate::v1::json::live::STREAM_READS
         .iter()
         .find(|(stream, _)| *stream == target)
         .map_or(path, |(_, read)| *read);
-    find_in(admin_grant_rows(), method, path).map(|(entry, _params)| entry.name)
+    find_in(admin_grant_rows(), method, path).map(|(entry, _params)| entry)
 }
 
 /// Every row the closed table declares, in the order the table holds them.
