@@ -2167,6 +2167,29 @@ pub(crate) fn kernel_verb(resolved: &ResolvedVerb) -> Option<KernelVerb> {
     busbar_core_admin::verb::verb_for(resolved.method, resolved.template)
 }
 
+/// An authenticated principal refused for scope is audited once per rate window
+/// (`admin.forbidden`), the rest of that window's refusals are counted by the limiter only.
+fn record_forbidden(binding: &AdminBinding, walk: &AdminWalk) {
+    let Some(actor) = walk.principal.as_ref().map(|p| p.as_str()) else {
+        return;
+    };
+    let path = walk.request.path().split('?').next().unwrap_or("");
+    if let busbar_kernel::ratelimit::RateCheck::Denied {
+        first_in_window: true,
+    } = binding.mutations.check(
+        actor,
+        busbar_kernel::ratelimit::MutationClass::Forbidden,
+        walk.request.at(),
+    ) {
+        busbar_kernel::audit_ring::AUDIT.record_by(
+            "admin.forbidden",
+            path,
+            busbar_kernel::audit_ring::OUTCOME_REJECTED,
+            actor,
+        );
+    }
+}
+
 pub(crate) async fn decide(
     units: &crate::root::kernel::ProductionUnits,
     walk: &mut AdminWalk,
@@ -2180,7 +2203,14 @@ pub(crate) async fn decide(
         Err(ended) => Err(ended),
     }
     .and_then(|principal| verify(walk, &principal).map_err(at(StepName::Verify)))
-    .and_then(|()| approve(walk).map_err(at(StepName::Approve)))
+    .and_then(|()| {
+        approve(walk).map_err(|reason| {
+            if reason == ReasonCode::ScopeDenied {
+                record_forbidden(&units.admin, walk);
+            }
+            Outcome::Refused(StepName::Approve, reason)
+        })
+    })
     .and_then(|()| admit(walk).map_err(at(StepName::Admit)));
     // Every end before the claim is a refusal of this request, a verifier that gave no verdict
     // (`Refused(Authenticate, Internal)`, answered 503) included: it is recorded as this unit's
