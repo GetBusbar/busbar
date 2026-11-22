@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-use std::collections::HashSet;
 use std::sync::Arc;
 
 use busbar_contract::json::{self, JsonValueTrait as _};
@@ -105,10 +104,12 @@ async fn timeout_only_admin_put_refreshes_the_actual_policy_atomically() {
     let operator_token = directory.join("operator-token");
     std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the test signing input");
     std::fs::write(&operator_token, "admintok").expect("write the test operator input");
-    let operator = crate::root::test_plugins::bind_operator();
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
     let mut document = json::json!({
         "providers": {},
-        "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
+        "auth": { "chain": ["keys"], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
         "identity-providers": {},
@@ -116,70 +117,61 @@ async fn timeout_only_admin_put_refreshes_the_actual_policy_atomically() {
     document["identity-providers"][operator] = json::json!({
         "module": operator, "settings": { "sha256": crate::root::test_plugins::sha256(&std::fs::read(&operator_token).unwrap()) },
     });
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        &document,
-        &crate::root::boot::axis_test_grammar(),
+    // The boot export dispatcher: the witness routes stand on the boot App once its routes are
+    // assembled and before its listeners are planned, where a boot-opened exporter's stand.
+    let (app, prepared) = crate::distribution::rig::native_admin::prepare(
+        crate::distribution::rig::native_admin::AdminServing::new(
+            document,
+            crate::root::test_plugins::trusted_config(&directory),
+        )
+        .edit_routes(|app| {
+            let routes = metrics_routes();
+            app.boot_route_paths = Arc::new(routes.paths());
+            app.plugin_routes = routes;
+        }),
     )
-    .expect("the actual admin deployment parses");
-    let config = busbar_kernel::config::resolve(&deploy, &Default::default())
-        .expect("the actual admin deployment resolves");
-    let rules = Arc::new(crate::root::door_steps::Rules::default())
-        as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-    let crate::root::min3_boot::fixture::Admitted {
-        core: anchor,
-        rules,
-    } = crate::root::min3_boot::fixture::open(&config, &plugin_config, rules.clone())
-        .await
-        .expect("the actual Store opens the configuration authority")
-        .admit()
-        .await;
-    let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(anchor.clone())
-        .expect("the actual Store supports conditional configuration records");
-    let (mut app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        Some(overlay),
-        HashSet::new(),
-        HashSet::new(),
-        (None, None),
-        None,
-        &rules,
-        Some(anchor),
-        true,
-    )
-    .await
-    .expect("the real root composes the configured Store and admin application");
-    limits.stage_boot();
-    let _book = crate::root::boot::book(&app, &module)
-        .await
-        .expect("the actual Store binds rate-card history and usage recovery before activation");
-    limits.keep().await.expect("the actual limits commit");
-    if let Some(rotate) = rotate {
-        rotate.await;
-    }
+    .await;
     assert!(
         app.plugin_registry.resolve("webrequest").is_some(),
         "the actual signed hook is admitted and resolves through its alias"
     );
-
-    app.plugin_routes = metrics_routes();
-    let (data, admin, handle) = busbar_kernel::build_split_routers_with_limits(
-        crate::root::real_store::hydrated(Arc::new(app)).await,
-        1 << 20,
-        0,
-        false,
-    );
-    let data_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let data_address = data_listener.local_addr().unwrap();
-    let data_serving = tokio::spawn(async move { axum::serve(data_listener, data).await.unwrap() });
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let serving = tokio::spawn(async move { axum::serve(listener, admin).await.unwrap() });
+    let served = prepared.serve(app).await;
+    let address = served.addr;
+    let data_address = served.data_addr;
+    let handle = Arc::clone(served.handle());
     let client = reqwest::Client::new();
     let endpoint = format!("http://{address}/api/v1/admin/hooks/receiver");
     let metrics = format!("http://{data_address}/capture");
-    let first_metrics = client.get(&metrics).send().await.unwrap();
+    // On the data listener every export route is a keyed core route: the data chain verifies the
+    // caller before the sink is called (`min3_physical::data_export_lines`). The scraper presents a
+    // client key minted through the admin API, as a real scraper does.
+    let minted = client
+        .post(format!("http://{address}/api/v1/admin/keys"))
+        .header("authorization", "Bearer admintok")
+        .json(&json::json!({"name": "scraper"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(minted.status().as_u16(), 201, "the scraper's key mints");
+    let minted: json::Value = json::parse_value(&minted.bytes().await.unwrap()).unwrap();
+    let scraper = format!(
+        "Bearer {}",
+        minted["token"]
+            .as_str()
+            .expect("the mint returns its token once")
+    );
+    let unkeyed = client.get(&metrics).send().await.unwrap();
+    assert_eq!(
+        unkeyed.status(),
+        reqwest::StatusCode::UNAUTHORIZED,
+        "an export route on the data listener serves no unverified caller"
+    );
+    let first_metrics = client
+        .get(&metrics)
+        .header("authorization", &scraper)
+        .send()
+        .await
+        .unwrap();
     assert_eq!(first_metrics.status().as_u16(), 200);
     let first_metrics = first_metrics.text().await.unwrap();
     assert!(
@@ -188,7 +180,7 @@ async fn timeout_only_admin_put_refreshes_the_actual_policy_atomically() {
     );
     let mut definition = json::json!({
         "kind": "gate", "module": "webrequest", "timeout_ms": 11, "global": true,
-        "settings": {"url": "http://127.0.0.1:1/"}
+        "settings": {"url": "https://127.0.0.1:1/"}
     });
     let created = client
         .post(format!("http://{address}/api/v1/admin/hooks"))
@@ -197,7 +189,9 @@ async fn timeout_only_admin_put_refreshes_the_actual_policy_atomically() {
         .send()
         .await
         .unwrap();
-    assert_eq!(created.status().as_u16(), 201, "the real gate opens");
+    let status = created.status().as_u16();
+    let body = created.text().await.unwrap();
+    assert_eq!(status, 201, "the real gate opens: {body}");
     let old = handle.load();
     let old_timeout = budget(&old);
     assert_eq!(old_timeout, std::time::Duration::from_millis(11));
@@ -216,7 +210,12 @@ async fn timeout_only_admin_put_refreshes_the_actual_policy_atomically() {
         !Arc::ptr_eq(&old, &next),
         "the accepted candidate publishes atomically"
     );
-    let retained_metrics = client.get(&metrics).send().await.unwrap();
+    let retained_metrics = client
+        .get(&metrics)
+        .header("authorization", &scraper)
+        .send()
+        .await
+        .unwrap();
     assert_eq!(
         retained_metrics.status().as_u16(),
         200,
@@ -262,7 +261,7 @@ async fn timeout_only_admin_put_refreshes_the_actual_policy_atomically() {
     );
     assert_eq!(budget(&handle.load()), next_timeout);
     assert_eq!(handle.load().hook_registry["receiver"].timeout_ms, 29);
-    definition["settings"]["url"] = "http://127.0.0.1:1/".into();
+    definition["settings"]["url"] = "https://127.0.0.1:1/".into();
 
     definition["timeout_ms"] = 0.into();
     let defaulted = client
@@ -294,8 +293,7 @@ async fn timeout_only_admin_put_refreshes_the_actual_policy_atomically() {
         busbar_kernel::config::default_policy_timeout_ms(),
         "an explicit budget is kept as the operator wrote it"
     );
-    serving.abort();
-    data_serving.abort();
+    served.stop().await;
     println!("{WITNESS}");
 }
 
