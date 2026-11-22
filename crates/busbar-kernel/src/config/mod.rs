@@ -2018,8 +2018,9 @@ pub fn resolve_with_provider_planes(
             written,
             busbar_contract::section::RESERVED_MODELS_KEY,
         )
-        .is_some_and(|models| !models.is_null() && models.as_mapping().is_none())
-        {
+        .is_some_and(|models| {
+            !models.is_null() && !busbar_contract::yaml::ValueExt::is_mapping(models)
+        }) {
             let section = deploy
                 .grammar
                 .get()
