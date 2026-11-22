@@ -207,7 +207,7 @@ impl NativeDataRoute {
     ) -> Result<(RouteRecord, Admission), NotMounted> {
         let record = &mounted.record;
         let offered = Offered {
-            challenge_unresolved: record.mounted_challenge(seat.public_url()).is_err(),
+            challenge_unresolved: record.mounted_challenge(seat.challenge_base()).is_err(),
             ..offered
         };
         let admission = super::admission_table::mounted(record, offered)?;
@@ -233,7 +233,7 @@ impl NativeDataRoute {
             signature_verifier,
             // Core's ticket store is open exactly where the boot gave the instance a desk.
             ticket_store: seat.driver.ticket_desk().is_some(),
-            challenge_unresolved: record.mounted_challenge(seat.public_url()).is_err(),
+            challenge_unresolved: record.mounted_challenge(seat.challenge_base()).is_err(),
         };
         match super::admission_table::mounted(record, offered) {
             Err(why) => Planned::NotMounted(why),
@@ -327,10 +327,11 @@ impl NativeDataRoute {
             Self::hooks_run(record)?;
         }
         // The route's 401 must carry the challenge its protocol requires. A challenge that names
-        // the public URL where the operator configured none cannot be written: the route is not
-        // mounted (design C6), it is never served with core's generic challenge in its place. A
+        // the public URL where the operator configured none, and the seat is bound to no resource
+        // whose origin stands in for it (`PortSeat::challenge_base`), cannot be written: the route
+        // is not mounted (design C6), it is never served with core's generic challenge in its place. A
         // chain that never answers 401 (`[anonymous]` alone) writes no challenge at all.
-        if !open_chain && record.mounted_challenge(seat.public_url()).is_err() {
+        if !open_chain && record.mounted_challenge(seat.challenge_base()).is_err() {
             return Err(NotMounted::NoPublicUrlForItsChallenge.reason());
         }
         // D6: a plane that states its mount (D_MOUNT) is one protected resource, and a route that
@@ -488,7 +489,7 @@ impl NativeDataRoute {
         // The challenge of this route's 401, with the plane instance's public URL written in:
         // once, here, where the route is mounted on its listener. `admits` above already refused
         // a challenge that cannot be resolved, except on a chain that never answers 401.
-        let plane_challenge = match record.mounted_challenge(seat.public_url()) {
+        let plane_challenge = match record.mounted_challenge(seat.challenge_base()) {
             Ok(challenge) => challenge,
             Err(_) if open => None,
             Err(_) => return Err(DataRefused::Unsupported),
@@ -513,7 +514,7 @@ impl NativeDataRoute {
             if open {
                 None
             } else {
-                super::resource_metadata::challenge(seat.public_url(), seat.audience.as_deref())
+                super::resource_metadata::challenge(seat.challenge_base(), seat.audience.as_deref())
             }
         });
         if !seat.driver.caller().same_incarnation(target.caller())

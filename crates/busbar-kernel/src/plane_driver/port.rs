@@ -210,6 +210,21 @@ impl PortSeat {
         self.public_url.as_deref()
     }
 
+    /// The URL `{public_url}` in a route's challenge is written with, and core's protected-resource
+    /// metadata for this seat is published under: the configured public URL; else the origin of the
+    /// resource the seat is bound to (RFC 9728 section 3.1: a resource's metadata URL is its origin,
+    /// the well-known string, then its path). A deployment that names its resource (a 1.5.5
+    /// `canonical_uri`) and no public URL is served, and its 401 names the document of exactly
+    /// that resource. Read from the operator's configuration only, never from a request. It is not
+    /// core's identity: the plane's D_PUBLIC_URL_PATH and core's issuer stay unset.
+    pub fn challenge_base(&self) -> Option<&str> {
+        self.public_url().or_else(|| {
+            self.audience
+                .as_deref()
+                .and_then(crate::auth::resource_metadata::origin)
+        })
+    }
+
     /// The session ceiling this seat's plane states, in whole seconds; `0` = it states none
     /// ([`session_ceiling_secs`]). What the listener bounds an upgraded session of this seat by.
     #[must_use]

@@ -60,7 +60,7 @@ pub(crate) fn published(
 ) -> BTreeMap<String, Published> {
     let mut documents: BTreeMap<String, Published> = BTreeMap::new();
     for seat in seats {
-        let (Some(public_url), Some(audience)) = (seat.public_url(), seat.audience.as_deref())
+        let (Some(public_url), Some(audience)) = (seat.challenge_base(), seat.audience.as_deref())
         else {
             continue;
         };
