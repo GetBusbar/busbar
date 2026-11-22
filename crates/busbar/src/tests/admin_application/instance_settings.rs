@@ -92,6 +92,8 @@ async fn instance_settings_survives_a_cold_sqlite_reopen() {
         }
         return;
     };
+    // The refused edit's operator log names why (the public answer stays generic).
+    let _ = tracing_subscriber::fmt().with_writer(std::io::stderr).try_init();
     let directory = std::path::PathBuf::from(std::env::var_os(DIRECTORY).unwrap());
     if phase == "first" {
         let mut fixture = super::config_document_patch::durable_admin_in_directory(directory).await;
@@ -211,6 +213,7 @@ async fn instance_settings_uses_one_config_transaction_and_retains_exact_replay(
     if super::config_document_patch::ran_in_child(CHILD, WITNESS) {
         return;
     }
+    let _ = tracing_subscriber::fmt().with_writer(std::io::stderr).try_init();
     let fixture = super::config_document_patch::durable_admin("instance-settings-replay").await;
     let client = crate::root::test_plugins::operator_client();
     let before = fixture.handle.load();
