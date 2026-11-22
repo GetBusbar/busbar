@@ -193,6 +193,7 @@ fn a_usage_rows_classes_serialize_keyed_by_class_each_count_and_cost() {
     let row = MemberUsageView {
         member: "probe".to_string(),
         upstream: "agents".to_string(),
+        attributes: std::collections::BTreeMap::new(),
         usage: UsageBreakdown {
             requests: 1,
             spend_micros: 70_000,
