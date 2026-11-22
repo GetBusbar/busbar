@@ -288,7 +288,7 @@ impl PhysicalListener {
                 bound: self.bound.clone(),
             },
             facts: Arc::new(facts),
-            streams: Arc::new(Mutex::new(HashMap::default())),
+            flows: Arc::new(Mutex::new(HashMap::default())),
             revocation: Arc::default(),
         }
     }
@@ -405,7 +405,7 @@ fn accepted_text(text: &str) -> Result<String, StorageDenied> {
     Ok(owned)
 }
 
-type Streams = Arc<Mutex<HashMap<u64, Weak<StreamState>>>>;
+type Flows = Arc<Mutex<HashMap<u64, Weak<StreamState>>>>;
 
 /// A request's arrival: the ONE monotonic clock reading its admission made, and the deadline
 /// derived from that same reading. The binding records both, so nothing on the request path reads
@@ -443,7 +443,7 @@ impl Arrival {
 pub struct PhysicalConnection {
     listener: PhysicalListener,
     facts: Arc<AcceptedConnection>,
-    streams: Streams,
+    flows: Flows,
     /// Fired when a credential or grant a live request of this connection was admitted on is
     /// revoked ([`RequestBinding::watch_revocation`]).
     revocation: Arc<RevocationCut>,
@@ -500,11 +500,11 @@ impl PhysicalConnection {
             _request: request.clone(),
         });
         {
-            let mut streams = self.streams.lock().unwrap_or_else(PoisonError::into_inner);
-            if streams.get(&stream).and_then(Weak::upgrade).is_some() {
+            let mut flows = self.flows.lock().unwrap_or_else(PoisonError::into_inner);
+            if flows.get(&stream).and_then(Weak::upgrade).is_some() {
                 return Err(ArrivalRefusal::DuplicateStream);
             }
-            streams.insert(stream, Arc::downgrade(&state));
+            flows.insert(stream, Arc::downgrade(&state));
         }
         let binding = Arc::new(RequestBinding {
             handle: self.listener.handle.clone(),
@@ -524,6 +524,7 @@ impl PhysicalConnection {
             body: OnceLock::new(),
             snapshot: Mutex::new(None),
             bound: self.listener.bound.clone(),
+            stamp: OnceLock::new(),
         });
         Ok((
             PhysicalRequest {
@@ -533,7 +534,7 @@ impl PhysicalConnection {
             StreamOwner {
                 stream,
                 state,
-                streams: self.streams.clone(),
+                flows: self.flows.clone(),
             },
         ))
     }
@@ -541,7 +542,7 @@ impl PhysicalConnection {
     /// Consume cancellation only through this connection's exact live stream owner.
     /// The bridge resolves numeric input events to these owners before starting async work.
     pub fn cancel(&self, owner: &StreamOwner) -> bool {
-        if !Arc::ptr_eq(&self.streams, &owner.streams) {
+        if !Arc::ptr_eq(&self.flows, &owner.flows) {
             return false;
         }
         owner.retire()
@@ -549,9 +550,8 @@ impl PhysicalConnection {
 }
 impl Drop for PhysicalConnection {
     fn drop(&mut self) {
-        let streams =
-            std::mem::take(&mut *self.streams.lock().unwrap_or_else(PoisonError::into_inner));
-        for state in streams.into_values().filter_map(|state| state.upgrade()) {
+        let flows = std::mem::take(&mut *self.flows.lock().unwrap_or_else(PoisonError::into_inner));
+        for state in flows.into_values().filter_map(|state| state.upgrade()) {
             state.cancel();
         }
     }
@@ -616,17 +616,17 @@ impl StreamState {
 pub struct StreamOwner {
     stream: u64,
     state: Arc<StreamState>,
-    streams: Streams,
+    flows: Flows,
 }
 impl StreamOwner {
     fn retire(&self) -> bool {
         let removed = {
-            let mut streams = self.streams.lock().unwrap_or_else(PoisonError::into_inner);
-            let same = streams
+            let mut flows = self.flows.lock().unwrap_or_else(PoisonError::into_inner);
+            let same = flows
                 .get(&self.stream)
                 .is_some_and(|current| Weak::ptr_eq(current, &Arc::downgrade(&self.state)));
             if same {
-                streams.remove(&self.stream);
+                flows.remove(&self.stream);
             }
             same
         };
@@ -666,6 +666,9 @@ pub struct RequestBinding {
     snapshot: Mutex<Option<Arc<ChargedRequestSnapshot>>>,
     /// The listener's bound router slot ([`RequestBinding::prepared_router`] reads it).
     bound: Arc<BoundSlot>,
+    /// A4: what the listener data chain's responders said for this request, written once when they ran
+    /// ([`RequestBinding::respond`]); delivery writes its fields onto the answer's head.
+    stamp: OnceLock<crate::auth::native_chain::Stamp>,
 }
 
 struct PhysicalBody {
@@ -703,6 +706,25 @@ impl RequestBinding {
             return;
         }
         *held = Some(governance.watch_revocation(key, until, &self.revocation));
+    }
+
+    /// Hold on this request's revocation watch the scope its plane admitted it on (known only
+    /// once the plane resolved its domain, after [`Self::watch_revocation`]): a later publication
+    /// of the key row that no longer grants it cuts the connection. A request no longer watched
+    /// (cancelled, retired) holds nothing.
+    pub(crate) fn hold_admitted_scope(
+        &self,
+        scope: crate::plane_driver::request_admission::AdmittedScope,
+    ) {
+        if let Some(watch) = self
+            .state
+            .revocation
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+        {
+            watch.hold_scope(scope);
+        }
     }
 
     /// This request's own retained prepared generation, bound to its own handle: the one router a
@@ -781,6 +803,36 @@ impl RequestBinding {
     }
     pub fn body(&self) -> Option<&[u8]> {
         self.body.get().map(|body| body.bytes.as_slice())
+    }
+
+    /// A4: the stamp the listener data chain's responders gave this request, once they ran. `None` when
+    /// they did not run for it (no responder in the chain, a route class core keeps for itself, or an answer
+    /// made before the chain runs): such an answer carries no stamp.
+    pub fn stamp(&self) -> Option<&crate::auth::native_chain::Stamp> {
+        self.stamp.get()
+    }
+
+    /// A4 design 3: run `chain`'s responders on this request, once per request, before any verifier judges
+    /// it or any route is decided, and keep their stamp on the binding. A second call reads the first one's
+    /// stamp and asks nobody again. Answers the status a responder named (200..=299) for core to answer
+    /// instead of routing. A request whose head core cannot read is asked of nobody and carries no stamp
+    /// (the closed outcome: a stamp only loosens what a browser may read).
+    pub async fn respond(
+        &self,
+        chain: &crate::auth::native_chain::NativeChain,
+        cx: busbar_ports::CallCx,
+    ) -> Option<u16> {
+        if let Some(stamp) = self.stamp.get() {
+            return stamp.status();
+        }
+        if !chain.has_responders() {
+            return None;
+        }
+        let snapshot = self.snapshot().ok()?;
+        let said = chain.respond(cx, &snapshot).await;
+        // Two runs for one request cannot both write: the first one written is the request's stamp.
+        let _ = self.stamp.set(said);
+        self.stamp.get().and_then(|stamp| stamp.status())
     }
     /// Capture the original physical facts once. Shared budget lineage alone cannot attest
     /// a caller's fields, so no external snapshot can be attached to this binding.

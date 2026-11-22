@@ -47,7 +47,7 @@ pub enum Retry {
 /// Round 33 (AGREED CHUNK-CONTRACT Q5): `ExportDeliver(stream)`, every stream, `attempt` = the delivery's
 /// (§8.5): every `Failed` but F_LIMIT, and `Call(Deadline)`, → After(min(300 s, max(Backoff::new(250 ms, 60 s)
 /// .delay(attempt, retry::unit()), retry_after_s))); a Retry-After above 300 s is not cut short: the pump holds
-/// the instance's breaker cell open for the stated time. REFUSED, FAULT and F_LIMIT → Stop. Non-content streams
+/// the instance's breaker cell open for the stated time. REFUSED, FAULT and F_LIMIT → Stop. Non-content flows
 /// Stop after attempt 3 (dev's MAX_ATTEMPTS, now with backoff); STREAM_CONTENT (1.6.x) is bounded by
 /// `REDELIVERY_HORIZON_S`, not by a count. There is no `ExportChunk` site: content uses `ExportDeliver(9)`.
 pub trait RetryPolicy: Send + Sync + 'static {
