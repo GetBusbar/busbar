@@ -29,6 +29,9 @@
 ))]
 
 mod common;
+/// The operator's root and the card it signs, shared with the A2A end-to-end tests.
+#[path = "e2e_support/signed_card.rs"]
+mod signed_card;
 
 use std::collections::BTreeMap;
 use std::io::Read;
@@ -290,6 +293,106 @@ impl Drop for Booted {
     }
 }
 
+/// The fronted agent the fixture registers (law7_plane_sections.yaml `agents:`), as the rows name it.
+const AGENT: &str = "billing";
+
+/// The seed of the operator's root key that pins [`AGENT`].
+const AGENT_ROOT_SEED: u8 = 1;
+
+/// The fronted agent: its card, signed by the operator's root, at the well-known path, and a
+/// JSON-RPC answer to every POST. Only an approved agent serves, and only a rooted pin is
+/// approvable (plane-a2a docs/a2a.md "What Busbar verifies"), so a caller the grant admits meets a
+/// serving agent and the grant is the one judgement that refuses the others. Its port.
+fn start_fronted_agent() -> u16 {
+    use busbar_contract::json::json;
+    let card = signed_card::sign_card(
+        json!({
+            "name": "billing agent",
+            "description": "the inbound table's fronted agent",
+            "version": "1",
+            "protocolVersion": "1.0",
+            "capabilities": {},
+            "defaultInputModes": ["text/plain"],
+            "defaultOutputModes": ["text/plain"],
+            "skills": [],
+            "supportedInterfaces": [
+                { "url": "http://agent.invalid/a2a", "protocolBinding": "JSONRPC", "protocolVersion": "1.0" }
+            ],
+        }),
+        &signed_card::key(AGENT_ROOT_SEED),
+    );
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind the fronted agent");
+    let port = listener.local_addr().expect("its address").port();
+    std::thread::spawn(move || {
+        for mut conn in listener.incoming().flatten() {
+            let card = card.clone();
+            std::thread::spawn(move || {
+                let Some((head, body)) = common::upstream::read_request(&mut conn) else {
+                    return;
+                };
+                let line = head.lines().next().unwrap_or_default();
+                if line.starts_with("GET ") && line.contains("/.well-known/agent-card.json") {
+                    common::upstream::respond(&mut conn, 200, &card);
+                } else if line.starts_with("POST ") {
+                    let id = busbar_contract::json::parse_value(&body)
+                        .map(|request| request["id"].clone())
+                        .unwrap_or_default();
+                    let answer = json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": { "message": {
+                            "messageId": "agent-reply-1",
+                            "role": "ROLE_AGENT",
+                            "parts": [{ "text": "done" }],
+                        }},
+                    });
+                    common::upstream::respond(&mut conn, 200, &answer);
+                } else {
+                    common::upstream::respond(&mut conn, 404, &json!({}));
+                }
+            });
+        }
+    });
+    port
+}
+
+/// The operator connects [`AGENT`] and approves the fingerprint connect reported (plane-a2a
+/// docs/a2a.md "Admin"): without it the registration stays pending and serves no one.
+fn approve_fronted_agent(rt: &tokio::runtime::Runtime, booted: &Booted) {
+    let connected = send(
+        rt,
+        &booted.admin,
+        "POST",
+        &format!("/api/v1/admin/agents/{AGENT}/connect"),
+        Some(ADMIN_TOKEN),
+        (None, Vec::new(), false),
+    );
+    let report = String::from_utf8_lossy(&connected.body).into_owned();
+    assert_eq!(connected.status, 200, "connect reports: {report}");
+    let fingerprint = busbar_contract::json::parse_value(&connected.body)
+        .ok()
+        .and_then(|report| report["fingerprint"].as_str().map(str::to_owned))
+        .unwrap_or_else(|| panic!("connect reports the card's fingerprint: {report}"));
+    let approved = send(
+        rt,
+        &booted.admin,
+        "POST",
+        &format!("/api/v1/admin/agents/{AGENT}/approve"),
+        Some(ADMIN_TOKEN),
+        (
+            Some("application/json"),
+            format!(r#"{{"fingerprint":"{fingerprint}"}}"#).into_bytes(),
+            false,
+        ),
+    );
+    assert_eq!(
+        approved.status,
+        200,
+        "the operator approves the fingerprint connect reported: {}",
+        String::from_utf8_lossy(&approved.body)
+    );
+}
+
 /// The body cap the fixture configures (`limits.request_body_max_bytes`).
 const BODY_CAP: usize = 64 * 1024;
 
@@ -309,9 +412,20 @@ fn boot(upstream: &str, with_planes: bool) -> Booted {
         .expect("generate a signing key");
     assert!(key.status.success(), "--generate-signing-key");
     std::fs::write(dir.join("signing.key"), &key.stdout).unwrap();
-    let planes = if with_planes { PLANE_SECTIONS } else { "" }
-        .replace("{data_port}", &data_port.to_string())
-        .replace("{admin_port}", &admin_port.to_string());
+    let planes = if with_planes {
+        let agent_port = start_fronted_agent();
+        let mut planes = PLANE_SECTIONS
+            .replace("{data_port}", &data_port.to_string())
+            .replace("{admin_port}", &admin_port.to_string())
+            .replace("{agent_port}", &agent_port.to_string());
+        planes.push_str(&signed_card::trust_section(
+            AGENT,
+            &signed_card::root_of(&signed_card::key(AGENT_ROOT_SEED)),
+        ));
+        planes
+    } else {
+        String::new()
+    };
     let plugins = stage_plugins(&dir, with_planes);
     // A resolved provider entry needs `error_map` (the llm plane's provider schema). One provider
     // per dialect whose one-shot operations a v1.5.5 route reaches (an Anthropic member speaks
@@ -813,6 +927,7 @@ fn inbound_table_every_route_answers_every_caller_as_the_table_says() {
     let upstream = common::upstream::Responder::start(BTreeMap::new());
     let booted = boot(&upstream.url(), true);
     let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
+    approve_fronted_agent(&rt, &booted);
     let good = mint(&rt, &booted, "inbound-table-good", false, None);
     let narrow = mint(&rt, &booted, "inbound-table-narrow", true, None);
     // The fixture's MCP section (law7_plane_sections.yaml): canonical_uri on the data listener.
@@ -1022,6 +1137,7 @@ fn inbound_table_a_key_reaches_only_the_kinds_it_is_granted() {
     let upstream = common::upstream::Responder::start(BTreeMap::new());
     let booted = boot(&upstream.url(), true);
     let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
+    approve_fronted_agent(&rt, &booted);
     let pool_list = r#","allowed_pools":["a-pool-no-row-names"]"#;
     let callers = [
         ("no allowed_ member", String::new()),
@@ -1034,11 +1150,21 @@ fn inbound_table_a_key_reaches_only_the_kinds_it_is_granted() {
             format!(r#"{pool_list},"allowed_agents":[]"#),
         ),
     ];
+    // Every grant row is a route of the a2a plane, whose mount admits only a key minted for its
+    // resource indicator `<public_url>/a2a` (plane-a2a docs/a2a.md "The audience"), as the a2a
+    // rows of the first table: the grant is then the one thing that tells the callers apart.
+    let a2a_audience = format!("http://{}/a2a", booted.data);
     let keys: Vec<String> = callers
         .iter()
         .enumerate()
         .map(|(at, (_, grants))| {
-            mint_with_grants(&rt, &booted, &format!("grant-caller-{at}"), grants, None)
+            mint_with_grants(
+                &rt,
+                &booted,
+                &format!("grant-caller-{at}"),
+                grants,
+                Some(&a2a_audience),
+            )
         })
         .collect();
     let third = ROUTES.split("\n\n").nth(2).expect("the grant table");
