@@ -51,6 +51,33 @@ impl Served {
         .await
     }
 
+    /// A live feed (`GET /audit/stream`, `GET /records/stream`) never ends by design: read what it
+    /// serves for a bounded window, then drop the connection. The frames it opened with are checked
+    /// like any other body.
+    async fn get_stream(&self, path: &str) -> Read {
+        let mut response = self
+            .client
+            .get(self.url(path))
+            .header("authorization", format!("Bearer {}", ADMIN_TOKEN))
+            .send()
+            .await
+            .unwrap();
+        let status = response.status().as_u16();
+        let mut bytes = Vec::new();
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            while let Ok(Some(chunk)) = response.chunk().await {
+                bytes.extend_from_slice(&chunk);
+            }
+        })
+        .await;
+        Read {
+            status,
+            etag: None,
+            text: String::from_utf8_lossy(&bytes).into_owned(),
+            body: Value::default(),
+        }
+    }
+
     async fn send(&self, method: reqwest::Method, path: &str, body: &Value) -> Read {
         self.read(
             self.client
@@ -443,7 +470,13 @@ async fn no_secret_in_any_admin_body() {
     assert!(reads.len() >= 20, "too few admin reads: {reads:?}");
 
     for path in &reads {
-        let read = s.get(path).await;
+        let read = if path.ends_with("/stream") {
+            let read = s.get_stream(path).await;
+            assert_eq!(read.status, 200, "{path}: {}", read.text);
+            read
+        } else {
+            s.get(path).await
+        };
         if path.starts_with("/config/tree") {
             assert_eq!(read.status, 200, "{path}: {}", read.text);
         }
