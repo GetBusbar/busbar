@@ -297,6 +297,9 @@ pub(crate) struct Booted {
     /// hands them to its App ([`busbar_kernel::state::App::stage_trust`]), whose publication commits them. `None`
     /// for the initial boot, which committed its own.
     pub(crate) staged_trust: Option<Arc<StagedTrust>>,
+    /// The dispatch journal every seat of this generation walks with: bound to the generation's end post
+    /// once its served planes are composed, so a port unit's dials reach its record-to-be.
+    pub(crate) journal: Arc<super::plane_seats::SeatJournal>,
     /// The metric sinks this generation's opens staged, published once it serves
     /// ([`Self::publish_metrics`]).
     metrics: Mutex<Option<busbar_kernel::recorder::StagedMetrics>>,
@@ -1818,6 +1821,7 @@ impl Steps<'_> {
             trust: self.seat.trust.clone(),
             registration_auth: self.seat.registration_auth.clone(),
             caller_grants,
+            journal: Arc::clone(&self.seat.journal),
         };
         let wiring = compose_seat(
             &seat,
@@ -3187,6 +3191,8 @@ pub(super) async fn finish_with_store(
              (nothing a plane sights is served on trust)"
         );
     }
+    // The generation's one dial journal, bound to its end post when its served planes are composed.
+    let journal = Arc::new(super::plane_seats::SeatJournal::default());
     let seat = SeatShared {
         upstreams: declared
             .iter()
@@ -3204,6 +3210,7 @@ pub(super) async fn finish_with_store(
         trust: trust.as_ref().map(|book| Arc::clone(book.judge())),
         registration_auth: Default::default(),
         caller_grants: None,
+        journal: Arc::clone(&journal),
     };
     let mut steps = Steps {
         images: &images,
@@ -3817,6 +3824,7 @@ pub(super) async fn finish_with_store(
         work: Arc::clone(&shared.work),
         staged_trust,
         metrics: Mutex::new(Some(staged_metrics)),
+        journal,
     });
     // Retain dormant maintenance until root has published the serving routes.
     let mut workers = super::boot::workers::PreparedWorkers::new();

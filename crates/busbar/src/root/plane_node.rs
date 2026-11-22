@@ -925,24 +925,39 @@ impl NodeEndPost {
     }
 }
 
-impl busbar_kernel_egress::ports::Journal for NodeEndPost {
-    fn dispatched(
-        &self,
-        record: &busbar_kernel_egress::ports::Dispatched,
-    ) -> Result<(), busbar_kernel_egress::ports::DurabilityUnavailable> {
+impl NodeEndPost {
+    /// A dial of the unit's walk, onto its record-to-be: the lane it names is the destination the
+    /// record seals and the attempt's target. `false` = no record is open here for the unit.
+    pub(crate) fn dialled(&self, record: &busbar_kernel_egress::ports::Dispatched) -> bool {
         self.lock(record.unit)
             .get_mut(&record.unit)
             .map(|open| {
                 open.sealing.ran.dialled = record.lane.clone();
                 open.sealing.ran.dial(record.lane.clone());
             })
+            .is_some()
+    }
+
+    /// A journaled dial that never produced an answer: its attempt is taken back off the record.
+    pub(crate) fn dial_abandoned(&self, record: &busbar_kernel_egress::ports::Dispatched) {
+        if let Some(open) = self.lock(record.unit).get_mut(&record.unit) {
+            open.sealing.ran.cancel_latest();
+        }
+    }
+}
+
+impl busbar_kernel_egress::ports::Journal for NodeEndPost {
+    fn dispatched(
+        &self,
+        record: &busbar_kernel_egress::ports::Dispatched,
+    ) -> Result<(), busbar_kernel_egress::ports::DurabilityUnavailable> {
+        self.dialled(record)
+            .then_some(())
             .ok_or(busbar_kernel_egress::ports::DurabilityUnavailable)
     }
 
     fn abandoned(&self, record: &busbar_kernel_egress::ports::Dispatched) {
-        if let Some(open) = self.lock(record.unit).get_mut(&record.unit) {
-            open.sealing.ran.cancel_latest();
-        }
+        self.dial_abandoned(record);
     }
 }
 
