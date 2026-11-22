@@ -622,7 +622,9 @@ busbar-store-postgres = { git = "https://git.getbusbar.dev/GetBusbar/busbar-stor
 # Published MIN-3 LLM implementation, linked through its PLUGIN header. 8ca02fb (line/all) states its root term
 # `pools`, its legacy classes (D_LEGACY_CLASS), adopted roots and its member and group paths (NEEDS 780).
 # d158580 (card/T33-S1) states the section it requires, `providers` (D_REQUIRES_SECTION).
-busbar-plane-llm = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-llm", rev = "d158580ee4a1a111e1b8a06151ba508c0e21189a" }
+# 95df086 (card/E18-TURNON-S2-S3-S1-S1-S1-S2-S1) is d158580 plus D295: it states FMT_NARRATES and answers
+# `narrate` with the boot lines of its block (models, exhaustion policies, summary, pools).
+busbar-plane-llm = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-llm", rev = "95df08666bfca928972ba345e95674ef448dd47b" }
 # ── External plugin crates: ONE pin each (ONE HOME PER FACT); members use `workspace = true` ──
 busbar-auth-admin-tokens = { git = "https://git.getbusbar.dev/GetBusbar/busbar-auth-admin-tokens", rev = "ae496297e158b3b8314f1a76fe2de9abc7f8e7e1" }
 busbar-auth-admin-tokens-plugin = { git = "https://git.getbusbar.dev/GetBusbar/busbar-auth-admin-tokens", rev = "ae496297e158b3b8314f1a76fe2de9abc7f8e7e1" }
