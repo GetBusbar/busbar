@@ -309,8 +309,8 @@ mod tests {
     fn operator_auth() -> Who<'static> {
         who(KindCode::Auth, "busbar-auth-apikey", "operator-auth", 2)
     }
-    fn llm() -> Who<'static> {
-        who(KindCode::Plane, "busbar-plane-llm", "llm", 3)
+    fn models() -> Who<'static> {
+        who(KindCode::Plane, "busbar-plane-models", "models", 3)
     }
     fn http() -> Who<'static> {
         who(KindCode::Transport, "busbar-transport-http", "http", 4)
@@ -375,7 +375,7 @@ mod tests {
         );
         cross(
             rec,
-            &llm(),
+            &models(),
             kinds::plane::REWRITE,
             SESSION,
             (),
@@ -424,7 +424,14 @@ mod tests {
     fn a_resolved_secret_handed_to_a_plane_or_a_hook_fails_the_run() {
         let rec = Crossings::new();
         honest_run(&rec);
-        cross(&rec, &llm(), kinds::plane::REWRITE, SESSION, (), RESOLVED);
+        cross(
+            &rec,
+            &models(),
+            kinds::plane::REWRITE,
+            SESSION,
+            (),
+            RESOLVED,
+        );
         let point = kinds::hook::PointHead { point: 1 };
         cross(&rec, &ranking(), kinds::hook::ON, 0, point, RESOLVED);
         let verdict = Verdict::of(&rec);
@@ -452,13 +459,13 @@ mod tests {
         let verdict = Verdict::of(&rec);
         assert_eq!(verdict.leaks.len(), 1);
         assert_eq!(verdict.leaks[0].place, Place::Resume);
-        assert_eq!(&*verdict.leaks[0].name, "llm");
+        assert_eq!(&*verdict.leaks[0].name, "models");
     }
 
     #[test]
     fn a_run_that_planted_nothing_or_missed_a_kind_is_a_failure() {
         let rec = Crossings::new();
-        cross(&rec, &llm(), kinds::plane::REWRITE, SESSION, (), b"{}");
+        cross(&rec, &models(), kinds::plane::REWRITE, SESSION, (), b"{}");
         let failures = Verdict::of(&rec).failures(&KINDS);
         assert!(failures
             .iter()
@@ -480,7 +487,7 @@ mod tests {
         let rec = Crossings::new();
         honest_run(&rec);
         // `piece` with no head record and no session.
-        cross(&rec, &llm(), kinds::plane::PIECE, 0, (), b"chunk");
+        cross(&rec, &models(), kinds::plane::PIECE, 0, (), b"chunk");
         let failures = Verdict::of(&rec).failures(&KINDS);
         assert_eq!(
             failures,
