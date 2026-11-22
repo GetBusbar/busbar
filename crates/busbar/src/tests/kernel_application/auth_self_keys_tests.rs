@@ -139,13 +139,9 @@ async fn exchange_provisions_user_leaf_from_child_default_and_key_is_usable() {
     let crate::root::min3_boot::fixture::Admitted {
         core: anchor,
         rules,
-    } = crate::root::test_plugins::bootstrap_fresh_application_store(
-        &config,
-        &plugin_config,
-        &directory,
-    )
-    .await
-    .expect("the actual Store bootstraps its config authority");
+    } = crate::root::test_plugins::bootstrap_fresh_marked(&config, &plugin_config, &directory)
+        .await
+        .expect("the actual Store bootstraps its config authority");
     let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(anchor.clone())
         .expect("the actual Store supports conditional config records");
     let (app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
@@ -228,15 +224,20 @@ async fn exchange_provisions_user_leaf_from_child_default_and_key_is_usable() {
     let binding = gov
         .lookup_by_sub(&key.id)
         .expect("the actual Store holds the minted binding");
+    // The product tops up this node's fleet credit before every admission
+    // (`RequestAllocation::prepare_fleet_caps`); the new leaf holds no lease until it does.
+    gov.prepare_fleet_caps(&current.cost, &binding, "", busbar_kernel::store::now())
+        .await;
+    let admitted = gov.try_admit(
+        &current.cost,
+        &binding,
+        "unused-pool",
+        busbar_kernel::store::now(),
+    );
     assert!(
-        gov.try_admit(
-            &current.cost,
-            &binding,
-            "unused-pool",
-            busbar_kernel::store::now()
-        )
-        .is_ok(),
-        "the actual key is admitted through its published enforcement chain (not MissingGroup)"
+        admitted.is_ok(),
+        "the actual key is admitted through its published enforcement chain (not MissingGroup): {:?}",
+        admitted.as_ref().err()
     );
     let persisted = overlay
         .read_required_async()
@@ -342,13 +343,9 @@ async fn existing_self_leaf_refuses_a_changed_team_before_issue_or_refresh() {
         let crate::root::min3_boot::fixture::Admitted {
             core: anchor,
             rules,
-        } = crate::root::test_plugins::bootstrap_fresh_application_store(
-            &config,
-            &plugin_config,
-            &directory,
-        )
-        .await
-        .expect("the actual Store bootstraps its config authority");
+        } = crate::root::test_plugins::bootstrap_fresh_marked(&config, &plugin_config, &directory)
+            .await
+            .expect("the actual Store bootstraps its config authority");
         let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(anchor.clone())
             .expect("the actual Store supports conditional config records");
         let (app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
@@ -505,13 +502,9 @@ async fn existing_self_leaf_with_matching_team_reuses_the_snapshot_without_persi
     let crate::root::min3_boot::fixture::Admitted {
         core: anchor,
         rules,
-    } = crate::root::test_plugins::bootstrap_fresh_application_store(
-        &config,
-        &plugin_config,
-        &directory,
-    )
-    .await
-    .expect("the actual Store bootstraps its config authority");
+    } = crate::root::test_plugins::bootstrap_fresh_marked(&config, &plugin_config, &directory)
+        .await
+        .expect("the actual Store bootstraps its config authority");
     let (app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
         crate::root::test_plugins::plaintext_listeners(config),
         plugin_config,
@@ -667,6 +660,8 @@ async fn proof_self_mint_disabled_refuses_self_serve() {
         )
         .await
         .expect("the actual Store is provisioned through its primitive observer");
+        // Serving over this one admitted Store: the native data chain below opens through it.
+        let serving = fresh.serving();
         let crate::root::min3_boot::fixture::Admitted {
             core: anchor,
             rules,
@@ -703,7 +698,7 @@ async fn proof_self_mint_disabled_refuses_self_serve() {
             app,
             &busbar_kernel::config::resolve(&deploy, &Default::default())
                 .expect("the product deployment resolves"),
-            &directory,
+            serving,
             &["corp"],
         )
         .await;
@@ -914,6 +909,8 @@ async fn self_mint_mode_policy_gates_exchange_login_and_refresh_before_mutation(
             )
             .await
             .expect("the actual Store is provisioned through its primitive observer");
+            // Serving over this one admitted Store: the native data chain below opens through it.
+            let serving = fresh.serving();
             let crate::root::min3_boot::fixture::Admitted {
                 core: anchor,
                 rules,
@@ -950,7 +947,7 @@ async fn self_mint_mode_policy_gates_exchange_login_and_refresh_before_mutation(
                 app,
                 &busbar_kernel::config::resolve(&deploy, &Default::default())
                     .expect("the product deployment resolves"),
-                &directory,
+                serving,
                 &["corp"],
             )
             .await;

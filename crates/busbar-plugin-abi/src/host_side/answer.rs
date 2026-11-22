@@ -52,7 +52,7 @@ fn ok_generic(t: u16) -> bool {
             | tag::CORE_CFG
             | tag::H_METHOD..=tag::H_BODY_LEN
             | tag::CONVERSATION
-            | tag::D_METHODS..=tag::D_ERRORS
+            | tag::D_METHODS..=tag::D_FORMATS
             | tag::ID_SUBJECT..=tag::ID_CLAIM
             | tag::METRIC
             | tag::REC_PRED..=tag::REC_DEL

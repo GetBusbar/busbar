@@ -113,34 +113,56 @@ fn a_store_less_1_5_5_config_names_the_store_1_5_5_implied() {
     );
 }
 
-/// #358 (PRD-5; owner ruling L1, "Refuse, give remedy… no auto-write"): 1.5.5 ran a config with no
-/// `auth:` block, or a null one, as an open relay, and 1.6.0 refuses to boot it (BUSBAR-8014). The
-/// upgrade never writes an open relay for the operator: it leaves the block unwritten and reports
-/// one BUSBAR-8014 action item carrying the boot refusal's remedy. A config that writes its own
-/// `auth:` block, open or not, gets no item.
+/// MIG-155-SHAPES (owner, 20 Nov: old settings are migrated, never refused; supersedes #358's
+/// "refuse, no auto-write", which left a 1.5.5 config with no `auth:` block unbootable): 1.5.5 ran a
+/// config with no `auth:` block, or a null one, as an open relay. The upgrade writes the explicit
+/// spelling of what 1.5.5 served, `auth: {chain: [anonymous]}` with the binding that keeps its reach
+/// (`role_bindings.anonymous."*": {allowed_pools: ["*"]}`), and reports one BUSBAR-8014 line. A
+/// config that writes its own `auth:` block, open or not, gets no item and no change.
 #[test]
-fn a_1_5_5_config_with_no_auth_block_is_reported_and_left_unwritten() {
+fn a_1_5_5_config_with_no_auth_block_gets_the_explicit_open_chain_and_its_reach() {
+    use busbar_contract::yaml::{self, Value, ValueExt};
     let code = busbar_kernel::diagnostics::OPEN_RELAY_NO_AUTH
         .banner()
         .to_string();
+    let words = |value: &Value| {
+        value.as_sequence().map(|items| {
+            items
+                .iter()
+                .filter_map(ValueExt::as_str)
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        })
+    };
     for source in [
         "listen: x\nstore: {module: sqlite}\n",
         "listen: x\nauth:\nstore: {module: sqlite}\n",
     ] {
         let (written, report) = upgrade(source, &facts());
+        let tree: Value = yaml::from_str(&written).unwrap();
+        let auth = tree.at("auth");
         assert_eq!(
-            written,
-            format!("config_version: 1\n{source}"),
-            "no open relay is written: {source:?}"
+            words(auth.at("chain")),
+            Some(vec!["anonymous".to_owned()]),
+            "the open chain is written: {written}"
+        );
+        assert_eq!(
+            words(
+                auth.at("role_bindings")
+                    .at("anonymous")
+                    .at("*")
+                    .at("allowed_pools")
+            ),
+            Some(vec!["*".to_owned()]),
+            "the 1.5.5 reach (every pool) is written: {written}"
         );
         let items: Vec<&String> = report.iter().filter(|line| line.contains(&code)).collect();
         assert_eq!(items.len(), 1, "{report:?}");
         assert!(
             items[0].contains("no `auth:` block")
-                && items[0].contains(busbar_kernel::config_validate::OPEN_RELAY_REMEDY)
-                && items[0].contains("or configure a chain")
+                && items[0].contains("wrote")
                 && items[0].contains("chain: [keys]"),
-            "the item gives the boot refusal's remedy: {}",
+            "the item says what was written and how to close it: {}",
             items[0]
         );
     }
