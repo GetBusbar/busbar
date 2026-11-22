@@ -719,6 +719,7 @@ dependencies = [
  "busbar-kernel-breaker",
  "busbar-plugin-abi",
  "foldhash 0.2.0",
+ "tokio",
 ]
 
 [[package]]
@@ -827,7 +828,7 @@ dependencies = [
 [[package]]
 name = "busbar-plane-streaming"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-plane-streaming?rev=bfd20e015511d96e88b94e8d3a45e45137a6640c#bfd20e015511d96e88b94e8d3a45e45137a6640c"
+source = "git+https://github.com/GetBusbar/busbar-plane-streaming?rev=644b39d00a78fe5b315d3703bb3192cc125395be#644b39d00a78fe5b315d3703bb3192cc125395be"
 dependencies = [
  "bumpalo",
  "busbar-contract",
