@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! `busbar-plugin-pack` - the packaging + signing tool for busbar plugins.
+//! `busbar-plugin-pack` - the packaging + signing command for busbar plugins.
 //!
 //! A busbar plugin ships as ONE signed `.tar.gz` containing exactly the cdylib and its signed
-//! `manifest.json`. This tool builds that artifact:
+//! `manifest.json`. This command builds that artifact:
 //!
 //! ```text
 //! busbar-plugin-pack pack \
@@ -30,7 +30,7 @@
 //! `envelope` wraps them with that signature (refusing one that does not verify); `seal` puts the
 //! keys document and the release manifest into each tarball, refusing unless the result verifies
 //! through the chain against the ROOT key list (`--keys`, or the `BUSBAR_RELEASE_PUBKEY` list this
-//! tool was built with, the same list the engine embeds); `verify` re-checks a sealed tarball.
+//! binary was built with, the same list the engine embeds); `verify` re-checks a sealed tarball.
 //! `keys-doc` writes the bytes of a keys document a root signs. The byte encoding of every
 //! document is `busbar_plugin_loader::release_trust::wire`'s alone; the release gate
 //! (`busbar-publish-gate`, owner release tooling) drives these commands and never spells a byte.
@@ -113,9 +113,9 @@ USAGE:
     seal     puts the keys document and the release manifest into an UNSIGNED first-party tarball
              and writes the sealed one, refusing unless it verifies through the chain for
              --target against the root keys: --keys <list> (the BUSBAR_RELEASE_PUBKEY format), or
-             the list this tool was built with.
+             the list this binary was built with.
     verify   checks a sealed (or per-plugin signed) first-party tarball against those keys, for
-             --target (default: this tool's own) and --name/--version when given: prints VERIFIED
+             --target (default: this binary's own) and --name/--version when given: prints VERIFIED
              ... and exits 0, or REFUSED <path>: <reason> and exits 1."
 }
 
@@ -509,7 +509,7 @@ pub(crate) fn verify_first_party(
 ) -> Result<String, String> {
     if roots.is_empty() {
         return Err(
-            "no first-party root key to verify against (pass --keys, or build this tool with \
+            "no first-party root key to verify against (pass --keys, or build this binary with \
              BUSBAR_RELEASE_PUBKEY set to the key list)"
                 .to_string(),
         );
