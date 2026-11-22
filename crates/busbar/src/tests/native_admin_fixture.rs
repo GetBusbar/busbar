@@ -629,8 +629,17 @@ pub(crate) async fn prepare(serving: AdminServing) -> (busbar_kernel::state::App
     let shared = crate::root::boot::images::process().expect("the process's one loader resources");
     let images = crate::root::boot::images::fixture(process, &plugins)
         .expect("the deployment's admitted images supply its grammar");
-    let deploy = busbar_kernel::config::deploy_from_deserializer(&document, &images.grammar)
+    // The document is typed under the read that holds the admitted images and attached to it, as
+    // the boot types it: a dropped-in exporter's module word is judged from that read.
+    let read = Arc::new(
+        images
+            .prepared_read(&busbar_kernel::config::grammar::PhaseOneIn::of(&plugins))
+            .expect("the admitted images' prepared read"),
+    );
+    let mut deploy = busbar_kernel::config::deploy_from_deserializer(&document, read.grammar())
         .expect("the served admin deployment parses");
+    read.attach(&mut deploy)
+        .expect("the read attaches to the document parsed under it");
     let defs = match providers {
         Some(defs) => defs,
         None => busbar_kernel::config::providers::catalog_from_str("{}\n", &images.grammar)
