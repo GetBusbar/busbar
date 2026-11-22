@@ -10,9 +10,10 @@ use busbar_ports::PortError;
 
 use super::*;
 
-/// A framer that declares `protocols` and answers nothing (the table reads only `protocols`).
+/// A framer that declares `protocols` (D_PROTOCOL) and `upgrade_words` (D_UPGRADE_WORD) and answers nothing.
 struct Framer {
     protocols: Box<[Box<str>]>,
+    upgrade_words: Box<[Box<str>]>,
     slots: Box<[Box<str>]>,
     alpn: Box<[Box<str>]>,
     facts: u64,
@@ -21,6 +22,19 @@ struct Framer {
 pub(crate) fn framer(protocols: &[&str]) -> Arc<dyn TransportPort> {
     Arc::new(Framer {
         protocols: protocols.iter().map(|p| Box::from(*p)).collect(),
+        upgrade_words: Box::default(),
+        slots: Box::default(),
+        alpn: Box::default(),
+        facts: 0,
+    })
+}
+
+/// A framer that takes a connection over for these HTTP upgrade tokens (D_UPGRADE_WORD) and declares no
+/// D_PROTOCOL: core finds it by its declaration alone, never by a protocol word core names.
+pub(crate) fn upgrader(words: &[&str]) -> Arc<dyn TransportPort> {
+    Arc::new(Framer {
+        protocols: Box::default(),
+        upgrade_words: words.iter().map(|w| Box::from(*w)).collect(),
         slots: Box::default(),
         alpn: Box::default(),
         facts: 0,
@@ -36,6 +50,9 @@ fn unanswered() -> PortError {
 }
 
 impl TransportPort for Framer {
+    fn upgrade_words(&self) -> &[Box<str>] {
+        &self.upgrade_words
+    }
     fn listener_slots(&self) -> &[Box<str>] {
         &self.slots
     }
@@ -245,6 +262,7 @@ pub(crate) fn with_facts(instance: &str, facts: u64) -> ServedTransport {
         instance: Arc::from(instance),
         port: Arc::new(Framer {
             protocols: Box::default(),
+            upgrade_words: Box::default(),
             slots: Box::default(),
             alpn: Box::default(),
             facts,
@@ -257,6 +275,7 @@ pub(crate) fn initial(instance: &str, slots: &[&str]) -> ServedTransport {
         instance: Arc::from(instance),
         port: Arc::new(Framer {
             protocols: Box::default(),
+            upgrade_words: Box::default(),
             slots: slots.iter().map(|slot| Box::from(*slot)).collect(),
             alpn: Box::new([Box::from("h2"), Box::from("http/1.1")]),
             facts: busbar_plugin_abi::transport::FB_SERVER,
