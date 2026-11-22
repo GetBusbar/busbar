@@ -5,7 +5,7 @@
 //! The admission walk and the ENTITLE answer both judge through [`Grants::permits`], so the
 //! two cannot disagree. Core names no kind: a kind is whatever the route or the plane declares.
 //!
-//! The rule: KEY ACCESS IS DENY BY DEFAULT (ARCH-DECISIONS 7). A key or role binding reaches only
+//! The rule: KEY ACCESS IS DENY BY DEFAULT (architecture rule 7). A key or role binding reaches only
 //! the kinds it is granted. Per plane (`allowed_<root term>`, the root term as the plane declares it,
 //! never pluralised by core; it grants every kind that plane declares): a list is those items, `["*"]` is every
 //! item of that kind, `[]` or absent is none. A grant that states no list at all reaches nothing,
@@ -177,8 +177,8 @@ pub fn grant_field_in<'d>(
 }
 
 /// The kinds a grant field grants: every scope kind of the plane whose root term the field names
-/// after `allowed_`, exactly (a plane granting at more than one granularity, as a tool plane's
-/// server and tool, is granted at each by its one list). Anything else (another spelling, an
+/// after `allowed_`, exactly (a plane granting at more than one granularity, as a plane granting a
+/// server and each of its entries, is granted at each by its one list). Anything else (another spelling, an
 /// unknown term, an empty term) names no kind.
 #[must_use]
 pub fn grant_kinds_in<'d>(

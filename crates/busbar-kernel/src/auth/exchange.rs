@@ -124,7 +124,7 @@ pub(crate) async fn exchange(
         SelfMint {
             principal,
             team,
-            granted_scopes: pools,
+            granted_scopes,
             ttl,
         },
         provider,
@@ -150,7 +150,7 @@ pub(crate) async fn exchange(
 
     let provisioner = Arc::new(HandleProvisioner::new(handle.clone(), principal.id.clone()));
     // The provider's name is read off the verdict for the length of this exchange: no copy.
-    let keys = DeterministicEd25519Keys::new(gov, provider, team, pools, provisioner);
+    let keys = DeterministicEd25519Keys::new(gov, provider, team, granted_scopes, provisioner);
     match issue_key(&keys, principal, ttl, false).await {
         Ok(issued) => {
             let base_url = app.public_url.as_deref().unwrap_or("");

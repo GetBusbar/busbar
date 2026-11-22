@@ -110,15 +110,15 @@ pub struct ProviderView<'a> {
 /// One member set member as the serving plane reaches it.
 #[derive(Clone, Copy, Debug)]
 pub struct MemberView<'a> {
-    /// The member's model name (refusal texts).
+    /// The member's name (refusal texts).
     pub member: &'a str,
     /// `v`: the configured name of the plane instance serving the member's member set.
     pub plane: &'a str,
     /// The identity of `v`'s image (selects its D_DIALECT_AUTH rows).
     pub image: &'a str,
     pub provider: &'a str,
-    /// The model's override, if configured; resolution remains image-local.
-    pub dialect: Option<&'a str>,
+    /// The member's wire format override, if configured; resolution remains image-local.
+    pub wire_format: Option<&'a str>,
 }
 
 /// Everything one load's provider bindings read.
@@ -132,7 +132,7 @@ pub struct ProviderPlan<'a> {
     pub operator: &'a [OperatorAuth<'a>],
 }
 
-/// `(serving plane instance, provider, dialect)`: the key of one attempt's auth binding.
+/// `(serving plane instance, provider, wire format)`: the key of one attempt's auth binding.
 pub type AttemptKey = (Box<str>, Box<str>, Box<str>);
 
 /// Core-vocabulary `settings` keys an explicit binding lacked, with the values to add in memory.
@@ -142,7 +142,7 @@ pub type Fills = Vec<(&'static str, String)>;
 #[derive(Default)]
 pub struct ProviderBindings {
     pub implicit: Vec<ImplicitInstance>,
-    /// `(serving plane instance, provider, dialect)` → the auth instance its attempts use (implicit or explicit).
+    /// `(serving plane instance, provider, wire format)` → the auth instance its attempts use (implicit or explicit).
     pub by_attempt: BTreeMap<AttemptKey, Box<str>>,
     /// Explicit bindings' core-vocabulary keys their `settings` lacked, to add in memory before bind.
     pub fills: BTreeMap<Box<str>, Fills>,
@@ -151,12 +151,12 @@ pub struct ProviderBindings {
 fn row_of<'r>(
     rows: &'r [(&str, Vec<DialectAuthOwned>)],
     image: &str,
-    dialect: &str,
+    wire_format: &str,
     protocol: &str,
 ) -> Option<Row<'r>> {
     let (_, image_rows) = rows.iter().find(|(id, _)| *id == image)?;
     let pick = |d: &str| image_rows.iter().find(|r| &*r.dialect == d);
-    let row = pick(dialect).or_else(|| pick(protocol))?;
+    let row = pick(wire_format).or_else(|| pick(protocol))?;
     Some(match &row.present {
         PresentationOwned::Header {
             key_header,
@@ -181,10 +181,10 @@ fn row_of<'r>(
     })
 }
 
-fn no_row_text(member: &str, provider: &str, dialect: &str) -> String {
+fn no_row_text(member: &str, provider: &str, wire_format: &str) -> String {
     format!(
         "member '{member}': provider '{provider}' states no `auth:` and its plane declares no default style for \
-         the dialect '{dialect}'"
+         the dialect '{wire_format}'"
     )
 }
 
@@ -253,7 +253,7 @@ pub fn bind_providers(plan: &ProviderPlan<'_>) -> Result<ProviderBindings, Vec<S
         let Some(p) = plan.providers.iter().find(|p| p.name == m.provider) else {
             continue;
         };
-        let d = m.dialect.unwrap_or(p.protocol);
+        let d = m.wire_format.unwrap_or(p.protocol);
         let attempt = (Box::from(m.plane), Box::from(p.name), Box::from(d));
         match p.auth {
             ProviderAuth::None => {
