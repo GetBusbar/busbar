@@ -183,7 +183,7 @@ pub mod transport {
 
     /// An OK answer of a session call.
     /// An OK answer of a session call, judged as the engine judges it: `wire` is the session's one
-    /// validator of the output model (`busbar_plugin_abi::wire::Wire`), told what the engine asked
+    /// validator of the output rules (`busbar_plugin_abi::wire::Wire`), told what the engine asked
     /// (`Wire::asked`) before each `emit`.
     pub fn answer(
         a: &Answer<'_>,

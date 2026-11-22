@@ -6,7 +6,7 @@
 //! An OPEN whose dest starts `unix:` is admitted only if, in this order: (1) the grammar holds
 //! (`socket::unix_path`, no NUL, at most 107 path bytes) else INVALID; (2) the Need is TLS_NONE
 //! with no secret, trust, SNI or ALPN else INVALID; (3) the stated class is
-//! OPERATOR_INFRASTRUCTURE else DENIED; and (5) on a pool miss the instance's own configured
+//! OPERATOR_INFRASTRUCTURE else DENIED; and (5) on a reuse set miss the instance's own configured
 //! `unix_paths` name it (`ConfigBinder::unix_path`) else DENIED. There is no rule (4): the caller's
 //! kind is never consulted, and `accept: plaintext` is what admits a `unix:` dest at all (the
 //! transport gate, `policy`). No DNS, no guard address check, no `not_the_node`: there is no

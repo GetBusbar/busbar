@@ -74,7 +74,7 @@ pub(crate) enum SealBreach {
     OutOfOrder,
     /// The part runs past the value's end.
     PastEnd,
-    /// A payload part or the stream's end mark came before every slot was covered.
+    /// A payload part or the stream end mark came before every slot was covered.
     Uncovered,
 }
 
@@ -325,7 +325,7 @@ impl Slots {
             .all(|slot| slot.covered as usize == slot.value.len())
     }
 
-    /// Rule L9, asked when the stream's first payload part or its end mark arrives.
+    /// Rule L9, asked when the stream first payload part or its end mark arrives.
     ///
     /// # Errors
     /// [`SealBreach::Uncovered`].

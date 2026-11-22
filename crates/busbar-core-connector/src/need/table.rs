@@ -17,7 +17,7 @@ use busbar_plugin_abi::host_side::needs::{ConnId, NeedErr};
 
 use super::key::NeedKey;
 
-/// A conn a chain holds: the conn, the key it re-pools under, and its pooled-conn id.
+/// A conn a chain holds: the conn, the key it re-reuse sets under, and its pooled-conn id.
 #[derive(Debug)]
 pub struct Held<V> {
     /// The conn.
@@ -141,7 +141,7 @@ impl<V> ConnTable<V> {
 }
 
 /// The pooled-conn id counters (round 19): one per instance, starting at 1, minted once per dial
-/// and dropped with the instance's pool entries at unbind. An id says nothing about any other
+/// and dropped with the instance's reuse set entries at unbind. An id says nothing about any other
 /// instance's dials.
 #[derive(Debug, Default)]
 pub struct PooledIds {
