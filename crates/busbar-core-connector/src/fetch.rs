@@ -5,7 +5,9 @@
 
 use std::sync::Arc;
 
-use busbar_contract::conn::{DeclaredConns, InstanceId, NeedId, PollConns};
+use busbar_contract::conn::{InstanceId, NeedId};
+
+use crate::Connector;
 
 // The download itself runs once, at boot stage 3c: it lives off the request path.
 pub use crate::off_path::egress::fetch::download;
@@ -18,10 +20,8 @@ pub struct Table {
     pub owner: InstanceId,
     /// The need a (secured) download URL rides.
     pub secured_need: NeedId,
-    /// Where the needs are declared.
-    pub declared: Arc<dyn DeclaredConns>,
-    /// Where the connection is opened and read.
-    pub conns: Arc<dyn PollConns>,
+    /// The connector the needs are declared on and the connection is opened and read through.
+    pub connector: Arc<Connector>,
 }
 
 impl std::fmt::Debug for Table {
