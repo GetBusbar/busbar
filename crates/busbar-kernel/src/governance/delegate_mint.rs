@@ -57,7 +57,6 @@ impl DelegatedMintPolicy {
     /// validation would have refused: fail closed).
     #[must_use]
     pub fn from_cfg(cfg: &DelegatedMintCfg) -> Option<Self> {
-        todo!("A2-KERNEL-SERVICE red: the rules land with the fix")
         if !cfg.enabled {
             return None;
         }
@@ -280,7 +279,6 @@ impl GovState {
         request: &DelegateRequest,
         now: u64,
     ) -> Result<MintedDelegate, MintRefusal> {
-        todo!("A2-KERNEL-SERVICE red: the rules land with the fix")
         let delegated = policy.delegated.as_ref().ok_or(MintRefusal::Disabled)?;
         let authority = match (caller.origin, caller.authority) {
             (CallerOrigin::Ticket, _) => return Err(MintRefusal::Ticket),
@@ -315,7 +313,6 @@ impl GovState {
         request: &DelegateRequest,
         now: u64,
     ) -> Result<MintedDelegate, MintRefusal> {
-        todo!("A2-KERNEL-SERVICE red: the rules land with the fix")
         let key = presented.key;
         if key.admin.is_some() {
             return Err(MintRefusal::AdminKey);
