@@ -306,3 +306,4 @@ BUSBAR-3160	config-plaintext-endpoint-refused	1.6.0
 BUSBAR-3162	config-insecure-transport-accepted	1.6.0
 BUSBAR-3163	config-insecure-transport-invalid	1.6.0
 BUSBAR-5052	egress-local-framer-failed	1.6.0
+BUSBAR-2060	durability-stalled	1.6.0

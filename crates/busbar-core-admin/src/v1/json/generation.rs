@@ -147,6 +147,7 @@ fn config_resource(rel: &str) -> bool {
     under(rel, "/config")
         || under(rel, crate::v1::contract::PATH_HOOKS)
         || under(rel, crate::v1::contract::PATH_GROUPS)
+        || under(rel, "/overlay")
         || under(rel, gate::PATH_ADMIN_AUTH)
         || busbar_kernel::config::named_map::NamedMapSection::sections()
             .iter()

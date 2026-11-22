@@ -304,8 +304,6 @@ providers:
 models:
   test-model:
     provider: mock
-llm:
-  insecure_transport: {{ accept: plaintext, reason: "loopback scripted upstream" }}
 per_request_fee: 0
 tools:
   canonical_uri: "http://127.0.0.1:{data}/mcp"
