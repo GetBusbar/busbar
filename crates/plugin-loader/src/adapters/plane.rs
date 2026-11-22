@@ -1144,6 +1144,7 @@ fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason> {
         t::CHANNEL => flow || call == Call::Probe || call == Call::Channel,
         t::LOOKUP | t::ENTITLE | t::JUDGE | t::MINT | t::SIGN | t::CONNECT | t::TRUST => flow,
         t::WORK | t::RENDEZVOUS | t::OBS_SCOPE | t::CH_READY | t::I_ISSUE_FOR_RESOURCE => flow,
+        t::POOL_HEALTH => flow,
         t::DEMUX => call == Call::Demux && !core::mem::replace(&mut s.demux, true),
         _ => return Err(FaultReason::UnknownTag(tag)),
     };
@@ -1211,7 +1212,7 @@ fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason> {
             s.intent = true
         }
         t::WORK | t::CHANNEL | t::RENDEZVOUS | t::OBS_SCOPE | t::OBSERVE => s.intent = true,
-        t::I_ISSUE_FOR_RESOURCE => s.intent = true,
+        t::I_ISSUE_FOR_RESOURCE | t::POOL_HEALTH => s.intent = true,
         t::ATTEMPT => {
             let a: p::AttemptRec = rec.pod_tail::<p::AttemptRec>().map_err(fault)?.0;
             let decline = a.verdict == p::ATT_DECLINE;
@@ -1537,6 +1538,16 @@ fn item<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
                 exchange: r.exchange,
                 flags: r.flags,
                 description: utf8(text)?,
+            }
+        }
+        t::POOL_HEALTH => {
+            // The pool name: 1..=128 bytes of UTF-8 (the bound of the IF's other key texts). Core checks the pool is
+            // one of this instance's when it answers.
+            let (pr, pool) = rec.pod_tail::<p::PoolRec>()?;
+            check(pr._r == 0 && (1..=128).contains(&pool.len()))?;
+            PlaneOut::PoolHealth {
+                check: pr.check,
+                pool: utf8(pool)?,
             }
         }
         t::MINT => mint(rec)?,
