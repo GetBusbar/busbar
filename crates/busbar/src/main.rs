@@ -1430,6 +1430,7 @@ async fn run(
     let auth_epoch = app
         .config_generation
         .load(std::sync::atomic::Ordering::Acquire);
+    root::min3_admin_auth::refuse_empty_boot_chain(&app).unwrap_or_else(|error| die(error));
     root::min3_admin_auth::install(&mut app, Arc::clone(&native.auth), auth_epoch)
         .unwrap_or_else(|error| die(error));
     let app = Arc::new(
@@ -1745,6 +1746,7 @@ async fn run(
                     .unwrap_or_else(|error| die(format!("cannot bind {addr}: {error}")));
                 #[cfg(not(unix))]
                 let listener = root::listener::SocketAdmits::new(bind_listener(&addr).await);
+                tracing::debug!(listen = %addr, "admin listening through the connector");
                 admin = Some(Box::pin(serve_listener(
                     listener,
                     native,
@@ -2042,7 +2044,7 @@ fn serve_thread_per_core(
                         ))
                     });
                     watch.enrol(listener.stopper());
-                    tracing::debug!(listen = %listen, "data listener bound through the connector");
+                    tracing::debug!(listen = %listen, "data door listening through the connector");
                     serve_listener(
                         listener,
                         native,
