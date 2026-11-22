@@ -73,13 +73,14 @@ auth:
 providers:
   {provider}:
     api_key: {{ env: APPLY_KEY }}
-models:
-  m:
-    provider: {provider}
 pools:
+  models:
+    m:
+      provider: {provider}
   {pool}:
     members:
-      - model: m
+      - {{ model: m }}
+  insecure_transport: {{ accept: plaintext, reason: "loopback test upstream" }}
 "#,
             signing = dir.join("signing.key").display()
         ),
