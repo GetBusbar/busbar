@@ -76,6 +76,8 @@ enum It {
     Conversation(&'static [u8]),
     /// OUTPUT-GATE: the output document (`chat1.out`) stated of the answer's client records.
     Output(&'static [u8]),
+    /// OUTPUT-GATE: OUTPUT_UNREAD, the answer hands out content its OUTPUT does not state.
+    Unread,
 }
 
 fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
@@ -116,6 +118,7 @@ fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
                 content_type: "chat1.out",
                 bytes,
             },
+            It::Unread => PlaneOut::OutputUnread,
             It::Audit(action) => PlaneOut::Audit {
                 verdict: AUDIT_APPLIED,
                 action,
@@ -779,6 +782,27 @@ fn gated_unit_local_answer_with_output_is_screened_once_and_served() {
     let ran = run_gated(&framing, &gated).unwrap();
     assert!(gated.screened.lock().unwrap().is_empty());
     assert_eq!(statuses(&ran.client), ["head 204", "end"]);
+}
+
+/// OUTPUT-GATE-COVERAGE: a plane that hands out content its OUTPUT does not state (an image, audio) says so
+/// (OUTPUT_UNREAD), and core refuses the window whatever OUTPUT it stated: the gates are shown no document.
+#[test]
+fn gated_unit_content_the_plane_says_it_did_not_state_is_refused() {
+    let plane = Plane {
+        request: vec![
+            It::Respond(200),
+            It::Body(b"pixels"),
+            It::Output(b"{\"text\":\"\"}"),
+            It::Unread,
+            It::End,
+        ],
+        ..Plane::default()
+    };
+    let gated = Gated::default();
+    let ran = run_gated(&plane, &gated).unwrap();
+    assert_eq!(*gated.screened.lock().unwrap(), [None]);
+    assert!(!statuses(&ran.client).contains(&"body pixels".to_owned()));
+    assert!(ran.rejected_by_gate.is_some());
 }
 
 /// RED (ADMIN-API-1.6 §3.5, `records.user` on the MIN-3 path): the end user the plane projected (PJ_END_USER on
