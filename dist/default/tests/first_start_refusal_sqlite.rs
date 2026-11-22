@@ -123,7 +123,7 @@ impl Fixture {
         std::fs::write(
             self.dir.join("config.yaml"),
             format!(
-                "listen: \"127.0.0.1:{data}\"\nadmin_listen: \"127.0.0.1:{admin}\"\n\
+                "config_version: 1\nlisten: \"127.0.0.1:{data}\"\nadmin_listen: \"127.0.0.1:{admin}\"\n\
                  admin_require_mtls: false\nplugins: {plugins}\nstore: {store}\n{auth}{extra}",
                 data = self.data,
                 admin = self.admin,
