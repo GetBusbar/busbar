@@ -818,7 +818,7 @@ async fn run(
                     root: &offline_rules,
                     fetch: None,
                     resolve_builtins: false,
-                    secret_axis: None,
+                    secret_axis: Some(&root::native_secrets::NATIVE),
                 },
             )
             .map(drop)
@@ -835,7 +835,7 @@ async fn run(
                     def.token = Some(token);
                 }
             }
-            let conversion =root::min3_boot::prepare_serving(
+            let conversion = root::min3_boot::prepare_serving(
                 bootstrap_ready, &plugin_process, conversion_images, &converting.config,
                 &converting.catalogs, boot_guard,
             ).await.unwrap_or_else(|error| die(error));
