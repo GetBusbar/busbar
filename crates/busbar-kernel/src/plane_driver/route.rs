@@ -58,7 +58,7 @@ pub struct FarPiece {
     /// On a `cut` piece of a far end whose wire carries messages: the code it closed with, as its
     /// transport stated it (`PollConns::close_code`); `None` where it stated none.
     pub close_code: Option<u32>,
-    /// On a body piece of a far end that answered a WebSocket handshake with 101: what the piece is of its
+    /// On a body piece of a far end that answered a message transport handshake with 101: what the piece is of its
     /// message. `None` on every other piece (a byte stream has no messages).
     pub message: Option<FarMessage>,
 }
@@ -73,8 +73,8 @@ pub struct FarMessage {
     pub fin: bool,
 }
 
-/// [`OutboundRequest::need`] of a request that rides the member's WebSocket transport (the plane stated
-/// `CARRIER_WEBSOCKET`): the far end resolves it to the member's need whose transport spells the base URL
+/// [`OutboundRequest::need`] of a request that rides the member's message transport (the plane stated
+/// its message carrier): the far end resolves it to the member's need whose transport spells the base URL
 /// `ws://` or `wss://` ([`super::far_end::MemberRoute::message_ride`]); a member with none is not sent to.
 pub const RIDE_MESSAGES: u32 = u32::MAX;
 
@@ -220,7 +220,7 @@ pub trait FarEnd: Sync {
     }
 
     /// The candidates of the member set the walk routes over, handed to `each` in member set order, each with
-    /// its exact pricing lane (never its display model name). `false` = this far end has none to
+    /// its exact pricing lane (never its display wire name). `false` = this far end has none to
     /// show (no member set it routes over).
     fn candidates(
         &self,
@@ -309,7 +309,7 @@ pub trait FarEnd: Sync {
         request: OutboundRequest,
     ) -> impl Future<Output = bool> + Send + 'a;
 
-    /// The engine closes its side of a held message session (a WebSocket far end that answered 101): the
+    /// The engine closes its side of a held message session (a message transport far end that answered 101): the
     /// far end is written the close and no frame after it. `false` = nothing was open to close, or the close
     /// could not be written (the connection is gone either way). A far end with no messages (the default)
     /// closes nothing.
