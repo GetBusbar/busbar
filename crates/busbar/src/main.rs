@@ -807,7 +807,7 @@ async fn run(
                     root: &offline_rules,
                     fetch: None,
                     resolve_builtins: false,
-                    secret_axis: None,
+                    secret_axis: Some(&root::native_secrets::NATIVE),
                 },
             )
             .map(drop)
