@@ -152,7 +152,18 @@ impl LibraryView {
     /// Joins `join` onto this build's view: each entry to the admitted plane declaring its protocol,
     /// and each registration's path to the entry it names.
     pub fn join(&mut self, join: &LibraryJoin) {
-        let _ = join;
+        for entry in self.entries.values_mut() {
+            entry.plane = join
+                .planes
+                .iter()
+                .find(|(_, dialects)| dialects.iter().any(|word| *word == entry.protocol))
+                .map(|(block, _)| block.clone());
+        }
+        for (path, name) in &join.references {
+            if let Some(entry) = self.entries.get_mut(name) {
+                entry.references.push(path.clone());
+            }
+        }
     }
 }
 
