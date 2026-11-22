@@ -146,6 +146,36 @@ impl ProtectedRules {
         let loaded = raw.typed_prepared(Arc::new(read))?;
         Ok((loaded, images))
     }
+
+    /// The boot's own read of config.yaml again, once [`crate::root::migrate::digest_held`] changed
+    /// the held 1.5.5 upgrade: the planned document with step 5's operator token digest, typed under
+    /// the boot's images (a read that admits other images is refused), exactly as the first read.
+    pub(crate) fn read_held(
+        &self,
+        config_path: &Path,
+        providers: Option<&Path>,
+        ignore_overlay: bool,
+    ) -> Result<appbuild::LoadedConfig, String> {
+        let raw = appbuild::read_config_documents(
+            config_path,
+            providers,
+            ignore_overlay,
+            config::EnvSubst::Strict,
+            self,
+            appbuild::DocumentPatchLoad {
+                patch: None,
+                providers_patch: None,
+                admission: None,
+            },
+        )?;
+        let plugins = raw.plugins_block()?;
+        let input = config::grammar::PhaseOneIn::of(&plugins);
+        let images = crate::root::boot::images::prepare(&self.reader.process, &input)
+            .map_err(|error| error.0)?;
+        self.images.check(&images).map_err(|error| error.0)?;
+        let read = images.prepared_read(&input).map_err(|error| error.0)?;
+        raw.typed_prepared(Arc::new(read))
+    }
 }
 
 impl RootRules for ProtectedRules {
