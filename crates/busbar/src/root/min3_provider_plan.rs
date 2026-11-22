@@ -576,7 +576,7 @@ mod tests {
                 plane: "llm",
                 image: "llm",
                 provider: "p",
-                dialect: None,
+                wire_format: None,
             }];
             let styles = [("oauth", vec!["jwt-bearer"])];
             let bindings = auth_bindings::bind_providers(&auth_bindings::ProviderPlan {
