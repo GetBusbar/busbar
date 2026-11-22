@@ -145,6 +145,9 @@ pub(crate) struct SeatShared {
     /// seat holds no caller connections (no `public_url`, signing key or auth set): such a registration's
     /// route presents nothing and is never dialled.
     pub(crate) caller_grants: Option<Arc<dyn busbar_kernel::connections::CallerGrants>>,
+    /// The generation's one dispatch journal every seat's walk records its dials in, bound to the
+    /// generation's end post once that exists.
+    pub(crate) journal: Arc<SeatJournal>,
 }
 
 /// One instance's registration auth bindings, by destination ([`registration_rows`] sealed by
@@ -336,17 +339,41 @@ fn shown(url: &str) -> &str {
     rest.rsplit_once('@').map_or(rest, |(_, host)| host)
 }
 
-/// The dispatch journal of a seat's walk. A port session's unit lives on its own `PlaneMoney`
-/// (PLANE-BILLING), and no open-unit evidence collector reads port units yet, so a dispatch has no durable record
-/// to wait for: it is admitted at once and nothing is written.
-struct SeatJournal;
+/// The dispatch journal of every seat's walk in one generation: that generation's end post, where
+/// its port units' records-to-be are open, so a dial names the lane the sealed record states as its
+/// destination. The seats are composed before the post exists; the generation binds it once
+/// ([`SeatJournal::bind`]) when its served planes are composed. A port session's money lives on its
+/// own `PlaneMoney` (PLANE-BILLING), so a dispatch never waits on a durable write: it is admitted at
+/// once, before the post is bound and for a unit no record is open for alike.
+#[derive(Default)]
+pub(crate) struct SeatJournal {
+    post: std::sync::OnceLock<Arc<super::plane_node::NodeEndPost>>,
+}
+
+impl SeatJournal {
+    /// The generation's end post, onto which every later dial of its seats' walks is recorded.
+    pub(crate) fn bind(&self, post: &Arc<super::plane_node::NodeEndPost>) {
+        if self.post.set(Arc::clone(post)).is_err() {
+            tracing::warn!(
+                "a generation's seat journal was bound to a second end post: the first is kept"
+            );
+        }
+    }
+}
 
 impl Journal for SeatJournal {
-    fn dispatched(&self, _record: &Dispatched) -> Result<(), DurabilityUnavailable> {
+    fn dispatched(&self, record: &Dispatched) -> Result<(), DurabilityUnavailable> {
+        if let Some(post) = self.post.get() {
+            post.dialled(record);
+        }
         Ok(())
     }
 
-    fn abandoned(&self, _record: &Dispatched) {}
+    fn abandoned(&self, record: &Dispatched) {
+        if let Some(post) = self.post.get() {
+            post.dial_abandoned(record);
+        }
+    }
 }
 
 /// What a probe exchange does with a line-carrier emit: nothing (a probe has no carrier).
@@ -1358,6 +1385,7 @@ fn breaker_routes(
 /// recording into the instance's `retained` breaker.
 /// `stated_ceiling_secs`: the session ceiling the seat's plane states (D_SESSION_CEILING_S, `0` = none),
 /// the same value the listener bounds the seat's upgraded sessions by.
+/// `journal`: the generation's dial journal ([`SeatJournal`]), shared by every seat it composes.
 fn egress_of(
     instance: &str,
     owner: InstanceId,
@@ -1367,6 +1395,7 @@ fn egress_of(
     sections: &BTreeMap<String, ConfiguredSectionPool>,
     retained: &super::adapters::RetainedBreaker,
     stated_ceiling_secs: u64,
+    journal: &Arc<SeatJournal>,
 ) -> Result<busbar_kernel::plane_driver::Egress, String> {
     for member in &pool.members {
         table
@@ -1466,7 +1495,7 @@ fn egress_of(
                 .collect(),
         }),
         clock: busbar_contract::clock::HostClock::system(super::egress_ports::tokio_sleep),
-        journal: Arc::new(SeatJournal),
+        journal: Arc::clone(journal) as Arc<dyn Journal>,
         telemetry: Arc::new(super::egress_ports::WalkTelemetry::new(names)),
         pools: pool.pools.clone(),
         routes: pool.routes.clone(),
@@ -1776,6 +1805,7 @@ pub(crate) fn compose(
                 configured_sections,
                 retained,
                 busbar_kernel::plane_driver::port::session_ceiling_secs(port.as_ref()),
+                &shared.journal,
             )?;
             let walk = PortEgress::new(
                 Arc::new(egress),
