@@ -177,7 +177,7 @@ fn hook_families_serve_what_the_generations_native_hooks_reported() {
     use busbar_contract::export_calls::codes::{SCRAPE_KIND_COUNTER, SCRAPE_KIND_GAUGE};
     use busbar_plugin_abi::records::metric::{MX_ADD, MX_COUNTER, MX_OBSERVE, MX_SUMMARY};
     use busbar_plugin_abi::types::KindCode;
-    use busbar_ports::metric::{MetricDecl, MetricSinks};
+    use busbar_ports::metric::MetricDecl;
     let decls = [
         MetricDecl {
             id: 1,
@@ -192,24 +192,24 @@ fn hook_families_serve_what_the_generations_native_hooks_reported() {
             label_keys: &[],
         },
     ];
-    let sinks = crate::recorder::ProcessSinks;
+    let sinks = crate::recorder::process();
     let live = sinks
         .sink(KindCode::Hook, "hns-ranker", &decls)
         .expect("declares")
         .expect("a hook that declares metrics gets a sink");
-    live.observe(1, MX_ADD, 2.0, &["gold"]);
-    live.observe(2, MX_OBSERVE, 3.0, &[]);
-    live.observe(2, MX_OBSERVE, 5.0, &[]);
+    live.record(1, MX_ADD, 2.0, &["gold"]);
+    live.record(2, MX_OBSERVE, 3.0, &[]);
+    live.record(2, MX_OBSERVE, 5.0, &[]);
     let gone = sinks
         .sink(KindCode::Hook, "hns-removed", &decls)
         .expect("declares")
         .expect("sink");
-    gone.observe(1, MX_ADD, 7.0, &["gold"]);
+    gone.record(1, MX_ADD, 7.0, &["gold"]);
     let store = sinks
         .sink(KindCode::Store, "hns-ranker", &decls)
         .expect("declares")
         .expect("sink");
-    store.observe(1, MX_ADD, 9.0, &["gold"]);
+    store.record(1, MX_ADD, 9.0, &["gold"]);
     assert!(
         sinks
             .sink(KindCode::Hook, "hns-quiet", &[])

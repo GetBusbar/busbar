@@ -29,7 +29,7 @@ use crate::call::kinds::hook::Proxy;
 use crate::instance::ErrorBook;
 use busbar_ports::codec::hook::encode_view;
 use busbar_ports::hook::{HookAnswer, HookCall, HookPort, HookView};
-use busbar_ports::metric::MetricSink;
+use busbar_ports::metric::InstanceMetrics;
 use busbar_ports::PluginCode;
 use busbar_ports::{CallCx, PortError};
 
@@ -46,8 +46,8 @@ pub struct HookAdapter<N: Needs> {
     /// The image declared `M_ON_IO` (exactly one of `on` / `on_io` is declared).
     io: bool,
     /// Where the METRIC records of an OK answer go (core's recorder, by the instance's configured name); `None`
-    /// when the image declared no metric or core installed no recorder.
-    metrics: Option<Arc<dyn MetricSink>>,
+    /// when the image declared no metric or core made no recorder.
+    metrics: Option<Arc<InstanceMetrics>>,
 }
 
 impl<N: Needs> HookAdapter<N> {
@@ -68,7 +68,7 @@ impl<N: Needs> HookAdapter<N> {
 
     /// Records the METRIC observations of every OK answer into `metrics` (§12.17).
     #[must_use]
-    pub fn recording(mut self, metrics: Option<Arc<dyn MetricSink>>) -> Self {
+    pub fn recording(mut self, metrics: Option<Arc<InstanceMetrics>>) -> Self {
         self.metrics = metrics;
         self
     }
@@ -207,7 +207,7 @@ const MAX_METRIC_LABELS: usize = 8;
 /// Hands the METRIC records of an OK answer to `sink`, through the one generic decoder (§12.17): all or nothing,
 /// so a malformed METRIC (the plugin broke the §3 shape) is a FAULT and records nothing. The label values are
 /// borrowed from the answer into a fixed array: no allocation per observation.
-pub fn record_metrics(answer: &Answer<'_>, sink: &dyn MetricSink) -> Result<(), FaultReason> {
+pub fn record_metrics(answer: &Answer<'_>, sink: &InstanceMetrics) -> Result<(), FaultReason> {
     decode_metrics(answer, &mut |m| {
         let mut labels = [""; MAX_METRIC_LABELS + 1];
         let mut count = 0;
@@ -215,7 +215,7 @@ pub fn record_metrics(answer: &Answer<'_>, sink: &dyn MetricSink) -> Result<(), 
             labels[count] = value;
             count += 1;
         }
-        sink.observe(m.id, m.op, m.value, &labels[..count]);
+        sink.record(m.id, m.op, m.value, &labels[..count]);
     })
 }
 
@@ -329,45 +329,89 @@ mod tests {
         .unwrap();
     }
 
-    /// HOOK-NATIVE-STATUS (#456): an OK answer's METRIC records reach the instance's sink, label values in
+    /// HOOK-NATIVE-STATUS (#456): an OK answer's METRIC records reach the instance's metrics, label values in
     /// order; a malformed METRIC records nothing and is a FAULT.
     #[test]
     fn an_answers_metric_records_reach_the_sink() {
-        use std::sync::Mutex;
-        #[derive(Default)]
-        struct Seen(Mutex<Vec<(u32, u32, f64, Vec<String>)>>);
-        impl MetricSink for Seen {
-            fn observe(&self, id: u32, op: u32, value: f64, labels: &[&str]) {
-                self.0.lock().unwrap().push((
-                    id,
-                    op,
-                    value,
-                    labels.iter().map(|l| (*l).to_owned()).collect(),
-                ));
-            }
+        use busbar_plugin_abi::records::metric::{MX_ADD, MX_COUNTER, MX_OBSERVE, MX_SUMMARY};
+        use busbar_plugin_abi::types::KindCode;
+        use busbar_ports::metric::{Family, MetricDecl, Recorder, Sample, Scope, Value};
+        /// Every observation here fits its declaration: an audited refusal is a failure.
+        fn no_refusal(kind: &'static str, instance: &str, reason: &str) {
+            panic!("{kind} `{instance}` audited a metric refusal: {reason}");
         }
+        let decls = [
+            MetricDecl {
+                id: 1,
+                kind: MX_COUNTER,
+                name: "ranked_total",
+                label_keys: &["tier", "region"],
+            },
+            MetricDecl {
+                id: 2,
+                kind: MX_SUMMARY,
+                name: "score",
+                label_keys: &[],
+            },
+        ];
+        let labels = |set: &[(&str, &str)]| -> Vec<(String, String)> {
+            [("kind", KindCode::Hook.word()), ("instance", "ranker")]
+                .iter()
+                .chain(set)
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect()
+        };
+
+        let recorder = Recorder::new(no_refusal);
+        let metrics = recorder.declare(KindCode::Hook, "ranker", &decls).unwrap();
         let mut r = Reply::new();
         verdict(&mut r, VERB_ABSTAIN, 0);
-        r.put_metric(1, 1, 2.0, &["gold", "eu"]).unwrap();
-        r.put_metric(2, 3, 0.5, &[]).unwrap();
+        r.put_metric(1, MX_ADD, 2.0, &["gold", "eu"]).unwrap();
+        r.put_metric(2, MX_OBSERVE, 0.5, &[]).unwrap();
         let answer = Answer::parse(Status::OK, r.as_bytes()).unwrap();
-        let seen = Seen::default();
-        record_metrics(&answer, &seen).unwrap();
+        record_metrics(&answer, &metrics).unwrap();
         assert_eq!(
-            *seen.0.lock().unwrap(),
+            recorder.snapshot(Scope::Hooks),
             vec![
-                (1, 1, 2.0, vec!["gold".to_owned(), "eu".to_owned()]),
-                (2, 3, 0.5, Vec::new()),
+                Family {
+                    name: "ranked_total".to_owned(),
+                    kind: MX_COUNTER,
+                    samples: vec![Sample {
+                        labels: labels(&[("tier", "gold"), ("region", "eu")]),
+                        value: Value::Counter(2.0),
+                    }],
+                },
+                Family {
+                    name: "score".to_owned(),
+                    kind: MX_SUMMARY,
+                    samples: vec![Sample {
+                        labels: labels(&[]),
+                        value: Value::Summary {
+                            sum: 0.5,
+                            count: 1,
+                            min: 0.5,
+                            max: 0.5,
+                        },
+                    }],
+                },
             ]
         );
+
+        let recorder = Recorder::new(no_refusal);
+        let metrics = recorder.declare(KindCode::Hook, "ranker", &decls).unwrap();
         let mut r = Reply::new();
         verdict(&mut r, VERB_ABSTAIN, 0);
-        r.put_metric(1, 1, 2.0, &["ok"]).unwrap();
+        r.put_metric(1, MX_ADD, 2.0, &["gold", "eu"]).unwrap();
         r.put(gtag::METRIC, b"short").unwrap();
         let answer = Answer::parse(Status::OK, r.as_bytes()).unwrap();
-        let seen = Seen::default();
-        assert!(record_metrics(&answer, &seen).is_err());
-        assert!(seen.0.lock().unwrap().is_empty());
+        assert!(record_metrics(&answer, &metrics).is_err());
+        assert!(
+            recorder
+                .snapshot(Scope::Hooks)
+                .iter()
+                .all(|family| family.samples.is_empty()),
+            "a malformed METRIC recorded the well-formed one before it"
+        );
     }
 
     #[test]

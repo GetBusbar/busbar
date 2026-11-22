@@ -2737,16 +2737,16 @@ fn not_this_kind() -> OpenError {
     ))
 }
 
-/// The sink an opened instance's METRIC observations go to (IF §12.17, DES-NATIVE-HOOKS-PARITY §B.2(5)): the
-/// process recorder core installed, asked with the instance's admitted D_METRIC declarations under its configured
-/// name. `None` when core installed no recorder or the image declared no metric, so such an instance pays nothing
+/// The metrics an opened instance's METRIC observations go to (IF §12.17, DES-NATIVE-HOOKS-PARITY §B.2(5)): the
+/// process recorder core made, asked with the instance's admitted D_METRIC declarations under its configured
+/// name. `None` when core made no recorder or the image declared no metric, so such an instance pays nothing
 /// per call. A recorder that refuses declarations admission accepted fails the open.
 fn metric_sink(
     kind: KindCode,
     name: &str,
     metrics: &[MetricInfo],
-) -> Result<Option<Arc<dyn busbar_ports::metric::MetricSink>>, OpenError> {
-    let Some(sinks) = busbar_ports::metric::sinks() else {
+) -> Result<Option<Arc<busbar_ports::metric::InstanceMetrics>>, OpenError> {
+    let Some(recorder) = busbar_ports::metric::installed() else {
         return Ok(None);
     };
     if metrics.is_empty() {
@@ -2766,9 +2766,12 @@ fn metric_sink(
             label_keys: keys,
         })
         .collect();
-    sinks
-        .sink(kind, name, &decls)
-        .map_err(|refused| OpenError::Unknown(refused.0))
+    recorder.sink(kind, name, &decls).map_err(|why| {
+        OpenError::Unknown(format!(
+            "{} `{name}` declared metrics the recorder refuses: {why:?}",
+            kind.word()
+        ))
+    })
 }
 
 /// Every `{"$secret": n}` handle in a bound config.
