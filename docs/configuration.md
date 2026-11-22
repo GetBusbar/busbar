@@ -545,8 +545,9 @@ the shared principal: a session or task is reached only by presenting its id, a 
 and nothing lists state across anonymous callers.
 
 **Bedrock ingress.** Native Bedrock SDK clients authenticate with AWS SigV4. Mint a key with
-`"issue": ["sigv4"]`; the response's `issued` carries `{kind: "sigv4", public_id, secret}`, the
-access key id and secret access key (shown once). Busbar verifies the inbound SigV4 signature natively
+`"issue": ["sigv4"]`; the response includes
+`"issued": [{"kind": "sigv4", "public_id": ..., "secret": ...}]`, the access key id and secret
+access key (the secret shown once). Busbar verifies the inbound SigV4 signature natively
 (including body-hash integrity), then applies the key's group limits and pool ACL.
 
 #### `auth.role_bindings`: provider-scoped role policy
@@ -812,10 +813,10 @@ store:
 
 **Fleet semantics (honest):** with a cluster-shared store behind N Busbar nodes,
 virtual keys, accumulated usage, the audit log, and the revocation denylist are genuinely shared.
-The limit hard caps are enforced PER NODE from each node's in-memory counters and reconciled
-durably through ADDITIVE flushes, so the shared store converges on the true fleet total, but
-between flushes N nodes splitting traffic can admit up to ~N times a configured cap. The caps are
-not a synchronous cluster-wide gate.
+The limit hard caps (`requests`, `tokens`, `budget`) hold across the fleet: each node admits only
+against credit it reserved from the shared store by an atomic conditional write that never lets the
+fleet's reserved total pass the cap (see [operations.md](operations.md)). Over `store: memory` each
+node enforces its caps alone.
 
 **Metering retention (all backends):** `usage_metering` rows are one per (key,
 metering-bucket day, model, provider), accumulated forever. Busbar has no prune path on any store
@@ -850,7 +851,7 @@ Declares which catalog providers this deployment uses and supplies the env var h
 | *provider options* | per name | no | none | Any value the provider's own API accepts in a request header or query parameter, written under the provider's own name directly in the entry (see [Provider options](#provider-options)). |
 | `auth` | string | no | Catalog value | The egress auth style: a word declared by an admitted `kind: auth` plugin, or a `module:` instance name (see the catalog `auth` field above). |
 | `token_url` | string | no | Catalog value | OAuth token endpoint for `oauth-client-credentials`. |
-| `insecure_transport` | object | no | none | `{ accept: plaintext, reason: "..." }`: accepts plaintext for the provider's own token endpoint (`token_url`) when it is served on loopback. It is the acceptance of the outbound auth binding Busbar opens for the provider's `auth` style (no config block names that binding). **Loopback only**: refused (BUSBAR-3163) unless the effective `token_url` is on a loopback host (127.0.0.0/8, `::1`, `localhost`), and refused when the provider's `auth` names an `identity-providers:` instance (write `insecure_transport` on that instance instead). Never in `providers.yaml`. The credential crosses in clear to loopback alone (see [the plaintext rule](#advancedtls)). The first-boot upgrade writes it for a 1.5.5 provider whose `token_url` is `http://` on loopback, and reports a `token_url` that is `http://` on any other host (BUSBAR-3160). |
+| `insecure_transport` | object | no | none | `{ accept: plaintext \| unverified_tls \| [..], reason: "..." }`: this connection's own acceptance. Every dial to the provider's own destination is judged by it, never a dial to another provider in the same plane; a provider that states none is judged by its plane section's acceptance. The same key is a core connection key of an inline registration. The outbound auth binding Busbar opens for the provider's `auth` style (no config block names it) takes it toward the provider's `token_url` too, and only when the provider has one (with no `token_url` that binding dials with verified TLS only, whatever endpoint its style reaches): refused (BUSBAR-3163) when the effective `token_url` is not on a loopback host (127.0.0.0/8, `::1`, `localhost`), and refused when the provider's `auth` names an `identity-providers:` instance (write `insecure_transport` on that instance instead). Never in `providers.yaml`. The credential crosses in clear to loopback alone (see [the plaintext rule](#advancedtls)). The first-boot upgrade writes it for a 1.5.5 provider whose `token_url` is `http://` on loopback, and reports a `token_url` that is `http://` on any other host (BUSBAR-3160). |
 | `scope` | string | no | Catalog value | OAuth scope for `oauth-client-credentials`. |
 | `subject` | string | no | Catalog value | JWT-bearer assertion `sub` claim (RFC 7523 §3) for `jwt-bearer`. Opt-in. See the catalog `subject` row above; unset means no `sub` claim, the correct default for a plain Vertex AI service account. |
 | `health` | object | no | Catalog value | Override the catalog's health probe config. |
@@ -1024,8 +1025,8 @@ with a pool's own value differently, by TYPE:
 - The `cheapest` strategy derives each member's cost scalar from `pools.rate_card`
   (members carry no cost fields).
 - All decision gates (the pool's own and every all-pools attach) fire **concurrently** per request
-  and reconcile deterministically: any `reject` wins (the lowest-`priority` gate's status/message
-  surfaces), `restrict`s intersect (an empty intersection applies that gate's `on_empty`,
+  and reconcile deterministically: any `reject` wins (the lowest-`priority` gate's status surfaces, and its message when
+  the gate sets `expose_message: true`), `restrict`s intersect (an empty intersection applies that gate's `on_empty`,
   fail-closed by default), and with multiple `order`s the last in the chain wins. A restriction
   persists across every failover hop.
 
@@ -1046,6 +1047,7 @@ with a pool's own value differently, by TYPE:
 | `user` | `no` \| `ro` | `no` | Caller-identity grant: governance key id/name (never the secret) + the body's end-user field. |
 | `priority` | integer | `0` | Chain ordering key: orders the rewrite transform chain and tie-breaks the reconcile. |
 | `signals` | list<string> | `[]` | Typed signals this hook requests from the signal catalog (names are the catalog's; an unknown name fails parse). Omission grants no additional signal. Declaring a signal here is what makes the engine compute and project it. |
+| `expose_message` | bool | `false` | Whether this gate's `reject` message reaches the caller. Off, a refusal is stated in Busbar's words only (`the request was refused by policy`, at the gate's status). On, the message is sanitized, capped at 300 characters and appended to that text (`the request was refused by policy: <message>`); a message naming a plugin error code is dropped. |
 
 The per-member `tier` and `tags` fields documented in [Members and weights](#members-and-weights)
 feed the ordering strategies and gate candidates. The deciding policy and the answering member
@@ -1295,8 +1297,9 @@ unlimited (access only).
 - `allowed_pools` absent or `[]` = NO pools, `["*"]` = ALL pools (an empty list is the
   empty set). The intent is stored exactly as given.
 - `expires_in` / `expires_at` are mutually exclusive; the default lifetime is 90 days.
-- `"issue": ["sigv4"]` additionally returns, under `issued`, an AWS access key id (`public_id`) and
-  secret access key (`secret`) for Bedrock-SDK (SigV4) clients: shown once. (The 1.5.5
+- `"issue": ["sigv4"]` additionally returns `"issued": [{"kind": "sigv4", "public_id", "secret"}]`
+  (the access key id and secret access key) for Bedrock-SDK (SigV4) clients, shown once. `issue`
+  names at most one kind, and an admitted auth plugin must declare it as its issued kind. (The 1.5.5
   `issue_aws_credential` field is refused as unknown.)
 - The signed token is returned ONCE and never stored (the store holds the binding, ledger, and
   denylist, not the token).
@@ -1315,7 +1318,7 @@ group exists, and boot re-checks every stored key.
 
 | Route | Method | Description |
 |---|---|---|
-| `/api/v1/admin/keys` | `POST` | Mint a key. Returns the signed token once (`"issue": ["sigv4"]` adds the AWS pair under `issued`, also shown once). |
+| `/api/v1/admin/keys` | `POST` | Mint a key. Returns the signed token once (`"issue": ["sigv4"]` adds the `issued` SigV4 pair, also shown once). |
 | `/api/v1/admin/keys` | `GET` | List key metadata: `{id, name, allowed_pools, group, enabled, created_at, labels}` (never a secret). |
 | `/api/v1/admin/keys/{id}` | `PATCH` | `{enabled?, group??}`: freeze/unfreeze the binding, or rebind/unbind the group (three-state: absent = unchanged, `null` = unbind, value = rebind to an existing group). `enabled: true` on a revoked key is refused `409` with `BUSBAR-4044`: revoked is permanent. |
 | `/api/v1/admin/keys/{id}/usage` | `GET` | The key's all-time attribution counters (derived spend, tokens, requests) plus chain-derived `rate_headroom`. |
@@ -2226,7 +2229,7 @@ restart again.
 
 **The plaintext rule** (every transport, carriers that upgrade later included: postgres,
 valkey/redis, mysql, ldap, vault over `http://`): a connection without TLS is admitted only to an
-instance whose own block carries `insecure_transport: { accept: plaintext, reason: "..." }` (BUSBAR-3160). A provider's token endpoint is dialled by the outbound auth binding Busbar opens for it, which no block names: its acceptance is `providers.<name>.insecure_transport`, admitted for a loopback `token_url` only. Every acceptance, of any instance kind, is logged at every boot and every kept reload (BUSBAR-3162) and writes a `config.insecure_transport_accepted` audit row whose resource is `<kind>:<instance>:accept=<words>`, the kind one of `store`, `secret`, `identity-provider`, `hook`, `export`, `provider` or `plane` (for example `secret:vault:accept=plaintext,unverified_tls`). A reload that drops the acceptance of a store, secret, identity-provider, hook, export or provider instance writes one `config.insecure_transport_removed` audit row whose resource is `<kind>:<instance>`. No loopback address or name is exempt: a local server without TLS needs the same acceptance. A credential sent in clear to a loopback address is admitted only under that acceptance (`accept: plaintext`); loopback is judged on the resolved addresses, never on the name, the dial never goes through the egress proxy, and every such dial writes one `egress.credential_in_clear_admitted` audit record. `plaintext: true` on an `outbound.tls.destinations` entry is refused, naming this acceptance. A
+instance whose own block carries `insecure_transport: { accept: plaintext, reason: "..." }` (BUSBAR-3160). A provider's token endpoint is dialled by the outbound auth binding Busbar opens for it, which no block names: its acceptance is `providers.<name>.insecure_transport`, admitted for a loopback `token_url` only; a provider with no `token_url` gives that binding no acceptance (verified TLS only). That key is the provider connection's own acceptance: it judges the provider's data dials as well, and no other provider's. Every acceptance, of any instance kind, is logged at every boot and every kept reload (BUSBAR-3162) and writes a `config.insecure_transport_accepted` audit row whose resource is `<kind>:<instance>:accept=<words>`, the kind one of `store`, `secret`, `identity-provider`, `hook`, `export`, `provider` or `plane` (for example `secret:vault:accept=plaintext,unverified_tls`). A reload that drops the acceptance of a store, secret, identity-provider, hook, export or provider instance writes one `config.insecure_transport_removed` audit row whose resource is `<kind>:<instance>`. No loopback address or name is exempt: a local server without TLS needs the same acceptance. A credential sent in clear to a loopback address is admitted only under that acceptance (`accept: plaintext`); loopback is judged on the resolved addresses, never on the name, the dial never goes through the egress proxy, and every such dial writes one `egress.credential_in_clear_admitted` audit record. `plaintext: true` on an `outbound.tls.destinations` entry is refused, naming this acceptance. A
 carrier that negotiates TLS in-protocol (a postgres SSLRequest, LDAP StartTLS, a MySQL SSLRequest)
 may make one cleartext write of at most 64 bytes before its upgrade; anything else in clear to a
 non-admitted host is refused. Credentials are never sent in clear to a host that is not loopback,

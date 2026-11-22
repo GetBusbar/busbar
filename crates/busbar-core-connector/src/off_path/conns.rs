@@ -540,16 +540,29 @@ impl crate::conns::Connector {
         carriers: Vec<crate::native_dial::NativeCarrier>,
         storage: busbar_contract::storage::StorageSource,
     ) -> Result<(), String> {
-        // The first instance assigned a carrier serves it.
-        let carriers =
-            carriers
-                .into_iter()
-                .fold(std::collections::BTreeMap::new(), |mut held, one| {
-                    held.entry(one.carrier).or_insert(one);
-                    held
-                });
+        // The first instance assigned a carrier serves it; its client head lines are made once
+        // here, and every head completion shares them.
+        let mut held = std::collections::BTreeMap::new();
+        let mut client_lines = std::collections::BTreeMap::new();
+        for one in carriers {
+            if let std::collections::btree_map::Entry::Vacant(slot) = held.entry(one.carrier) {
+                let lines: std::sync::Arc<[(Vec<u8>, Vec<u8>)]> = one
+                    .port
+                    .defaults(busbar_plugin_abi::transport::ROLE_CLIENT)
+                    .iter()
+                    .map(|(name, value)| (name.as_bytes().to_vec(), value.as_bytes().to_vec()))
+                    .collect();
+                client_lines.insert(one.carrier, lines);
+                slot.insert(one);
+            }
+        }
+        let carriers = held;
         self.native
-            .set(crate::conns::native_conns::Natives { carriers, storage })
+            .set(crate::conns::native_conns::Natives {
+                carriers,
+                client_lines,
+                storage,
+            })
             .map_err(|_| "the native carriers are set once, at boot".to_owned())
     }
 
@@ -558,15 +571,6 @@ impl crate::conns::Connector {
     pub fn carries_natively(&self) -> bool {
         self.native.get().is_some()
     }
-}
-
-/// The client head lines a carrier's transport states, as the head's defaults: made per head completion, as a
-/// framer's located lines were.
-pub(crate) fn native_defaults(lines: &[(Box<str>, Box<str>)]) -> Vec<(Vec<u8>, Vec<u8>)> {
-    lines
-        .iter()
-        .map(|(name, value)| (name.as_bytes().to_vec(), value.as_bytes().to_vec()))
-        .collect()
 }
 
 /// The facts of a native entry's connection, once it exists, as a caller asks for them (off the

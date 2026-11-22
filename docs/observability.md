@@ -65,20 +65,18 @@ Per-lane fields:
 
 ```
 GET /metrics
-Authorization: Bearer <client-token-or-virtual-key>
+Authorization: Bearer <admin-credential>
 ```
 
-This section covers the **data-listener** `/metrics`, served by a `kind: export` module that serves Prometheus exposition (the admin-listener route is described next). Prometheus text exposition (`text/plain; version=0.0.4`). It goes through the same auth chain as other data routes, because it is an information-disclosure surface (it reveals pool structure, lane names, and failure rates). An empty `auth.chain: []` is refused at boot; under the explicit open posture (`auth: { chain: [anonymous] }`) a caller with no credential reaches `/metrics`, so restrict it at the network layer if that matters for your threat model.
+`/metrics` and `/metrics/hooks` take **admin** auth, as in 1.5.5: only the admin listener serves them. They are an information-disclosure surface (they reveal pool structure, lane names, and failure rates), so they authenticate with the admin credential (the `admin_auth:` chain; read-only scope is enough), never a client token or virtual key. The data listener does not mount either path: a scrape there gets the same 404 as any other unknown path, whatever `export:` names.
 
-### The admin-listener `/metrics`
+`/metrics/hooks` carries the hook-reported families. Core encodes both, except that an export instance which declares an admin-listener scrape route answers the text forms there; the JSON form is always core's. The representation follows `Accept`: Prometheus text exposition by default (also `text/plain`; `text/plain; version=0.0.4`), `application/openmetrics-text` for OpenMetrics, or `application/json` for the same families as JSON. Responses carry `Cache-Control: no-store`.
 
-The admin listener serves its own `GET /metrics` and `GET /metrics/hooks` (`/metrics/hooks` carries the hook-reported families). Core encodes them, except that an export instance which declares an admin-listener scrape route answers the text forms there; the JSON form is always core's. They authenticate with the **admin** credential (the `admin_auth:` chain; read-only scope is enough), not a client token or virtual key. The representation follows `Accept`: Prometheus text by default (also `text/plain`), `application/openmetrics-text` for OpenMetrics, or `application/json` for the same families as JSON. Responses carry `Cache-Control: no-store`.
+These routes are governed by the in-process registry, `telemetry.enabled` (default `true`, independent of any `export:` instance), not by an export instance: removing the export instance on a reload leaves core answering them. With `telemetry.enabled: false` they answer `503 unavailable` with reason `telemetry_disabled`; before the recorder is installed they answer `503 unavailable`.
 
-This route is governed by the in-process registry, `telemetry.enabled` (default `true`, independent of any `export:` instance), not by an export instance. With `telemetry.enabled: false` it answers `503 unavailable` with reason `telemetry_disabled`; before the recorder is installed it answers `503 unavailable`.
+### A Prometheus export instance
 
-### Metrics are opt-in
-
-The data-listener scrape endpoint is **off unless you ask for it.** With no such export instance under `export:`, busbar does not mount `/metrics` or `/metrics/hooks` on the data listener at all, and a scrape of either there gets the same 404 as any other unknown path. (The in-process registry itself is governed by `telemetry.enabled`, and the admin listener serves its own `/metrics`; see above.) Opting in is one `export:` instance of a `kind: export` module that serves Prometheus exposition:
+An export instance of a `kind: export` module that serves Prometheus exposition takes over the admin-listener text forms of `/metrics` and `/metrics/hooks` (the admin chain still authenticates first):
 
 ```yaml
 export:
@@ -169,7 +167,7 @@ deliberate, and it is the signal an operator most often has nothing else to see.
 
 **Mint labels.** Key labels attached at mint (`labels: {"team": "growth"}`) are echoed verbatim onto that key's gauge series, so Grafana can `sum by (team)` and Alertmanager can fire per team without Busbar knowing what a team is. Label keys are operator-chosen at mint (admin-plane bounded), never request bytes.
 
-**Spend is derived, and the hard cap is per node.** Every spend gauge above is recomputed on each scrape from ledger quantities and dated rates ([how spend is derived](admin-api.md#keys)), so a rate correction shows on the next scrape. When N Busbar nodes share a durable store, each node scrapes its own in-memory window counters and enforces the budget hard cap per node (fleet-wide the effective ceiling is up to ~N times a configured cap between flushes; see [operations.md](operations.md)).
+**Spend is derived; the hard cap holds fleet-wide.** Every spend gauge above is recomputed on each scrape from ledger quantities and dated rates ([how spend is derived](admin-api.md#keys)), so a rate correction shows on the next scrape. When N Busbar nodes share a durable store, each node scrapes its own in-memory window counters, while the budget hard cap is enforced against credit each node reserved from the shared store, so the fleet never admits past it (see [operations.md](operations.md)).
 
 The `pool` label is always a configured pool name or the sentinel `unresolved` (for routes that did not resolve to a pool). It is never a raw client-supplied model string, which would create unbounded label cardinality.
 
@@ -416,4 +414,4 @@ The first loss or failure retains its original timestamp, class and count until 
 
 The reservation bound is the native audit pending-queue bound, currently 256 logical names. Removed instances with unresolved evidence retain their reservation, and a retiring producer keeps its cell alive until it stops. A candidate configuration that cannot reserve all required names is refused atomically while the current generation continues. This can temporarily prevent configuration admission during an audit outage. It does not evict evidence or refuse customer content to obtain a reservation.
 
-Production activation requires the serving generation to inject its reserved observer into every export producer and retain the generation guard. Shutdown must quiesce those producers before closing observer intake, then confirm retained evidence before native writer retirement. The observer API alone does not establish pump quiescence or successful shutdown; unresolved evidence or late callbacks require incomplete-shutdown reporting.
+The serving generation injects its reserved observer into every export producer and retains the generation guard. Shutdown quiesces those producers before closing observer intake, then confirms retained evidence before native writer retirement. Unresolved evidence or late callbacks are reported as an incomplete shutdown.

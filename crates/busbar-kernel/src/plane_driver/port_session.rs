@@ -472,7 +472,7 @@ pub struct Answer {
     pub fields: Vec<(Box<str>, Box<str>)>,
     /// The plane's content document (CONTENT) with its declared type, kept in wiping custody like the
     /// conversation.
-    pub content: Option<(Box<str>, busbar_contract::secure::SecureVec)>,
+    pub content: Option<(Arc<str>, busbar_contract::secure::SecureVec)>,
     pub finish: bool,
     /// An item a later slice drives (intents, accounting, upstream exchanges, records).
     pub later: bool,
@@ -1496,6 +1496,29 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
         body: &[u8],
         effects: &dyn Effects,
     ) -> Result<(Self, Answer), SessionError> {
+        Self::begin_in(calls, req, body, effects, None)
+    }
+
+    /// [`Self::begin`], where a USAGE the first answer states and the session refuses is handed to
+    /// `books` (`Books::refused`) before the session is dropped: the refused class is audited though
+    /// no session outlives the refusal.
+    pub fn begin_booked(
+        calls: &'k K,
+        req: &PlaneIn<'_>,
+        body: &[u8],
+        effects: &dyn Effects,
+        books: &dyn super::port_serve::Books,
+    ) -> Result<(Self, Answer), SessionError> {
+        Self::begin_in(calls, req, body, effects, Some(books))
+    }
+
+    fn begin_in(
+        calls: &'k K,
+        req: &PlaneIn<'_>,
+        body: &[u8],
+        effects: &dyn Effects,
+        books: Option<&dyn super::port_serve::Books>,
+    ) -> Result<(Self, Answer), SessionError> {
         let data = effects.data().cloned();
         if let Some(data) = &data {
             // Each refusal names the check that failed: a static why, never a value of the request.
@@ -1614,7 +1637,17 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             reads: super::port_intents::Reads::default(),
             labels,
         };
-        let answer = task.checked(answer)?;
+        let answer = match task.checked(answer) {
+            Ok(answer) => answer,
+            Err(error) => {
+                if let (SessionError::Violation(Violation::Usage(why)), Some(books)) =
+                    (&error, books)
+                {
+                    books.refused(*why, &task.usage);
+                }
+                return Err(error);
+            }
+        };
         buffered.release();
         Ok((task, answer))
     }
@@ -2004,10 +2037,14 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             // The reads (LOOKUP, ENTITLE, JUDGE, and the destination's verification: TRUST,
             // TRUST_VERIFY), the handle that scopes an anonymous caller (HANDLE), and record writes
             // (STORE, DELETE, COMMIT) whose own flags bind every record to the caller
-            // (`caller_scoped_write`): any other write is refused here, whatever the plane asked.
-            // A write is resolved only after the unit is admitted: the pending admission's screen
-            // holds it (`port_serve`), and the resolver scopes it to the DATA identity's subject,
-            // or the anonymous caller's handle (`port::serve_inner`'s principal).
+            // (`caller_scoped_write`), and the sighting of the destination a call verifies (SIGHT:
+            // the list the plane fetched from its own configured upstream before the TRUST read of
+            // the called item; it records what was seen in the plane's own trust book and can only
+            // hold or quarantine, never approve): any other write is refused here, whatever the
+            // plane asked. A write is resolved only after the unit is admitted: the pending
+            // admission's screen holds it (`port_serve`; a SIGHT is an opaque write, so a TRUST read
+            // beside it waits for it), and the resolver scopes a record write to the DATA
+            // identity's subject, or the anonymous caller's handle (`port::serve_inner`'s principal).
             } else if let Some(intent) = answer.intents.iter().find(|intent| {
                 !matches!(
                     intent,
@@ -2015,6 +2052,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
                         | Intent::Entitle { .. }
                         | Intent::Judge { .. }
                         | Intent::Handle { .. }
+                        | Intent::Sight { .. }
                 ) && !super::port_intents::verifies_destination(intent)
                     && super::port_intents::caller_scoped_write(intent, &answer.lent) != Some(true)
             }) {

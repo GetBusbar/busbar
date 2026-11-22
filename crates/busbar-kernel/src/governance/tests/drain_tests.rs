@@ -4,12 +4,12 @@
 //! SHUTDOWN-HANG test 8.13 (the admission gate) and the drain clock's cut arithmetic.
 
 use super::*;
-use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 
-fn gate(terminal: u64) -> (Arc<AdmissionGate>, Arc<AtomicU64>) {
-    let counter = Arc::new(AtomicU64::new(terminal));
-    (Arc::new(AdmissionGate::over(Arc::clone(&counter))), counter)
+fn gate(terminal: u64) -> (Arc<AdmissionGate>, Arc<Backlog>) {
+    let backlog = Arc::new(Backlog::default());
+    backlog.set(terminal);
+    (Arc::new(AdmissionGate::over(Arc::clone(&backlog))), backlog)
 }
 
 #[test]
@@ -54,13 +54,13 @@ fn a_closed_gate_says_drain_even_with_a_full_backlog() {
 fn the_terminal_backlog_cap_refuses_and_clears() {
     let (gate, terminal) = gate(0);
     gate.set_cap(3);
-    terminal.store(3, std::sync::atomic::Ordering::Relaxed);
+    terminal.set(3);
     match gate.enter() {
         Err(LimitBlocked::CustodyFull { backlog, cap }) => assert_eq!((backlog, cap), (3, 3)),
         other => panic!("expected CustodyFull, got {other:?}"),
     }
     assert_eq!(gate.live(), 0, "a refusal leaks no count");
-    terminal.store(2, std::sync::atomic::Ordering::Relaxed);
+    terminal.set(2);
     let hold = gate.enter().expect("below the cap admits");
     assert_eq!(gate.live(), 1);
     drop(hold);
