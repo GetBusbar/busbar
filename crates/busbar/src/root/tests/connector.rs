@@ -33,7 +33,7 @@ fn the_process_has_one_connector_and_every_path_takes_it() {
         judge(),
         &[],
         Arc::new(|_, _| {}),
-        PoolPosture::NONE,
+        ReusePosture::NONE,
         busbar_core_connector::spawn_env::linked_spawn_secret,
     );
     let built = built.expect("the process connector builds");
@@ -44,7 +44,7 @@ fn the_process_has_one_connector_and_every_path_takes_it() {
         judge(),
         &[],
         Arc::new(|_, _| {}),
-        PoolPosture::NONE,
+        ReusePosture::NONE,
         busbar_core_connector::spawn_env::linked_spawn_secret,
     )
     .expect("a second one builds");
@@ -74,7 +74,7 @@ fn deployment(providers: &[(&str, &str, &[&str])], security: &str) -> RootCfg {
         defs.insert((*name).to_owned(), def);
         let carve = carve.join(", ");
         yaml.push_str(&format!(
-            "  {name}:\n    api_key: {{ env: BUSBAR_TEST_KEY }}\n    allow_metadata_hosts: [{carve}]\n"
+            "  {name}:\n    api_key: none\n    allow_metadata_hosts: [{carve}]\n"
         ));
     }
     yaml.push_str(security);
@@ -353,7 +353,7 @@ fn without_a_pool_each_request_dials() {
     let posture = pool_posture(&settings);
     assert_eq!(
         posture,
-        PoolPosture {
+        ReusePosture {
             max_idle_per_host: 0,
             idle_timeout: std::time::Duration::from_secs(settings.pool_idle_timeout_secs),
         },

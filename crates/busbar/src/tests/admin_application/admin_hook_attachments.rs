@@ -39,7 +39,7 @@ impl Served {
         let made = self
             .send(reqwest::Method::POST, "/hooks")
             .body(
-                json::json!({"name": name, "config": {"kind": "tap", "module": "webrequest", "settings": {"url": "http://127.0.0.1:1/"}}})
+                json::json!({"name": name, "config": {"kind": "tap", "module": "webrequest", "insecure_transport": {"accept": "plaintext", "reason": "test fixture webrequest hook on loopback"}, "settings": {"url": "http://127.0.0.1:1/"}}})
                     .to_string(),
             )
             .send()
@@ -111,9 +111,10 @@ async fn serve(name: &str, require_if_match: bool) -> Served {
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key },
                   "require_if_match": require_if_match },
         "store": { "module": module, "settings": settings },
+        "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture data listener" },
         "advanced": {  },
         "identity-providers": {},
-        "hooks": { "base": { "kind": "tap", "module": "webrequest", "settings": {"url": "http://127.0.0.1:1/"} } },
+        "hooks": { "base": { "kind": "tap", "module": "webrequest", "insecure_transport": {"accept": "plaintext", "reason": "test fixture webrequest hook on loopback"}, "settings": {"url": "http://127.0.0.1:1/"} } },
     });
     document["plugins"] = crate::root::test_plugins::config_document(
         &crate::root::test_plugins::trusted_config(&directory),
@@ -256,7 +257,7 @@ async fn attach_requires_if_match_when_required() {
     let made = s
         .send(reqwest::Method::POST, "/hooks")
         .body(
-            json::json!({"name": "h1", "config": {"kind": "tap", "module": "webrequest", "settings": {"url": "http://127.0.0.1:1/"}}})
+            json::json!({"name": "h1", "config": {"kind": "tap", "module": "webrequest", "insecure_transport": {"accept": "plaintext", "reason": "test fixture webrequest hook on loopback"}, "settings": {"url": "http://127.0.0.1:1/"}}})
                 .to_string(),
         )
         .send()
