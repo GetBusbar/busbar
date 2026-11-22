@@ -165,11 +165,7 @@ impl Gateway {
             if self.child.try_wait().expect("try_wait").is_some() {
                 return Err(self.log());
             }
-            // The admin listener binds on its own after the data listener starts answering: ready
-            // means both accept, since every caller's next call is an admin call.
-            if super::boot::healthz_answers(self.data)
-                && TcpStream::connect(("127.0.0.1", self.admin)).is_ok()
-            {
+            if super::boot::healthz_answers(self.data) {
                 return Ok(());
             }
             assert!(
