@@ -430,8 +430,8 @@ impl<I: Iterator<Item = &'static str> + Clone> std::fmt::Display for Joined<I> {
     }
 }
 
-fn tokens(streams: &[ExportStream]) -> impl std::fmt::Display + '_ {
-    Joined(streams.iter().map(|s| s.as_token()))
+fn tokens(flows: &[ExportStream]) -> impl std::fmt::Display + '_ {
+    Joined(flows.iter().map(|s| s.as_token()))
 }
 
 fn subscribed_field_tokens(subscribed: &[ExportStream]) -> impl std::fmt::Display + '_ {
@@ -462,7 +462,7 @@ pub(crate) fn scrape_instance(
     };
     recorder.validate()?;
     let metrics = ExportStream::Metrics;
-    if !declared.is_some_and(|streams| streams.contains(&metrics)) {
+    if !declared.is_some_and(|flows| flows.contains(&metrics)) {
         return Err("a recorder declaration requires the metrics stream".into());
     }
     if !projection.wants_stream(metrics) {
@@ -528,20 +528,20 @@ pub(crate) fn probe(
     read: Option<&(dyn std::any::Any + Send + Sync)>,
 ) -> Option<Probed> {
     let axis = axis()?;
-    let (streams, mut problems, recorder) = match sink_settings(axis, module, settings) {
+    let (flows, mut problems, recorder) = match sink_settings(axis, module, settings) {
         Ok(cfg) => axis.probe(module, name, &cfg, read)?,
         Err(e) => {
             let written = settings.prepare();
-            let (streams, _, _) = axis.probe(module, name, &written, read)?;
-            (streams, vec![format!("export.{name}.settings: {e}")], None)
+            let (flows, _, _) = axis.probe(module, name, &written, read)?;
+            (flows, vec![format!("export.{name}.settings: {e}")], None)
         }
     };
-    let streams = streams.map(|b| declared_flows(&b));
+    let flows = flows.map(|b| declared_flows(&b));
     let recorder = honoured(module, recorder, settings, read).unwrap_or_else(|e| {
         problems.push(format!("export.{name}.settings: {e}"));
         None
     });
-    Some((streams, problems, recorder))
+    Some((flows, problems, recorder))
 }
 
 /// The host recorder backs busbar's own `/metrics`, so only a FIRST-PARTY row (linked, or dropped in
@@ -768,10 +768,10 @@ pub(crate) fn definition_requires_restart(
     boot: Option<(&str, Projection, &[u8])>,
     def: Option<&crate::config::ExportDefCfg>,
 ) -> bool {
-    let (module, projection, streams, def) = match (boot, def) {
+    let (module, projection, flows, def) = match (boot, def) {
         (None, None) => return false,
         (None, Some(_)) | (Some(_), None) => return true,
-        (Some((module, projection, streams)), Some(def)) => (module, projection, streams, def),
+        (Some((module, projection, flows)), Some(def)) => (module, projection, flows, def),
     };
     if def.module.trim() != module {
         return true;
@@ -780,7 +780,7 @@ pub(crate) fn definition_requires_restart(
     let desired = resolve_projection(
         name,
         module,
-        Some(&declared_flows(streams)),
+        Some(&declared_flows(flows)),
         def.streams.as_deref(),
         def.fields.as_deref(),
         false,

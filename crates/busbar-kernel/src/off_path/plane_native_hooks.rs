@@ -234,13 +234,13 @@ impl WalkPlan {
     ) -> Result<Self, String> {
         let mut scopes = BTreeSet::new();
         for walk in &walks {
-            let (pool, container) = walk.scope();
-            if pool.is_empty() && container.is_empty() {
+            let (set, container) = walk.scope();
+            if set.is_empty() && container.is_empty() {
                 return Err("native hook walk requires a nonempty configured name".into());
             }
-            if !scopes.insert((pool, container)) {
+            if !scopes.insert((set, container)) {
                 return Err(format!(
-                    "duplicate native hook walk pool `{pool}` container `{container}`"
+                    "duplicate native hook walk member set `{set}` container `{container}`"
                 ));
             }
         }
@@ -289,7 +289,7 @@ impl WalkPlan {
         let section = Attached::build(&calls, &self.section)?;
         let mut walks: BTreeMap<String, BTreeMap<String, PoolTable>> = BTreeMap::new();
         for walk in &self.walks {
-            let (pool, container) = walk.scope();
+            let (set, container) = walk.scope();
             let table = PoolTable::build(
                 &calls,
                 walk.label(),
@@ -298,10 +298,10 @@ impl WalkPlan {
                 [&global, &section],
             )
             .map_err(|why| {
-                format!("native hook walk pool `{pool}` container `{container}`: {why}")
+                format!("native hook walk member set `{set}` container `{container}`: {why}")
             })?;
             walks
-                .entry(pool.to_owned())
+                .entry(set.to_owned())
                 .or_default()
                 .insert(container.to_owned(), table);
         }
@@ -321,16 +321,20 @@ impl WalkPlan {
 }
 
 impl Inputs {
-    /// The seat `section`'s inputs over the walks its egress runs: the registration `pool` named
-    /// like the seat and every member set and direct member of the seat's own provider catalog (the one
-    /// this candidate configuration resolved, retained by its read), each walked under the key its
-    /// far end reports for a unit's scope.
-    pub fn capture(cfg: &RootCfg, section: String, pool: Option<String>) -> Result<Self, String> {
+    /// The seat `section`'s inputs over the walks its egress runs: the registration member set
+    /// `registration` named like the seat and every member set and direct member of the seat's own
+    /// provider catalog (the one this candidate configuration resolved, retained by its read), each
+    /// walked under the key its far end reports for a unit's scope.
+    pub fn capture(
+        cfg: &RootCfg,
+        section: String,
+        registration: Option<String>,
+    ) -> Result<Self, String> {
         let catalog = cfg
             .grammar
             .provider_catalogs()
             .and_then(|catalogs| catalogs.get(section.as_str()));
-        Self::capture_walking(cfg, section, pool, catalog)
+        Self::capture_walking(cfg, section, registration, catalog)
     }
 
     /// [`Self::capture`] over an explicit provider `catalog` for the seat (`None`: the seat walks
@@ -338,7 +342,7 @@ impl Inputs {
     pub fn capture_walking(
         cfg: &RootCfg,
         section: String,
-        pool: Option<String>,
+        registration: Option<String>,
         catalog: Option<&crate::plane_driver::provider_catalog::CatalogPlan>,
     ) -> Result<Self, String> {
         if catalog.is_some_and(|plan| plan.instance != section) {
@@ -346,9 +350,9 @@ impl Inputs {
                 "native seat `{section}` was handed another plane instance's catalog"
             ));
         }
-        if section.is_empty() || pool.as_ref().is_some_and(String::is_empty) {
+        if section.is_empty() || registration.as_ref().is_some_and(String::is_empty) {
             return Err(
-                "native hook seat requires nonempty configured section and pool names".into(),
+                "native hook seat requires nonempty configured section and member set names".into(),
             );
         }
         let section_cfg = cfg
@@ -374,14 +378,14 @@ impl Inputs {
         };
         // The registration member set's configuration is the seat catalog's member set of that name, if the
         // plane configures one (ROOT-TERM-CUT: a plane's member sets are its own); else the default.
-        let walks = pool
+        let walks = registration
             .as_ref()
-            .map(|pool| WalkBinding::Registration {
-                pool: pool.clone(),
+            .map(|own| WalkBinding::Registration {
+                pool: own.clone(),
                 config: catalog
                     .and_then(|plan| {
                         plan.pools().values().find(|walked| {
-                            matches!(&walked.kind, crate::plane_driver::provider_catalog::RouteKind::NamedPool(name) if name == pool)
+                            matches!(&walked.kind, crate::plane_driver::provider_catalog::RouteKind::NamedPool(name) if name == own)
                         })
                     })
                     .map(|walked| walked.config.clone())
@@ -392,7 +396,7 @@ impl Inputs {
             .collect();
         Ok(Self {
             section,
-            pool,
+            pool: registration,
             plan: WalkPlan::new(cfg.global_hooks.clone(), section_names, walks)?,
             hooks: cfg.hooks.clone(),
             groups: cfg.groups.clone(),
@@ -878,7 +882,7 @@ impl Attached {
 }
 
 impl WalkTables {
-    /// What caller `group` selects in the scope (`pool`, `container`): the global, section and walk attachments it
+    /// What caller `group` selects in the scope (`set`, `container`): the global, section and walk attachments it
     /// may run, gates in priority order, and the walk's policy and counters.
     pub(crate) fn select_scope(
         &self,

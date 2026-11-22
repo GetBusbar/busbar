@@ -20,7 +20,7 @@ use crate::plane_driver::registry::{BuildCtx, PlaneDecl, PlaneHooks};
 pub struct DoorRow {
     pub(crate) reg: PlaneRegistration,
 
-    pub(crate) provider_dialects: &'static [&'static str],
+    pub(crate) provider_formats: &'static [&'static str],
 }
 
 impl std::fmt::Debug for DoorRow {
@@ -42,7 +42,7 @@ pub fn fold(reg: PlaneRegistration) -> Result<&'static PlaneDecl, String> {
     }
     let named = busbar_kernel::config::plane_sections::NAMED_MAP_SECTIONS.contains(&reg.section);
     let hooks = door_hooks(named, !reg.owns.is_empty(), !reg.admin_routes.is_empty());
-    let provider_dialects: &'static [&'static str] = (reg.dialects.iter())
+    let provider_formats: &'static [&'static str] = (reg.dialects.iter())
         .zip(&reg.dialect_flags)
         .filter(|(_, f)| *f & busbar_contract::plane::codes::DIALECT_PROVIDER != 0)
         .map(|(d, _)| *d)
@@ -50,7 +50,7 @@ pub fn fold(reg: PlaneRegistration) -> Result<&'static PlaneDecl, String> {
         .leak();
     let door: &'static DoorRow = Box::leak(Box::new(DoorRow {
         reg,
-        provider_dialects,
+        provider_formats,
     }));
     let mut decl = PlaneDecl::assemble(declaration_of(&door.reg), hooks);
     decl.door = Some(door);
@@ -95,12 +95,12 @@ pub fn judge_provider(
     name: &str,
     table: &crate::config::ProviderTable,
 ) -> Option<Result<(), String>> {
-    let dialect = table
+    let wire_format = table
         .get(busbar_contract::section::MODEL_PROTOCOL_KEYS[0])
         .and_then(serde_json::Value::as_str)?;
     let door = (crate::plane_driver::registry::plane_decls().iter())
         .filter_map(|d| d.door)
-        .find(|d| d.provider_dialects.contains(&dialect))?;
+        .find(|d| d.provider_formats.contains(&wire_format))?;
     let judged = serde_json::to_vec(&OneEntry("providers", &OneEntry(name, table)))
         .map_err(|e| e.to_string())
         .and_then(|bytes| (door.reg.validate)(&bytes));
@@ -198,12 +198,12 @@ impl DoorSection {
         }
         let sep = crate::governance::PLANE_LANE_SEP;
 
-        if let Some(models) = self
+        if let Some(entries) = self
             .value
             .get(RESERVED_MODELS_KEY)
             .and_then(busbar_contract::yaml::Value::as_mapping)
         {
-            return models
+            return entries
                 .keys()
                 .filter_map(busbar_contract::yaml::Value::as_str)
                 .map(|name| format!("{}{sep}{name}", decl.key))
@@ -618,7 +618,7 @@ pub(crate) fn build(
         .map(DoorOwned::bytes)
         .unwrap_or_else(|| Ok(Vec::new()));
 
-    let dialects = busbar_contract::plane_calls::dialect_facts(&section.value, |name| {
+    let formats = busbar_contract::plane_calls::dialect_facts(&section.value, |name| {
         ctx.providers?.get(name).map(|p| {
             (
                 p.dialect().to_string(),
@@ -630,7 +630,7 @@ pub(crate) fn build(
     });
     let (facing, opened, refused_ms) =
         match settings_of(section.section, &section.value).and_then(|bytes| {
-            owned.and_then(|owned| (d.reg.facing)(&bytes, &owned, ctx.public_url, &dialects))
+            owned.and_then(|owned| (d.reg.facing)(&bytes, &owned, ctx.public_url, &formats))
         }) {
             Ok(f) => (f, true, 0),
             Err(refusal) => {
@@ -680,10 +680,10 @@ pub(crate) fn claims(slot: &dyn std::any::Any) -> Vec<(String, &'static str)> {
         return Vec::new();
     };
     let mut out: Vec<(String, &'static str)> = Vec::new();
-    for (target, dialect) in &s.facing.claims {
+    for (target, format) in &s.facing.claims {
         let path = mount_of(target);
         if !path.is_empty() && !out.iter().any(|(p, _)| p == path) {
-            out.push((path.to_string(), dialect));
+            out.push((path.to_string(), format));
         }
     }
     out

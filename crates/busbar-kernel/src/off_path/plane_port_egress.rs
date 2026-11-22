@@ -142,12 +142,12 @@ impl SeatPool {
             }
         }
         // The member set is keyed by its own name: one shared text for both.
-        let mut pools = foldhash::HashMap::default();
-        let pool = busbar_kernel_egress::Pool::new(instance, walked);
-        pools.insert(pool.name.clone(), pool);
+        let mut sets = foldhash::HashMap::default();
+        let set = busbar_kernel_egress::Pool::new(instance, walked);
+        sets.insert(set.name.clone(), set);
         Ok(Self {
             pool: instance.to_owned(),
-            pools,
+            pools: sets,
             routes,
             members,
         })
@@ -224,10 +224,10 @@ pub fn upstream_targets(
     instance: &str,
     upstreams: Arc<dyn crate::upstreams::Upstreams>,
 ) -> Targets {
-    let pool = instance.to_owned();
+    let own = instance.to_owned();
     let prefix = format!("{instance}{}", crate::governance::PLANE_LANE_SEP);
-    Arc::new(move |selected_pool, member| {
-        if selected_pool != pool {
+    Arc::new(move |selected, member| {
+        if selected != own {
             return None;
         }
         let name = member.strip_prefix(&prefix)?;
@@ -247,8 +247,8 @@ impl crate::plane_driver::port_egress::PortEgress {
     /// reach: one that does not relay a caller's own credential. An operator egress has no caller,
     /// and busbar never substitutes its own credential for one.
     pub(crate) fn operator_reachable(&self, named: &str) -> bool {
-        self.egress.pools.get(self.pool.as_str()).is_some_and(|pool| {
-            pool.members.iter().any(|member| {
+        self.egress.pools.get(self.pool.as_str()).is_some_and(|set| {
+            set.members.iter().any(|member| {
                 crate::plane_driver::port_egress::operator_name(member.name.as_bytes()) == named.as_bytes()
                     && !member.passthrough
                     && !matches!(
