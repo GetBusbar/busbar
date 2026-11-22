@@ -274,7 +274,7 @@ fn pool_member_map_without_a_name_is_refused() {
     let read = |section: &str| {
         let value: busbar_contract::yaml::Value =
             busbar_contract::yaml::from_str(section).expect("the section parses");
-        crate::root::plane_seats::section_pools(
+        crate::root::plane_seats::section_groups(
             &std::collections::BTreeMap::from([("llm", value)]),
             &std::collections::BTreeMap::new(),
         )
