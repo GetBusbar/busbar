@@ -198,3 +198,53 @@ async fn signed_receipt_refuses_a_different_governance_authority_domain() {
         .is_err());
     assert!(!ctx.effects_allowed());
 }
+
+#[tokio::test]
+async fn admitted_unit_exposes_audience_and_expiry_only_through_its_signed_authority() {
+    let (gov, token) = fixture().await;
+    let signer = TokenSigner::from_secret_bytes(&[17; 32], DEFAULT_KID);
+    let verifier =
+        crate::governance::signing::TokenVerifier::single(signer.kid(), signer.verifying_key());
+    let claims = verifier.verify(&token, 1000, None).expect("claims");
+    let audience = "urn:test:plane";
+    let bound = signer.mint_for_audience(
+        &claims.sub,
+        1500,
+        claims.generation.as_deref(),
+        audience,
+        None,
+    );
+    let authority =
+        match crate::auth::keys_arm_verdict(Some(&gov), Some(&bound), 1000, Some(audience)) {
+            ChainVerdict::Identified {
+                signed_authority: Some(authority),
+                ..
+            } => authority,
+            _ => panic!("audience-bound token did not retain request authority"),
+        };
+    let (ctx, _lease) = context(67, authority);
+    let proof = ctx.signed_authority().expect("admitted unit authority");
+    assert_eq!(proof.audience(), Some(audience));
+    assert_eq!(proof.expires_at(), 1500);
+
+    // A unit registered from a key alone (the nested child and ticket-admitted paths) holds no
+    // signed authority, so no audience or expiry can be read from it.
+    let core = Arc::new(KernelServices::new());
+    let caller = Caller::for_test(Arc::from("seat"), KindCode::Plane);
+    let _lease = core.admit_native_invocation(&caller).unwrap();
+    assert!(core.units().pre_admitted_for(
+        68,
+        &caller,
+        crate::host_units::UnitRecord {
+            principal: Some(ctx.principal().unwrap().clone()),
+            depth: 1
+        }
+    ));
+    let child = InvocationContext::new(
+        Arc::new(ServingGeneration::new(core, Arc::new(NoChildren))),
+        caller,
+        68,
+    )
+    .unwrap();
+    assert!(child.signed_authority().is_none());
+}

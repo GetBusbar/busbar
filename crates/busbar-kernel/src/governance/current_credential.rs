@@ -68,6 +68,12 @@ impl VerifiedKeyAuthority {
         self.token.claims().exp
     }
 
+    /// The verified token's audience claim, `None` for a plain data-plane token. The delegate
+    /// service reads it to check audience transitions; a unit without this authority has none.
+    pub(crate) fn audience(&self) -> Option<&str> {
+        self.token.claims().aud.as_deref()
+    }
+
     pub(super) fn into_original_key(self) -> Arc<VirtualKey> {
         self.original
     }

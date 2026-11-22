@@ -387,3 +387,29 @@ fn current_credential_codes_use_the_existing_auth_refusal_map() {
     }
     assert_eq!(Refusal::ForeignAuthority.auth_code(), None);
 }
+
+#[tokio::test]
+async fn retained_authority_exposes_the_token_audience_and_expiry() {
+    let (gov, token) = fixture().await;
+    let plain = gov
+        .verify_token_authority(&token, START, None)
+        .expect("plain proof");
+    assert_eq!(plain.audience(), None);
+    assert_eq!(plain.expires_at(), END);
+    let signer = signer(9);
+    let verifier = TokenVerifier::single(signer.kid(), signer.verifying_key());
+    let claims = verifier.verify(&token, START, None).expect("claims");
+    let audience = "urn:test:bound";
+    let bound = signer.mint_for_audience(
+        &claims.sub,
+        END - 100,
+        claims.generation.as_deref(),
+        audience,
+        None,
+    );
+    let proof = gov
+        .verify_token_authority(&bound, START, Some(audience))
+        .expect("bound proof");
+    assert_eq!(proof.audience(), Some(audience));
+    assert_eq!(proof.expires_at(), END - 100);
+}
