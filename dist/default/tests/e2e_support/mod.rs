@@ -314,8 +314,6 @@ pub struct Deployment {
     chain: String,
     /// The admin chain's members as flow YAML (`[admin-tokens]` unless a test names another).
     admin_auth: String,
-    /// The `auth.role_bindings` block as YAML lines indented under `auth:` (empty: none written).
-    role_bindings: String,
     /// The `public_url` written instead of the loopback `http://` default (an `https` origin a
     /// plane publishes callbacks under, while the listener itself stays plaintext loopback).
     public_url_override: Option<String>,
@@ -347,7 +345,6 @@ impl Deployment {
             staged: false,
             chain: "[keys]".to_owned(),
             admin_auth: "[admin-tokens]".to_owned(),
-            role_bindings: String::new(),
             public_url_override: None,
         }
     }
@@ -423,13 +420,6 @@ impl Deployment {
     /// The data chain's members, as flow YAML (`[anonymous]`, `[keys, anonymous]`, ...).
     pub fn chain(mut self, members: &str) -> Deployment {
         self.chain = members.to_owned();
-        self
-    }
-
-    /// The grant ceiling each credential kind is bound to (`auth.role_bindings`): `body` is the
-    /// block's YAML under `role_bindings:`, indented as it is under `auth:` (4 spaces).
-    pub fn role_bindings(mut self, body: &str) -> Deployment {
-        self.role_bindings = format!("  role_bindings:\n{body}\n");
         self
     }
 
@@ -581,7 +571,7 @@ limits:
   chain: {chain}
   signing_key: {{ file: "{signing}" }}
   admin_auth: {admin_auth}
-{role_bindings}{providers}{sections}"#,
+{providers}{sections}"#,
                 data = self.data,
                 admin = self.admin,
                 public_url = self.public_url(),
@@ -590,7 +580,6 @@ limits:
                 sections = self.sections,
                 chain = self.chain,
                 admin_auth = self.admin_auth,
-                role_bindings = self.role_bindings,
             ),
         )
         .expect("write config.yaml");
