@@ -74,7 +74,7 @@ pub struct OauthAsCfg {
 
     /// OPERATOR-PROVISIONED CLIENTS: confidential `private_key_jwt` (RFC 7523) clients declared
     /// here rather than registered over the wire. EMPTY BY DEFAULT. RFC 7591 registration cannot
-    /// carry a key (`oauth-as` models no `jwks` there), so this is how a `private_key_jwt` client —
+    /// carry a key (`oauth-as` has no `jwks` field there), so this is how a `private_key_jwt` client —
     /// the FAPI 2.0 profile's client — gets a `client_id`. Each holds only the PUBLIC half of its
     /// key, and may ask for no more than [`OauthAsCfg::default_grant`].
     #[serde(default)]

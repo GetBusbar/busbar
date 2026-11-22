@@ -7,7 +7,7 @@ use super::form_decoded;
 fn a_percent_sign_that_cannot_carry_two_more_bytes_does_not_panic() {
     assert_eq!(form_decoded("%"), "%");
     assert_eq!(form_decoded("a%"), "a%");
-    assert_eq!(form_decoded("a%2"), "a%2");
+    assert_eq!(form_decoded("x%2"), "x%2");
 }
 
 #[test]
