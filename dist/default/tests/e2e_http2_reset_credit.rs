@@ -141,6 +141,7 @@ async fn answered(response: h2::client::ResponseFuture) -> Result<u16, String> {
         .map_err(|error| format!("the stream failed: {error}"))?;
     let status = response.status().as_u16();
     let mut body = response.into_body();
+    let mut text = Vec::new();
     while let Some(data) = tokio::time::timeout(STALLED, body.data())
         .await
         .map_err(|_| format!("the answer's body stopped within {STALLED:?}"))?
@@ -149,6 +150,13 @@ async fn answered(response: h2::client::ResponseFuture) -> Result<u16, String> {
         body.flow_control()
             .release_capacity(data.len())
             .map_err(|error| format!("release the answer's window: {error}"))?;
+        text.extend_from_slice(&data);
+    }
+    if status != 200 {
+        return Err(format!(
+            "answered {status}: {}",
+            String::from_utf8_lossy(&text)
+        ));
     }
     Ok(status)
 }
