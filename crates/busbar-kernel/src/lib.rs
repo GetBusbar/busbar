@@ -566,8 +566,8 @@ mod caps_tests;
 pub use appbuild::{
     build_app_from_config, inert_durable_keys_banner, load_config_from_disk,
     load_config_from_disk_judged, load_config_from_disk_with_store, open_relay_banner,
-    CommittedLimits, ConfirmedLimits, GovCredentialRotation,
-    InstalledLimits, LoadedConfig, PreparedLimits, DEFAULT_CONFIG_PATH, ENV_CONFIG,
+    CommittedLimits, ConfirmedLimits, GovCredentialRotation, InstalledLimits, LoadedConfig,
+    PreparedLimits, DEFAULT_CONFIG_PATH, ENV_CONFIG,
 };
 pub use preflight::plugins_preflight;
 pub use router::{
