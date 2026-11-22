@@ -22,7 +22,7 @@ pub(crate) fn mod_era_text(name: &dyn std::fmt::Display) -> String {
     name.to_string()
 }
 
-/// `mod`: a usage delta re-keyed under its card era, built for a budget flush or a failed
+/// `mod`: a usage delta re-keyed under its rate card era, built for a budget flush or a failed
 /// request's refund into a rolled window.
 pub(crate) fn mod_dated_delta(delta: &UsageDelta, era: RawRateEra) -> UsageDelta {
     if era == RawRateEra::legacy(0) {
@@ -99,7 +99,7 @@ pub(crate) fn mod_grant_scopes(
     Some(list)
 }
 
-/// `mod`: a self-serve key's pool grant, built once per self-serve mint or refresh (control
+/// `mod`: a self-serve key's member set grant, built once per self-serve mint or refresh (control
 /// plane: its only callers are in `crate::off_path::governance::self_serve`).
 pub(crate) fn pool_scopes(allowed_pools: Option<Vec<String>>) -> Option<Vec<ScopeRef>> {
     let list = allowed_pools?;
@@ -737,7 +737,7 @@ pub(crate) fn tickets_any_unsettled<K, T>(
 
 /// The scope kinds a plane grant field grants: `allowed_<root term>` of a loaded plane grants every
 /// kind that plane declares ([`crate::plane_grants::grant::grant_kinds`]). `allowed_pools` is the
-/// named pool grant, never a plane grant here; any other spelling grants nothing (`None`). Off the
+/// named member set grant, never a plane grant here; any other spelling grants nothing (`None`). Off the
 /// request path: read by configuration parse and validation (`crate::config::auth`,
 /// `crate::config_validate`) and the admin key mint.
 pub fn plane_grant_kinds(field: &str) -> Option<Vec<String>> {

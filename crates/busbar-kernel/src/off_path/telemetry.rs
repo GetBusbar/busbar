@@ -20,7 +20,7 @@ use crate::telemetry::{
 };
 
 /// The process's translation slot table: one slot per ordered pair of the model plane's declared
-/// dialects. Built once per process, on the first translation.
+/// wire formats. Built once per process, on the first translation.
 pub(crate) fn translation_slots() -> Vec<(&'static str, &'static str, CounterSlot)> {
     let mut v = Vec::new();
     let dialects = declared_dialects(crate::plane_driver::dispatch::fallback_key());
@@ -189,9 +189,9 @@ impl AppSlots {
         }
 
         // Mounted ingress currently observes response-ready at its middleware boundary, before
-        // body consumption, with the fixed unresolved pool label. Never infer producer completion.
+        // body consumption, with the fixed unresolved member set label. Never infer producer completion.
         // Mounted planes bank the same way: their request series are bounded by the plane's
-        // declared dialects at that one pool label, so the request path never builds a key.
+        // declared wire formats at that one member set label, so the request path never builds a key.
         let pool = POOL_LABEL_UNRESOLVED;
         let mounted = crate::plane_driver::dispatch::plane_keys()
             .filter(|key| !crate::plane_driver::dispatch::is_fallback(key))

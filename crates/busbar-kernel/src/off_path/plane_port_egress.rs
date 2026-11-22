@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! `plane_driver::port_egress`' off-path code: a plane instance's walked pool, composed once per seat
+//! `plane_driver::port_egress`' off-path code: a plane instance's walked member set, composed once per seat
 //! composition from its configured upstreams, its probe rows, and how a configured upstream reads as the
 //! plane's `Target`. A session only walks what was composed here.
 
@@ -16,7 +16,7 @@ use crate::plane_driver::port_egress::{
 use crate::plane_driver::{MemberRoute, ResponseKeep};
 
 impl SeatPool {
-    /// The pool `instance` walks over `upstreams`, each upstream's `tls.client_identity` resolved through the
+    /// The member set `instance` walks over `upstreams`, each upstream's `tls.client_identity` resolved through the
     /// process's secret custody (by reference, under the core secret deadline, exactly as every core secret
     /// resolves). A reference is resolved as written (the generation's grammar already read it when the
     /// registration was typed), so no grammar is read here, least of all the live secret axis.
@@ -31,7 +31,7 @@ impl SeatPool {
         Self::presenting(instance, upstreams, &custody)
     }
 
-    /// The pool `instance` walks over `upstreams`, each upstream's `tls.client_identity` (a secret reference to
+    /// The member set `instance` walks over `upstreams`, each upstream's `tls.client_identity` (a secret reference to
     /// one PEM text: the certificate chain, leaf first, and its private key) resolved through `custody` into its
     /// route's anchors, so the connector presents it when the far end asks for a client certificate.
     ///
@@ -141,7 +141,7 @@ impl SeatPool {
                 }
             }
         }
-        // The pool is keyed by its own name: one shared text for both.
+        // The member set is keyed by its own name: one shared text for both.
         let mut pools = foldhash::HashMap::default();
         let pool = busbar_kernel_egress::Pool::new(instance, walked);
         pools.insert(pool.name.clone(), pool);
@@ -243,7 +243,7 @@ pub fn upstream_targets(
 /// The operator egress's far end: off the request path, an admin route's FORWARD walked for an
 /// operator's admin action (`PortUpstream::operator_walk`), never a customer's request.
 impl crate::plane_driver::port_egress::PortEgress {
-    /// Whether `named` (an operator name) is a member of this instance's pool an operator may
+    /// Whether `named` (an operator name) is a member of this instance's member set an operator may
     /// reach: one that does not relay a caller's own credential. An operator egress has no caller,
     /// and busbar never substitutes its own credential for one.
     pub(crate) fn operator_reachable(&self, named: &str) -> bool {
@@ -262,7 +262,7 @@ impl crate::plane_driver::port_egress::PortEgress {
         })
     }
 
-    /// The far end of an operator egress: this instance's pool narrowed to the one member `named`
+    /// The far end of an operator egress: this instance's member set narrowed to the one member `named`
     /// when an operator may reach it ([`Self::operator_reachable`]), else to no member. It routes
     /// under no unit, with no caller credential and no delegated authorization; the member's own
     /// configured credential is presented and the dial is judged exactly as any other dial is.
@@ -280,8 +280,8 @@ impl crate::plane_driver::port_egress::PortEgress {
         );
         route.affinity = None;
         route.allowed_member = Some(named.to_owned());
-        // A present map denies every pool absent from it, on fallback and retry too: the walk
-        // reaches the named member of this instance's own pool, or nothing.
+        // A present map denies every member set absent from it, on fallback and retry too: the walk
+        // reaches the named member of this instance's own member set, or nothing.
         route.member_grants = Some(if reachable {
             std::collections::BTreeMap::from([(self.pool.clone(), vec![named.to_owned()])])
         } else {
