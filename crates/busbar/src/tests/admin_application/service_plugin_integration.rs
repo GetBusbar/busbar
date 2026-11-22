@@ -1331,6 +1331,7 @@ async fn validate_config_pins_the_scan_to_the_running_plugins_dir() {
     );
     let mut document = serde_json::json!({
         "providers": {},
+        "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture listener" },
         "groups": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": {"file": signing_key} },
         "identity-providers": {},
@@ -1366,8 +1367,10 @@ async fn validate_config_pins_the_scan_to_the_running_plugins_dir() {
         .send()
         .await
         .unwrap();
-    assert_eq!(response.status().as_u16(), 200);
-    let view = json::parse_value(&response.bytes().await.unwrap()).unwrap();
+    let status = response.status().as_u16();
+    let bytes = response.bytes().await.unwrap();
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&bytes));
+    let view = json::parse_value(&bytes).unwrap();
     assert_eq!(
         view["ok"], true,
         "the caller's garbage plugins.dir must not be scanned; errors: {:?}",
@@ -1416,6 +1419,7 @@ async fn validate_config_waits_on_the_plugin_scan_gate_and_runs_off_the_reactor(
     );
     let mut document = serde_json::json!({
         "providers": {},
+        "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture listener" },
         "groups": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": {"file": signing_key} },
         "identity-providers": {},
@@ -1492,8 +1496,10 @@ async fn validate_config_waits_on_the_plugin_scan_gate_and_runs_off_the_reactor(
     release.send(()).unwrap();
     assert_eq!(scanner.await.unwrap().status().as_u16(), 200);
     let response = validator.await.expect("the caller must not panic");
-    assert_eq!(response.status().as_u16(), 200);
-    let view = json::parse_value(&response.bytes().await.unwrap()).unwrap();
+    let status = response.status().as_u16();
+    let bytes = response.bytes().await.unwrap();
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&bytes));
+    let view = json::parse_value(&bytes).unwrap();
     assert_eq!(
         view["ok"], true,
         "the verdict is unchanged: {:?}",
@@ -1696,6 +1702,7 @@ async fn rollback_reads_the_target_and_merges_pins() {
     );
     let mut document = serde_json::json!({
         "providers": {},
+        "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture data listener" },
         "groups": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": {"file": signing_key} },
         "identity-providers": {},

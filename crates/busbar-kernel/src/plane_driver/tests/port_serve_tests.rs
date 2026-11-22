@@ -1091,6 +1091,22 @@ impl AuditSink for Rows {
 fn undeclared_session(
     end: Vec<It>,
 ) -> (Result<super::Ran, SessionError>, Vec<String>, Vec<String>) {
+    undeclared_session_of(
+        vec![
+            It::Usage("tokens", 5),
+            It::Respond(200),
+            It::Body(b"x"),
+            It::End,
+        ],
+        end,
+    )
+}
+
+/// [`undeclared_session`] with the plane's request answer stated.
+fn undeclared_session_of(
+    request: Vec<It>,
+    end: Vec<It>,
+) -> (Result<super::Ran, SessionError>, Vec<String>, Vec<String>) {
     let seam = Arc::new(Laned::default());
     let rows = Arc::new(Rows::default());
     let money = PortMoney::new(
@@ -1109,12 +1125,7 @@ fn undeclared_session(
     };
     let books = UnitBooks::new(&money, &ctx, Some("alice"));
     let plane = Plane {
-        request: vec![
-            It::Usage("tokens", 5),
-            It::Respond(200),
-            It::Body(b"x"),
-            It::End,
-        ],
+        request,
         end,
         classes: &["tokens"],
         ..Plane::default()
@@ -1169,6 +1180,48 @@ fn usage_class_undeclared_is_refused_and_audited_once_with_the_plane_and_class()
             "finished"
         ],
         "the accepted 5 bills once; nothing of the refused report (tokens 7, images 2) is taken"
+    );
+    let sep = crate::governance::PLANE_LANE_SEP;
+    assert_eq!(
+        audited,
+        [
+            "usage_class_undeclared unit:9 plane:plane-x class:images rejected".to_string(),
+            format!("plane-usage-unread unit:9 lane:plane-x{sep}b reason:unpriced refused:class degraded"),
+        ],
+        "one undeclared row naming the plane and the class, then the unread row"
+    );
+}
+
+/// NEEDS 142 (USAGE-AUDIT-GAPS): the plane's FIRST answer (`request`, before any session exists) names a
+/// class it did not declare: the same one `usage_class_undeclared` row, naming the plane and the class,
+/// then the unread row; nothing of the refused report is priced.
+#[test]
+fn usage_class_undeclared_in_the_first_answer_is_audited_once() {
+    let (ran, taken, audited) = undeclared_session_of(
+        vec![
+            It::Usage("tokens", 5),
+            It::Usage("images", 2),
+            It::Respond(200),
+            It::Body(b"x"),
+            It::End,
+        ],
+        vec![],
+    );
+    assert!(
+        matches!(
+            ran,
+            Err(SessionError::Violation(
+                crate::plane_driver::port_session::Violation::Usage(
+                    crate::plane_driver::usage::UsageInvalid::Class
+                )
+            ))
+        ),
+        "the undeclared class refused the first answer: {ran:?}"
+    );
+    assert_eq!(
+        taken,
+        ["unread Unpriced"],
+        "nothing of the first answer is priced"
     );
     let sep = crate::governance::PLANE_LANE_SEP;
     assert_eq!(
@@ -1603,10 +1656,11 @@ impl metrics::Recorder for Counted {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn route_policy_selections_and_rejections_counters_move() {
     use crate::config::{PromptAccess, UserAccess};
-    use crate::plane_driver::hooks::{CandidateFacts, Candidates, Constraint};
+    use crate::plane_driver::hooks::{CandidateFacts, Constraint};
     use crate::plane_driver::port_hooks::tests::{configured, Fixture};
     use crate::plane_driver::port_hooks::{Call, Invocation, RouteCounters};
     use crate::plane_driver::port_upstream::Wants;
+    use busbar_contract::kept::Text;
     use busbar_plugin_abi::kinds::hook::hook as abi;
     use busbar_ports::hook::{HookAnswer, HookCall, HookPort, HookView};
     use busbar_ports::CallCx;
@@ -1655,23 +1709,26 @@ async fn route_policy_selections_and_rejections_counters_move() {
     impl Members for Ranked {
         fn hook_scope(&mut self, _: &Wants) -> Option<crate::plane_driver::RoutedScope> {
             Some(crate::plane_driver::RoutedScope {
-                pool: "pool".into(),
-                container: String::new(),
+                pool: Text::fixed("pool"),
+                container: Text::EMPTY,
             })
         }
-        fn hook_candidates(&mut self, _: &Wants) -> Option<Candidates> {
-            Some(Candidates {
-                pool: "pool".into(),
-                members: (0..2)
-                    .map(|idx| CandidateFacts {
+        fn hook_candidates(
+            &mut self,
+            _: &Wants,
+            each: &mut dyn FnMut(CandidateFacts, &Text),
+        ) -> bool {
+            for idx in 0..2 {
+                let lane = Text::from(std::sync::Arc::<str>::from(format!("lane-{idx}")));
+                each(
+                    CandidateFacts {
                         idx,
                         ..CandidateFacts::default()
-                    })
-                    .collect(),
-            })
-        }
-        fn hook_lane(&mut self, _: &Wants, index: usize) -> Option<String> {
-            Some(format!("lane-{index}"))
+                    },
+                    &lane,
+                );
+            }
+            true
         }
         fn hook_constrain(&mut self, _: &Wants, constraint: Constraint) -> bool {
             self.constrained = Some(constraint);

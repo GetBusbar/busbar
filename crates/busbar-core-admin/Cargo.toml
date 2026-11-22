@@ -28,6 +28,9 @@ schemars = { workspace = true, optional = true }
 [features]
 default = []
 test-support = []
+# The cursor codec entry points (`v1::json::cursor::fuzz_entry`) of the engine fuzz harness (`fuzz/`).
+# Never enabled by shipped defaults.
+fuzz = []
 openapi-schema = ["dep:schemars", "busbar-kernel/openapi-schema"]
 
 [build-dependencies]
@@ -43,6 +46,10 @@ axum = { workspace = true, features = ["http1"] }
 reqwest = { workspace = true, features = ["json"] }
 serde_json = { workspace = true }
 tracing-subscriber = { workspace = true }
+
+# The key-answer wipe proof (#436) scans memory on the shipped allocator (busbar_contract::canary_scan).
+[target.'cfg(not(target_env = "msvc"))'.dev-dependencies]
+tikv-jemallocator = { workspace = true }
 
 [lints]
 workspace = true

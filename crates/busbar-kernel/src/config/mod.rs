@@ -26,6 +26,7 @@ pub mod named_map;
 pub mod open_refusal;
 pub mod operator_file;
 pub use operator_file::{operator_file_policy, OperatorFileDefs};
+pub mod library_view;
 pub mod readback;
 mod resource_ownership;
 pub use resource_ownership::ResourceOwnership;
@@ -1867,6 +1868,7 @@ fn hook_cfg_from_def(def: &HookDefCfg) -> Result<HookCfg, String> {
         groups: def.groups.clone(),
         phase: def.phase.clone(),
         child_dispatch: def.child_dispatch.clone(),
+        expose_message: def.expose_message,
     })
 }
 

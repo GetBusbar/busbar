@@ -16,6 +16,10 @@
 #
 # This example builds up from the simplest case to progressively richer pools — read top to bottom.
 
+# The 1.6.0 config stamp, first key: without it the boot reads this file as 1.5.x and upgrades it in place,
+# and the shape below is already 1.6.0.
+config_version: 1
+
 # ── Listen address ───────────────────────────────────────────────────────────────────────────────
 listen: "0.0.0.0:8080"
 

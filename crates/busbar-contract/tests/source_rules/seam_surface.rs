@@ -22,7 +22,6 @@ const HOST_SIDE: &[&str] = &[
     "host_records",
     "observation",
     "services",
-    "size_census",
 ];
 
 /// Core's names for definitions that still live in `abi/`: re-exports only.

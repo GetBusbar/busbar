@@ -137,11 +137,14 @@ fn the_roots_fetch_names_a_userinfo_refusal_and_never_shows_the_password() {
 
 #[test]
 fn to_policy_floor_distinguishes_automatic_from_explicit_downgrade() {
-    use crate::root::loader::sign::{evaluate, sign, Manifest, SigningKey, Verdict};
+    use crate::root::loader::sign::{evaluate, Manifest, SigningKey, Verdict};
+    // A first-party artifact carries a release seal rooted at the embedded key: the verifier refuses
+    // a bare manifest signature from the reserved publisher.
+    use busbar_plugin_loader::sign::seal_test_artifact;
 
     let release = SigningKey::from_bytes(&[7u8; 32]);
     let artifact = b"\x7fELF old first-party build";
-    let old = sign(
+    let old = seal_test_artifact(
         &release,
         Manifest {
             name: "busbar-store-kv-plugin".into(),
@@ -200,7 +203,7 @@ fn to_policy_floor_distinguishes_automatic_from_explicit_downgrade() {
         "an explicit rollback floor admits the prior first-party artifact"
     );
 
-    let older = sign(
+    let older = seal_test_artifact(
         &release,
         Manifest {
             name: "busbar-store-kv-plugin".into(),
@@ -555,8 +558,8 @@ fn first_party_signed_by(
     key: &crate::root::loader::sign::SigningKey,
     artifact: &[u8],
 ) -> crate::root::loader::sign::Manifest {
-    use crate::root::loader::sign::{sign, Manifest, FIRST_PARTY_PUBLISHER};
-    sign(
+    use crate::root::loader::sign::{seal_test_artifact, Manifest, FIRST_PARTY_PUBLISHER};
+    seal_test_artifact(
         key,
         Manifest {
             name: "busbar-harness-seam-plugin".into(),
@@ -722,6 +725,10 @@ async fn the_admin_catalog_row_for_a_harness_signed_plugin(
     let router = busbar_core_admin::build_router(app);
     let request = axum::http::Request::builder()
         .uri("/api/v1/admin/plugins?type=store")
+        .header(
+            "authorization",
+            format!("Bearer {}", busbar_kernel::test_hooks::operator::TOKEN),
+        )
         .body(axum::body::Body::empty())
         .expect("a request");
     std::env::set_var(
@@ -909,7 +916,7 @@ fn bootstrap_archive_pins_refuse_before_native_constructors() {
             kind: busbar_plugin_abi::types::KindCode::Store,
             kind_abi: busbar_plugin_abi::versions::STORE,
             kind_minor: busbar_plugin_abi::versions::STORE_MINOR,
-            layout: busbar_plugin_abi::store::FP,
+            layout: busbar_plugin_abi::kinds::store::store::FP,
             out_of_process: false,
             engine_min: None,
             engine_max: None,

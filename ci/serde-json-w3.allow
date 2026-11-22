@@ -90,8 +90,6 @@ crates/busbar-core-admin/src/v1/service_operations.rs                           
 crates/busbar-core-admin/src/v1/service.rs                                                 # D
 crates/busbar-core-admin/src/v1/tests/read_view_redaction.rs                               # D
 crates/busbar-core-admin/src/versions.rs                                                   # D
-crates/busbar-core-connector/Cargo.toml                                                    # D
-crates/busbar-core-connector/src/tls/tests.rs                                              # D
 crates/busbar-core-oauth2/Cargo.toml                                                       # D
 crates/busbar-core-oauth2/src/config_schema.rs                                             # D
 crates/busbar-kernel/Cargo.toml                                                            # D

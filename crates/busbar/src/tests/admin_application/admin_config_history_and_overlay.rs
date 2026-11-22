@@ -5,6 +5,31 @@ use busbar_contract::json::{self, JsonContainerTrait as _, JsonValueTrait as _};
 
 use crate::root::test_plugins as plugins;
 
+/// The isolated child's first panic, read from its stderr while it runs and handed over once
+/// the stream ends, as `<file>:<line>:<column>: <message>` so a failure summary that keeps only
+/// the head of the parent's message still shows where the child stopped and why.
+fn child_panic(stderr: std::process::ChildStderr) -> std::sync::mpsc::Receiver<String> {
+    let (sent, panic) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        use std::io::Read;
+        let mut bytes = Vec::new();
+        let read = std::io::BufReader::new(stderr).read_to_end(&mut bytes);
+        let text = String::from_utf8_lossy(&bytes);
+        let found = match text.split_once("panicked at ") {
+            Some((_, after)) => match after.split_once(":\n") {
+                Some((place, message)) => {
+                    let file = place.rsplit('/').next().unwrap_or(place);
+                    format!("{file}: {message}")
+                }
+                None => after.to_string(),
+            },
+            None => format!("no panic on the child's stderr ({read:?})"),
+        };
+        let _ = sent.send(found);
+    });
+    panic
+}
+
 #[tokio::test]
 async fn test_admin_v1_config_versions_rollback_and_diff() {
     const CHILD: &str = "BUSBAR_ADMIN_HOOK_B9423EB3E455";
@@ -27,9 +52,11 @@ async fn test_admin_v1_config_versions_rollback_and_diff() {
                 .args(["--exact", &name, "--nocapture"])
                 .env(CHILD, "1")
                 .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
                 .spawn()
                 .expect("start the isolated actual-root case"),
         );
+        let panic = child_panic(child.0.stderr.take().unwrap());
         let until = std::time::Instant::now() + std::time::Duration::from_secs(90);
         loop {
             if let Some(status) = child.0.try_wait().unwrap() {
@@ -44,7 +71,10 @@ async fn test_admin_v1_config_versions_rollback_and_diff() {
                     .unwrap();
                 assert!(
                     status.success(),
-                    "the actual-root child failed: {status}: {output}"
+                    "{} (the actual-root child failed: {status}): {output}",
+                    panic
+                        .recv_timeout(std::time::Duration::from_secs(5))
+                        .unwrap_or_else(|_| "the child's stderr stayed open".to_string())
                 );
                 assert!(
                     output.contains(WITNESS),
@@ -106,6 +136,7 @@ async fn test_admin_v1_config_versions_rollback_and_diff() {
     );
     let mut document = json::json!({
         "providers": {},
+        "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture data listener" },
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -141,7 +172,8 @@ async fn test_admin_v1_config_versions_rollback_and_diff() {
 
     let body = json::json!({
         "name": "rbk",
-        "config": {"kind": "tap", "module": "webrequest", "settings": {"url":"http://127.0.0.1:1/"}}
+        "config": {"kind": "tap", "module": "webrequest", "settings": {"url":"http://127.0.0.1:1/"},
+            "insecure_transport": {"accept": "plaintext", "reason": "test fixture: the hook is never dialled"}}
     });
     let created = admin(client.post(format!("http://{addr}/api/v1/admin/hooks")))
         .header("content-type", "application/json")
@@ -149,7 +181,7 @@ async fn test_admin_v1_config_versions_rollback_and_diff() {
         .send()
         .await
         .unwrap();
-    assert_eq!(created.status().as_u16(), 201);
+    assert_eq!(created.status().as_u16(), 201, "{:?}", created.text().await);
     let deleted = admin(client.delete(format!("http://{addr}/api/v1/admin/hooks/rbk")))
         .send()
         .await
@@ -247,9 +279,11 @@ async fn test_admin_v1_config_plane_golden_path() {
                 .args(["--exact", &name, "--nocapture"])
                 .env(CHILD, "1")
                 .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
                 .spawn()
                 .expect("start the isolated actual-root case"),
         );
+        let panic = child_panic(child.0.stderr.take().unwrap());
         let until = std::time::Instant::now() + std::time::Duration::from_secs(90);
         loop {
             if let Some(status) = child.0.try_wait().unwrap() {
@@ -264,7 +298,10 @@ async fn test_admin_v1_config_plane_golden_path() {
                     .unwrap();
                 assert!(
                     status.success(),
-                    "the actual-root child failed: {status}: {output}"
+                    "{} (the actual-root child failed: {status}): {output}",
+                    panic
+                        .recv_timeout(std::time::Duration::from_secs(5))
+                        .unwrap_or_else(|_| "the child's stderr stayed open".to_string())
                 );
                 assert!(
                     output.contains(WITNESS),
@@ -325,6 +362,7 @@ async fn test_admin_v1_config_plane_golden_path() {
     );
     let mut document = json::json!({
         "providers": {},
+        "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture data listener" },
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -342,7 +380,7 @@ async fn test_admin_v1_config_plane_golden_path() {
     std::fs::write(&providers_path, b"{}").unwrap();
     let (app, prepared) = crate::distribution::rig::native_admin::prepare(
         crate::distribution::rig::native_admin::AdminServing::new(
-            document,
+            document.clone(),
             crate::root::test_plugins::trusted_config(&directory),
         )
         .config_paths(Some(config_path), Some(providers_path)),
@@ -394,13 +432,14 @@ async fn test_admin_v1_config_plane_golden_path() {
         .header("content-type", "application/json")
         .body(
             json::json!({"name": name, "config":
-                    {"kind": "gate", "module": "webrequest", "settings": {"url":"http://127.0.0.1:1/"}, "global": true}})
+                    {"kind": "gate", "module": "webrequest", "settings": {"url":"http://127.0.0.1:1/"},
+                     "insecure_transport": {"accept": "plaintext", "reason": "test fixture: the hook is never dialled"}, "global": true}})
             .to_string(),
         )
         .send()
         .await
         .unwrap();
-    assert_eq!(created.status().as_u16(), 201);
+    assert_eq!(created.status().as_u16(), 201, "{:?}", created.text().await);
 
     assert!(get("/api/v1/admin/hooks".into()).await["items"]
         .as_array()
@@ -473,9 +512,11 @@ async fn test_admin_v1_config_apply_preserves_the_persisted_overlay() {
                 .args(["--exact", &name, "--nocapture"])
                 .env(CHILD, "1")
                 .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
                 .spawn()
                 .expect("start the isolated actual-root case"),
         );
+        let panic = child_panic(child.0.stderr.take().unwrap());
         let until = std::time::Instant::now() + std::time::Duration::from_secs(90);
         loop {
             if let Some(status) = child.0.try_wait().unwrap() {
@@ -490,7 +531,10 @@ async fn test_admin_v1_config_apply_preserves_the_persisted_overlay() {
                     .unwrap();
                 assert!(
                     status.success(),
-                    "the actual-root child failed: {status}: {output}"
+                    "{} (the actual-root child failed: {status}): {output}",
+                    panic
+                        .recv_timeout(std::time::Duration::from_secs(5))
+                        .unwrap_or_else(|_| "the child's stderr stayed open".to_string())
                 );
                 assert!(
                     output.contains(WITNESS),
@@ -552,6 +596,7 @@ async fn test_admin_v1_config_apply_preserves_the_persisted_overlay() {
     );
     let mut document = json::json!({
         "providers": {},
+        "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture data listener" },
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -569,7 +614,7 @@ async fn test_admin_v1_config_apply_preserves_the_persisted_overlay() {
     std::fs::write(&providers_path, b"{}").unwrap();
     let (app, prepared) = crate::distribution::rig::native_admin::prepare(
         crate::distribution::rig::native_admin::AdminServing::new(
-            document,
+            document.clone(),
             crate::root::test_plugins::trusted_config(&directory),
         )
         .config_paths(Some(config_path), Some(providers_path)),
@@ -591,7 +636,8 @@ async fn test_admin_v1_config_apply_preserves_the_persisted_overlay() {
     let create_group = |name: &'static str| {
         let c = client.clone();
         async move {
-            c.post(format!("http://{addr}/api/v1/admin/groups"))
+            let response = c
+                .post(format!("http://{addr}/api/v1/admin/groups"))
                 .header("authorization", "Bearer admintok")
                 .header("content-type", "application/json")
                 .body(
@@ -603,24 +649,26 @@ async fn test_admin_v1_config_apply_preserves_the_persisted_overlay() {
                 )
                 .send()
                 .await
-                .unwrap()
-                .status()
-                .as_u16()
+                .unwrap();
+            let status = response.status().as_u16();
+            let body = response.text().await.unwrap_or_default();
+            // The status and body lead the message: CI keeps only its head.
+            assert!(status == 201, "{status} {body} (group {name})");
         }
     };
-    assert_eq!(create_group("api_team").await, 201);
+    create_group("api_team").await;
 
     let applied = client
         .post(format!("http://{addr}/api/v1/admin/config/apply"))
         .header("authorization", "Bearer admintok")
         .header("content-type", "application/json")
-        .body(json::json!({"config": {"providers": {}, "store": {"module": module, "settings": settings}, "plugins": crate::root::test_plugins::config_document(&crate::root::test_plugins::trusted_config(&directory))}}).to_string())
+        .body(json::json!({"config": {"providers": {}, "auth": document["auth"], "identity-providers": document["identity-providers"], "store": {"module": module, "settings": settings}, "plugins": crate::root::test_plugins::config_document(&crate::root::test_plugins::trusted_config(&directory))}}).to_string())
         .send()
         .await
         .unwrap();
     let st = applied.status().as_u16();
     let body = applied.text().await.unwrap_or_default();
-    assert_eq!(st, 200, "the apply itself succeeds: {body}");
+    assert!(st == 200, "{st} {body} (the apply itself succeeds)");
 
     let got = client
         .get(format!("http://{addr}/api/v1/admin/groups/api_team"))
@@ -634,7 +682,7 @@ async fn test_admin_v1_config_apply_preserves_the_persisted_overlay() {
         "an API-created group survives an apply that does not name it"
     );
 
-    assert_eq!(create_group("second_team").await, 201);
+    create_group("second_team").await;
     let doc = busbar_kernel::config::overlay::read_async(&overlay)
         .await
         .expect("overlay still readable");

@@ -9,7 +9,7 @@ crate::kind! {
         views {
         }
         pods {
-        /// One routing candidate as core sees it. Tail = nested: C_MODEL text, C_PROVIDER text (a config name,
+        /// One routing candidate as core sees it. Tail = nested: C_MEMBER text, C_PROVIDER text (a config name,
         /// never a plugin), C_TIER text? (the member's configured tier, verbatim), C_TAG* text, C_COST_TERM*
         /// (CostTermRec + class text). weight = the operator's configured weight; available_concurrency = free
         /// concurrency permits now (today's DecodedCandidate fields, busbar-contract abi/sdk/hook.rs:161-179).
@@ -30,7 +30,7 @@ crate::kind! {
             pub available_concurrency: u32,
         }
         /// One budget bucket that applies to this request (today's projection `context.budget[]`). Tail = nested
-        /// B_ID text, B_PERIOD text, B_GROUP text?, B_POOL text?. flags = B_HAS_SPEND? (spend_micros_at_current_rate
+        /// B_ID text, B_PERIOD text, B_GROUP text?. flags = B_HAS_SPEND? (spend_micros_at_current_rate
         /// present). window_start_s = UTC seconds.
         pub struct BudgetRec {
             pub remaining_micros: i64,
@@ -64,7 +64,6 @@ crate::kind! {
             /// Hook 3.0: the raw client body and the verified identity are not part of the view. FB_WANTS_BODY
             /// and FB_WANTS_IDENTITY were read by no engine file and set by no image; they are removed.
             CANDIDATE = 0x0100;
-            C_MODEL = 0x0101;
             C_PROVIDER = 0x0102;
             C_TAG = 0x0103;
             C_COST_TERM = 0x0104;
@@ -76,7 +75,6 @@ crate::kind! {
             B_ID = 0x0108;
             B_PERIOD = 0x0109;
             B_GROUP = 0x010A;
-            B_POOL = 0x010B;
             /// answer: VERDICT, then ORDER (u32 LE indices) | RESTRICT* (text) | MESSAGE (text) | REWRITE.
             /// REWRITE body = the generic CONVERSATION JSON shape (dialect-neutral; never the caller's dialect).
             /// Core hands it to the plane's `rewrite` (§8.6), which re-encodes it in the client's dialect.
@@ -184,6 +182,8 @@ crate::kind! {
         /// withdrawn before it shipped (a hook knows no plane).
             RETIRED_VALUES: &[(&str, u32)] = &[("S_PLANE", 0x119)];
         }
+        // C_MODEL 0x0101 (the candidate member is C_MEMBER) and B_POOL 0x010B left with E01 phase 2 (D9).
+        retired { 0x0101, 0x010B }
         /// In-process opinion. Answer: VERDICT + its data, plus METRIC* (generic, any point). At POINT_NOTIFY
         /// only METRIC is read. Core clamps reject_status to 400..=499 (else 403), drops out-of-range ORDER
         /// indices, and treats MESSAGE as operator text: audited, and shown to the client only as §12.15 says.
