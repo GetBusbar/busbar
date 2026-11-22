@@ -847,6 +847,8 @@ Three steps; no delegate fails in any step, including a fleet that is mid-rollou
 
 Dropping the old key at once (emergency rotation) invalidates every live delegated token. Rotating `auth.signing_key` still revokes every stored `bbk_` key.
 
+If the signing key is compromised, do the emergency rotation: put a new key in `auth.signing_key`, list nothing old in `auth.signing_keys_verify_only`, and restart every node. Every delegated token signed by the old key is refused at once, and every stored `bbk_` key is revoked and must be minted again. The endpoints and their refusal codes are in [delegated credentials](delegated-credentials.md).
+
 #### `auth.role_bindings`: provider-scoped role policy
 
 A role asserted by an identity provider earns exactly what the binding under THAT provider NAME
