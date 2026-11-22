@@ -1398,6 +1398,17 @@ The migration removed `security.allow_metadata_hosts`, `security.allow_all_metad
 
 **What to do:** If a removed entry reached an instance credential endpoint, move that workload to workload-identity federation (IRSA, AKS workload identity, GKE workload identity federation) through a projected token file.
 
+<a id="dialect-word-shared-by-two-planes"></a>
+### BUSBAR-3412 — A protocol word is declared by two loaded planes
+
+- **Severity:** fatal
+- **Since:** 1.6.0
+- **Slug:** `dialect-word-shared-by-two-planes`
+
+Two admitted planes declare the same upstream dialect word (the protocol a `providers:` entry speaks), so the entry could not be given to one of them. The message names the word and both planes. It is refused at startup, on `--validate` and on a configuration reload, even when no entry or registration uses the word.
+
+**What to do:** Load only one of the two planes, or install a plane image that does not declare the word, then restart.
+
 ## 4xxx — Auth & identity
 
 <a id="token-exchange-mint-failed"></a>
