@@ -4505,6 +4505,13 @@
             },
             "type": "array"
           },
+          "library": {
+            "description": "The effective connection library, one row per entry, by name: the deployed entries and the\nshipped-only catalog entries. Empty when the generation captured no configured view.",
+            "items": {
+              "$ref": "#/components/schemas/LibraryEntryView"
+            },
+            "type": "array"
+          },
           "planes": {
             "additionalProperties": true,
             "description": "Each configured plane's own configuration, keyed by its instance id: exactly the `config`\n`GET /kinds/{kind}/instances/{id}` serves for that plane (its declared root section and the\nsections it owns, under the secret rule). Core does not read inside it.",
@@ -4542,6 +4549,7 @@
           "auth",
           "planes",
           "providers",
+          "library",
           "hooks",
           "global_hooks"
         ],
@@ -5490,6 +5498,26 @@
           "code",
           "message",
           "since_ms"
+        ],
+        "type": "object"
+      },
+      "InsecureTransportView": {
+        "description": "An operator's insecure-transport acceptance: the accepted words and the stated reason.",
+        "properties": {
+          "accept": {
+            "description": "`plaintext` and/or `unverified_tls`.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "accept",
+          "reason"
         ],
         "type": "object"
       },
@@ -6891,6 +6919,137 @@
           "priced_nanos",
           "priced_micros",
           "fee_count"
+        ],
+        "type": "object"
+      },
+      "LibraryCredentialView": {
+        "description": "How a library entry's credential is bound (D25).",
+        "oneOf": [
+          {
+            "description": "No instance and no reference stated in the entry.",
+            "properties": {
+              "binding": {
+                "const": "none",
+                "type": "string"
+              }
+            },
+            "required": [
+              "binding"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The entry states its key as a secret reference (never printed).",
+            "properties": {
+              "binding": {
+                "const": "inline",
+                "type": "string"
+              }
+            },
+            "required": [
+              "binding"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The entry's `auth` names this configured auth instance.",
+            "properties": {
+              "binding": {
+                "const": "instance",
+                "type": "string"
+              },
+              "instance": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "binding",
+              "instance"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "LibraryEntryView": {
+        "description": "One entry of the effective connection library (the `library` member of `GET /api/v1/admin/config`,\nPV-12): how the operator reads a `providers:` entry, deployed or shipped only. The protocol is the\nopaque word; which plane declares it is NOT repeated here (join it to the `provider_protocols` each\nplane's describe states). Never a credential reference or a resolved secret, never a URL path or\nquery, no plane vocabulary.",
+        "properties": {
+          "allow_private": {
+            "description": "The operator's private-reach consent for this entry.",
+            "type": "boolean"
+          },
+          "credential": {
+            "$ref": "#/components/schemas/LibraryCredentialView",
+            "description": "How the entry's credential is bound: never the reference itself."
+          },
+          "deployed": {
+            "description": "Stated in the operator's document (`true`), or shipped in the catalog only (`false`).",
+            "type": "boolean"
+          },
+          "host": {
+            "description": "`scheme://host` of the entry's destination: no userinfo, port, path or query. Null for a\ncommand entry.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "insecure_transport": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/InsecureTransportView"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The operator's acceptance of an insecure transport for this entry; null when none."
+          },
+          "name": {
+            "type": "string"
+          },
+          "protocol": {
+            "description": "The dialect word the entry speaks.",
+            "type": "string"
+          },
+          "references": {
+            "$ref": "#/components/schemas/LibraryReferencesView",
+            "description": "The registrations of the owning plane that name this entry."
+          }
+        },
+        "required": [
+          "name",
+          "protocol",
+          "deployed",
+          "credential",
+          "allow_private",
+          "insecure_transport",
+          "host",
+          "references"
+        ],
+        "type": "object"
+      },
+      "LibraryReferencesView": {
+        "description": "The registrations naming a library entry: how many, and their paths under the owning plane's\nconfig block.",
+        "properties": {
+          "count": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer",
+            "x-busbar-exact-number": {
+              "client": "lossless-number-token-v1; preserve raw token before binary64 conversion",
+              "integer_format": "uint",
+              "representation": "json-integer-token"
+            }
+          },
+          "paths": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "count",
+          "paths"
         ],
         "type": "object"
       },

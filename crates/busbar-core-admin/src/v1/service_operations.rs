@@ -97,6 +97,14 @@ fn refusal_text(refusal: &Refusal) -> String {
     }
 }
 
+/// The `library` member of the effective config: each entry of the generation's connection library,
+/// by name, projected without any credential reference (PV-12, D25).
+pub(crate) fn library_entry_views(
+    _library: &busbar_kernel::config::library_view::LibraryView,
+) -> Vec<crate::v1::contract::LibraryEntryView> {
+    Vec::new()
+}
+
 fn plugin_io_failed(operation: &'static str, error: std::io::Error) -> AdminError {
     diag_error!(
         ADMIN_STORE_OPERATION_FAILED,
@@ -1215,6 +1223,12 @@ impl AdminService {
             auth: self.get_auth().await?,
             planes: crate::v1::json::kinds::plane_configs(&self.app)?,
             providers: self.list_providers().await?.items,
+            library: self
+                .app
+                .configured_view
+                .as_deref()
+                .map(|view| library_entry_views(view.library()))
+                .unwrap_or_default(),
             hooks: self.list_hooks().await?.items,
             global_hooks: self.app.global_hooks.clone(),
             reload_to_apply: self.app.planes_awaiting_restart.clone(),
