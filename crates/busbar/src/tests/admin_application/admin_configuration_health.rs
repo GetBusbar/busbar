@@ -96,6 +96,11 @@ async fn test_admin_v1_config_apply_body_swaps_and_carries_health() {
     document["identity-providers"][operator] = json::json!({
         "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) },
     });
+    // `POST /config/apply` applies a FULL configuration: the operator credential is bound at process
+    // start, so every body restates the boot's `auth` and `identity-providers` (a body without them
+    // would remove it, which is refused whole: BUSBAR-8107).
+    let auth = document["auth"].clone();
+    let identity_providers = document["identity-providers"].clone();
     let dir = directory.clone();
     let upstream_key = directory.join("provider-key");
     std::fs::write(&upstream_key, "unused-upstream-credential")
@@ -167,6 +172,8 @@ async fn test_admin_v1_config_apply_body_swaps_and_carries_health() {
             "listen": "127.0.0.1:0",
             "store": {"module": module, "settings": settings},
             "plugins": plugin_document,
+            "auth": auth,
+            "identity-providers": identity_providers,
             "providers": {"test-provider": {"api_key": {"file": upstream_key}}},
             "pools": {
                 "models": {
