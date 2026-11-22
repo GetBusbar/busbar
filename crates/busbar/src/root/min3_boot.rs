@@ -2445,10 +2445,22 @@ impl TransportSources {
             .filter(|one| one.kind == KindCode::Transport)
             .cloned()
             .collect();
-        if self.images != images.transport_images() || self.configured != transports {
-            return Err(
-                "native physical transport images or settings changed; restart required".into(),
-            );
+        let changed =
+            || "native physical transport images or settings changed; restart required".to_owned();
+        if self.images != images.transport_images() || self.configured.len() != transports.len() {
+            return Err(changed());
+        }
+        for (boot, next) in self.configured.iter().zip(&transports) {
+            let same = boot.kind == next.kind
+                && boot.identity == next.identity
+                && boot.name == next.name
+                && boot.limits == next.limits
+                && (boot.config == next.config
+                    || transports::restart_only(&boot.config)?
+                        == transports::restart_only(&next.config)?);
+            if !same {
+                return Err(changed());
+            }
         }
         Ok(())
     }
@@ -2517,6 +2529,19 @@ impl ServingReady {
             .iter()
             .filter(|(_, prepared)| prepared.kind() == KindCode::Export)
             .map(|(_, prepared)| prepared.name().to_owned())
+    }
+
+    /// This build's join onto its generation's library view: the admitted planes its registrations
+    /// resolved against (block and dialect words) and each registration naming a `providers:` entry.
+    pub(crate) fn library_join(&self) -> busbar_kernel::config::library_view::LibraryJoin {
+        busbar_kernel::config::library_view::LibraryJoin {
+            planes: self.library.planes.clone(),
+            references: self
+                .declared
+                .values()
+                .flat_map(|declared| declared.references.iter().cloned())
+                .collect(),
+        }
     }
 }
 
