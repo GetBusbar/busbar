@@ -153,7 +153,15 @@ pub struct Spec<'a> {
 }
 
 /// The stamp `spec` states, every field checked (a const panic is a compile error in `plugin!`'s static).
+///
+/// `#[inline]` keeps the stamp's magic in exactly one place in an image: the stamp itself. `plugin!` only
+/// evaluates `emit` at compile time, but a plain `pub fn` is also code-generated in this crate, with
+/// `STAMP_MAGIC` as a 16-byte constant of its own. A linker that keeps whole merged constant sections (GNU ld,
+/// the aarch64-linux default) then leaves that second magic in every image, and admission's scan refuses the
+/// image as carrying two stamps. An `#[inline]` function is generated only in a crate that calls it at run time,
+/// and no image does.
 #[doc(hidden)]
+#[inline]
 pub const fn emit(spec: &Spec<'_>) -> busbar_ffi::StampBytes {
     assert!(
         valid_name(spec.name),

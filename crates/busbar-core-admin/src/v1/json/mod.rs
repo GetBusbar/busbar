@@ -151,8 +151,37 @@ async fn confirm_request_audit(
     req: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> Response {
-    let (response, publication) =
-        busbar_kernel::audit::auditlog::confirmed_request(next.run(req)).await;
+    // The one row an authorized write records, whatever path its handler took: a handler that
+    // answered before it wrote its own row (a body it could not read, a failed precondition) is
+    // audited here, inside the same request scope, so the row carries its request id and key.
+    let unaudited = if matches!(
+        *req.method(),
+        axum::http::Method::GET | axum::http::Method::HEAD
+    ) {
+        None
+    } else {
+        let rel = generation::rel_path(req.uri().path());
+        generation::matched_row(&req, rel)
+            .and_then(|row| row.audit_action)
+            .map(|action| (action, rel.to_string(), generation::principal_of(&req)))
+    };
+    let (response, publication) = busbar_kernel::audit::auditlog::confirmed_request(async move {
+        let response = next.run(req).await;
+        if let Some((action, resource, principal)) = unaudited {
+            if !busbar_kernel::audit::auditlog::request_recorded_row()
+                && !generation::replayed(&response)
+            {
+                let outcome = if response.status().is_success() {
+                    audit::OUTCOME_APPLIED
+                } else {
+                    audit::OUTCOME_REJECTED
+                };
+                audit::AUDIT.record_by(action, &resource, outcome, &principal);
+            }
+        }
+        response
+    })
+    .await;
     if publication.is_err() {
         return err_json(&AdminError::Unavailable(
             "the administrative result's audit publication is unconfirmed; do not re-submit".into(),
