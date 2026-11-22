@@ -55,7 +55,7 @@ pub const API: u32 = 4;
 pub const EXTERNAL_PLUGINS: bool = true;
 
 /// This backend's validation statement: a certificate reference for a validated module, or `None`.
-/// Required, with no default (ADMIN-API-1.6-ONE-MODEL §10.1, E-17): the facade derives
+/// Required, with no default (the admin API 1.6 design §10.1, E-17): the facade derives
 /// `validated_mode` from this and nothing else, never from [`NAME`], a feature, an entitlement or
 /// configuration. The software backend states no validation.
 pub const VALIDATION: Option<&'static str> = None;

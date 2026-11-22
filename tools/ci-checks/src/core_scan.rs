@@ -145,8 +145,8 @@ pub(crate) fn is_identity_expr(expr: &Expr) -> bool {
 /// `module:\n  env`, `- module: env`, `{module: env}`).
 ///
 /// Only a key position counts: `module` (optionally quoted) is the first thing on its line or follows
-/// `{`, `[`, `,` or a YAML list `-`. Prose that mentions a config line, such as the verbatim 1.5.5
-/// remedy text "an `export:` instance with `module: otlp`", has other text before it and is not a key.
+/// `{`, `[`, `,` or a YAML list `-`. Prose that mentions a config line, such as the 1.5.5
+/// remedy text "an `export:` instance with `module: <name>`", has other text before it and is not a key.
 pub(crate) fn module_values(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut from = 0;

@@ -281,7 +281,7 @@ pub fn embedded_release_pubkey() -> Option<VerifyingKey> {
 
 pub const RETIRED_RELEASE_KEYS: &[(&str, &str)] = &[(
     "b18395a332803151b9cd40a71489a86a96d8bea3ee6a37a45f59dec197bacba7",
-    "the busbar 1.5 CI release key, retired 2026-10-28: its private seed was held in a GitHub \
+    "the busbar 1.5 CI release key, retired 2026-10-28: its private seed was held in a CI-host \
      organisation secret every repository could read, and a copy was found on disk, so its \
      signature no longer proves busbar made the plugin",
 )];
@@ -420,7 +420,7 @@ pub struct Manifest {
     pub declares: Declares,
     /// THE STATEMENT, as its canonical rendering in lowercase hex
     /// ([`rendering`](busbar_artifact_metadata::rendering)): rendered from the plugin's door
-    /// by the pack tool and SIGNED with everything else, so every reader that must not open the
+    /// by busbar-plugin-pack and SIGNED with everything else, so every reader that must not open the
     /// plugin (`--validate`, `--list-plugins`) reads the plugin's facts from here, and the loader
     /// compares it with the door's own Statement byte for byte when it admits the plugin. Absent
     /// for a library with no door (a pre-1.6.0 artifact), and skipped when absent, so every
@@ -733,7 +733,7 @@ pub struct TrustPolicy {
     /// `publishers`; the name is historical): per-plugin-name HIGH-WATER MARKS — `name` -> the
     /// highest `version` of that name this deployment has actually SEEN AND LOADED.
     ///
-    /// This is the control `docs/plugins.md` security-model item 3 promises. A validly-signed but OLD
+    /// This is the control `docs/plugins.md` promises (security section, item 3). A validly-signed but OLD
     /// release is still a signed artifact an attacker with write access to `plugins.dir` can replay:
     /// it verifies against the embedded release key and, with nothing to compare it against, loads as
     /// `first-party` with no warning. The mark is what it is compared against. A name absent here
@@ -1637,7 +1637,7 @@ enum Untrusted {
 /// untrusted-but-explicitly-opted-in), or [`Rejected`] when it must NOT load - the DEFAULT for any
 /// untrusted artifact, and ALWAYS for an anti-downgrade violation (which no opt-in can relax).
 ///
-/// TRUST MODEL:
+/// TRUST BASIS:
 ///   * `publisher: busbar` verifies against the EMBEDDED release key -> first-party TRUSTED with
 ///     zero config. Anti-downgrade is AUTOMATIC but keyed to the PLUGIN's own version line, not the
 ///     binary's: `version` must be at/above [`TrustPolicy::first_party_high_water`], the highest

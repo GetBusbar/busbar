@@ -223,7 +223,7 @@ pub(crate) fn plugin_words(plugins_yaml: &str, extra: &str) -> BTreeSet<String> 
 
 /// The registry's `vocabulary:` lists (ARCH-PLAN §4, DESIGN-REFINE R15): every plane entry declares one, and no
 /// word is claimed by two entries, names one of core's kinds or is a core word. Words compare normalized
-/// (`token_input` is `token-input`).
+/// (`root_term` is `root-term`).
 pub(crate) fn vocabulary_findings(plugins_yaml: &str) -> Vec<String> {
     use super::boundary::{normalize, CORE_WORDS};
     let mut findings = Vec::new();
