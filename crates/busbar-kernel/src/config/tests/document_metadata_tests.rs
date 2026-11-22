@@ -356,8 +356,8 @@ fn overlay_data_listener_is_an_explicit_requirement() {
     assert!(deploy.listen_explicit);
 }
 
-/// LICENCE-DESIGN §4 (G5): the one root section a crypto backend declares is read raw, unread by
-/// core, and only when the linked backend names it; with none named the key is any unknown key.
+/// G5: the one root section a crypto backend declares is read raw, unread by core, and only when
+/// the linked backend names it; with none named the key is any unknown key.
 #[test]
 fn the_backend_section_is_lifted_raw_only_when_the_backend_names_it() {
     const SECTION: &str = "backend_owned";
