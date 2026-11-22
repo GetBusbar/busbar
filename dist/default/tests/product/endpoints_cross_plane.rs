@@ -69,6 +69,16 @@ async fn build_product(
     document["plugins"] =
         serde_json::to_value(crate::root::test_plugins::config_document(&plugins))
             .expect("the plugin policy serializes");
+    // Every 1.6 deployment states its admin credential (BUSBAR-3115): the first-party operator
+    // credential, bound as the production boot binds it and named in `auth.admin_auth` with its
+    // 1.6 settings, as the native listener fixture states it.
+    busbar_kernel::preflight::install_operator(crate::root::auth_bindings::operator_binding());
+    let operator = busbar_kernel::test_hooks::operator::PROVIDER;
+    document["identity-providers"][operator] = serde_json::json!({
+        "module": operator,
+        "settings": { "sha256": busbar_kernel::test_hooks::operator::SETTINGS_SHA256 },
+    });
+    document["auth"]["admin_auth"] = serde_json::json!([operator]);
     let process =
         crate::root::min3_boot::fixture::resources().expect("the test process's resources");
     let images = crate::root::boot::images::fixture(process, &plugins)
