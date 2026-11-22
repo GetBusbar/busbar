@@ -89,7 +89,7 @@ fn boot_node() -> u64 {
 /// The row owns its names; the caller hands them over, so building a row copies none of them.
 pub fn metering_row(
     key_id: String,
-    model: String,
+    member: String,
     provider: String,
     usage: Option<&busbar_contract::billing::TokenUsage>,
 ) -> busbar_contract::records::MeteringRow {
@@ -98,7 +98,7 @@ pub fn metering_row(
         scale: 0,
         usage_units: Default::default(),
         key_id,
-        model,
+        model: member,
         provider,
         tokens_input: i128::from(usage.map(|u| u.input).unwrap_or(0)),
         tokens_output: i128::from(usage.map(|u| u.output).unwrap_or(0)),
@@ -175,62 +175,71 @@ impl std::fmt::Display for VerifyRefusal<'_> {
     }
 }
 
-pub trait PoolView {
+pub trait MemberSetView {
     fn has_key(&self) -> bool;
 
     fn key_is_scoped(&self) -> bool;
 
-    fn pool_allowed(&self, pool: &str) -> bool;
+    fn member_set_allowed(&self, member_set: &str) -> bool;
 
-    fn on_exhausted_fallback(&self, pool: &str) -> Option<String>;
+    fn on_exhausted_fallback(&self, member_set: &str) -> Option<String>;
 
     fn is_configured(&self, name: &str) -> bool;
 
     fn is_unpriced(&self, name: &str) -> bool;
 }
 
-fn pool_authorized(view: &dyn PoolView, pool: &str) -> Option<VerifyRefusal<'static>> {
-    (view.has_key() && !view.pool_allowed(pool)).then_some(VerifyRefusal::NotAuthorized)
+fn member_set_authorized(
+    view: &dyn MemberSetView,
+    member_set: &str,
+) -> Option<VerifyRefusal<'static>> {
+    (view.has_key() && !view.member_set_allowed(member_set)).then_some(VerifyRefusal::NotAuthorized)
 }
 
-fn fallback_pools_authorized(view: &dyn PoolView, pool: &str) -> Option<VerifyRefusal<'static>> {
+fn fallback_member_sets_authorized(
+    view: &dyn MemberSetView,
+    member_set: &str,
+) -> Option<VerifyRefusal<'static>> {
     if !view.has_key() || !view.key_is_scoped() {
         return None;
     }
-    // Walk the fallback chain from `pool`; the names the view hands back are owned, so they are
+    // Walk the fallback chain from `member_set`; the names the view hands back are owned, so they are
     // moved into the visited set rather than copied. `None` stands for the borrowed start.
     let mut visited = foldhash::HashSet::<String>::default();
     let mut current: Option<String> = None;
     loop {
-        let next = view.on_exhausted_fallback(current.as_deref().unwrap_or(pool))?;
-        if let Some(refusal) = pool_authorized(view, &next) {
+        let next = view.on_exhausted_fallback(current.as_deref().unwrap_or(member_set))?;
+        if let Some(refusal) = member_set_authorized(view, &next) {
             return Some(refusal);
         }
         if let Some(walked) = current.take() {
             visited.insert(walked);
         }
-        if next == pool || visited.contains(&next) {
+        if next == member_set || visited.contains(&next) {
             return None;
         }
         current = Some(next);
     }
 }
 
-fn priced<'n>(view: &dyn PoolView, name: &'n str) -> Option<VerifyRefusal<'n>> {
+fn priced<'n>(view: &dyn MemberSetView, name: &'n str) -> Option<VerifyRefusal<'n>> {
     if !(view.has_key() && !view.is_configured(name) && view.is_unpriced(name)) {
         return None;
     }
     Some(VerifyRefusal::NoRate { name })
 }
 
-pub fn destination_guard<'n>(view: &dyn PoolView, pool: &'n str) -> Result<(), VerifyRefusal<'n>> {
-    if let Some(r) = pool_authorized(view, pool) {
+pub fn destination_guard<'n>(
+    view: &dyn MemberSetView,
+    member_set: &'n str,
+) -> Result<(), VerifyRefusal<'n>> {
+    if let Some(r) = member_set_authorized(view, member_set) {
         return Err(r);
     }
-    if let Some(r) = fallback_pools_authorized(view, pool) {
+    if let Some(r) = fallback_member_sets_authorized(view, member_set) {
         return Err(r);
     }
-    if let Some(r) = priced(view, pool) {
+    if let Some(r) = priced(view, member_set) {
         return Err(r);
     }
     Ok(())

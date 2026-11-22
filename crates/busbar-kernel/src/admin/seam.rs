@@ -54,7 +54,7 @@ pub(crate) fn mount_admin(router: CoreRouter) -> CoreRouter {
 }
 
 /// THE CLOSED ADMIN VERB TABLE, as the kernel reads it: the per-verb allow-list's vocabulary
-/// Each verb is authorized by the per-verb allow-list on the admin token.
+/// Each verb is authorized by the per-verb allow-list on the admin credential.
 ///
 /// The table is `busbar-core-admin`'s (the 66 pinned 1.5.5 operations and the 1.6.0 verbs, each
 /// with its snake-case operation name), and the kernel cannot name it — the same reverse edge
