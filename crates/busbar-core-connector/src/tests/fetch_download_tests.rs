@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use busbar_contract::conn::{DeclaredConns, InstanceId, NeedId, PollConns};
+use busbar_contract::conn::{InstanceId, NeedId};
 
 use crate::fetch::{download, Table};
 use crate::Connector;
@@ -23,8 +23,7 @@ fn table() -> Table {
     Table {
         owner: InstanceId(9),
         secured_need: NeedId(1),
-        declared: Arc::clone(&connector) as Arc<dyn DeclaredConns>,
-        conns: connector as Arc<dyn PollConns>,
+        connector,
     }
 }
 
