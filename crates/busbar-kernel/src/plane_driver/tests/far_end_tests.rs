@@ -1165,7 +1165,7 @@ fn request() -> OutboundRequest {
     OutboundRequest {
         text: false,
         member: busbar_contract::kept::Text::EMPTY,
-        pool: busbar_contract::kept::Text::EMPTY,
+        member_set: busbar_contract::kept::Text::EMPTY,
         attempt_no: 1,
         verb: b"POST".to_vec(),
         target: b"/chat".to_vec(),
