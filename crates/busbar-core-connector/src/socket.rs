@@ -56,7 +56,7 @@ pub enum Sock {
     Unix(UnixStream),
 }
 
-/// The stream's own descriptor, lent for the borrow (a [`socket2::SockRef`] of it).
+/// The stream own descriptor, lent for the borrow (a [`socket2::SockRef`] of it).
 #[cfg(unix)]
 impl AsFd for Sock {
     fn as_fd(&self) -> BorrowedFd<'_> {
@@ -67,7 +67,7 @@ impl AsFd for Sock {
     }
 }
 
-/// The stream's own socket, lent for the borrow (a [`socket2::SockRef`] of it).
+/// The stream own socket, lent for the borrow (a [`socket2::SockRef`] of it).
 #[cfg(windows)]
 impl AsSocket for Sock {
     fn as_socket(&self) -> BorrowedSocket<'_> {
