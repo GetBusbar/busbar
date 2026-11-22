@@ -20,6 +20,10 @@ use crate::common;
 /// checks every plane's table is held to (`tests/e2e_xdialect.rs`).
 pub mod xdialect;
 
+/// The MCP plane's cross-revision table (card XD-6-RUN): four caller revisions by five upstream
+/// forms by five operations, and the refused rows (`tests/e2e_xdialect.rs`, `e2e_xdialect_mcp`).
+pub mod xdialect_mcp;
+
 /// The operator's token on every node these tests boot.
 pub const ADMIN_TOKEN: &str = "e2e-listener-admin";
 
@@ -299,6 +303,9 @@ pub struct Deployment {
     /// Providers reached only by a non-llm plane (decisions): `error_map` is the llm plane's key,
     /// and no reached image owns it for these, so it is not written.
     non_llm: Vec<String>,
+    /// Keys written under a provider's `providers.<name>` entry in config.yaml beside its credential (the
+    /// operator's own keys, e.g. its `insecure_transport`), by name, as YAML lines indented under the entry.
+    provider_keys: Vec<(String, String)>,
     identities: String,
     sections: String,
     env: Vec<(String, String)>,
@@ -331,6 +338,7 @@ impl Deployment {
             providers: Vec::new(),
             keyless: Vec::new(),
             non_llm: Vec::new(),
+            provider_keys: Vec::new(),
             identities: String::new(),
             sections: String::new(),
             env: Vec::new(),
@@ -375,12 +383,31 @@ impl Deployment {
         self.provider(name, protocol, base_url)
     }
 
+    /// A provider that takes no credential and that only a plane other than llm reaches: a
+    /// loopback plaintext upstream with no llm-plane `error_map` (no image reaching it owns one).
+    pub fn non_llm_keyless_provider(
+        mut self,
+        name: &str,
+        protocol: &str,
+        base_url: &str,
+    ) -> Deployment {
+        self.keyless.push(name.to_owned());
+        self.non_llm_provider(name, protocol, base_url)
+    }
+
     /// A provider of this protocol at this base URL that takes no credential (`api_key: none`):
     /// a loopback plaintext upstream, as the live engine of the kit runs one. A credential is never
     /// presented over plaintext, so a keyed provider there is not dialled.
     pub fn keyless_provider(mut self, name: &str, protocol: &str, base_url: &str) -> Deployment {
         self.keyless.push(name.to_owned());
         self.provider(name, protocol, base_url)
+    }
+
+    /// One more key of provider `name`'s `providers.<name>` entry in config.yaml, as one flow-YAML line
+    /// (`insecure_transport: { accept: plaintext, reason: "..." }`): what the operator's document states for it.
+    pub fn provider_key(mut self, name: &str, line: &str) -> Deployment {
+        self.provider_keys.push((name.to_owned(), line.to_owned()));
+        self
     }
 
     /// One more `identity-providers` entry: its name and its definition as flow YAML.
@@ -500,6 +527,9 @@ impl Deployment {
                 keyed.push_str(&format!(
                     "  {name}:\n    api_key: {{ env: MOCK_KEY }}\n{auth}"
                 ));
+            }
+            for (_, line) in self.provider_keys.iter().filter(|(of, _)| of == name) {
+                keyed.push_str(&format!("    {line}\n"));
             }
         }
         if catalog.is_empty() {
@@ -626,6 +656,11 @@ impl Drop for Node {
 }
 
 impl Node {
+    /// The node's process id (its `/proc/<pid>` readings: resident memory).
+    pub fn pid(&self) -> u32 {
+        self.child.id()
+    }
+
     pub fn log(&self) -> String {
         std::fs::read_to_string(&self.log).unwrap_or_default()
     }
@@ -755,8 +790,9 @@ pub fn llm_with(
     gate: Option<&Scripted>,
     block: &str,
 ) -> Deployment {
-    let deployment = Deployment::new(tag).provider("mock", "openai", &upstream.url(""));
-    let models = "pools:\n  models:\n    test-model:\n      provider: mock\n";
+    let deployment = Deployment::new(tag).keyless_provider("mock", "openai", &upstream.url(""));
+    let models = "pools:\n  models:\n    test-model:\n      provider: mock\n  \
+         insecure_transport: { accept: plaintext, reason: \"loopback scripted upstream\" }\n";
     match gate {
         None => deployment.section(&format!(
             "{models}  e2e:\n    members:\n      - {{ model: test-model }}\n{block}"
@@ -772,11 +808,27 @@ pub fn llm_with(
 }
 
 /// The `hooks:` definition of the gate `gate`, decided by the far end at `target`. A gate that
-/// cannot be asked refuses (`on_error: reject`), so an unasked gate never passes for an allow.
+/// cannot be asked refuses (`on_error: reject`), so an unasked gate never passes for an allow. Its
+/// reject message is shown to the caller (`expose_message: true`), so a test can tell the gate's own
+/// refusal from any other policy refusal.
 pub fn gate_hook(target: &Scripted) -> String {
+    gate_hook_granted(target, "    prompt: ro\n")
+}
+
+/// [`gate_hook`] granted no prompt (`prompt:` left at its default `no`): the gate of a route that
+/// carries no conversation, such as the realtime ticket mint. The streaming plane projects no
+/// content, and a gate granted the prompt where none is projected cannot be asked: core answers
+/// it as a failed required gate (503), never as the gate's own decision.
+pub fn unprompted_gate_hook(target: &Scripted) -> String {
+    gate_hook_granted(target, "")
+}
+
+/// The gate `gate` at `target` with `grants` (whole lines, indented four spaces).
+fn gate_hook_granted(target: &Scripted, grants: &str) -> String {
     format!(
-        "hooks:\n  gate:\n    module: webrequest\n    kind: gate\n    prompt: ro\n    \
-         timeout_ms: 2000\n    on_error: reject\n    settings: {{ url: \"{}\" }}\n    \
+        "hooks:\n  gate:\n    module: webrequest\n    kind: gate\n{grants}    \
+         timeout_ms: 2000\n    on_error: reject\n    expose_message: true\n    \
+         settings: {{ url: \"{}\" }}\n    \
          insecure_transport: {{ accept: plaintext, reason: \"loopback test gate\" }}\n",
         target.url("/decide")
     )
@@ -1072,13 +1124,13 @@ fn amz_time(epoch: u64) -> (String, String) {
     (stamp, date)
 }
 
-/// Mint a key that also carries an AWS credential (`issue_aws_credential`): the key, then its
+/// Mint a key that also carries a SigV4 credential (`issue: ["sigv4"]`): the key, then its
 /// access key id and secret access key.
 pub fn mint_aws(node: &Node, name: &str) -> Result<(Key, String, String), String> {
     let reply = node.operator(
         "POST",
         "/api/v1/admin/keys",
-        Some(&json!({ "name": name, "issue_aws_credential": true })),
+        Some(&json!({ "name": name, "issue": ["sigv4"] })),
     );
     if reply.status >= 300 {
         return Err(format!("the operator mints an AWS key: {}", reply.status));
@@ -1091,12 +1143,23 @@ pub fn mint_aws(node: &Node, name: &str) -> Result<(Key, String, String), String
             .map(str::to_owned)
             .ok_or_else(|| format!("the mint states no `{name}`"))
     };
+    // The credential a mint naming `issue` answers: `issued: [{kind, public_id, secret}]`, once.
+    let issued = |name: &str| {
+        let entry = &minted["issued"][0];
+        if entry["kind"] != "sigv4" {
+            return Err(format!("the mint issues no sigv4 credential: {minted}"));
+        }
+        entry[name]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| format!("the issued credential states no `{name}`"))
+    };
     Ok((
         Key {
             id: field("id")?,
             token: field("token")?,
         },
-        field("aws_access_key_id")?,
-        field("aws_secret_access_key")?,
+        issued("public_id")?,
+        issued("secret")?,
     ))
 }

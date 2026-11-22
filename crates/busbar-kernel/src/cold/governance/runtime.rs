@@ -22,10 +22,20 @@ pub(crate) fn at_rest_envelope(prefix: &str, kid: &str, nonce: &[u8], sealed: &[
     format!("{prefix}{kid}:{}:{}", b64.encode(nonce), b64.encode(sealed))
 }
 
-/// `at_rest`: a refused kid, remembered once (at most the cap) and audited once.
+/// `at_rest`: a refused kid, remembered once (at most the cap) and audited once. Runs only when a
+/// sealed credential does not open (a refusal); true on the first sight of `kid`.
 #[cold]
-pub(crate) fn at_rest_refused_kid(seen: &mut std::collections::BTreeSet<String>, kid: &str) {
+pub(crate) fn at_rest_refused_kid(
+    seen: &std::sync::Mutex<std::collections::BTreeSet<String>>,
+    cap: usize,
+    kid: &str,
+) -> bool {
+    let mut seen = seen.lock().unwrap_or_else(|e| e.into_inner());
+    if seen.contains(kid) || seen.len() >= cap {
+        return false;
+    }
     seen.insert(kid.to_owned());
+    true
 }
 
 /// `at_rest`: the audit resource naming a refused kid, at most the cap times per process.
@@ -139,5 +149,5 @@ pub(crate) fn self_serve_held_resource(
 pub(crate) fn native_runtime_store_error(
     error: &dyn std::fmt::Display,
 ) -> busbar_contract::records::RecordStoreError {
-    busbar_contract::records::RecordStoreError::from(error.to_string())
+    busbar_contract::records::RecordStoreError(std::borrow::Cow::Owned(format!("{error}")))
 }

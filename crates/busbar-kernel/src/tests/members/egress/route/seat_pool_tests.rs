@@ -173,6 +173,8 @@ fn a_forward_on_a_seat_composed_from_its_upstreams_reaches_the_upstream() {
         pending: None,
         unit: busbar_contract::UnitKey::new(9),
         deadline: None,
+        log: None,
+        subject: None,
     };
     let token = walk.token();
     let make =
@@ -253,6 +255,8 @@ fn a_bound_walk_reaches_only_its_member_and_no_plane_want_widens_it() {
         pending: None,
         unit: busbar_contract::UnitKey::new(9),
         deadline: None,
+        log: None,
+        subject: None,
     };
     // Every member the bound walk picks under `wants`, until it has none left.
     let picks = |wants: Wants| -> Vec<String> {

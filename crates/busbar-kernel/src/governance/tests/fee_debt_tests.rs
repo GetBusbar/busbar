@@ -23,7 +23,14 @@ fn source() -> StorageSource {
 
 async fn observed(gov: &Arc<super::super::GovState>, buckets: &[&str]) -> Arc<FeeDebtObserver> {
     let observer = FeeDebtObserver::reserve(gov, &source()).unwrap();
-    observer.prepare(gov, buckets.iter().copied()).unwrap();
+    observer
+        .prepare(
+            gov,
+            buckets
+                .iter()
+                .map(|b| busbar_contract::kept::off_path::text(b)),
+        )
+        .unwrap();
     observer
 }
 
@@ -220,7 +227,10 @@ async fn unfunded_targets_refuse_before_any_mutation() {
     let observer = FeeDebtObserver::reserve(&gov, &source()).unwrap();
     let other = governance().await;
     assert!(matches!(
-        observer.prepare(&other, ["k"].into_iter()),
+        observer.prepare(
+            &other,
+            [busbar_contract::kept::Text::fixed("k")].into_iter()
+        ),
         Err(FeeDebtRefusal::Identity)
     ));
 }
@@ -230,7 +240,7 @@ async fn unfunded_targets_refuse_before_any_mutation() {
 async fn absorbing_owner() -> (
     Arc<super::super::GovState>,
     super::super::recovery::RecoveryEvent,
-    super::super::raw_recovery::DurableUsageFlight,
+    crate::off_path::governance::raw_recovery::DurableUsageFlight,
 ) {
     use super::super::recovery::RecoveryState;
     let gov = governance().await;

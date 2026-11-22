@@ -5,7 +5,7 @@
 //! this facade; the raw backend stays private to core persistence coordination.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use busbar_contract::persistence::{
@@ -112,12 +112,17 @@ pub struct CoreStore {
     info: BackendInfo,
     limits: Limits,
     pending: Mutex<Pending>,
-    /// Set while every queue slot is held; read lock-free on arrival.
-    exhausted: AtomicBool,
+    /// Unix ms every queue slot became held, 0 while one is free; read lock-free on arrival.
+    /// Written only inside the `pending` critical section that leases or returns a slot.
+    exhausted_ms: AtomicU64,
     pub(super) claim_maintenance: Mutex<super::claims::Maintenance>,
     pub(super) first_start: std::sync::OnceLock<Arc<super::first_start::FirstStart>>,
     /// Receipt identities in generations, and their sweeps (DES-264).
     pub(super) record_ops: super::record_ops::RecordOps,
+    /// The store second a restore of this dataset was detected at (#331), `0` while none was: a
+    /// single-use claim that binds back to before it may have been spent in the window the restore
+    /// lost.
+    restored_at: std::sync::atomic::AtomicU64,
 }
 
 impl CoreStore {
@@ -198,7 +203,8 @@ impl CoreStore {
             claim_maintenance: Mutex::default(),
             first_start: std::sync::OnceLock::new(),
             record_ops: super::record_ops::RecordOps::default(),
-            exhausted: AtomicBool::new(false),
+            restored_at: std::sync::atomic::AtomicU64::new(0),
+            exhausted_ms: AtomicU64::new(0),
             pending: Mutex::new(Pending {
                 authority,
                 accepting: true,
@@ -211,10 +217,30 @@ impl CoreStore {
         })
     }
 
+    /// Take the dataset's restore band (boot, after the restore check).
+    pub(crate) fn note_restore(&self, band: super::restore::RestoreBand) {
+        if band.epoch != 0 {
+            self.restored_at.fetch_max(band.at, Ordering::AcqRel);
+        }
+    }
+
+    /// Whether a single-use claim whose earliest binding instant is `issued_at` (store seconds)
+    /// may have been spent in the window a detected restore lost.
+    #[must_use]
+    pub(crate) fn restore_may_have_spent(&self, issued_at: u64) -> bool {
+        issued_at < self.restored_at.load(Ordering::Acquire)
+    }
+
     /// Whether every queue slot is held. One relaxed load; no lock.
     #[must_use]
     pub fn exhausted(&self) -> bool {
-        self.exhausted.load(Ordering::Relaxed)
+        self.exhausted_ms.load(Ordering::Relaxed) != 0
+    }
+
+    /// Unix ms the slot queue became full, while it still is.
+    #[must_use]
+    pub fn exhausted_since_ms(&self) -> Option<u64> {
+        Some(self.exhausted_ms.load(Ordering::Relaxed)).filter(|since| *since != 0)
     }
 
     /// The `busbar_store_slots` breakdown; its states add up to `pending_operations`.
@@ -588,7 +614,9 @@ impl CoreStore {
                 // Push: lease a slot in the same critical section that inserts the
                 // entry. An empty free list is exactly a full map.
                 let Some(slot) = pending.free.pop() else {
-                    if !self.exhausted.swap(true, Ordering::Relaxed) {
+                    if self.exhausted_ms.load(Ordering::Relaxed) == 0 {
+                        self.exhausted_ms
+                            .store(crate::store::now_ms().max(1), Ordering::Relaxed);
                         self.exhaustion(&pending, true);
                     }
                     return Err(AccessError::Overloaded);
@@ -705,7 +733,7 @@ impl CoreStore {
                     // Pop: the slot returns in the same critical section that removes
                     // the entry. Its next lease carries a larger seq.
                     pending.free.push(entry.slot);
-                    if self.exhausted.swap(false, Ordering::Relaxed) {
+                    if self.exhausted_ms.swap(0, Ordering::Relaxed) != 0 {
                         self.exhaustion(&pending, false);
                     }
                     if let Some(logical) = entry.logical {

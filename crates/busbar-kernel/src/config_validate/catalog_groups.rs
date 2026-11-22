@@ -9,7 +9,7 @@
 //! a member naming no member of its plane, or a provider core's library does not define, is
 //! refused when the catalog is resolved.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 
 use crate::config::{PoolCfg, RootCfg};
 use crate::diagnostics::{coded, diag_warn, CONFIG_POOL_HETEROGENEOUS};
@@ -80,7 +80,7 @@ pub(super) fn any_passthrough(cfg: &RootCfg) -> bool {
 }
 
 /// The fallback group `name` names, when it names one by `on_exhausted: { fallback_pool }`.
-fn fallback_target<'a>(pool: &'a PoolCfg) -> Option<&'a str> {
+fn fallback_target(pool: &PoolCfg) -> Option<&str> {
     match pool.on_exhausted.as_ref()? {
         crate::config::OnExhaustedCfg::FallbackPool(target) => Some(target),
         _ => None,
@@ -89,7 +89,8 @@ fn fallback_target<'a>(pool: &'a PoolCfg) -> Option<&'a str> {
 
 /// Core's group grammar over every plane's named groups: members (BUSBAR-3105), failover (3106),
 /// `on_exhausted` (3107), affinity (3108), fallback cycles (3109), breaker (3110) and the hooks a
-/// group names (3111); the heterogeneous-group advisory; one `context_max` per member of a plane.
+/// group names (3111); the heterogeneous-group advisory. A member's context window is the llm
+/// plane's check over its own block (BUSBAR-3102), never core's.
 pub(super) fn judge(
     cfg: &RootCfg,
     plugins_enabled: bool,
@@ -101,7 +102,6 @@ pub(super) fn judge(
         judge_group(cfg, group, plugins_enabled, errors, advisories);
     }
     fallback_cycles(&groups, errors);
-    conflicting_context_max(&groups, errors);
 }
 
 fn judge_group(
@@ -342,30 +342,6 @@ fn fallback_cycles(groups: &[Group<'_>], errors: &mut Vec<String>) {
             };
             cursor = next;
             pool = next_pool;
-        }
-    }
-}
-
-/// One `context_max` per member of a plane: a member is one lane, so two groups of one plane
-/// giving it two windows is refused.
-fn conflicting_context_max(groups: &[Group<'_>], errors: &mut Vec<String>) {
-    let mut seen: BTreeMap<&str, HashMap<&str, usize>> = BTreeMap::new();
-    for group in groups {
-        let plane = seen.entry(group.plan.instance.as_str()).or_default();
-        for m in &group.pool.members {
-            if let Some(c) = m.context_max {
-                match plane.get(m.model.as_str()) {
-                    Some(existing) if *existing != c => {
-                        errors.push(coded::config_model_invalid(format!(
-                            "model '{}' has conflicting context_max across pools ({} vs {}); a model maps to one lane and must declare a single context_max",
-                            m.model, existing, c
-                        )).into());
-                    }
-                    _ => {
-                        plane.insert(m.model.as_str(), c);
-                    }
-                }
-            }
         }
     }
 }

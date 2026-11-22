@@ -44,7 +44,7 @@ mod listen;
 mod lock;
 mod migrate_1_6;
 mod moves;
-pub use moves::{Adopted, GroupPaths, KeysCarriers, LegacyPlane, Moves};
+pub use moves::{Adopted, GroupPaths, InstalledExporter, KeysCarriers, LegacyPlane, Moves};
 #[cfg(test)]
 mod ops;
 mod outbound_1_6;
@@ -53,6 +53,7 @@ mod overlay;
 mod overlay_hooks;
 pub mod patch;
 pub mod records;
+mod renamed_pools;
 mod retired_carriers;
 mod secret_instances;
 mod settle;
@@ -61,6 +62,9 @@ pub use signed_routes::SignedRoute;
 mod steps;
 mod styles;
 mod templates;
+mod upstream_auth_1_5;
+mod version;
+pub use version::Grammar;
 
 pub use attempt::{attempt_file, write_with_attempt, ATTEMPT_SUFFIX};
 pub use overlay::{Selected, SelectedBy};
@@ -235,9 +239,12 @@ pub struct Facts {
     /// Every key the 1.6.0 providers catalog reads: the catalog grammar's and the installed planes'
     /// declared keys (1k).
     pub catalog_keys: Vec<String>,
-    /// The environment (1t's interpolation, 1k's `BUSBAR_PROVIDERS`).
+    /// The environment (1t's interpolation, 1k's providers launch variable).
     pub env: Env,
-    /// The working directory a relative `BUSBAR_PROVIDERS` is read from, as 1.5.5 read it (1k).
+    /// The name of the 1.5.5 launch variable that selected the providers catalog (1k). The busbar root
+    /// owns the retired launch names; this crate spells none.
+    pub providers_env: &'static str,
+    /// The working directory a relative providers launch variable is read from, as 1.5.5 read it (1k).
     pub cwd: PathBuf,
     /// The linked store images declaring `store::FB_EPHEMERAL` (`Registry::ephemeral_stores`), the MIN-3 absent-store
     /// fact (IF §12.10 item 1): `Some` and the document names no store module, exactly one is named, zero or several
@@ -254,7 +261,11 @@ pub struct Facts {
 impl Facts {
     /// The facts with this process's environment and working directory.
     #[must_use]
-    pub fn of_process(open_units: Vec<String>, catalog_keys: Vec<String>) -> Self {
+    pub fn of_process(
+        open_units: Vec<String>,
+        catalog_keys: Vec<String>,
+        providers_env: &'static str,
+    ) -> Self {
         fn env(name: &str) -> Option<String> {
             std::env::var(name).ok()
         }
@@ -262,6 +273,7 @@ impl Facts {
             open_units,
             catalog_keys,
             env,
+            providers_env,
             cwd: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
             ephemeral_stores: None,
             moves: Moves::default(),
@@ -301,13 +313,13 @@ pub struct Inputs<'a> {
     pub env: OsEnv<'a>,
     /// v1.5.5's interpolation of config.yaml.
     pub interpolate: Interpolate<'a>,
-    /// `--ignore-overlay` (1.5.5's `--safe-mode`): a pending 1.5.5 overlay then refuses.
+    /// `--config-only` (1.5.5's `--safe-mode`): a pending 1.5.5 overlay then refuses.
     pub ignore_overlay: bool,
 }
 
 impl<'a> Inputs<'a> {
     /// `path`, `facts` and `check`, with an empty overlay environment, the text taken as already
-    /// resolved, and `--ignore-overlay` unset.
+    /// resolved, and `--config-only` unset.
     #[must_use]
     pub fn new(path: &'a Path, facts: &'a Facts, check: Check<'a>) -> Self {
         Self {
@@ -428,6 +440,20 @@ impl Plan {
         self.overlay.as_ref()
     }
 
+    /// For a plan that `--validate` judges in memory and never writes: the 1.5.5 admin token
+    /// reference becomes the settings shape boot's write gives it, without resolving the reference
+    /// (no secret instance is open). Boot's own write resolves it and refuses one that does not.
+    ///
+    /// # Errors
+    /// CONFIG when an operator definition carries both `token:` and `settings:`.
+    #[cold]
+    #[inline(never)]
+    pub fn judge_operator_tokens(&mut self) -> Result<(), Refusal> {
+        entered!(other);
+        self.planned = admin_token::judge_operator_tokens(&self.planned, &self.facts)?;
+        Ok(())
+    }
+
     /// The stamped document [`write`] puts in place of config.yaml.
     #[must_use]
     pub fn planned(&self) -> &str {
@@ -454,6 +480,22 @@ impl Plan {
     #[must_use]
     pub fn digest(&self) -> [u8; 32] {
         self.digest
+    }
+
+    /// The planned config.yaml with step 5's admin token digest applied (ADMIN-TOKEN-MIGRATE): each
+    /// operator definition's 1.5.5 `token:` resolved through [`Operator::digest`] and replaced by
+    /// `settings: {sha256}`, exactly as [`write_settled`] writes it. `None` when the plan carries no
+    /// such definition. For `busbar --validate`, which judges the document boot writes and writes
+    /// nothing; call it once the secret instances are open. The digest is never reported.
+    ///
+    /// # Errors
+    /// As step 5: CONFIG naming the definition, never a value, when the reference does not resolve;
+    /// VERIFY when the writer cannot keep the operator's text.
+    #[cold]
+    #[inline(never)]
+    pub fn planned_with_operator_digest(&self) -> Result<Option<String>, Refusal> {
+        let digested = admin_token::digest_operator_tokens(&self.planned, &self.facts)?;
+        Ok((digested != self.planned).then_some(digested))
     }
 
     /// The text the boot reads in place of the file at `path` (§3 step 2): the planned config.yaml
@@ -609,7 +651,7 @@ fn unadopted_roots(planned: &str, facts: &Facts) -> Vec<Change> {
         .map(|key| {
             let shown = migrate_1_6::escape_control(key);
             Change {
-                step: 0,
+                step: Grammar::Format(0),
                 path: vec![key.to_owned()],
                 action: Action::Report,
                 to: None,
@@ -766,15 +808,24 @@ fn rerun(plan: &Plan, settled: &[Settled], check: Check<'_>) -> Result<Rerun, Re
 
 /// Step 5's refusals without its writes: the settled document is re-planned and judged exactly as
 /// [`write_attempted`] will judge it, under the same lock, and nothing is written. The converting
-/// boot calls this before it converts the store, so a refusal changes nothing (#328).
+/// boot calls this before it converts the store, so a refusal changes nothing (#328). It answers the
+/// groups the planes' answers renamed ([`Applied::renamed`]; none when a peer stamped the file
+/// first), so the store's key grants are rewritten as the document's role bindings are.
 ///
 /// # Errors
 /// As [`write_settled`], for everything before its first write.
 #[cold]
 #[inline(never)]
-pub fn check_settled(plan: &Plan, settled: &[Settled], check: Check<'_>) -> Result<(), Refusal> {
+pub fn check_settled(
+    plan: &Plan,
+    settled: &[Settled],
+    check: Check<'_>,
+) -> Result<Vec<(String, String)>, Refusal> {
     let _held = lock::Held::take(&plan.path)?;
-    rerun(plan, settled, check).map(drop)
+    Ok(match rerun(plan, settled, check)? {
+        Rerun::StampedByPeer => Vec::new(),
+        Rerun::Ready(ready) => ready.applied.renamed().to_vec(),
+    })
 }
 
 /// [`write_settled`] with the store side of step 5: `attempted` begins (5S) after the re-run and the
@@ -898,12 +949,15 @@ struct Chained {
     changes: Vec<Change>,
 }
 
-/// The steps of `ladder` from `from` up to its target, one per format, over the source text in
-/// memory, then one stamp of the target (replacing a stamped start's). The shipped ladder is
-/// [`steps::SHIPPED`]; a test runs a longer one.
+/// The steps of `ladder` from the source's grammar ([`version::detect`], the one place a version is
+/// detected) up to its target, each step from the grammar the one before it wrote, over the source
+/// text in memory, then one stamp of the target (replacing a stamped start's). The shipped ladder
+/// is [`steps::SHIPPED`]; a test runs a longer one.
 ///
 /// # Errors
-/// A step's refusal; VERIFY when the ladder holds no step from a format on the way.
+/// A step's refusal; UNSUPPORTED in the shape's words when no step reads the source's older shape
+/// (a 1.x config today); VERIFY when the ladder holds no step from a format on the way, or its
+/// steps do not reach the target.
 fn chain(
     ladder: steps::Ladder<'_>,
     path: &Path,
@@ -913,6 +967,8 @@ fn chain(
     overlay: Option<&overlay::Read>,
     report: &mut Vec<String>,
 ) -> Result<Chained, Refusal> {
+    let detected = version::detect(source, from, facts.env)?;
+    let start = detected.grammar;
     let mut work = steps::Work {
         path,
         facts,
@@ -920,20 +976,28 @@ fn chain(
         report,
         catalog: None,
         marks: Vec::new(),
-        step: from,
+        step: start,
         changes: Vec::new(),
         typed: Vec::new(),
     };
     let mut text = source.to_owned();
     let steps::Ladder { steps, target } = ladder;
-    for at in from..target {
-        let step = steps.iter().find(|step| step.from == at).ok_or_else(|| {
-            Refusal::Authored(format!(
-                "this busbar holds no upgrade step from format {at} to {}; nothing was written",
-                at + 1
-            ))
-        })?;
+    let goal = Grammar::Format(target);
+    let mut at = start;
+    let mut taken = 0;
+    while at != goal {
+        let step = steps
+            .iter()
+            .find(|step| step.from == at)
+            .ok_or_else(|| detected.no_step(at))?;
+        taken += 1;
+        if taken > steps.len() {
+            return Err(Refusal::Authored(format!(
+                "this busbar's upgrade steps do not reach {goal} from {start}; nothing was written"
+            )));
+        }
         text = step.apply(&text, &mut work)?;
+        at = step.to;
     }
     Ok(Chained {
         text: patch::stamp(&text, target)?,

@@ -20,27 +20,26 @@ pub(crate) fn services_demotion_key(instance: &str, counterparty: &str) -> Strin
     )
 }
 
-/// The one-time durable binding row of a principal seen for the first time: absent, then put.
+// --- export::delivery: first-sight paths of crate::export::delivery ---
+
+/// `export::delivery::count_custody`: the first custody answer of `level` an instance's `stream`
+/// counts registers its counter, and the handle is kept once the process recorder is installed.
 #[cold]
-pub(crate) fn services_caller_binding(
-    op: crate::persistence::scoped::Op,
-    schema: &str,
-    principal: &str,
-    proposed: &str,
-) -> crate::persistence::scoped::Request {
-    use crate::persistence::scoped::{Expected, Mutation, Predicate, Request};
-    Request {
-        op,
-        predicates: vec![Predicate {
-            schema: schema.to_owned(),
-            key: principal.as_bytes().to_vec(),
-            expected: Expected::Absent,
-        }],
-        mutations: vec![Mutation::Put {
-            schema: schema.to_owned(),
-            key: principal.as_bytes().to_vec(),
-            value: busbar_contract::Secret::new(proposed.as_bytes().to_vec()),
-        }],
+pub(crate) fn export_custody_first(instance: &str, stream: &'static str, level: &'static str) {
+    let counter = metrics::counter!(
+        crate::export::delivery::EXPORT_CUSTODY_TOTAL,
+        "instance" => instance.to_owned(),
+        "stream" => stream,
+        "level" => level
+    );
+    counter.increment(1);
+    if crate::snapshot::recorder_installed() {
+        crate::export::delivery::CUSTODY_COUNTERS
+            .write()
+            .unwrap_or_else(|p| p.into_inner())
+            .entry(Box::from(instance))
+            .or_default()
+            .insert((stream, level), counter);
     }
 }
 
@@ -79,11 +78,18 @@ pub(crate) fn inbound_refusal_of(resp: axum::response::Response) -> crate::inbou
     }
 }
 
-/// A unit refusal's rendered bytes moved into its wire refusal: each field name must be text.
+/// A unit refusal's wire refusal: its rendered challenge or producer answer, else a bare `status`
+/// with no fields and no body, moved into the wire refusal. Each field name must be text.
 #[cold]
 pub(crate) fn inbound_unit_refusal(
-    rendered: crate::plane_driver::Rendered,
+    rendered: Option<crate::plane_driver::Rendered>,
+    status: u32,
 ) -> Result<crate::inbound::Refusal, &'static str> {
+    let rendered = rendered.unwrap_or_else(|| crate::plane_driver::Rendered {
+        status,
+        fields: Vec::new(),
+        body: Vec::new(),
+    });
     let crate::plane_driver::Rendered {
         status,
         fields: rendered_fields,
@@ -102,14 +108,6 @@ pub(crate) fn inbound_unit_refusal(
         fields,
         body,
     })
-}
-
-// --- ratelimit ---
-
-/// The limiter's first sight of a principal in a window: key it once.
-#[cold]
-pub(crate) fn ratelimit_principal_key(principal: &str) -> String {
-    principal.to_owned()
 }
 
 // --- telemetry ---
@@ -203,16 +201,20 @@ pub(crate) fn telemetry_failover_first(pool_label: &str, reason: &'static str) {
     }
 }
 
-/// The pool-depth gauge's first sight of a pool label: intern it once.
+/// The pool-depth gauge's first sight of a pool label: intern it once (another thread may have
+/// interned it since the caller looked), release the intern table, then set the gauge.
 #[cold]
-pub(crate) fn telemetry_pool_label(pool_label: &str) -> std::sync::Arc<str> {
-    let mut held = crate::telemetry::POOL_LABELS
-        .write()
-        .unwrap_or_else(|p| p.into_inner());
-    std::sync::Arc::clone(
-        held.entry(Box::from(pool_label))
-            .or_insert_with(|| std::sync::Arc::from(pool_label)),
-    )
+pub(crate) fn telemetry_pool_queued_first(pool_label: &str, depth: i64) {
+    let pool = {
+        let mut held = crate::telemetry::POOL_LABELS
+            .write()
+            .unwrap_or_else(|p| p.into_inner());
+        std::sync::Arc::clone(
+            held.entry(Box::from(pool_label))
+                .or_insert_with(|| std::sync::Arc::from(pool_label)),
+        )
+    };
+    metrics::gauge!(crate::snapshot::POOL_QUEUED, "pool" => pool).set(depth as f64);
 }
 
 /// The first unbanked translation for `(from, to)`: register its counter and keep the handle.
@@ -274,14 +276,27 @@ pub(crate) fn telemetry_upstream_failure_first(
 
 // --- router ---
 
-/// A request panicked but the kernel's hook saw nothing (another hook replaced it): the 500's log
-/// says so.
+/// A refused request's plain-text 413: when its body is the framework's own body-limit text, it
+/// is answered as `render` spells the refusal; any other 413 keeps its bytes.
 #[cold]
-pub(crate) fn router_panic_unseen() -> (String, String) {
-    (
-        "<unknown: another panic hook replaced the kernel's>".to_owned(),
-        String::new(),
-    )
+pub(crate) async fn router_reshape_413(
+    render: impl FnOnce() -> axum::response::Response,
+    resp: axum::response::Response,
+) -> axum::response::Response {
+    use http_body_util::BodyExt as _;
+    let (parts, body) = resp.into_parts();
+    let bytes = match body.collect().await {
+        Ok(collected) => collected.to_bytes(),
+
+        Err(_) => return axum::response::Response::from_parts(parts, axum::body::Body::empty()),
+    };
+    if !bytes
+        .windows(crate::router::AXUM_BODY_LIMIT_413_MARKER.len())
+        .any(|w| w == crate::router::AXUM_BODY_LIMIT_413_MARKER)
+    {
+        return axum::response::Response::from_parts(parts, axum::body::Body::from(bytes));
+    }
+    render()
 }
 
 /// Where a request's panic happened, as `file:line:column`, for its log line.
@@ -307,7 +322,7 @@ pub(crate) fn router_panic_backtrace(captured: &std::backtrace::Backtrace) -> St
 /// carry.
 #[cold]
 pub(crate) fn ingress_refusal_text(text: &dyn std::fmt::Display) -> String {
-    text.to_string()
+    format!("{text}")
 }
 
 // --- door and json ---
@@ -315,7 +330,7 @@ pub(crate) fn ingress_refusal_text(text: &dyn std::fmt::Display) -> String {
 /// door: a verify refusal's message, rendered once on the refusal path.
 #[cold]
 pub(crate) fn door_refusal_message(refusal: &crate::door::VerifyRefusal<'_>) -> String {
-    refusal.to_string()
+    format!("{refusal}")
 }
 
 /// json: the log line for an unparseable body, rendered once on the error path.

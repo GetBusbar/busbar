@@ -10,13 +10,6 @@ mod linked {
         install();
         busbar_kernel::plane_driver::registry::plane_decls()
     }
-    pub(super) fn fallback() -> &'static PlaneDecl {
-        planes()
-            .iter()
-            .copied()
-            .find(|decl| decl.fallback)
-            .expect("the actual distribution declares its fallback")
-    }
 }
 
 use crate::root::test_plugins as plugins;
@@ -29,8 +22,7 @@ fn resolved(sections: &str) -> RootCfg {
     linked::install();
     let yaml = format!(
         "store: {{module: memory}}\n\
-         providers:\n  acme: {{ api_key: none }}\n\
-         pools:\n  models:\n    m: {{ provider: acme }}\n{sections}"
+         providers:\n  acme: {{ api_key: none }}\n{sections}"
     );
     let deploy =
         busbar_kernel::config::deploy_from_yaml_str(&yaml, &crate::root::boot::axis_test_grammar())
@@ -38,16 +30,19 @@ fn resolved(sections: &str) -> RootCfg {
     let mut defs = std::collections::HashMap::new();
     defs.insert(
         "acme".to_string(),
+        // A plane row's hooks are inert (R19): the protocol is a word the admitted plane images
+        // declare (`D_DIALECT`), as the configuration fixtures read it.
         busbar_contract::yaml::from_str(&format!(
             "protocol: {}\nbase_url: https://api.example.com\n",
-            (linked::fallback().provider_dialects)(linked::fallback())
-                .first()
-                .expect("the actual fallback declares provider dialects")
+            crate::distribution::config_validation_application::proto_a()
         ))
         .expect("provider def"),
     );
     let mut cfg = busbar_kernel::config::resolve(&deploy, &defs)
         .unwrap_or_else(|e| panic!("the document resolves: {e:?}"));
+    // The admin chain defaults to `[<operator>, keys]`: bind the linked operator as process start
+    // does before `default_none` reads it.
+    plugins::bind_operator();
     let mut auth = busbar_kernel::config::AuthCfg::default_none();
     auth.chain = vec![busbar_kernel::config::AuthChainEntry::bare("keys")];
     let credentials = plugins::scratch("plane-integration-credentials");

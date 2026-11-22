@@ -84,8 +84,9 @@ pub struct What {
     /// What kind of operation, as the caller names it.
     pub op_class: OpClassId,
     /// Where it went, once the trust unit had judged the destination. Absent when the unit never
-    /// left the node.
-    pub destination: Option<String>,
+    /// left the node. A live record borrows the lane's declared name (`LaneId` words are static);
+    /// a record read back from the journal owns its text.
+    pub destination: Option<std::borrow::Cow<'static, str>>,
     /// The unit that caused this one, if any.
     pub parent: Option<UnitKey>,
     /// The digest of the hook chain as it stood before the unit ran.
@@ -319,13 +320,32 @@ pub struct UnitFacts {
     /// final (the optional delivery tail). `None` on every record sealed before it, and on a line
     /// that is not a delivered answer's.
     pub delivery: Option<DeliveryFacts>,
+    /// Who minted the credential that admitted the unit, when core's issuer did (OAUTH-CORE S14):
+    /// sealed as the optional minted-via tail, last of the unit's facts. `None` on every record
+    /// sealed before it, and for a unit any other credential admitted.
+    pub minted_via: Option<MintedVia>,
 }
 
+/// THE MINTED-VIA GROUP OF A UNIT'S RECORD (OAUTH-CORE S14): the provider that issued the credential
+/// the unit was admitted on and the client that credential was issued to. Opaque texts, as the
+/// issuer states them: core reads no meaning into either.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MintedVia {
+    /// The issuing provider's name (`oauth_as` for core's own issuer).
+    pub issuer: String,
+    /// The client reference the credential was issued to.
+    pub client: String,
+}
+
+/// The text a journal body frames before the minted-via tail, so it stands apart from a delivery
+/// tail (whose first text is a delivery state) without a second spelling.
+pub(crate) const MINTED_VIA_MARK: &str = "minted_via";
+
 /// The delivery states a record frames, in tag order.
-pub const DELIVERY_STATES: [&str; 3] = ["whole", "part", "none"];
+const DELIVERY_STATES: [&str; 3] = ["whole", "part", "none"];
 
 /// The reasons a delivery that is not `whole` frames, in tag order.
-pub const DELIVERY_REASONS: [&str; 6] = [
+const DELIVERY_REASONS: [&str; 6] = [
     "caller_gone",
     "deadline",
     "cancelled",
@@ -794,6 +814,15 @@ impl AuditChain {
     /// The anchors this node has published. See [`crate::heads`].
     pub fn heads(&self) -> &crate::heads::HeadHistory {
         &self.heads
+    }
+
+    /// CARRY THE ANCHORS THE STORE RETAINED (audit-chain-digest-v4 §6) in place of the ones this
+    /// chain rebuilt from its records: an anchor outlives a record that no longer decodes or was
+    /// cut. Later lines sample on from them.
+    #[must_use]
+    pub fn with_heads(mut self, heads: crate::heads::HeadHistory) -> Self {
+        self.heads = heads;
+        self
     }
 
     /// Check one record's signature against one key.

@@ -7,6 +7,9 @@
 //! the last key served, so a row deleted or added between pages can neither be skipped nor repeated.
 //! It is bound to the operation and to the filters that produced it; used anywhere else it is 400
 //! `cursor_mismatch`. The legacy `o:` offset cursor is gone: it is `malformed_cursor`.
+//!
+//! `limit` has one rule on every list: absent is the list's default; a decimal integer is clamped
+//! to `1..=LIST_LIMIT_MAX`; anything else (`abc`, `-1`, `2.5`, empty) is 400 `invalid_query_value`.
 
 use std::collections::HashMap;
 
@@ -84,14 +87,53 @@ fn decode(raw: &str) -> Option<(&str, &str, String)> {
     Some((op, filter, key))
 }
 
+/// The cursor codec for the engine fuzz harness (`fuzz/`; feature `fuzz`, off by default: no
+/// shipped build holds it). It adds no logic: [`window`] reads a client's `cursor` through the same
+/// `decode`, and list pages mint theirs with the same `encode`.
+#[cfg(feature = "fuzz")]
+pub mod fuzz_entry {
+    /// The operation, filter digest and sort key a client `cursor` names, if it is well formed.
+    #[must_use]
+    pub fn decode(raw: &str) -> Option<(&str, &str, String)> {
+        super::decode(raw)
+    }
+
+    /// The cursor a page of operation `op` under filter digest `filter` mints after `last_key`.
+    #[must_use]
+    pub fn encode(op: &str, filter: &str, last_key: &str) -> String {
+        super::encode(op, filter, last_key)
+    }
+}
+
 fn mismatch() -> Response {
-    busbar_kernel::admin::gate::admin_error_envelope_with(
-        400,
-        "invalid_request",
-        Some("cursor_mismatch"),
-        "this `cursor` was issued for another operation or another set of filters",
-        &busbar_contract::json::json!({}),
+    err_json_cond(
+        &AdminError::Validation(
+            "this `cursor` was issued for another operation or another set of filters".into(),
+        ),
+        Cond::CursorMismatch,
     )
+}
+
+/// The one `limit` rule of every admin list: absent is `default_limit`; a decimal integer is
+/// clamped to `1..=LIST_LIMIT_MAX`; anything else is refused with the reason it gives.
+pub fn limit(q: &HashMap<String, String>, default_limit: usize) -> Result<usize, String> {
+    match q.get("limit") {
+        None => Ok(default_limit.clamp(1, LIST_LIMIT_MAX)),
+        Some(raw) => {
+            let digits = !raw.is_empty() && raw.bytes().all(|b| b.is_ascii_digit());
+            if !digits {
+                // The words `GET /keys` has always answered (keys_error_wire.json pins them).
+                return Err(format!(
+                    "invalid `limit`: expected an integer (max {LIST_LIMIT_MAX})"
+                ));
+            }
+            // All digits: a value past `usize` is just very large, so it clamps like one.
+            Ok(raw
+                .parse::<usize>()
+                .unwrap_or(LIST_LIMIT_MAX)
+                .clamp(1, LIST_LIMIT_MAX))
+        }
+    }
 }
 
 /// `410 cursor_expired`: the cursor is below what is still held; `oldest_available` is a cursor
@@ -113,11 +155,12 @@ pub fn window(
     filter: &str,
     default_limit: usize,
 ) -> Result<Window, Box<Response>> {
-    let limit = q
-        .get("limit")
-        .and_then(|s| s.parse::<usize>().ok())
-        .unwrap_or(default_limit)
-        .clamp(1, LIST_LIMIT_MAX);
+    let limit = limit(q, default_limit).map_err(|why| {
+        Box::new(err_json_cond(
+            &AdminError::Validation(why),
+            Cond::InvalidQueryValue,
+        ))
+    })?;
     let after = match q.get("cursor") {
         None => None,
         Some(raw) => match decode(raw) {

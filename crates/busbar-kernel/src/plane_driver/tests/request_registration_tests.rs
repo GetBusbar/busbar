@@ -8,6 +8,7 @@ fn definition(name: &str, command: bool) -> Arc<UpstreamDef> {
         name: name.into(),
         resource: None,
         allow_private: false,
+        insecure_transport: None,
         url: (!command).then(|| "https://upstream.example".into()),
         command: command.then(|| StdioCommand {
             argv: vec!["/usr/bin/true".into()],
@@ -1015,7 +1016,8 @@ fn a_narrowed_member_grant_loses_the_member_on_the_current_check() {
 #[test]
 fn a_scope_local_unit_resolves_the_one_entry_the_grant_reaches_and_routes_nowhere() {
     let routes = section_routes("pool");
-    let reaches: [(&[&str], Result<&[&str], AdmissionError>); 3] = [
+    type Reach<'a> = (&'a [&'a str], Result<&'a [&'a str], AdmissionError>);
+    let reaches: [Reach<'_>; 3] = [
         (&["m1"][..], Ok(&["m1"][..])),
         (&["m1", "m2"][..], Ok(&["m1", "m2"][..])),
         (&[][..], Err(AdmissionError::Scope)),
@@ -1075,7 +1077,7 @@ fn an_unrelated_same_name_entry_keeps_its_primary_grant_boundary() {
         .unwrap();
     let granted = |kind: &str| {
         Arc::new(VirtualKey {
-            id: format!("granted-{kind}-m").into(),
+            id: format!("granted-{kind}-m"),
             enabled: true,
             allowed_scopes: Some(vec![busbar_contract::records::ScopeRef {
                 kind: kind.into(),

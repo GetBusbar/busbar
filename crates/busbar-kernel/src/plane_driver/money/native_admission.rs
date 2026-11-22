@@ -4,7 +4,7 @@
 //! Checked installation of the one native request admission into its existing allocation.
 
 use super::*;
-use crate::governance::{LimitBlocked, PLANE_LANE_SEP};
+use crate::governance::LimitBlocked;
 use crate::plane_driver::request_admission::{AdmissionError, AdmittedRequest, CommittingRequest};
 
 #[derive(Debug)]
@@ -238,7 +238,7 @@ impl PlaneMoney {
             .collect();
         // The instance's name is the caller's own, shared.
         let instance = request.context().instance_name();
-        let lane = format!("{instance}{PLANE_LANE_SEP}");
+        let lane = super::instance_lane(&instance);
         let session_lane = shared(&lane);
         let request_pool = shared(request.pool());
         let plan = request
@@ -343,7 +343,7 @@ impl PlaneMoney {
             return Err(NativeAdmissionError::Phase(AdmissionError::Principal));
         }
         let unit = request.unit();
-        let lane = format!("{}{PLANE_LANE_SEP}", request.context().instance());
+        let lane = super::instance_lane(request.context().instance());
         self.install_child_with(
             parent,
             unit,
@@ -402,7 +402,7 @@ impl PlaneMoney {
             key: request.key().clone(),
             cost: request.cost().clone(),
             pool: request.pool().to_owned(),
-            lane: format!("{}{PLANE_LANE_SEP}", request.context().instance()),
+            lane: super::instance_lane(request.context().instance()),
             classes,
             arrived: request.arrived(),
             mode,
@@ -418,16 +418,20 @@ impl PlaneMoney {
             ),
             None => None,
         };
+        // A counted unit's route charges no money unit: its budget is not judged (DESIGN-REFINE
+        // MONEY-DECLARED-UNITS); its limits and its one request are, as any unit's.
+        let charges = request.charges_money();
         let grant = match &observer {
             Some(observer) => self
                 .gov
-                .try_admit_observed(
+                .try_admit_observed_as(
                     &money.cost,
                     &money.key,
                     &money.pool,
                     money.arrived,
                     Some(&plan),
                     observer,
+                    charges,
                 )
                 .map_err(|refused| match refused {
                     crate::governance::fee_debt::ObservedAdmission::Blocked(blocked) => {
@@ -437,9 +441,19 @@ impl PlaneMoney {
                         NativeAdmissionError::Declaration
                     }
                 })?,
-            None => self
+            None if charges => self
                 .gov
                 .try_admit_planned(
+                    &money.cost,
+                    &money.key,
+                    &money.pool,
+                    money.arrived,
+                    Some(&plan),
+                )
+                .map_err(NativeAdmissionError::Blocked)?,
+            None => self
+                .gov
+                .try_admit_counted(
                     &money.cost,
                     &money.key,
                     &money.pool,
@@ -530,7 +544,7 @@ impl PlaneMoney {
         if !Arc::ptr_eq(&self.gov, &pending.gov) {
             return Err(NativeAdmissionError::NotLive);
         }
-        let checkpoint_audit = self.post.checkpoint_facts(key);
+        let checkpoint_audit = super::captured_facts(self.post.as_ref(), key);
         let mut removed = None;
         let result = {
             let mut all = self.shard(key);
@@ -546,6 +560,7 @@ impl PlaneMoney {
                         child_incurred: false,
                     }),
                     completion: Arc::default(),
+                    grant: Arc::downgrade(grant),
                 });
                 let open = Open::new(
                     money.clone(),

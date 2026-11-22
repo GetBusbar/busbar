@@ -82,7 +82,7 @@ impl Who {
         | AUTH_OPERATOR;
 
     /// The set a route's auth mask states; `None` for an empty mask or a bit that names no caller.
-    pub const fn from_mask(mask: u32) -> Option<Self> {
+    pub(crate) const fn from_mask(mask: u32) -> Option<Self> {
         if mask == 0 || mask & !Self::ALL != 0 {
             None
         } else {
@@ -109,12 +109,12 @@ impl Who {
     /// Every member yields a principal a unit can be opened for: a verified principal, or a ticket
     /// core minted for one. A public, optional or signed caller has none; an operator's is the
     /// admin chain's, which opens no unit.
-    pub const fn yields_principal(self) -> bool {
+    const fn yields_principal(self) -> bool {
         self.0 & !(AUTH_PRINCIPAL | AUTH_TICKET) == 0
     }
 
     /// A request on this route can be answered "not verified", so a challenge can apply to it.
-    pub const fn can_challenge(self) -> bool {
+    const fn can_challenge(self) -> bool {
         self.0 & (AUTH_PRINCIPAL | AUTH_OPTIONAL | AUTH_TICKET | AUTH_OPERATOR) != 0
     }
 }
@@ -157,27 +157,6 @@ impl Scope {
         Self::default()
     }
 
-    pub fn walk(kind: &str) -> Self {
-        Self {
-            walk: Some(kind.into()),
-            selected: Arc::from(Vec::new()),
-        }
-    }
-
-    pub fn selected(kinds: &[&str]) -> Self {
-        Self {
-            walk: None,
-            selected: kinds.iter().map(|kind| Box::<str>::from(*kind)).collect(),
-        }
-    }
-
-    pub fn walk_and_selected(kind: &str, kinds: &[&str]) -> Self {
-        Self {
-            walk: Some(kind.into()),
-            selected: kinds.iter().map(|kind| Box::<str>::from(*kind)).collect(),
-        }
-    }
-
     pub fn is_none(&self) -> bool {
         self.walk.is_none() && self.selected.is_empty()
     }
@@ -197,6 +176,19 @@ impl Scope {
 pub enum Money {
     None,
     Unit,
+}
+
+/// Field 3a (DESIGN-REFINE MONEY-DECLARED-UNITS): the money units a route on which money moves may
+/// charge, as its plane stated them (`D_ROUTE_CHARGES`), a subset of the plane's declared usage
+/// classes. Read only where [`Money::Unit`] holds; a route that moves no money charges nothing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Charges {
+    /// The plane stated no item: the route charges every class it declares (fails closed, so no
+    /// route written before the item moves less money than it did).
+    Every,
+    /// The route charges only these classes. None at all is a counted unit: granted, rate limited
+    /// and audited, never priced, never refused for a budget, settled at exactly nothing.
+    Only(Arc<[Box<str>]>),
 }
 
 /// Field 4: whether the route keeps state per caller. A `Distinct` route is served under every chain:
@@ -231,6 +223,8 @@ pub struct RouteRecord {
     /// leaves this false and [`RouteRecord::validate`] refuses the record.
     pub scope_stated: bool,
     pub money: Money,
+    /// Which money units the route may charge where money moves ([`Charges`]).
+    pub charges: Charges,
     pub caller_state: CallerState,
 }
 
@@ -278,6 +272,8 @@ pub enum RecordRefused {
     /// The stated admission holds a word outside its vocabulary, or its scope and the kinds it
     /// names disagree ([`RouteRecord::from_wire`]).
     Admission,
+    /// Money units stated on a route that moves no money.
+    ChargesWithoutMoney,
     /// A kind is named twice, is empty, or is not a plain lowercase name.
     Kind(Box<str>),
 }
@@ -320,6 +316,9 @@ impl std::fmt::Display for RecordRefused {
             Self::Admission => f.write_str(
                 "admission: a word outside its vocabulary, or the scope and its kinds disagree",
             ),
+            Self::ChargesWithoutMoney => {
+                f.write_str("charges: money units on a route that moves no money")
+            }
             Self::Kind(kind) => write!(f, "scope: kind {kind:?} is repeated or not a plain name"),
         }
     }
@@ -335,7 +334,7 @@ fn plain_kind(kind: &str) -> bool {
 }
 
 /// A header value core may send: visible ASCII and spaces, no control byte (so no line break).
-fn header_value(text: &str) -> bool {
+pub(crate) fn header_value(text: &str) -> bool {
     !text.is_empty() && text.bytes().all(|byte| (0x20..0x7f).contains(&byte))
 }
 
@@ -395,7 +394,7 @@ fn states_a_check(challenge: &str) -> bool {
 /// Whether `url` can stand inside the quoted `resource_metadata` value as a URL: not empty, and
 /// none of the bytes RFC 3986 §2 leaves out of a URL that would end or escape a quoted string
 /// (`"`, `\`) or split the value (whitespace).
-fn quotable_url(url: &str) -> bool {
+pub(crate) fn quotable_url(url: &str) -> bool {
     !url.is_empty()
         && !url
             .bytes()
@@ -462,6 +461,9 @@ impl RouteRecord {
         if self.money == Money::Unit && !who.yields_principal() {
             return Err(RecordRefused::MoneyWithoutPrincipal);
         }
+        if self.money == Money::None && self.charges != Charges::Every {
+            return Err(RecordRefused::ChargesWithoutMoney);
+        }
         if self.class == RouteClass::Upgrade && methods != METHOD_GET {
             return Err(RecordRefused::UpgradeMethods);
         }
@@ -500,31 +502,6 @@ impl RouteRecord {
         Ok(())
     }
 
-    /// The challenge core sends on this route's 401, with the plane instance's public URL written
-    /// in. `Err` when the text asks for a public URL the operator did not configure: that route
-    /// is not mounted (the operator's configuration does not meet its need).
-    pub fn mounted_challenge(
-        &self,
-        public_url: Option<&str>,
-    ) -> Result<Option<Box<str>>, NoPublicUrl> {
-        let Some(challenge) = &self.challenge else {
-            return Ok(None);
-        };
-        if !challenge.contains(CHALLENGE_PUBLIC_URL) {
-            return Ok(Some(challenge.clone()));
-        }
-        let url = public_url.ok_or(NoPublicUrl)?.trim_end_matches('/');
-        if !quotable_url(url) {
-            return Err(NoPublicUrl);
-        }
-        let text = challenge.replacen(CHALLENGE_PUBLIC_URL, url, 1);
-        if header_value(&text) {
-            Ok(Some(text.into_boxed_str()))
-        } else {
-            Err(NoPublicUrl)
-        }
-    }
-
     /// A record whose four fields are stated outright, with shared callers, the chain's own
     /// credential header and no challenge: what an engine-side route (core's own, the reference
     /// plane's) and a test's mount table write. Nothing is inferred: the caller states the class,
@@ -538,8 +515,42 @@ impl RouteRecord {
             scope,
             scope_stated: true,
             money,
+            charges: Charges::Every,
             caller_state: CallerState::Shared,
         }
+    }
+
+    /// This record with the money units its plane stated for the route (`D_ROUTE_CHARGES`, read
+    /// through `PlanePort::route_charges`): `None`, no item, charges every class.
+    #[must_use]
+    pub fn with_charges(mut self, charges: Option<&[Box<str>]>) -> Self {
+        self.charges = match charges {
+            None => Charges::Every,
+            Some(names) => Charges::Only(names.iter().cloned().collect()),
+        };
+        self
+    }
+
+    /// Whether a unit on this route moves money: money moves and its charges name at least one
+    /// class (or were not stated). `false` on a [`Money::Unit`] route is a counted unit: price and
+    /// budget admission do not run, while grant, rate limits and audit do (DESIGN-REFINE
+    /// MONEY-DECLARED-UNITS point 2). Core reads only this record; it names no route or class.
+    pub fn charges_money(&self) -> bool {
+        self.money == Money::Unit
+            && match &self.charges {
+                Charges::Every => true,
+                Charges::Only(names) => !names.is_empty(),
+            }
+    }
+
+    /// Whether this route may charge `class`. A class it may not is dropped from the unit's usage
+    /// with the undeclared-class diagnostic, as a class the plane never declared is.
+    pub fn charges_class(&self, class: &str) -> bool {
+        self.money == Money::Unit
+            && match &self.charges {
+                Charges::Every => true,
+                Charges::Only(names) => names.iter().any(|name| &**name == class),
+            }
     }
 }
 
@@ -583,7 +594,7 @@ pub mod wire {
     };
 
     /// The fixed part of a `D_ROUTE_ADMISSION` body.
-    pub const ADMISSION_FIXED: usize = 16;
+    const ADMISSION_FIXED: usize = 16;
 
     /// A decoded `D_ROUTE_ADMISSION` body.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -619,62 +630,6 @@ pub mod wire {
         }
         body.extend_from_slice(item.walk_kind.as_bytes());
         body
-    }
-}
-
-impl RouteRecord {
-    /// The record of a route whose image declares its admission item. Every field is read from
-    /// what the image stated; a word outside its vocabulary, a walk kind without the walk bit or
-    /// the bit without a kind, and selected without kinds are `None` (the loader refuses the
-    /// image, naming the route). The result still passes through [`RouteRecord::validate`].
-    pub fn from_wire(
-        flags: u32,
-        auth: u32,
-        cred_header: Option<&str>,
-        resource_kinds: &[Box<str>],
-        admission: &wire::AdmissionItem<'_>,
-        challenge: Option<&str>,
-    ) -> Option<Self> {
-        let class = RouteClass::from_flags(flags)?;
-        let who = Who::from_mask(auth)?;
-        let walks = admission.scope & wire::SCOPE_WALK != 0;
-        let selects = admission.scope & wire::SCOPE_SELECTED != 0;
-        let none = admission.scope == wire::SCOPE_NONE;
-        if admission.scope == 0
-            || admission.scope & !(wire::SCOPE_NONE | wire::SCOPE_WALK | wire::SCOPE_SELECTED) != 0
-            || (admission.scope & wire::SCOPE_NONE != 0 && !none)
-            || walks == admission.walk_kind.is_empty()
-            || selects == resource_kinds.is_empty()
-        {
-            return None;
-        }
-        let money = match admission.money {
-            wire::MONEY_NONE => Money::None,
-            wire::MONEY_UNIT => Money::Unit,
-            _ => return None,
-        };
-        let caller_state = match admission.callers {
-            wire::CALLERS_SHARED => CallerState::Shared,
-            wire::CALLERS_DISTINCT => CallerState::Distinct,
-            _ => return None,
-        };
-        Some(Self {
-            class,
-            who,
-            cred_header: cred_header.map(|header| header.to_ascii_lowercase().into_boxed_str()),
-            challenge: challenge.map(Box::from),
-            scope: Scope {
-                walk: walks.then(|| Box::from(admission.walk_kind)),
-                selected: if selects {
-                    resource_kinds.iter().cloned().collect()
-                } else {
-                    Arc::from(Vec::new())
-                },
-            },
-            scope_stated: true,
-            money,
-            caller_state,
-        })
     }
 }
 
