@@ -10,9 +10,11 @@
 use std::sync::Arc;
 
 use axum::response::Response;
+use busbar_contract::route::RouteAuth;
 use busbar_kernel::auth::admission_table::{BodyBy, Refusal};
 use busbar_kernel::auth::core_answer;
-use busbar_kernel::inbound::native::RequestBinding;
+use busbar_kernel::auth::native_chain::{NativeChain, Stamp};
+use busbar_kernel::inbound::native::{RequestBinding, RouteTarget};
 use busbar_kernel::inbound::request_snapshot::ChargedRequestSnapshot;
 use busbar_kernel::plane_driver::port::PortSeat;
 use busbar_kernel::plane_driver::port_session::ToClient;
@@ -22,6 +24,132 @@ use super::{data, InputError};
 /// Whether a credential carrier of the route is on the request's head. It changes what core
 /// records for an unverified request and, on a Bearer challenge, adds RFC 6750's
 /// `error="invalid_token"` to the 401's `WWW-Authenticate`; never its status or body.
+/// A4 design 3: whether the listener data chain's responders run on this request and its answer carries
+/// their stamp, by route class alone (never by which plane serves it). Every plane line does (its public
+/// lines and served `/.well-known/*` documents included: browser clients fetch them cross-origin), as do
+/// a keyed core route, core's other public documents (a protected resource's metadata) and a head no
+/// route matched. Core's reserved routes (`/auth/token`, health probes, the connect door) are called
+/// server to server and an operator route lives on the admin door: neither does.
+pub(super) fn stamps(binding: &RequestBinding) -> bool {
+    match binding.route().target() {
+        RouteTarget::Plane(_) | RouteTarget::Unrouted | RouteTarget::Core(RouteAuth::Key) => true,
+        RouteTarget::Core(RouteAuth::None) => {
+            !busbar_kernel::plugin_routes::is_core_reserved(path_of(&binding.head().target))
+        }
+        RouteTarget::Core(RouteAuth::Admin) => false,
+    }
+}
+
+/// The path of a request target: what precedes its query.
+pub(super) fn path_of(target: &str) -> &str {
+    target.split_once('?').map_or(target, |(path, _)| path)
+}
+
+/// A4 design 3: run `chain`'s responders on this request once ([`RequestBinding::respond`]) and keep
+/// their stamp on the binding. Answers the status a responder named, for core to answer instead of
+/// routing.
+pub(super) async fn respond(
+    binding: &RequestBinding,
+    chain: &NativeChain,
+) -> Result<Option<u16>, InputError> {
+    let deadline = binding.deadline().ok_or(InputError::Invalid)?;
+    let mono_ns = binding.mono_ns().ok_or(InputError::Invalid)?;
+    let cx = busbar_ports::CallCx {
+        deadline,
+        request_id: binding.invocation().request_id().get(),
+        stack: Default::default(),
+        mono_ns,
+    };
+    Ok(binding.respond(chain, cx).await)
+}
+
+/// A4 design 3: core's answer when a responder named a status (a browser's preflight from an allowed
+/// origin): that status, an empty body, the request's stamp on its head. No unit is opened, no money
+/// moves and no plane is called.
+pub(super) fn responded(binding: &RequestBinding, status: u16) -> Result<Response, InputError> {
+    tracing::debug!(status, "native request responded");
+    let mut response = data::refusal_response(
+        vec![
+            ToClient::Head {
+                status,
+                fields: Vec::new(),
+            },
+            ToClient::End,
+        ],
+        &binding.request().storage(),
+    )?;
+    if let Some(stamp) = binding.stamp() {
+        stamp_head(&mut response, stamp);
+    }
+    Ok(response)
+}
+
+/// A4 design 3: write a request's stamp onto its answer's head, just before the head is composed. The
+/// responders own CORS: every `access-control-*` field core or the plane wrote is dropped, and each
+/// field the stamp names replaces the answer's own (set), except `vary`, whose tokens are appended to the
+/// answer's, each once. A switch of protocols (101) carries none: a WebSocket has no CORS. Applying a
+/// stamp twice gives the same head.
+pub(super) fn stamp_head(response: &mut Response, stamp: &Stamp) {
+    use axum::http::header::{HeaderName, HeaderValue, VARY};
+    if response.status() == axum::http::StatusCode::SWITCHING_PROTOCOLS {
+        return;
+    }
+    let headers = response.headers_mut();
+    let owned: Vec<HeaderName> = headers
+        .keys()
+        .filter(|name| name.as_str().starts_with("access-control-"))
+        .cloned()
+        .collect();
+    for name in owned {
+        headers.remove(name);
+    }
+    // Every name the stamp sets is cleared once, then the stamp's fields are appended in chain order.
+    for (name, _) in stamp.fields() {
+        if name != VARY.as_str() {
+            if let Ok(name) = HeaderName::from_bytes(name.as_bytes()) {
+                headers.remove(name);
+            }
+        }
+    }
+    let mut vary: Vec<String> = headers
+        .get_all(VARY)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .map(|token| token.trim().to_ascii_lowercase())
+        .filter(|token| !token.is_empty())
+        .collect();
+    let stated = vary.len();
+    for (name, value) in stamp.fields() {
+        if name == VARY.as_str() {
+            let Ok(value) = std::str::from_utf8(value) else {
+                continue;
+            };
+            for token in value.split(',').map(str::trim).filter(|t| !t.is_empty()) {
+                let token = token.to_ascii_lowercase();
+                if !vary.contains(&token) {
+                    vary.push(token);
+                }
+            }
+            continue;
+        }
+        // The decoder admitted only lowercase token names and values without CR, LF or NUL; a field
+        // core still cannot write is left out (a stamp only ever loosens what a browser may read).
+        let (Ok(name), Ok(value)) = (
+            HeaderName::from_bytes(name.as_bytes()),
+            HeaderValue::from_bytes(value),
+        ) else {
+            continue;
+        };
+        headers.append(name, value);
+    }
+    if vary.len() != stated {
+        if let Ok(value) = HeaderValue::from_str(&vary.join(", ")) {
+            headers.insert(VARY, value);
+        }
+    }
+}
+
 pub(super) fn presented(binding: &RequestBinding, carriers: &[Box<str>]) -> bool {
     binding.head().fields.iter().any(|(name, _)| {
         carriers
