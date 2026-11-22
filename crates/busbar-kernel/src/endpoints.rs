@@ -62,7 +62,18 @@ pub async fn stats(
 
     let lanes: Vec<Value> = (0..view.lane_count())
         .filter(|&i| lane_visible(i))
-        .map(|i| lane_body(app.store.snapshot(i, t), t))
+        .map(|i| {
+            let mut snap = app.store.snapshot(i, t);
+            // The served path counts into the walk's breaker, not the Store's own cells.
+            if let Some((ok, err)) = view
+                .lane_view(i)
+                .and_then(|lane| seats_lifetime(&app, lane.model))
+            {
+                snap.ok = ok;
+                snap.err = err;
+            }
+            lane_body(snap, t)
+        })
         .collect();
 
     (
@@ -361,6 +372,15 @@ fn seats_usable(app: &App, at: u64) -> Option<LaneHealth> {
         }
     }
     down.map(LaneHealth::DownSince)
+}
+
+/// The lifetime `(ok, err)` of the member named `model` over every seat of `app` that walks it:
+/// `None` where no seat does.
+fn seats_lifetime(app: &App, model: &str) -> Option<(u64, u64)> {
+    app.port_seats
+        .iter()
+        .filter_map(|seat| seat.upstream.as_ref()?.lifetime(model))
+        .reduce(|(ok, err), (o, e)| (ok + o, err + e))
 }
 
 /// The first configured plane whose door slot did not open, and the Unix ms its refusal began.
