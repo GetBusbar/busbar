@@ -73,13 +73,14 @@ auth:
 providers:
   {provider}:
     api_key: {{ env: APPLY_KEY }}
-models:
-  m:
-    provider: {provider}
 pools:
+  models:
+    m:
+      provider: {provider}
   {pool}:
     members:
-      - model: m
+      - {{ model: m }}
+  insecure_transport: {{ accept: plaintext, reason: "loopback test upstream" }}
 "#,
             signing = dir.join("signing.key").display()
         ),
@@ -171,7 +172,7 @@ fn an_apply_serves_the_new_providers_and_pools_not_the_boot_ones() {
     let (status, minted) = http(
         &admin,
         "/api/v1/admin/keys",
-        Some(r#"{"name":"apply"}"#),
+        Some(r#"{"name":"apply","allowed_pools":["*"]}"#),
         ADMIN_TOKEN,
     );
     assert_eq!(
