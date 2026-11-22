@@ -5,27 +5,40 @@ use busbar_contract::json;
 use busbar_contract::json::JsonValueTrait as _;
 use busbar_contract::persistence::*;
 use busbar_kernel::governance::NewKeySpec;
-use std::collections::HashSet;
 use std::sync::Arc;
 
-struct CountingStore {
-    inner: Arc<dyn PersistenceBackend>,
+/// The identity-table calls the served deployment made through its Store.
+#[derive(Default)]
+struct Counts {
     list_keys_calls: std::sync::atomic::AtomicUsize,
     get_key_calls: std::sync::atomic::AtomicUsize,
 }
-impl CountingStore {
-    fn new(inner: Arc<dyn PersistenceBackend>) -> Self {
-        Self {
-            inner,
-            list_keys_calls: std::sync::atomic::AtomicUsize::new(0),
-            get_key_calls: std::sync::atomic::AtomicUsize::new(0),
-        }
-    }
+impl Counts {
     fn reset(&self) {
         self.list_keys_calls
             .store(0, std::sync::atomic::Ordering::SeqCst);
         self.get_key_calls
             .store(0, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// The served deployment's Store backend, counting its identity-table calls into `counts`.
+struct CountingStore {
+    inner: Arc<dyn PersistenceBackend>,
+    counts: Arc<Counts>,
+}
+impl CountingStore {
+    /// The layer `AdminServing::wrap_backend` admits the served Store through.
+    fn over(
+        counts: Arc<Counts>,
+    ) -> impl Fn(Arc<dyn PersistenceBackend>) -> Arc<dyn PersistenceBackend> + Send + Sync + 'static
+    {
+        move |inner| -> Arc<dyn PersistenceBackend> {
+            Arc::new(Self {
+                inner,
+                counts: Arc::clone(&counts),
+            })
+        }
     }
 }
 impl PersistenceBackend for CountingStore {
@@ -38,7 +51,8 @@ impl PersistenceBackend for CountingStore {
     fn read(&self, request: Arc<Read>) -> Call<'_, ReadResult> {
         Box::pin(async move {
             if request.addresses.iter().any(identity_key) {
-                self.get_key_calls
+                self.counts
+                    .get_key_calls
                     .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             }
             self.inner.read(request).await
@@ -48,7 +62,8 @@ impl PersistenceBackend for CountingStore {
         Box::pin(async move {
             if request.namespace.0 == *b"busbar.identity1" && request.prefix.first() == Some(&b'K')
             {
-                self.list_keys_calls
+                self.counts
+                    .list_keys_calls
                     .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             }
             self.inner.scan(request).await
@@ -81,7 +96,9 @@ async fn test_single_key_reads_use_get_key_not_list_keys() {
     let operator_token = directory.join("operator-token");
     std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the test signing input");
     std::fs::write(&operator_token, "admintok").expect("write the test operator input");
-    let operator = crate::root::test_plugins::bind_operator();
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
     let mut document = json::json!({
         "providers": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
@@ -92,49 +109,15 @@ async fn test_single_key_reads_use_get_key_not_list_keys() {
     document["identity-providers"][operator] = json::json!({
         "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) },
     });
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        &document,
-        &crate::root::boot::axis_test_grammar(),
+    let store = Arc::new(Counts::default());
+    let (app, prepared) = crate::distribution::rig::native_admin::prepare(
+        crate::distribution::rig::native_admin::AdminServing::new(
+            document,
+            crate::root::test_plugins::trusted_config(&directory),
+        )
+        .wrap_backend(CountingStore::over(Arc::clone(&store))),
     )
-    .expect("the actual admin deployment parses");
-    let config = busbar_kernel::config::resolve(&deploy, &Default::default())
-        .expect("the actual admin deployment resolves");
-    let rules = Arc::new(crate::root::door_steps::Rules::default())
-        as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-    let crate::root::min3_boot::fixture::Fixture {
-        backend: anchor,
-        rules,
-        owners: _owners,
-    } = crate::root::min3_boot::fixture::open(&config, &plugin_config, rules.clone())
-        .await
-        .expect("the actual Store opens the configuration authority");
-    let store = Arc::new(CountingStore::new(anchor.clone()));
-    let anchor = crate::root::real_store::core_over(store.clone()).await;
-    let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(anchor.clone())
-        .expect("the actual Store supports conditional configuration records");
-    let (app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        Some(overlay),
-        HashSet::new(),
-        HashSet::new(),
-        (None, None),
-        None,
-        &rules,
-        Some(anchor),
-        true,
-    )
-    .await
-    .expect("the real root composes the configured Store and admin application");
-    limits.stage_boot();
-    let _book = crate::root::boot::book(&app, &module)
-        .await
-        .expect("the actual Store binds rate-card history and usage recovery before activation");
-    limits.keep().await.expect("the actual limits commit");
-    if let Some(rotate) = rotate {
-        rotate.await;
-    }
+    .await;
     let gov = app
         .governance
         .as_ref()
@@ -182,11 +165,8 @@ async fn test_single_key_reads_use_get_key_not_list_keys() {
         )
         .await
         .unwrap();
-    let router =
-        busbar_core_admin::build_router(crate::root::real_store::hydrated(Arc::new(app)).await);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let handle = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let served = prepared.serve(app).await;
+    let (addr, handle, _kept) = served.into_parts();
     let client = reqwest::Client::new();
     store.reset();
     let resp = client
@@ -287,7 +267,9 @@ async fn test_single_key_writes_use_get_key_for_their_existence_check() {
     let operator_token = directory.join("operator-token");
     std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the test signing input");
     std::fs::write(&operator_token, "admintok").expect("write the test operator input");
-    let operator = crate::root::test_plugins::bind_operator();
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
     let mut document = json::json!({
         "providers": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
@@ -298,49 +280,15 @@ async fn test_single_key_writes_use_get_key_for_their_existence_check() {
     document["identity-providers"][operator] = json::json!({
         "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) },
     });
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        &document,
-        &crate::root::boot::axis_test_grammar(),
+    let store = Arc::new(Counts::default());
+    let (app, prepared) = crate::distribution::rig::native_admin::prepare(
+        crate::distribution::rig::native_admin::AdminServing::new(
+            document,
+            crate::root::test_plugins::trusted_config(&directory),
+        )
+        .wrap_backend(CountingStore::over(Arc::clone(&store))),
     )
-    .expect("the actual admin deployment parses");
-    let config = busbar_kernel::config::resolve(&deploy, &Default::default())
-        .expect("the actual admin deployment resolves");
-    let rules = Arc::new(crate::root::door_steps::Rules::default())
-        as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-    let crate::root::min3_boot::fixture::Fixture {
-        backend: anchor,
-        rules,
-        owners: _owners,
-    } = crate::root::min3_boot::fixture::open(&config, &plugin_config, rules.clone())
-        .await
-        .expect("the actual Store opens the configuration authority");
-    let store = Arc::new(CountingStore::new(anchor.clone()));
-    let anchor = crate::root::real_store::core_over(store.clone()).await;
-    let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(anchor.clone())
-        .expect("the actual Store supports conditional configuration records");
-    let (app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        Some(overlay),
-        HashSet::new(),
-        HashSet::new(),
-        (None, None),
-        None,
-        &rules,
-        Some(anchor),
-        true,
-    )
-    .await
-    .expect("the real root composes the configured Store and admin application");
-    limits.stage_boot();
-    let _book = crate::root::boot::book(&app, &module)
-        .await
-        .expect("the actual Store binds rate-card history and usage recovery before activation");
-    limits.keep().await.expect("the actual limits commit");
-    if let Some(rotate) = rotate {
-        rotate.await;
-    }
+    .await;
     let gov = app
         .governance
         .as_ref()
@@ -374,11 +322,8 @@ async fn test_single_key_writes_use_get_key_for_their_existence_check() {
         )
         .await
         .unwrap();
-    let router =
-        busbar_core_admin::build_router(crate::root::real_store::hydrated(Arc::new(app)).await);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let handle = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let served = prepared.serve(app).await;
+    let (addr, handle, _kept) = served.into_parts();
     let client = reqwest::Client::new();
     store.reset();
     let resp = client
