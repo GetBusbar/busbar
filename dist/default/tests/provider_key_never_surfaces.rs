@@ -77,10 +77,10 @@ fn fixture_dir() -> PathBuf {
 /// The variable a runner names the dropped-in prometheus export image by (the `export-prometheus`
 /// row of `scripts/test-libs.sh`). Stage it as a release-sealed archive under `dir/plugins` and
 /// return the `plugins:` document that admits it; the node refuses `export.metrics` without it.
-fn stage_prometheus(dir: &Path) -> String {
+fn stage_prometheus(dir: &Path) -> json::Value {
     const PROMETHEUS_IMAGE: &str = "BUSBAR_TEST_EXPORT_PROMETHEUS_CDYLIB";
     let Some(path) = std::env::var_os(PROMETHEUS_IMAGE) else {
-        return "{}".to_owned();
+        return json::json!({});
     };
     let library = PathBuf::from(path);
     assert!(
