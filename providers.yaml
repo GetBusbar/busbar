@@ -1,17 +1,26 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (C) 2026 Busbar Inc and contributors
 #
-# Verified provider catalog for busbar.
+# The shipped defaults of busbar's connection library: every plane's entries, one section per plane
+# (LLM, decisions, MCP, streaming, agents), under the headings below.
 #
-# Each entry maps a provider NAME to its wire `protocol`, its destination (`base_url`, or `url`, the
-# same key; or a `command`), and an optional `error_map`
+# Each entry is a public vendor-operated endpoint, verified against the vendor's own documentation;
+# its comment gives the source URL and the date it was read where the entry is not self-evident.
+# Endpoints are https only. An entry states no credential, no `allow_private` and no
+# `insecure_transport`: those are the operator's, written under `providers.<name>` in config.yaml.
+# Names are `<vendor>` for a model API or a vendor with one surface, and `<vendor>-<surface>` for
+# any other.
+#
+# An entry maps a NAME to its wire `protocol`, its destination (`base_url`, or `url`, the same key;
+# or a `command`), and plane-owned keys such as `error_map`
 # (provider-specific JSON error code -> canonical disposition: billing | rate_limit). Operators
 # deploy by referencing a provider name in config.yaml and supplying its key via an env var.
 #
-# busbar's thesis is "protocols, not providers": it implements a small set of wire protocols
-# (anthropic, openai, gemini, bedrock, responses, cohere for LLMs; jev and openai-decisions for the decisions
-# plane; mcp for MCP servers, in the last two sections) natively on both sides, and any provider speaking one of
-# those protocols is just a catalog entry here - no new code. The words are the ones the loaded planes declare. A client speaking any protocol can
+# busbar's thesis is "protocols, not providers": each plane declares the protocol words it speaks
+# (anthropic, openai, gemini, bedrock, responses, cohere for LLMs; jev and openai-decisions for the
+# decisions plane; mcp for MCP servers; openai_realtime and gemini_live for streaming), and any
+# provider speaking one of those protocols is just a catalog entry here - no new code. The words are
+# the ones the loaded planes declare. A client speaking any protocol can
 # target any provider; busbar translates through its superset IR when they differ.
 #
 # Auth is a per-protocol seam, not a single scheme: most providers use `Authorization: Bearer <key>`,
@@ -20,6 +29,13 @@
 # Vertex AI via the `auth: jwt-bearer` OAuth adapter (a fill-in template is below the gemini entry).
 # HTTP-status errors (429/5xx/401/...) are classified by the circuit breaker without an error_map;
 # error_map is only for provider-specific JSON codes.
+#
+# Sections, in file order: LLM (anthropic, openai, responses, gemini, bedrock, cohere), decisions, MCP,
+# streaming, agents.
+
+# ======================================================================================
+# LLM plane
+# ======================================================================================
 
 # -- Anthropic protocol (/v1/messages) -----------------------------------------------------------
 anthropic:
@@ -926,6 +942,9 @@ cohere:
   base_url: https://api.cohere.com
   error_map: {}
 
+# ======================================================================================
+# Decisions plane
+# ======================================================================================
 # -- Decisions protocols (jev, openai-decisions) ---------------------------------------------------
 # Entries for the decisions plane. An entry is a connection plus `protocol`: it carries no type,
 # plane or kind key, and the plane that declares the protocol word judges it. An entry whose word no
@@ -982,6 +1001,9 @@ ollama-cloud-decisions:
   base_url: https://ollama.com
   auth: bearer
 
+# ======================================================================================
+# MCP plane
+# ======================================================================================
 # -- MCP servers (mcp) ----------------------------------------------------------------------------
 # Entries for the MCP plane: remote Model Context Protocol servers over Streamable HTTP. An entry is a
 # connection plus `protocol`, written with `url` (the connection library's spelling of the
@@ -1016,3 +1038,43 @@ stripe-mcp:
   protocol: mcp
   url: https://mcp.stripe.com
   auth: bearer
+
+# ======================================================================================
+# Streaming plane (openai_realtime, gemini_live)
+# ======================================================================================
+# Entries for the streaming plane: a realtime provider is its own entry, owned by the plane that
+# declares its protocol word (the model plane's `openai` and `gemini` entries are not reachable from
+# `streams:`). An entry is a connection plus `protocol`. The plane appends its own paths to the
+# base_url (`/v1/realtime` for OpenAI); the catalog states the host only. The credential is the
+# operator's, under `providers.<name>` in config.yaml. Only an endpoint verified against the vendor's
+# own documentation is listed.
+
+# OpenAI Realtime API: the plane dials /v1/realtime under this host (plane-streaming door.rs); the
+# credential is a bearer. The host is api.openai.com, as OpenAI's own OpenAPI document gives it for
+# the Realtime schemas: https://raw.githubusercontent.com/openai/openai-openapi/91cc0564f0e7ea0c53890061f1847162cf93cea7/openapi.yaml
+# (the streaming plane's vendored extraction, fetched 2026-11-19).
+openai-realtime:
+  protocol: openai_realtime
+  base_url: https://api.openai.com
+
+# Gemini Live API (WebSockets): the endpoint is
+# /ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent on the Generative
+# Language API host, the host of the `gemini` entry above. Source: Google's "Live API - WebSockets API
+# reference" (the streaming plane's vendored copy, plane-streaming-plugin/tests/vendor_spec/
+# gemini-live-websockets-api.md, fetched 2026-11-19). The key goes in the `x-goog-api-key` header: the
+# operator's binding names that header; a catalog entry cannot state a header name.
+gemini-live:
+  protocol: gemini_live
+  base_url: https://generativelanguage.googleapis.com
+
+# ======================================================================================
+# Agents plane (A2A)
+# ======================================================================================
+# No entry is shipped: no public A2A agent provider was verified against its owner's own
+# documentation (DD.4), and an endpoint not verified is not shipped. An operator who runs an agent
+# writes its entry under `providers:` in config.yaml; the shape is:
+#
+#   my-agent:
+#     protocol: <word>              # the word the agents plane declares
+#     url: https://agent.example.com/a2a
+#     api_key: { env: MY_AGENT_KEY } # operator's own; never in this file
