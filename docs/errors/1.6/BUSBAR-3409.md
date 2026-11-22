@@ -10,7 +10,7 @@ slug: docs/1.6/errors/BUSBAR-3409
 
 ## What it means
 
-RETIRED. Nothing emits this code. The worker count is no longer a setting, so the migration captures nothing from BUSBAR_WORKER_THREADS: the engine runs one worker per CPU core the process may use. A launcher that still sets the variable starts and says once that it is ignored (BUSBAR-3029).
+RETIRED. Nothing emits this code: the migration captures nothing from BUSBAR_WORKER_THREADS. It carries `advanced.worker_threads` unchanged, except a 0, which it removes and reports. A launcher that still sets the variable gets one BUSBAR-3029 line at start.
 
 ## How to fix it
 
