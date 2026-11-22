@@ -690,9 +690,9 @@ busbar-transport-webrtc = { git = "https://github.com/GetBusbar/busbar-transport
 # a parented upserted plane record is keyed on its own id, so get/delete by (kind, id) reach it.
 # Explicit usage cleanup preserves billing; unsigned expiry cells retain permanent node claims.
 busbar-store-memory = { git = "https://github.com/GetBusbar/busbar-store-memory", rev = "9325a2fda51411ff2773af17fb89c8981fc0fc6e" }
-# Published MIN-3 MCP implementation, linked through its PLUGIN header. bbaca1a (card/A2A-SIGHT-REBASE on
-# the line pin c283684) states W_SIGHT on its connect FORWARD: the operator's sighting fetch of the server's tools/list.
-busbar-plane-mcp = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-mcp", rev = "bbaca1afc829418a4cb5e361c0a6b2407d16d55b" }
+# Published MIN-3 MCP implementation, linked through its PLUGIN header. 5d214fe is bbaca1a (card/A2A-SIGHT-REBASE on
+# the line pin c283684) plus A3 F1 (a server with no url or command is core-upstream unwritten); it states W_SIGHT on its connect FORWARD: the operator's sighting fetch of the server's tools/list.
+busbar-plane-mcp = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-mcp", rev = "5d214fe67fe3888e42e3b983863e189aa66120eb" }
 # Published MIN-3 decisions implementation, linked through its PLUGIN header. 096aaef states its members
 # at D_UPSTREAM_PATH /models/* (ROOT-TERM-CUT G4, CM-1): `decisions.models` routes through the provider catalog.
 busbar-plane-decisions = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-decisions", rev = "2c8bb0839f676c9921c9a5ee802ac026e552b4ba" }
