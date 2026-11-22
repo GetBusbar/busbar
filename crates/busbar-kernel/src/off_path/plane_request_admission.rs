@@ -19,12 +19,17 @@ use crate::governance::PLANE_LANE_SEP;
 use crate::plane_driver::port_egress::SeatPool;
 use crate::plane_driver::provider_catalog::CatalogPlan;
 use crate::plane_driver::request_admission::{
-    AdmissionError, DeclaredGroup, RequestRoutes, SectionPool, WalkLanes,
+    catalog_name, AdmissionError, DeclaredGroup, ListedName, RequestRoutes, SectionPool, WalkLanes,
 };
 
-/// A seat's route lanes ([`route_lanes`]): the catalog's walks, the registration walk, and each
-/// registered member's own one-lane walk.
-pub(crate) type RouteLanes = (Vec<WalkLanes>, Option<WalkLanes>, Vec<Arc<[Text]>>);
+/// A seat's route lanes ([`route_lanes`]): the catalog's walks, the registration walk, each
+/// registered member's own one-lane walk, and each registered member's index by its name.
+pub(crate) struct RouteLanes {
+    pub(crate) catalog_lanes: Vec<WalkLanes>,
+    pub(crate) registration_lanes: Option<WalkLanes>,
+    pub(crate) member_lanes: Vec<Arc<[Text]>>,
+    pub(crate) member_at: BTreeMap<Text, usize>,
+}
 
 /// A configured name as shared text: made once, as the routes are built.
 fn shared(name: &str) -> Text {
@@ -79,7 +84,54 @@ pub(crate) fn route_lanes(
         .map_or_else(Vec::new, |(_, lanes)| {
             lanes.iter().map(|lane| Arc::from([lane.clone()])).collect()
         });
-    Ok((catalog_lanes, registration_lanes, member_lanes))
+    // The first member holding a name is the one a selector naming it walks.
+    let mut member_at = BTreeMap::new();
+    for (at, member) in registration.iter().flat_map(|seat| seat.members.iter()).enumerate() {
+        member_at.entry(shared(&member.upstream)).or_insert(at);
+    }
+    Ok(RouteLanes {
+        catalog_lanes,
+        registration_lanes,
+        member_lanes,
+        member_at,
+    })
+}
+
+/// THE SEAT'S NAME INDEX, made with its lanes ([`RequestRoutes::new`] and
+/// [`RequestRoutes::with_section_pools`]), so the request path reads answers and never sweeps the
+/// routes: every operator name a model listing can show, sorted and once each, with the judgement
+/// each is listed by (a catalog walk, the registration walk and a registered member by the key's
+/// scope, a member group by its members' grants), and whether any walk holds a member.
+pub(crate) fn index_names(routes: &mut RequestRoutes) {
+    let mut names: BTreeMap<&str, (bool, bool)> = BTreeMap::new();
+    if let Some(catalog) = routes.catalog.as_deref() {
+        for pool in catalog.pools().values() {
+            names.entry(catalog_name(&pool.kind)).or_default().0 = true;
+        }
+    }
+    if let Some(registration) = routes.registration.as_deref() {
+        names.entry(registration.pool.as_str()).or_default().0 = true;
+        for member in &registration.members {
+            names.entry(&*member.upstream).or_default().0 = true;
+        }
+    }
+    for name in routes.section_pools.keys() {
+        names.entry(name.as_str()).or_default().1 = true;
+    }
+    let listed: Vec<ListedName> = names
+        .into_iter()
+        .map(|(name, (scoped, group))| ListedName {
+            name: shared(name),
+            scoped,
+            group,
+        })
+        .collect();
+    let held = |(_, lanes): &WalkLanes| !lanes.is_empty();
+    let walks_member = routes.catalog_lanes.iter().any(held)
+        || routes.registration_lanes.iter().any(held)
+        || routes.section_lanes.iter().any(held);
+    routes.listed = listed;
+    routes.walks_member = walks_member;
 }
 
 impl RequestRoutes {
@@ -101,6 +153,7 @@ impl RequestRoutes {
         self.identity = Arc::new(());
         self.section_lanes = section_lanes;
         self.section_pools = pools;
+        index_names(&mut self);
         Ok(self)
     }
 }

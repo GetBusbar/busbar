@@ -791,7 +791,7 @@ fn a_registration_members_anchors_reach_and_binding_hold_on_every_need_it_rides(
             "{}: the member rides its WebSocket spelling",
             member.upstream
         );
-        let ride = route.rides[0].0;
+        let ride = *route.rides.keys().next().expect("the one ride");
         let spelled = route.ride(ride.0 + 1).expect("the ride").base_url;
         let scheme = if member.url.starts_with("https://") {
             ("https", "wss")
@@ -1033,7 +1033,7 @@ async fn a_member_binds_every_need_its_style_names_one_per_transport() {
             1,
             "one need per transport: its own (https) and its WebSocket spelling"
         );
-        let (ride, keep) = &route.rides[0];
+        let (ride, keep) = route.rides.first_key_value().expect("the one ride");
         assert!(needs.insert(*ride), "its ride is no other route's need");
         assert_eq!(keep, &route.keep);
         assert_eq!(

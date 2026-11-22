@@ -182,11 +182,12 @@ impl Node {
                     (
                         DestinationId::new(n as u64),
                         MemberRoute {
-                            ride_anchors: Vec::new(),
+                            ride_anchors: std::collections::BTreeMap::new(),
                             connection_required: false,
                             anchors: Default::default(),
-                            rides: Vec::new(),
-                            spelled: Vec::new(),
+                            rides: std::collections::BTreeMap::new(),
+                            spelled: std::collections::BTreeMap::new(),
+                            websocket: None,
                             accept: None,
                             need: NeedId(0),
                             base_url: format!("https://{lane}.test/"),
