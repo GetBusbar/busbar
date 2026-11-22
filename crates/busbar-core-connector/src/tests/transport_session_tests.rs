@@ -1753,6 +1753,67 @@ async fn a_registration_for_a_stream_the_transport_never_announced_is_refused() 
     );
 }
 
+/// D121: the far end's EOF with a request in flight stops its answer within one wake (hyper's
+/// default, no half-close), though its owner stays silent and nothing was ever written to fail.
+#[tokio::test]
+async fn peer_eof_with_a_request_in_flight_cancels_its_answer() {
+    let s = scripted(Box::new(serving), None, false);
+    let mut r = rig();
+    let (registration, registrations) = mpsc::channel(1);
+    r.wiring.lanes.ends.as_mut().expect("made").registrations = registrations;
+    let (mut peer, server) = tokio::io::duplex(64);
+    let mut inbound = r.inbound;
+    let feeds = r.feeds;
+    let close = r.close;
+    let body = async move {
+        peer.write_all(b"open").await.unwrap();
+        assert_eq!(inbound.recv().await, Some(head(1)));
+        let (admitted, acknowledged) = oneshot::channel();
+        registration
+            .send(RegisterResponse {
+                key: response_key(1),
+                admitted,
+            })
+            .await
+            .unwrap();
+        let handles = acknowledged.await.unwrap().unwrap();
+        // The owner holds its feed open and says nothing; the far end goes away.
+        let (pieces, receiver) = mpsc::channel(1);
+        feeds
+            .send(Feed {
+                stream: 1,
+                pieces: receiver,
+                opened: None,
+            })
+            .await
+            .unwrap();
+        drop(peer);
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while handles.watch.cancellation().is_none() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the answer is cancelled when the far end is gone");
+        assert_eq!(handles.watch.cancellation(), Some(ResponseStop::Cancelled));
+        close.send(CR_NORMAL).ok();
+        (inbound, feeds, pieces, handles)
+    };
+    let (_outcome, _kept) = tokio::time::timeout(Duration::from_secs(3), async {
+        tokio::join!(Box::pin(drive(s.conn, Vec::new(), server, r.wiring)), body)
+    })
+    .await
+    .expect("the session does not wait on a silent owner");
+    assert_eq!(
+        seen(&s.seen)
+            .iter()
+            .filter(|call| matches!(call, Seen::Emit { piece: E_RESET, .. }))
+            .count(),
+        1,
+        "the answer is stopped once"
+    );
+}
+
 #[tokio::test]
 async fn an_answer_is_whole_when_its_end_mark_is_out_and_the_engine_holds_the_last_piece() {
     use busbar_contract::response_delivery::DeliveryTerminal;
