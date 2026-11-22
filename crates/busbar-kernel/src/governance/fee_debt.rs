@@ -283,6 +283,19 @@ impl FeeCapture {
     fn outcome(&self) -> CaptureOutcome {
         *locked(&self.outcome)
     }
+
+    /// This capture's outcome, a deferred witness followed to the capture that consumed it. A
+    /// witness not yet consumed stays Deferred.
+    fn resolved(self: &Arc<Self>) -> CaptureOutcome {
+        let mut capture = self;
+        loop {
+            let outcome = capture.outcome();
+            match (outcome, capture.successor.get()) {
+                (CaptureOutcome::Deferred, Some(next)) => capture = next,
+                _ => return outcome,
+            }
+        }
+    }
 }
 
 /// One original bucket leg actually charged by the observed admission.
@@ -310,25 +323,10 @@ impl Target {
     }
 
     fn offer(&mut self, capture: &Arc<FeeCapture>) {
-        if self
-            .captures
-            .iter()
-            .flatten()
-            .any(|held| Arc::ptr_eq(held, capture))
-        {
-            return;
-        }
-        // A deferred witness is consumed once by the next original capture of this target.
-        if let Some(slot) = self.captures.iter_mut().find(|slot| {
-            slot.as_ref().is_some_and(|held| {
-                held.outcome() == CaptureOutcome::Deferred && held.cut < capture.cut
-            })
-        }) {
-            *slot = Some(capture.clone());
-            self.covered = self.covered.max(capture.cut.min(self.last));
-            return;
-        }
-        // Membership: an uncovered original marker existed in the source before this cut.
+        // Membership: an uncovered original marker existed in the source before this cut. Every
+        // marker at or below a cut is published under the cell lock before that cut is frozen, so
+        // `covered` is the greatest held cut: a capture already held is refused here, and the
+        // capture that consumes a held deferred witness is reached through that witness's link.
         if self.last <= self.covered || self.covered >= capture.cut {
             return;
         }
@@ -336,7 +334,7 @@ impl Target {
             Some(slot) => {
                 *slot = Some(capture.clone());
                 self.filled += 1;
-                self.covered = capture.cut.min(self.last);
+                self.covered = capture.cut;
             }
             None => self.unresolved = true,
         }
@@ -351,7 +349,7 @@ impl Target {
         }
         let mut applied = false;
         for capture in self.captures.iter().flatten() {
-            match capture.outcome() {
+            match capture.resolved() {
                 CaptureOutcome::Applied => applied = true,
                 CaptureOutcome::CancelledBeforeSend => {}
                 CaptureOutcome::Pending
@@ -544,16 +542,21 @@ impl FeeDebtObserver {
     /// The n-th retained capture waiting on a transferred owner; no allocation.
     pub(crate) fn transferred(&self, mut index: usize) -> Option<Arc<FeeCapture>> {
         let state = locked(&self.state);
-        for capture in state
+        for held in state
             .targets
             .iter()
             .flat_map(|target| target.captures.iter().flatten())
         {
-            if capture.transfer_owner().is_some() {
-                if index == 0 {
-                    return Some(capture.clone());
+            // A witness's successor is part of this target's evidence: its transfer too.
+            let mut link = Some(held);
+            while let Some(capture) = link {
+                if capture.transfer_owner().is_some() {
+                    if index == 0 {
+                        return Some(capture.clone());
+                    }
+                    index -= 1;
                 }
-                index -= 1;
+                link = capture.successor.get();
             }
         }
         None
@@ -607,11 +610,14 @@ impl Drop for FeeDebtObserver {
                 gov.release_fee_obligation(&target.bucket, target.incarnation);
             }
             for capture in target.captures.iter().flatten() {
-                // Only the last holder retires a pin; a shared capture keeps it for its peers.
-                if Arc::strong_count(capture) == 1 {
-                    if let Some(operation) = capture.abandon_transfer() {
+                // Only the last holder retires a pin; a shared capture keeps it for its peers. A
+                // successor held only by the link of a witness retired here is retired with it.
+                let mut link = Some(capture);
+                while let Some(held) = link.filter(|held| Arc::strong_count(*held) == 1) {
+                    if let Some(operation) = held.abandon_transfer() {
                         gov.fee_release(operation);
                     }
+                    link = held.successor.get();
                 }
             }
         }
