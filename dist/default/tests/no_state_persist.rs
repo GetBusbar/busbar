@@ -32,7 +32,7 @@ fn fixture_dir() -> PathBuf {
     d
 }
 
-fn write_configs(dir: &Path) {
+fn write_configs(dir: &Path, data_port: u16, admin_port: u16) {
     std::fs::write(
         dir.join("providers.yaml"),
         "mock:\n  protocol: anthropic\n  base_url: \"http://127.0.0.1:9\"\n",
@@ -40,19 +40,25 @@ fn write_configs(dir: &Path) {
     .unwrap();
     std::fs::write(
         dir.join("config.yaml"),
-        r#"listen: "127.0.0.1:0"
-admin_listen: "127.0.0.1:0"
-store: {module: memory}
+        format!(
+            r#"listen: "127.0.0.1:{data_port}"
+listen_insecure_transport: {{accept: [plaintext], reason: "loopback test listener"}}
+admin_listen: "127.0.0.1:{admin_port}"
+store: {{module: memory}}
 admin_require_mtls: false
 auth:
-  chain: []
+  chain: [anonymous]
+  role_bindings:
+    anonymous:
+      "*": {{ allowed_pools: ["*"] }}
 providers:
   mock:
-    api_key: { env: MOCK_KEY }
+    api_key: {{ env: MOCK_KEY }}
 models:
   test-model:
     provider: mock
-"#,
+"#
+        ),
     )
     .unwrap();
 }
@@ -60,7 +66,7 @@ models:
 #[test]
 fn a_running_busbar_writes_no_state_file() {
     let dir = fixture_dir();
-    write_configs(&dir);
+    write_configs(&dir, common::boot::free_port(), common::boot::free_port());
     let state_file = dir.join("state.json");
     let default_state_file = dir.join("busbar-state.json");
 

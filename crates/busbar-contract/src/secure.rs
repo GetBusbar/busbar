@@ -298,6 +298,130 @@ pub fn wipe_string(text: &mut String) {
     text.zeroize();
 }
 
+/// The hex digits a `\u00XX` escape spells, one static byte each, so an escape is written from
+/// static memory and never staged on the stack.
+const HEX: &[u8; 16] = b"0123456789abcdef";
+
+/// Append `text` to `out` as one JSON string, quotes included, escaped STRAIGHT INTO CUSTODY.
+///
+/// The secret escaper. A general JSON encoder may stage the bytes it escapes in its own buffers
+/// (sonic-rs `format_string` copies the last short chunk of a string into an unwiped stack
+/// temporary for its SIMD loads), so a secret serialised that way leaves a copy behind. Here each
+/// run of plain bytes is copied from `text` into `out` and each escape is written from static
+/// memory: no byte of `text` is held anywhere but `out`. `out` grows by copy-and-wipe.
+///
+/// `"`, `\` and the control characters below 0x20 are escaped (the short forms where JSON has
+/// them); everything else, multi-byte UTF-8 included, is written as is.
+///
+/// # Errors
+/// [`Overflow`] when `out` cannot grow; what was written stays in `out` (and is wiped with it).
+pub fn push_json_string(out: &mut SecureVec, text: &str) -> Result<(), Overflow> {
+    let bytes = text.as_bytes();
+    out.extend(b"\"")?;
+    let mut run = 0;
+    for (at, &b) in bytes.iter().enumerate() {
+        let short: Option<&'static [u8]> = match b {
+            b'"' => Some(&b"\\\""[..]),
+            b'\\' => Some(&b"\\\\"[..]),
+            b'\n' => Some(&b"\\n"[..]),
+            b'\r' => Some(&b"\\r"[..]),
+            b'\t' => Some(&b"\\t"[..]),
+            0x08 => Some(&b"\\b"[..]),
+            0x0c => Some(&b"\\f"[..]),
+            0x00..=0x1f => Some(&b"\\u00"[..]),
+            _ => None,
+        };
+        let Some(escape) = short else {
+            continue;
+        };
+        out.extend(&bytes[run..at])?;
+        out.extend(escape)?;
+        if escape.len() == 4 {
+            let hi = usize::from(b >> 4);
+            let lo = usize::from(b & 0x0f);
+            out.extend(&HEX[hi..=hi])?;
+            out.extend(&HEX[lo..=lo])?;
+        }
+        run = at + 1;
+    }
+    out.extend(&bytes[run..])?;
+    out.extend(b"\"")
+}
+
+/// The four hex digits of a `\uXXXX` escape at `raw[at..at + 4]`.
+fn hex4(raw: &[u8], at: usize) -> Option<u32> {
+    let digits = raw.get(at..at + 4)?;
+    let mut n = 0u32;
+    for d in digits {
+        n = (n << 4) | char::from(*d).to_digit(16)?;
+    }
+    Some(n)
+}
+
+/// Decode the JSON string token `raw` (its quotes included, escapes as written) into `out`, the
+/// inverse of [`push_json_string`] and with the same custody: plain runs are copied from `raw`
+/// into `out`, and a `\uXXXX` character is encoded in a four-byte stack cell that is wiped before
+/// the next byte is read. `None` when `raw` is not one well-formed JSON string (a missing quote,
+/// a raw control character, a bad or lone-surrogate escape, bytes after the closing quote) or
+/// `out` cannot grow; `out` may then hold a prefix (it is wiped with `out`).
+///
+/// The caller checks UTF-8; this reads the bytes JSON gives meaning to.
+#[must_use]
+pub fn decode_json_string(raw: &[u8], out: &mut SecureVec) -> Option<()> {
+    let body = raw.strip_prefix(b"\"")?.strip_suffix(b"\"")?;
+    let mut i = 0;
+    let mut run = 0;
+    while i < body.len() {
+        match body[i] {
+            b'\\' => {
+                out.extend(&body[run..i]).ok()?;
+                let short: &'static [u8] = match *body.get(i + 1)? {
+                    b'"' => &b"\""[..],
+                    b'\\' => &b"\\"[..],
+                    b'/' => &b"/"[..],
+                    b'b' => &b"\x08"[..],
+                    b'f' => &b"\x0c"[..],
+                    b'n' => &b"\n"[..],
+                    b'r' => &b"\r"[..],
+                    b't' => &b"\t"[..],
+                    b'u' => &b""[..],
+                    _ => return None,
+                };
+                if short.is_empty() {
+                    let first = hex4(body, i + 2)?;
+                    let (code, used) = match first {
+                        0xD800..=0xDBFF => {
+                            if body.get(i + 6..i + 8)? != b"\\u" {
+                                return None;
+                            }
+                            let second = hex4(body, i + 8)?;
+                            if !(0xDC00..=0xDFFF).contains(&second) {
+                                return None;
+                            }
+                            (0x10000 + ((first - 0xD800) << 10) + (second - 0xDC00), 12)
+                        }
+                        0xDC00..=0xDFFF => return None,
+                        _ => (first, 6),
+                    };
+                    let c = char::from_u32(code)?;
+                    let mut cell = [0u8; 4];
+                    let wrote = out.extend(c.encode_utf8(&mut cell).as_bytes());
+                    cell.zeroize();
+                    wrote.ok()?;
+                    i += used;
+                } else {
+                    out.extend(short).ok()?;
+                    i += 2;
+                }
+                run = i;
+            }
+            b'"' | 0x00..=0x1f => return None,
+            _ => i += 1,
+        }
+    }
+    out.extend(&body[run..]).ok()
+}
+
 #[cfg(test)]
 #[path = "tests/secure_tests.rs"]
 mod tests;

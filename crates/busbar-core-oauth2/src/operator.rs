@@ -114,10 +114,7 @@ pub(crate) async fn device_page(
 /// single-use token. First decision wins (`approve_device`/`deny_device` compare-and-swap).
 pub(crate) async fn device_decide(
     busbar_kernel::state::CurrentApp(app): busbar_kernel::state::CurrentApp,
-    busbar_kernel::inbound::http_projection::ProjectedForm {
-        headers,
-        value: form,
-    }: busbar_kernel::inbound::http_projection::ProjectedForm<DeviceForm>,
+    projected: Result<busbar_kernel::inbound::http_projection::ProjectedForm<DeviceForm>, Response>,
 ) -> Response {
     let Some(Approving {
         issuer,
@@ -125,6 +122,15 @@ pub(crate) async fn device_decide(
     }) = approving(&app)
     else {
         return not_found();
+    };
+    // The form is read only once the page exists: a dormant page answers as no route whatever
+    // the request carries, so its form's grammar tells nobody it is there.
+    let busbar_kernel::inbound::http_projection::ProjectedForm {
+        headers,
+        value: form,
+    } = match projected {
+        Ok(projected) => projected,
+        Err(refused) => return refused,
     };
     if !same_origin(&headers, admin_origin) {
         return forbidden();
@@ -335,10 +341,10 @@ pub(crate) async fn consent_screen(
 /// that T, can spend it.
 pub(crate) async fn consent_submit(
     busbar_kernel::state::CurrentApp(app): busbar_kernel::state::CurrentApp,
-    busbar_kernel::inbound::http_projection::ProjectedForm {
-        headers,
-        value: form,
-    }: busbar_kernel::inbound::http_projection::ProjectedForm<ConsentForm>,
+    projected: Result<
+        busbar_kernel::inbound::http_projection::ProjectedForm<ConsentForm>,
+        Response,
+    >,
 ) -> Response {
     let Some(Approving {
         issuer,
@@ -346,6 +352,15 @@ pub(crate) async fn consent_submit(
     }) = approving(&app)
     else {
         return not_found();
+    };
+    // The form is read only once the page exists: a dormant page answers as no route whatever
+    // the request carries, so its form's grammar tells nobody it is there.
+    let busbar_kernel::inbound::http_projection::ProjectedForm {
+        headers,
+        value: form,
+    } = match projected {
+        Ok(projected) => projected,
+        Err(refused) => return refused,
     };
     if !same_origin(&headers, admin_origin) {
         return forbidden();
@@ -568,6 +583,8 @@ fn consent_page(return_to: &str, reference: &str, csrf: &str, pending: &Pending)
         &pending.redirect_host
     };
 
+    let client_name = pending.client_name.as_deref().unwrap_or("(none given)");
+
     let revisit = if pending.revisit {
         "<p id=\"revisit\">This request was shown before.</p>"
     } else {
@@ -577,6 +594,7 @@ fn consent_page(return_to: &str, reference: &str, csrf: &str, pending: &Pending)
         "<!doctype html><meta charset=utf-8><title>busbar — authorize</title>\
          <h1>Authorize this client?</h1>\
          <p>Client: <code>{client}</code></p>\
+         <p>Name (self-asserted by the client, not verified): <code>{name}</code></p>\
          <p>Requesting: <code>{scope}</code></p>\
          <p>Sends the credential to: <code>{host}</code></p>{revisit}\
          <form method=post action=\"{OPERATOR_CONSENT_PATH}\">\
@@ -587,6 +605,7 @@ fn consent_page(return_to: &str, reference: &str, csrf: &str, pending: &Pending)
          <button type=submit id=deny name=answer value=deny>Deny</button>\
          </form>",
         client = Escaped(&pending.client_id),
+        name = Escaped(client_name),
         scope = Escaped(scope),
         host = Escaped(redirect_host),
         ret = Escaped(return_to),

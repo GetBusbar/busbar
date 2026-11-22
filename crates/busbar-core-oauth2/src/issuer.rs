@@ -43,7 +43,7 @@ use super::signer::{Es256Key, Es256Verifier, Ps256Verifier};
     )
 )]
 mod serve;
-pub(crate) use serve::Granted;
+pub(crate) use serve::{granted_for, peer_of, Granted};
 #[cfg(test)]
 pub(crate) use serve::{ProofAt, ProofRefused, ProofVerdict};
 
@@ -66,10 +66,121 @@ pub(crate) struct Generation {
     admin_origin: Result<String, String>,
 }
 
-/// The serving issuer of `handle`: `None` while it is dormant (or the handle is not this owner's),
-/// and every path then answers as no route.
+/// One generation as core holds it (the [`IssuerHandle`]). It is built from what the operator
+/// wrote, every refusal judged before any plane opens ([`seam_build`]), and settled exactly once
+/// with its protected resources: the route audiences written and settled by the plane instances
+/// that serve HTTP routes, known only once those planes have opened ([`seam_settle`]).
+///
+/// Until it is settled it FAILS CLOSED: it issues nothing and admits no credential. It publishes
+/// only its identity and key set (its metadata and JWKS), which a token verifier opened before the
+/// planes reads; the settled generation signs with that same key, held in the state they share.
+pub(crate) struct Settling {
+    /// What the generation is settled from, taken by the one settlement.
+    pending: std::sync::Mutex<Option<Pending>>,
+    /// Before it is settled, the issuer that answers its metadata and JWKS paths and nothing else:
+    /// built over no resource, so it can name none. `None` when nothing can be served.
+    publication: Option<Issuer>,
+    /// The resources it was settled with and the generation built over them.
+    settled: std::sync::OnceLock<(Box<[String]>, Generation)>,
+}
+
+/// What a built generation is settled from.
+enum Pending {
+    /// It serves nothing whatever its resources: settled as this dormant generation.
+    Dormant(Generation),
+    /// It cannot serve for `why`, which counts only once it is settled with a resource (with none,
+    /// no route admits it and that is why it serves nothing): a refusal when `written`.
+    Unservable {
+        why: String,
+        written: bool,
+        generation: Generation,
+    },
+    /// Every precondition but a protected resource holds.
+    Ready(Ready),
+}
+
+/// A generation that serves once it is settled with a resource.
+struct Ready {
+    identity: AsIdentity,
+    admin_origin: Result<String, String>,
+    key_material: Option<SecureString>,
+    custody: Option<Arc<KeyCustody>>,
+    carried: Arc<Carried>,
+    written: bool,
+    /// The signing key is the one generated for the deployment, not one the operator configured.
+    generated_key: bool,
+}
+
+impl Settling {
+    /// The generation built over the settled resources: `None` until it is settled.
+    pub(crate) fn generation(&self) -> Option<&Generation> {
+        self.settled.get().map(|(_, generation)| generation)
+    }
+
+    async fn settle<C: crate::Connections>(&self, resources: Vec<String>) -> Result<(), String> {
+        let taken = self
+            .pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        let Some(pending) = taken else {
+            return match self.settled.get() {
+                Some((settled, _)) if **settled == *resources => Ok(()),
+                Some((settled, _)) => Err(format!(
+                    "core issuer: settled with the protected resources {settled:?} and again with \
+                     {resources:?}; a generation is settled exactly once"
+                )),
+                None => Err(
+                    "core issuer: this generation's settlement was refused or is under way; it \
+                     serves nothing"
+                        .to_owned(),
+                ),
+            };
+        };
+        let settled = resources.clone().into_boxed_slice();
+        let generation = match pending {
+            Pending::Dormant(generation) => generation,
+            Pending::Unservable { generation, .. } if resources.is_empty() => {
+                tracing::info!("core issuer: serving nothing: {NO_RESOURCE}");
+                generation
+            }
+            Pending::Unservable {
+                why,
+                written,
+                generation,
+            } => dormant(Dormant::Refused(why), written, generation)?,
+            Pending::Ready(ready) => serve_over::<C>(ready, resources).await?,
+        };
+        self.settled
+            .set((settled, generation))
+            .map_err(|_| "core issuer: this generation was settled twice at once".to_owned())
+    }
+}
+
+/// The settled generation of `handle`: `None` while it is unsettled (or the handle is not this
+/// owner's).
+pub(crate) fn generation_of(handle: &IssuerHandle) -> Option<&Generation> {
+    handle.downcast_ref::<Settling>()?.generation()
+}
+
+/// The serving issuer of `handle`: `None` while it is dormant or unsettled (or the handle is not
+/// this owner's), and every path then answers as no route.
 pub(crate) fn serving(handle: &IssuerHandle) -> Option<&Issuer> {
-    handle.downcast_ref::<Generation>()?.serving.as_ref()
+    generation_of(handle)?.serving.as_ref()
+}
+
+/// The issuer of `handle` that answers the public `path`: the serving one, or, while the
+/// generation is not yet settled, its publication at the metadata and JWKS paths only. `None`: the
+/// path is no route.
+pub(crate) fn answering<'h>(handle: &'h IssuerHandle, path: &str) -> Option<&'h Issuer> {
+    let settling = handle.downcast_ref::<Settling>()?;
+    match settling.generation() {
+        Some(generation) => generation.serving.as_ref(),
+        None if path == crate::config::METADATA_PATH || path == crate::config::JWKS_PATH => {
+            settling.publication.as_ref()
+        }
+        None => None,
+    }
 }
 
 pub(crate) struct Issuer {
@@ -106,10 +217,23 @@ pub(crate) struct Carried {
     registrations: Arc<Registrations>,
 }
 
+/// Registrations a window admits from the callers busbar cannot tell apart
+/// ([`RegistrationSource::Unattributed`]), together: the library's global default.
 const REGISTRATIONS_PER_WINDOW: u64 = oauth_as::rate_limit::DEFAULT_CLIENT_REGISTRATION_CAPACITY;
+
+/// Registrations a window admits from one source (an IPv4 address, an IPv6 /48). A real client
+/// registers once per install; ten a minute from one network is far above that and far below
+/// what a script spends.
+const REGISTRATIONS_PER_SOURCE: u64 = 10;
+
+/// The sources one window tracks. A source not yet tracked is refused once this many are, until
+/// the window turns: what bounds the budget's own memory against a caller with many addresses.
+const REGISTRATION_SOURCES_TRACKED: usize = 4096;
 
 const REGISTRATION_WINDOW: std::time::Duration = oauth_as::rate_limit::DEFAULT_WINDOW;
 
+/// The node's registration budget (#359 SEC-L7): per source, so one anonymous caller spending its
+/// share cannot close registration for every other caller.
 #[derive(Default)]
 pub(crate) struct Registrations {
     state: std::sync::Mutex<RegistrationWindow>,
@@ -119,10 +243,43 @@ pub(crate) struct Registrations {
 struct RegistrationWindow {
     /// Which window `admitted` belongs to.
     index: u64,
-    /// Registrations admitted in that window.
-    admitted: u64,
-    /// Registrations being answered now.
-    in_flight: u64,
+    /// Registrations admitted in that window, by source.
+    admitted: std::collections::BTreeMap<RegistrationSource, u64>,
+    /// Registrations being answered now, by source (an entry leaves when its count is zero).
+    in_flight: std::collections::BTreeMap<RegistrationSource, u64>,
+}
+
+/// Who a registration is charged to: the request's client address
+/// (`busbar_kernel::auth::login_limits::ClientSource`), an IPv6 address by its /48 (one site's
+/// allocation, so one caller cannot take a fresh budget per address), or the one shared budget of
+/// every caller busbar cannot tell (no peer, or a proxy forwarding for others while
+/// `client_address.trusted_proxies` is not set).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum RegistrationSource {
+    Unattributed,
+    V4([u8; 4]),
+    V6([u8; 6]),
+}
+
+impl RegistrationSource {
+    pub(crate) fn of(source: busbar_kernel::auth::login_limits::ClientSource) -> Self {
+        use busbar_kernel::auth::login_limits::ClientSource;
+        match source {
+            ClientSource::Known(std::net::IpAddr::V4(v4)) => Self::V4(v4.octets()),
+            ClientSource::Known(std::net::IpAddr::V6(v6)) => {
+                let o = v6.octets();
+                Self::V6([o[0], o[1], o[2], o[3], o[4], o[5]])
+            }
+            ClientSource::Unknown(_) => Self::Unattributed,
+        }
+    }
+
+    fn ceiling(self) -> u64 {
+        match self {
+            Self::Unattributed => REGISTRATIONS_PER_WINDOW,
+            Self::V4(_) | Self::V6(_) => REGISTRATIONS_PER_SOURCE,
+        }
+    }
 }
 
 impl super::shared::Shared {
@@ -601,125 +758,293 @@ fn plain_metadata(server: &AsServer) -> bytes::Bytes {
     bytes::Bytes::from(document)
 }
 
-type BuildFuture = std::pin::Pin<Box<dyn std::future::Future<Output = IssuerHandle> + Send>>;
+type BuildFuture =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Result<IssuerHandle, String>> + Send>>;
 
-/// The seam's `build`: one generation, never a failure. A generated signing key is sealed under
-/// the at-rest keys core hands over ([`IssuerBuild::custody`]); with none and no `signing_key`, the
-/// generation stays dormant (fail closed): no private key is kept in the clear.
+/// The seam's `build`: one generation, or why what the operator wrote cannot be served, naming the
+/// key ([`build_generation`]). A generated signing key is sealed under the at-rest keys core hands
+/// over ([`IssuerBuild::custody`]); with none and no `signing_key`, no private key is kept in the
+/// clear. It serves once it is settled ([`seam_settle`]).
 pub(crate) fn seam_build<C: crate::Connections>(build: IssuerBuild) -> BuildFuture {
-    let custody = build.custody.clone();
-    Box::pin(async move { Arc::new(generation::<C>(build, custody).await) as IssuerHandle })
+    Box::pin(async move {
+        build_generation::<C>(build)
+            .await
+            .map(|settling| Arc::new(settling) as IssuerHandle)
+    })
+}
+
+type SettleFuture = std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send>>;
+
+/// The seam's `settle`: settle the generation of `handle` over `resources`, exactly once
+/// ([`Settling`]). A refusal refuses boot or the apply.
+pub(crate) fn seam_settle<C: crate::Connections>(
+    handle: &IssuerHandle,
+    resources: Vec<String>,
+) -> SettleFuture {
+    let handle = Arc::clone(handle);
+    Box::pin(async move {
+        let settling = handle
+            .downcast_ref::<Settling>()
+            .ok_or("core issuer: the handle to settle is not this owner's")?;
+        settling.settle::<C>(resources).await
+    })
+}
+
+/// The resolved `oauth_as.signing_key`, or why it is missing.
+fn signing_key_of(secrets: Vec<(String, SecureString)>) -> Result<SecureString, String> {
+    secrets
+        .into_iter()
+        .find(|(path, _)| path == crate::config::SIGNING_KEY_PATH)
+        .map(|(_, value)| value)
+        .ok_or_else(|| {
+            format!(
+                "{}: the reference was not resolved",
+                crate::config::SIGNING_KEY_PATH
+            )
+        })
 }
 
 /// Why a generation serves nothing. Named in its one boot line.
 enum Dormant {
     /// A precondition is not met: info, it is a deployment that does not issue.
     Unmet(&'static str),
-    /// The configuration cannot be served as written: warn, the operator asked for something.
+    /// The configuration cannot be served as it stands. With an `oauth_as:` block written this is
+    /// the operator's ask refused: the build fails, naming the key. With none it is a deployment
+    /// that never asked: warn, and serve nothing.
     Refused(String),
 }
 
-/// Build one generation from `build`. `custody` seals a generated signing key; with none, only a
-/// configured `signing_key` (or a key a predecessor already holds) can sign.
-pub(crate) async fn generation<C: crate::Connections>(
+/// `oauth_as.signing_key` as written is a base64 PKCS#8 v1 DER P-256 private key, or why not.
+/// Judged before any precondition, so a deployment that does not issue yet learns it too.
+fn judge_key_material(b64: &str) -> Result<(), AsBuildError> {
+    use base64::Engine as _;
+    let der = base64::engine::general_purpose::STANDARD
+        .decode(b64.trim())
+        .map_err(|e| AsBuildError::SigningKeyMaterial(e.to_string()))?;
+    Es256Key::from_pkcs8_der(String::new(), &der).map_err(AsBuildError::SigningKey)?;
+    Ok(())
+}
+
+/// The refusal of an apply that moves the admin origin away from the one bound at boot.
+fn admin_moved(bound: &Result<String, String>, candidate: &Result<String, String>) -> String {
+    let named = |origin: &Result<String, String>| match origin {
+        Ok(origin) => format!("`{origin}`"),
+        Err(_) => "no address busbar can know (admin_listen is not loopback)".to_string(),
+    };
+    format!(
+        "admin_listen or admin_tls changed: the admin listener was bound once at boot at {} and \
+         the issuer of core credentials publishes its operator approval pages there; this \
+         configuration names {}. An apply cannot move a bound listener or what was published \
+         for it. Restart busbar to apply it.",
+        named(bound),
+        named(candidate)
+    )
+}
+
+/// Why a generation with every precondition but a protected resource serves nothing.
+const NO_RESOURCE: &str =
+    "no route admits core-issued credentials, so no token it issued would be admitted";
+
+/// `generation`, serving nothing for `why`, in its one boot line. With an `oauth_as:` block written
+/// a refusal is the operator's ask refused: the build fails, naming the key.
+fn dormant(why: Dormant, written: bool, generation: Generation) -> Result<Generation, String> {
+    match why {
+        Dormant::Unmet(what) => {
+            tracing::info!("core issuer: serving nothing: {what}");
+        }
+        Dormant::Refused(why) if written => return Err(why),
+        Dormant::Refused(why) => {
+            tracing::warn!("core issuer: serving nothing: {why}");
+        }
+    }
+    Ok(generation)
+}
+
+/// A generation that serves nothing, carrying `carried` on to the next.
+fn unserved(carried: Option<Arc<Carried>>, admin_origin: &Result<String, String>) -> Generation {
+    Generation {
+        serving: None,
+        carried,
+        admin_origin: admin_origin.clone(),
+    }
+}
+
+/// A built generation, not yet settled.
+fn unsettled(pending: Pending, publication: Option<Issuer>) -> Settling {
+    Settling {
+        pending: std::sync::Mutex::new(Some(pending)),
+        publication,
+        settled: std::sync::OnceLock::new(),
+    }
+}
+
+/// Build one generation from `build`, to be settled with its protected resources ([`Settling`]).
+/// `build.custody` seals a generated signing key; with none, only a configured `signing_key` (or a
+/// key a predecessor already holds) can sign.
+///
+/// A missing precondition (no `public_url`, no core store, no route that admits what it issues)
+/// is a dormant generation. What the operator wrote and this owner cannot serve is an `Err` naming
+/// the key, so boot and the apply are refused before any plane opens: an `oauth_as:` block that
+/// cannot be built (its settings, its `signing_key`, an `issuer` other than `public_url`, nothing
+/// to sign with), and a reload that moves the admin origin of an issuer that publishes approval
+/// pages (a block is written, or the running generation serves). What matters only to a generation
+/// that has a protected resource (something to sign with, the store's scope, the server's build)
+/// is judged here when the operator wrote a route audience, and as the generation is settled when
+/// every resource is one a plane settles.
+pub(crate) async fn build_generation<C: crate::Connections>(
     build: IssuerBuild,
-    custody: Option<Arc<KeyCustody>>,
-) -> Generation {
+) -> Result<Settling, String> {
     let IssuerBuild {
         block,
         secrets,
         public_url,
-        resources,
+        resources: written_resources,
         prior,
         store,
         admin_origin,
-        custody: _,
+        custody,
     } = build;
-    let prior = prior.and_then(|p| p.downcast::<Generation>().ok());
-    // The admin listener is bound once, at boot, and every pending login was sent to the address
-    // it published: an apply cannot move it, a restart can.
-    let admin_origin = match &prior {
-        Some(prior) => {
-            if prior.admin_origin != admin_origin {
-                tracing::warn!(
-                    "core issuer: admin_listen or admin_tls changed; the admin listener is bound \
-                     once at boot and its operator approval pages keep the address published \
-                     then. Restart busbar to apply it."
-                );
-            }
-            prior.admin_origin.clone()
-        }
-        None => admin_origin,
-    };
-    let carried_before = prior.as_ref().and_then(|p| p.carried.clone());
-    let dormant = |why: Dormant| {
-        match why {
-            Dormant::Unmet(what) => {
-                tracing::info!("core issuer: serving nothing: {what}");
-            }
-            Dormant::Refused(why) => {
-                tracing::warn!("core issuer: serving nothing: {why}");
-            }
-        }
-        Generation {
-            serving: None,
-            carried: carried_before.clone(),
-            admin_origin: admin_origin.clone(),
+    let written = block.is_some();
+    // The previous generation is the published one, so it was settled.
+    let prior = prior.and_then(|p| p.downcast::<Settling>().ok());
+    let prior = prior.as_deref().and_then(Settling::generation);
+
+    let cfg = crate::config::settings_of(block.as_ref())?;
+    let key_material = match &cfg.signing_key {
+        None => None,
+        Some(_) => {
+            let value = signing_key_of(secrets)?;
+            judge_key_material(value.as_str()).map_err(|why| why.to_string())?;
+            Some(value)
         }
     };
 
-    let cfg = match crate::config::settings_of(block.as_ref()) {
-        Ok(cfg) => cfg,
-        Err(why) => return dormant(Dormant::Refused(why)),
+    // The admin listener is bound once, at boot, and every pending login was sent to the address
+    // it published: an apply cannot move it, a restart can. An issuer that publishes approval
+    // pages refuses the apply; one that issues nothing keeps the boot address.
+    let admin_origin = match prior {
+        Some(prior) if prior.admin_origin != admin_origin => {
+            if written || prior.serving.is_some() {
+                return Err(admin_moved(&prior.admin_origin, &admin_origin));
+            }
+            tracing::warn!(
+                "core issuer: admin_listen or admin_tls changed; the admin listener is bound \
+                 once at boot and its operator approval pages keep the address published \
+                 then. Restart busbar to apply it."
+            );
+            prior.admin_origin.clone()
+        }
+        Some(prior) => prior.admin_origin.clone(),
+        None => admin_origin,
     };
+    let carried_before = prior.and_then(|p| p.carried.clone());
+    let dormant_now = |why: Dormant, carried: Option<Arc<Carried>>| {
+        dormant(why, written, unserved(carried, &admin_origin))
+            .map(|generation| unsettled(Pending::Dormant(generation), None))
+    };
+    // Judged now when the operator wrote a route audience; else as it is settled, where with no
+    // resource it is no route that admits it.
+    let unservable = |why: String, carried: Option<Arc<Carried>>| {
+        if written_resources.is_empty() {
+            Ok(unsettled(
+                Pending::Unservable {
+                    why,
+                    written,
+                    generation: unserved(carried, &admin_origin),
+                },
+                None,
+            ))
+        } else {
+            dormant_now(Dormant::Refused(why), carried)
+        }
+    };
+
     let Some(public_url) = public_url else {
-        return dormant(match &cfg.issuer {
-            Some(issuer) => Dormant::Refused(
-                crate::config::AsCfgError::IssuerWithoutPublicUrl(issuer.clone()).to_string(),
-            ),
-            None => Dormant::Unmet("public_url is not set, so it has no identity"),
-        });
+        return dormant_now(
+            match &cfg.issuer {
+                Some(issuer) => Dormant::Refused(
+                    crate::config::AsCfgError::IssuerWithoutPublicUrl(issuer.clone()).to_string(),
+                ),
+                None => Dormant::Unmet("public_url is not set, so it has no identity"),
+            },
+            carried_before,
+        );
     };
-    let Some(store) = store else {
-        return dormant(Dormant::Unmet(
-            "no core store is open to keep its clients, codes and tokens",
-        ));
-    };
-    if resources.is_empty() {
-        return dormant(Dormant::Unmet(
-            "no route admits core-issued credentials, so no token it issued would be admitted",
-        ));
-    }
     let identity = match AsIdentity::from_cfg(&cfg, &public_url) {
         Ok(identity) => identity,
-        Err(why) => return dormant(Dormant::Refused(why.to_string())),
+        Err(why) => return dormant_now(Dormant::Refused(why.to_string()), carried_before),
     };
-    let key_material = match identity.signing_key() {
-        None => None,
-        Some(_) => match secrets
-            .iter()
-            .find(|(path, _)| path == crate::config::SIGNING_KEY_PATH)
-        {
-            Some((_, value)) => Some(value),
-            None => {
-                return dormant(Dormant::Refused(format!(
-                    "{}: the reference was not resolved",
-                    crate::config::SIGNING_KEY_PATH
-                )))
-            }
-        },
+    let Some(store) = store else {
+        return dormant_now(
+            Dormant::Unmet("no core store is open to keep its clients, codes and tokens"),
+            carried_before,
+        );
     };
     let carried = match carried_before.clone() {
         Some(carried) => carried,
         None if key_material.is_none() && custody.is_none() => {
-            return dormant(Dormant::Refused(AsBuildError::NoCustody.to_string()));
+            return unservable(AsBuildError::NoCustody.to_string(), carried_before);
         }
         None => match Carried::over(store) {
             Ok(carried) => Arc::new(carried),
-            Err(why) => return dormant(Dormant::Refused(why)),
+            Err(why) => return unservable(why, carried_before),
         },
     };
-    if key_material.is_none() && carried.kept_key.get().is_none() {
+    let generated_key = key_material.is_none() && carried.kept_key.get().is_none();
+
+    // Its publication: over no resource, it answers its metadata and key set only. Building it
+    // fixes the signing key in the state the settled generation shares.
+    let fetch = Arc::new(super::cimd::ConnectorFetch { table: C::table });
+    let publication = Issuer::build_carrying(
+        identity.clone(),
+        admin_origin.as_ref().ok().cloned(),
+        key_material.as_ref().map(SecureString::as_str),
+        custody.as_deref(),
+        Vec::new(),
+        fetch,
+        Arc::clone(&carried),
+    )
+    .await;
+    let publication = match publication {
+        Ok(publication) => publication,
+        Err(why) => return unservable(why.to_string(), Some(carried)),
+    };
+    Ok(unsettled(
+        Pending::Ready(Ready {
+            identity,
+            admin_origin,
+            key_material,
+            custody,
+            carried,
+            written,
+            generated_key,
+        }),
+        Some(publication),
+    ))
+}
+
+/// The generation `ready` settles as over `resources`: serving them, or with none, nothing.
+async fn serve_over<C: crate::Connections>(
+    ready: Ready,
+    resources: Vec<String>,
+) -> Result<Generation, String> {
+    let Ready {
+        identity,
+        admin_origin,
+        key_material,
+        custody,
+        carried,
+        written,
+        generated_key,
+    } = ready;
+    if resources.is_empty() {
+        return dormant(
+            Dormant::Unmet(NO_RESOURCE),
+            written,
+            unserved(Some(carried), &admin_origin),
+        );
+    }
+    if generated_key {
         diag_warn!(
             OAUTH_AS_EPHEMERAL_SIGNING_KEY,
             "core issuer: no oauth_as.signing_key configured; signing with the key generated once \
@@ -732,7 +1057,7 @@ pub(crate) async fn generation<C: crate::Connections>(
     let built = Issuer::build_carrying(
         identity,
         admin_origin.as_ref().ok().cloned(),
-        key_material.map(SecureString::as_str),
+        key_material.as_ref().map(SecureString::as_str),
         custody.as_deref(),
         resources,
         fetch,
@@ -742,10 +1067,11 @@ pub(crate) async fn generation<C: crate::Connections>(
     let mut issuer = match built {
         Ok(issuer) => issuer,
         Err(why) => {
-            return Generation {
-                carried: Some(carried),
-                ..dormant(Dormant::Refused(why.to_string()))
-            }
+            return dormant(
+                Dormant::Refused(why.to_string()),
+                written,
+                unserved(Some(carried), &admin_origin),
+            )
         }
     };
     if let Err(why) = &admin_origin {
@@ -758,11 +1084,11 @@ pub(crate) async fn generation<C: crate::Connections>(
         issuer.server(),
         std::time::Duration::from_secs(60),
     ));
-    Generation {
+    Ok(Generation {
         serving: Some(issuer),
         carried: Some(carried),
         admin_origin,
-    }
+    })
 }
 
 /// Holds the sweep's work alive; the clock task ends when it drops.

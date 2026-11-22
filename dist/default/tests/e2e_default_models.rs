@@ -113,30 +113,27 @@ fn rate_entry(model: &str, images: u128) -> String {
 /// The deployment: one keyless OpenAI provider at `upstream`, the three models each in its own pool,
 /// every model priced, and `defaults` (the lines under `default_models:`, or none).
 fn deployment(tag: &str, upstream: &Scripted, defaults: Option<&str>) -> Node {
+    // One `pools:` block, the llm plane's root term: its models, its pools, its plaintext
+    // acceptance, its rate card and its fees (a stamped document has no root `models:`, `llm:` or
+    // `rate_card:`).
     let mut pools = format!(
-        "pools:\n  {MOD_POOL}:\n    members:\n      - {{ model: {MOD_MODEL} }}\n  \
+        "pools:\n  models:\n    {MOD_MODEL}:\n      provider: mock\n    {IMG_MODEL}:\n      \
+         provider: mock\n    {OTHER_MODEL}:\n      provider: mock\n  \
+         {MOD_POOL}:\n    members:\n      - {{ model: {MOD_MODEL} }}\n  \
          {IMG_POOL}:\n    members:\n      - {{ model: {IMG_MODEL} }}\n  \
-         {OTHER_POOL}:\n    members:\n      - {{ model: {OTHER_MODEL} }}\n"
+         {OTHER_POOL}:\n    members:\n      - {{ model: {OTHER_MODEL} }}\n  \
+         insecure_transport: {{ accept: plaintext, reason: \"loopback scripted upstream\" }}\n  \
+         rate_card:\n  {}  {}  {}  fees: {{ per_request: 0 }}\n",
+        rate_entry(MOD_MODEL, 0),
+        rate_entry(IMG_MODEL, IMAGE_RATE),
+        rate_entry(OTHER_MODEL, 0)
     );
     if let Some(defaults) = defaults {
         pools.push_str(&format!("  default_models:\n{defaults}"));
     }
     Deployment::new(tag)
         .keyless_provider("mock", "openai", &upstream.url(""))
-        .section(&format!(
-            "models:\n  {MOD_MODEL}:\n    provider: mock\n  {IMG_MODEL}:\n    provider: mock\n  \
-             {OTHER_MODEL}:\n    provider: mock\n"
-        ))
         .section(&pools)
-        .section(
-            "llm:\n  insecure_transport: { accept: plaintext, reason: \"loopback scripted upstream\" }\n",
-        )
-        .section(&format!(
-            "rate_card:\n{}{}{}per_request_fee: 0\n",
-            rate_entry(MOD_MODEL, 0),
-            rate_entry(IMG_MODEL, IMAGE_RATE),
-            rate_entry(OTHER_MODEL, 0)
-        ))
         .boot()
 }
 

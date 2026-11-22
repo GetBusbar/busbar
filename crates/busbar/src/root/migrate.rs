@@ -14,8 +14,9 @@
 //! place of config.yaml ([`held`], through the composition root's `RootRules::held_document`), so
 //! every instance opens on exactly what step 5 writes, never on the 1.5.5 bytes still on disk.
 //!
-//! [`finish`] is step 5: once every instance has opened, before anything serves, the plan is
-//! written in place; then the seam hands an armed first start over (its store still open), closes
+//! [`convert_and_finish_checked`] is step 5 (called by the converting MIN-3 boot): once every
+//! instance has opened and settled, before anything serves, the plan is written in place with
+//! what they settled; then the seam hands an armed first start over (its store still open), closes
 //! every instance the boot opened (an instance's descriptors, a plugin's included, must not reach
 //! the new image), marks every descriptor >= 3 close-on-exec behind that (a plugin may have left
 //! one inheritable), and re-executes itself with the same argv and `BUSBAR_MIGRATED=1` onto the
@@ -30,7 +31,8 @@ use busbar_contract::secure::SecureString;
 use busbar_contract::upgrade::{config_version, CONFIG_FORMAT, MIGRATED_ENV};
 use busbar_migrate::{Inputs, Plan, Refusal, Written};
 
-/// The plan step 1 made for an unstamped config: held for the boot's reads, written by [`finish`].
+/// The plan step 1 made for an unstamped config: held for the boot's reads, written by
+/// [`convert_and_finish_checked`].
 static PENDING: OnceLock<Plan> = OnceLock::new();
 
 /// The absolute directory of config.yaml, which TEXT_ADD_KEY names. Set by [`run`].
@@ -55,8 +57,8 @@ pub(crate) type Parse<'a> = &'a dyn Fn(&str) -> Result<Vec<String>, String>;
 type CandidateCheck = std::sync::Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
 
 /// Step 1. `Ok` when the boot may go on: stamped, absent (the config reader reports that in its own
-/// words), or planned and held for the boot's reads and [`finish`]. It first records the config's
-/// directory, which the recoverable gate ([`admit_for_host`]) answers from: a stamped config can
+/// words), or planned and held for the boot's reads and [`convert_and_finish_checked`]. It first
+/// records the config's directory, which the recoverable gate ([`admit_for_host`]) answers from: a stamped config can
 /// still meet a 1.5.5 store restored beside it.
 ///
 /// # Errors
@@ -124,7 +126,7 @@ pub(crate) fn run_in(
     Ok(())
 }
 
-/// Step 1 over the boot's strict parse, with this process's environment and no `--ignore-overlay`:
+/// Step 1 over the boot's strict parse, with this process's environment and no `--config-only`:
 /// `None` for a stamped or absent config (nothing of `busbar_migrate` is entered), the plan for an
 /// unstamped one.
 #[cfg(test)]
@@ -185,6 +187,7 @@ pub(crate) fn plan_for_validate(
     let Some(text) = read_config(config)? else {
         return Ok(Vec::new());
     };
+    let _ = VALIDATE_REFERENCED.set(interpolated_names(&text));
     let env = |name: &str| std::env::var_os(name);
     let lenient = |text: &str| {
         busbar_kernel::config::interpolate_env_with(
@@ -194,7 +197,7 @@ pub(crate) fn plan_for_validate(
         )
     };
     let migrated = env(MIGRATED_ENV).is_some();
-    let Some(plan) = plan_text_as(
+    let Some(mut plan) = plan_text_as(
         config,
         &text,
         (migrated, providers_flag, ignore_overlay),
@@ -206,6 +209,10 @@ pub(crate) fn plan_for_validate(
     else {
         return Ok(Vec::new());
     };
+    // The 1.5.5 admin token reference becomes boot's `settings: {sha256}` shape without being
+    // resolved (no secret instance is open here), so the planned document is one the strict read
+    // takes, as boot's write makes it.
+    plan.judge_operator_tokens().map_err(text_of)?;
     let mut lines: Vec<String> = plan
         .report()
         .iter()
@@ -220,6 +227,36 @@ pub(crate) fn plan_for_validate(
     ));
     let _ = PENDING.set(plan);
     Ok(lines)
+}
+
+/// The `${NAME}` interpolations config.yaml writes, as `--validate` read them before planning.
+static VALIDATE_REFERENCED: OnceLock<Vec<String>> = OnceLock::new();
+
+/// The environment as `--validate` reads it: a variable config.yaml interpolates (`${NAME}`) and that
+/// is unset reads as its own name (`EnvSubst::Lenient`), so validation never fails on a value only the
+/// runtime holds; every other variable (the launch selectors, proxies) reads exactly as boot reads it.
+fn lenient_env(name: &str) -> Option<String> {
+    match std::env::var(name) {
+        Ok(value) => Some(value),
+        Err(_)
+            if VALIDATE_REFERENCED
+                .get()
+                .is_some_and(|names| names.iter().any(|n| n == name)) =>
+        {
+            Some(name.to_owned())
+        }
+        Err(_) => None,
+    }
+}
+
+/// The names `text` interpolates as `${NAME}` (a default after `:` is not part of the name).
+fn interpolated_names(text: &str) -> Vec<String> {
+    text.split("${")
+        .skip(1)
+        .filter_map(|rest| rest.split('}').next())
+        .map(|inner| inner.split(':').next().unwrap_or(inner).trim().to_owned())
+        .filter(|name| !name.is_empty())
+        .collect()
 }
 
 /// [`plan_text`] with the read's interpolation and whether boot's listener probe runs.
@@ -237,7 +274,12 @@ fn plan_text_as(
         Stamp::Current => Ok(None),
         Stamp::Older(_) => {
             busbar_contract::upgrade::mark_unstamped();
-            let facts = facts()?;
+            let mut facts = facts()?;
+            if !probe {
+                // `--validate` reads `${VAR}` leniently (docs/operations.md "Validating configuration"):
+                // an unset variable stands as its own name, as the kernel's lenient read does.
+                facts.env = lenient_env;
+            }
             let listeners = RefCell::new(Vec::new());
             let check = |text: &str, catalog: Option<&str>| -> Result<(), String> {
                 *listeners.borrow_mut() = parse(text)?;
@@ -262,29 +304,58 @@ fn plan_text_as(
     }
 }
 
+/// The catalog path this start's reads take as the override: `--providers` always; a 1.5.5
+/// launcher's `BUSBAR_PROVIDERS` only on a stamped start. An upgrade boot's plan already carries it
+/// (`providers_file:`, or the planned catalog it holds); naming the raw 1.5.5 file again would read
+/// that file in place of the held catalog.
+pub(crate) fn catalog_override(argv: &super::cli::Argv) -> Option<std::path::PathBuf> {
+    if !argv.providers_flag_given() && PENDING.get().is_some() {
+        return None;
+    }
+    argv.providers.as_deref().map(std::path::PathBuf::from)
+}
+
 /// Step 2's binding (§3 step 2): the text the boot reads in place of the file at `path` while a
 /// plan is held. `None` on a stamped boot and for every file the plan does not hold.
 pub(crate) fn held(path: &Path) -> Option<SecureString> {
+    if let Some(digested) = VALIDATE_DIGESTED.get() {
+        if CONFIG_PATH.get().is_some_and(|config| config == path) {
+            return Some(SecureString::from(digested.as_str()));
+        }
+    }
     held_in(PENDING.get(), path)
+}
+
+/// `--validate` only: the held config.yaml with step 5's admin token digest applied
+/// ([`digest_for_validate`]). Boot never sets it: its step 5 writes the digest.
+static VALIDATE_DIGESTED: OnceLock<String> = OnceLock::new();
+
+/// `--validate`'s step 5 digest (ADMIN-TOKEN-MIGRATE), once its secret instances are open: a held
+/// plan whose operator definition carries a 1.5.5 `token:` is judged as boot writes it, with
+/// `settings: {sha256}` in the token's place, so the operator credential is judged exactly as the
+/// stamped boot judges it rather than refused for the 1.5 `token:` boot itself replaces. From then
+/// on [`held`] answers that document for config.yaml. `Ok(true)` when the held document changed
+/// (the caller reads it again); `Ok(false)` with no plan or no such definition. Nothing is written
+/// and the digest is never printed.
+///
+/// # Errors
+/// Step 5's refusal text, as boot would print it (an unresolvable token reference among them).
+pub(crate) fn digest_for_validate() -> Result<bool, String> {
+    if VALIDATE_DIGESTED.get().is_some() {
+        return Ok(false);
+    }
+    let Some(plan) = PENDING.get() else {
+        return Ok(false);
+    };
+    match plan.planned_with_operator_digest().map_err(text_of)? {
+        Some(digested) => Ok(VALIDATE_DIGESTED.set(digested).is_ok()),
+        None => Ok(false),
+    }
 }
 
 pub(crate) fn held_in(plan: Option<&Plan>, path: &Path) -> Option<SecureString> {
     plan.and_then(|plan| plan.held(path))
         .map(SecureString::from)
-}
-
-/// Step 5's write. `None` with no pending plan (a stamped boot: nothing is entered). Otherwise the
-/// plan is written in place, off the boot's runtime thread (the directory lock may wait), and the
-/// boot then calls [`restart`].
-///
-/// # Errors
-/// The write's refusal (LIVE_WRITER, CONFIG); config.yaml is then unchanged, never half written.
-#[cold]
-#[inline(never)]
-pub(crate) async fn finish(
-    core: Option<std::sync::Arc<busbar_kernel::persistence::facade::CoreStore>>,
-) -> Result<Option<Written>, String> {
-    finish_settled(Vec::new(), core).await
 }
 
 /// LEGACY-KEYFILE-MARKER r2 §3: the held plan's side-table marks, by auth instance name: the pointers
@@ -330,55 +401,6 @@ pub(crate) async fn records_with_keys(
         .cloned()
         .unwrap_or_else(|| PathBuf::from(crate::root::cli::resolve_config_path(None)));
     crate::root::migrate_records::step4_with_keys(core, keys, config, stamped()).await
-}
-
-/// Step 5 with what every instance's `open` settled (MIGRATE-ON-BOOT r42 §4, `Registry::take_settled`): the
-/// bags and CORE_CFG are filed into the re-run document, the lifted secret files written, then the stamp.
-/// A refusal of a settled answer writes nothing.
-///
-/// # Errors
-/// As [`finish`], and CONFIG naming the instance index for an answer core cannot file.
-#[cold]
-#[inline(never)]
-pub(crate) async fn finish_settled(
-    settled: Vec<busbar_migrate::Settled>,
-    core: Option<std::sync::Arc<busbar_kernel::persistence::facade::CoreStore>>,
-) -> Result<Option<Written>, String> {
-    finish_settled_checked(settled, core, std::sync::Arc::new(|_| Ok(()))).await
-}
-
-/// The admitted images' pure candidate check runs again inside the guarded writer after LIFT.
-pub(crate) async fn finish_settled_checked(
-    settled: Vec<busbar_migrate::Settled>,
-    core: Option<std::sync::Arc<busbar_kernel::persistence::facade::CoreStore>>,
-    candidate: CandidateCheck,
-) -> Result<Option<Written>, String> {
-    let Some(plan) = PENDING.get() else {
-        return Ok(None);
-    };
-    let runtime = tokio::runtime::Handle::current();
-    let config = CONFIG_PATH.get().cloned().unwrap_or_default();
-    tokio::task::spawn_blocking(move || {
-        let check = |text: &str, catalog: Option<&str>| {
-            strict_parse(text, catalog)?;
-            candidate(text)
-        };
-        match core {
-            // 5S, 5d and 5C over the opened store (§A6 "Attempts").
-            Some(core) => busbar_migrate::write_with_attempt(
-                &crate::root::migrate_records::Store::new(core, runtime),
-                plan,
-                &settled,
-                &check,
-                &config,
-            ),
-            None => busbar_migrate::write_settled(plan, &settled, &check),
-        }
-    })
-    .await
-    .map_err(|error| format!("the config.yaml upgrade did not finish its write: {error}"))?
-    .map(Some)
-    .map_err(text_of)
 }
 
 /// Steps 4 and 5 together for a converting boot: step 5's refusals are judged before the store is
@@ -542,16 +564,38 @@ fn facts() -> Result<busbar_migrate::Facts, String> {
         }
     }
     let planes = busbar_kernel::plane_driver::registry::plane_decls();
-    let mut catalog_keys: Vec<String> = busbar_kernel::config::providers::catalog_grammar_keys()
-        .iter()
-        .map(|key| (*key).to_owned())
+    let mut catalog_keys: Vec<String> = busbar_kernel::config::providers::catalog_written_keys()
+        .map(str::to_owned)
         .collect();
     if let Some(declared) = busbar_kernel::plane_driver::door::provider_keys(planes) {
         catalog_keys.extend(declared.catalog.keys.iter().map(|key| key.name.clone()));
     }
     let mut facts = busbar_migrate::Facts::of_process(open_units, catalog_keys);
     facts.moves = moves_of(&files)?;
+    facts.moves.installed_exporters = installed_exporters(crate::INSTALLED_EXPORTERS);
     Ok(facts)
+}
+
+/// One row of the distribution's installed exporter table (`[package.metadata.busbar.installed-exporters]`,
+/// generated into `INSTALLED_EXPORTERS` by `src/linked_gen.rs`): an exporter 1.5.5 linked in that this
+/// distribution ships as a separately installed plugin. The root names no plugin: packaging states it.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct InstalledExporter {
+    /// The plugin's identity (its manifest name), the one to install.
+    pub(crate) identity: &'static str,
+    /// The `module:` words a 1.5.5 config named it by.
+    pub(crate) words: &'static [&'static str],
+}
+
+/// `table` as the upgrade reads it ([`busbar_migrate::Moves::installed_exporters`]).
+fn installed_exporters(table: &[InstalledExporter]) -> Vec<busbar_migrate::InstalledExporter> {
+    table
+        .iter()
+        .map(|row| busbar_migrate::InstalledExporter {
+            identity: row.identity.to_owned(),
+            words: row.words.iter().map(|word| (*word).to_owned()).collect(),
+        })
+        .collect()
 }
 
 /// The boundary moves the plane images of `files` declare (ARCH-PLAN E16, ROOT-TERM-CUT G3), read
@@ -777,8 +821,11 @@ fn parse_planned(text: &str) -> Result<Vec<String>, String> {
         Some(grammar) => grammar,
         None => crate::root::boot::start_grammar()?,
     };
+    // A refused section or word names the start scan's skipped secret, plane and auth files, as the
+    // stamped read's refusal does (`appbuild`'s `typed`): a skipped plane's section is otherwise
+    // only an unknown field.
     let deploy = busbar_kernel::config::deploy_from_yaml_str(text, grammar)
-        .map_err(|error| format!("config.yaml: {error}"))?;
+        .map_err(|error| grammar.with_report(format!("config.yaml: {error}")))?;
     Ok(vec![deploy.listen, deploy.admin_listen])
 }
 
@@ -963,8 +1010,15 @@ mod tests;
 
 #[cfg(test)]
 #[path = "tests/migrate_moves.rs"]
-mod migrate_moves;
+pub(crate) mod migrate_moves;
 
+/// The config file as it stands on disk now, for a refusal that reports a position in it (G:18); `None` when the
+/// start recorded no config path or the file cannot be read.
+pub(crate) fn config_text() -> Option<String> {
+    CONFIG_PATH
+        .get()
+        .and_then(|path| busbar_migrate::read_config(path).ok())
+}
 #[cfg(test)]
 #[path = "tests/migrate_plane_carry.rs"]
 mod migrate_plane_carry;
@@ -994,23 +1048,40 @@ pub(crate) async fn normalize_settled(
         return Ok(());
     };
     tokio::task::spawn_blocking(move || {
-        let applied = busbar_migrate::apply_settled(seen.as_str(), &path, &settled, true, |name| {
-            std::env::var(name).ok()
+        normalize_in(&path, &seen, &settled, &|text| {
+            strict_parse(text, None)?;
+            candidate(text)
         })
-        .map_err(text_of)?;
-        strict_parse(applied.text(), None)?;
-        candidate(applied.text())?;
-        let wanted = SecureString::from(applied.text());
-        match busbar_migrate::write_back(&path, &busbar_migrate::digest(seen.as_str()), &|_| {
-            Ok(wanted.as_str().to_owned())
-        }) {
-            Ok(_) => {}
-            Err(_) => tracing::warn!(
-                "the validated normalization could not be written; the authored file is kept"
-            ),
-        }
-        Ok(())
     })
     .await
     .map_err(|_| "the normalization writer did not finish".to_owned())?
+}
+
+/// [`normalize_settled`] once the document was read: apply the settled answers to `seen`, check
+/// the result with `check`, then write it back over `path` when it is still `seen`.
+fn normalize_in(
+    path: &Path,
+    seen: &SecureString,
+    settled: &[busbar_migrate::Settled],
+    check: &dyn Fn(&str) -> Result<(), String>,
+) -> Result<(), String> {
+    let applied = busbar_migrate::apply_settled(seen.as_str(), path, settled, true, |name| {
+        std::env::var(name).ok()
+    })
+    .map_err(text_of)?;
+    check(applied.text())?;
+    let wanted = SecureString::from(applied.text());
+    // The secret files are written first, under the same lock and only when config.yaml is still
+    // the document read: config.yaml never names a `.secret` file that was not written.
+    match busbar_migrate::write_back(path, &busbar_migrate::digest(seen.as_str()), &|_| {
+        busbar_migrate::write_secrets(applied.secrets())?;
+        Ok(wanted.as_str().to_owned())
+    }) {
+        Ok(_) => {}
+        Err(refusal) => tracing::warn!(
+            reason = %text_of(refusal),
+            "the validated normalization could not be written; the authored file is kept"
+        ),
+    }
+    Ok(())
 }

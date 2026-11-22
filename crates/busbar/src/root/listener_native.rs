@@ -7,8 +7,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use busbar_contract::secure::SecureVec;
-use busbar_contract::transport::wire::{ConnectionIo, ConnectionSecurity, SecuredIo};
+use busbar_contract::transport::wire::{ConnectionSecurity, SecuredIo};
 use busbar_core_connector::framed_stream::session::{Inbound, TransportConn};
+use busbar_core_connector::raw_progress::{self, SessionIo};
 use busbar_core_connector::response_delivery::DeliveryLedger;
 use busbar_kernel::inbound::native::{
     AcceptedConnection, ArrivalRefusal, CompletingPhysicalRequest, PhysicalConnection,
@@ -20,7 +21,6 @@ use busbar_kernel::limits::process_admission::{
 };
 use busbar_plugin_abi::records::{tag, Records};
 use busbar_ports::transport::{ConnIn, TransportPort};
-use tokio_util::compat::{Compat, FuturesAsyncReadCompatExt, TokioAsyncReadCompatExt};
 
 #[path = "listener_native_answer.rs"]
 mod answer;
@@ -90,7 +90,7 @@ pub(crate) struct NativeListener {
 pub(crate) struct OpenedConnection {
     pub(crate) ingress: NativeIngress,
     pub(crate) conn: TransportConn,
-    pub(crate) io: Compat<SecuredIo>,
+    pub(crate) io: SessionIo,
     pub(crate) progress: Arc<dyn busbar_contract::response_delivery::CarrierProgressReader>,
     pub(crate) delivery: DeliveryLedger,
 }
@@ -188,13 +188,7 @@ impl NativeListener {
         let peer = Address::capture(stream.peer_addr().map_err(InputError::Io)?)?;
         let local = Address::capture(stream.local_addr().map_err(InputError::Io)?)?;
         let storage = self.budget.connection_storage(self.class);
-        let raw = busbar_core_connector::raw_progress::tcp(stream);
-        let progress = raw.progress();
-        let raw = ConnectionIo {
-            io: Box::new(raw.compat()),
-            progress,
-            storage,
-        };
+        let raw = raw_progress::connection(raw_progress::tcp(stream), storage);
         let secured = match security {
             None => SecuredIo::anonymous(raw),
             Some(security) => {
@@ -276,7 +270,7 @@ impl NativeListener {
         Ok(OpenedConnection {
             ingress,
             conn,
-            io: io.compat(),
+            io: raw_progress::session(io),
             progress,
             delivery,
         })
@@ -876,3 +870,7 @@ mod tests;
 #[cfg(test)]
 #[path = "tests/listener_native_auth.rs"]
 mod auth_tests;
+
+#[cfg(test)]
+#[path = "tests/listener_native_framed.rs"]
+mod framed_tests;
