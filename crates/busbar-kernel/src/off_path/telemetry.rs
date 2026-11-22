@@ -23,9 +23,9 @@ use crate::telemetry::{
 /// wire formats. Built once per process, on the first translation.
 pub(crate) fn translation_slots() -> Vec<(&'static str, &'static str, CounterSlot)> {
     let mut v = Vec::new();
-    let dialects = declared_dialects(crate::plane_driver::dispatch::fallback_key());
-    for f in dialects {
-        for t in dialects {
+    let formats = declared_dialects(crate::plane_driver::dispatch::fallback_key());
+    for f in formats {
+        for t in formats {
             if f != t {
                 v.push((
                     *f,
@@ -48,32 +48,32 @@ impl AppSlots {
     /// `target="other"` and are counted (`dropped.lane_series`).
     pub(crate) fn attach_lane_durations<'a>(
         &mut self,
-        lane_model: impl Fn(usize) -> Option<&'a str>,
+        lane_member: impl Fn(usize) -> Option<&'a str>,
         lane_provider: impl Fn(usize) -> Option<&'a str>,
         cap: usize,
     ) {
         use crate::snapshot::LANE_REQUEST_DURATION_SECONDS;
 
-        let mut lane_pool: std::collections::BTreeMap<usize, &str> = Default::default();
-        for (pool, lanes) in &self.lane {
+        let mut lane_set: std::collections::BTreeMap<usize, &str> = Default::default();
+        for (set, lanes) in &self.lane {
             for &idx in lanes.keys() {
-                let held = lane_pool.entry(idx).or_insert(&**pool);
-                if &**pool < *held {
-                    *held = &**pool;
+                let held = lane_set.entry(idx).or_insert(&**set);
+                if &**set < *held {
+                    *held = &**set;
                 }
             }
         }
         let mut durations =
-            vec![HistogramSlot::INVALID; lane_pool.keys().next_back().map_or(0, |max| max + 1)];
+            vec![HistogramSlot::INVALID; lane_set.keys().next_back().map_or(0, |max| max + 1)];
         let mut folded = 0u64;
-        for (n, (&idx, &pool)) in lane_pool.iter().enumerate() {
-            let Some(model) = lane_model(idx) else {
+        for (n, (&idx, &set)) in lane_set.iter().enumerate() {
+            let Some(member) = lane_member(idx) else {
                 continue;
             };
-            let (instance, name) = model
+            let (instance, name) = member
                 .split_once('\u{1f}')
-                .unwrap_or_else(|| (crate::plane_driver::dispatch::fallback_key(), model));
-            let (target, model_label) = if n < cap {
+                .unwrap_or_else(|| (crate::plane_driver::dispatch::fallback_key(), member));
+            let (target, member_label) = if n < cap {
                 (lane_provider(idx).unwrap_or(""), name)
             } else {
                 folded += 1;
@@ -82,9 +82,9 @@ impl AppSlots {
             durations[idx] = histogram_slot(
                 LANE_REQUEST_DURATION_SECONDS,
                 &[
-                    ("pool", pool),
+                    ("pool", set),
                     ("target", target),
-                    ("model", model_label),
+                    ("model", member_label),
                     ("instance", instance),
                 ],
             );
@@ -94,9 +94,9 @@ impl AppSlots {
     }
 
     pub(crate) fn build<'a>(
-        pools: &[(&'a str, Vec<usize>)],
-        by_model: &[(&'a str, usize)],
-        lane_model: impl Fn(usize) -> Option<&'a str>,
+        sets: &[(&'a str, Vec<usize>)],
+        by_member: &[(&'a str, usize)],
+        lane_member: impl Fn(usize) -> Option<&'a str>,
         plane: &'static str,
     ) -> AppSlots {
         use crate::snapshot::{
@@ -105,15 +105,15 @@ impl AppSlots {
             UPSTREAM_ATTEMPTS_TOTAL, UPSTREAM_FAILURES_TOTAL,
         };
 
-        let mut ingress_labels: Vec<&str> = pools.iter().map(|(pool, _)| *pool).collect();
-        ingress_labels.extend(by_model.iter().map(|(model, _)| *model));
+        let mut ingress_labels: Vec<&str> = sets.iter().map(|(set, _)| *set).collect();
+        ingress_labels.extend(by_member.iter().map(|(member, _)| *member));
         ingress_labels.push(POOL_LABEL_UNRESOLVED);
         ingress_labels.sort();
         ingress_labels.dedup();
 
         let mut request =
             HashMap::with_capacity_and_hasher(ingress_labels.len(), Default::default());
-        for pool in &ingress_labels {
+        for set in &ingress_labels {
             let families: Box<[RequestFamily]> = declared_dialects(plane)
                 .iter()
                 .map(|proto| RequestFamily {
@@ -122,36 +122,36 @@ impl AppSlots {
                             REQUESTS_TOTAL,
                             &[
                                 ("ingress_protocol", proto),
-                                ("pool", pool),
+                                ("pool", set),
                                 ("outcome", OUTCOMES[oi]),
                             ],
                         )
                     }),
-                    producer_duration: phase_duration_slot(plane, PRODUCER_DRIVE, proto, pool),
+                    producer_duration: phase_duration_slot(plane, PRODUCER_DRIVE, proto, set),
                     duration: histogram_slot(
                         REQUEST_DURATION_SECONDS,
-                        &[("ingress_protocol", proto), ("pool", pool)],
+                        &[("ingress_protocol", proto), ("pool", set)],
                     ),
                 })
                 .collect();
-            let pool: Box<str> = Box::from(*pool);
-            request.insert(pool, families);
+            let set: Box<str> = Box::from(*set);
+            request.insert(set, families);
         }
 
         let mut lane_map: HashMap<Box<str>, HashMap<usize, LaneFamily>> = HashMap::default();
-        let engine_labels: Vec<(&str, Vec<usize>)> = pools
+        let engine_labels: Vec<(&str, Vec<usize>)> = sets
             .iter()
-            .map(|(pool, member_idxs)| (*pool, member_idxs.clone()))
-            .chain(by_model.iter().map(|(model, idx)| (*model, vec![*idx])))
+            .map(|(set, member_idxs)| (*set, member_idxs.clone()))
+            .chain(by_member.iter().map(|(member, idx)| (*member, vec![*idx])))
             .collect();
 
         let mut failover =
             HashMap::with_capacity_and_hasher(engine_labels.len(), Default::default());
-        for (pool, member_idxs) in &engine_labels {
+        for (set, member_idxs) in &engine_labels {
             let mut per_lane =
                 HashMap::with_capacity_and_hasher(member_idxs.len(), Default::default());
             for &idx in member_idxs {
-                let Some(lane_label) = lane_model(idx) else {
+                let Some(lane_label) = lane_member(idx) else {
                     continue;
                 };
                 per_lane.insert(
@@ -159,13 +159,13 @@ impl AppSlots {
                     LaneFamily {
                         attempts: counter_slot(
                             UPSTREAM_ATTEMPTS_TOTAL,
-                            &[("pool", pool), ("lane", lane_label)],
+                            &[("pool", set), ("lane", lane_label)],
                         ),
                         failures: std::array::from_fn(|di| {
                             counter_slot(
                                 UPSTREAM_FAILURES_TOTAL,
                                 &[
-                                    ("pool", pool),
+                                    ("pool", set),
                                     ("lane", lane_label),
                                     ("disposition", DISPOSITIONS[di]),
                                 ],
@@ -173,17 +173,17 @@ impl AppSlots {
                         }),
                         trips: counter_slot(
                             BREAKER_TRIPS_TOTAL,
-                            &[("pool", pool), ("lane", lane_label)],
+                            &[("pool", set), ("lane", lane_label)],
                         ),
                     },
                 );
             }
-            let key: Box<str> = Box::from(*pool);
+            let key: Box<str> = Box::from(*set);
             lane_map.entry(key).or_default().extend(per_lane);
-            let key: Box<str> = Box::from(*pool);
+            let key: Box<str> = Box::from(*set);
             failover.entry(key).or_insert_with(|| {
                 std::array::from_fn(|ri| {
-                    counter_slot(FAILOVERS_TOTAL, &[("pool", pool), ("reason", REASONS[ri])])
+                    counter_slot(FAILOVERS_TOTAL, &[("pool", set), ("reason", REASONS[ri])])
                 })
             });
         }
@@ -192,7 +192,7 @@ impl AppSlots {
         // body consumption, with the fixed unresolved member set label. Never infer producer completion.
         // Mounted planes bank the same way: their request series are bounded by the plane's
         // declared wire formats at that one member set label, so the request path never builds a key.
-        let pool = POOL_LABEL_UNRESOLVED;
+        let set = POOL_LABEL_UNRESOLVED;
         let mounted = crate::plane_driver::dispatch::plane_keys()
             .filter(|key| !crate::plane_driver::dispatch::is_fallback(key))
             .map(|key| {
@@ -205,16 +205,16 @@ impl AppSlots {
                                 &[
                                     ("plane", key),
                                     ("ingress_protocol", proto),
-                                    ("pool", pool),
+                                    ("pool", set),
                                     ("outcome", OUTCOMES[oi]),
                                 ],
                             )
                         }),
                         duration: histogram_slot(
                             PLANE_REQUEST_DURATION_SECONDS,
-                            &[("plane", key), ("ingress_protocol", proto), ("pool", pool)],
+                            &[("plane", key), ("ingress_protocol", proto), ("pool", set)],
                         ),
-                        phase: phase_duration_slot(key, RESPONSE_READY, proto, pool),
+                        phase: phase_duration_slot(key, RESPONSE_READY, proto, set),
                     })
                     .collect();
                 (key, families)

@@ -234,10 +234,10 @@ impl KernelServices {
                 return Ran::Now(trust_decision_answer(decided.result));
             }
         };
-        let Some(pool) = self.pool() else {
+        let Some(offload) = self.pool() else {
             return Ran::Now(Stored::refused(NO_POOL));
         };
-        submit_async(pool, later, async move {
+        submit_async(offload, later, async move {
             let result = work.finish().await;
             trust_decision_answer(audit_decision(&attempt, &key_text, result, at_ms).result)
         })
@@ -283,10 +283,10 @@ impl KernelServices {
 }
 
 /// A sighting that changes a counterparty's trust state (a drift demotion, or the automatic clear
-/// that restores it): its durable settlement on the member set and the kernel's audit row. It runs once per
+/// that restores it): its durable settlement on the offload workers and the kernel's audit row. It runs once per
 /// trust-state change, never for a sighting that leaves the state as it was.
 pub(crate) fn settle_sighting(
-    (d, pool): (&Demotions, &dyn Offload),
+    (d, offload): (&Demotions, &dyn Offload),
     caller: &Caller,
     counterparty: &str,
     effect: Effect,
@@ -303,7 +303,7 @@ pub(crate) fn settle_sighting(
         (Arc::clone(caller.namespace()), counterparty.to_string());
 
     let unprefixed = d.default_instance.as_ref() == Some(caller.namespace());
-    pool.run_async(Box::pin(async move {
+    offload.run_async(Box::pin(async move {
         let settled = if effect == Effect::Demote {
             crate::trust::demotion::settle(&record, &key, crate::trust::TrustState::Quarantined)
                 .await
