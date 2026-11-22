@@ -1,150 +1,66 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
+use crate::native_listener_fixture::with_native_fixture_keyed_mounting;
 use crate::root::test_plugins as plugins;
 use busbar_contract::json;
 use busbar_contract::json::JsonValueTrait as _;
-use std::sync::Arc;
+use busbar_contract::route::{RouteAuth, RouteMethod};
+
+/// A panicking handler on the real native data listener fails its own request with the kernel's
+/// 500 and nothing else: the listener keeps serving, the administrative surface's panic boundary
+/// answers the same way, each panic is logged once, and a wrong method on a served path is the
+/// listener's own 405 naming what the path accepts.
 #[tokio::test]
 async fn a_panicking_handler_fails_only_its_own_request() {
-    const CHILD: &str = "BUSBAR_CENTRAL2_HANDLER_PANIC_CHILD";
-    const WITNESS: &str = "actual root handler panic completed";
-    isolated!(CHILD, WITNESS, witness = "usage");
-    crate::dist_root_install::install();
-    use tracing_subscriber::layer::SubscriberExt as _;
-    let captured = plugins::scratch("central2-handler-log").join("panic.log");
-    let log = std::fs::File::create(&captured).unwrap();
-    let _subscriber = tracing::subscriber::set_default(
-        tracing_subscriber::registry().with(
-            tracing_subscriber::fmt::layer()
-                .without_time()
-                .with_ansi(false)
-                .with_writer(move || log.try_clone().unwrap()),
-        ),
-    );
-    let library_path = crate::root::test_plugins::application_store_library();
-    let module = crate::root::test_plugins::native_image(&library_path).name;
-    let manifest = crate::root::test_plugins::native_manifest(
-        "store",
-        &library_path,
-        crate::root::test_plugins::FIXTURE_PUBLISHER,
-    );
-    let library = std::fs::read(library_path).expect("the actual store library reads");
-    let directory = plugins::scratch("central2-handler-panic");
-    let archive = plugins::signed(&crate::dist_root_install::release_key(), manifest, &library);
-    std::fs::write(directory.join("store.tar.gz"), archive)
-        .expect("stage the actual store archive");
-    let settings = crate::root::test_plugins::application_store_settings(&directory);
-    assert!(
-        settings.is_object(),
-        "the actual store settings are an object"
-    );
-    // 1.6.0 always needs an admin credential: bind the linked operator before the read.
-    crate::root::test_plugins::bind_operator();
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        serde_json::json!({
-            "providers": {},
-            "auth": crate::root::test_plugins::operator_auth(), "identity-providers": crate::root::test_plugins::operator_identity_providers(),
-            "store": { "module": module.clone(), "settings": settings },
-            "advanced": {  },
-        }),
-        &crate::root::boot::axis_test_grammar(),
-    )
-    .expect("the product deployment parses");
-    let config = busbar_kernel::config::resolve(&deploy, &Default::default())
-        .expect("the product deployment resolves");
-    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-    let rules = Arc::new(crate::root::door_steps::Rules::default())
-        as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let native_config = config;
-    let native_plugins = plugin_config;
-    let crate::root::min3_boot::fixture::Admitted {
-        core: native_core,
-        rules,
-    } = crate::root::min3_boot::fixture::open(&native_config, &native_plugins, rules.clone())
-        .await
-        .expect("actual Store opens for native startup")
-        .admit()
-        .await;
-    let (app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-        crate::root::test_plugins::plaintext_listeners(native_config),
-        native_plugins,
-        None,
-        Default::default(),
-        Default::default(),
-        (None, None),
-        None,
-        &rules,
-        Some(native_core),
-        true,
-    )
-    .await
-    .expect("the actual product builds the swap deployment");
-    limits.stage_boot();
-    let book = crate::root::boot::book(&app, &module)
-        .await
-        .expect("the actual Store boots rate history");
-    let _book = book;
-    limits.keep().await.expect("actual rates and limits commit");
-    if let Some(rotate) = rotate {
-        rotate.await;
-    }
     async fn boom() -> &'static str {
         panic!("deliberate handler panic (request-panic boundary test)")
     }
     async fn fine() -> &'static str {
         "fine"
     }
-    use axum::response::IntoResponse as _;
-    use busbar_contract::route::{RouteAuth, RouteMethod};
-    use busbar_kernel::plane_routes::{PlaneReqCtx, PlaneRouteSpec};
-
-    let routes = vec![
-        PlaneRouteSpec {
-            path: "/v1/chat/completions".into(),
-            method: RouteMethod::Post,
-            auth: RouteAuth::None,
-            handler: Arc::new(|_: PlaneReqCtx| Box::pin(async { boom().await.into_response() })),
-        },
-        PlaneRouteSpec {
-            path: "/still-serving".into(),
-            method: RouteMethod::Get,
-            auth: RouteAuth::None,
-            handler: Arc::new(|_: PlaneReqCtx| Box::pin(async { fine().await.into_response() })),
-        },
-        PlaneRouteSpec {
-            path: "/door/x".into(),
-            method: RouteMethod::Post,
-            auth: RouteAuth::None,
-            handler: Arc::new(|_: PlaneReqCtx| Box::pin(async { fine().await.into_response() })),
-        },
-        PlaneRouteSpec {
-            path: "/door/failed".into(),
-            method: RouteMethod::Post,
-            auth: RouteAuth::None,
-            handler: Arc::new(|_: PlaneReqCtx| Box::pin(async { fine().await.into_response() })),
-        },
+    let mounts: Vec<crate::root::serve::CoreMount> = vec![
+        (
+            "/v1/chat/completions".into(),
+            RouteMethod::Post,
+            RouteAuth::None,
+            axum::routing::any(boom),
+        ),
+        (
+            "/still-serving".into(),
+            RouteMethod::Get,
+            RouteAuth::None,
+            axum::routing::any(fine),
+        ),
+        (
+            "/door/x".into(),
+            RouteMethod::Post,
+            RouteAuth::None,
+            axum::routing::any(fine),
+        ),
     ];
-    let (router, admin, handle) =
-        busbar_kernel::build_split_routers_serving(Arc::new(app), routes, 1 << 20, 0, false);
-    // The product's listener admits every request and hands the plane routes its lease; this
-    // fixture serves the kernel router directly, so it admits the same way.
-    let admission = busbar_kernel::limits::process_admission::ProcessAdmission::new(
-        busbar_kernel::config::DEFAULT_MAX_INBOUND_CONCURRENT,
+    with_native_fixture_keyed_mounting(mounts, exercise).await;
+}
+
+async fn exercise(fixture: crate::native_listener_fixture::NativeFixture) {
+    let captured = plugins::scratch("central2-handler-log").join("panic.log");
+    let log = std::fs::File::create(&captured).unwrap();
+    tracing_subscriber::fmt()
+        .without_time()
+        .with_ansi(false)
+        .with_writer(move || log.try_clone().unwrap())
+        .try_init()
+        .expect("the test's own process captures its log");
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let (addr, server) = fixture.spawn(async move {
+        let _ = stopped.await;
+    });
+    let (_, admin, handle) = busbar_kernel::build_split_routers_serving(
+        fixture.app.load(),
+        Vec::new(),
+        1 << 20,
+        0,
+        false,
     );
-    let router = router.layer(axum::middleware::from_fn(
-        move |mut req: axum::extract::Request, next: axum::middleware::Next| {
-            let lease = admission
-                .try_enter(busbar_kernel::limits::process_admission::AdmissionClass::Data)
-                .expect("the fixture's admission has room");
-            req.extensions_mut().insert(lease);
-            next.run(req)
-        },
-    ));
-
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-
     let admin = admin
         .layer(axum::middleware::from_fn(
             |req: axum::extract::Request, next: axum::middleware::Next| async move {
@@ -158,7 +74,7 @@ async fn a_panicking_handler_fails_only_its_own_request() {
                 next.run(req).await
             },
         ))
-        .layer(busbar_kernel::router::CatchPanicLayer::new(handle.clone()));
+        .layer(busbar_kernel::router::CatchPanicLayer::new(handle));
     let admin_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let admin_addr = admin_listener.local_addr().unwrap();
     let admin_server =
@@ -237,70 +153,29 @@ async fn a_panicking_handler_fails_only_its_own_request() {
         );
     }
 
+    // A wrong method on a served path, from a verified caller: the listener's own 405, naming the
+    // method the path accepts.
+    let key = fixture.mint("door", &[]).await;
     let response = client
         .get(format!("http://{addr}/door/x?q=1"))
+        .bearer_auth(key)
         .send()
         .await
         .unwrap();
     assert_eq!(response.status().as_u16(), 405);
-    assert_ne!(response.bytes().await.unwrap().as_ref(), b"door");
-    use busbar_contract::caps::ReasonCode;
-    use busbar_kernel::plane_routes::{KernelRefusal, PlaneRefuseByPathFn};
-    type Seen = Vec<(ReasonCode, u16, String, String, String)>;
-    let seen: Arc<std::sync::Mutex<Seen>> = Arc::default();
-    let observations = seen.clone();
-    let refuser: PlaneRefuseByPathFn = Arc::new(move |r: &KernelRefusal<'_>| {
-        observations.lock().unwrap().push((
-            r.reason,
-            r.status,
-            r.text.into(),
-            r.path.into(),
-            r.target.into(),
-        ));
-        (r.path != "/door/failed").then(|| {
-            axum::http::Response::builder()
-                .status(r.status)
-                .body(axum::body::Body::from("door"))
-                .unwrap()
-        })
-    });
-    handle.bind_door_refuser(refuser);
-    let response = client
-        .get(format!("http://{addr}/door/x?q=1"))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(response.status().as_u16(), 405);
-    assert_eq!(response.bytes().await.unwrap().as_ref(), b"door");
     assert_eq!(
-        seen.lock().unwrap().last().cloned(),
-        Some((
-            ReasonCode::MethodNotAllowed,
-            405,
-            "method not allowed for this resource".into(),
-            "/door/x".into(),
-            "/door/x?q=1".into(),
-        ))
-    );
-    let response = client
-        .get(format!("http://{addr}/door/failed?q=1"))
-        .send()
-        .await
-        .unwrap();
-    assert_ne!(response.bytes().await.unwrap().as_ref(), b"door");
-    let asked = seen.lock().unwrap().len();
-    let response = client
-        .post(format!("http://{admin_addr}/api/v1/admin/info?q=1"))
-        .send()
-        .await
-        .unwrap();
-    assert_ne!(response.bytes().await.unwrap().as_ref(), b"door");
-    assert_eq!(
-        seen.lock().unwrap().len(),
-        asked,
-        "the native API root asks no door"
+        response
+            .headers()
+            .get("allow")
+            .and_then(|allow| allow.to_str().ok()),
+        Some("POST"),
+        "the 405 names what the path accepts"
     );
     admin_server.abort();
-    server.abort();
-    println!("{WITNESS}");
+    drop(client);
+    stop.send(()).expect("signal the listener to stop");
+    tokio::time::timeout(std::time::Duration::from_secs(10), server)
+        .await
+        .expect("the listener stops once told to")
+        .expect("the listener task joins");
 }
