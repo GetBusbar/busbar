@@ -848,7 +848,7 @@ pub fn reject(status: u16, message: &str) -> Value {
 /// reaches: the model `test-model` its sessions dial is the plane's own member, written in its
 /// section by [`realtime_section`].
 pub fn realtime(deployment: Deployment, base_url: &str) -> Deployment {
-    deployment.non_llm_provider("rt", "openai", base_url)
+    deployment.non_llm_provider("rt", "openai_realtime", base_url)
 }
 
 /// The streaming plane's section the realtime tests share; `extra` is appended inside it. A plane
