@@ -1118,3 +1118,41 @@ fn a_prompt_rw_hook_without_on_error_fails_closed() {
         assert_eq!(call.on_error, expected, "prompt: {prompt}{on_error}");
     }
 }
+
+/// OUTPUT-GATE (pm/OUTPUT-GATE-DESIGN.md section 4): an output gate attached where no plane states
+/// its output is refused when the tables are bound, naming the hook, at every attach point. It is
+/// never bound as a request-stage gate, so it can never be silently inert or screen the wrong side.
+#[test]
+fn an_output_gate_attached_where_no_plane_states_output_is_refused() {
+    let screen: HookCfg = busbar_contract::json::parse_str(
+        r#"{"kind":"gate","module":"image","phase":["output"],"prompt":"ro","timeout_ms":250}"#,
+    )
+    .expect("`output` is a hook stage word");
+    let hooks = [("screen".into(), screen)]
+        .into_iter()
+        .collect::<HookRegistry>();
+    let ports = hooks
+        .keys()
+        .map(|name| (name.clone(), opened(1 << POINT_ROUTE, FB_WANTS_PROMPT, &[])))
+        .collect();
+    let words = BTreeMap::new();
+    let calls = Calls {
+        hooks: &hooks,
+        opened: &ports,
+        words: &words,
+    };
+    let pool = crate::config::PoolCfg {
+        gates: vec!["screen".into()],
+        ..Default::default()
+    };
+    for (global, section, pool) in [
+        (vec!["screen".into()], vec![], None),
+        (vec![], vec!["screen".into()], None),
+        (vec![], vec![], Some(&pool)),
+    ] {
+        let refused = fixture_tables(&calls, &global, &section, pool)
+            .err()
+            .expect("an output gate no plane serves is refused");
+        assert!(refused.contains("`screen` is an output gate"), "{refused}");
+    }
+}
