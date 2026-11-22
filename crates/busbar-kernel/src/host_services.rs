@@ -562,6 +562,13 @@ pub struct InstanceFacts {
     pub ticket_prefix: Option<String>,
 }
 
+/// One admitted instance as [`KernelServices::admit`] keeps it: what it declared, and its own lane
+/// text, spelled once as it was first admitted and shared by every unit it runs.
+struct Admitted {
+    facts: Arc<InstanceFacts>,
+    lane: busbar_contract::kept::Text,
+}
+
 /// Verified, in-process ticket identity. Its credential remains host-private and zeroised.
 pub struct VerifiedTicketIdentity {
     pub(crate) id: String,
@@ -1015,8 +1022,12 @@ pub struct KernelServices {
     pub(crate) wall_ms: WallMs,
 
     mono_ns: Option<MonoNs>,
-    instances: Mutex<HashMap<Arc<str>, Arc<InstanceFacts>>>,
-    native_invocations: Mutex<foldhash::HashSet<busbar_contract::services::Incarnation>>,
+    instances: Mutex<HashMap<Arc<str>, Admitted>>,
+    /// Each admitted native plane incarnation, with its own lane text spelled once as it was
+    /// admitted (`KernelServices::admit_native_invocation`).
+    native_invocations: Mutex<
+        foldhash::HashMap<busbar_contract::services::Incarnation, busbar_contract::kept::Text>,
+    >,
     pub(crate) trust_decisions: Mutex<HashMap<TrustDecisionKey, GrantedCounterparty>>,
     record_bootstrap: Mutex<Option<crate::host_record_bootstrap::Bootstrap>>,
     pub(crate) native_record_bootstrap:
@@ -1458,8 +1469,8 @@ impl KernelServices {
     #[must_use]
     pub fn ticket_prefix_of(&self, instance: &str) -> Option<String> {
         let instances = self.lock_instances();
-        let facts = instances.get(instance)?;
-        crate::off_path::host_services::ticket_prefix(facts)
+        let admitted = instances.get(instance)?;
+        crate::off_path::host_services::ticket_prefix(&admitted.facts)
     }
 
     /// Open a carrier session serving as `principal`: the line's own shared name, held by the
@@ -1851,7 +1862,8 @@ impl KernelServices {
                 .iter()
                 .find(|(held, f)| {
                     &***held != instance
-                        && f.signing
+                        && f.facts
+                            .signing
                             .as_ref()
                             .is_some_and(|s| s.domain == declared.domain)
                 })
@@ -1868,7 +1880,7 @@ impl KernelServices {
         }
         if let Some(prefix) = instances
             .get(instance)
-            .and_then(|f| f.ticket_prefix.as_ref())
+            .and_then(|f| f.facts.ticket_prefix.as_ref())
         {
             if facts.ticket_prefix.as_ref() != Some(prefix) {
                 // The admitted prefix stays with the admitted instance: the refusal names it in
@@ -1882,7 +1894,9 @@ impl KernelServices {
         let prefix_holder = facts.ticket_prefix.as_ref().and_then(|prefix| {
             instances
                 .iter()
-                .find(|(held, f)| &***held != instance && f.ticket_prefix.as_ref() == Some(prefix))
+                .find(|(held, f)| {
+                    &***held != instance && f.facts.ticket_prefix.as_ref() == Some(prefix)
+                })
                 .map(|(held_by, _)| Arc::clone(held_by))
         });
         if let Some(held_by) = prefix_holder {
@@ -1913,7 +1927,19 @@ impl KernelServices {
         });
         self.trust
             .admit_with_rulings(&key, facts.trust.iter().cloned(), replayed, &decided);
-        instances.insert(key, Arc::new(facts));
+        // A re-admitted instance keeps the lane text it was first admitted with; a new one has its
+        // lane spelled here, once.
+        let lane = instances.get(instance).map_or_else(
+            || crate::off_path::host_services::instance_lane(instance),
+            |held| held.lane.clone(),
+        );
+        instances.insert(
+            key,
+            Admitted {
+                facts: Arc::new(facts),
+                lane,
+            },
+        );
         Ok(())
     }
 
@@ -2236,7 +2262,8 @@ impl KernelServices {
     }
 
     fn conditional_kind(&self, instance: &str, kind: &str) -> bool {
-        self.lock_instances().get(instance).is_some_and(|facts| {
+        self.lock_instances().get(instance).is_some_and(|admitted| {
+            let facts = &admitted.facts;
             facts.conditional_record_kinds.iter().any(|index| {
                 facts
                     .record_kinds
@@ -2503,7 +2530,11 @@ impl KernelServices {
 
     #[must_use]
     pub fn record_retention(&self, instance: &str, kind: &str) -> Retention {
-        let Some(facts) = self.lock_instances().get(instance).cloned() else {
+        let Some(facts) = self
+            .lock_instances()
+            .get(instance)
+            .map(|admitted| Arc::clone(&admitted.facts))
+        else {
             return Retention::Age;
         };
         let Some(index) = facts.record_kinds.iter().position(|k| k.as_str() == kind) else {
@@ -2645,12 +2676,23 @@ impl KernelServices {
         )
     }
 
-    fn lock_instances(&self) -> std::sync::MutexGuard<'_, HashMap<Arc<str>, Arc<InstanceFacts>>> {
+    fn lock_instances(&self) -> std::sync::MutexGuard<'_, HashMap<Arc<str>, Admitted>> {
         self.instances.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     pub(crate) fn facts(&self, caller: &Caller) -> Option<Arc<InstanceFacts>> {
-        let facts = self.lock_instances().get(caller.namespace()).cloned()?;
+        self.admitted(caller, |admitted| Arc::clone(&admitted.facts))
+    }
+
+    /// The lane text `caller`'s instance was admitted with, shared: never spelled again here.
+    pub(crate) fn admitted_lane(&self, caller: &Caller) -> Option<busbar_contract::kept::Text> {
+        self.admitted(caller, |admitted| admitted.lane.clone())
+    }
+
+    /// What `read` takes from `caller`'s admitted instance, while no record bootstrap held for its
+    /// namespace refuses it.
+    fn admitted<T>(&self, caller: &Caller, read: impl FnOnce(&Admitted) -> T) -> Option<T> {
+        let admitted = self.lock_instances().get(caller.namespace()).map(read)?;
         if self
             .native_record_bootstrap
             .lock()
@@ -2669,7 +2711,7 @@ impl KernelServices {
         {
             return None;
         }
-        Some(facts)
+        Some(admitted)
     }
 
     /// The caller's own standing for `kind`: admitted, and `kind` one it declared.
