@@ -9,7 +9,7 @@
 //!
 //! * [`Shared`]: one connection carried by several exchanges. There is no task and no channel per
 //!   connection. Whichever exchange is polled drives it: it reads the socket, feeds the
-//!   transport, takes its own pieces, and wakes the readers of the streams whose pieces it
+//!   transport, takes its own pieces, and wakes the readers of the lanes whose pieces it
 //!   parked. Each stream keeps its reader's waker; when the driving exchange leaves, one waiting
 //!   reader is woken to take over. Everything is on one core, so the lock is never contended and
 //!   is never held across a wait.
@@ -31,7 +31,7 @@ use foldhash::{HashMap, HashMapExt as _};
 
 use super::{Exchange, State};
 use crate::conns::native_dial::{NativeConnection, NativeFailure, NativeHead};
-use crate::conns::pool::PoolKey;
+use crate::conns::reuse::ReuseKey;
 use crate::outbound::lend::{self, KeyEntry, Lend};
 use crate::outbound::records::Session;
 
@@ -42,11 +42,8 @@ pub(crate) struct Shared {
     /// with no stream is the kept connection of its key: it serves the next open, and is dropped from
     /// its core's set (and so closed) once it has idled past the deployment's idle timeout.
     idle_since: Mutex<Option<std::time::Instant>>,
-    /// The waker of each stream's reader that found nothing, by stream.
-    readers: Mutex<HashMap<u64, Waker>>,
-    /// The wakers `wake_others` moved out of `readers`, woken once every lock is released: this
-    /// connection's one buffer for them, emptied by each call and handed back for the next.
-    woken: Mutex<Vec<Waker>>,
+    /// The waker of each stream reader that found nothing, by stream.
+    readers: Mutex<Vec<(u64, Waker)>>,
 }
 
 impl Shared {
@@ -54,8 +51,7 @@ impl Shared {
     pub(crate) fn new(conn: NativeConnection) -> Arc<Self> {
         Arc::new(Self {
             conn: Mutex::new(conn),
-            readers: Mutex::new(HashMap::new()),
-            woken: Mutex::new(Vec::new()),
+            readers: Mutex::new(Vec::new()),
             idle_since: Mutex::new(None),
         })
     }
@@ -90,21 +86,15 @@ impl Shared {
         }
     }
 
-    /// What the connection has said about taking streams.
+    /// What the connection has said about taking lanes.
     pub(crate) fn in_use(&self) -> lend::InUse {
         self.with(|conn| conn.lending())
     }
 
-    /// Wake the readers of the streams that now have a piece waiting (or everyone, when the
+    /// Wake the readers of the lanes that now have a piece waiting (or everyone, when the
     /// connection failed or ended), other than `driver`. Called with no lock held by the caller.
     fn wake_others(&self, driver: u64) {
-        let mut woken = std::mem::take(
-            &mut *self
-                .woken
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        );
-        {
+        let ready: Vec<Waker> = {
             let conn = self
                 .conn
                 .lock()
@@ -114,20 +104,23 @@ impl Shared {
                 .readers
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            // A woken reader's entry leaves the map and its waker is moved, never cloned.
-            woken.extend(
-                readers
-                    .extract_if(|stream, _| *stream != driver && (over || conn.has_piece(*stream)))
-                    .map(|(_, waker)| waker),
-            );
-        }
-        for waker in woken.drain(..) {
+            // The readers are unordered (one per stream): a woken reader's entry is swapped out and
+            // its waker moved, never cloned; the entry swapped into its place is judged next.
+            let mut woken = Vec::new();
+            let mut at = 0;
+            while at < readers.len() {
+                let stream = readers[at].0;
+                if stream != driver && (over || conn.has_piece(stream)) {
+                    woken.push(readers.swap_remove(at).1);
+                } else {
+                    at += 1;
+                }
+            }
+            woken
+        };
+        for waker in ready {
             waker.wake();
         }
-        *self
-            .woken
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = woken;
     }
 
     fn keep_reader(&self, stream: u64, waker: &Waker) {
@@ -135,23 +128,22 @@ impl Shared {
             .readers
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        match readers.entry(stream) {
-            std::collections::hash_map::Entry::Occupied(mut kept) => {
-                if !kept.get().will_wake(waker) {
-                    kept.get_mut().clone_from(waker);
-                }
-            }
-            std::collections::hash_map::Entry::Vacant(slot) => {
-                slot.insert(waker.clone());
-            }
+        match readers.iter_mut().find(|(id, _)| *id == stream) {
+            Some((_, kept)) if kept.will_wake(waker) => {}
+            Some((_, kept)) => kept.clone_from(waker),
+            None => readers.push((stream, waker.clone())),
         }
     }
 
     fn forget_reader(&self, stream: u64) {
-        self.readers
+        let mut readers = self
+            .readers
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&stream);
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // `keep_reader` holds at most one entry per stream: the first match is the only one.
+        if let Some(at) = readers.iter().position(|(id, _)| *id == stream) {
+            readers.swap_remove(at);
+        }
     }
 
     /// Open one exchange on the connection (`NativeConnection::poll_send_head`). On a session
@@ -167,7 +159,7 @@ impl Shared {
         if matches!(sent, Poll::Ready(Ok(_))) {
             self.mark_idle(false);
         }
-        // The head's bytes moved the socket: streams that got pieces meanwhile are woken.
+        // The head's bytes moved the socket: lanes that got pieces meanwhile are woken.
         self.wake_others(0);
         sent
     }
@@ -186,7 +178,7 @@ impl Shared {
     }
 
     /// The next piece of `stream` into `buf`. The caller drives the connection for everyone: it
-    /// reads the socket, takes its own piece, and the readers of the streams whose pieces it
+    /// reads the socket, takes its own piece, and the readers of the lanes whose pieces it
     /// parked are woken. When nothing is ready the caller's waker is kept for its stream.
     pub(crate) fn poll_read(
         &self,
@@ -218,15 +210,14 @@ impl Shared {
         });
         self.forget_reader(stream);
         // The last stream left: the connection's idle time starts now.
-        let empty = self.with(|conn| conn.lending().streams() == 0);
+        let empty = self.with(|conn| conn.lending().lanes() == 0);
         self.mark_idle(empty);
         let next = self
             .readers
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .values()
-            .next()
-            .cloned();
+            .first()
+            .map(|(_, waker)| waker.clone());
         if let Some(waker) = next {
             waker.wake();
         }
@@ -247,7 +238,7 @@ pub(super) fn with_conn<T>(
 }
 
 /// THE EXCHANGE'S CONNECTION, owned alone or shared: the calls an exchange makes on it, with the
-/// same names and answers either way. Shared, each call also wakes the other streams' readers
+/// same names and answers either way. Shared, each call also wakes the other lanes' readers
 /// whose pieces it parked.
 pub(super) enum Riding<'a> {
     /// The exchange owns the connection.
@@ -345,7 +336,7 @@ impl Exchange {
     /// exchange that owns a connection whose session multiplexes shares it from now on, so later
     /// opens to the same key on this core ride it instead of dialling. A message-framing connection, a
     /// connection that is never kept (no key) and one with no stream yet are not shared.
-    pub(super) fn share(&mut self, set: &mut InUse<PoolKey, Arc<Shared>>) {
+    pub(super) fn share(&mut self, set: &mut InUse<ReuseKey, Arc<Shared>>) {
         let shares = self.upgraded.is_none()
             && self.key.is_some()
             && self.stream.is_some()
@@ -370,8 +361,8 @@ impl Exchange {
 /// or draining with no stream left) are dropped from the set first; a key left with none is
 /// forgotten.
 pub(super) fn lend_stream(
-    set: &mut InUse<PoolKey, Arc<Shared>>,
-    key: &PoolKey,
+    set: &mut InUse<ReuseKey, Arc<Shared>>,
+    key: &ReuseKey,
     pinned: bool,
     now: std::time::Instant,
     idle_timeout: std::time::Duration,
@@ -571,7 +562,7 @@ mod tests {
     use super::*;
     use crate::outbound::records::S_MULTIPLEX;
 
-    /// A stand-in connection: what it says about taking streams.
+    /// A stand-in connection: what it says about taking lanes.
     type Conn = Rc<Cell<lend::InUse>>;
 
     fn h2() -> Session {
@@ -629,7 +620,7 @@ mod tests {
                 _ => panic!("the open rides the connection in use"),
             }
         }
-        assert_eq!(first.get().streams(), 51);
+        assert_eq!(first.get().lanes(), 51);
         assert_eq!(set.keys(), 1);
     }
 
@@ -667,11 +658,11 @@ mod tests {
     }
 
     /// The in-use set under the idle set's own key: two needs of one instance to one authority, sealed by one
-    /// `Pools` and forced onto one hash, so only the key's `Eq` tells them apart.
+    /// `ReuseSets` and forced onto one hash, so only the key's `Eq` tells them apart.
     #[test]
     fn two_needs_one_authority_never_share() {
         use busbar_contract::conn::{InstanceId, NeedId};
-        let key = |need| PoolKey {
+        let key = |need| ReuseKey {
             owner: InstanceId(7),
             need: NeedId(need),
             door: 1,
@@ -685,11 +676,11 @@ mod tests {
             sealed: None,
             hash: 0,
         };
-        let pools = crate::pool::Pools::new(crate::pool::PoolPosture::NONE);
-        let first = pools.keyed(key(3));
-        let mut second = pools.keyed(key(4));
+        let reuse_sets = crate::reuse::ReuseSets::new(crate::reuse::ReusePosture::NONE);
+        let first = reuse_sets.keyed(key(3));
+        let mut second = reuse_sets.keyed(key(4));
         second.hash = first.hash;
-        let mut set: InUse<PoolKey, Conn> = InUse::new();
+        let mut set: InUse<ReuseKey, Conn> = InUse::new();
         let riding = conn(&h2());
         set.dial_began(&first, &riding);
         set.dial_opened(&first, &h2());
