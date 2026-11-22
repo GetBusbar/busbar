@@ -25,7 +25,7 @@ pub(crate) struct Inputs {
     pub(crate) period: String,
     pub(crate) include_fee: bool,
     pub(crate) facts: Facts,
-    pub(crate) card: u64,
+    pub(crate) cost_generation: u64,
     /// The dated history the read resolves through, held so its address cannot be reused, with the
     /// entry count it had and the rate card in force at the read.
     pub(crate) history: Option<(Arc<History>, usize, Option<EntryId>)>,
@@ -41,7 +41,7 @@ impl PartialEq for Inputs {
         history
             && self.period == other.period
             && self.include_fee == other.include_fee
-            && self.card == other.card
+            && self.cost_generation == other.cost_generation
             && self.facts == other.facts
     }
 }

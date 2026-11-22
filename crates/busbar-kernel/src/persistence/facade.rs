@@ -524,7 +524,7 @@ impl CoreStore {
 
     /// Settle only inactive attempts registered by the canonical identity owner.
     /// This delivers no projected mutation result: publication must read a fresh
-    /// coherent identity snapshot, including after definitive no-effect decisions.
+    /// coherent identity snapshot, including after definitive no-effect outcomes.
     pub(crate) async fn settle_identity_pending(&self) -> Result<bool, AccessError> {
         let attempts = {
             let pending = self.lock()?;

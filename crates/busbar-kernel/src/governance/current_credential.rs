@@ -9,7 +9,7 @@ use super::signing::VerifiedToken;
 use super::{GovState, VirtualKey};
 use std::sync::Arc;
 
-/// The actual branch that refused the retained credential. These are cached local decisions,
+/// The actual branch that refused the retained credential. These are cached local verdicts,
 /// not backend failures; no refresh or verifier invocation runs while checking current standing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CurrentCredentialRefusal {

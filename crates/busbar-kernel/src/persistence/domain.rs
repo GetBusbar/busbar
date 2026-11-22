@@ -52,7 +52,7 @@ impl DomainOwner {
         std::ptr::eq(&*self.store, store)
     }
 
-    /// Collect only this owner's inactive candidates, including cached decisions.
+    /// Collect only this owner's inactive candidates, including cached verdicts.
     /// Reservations remain in the canonical map throughout every await. Canceling
     /// this pass drops its tokens and makes the same entries discoverable again.
     pub(crate) async fn settle(&self, limit: usize) -> Result<usize, AccessError> {
