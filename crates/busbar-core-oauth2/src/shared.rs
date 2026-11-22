@@ -101,23 +101,20 @@ impl Mutation {
     }
 
     /// The schema and key this mutation writes.
-    fn address(&self) -> (&str, &str) {
+    fn address(&self) -> (&'static str, &Key) {
         match self {
-            Mutation::Put { schema, key, .. } | Mutation::Delete { schema, key } => {
-                (*schema, &**key)
-            }
+            Mutation::Put { schema, key, .. } | Mutation::Delete { schema, key } => (*schema, key),
         }
     }
 }
 
 impl Candidate {
-    /// Whether a row of this request names `schema` (and `key`, when one is given).
-    fn names(&self, schema: &str, key: Option<&[u8]>) -> bool {
+    /// Every address a row of this request names.
+    fn addresses(&self) -> impl Iterator<Item = (&'static str, &Key)> {
         self.predicates
             .iter()
-            .map(|p| (p.schema, &*p.key))
+            .map(|p| (p.schema, &p.key))
             .chain(self.mutations.iter().map(Mutation::address))
-            .any(|(s, k)| s == schema && key.is_none_or(|key| k.as_bytes() == key))
     }
 }
 
@@ -548,6 +545,72 @@ struct PendingState {
 struct PendingList {
     next: u64,
     by_seq: BTreeMap<u64, Arc<Pending>>,
+    /// The seqs of the entries naming each schema, and of those naming each key of it: a read
+    /// finds the next request touching its address by lookup, never by walking the list.
+    by_schema: BTreeMap<&'static str, BTreeSet<u64>>,
+    by_address: BTreeMap<&'static str, BTreeMap<Key, BTreeSet<u64>>>,
+}
+
+impl PendingList {
+    /// Lists `pending` under its seq and every address its rows name.
+    fn insert(&mut self, pending: &Arc<Pending>) {
+        let seq = pending.seq;
+        for (schema, key) in pending.candidate.addresses() {
+            self.by_schema.entry(schema).or_default().insert(seq);
+            self.by_address
+                .entry(schema)
+                .or_default()
+                .entry(Key::clone(key))
+                .or_default()
+                .insert(seq);
+        }
+        self.by_seq.insert(seq, Arc::clone(pending));
+    }
+
+    /// Drops the entry listed at `seq`, and its addresses.
+    fn remove(&mut self, seq: u64) {
+        let Some(pending) = self.by_seq.remove(&seq) else {
+            return;
+        };
+        for (schema, key) in pending.candidate.addresses() {
+            if let Some(seqs) = self.by_schema.get_mut(schema) {
+                seqs.remove(&seq);
+                if seqs.is_empty() {
+                    self.by_schema.remove(schema);
+                }
+            }
+            if let Some(keys) = self.by_address.get_mut(schema) {
+                if let Some(seqs) = keys.get_mut(&**key) {
+                    seqs.remove(&seq);
+                    if seqs.is_empty() {
+                        keys.remove(&**key);
+                    }
+                }
+                if keys.is_empty() {
+                    self.by_address.remove(schema);
+                }
+            }
+        }
+    }
+
+    /// The first listed request in `from..end` that names `schema` (and `key`, when one is given).
+    fn first_naming(
+        &self,
+        schema: &str,
+        key: Option<&[u8]>,
+        from: u64,
+        end: u64,
+    ) -> Option<Arc<Pending>> {
+        let seqs = match key {
+            None => self.by_schema.get(schema)?,
+            Some(key) => self
+                .by_address
+                .get(schema)?
+                .get(std::str::from_utf8(key).ok()?)?,
+        };
+        let seq = seqs.range(from..end).next()?;
+        self.by_seq.get(seq).map(Arc::clone)
+    }
 }
 
 #[cfg(test)]
@@ -655,7 +718,7 @@ impl Shared {
                 op,
                 candidate,
             });
-            list.by_seq.insert(seq, Arc::clone(&pending));
+            list.insert(&pending);
             pending
         };
         self.submit_pending(pending).await
@@ -696,8 +759,7 @@ impl Shared {
                 self.pending
                     .lock()
                     .unwrap_or_else(|p| p.into_inner())
-                    .by_seq
-                    .remove(&pending.seq);
+                    .remove(pending.seq);
             }
         }
         Self::decision(outcome)
@@ -718,11 +780,7 @@ impl Shared {
                 .pending
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
-                .by_seq
-                .range(from..end)
-                .map(|(_, p)| p)
-                .find(|p| p.candidate.names(schema, key))
-                .map(Arc::clone);
+                .first_naming(schema, key, from, end);
             let Some(pending) = next else {
                 return Ok(());
             };
@@ -1128,7 +1186,7 @@ impl Shared {
         }
     }
 
-    async fn read_cell<T: DeserializeOwned + Default>(
+    pub(crate) async fn read_cell<T: DeserializeOwned + Default>(
         &self,
         kind_name: &str,
         id: &str,
@@ -2297,23 +2355,7 @@ impl Storage for SharedStorage {
         &self,
         subject: &str,
     ) -> Result<Vec<Arc<ConsentRecord>>, StorageError> {
-        let (_, _, _, ix) = self
-            .shared
-            .read_cell::<SubjectIndex>(SUBJECT_INDEX, &digest(subject))
-            .await?;
-        let mut out = Vec::new();
-        for client in ix.clients.into_keys() {
-            out.extend(
-                self.shared
-                    .bucket(&client)
-                    .await?
-                    .consents
-                    .into_values()
-                    .filter(|c| c.subject.as_ref() == subject)
-                    .map(Arc::new),
-            );
-        }
-        Ok(out)
+        self.shared.consents_of(subject).await
     }
 
     async fn revoke_consent(
