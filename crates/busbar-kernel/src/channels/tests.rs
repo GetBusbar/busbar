@@ -336,7 +336,7 @@ mod line_carriers {
     #[test]
     fn ids_are_non_zero_and_never_repeat() {
         let carriers = LineCarriers::new();
-        let me = owner("mcp");
+        let me = owner("tools");
         let (sink, _) = recording();
         let a = carriers.open(&me, Arc::from("anon"), Arc::clone(&sink));
         let b = carriers.open(&me, Arc::from("anon"), sink);
@@ -347,7 +347,7 @@ mod line_carriers {
     #[test]
     fn an_emit_reaches_the_carrier_its_owner_holds() {
         let carriers = LineCarriers::new();
-        let me = owner("mcp");
+        let me = owner("tools");
         let (sink, seen) = recording();
         let id = carriers.open(&me, Arc::from("key-1"), sink).get();
         assert!(carriers.emit_from_plane(&me, id, b"{\"ping\":1}"));
@@ -360,10 +360,12 @@ mod line_carriers {
     fn another_instances_carrier_drops_the_emit_and_counts_it() {
         let carriers = LineCarriers::new();
         let (sink, seen) = recording();
-        let id = carriers.open(&owner("mcp"), Arc::from("anon"), sink).get();
+        let id = carriers
+            .open(&owner("tools"), Arc::from("anon"), sink)
+            .get();
         assert!(!carriers.emit_from_plane(&owner("other"), id, b"x"));
         assert!(
-            !carriers.emit_from_plane(&owner("mcp"), id, b"x"),
+            !carriers.emit_from_plane(&owner("tools"), id, b"x"),
             "a replacement with an equal name is another incarnation"
         );
         assert!(seen.lock().unwrap().is_empty());
@@ -373,7 +375,7 @@ mod line_carriers {
     #[test]
     fn an_ended_or_unknown_carrier_drops_the_emit_and_counts_it() {
         let carriers = LineCarriers::new();
-        let me = owner("mcp");
+        let me = owner("tools");
         let (sink, seen) = recording();
         let id = carriers.open(&me, Arc::from("anon"), sink).get();
         assert!(carriers.is_open(&me, id));
@@ -389,7 +391,7 @@ mod line_carriers {
     #[test]
     fn a_writer_that_is_gone_ends_the_carrier() {
         let carriers = LineCarriers::new();
-        let me = owner("mcp");
+        let me = owner("tools");
         let id = carriers
             .open(&me, Arc::from("anon"), Arc::new(|_: &[u8]| false))
             .get();
