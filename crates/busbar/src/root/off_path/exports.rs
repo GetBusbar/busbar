@@ -16,7 +16,7 @@ use crate::root::exports::RootExports;
 /// [`Exports::stop_until`] once at shutdown. The per-event append stays in `exports::ports`.
 impl Exports {
     pub(crate) fn new(
-        doors: Vec<(String, Arc<busbar_plugin_loader::export_pump::PortDoor>)>,
+        doors: Vec<(String, Arc<busbar_kernel::export::pump::PortDoor>)>,
     ) -> Result<Self, String> {
         let mut owned = std::collections::BTreeMap::new();
         for (name, door) in doors {
@@ -52,7 +52,7 @@ impl Exports {
     pub(crate) fn stop_until(
         self,
         deadline: std::time::Instant,
-    ) -> Vec<(String, busbar_plugin_loader::export_pump::StopReport)> {
+    ) -> Vec<(String, busbar_kernel::export::pump::StopReport)> {
         for door in self.doors.values() {
             door.begin_drain(deadline);
         }
@@ -162,8 +162,16 @@ impl ExportAxis for RootExports {
         native(module, read).is_some_and(|(images, identity)| images.first_party(&identity))
     }
 
-    fn one_instance(&self, _module: &str) -> bool {
-        false
+    /// The refusal words the admitted export image states at D_ONE_INSTANCE, read as `probe` reads its images.
+    fn one_instance(
+        &self,
+        module: &str,
+        read: Option<&(dyn std::any::Any + Send + Sync)>,
+    ) -> Option<String> {
+        export_image(module, read)?
+            .paths(busbar_plugin_abi::kinds::export::export::tag::D_ONE_INSTANCE)
+            .next()
+            .map(str::to_owned)
     }
 
     fn linked_modules(&self, read: Option<&(dyn std::any::Any + Send + Sync)>) -> Vec<String> {

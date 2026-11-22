@@ -2785,8 +2785,8 @@ mod linked_store_rows_tests {
                         former_names: Vec::new(),
                     },
                     busbar_kernel::preflight::LinkedImage {
-                        identity: "busbar-plane-llm".into(),
-                        alias: "llm".into(),
+                        identity: "busbar-plane-models".into(),
+                        alias: "models".into(),
                         kind: "plane",
                         former_names: Vec::new(),
                     },
