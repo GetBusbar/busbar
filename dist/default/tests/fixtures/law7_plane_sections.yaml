@@ -7,7 +7,7 @@ tools:
 agents:
   format: 2
   agents:
-    a1: { url: "https://a.example/card", pin: unpinned }
+    billing: { url: "https://a.example/card", pin: unpinned }
 streams:
   insecure_transport: { accept: plaintext, reason: "loopback test upstream" }
   session:
