@@ -460,16 +460,51 @@ fn a_configured_chain_that_cannot_be_built_refuses_a_slot_with_no_plane_route() 
 /// No chain configured is never an open listener here (v1.5.5 served such a listener to anyone;
 /// 1.6 names an open relay `chain: [anonymous]`). Every data slot refuses the candidate, whether or not
 /// it mounts a plane route (docs/configuration.md: an empty chain is refused).
-#[test]
-fn no_configured_chain_is_never_an_open_slot() {
+#[tokio::test]
+async fn no_configured_chain_is_never_an_open_slot() {
+    use busbar_kernel::auth::native_chain::EMPTY_CHAIN_REFUSED;
+    let mut built = 0;
     let refused = slot_data_chain(&[], |names| {
+        built += 1;
         assert!(names.is_empty());
-        Err::<u8, _>(busbar_kernel::auth::native_chain::EMPTY_CHAIN_REFUSED.to_owned())
+        Err::<u8, _>(EMPTY_CHAIN_REFUSED.to_owned())
     });
+    assert_eq!(refused.unwrap_err(), EMPTY_CHAIN_REFUSED);
     assert_eq!(
-        refused.unwrap_err(),
-        busbar_kernel::auth::native_chain::EMPTY_CHAIN_REFUSED
+        built, 1,
+        "an empty chain is always handed to the chain builder: no slot skips it into an open listener"
     );
+
+    // The candidate's own builder is the one that refuses it: no data slot boots on `chain: []`.
+    let base = crate::root::min3_auth::tests::physical_app().await;
+    let (_directory, holds, _refresh) = busbar_kernel::directory::KernelDirectory::prepare(
+        crate::root::real_store::core().await,
+        Arc::new(busbar_kernel::directory::LogEvents),
+        Vec::new(),
+    )
+    .await
+    .expect("the directory prepares");
+    let auth_owners = crate::root::min3_admin_auth::owners(
+        &base,
+        &busbar_kernel::config::min3::Min3Config::default(),
+        &[],
+        Arc::new(busbar_kernel::plugin_records::StoreRecords::new(
+            crate::root::real_store::core().await,
+        )),
+    )
+    .expect("the Store-backed credential and replay owners");
+    let auth = crate::root::min3_auth::AuthSet::new(
+        Vec::new(),
+        &holds,
+        auth_owners,
+        std::time::Duration::from_secs(30),
+    )
+    .expect("the candidate's auth set");
+    let epoch = base
+        .config_generation
+        .load(std::sync::atomic::Ordering::Acquire);
+    let refused = slot_data_chain(&[], |names| auth.data_chain(epoch, names));
+    assert_eq!(refused.err().as_deref(), Some(EMPTY_CHAIN_REFUSED));
 }
 
 /// A data listener with no plane image: no plane port is served, so its slot carries only core's own lines.
