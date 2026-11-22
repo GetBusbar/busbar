@@ -5,7 +5,7 @@
 //! record admits a signed sender, the route's own chain (one auth instance that covers the body,
 //! states its bound and binds each signature to a replay claim), the replay book, and the
 //! physical custody a served or refused request is answered under. The instance checks the
-//! signature with the Standard Webhooks test fixture (`ingress::standard_webhooks::check`; core
+//! signature with the signed-instance test fixture (`auth::signed_instance::check`; core
 //! holds no verifier), so a wrong signature, a stale timestamp and a changed body are refused by
 //! real arithmetic.
 
@@ -38,6 +38,7 @@ use crate::auth::native_chain::{AuthInstance, AuthOwners, OpenedAuth};
 use crate::auth::native_data::withheld_carriers;
 use crate::auth::native_signed::{ChainRefused, NotCovered};
 use crate::auth::reference_plane;
+use crate::auth::signed_instance::{check, TOLERANCE_S};
 use crate::auth::verdicts::{VerdictPolicy, Verdicts};
 use crate::guest::{Claimant, GuestList, Line, LineAuth, Route};
 use crate::inbound::native::tests::{accepted, app, Transport};
@@ -45,7 +46,6 @@ use crate::inbound::native::{
     ArrivalRefusal, CompletingPhysicalRequest, PhysicalConnection, PhysicalListener, PhysicalPlan,
     StreamOwner,
 };
-use crate::ingress::standard_webhooks::{check, TOLERANCE_S};
 use crate::issued::IssuedCredentials;
 use crate::limits::process_admission::{AdmissionClass, ProcessAdmission};
 use crate::plane_driver::port_intents::Namespace;

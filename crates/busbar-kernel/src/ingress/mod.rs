@@ -370,10 +370,6 @@ pub mod protocols;
 pub mod replay;
 
 #[cfg(test)]
-#[path = "tests/standard_webhooks.rs"]
-pub(crate) mod standard_webhooks;
-
-#[cfg(test)]
 #[path = "tests/terminal_tests.rs"]
 mod terminal_tests;
 
