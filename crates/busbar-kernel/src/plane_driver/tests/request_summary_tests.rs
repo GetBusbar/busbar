@@ -101,7 +101,7 @@ fn summaries(events: &Events) -> Vec<(tracing::Level, Fields)> {
 fn request_summary_a_served_unit_states_every_core_fact_once() {
     let events = Events::default();
     tracing::subscriber::with_default(tracing_subscriber::registry().with(events.clone()), || {
-        let unit = UnitSummary::start(&Arc::from("llm")).expect("enabled at DEBUG");
+        let unit = UnitSummary::start(&Arc::from("models")).expect("enabled at DEBUG");
         unit.log().lock().unwrap().extend([
             note("east", 503, "retry", Some("upstream_5xx")),
             note("west", 200, "complete", None),
@@ -140,7 +140,7 @@ fn request_summary_a_served_unit_states_every_core_fact_once() {
         ("message", "request finished"),
         ("request_id", "99"),
         ("unit_id", "7"),
-        ("plane", "llm"),
+        ("plane", "models"),
         ("requested", "big"),
         ("pool", "small"),
         ("key_id", "key-1"),
@@ -178,7 +178,7 @@ fn request_summary_a_served_unit_states_every_core_fact_once() {
 fn request_summary_a_refused_unit_states_its_step_and_reason() {
     let events = Events::default();
     tracing::subscriber::with_default(tracing_subscriber::registry().with(events.clone()), || {
-        let unit = UnitSummary::start(&Arc::from("llm")).expect("enabled at DEBUG");
+        let unit = UnitSummary::start(&Arc::from("models")).expect("enabled at DEBUG");
         unit.finish(&UnitEnd {
             request_id: 5,
             unit_id: Some(8),
@@ -236,7 +236,7 @@ fn request_summary_below_debug_makes_nothing() {
                 .with_filter(tracing::level_filters::LevelFilter::INFO),
         ),
         || {
-            assert!(UnitSummary::start(&Arc::from("llm")).is_none());
+            assert!(UnitSummary::start(&Arc::from("models")).is_none());
         },
     );
     assert!(summaries(&events).is_empty());
