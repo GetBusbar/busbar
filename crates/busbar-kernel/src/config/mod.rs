@@ -2235,7 +2235,11 @@ pub fn resolve_with_provider_planes(
     // The generation carries core's view of each section; a plane is handed its bag of it
     // (`prepass::plane_bag`).
     for (&section, value) in core_sections.iter().filter(|(_, v)| !v.is_null()) {
-        plane_sections.insert(section);
+        // The configured-sections set holds section keys (root terms): every reader compares it
+        // with `PlaneDecl::config_section`. The instance name keys the bag below.
+        plane_sections.insert(deploy.grammar.get().map_or(section, |grammar| {
+            super::recognizer::section_key_static(grammar, section)
+        }));
         let raw: std::sync::Arc<dyn std::any::Any + Send + Sync> =
             std::sync::Arc::new((section, value.clone()));
         endpoint_resources.insert(section, raw);
