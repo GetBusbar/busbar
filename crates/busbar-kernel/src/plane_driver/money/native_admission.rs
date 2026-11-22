@@ -191,7 +191,6 @@ impl PlaneMoney {
         routing_generation: crate::registry::Generation,
         attempt_limit: std::num::NonZeroU32,
         fee: FeeRefund,
-        mode: ExhaustionMode,
     ) -> Result<native_attempt::NativeRequestMoney, NativeAdmissionError> {
         use crate::governance::unit_checkpoint::{
             partitions::{Disposition, PartitionedUsageV1, SessionOrigin, MAX_PREPARATIONS},
@@ -252,7 +251,6 @@ impl PlaneMoney {
             lane,
             classes,
             arrived: request.arrived(),
-            mode,
             fee,
             charge: Default::default(),
         };
@@ -372,9 +370,8 @@ impl PlaneMoney {
         request: CommittingRequest,
         classes: Arc<[String]>,
         fee: FeeRefund,
-        mode: ExhaustionMode,
     ) -> Result<AdmittedRequest, NativeAdmissionError> {
-        self.admit_existing_with(request, classes, fee, mode, None)
+        self.admit_existing_with(request, classes, fee, None)
     }
 
     fn admit_existing_with(
@@ -382,7 +379,6 @@ impl PlaneMoney {
         request: CommittingRequest,
         classes: Arc<[String]>,
         fee: FeeRefund,
-        mode: ExhaustionMode,
         ordinary: Option<(
             &Arc<super::NativeOrdinaryTerminalSlot>,
             &mut super::native_ordinary::OrdinaryState,
@@ -405,7 +401,6 @@ impl PlaneMoney {
             lane: super::instance_lane(request.context().instance()),
             classes,
             arrived: request.arrived(),
-            mode,
             fee,
             charge: Default::default(),
         };
@@ -497,7 +492,6 @@ impl PlaneMoney {
         slot: &Arc<super::NativeOrdinaryTerminalSlot>,
         classes: Arc<[String]>,
         fee: FeeRefund,
-        mode: ExhaustionMode,
     ) -> Result<AdmittedRequest, NativeAdmissionError> {
         let mut state = locked(&slot.state);
         if !slot.accepts(&request)
@@ -507,7 +501,7 @@ impl PlaneMoney {
         {
             return Err(NativeAdmissionError::NotLive);
         }
-        self.admit_existing_with(request, classes, fee, mode, Some((slot, &mut state)))
+        self.admit_existing_with(request, classes, fee, Some((slot, &mut state)))
     }
 
     // The installation tests drive the transaction through this scalar form; production supplies

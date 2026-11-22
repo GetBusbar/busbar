@@ -2045,6 +2045,13 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
         Ok(())
     }
 
+    /// Whether this session's plane stated D_ENDING: core tells it why it ends a held unit (`P_ENDING`),
+    /// and then calls nothing else on the session but its end.
+    #[must_use]
+    pub fn told_why_it_ends(&self) -> bool {
+        self.calls.ending()
+    }
+
     /// Core ends this live session itself, for `reason` (END_*): a plane that stated D_ENDING is handed
     /// `piece(FROM_CORE, 0, P_ENDING, EndingRec)` once, and its answer (its last to-client records, in the
     /// client's dialect) is returned for the driver to write before the end. `None`: the plane states no

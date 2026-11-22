@@ -79,7 +79,6 @@ fn unit(cost: &Arc<CostModel>) -> UnitMoney {
         lane: "m".into(),
         classes: Arc::from(vec!["input".to_string(), "output".to_string()]),
         arrived: NOW,
-        mode: ExhaustionMode::CutStream,
         fee: FeeRefund::CallerStatus,
         charge: Default::default(),
     }

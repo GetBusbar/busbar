@@ -32,7 +32,6 @@ use super::port_money::PortMoney;
 use super::request_admission::{AdmittedRequest, CommittingRequest};
 use super::AuditSink;
 use super::{NativeAdmissionError, ParentMoney};
-use crate::config::groups::ExhaustionMode;
 use crate::cost::CostModel;
 use crate::door::UnitKeyMint;
 use crate::governance::{GovState, LimitBlocked};
@@ -49,8 +48,6 @@ pub struct Admit<'a> {
     pub key: Arc<VirtualKey>,
     /// The generation's cost model the request was admitted under.
     pub cost: Arc<CostModel>,
-    /// The in-flight exhaustion mode: the root always supplies `FinishUnit`.
-    pub mode: ExhaustionMode,
     /// The arrival epoch, seconds.
     pub arrived: u64,
 }
@@ -95,16 +92,9 @@ impl PortBilling {
         generation: Generation,
         attempt_limit: std::num::NonZeroU32,
         fee: FeeRefund,
-        mode: ExhaustionMode,
     ) -> Result<super::NativeRequestMoney, NativeAdmissionError> {
-        self.money.admit_existing_selected(
-            request,
-            declaration,
-            generation,
-            attempt_limit,
-            fee,
-            mode,
-        )
+        self.money
+            .admit_existing_selected(request, declaration, generation, attempt_limit, fee)
     }
 
     #[must_use]
@@ -184,9 +174,8 @@ impl PortBilling {
         request: CommittingRequest,
         classes: Arc<[String]>,
         fee: FeeRefund,
-        mode: ExhaustionMode,
     ) -> Result<AdmittedRequest, NativeAdmissionError> {
-        self.money.admit_existing(request, classes, fee, mode)
+        self.money.admit_existing(request, classes, fee)
     }
 
     /// The native ordinary route: the Node-owned original slot must own the admission.
@@ -196,10 +185,9 @@ impl PortBilling {
         slot: &Arc<NativeOrdinaryTerminalSlot>,
         classes: Arc<[String]>,
         fee: FeeRefund,
-        mode: ExhaustionMode,
     ) -> Result<AdmittedRequest, NativeAdmissionError> {
         self.money
-            .admit_existing_ordinary(request, slot, classes, fee, mode)
+            .admit_existing_ordinary(request, slot, classes, fee)
     }
 
     /// FEE-DEBT r1: resolve this slot's transferred fee obligations against their exact pinned
@@ -244,7 +232,6 @@ impl PortBilling {
             classes,
             key,
             cost,
-            mode,
             arrived,
         } = admit;
         let pool = super::money::instance_lane(instance);
@@ -260,7 +247,6 @@ impl PortBilling {
                 pool,
                 classes: Arc::clone(&classes),
                 arrived,
-                mode,
                 fee: FeeRefund::PlaneFeeUnits(Arc::default()),
                 charge,
             },

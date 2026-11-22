@@ -4,7 +4,7 @@
 use super::*;
 use crate::auth::native_chain::{AuthInstance, AuthOwners, OpenedAuth};
 use crate::auth::verdicts::{VerdictPolicy, Verdicts};
-use crate::config::groups::{ExhaustionMode, GroupCfg};
+use crate::config::groups::GroupCfg;
 use crate::guest::{Claimant, GuestList, Line, LineAuth, Route};
 use crate::host_services::{KernelServices, NativeInvocationAdmission, Nest, NestDone, NestRoute};
 use crate::inbound::native::tests::{accepted, app, Transport};
@@ -680,7 +680,6 @@ async fn native_data_without_node_audit_custody_refuses_before_money_or_effects(
                 receipt.begin().unwrap(),
                 Arc::from(Vec::<String>::new()),
                 FeeRefund::CallerStatus,
-                ExhaustionMode::FinishUnit,
             )
             .unwrap();
         Ok(ordinary_unit(&book, admitted, None))
@@ -758,7 +757,6 @@ async fn native_data_keeps_gate_closed_until_actual_money_and_physical_join() {
                 receipt.begin().unwrap(),
                 Arc::from(Vec::<String>::new()),
                 FeeRefund::CallerStatus,
-                ExhaustionMode::FinishUnit,
             )
             .unwrap();
         assert!(observed.is_live());
@@ -1514,7 +1512,6 @@ async fn native_data_reset_after_money_rolls_back_exact_open_without_starting() 
                 receipt.begin().unwrap(),
                 Arc::from(Vec::<String>::new()),
                 FeeRefund::CallerStatus,
-                ExhaustionMode::FinishUnit,
             )
             .unwrap();
         let admitted = ordinary_unit(&book, admitted, Some(&audit_context));
@@ -1610,7 +1607,6 @@ async fn request_on(f: Fixture) -> (NoSelection, StreamOwner) {
                 receipt.begin().unwrap(),
                 Arc::from(Vec::<String>::new()),
                 FeeRefund::CallerStatus,
-                ExhaustionMode::FinishUnit,
             )
             .map_err(|_| ClientRefusal {
                 status: 429,
