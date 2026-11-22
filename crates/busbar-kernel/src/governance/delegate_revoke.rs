@@ -68,8 +68,18 @@ impl GovState {
                 .charge(root, now, delegated.rate_max, delegated.rate_window_secs)
                 .map_err(|_| RevokeRefusal::RateLimited)?;
         }
-        // Red skeleton: the revoke writes nothing yet.
-        let _ = (own, audit_revoke);
+        let commit = self
+            .core
+            .identity()
+            .revoke_token(id)
+            .await
+            .map_err(RevokeRefusal::Store)?;
+        let written = !commit.revoked_tokens.is_empty();
+        // The local set takes the id and this node's live connections on it are cut, at once.
+        self.publish_identity(commit);
+        if written {
+            audit_revoke(root, own, id, now);
+        }
         Ok(())
     }
 }
