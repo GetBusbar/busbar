@@ -24,6 +24,21 @@ fn group_read_preserves_selected_policy_and_ordinary_limit_shape() {
 }
 
 #[test]
+fn group_read_projects_on_exhaustion_finish_and_omits_the_default() {
+    let group: busbar_kernel::config::GroupCfg = busbar_contract::yaml::from_str("limits:\n  - {budget: 5, per: day, on_exhaustion: finish}\n  - {budget: 9, per: month}\nchild_default:\n  limits:\n    - {budget: 2, per: day, on_exhaustion: finish}\n").unwrap();
+    let value = serde_json::to_value(GroupView::from_cfg("team", &group)).unwrap();
+    assert_eq!(
+        value["limits"][0],
+        serde_json::json!({"metric":"budget","amount":5,"per":"day","on_exhaustion":"finish"})
+    );
+    assert_eq!(
+        value["limits"][1],
+        serde_json::json!({"metric":"budget","amount":9,"per":"month"})
+    );
+    assert_eq!(value["child_default"][0]["on_exhaustion"], "finish");
+}
+
+#[test]
 fn mount_constants_are_the_frozen_wire_literals() {
     assert_eq!(API_ROOT, "/api");
     assert_eq!(ADMIN_PREFIX, "/api/v1/admin");
