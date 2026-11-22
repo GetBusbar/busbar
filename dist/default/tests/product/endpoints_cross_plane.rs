@@ -52,31 +52,91 @@ fn vkey(allowed_pools: &[&str]) -> Arc<VirtualKey> {
     })
 }
 
-/// Reads `document` as boot reads it (the linked grammar and provider planes, bound operator, under
-/// the `plugins` policy the app is then built under) and resolves it, so the config carries the
-/// provider catalogs the llm plane's models and pools are served from: an unprepared read
-/// resolves no catalogs and `/stats` and `/v1/models` see no lanes.
-fn resolve_product(
-    document: serde_json::Value,
-    plugins: &busbar_kernel::config::PluginsCfg,
-) -> busbar_kernel::config::RootCfg {
-    let deploy =
-        crate::distribution::config_validation_application::boot_read_under(document, plugins)
-            .expect("the product deployment parses");
-    let protocol = crate::distribution::config_validation_application::proto_a();
-    busbar_kernel::config::resolve_with_provider_planes(
-        &deploy,
-        &std::collections::HashMap::from([(
-            "fixture".to_string(),
-            busbar_contract::yaml::from_str(&format!(
-                "protocol: {protocol}\nbase_url: https://api.fixture.example.com\nerror_map:\n  \"400\": client_error\n"
-            ))
-            .expect("provider definition"),
-        )]),
-        &crate::distribution::config_validation_application::linked_provider_planes(),
+/// Boots `document` in the production order, as the native listener fixture does: the linked
+/// images' prepared read (their grammar and provider planes, so the config carries the provider
+/// catalogs the llm plane's models and pools are served from), the admitted Store, the serving
+/// preparation of every configured instance, then the boot App over that Store. `plugins` is the
+/// policy the document states and the Store is admitted under.
+async fn build_product(
+    mut document: serde_json::Value,
+    plugins: busbar_kernel::config::PluginsCfg,
+) -> (
+    App,
+    Option<busbar_kernel::GovCredentialRotation>,
+    busbar_kernel::InstalledLimits,
+    impl Sized,
+) {
+    use busbar_kernel::limits::process_admission::ProcessAdmission;
+    document["plugins"] =
+        serde_json::to_value(crate::root::test_plugins::config_document(&plugins))
+            .expect("the plugin policy serializes");
+    let process =
+        crate::root::min3_boot::fixture::resources().expect("the test process's resources");
+    let images = crate::root::boot::images::fixture(process, &plugins)
+        .expect("the fixture's admitted images supply its grammar");
+    let deploy = busbar_kernel::config::deploy_from_yaml_str(
+        &serde_json::to_string(&document).expect("the deployment serializes"),
+        &images.grammar,
     )
-    .expect("the product deployment resolves")
-    .config
+    .expect("the product deployment parses");
+    let protocol = crate::distribution::config_validation_application::proto_a();
+    let defs = std::collections::HashMap::from([(
+        "fixture".to_string(),
+        busbar_contract::yaml::from_str(&format!(
+            "protocol: {protocol}\nbase_url: https://api.fixture.example.com\nerror_map:\n  \"400\": client_error\n"
+        ))
+        .expect("provider definition"),
+    )]);
+    let provider_planes = crate::root::min3_provider_plan::descriptors(&images)
+        .expect("the admitted planes describe their providers");
+    // RootCfg is not Clone: each owner takes its own resolution of the one document.
+    let resolve = || {
+        let resolved =
+            busbar_kernel::config::resolve_with_provider_planes(&deploy, &defs, &provider_planes)
+                .expect("the product deployment resolves");
+        (
+            crate::root::test_plugins::plaintext_listeners(resolved.config),
+            resolved.catalogs,
+        )
+    };
+    let (cfg, catalogs) = resolve();
+    let guard = crate::root::connector::dest_judge(&cfg).guard().clone();
+    let budget = ProcessAdmission::new(cfg.limits.max_inbound_concurrent);
+    crate::root::plane_node::node().rebind_terminal_storage(&budget);
+    let (bootstrap, startup) = crate::root::min3_boot::prepare_bootstrap(
+        tokio::runtime::Handle::current(),
+        process,
+        images.clone(),
+        &cfg,
+        guard.clone(),
+        false,
+    )
+    .await
+    .expect("admit the signed application Store")
+    .expect("the configured Store is an admitted MIN-3 image");
+    let serving =
+        crate::root::min3_boot::prepare_serving(bootstrap, process, images, &cfg, &catalogs, guard)
+            .await
+            .expect("prepare every configured instance of the deployment");
+    let core = startup.store().expect("S6 retained the admitted Store");
+    let rules = Arc::new(crate::root::door_steps::Rules::default())
+        as Arc<dyn busbar_kernel::appbuild::RootRules>;
+    let (app, rotate, limits) =
+        busbar_kernel::appbuild::build_boot_app(busbar_kernel::appbuild::BootBuild {
+            cfg: resolve().0,
+            judged: None,
+            plugins_cfg: plugins,
+            overlay_path: None,
+            base_hook_names: Default::default(),
+            base_group_names: Default::default(),
+            config_paths: (None, None),
+            rules: &rules,
+            boot_store: core,
+            secret_resolver: serving.resolver(),
+        })
+        .await
+        .expect("the actual product builds the door deployment");
+    (app, rotate, limits, (startup, serving))
 }
 
 async fn topology_app() -> Arc<App> {
@@ -123,21 +183,7 @@ pools:
     document["auth"] = serde_json::json!({"chain": []});
     document["advanced"] = serde_json::json!({});
     let plugin_config = plugins::trusted_config(&directory);
-    let config = resolve_product(document, &plugin_config);
-    let rules = Arc::new(crate::root::door_steps::Rules::default())
-        as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let (app, rotate, limits) = crate::root::real_store::build_app(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        None,
-        Default::default(),
-        Default::default(),
-        (None, None),
-        None,
-        &rules,
-    )
-    .await
-    .expect("the actual product builds the door deployment");
+    let (app, rotate, limits, booted) = build_product(document, plugin_config).await;
     limits.stage_boot();
     let _book = crate::root::boot::book(&app, "configured-store")
         .await
@@ -146,6 +192,8 @@ pools:
     if let Some(rotate) = rotate {
         rotate.await;
     }
+    // The cached App serves for the whole process: its Store owners live as long.
+    Box::leak(Box::new(booted));
     Arc::new(app)
 }
 
@@ -254,21 +302,7 @@ pools:
     document["auth"] = serde_json::json!({"chain": []});
     document["advanced"] = serde_json::json!({});
     let plugin_config = plugins::trusted_config(&directory);
-    let config = resolve_product(document, &plugin_config);
-    let rules = Arc::new(crate::root::door_steps::Rules::default())
-        as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let (app, rotate, limits) = crate::root::real_store::build_app(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        None,
-        Default::default(),
-        Default::default(),
-        (None, None),
-        None,
-        &rules,
-    )
-    .await
-    .expect("the actual product builds the door deployment");
+    let (app, rotate, limits, _booted) = build_product(document, plugin_config).await;
     limits.stage_boot();
     let _book = crate::root::boot::book(&app, "configured-store")
         .await
@@ -382,21 +416,7 @@ pools:
     document["auth"] = serde_json::json!({"chain": []});
     document["advanced"] = serde_json::json!({});
     let plugin_config = plugins::trusted_config(&directory);
-    let config = resolve_product(document, &plugin_config);
-    let rules = Arc::new(crate::root::door_steps::Rules::default())
-        as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let (app, rotate, limits) = crate::root::real_store::build_app(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        None,
-        Default::default(),
-        Default::default(),
-        (None, None),
-        None,
-        &rules,
-    )
-    .await
-    .expect("the actual product builds the door deployment");
+    let (app, rotate, limits, _booted) = build_product(document, plugin_config).await;
     limits.stage_boot();
     let _book = crate::root::boot::book(&app, "configured-store")
         .await
@@ -473,21 +493,7 @@ pools:
     document["auth"] = serde_json::json!({"chain": []});
     document["advanced"] = serde_json::json!({});
     let plugin_config = plugins::trusted_config(&directory);
-    let config = resolve_product(document, &plugin_config);
-    let rules = Arc::new(crate::root::door_steps::Rules::default())
-        as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let (app, rotate, limits) = crate::root::real_store::build_app(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        None,
-        Default::default(),
-        Default::default(),
-        (None, None),
-        None,
-        &rules,
-    )
-    .await
-    .expect("the actual product builds the door deployment");
+    let (app, rotate, limits, _booted) = build_product(document, plugin_config).await;
     limits.stage_boot();
     let _book = crate::root::boot::book(&app, "configured-store")
         .await
@@ -816,21 +822,7 @@ pools:
     document["auth"] = serde_json::json!({"chain": []});
     document["advanced"] = serde_json::json!({});
     let plugin_config = plugins::trusted_config(&directory);
-    let config = resolve_product(document, &plugin_config);
-    let rules = Arc::new(crate::root::door_steps::Rules::default())
-        as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let (app, rotate, limits) = crate::root::real_store::build_app(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        None,
-        Default::default(),
-        Default::default(),
-        (None, None),
-        None,
-        &rules,
-    )
-    .await
-    .expect("the actual product builds the door deployment");
+    let (app, rotate, limits, _booted) = build_product(document, plugin_config).await;
     limits.stage_boot();
     let _book = crate::root::boot::book(&app, "configured-store")
         .await
