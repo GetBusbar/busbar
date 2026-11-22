@@ -1418,3 +1418,61 @@ fn c_session_order_timer_and_client_pieces_are_delivered_in_turn() {
         ]
     );
 }
+
+/// OUTPUT-GATE-COVERAGE (pm/OUTPUT-GATE-DESIGN.md sections 3, 4, fail closed): on a unit whose selection holds an
+/// output gate, a message the plane hands the caller in the relay (`apply`) is content like an upstream's: it
+/// reaches the caller only through its output gates. One the plane stated no OUTPUT for is refused, never handed
+/// on, and the session ends with the refusal.
+#[test]
+fn gated_unit_duplex_message_without_output_never_reaches_the_caller() {
+    use crate::plane_driver::port_upstream::tests::Gated;
+    let plane = Plane::default();
+    pieces(&plane, vec![commit(), vec![It::Msg(TEXT, b"yo")], over()]);
+    let script = Script::of(vec![
+        answers(TEXT, b"yo"),
+        Step::Caller(ClientEvent::Closed),
+    ]);
+    let caller = Side::new(&script);
+    let mut far = Far::new(&script, vec![Ok(101)]);
+    let gate = Gated::new(
+        Some(&caller as &dyn ClientSink),
+        crate::config::DEFAULT_OUTPUT_WINDOW_BYTES,
+    );
+    let mut members = walk(&["a"]);
+    let result = {
+        let (mut task, _first) = Task::begin(&plane, &req(), b"", &gate).unwrap();
+        finish(run_attempts(
+            &mut task,
+            &Wants::default(),
+            "realtime",
+            "model",
+            &mut members,
+            &mut far,
+            &Resolver::new(&NoIntents, None),
+            &gate,
+        ))
+    };
+    assert!(
+        plane
+            .handed()
+            .contains(&(FROM_UPSTREAM, 0, P_TEXT | P_FIN, b"yo".to_vec())),
+        "the far end's message reached the plane"
+    );
+    let items = caller.items();
+    assert!(
+        !items
+            .iter()
+            .any(|item| matches!(item, ToClient::Msg { .. })),
+        "a refused message never reaches the caller: {:?}",
+        client_view(&items)
+    );
+    assert!(
+        gate.screened() == [None],
+        "the message went to the gate, with no document stated: {:?}",
+        gate.screened()
+    );
+    assert!(
+        matches!(result, Err(SessionError::HookRefused(_))),
+        "the refused message ends the session with the refusal: {result:?}"
+    );
+}
