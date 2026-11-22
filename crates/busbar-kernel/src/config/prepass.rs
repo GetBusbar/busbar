@@ -116,7 +116,7 @@ pub const PLANE_ROUTES_KEY: &str = "routes";
 /// here (DESIGN-REFINE §17).
 pub const PLANE_ROUTE_AUDIENCE_KEY: &str = "audience";
 
-/// Every word core owns in a plane section: its card and fees, its transport acceptance and its
+/// Every word core owns in a plane section: its rate card and fees, its transport acceptance and its
 /// routes (each route's `auth_instances` and `audience`). None reaches the plane's bag, so a
 /// plane's settled bag states none but a route audience its migrate adds; the migrator's
 /// write-back of a settled plane block keeps them as the operator wrote them.
@@ -161,7 +161,7 @@ fn negative_fee(fees: &busbar_contract::yaml::Value) -> Option<String> {
     })
 }
 
-/// A plane's `rate_card:`, each lane read under its model: a lane the card cannot hold is refused
+/// A plane's `rate_card:`, each lane read under its model: a lane the rate card cannot hold is refused
 /// naming the model it prices (`model '<name>': ...`).
 fn read_card(
     card: busbar_contract::yaml::Value,
@@ -243,9 +243,9 @@ fn plane_remainder_in<'de, D: Deserializer<'de>>(
 /// "Reserved at the top of every plane section" and "Reserved settings Busbar owns"; ARCH-PLAN
 /// D1): the all-section `hooks` attach list, the `upstream_credentials` default, the
 /// `usage_observations` accounting policy, the section's `pools` and its `work` bounds. Lifted
-/// off the plane's bag into [`super::DeployCfg::plane_reserved`], beside the card, fees, transport
+/// off the plane's bag into [`super::DeployCfg::plane_reserved`], beside the rate card, fees, transport
 /// acceptance and routes: a plane is handed none of them. A block written under core's own word
-/// `pools` (the root term of a plane whose block IS its pools) has its pools at its top, so there
+/// `pools` (the root term of a plane whose block IS its member sets) has its member sets at its top, so there
 /// only the three section words are core's, as the validator's deal reads it.
 pub const PLANE_SECTION_CORE_WORDS: [&str; 5] = [
     busbar_contract::section::REGISTRATION_HOOKS_KEY,

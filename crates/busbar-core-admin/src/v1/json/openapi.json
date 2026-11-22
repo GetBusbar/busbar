@@ -5351,6 +5351,54 @@
         ],
         "type": "object"
       },
+      "InfoReadiness": {
+        "description": "`InfoView.readiness`: this process's admission readiness from the source `GET /readyz` judges.",
+        "properties": {
+          "ready": {
+            "description": "True exactly when `reasons` is empty and `GET /readyz` answers 200.",
+            "type": "boolean"
+          },
+          "reasons": {
+            "description": "Every reason this process is not ready, empty when it is.",
+            "items": {
+              "$ref": "#/components/schemas/InfoReadinessReason"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "ready",
+          "reasons"
+        ],
+        "type": "object"
+      },
+      "InfoReadinessReason": {
+        "description": "One `InfoReadiness.reasons` entry.",
+        "properties": {
+          "code": {
+            "description": "The catalogued diagnostic naming the condition (`BUSBAR-` and four digits), an extensible\nset: a client keeps a code it does not know and treats it as not ready.",
+            "pattern": "^BUSBAR-[0-9]{4}$",
+            "type": "string"
+          },
+          "since_ms": {
+            "description": "Epoch milliseconds since the condition holds.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer",
+            "x-busbar-exact-number": {
+              "client": "lossless-number-token-v1; preserve raw token before binary64 conversion",
+              "integer_format": "uint64",
+              "representation": "json-integer-token"
+            },
+            "x-busbar-unit": "ms"
+          }
+        },
+        "required": [
+          "code",
+          "since_ms"
+        ],
+        "type": "object"
+      },
       "InfoView": {
         "description": "`GET /api/v1/admin/info`: this node's identity (ADMIN-API-1.6-ONE-MODEL §10.1), the admin API\nrevision it serves and the compiled-in build proof. Every admin credential reads it, so it names\nno topology and no process-local counter: node lease rows are the `core/process` view `nodes`,\ncounts come from `/kinds`, and the `/kinds` ETag is the discovery revision.",
         "properties": {
@@ -5422,6 +5470,10 @@
               "null"
             ]
           },
+          "readiness": {
+            "$ref": "#/components/schemas/InfoReadiness",
+            "description": "Whether this process admits new work, judged from the same inputs `GET /readyz` reads:\n`ready` is true exactly when `/readyz` answers 200, and `reasons` names every condition\nthat holds it back. Clients read this in place of the probe's body text."
+          },
           "started_at_ms": {
             "description": "Epoch milliseconds of process start, or null if the start instant was never stamped. A\nchanged value means a new process.",
             "format": "uint64",
@@ -5458,6 +5510,7 @@
           "config_generation",
           "config_digest",
           "warnings",
+          "readiness",
           "crypto"
         ],
         "type": "object"
