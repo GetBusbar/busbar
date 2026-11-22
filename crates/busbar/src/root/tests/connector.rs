@@ -74,7 +74,7 @@ fn deployment(providers: &[(&str, &str, &[&str])], security: &str) -> RootCfg {
         defs.insert((*name).to_owned(), def);
         let carve = carve.join(", ");
         yaml.push_str(&format!(
-            "  {name}:\n    api_key: {{ env: BUSBAR_TEST_KEY }}\n    allow_metadata_hosts: [{carve}]\n"
+            "  {name}:\n    api_key: none\n    allow_metadata_hosts: [{carve}]\n"
         ));
     }
     yaml.push_str(security);
