@@ -409,6 +409,9 @@ impl Effects for Observed<'_> {
         }
         self.inner.response(status);
     }
+    fn screens_output(&self) -> bool {
+        !self.stage.selected.output.is_empty()
+    }
     fn screen_output<'s>(
         &'s self,
         output: Option<(Arc<str>, busbar_contract::secure::SecureVec)>,
