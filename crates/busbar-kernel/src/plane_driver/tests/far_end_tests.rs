@@ -10,13 +10,11 @@ use busbar_contract::abi::transport::{FAULT_CALLER, FAULT_HEALTHY};
 use busbar_contract::auth_calls::{AuthField, Fielding, Fields, FieldsRequest, OutboundAuth};
 use busbar_contract::caps::{Pass, Route};
 use busbar_contract::conn::{
-    ConnError, ConnId, Conns, HeadDefaults, InstanceId, NeedId, OpenDesc, Piece, PieceKind,
-    PollConns, Ticket,
+    ConnError, ConnId, HeadDefaults, InstanceId, NeedId, OpenDesc, Piece, PieceKind,
 };
 use busbar_contract::ids::StreamId;
 use busbar_contract::transport::codes::{FAULT_HARD, FAULT_NONE, FAULT_TRANSIENT};
 use busbar_contract::transport::wire::{WireFault, WireStatusClass};
-use busbar_contract::transport::ConnFacts;
 use busbar_kernel_egress::{
     ports::{
         Admit, BoxFut, Breaker, Capacity, Classified, DestinationId, Dispatched, Disposition,
@@ -130,7 +128,7 @@ fn piece(kind: PieceKind, len: usize, status: Option<(u32, Option<u64>)>) -> Pie
     }
 }
 
-impl Conns for Table {
+impl Table {
     fn open_with_security(
         &self,
         caller: InstanceId,
@@ -291,15 +289,6 @@ impl Conns for Table {
         self.texts.lock().unwrap().push(text);
         Ok(b.len())
     }
-    fn read(&self, _: InstanceId, _: ConnId, _: Ticket, _: &mut [u8]) -> Result<Piece, ConnError> {
-        Err(ConnError::Pending)
-    }
-    fn wait(&self, _: InstanceId, _: &[ConnId], _: Ticket) -> Result<usize, ConnError> {
-        Err(ConnError::Pending)
-    }
-    fn facts(&self, _: InstanceId, _: ConnId) -> Result<ConnFacts, ConnError> {
-        Ok(ConnFacts::default())
-    }
     fn close(&self, _: InstanceId, _: ConnId) -> Result<(), ConnError> {
         self.closed.fetch_add(1, Ordering::SeqCst);
         let callback = self.on_close.lock().unwrap().clone();
@@ -308,9 +297,7 @@ impl Conns for Table {
         }
         Ok(())
     }
-}
 
-impl PollConns for Table {
     fn failure_cause(
         &self,
         _: InstanceId,
@@ -380,6 +367,63 @@ impl PollConns for Table {
             .unwrap_or_default();
         buf[..b.len()].copy_from_slice(&b);
         Poll::Ready(Ok(p))
+    }
+
+    /// The walk's connection calls over this table, as the root builds them over the connector.
+    /// The table states no message kind and no close code, and carries no locate answer; an owned
+    /// head is lent to the open as its fields, as a table that keeps none lends it.
+    fn egress_conns(self: &Arc<Self>) -> Arc<crate::plane_driver::EgressConns> {
+        let (locate, open, write, read) = (
+            Arc::clone(self),
+            Arc::clone(self),
+            Arc::clone(self),
+            Arc::clone(self),
+        );
+        let (cause, close) = (Arc::clone(self), Arc::clone(self));
+        Arc::new(crate::plane_driver::EgressConns {
+            locate_head: Box::new(
+                move |owner: InstanceId, need: NeedId, target: &str, timeout_ms: u64| {
+                    locate
+                        .head_defaults(owner, need, target, timeout_ms)
+                        .map(|defaults| (defaults, None))
+                },
+            ),
+            open_owned: Box::new(
+                move |caller: InstanceId,
+                      need: NeedId,
+                      desc: &OpenDesc<'_>,
+                      head: busbar_contract::conn::OwnedHead,
+                      require_secure: bool,
+                      _: Option<&Arc<busbar_contract::conn::LocatedTarget>>| {
+                    let fields = head.view();
+                    open.open_with_security(
+                        caller,
+                        need,
+                        &OpenDesc {
+                            fields: &fields,
+                            ..desc.clone()
+                        },
+                        require_secure,
+                    )
+                },
+            ),
+            write: Box::new(
+                move |caller: InstanceId, conn: ConnId, bytes: &[u8], end: bool, text: bool| {
+                    write.write(caller, conn, bytes, end, text)
+                },
+            ),
+            poll_read: Box::new(
+                move |caller: InstanceId, conn: ConnId, cx: &mut Context<'_>, buf: &mut [u8]| {
+                    read.poll_read(caller, conn, cx, buf)
+                },
+            ),
+            failure_cause: Box::new(move |caller: InstanceId, conn: ConnId| {
+                cause.failure_cause(caller, conn)
+            }),
+            message_text: Box::new(|_: InstanceId, _: ConnId| None),
+            close_code: Box::new(|_: InstanceId, _: ConnId| None),
+            close: Box::new(move |caller: InstanceId, conn: ConnId| close.close(caller, conn)),
+        })
     }
 }
 
@@ -712,7 +756,7 @@ fn rig(
     pool.on_exhausted = on_exhausted;
     let egress = Egress {
         caller: InstanceId(9),
-        conns: table.clone(),
+        conns: table.egress_conns(),
         breaker: crate::plane_driver::fixed_breaker(book.clone()),
         capacity: Arc::new(Free),
         clock: busbar_contract::clock::HostClock::system(tokio_sleep),

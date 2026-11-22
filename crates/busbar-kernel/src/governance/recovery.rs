@@ -842,20 +842,7 @@ impl super::GovState {
             .replay(sink)
             .await
             .map_err(super::store_error)?;
-        for event in self.selected_recovery_events() {
-            self.validate_recovery_origin(&event).await?;
-            match event.kind {
-                RecoveryKind::Correction => self.restore_correction_recovery(&event)?,
-                RecoveryKind::Usage | RecoveryKind::Metering => {
-                    self.restore_raw_recovery(&event)?
-                }
-            }
-        }
-
-        for event in self.selected_recovery_events() {
-            self.forget_confirmed_recovery(event.operation_id);
-        }
-        Ok(())
+        self.restore_selected_recoveries().await
     }
 
     /// `(staged, selected)` counts of recovery custody at a non-retired exit (SHUTDOWN-HANG §5).
