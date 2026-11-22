@@ -4,7 +4,7 @@
 # The DEFAULT config.yaml baked into the getbusbar/busbar Docker image (see ../Dockerfile). It is
 # what a user gets from a plain
 #
-#   docker run -d -p 8080:8080 -e ANTHROPIC_KEY -e ADMIN_TOKEN_SHA256 getbusbar/busbar
+#   docker run -d -p 8080:8080 -e ANTHROPIC_KEY -e BUSBAR_ADMIN_TOKEN_SHA256 getbusbar/busbar
 #
 # with no `-v .../config.yaml:/etc/busbar/config.yaml` mount at all: one provider (anthropic), one
 # pool, zero plugins. This image ships plugin-free — see the Dockerfile's own header for why.
@@ -30,7 +30,7 @@ admin_listen_insecure_transport: { accept: [plaintext], reason: "docker quicksta
 # 1.5.3: an identity provider is DEFINED once here and REFERENCED by bare name from the chains.
 identity-providers:
   # The operator credential (1.6): the SHA-256 of your admin token, 64 lower-case hex (docs/migration-1.6.md#operator-credential).
-  admin-tokens: { module: admin-tokens, settings: { sha256: "${ADMIN_TOKEN_SHA256}" } }
+  admin-tokens: { module: admin-tokens, settings: { sha256: "${BUSBAR_ADMIN_TOKEN_SHA256}" } }
 
 auth:
   chain: [anonymous]                                   # open quickstart: no client credential; see the note above

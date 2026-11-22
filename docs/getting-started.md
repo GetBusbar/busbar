@@ -41,10 +41,11 @@ curl -s localhost:8080/v1/chat/completions -H 'content-type: application/json' \
   -d '{"model":"fast","messages":[{"role":"user","content":"Hello!"}]}'
 ```
 
-Or run the container, which ships a bootable default configuration:
+Or run the container with that configuration mounted over the image's default:
 
 ```bash
-docker run --rm -p 8080:8080 -e ANTHROPIC_KEY -e ADMIN_TOKEN_SHA256 getbusbar/busbar
+docker run --rm -p 8080:8080 -e ANTHROPIC_KEY -e ADMIN_TOKEN_SHA256 \
+  -v "$PWD/config.yaml:/etc/busbar/config.yaml:ro" getbusbar/busbar
 ```
 
 `ADMIN_TOKEN_SHA256` is the SHA-256 (64 lower-case hex) of your admin token, computed as
