@@ -1636,8 +1636,16 @@ fn judge_operator(cfg: &RootCfg, errors: &mut Vec<String>, advisories: &mut Advi
 
     let no_operator = operator_provider().is_empty();
     for (name, def) in &cfg.identity_providers {
-        if def.token.is_none() || !(no_operator || crate::config::names_operator(def.module.trim()))
-        {
+        if def.token.is_none() {
+            continue;
+        }
+        // A `token:` is the operator credential's word: on any other definition it is refused,
+        // naming the definition, whether or not the auth chain references it.
+        if !no_operator && !crate::config::names_operator(def.module.trim()) {
+            refuse(
+                errors,
+                operator::misplaced_definition_token(operator_provider(), name, def.module.trim()),
+            );
             continue;
         }
         crate::audit::auditlog::record_operator(
