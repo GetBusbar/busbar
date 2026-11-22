@@ -268,6 +268,11 @@ impl Describe<'_> {
     pub fn scopes_path(&mut self, pointer: &'static str) -> &mut Self {
         self.write(|w| w.put_text(crate::export::tag::D_SCOPES_PATH, pointer))
     }
+    /// Export only: this image runs as one instance (D_ONE_INSTANCE). `words` is the reason core gives the operator
+    /// who configures a second one.
+    pub fn one_instance(&mut self, words: &'static str) -> &mut Self {
+        self.write(|w| w.put_text(crate::export::tag::D_ONE_INSTANCE, words))
+    }
     /// Round 13: a config position whose plain value the operator may write as a secret reference (D_REF_PATH);
     /// core hands the plugin the resolved plain string (§12.7). D_SCHEMA states the plain type there.
     pub fn ref_path(&mut self, pointer: &'static str) -> &mut Self {

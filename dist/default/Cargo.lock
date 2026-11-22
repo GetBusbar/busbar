@@ -345,7 +345,7 @@ dependencies = [
 [[package]]
 name = "busbar-auth-header"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-auth-header?rev=213714da7a6aedcf172e4267901e819b9e0a934e#213714da7a6aedcf172e4267901e819b9e0a934e"
+source = "git+https://github.com/GetBusbar/busbar-auth-header?rev=e247f75879f428ca4ba5d69cfab9db50cdfd116c#e247f75879f428ca4ba5d69cfab9db50cdfd116c"
 dependencies = [
  "busbar-plugin-abi",
  "serde",
@@ -789,7 +789,7 @@ dependencies = [
 [[package]]
 name = "busbar-plane-llm"
 version = "1.6.0"
-source = "git+https://git.getbusbar.dev/GetBusbar/busbar-plane-llm?rev=3dad7513618d5e7ae562f8c3ba08a64985516072#3dad7513618d5e7ae562f8c3ba08a64985516072"
+source = "git+https://git.getbusbar.dev/GetBusbar/busbar-plane-llm?rev=d158580ee4a1a111e1b8a06151ba508c0e21189a#d158580ee4a1a111e1b8a06151ba508c0e21189a"
 dependencies = [
  "base64 0.22.1",
  "busbar-contract",
@@ -827,7 +827,7 @@ dependencies = [
 [[package]]
 name = "busbar-plane-streaming"
 version = "1.6.0"
-source = "git+https://git.getbusbar.dev/GetBusbar/busbar-plane-streaming?rev=5f648f33584bdec801266b2c7f92ca1f6d3cf91d#5f648f33584bdec801266b2c7f92ca1f6d3cf91d"
+source = "git+https://git.getbusbar.dev/GetBusbar/busbar-plane-streaming?rev=7c29c51c7245a78e54f7d3fcfb5a769a4da5134e#7c29c51c7245a78e54f7d3fcfb5a769a4da5134e"
 dependencies = [
  "bumpalo",
  "busbar-contract",
