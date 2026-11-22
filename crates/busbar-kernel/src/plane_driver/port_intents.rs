@@ -32,20 +32,20 @@ use busbar_plugin_abi::plane::{
     CONNECT_BEGIN, CONNECT_REVOKE, CONNECT_STATUS, CONN_NONE, CONN_PENDING, CONN_REFUSED,
     DEST_INTERNAL, DISTRUST_UNKNOWN, FROM_CORE, ISSUE_ONCE, LK_CALLER, LK_CHAIN, LK_PREFIX,
     LK_RETAIN, MINT_ONCE, OBS_REFUSED, P_CHANNEL, P_COMMITTED, P_CONNECT, P_ENTITLE, P_ERROR,
-    P_ISSUED, P_JUDGED, P_LOOKUP, P_MINTED, P_OBSERVED, P_RENDEZVOUS, P_RV_FAILED, P_SIGNAL,
-    P_SIGNED, P_STORE_FAILED, P_TRUST, P_WORK, RV_ACCEPT, RV_REMOTE, SIGNED_MALFORMED_ROOT,
-    SIGN_JWS_DETACHED, TRUST_SERVES, TRUST_STATE, WORK_FIND, WORK_LIVE, WORK_OPEN, WORK_SETTLE,
-    WORK_SETTLED,
+    P_ISSUED, P_JUDGED, P_LOOKUP, P_MINTED, P_OBSERVED, P_POOL, P_RENDEZVOUS, P_RV_FAILED,
+    P_SIGNAL, P_SIGNED, P_STORE_FAILED, P_TRUST, P_WORK, RV_ACCEPT, RV_REMOTE,
+    SIGNED_MALFORMED_ROOT, SIGN_JWS_DETACHED, TRUST_SERVES, TRUST_STATE, WORK_FIND, WORK_LIVE,
+    WORK_OPEN, WORK_SETTLE, WORK_SETTLED,
 };
 use busbar_plugin_abi::records::{commit, tag, RecDelRec, RecPredRec, RecPutRec, Records, Reply};
 use busbar_plugin_abi::types::KindCode;
 use busbar_ports::codec::plane::{
     encode_chain_state, encode_chan_attach, encode_committed, encode_connect_answers,
     encode_entitle_answers, encode_issued, encode_judged, encode_lookup_hits, encode_minted,
-    encode_observed, encode_refusal, encode_signed, encode_trust_answers, encode_work_answers,
-    SignedAnswer,
+    encode_observed, encode_pool_answers, encode_refusal, encode_signed, encode_trust_answers,
+    encode_work_answers, SignedAnswer,
 };
-use busbar_ports::plane::{ObservedAnswer, TrustAnswer, TrustItem, WorkAnswer};
+use busbar_ports::plane::{ObservedAnswer, PoolAnswer, TrustAnswer, TrustItem, WorkAnswer};
 
 use super::plane_judge::PlaneJudge;
 use super::port_channels::{ChannelAttach, ChannelHost, Channels, Held};
@@ -191,6 +191,11 @@ pub enum Intent {
         class: u32,
         flags: u32,
         dest: Span,
+    },
+    /// POOL_HEALTH: the live health of `pool`, a pool of the instance's own block, for its admin views.
+    PoolHealth {
+        check: u32,
+        pool: Span,
     },
     /// MINT: seal a ticket for the verified subject (§12.11); `flags` = MINT_ONCE?.
     Mint {
@@ -432,6 +437,17 @@ pub struct WorkIntent<'a> {
     pub identity: &'a [u8],
 }
 
+/// What POOL_HEALTH reads of one pool from core's lane state, at one clock reading.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PoolHealth {
+    /// Any member of the pool can take a call now.
+    pub usable: bool,
+    /// The calls now running on the pool's members (sum).
+    pub inflight: u64,
+    /// The pool's members' breaker trips (sum).
+    pub trip_count: u64,
+}
+
 /// One WORK_ANS (§8.6): `status` 0 = done, else a generic REFUSED code.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkOutcome<'a> {
@@ -540,6 +556,12 @@ pub trait IntentHost: Send + Sync {
     /// the fail-closed `DEST_INTERNAL`.
     fn judge<'a>(&'a self, _dest: &'a str, _class: u32, _flags: u32) -> BoxFut<'a, u32> {
         Box::pin(std::future::ready(DEST_INTERNAL))
+    }
+    /// POOL_HEALTH: the live health of `pool` for the plane's admin view on `route`, or the generic REFUSED code
+    /// (`R_NOT_FOUND`: no such pool of this instance; `R_DENIED`: `route` is not an operator's admin route). The
+    /// default is the fail-closed `R_UNSUPPORTED`: no member reported usable, no count.
+    fn pool_health(&self, _route: u32, _pool: &str) -> Result<PoolHealth, u32> {
+        Err(R_UNSUPPORTED)
     }
     /// MINT for the verified `m.subject`: the client-facing ticket text and its expiry (epoch seconds), or the
     /// generic REFUSED code. The default is `R_UNSUPPORTED`.
@@ -1024,6 +1046,7 @@ impl<'h> Resolver<'h> {
                 | Intent::Work { .. }
                 | Intent::Entitle { .. }
                 | Intent::Judge { .. }
+                | Intent::PoolHealth { .. }
                 | Intent::Mint { .. }
                 | Intent::Issue { .. }
                 | Intent::Sign { .. }
@@ -1041,6 +1064,7 @@ impl<'h> Resolver<'h> {
             records_piece(P_WORK, self.works(intents, lent).await),
             records_piece(P_ENTITLE, self.entitles(intents, lent)),
             records_piece(P_JUDGED, self.judges(intents, lent).await),
+            records_piece(P_POOL, self.pools(intents, lent)),
             records_piece(
                 P_TRUST,
                 self.trusts(intents, lent, &mut reads.trust_items, &mut reads.named),
@@ -1242,6 +1266,33 @@ impl<'h> Resolver<'h> {
             let verdict = self.host.judge(lent.text(*dest), *class, *flags).await;
             let put = encode_judged(reply.get_or_insert_with(Reply::new), &[(*check, verdict)]);
             debug_assert!(put.is_ok(), "JUDGE_ANS records fit a Reply");
+        }
+        reply
+    }
+
+    /// The POOL_HEALTH_ANS of every POOL_HEALTH of the answer, in intent order; `None` when it has none.
+    fn pools(&self, intents: &[Intent], lent: &Lent) -> Option<Reply> {
+        let mut reply: Option<Reply> = None;
+        for intent in intents {
+            let Intent::PoolHealth { check, pool } = intent else {
+                continue;
+            };
+            let answer = match self.host.pool_health(self.route, lent.text(*pool)) {
+                Ok(h) => PoolAnswer {
+                    check: *check,
+                    status: 0,
+                    usable: h.usable,
+                    inflight: h.inflight,
+                    trip_count: h.trip_count,
+                },
+                Err(status) => PoolAnswer {
+                    check: *check,
+                    status,
+                    ..PoolAnswer::default()
+                },
+            };
+            let put = encode_pool_answers(reply.get_or_insert_with(Reply::new), &[answer]);
+            debug_assert!(put.is_ok(), "POOL_HEALTH_ANS records fit a Reply");
         }
         reply
     }
@@ -2013,6 +2064,7 @@ fn prerequisite(intent: &Intent) -> bool {
         Intent::Lookup { .. }
             | Intent::Entitle { .. }
             | Intent::Judge { .. }
+            | Intent::PoolHealth { .. }
             | Intent::Work { op: WORK_FIND, .. }
     ) || verifies_destination(intent)
 }
