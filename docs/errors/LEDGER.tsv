@@ -307,3 +307,9 @@ BUSBAR-3162	config-insecure-transport-accepted	1.6.0
 BUSBAR-3163	config-insecure-transport-invalid	1.6.0
 BUSBAR-5052	egress-local-framer-failed	1.6.0
 BUSBAR-2060	durability-stalled	1.6.0
+BUSBAR-1015	readiness-durability-absent	1.6.0
+BUSBAR-1016	readiness-journal-refuses-money	1.6.0
+BUSBAR-5053	readiness-no-usable-lanes	1.6.0
+BUSBAR-7112	readiness-plane-not-open	1.6.0
+BUSBAR-9027	readiness-stopping	1.6.0
+BUSBAR-9028	readiness-unbound	1.6.0
