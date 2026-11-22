@@ -423,7 +423,8 @@ fn judge_scopes(
     Ok(())
 }
 
-/// The `credential.delegate` row: who minted what, never the token.
+/// The `credential.delegate` row: who minted what, never the token. `sc_digest` is the digest
+/// every audit record of a unit admitted on the token seals in its delegate tail.
 fn audit_mint(
     root: &str,
     minted: &MintedDelegate,
@@ -446,6 +447,7 @@ fn audit_mint(
         "exp": minted.exp,
         "ceiling": None::<u64>,
         "via": presented.via,
+        "sc_digest": hex::encode(super::delegate_token::scope_digest(scopes)),
     });
     crate::audit::auditlog::emit_row_at(
         crate::audit::auditlog::AuditRowInput {

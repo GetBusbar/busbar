@@ -75,6 +75,14 @@ impl CoreKey {
         }
     }
 
+    /// The delegate tail the unit's audit record seals, when the token is a delegated `bbd_`
+    /// token (A2 v2 section 9); `None` for a stored key's token.
+    pub(crate) fn delegate_facts(&self) -> Option<busbar_kernel_audit::DelegateFacts> {
+        self.authority
+            .delegate()
+            .map(crate::governance::delegate_token::DelegateClaims::audit_facts)
+    }
+
     /// The key's stable id: the subject the request is served as.
     pub fn subject(&self) -> &str {
         &self.authority.original_key().id

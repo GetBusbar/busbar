@@ -362,6 +362,9 @@ pub(super) async fn recover(
             boot_nonce,
             records,
             minted_via,
+            // Not captured in the checkpoint yet (card A2-AUDIT-S1): a recovered delegated unit's
+            // record seals no delegate tail.
+            delegate: None,
             attribution: busbar_kernel_audit::attribution(
                 &snapshot.group,
                 "",
