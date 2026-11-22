@@ -31,6 +31,9 @@ const MODULE: &str = "auth-header";
 /// The outbound style that presents `authorization: Basic base64(user:password)`.
 const STYLE: &str = "basic";
 
+/// The `api_key` word of a provider that sends no credential of its own (docs/providers.md).
+const NO_KEY: &str = "none";
+
 /// The pointer, inside the instance's block, of the lifted password.
 const CREDENTIAL_AT: &str = "/settings/credential";
 
@@ -203,12 +206,18 @@ pub(crate) fn lift(
         }
         if let Some(written) = entry_mut(root, name) {
             written.insert_key("auth", Value::from(instance.as_str()));
+            // 1.6.0 requires the key (docs/providers.md): the provider sends no credential of its
+            // own (1.5.5 read an absent or null `api_key` as none), the instance presents the URL's.
+            if written.get_key("api_key").is_none_or(Value::is_null) {
+                written.insert_key("api_key", Value::from(NO_KEY));
+            }
         }
         secrets.push(file);
         report.push(format!(
             "providers.{name}.base_url: its userinfo moved to {SECTION}.{instance} (style `{STYLE}`, \
              module `{MODULE}`), which presents it as 1.5.5 did (authorization: Basic); the password is \
-             in {shown} (0600) and the provider's `auth` names the instance"
+             in {shown} (0600), the provider's `auth` names the instance and its own `api_key` is \
+             `none`"
         ));
     }
     Ok(())
