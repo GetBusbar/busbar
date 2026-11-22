@@ -10,17 +10,14 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use busbar_contract::clock::{HostClock, Manual, Reading};
-use busbar_contract::conn::{
-    ConnError, ConnId, Conns, InstanceId, OpenDesc, Piece, PieceKind, PollConns, Ticket,
-};
+use busbar_contract::conn::{ConnError, ConnId, InstanceId, OpenDesc, Piece, PieceKind};
 use busbar_contract::ids::StreamId;
 use busbar_contract::transport::wire::{WireFault, WireStatus, WireStatusClass};
-use busbar_contract::transport::ConnFacts;
 
 use busbar_kernel_egress::ports::{
-    disposition, Admit, BoxFut, Breaker, Capacity, Classified, DestinationId, Dispatched,
-    Disposition, DurabilityUnavailable, Journal, Outcome, Permit, PermitHandle, Telemetry,
-    Unavailable, UpstreamStatus,
+    disposition, Admit, Breaker, Classified, DestinationId, Dispatched, Disposition,
+    DurabilityUnavailable, Journal, MemberPermits, Outcome, Permit, Telemetry, Unavailable,
+    UpstreamStatus,
 };
 
 /// A clock on the harness's paused runtime, which a test can also move by hand: the host clock's manual mode,
@@ -421,53 +418,42 @@ impl Breaker for TestBreaker {
     }
 }
 
-#[derive(Debug)]
-struct TestPermit {
-    destination: DestinationId,
-    held: Arc<Mutex<HashMap<DestinationId, usize>>>,
-}
-
-impl PermitHandle for TestPermit {
-    fn destination(&self) -> DestinationId {
-        self.destination
-    }
-}
-
-impl Drop for TestPermit {
-    fn drop(&mut self) {
-        let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
-        let slot = held.entry(self.destination).or_insert(0);
-        *slot = slot.saturating_sub(1);
-    }
-}
-
-/// A permit store with a ceiling per member.
+/// The members' concurrency slots: a test sizes a member the way the sealed catalog does (one
+/// semaphore per limited member), and every egress, walk and pick it runs reads the real
+/// `MemberPermits` over those same semaphores. A member no test sized is never at capacity.
 #[derive(Debug, Default)]
-pub struct TestCapacity {
-    /// Every capacity acquisition attempt, including refusals.
-    pub acquisition_attempts: Mutex<Vec<DestinationId>>,
-    ceilings: Mutex<HashMap<DestinationId, usize>>,
-    held: Arc<Mutex<HashMap<DestinationId, usize>>>,
-    /// Slots that are released at the moment a waiter first asks for one, and not before.
+pub struct Slots {
+    limits: Mutex<HashMap<DestinationId, Arc<tokio::sync::Semaphore>>>,
+    /// Slots that are released once a waiter is queued on them, and not before.
     ///
     /// This is the only way to model "a slot freed while the request was parked" honestly: a slot
     /// dropped before the route runs is free at the PICK, so the walk dispatches on it and the wait
-    /// terminal is never entered at all. Holding it until `acquire_any` is polled puts the release
-    /// strictly after the pick recorded its at-capacity exclusions and after the depth gauge counted
-    /// the waiter in.
+    /// terminal is never entered at all. Holding it until the wait has been polled once puts the
+    /// release strictly after the pick recorded its at-capacity exclusions, after the depth gauge
+    /// counted the waiter in, and after the waiter queued on the member's semaphore.
     free_on_wait: Mutex<Vec<Permit>>,
 }
 
-impl TestCapacity {
+impl Slots {
     pub fn new() -> Self {
         Self::default()
     }
 
     pub fn set_ceiling(&self, destination: DestinationId, ceiling: usize) {
-        self.ceilings
+        self.limits
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert(destination, ceiling);
+            .insert(destination, Arc::new(tokio::sync::Semaphore::new(ceiling)));
+    }
+
+    /// The real permit store over the slots sized so far.
+    pub fn permits(&self) -> MemberPermits {
+        let limits = self.limits.lock().unwrap_or_else(|e| e.into_inner());
+        MemberPermits::new(limits.iter().map(|(d, slots)| (*d, Arc::clone(slots))))
+    }
+
+    pub fn try_acquire(&self, destination: DestinationId) -> Option<Permit> {
+        self.permits().try_acquire(destination)
     }
 
     pub fn saturate(&self, destination: DestinationId) -> Permit {
@@ -482,46 +468,21 @@ impl TestCapacity {
             .unwrap_or_else(|e| e.into_inner())
             .push(permit);
     }
-}
 
-impl Capacity for TestCapacity {
-    fn try_acquire(&self, destination: DestinationId) -> Option<Permit> {
-        self.acquisition_attempts.lock().unwrap().push(destination);
-        let ceiling = self
-            .ceilings
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&destination)
-            .copied();
-        let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
-        let slot = held.entry(destination).or_insert(0);
-        if let Some(ceiling) = ceiling {
-            if *slot >= ceiling {
-                return None;
+    /// Run a wait on the harness runtime, releasing the `saturate_until_waited` slots once the wait
+    /// has queued (its first poll is pending), and not before.
+    pub fn wait<F: Future>(&self, rt: &tokio::runtime::Runtime, wait: F) -> F::Output {
+        rt.block_on(async {
+            let mut wait = std::pin::pin!(wait);
+            if let Poll::Ready(out) =
+                std::future::poll_fn(|cx| Poll::Ready(wait.as_mut().poll(cx))).await
+            {
+                return out;
             }
-        }
-        *slot += 1;
-        Some(Permit::new(Box::new(TestPermit {
-            destination,
-            held: Arc::clone(&self.held),
-        })))
-    }
-
-    fn acquire_any<'a>(
-        &'a self,
-        destinations: &'a [DestinationId],
-    ) -> BoxFut<'a, Option<(DestinationId, Permit)>> {
-        Box::pin(async move {
-            let released: Vec<Permit> =
+            let released =
                 std::mem::take(&mut *self.free_on_wait.lock().unwrap_or_else(|e| e.into_inner()));
             drop(released);
-            for destination in destinations {
-                if let Some(permit) = self.try_acquire(*destination) {
-                    return Some((*destination, permit));
-                }
-            }
-
-            std::future::pending::<Option<(DestinationId, Permit)>>().await
+            wait.await
         })
     }
 }
@@ -775,9 +736,7 @@ impl TestConns {
             .map(|(lane, _)| lane.clone())
             .collect()
     }
-}
 
-impl Conns for TestConns {
     fn open(
         &self,
         _: InstanceId,
@@ -850,29 +809,6 @@ impl Conns for TestConns {
         Ok(ConnId(id))
     }
 
-    fn write(
-        &self,
-        _: InstanceId,
-        _: ConnId,
-        b: &[u8],
-        _: bool,
-        _: bool,
-    ) -> Result<usize, ConnError> {
-        Ok(b.len())
-    }
-
-    fn read(&self, _: InstanceId, _: ConnId, _: Ticket, _: &mut [u8]) -> Result<Piece, ConnError> {
-        Err(ConnError::Pending)
-    }
-
-    fn wait(&self, _: InstanceId, _: &[ConnId], _: Ticket) -> Result<usize, ConnError> {
-        Err(ConnError::Pending)
-    }
-
-    fn facts(&self, _: InstanceId, _: ConnId) -> Result<ConnFacts, ConnError> {
-        Ok(ConnFacts::default())
-    }
-
     fn close(&self, _: InstanceId, conn: ConnId) -> Result<(), ConnError> {
         self.live
             .lock()
@@ -881,16 +817,7 @@ impl Conns for TestConns {
         self.closed.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
-}
 
-impl PollConns for TestConns {
-    fn failure_cause(
-        &self,
-        _: busbar_contract::conn::InstanceId,
-        _: busbar_contract::conn::ConnId,
-    ) -> Option<busbar_contract::conn::ConnCause> {
-        None
-    }
     fn poll_read(
         &self,
         _: InstanceId,
@@ -933,5 +860,53 @@ impl PollConns for TestConns {
         };
         buf[..bytes.len()].copy_from_slice(&bytes);
         Poll::Ready(Ok(piece))
+    }
+
+    /// The walk's connection calls over this table, as the root builds them over the connector.
+    /// The table states no framer defaults, no failure cause, no message kind and no close code,
+    /// and refuses an open that requires connection security; an owned head is lent to the open
+    /// as its fields.
+    pub fn egress_conns(self: &Arc<Self>) -> Arc<crate::plane_driver::EgressConns> {
+        let (open, read, close) = (Arc::clone(self), Arc::clone(self), Arc::clone(self));
+        Arc::new(crate::plane_driver::EgressConns {
+            locate_head: Box::new(
+                |_: InstanceId, _: busbar_contract::conn::NeedId, _: &str, _: u64| {
+                    Ok((busbar_contract::conn::HeadDefaults::default(), None))
+                },
+            ),
+            open_owned: Box::new(
+                move |caller: InstanceId,
+                      need: busbar_contract::conn::NeedId,
+                      desc: &OpenDesc<'_>,
+                      head: busbar_contract::conn::OwnedHead,
+                      require_secure: bool,
+                      _: Option<&Arc<busbar_contract::conn::LocatedTarget>>| {
+                    if require_secure {
+                        return Err(ConnError::AuthRefused);
+                    }
+                    let fields = head.view();
+                    open.open(
+                        caller,
+                        need,
+                        &OpenDesc {
+                            fields: &fields,
+                            ..desc.clone()
+                        },
+                    )
+                },
+            ),
+            write: Box::new(|_: InstanceId, _: ConnId, bytes: &[u8], _: bool, _: bool| {
+                Ok(bytes.len())
+            }),
+            poll_read: Box::new(
+                move |caller: InstanceId, conn: ConnId, cx: &mut Context<'_>, buf: &mut [u8]| {
+                    read.poll_read(caller, conn, cx, buf)
+                },
+            ),
+            failure_cause: Box::new(|_: InstanceId, _: ConnId| None),
+            message_text: Box::new(|_: InstanceId, _: ConnId| None),
+            close_code: Box::new(|_: InstanceId, _: ConnId| None),
+            close: Box::new(move |caller: InstanceId, conn: ConnId| close.close(caller, conn)),
+        })
     }
 }
