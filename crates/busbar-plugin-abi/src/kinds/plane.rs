@@ -1176,6 +1176,13 @@ crate::kind! {
             F_UPSTREAM_REQUEST_ID: u32 = 0x208;
             F_UPSTREAM_STATUS: u32 = 0x209;
             F_PROBE_OK: u32 = 0x20B;
+        /// STREAMS-P3 s2.9: the session bridges two dialects. FACT_TEXT, both in one answer, each one of the
+        /// stating image's D_DIALECT words: F_TRANSLATION_FROM = the caller's dialect, F_TRANSLATION_TO = the far
+        /// leg's. Any answer of a session may state them; core counts `busbar_translations_total{from,to}` once
+        /// per session, only when from != to. One without the other, or a word the image did not declare, is
+        /// the plane's breach (the session is dropped, no label is taken from the text).
+            F_TRANSLATION_FROM: u32 = 0x20C;
+            F_TRANSLATION_TO: u32 = 0x20D;
         /// ATTEMPT verdicts (today's VERDICT_OK/RETRY/HARD numbers, busbar-contract abi/plane/mod.rs:638-642,
         /// plus two). OK = the attempt succeeded: core commits the client response the plane writes. RETRY =
         /// this member failed this request; another may serve it. HARD = this member is down (breaker input
