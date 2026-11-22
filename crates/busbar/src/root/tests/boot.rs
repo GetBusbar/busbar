@@ -916,7 +916,7 @@ fn bootstrap_archive_pins_refuse_before_native_constructors() {
             kind: busbar_plugin_abi::types::KindCode::Store,
             kind_abi: busbar_plugin_abi::versions::STORE,
             kind_minor: busbar_plugin_abi::versions::STORE_MINOR,
-            layout: busbar_plugin_abi::store::FP,
+            layout: busbar_plugin_abi::kinds::store::store::FP,
             out_of_process: false,
             engine_min: None,
             engine_max: None,
