@@ -243,6 +243,12 @@ impl ProbeState {
         );
     }
 
+    /// Whether a shutdown began: readiness closed and the process is draining (`/healthz` says so).
+    #[must_use]
+    pub fn stopping(&self) -> bool {
+        self.stopping_ms.load(std::sync::atomic::Ordering::Acquire) != 0
+    }
+
     /// Every reason this process is not ready on `app`, from the inputs `/readyz` judges.
     #[must_use]
     pub fn readiness(&self, app: &App) -> Vec<NotReady> {
@@ -330,6 +336,25 @@ pub async fn readyz(
     } else {
         (StatusCode::SERVICE_UNAVAILABLE, "not ready").into_response()
     }
+}
+
+/// `/healthz` as every listener serves it: a process that began its shutdown answers `503 draining`
+/// (from the first operator signal, through `shutdown.deregister_delay` and the drain), so a balancer
+/// that health-checks `/healthz` routes around it as one checking `/readyz` does; otherwise [`healthz`].
+pub async fn healthz_route(
+    axum::extract::State(handle): axum::extract::State<std::sync::Arc<crate::state::AppHandle>>,
+    current: crate::state::CurrentApp,
+    probes: Option<axum::Extension<std::sync::Arc<ProbeState>>>,
+) -> Response {
+    let probes = probes.map(|axum::Extension(probes)| probes);
+    if probes
+        .as_ref()
+        .or_else(|| handle.probes())
+        .is_some_and(|probes| probes.stopping())
+    {
+        return (StatusCode::SERVICE_UNAVAILABLE, "draining").into_response();
+    }
+    healthz(current).await
 }
 
 /// `/healthz` (docs/operations.md "Listeners and health checks"): judged from the live seats this
