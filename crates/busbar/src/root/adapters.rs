@@ -429,9 +429,36 @@ impl Breaker for BreakerAdapter {
             .observe(group, at, outcome, cfg, now, token)
     }
 
+    /// A hard-down the plane read keeps the reason its reading states on the unit's destination;
+    /// every other outcome is [`Self::observe`].
+    fn observe_stated(
+        &self,
+        pool: &str,
+        destination: DestinationId,
+        outcome: Outcome,
+        reason: Option<&str>,
+        now: u64,
+        token: &Pass<Route>,
+    ) -> bool {
+        if !matches!(outcome, Outcome::HardDown) {
+            return self.observe(pool, destination, outcome, now, token);
+        }
+        if self.policy.for_pool(pool).is_none() {
+            return false;
+        }
+        let Some(at) = self.at(destination) else {
+            return false;
+        };
+        self.recording().hard_down_stated(at, reason, now)
+    }
+
     fn suppressed_since(&self, destination: DestinationId, now: u64) -> Option<u64> {
         self.at(destination)
             .and_then(|at| self.unit.suppressed_since(at, now))
+    }
+
+    fn hard_down_reason(&self, destination: DestinationId) -> Option<String> {
+        self.unit.hard_down_reason(self.at(destination)?)
     }
 
     fn probed(&self, destination: DestinationId, outcome: Outcome, now: u64, token: &Pass<Route>) {

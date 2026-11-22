@@ -155,6 +155,9 @@ struct Destination {
     budget: Option<Arc<LifetimeBudget>>,
     default: Option<Arc<BreakerCell>>,
     pools: foldhash::HashMap<Box<str>, Arc<BreakerCell>>,
+    /// What the reading of the destination's last stated hard-down said, in the plane's own
+    /// words ([`BreakerUnit::hard_down_stated`]): core names no protocol.
+    hard_down_reason: Option<Box<str>>,
 }
 
 impl Destination {
@@ -365,6 +368,35 @@ impl BreakerUnit {
     pub fn hard_down_all(&self, destination: DestinationId, now: u64) -> bool {
         let cooldown = self.hard_down_cooldown_secs();
         self.fan_out(destination, |_, cell| cell.hard_down(now, cooldown))
+    }
+
+    /// [`Self::hard_down_all`] on a definitive answer whose reading states `reason`: the reason is
+    /// held on the destination, replacing the one before, for the health read to name
+    /// ([`Self::hard_down_reason`]). A hard-down is rare, so it takes the map's write lock once.
+    pub fn hard_down_stated(
+        &self,
+        destination: DestinationId,
+        reason: Option<&str>,
+        now: u64,
+    ) -> bool {
+        if let Some(reason) = reason {
+            self.destinations
+                .write()
+                .unwrap_or_else(|e| e.into_inner())
+                .entry(destination)
+                .or_default()
+                .hard_down_reason = Some(Box::from(reason));
+        }
+        self.hard_down_all(destination, now)
+    }
+
+    /// The reason the last stated hard-down of `destination` gave, if one did (an off-path read).
+    pub fn hard_down_reason(&self, destination: DestinationId) -> Option<String> {
+        self.read()
+            .get(&destination)?
+            .hard_down_reason
+            .as_deref()
+            .map(str::to_owned)
     }
 
     /// Run `f` on `destination`'s default cell (created as [`Self::cell`] creates it), then on every
