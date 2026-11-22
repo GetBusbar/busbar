@@ -5,6 +5,7 @@
 //! connection.
 
 pub mod codes;
+pub mod metric_labels;
 use crate::ids::OpClassId;
 
 /// THE FACTS A PLANE STATES ABOUT ITSELF, as plain data — the item a plane crate exports to be

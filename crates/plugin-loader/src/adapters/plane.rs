@@ -17,6 +17,7 @@ pub mod protected_reply;
 
 use crate::call::kinds::plane::{self as session_calls, Proxy};
 use crate::call::Mono;
+use busbar_contract::plane::metric_labels;
 use busbar_plugin_abi::fail::fact::{FACT_BACKEND_STATUS, FACT_RETRY_AFTER_S};
 use busbar_plugin_abi::fail::refused::R_INVALID;
 use busbar_plugin_abi::fail::{failed, CallError, FaultReason};
@@ -616,6 +617,25 @@ pub fn decode_describe(
                 if !mount_ok(mount) || d.mount.replace(mount.into()).is_some() {
                     return Err(bad);
                 }
+            }
+            t::D_METRIC_LABEL => {
+                let bad = DescribeInvalid("describe.metric_label");
+                let mut parts = Records::new(rec.body);
+                let mut text = |tag: u16| -> Result<&str, DescribeInvalid> {
+                    let r = parts.next().ok_or(bad)?.map_err(|_| bad)?;
+                    if r.tag != tag {
+                        return Err(bad);
+                    }
+                    r.text().map_err(|_| bad)
+                };
+                let (slot, word) = (text(t::ML_SLOT)?, text(t::ML_WORD)?);
+                if parts.next().is_some()
+                    || !metric_labels::pair_ok(slot, word)
+                    || d.metric_labels.iter().any(|(s, _)| s.as_ref() == slot)
+                {
+                    return Err(bad);
+                }
+                d.metric_labels.push((slot.into(), word.into()));
             }
             t::D_HEAD_SPAN => {
                 let rule = head_span(rec.body)?;
