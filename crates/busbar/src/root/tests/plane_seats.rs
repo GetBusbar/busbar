@@ -476,6 +476,7 @@ async fn catalog_seat_uses_sealed_routes_policies_targets_and_shared_capacity() 
         &BTreeMap::new(),
         &RetainedBreaker::new(),
         0,
+        Arc::default(),
     )
     .unwrap();
     let held = egress
@@ -779,6 +780,7 @@ fn a_registration_members_anchors_reach_and_binding_hold_on_every_need_it_rides(
         &BTreeMap::new(),
         &RetainedBreaker::new(),
         0,
+        Arc::default(),
     )
     .expect("the egress composes");
     let declared = table.declared.lock().unwrap().clone();
@@ -863,6 +865,7 @@ fn the_configured_error_body_cap_reaches_both_egress_constructors() {
             &BTreeMap::new(),
             &RetainedBreaker::new(),
             0,
+            Arc::default(),
         )
         .expect("the egress composes")
         .error_body_max
@@ -928,6 +931,7 @@ async fn a_direct_routes_fault_is_recorded_on_the_lanes_default_cell() {
         &BTreeMap::new(),
         &RetainedBreaker::new(),
         0,
+        Arc::default(),
     )
     .unwrap();
     let lane = pool.pools[direct.as_str()].members[0].destination;
@@ -2199,6 +2203,7 @@ mod breaker_across_applies {
             &BTreeMap::new(),
             retained,
             0,
+            Arc::default(),
         )
         .expect("the generation's egress composes")
     }
