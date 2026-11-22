@@ -167,7 +167,7 @@ impl Node {
     pub fn egress(&self) -> Egress {
         Egress {
             caller: InstanceId(1),
-            conns: self.conns.clone(),
+            conns: self.conns.egress_conns(),
             breaker: crate::plane_driver::fixed_breaker(self.breaker.clone()),
             capacity: self.capacity.clone(),
             clock: self.clock.host.clone(),
