@@ -59,6 +59,22 @@ pub struct LibraryEntry {
     /// `scheme://host` of the entry's URL: no userinfo, port, path or query. `None` for a command entry
     /// or a URL that does not parse.
     pub host: Option<String>,
+    /// The config block of the admitted plane declaring the entry's protocol (its owner), joined by
+    /// [`LibraryView::join`]; `None` while no admitted plane declares it.
+    pub plane: Option<String>,
+    /// The paths of the owning plane's registrations that name this entry (`provider: <name>`),
+    /// joined by [`LibraryView::join`].
+    pub references: Vec<String>,
+}
+
+/// What one build joins onto its library view once its planes' registrations are declared
+/// ([`LibraryView::join`]): the admitted planes and the registrations naming an entry.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LibraryJoin {
+    /// Each admitted plane: its config block and the dialect words it declares (`D_DIALECT`).
+    pub planes: Vec<(String, Vec<String>)>,
+    /// Each registration naming a library entry: (its path, the entry's name).
+    pub references: Vec<(String, String)>,
 }
 
 /// Every library entry of a generation, by name.
@@ -94,6 +110,8 @@ impl LibraryView {
                         .unwrap_or(false),
                     insecure_transport: None,
                     host: host_of(&provider.base_url),
+                    plane: None,
+                    references: Vec::new(),
                 };
                 (name.clone(), entry)
             })
@@ -125,7 +143,26 @@ impl LibraryView {
                     allow_private: false,
                     insecure_transport: None,
                     host: host_of(&def.base_url),
+                    plane: None,
+                    references: Vec::new(),
                 });
+        }
+    }
+
+    /// Joins `join` onto this build's view: each entry to the admitted plane declaring its protocol,
+    /// and each registration's path to the entry it names.
+    pub fn join(&mut self, join: &LibraryJoin) {
+        for entry in self.entries.values_mut() {
+            entry.plane = join
+                .planes
+                .iter()
+                .find(|(_, dialects)| dialects.iter().any(|word| *word == entry.protocol))
+                .map(|(block, _)| block.clone());
+        }
+        for (path, name) in &join.references {
+            if let Some(entry) = self.entries.get_mut(name) {
+                entry.references.push(path.clone());
+            }
         }
     }
 }
