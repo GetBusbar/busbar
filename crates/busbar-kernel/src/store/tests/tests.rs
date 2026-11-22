@@ -117,7 +117,7 @@ fn test_health_state_follows_identity_across_rebuild() {
 fn test_hard_down_follows_identity_across_rebuild() {
     set_now_for_test(5000);
     let a = HealthState::new(vec![make_lane_data(3, 4)]);
-    a.record_hard_down(0, "auth rejected (HTTP 401)");
+    let _ = a.record_hard_down_all_cells(0, "auth rejected (HTTP 401)", HealthState::now_secs());
     assert!(!a.usable(0, 5000), "hard-down blocks the default cell");
     let snaps = a.export_health();
     let b = HealthState::new_with_limits_restored(
@@ -718,7 +718,11 @@ fn test_hard_down_long_cooldown_and_recovery() {
     let store = Arc::new(HealthState::new(vec![make_lane_data(0, 10)]));
     set_now_for_test(1000);
 
-    store.record_hard_down(0, "billing / insufficient balance");
+    let _ = store.record_hard_down_all_cells(
+        0,
+        "billing / insufficient balance",
+        HealthState::now_secs(),
+    );
 
     let ls = store.get_lane(0);
     let until = ls.cell.cooldown_until();
@@ -2275,7 +2279,11 @@ fn test_hard_down_while_probing_does_not_wedge_lane() {
         "probe is in flight (HalfOpen)"
     );
 
-    store.record_hard_down(0, "billing / insufficient balance");
+    let _ = store.record_hard_down_all_cells(
+        0,
+        "billing / insufficient balance",
+        HealthState::now_secs(),
+    );
     assert!(
         matches!(store.breaker_state(0), BreakerState::Open { .. }),
         "hard-down opens the breaker with a sticky cooldown"
@@ -2283,7 +2291,7 @@ fn test_hard_down_while_probing_does_not_wedge_lane() {
 
     assert!(
         !store.get_lane(0).cell.probe_in_flight(),
-        "record_hard_down MUST release the probe (else the lane is locked out forever)"
+        "record_hard_down_all_cells MUST release the probe (else the lane is locked out forever)"
     );
 
     let until = store.get_lane(0).cell.cooldown_until();

@@ -574,11 +574,11 @@ diagnostics! {
         "A routing policy's restrict left no eligible lane and its `on_empty` is reject (fail-closed), so busbar rejects the request rather than route to an ineligible upstream. Correct compliance behavior.",
         "None — self-heals per request. If unexpected, review pool membership tags against the restrict's required tags.";
 
-    /// A lane's breaker is hard-down on its fresh logical trip. Warn-once (latched).
-    LANE_HARD_DOWN = 5026, Proxy, BenignRecurring, "lane-hard-down", "1.6.0", false,
-        "Lane hard-down (breaker trip)",
-        "A lane's circuit breaker is hard-down (tripped) and this is the FRESH logical trip, so busbar fails over and stops routing to the lane until its cooldown allows a recovery probe. Recurring still-down probes log at debug. Emitted once per logical trip.",
-        "Traffic fails over automatically. Investigate the named upstream's health if a lane stays hard-down.";
+    /// RETIRED: the boot lane store's single-cell hard-down emitted it; a serving hard-down trips every pool cell of the member and reports BUSBAR-5039. The number is kept so an old log line still resolves.
+    LANE_HARD_DOWN = 5026, Proxy, BenignRecurring, "lane-hard-down", "1.6.0", true,
+        "Lane hard-down (breaker trip) — RETIRED",
+        "RETIRED. Nothing emits this code: it came from the boot lane store's single-cell hard-down, which no serving path records into. A definitive auth/billing failure on the native egress walk trips the member hard-down in every pool and reports BUSBAR-5039.",
+        "Nothing emits this code. See BUSBAR-5039.";
 
     USAGE_TAP_DECODE_FAILED in busbar_contract::diagnostic;
 
