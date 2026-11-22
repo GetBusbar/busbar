@@ -266,8 +266,9 @@ impl Picked<'_> {
 pub struct PickInput<'a, 't> {
     /// The breaker unit.
     pub breaker: &'a dyn Breaker,
-    /// The pool's permit store.
-    pub capacity: &'a MemberPermits,
+    /// The pool's permit store, read only for the pick: a won slot is an owned `Permit`, so the
+    /// pick keeps no borrow of the store.
+    pub capacity: &'t MemberPermits,
     /// The pool's weighted floor.
     pub floor: &'a WeightedFloor,
     /// Which pool cell this pick is against.
