@@ -27,8 +27,8 @@
 //                                            name its signed tarball states, plugins.yaml
 //                                            `manifest_name`; config may name the row by either)
 //   [package.metadata.busbar.carriers]      <carrier> = "<row key>"              (which linked MIN-3
-//                                            image carries each outbound carrier: `http`, `grpc`,
-//                                            `websocket`, `rtc`; see [`carrier_rows`])
+//                                            image carries each outbound carrier, one key per
+//                                            row of [`CARRIER_KEYS`]; see [`carrier_rows`])
 //   [package.metadata.busbar.installed-carriers] <carrier> = "<image identity>"  (a carrier supplied
 //                                            by a separately installed transport image, when it is
 //                                            installed; see [`installed_carrier_rows`])
@@ -85,6 +85,25 @@ pub const CARRIER_KEYS: &[(&str, &str)] = &[
     ("rtc", "CARRIER_RTC"),
 ];
 
+/// The carrier constant [`CARRIER_KEYS`] names for `key` of `table`. Refused: a key that is no carrier (the
+/// message lists the carriers [`CARRIER_KEYS`] holds).
+fn carrier_constant(table: &str, key: &str) -> &'static str {
+    CARRIER_KEYS
+        .iter()
+        .find(|(word, _)| *word == key)
+        .map(|(_, constant)| *constant)
+        .unwrap_or_else(|| {
+            let known: Vec<String> = CARRIER_KEYS
+                .iter()
+                .map(|(word, _)| format!("`{word}`"))
+                .collect();
+            panic!(
+                "Cargo.toml: `[{table}]` names an unknown carrier `{key}` (the carriers are {})",
+                known.join(", ")
+            )
+        })
+}
+
 /// THE CARRIER TABLE: `(key, carrier constant, row key)` for each row of [`CARRIERS_TABLE`], in manifest order. The
 /// build's assignment of the one image that carries each outbound carrier, stated in packaging (as
 /// `operator-auth` states the operator credential's row) so the root's source names no transport. Refused: an
@@ -92,7 +111,7 @@ pub const CARRIER_KEYS: &[(&str, &str)] = &[
 /// image has a header to admit), and one row under two keys (one image frames one carrier). No table: no carrier
 /// is assigned.
 ///
-/// A value names the row by its key or by its package (`rtc = "busbar-transport-webrtc"`); the package spelling is
+/// A value names the row by its key or by its package (`<carrier> = "busbar-<package>"`); the package spelling is
 /// the one a build that excludes the plugin finds and drops with the plugin's other rows (the FIPS repository's
 /// `ci/exclude-plugins.sh` deletes a row naming `busbar-<package>`). The returned row is always the key.
 pub fn carrier_rows(manifest: &str) -> Vec<(String, &'static str, String)> {
@@ -104,16 +123,7 @@ pub fn carrier_rows(manifest: &str) -> Vec<(String, &'static str, String)> {
             .iter()
             .find(|(feature, krate)| *feature == named || *krate == named)
             .map_or(named, |(feature, _)| feature.clone());
-        let constant = CARRIER_KEYS
-            .iter()
-            .find(|(word, _)| *word == key)
-            .map(|(_, constant)| *constant)
-            .unwrap_or_else(|| {
-                panic!(
-                    "Cargo.toml: `[{CARRIERS_TABLE}]` names an unknown carrier `{key}` (the carriers are \
-                     `http`, `grpc`, `websocket`, `rtc`)"
-                )
-            });
+        let constant = carrier_constant(CARRIERS_TABLE, &key);
         assert!(
             !out.iter().any(|(k, _, _)| *k == key),
             "Cargo.toml: `[{CARRIERS_TABLE}]` states the carrier `{key}` twice"
@@ -137,7 +147,7 @@ pub fn carrier_rows(manifest: &str) -> Vec<(String, &'static str, String)> {
 }
 
 /// The manifest table that assigns an outbound carrier to a SEPARATELY INSTALLED transport image (owner ruling:
-/// former built-ins such as the websocket transport are separate plugins this distribution does not link).
+/// former built-in transports are separate plugins this distribution does not link).
 pub const INSTALLED_CARRIERS_TABLE: &str = "package.metadata.busbar.installed-carriers";
 
 /// THE INSTALLED CARRIER TABLE: `(key, carrier constant, image identity)` for each row of
@@ -152,16 +162,7 @@ pub fn installed_carrier_rows(manifest: &str) -> Vec<(String, &'static str, Stri
     let linked = carrier_rows(manifest);
     let mut out: Vec<(String, &'static str, String)> = Vec::new();
     for (key, identity) in metadata_map(manifest, INSTALLED_CARRIERS_TABLE) {
-        let constant = CARRIER_KEYS
-            .iter()
-            .find(|(word, _)| *word == key)
-            .map(|(_, constant)| *constant)
-            .unwrap_or_else(|| {
-                panic!(
-                    "Cargo.toml: `[{INSTALLED_CARRIERS_TABLE}]` names an unknown carrier `{key}` (the carriers \
-                     are `http`, `grpc`, `websocket`, `rtc`)"
-                )
-            });
+        let constant = carrier_constant(INSTALLED_CARRIERS_TABLE, &key);
         assert!(
             !out.iter().any(|(k, _, _)| *k == key),
             "Cargo.toml: `[{INSTALLED_CARRIERS_TABLE}]` states the carrier `{key}` twice"

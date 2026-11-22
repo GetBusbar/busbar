@@ -1267,7 +1267,7 @@ fn breaker_policy(
                         .get(name.as_str())
                         .and_then(|section| section.breaker.as_ref())
                 });
-            policy.with_pool(
+            policy.with_group(
                 name.as_str(),
                 busbar_kernel::store::pool_breaker_cfg(configured),
             )
@@ -1336,8 +1336,8 @@ fn breaker_routes(
                 .map(|route| route.base_url.clone())
                 .unwrap_or_default();
             let identity = match models.get(&member.destination) {
-                Some((walk, qualified)) => super::adapters::RouteIdentity::Model {
-                    pool: walk.clone(),
+                Some((walk, qualified)) => super::adapters::RouteIdentity::Member {
+                    group: walk.clone(),
                     member: qualified.clone(),
                     provider: route
                         .map(|route| route.provider.as_str().to_owned())

@@ -905,13 +905,13 @@ async fn a_direct_routes_fault_is_recorded_on_the_lanes_default_cell() {
     extend_catalog("mcp", &mut pool, &catalog).unwrap();
     let policy = breaker_policy(&pool, Some(&catalog), &BTreeMap::new());
     assert_eq!(
-        policy.for_pool(&direct),
+        policy.for_group(&direct),
         Some(&busbar_kernel::store::pool_breaker_cfg(None)),
         "the direct route's cell takes the default ladder"
     );
     assert_ne!(
-        policy.for_pool(&fast),
-        policy.for_pool(&direct),
+        policy.for_group(&fast),
+        policy.for_group(&direct),
         "the named pool keeps its own configured ladder"
     );
     let table = Arc::new(Table::default());
@@ -1642,7 +1642,7 @@ fn a_planes_pool_breaker_block_is_held_to_the_same_rule_and_carried() {
     extend_sections("mcp", &mut seat, &carried["mcp"]).expect("the pool walks");
     let policy = breaker_policy(&seat, None, &carried["mcp"]);
     let configured = busbar_kernel::store::pool_breaker_cfg(Some(&block));
-    assert_eq!(policy.for_pool("search"), Some(&configured));
+    assert_eq!(policy.for_group("search"), Some(&configured));
     assert_ne!(configured, busbar_kernel::store::pool_breaker_cfg(None));
 }
 
@@ -1961,12 +1961,12 @@ fn a_planes_pool_breaker_block_reaches_its_egress_and_never_the_plane() {
         ..Default::default()
     };
     assert_eq!(
-        policy.for_pool("tuned"),
+        policy.for_group("tuned"),
         Some(&busbar_kernel::store::pool_breaker_cfg(Some(&block))),
         "the pool's own block, as stated, reaches its walk"
     );
     assert_eq!(
-        policy.for_pool("plain"),
+        policy.for_group("plain"),
         Some(&busbar_kernel::store::pool_breaker_cfg(None)),
         "no block: the defaults"
     );
