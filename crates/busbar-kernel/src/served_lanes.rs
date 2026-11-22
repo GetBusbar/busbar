@@ -7,7 +7,7 @@
 //! lane (model, provider) and, where asked, by the pool cell too. `/stats` and the scrape gauges
 //! read a lane's breaker here; a lane no seat walks keeps the lane store's reading.
 
-use busbar_kernel::store::{BreakerState, LaneSnapshot};
+use busbar_kernel::store::{BreakerState, LaneSnapshot, Unavailable};
 
 use crate::plane_driver::port_egress::LaneBreaker;
 use crate::state::App;
@@ -54,15 +54,28 @@ pub struct ServedLane {
 }
 
 impl ServedLane {
-    /// `snap`'s breaker reading replaced by this one at `t`. A lane is dead while no member of
-    /// it is usable and a hard-down stated why.
+    /// `snap`'s breaker reading replaced by this one at `t`. A hard-down is recoverable (its
+    /// sticky cooldown ends in a probe), so it never sets the permanent `dead` latch: while no
+    /// member is usable the lane states the reason the hard-down gave in `dead_reason`, and its
+    /// availability is the served breaker's (the lane store's dead and budget gates still lead,
+    /// then the breaker, then capacity, as the store classifies).
     pub fn overlay(self, snap: &mut LaneSnapshot, t: u64) {
-        let dead_reason = self.reason.filter(|_| !self.breaker.usable);
+        let state = self.breaker.state(t);
         snap.usable = self.breaker.usable;
-        snap.dead = dead_reason.is_some();
-        snap.dead_reason = dead_reason.unwrap_or_default();
+        snap.dead_reason = self
+            .reason
+            .filter(|_| !self.breaker.usable)
+            .unwrap_or_default();
         snap.cooldown_remaining_s = self.breaker.cooldown_remaining_s;
-        snap.breaker_state = self.breaker.state(t);
+        snap.breaker_state = state;
+        snap.availability = match (snap.availability, state) {
+            (Err(gate @ (Unavailable::Dead | Unavailable::BudgetExhausted)), _) => Err(gate),
+            (_, BreakerState::Open { until }) => Err(Unavailable::BreakerOpen { until }),
+            _ if snap.at_capacity => Err(Unavailable::AtCapacity {
+                drain_hint_ms: None,
+            }),
+            _ => Ok(()),
+        };
     }
 }
 
