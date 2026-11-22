@@ -208,7 +208,7 @@ fn a_redirect_is_the_far_ends_failure_never_the_callers() {
 fn taken(one: &mut Stream, room: usize) -> Vec<(Vec<u8>, bool, Option<bool>)> {
     let mut buf = vec![0_u8; room];
     let mut pieces = Vec::new();
-    while let Some(piece) = take_from(one, &mut buf) {
+    while let Some(piece) = take_from(one, &mut buf, false) {
         let piece = piece.expect("a piece");
         assert_eq!(piece.kind, PieceKind::Body);
         pieces.push((buf[..piece.len].to_vec(), piece.end, one.last_text));
@@ -301,16 +301,20 @@ fn the_code_a_stream_was_reset_with_is_kept_for_its_reader() {
         one.push_body(true, wire::MSG_TEXT | wire::MSG_FIN, b"last");
         one.inbox.push_back(Inbound::Reset(code));
         let mut buf = [0_u8; 16];
-        assert!(take_from(&mut one, &mut buf).expect("the message").is_ok());
+        assert!(take_from(&mut one, &mut buf, false)
+            .expect("the message")
+            .is_ok());
         assert_eq!(one.close_code, None, "no code before the reset is read");
-        assert!(take_from(&mut one, &mut buf).expect("the reset").is_err());
+        assert!(take_from(&mut one, &mut buf, false)
+            .expect("the reset")
+            .is_err());
         assert_eq!(one.close_code, Some(code));
         assert!(one.over);
     }
     // An orderly end states no code.
     let mut one = Stream::new(1);
     one.inbox.push_back(Inbound::End);
-    let piece = take_from(&mut one, &mut [0_u8; 4])
+    let piece = take_from(&mut one, &mut [0_u8; 4], false)
         .expect("the end")
         .expect("a piece");
     assert_eq!(piece.kind, PieceKind::Completion);
@@ -333,7 +337,7 @@ mod native_exchange {
         one.push_body(true, wire::MSG_BINARY | wire::MSG_FIN, b"x");
         let mut buf = [0_u8; 64];
         let mut seen = Vec::new();
-        while let Some(piece) = take_from(&mut one, &mut buf) {
+        while let Some(piece) = take_from(&mut one, &mut buf, false) {
             let piece = piece.expect("a piece");
             seen.push((
                 piece.kind,
@@ -353,7 +357,7 @@ mod native_exchange {
         );
         assert!(!one.over, "no message, empty or not, ends the exchange");
         one.inbox.push_back(Inbound::End);
-        let end = take_from(&mut one, &mut buf)
+        let end = take_from(&mut one, &mut buf, false)
             .expect("the end")
             .expect("a piece");
         assert_eq!(
@@ -362,7 +366,10 @@ mod native_exchange {
             "the exchange completes on the stream's end"
         );
         assert!(one.over);
-        assert!(take_from(&mut one, &mut buf).is_none(), "nothing after it");
+        assert!(
+            take_from(&mut one, &mut buf, false).is_none(),
+            "nothing after it"
+        );
     }
 }
 
