@@ -264,8 +264,8 @@ fn valid_chat_reference_cannot_authorize_secret_at_the_same_endpoint() {
         chat.validate(
             echo(&chat),
             &candidate,
-            secret.dialect(),
-            secret.model(),
+            secret.wire_format(),
+            secret.wire_name(),
             secret.upstream(),
             exchange(),
         ),
@@ -430,7 +430,7 @@ fn unknown_upstreams_duplicate_descriptors_and_undeclared_kinds_refuse_inventory
 fn exact_pool_member_projection_refuses_unknown_or_model_like_resource_facts() {
     let owner = caller();
     let mut wrong_pool = fact("chat", 1);
-    wrong_pool.forwards[0].pool = "unconfigured".into();
+    wrong_pool.forwards[0].member_set = "unconfigured".into();
     assert!(matches!(
         build(&owner, vec![wrong_pool]),
         Err(ResourceError::Upstream)
