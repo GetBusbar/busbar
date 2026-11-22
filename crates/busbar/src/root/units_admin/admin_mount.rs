@@ -129,6 +129,19 @@ impl AdminNode {
             .into_answer()
     }
 
+    /// A native request as the operator listener hands it over: its bound unit and the physical
+    /// owner the node completes once the credential earns its native execution.
+    #[cfg(test)]
+    pub(crate) async fn answer_physical(
+        &self,
+        request: AdminRequest,
+        physical: busbar_kernel::inbound::native::CompletingPhysicalRequest,
+    ) -> AdminAnswer {
+        self.answer_with_admission(request, None, Some(physical))
+            .await
+            .into_answer()
+    }
+
     async fn answer_with_admission(
         &self,
         request: AdminRequest,
