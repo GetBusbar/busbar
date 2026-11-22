@@ -87,6 +87,9 @@ async fn create_and_rotate_operation_namespaces_survive_cache_loss() {
                 "advanced": {  },
                 "identity-providers": {},
             });
+            document["plugins"] = crate::root::test_plugins::config_document(
+                &crate::root::test_plugins::trusted_config(&directory),
+            );
             document["identity-providers"][operator] = json::json!({
                 "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) },
             });
@@ -132,7 +135,9 @@ async fn create_and_rotate_operation_namespaces_survive_cache_loss() {
             if let Some(rotate) = rotate {
                 rotate.await;
             }
-            let app = crate::root::real_store::hydrated(Arc::new(app)).await;
+            let app = Arc::new(app);
+            busbar_kernel::admin::seam::record_boot(&app);
+            let app = crate::root::real_store::hydrated(app).await;
             let gov = app.governance.as_ref().expect("actual governance").clone();
             let router = busbar_kernel::build_router(app.clone());
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
