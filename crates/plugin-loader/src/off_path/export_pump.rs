@@ -26,14 +26,16 @@ pub fn stream_ids(mask: u32) -> Vec<u8> {
         .collect()
 }
 
-/// The routes an instance's scopes mount: each scope's path, answering GET without auth.
+/// The routes an instance's scopes mount: each scope's path, answering GET to the operator only
+/// (`RouteAuth::Admin`: the metrics endpoint takes admin auth; the kernel serves the scrape sink's
+/// route on the admin listener, `plugin_routes::admin_text_scrape`, and never mounts it on data).
 pub(crate) fn routes(scopes: &[ScopeInfo]) -> Vec<Route> {
     scopes
         .iter()
         .map(|scope| Route {
             path: scope.path.to_string(),
             method: RouteMethod::Get,
-            auth: RouteAuth::None,
+            auth: RouteAuth::Admin,
         })
         .collect()
 }
