@@ -2,75 +2,81 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 use super::{
-    application_with_document,
     browser::{answer_consent, location, query_param, send, Jar},
 };
 use busbar_contract::json::JsonValueTrait as _;
+use crate::distribution::rig::native_admin::ServedAdmin;
 use busbar_core_oauth2::config::OauthAsCfg;
-use std::sync::Arc;
 
 const REDIRECT_URI: &str = "http://127.0.0.1:9999/cb";
 const OFFSITE_REDIRECT_URI: &str = "https://client.example/cb";
 const SCOPE: &str = "read";
 const CHALLENGE: &str = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
 
-pub(super) async fn serve(
-    scopes: &[&str],
-    guarded: bool,
-) -> (String, Arc<busbar_kernel::state::App>) {
-    let (origin, _admin, app) = serve_at(scopes, guarded).await;
-    (origin, app)
+
+/// The operator's credential: the approval pages are admin pages, so the operator's browser
+/// presents it to the admin listener (the native admin chain defaults to the operator credential).
+pub(super) const OPERATOR: &str = "oauth-consent-route-operator";
+
+pub(super) async fn serve(scopes: &[&str]) -> (String, ServedAdmin) {
+    let (origin, _admin, served) = serve_at(scopes).await;
+    (origin, served)
 }
 
-/// The deployment on its two listeners: `(data origin, admin origin, app)`.
-pub(super) async fn serve_at(
-    scopes: &[&str],
-    guarded: bool,
-) -> (String, String, Arc<busbar_kernel::state::App>) {
+/// The deployment on its two native listeners, as the binary serves it: `(data origin, admin
+/// origin, served)`. A deployment boots once per process; every case runs alone in its process.
+pub(super) async fn serve_at(scopes: &[&str]) -> (String, String, ServedAdmin) {
     busbar_kernel::snapshot::init_for_test(std::time::Duration::from_secs(3600));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bind");
-    let (admin_listener, admin_listen) = super::bind_admin().await;
-    let origin = format!("http://{}", listener.local_addr().expect("address"));
+    let (store_module, directory, store_settings) =
+        crate::distribution::rig::actual_store("oauth-consent");
+    busbar_core_oauth2::install::<crate::root::connector::AuthServerConns>();
+    let trusted = || crate::root::test_plugins::trusted_config(&directory);
+    let operator = crate::distribution::rig::native_admin::bind_operator(&trusted());
+    let credential = directory.join("operator-token");
+    std::fs::write(&credential, OPERATOR).expect("write the operator input");
+    let loopback = || {
+        std::net::TcpListener::bind("127.0.0.1:0")
+            .expect("bind a loopback probe")
+            .local_addr()
+            .expect("the probe's address")
+            .to_string()
+    };
+    let (listen, admin_listen) = (loopback(), loopback());
+    let origin = format!("http://{listen}");
     let oauth = OauthAsCfg {
         default_grant: scopes.iter().map(|scope| (*scope).into()).collect(),
         ..Default::default()
     };
     let mut document = serde_json::json!({
+        "listen": listen,
+        "admin_listen": admin_listen,
         "providers": {},
         "public_url": origin,
         "oauth_as": oauth.authoring(&busbar_kernel::seal::acquire()),
-        // No `admin_auth`: the closed default chain over the fixture's operator credential
-        // (`admin_auth: []`, the open admin posture, is refused in 1.6.0).
-        // The deliberate public posture the boot asks for: the anonymous caller with no grant
-        // (as the native admin rig writes it). It admits nothing privileged; an unknown path
-        // reaches the data listener's own 404 instead of the closed chain's refusal.
-        "auth": {"chain":["anonymous"]},
-        "admin_listen": admin_listen,
+        // The protected resource the issuer issues for (its audience); with none it issues nothing.
+        "tools": { "canonical_uri": origin },
+        "store": { "module": store_module, "settings": store_settings },
+        "plugins": crate::root::test_plugins::config_document(&trusted()),
+        // The deliberate public posture on the data listener: the anonymous caller with no grant.
+        "auth": { "chain": ["anonymous"], "admin_auth": [operator] },
+        "identity-providers": {},
         "advanced": {},
     });
-    if guarded {
-        crate::dist_root_install::install();
-        let directory = super::plugins::scratch(&format!(
-            "oauth-consent-operator-{}",
-            busbar_kernel::door::op_id().counter()
-        ));
-        let credential = directory.join("operator-token");
-        std::fs::write(&credential, "oauth-consent-route-operator")
-            .expect("write test operator input");
-        // The operator credential in its 1.6 form: the SHA-256 of the token as `settings`.
-        let operator = crate::root::test_plugins::bind_operator();
-        document["auth"]["admin_auth"] = serde_json::json!([operator]);
-        document["identity-providers"] = serde_json::json!({});
-        document["identity-providers"][operator] = serde_json::json!({
-            "module": operator,
-            "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&credential) },
-        });
-    }
-    let app = application_with_document(document).await;
-    super::serve_split(Arc::clone(&app), listener, admin_listener, false);
-    (origin, format!("http://{admin_listen}"), app)
+    document["identity-providers"][operator] = serde_json::json!({
+        "module": operator,
+        "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&credential) },
+    });
+    let served = crate::distribution::rig::native_admin::serve(
+        crate::distribution::rig::native_admin::AdminServing::new(document, trusted())
+            .at_configured_binds(),
+    )
+    .await;
+    assert_eq!(
+        served.data_addr.to_string(),
+        listen,
+        "the deployment is reached at the address it binds"
+    );
+    (origin, format!("http://{admin_listen}"), served)
 }
 
 pub(super) async fn register_client(origin: &str, redirect: &str, scopes: &str) -> String {
@@ -95,7 +101,7 @@ pub(super) async fn register_client(origin: &str, redirect: &str, scopes: &str) 
 
 #[tokio::test]
 async fn a_multi_scope_or_default_scope_request_is_approved_on_its_first_consent() {
-    let (origin, _app) = serve(&["read", "write"], false).await;
+    let (origin, _app) = serve(&["read", "write"]).await;
     let multi = register_client(&origin, REDIRECT_URI, "read write").await;
     let client = super::Client::plain();
 
@@ -144,7 +150,7 @@ async fn a_multi_scope_or_default_scope_request_is_approved_on_its_first_consent
 
 #[tokio::test]
 async fn the_consent_screen_names_the_client_and_the_redirect_host() {
-    let (origin, _app) = serve(&[SCOPE], false).await;
+    let (origin, _app) = serve(&[SCOPE]).await;
     let offsite_client_id = register_client(&origin, OFFSITE_REDIRECT_URI, SCOPE).await;
     let client = super::Client::plain();
     let mut jar = Jar::new(false);
@@ -196,7 +202,7 @@ fn strip_hidden_return(page: &str) -> String {
 
 #[tokio::test]
 async fn an_unauthenticated_visitor_is_never_shown_the_consent_screen() {
-    let (origin, _app) = serve(&[SCOPE], true).await;
+    let (origin, _app) = serve(&[SCOPE]).await;
     let client_id = register_client(&origin, REDIRECT_URI, SCOPE).await;
     let client = super::Client::plain();
     let mut jar = Jar::new(false);
@@ -235,7 +241,7 @@ async fn an_unauthenticated_visitor_is_never_shown_the_consent_screen() {
 
 #[tokio::test]
 async fn a_return_target_a_browser_reads_as_off_site_is_refused_on_approve_and_deny() {
-    let (origin, _app) = serve(&[SCOPE], false).await;
+    let (origin, _app) = serve(&[SCOPE]).await;
     let client_id = register_client(&origin, REDIRECT_URI, SCOPE).await;
     let client = super::Client::plain();
     let mut jar = Jar::new(false);
