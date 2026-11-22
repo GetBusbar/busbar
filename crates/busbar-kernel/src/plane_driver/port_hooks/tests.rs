@@ -55,6 +55,7 @@ impl Fixture {
                 cost: Arc::new(CostModel::resolve_parts(None, 0, &Default::default())),
                 reads: Arc::new(|_, _, _, _| Box::pin(async { Ok(()) })),
                 counters: None,
+                output: Arc::default(),
             },
         }
     }
@@ -145,6 +146,7 @@ impl Lent {
             quantities: &self.quantities,
             stage: None,
             context: &fixture.context,
+            output: None,
         }
     }
 }
