@@ -204,9 +204,9 @@ pub(crate) fn telemetry_failover_first(pool_label: &str, reason: &'static str) {
 /// The member set-depth gauge's first sight of a member set label: intern it once (another thread may have
 /// interned it since the caller looked), release the intern table, then set the gauge.
 #[cold]
-pub(crate) fn telemetry_pool_queued_first(pool_label: &str, depth: i64) {
+pub(crate) fn telemetry_member_set_queued_first(pool_label: &str, depth: i64) {
     let pool = {
-        let mut held = crate::telemetry::POOL_LABELS
+        let mut held = crate::telemetry::MEMBER_SET_LABELS
             .write()
             .unwrap_or_else(|p| p.into_inner());
         std::sync::Arc::clone(
@@ -214,7 +214,7 @@ pub(crate) fn telemetry_pool_queued_first(pool_label: &str, depth: i64) {
                 .or_insert_with(|| std::sync::Arc::from(pool_label)),
         )
     };
-    metrics::gauge!(crate::snapshot::POOL_QUEUED, "pool" => pool).set(depth as f64);
+    metrics::gauge!(crate::snapshot::MEMBER_SET_QUEUED, "pool" => pool).set(depth as f64);
 }
 
 /// The first unbanked translation for `(from, to)`: register its counter and keep the handle.

@@ -281,7 +281,7 @@ fn a_label_outside_the_bound_falls_back_and_counts_its_refusal() {
 fn queue_depth_counts_waiters_from_overlapping_egress_generations() {
     use busbar_kernel::plane_driver::route_tables::{ConfigTables, EngineTablesView};
     busbar_kernel::snapshot::init_for_test(Duration::from_secs(60));
-    let gauge = busbar_kernel::snapshot::POOL_QUEUED;
+    let gauge = busbar_kernel::snapshot::MEMBER_SET_QUEUED;
     let pool = "egress-generations-overlapping-queue";
     let previous = WalkTelemetry::new([(A, "m".to_string())]);
     let current = WalkTelemetry::new([(A, "m".to_string())]);

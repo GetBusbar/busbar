@@ -7,7 +7,7 @@ use std::sync::OnceLock;
 use crate::state::App;
 
 /// The banked slots for one request family: `busbar_requests_total` (per outcome) and
-/// `busbar_request_duration_seconds`, for a fixed `(ingress_protocol, pool)` pair ON THE PLANE THIS
+/// `busbar_request_duration_seconds`, for a fixed `(ingress_protocol, member set)` pair ON THE PLANE THIS
 /// BANK REGISTERS (see [`AppSlots::build`]).
 #[derive(Clone, Copy)]
 pub(crate) struct RequestFamily {
@@ -26,7 +26,7 @@ pub(crate) struct MountedFamily {
     pub(crate) phase: [HistogramSlot; OUTCOMES.len()],
 }
 
-/// The banked slots for one `(pool label, lane)` pair on the upstream walk:
+/// The banked slots for one `(member set label, lane)` pair on the upstream walk:
 /// attempts, per-disposition failures, and breaker trips.
 #[derive(Clone, Copy)]
 pub(crate) struct LaneFamily {
@@ -44,26 +44,26 @@ pub(crate) struct LaneFamily {
 /// exact macro emission the site used before the bank, so `/metrics` output is preserved always.
 #[derive(Default)]
 pub(crate) struct AppSlots {
-    /// The plane this bank's request families belong to. The bank's inputs (`lanes`, `pools`,
-    /// `by_model`) are the MODEL plane's routing tables, so a request from any other plane must
+    /// The plane this bank's request families belong to. The bank's inputs (lanes, member sets and
+    /// members) are the FALLBACK plane's routing tables, so a request from any other plane must
     /// miss the bank and take a different emission path — it is carried as a field rather than
     /// assumed at the lookup so that guard is explicit. Note the banked `busbar_requests_total` /
-    /// `busbar_request_duration_seconds` families carry NO `plane` label (they are the model
+    /// `busbar_request_duration_seconds` families carry NO `plane` label (they are the fallback
     /// plane's v1.5.4-identical series); the mounted planes emit their own `busbar_plane_*`
     /// families from `request_finished` instead.
     pub(crate) banked_plane: &'static str,
-    /// member set label (ingress convention: member sets ∪ models ∪ "unresolved") → per-wire format request
+    /// member set label (ingress convention: member sets ∪ members ∪ "unresolved") → per-wire format request
     /// families, indexed by position in the banked plane's declared wire formats
-    /// ([`declared_dialects`]).
+    /// ([`declared_wire_formats`]).
     pub(crate) request: HashMap<Box<str>, Box<[RequestFamily]>>,
-    /// engine member set label (member sets ∪ models, matching `proxy::metric_pool_label`) → lane idx → family.
+    /// engine member set label (member sets ∪ members, as the engine names them) → lane idx → family.
     pub(crate) lane: HashMap<Box<str>, HashMap<usize, LaneFamily>>,
     /// engine member set label → failover-reason slots, indexed by position in [`REASONS`].
     pub(crate) failover: HashMap<Box<str>, [CounterSlot; REASONS.len()]>,
     /// mounted plane key → families, indexed by position in that plane's declared wire formats.
     pub(crate) mounted: HashMap<&'static str, Box<[MountedFamily]>>,
     /// lane idx -> `busbar_lane_request_duration_seconds` slot. Keyed by the lane id alone, so the
-    /// request path hashes no label; `pool`, `target`, `model` and `instance` were attached when
+    /// request path hashes no label; the member set, target, member and instance labels were attached when
     /// the slot was interned at build, from the lane table.
     pub(crate) lane_duration: Box<[HistogramSlot]>,
 }
@@ -73,34 +73,34 @@ impl AppSlots {
         &self,
         plane: &str,
         ingress_protocol: &str,
-        pool: &str,
+        member_set: &str,
     ) -> Option<&RequestFamily> {
         if plane != self.banked_plane {
             return None;
         }
-        let proto_idx = declared_dialects(self.banked_plane)
+        let proto_idx = declared_wire_formats(self.banked_plane)
             .iter()
             .position(|p| *p == ingress_protocol)?;
-        self.request.get(pool).map(|fams| &fams[proto_idx])
+        self.request.get(member_set).map(|fams| &fams[proto_idx])
     }
 
     fn mounted_family(
         &self,
         plane: &str,
         ingress_protocol: &str,
-        pool: &str,
+        member_set: &str,
     ) -> Option<&MountedFamily> {
-        if pool != POOL_LABEL_UNRESOLVED {
+        if member_set != MEMBER_SET_LABEL_UNRESOLVED {
             return None;
         }
-        let proto_idx = declared_dialects(plane)
+        let proto_idx = declared_wire_formats(plane)
             .iter()
             .position(|p| *p == ingress_protocol)?;
         self.mounted.get(plane)?.get(proto_idx)
     }
 
-    fn lane_family(&self, pool_label: &str, lane_idx: usize) -> Option<&LaneFamily> {
-        self.lane.get(pool_label)?.get(&lane_idx)
+    fn lane_family(&self, member_set_label: &str, lane_idx: usize) -> Option<&LaneFamily> {
+        self.lane.get(member_set_label)?.get(&lane_idx)
     }
 }
 
@@ -140,58 +140,70 @@ pub(crate) fn request_finished(
     app: &App,
     plane: &str,
     ingress_protocol: &str,
-    pool: &str,
+    member_set: &str,
     outcome: &'static str,
     seconds: f64,
 ) {
-    request_finished_in(&app.tslots, plane, ingress_protocol, pool, outcome, seconds);
+    request_finished_in(
+        &app.tslots,
+        plane,
+        ingress_protocol,
+        member_set,
+        outcome,
+        seconds,
+    );
 }
 
 fn request_finished_in(
     slots: &AppSlots,
     plane: &str,
     ingress_protocol: &str,
-    pool: &str,
+    member_set: &str,
     outcome: &'static str,
     seconds: f64,
 ) {
     let outcome_idx = OUTCOMES.iter().position(|o| *o == outcome);
     if !crate::plane_driver::dispatch::is_fallback(plane) {
-        let fam = slots.mounted_family(plane, ingress_protocol, pool);
+        let fam = slots.mounted_family(plane, ingress_protocol, member_set);
         if crate::snapshot::retaining() {
             record_phase_duration(fam.map(|fam| fam.phase), outcome, seconds);
         }
         match (fam, outcome_idx) {
             (Some(fam), Some(oi)) if fam.requests[oi].is_valid() => fam.requests[oi].incr(),
-            _ => crate::snapshot::incr_plane_requests_total(plane, ingress_protocol, pool, outcome),
+            _ => crate::snapshot::incr_plane_requests_total(
+                plane,
+                ingress_protocol,
+                member_set,
+                outcome,
+            ),
         }
         match fam {
             Some(fam) if fam.duration.is_valid() => fam.duration.record(seconds),
             _ => crate::snapshot::record_plane_request_duration(
                 plane,
                 ingress_protocol,
-                pool,
+                member_set,
                 seconds,
             ),
         }
         return;
     }
 
-    let fam = slots.request_family(plane, ingress_protocol, pool);
+    let fam = slots.request_family(plane, ingress_protocol, member_set);
     match (fam, outcome_idx) {
         (Some(fam), Some(oi)) if fam.requests[oi].is_valid() => fam.requests[oi].incr(),
-        _ => crate::snapshot::incr_requests_total(ingress_protocol, pool, outcome),
+        _ => crate::snapshot::incr_requests_total(ingress_protocol, member_set, outcome),
     }
     match fam {
         Some(fam) if fam.duration.is_valid() => fam.duration.record(seconds),
-        _ => crate::snapshot::record_request_duration(ingress_protocol, pool, seconds),
+        _ => crate::snapshot::record_request_duration(ingress_protocol, member_set, seconds),
     }
 }
 
-fn model_request_finished_in(
+fn fallback_request_finished_in(
     slots: &AppSlots,
     ingress_protocol: &str,
-    pool: &str,
+    member_set: &str,
     status: u16,
     seconds: f64,
 ) -> &'static str {
@@ -202,7 +214,7 @@ fn model_request_finished_in(
                 .request_family(
                     crate::plane_driver::dispatch::fallback_key(),
                     ingress_protocol,
-                    pool,
+                    member_set,
                 )
                 .map(|family| family.producer_duration),
             outcome,
@@ -213,17 +225,17 @@ fn model_request_finished_in(
         slots,
         crate::plane_driver::dispatch::fallback_key(),
         ingress_protocol,
-        pool,
+        member_set,
         outcome,
         seconds,
     );
     outcome
 }
 
-pub fn upstream_attempt(app: &App, pool_label: &str, lane_idx: usize) {
-    upstream_attempt_in(&app.tslots, pool_label, lane_idx, || {
+pub fn upstream_attempt(app: &App, member_set_label: &str, lane_idx: usize) {
+    upstream_attempt_in(&app.tslots, member_set_label, lane_idx, || {
         upstream_attempt_on(
-            pool_label,
+            member_set_label,
             app.engine_tables_view()
                 .lane_view(lane_idx)
                 .map(|lane| lane.model)
@@ -234,20 +246,25 @@ pub fn upstream_attempt(app: &App, pool_label: &str, lane_idx: usize) {
 
 fn upstream_attempt_in(
     slots: &AppSlots,
-    pool_label: &str,
+    member_set_label: &str,
     lane_idx: usize,
     fallback: impl FnOnce(),
 ) {
-    match slots.lane_family(pool_label, lane_idx) {
+    match slots.lane_family(member_set_label, lane_idx) {
         Some(fam) if fam.attempts.is_valid() => fam.attempts.incr(),
         _ => fallback(),
     }
 }
 
-pub fn upstream_failure(app: &App, pool_label: &str, lane_idx: usize, disposition: &'static str) {
-    upstream_failure_in(&app.tslots, pool_label, lane_idx, disposition, || {
+pub fn upstream_failure(
+    app: &App,
+    member_set_label: &str,
+    lane_idx: usize,
+    disposition: &'static str,
+) {
+    upstream_failure_in(&app.tslots, member_set_label, lane_idx, disposition, || {
         upstream_failure_on(
-            pool_label,
+            member_set_label,
             app.engine_tables_view()
                 .lane_view(lane_idx)
                 .map(|lane| lane.model)
@@ -259,12 +276,12 @@ pub fn upstream_failure(app: &App, pool_label: &str, lane_idx: usize, dispositio
 
 fn upstream_failure_in(
     slots: &AppSlots,
-    pool_label: &str,
+    member_set_label: &str,
     lane_idx: usize,
     disposition: &'static str,
     fallback: impl FnOnce(),
 ) {
-    let fam = slots.lane_family(pool_label, lane_idx);
+    let fam = slots.lane_family(member_set_label, lane_idx);
     let di = DISPOSITIONS.iter().position(|d| *d == disposition);
     match (fam, di) {
         (Some(fam), Some(di)) if fam.failures[di].is_valid() => fam.failures[di].incr(),
@@ -272,10 +289,10 @@ fn upstream_failure_in(
     }
 }
 
-pub fn breaker_trip(app: &App, pool_label: &str, lane_idx: usize) {
-    breaker_trip_in(&app.tslots, pool_label, lane_idx, || {
+pub fn breaker_trip(app: &App, member_set_label: &str, lane_idx: usize) {
+    breaker_trip_in(&app.tslots, member_set_label, lane_idx, || {
         breaker_trip_on(
-            pool_label,
+            member_set_label,
             app.engine_tables_view()
                 .lane_view(lane_idx)
                 .map(|lane| lane.model)
@@ -284,23 +301,28 @@ pub fn breaker_trip(app: &App, pool_label: &str, lane_idx: usize) {
     });
 }
 
-fn breaker_trip_in(slots: &AppSlots, pool_label: &str, lane_idx: usize, fallback: impl FnOnce()) {
-    match slots.lane_family(pool_label, lane_idx) {
+fn breaker_trip_in(
+    slots: &AppSlots,
+    member_set_label: &str,
+    lane_idx: usize,
+    fallback: impl FnOnce(),
+) {
+    match slots.lane_family(member_set_label, lane_idx) {
         Some(fam) if fam.trips.is_valid() => fam.trips.incr(),
         _ => fallback(),
     }
 }
 
-pub fn failover(app: &App, pool_label: &str, reason: &'static str) {
-    failover_in(&app.tslots, pool_label, reason);
+pub fn failover(app: &App, member_set_label: &str, reason: &'static str) {
+    failover_in(&app.tslots, member_set_label, reason);
 }
 
-fn failover_in(slots: &AppSlots, pool_label: &str, reason: &'static str) {
-    let slots = slots.failover.get(pool_label);
+fn failover_in(slots: &AppSlots, member_set_label: &str, reason: &'static str) {
+    let slots = slots.failover.get(member_set_label);
     let ri = REASONS.iter().position(|r| *r == reason);
     match (slots, ri) {
         (Some(slots), Some(ri)) if slots[ri].is_valid() => slots[ri].incr(),
-        _ => failover_on(pool_label, reason),
+        _ => failover_on(member_set_label, reason),
     }
 }
 
@@ -335,7 +357,7 @@ pub(crate) static UNBANKED_TRANSLATIONS: Handles<LabelMap<metrics::Counter>> =
 pub(crate) static UNBANKED_UNIT_REFUSALS: Handles<LabelMap<metrics::Counter>> =
     std::sync::LazyLock::new(RwLock::default);
 /// The member set-depth gauge's interned member set label values.
-pub(crate) static POOL_LABELS: Handles<Arc<str>> = std::sync::LazyLock::new(RwLock::default);
+pub(crate) static MEMBER_SET_LABELS: Handles<Arc<str>> = std::sync::LazyLock::new(RwLock::default);
 
 /// Bump the kept handle for `(a, b)`; false when that label set has none yet.
 fn bump_kept(cache: &Handles<LabelMap<metrics::Counter>>, a: &str, b: &str) -> bool {
@@ -349,34 +371,38 @@ fn bump_kept(cache: &Handles<LabelMap<metrics::Counter>>, a: &str, b: &str) -> b
     }
 }
 
-pub fn breaker_trip_on(pool_label: &str, lane_label: &str) {
-    if !bump_kept(&UNBANKED_BREAKER_TRIPS, pool_label, lane_label) {
-        crate::cold::host::telemetry_breaker_trip_first(pool_label, lane_label);
+pub fn breaker_trip_on(member_set_label: &str, lane_label: &str) {
+    if !bump_kept(&UNBANKED_BREAKER_TRIPS, member_set_label, lane_label) {
+        crate::cold::host::telemetry_breaker_trip_first(member_set_label, lane_label);
     }
 }
 
-pub fn failover_on(pool_label: &str, reason: &'static str) {
+pub fn failover_on(member_set_label: &str, reason: &'static str) {
     {
         let held = UNBANKED_FAILOVERS.read().unwrap_or_else(|p| p.into_inner());
-        if let Some(counter) = held.get(pool_label).and_then(|reasons| reasons.get(reason)) {
+        if let Some(counter) = held
+            .get(member_set_label)
+            .and_then(|reasons| reasons.get(reason))
+        {
             counter.increment(1);
             return;
         }
     }
-    crate::cold::host::telemetry_failover_first(pool_label, reason);
+    crate::cold::host::telemetry_failover_first(member_set_label, reason);
 }
 
-pub fn pool_queued_on(pool_label: &str, depth: i64) {
-    let kept = POOL_LABELS
+pub fn member_set_queued_on(member_set_label: &str, depth: i64) {
+    let kept = MEMBER_SET_LABELS
         .read()
         .unwrap_or_else(|p| p.into_inner())
-        .get(pool_label)
+        .get(member_set_label)
         .map(Arc::clone);
     match kept {
-        Some(pool) => {
-            metrics::gauge!(crate::snapshot::POOL_QUEUED, "pool" => pool).set(depth as f64);
+        Some(member_set) => {
+            metrics::gauge!(crate::snapshot::MEMBER_SET_QUEUED, "pool" => member_set)
+                .set(depth as f64);
         }
-        None => crate::cold::host::telemetry_pool_queued_first(pool_label, depth),
+        None => crate::cold::host::telemetry_member_set_queued_first(member_set_label, depth),
     }
 }
 
@@ -406,7 +432,7 @@ pub(crate) fn phase_duration_slot(
     plane: &str,
     phase: &str,
     protocol: &str,
-    pool: &str,
+    member_set: &str,
 ) -> [HistogramSlot; OUTCOMES.len()] {
     std::array::from_fn(|i| {
         histogram_slot(
@@ -414,7 +440,7 @@ pub(crate) fn phase_duration_slot(
             &[
                 ("plane", plane),
                 ("phase", phase),
-                ("pool", pool),
+                ("pool", member_set),
                 ("ingress_protocol", protocol),
                 ("outcome", OUTCOMES[i]),
             ],
@@ -444,7 +470,7 @@ fn record_phase_duration(
     }
 }
 
-pub(crate) fn declared_dialects(plane: &str) -> &'static [&'static str] {
+pub(crate) fn declared_wire_formats(plane: &str) -> &'static [&'static str] {
     crate::plane_driver::registry::plane_decl_for(plane).map_or(&[], |d| (d.wire_format_names)(d))
 }
 
@@ -460,9 +486,9 @@ pub const UPSTREAM_ATTEMPTS_TOTAL: &str = "busbar_upstream_attempts_total";
 
 pub const UPSTREAM_FAILURES_TOTAL: &str = "busbar_upstream_failures_total";
 
-pub fn upstream_attempt_on(pool_label: &str, lane_label: &str) {
-    if !bump_kept(&UNBANKED_ATTEMPTS, pool_label, lane_label) {
-        crate::cold::host::telemetry_upstream_attempt_first(pool_label, lane_label);
+pub fn upstream_attempt_on(member_set_label: &str, lane_label: &str) {
+    if !bump_kept(&UNBANKED_ATTEMPTS, member_set_label, lane_label) {
+        crate::cold::host::telemetry_upstream_attempt_first(member_set_label, lane_label);
     }
 }
 
@@ -470,11 +496,11 @@ pub fn plugin_label_refused() {
     metrics::counter!(crate::snapshot::PLUGIN_LABEL_REFUSED_TOTAL).increment(1);
 }
 
-pub fn upstream_failure_on(pool_label: &str, lane_label: &str, disposition: &'static str) {
+pub fn upstream_failure_on(member_set_label: &str, lane_label: &str, disposition: &'static str) {
     {
         let held = UNBANKED_FAILURES.read().unwrap_or_else(|p| p.into_inner());
         if let Some(counter) = held
-            .get(pool_label)
+            .get(member_set_label)
             .and_then(|lanes| lanes.get(lane_label))
             .and_then(|dispositions| dispositions.get(disposition))
         {
@@ -482,7 +508,7 @@ pub fn upstream_failure_on(pool_label: &str, lane_label: &str, disposition: &'st
             return;
         }
     }
-    crate::cold::host::telemetry_upstream_failure_first(pool_label, lane_label, disposition);
+    crate::cold::host::telemetry_upstream_failure_first(member_set_label, lane_label, disposition);
 }
 
 pub fn outcome_of(status: u16) -> &'static str {
@@ -521,7 +547,7 @@ pub(crate) const KEY_SEP: char = '\u{1f}';
 
 pub(crate) const OUTCOMES: [&str; 4] = ["ok", "exhausted", "client_error", "error"];
 
-pub const POOL_LABEL_UNRESOLVED: &str = "unresolved";
+pub const MEMBER_SET_LABEL_UNRESOLVED: &str = "unresolved";
 
 pub const DISPOSITION_TRANSIENT: &str =
     busbar_contract::upstream::Disposition::TransientUpstream.label();
