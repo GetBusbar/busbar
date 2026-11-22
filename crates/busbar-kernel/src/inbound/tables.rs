@@ -145,17 +145,17 @@ impl Units {
     pub(super) fn remove(&mut self, id: &u64) -> Option<UnitState> {
         let unit = self.by_id.remove(id)?;
         if let Some(framing) = unit.binding.framing {
-            if let Some(streams) = self.by_stream.get_mut(&framing) {
+            if let Some(flows) = self.by_stream.get_mut(&framing) {
                 let key = (unit.owner, unit.binding.stream);
-                if let Some(ids) = streams.get_mut(&key) {
+                if let Some(ids) = flows.get_mut(&key) {
                     if let Some(at) = ids.iter().position(|i| i == id) {
                         ids.swap_remove(at);
                     }
                     if ids.is_empty() {
-                        streams.remove(&key);
+                        flows.remove(&key);
                     }
                 }
-                if streams.is_empty() {
+                if flows.is_empty() {
                     self.by_stream.remove(&framing);
                 }
             }
@@ -171,11 +171,11 @@ impl Units {
         stream: u64,
     ) -> SmallVec<[UnitState; 2]> {
         let mut taken = SmallVec::new();
-        let Some(streams) = self.by_stream.get_mut(&framing) else {
+        let Some(flows) = self.by_stream.get_mut(&framing) else {
             return taken;
         };
-        let ids = streams.remove(&(owner, stream));
-        if streams.is_empty() {
+        let ids = flows.remove(&(owner, stream));
+        if flows.is_empty() {
             self.by_stream.remove(&framing);
         }
         for id in ids.into_iter().flatten() {
@@ -209,7 +209,7 @@ impl Units {
     ) -> impl Iterator<Item = (u64, &UnitState)> + '_ {
         self.by_stream
             .get(&framing)
-            .and_then(|streams| streams.get(&(owner, stream)))
+            .and_then(|flows| flows.get(&(owner, stream)))
             .into_iter()
             .flatten()
             .filter_map(|id| self.by_id.get(id).map(|unit| (*id, unit)))
