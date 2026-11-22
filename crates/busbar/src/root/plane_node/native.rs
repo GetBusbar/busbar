@@ -130,6 +130,11 @@ impl Node {
         classes: Arc<[String]>,
     ) -> Result<NativeInstalled, NativeInstallRefused> {
         let failure = |error| (error, None);
+        // A node whose terminal storage is not bound refuses before any effect: the allocation's
+        // audit registration is not taken and nothing is reserved from the request.
+        if self.dial_storage().is_none() {
+            return Err(failure(InputError::Invalid));
+        }
         // The book that will own this entry's fee observer receives original captures: it is the
         // fee-debt owner every root-built GovState is given (`fee_debt_owner`).
         let ready = self
