@@ -144,6 +144,9 @@ pub struct PlaneDescribe {
     /// D_MOUNT, at most once: the path below core's `public_url` at which the instance is one protected
     /// resource ([`mount_ok`]). `None`: the plane states none (a describe written before the item).
     pub mount: Option<Box<str>>,
+    /// D_ENDING, at most once: the plane answers core's end-with-reason (P_ENDING) and low-balance notice
+    /// (P_LOW_BALANCE) on its live sessions. `false`: the plane states it not (a describe written before the item).
+    pub ending: bool,
 }
 
 /// D_MOUNT's grammar: `/` then one or more `/`-separated segments of RFC 3986 unreserved characters
@@ -614,6 +617,11 @@ pub fn decode_describe(
                 let mount = rec.text().map_err(|_| bad)?;
                 if !mount_ok(mount) || d.mount.replace(mount.into()).is_some() {
                     return Err(bad);
+                }
+            }
+            t::D_ENDING => {
+                if !rec.body.is_empty() || std::mem::replace(&mut d.ending, true) {
+                    return Err(DescribeInvalid("describe.ending"));
                 }
             }
             t::D_HEAD_SPAN => {
@@ -2414,6 +2422,10 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
 
     fn mount(&self) -> Option<&str> {
         self.describe.mount.as_deref()
+    }
+
+    fn ending(&self) -> bool {
+        self.describe.ending
     }
 
     fn refusal_envelope(&self, route: u32) -> bool {
