@@ -391,6 +391,45 @@ pub(crate) fn stamped() -> bool {
     PENDING.get().is_none()
 }
 
+/// `judge` over the converting boot's resolved `cfg` as step 5 writes it (ADMIN-TOKEN-MIGRATE):
+/// while a plan is held, each operator definition's 1.5.5 `token:` is the upgrade's migration
+/// source, which step 5 resolves and replaces by `settings: {sha256}` before anything is written.
+/// So the judgement sees that definition in the written shape, with `--validate`'s digest of no
+/// token ([`busbar_migrate::VALIDATE_DIGEST`], the shape [`plan_for_validate`] judges), never the
+/// 1.5 `token:` the strict read refuses in a 1.6.0 document. The definitions are restored before
+/// this returns: the instances open on the held document as before. A stamped boot, or a plan with
+/// no such definition, is judged as it is.
+pub(crate) fn judged_as_written<T>(
+    cfg: &mut busbar_kernel::config::RootCfg,
+    judge: impl FnOnce(&busbar_kernel::config::RootCfg) -> T,
+) -> T {
+    let mut sources = Vec::new();
+    if !stamped() {
+        for (index, def) in cfg.identity_providers.values_mut().enumerate() {
+            if def.token.is_none() || !busbar_kernel::config::names_operator(def.module.trim()) {
+                continue;
+            }
+            let written = serde_json::Map::from_iter([(
+                busbar_migrate::DIGEST_KEY.to_owned(),
+                serde_json::Value::from(busbar_migrate::VALIDATE_DIGEST),
+            )]);
+            sources.push((
+                index,
+                def.token.take(),
+                std::mem::replace(&mut def.settings, written.into()),
+            ));
+        }
+    }
+    let verdict = judge(cfg);
+    for (index, token, settings) in sources {
+        if let Some((_, def)) = cfg.identity_providers.get_index_mut(index) {
+            def.token = token;
+            def.settings = settings;
+        }
+    }
+    verdict
+}
+
 /// Step 4 using the secrets already resolved by the pre-publication boot stages.
 pub(crate) async fn records_with_keys(
     core: std::sync::Arc<busbar_kernel::persistence::facade::CoreStore>,
