@@ -416,7 +416,7 @@ async fn the_node_provenance_stamp_names_the_card_in_force_when_the_unit_arrived
         .iter()
         .map(|entry| entry.key().0)
         .collect();
-    let stamped_ms = |ms: u64| card_in_force(Some(&pinned), ms);
+    let stamped_ms = |ms: u64| rate_card_in_force(Some(&pinned), ms);
 
     assert_eq!(
         stamped_ms(1_700_000_100_000),
@@ -436,7 +436,7 @@ async fn the_node_provenance_stamp_names_the_card_in_force_when_the_unit_arrived
     );
 
     assert_eq!(
-        card_in_force(None, 1_700_000_600_000),
+        rate_card_in_force(None, 1_700_000_600_000),
         None,
         "no pinned history has no card entry identity"
     );
