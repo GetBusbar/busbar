@@ -1084,38 +1084,43 @@ pub(super) async fn prepare_for(
         // The walk's route step, kept only when the route headers are on (UD-34).
         let seen = crate::root::port_mount::route_seen();
         let client = crate::root::port_mount::seeing(client, seen.as_ref());
+        // `Server-Timing`, only when it is on: measured from the request's arrival reading, the
+        // session served under it so each egress attempt records its upstream round trip.
+        let timing = busbar_kernel::router::ServerTiming::start(mono_ns);
+        let measured = timing.clone();
         let authority = pending.clone();
         let response_source = lease.storage().clone();
         let mut work = tokio::spawn(async move {
             let _header_credit = header_credit;
-            let served = seat
-                .driver
-                .serve_admitted(
-                    ServeIn {
-                        request: lease,
-                        admission: None,
-                        invocation: None,
-                        route,
-                        http,
-                        creds: Credentials {
-                            bearer: None,
-                            principal: Principal::Anonymous,
-                            operator: false,
-                            signed: None,
-                        },
-                        audience: seat.audience.as_deref().unwrap_or_default(),
-                        now_s,
-                        unit: None,
-                        upstream: seat.upstream.clone(),
-                        client: Some(client),
-                        carrier: seat.carrier.clone(),
-                        intents: seat.intents.clone(),
-                        models: Vec::new(),
-                        deadline: Some(deadline),
+            let serving = seat.driver.serve_admitted(
+                ServeIn {
+                    request: lease,
+                    admission: None,
+                    invocation: None,
+                    route,
+                    http,
+                    creds: Credentials {
+                        bearer: None,
+                        principal: Principal::Anonymous,
+                        operator: false,
+                        signed: None,
                     },
-                    authority,
-                )
-                .await;
+                    audience: seat.audience.as_deref().unwrap_or_default(),
+                    now_s,
+                    unit: None,
+                    upstream: seat.upstream.clone(),
+                    client: Some(client),
+                    carrier: seat.carrier.clone(),
+                    intents: seat.intents.clone(),
+                    models: Vec::new(),
+                    deadline: Some(deadline),
+                },
+                authority,
+            );
+            let served = match &measured {
+                Some(timing) => timing.measure(serving).await,
+                None => serving.await,
+            };
             // Closing an unfinished producer reports a body error; Drop never manufactures END.
             let mut state = sink
                 .state
@@ -1228,6 +1233,16 @@ pub(super) async fn prepare_for(
         // Whole, streamed or refused, the answer names its unit (an upstream's own id is replaced).
         crate::root::port_mount::stamp_request_id(response.headers_mut(), unit_id);
         crate::root::port_mount::stamp_route(response.headers_mut(), route, seen.as_deref());
+        // With `Server-Timing` on, the head carries Busbar's own time so far: the request's time
+        // since arrival minus the upstream round trip its attempts recorded.
+        if let Some(timing) = &timing {
+            if let Ok(value) = HeaderValue::from_str(timing.value().as_str()) {
+                response.headers_mut().insert(
+                    HeaderName::from_static(busbar_kernel::router::HEADER_SERVER_TIMING),
+                    value,
+                );
+            }
+        }
         if output_authority.is_none() && pending.execution().is_none() {
             return Err(InputError::Invalid);
         }
