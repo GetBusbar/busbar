@@ -1125,13 +1125,16 @@ fn amz_time(epoch: u64) -> (String, String) {
 }
 
 /// Mint a key that also carries a SigV4 credential (`issue: ["sigv4"]`): the key, then its
-/// access key id and secret access key.
-pub fn mint_aws(node: &Node, name: &str) -> Result<(Key, String, String), String> {
-    let reply = node.operator(
-        "POST",
-        "/api/v1/admin/keys",
-        Some(&json!({ "name": name, "issue": ["sigv4"] })),
-    );
+/// access key id and secret access key. `grant` is the key's grant field and its items (key
+/// access is deny by default).
+pub fn mint_aws(
+    node: &Node,
+    name: &str,
+    grant: (&str, Value),
+) -> Result<(Key, String, String), String> {
+    let mut spec = json!({ "name": name, "issue": ["sigv4"] });
+    spec[grant.0] = grant.1;
+    let reply = node.operator("POST", "/api/v1/admin/keys", Some(&spec));
     if reply.status >= 300 {
         return Err(format!("the operator mints an AWS key: {}", reply.status));
     }
