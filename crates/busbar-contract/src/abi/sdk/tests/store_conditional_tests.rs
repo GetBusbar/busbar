@@ -261,7 +261,7 @@ fn digest_covers_domain_version_addresses_predicates_mutations_and_order() {
     changed.version += 1;
     variants.push(changed);
     let mut changed = request.clone();
-    changed.predicates[0].schema.push('x');
+    changed.predicates[0].schema.to_mut().push('x');
     variants.push(changed);
     let mut changed = request.clone();
     changed.predicates[0].key.push(0);
