@@ -20,7 +20,7 @@ pub mod ticket;
 
 /// The seven kind WORDS: what a signed manifest's `kind` states, one per [`KindCode`]
 pub mod kind {
-    /// `abi/store/`.
+    /// The store kind (busbar-plugin-abi `kinds/store.rs`).
     pub const STORE: &str = "store";
     /// `abi/secret/`.
     pub const SECRET: &str = "secret";
@@ -45,7 +45,7 @@ pub const MECHANISM_VERSION: u32 = super::versions::MECHANISM.raw();
 #[repr(u32)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum KindCode {
-    /// `abi/store/`.
+    /// The store kind (busbar-plugin-abi `kinds/store.rs`).
     Store = 1,
     /// `abi/secret/`.
     Secret = 2,
@@ -106,7 +106,7 @@ impl KindCode {
     #[must_use]
     pub const fn abi_version(self) -> u32 {
         match self {
-            KindCode::Store => super::store::v4::ABI_VERSION,
+            KindCode::Store => super::versions::STORE.raw(),
             KindCode::Secret => super::secret::ABI_VERSION,
             KindCode::Auth => super::auth::ABI_VERSION,
             KindCode::Hook => super::hook::ABI_VERSION,
