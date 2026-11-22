@@ -3,7 +3,6 @@
 
 //! THE WALK: the one stepper that answers, attempt by attempt, which member is next or what the
 
-use std::borrow::Cow;
 use std::time::Duration;
 
 use busbar_contract::caps::{Pass, Route};
@@ -35,18 +34,39 @@ pub struct WalkPorts<'p> {
 /// THE SHAPE A UNIT'S HOOKS PUT ON ITS PICKS (the design's route pump, "Hooks": the routing-stage policy
 pub trait Shape {
     /// `members` of a pick, as the unit's hooks leave them: the walk's own pool (`primary`) or a
-    /// The members are lent: a unit whose hooks leave them as they are answers the same list
-    /// (`Cow::Borrowed`) and copies nothing; a narrowed or re-tiered list is its own. A borrowed
-    /// answer is `members` itself or a run of it, never a list from elsewhere. `order` is the
+    /// The members are lent: a unit whose hooks leave them as they are answers
+    /// [`Shaped::AsLent`] and copies nothing; a narrowed or re-tiered list is written into
+    /// `kept`, the walk's own list, lent empty, and the answer is [`Shaped::Kept`]. `order` is the
     /// walk's own list, lent empty: the hooks' order of the members, written into it (left empty,
-    /// the pick is the walk's own).
-    fn shape<'m>(
+    /// the pick is the walk's own). `None`: no member of the pool may serve the unit.
+    fn shape(
         &self,
         pool: &str,
-        members: &'m [Member],
+        members: &[Member],
         primary: bool,
         order: &mut Vec<DestinationId>,
-    ) -> Option<Cow<'m, [Member]>>;
+        kept: &mut Vec<Member>,
+    ) -> Option<Shaped>;
+}
+
+/// Which list a [`Shape::shape`] answer names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shaped {
+    /// The members as they were lent.
+    AsLent,
+    /// The list the hooks wrote into the walk's lent `kept`.
+    Kept,
+}
+
+impl Shaped {
+    /// The members this answer names: `members` as lent, or the hooks' `kept` list.
+    #[must_use]
+    pub fn of<'a>(self, members: &'a [Member], kept: &'a [Member]) -> &'a [Member] {
+        match self {
+            Shaped::AsLent => members,
+            Shaped::Kept => kept,
+        }
+    }
 }
 
 /// The walk's whole budget over `pool`, seconds: the pool's request timeout, `0` for a pool that is
@@ -113,26 +133,12 @@ enum Kept {
 }
 
 impl Kept {
-    /// What a wait keeps of `members`, a shape's answer over `admissible`.
-    fn of(members: Cow<'_, [Member]>, admissible: &[Member]) -> Self {
-        match members {
-            Cow::Owned(own) => Kept::Own(own),
-            Cow::Borrowed(lent) => {
-                // A borrowed answer is a run of `admissible` ([`Shape::shape`]): its place there.
-                let start = (lent.as_ptr() as usize)
-                    .checked_sub(admissible.as_ptr() as usize)
-                    .map(|offset| offset / std::mem::size_of::<Member>().max(1));
-                let run = start.map(|start| start..start + lent.len()).filter(|run| {
-                    admissible
-                        .get(run.clone())
-                        .is_some_and(|there| std::ptr::eq(there, lent))
-                });
-                debug_assert!(
-                    run.is_some() || lent.is_empty(),
-                    "a shape lent a list of its own"
-                );
-                Kept::Run(run.unwrap_or(0..0))
-            }
+    /// What a wait keeps of a shape's answer over `admissible`: all of them as lent, or the
+    /// hooks' `kept` list, moved in (the walk's lent list starts empty again).
+    fn of(shaped: Shaped, admissible: &[Member], kept: &mut Vec<Member>) -> Self {
+        match shaped {
+            Shaped::AsLent => Kept::Run(0..admissible.len()),
+            Shaped::Kept => Kept::Own(std::mem::take(kept)),
         }
     }
 
@@ -201,6 +207,9 @@ pub struct Walk {
     /// The hooks' order of the current pick's members ([`Shape::shape`]): one list, cleared and
     /// refilled pick to pick.
     order: Vec<DestinationId>,
+    /// The hooks' own list of the current pick's members ([`Shape::shape`]), when they narrow or
+    /// re-tier them: one list, cleared and refilled pick to pick.
+    kept: Vec<Member>,
 }
 
 impl Walk {
@@ -214,6 +223,7 @@ impl Walk {
             hops: 0,
             taken: 0,
             order: Vec::new(),
+            kept: Vec::new(),
         }
     }
 
@@ -226,6 +236,7 @@ impl Walk {
             hops: 0,
             taken: 0,
             order: Vec::new(),
+            kept: Vec::new(),
         }
     }
 
@@ -243,6 +254,28 @@ impl Walk {
             Phase::Spill(name) | Phase::Terminal(name, _) => Some((name.as_str(), false)),
             Phase::Shed(_) => None,
         }
+    }
+
+    /// How many of `pool`'s admissible members, as the unit's hooks `shape` them, the walk has not
+    /// excluded: `0` when the hooks leave none. A reading only: the walk's phase is left as it is.
+    pub fn untried(&mut self, pool: &Pool, shape: &dyn Shape, primary: bool) -> usize {
+        self.order.clear();
+        self.kept.clear();
+        let admissible = pool.admissible_members();
+        let Some(shaped) = shape.shape(
+            &pool.name,
+            admissible,
+            primary,
+            &mut self.order,
+            &mut self.kept,
+        ) else {
+            return 0;
+        };
+        let members = shaped.of(admissible, &self.kept);
+        members
+            .iter()
+            .filter(|m| !self.ctx.is_excluded(m.destination))
+            .count()
     }
 
     /// The walk ends here, before its pool's terminal: every step from now answers `shed`.
@@ -341,10 +374,14 @@ impl Walk {
                     };
 
                     let kept = |walk: &mut Self| walk.shaped(pool, shape, primary);
+                    let admissible = pool.admissible_members();
                     match &pool.on_exhausted {
                         OnExhausted::Status503 => {
                             return Step::Shed(match kept(self) {
-                                Ok(members) => pool_shed(ports, &name, &members, now, token),
+                                Ok(shaped) => {
+                                    let members = shaped.of(admissible, &self.kept);
+                                    pool_shed(ports, &name, members, now, token)
+                                }
                                 Err(shed) => shed,
                             });
                         }
@@ -364,13 +401,13 @@ impl Walk {
                         }
                         OnExhausted::LeastBad => {
                             let members = match kept(self) {
-                                Ok(members) => members,
+                                Ok(shaped) => shaped.of(admissible, &self.kept),
                                 Err(shed) => return Step::Shed(shed),
                             };
 
-                            let shed = pool_shed(ports, &name, &members, now, token);
+                            let shed = pool_shed(ports, &name, members, now, token);
                             self.phase = Phase::Shed(shed.clone());
-                            return match least_bad(ports, pool, &members, now, token) {
+                            return match least_bad(ports, pool, members, now, token) {
                                 Some((member, permit)) => {
                                     Step::Take(self.take(&pool.name, member, permit, None, true))
                                 }
@@ -381,10 +418,10 @@ impl Walk {
                             return match kept(self) {
                                 // The wait keeps its members across the park: their run of the
                                 // pool, or the list the hooks made, moved in.
-                                Ok(members) => Step::Wait(Wait {
+                                Ok(shaped) => Step::Wait(Wait {
                                     pool: name,
                                     max_ms: *max_ms,
-                                    members: Kept::of(members, pool.admissible_members()),
+                                    members: Kept::of(shaped, admissible, &mut self.kept),
                                 }),
                                 Err(shed) => Step::Shed(shed),
                             };
@@ -416,7 +453,10 @@ impl Walk {
         }
         let pool = ports.pools.get(pool_name)?;
         let primary = matches!(&self.phase, Phase::Primary(name) if *name == pool_name);
-        let members = self.shaped(pool, Some(shape), primary).ok()?;
+        let members = self
+            .shaped(pool, Some(shape), primary)
+            .ok()?
+            .of(pool.admissible_members(), &self.kept);
         let member = members
             .iter()
             .find(|m| m.destination == destination)?
@@ -454,7 +494,9 @@ impl Walk {
             primary,
             now,
         } = at;
-        let members = self.shaped(pool, shape, primary)?;
+        let members = self
+            .shaped(pool, shape, primary)?
+            .of(pool.admissible_members(), &self.kept);
         // The hooks' order is lent to the pick out of the walk, and handed back after it.
         let order = std::mem::take(&mut self.order);
         let picked = pick_among(
@@ -463,7 +505,7 @@ impl Walk {
                 capacity: ports.capacity,
                 floor: &pool.floor,
                 pool: &pool.name,
-                members: &members,
+                members,
                 affinity,
                 preference: (!order.is_empty()).then_some(order.as_slice()),
                 now,
@@ -489,19 +531,26 @@ impl Walk {
     /// `pool`'s admissible members as the unit's hooks `shape` them for a pick of the walk's own
     /// The pool's own list is lent: a pick with no shape, or one whose hooks leave the members as
     /// they are, copies no member.
-    fn shaped<'p>(
+    /// The answer names the pool's own list or the walk's `kept` ([`Shaped::of`]).
+    fn shaped(
         &mut self,
-        pool: &'p Pool,
+        pool: &Pool,
         shape: Option<&dyn Shape>,
         primary: bool,
-    ) -> Result<Cow<'p, [Member]>, Shed> {
+    ) -> Result<Shaped, Shed> {
         self.order.clear();
-        let admissible = pool.admissible_members();
+        self.kept.clear();
         let Some(shape) = shape else {
-            return Ok(Cow::Borrowed(admissible));
+            return Ok(Shaped::AsLent);
         };
         shape
-            .shape(&pool.name, admissible, primary, &mut self.order)
+            .shape(
+                &pool.name,
+                pool.admissible_members(),
+                primary,
+                &mut self.order,
+                &mut self.kept,
+            )
             .ok_or_else(|| {
                 let shed = Shed::restrict_no_lane();
                 self.phase = Phase::Shed(shed.clone());

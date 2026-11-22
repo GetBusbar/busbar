@@ -43,7 +43,6 @@
 //! [`PollConns`], the auth binding the contract's [`OutboundAuth`], and both are handed in by the
 //! composition root.
 
-use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::sync::{Arc, Mutex};
@@ -71,7 +70,7 @@ use busbar_kernel_egress::{
         Journal, Outcome, Permit, StatedLabels, Telemetry, UpstreamStatus,
     },
     walk::budget_secs,
-    Member, Pool, Shape, Shed, Step, Taken, Walk, WalkPorts,
+    Member, Pool, Shape, Shaped, Shed, Step, Taken, Walk, WalkPorts,
 };
 
 use super::hooks::{CandidateFacts, Constraint};
@@ -1021,16 +1020,17 @@ impl EgressFarEnd<'_> {
     }
 
     /// The members are lent: with no constraint, grant or binding, or one that leaves them as they
-    /// are, the same list goes back and no member is copied. A grant or a binding narrows the list
-    /// in the same pass that copies it (each member copied once, only when kept). `order`, when
-    /// asked for, takes the hooks' order of them, naming only kept members.
-    fn constrained<'m>(
+    /// are, the answer names them as lent and no member is copied. A grant or a binding narrows
+    /// the list in the same pass that copies it into the walk's lent `kept` (each member copied
+    /// once, only when kept). `order` takes the hooks' order of them, naming only kept members.
+    fn constrained(
         &self,
         pool: &str,
-        members: &'m [Member],
+        members: &[Member],
         primary: bool,
-        order: Option<&mut Vec<DestinationId>>,
-    ) -> Result<Cow<'m, [Member]>, ()> {
+        order: &mut Vec<DestinationId>,
+        kept: &mut Vec<Member>,
+    ) -> Result<Shaped, ()> {
         let constraint = self
             .constraint
             .lock()
@@ -1041,21 +1041,20 @@ impl EgressFarEnd<'_> {
         let narrows = self.narrows() || members.iter().any(|m| !meets(&needs, m));
         let Some(c) = constraint else {
             if !narrows {
-                return Ok(Cow::Borrowed(members));
+                return Ok(Shaped::AsLent);
             }
-            let mut kept = Vec::with_capacity(members.len());
             kept.extend(
                 members
                     .iter()
                     .filter(|m| self.grants_member(pool, m, &needs))
                     .cloned(),
             );
-            return Ok(Cow::Owned(kept));
+            return Ok(Shaped::Kept);
         };
         if primary {
             let keeps = |i: usize| c.keep.as_ref().is_none_or(|keep| keep.contains(&i));
-            let kept = if c.prioritize.is_none() && !narrows && (0..members.len()).all(keeps) {
-                Cow::Borrowed(members)
+            let shaped = if c.prioritize.is_none() && !narrows && (0..members.len()).all(keeps) {
+                Shaped::AsLent
             } else {
                 // The preferred set is a group, never a ranking. Encode its lexicographic
                 // priority ahead of the configured tiers so the existing picker still applies
@@ -1078,7 +1077,6 @@ impl EgressFarEnd<'_> {
                     tiers.sort_unstable();
                     tiers.dedup();
                 }
-                let mut kept: Vec<Member> = Vec::with_capacity(members.len());
                 kept.extend(
                     members
                         .iter()
@@ -1097,18 +1095,19 @@ impl EgressFarEnd<'_> {
                             member
                         }),
                 );
-                Cow::Owned(kept)
+                Shaped::Kept
             };
-            if let (Some(order), Some(wanted)) = (order, &c.order) {
+            if let Some(wanted) = &c.order {
+                let list = shaped.of(members, kept);
                 order.extend(
                     wanted
                         .iter()
                         .filter_map(|i| members.get(usize::try_from(*i).ok()?))
                         .map(|m| m.destination)
-                        .filter(|id| !narrows || kept.iter().any(|m| m.destination == *id)),
+                        .filter(|id| !narrows || list.iter().any(|m| m.destination == *id)),
                 );
             }
-            return Ok(kept);
+            return Ok(shaped);
         }
         let tagged = members
             .iter()
@@ -1116,9 +1115,8 @@ impl EgressFarEnd<'_> {
             .map(|(i, m)| (i, self.tags_of(m)));
         let narrowing = c.enforce(tagged).map_err(|_| ())?;
         if !narrows && members.iter().all(|m| narrowing.admits(self.tags_of(m))) {
-            return Ok(Cow::Borrowed(members));
+            return Ok(Shaped::AsLent);
         }
-        let mut kept = Vec::with_capacity(members.len());
         kept.extend(
             members
                 .iter()
@@ -1127,31 +1125,20 @@ impl EgressFarEnd<'_> {
                 })
                 .cloned(),
         );
-        Ok(Cow::Owned(kept))
-    }
-
-    /// [`Shape::shape`], its order written into `order` when it is asked for (a count of the
-    /// members left asks for none).
-    fn narrowed<'m>(
-        &self,
-        pool: &str,
-        members: &'m [Member],
-        primary: bool,
-        order: Option<&mut Vec<DestinationId>>,
-    ) -> Option<Cow<'m, [Member]>> {
-        self.constrained(pool, members, primary, order).ok()
+        Ok(Shaped::Kept)
     }
 }
 
 impl Shape for EgressFarEnd<'_> {
-    fn shape<'m>(
+    fn shape(
         &self,
         pool: &str,
-        members: &'m [Member],
+        members: &[Member],
         primary: bool,
         order: &mut Vec<DestinationId>,
-    ) -> Option<Cow<'m, [Member]>> {
-        self.narrowed(pool, members, primary, Some(order))
+        kept: &mut Vec<Member>,
+    ) -> Option<Shaped> {
+        self.constrained(pool, members, primary, order, kept).ok()
     }
 }
 
@@ -2777,15 +2764,15 @@ impl EgressFarEnd<'_> {
         let mut answer = self.first_piece(token, piece, Vec::new(), at);
         // The head is read only for an answer that keeps it.
         if !answer.fail_over {
-            let mut head: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
-            head.extend(lines(block).filter_map(|(n, v)| {
+            // Written straight into the answer's own head: no list of its own first.
+            answer.head.clear();
+            answer.head.extend(lines(block).filter_map(|(n, v)| {
                 let mut name = lossy(n);
                 name.make_ascii_lowercase();
                 let names_elsewhere = failing && name == "location";
                 (!names_elsewhere && keep.keeps(&name, nominated()))
                     .then(|| (name.into_bytes(), v.to_vec()))
             }));
-            answer.head = head;
         }
         answer
     }
@@ -3462,20 +3449,12 @@ impl FarEnd for EgressFarEnd<'_> {
     }
 
     fn remaining(&self, _token: &Pass<Route>) -> Option<usize> {
-        let w = self.lock();
+        let mut w = self.lock();
         let Some((name, primary)) = w.walk.walking() else {
             return Some(0);
         };
         let pool = self.egress.pools.get(name)?;
-        let members = self
-            .narrowed(&pool.name, pool.admissible_members(), primary, None)
-            .unwrap_or_default();
-        Some(
-            members
-                .iter()
-                .filter(|m| !w.walk.ctx().is_excluded(m.destination))
-                .count(),
-        )
+        Some(w.walk.untried(pool, self, primary))
     }
 
     fn failure(&self, _token: &Pass<Route>) -> Option<&'static str> {
