@@ -404,6 +404,15 @@ impl ServedAdmin {
         (self.addr, self.handle, self.kept)
     }
 
+    /// Edit the App the deployment serves, as a runtime swap of its published handle does: the
+    /// boot completes over the App the document built (its policy, hooks and governance owner
+    /// agree with the document), then this edit replaces what is served.
+    pub(crate) async fn edit_app(&self, edit: impl FnOnce(&mut busbar_kernel::state::App)) {
+        let mut later = (*self.kept.app.load()).clone();
+        edit(&mut later);
+        self.kept.app.swap(Arc::new(later)).await;
+    }
+
     /// Stop serving and join the generation workers.
     pub(crate) async fn stop(self) {
         self.handle.abort();
