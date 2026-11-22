@@ -1261,7 +1261,11 @@ mod native_candidate_factory_tests {
         let current = served.current();
         let cfg = served
             .resolution
-            .resolve_admitted(&served.plugins, &*current.root_rules);
+            .resolve_admitted(
+                &served.resolution.document,
+                &served.plugins,
+                &*current.root_rules,
+            );
         let preparation = current
             .root_rules
             .prepare_candidate(&cfg, &served.plugins)
