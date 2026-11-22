@@ -2928,19 +2928,19 @@ pools:
 "#,
     );
     const MCP: (&str, &str) = (
-        r#"anthropic-mcp:
+        r#"microsoft-learn-mcp:
   protocol: mcp
-  url: https://mcp.anthropic.example/mcp
+  url: https://learn.microsoft.com/api/mcp
 "#,
         r#"providers:
-  anthropic-mcp:
-    api_key: { env: MOCK_KEY }
+  microsoft-learn-mcp:
+    api_key: none
 tools:
   format: 2
   resource: { authorization_servers: ["https://auth.internal.example"] }
   servers:
-    anthropic:
-      provider: anthropic-mcp
+    learn:
+      provider: microsoft-learn-mcp
       pin: { mechanism: unpinned }
 "#,
     );
@@ -2951,7 +2951,7 @@ tools:
 "#,
         r#"providers:
   planner-a2a:
-    api_key: { env: MOCK_KEY }
+    api_key: none
 agents:
   format: 2
   agents:
