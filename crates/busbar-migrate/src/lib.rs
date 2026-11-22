@@ -348,6 +348,10 @@ pub struct Plan {
     from: u64,
     facts: Facts,
     planned: String,
+    /// The document the boot reads while it converts: `planned` with each operator `token:` in the
+    /// settings shape the write gives it, unresolved ([`Plan::hold_judged_operator_tokens`]).
+    /// `planned` stays the text the write re-plans and compares against.
+    judged: Option<String>,
     catalog: Option<catalog::Planned>,
     digest: [u8; 32],
     report: Vec<String>,
@@ -454,6 +458,23 @@ impl Plan {
         Ok(())
     }
 
+    /// For the converting boot: what [`Plan::held`] answers for config.yaml carries each 1.5.5
+    /// admin token reference in the settings shape the write gives it, without resolving it (the
+    /// converting boot judges the document before the write can resolve the reference), so the
+    /// strict read takes the operator definition. [`Plan::planned`] and the write are unchanged:
+    /// the write resolves the reference once the instances opened and writes its digest.
+    ///
+    /// # Errors
+    /// CONFIG when an operator definition carries both `token:` and `settings:`.
+    #[cold]
+    #[inline(never)]
+    pub fn hold_judged_operator_tokens(&mut self) -> Result<(), Refusal> {
+        entered!(other);
+        let judged = admin_token::judge_operator_tokens(&self.planned, &self.facts)?;
+        self.judged = (judged != self.planned).then_some(judged);
+        Ok(())
+    }
+
     /// The stamped document [`write`] puts in place of config.yaml.
     #[must_use]
     pub fn planned(&self) -> &str {
@@ -504,7 +525,7 @@ impl Plan {
     #[must_use]
     pub fn held(&self, path: &Path) -> Option<&str> {
         if path == self.path.as_path() {
-            return Some(self.planned.as_str());
+            return Some(self.judged.as_deref().unwrap_or(self.planned.as_str()));
         }
         self.catalog
             .as_ref()
@@ -612,6 +633,7 @@ pub fn plan(inputs: &Inputs<'_>) -> Result<Plan, Refusal> {
         from,
         facts: inputs.facts.clone(),
         planned: chained.text,
+        judged: None,
         catalog: chained.catalog,
         digest: plan_digest(&source, read.as_ref()),
         report,
