@@ -30,6 +30,7 @@ struct State {
 /// `refresh` in flight (later KEYS_STALE verifies await the same one), and at most one started per
 /// `min_interval` (config `auth.unknown_key_refresh_s`, default 30 s, min 5 s). After it completes, the verify
 /// runs once more; a second KEYS_STALE or a declined refresh => `Verdict::Rejected { code: BAD_CREDENTIAL }`.
+/// A round that failed is not a decline: until the next round may start, every caller gets its failure.
 pub struct KeyRefresh {
     min_interval: Duration,
     state: Mutex<State>,
@@ -44,7 +45,8 @@ impl KeyRefresh {
         }
     }
 
-    /// Some(fut) = run or join the single-flight refresh; None = declined by the rate limit.
+    /// Some(fut) = run or join the single-flight refresh (or the failed round of this interval);
+    /// None = declined by the rate limit after a round that succeeded.
     pub fn refresh<'a>(
         &'a self,
         port: &'a dyn AuthPort,
@@ -60,12 +62,21 @@ impl KeyRefresh {
                         .last_started
                         .is_some_and(|at| now.duration_since(at) < self.min_interval)
                     {
-                        return None;
+                        // A round of this interval that failed left the instance without the keys it would
+                        // judge with: every caller until the next round gets that failure (no verdict), not a
+                        // BAD_CREDENTIAL. Only a round that fetched the keys makes an unknown key a decline.
+                        match &state.round {
+                            Some(round) if round.get().is_some_and(Result::is_err) => {
+                                Arc::clone(round)
+                            }
+                            _ => return None,
+                        }
+                    } else {
+                        let round: Round = Arc::new(OnceCell::new());
+                        state.last_started = Some(now);
+                        state.round = Some(Arc::clone(&round));
+                        round
                     }
-                    let round: Round = Arc::new(OnceCell::new());
-                    state.last_started = Some(now);
-                    state.round = Some(Arc::clone(&round));
-                    round
                 }
             }
         };
