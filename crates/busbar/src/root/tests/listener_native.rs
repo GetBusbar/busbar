@@ -410,10 +410,12 @@ async fn a_tls_connection_begins_its_handshake_at_its_first_byte_not_at_accept()
     use tokio::io::AsyncWriteExt as _;
     busbar_core_admin::install();
     let app = crate::root::min3_auth::tests::physical_app().await;
-    let (native, budget) = admin_native(
-        app,
-        crate::root::min3_boot::transports::tests::framer(&["http"]),
-    );
+    let port = Arc::new(ObservedBegin {
+        inner: crate::root::min3_boot::transports::tests::framer(&["http"]),
+        slots: ["admin_listen".into()],
+        seen: Default::default(),
+    });
+    let (native, budget) = admin_native(app, port);
     let security = CountedWrap(std::sync::atomic::AtomicUsize::new(0));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mut client = tokio::net::TcpStream::connect(listener.local_addr().unwrap())
