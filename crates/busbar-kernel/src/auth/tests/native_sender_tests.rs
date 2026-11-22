@@ -1,21 +1,24 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! What a head presents as a sender-constrained credential on the native path, the URL its proof
-//! must name, and the view the chain is handed once the proof is proven. The proof's own checks
-//! (signature, `htm`, `htu`, `iat`, `jti`, `ath`, `cnf.jkt`) are the authorization server's and
-//! are tested beside it (`busbar-core-oauth2`, `native_dpop_tests`).
+//! The URL a sender-constrained presentation's proof must name on the native path, what the
+//! issuer's verdict means to admission, and the view the chain is handed once the proof is proven.
+//! How a head presents its credential is the owner's reading (`busbar-core-oauth2`,
+//! `sender_tests`); the proof's own checks are the issuer's and are tested beside it.
 
 use base64::Engine as _;
 use busbar_contract::json;
 
-use super::{as_bearer, read, received_at, verdict, Presentation, Reason};
+use super::{as_bearer, received_at, verdict};
 use crate::auth::native_data::DataRefused;
 use crate::inbound::request_snapshot::{ChargedRequestSnapshot, SnapshotInput};
 use crate::issuer::seam::{Issued, IssuerVerdict};
 use crate::limits::process_admission::{AdmissionClass, ProcessAdmission};
 
 const B64: base64::engine::GeneralPurpose = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+
+/// The field the proof is carried in, as the owner names it (`issuer::seam::proof_field`).
+const PROOF_FIELD: &str = "dpop";
 
 fn jwt(claims: json::Value) -> String {
     format!(
@@ -27,139 +30,6 @@ fn jwt(claims: json::Value) -> String {
 
 fn bound() -> String {
     jwt(json::json!({ "sub": "a", "cnf": { "jkt": "abc" } }))
-}
-
-fn unbound() -> String {
-    jwt(json::json!({ "sub": "a" }))
-}
-
-/// The route's chain reads `x-api-key` beside `authorization`.
-fn reads(name: &str) -> bool {
-    name.eq_ignore_ascii_case("x-api-key")
-}
-
-fn presented<'h>(head: &'h [(&'h str, String)]) -> Presentation<'h> {
-    read(
-        head.iter().map(|(name, value)| (*name, value.as_bytes())),
-        reads,
-    )
-}
-
-#[test]
-fn an_unbound_token_is_unaffected() {
-    for head in [
-        vec![],
-        vec![("authorization", format!("Bearer {}", unbound()))],
-        vec![("authorization", "Bearer an-opaque-key".to_string())],
-        vec![("x-api-key", unbound())],
-        vec![("authorization", "Basic dXNlcjpwYXNz".to_string())],
-        // A proof header beside an ordinary bearer proves nothing and changes nothing.
-        vec![
-            ("authorization", format!("Bearer {}", unbound())),
-            ("dpop", "a.b.c".to_string()),
-        ],
-    ] {
-        assert_eq!(presented(&head), Presentation::Unbound, "{head:?}");
-    }
-}
-
-#[test]
-fn a_bound_token_used_as_a_bearer_is_refused() {
-    for head in [
-        vec![("authorization", format!("Bearer {}", bound()))],
-        vec![("Authorization", format!("bearer {}", bound()))],
-        vec![("x-api-key", bound())],
-        // Behind a decoy first bearer, and with a proof header that no DPoP scheme asks for.
-        vec![
-            ("authorization", format!("Bearer {}", unbound())),
-            ("authorization", format!("Bearer {}", bound())),
-        ],
-        vec![
-            ("authorization", format!("Bearer {}", bound())),
-            ("dpop", "a.b.c".to_string()),
-        ],
-    ] {
-        assert_eq!(
-            presented(&head),
-            Presentation::Refused(Reason::BoundBearer),
-            "{head:?}"
-        );
-    }
-}
-
-#[test]
-fn a_dpop_presentation_is_one_token_and_one_proof() {
-    let token = bound();
-    for scheme in ["DPoP", "dpop", "DPOP"] {
-        let head = [
-            ("authorization", format!("{scheme} {token}")),
-            ("DPoP", "a.b.c".to_string()),
-            ("content-type", "application/json".to_string()),
-        ];
-        assert_eq!(
-            presented(&head),
-            Presentation::Dpop {
-                token: &token,
-                proof: "a.b.c"
-            },
-            "{scheme}"
-        );
-    }
-}
-
-#[test]
-fn a_dpop_presentation_without_exactly_one_proof_is_refused() {
-    let token = bound();
-    let none = [("authorization", format!("DPoP {token}"))];
-    assert_eq!(
-        presented(&none),
-        Presentation::Refused(Reason::NotOneProof),
-        "a bound token WITHOUT a proof"
-    );
-    let two = [
-        ("authorization", format!("DPoP {token}")),
-        ("dpop", "a.b.c".to_string()),
-        ("dpop", "d.e.f".to_string()),
-    ];
-    assert_eq!(
-        presented(&two),
-        Presentation::Refused(Reason::NotOneProof),
-        "RFC 9449 s4.3 (1): not more than one DPoP header"
-    );
-    let not_text: [(&str, &[u8]); 2] = [("authorization", b"DPoP a.b.c"), ("dpop", &[0xff, 0xfe])];
-    assert_eq!(
-        read(not_text.iter().copied(), reads),
-        Presentation::Refused(Reason::NotOneProof)
-    );
-}
-
-#[test]
-fn a_dpop_presentation_beside_any_other_credential_is_refused() {
-    let token = bound();
-    let proof = ("dpop", "a.b.c".to_string());
-    for other in [
-        ("authorization", format!("Bearer {}", unbound())),
-        ("authorization", format!("DPoP {token}")),
-        ("authorization", "Basic dXNlcjpwYXNz".to_string()),
-        ("x-api-key", "an-opaque-key".to_string()),
-        ("x-api-key", bound()),
-    ] {
-        let head = [
-            ("authorization", format!("DPoP {token}")),
-            other.clone(),
-            proof.clone(),
-        ];
-        assert_eq!(
-            presented(&head),
-            Presentation::Refused(Reason::NotOneCredential),
-            "beside {other:?}: a proven token never shares the head with another credential"
-        );
-    }
-    let empty = [("authorization", "DPoP ".to_string()), proof];
-    assert_eq!(
-        presented(&empty),
-        Presentation::Refused(Reason::NotOneCredential)
-    );
 }
 
 #[test]
@@ -252,7 +122,8 @@ fn a_proven_token_reaches_the_chain_as_a_bearer_and_its_proof_reaches_nobody() {
         &request,
     )
     .unwrap();
-    let view = as_bearer(&original, &token).expect("the view fits the request's budget");
+    let view =
+        as_bearer(&original, &token, PROOF_FIELD).expect("the view fits the request's budget");
     let bearer = format!("Bearer {token}");
     assert_eq!(
         view.headers().collect::<Vec<_>>(),
@@ -274,12 +145,6 @@ fn a_proven_token_reaches_the_chain_as_a_bearer_and_its_proof_reaches_nobody() {
     assert_eq!(view.body(), original.body());
     assert_eq!(view.now_s(), original.now_s());
     assert!(view.request().same_request(original.request()));
-    // The view presents a bound token as a bearer: it is made only for a proven presentation and
-    // is handed to the chain, never read as a head a caller sent.
-    assert_eq!(
-        read(view.headers(), |_| false),
-        Presentation::Refused(Reason::BoundBearer)
-    );
 }
 
 #[test]
@@ -304,7 +169,7 @@ fn a_view_the_request_cannot_pay_for_is_refused() {
     )
     .unwrap();
     assert_eq!(
-        as_bearer(&original, "a.b.c").err(),
+        as_bearer(&original, "a.b.c", PROOF_FIELD).err(),
         Some(DataRefused::Capacity)
     );
 }
@@ -364,8 +229,8 @@ fn dpop_body_charged_once() {
     )
     .expect("the body fits the request's budget");
     let before = budget.used();
-    let view =
-        as_bearer(&original, &token).expect("a proven body is admitted as it is without DPoP");
+    let view = as_bearer(&original, &token, PROOF_FIELD)
+        .expect("a proven body is admitted as it is without DPoP");
     let head = 2 * 16
         + "content-type".len()
         + "application/json".len()

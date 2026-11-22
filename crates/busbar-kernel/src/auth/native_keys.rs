@@ -25,8 +25,8 @@
 //!
 //! **A credential core's issuer issued** is judged by core alone, through the same member `keys`,
 //! and is never handed to a plugin instance ([`issued`], [`admit_issued`]). The issuer is asked
-//! whose each bearer is (`issuer::seam::judge`; a DPoP presentation's proof is proven by the same
-//! question, `native_dpop`): not its own, the chain's other members judge the head unchanged;
+//! whose each bearer is (`issuer::seam::judge`; a proof-of-possession presentation's proof is proven by the same
+//! question, `native_sender`): not its own, the chain's other members judge the head unchanged;
 //! dead (revoked, expired, never held, a constraint unmet), the one 401; unable to answer, 503;
 //! live, it is admitted only where the chain names `keys` and the grant names exactly the route's
 //! audience. Its subject is the one the issuer names, attributed to the reserved provider
@@ -306,8 +306,8 @@ pub(crate) fn admit_issued(
 /// one 401; an issuer that cannot answer is 503. A credential the issuer answers for is therefore
 /// never handed on to a chain instance, whatever the answer.
 ///
-/// A DPoP presentation is not asked here: its proof was proven and its grant answered once, before
-/// this (`native_dpop::judge`, [`super::native_dpop::Sender::Proven`]), and a bound token presented
+/// A proof-of-possession presentation is not asked here: its proof was proven and its grant answered once, before
+/// this (`native_sender::judge`, [`super::native_sender::Sender::Proven`]), and a bound token presented
 /// as a bearer was refused.
 ///
 /// Each bearer is copied once to cross the judgement (a head is lent only for a synchronous
@@ -361,7 +361,7 @@ pub(crate) async fn issued(
     let url = app
         .public_url
         .as_deref()
-        .and_then(|public| super::native_dpop::received_at(public, snapshot.path()))
+        .and_then(|public| super::native_sender::received_at(public, snapshot.path()))
         .unwrap_or_default();
     let mut found = None;
     for bearer in &bearers {

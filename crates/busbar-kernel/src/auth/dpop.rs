@@ -169,7 +169,7 @@ pub(crate) async fn judge_method<'h>(
         let Some(url) = app
             .public_url
             .as_deref()
-            .and_then(|public| super::native_dpop::received_at(public, path))
+            .and_then(|public| super::native_sender::received_at(public, path))
         else {
             return refused(Refusal::ProofFailed, surface, no_authorization_server);
         };
@@ -247,7 +247,7 @@ pub(crate) fn carrier_bound(headers: &HeaderMap, name: &HeaderName) -> bool {
 }
 
 pub fn is_dpop_bound(token: &str) -> bool {
-    Bearer::read(token).dpop_bound()
+    Bearer::read(token).key_bound()
 }
 
 /// A line session presents one credential for its whole life and can never carry a per-request
