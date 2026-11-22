@@ -307,8 +307,10 @@ pub(crate) fn fund_original_page(
     let mut guard = retained
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    // A node whose terminal storage is not bound holds no entry (`install_native` refuses before
+    // any effect): its book is empty, not refusing, so the notary's chain stays continuous.
     let Some(book) = guard.as_mut() else {
-        return PageFunding::Refused(cursor);
+        return PageFunding::Empty(cursor.map_or(0, |held| held.upper));
     };
     let mut position = cursor.unwrap_or_else(|| OriginalPageCursor {
         last: None,
@@ -355,8 +357,9 @@ pub(crate) fn deliver_original_page(
     let mut guard = retained
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    // No terminal book: no entry to deliver to, the page completes.
     let Some(book) = guard.as_mut() else {
-        return PageDelivery::Refused;
+        return PageDelivery::Complete;
     };
     // The producer supplies its original captured horizon, even on first delivery.
     let Some(mut position) = cursor else {
