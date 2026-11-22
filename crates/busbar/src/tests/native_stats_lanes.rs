@@ -38,11 +38,13 @@ fn refusing_upstream() -> String {
 
 /// One served chat call whose upstream refuses the credential puts the lane hard-down on the
 /// breaker serving records into, and `/stats` (the operator's view, no key restriction) states
-/// that lane dead, with the reason the plane's reading of the refusal gave.
+/// that lane unusable, its breaker open, with the reason the plane's reading of the refusal gave
+/// in `dead_reason`. A hard-down recovers on a probe, so it never sets the permanent `dead` latch
+/// (docs/circuit-breaker.md "Hard-down vs transient", docs/observability.md `/stats`).
 // A multi-thread runtime, as `main` boots on: the serving fixture's `{file:}` signing key is
 // resolved by a synchronous reader that hands the resolve to the boot's runtime and waits.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn stats_states_a_lane_its_upstream_refused_dead_with_the_reason() {
+async fn stats_states_the_hard_down_reason_of_a_lane_its_upstream_refused_without_the_dead_latch() {
     let _ = tracing_subscriber::fmt().with_test_writer().try_init();
     let url = refusing_upstream();
     let card = RateCard {
@@ -92,19 +94,39 @@ async fn stats_states_a_lane_its_upstream_refused_dead_with_the_reason() {
             .unwrap_or_else(|| panic!("/stats states the served lane {MODEL}: {stats}"));
         assert_eq!(
             lane["dead"].as_bool(),
-            Some(true),
-            "the lane its upstream refused is dead: {lane}"
+            Some(false),
+            "a hard-down recovers on a probe, so it never sets the permanent dead latch: {lane}"
         );
         assert!(
             lane["dead_reason"]
                 .as_str()
                 .is_some_and(|why| !why.is_empty()),
-            "the dead lane states why: {lane}"
+            "the hard-down lane states why: {lane}"
         );
         assert_eq!(
             lane["usable"].as_bool(),
             Some(false),
-            "a dead lane is not usable: {lane}"
+            "a hard-down lane is not usable: {lane}"
+        );
+        assert_eq!(
+            lane["breaker_state"].as_str(),
+            Some("open"),
+            "a hard-down lane's breaker is open: {lane}"
+        );
+        assert_eq!(
+            lane["availability"].as_str(),
+            Some("breaker_open"),
+            "a hard-down lane's availability is its open breaker: {lane}"
+        );
+        assert!(
+            lane["cooldown_remaining_s"]
+                .as_u64()
+                .is_some_and(|secs| secs > 0),
+            "a hard-down lane counts down its sticky cooldown: {lane}"
+        );
+        assert!(
+            lane["recovery_hint_ms"].as_u64().is_some_and(|ms| ms > 0),
+            "a hard-down lane states when it may recover: {lane}"
         );
 
         shutdown_tx.send(()).expect("signal the listener to stop");
