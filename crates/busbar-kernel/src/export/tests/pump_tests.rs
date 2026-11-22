@@ -16,6 +16,7 @@ use busbar_plugin_abi::host_side::caller::{BoxFut, InstanceLimits};
 use busbar_plugin_abi::kinds::export::export as x;
 
 use super::{AppendBytes, AppendDenied, DestAppend, PortDoor};
+use crate::off_path::export_pump;
 use busbar_ports::export::{Custody, Delivered, ExportPort, FamilyIn, RecorderNeeds, ScopeInfo};
 use busbar_ports::{CallCx, PortError};
 
@@ -521,7 +522,7 @@ fn nested_lowering<R>(families: &[Family], f: impl FnOnce(&[FamilyIn<'_>]) -> R)
             labels
                 .iter()
                 .find(|(k, _)| k == key)
-                .map(|(_, v)| super::number(v))
+                .map(|(_, v)| export_pump::number(v))
         };
         let (role, bound, drop) = match suffix {
             "_bucket" => (
@@ -531,7 +532,7 @@ fn nested_lowering<R>(families: &[Family], f: impl FnOnce(&[FamilyIn<'_>]) -> R)
             ),
             "_sum" => (x::SAMPLE_SUM, f64::NAN, None),
             "_count" => (x::SAMPLE_COUNT, f64::NAN, None),
-            _ if super::family_kind(family.kind) == x::FAMILY_SUMMARY => {
+            _ if export_pump::family_kind(family.kind) == x::FAMILY_SUMMARY => {
                 match coordinate("quantile") {
                     Some(q) => (x::SAMPLE_QUANTILE, q, Some("quantile")),
                     None => (x::SAMPLE_VALUE, f64::NAN, None),
@@ -565,7 +566,7 @@ fn nested_lowering<R>(families: &[Family], f: impl FnOnce(&[FamilyIn<'_>]) -> R)
                 .zip(shapes)
                 .map(
                     |(s, (role, bound, labels))| busbar_ports::export::SampleIn {
-                        value: super::number(&s.value),
+                        value: export_pump::number(&s.value),
                         bound: *bound,
                         ts_ms: 0,
                         role: *role,
@@ -579,7 +580,7 @@ fn nested_lowering<R>(families: &[Family], f: impl FnOnce(&[FamilyIn<'_>]) -> R)
         .iter()
         .zip(&samples)
         .map(|(fam, samples)| FamilyIn {
-            kind: super::family_kind(fam.kind),
+            kind: export_pump::family_kind(fam.kind),
             name: &fam.name,
             help: fam.help.as_deref().unwrap_or(""),
             samples,
@@ -678,7 +679,7 @@ fn lowering_fixtures() -> Vec<Family> {
 fn the_flat_lowering_lends_the_port_what_the_nested_lowering_did() {
     let families = lowering_fixtures();
     let before = nested_lowering(&families, lent);
-    let after = super::with_snapshot(&families, lent);
+    let after = export_pump::with_snapshot(&families, lent);
     assert_eq!(after, before);
     assert_eq!(after.len(), 6);
     assert_eq!(
@@ -689,13 +690,16 @@ fn the_flat_lowering_lends_the_port_what_the_nested_lowering_did() {
     // Each prefix of the families, and none: a family's run of samples never borrows its neighbour's.
     for n in 0..=families.len() {
         assert_eq!(
-            super::with_snapshot(&families[..n], lent),
+            export_pump::with_snapshot(&families[..n], lent),
             nested_lowering(&families[..n], lent)
         );
     }
     for one in &families {
         let one = std::slice::from_ref(one);
-        assert_eq!(super::with_snapshot(one, lent), nested_lowering(one, lent));
+        assert_eq!(
+            export_pump::with_snapshot(one, lent),
+            nested_lowering(one, lent)
+        );
     }
 }
 
