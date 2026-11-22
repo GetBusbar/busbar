@@ -1694,7 +1694,7 @@ diagnostics! {
         "RETIRED. Nothing emits this code: in 1.6 config.yaml holds the operator token's SHA-256 (`settings: {sha256: ...}`), never the token, so busbar cannot see the token's length at boot or reload. Its entropy is still the only thing between an online guesser and the admin API.",
         "Nothing emits this code. Use at least 32 random bytes for the operator token (for example `openssl rand -hex 32`) and configure its SHA-256.";
 
-    /// A DPoP-bound token or DPoP presentation was refused (RFC 9449). Emitted per refusal by `auth::dpop`, never with the token.
+    /// A key-bound token or a proof-of-possession presentation was refused. Emitted per refusal by `auth::sender`, never with the token.
     AUTH_SENDER_CONSTRAINT_REFUSED = 4032, Auth, Actionable, "auth-sender-constraint-refused", "1.6.0", false,
         "Sender-constrained (DPoP) credential refused",
         "A DPoP-bound token or DPoP presentation was refused because its sender constraint was not met or cannot be verified here",
