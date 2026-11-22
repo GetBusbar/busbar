@@ -545,8 +545,9 @@ the shared principal: a session or task is reached only by presenting its id, a 
 and nothing lists state across anonymous callers.
 
 **Bedrock ingress.** Native Bedrock SDK clients authenticate with AWS SigV4. Mint a key with
-`"issue": ["sigv4"]`; the response's `issued` carries `{kind: "sigv4", public_id, secret}`, the
-access key id and secret access key (shown once). Busbar verifies the inbound SigV4 signature natively
+`"issue": ["sigv4"]`; the response includes
+`"issued": [{"kind": "sigv4", "public_id": ..., "secret": ...}]`, the access key id and secret
+access key (the secret shown once). Busbar verifies the inbound SigV4 signature natively
 (including body-hash integrity), then applies the key's group limits and pool ACL.
 
 #### `auth.role_bindings`: provider-scoped role policy
@@ -1024,8 +1025,8 @@ with a pool's own value differently, by TYPE:
 - The `cheapest` strategy derives each member's cost scalar from `pools.rate_card`
   (members carry no cost fields).
 - All decision gates (the pool's own and every all-pools attach) fire **concurrently** per request
-  and reconcile deterministically: any `reject` wins (the lowest-`priority` gate's status/message
-  surfaces), `restrict`s intersect (an empty intersection applies that gate's `on_empty`,
+  and reconcile deterministically: any `reject` wins (the lowest-`priority` gate's status surfaces, and its message when
+  the gate sets `expose_message: true`), `restrict`s intersect (an empty intersection applies that gate's `on_empty`,
   fail-closed by default), and with multiple `order`s the last in the chain wins. A restriction
   persists across every failover hop.
 
@@ -1046,6 +1047,7 @@ with a pool's own value differently, by TYPE:
 | `user` | `no` \| `ro` | `no` | Caller-identity grant: governance key id/name (never the secret) + the body's end-user field. |
 | `priority` | integer | `0` | Chain ordering key: orders the rewrite transform chain and tie-breaks the reconcile. |
 | `signals` | list<string> | `[]` | Typed signals this hook requests from the signal catalog (names are the catalog's; an unknown name fails parse). Omission grants no additional signal. Declaring a signal here is what makes the engine compute and project it. |
+| `expose_message` | bool | `false` | Whether this gate's `reject` message reaches the caller. Off, a refusal is stated in Busbar's words only (`the request was refused by policy`, at the gate's status). On, the message is sanitized, capped at 300 characters and appended to that text (`the request was refused by policy: <message>`); a message naming a plugin error code is dropped. |
 
 The per-member `tier` and `tags` fields documented in [Members and weights](#members-and-weights)
 feed the ordering strategies and gate candidates. The deciding policy and the answering member
@@ -1295,8 +1297,9 @@ unlimited (access only).
 - `allowed_pools` absent or `[]` = NO pools, `["*"]` = ALL pools (an empty list is the
   empty set). The intent is stored exactly as given.
 - `expires_in` / `expires_at` are mutually exclusive; the default lifetime is 90 days.
-- `"issue": ["sigv4"]` additionally returns, under `issued`, an AWS access key id (`public_id`) and
-  secret access key (`secret`) for Bedrock-SDK (SigV4) clients: shown once. (The 1.5.5
+- `"issue": ["sigv4"]` additionally returns `"issued": [{"kind": "sigv4", "public_id", "secret"}]`
+  (the access key id and secret access key) for Bedrock-SDK (SigV4) clients, shown once. `issue`
+  names at most one kind, and an admitted auth plugin must declare it as its issued kind. (The 1.5.5
   `issue_aws_credential` field is refused as unknown.)
 - The signed token is returned ONCE and never stored (the store holds the binding, ledger, and
   denylist, not the token).
@@ -1315,7 +1318,7 @@ group exists, and boot re-checks every stored key.
 
 | Route | Method | Description |
 |---|---|---|
-| `/api/v1/admin/keys` | `POST` | Mint a key. Returns the signed token once (`"issue": ["sigv4"]` adds the AWS pair under `issued`, also shown once). |
+| `/api/v1/admin/keys` | `POST` | Mint a key. Returns the signed token once (`"issue": ["sigv4"]` adds the `issued` SigV4 pair, also shown once). |
 | `/api/v1/admin/keys` | `GET` | List key metadata: `{id, name, allowed_pools, group, enabled, created_at, labels}` (never a secret). |
 | `/api/v1/admin/keys/{id}` | `PATCH` | `{enabled?, group??}`: freeze/unfreeze the binding, or rebind/unbind the group (three-state: absent = unchanged, `null` = unbind, value = rebind to an existing group). `enabled: true` on a revoked key is refused `409` with `BUSBAR-4044`: revoked is permanent. |
 | `/api/v1/admin/keys/{id}/usage` | `GET` | The key's all-time attribution counters (derived spend, tokens, requests) plus chain-derived `rate_headroom`. |
