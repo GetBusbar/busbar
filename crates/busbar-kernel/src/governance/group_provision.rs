@@ -14,7 +14,7 @@ pub(crate) fn refusal(kind: fn(String) -> TxnError, args: fmt::Arguments<'_>) ->
     crate::cold::governance::runtime::group_provision_refusal(kind, args)
 }
 
-pub fn pool_known(app: &App, p: &str) -> bool {
+pub fn member_set_known(app: &App, p: &str) -> bool {
     app.engine_tables_view()
         .pools()
         .iter()

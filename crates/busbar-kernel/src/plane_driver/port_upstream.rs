@@ -155,7 +155,7 @@ impl Need {
 /// One member the walk picked, as the plane's `Target` states it (operator vocabulary, never a plugin).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TargetIdentity {
-    /// A declared registration uses the requesting plane's dialect and request model.
+    /// A declared registration uses the requesting plane's wire format and request model.
     Registration,
     /// A provider model always uses the values resolved in this generation's catalog.
     Model { dialect: Box<str>, model: Box<str> },
@@ -176,7 +176,7 @@ pub fn target_flags(stated: u32, caller_owned: bool) -> u32 {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Candidate {
-    /// Exact pool and member returned by the admitted walk, before display-name conversion.
+    /// Exact member set and member returned by the admitted walk, before display-name conversion.
     pub pool: Box<str>,
     pub qualified_member: Box<str>,
     pub identity: TargetIdentity,
@@ -281,7 +281,7 @@ pub trait Members: Send {
     }
 
     /// Inspect the same configured walk that will choose the first member: its candidates, each
-    /// with its pricing lane, handed to `each` in pool order. `false` = there is none to inspect.
+    /// with its pricing lane, handed to `each` in member set order. `false` = there is none to inspect.
     fn hook_candidates(
         &mut self,
         _wants: &Wants,
@@ -297,7 +297,7 @@ pub trait Members: Send {
         false
     }
     /// The next member to try, `None` when the walk is exhausted. `wants.upstream` pins one member. The pick is
-    /// awaited on the session's task (the breaker's permit, the pool's terminal).
+    /// awaited on the session's task (the breaker's permit, the member set's terminal).
     fn next(&mut self, wants: &Wants) -> impl Future<Output = Option<Candidate>> + Send;
     /// The plane will not send to this member; it was never dialled.
     fn declined(&mut self, member: &Candidate);
@@ -494,6 +494,15 @@ pub enum Attempted {
         client: Vec<ToClient>,
         attempts: u32,
     },
+    /// OUTPUT-GATE (pm/OUTPUT-GATE-DESIGN.md section 3, request/response): a member served and the unit's
+    /// output gates refused what it answered. Nothing of the answer reaches the client; the refusal is the
+    /// unit's answer, rendered by its plane in the caller's dialect, and the money is settled as served
+    /// (the upstream cost was incurred).
+    Blocked {
+        refusal: crate::refusal::ClientRefusal,
+        member: Box<str>,
+        attempts: u32,
+    },
 }
 
 /// The reply's head as the piece it is fed in: H_STATUS, PAIR*.
@@ -546,6 +555,10 @@ struct Fed {
     follow: std::collections::VecDeque<UpExchange>,
     /// OUTPUT-GATE: the window of client items held for the unit's output gates ([`screened`]).
     window: OutputWindow,
+    /// OUTPUT-GATE: the unit's output gates refused a window before any was released ([`screen`]): what
+    /// was held was dropped and the far end is read no further. The walk answers the client with this
+    /// refusal as the unit's answer ([`Attempted::Blocked`]).
+    blocked: Option<crate::refusal::ClientRefusal>,
 }
 
 fn failing(attempt: Option<&AttemptItem>) -> bool {
@@ -670,8 +683,8 @@ impl OutputWindow {
 /// answered attempt's client items until its window is full (the smallest `output_window_bytes` of its gates,
 /// in client bytes), their END, or (`ended`) the attempt is served without one; it then hands them on only
 /// once its output gates allowed the window's output document. A whole answer is one window. `Ok(false)` =
-/// still held. A refusal (`Err`) drops what is held; what an earlier window released stays released. A unit
-/// without an output gate holds nothing.
+/// still held. A refusal is `Err` ([`screen`] answers it); what an earlier window released stays released. A
+/// unit without an output gate holds nothing.
 async fn screened(fed: &mut Fed, effects: &dyn Effects, ended: bool) -> Result<bool, SessionError> {
     if fed.window.ended || !effects.screens_output() {
         return Ok(true);
@@ -700,7 +713,10 @@ enum Screen {
 /// streamed text): the client has the response's head, so the refusal cannot be a fresh response. Its held
 /// items are dropped and the plane is told the refusal as one REFUSAL on `piece(FROM_UPSTREAM, P_ERROR)`, as
 /// for a reply cut after the response began; the plane renders it in-stream and ends the stream. A refusal
-/// before anything was released stays the session's refusal (`Err`), served as a whole response.
+/// before anything was released (pm/OUTPUT-GATE-DESIGN.md section 3, request/response) drops what is held, is
+/// kept as `fed.blocked` and the far end is read no further: the walk answers the client with it as a whole
+/// response in its dialect, after money (the unit was admitted and its upstream answered), never as a refusal
+/// before money.
 async fn screen<K: Calls + ?Sized>(
     task: &mut Task<'_, K>,
     fed: &mut Fed,
@@ -1079,7 +1095,8 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
             // The plane opened more exchanges while it read this reply (UP_NEW: the call a look cleared):
             // each goes out once the one in hand has ended, and its reply is fed on its own id.
             while let Some(next) = fed.follow.pop_front() {
-                if fed.broken || fed.gone || failing(fed.attempt.as_ref()) {
+                if fed.broken || fed.gone || fed.blocked.is_some() || failing(fed.attempt.as_ref())
+                {
                     break;
                 }
                 effects.dialled();
@@ -1125,9 +1142,17 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
         }
         task.served_attempt()?;
         members.served(&member);
-        // An answer served without its END to the client is screened whole all the same; refused after an
-        // earlier window went out, what is left to hand on is the plane's in-dialect error event.
+        // An answer served without its END to the client is screened whole all the same: refused before any
+        // window went out, the refusal is the unit's answer; after, what is left to hand on is the plane's
+        // in-dialect error event.
         screen(task, &mut fed, Some(resolver), effects, true).await?;
+        if let Some(refusal) = fed.blocked.take() {
+            return Ok(Attempted::Blocked {
+                refusal,
+                member: member.upstream.clone(),
+                attempts,
+            });
+        }
         return Ok(Attempted::Served {
             client: fed.client,
             member: member.upstream.clone(),
