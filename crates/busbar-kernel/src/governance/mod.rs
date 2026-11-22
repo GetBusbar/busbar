@@ -16,6 +16,9 @@ pub mod drain;
 #[cfg(test)]
 #[path = "tests/current_credential_tests.rs"]
 mod current_credential_tests;
+#[cfg(test)]
+#[path = "tests/delegate_use_tests.rs"]
+mod delegate_use_tests;
 pub(crate) mod exact_debt;
 pub mod fee_debt;
 // Fleet-exact hard caps on a shared store (BUDGET-FLEET-CAP).
@@ -930,13 +933,28 @@ impl CacheOrder {
 pub struct SigningMaterial {
     pub(crate) signer: crate::governance::signing::TokenSigner,
     verifier: crate::governance::signing::TokenVerifier,
+    /// The delegate (`bbd_`) keyset derived from the same signing secret, built once with this
+    /// material. `None` only when the derivation failed: every delegated token is then refused.
+    delegates: Option<crate::governance::delegate_token::DelegateKeyset>,
 }
 
 impl SigningMaterial {
     fn new(signer: crate::governance::signing::TokenSigner) -> Self {
         let verifier =
             crate::governance::signing::TokenVerifier::single(signer.kid(), signer.verifying_key());
-        Self { signer, verifier }
+        let delegates =
+            crate::governance::delegate_token::DelegateKeyset::new(&signer.secret_bytes(), &[])
+                .ok();
+        Self {
+            signer,
+            verifier,
+            delegates,
+        }
+    }
+
+    /// The delegate keyset the data plane verifies a `bbd_` token with.
+    pub(crate) fn delegates(&self) -> Option<&crate::governance::delegate_token::DelegateKeyset> {
+        self.delegates.as_ref()
     }
 }
 
