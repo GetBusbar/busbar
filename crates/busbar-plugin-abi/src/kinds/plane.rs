@@ -1357,8 +1357,10 @@ crate::kind! {
         /// message, an error event, a goodbye; RESPOND..END when no response has begun), with any of FACT*,
         /// USAGE*, METRIC*, AUDIT*; no intent, no upstream record, no FORWARD. Core writes them, then ends the
         /// unit as the reason says (budget: refused R_BUDGET; draining: CR_DRAIN; revoked: CR_REVOKED;
-        /// deadline: CR_TIMEOUT); nothing else is called on the session but `end` or its cancel. Sent at most
-        /// once per session. A REFUSED/FAILED answer, or none, ends the unit the same way, with no last message.
+        /// deadline: CR_TIMEOUT; policy blocked: refused at the rejecting output gate's status, the
+        /// rejected to-client records discarded and a held carrier or media bridge closed); nothing else is
+        /// called on the session but `end` or its cancel. Sent at most once per session. A REFUSED/FAILED
+        /// answer, or none, ends the unit the same way, with no last message.
             P_ENDING: u32 = 0x1000_0000;
         /// 1.6 growth, the low-balance notice, FROM_CORE, exchange 0, sent only to an image that stated
         /// D_ENDING, on a live session whose budget limit crossed its warn threshold (`warn_at_percent` of
@@ -1370,6 +1372,9 @@ crate::kind! {
             END_DRAINING: u32 = 2;
             END_REVOKED: u32 = 3;
             END_DEADLINE: u32 = 4;
+        /// OUTPUT-GATE-SESSIONS: an output gate refused what the session stated it hands the client (a
+        /// reject, a failed or timed-out gate: fail closed). The plane's last records pass the same gates.
+            END_POLICY_BLOCKED: u32 = 5;
         /// 1.6 growth, KeyDeclRec.flags: FK_TEXT = the value is FACT_TEXT (else FACT); FK_LABEL = core may
         /// copy the fact, opaque, into audit, usage and export attributes under its declared name.
             FK_TEXT: u32 = 1;
