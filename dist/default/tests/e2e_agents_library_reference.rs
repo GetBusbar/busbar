@@ -172,11 +172,14 @@ fn boot(node: &Written) -> Result<(), String> {
     }
 }
 
+/// The registration states no `url`: the connection is the entry's, so `--validate` accepts it and the A2A plane
+/// opens it at boot (the plane's own schema never sees `provider`, the kernel resolves it first).
 #[test]
-fn an_agent_naming_the_operators_a2a_entry_validates() {
+fn an_agent_naming_the_operators_a2a_entry_validates_and_boots() {
     let node = written("own", "billing-a2a", "unpinned", "", "");
     let (valid, said) = validate(&node);
     assert!(valid, "--validate: {said}");
+    boot(&node).unwrap_or_else(|log| panic!("an agent naming its provider boots: {log}"));
 }
 
 #[test]
