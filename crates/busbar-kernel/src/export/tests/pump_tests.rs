@@ -11,7 +11,7 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use busbar_contract::export_calls::{Delivered as Queued, ExportCalls, Family, Sample};
+use busbar_contract::export_calls::{Delivered as Queued, Family, Sample};
 use busbar_plugin_abi::host_side::caller::{BoxFut, InstanceLimits};
 use busbar_plugin_abi::kinds::export::export as x;
 

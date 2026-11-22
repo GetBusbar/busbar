@@ -1528,8 +1528,7 @@ async fn run(
     }
     // Start serving maintenance only after the physical routes and application owner exist.
     recovery_served.spawn_ticks();
-    export::plugin::start(&app_handle.load().exports)
-        .unwrap_or_else(|e| die_list("config errors", [e]));
+    export::plugin::start(&app_handle.load().exports);
     let export_observer_retry = root::shutdown::ExportRetry::start(Arc::clone(&export_observers));
     exports.start().unwrap_or_else(|error| die(error));
     let on_host = LINKED.on_host;

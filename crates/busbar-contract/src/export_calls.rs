@@ -103,22 +103,7 @@ pub fn kind_of(word: &str) -> Option<u8> {
     })
 }
 
-/// One request, dispatched to an instance's own route.
-#[derive(Debug, Clone, Copy)]
-pub struct ServeRequest<'a> {
-    /// The method.
-    pub method: &'a str,
-    /// The path.
-    pub path: &'a str,
-    /// The raw query string; `None` = none.
-    pub query: Option<&'a str>,
-    /// Header name/value pairs, at most 64.
-    pub headers: &'a [(String, String)],
-    /// The body.
-    pub body: &'a [u8],
-}
-
-/// The instance's answer to a [`ServeRequest`].
+/// An export instance's answer to one request on a route it declared (a rendered snapshot scope).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Served {
     /// The status code.
@@ -129,7 +114,7 @@ pub struct Served {
     pub body: Vec<u8>,
 }
 
-/// What [`ExportCalls::deliver`] did with a line.
+/// What an export instance's `deliver` did with a line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Delivered {
     /// Queued for the instance's next coalesced batch.
@@ -137,89 +122,6 @@ pub enum Delivered {
     /// Shed: the instance's bounded queue is full, or the instance is faulted or closed. Never
     /// queued; the adapter reports the exact refusal or drop once. The caller must not recount it.
     Shed,
-}
-
-/// ONE EXPORT INSTANCE'S CALLS, as the kernel makes them.
-pub trait ExportCalls: Send + Sync {
-    /// Validated immutable startup requirements, absent for exporters needing no recorder.
-    fn recorder_requirements(&self) -> Option<RecorderRequirements> {
-        None
-    }
-
-    /// Apply settings to this instance. A refusal retains its current settings and bindings.
-    fn refresh(
-        &self,
-        settings: &crate::plugin_settings::ResolvedSettings,
-        generation: u64,
-    ) -> Result<(), String> {
-        let _ = (settings, generation);
-        Err("this export instance does not support refresh".into())
-    }
-
-    /// The streams this instance carries (its Statement tail's `streams[]`), as
-    fn streams(&self) -> &[u8];
-
-    /// The routes this instance serves (its Statement tail's `routes[]`), in the route vocabulary
-    fn routes(&self) -> &[crate::route::Route];
-
-    /// Declared routes outside the instance namespace, granted only to the admitted recorder consumer
-    fn public_routes(&self) -> &[String] {
-        &[]
-    }
-
-    /// Public routes retained by the boot instance across configuration removal.
-    fn persistent_routes(&self) -> &[String] {
-        &[]
-    }
-
-    /// The immutable MIN-3 snapshot scope served at this exact declared path, if any.
-    fn scope(&self, _path: &str) -> Option<u32> {
-        None
-    }
-
-    /// Render a declared MIN-3 scope from a snapshot collected by the owning kernel.
-    fn render_scope(&self, _scope: u32, _families: &[Family]) -> Result<Served, String> {
-        Err("this export instance declares no snapshot scopes".into())
-    }
-
-    /// Hand one already-projected JSON line for `stream` to the instance, OFF the request path:
-    fn deliver(&self, stream: u8, line: Vec<u8>, hold: Box<dyn Send>) -> Delivered;
-
-    /// Whether this instance takes each `traces` line's full span record as its reserved `span`
-    fn takes_span_records(&self) -> bool {
-        false
-    }
-
-    /// Render `families` as this instance's exposition text, through `scrape`, on the calling
-    fn scrape(&self, families: &[Family]) -> Result<Vec<u8>, String>;
-
-    /// Render the HOOK `families` (`/metrics/hooks`) as this instance's exposition text, through
-    fn scrape_hooks(&self, families: &[Family]) -> Result<Vec<u8>, std::borrow::Cow<'static, str>> {
-        let _ = families;
-        Err(std::borrow::Cow::Borrowed(
-            "this instance renders no hook families",
-        ))
-    }
-
-    /// Ask the instance for its `status` (what it reports when the host renders its status
-    fn status(&self) -> Option<Vec<u8>>;
-
-    /// Dispatch one request to the instance's own routes, through `serve`. The host enforced
-    fn serve(&self, req: &ServeRequest<'_>) -> Result<Served, std::borrow::Cow<'static, str>>;
-
-    /// The admission this instance stated for its deliveries: whether it takes deliveries this run,
-    fn admission(&self) -> Option<(bool, u64, String)> {
-        None
-    }
-
-    /// START the instance: its door's `ready` (discovery at boot) is awaited HERE, when the host
-    fn start(&self) -> Result<(), String> {
-        Ok(())
-    }
-
-    /// Report one host-side capture refusal or integrity failure with its exact classification.
-    /// Delivery adapters own their own terminal drops; callers never recount `Delivered::Shed`.
-    fn shed(&self, _kind: ExportLossKind) {}
 }
 
 /// Config probe result: declared streams, validation problems, and the explicit
