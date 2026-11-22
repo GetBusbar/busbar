@@ -1578,6 +1578,21 @@ async fn a_session_terminal_stage_refusal_fails_finish() {
                 .record
                 .next_seq()
         };
+        // The boot notary certifies its live key with one chain line staged after boot: let it
+        // land, so the position read below is the chain's settled tail, not a boot line in flight.
+        let settled = tokio::time::timeout(STEP, async {
+            let mut last = next_seq();
+            loop {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                let now = next_seq();
+                if now == last {
+                    break;
+                }
+                last = now;
+            }
+        })
+        .await;
+        assert!(settled.is_ok(), "the boot chain settles before the session");
         let chain = next_seq();
         let call = tokio::spawn(chat(addr, POOL));
         let HeldUpstream {
