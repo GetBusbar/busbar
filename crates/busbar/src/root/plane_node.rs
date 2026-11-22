@@ -1455,10 +1455,10 @@ fn the_captured_selected_identity_is_the_bytes_its_record_reads_back() {
                     .collect(),
                 minted_via: None,
             };
-            let written = busbar_kernel::json::to_vec(&borrowed).expect("it serializes");
+            let written = busbar_contract::json::to_vec(&borrowed).expect("it serializes");
             assert_eq!(
                 Some(&written),
-                busbar_kernel::json::to_vec(&owned).ok().as_ref()
+                busbar_contract::json::to_vec(&owned).ok().as_ref()
             );
         }
     }
