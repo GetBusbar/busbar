@@ -1553,6 +1553,7 @@ fn limit(metric: crate::config::groups::LimitMetric) -> crate::config::groups::L
         scope: None,
         on_exhaust: None,
         downgrade_to: None,
+        on_exhaustion: None,
     }
 }
 
