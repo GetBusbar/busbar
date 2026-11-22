@@ -24,8 +24,8 @@ use arc_swap::ArcSwap;
 
 use busbar_contract::clock::{Deadline, HostClock};
 use busbar_contract::export_calls::{
-    Delivered as Queued, ExportCustodyLevel, ExportDropReason, ExportLossKind,
-    ExportObservation, ExportObserver, Family, RecorderRequirements, Served,
+    Delivered as Queued, ExportCustodyLevel, ExportDropReason, ExportLossKind, ExportObservation,
+    ExportObserver, Family, RecorderRequirements, Served,
 };
 use busbar_contract::route::Route;
 use busbar_contract::secure::SecureVec;
