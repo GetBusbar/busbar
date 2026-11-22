@@ -178,6 +178,9 @@ async fn timeout_only_admin_put_refreshes_the_actual_policy_atomically() {
         first_metrics.as_bytes() == neutral_routes::BODY,
         "the retained endpoint is served by the neutral SDK witness: {first_metrics}"
     );
+    // The admin hook body carries no `insecure_transport` acceptance, so the receiver is a verified-TLS
+    // destination (TRANSPORT-SECURITY-POLICY §3: a plaintext `http://` endpoint is refused at open,
+    // BUSBAR-3160). The case never dials it; only its budget is under test.
     let mut definition = json::json!({
         "kind": "gate", "module": "webrequest", "timeout_ms": 11, "global": true,
         "settings": {"url": "https://127.0.0.1:1/"}
