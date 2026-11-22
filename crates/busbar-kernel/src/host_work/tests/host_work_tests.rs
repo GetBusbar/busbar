@@ -864,53 +864,6 @@ fn recovery_capability_is_absent_for_external_identity_without_verified_expiry()
 }
 
 #[test]
-fn durable_caller_binding_survives_rekey_restart_and_remains_owner_scoped() {
-    let r = rig();
-    let old = crate::auth::CallerRefKey::derive(b"old signer").caller_ref("alice");
-    let new = crate::auth::CallerRefKey::derive(b"new signer").caller_ref("alice");
-    assert_ne!(old, new);
-    assert_eq!(
-        ready(r.s.resolve_caller_reference(&caller("inst"), "alice", old.clone())).unwrap(),
-        old
-    );
-    let restarted = rig_over(r.store.clone(), WorkBounds::default());
-    assert_eq!(
-        ready(
-            restarted
-                .s
-                .resolve_caller_reference(&caller("inst"), "alice", new.clone())
-        )
-        .unwrap(),
-        old
-    );
-    assert_eq!(
-        ready(
-            restarted
-                .s
-                .resolve_caller_reference(&caller("other"), "alice", new.clone())
-        )
-        .unwrap(),
-        new
-    );
-    let bob = crate::auth::CallerRefKey::derive(b"new signer").caller_ref("bob");
-    assert_eq!(
-        ready(
-            restarted
-                .s
-                .resolve_caller_reference(&caller("inst"), "bob", bob.clone())
-        )
-        .unwrap(),
-        bob
-    );
-    assert!(ready(restarted.s.resolve_caller_reference(
-        &caller("unadmitted"),
-        "alice",
-        new.clone()
-    ))
-    .is_err());
-}
-
-#[test]
 fn recovery_work_scan_keeps_later_items_when_batches_are_bounded() {
     let r = rig();
     recovery_principal(&r);

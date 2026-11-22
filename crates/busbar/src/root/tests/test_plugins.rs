@@ -73,6 +73,13 @@ pub const PROMETHEUS_IMAGE: TestImage = TestImage {
     archive: "export-prometheus",
 };
 
+/// The request-log webhook exporter (the export-webhook row).
+pub const WEBHOOK_IMAGE: TestImage = TestImage {
+    kind: "export",
+    variable: "BUSBAR_TEST_EXPORT_WEBHOOK_CDYLIB",
+    archive: "export-webhook",
+};
+
 /// Stage every image in `images` into `directory`, each signed as [`FIXTURE_PUBLISHER`] with the key
 /// [`trusted_config`] trusts, its manifest completed from its stamp and header. Returns each image's
 /// stamped module name, in order. An unset or missing image fails naming its variable: never a skip.
@@ -454,7 +461,7 @@ pub fn native_schema_bomb_path() -> Option<PathBuf> {
 /// The operator admin token an admin test presents, as `Authorization: Bearer`. 1.6 has no open
 /// admin posture (`admin_auth: []` is refused at boot, ADMIN-API-1.6-ONE-MODEL §8.1.1), so an
 /// admin test configures the operator credential and sends this token.
-const OPERATOR_TOKEN: &str = "admintok";
+pub const OPERATOR_TOKEN: &str = "admintok";
 
 /// The operator's 1.6 settings digest, `identity-providers.<operator>.settings.sha256`: the
 /// SHA-256 of [`OPERATOR_TOKEN`] as 64 lower-case hex characters.

@@ -39,6 +39,7 @@ pub(crate) fn base_deploy() -> DeployCfg {
         plane_reserved: Default::default(),
         plane_registration_hooks: Default::default(),
         instance_sections: Default::default(),
+        backend_section: None,
         store: None,
         secrets: Default::default(),
         advanced: AdvancedCfg::default(),
@@ -242,6 +243,10 @@ fn test_pools_reserved_hooks_key() {
     crate::dist_root_install::install();
 
     let doc = crate::distribution::config_validation_application::Doc::new()
+        .section(
+            "hooks",
+            serde_json::json!({ "pii": { "module": "h", "kind": "gate" } }),
+        )
         .block("hooks", serde_json::json!(["pii"]))
         .pool(
             "fast",
