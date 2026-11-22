@@ -2540,6 +2540,7 @@ fn validate_config_blocking(
 ) -> Result<Result<ConfigValidateView, AdminError>, AdminError> {
     let grammar = super::phase_one(
         &plugins,
+        &std::collections::BTreeMap::new(),
         busbar_kernel::config::grammar::Fetch::None,
         "config.validate",
         rules.as_ref(),
