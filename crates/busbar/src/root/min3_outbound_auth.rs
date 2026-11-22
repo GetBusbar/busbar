@@ -74,7 +74,7 @@ impl Prepared {
             .filter(|(key, (dest, _))| key.plane.as_ref() == plane && *dest == destination)
             .map(|(key, (dest, credential))| {
                 (
-                    key.pool.clone(),
+                    key.member_set.clone(),
                     key.member.clone(),
                     *dest,
                     credential.clone(),
@@ -177,7 +177,7 @@ mod tests {
     fn assembly_requires_the_exact_selected_route_and_destination() {
         let key = SelectedRouteKey {
             plane: "plane".into(),
-            pool: "pool-a".into(),
+            member_set: "pool-a".into(),
             member: "plane/model".into(),
         };
         let destination = DestinationId::new(7);
@@ -187,7 +187,7 @@ mod tests {
         assert!(prepared.for_route(&key, destination).is_ok());
         assert!(prepared.for_route(&key, DestinationId::new(8)).is_err());
         let wrong_pool = SelectedRouteKey {
-            pool: "pool-b".into(),
+            member_set: "pool-b".into(),
             ..key.clone()
         };
         assert!(prepared.for_route(&wrong_pool, destination).is_err());
