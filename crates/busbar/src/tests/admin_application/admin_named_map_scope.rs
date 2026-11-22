@@ -43,6 +43,9 @@ async fn test_admin_v1_named_map_rejects_an_under_scoped_caller() {
     );
     let mut document = json::json!({
         "providers": {},
+        // The identity provider's key set is a loopback JWKS (docs/configuration.md
+        // `outbound.block_private_addresses`).
+        "outbound": { "block_private_addresses": false },
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
