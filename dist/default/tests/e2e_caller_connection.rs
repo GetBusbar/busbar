@@ -590,8 +590,12 @@ async fn e2e_caller_connection_a_key_bound_to_another_audience_cannot_visit_the_
     let upstream = Upstream::start();
     let node = boot("connect-foreign", &upstream);
     let alice = mint(&node, "e2e-caller-connection-alice").await;
-    let stranger =
-        mint_for(&node, "e2e-caller-connection-stranger", "https://other.example/mcp").await;
+    let stranger = mint_for(
+        &node,
+        "e2e-caller-connection-stranger",
+        "https://other.example/mcp",
+    )
+    .await;
 
     let (status, body) = call(&node, &alice).await;
     let address = connect_url(&node, status, &body);
