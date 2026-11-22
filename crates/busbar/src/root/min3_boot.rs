@@ -1906,6 +1906,7 @@ impl Steps<'_> {
                     .plane_identity(&who.plugin)
                     .map_err(OpenError::Unknown)?,
                 instance: spec.name.to_owned(),
+                lane: PortSeat::instance_lane(spec.name),
                 driver: Arc::new(driver),
                 audience,
                 intents: Arc::new(intents),

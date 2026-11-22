@@ -199,7 +199,7 @@ impl NativeNests {
         let unit = match billing.child(
             UnitKey::new(nest.parent),
             key,
-            &seat.instance,
+            &seat.lane,
             seat.driver.usage_classes(),
         ) {
             Ok(unit) => unit,

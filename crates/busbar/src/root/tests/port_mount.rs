@@ -875,6 +875,7 @@ mod native_route_plan {
                 .unwrap(),
             ),
             instance: instance.into(),
+            lane: PortSeat::instance_lane(instance),
             request_routes: Arc::new(
                 busbar_kernel::plane_driver::request_admission::RequestRoutes::new(
                     instance, None, None, None,
