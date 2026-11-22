@@ -784,7 +784,7 @@ async fn run(
             // here as well.
             let provider_planes = root::min3_provider_plan::descriptors(&conversion_images)
                 .unwrap_or_else(|error| die(error));
-            let converting = tracing::subscriber::with_default(
+            let mut converting = tracing::subscriber::with_default(
                 tracing::subscriber::NoSubscriber::default(),
                 || config::resolve_with_provider_planes(&deploy, &defs, &provider_planes),
             )
@@ -795,12 +795,14 @@ async fn run(
             // The planned document is judged here as `--validate` and the serving boot judge it,
             // before any instance opens: an instance settles (and may drop) a setting at open, and
             // the rewritten document the restarted boot reads no longer holds what it dropped, so
-            // a reference at an undeclared field would be discarded unseen and never refused.
+            // a reference at an undeclared field would be discarded unseen and never refused. It is
+            // judged as step 5 writes it: an operator's 1.5.5 `token:` carries its `settings` shape
+            // while judged, and goes back for the open and step 5 once the judgement is made.
             let offline_rules = |c: &config::RootCfg| {
                 root::door_steps::offline_root_rules(c).map_err(|errors| errors.join("\n  - "))
             };
             config_validate::check(
-                &converting.config,
+                &root::migrate::as_written(&mut converting.config),
                 config_validate::Check {
                     plugins: &deploy.plugins,
                     unset_env_vars: &[],

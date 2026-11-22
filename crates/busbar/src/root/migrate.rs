@@ -353,6 +353,90 @@ pub(crate) fn digest_for_validate() -> Result<bool, String> {
     }
 }
 
+/// The converting boot's resolved configuration judged as step 5 writes it (ADMIN-TOKEN-MIGRATE),
+/// as `--validate` judges the planned document: while this is held, each operator-backed definition
+/// and auth entry whose 1.5.5 `token:` step 5 replaces carries the judged `settings: {sha256}`
+/// ([`busbar_migrate::JUDGED_OPERATOR_SETTING`], no reference resolved) in its place, so the check
+/// refuses what the stamped boot refuses and never the 1.5 `token:` this boot itself converts.
+/// Dropping it moves every token and setting back for the open and step 5, which resolves the
+/// reference and refuses one that does not resolve.
+pub(crate) struct AsWritten<'a> {
+    cfg: &'a mut busbar_kernel::config::RootCfg,
+    /// Each moved slot's place in [`operator_slots`]'s order, with its token and settings.
+    moved: Vec<(usize, SecretRef, Settings)>,
+}
+
+type SecretRef = busbar_contract::secret_ref::SecretRef;
+type Settings = busbar_contract::plugin_settings::Settings;
+
+/// Every operator-backed token and settings slot of `cfg`, in one fixed order: the definitions,
+/// then the admin chain's and the data chain's resolved entries.
+fn operator_slots(
+    cfg: &mut busbar_kernel::config::RootCfg,
+) -> Vec<(&mut Option<SecretRef>, &mut Settings)> {
+    use busbar_kernel::config::names_operator;
+    let mut slots: Vec<_> = cfg
+        .identity_providers
+        .values_mut()
+        .filter(|def| names_operator(def.module.trim()))
+        .map(|def| (&mut def.token, &mut def.settings))
+        .collect();
+    if let Some(auth) = cfg.auth.as_mut() {
+        slots.extend(
+            auth.admin_auth
+                .iter_mut()
+                .chain(auth.chain.iter_mut())
+                .filter(|entry| names_operator(&entry.module))
+                .map(|entry| (&mut entry.token, &mut entry.settings)),
+        );
+    }
+    slots
+}
+
+/// [`AsWritten`] over `cfg`. With no plan held, nothing is converted and `cfg` is judged as it is.
+pub(crate) fn as_written(cfg: &mut busbar_kernel::config::RootCfg) -> AsWritten<'_> {
+    let mut moved = Vec::new();
+    if PENDING.get().is_some() {
+        let (key, digest) = busbar_migrate::JUDGED_OPERATOR_SETTING;
+        for (at, (token, settings)) in operator_slots(cfg).into_iter().enumerate() {
+            // Step 5 refuses a definition carrying both; that stays judged as written.
+            if !settings.is_empty() {
+                continue;
+            }
+            let Some(reference) = token.take() else {
+                continue;
+            };
+            let mut written = serde_json::Map::new();
+            written.insert(key.to_owned(), serde_json::Value::from(digest));
+            moved.push((
+                at,
+                reference,
+                std::mem::replace(settings, Settings::from(written)),
+            ));
+        }
+    }
+    AsWritten { cfg, moved }
+}
+
+impl std::ops::Deref for AsWritten<'_> {
+    type Target = busbar_kernel::config::RootCfg;
+    fn deref(&self) -> &Self::Target {
+        self.cfg
+    }
+}
+
+impl Drop for AsWritten<'_> {
+    fn drop(&mut self) {
+        let mut moved = std::mem::take(&mut self.moved).into_iter().peekable();
+        for (at, (token, settings)) in operator_slots(self.cfg).into_iter().enumerate() {
+            if let Some((_, reference, authored)) = moved.next_if(|(place, ..)| *place == at) {
+                *token = Some(reference);
+                *settings = authored;
+            }
+        }
+    }
+}
+
 pub(crate) fn held_in(plan: Option<&Plan>, path: &Path) -> Option<SecureString> {
     plan.and_then(|plan| plan.held(path))
         .map(SecureString::from)

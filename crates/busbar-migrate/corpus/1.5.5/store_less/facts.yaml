@@ -1,3 +1,4 @@
 # The default install.
-# The seed names a provider its empty catalog does not hold: refused in its own words.
-real_binary_refuses: [BUSBAR-3105, BUSBAR-3128]
+# The document states no `providers:` section (its catalog is empty): the shipped binary refuses it
+# with the 1.5.5 missing-field text, as 1.5.5 did, since the linked llm plane requires the section.
+real_binary_refuses: [BUSBAR-3015]
