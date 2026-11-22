@@ -2425,9 +2425,6 @@ async fn auth_middleware_held(
             }
             (verdict.door, strips, projected)
         };
-        if physical_pending.is_some() {
-            return Err(admin_unauthorized_response());
-        }
         let effect_context = if let Some(physical) = &physical_execution {
             effect::Context::from_physical(physical.clone())
                 .map_err(|_| admin_unauthorized_response())?
@@ -2449,6 +2446,11 @@ async fn auth_middleware_held(
             )
         };
         let authorized = admin_door_admits(&door, req.method().as_str(), path);
+        // A request the door admitted must have completed its claim by now; one the door refuses is
+        // answered below as the refusal it is (403 for an identified principal), never as a 401.
+        if authorized && physical_pending.is_some() {
+            return Err(admin_unauthorized_response());
+        }
         if path == crate::admin::gate::WHOAMI_PATH
             || (req.method() == axum::http::Method::POST && path == crate::admin::gate::KEYS_PATH)
         {
