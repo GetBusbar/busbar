@@ -118,12 +118,12 @@ impl<'de> Visitor<'de> for Shape {
         while let Some(key) = values.next_key_seed(Name {
             class: self.classes,
         })? {
-            if keys.len() == MAX_CLASSES || !keys.insert(key.clone()) {
+            if keys.len() == MAX_CLASSES || !keys.insert(key) {
                 return Err(de::Error::custom(
                     "selected checkpoint object is overbound or repeats a key",
                 ));
             }
-            values.next_value_seed(Shape::member(&key))?;
+            values.next_value_seed(Shape::member(key.as_str()))?;
         }
         Ok(())
     }
@@ -132,21 +132,45 @@ impl<'de> Visitor<'de> for Shape {
 struct Name {
     class: bool,
 }
+
+/// A field or class name as the shape check holds it: at most [`MAX_NAME`] bytes, kept inline, so
+/// the repeat check copies no name to the heap.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct InlineName {
+    len: u8,
+    bytes: [u8; MAX_NAME],
+}
+
+/// The longest field or class name a selected checkpoint holds.
+const MAX_NAME: usize = 64;
+
+impl InlineName {
+    fn as_str(&self) -> &str {
+        // The bytes are a whole `str` copied in by `Name::visit_str`.
+        std::str::from_utf8(&self.bytes[..usize::from(self.len)]).unwrap_or_default()
+    }
+}
+
 impl<'de> DeserializeSeed<'de> for Name {
-    type Value = String;
-    fn deserialize<D: de::Deserializer<'de>>(self, decoder: D) -> Result<String, D::Error> {
+    type Value = InlineName;
+    fn deserialize<D: de::Deserializer<'de>>(self, decoder: D) -> Result<InlineName, D::Error> {
         decoder.deserialize_str(self)
     }
 }
 impl Visitor<'_> for Name {
-    type Value = String;
+    type Value = InlineName;
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("a bounded field name")
     }
-    fn visit_str<E: de::Error>(self, key: &str) -> Result<String, E> {
-        if key.len() > 64 || (self.class && !class_name(key)) {
+    fn visit_str<E: de::Error>(self, key: &str) -> Result<InlineName, E> {
+        let len = u8::try_from(key.len())
+            .ok()
+            .filter(|_| key.len() <= MAX_NAME);
+        let Some(len) = len.filter(|_| !self.class || class_name(key)) else {
             return Err(E::custom("selected checkpoint field name is invalid"));
-        }
-        Ok(key.to_owned())
+        };
+        let mut bytes = [0; MAX_NAME];
+        bytes[..key.len()].copy_from_slice(key.as_bytes());
+        Ok(InlineName { len, bytes })
     }
 }

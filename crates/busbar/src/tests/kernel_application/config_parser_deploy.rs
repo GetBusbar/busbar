@@ -85,7 +85,7 @@ fn admin_require_mtls_defaults_on_and_the_retired_key_loud_fails() {
 #[test]
 fn test_identity_provider_definition_is_referenced_by_name_from_both_planes() {
     crate::dist_root_install::install();
-    let op = busbar_kernel::config::operator_provider();
+    let op = crate::root::test_plugins::bind_operator();
     let deploy: DeployCfg = parse_deploy_text(&format!(
         "identity-providers:\n  \
            corp-ad: {{ module: ad, max_admin_scope: full, settings: {{ server: \"ldaps://corp\" }} }}\n  \
@@ -178,6 +178,7 @@ fn test_dangling_identity_provider_reference_is_an_error() {
 #[test]
 fn test_token_on_a_non_operator_provider_is_an_error() {
     crate::dist_root_install::install();
+    crate::root::test_plugins::bind_operator();
     let deploy: DeployCfg = parse_deploy_text(
         "identity-providers:\n  corp-ad: { module: ad, token: { env: X } }\n\
          auth: { chain: [corp-ad] }\nproviders: {}\n",
@@ -241,6 +242,10 @@ fn test_pools_reserved_hooks_key() {
     crate::dist_root_install::install();
 
     let doc = crate::distribution::config_validation_application::Doc::new()
+        .section(
+            "hooks",
+            serde_json::json!({ "pii": { "module": "h", "kind": "gate" } }),
+        )
         .block("hooks", serde_json::json!(["pii"]))
         .pool(
             "fast",
