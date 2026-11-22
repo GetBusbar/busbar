@@ -43,6 +43,7 @@ use super::native_data::DataRefused;
 use super::route_record::RouteRecord;
 use crate::governance::current_credential::{CurrentCredentialRefusal, VerifiedKeyAuthority};
 use crate::governance::delegate_token::is_core_signed;
+use crate::governance::signing::AudienceRule;
 use crate::governance::GovState;
 use crate::inbound::request_snapshot::ChargedRequestSnapshot;
 use crate::issuer::seam::Issued;
@@ -88,6 +89,11 @@ impl CoreKey {
     /// The token's expiry (`exp`, Unix seconds).
     pub(crate) fn expires_at(&self) -> u64 {
         self.authority.expires_at()
+    }
+
+    /// The verified credential, as the delegate surface hands it to the mint and revoke services.
+    pub(crate) fn authority(&self) -> &VerifiedKeyAuthority {
+        &self.authority
     }
 
     /// The delegate's claims, when the token is a delegated `bbd_` token.
@@ -194,6 +200,25 @@ pub(crate) fn admit(
     audience: Option<&str>,
     now: u64,
 ) -> Result<Option<CoreKey>, DataRefused> {
+    admit_for(
+        gov,
+        presented,
+        keys_member,
+        AudienceRule::Exact(audience),
+        now,
+    )
+}
+
+/// [`admit`] under an audience rule. The key re-judged at each later use carries the audience the
+/// token was admitted for: the route's under `Exact`, the token's own under `Protected` (the
+/// delegate surface, where the token's audience is one of the issuer's protected resources).
+pub(crate) fn admit_for(
+    gov: Option<&GovState>,
+    presented: &Presented<'_>,
+    keys_member: bool,
+    rule: AudienceRule<'_>,
+    now: u64,
+) -> Result<Option<CoreKey>, DataRefused> {
     let Some(token) = presented.core else {
         return Ok(None);
     };
@@ -203,11 +228,16 @@ pub(crate) fn admit(
         return Err(DataRefused::Credential);
     }
     let authority = gov
-        .and_then(|gov| gov.verify_token_authority(token, now, audience))
+        .and_then(|gov| gov.verify_token_authority_for(token, now, rule))
         .ok_or(DataRefused::Credential)?;
+    let audience = match rule {
+        AudienceRule::Exact(audience) => audience,
+        AudienceRule::Protected(_) => authority.audience(),
+    }
+    .map(Arc::from);
     Ok(Some(CoreKey {
         authority,
-        audience: audience.map(Arc::from),
+        audience,
     }))
 }
 
@@ -218,6 +248,25 @@ pub(crate) fn judge(
     cred_header: Option<&str>,
     gov: Option<&GovState>,
     audience: Option<&str>,
+    now: u64,
+) -> Result<Option<CoreKey>, DataRefused> {
+    judge_for(
+        snapshot,
+        chain,
+        cred_header,
+        gov,
+        AudienceRule::Exact(audience),
+        now,
+    )
+}
+
+/// [`judge`] under an audience rule: the delegate surface judges with `Protected`.
+pub(crate) fn judge_for(
+    snapshot: &ChargedRequestSnapshot,
+    chain: &NativeChain,
+    cred_header: Option<&str>,
+    gov: Option<&GovState>,
+    rule: AudienceRule<'_>,
     now: u64,
 ) -> Result<Option<CoreKey>, DataRefused> {
     // The open relay reads no credential.
@@ -236,7 +285,7 @@ pub(crate) fn judge(
                         || cred_header.is_some_and(|header| header.eq_ignore_ascii_case(name))
                 },
             );
-            admit(gov, &presented, chain.admits_keys(), audience, now)
+            admit_for(gov, &presented, chain.admits_keys(), rule, now)
         })
         .map_err(|_| DataRefused::Capacity)?
 }
