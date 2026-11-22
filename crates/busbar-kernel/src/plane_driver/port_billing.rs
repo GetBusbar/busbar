@@ -247,7 +247,9 @@ impl PortBilling {
             mode,
             arrived,
         } = admit;
-        let pool = super::money::instance_lane(instance);
+        // The instance's lane is the unit's pool and its first lane: made once, the lane shares it.
+        let lane = super::money::instance_lane(instance);
+        let pool = String::from(lane.as_str());
         let grant = self.gov.try_admit(&cost, &key, &pool, arrived)?;
         let unit = self.keys.mint();
         let charge = grant.charge().clone();
@@ -256,7 +258,7 @@ impl PortBilling {
             UnitMoney {
                 key,
                 cost,
-                lane: pool.clone(),
+                lane: super::money::Lane::shared(lane),
                 pool,
                 classes: Arc::clone(&classes),
                 arrived,
@@ -312,7 +314,7 @@ impl PortBilling {
         self.money.open_child(
             &admitted,
             child,
-            super::money::instance_lane(instance),
+            super::money::Lane::shared(super::money::instance_lane(instance)),
             Arc::clone(&classes),
             FeeRefund::PlaneFeeUnits(Arc::default()),
         )?;

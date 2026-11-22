@@ -794,7 +794,7 @@ async fn retirement_the_first_checkpoint_prices_its_answer_lane_on_the_admitted_
                     key: Arc::clone(&key),
                     cost,
                     pool: String::new(),
-                    lane: ROUTE_ENTRY.to_string(),
+                    lane: ROUTE_ENTRY.into(),
                     classes: classes(),
                     arrived: NOW,
                     mode: ExhaustionMode::CutStream,

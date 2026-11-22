@@ -42,7 +42,7 @@ impl PlaneMoney {
             open.provider.as_deref().unwrap_or_default(),
         );
         Some(Arc::new(UsageView::Legacy {
-            lane: money.lane.clone(),
+            lane: String::from(money.lane.as_str()),
             attribution,
             usage: open.usage_fold(),
         }))
@@ -65,7 +65,7 @@ impl PlaneMoney {
             || parts.far_end_answered
             || parts.caller_bytes_committed
             || parts.request_pool != money.pool
-            || parts.session_origin.lane != money.lane
+            || parts.session_origin.lane.as_str() != money.lane.as_str()
             || parts
                 .declared_classes
                 .iter()

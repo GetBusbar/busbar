@@ -212,7 +212,7 @@ impl NativeOrdinaryTerminalSlot {
         let owner = state.terminal.as_ref()?;
         let (_, pool) = busbar_kernel_ledger::cost::split_plane_lane(&owner.money.pool);
         Some(super::UsageView::Legacy {
-            lane: owner.money.lane.clone(),
+            lane: String::from(owner.money.lane.as_str()),
             attribution: busbar_kernel_audit::attribution(
                 owner.money.key.group.as_deref().unwrap_or_default(),
                 pool,

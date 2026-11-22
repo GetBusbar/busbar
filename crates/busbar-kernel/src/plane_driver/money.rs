@@ -82,7 +82,7 @@ pub struct UnitMoney {
     /// The lane the unit's counts are priced, ledgered and metered under: the serving member's
     /// name, or the ledger lane the plane named ([`MoneySeam::laned`]). An opaque key to the
     /// kernel; the card and the metering row are keyed by it.
-    pub lane: String,
+    pub lane: Lane,
     /// The plane's billable class names, in its tail's order: a [`UnitCount::class`] indexes them.
     pub classes: Arc<[String]>,
     /// The unit's arrival epoch, seconds: the window every figure of the unit files under.
@@ -94,6 +94,111 @@ pub struct UnitMoney {
     /// What the unit's admission charged ([`AdmitGrant::charge`](crate::governance::AdmitGrant::charge)):
     /// the one input its fee refund reads.
     pub charge: crate::governance::FeeCharge,
+}
+
+/// A unit's lane text: the instance's own lane, shared by every unit of the instance and never
+/// rebuilt per unit, until the unit writes a lane of its own (the serving member, or the ledger
+/// lane the plane named) into its own buffer. Read as one `str` either way.
+#[derive(Clone, Default)]
+pub struct Lane {
+    /// The shared text the unit reads while it has written none of its own.
+    shared: Option<busbar_contract::kept::Text>,
+    /// The unit's own lane, written in place (read only while `shared` is `None`).
+    own: String,
+}
+
+impl Lane {
+    /// The instance's lane text, shared: the unit copies nothing.
+    #[must_use]
+    pub fn shared(text: busbar_contract::kept::Text) -> Self {
+        Self {
+            shared: Some(text),
+            own: String::new(),
+        }
+    }
+
+    /// The lane as text.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        match &self.shared {
+            Some(text) => text.as_str(),
+            None => &self.own,
+        }
+    }
+
+    /// The unit's own buffer, emptied, to write a whole new lane into.
+    fn write(&mut self) -> &mut String {
+        self.shared = None;
+        self.own.clear();
+        &mut self.own
+    }
+
+    /// The unit's own buffer holding the current text, to edit in place: the shared text is
+    /// copied in the first time the unit edits it.
+    fn edit(&mut self) -> &mut String {
+        if let Some(text) = self.shared.take() {
+            self.own.clear();
+            self.own.push_str(text.as_str());
+        }
+        &mut self.own
+    }
+}
+
+impl std::ops::Deref for Lane {
+    type Target = str;
+    fn deref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl AsRef<str> for Lane {
+    fn as_ref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl From<String> for Lane {
+    fn from(own: String) -> Self {
+        Self { shared: None, own }
+    }
+}
+
+impl From<&str> for Lane {
+    fn from(text: &str) -> Self {
+        Self::from(String::from(text))
+    }
+}
+
+impl PartialEq for Lane {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_str() == other.as_str()
+    }
+}
+
+impl Eq for Lane {}
+
+impl PartialEq<str> for Lane {
+    fn eq(&self, other: &str) -> bool {
+        self.as_str() == other
+    }
+}
+
+impl PartialEq<&str> for Lane {
+    fn eq(&self, other: &&str) -> bool {
+        self.as_str() == *other
+    }
+}
+
+impl std::fmt::Debug for Lane {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(self.as_str(), f)
+    }
+}
+
+impl std::fmt::Display for Lane {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
 }
 
 /// WHO DECIDES A UNIT'S FLAT-FEE REFUND. The design's money section: the plane reports the units it
@@ -274,7 +379,7 @@ impl SpentTicketReservation {
     pub fn adopt(
         self,
         at: &TicketAdoption<'_>,
-        lane: String,
+        lane: Lane,
         classes: Arc<[String]>,
         fee: FeeRefund,
     ) -> Result<ReservedRequestLineage, ReturnedTicketReservation> {
@@ -950,7 +1055,7 @@ impl PlaneMoney {
         &self,
         reservation: ReservationMoney,
         child: UnitKey,
-        lane: String,
+        lane: Lane,
         classes: Arc<[String]>,
         fee: FeeRefund,
         expected_key: &VirtualKey,
@@ -1063,7 +1168,7 @@ impl PlaneMoney {
         &self,
         parent: &ParentMoney,
         child: UnitKey,
-        lane: String,
+        lane: Lane,
         classes: Arc<[String]>,
         fee: FeeRefund,
     ) -> Result<(), ReasonCode> {
@@ -1075,7 +1180,7 @@ impl PlaneMoney {
         &self,
         parent: &ParentMoney,
         child: UnitKey,
-        lane: String,
+        lane: Lane,
         classes: Arc<[String]>,
         fee: FeeRefund,
         activate: impl FnOnce(Arc<UnitMoney>, Arc<AdmitGrant>, Arc<()>) -> Result<R, E>,
@@ -1299,7 +1404,7 @@ impl PlaneMoney {
             if open.native.is_some() {
                 None
             } else {
-                Some((open.money.lane.clone(), open.usage_fold()))
+                Some((String::from(open.money.lane.as_str()), open.usage_fold()))
             }
         })
     }
@@ -1321,7 +1426,11 @@ impl PlaneMoney {
                 pool,
                 open.provider.as_deref().unwrap_or_default(),
             );
-            Some((m.lane.clone(), attribution, open.usage_fold()))
+            Some((
+                String::from(m.lane.as_str()),
+                attribution,
+                open.usage_fold(),
+            ))
         })
     }
 
@@ -1340,7 +1449,7 @@ impl PlaneMoney {
                     .find(|attempt| attempt.preparation == target)
                     .map(|attempt| read(&attempt.usage.lane));
             }
-            Some(read(&open.money.lane))
+            Some(read(open.money.lane.as_str()))
         })
     }
 
@@ -1399,7 +1508,7 @@ impl PlaneMoney {
             principal: m.key.id.clone(),
             group: m.key.group.clone().unwrap_or_default(),
             arrived: m.arrived,
-            lane: m.lane.clone(),
+            lane: String::from(m.lane.as_str()),
             provider: open.provider.clone(),
             era_at: era.effective_from,
             era_entry: era.entry_id.map(|entry| entry.0),
@@ -1468,7 +1577,7 @@ impl PlaneMoney {
             &m.key,
             m.charge.chain(),
             &m.pool,
-            &m.lane,
+            m.lane.as_str(),
             provider,
             &units,
             m.arrived,
@@ -1480,7 +1589,7 @@ impl PlaneMoney {
         if metered() {
             if let Err(error) = self.gov.record_lane_counts_in_era(
                 &m.key,
-                &m.lane,
+                m.lane.as_str(),
                 provider,
                 &units,
                 m.arrived,
@@ -1506,7 +1615,7 @@ impl PlaneMoney {
         let Some(usage_units) = named(&m.classes, usage_only(m, counts.iter().copied())) else {
             return true;
         };
-        match m.cost.price_counts_nanos(&m.lane, &usage_units) {
+        match m.cost.price_counts_nanos(m.lane.as_str(), &usage_units) {
             Some(nanos) => {
                 let micros = nanos.div_ceil(NANOS_PER_MICRO);
                 micros >= u128::try_from(remaining.max(0)).unwrap_or(0)
@@ -1546,14 +1655,14 @@ fn same_counts(last: &[UnitCount], units: &[UnitCount]) -> bool {
             .all(|(a, b)| a.class == b.class && a.source == b.source && a.amount == b.amount)
 }
 
-/// A plane instance's own lane, `<instance><PLANE_LANE_SEP>`: the one text the unit keeps, spelled
-/// at its exact length.
-pub(super) fn instance_lane(instance: &str) -> String {
+/// A plane instance's own lane, `<instance><PLANE_LANE_SEP>`, spelled at its exact length, as the
+/// shared text its units read ([`Lane::shared`]) rather than each copying.
+pub(super) fn instance_lane(instance: &str) -> busbar_contract::kept::Text {
     let sep = crate::governance::PLANE_LANE_SEP;
     let mut lane = String::with_capacity(instance.len() + sep.len_utf8());
     lane.push_str(instance);
     lane.push(sep);
-    lane
+    busbar_contract::kept::Text::from(Arc::<str>::from(lane))
 }
 
 /// The counts that are usage (not the unit's fee classes), in their order, read lazily.
@@ -1631,7 +1740,8 @@ impl MoneySeam for PlaneMoney {
         let past_ceiling = match open.spend_ceiling_micros {
             Some(ceiling) => {
                 let counts = reported(units);
-                let (plane, _) = busbar_kernel_ledger::cost::split_plane_lane(&open.money.lane);
+                let (plane, _) =
+                    busbar_kernel_ledger::cost::split_plane_lane(open.money.lane.as_str());
                 let fee = u128::try_from(open.money.cost.request_fee_on(plane))
                     .ok()
                     .and_then(|n| n.checked_mul(busbar_kernel_ledger::cost::NANOS_PER_CENT));
@@ -1642,7 +1752,7 @@ impl MoneySeam for PlaneMoney {
                 .and_then(|counts| {
                     open.money
                         .cost
-                        .price_counts_nanos(&open.money.lane, &counts)
+                        .price_counts_nanos(open.money.lane.as_str(), &counts)
                 })
                 .zip(fee)
                 .and_then(|(usage, fee)| usage.checked_add(fee));
@@ -1840,9 +1950,7 @@ impl MoneySeam for PlaneMoney {
                 return;
             }
             if !open.laned {
-                let lane = &mut Arc::make_mut(&mut open.money).lane;
-                lane.clear();
-                lane.push_str(member);
+                Arc::make_mut(&mut open.money).lane.write().push_str(member);
             }
             let kept = open.provider.get_or_insert_with(String::new);
             kept.clear();
@@ -1860,16 +1968,18 @@ impl MoneySeam for PlaneMoney {
             }
             let money = Arc::make_mut(&mut open.money);
             // `<plane><SEP><lane>`, keeping the plane prefix already there, in the lane's own buffer.
-            let plane = busbar_kernel_ledger::cost::split_plane_lane(&money.lane)
+            let plane = busbar_kernel_ledger::cost::split_plane_lane(money.lane.as_str())
                 .0
                 .len();
-            if plane == 0 {
-                money.lane.clear();
+            let own = if plane == 0 {
+                money.lane.write()
             } else {
-                money.lane.truncate(plane);
-                money.lane.push(crate::governance::PLANE_LANE_SEP);
-            }
-            money.lane.push_str(lane);
+                let own = money.lane.edit();
+                own.truncate(plane);
+                own.push(crate::governance::PLANE_LANE_SEP);
+                own
+            };
+            own.push_str(lane);
             open.laned = true;
         }
     }
