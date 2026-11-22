@@ -60,14 +60,16 @@ fn plane_describe_tags() -> Vec<(&'static str, u16)> {
         ("LG_CLASS", p::LG_CLASS),
         ("D_ROUTE_SPAN", p::D_ROUTE_SPAN),
         ("D_RETAIN_MAX", p::D_RETAIN_MAX),
-        ("D_ROUTE_CHARGES", p::D_ROUTE_CHARGES),
-        ("D_MOUNT", p::D_MOUNT),
         ("D_HEAD_SPAN", p::D_HEAD_SPAN),
         ("HS_FIELD", p::HS_FIELD),
         ("HS_PREFIX", p::HS_PREFIX),
         ("HS_SPAN", p::HS_SPAN),
         ("HS_ROUTE", p::HS_ROUTE),
+        ("D_REQUIRES_SECTION", p::D_REQUIRES_SECTION),
+        ("D_ROUTE_CHARGES", p::D_ROUTE_CHARGES),
+        ("D_MOUNT", p::D_MOUNT),
         ("D_GROUP_PATH", p::D_GROUP_PATH),
+        ("D_ROUTE_AUTH_PATH", p::D_ROUTE_AUTH_PATH),
     ]
 }
 
