@@ -269,11 +269,22 @@ async fn test_stats_empty_allowed_pools_sees_full_topology() {
     };
     let body = stats_json(app, gov).await;
 
+    // Key access is deny by default (ARCH-DECISIONS 7, `plane_grants::grant`): a key that states
+    // no grant reaches no pool and no lane, so /stats shows it none of the topology. The full
+    // topology is the keyless view (`test_stats_no_key_sees_full_topology`).
     let pools = body["pools"].as_object().expect("pools object");
-    assert!(pools.contains_key(&"pool-a") && pools.contains_key(&"pool-b"));
+    assert_eq!(
+        pools.len(),
+        0,
+        "a key with no grant sees no pool; got {pools:?}"
+    );
 
     let lanes = body["lanes"].as_array().expect("lanes array");
-    assert_eq!(lanes.len(), 3, "an unrestricted key sees every lane");
+    assert_eq!(
+        lanes.len(),
+        0,
+        "a key with no grant sees no lane; got {lanes:?}"
+    );
 }
 
 #[tokio::test]
@@ -460,22 +471,36 @@ pools:
             .unwrap_or_else(|| panic!("lane {model} missing from /stats"))
     };
 
+    // 1.6 lanes report the cap as `max_concurrent` only: the 1.5 `limit` alias is gone
+    // (docs/migration-1.6.md, docs/operations.md "/stats returns, per lane").
     let bounded = lane("bounded");
-    assert_eq!(bounded["limit"], json!(3), "bounded lane: configured cap");
-    assert_eq!(bounded["limit"], bounded["max_concurrent"]);
+    assert_eq!(
+        bounded["max_concurrent"],
+        json!(3),
+        "bounded lane: configured cap"
+    );
+    assert_eq!(
+        bounded.get("limit"),
+        None,
+        "bounded lane: the removed `limit` alias is not reported"
+    );
 
     let unbounded = lane("unbounded");
     assert!(
-        unbounded["limit"].is_u64(),
-        "unbounded lane: limit must be numeric, never null; got {}",
-        unbounded["limit"]
+        unbounded["max_concurrent"].is_u64(),
+        "unbounded lane: max_concurrent must be numeric, never null; got {}",
+        unbounded["max_concurrent"]
     );
     assert_eq!(
-        unbounded["limit"],
+        unbounded["max_concurrent"],
         json!(tokio::sync::Semaphore::MAX_PERMITS),
-        "unbounded lane: limit is the semaphore's max permit count"
+        "unbounded lane: max_concurrent is the semaphore's max permit count"
     );
-    assert_eq!(unbounded["limit"], unbounded["max_concurrent"]);
+    assert_eq!(
+        unbounded.get("limit"),
+        None,
+        "unbounded lane: the removed `limit` alias is not reported"
+    );
 }
 
 #[tokio::test]
@@ -610,7 +635,13 @@ async fn test_v1_models_empty_allowed_pools_sees_all() {
         key: Some(vkey(&[])),
     };
     let ids = models_ids(app, gov).await;
-    assert_eq!(ids.len(), 5);
+    // Deny by default (ARCH-DECISIONS 7): a name is listed exactly when admission would approve
+    // the key's call of it, and a key that states no grant is approved for none.
+    assert_eq!(
+        ids,
+        Vec::<String>::new(),
+        "a key with no grant is listed no name"
+    );
 }
 
 const LISTING_KIND: &str = "listing_door_entry";
