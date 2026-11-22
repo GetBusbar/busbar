@@ -11,7 +11,6 @@
 //! `{PAD}` (a request body's `pad` bytes of filler).
 
 use crate::driver::{Proto, Req, Shape};
-use crate::mock::llm::Dialect;
 use crate::mock::MockConfig;
 use bytes::Bytes;
 use http::{HeaderName, HeaderValue, Method};
@@ -376,25 +375,18 @@ pub fn to_req(r: &ReqSpec, vars: &BTreeMap<String, String>) -> Result<Req, Strin
     })
 }
 
-/// The ingress-dialect bytes a complete streamed answer always carries.
-fn stream_terminator(d: Dialect) -> &'static str {
-    match d {
-        Dialect::Openai => "[DONE]",
-        Dialect::Anthropic => "message_stop",
-        Dialect::Responses => "response.completed",
-        Dialect::Gemini => "STOP",
-        Dialect::Cohere => "message-end",
-        Dialect::Bedrock => "messageStop",
-    }
-}
-
-/// The matrix's cases.
+/// The matrix's cases, built from the shaped far end of `far-ends.yaml`.
 pub fn expand_matrix(m: &LlmMatrix) -> Result<Vec<CaseSpec>, String> {
+    let spec = crate::mock::far_end::shaped_spec()?;
     let mut out = Vec::new();
     for ing in &m.ingress {
-        let di = Dialect::parse(ing).ok_or(format!("llm_matrix: unknown dialect {ing}"))?;
+        let di = spec
+            .shape(ing)
+            .ok_or(format!("llm_matrix: unknown dialect {ing}"))?;
         for eg in &m.egress {
-            let de = Dialect::parse(eg).ok_or(format!("llm_matrix: unknown dialect {eg}"))?;
+            let de = spec
+                .shape(eg)
+                .ok_or(format!("llm_matrix: unknown dialect {eg}"))?;
             for &stream in &m.stream {
                 for &tools in &m.tools {
                     if stream && tools {
@@ -422,8 +414,7 @@ pub fn expand_matrix(m: &LlmMatrix) -> Result<Vec<CaseSpec>, String> {
                             name.push_str(" h2c");
                         }
                         name.push_str(&format!(" {}", m.shape.shape().describe()));
-                        let mut headers: BTreeMap<String, String> =
-                            di.auth_headers(&m.key).into_iter().collect();
+                        let mut headers = di.headers(&m.key);
                         headers.insert("content-type".into(), "application/json".into());
                         let text = if pad > 0 {
                             "{PAD}".to_string()
@@ -431,16 +422,16 @@ pub fn expand_matrix(m: &LlmMatrix) -> Result<Vec<CaseSpec>, String> {
                             "hello".into()
                         };
                         let contains = if stream {
-                            stream_terminator(di)
+                            di.terminator()
                         } else {
-                            di.answer_marker(tools)
+                            spec.answer_marker(tools)
                         };
                         let request = ReqSpec {
                             listener: Listener::Data,
                             method: "POST".into(),
                             path: di.path(&model, stream),
                             headers,
-                            body: di.request_body(&model, &text, stream, tools),
+                            body: di.request_body(&model, &text, stream, tools)?,
                             pad,
                             expect: 200,
                             contains: Some(contains.into()),
@@ -453,7 +444,7 @@ pub fn expand_matrix(m: &LlmMatrix) -> Result<Vec<CaseSpec>, String> {
                             method: "POST".into(),
                             path: de.path("mock", stream),
                             headers: direct_headers,
-                            body: de.request_body("mock", &text, stream, tools),
+                            body: de.request_body("mock", &text, stream, tools)?,
                             pad,
                             expect: 200,
                             contains: None,
