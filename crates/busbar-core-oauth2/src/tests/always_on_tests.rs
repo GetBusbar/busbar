@@ -635,7 +635,7 @@ async fn an_unsettled_generation_fails_closed_and_settles_once() {
         .expect("settling again with the same resources is a no-op");
     let refused = crate::issuer::seam_settle::<crate::NoConnections>(
         &handle,
-        vec!["https://other.example/mcp".to_string()],
+        vec!["https://other.example/api".to_string()],
     )
     .await;
     assert!(

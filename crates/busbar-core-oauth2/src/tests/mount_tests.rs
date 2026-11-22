@@ -103,12 +103,7 @@ async fn a_dormant_issuers_paths_are_no_route_and_a_serving_ones_are_its_own() {
             "{path} while serving under FAPI 2.0"
         );
     }
-    for path in [
-        "/v1/chat/completions",
-        "/no-such-issuer-path",
-        "/token/x",
-        "",
-    ] {
+    for path in ["/v1/resource/items", "/no-such-issuer-path", "/token/x", ""] {
         assert!(!seam_no_route(None, path), "{path} is not the issuer's");
         assert!(
             !seam_no_route(Some(&serving), path),
