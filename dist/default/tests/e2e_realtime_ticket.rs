@@ -45,9 +45,14 @@ fn boot(tag: &str, provider: &Scripted) -> Node {
 
 /// Mint a ticket as a new key's holder.
 fn mint_ticket(node: &Node) -> String {
+    mint_ticket_as(node, "e2e-ticket").1
+}
+
+/// Mint a ticket as a new key's holder: the key's token and the ticket.
+fn mint_ticket_as(node: &Node, name: &str) -> (String, String) {
     // Key access is deny by default: the mint's ENTITLE asks `streams:test-model`, the grant the
     // key holds under `allowed_streams` (configuration.md).
-    let key = node.mint(&json!({ "name": "e2e-ticket", "allowed_streams": ["test-model"] }));
+    let key = node.mint(&json!({ "name": name, "allowed_streams": ["test-model"] }));
     let minted = post_json(
         node.data,
         "/v1/realtime/client_secrets",
@@ -66,7 +71,9 @@ fn mint_ticket(node: &Node) -> String {
                 .and_then(|members| members.iter().find_map(|(_, member)| find(member)))
         }
     }
-    find(&minted.json()).unwrap_or_else(|| panic!("a mint states its ticket: {}", minted.text()))
+    let ticket = find(&minted.json())
+        .unwrap_or_else(|| panic!("a mint states its ticket: {}", minted.text()));
+    (key.token, ticket)
 }
 
 /// Place a call presenting `ticket` as the browser does.
@@ -136,5 +143,55 @@ fn a_ticket_presented_a_second_time_is_refused() {
     assert_eq!(
         second.header("www-authenticate"),
         forged.header("www-authenticate")
+    );
+}
+
+/// The provider is plaintext on loopback: only the plane's own audited acceptance admits that dial
+/// (configuration.md, "The plaintext rule"; no loopback exemption).
+const LOOPBACK: &str =
+    "  insecure_transport: { accept: plaintext, reason: \"loopback test provider\" }\n";
+
+#[test]
+fn a_placed_call_reaches_the_provider_with_the_deployments_key_and_never_the_ticket() {
+    let provider = Scripted::start(201, &json!({}));
+    let node = realtime(Deployment::new("ticket-far-end"), &provider.url(""))
+        .section(&realtime_section(LOOPBACK))
+        .boot();
+    let (key, ticket) = mint_ticket_as(&node, "e2e-far-end");
+
+    let placed = call(&node, &ticket);
+
+    assert!(
+        placed.admitted(),
+        "the call: answered {} {}",
+        placed.status,
+        placed.text()
+    );
+    let heads = provider.post_heads("/v1/realtime/calls");
+    assert_eq!(heads.len(), 1, "the provider is dialled once: {heads:?}");
+    let head = &heads[0];
+    let authorization: Vec<&str> = head
+        .lines()
+        .filter(|line| line.to_ascii_lowercase().starts_with("authorization:"))
+        .collect();
+    assert_eq!(
+        authorization.len(),
+        1,
+        "one credential reaches the provider: {head}"
+    );
+    assert_eq!(
+        authorization[0]
+            .split_once(':')
+            .map(|(_, value)| value.trim()),
+        Some("Bearer k"),
+        "the provider is given the deployment's key, never the caller's"
+    );
+    assert!(
+        !head.contains(&ticket) && !head.contains("ek_"),
+        "a ticket reached the provider: {head}"
+    );
+    assert!(
+        !head.contains(&key),
+        "the caller's key reached the provider: {head}"
     );
 }
