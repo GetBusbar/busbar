@@ -564,14 +564,16 @@ fn facts() -> Result<busbar_migrate::Facts, String> {
         }
     }
     let planes = busbar_kernel::plane_driver::registry::plane_decls();
-    let mut catalog_keys: Vec<String> = busbar_kernel::config::providers::catalog_grammar_keys()
-        .iter()
-        .map(|key| (*key).to_owned())
+    let mut catalog_keys: Vec<String> = busbar_kernel::config::providers::catalog_written_keys()
+        .map(str::to_owned)
         .collect();
     if let Some(declared) = busbar_kernel::plane_driver::door::provider_keys(planes) {
         catalog_keys.extend(declared.catalog.keys.iter().map(|key| key.name.clone()));
     }
-    let mut facts = busbar_migrate::Facts::of_process(open_units, catalog_keys);
+    let providers_env = super::retired_env::providers_env_name().ok_or_else(|| {
+        "the retired launch variable table names no providers variable".to_owned()
+    })?;
+    let mut facts = busbar_migrate::Facts::of_process(open_units, catalog_keys, providers_env);
     facts.moves = moves_of(&files)?;
     facts.moves.installed_exporters = installed_exporters(crate::INSTALLED_EXPORTERS);
     Ok(facts)
@@ -1011,7 +1013,7 @@ mod tests;
 
 #[cfg(test)]
 #[path = "tests/migrate_moves.rs"]
-mod migrate_moves;
+pub(crate) mod migrate_moves;
 
 /// The config file as it stands on disk now, for a refusal that reports a position in it (G:18); `None` when the
 /// start recorded no config path or the file cannot be read.
