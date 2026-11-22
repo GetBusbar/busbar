@@ -674,6 +674,7 @@ impl AdminService {
             return Ok(out);
         }
 
+        let read_at = std::time::SystemTime::now();
         let now = busbar_kernel::store::now();
 
         prune_catalog_cache(&mut catalog_cache().lock().unwrap(), now);
@@ -682,6 +683,7 @@ impl AdminService {
             std::sync::atomic::AtomicBool::new(false);
         let before = match plugins_dir_fingerprint(
             &self.app.plugins_dir,
+            read_at,
             &|file| admission.is_tarball(file),
             admission.max_tarball_bytes(),
         ) {
@@ -729,6 +731,7 @@ impl AdminService {
                 || {
                     plugins_dir_fingerprint(
                         &self.app.plugins_dir,
+                        read_at,
                         &|file| admission.is_tarball(file),
                         admission.max_tarball_bytes(),
                     )

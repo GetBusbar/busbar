@@ -378,12 +378,12 @@ fn plugins_dir_fingerprint_treats_a_missing_dir_as_ok_empty() {
         !missing.exists(),
         "precondition: the directory must genuinely not exist"
     );
-    let fp = plugins_dir_fingerprint(&missing, &|_| true, 1024)
+    let fp = plugins_dir_fingerprint(&missing, std::time::SystemTime::now(), &|_| true, 1024)
         .expect("a missing dir must not I/O-error");
 
     let empty = tmp_plugins_dir("fingerprint-really-empty");
     std::fs::create_dir_all(&empty).unwrap();
-    let empty_fp = plugins_dir_fingerprint(&empty, &|_| true, 1024)
+    let empty_fp = plugins_dir_fingerprint(&empty, std::time::SystemTime::now(), &|_| true, 1024)
         .expect("a real empty dir must not I/O-error either");
     assert_eq!(
         fp, empty_fp,
@@ -393,7 +393,8 @@ fn plugins_dir_fingerprint_treats_a_missing_dir_as_ok_empty() {
 
     std::fs::write(empty.join("something"), b"x").unwrap();
     let nonempty_fp =
-        plugins_dir_fingerprint(&empty, &|_| true, 1024).expect("a populated dir must not error");
+        plugins_dir_fingerprint(&empty, std::time::SystemTime::now(), &|_| true, 1024)
+            .expect("a populated dir must not error");
     assert_ne!(
         fp, nonempty_fp,
         "a populated dir's fingerprint must differ from the empty one"
@@ -406,8 +407,15 @@ fn catalog_fingerprint_tracks_archive_bytes_and_ignores_unrelated_writes() {
     let archive = dir.join("plugin.tar.gz");
     std::fs::write(&archive, b"first").unwrap();
     let before_time = std::fs::metadata(&archive).unwrap().modified().unwrap();
-    let fingerprint =
-        || plugins_dir_fingerprint(&dir, &|name| name.ends_with(".tar.gz"), 1024).unwrap();
+    let fingerprint = || {
+        plugins_dir_fingerprint(
+            &dir,
+            std::time::SystemTime::now(),
+            &|name| name.ends_with(".tar.gz"),
+            1024,
+        )
+        .unwrap()
+    };
     let before = fingerprint();
     std::fs::write(dir.join("store.db"), b"changed journal").unwrap();
     assert_eq!(fingerprint(), before);
@@ -438,8 +446,15 @@ fn catalog_hit_reads_no_archive_bytes() {
     // Past the window in which a just-written file is still hashed by content.
     std::thread::sleep(std::time::Duration::from_secs(3));
     let reads = || super::operations::ARCHIVE_READS.with(std::cell::Cell::get);
-    let fingerprint =
-        || plugins_dir_fingerprint(&dir, &|name| name.ends_with(".tar.gz"), 1024).unwrap();
+    let fingerprint = || {
+        plugins_dir_fingerprint(
+            &dir,
+            std::time::SystemTime::now(),
+            &|name| name.ends_with(".tar.gz"),
+            1024,
+        )
+        .unwrap()
+    };
     let first = fingerprint();
     let before = reads();
     assert_eq!(fingerprint(), first);
@@ -459,8 +474,15 @@ fn catalog_fingerprint_never_follows_an_archive_name_that_links_outside() {
     let dir = tmp_plugins_dir("fingerprint-symlink-escape");
     let outside = tmp_plugins_dir("fingerprint-symlink-target");
     std::fs::write(outside.join("secret"), b"secret").unwrap();
-    let fingerprint =
-        || plugins_dir_fingerprint(&dir, &|name| name.ends_with(".tar.gz"), 1024).unwrap();
+    let fingerprint = || {
+        plugins_dir_fingerprint(
+            &dir,
+            std::time::SystemTime::now(),
+            &|name| name.ends_with(".tar.gz"),
+            1024,
+        )
+        .unwrap()
+    };
     let empty = fingerprint();
     std::os::unix::fs::symlink(outside.join("secret"), dir.join("evil.tar.gz")).unwrap();
     assert_eq!(
