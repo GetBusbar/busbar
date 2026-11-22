@@ -6230,6 +6230,10 @@
                   },
                   "type": "array"
                 },
+                "plane": {
+                  "type": "string",
+                  "description": "A plane kind only: the plane's registry key as declared, which `kind` folds to the kind grammar. Absent on any other kind"
+                },
                 "root_term": {
                   "type": "string",
                   "description": "A plane kind only: the one root config term its image declared (its configuration section). Absent on any other kind"
