@@ -288,10 +288,9 @@ fn read_facts(text: &str) -> Result<CaseFacts, String> {
     }
     let mut catalog_keys = strings(doc.get("catalog_keys"), "catalog_keys")?;
     if doc.get("catalog_keys").is_none() {
-        catalog_keys = busbar_kernel::config::providers::catalog_grammar_keys()
-            .iter()
-            .chain(PLANE_CATALOG_KEYS.iter())
-            .map(|key| (*key).to_owned())
+        catalog_keys = busbar_kernel::config::providers::catalog_written_keys()
+            .chain(PLANE_CATALOG_KEYS.iter().copied())
+            .map(str::to_owned)
             .collect();
     }
     let mut env = Vec::new();
