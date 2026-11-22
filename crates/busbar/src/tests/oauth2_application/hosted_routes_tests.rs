@@ -95,6 +95,9 @@ async fn auth_token_absent_from_admin_router() {
     const WITNESS: &str = "actual root case auth_token_absent_from_admin_router completed";
     isolated!(CHILD, WITNESS);
     busbar_kernel::snapshot::init_for_test(std::time::Duration::from_secs(3600));
+    // The composition root's registration of the hosted login, as main makes it: without it the
+    // data router's /auth/token is unregistered and answers 404.
+    busbar_core_oauth2::install::<crate::root::connector::AuthServerConns>();
 
     let (module, directory, settings) =
         crate::distribution::rig::actual_store("auth_token_absent_from_admin_router-actual-store");
