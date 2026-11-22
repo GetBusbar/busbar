@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! C-ZEROIZE-FRESH (ABI-MIN3-INTERFACE §14): A fresh pool miss parses as all zero; no secret of an earlier chain
-//! is parsed; no `with_capacity`/`set_len`/`MaybeUninit` in `pool.rs` (H1 + A13 + T1).
+//! is parsed; no `with_capacity`/`set_len`/`MaybeUninit` in `out_bufs.rs` (H1 + A13 + T1).
 //!
 //! WBS rule 10: each arm is ignored for the task that lands the last piece it needs; that task writes
 //! the arm's body and un-ignores it in its own MR (red first, then green).
@@ -44,10 +44,10 @@ fn a_fresh_miss_parses_as_zero() {
     }
 }
 
-/// The source arm: pool.rs never exposes uninitialised storage as capacity.
+/// The source arm: out_bufs.rs never exposes uninitialised storage as capacity.
 #[test]
 fn pool_rs_has_no_uninitialised_storage() {
-    let source = include_str!("../../busbar-plugin-abi/src/host_side/pool.rs");
+    let source = include_str!("../../busbar-plugin-abi/src/host_side/out_bufs.rs");
     let code: Vec<&str> = source
         .lines()
         .take_while(|line| !line.starts_with("#[cfg(test)]"))
@@ -62,7 +62,7 @@ fn pool_rs_has_no_uninitialised_storage() {
     ] {
         assert!(
             !code.iter().any(|line| line.contains(banned)),
-            "pool.rs uses {banned}"
+            "out_bufs.rs uses {banned}"
         );
     }
 }
