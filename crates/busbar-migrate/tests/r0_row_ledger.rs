@@ -38,7 +38,7 @@ fn address(native: &Native) -> String {
         Native::Usage(cell) => format!("usage/{}/{}", cell.bucket, cell.window_start),
         Native::Metering(row) => format!(
             "meter/{}/{}/{}/{}",
-            row.bucket, row.key_id, row.provider, row.model
+            row.bucket, row.key_id, row.provider, row.lane
         ),
         other => format!("{other:?}"),
     }
@@ -843,8 +843,8 @@ fn assert_ledger(backend: &str, store: &Import, report: &Report, rows: u64) {
         "{backend}: one usage record per 1.5.5 read key"
     );
     let models = |cell: &records::UsageCell| -> BTreeMap<String, Vec<(String, u64)>> {
-        assert_eq!(cell.models.len(), cell.classes.len(), "{backend}");
-        cell.models
+        assert_eq!(cell.lanes.len(), cell.classes.len(), "{backend}");
+        cell.lanes
             .iter()
             .zip(&cell.classes)
             .map(|((model, _), counts)| (model.clone(), sorted(counts.clone())))
@@ -908,7 +908,7 @@ fn assert_ledger(backend: &str, store: &Import, report: &Report, rows: u64) {
             row.bucket.clone(),
             row.key_id.clone(),
             row.provider.clone(),
-            row.model.clone(),
+            row.lane.clone(),
             row.key_group_at_use.clone(),
             row.pricing_version.clone(),
             row.units.requests,
