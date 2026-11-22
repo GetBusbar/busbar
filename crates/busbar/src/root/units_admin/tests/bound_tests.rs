@@ -33,6 +33,7 @@ fn plane(key: &'static str, record_kinds: &'static [&'static str]) -> PlaneDecla
         served_op_classes: &[],
         record_attributes: &[],
         caller_credential_refusal: None,
+        metric_labels: &[],
     }
 }
 

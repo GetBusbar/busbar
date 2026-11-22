@@ -1743,6 +1743,7 @@ static CLASS_PARENT_PLANE: busbar_kernel::plane_driver::registry::PlaneDecl =
             served_op_classes: &[],
             record_attributes: &[],
             caller_credential_refusal: None,
+            metric_labels: &[],
         },
         wire_format_names: |_| &[],
         provider_dialects: |_| &[],

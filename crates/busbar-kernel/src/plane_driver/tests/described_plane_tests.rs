@@ -22,6 +22,7 @@ fn a_described_plane_s_row_is_built_from_its_describe_alone() {
         legacy: false,
         required_sections: &["providers"],
         record_attributes: &[("member", Served), ("group", Named)],
+        metric_labels: &[],
     });
     assert_eq!(decl.key, "probe-instance");
     assert_eq!(decl.config_section, "widgets");
@@ -88,9 +89,31 @@ fn the_plane_declaring_legacy_names_is_the_fallback_and_a_kindless_one_is_named_
         legacy: true,
         required_sections: &[],
         record_attributes: &[],
+        metric_labels: &[],
     });
     assert!(decl.fallback);
     assert!(decl.required_config_sections.is_empty());
     assert_eq!(decl.subject_noun, "probe-legacy");
     assert_eq!(decl.fee_units, [PER_REQUEST, PER_SESSION]);
+}
+
+/// D287: the metric words an image states on core's series (`D_METRIC_LABEL`) are its row's, as
+/// stated, so core reads them off the plane and spells none itself.
+#[test]
+fn a_described_plane_keeps_the_metric_words_it_states() {
+    use busbar_contract::plane::metric_labels::{MEMBER_SET_LABEL, PRODUCER_DRIVE};
+    let decl = described_plane(&DescribedPlane {
+        instance: "probe-words",
+        section: "probe-words",
+        kinds: &[],
+        classes: &[],
+        legacy: false,
+        required_sections: &[],
+        record_attributes: &[],
+        metric_labels: &[(MEMBER_SET_LABEL, "set"), (PRODUCER_DRIVE, "WidgetDrive")],
+    });
+    assert_eq!(
+        decl.metric_labels,
+        [(MEMBER_SET_LABEL, "set"), (PRODUCER_DRIVE, "WidgetDrive")]
+    );
 }
