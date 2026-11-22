@@ -230,15 +230,17 @@ struct CandidateView {
 
 /// The stage's candidate list: made when the stage is built and shared by count with every hook
 /// call's worker and every tap that holds it; released with its last holder. `live` is how many
-/// of its members are still candidates (the front of the list).
-#[derive(Clone)]
+/// of its members are still candidates (the front of the list). The stage writes its members
+/// straight into the shared holder ([`Candidates::add`]) before anything else holds it.
+#[derive(Clone, Default)]
 struct Candidates {
     all: Arc<CandidateList>,
     live: usize,
 }
 
-/// The list a [`Candidates`] shares: the stage's own, moved in whole (no member is copied into
-/// the shared holder).
+/// The list a [`Candidates`] shares: written in place (no member is gathered elsewhere and
+/// copied or moved into the shared holder).
+#[derive(Clone, Default)]
 struct CandidateList(Vec<CandidateView>);
 
 /// The stage's expected quantity per declared class ([`quantities`]): worked out once and shared
@@ -256,6 +258,17 @@ impl Candidates {
             all: Arc::new(CandidateList(list)),
             live,
         }
+    }
+
+    /// One more candidate, written straight into the shared holder after the live ones. The stage
+    /// adds its members while it builds the list, as the list's only holder, so nothing is copied;
+    /// a list some hook call or tap already holds would first be copied into one of the stage's
+    /// own ([`Arc::make_mut`]), and that holder keeps the old one.
+    fn add(&mut self, candidate: CandidateView) {
+        let CandidateList(list) = Arc::make_mut(&mut self.all);
+        list.truncate(self.live);
+        list.push(candidate);
+        self.live = list.len();
     }
 
     /// Keep only the candidates `keeps` holds to, in their order. Nothing is done when every member
