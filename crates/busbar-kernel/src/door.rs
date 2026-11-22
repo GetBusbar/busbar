@@ -189,11 +189,14 @@ pub trait PoolView {
     fn is_unpriced(&self, name: &str) -> bool;
 }
 
-fn pool_authorized(view: &dyn PoolView, pool: &str) -> Option<VerifyRefusal<'static>> {
+fn member_set_authorized(view: &dyn PoolView, pool: &str) -> Option<VerifyRefusal<'static>> {
     (view.has_key() && !view.pool_allowed(pool)).then_some(VerifyRefusal::NotAuthorized)
 }
 
-fn fallback_pools_authorized(view: &dyn PoolView, pool: &str) -> Option<VerifyRefusal<'static>> {
+fn fallback_member_sets_authorized(
+    view: &dyn PoolView,
+    pool: &str,
+) -> Option<VerifyRefusal<'static>> {
     if !view.has_key() || !view.key_is_scoped() {
         return None;
     }
@@ -203,7 +206,7 @@ fn fallback_pools_authorized(view: &dyn PoolView, pool: &str) -> Option<VerifyRe
     let mut current: Option<String> = None;
     loop {
         let next = view.on_exhausted_fallback(current.as_deref().unwrap_or(pool))?;
-        if let Some(refusal) = pool_authorized(view, &next) {
+        if let Some(refusal) = member_set_authorized(view, &next) {
             return Some(refusal);
         }
         if let Some(walked) = current.take() {
@@ -224,10 +227,10 @@ fn priced<'n>(view: &dyn PoolView, name: &'n str) -> Option<VerifyRefusal<'n>> {
 }
 
 pub fn destination_guard<'n>(view: &dyn PoolView, pool: &'n str) -> Result<(), VerifyRefusal<'n>> {
-    if let Some(r) = pool_authorized(view, pool) {
+    if let Some(r) = member_set_authorized(view, pool) {
         return Err(r);
     }
-    if let Some(r) = fallback_pools_authorized(view, pool) {
+    if let Some(r) = fallback_member_sets_authorized(view, pool) {
         return Err(r);
     }
     if let Some(r) = priced(view, pool) {

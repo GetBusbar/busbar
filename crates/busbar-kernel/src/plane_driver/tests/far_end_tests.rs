@@ -5463,7 +5463,7 @@ async fn native_retry_mints_for_the_actual_second_destination() {
                 NativeBindingSpec {
                     key: SelectedRouteKey {
                         plane: "plane".into(),
-                        pool: "p".into(),
+                        member_set: "p".into(),
                         member: name.clone().into(),
                     },
                     destination,

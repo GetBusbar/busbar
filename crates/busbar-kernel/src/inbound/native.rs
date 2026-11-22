@@ -288,7 +288,7 @@ impl PhysicalListener {
                 bound: self.bound.clone(),
             },
             facts: Arc::new(facts),
-            streams: Arc::new(Mutex::new(HashMap::default())),
+            flows: Arc::new(Mutex::new(HashMap::default())),
             revocation: Arc::default(),
         }
     }
@@ -405,7 +405,7 @@ fn accepted_text(text: &str) -> Result<String, StorageDenied> {
     Ok(owned)
 }
 
-type Streams = Arc<Mutex<HashMap<u64, Weak<StreamState>>>>;
+type Flows = Arc<Mutex<HashMap<u64, Weak<StreamState>>>>;
 
 /// A request's arrival: the ONE monotonic clock reading its admission made, and the deadline
 /// derived from that same reading. The binding records both, so nothing on the request path reads
@@ -443,7 +443,7 @@ impl Arrival {
 pub struct PhysicalConnection {
     listener: PhysicalListener,
     facts: Arc<AcceptedConnection>,
-    streams: Streams,
+    flows: Flows,
     /// Fired when a credential or grant a live request of this connection was admitted on is
     /// revoked ([`RequestBinding::watch_revocation`]).
     revocation: Arc<RevocationCut>,
@@ -500,11 +500,11 @@ impl PhysicalConnection {
             _request: request.clone(),
         });
         {
-            let mut streams = self.streams.lock().unwrap_or_else(PoisonError::into_inner);
-            if streams.get(&stream).and_then(Weak::upgrade).is_some() {
+            let mut flows = self.flows.lock().unwrap_or_else(PoisonError::into_inner);
+            if flows.get(&stream).and_then(Weak::upgrade).is_some() {
                 return Err(ArrivalRefusal::DuplicateStream);
             }
-            streams.insert(stream, Arc::downgrade(&state));
+            flows.insert(stream, Arc::downgrade(&state));
         }
         let binding = Arc::new(RequestBinding {
             handle: self.listener.handle.clone(),
@@ -533,7 +533,7 @@ impl PhysicalConnection {
             StreamOwner {
                 stream,
                 state,
-                streams: self.streams.clone(),
+                flows: self.flows.clone(),
             },
         ))
     }
@@ -541,7 +541,7 @@ impl PhysicalConnection {
     /// Consume cancellation only through this connection's exact live stream owner.
     /// The bridge resolves numeric input events to these owners before starting async work.
     pub fn cancel(&self, owner: &StreamOwner) -> bool {
-        if !Arc::ptr_eq(&self.streams, &owner.streams) {
+        if !Arc::ptr_eq(&self.flows, &owner.flows) {
             return false;
         }
         owner.retire()
@@ -549,9 +549,8 @@ impl PhysicalConnection {
 }
 impl Drop for PhysicalConnection {
     fn drop(&mut self) {
-        let streams =
-            std::mem::take(&mut *self.streams.lock().unwrap_or_else(PoisonError::into_inner));
-        for state in streams.into_values().filter_map(|state| state.upgrade()) {
+        let flows = std::mem::take(&mut *self.flows.lock().unwrap_or_else(PoisonError::into_inner));
+        for state in flows.into_values().filter_map(|state| state.upgrade()) {
             state.cancel();
         }
     }
@@ -616,17 +615,17 @@ impl StreamState {
 pub struct StreamOwner {
     stream: u64,
     state: Arc<StreamState>,
-    streams: Streams,
+    flows: Flows,
 }
 impl StreamOwner {
     fn retire(&self) -> bool {
         let removed = {
-            let mut streams = self.streams.lock().unwrap_or_else(PoisonError::into_inner);
-            let same = streams
+            let mut flows = self.flows.lock().unwrap_or_else(PoisonError::into_inner);
+            let same = flows
                 .get(&self.stream)
                 .is_some_and(|current| Weak::ptr_eq(current, &Arc::downgrade(&self.state)));
             if same {
-                streams.remove(&self.stream);
+                flows.remove(&self.stream);
             }
             same
         };

@@ -401,7 +401,7 @@ fn binding(port: Arc<dyn AuthPort>, auth_instance: u64, member: &str) -> NativeB
     let spec = NativeBindingSpec {
         key: SelectedRouteKey {
             plane: "models".into(),
-            pool: "providers".into(),
+            member_set: "providers".into(),
             member: member.into(),
         },
         destination: DestinationId::new(auth_instance),

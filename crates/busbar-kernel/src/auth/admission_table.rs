@@ -501,7 +501,7 @@ pub struct Row {
     pub code: u32,
     pub by: BodyBy,
     /// A wire format may choose the status (row 17 only); `status` is core's own shape.
-    pub dialect_status: bool,
+    pub wire_status: bool,
     /// The `Retry-After` seconds, where the row has a figure to state.
     pub retry_after_s: Option<u32>,
     /// The row sends `WWW-Authenticate`.
@@ -547,7 +547,7 @@ impl Refusal {
             status: 0,
             code: 0,
             by: BodyBy::Core,
-            dialect_status: false,
+            wire_status: false,
             retry_after_s: None,
             challenge: false,
             allow: None,
@@ -679,7 +679,7 @@ impl Refusal {
                 status: 402,
                 code: R_BUDGET,
                 by: plane,
-                dialect_status: true,
+                wire_status: true,
                 retry_after_s,
                 ..base
             },
@@ -860,7 +860,7 @@ pub fn decide(target: Target<'_>, facts: &Facts) -> Decision {
     }
     // From here the caller is verified wherever the record asked for it.
     let known = verified;
-    // Approve before the request's shape (ONE-PATH step 3, DESIGN-REFINE GS-1, ARCH-DECISIONS 7):
+    // Approve before the request's shape (ONE-PATH step 3, DESIGN-REFINE GS-1, architecture rule 7):
     // wherever core judges the grant before the plane is called, a grant judged denied is the
     // answer before the upgrade request or the body is judged. An upgrade has no body to wait
     // for, so its grant is asked before its upgrade request.

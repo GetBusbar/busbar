@@ -237,7 +237,7 @@ pub(crate) fn judge(
 }
 
 /// Whether `key` carries the scope `record` requires at all, judged by the one grant judgement
-/// ([`crate::plane_grants::grant::holds_kind`]): KEY ACCESS IS DENY BY DEFAULT (ARCH-DECISIONS 7),
+/// ([`crate::plane_grants::grant::holds_kind`]): KEY ACCESS IS DENY BY DEFAULT (architecture rule 7),
 /// so the key must hold a grant of a kind the record names (its walk kind or a selected kind). A
 /// key that states no grant list, a key granted only other kinds and an admin key (it carries no
 /// data-plane grant) hold none. A route whose record states scope none requires none. A listing

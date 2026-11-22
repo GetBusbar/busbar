@@ -122,7 +122,7 @@ impl CatalogPlan {
                 plane: &self.instance,
                 image: &self.image,
                 provider: &target.provider,
-                dialect: Some(&target.dialect),
+                wire_format: Some(&target.dialect),
             })
     }
 }

@@ -100,7 +100,7 @@ pub(super) fn before_verification(
         .driver
         .render_unverified(route, &head.method, &head.target, &record)
     {
-        Some(rendered) => core_answer::in_dialect(core, refusal, rendered),
+        Some(rendered) => core_answer::in_wire_format(core, refusal, rendered),
         None => core,
     };
     data::refusal_response(answer.into_items(), &binding.request().storage())

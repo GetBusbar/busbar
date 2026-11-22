@@ -343,7 +343,7 @@ pub async fn issue_self_key(
     let SelfMint {
         principal,
         team,
-        granted_scopes: pools,
+        granted_scopes,
         ttl,
     } = match admit_identified_self_mint(
         module,
@@ -361,7 +361,7 @@ pub async fn issue_self_key(
     };
 
     let provisioner = Arc::new(HandleProvisioner::new(handle.clone(), principal.id.clone()));
-    let keys = DeterministicEd25519Keys::new(gov, module, team, pools, provisioner);
+    let keys = DeterministicEd25519Keys::new(gov, module, team, granted_scopes, provisioner);
     match issue_key(&keys, principal, ttl, refresh).await {
         Ok(k) => SelfKeyIssue::Issued {
             subject: principal.id.clone(),

@@ -555,7 +555,7 @@ pub enum VerifierUnavailable {
     /// Its instance's `max_inflight` was full and the call was not queued.
     /// HTTP callers report 503 for this overload.
     Overloaded,
-    /// It answered NO VERDICT: FAILED (a module failure, e.g. an OIDC plugin whose key set is
+    /// It answered NO VERDICT: FAILED (a module failure, e.g. an identity provider plugin whose key set is
     /// unavailable), a FAULT, or a timeout. HTTP callers report 503 for this module failure,
     /// never 401.
     NoVerdict,
@@ -792,9 +792,9 @@ fn sender_constraint_native(
 }
 
 fn unauthorized_ingress_response(ingress: crate::plane_driver::dispatch::Ingress) -> Response {
-    let dialect = crate::ingress::native::envelope_dialect(ingress);
-    let message = vendor_auth_failure_message(dialect);
-    let (status, kind) = auth_failure_status_and_kind(dialect);
+    let wire_format = crate::ingress::native::envelope_wire_format(ingress);
+    let message = vendor_auth_failure_message(wire_format);
+    let (status, kind) = auth_failure_status_and_kind(wire_format);
     crate::ingress::native::native_error(ingress, status, kind, message)
 }
 
@@ -926,7 +926,7 @@ async fn run_admin_chain(
     carried: &mut AdminCarried,
     invocation: Option<&native_admin::Invocation>,
 ) -> AdminChainAnswer {
-    // No anonymous admin posture (ADMIN-API-1.6-ONE-MODEL §8.1): an empty chain identifies no one,
+    // No anonymous admin posture (admin API 1.6 spec §8.1): an empty chain identifies no one,
     // so it falls through to the closed verdict below. Boot refuses `admin_auth: []` (§8.1.1).
     let candidate = carried_named(
         app.admin_modules
@@ -1682,7 +1682,7 @@ pub(crate) fn admin_scope_from_bindings(
 }
 
 /// The per-verb allow-list an identified admin principal holds beside its rung grants.
-/// Each verb is authorized by the per-verb allow-list on the admin token
+/// Each verb is authorized by the per-verb allow-list on the admin credential
 /// (`verbs: [ … ]` or `verbs: "*"`; `read-only` and
 /// `full` stay the 1.5.5 shorthands). Built only for a principal some bound role grants verbs BY
 /// NAME; every other principal is judged on its rungs alone, as 1.5.5 judged it.
@@ -1726,7 +1726,7 @@ fn admin_rejected_response(reason: &str) -> Response {
     response
 }
 
-/// The admin door's 429: `rate_limited` (BUSBAR-8108) with the REAL time until the source's oldest
+/// The admin door's 429: `rate_limited` (BUSBAR-8108) with the ACTUAL time until the source's oldest
 /// refused credential leaves its window.
 fn rate_limited_after(retry_after_secs: u64) -> Response {
     let mut response = rate_limited_response();

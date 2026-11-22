@@ -112,7 +112,7 @@ impl Drop for Head {
     }
 }
 
-/// A deep copy of every field, counted (SINGLE-PATH SP-A2): a unit shares its heads, so a copy
+/// A deep copy of every field, counted (SINGLE-PATH SP-A2): units share their heads, so a copy
 /// is a cost the probes see.
 impl Clone for Head {
     fn clone(&self) -> Self {
@@ -238,7 +238,7 @@ pub struct Refuse {
     pub framing: Option<u64>,
     /// The request being refused, as the transport decoded it (`UnitRefuseIn::request`): its path
     /// shapes the bytes of a refusal with no unit (no route, a method miss, an over-gate body) as
-    /// 1.5.5's router shaped them, by the path's dialect. A unit's own head, when it holds one, is
+    /// 1.5.5's router shaped them, by the path's wire format. A unit's own head, when it holds one, is
     /// read first; with neither, the line's route path, else the listener's root.
     pub request: Option<Head>,
 }
@@ -427,12 +427,12 @@ pub struct Listener {
     /// The generation's application state: its mount table shapes the refusals, its governance
     /// holds the replay claims.
     pub app: Arc<App>,
-    /// The door routes' unit-less refusals: a claimant's 401 under its refusal dialect.
+    /// The door routes' unit-less refusals: a claimant's 401 under its refusal wire format.
     pub door_refusals: Vec<crate::plane_routes::PlaneRefusalSpec>,
     /// Each line's handle id, in the list's order, as the root minted it from the ref-id space's
     /// line half ([`is_line_id`]).
     pub ids: Vec<u64>,
-    /// Whether a request's path is answered by a dialect that signs, supplied by [`SignedIngress`].
+    /// Whether a request's path is answered by a wire format that signs, supplied by [`SignedIngress`].
     pub signed_ingress: SignedIngress,
     /// Physical claimant resolution. Absent only for the original root listener API.
     pub scope: Option<ListenerScope>,
@@ -1307,7 +1307,7 @@ struct FramingListener {
     listener: u64,
     generation: u64,
     opening: Option<Arc<Table>>,
-    ended_streams: HashSet<u64>,
+    ended_flows: HashSet<u64>,
     /// The generation and table each live stream was granted; they retire with the listener.
     grants: HashMap<u64, (u64, Arc<Table>)>,
     status: FramingStatus,
@@ -1709,7 +1709,7 @@ impl Inbound {
                         listener,
                         generation,
                         opening: Some(Arc::clone(&table)),
-                        ended_streams: HashSet::default(),
+                        ended_flows: HashSet::default(),
                         grants: HashMap::default(),
                         status: FramingStatus::Active,
                     },
@@ -1817,7 +1817,7 @@ impl Inbound {
             return Err(UNIT_FOREIGN);
         }
         let stream = units.get(&id).ok_or(UNIT_FOREIGN)?.binding.stream;
-        if binding.ended_streams.contains(&stream) {
+        if binding.ended_flows.contains(&stream) {
             return Err(UNIT_FOREIGN);
         }
         let mut unit = units.remove(&id).ok_or(UNIT_FOREIGN)?;
@@ -1831,7 +1831,7 @@ impl Inbound {
                 listener: source.listener,
                 generation,
                 opening: None,
-                ended_streams: HashSet::default(),
+                ended_flows: HashSet::default(),
                 grants: HashMap::default(),
                 status: FramingStatus::Adopting,
             },
@@ -1865,9 +1865,7 @@ impl Inbound {
         if !held
             .get(stage.source.owner, stage.source.leg)
             .is_some_and(|source| source.status == FramingStatus::Detached)
-            || destination
-                .ended_streams
-                .contains(&stage.unit.binding.stream)
+            || destination.ended_flows.contains(&stage.unit.binding.stream)
         {
             return Err(UNIT_FOREIGN);
         }
@@ -1904,7 +1902,7 @@ impl Inbound {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
             let binding = held.get(owner, framing).ok_or(NO_LIST)?;
-            if binding.status != FramingStatus::Active || binding.ended_streams.contains(&stream) {
+            if binding.status != FramingStatus::Active || binding.ended_flows.contains(&stream) {
                 return Err(UNIT_FOREIGN);
             }
             if let Some((granted, _)) = binding.grants.get(&stream) {
@@ -1928,7 +1926,7 @@ impl Inbound {
         {
             return Err(UNIT_FOREIGN);
         }
-        if binding.ended_streams.contains(&stream) {
+        if binding.ended_flows.contains(&stream) {
             return Err(UNIT_FOREIGN);
         }
         match binding.grants.entry(stream) {
@@ -2015,7 +2013,7 @@ impl Inbound {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         let binding = held.get(owner, framing).ok_or(NO_LIST)?;
-        if binding.status != FramingStatus::Active || binding.ended_streams.contains(&stream) {
+        if binding.status != FramingStatus::Active || binding.ended_flows.contains(&stream) {
             return Err(UNIT_FOREIGN);
         }
         let mut units = self.units();
@@ -2115,7 +2113,7 @@ impl Inbound {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         let retired_grant = held.get_mut(owner, framing).and_then(|binding| {
-            binding.ended_streams.insert(stream);
+            binding.ended_flows.insert(stream);
             binding.grants.remove(&stream)
         });
         let retired_units = self.units().take_stream(owner, framing, stream);
@@ -2212,7 +2210,7 @@ impl Inbound {
             match held.get(owner, framing) {
                 Some(listener) => {
                     if listener.status != FramingStatus::Active
-                        || listener.ended_streams.contains(&binding.stream)
+                        || listener.ended_flows.contains(&binding.stream)
                         || !listener
                             .grants
                             .get(&binding.stream)
@@ -2278,7 +2276,7 @@ impl Inbound {
         if let Some(framing) = binding.framing {
             if held.get(owner, framing).is_some_and(|listener| {
                 listener.status != FramingStatus::Active
-                    || listener.ended_streams.contains(&binding.stream)
+                    || listener.ended_flows.contains(&binding.stream)
             }) {
                 return None;
             }

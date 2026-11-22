@@ -234,9 +234,9 @@ pub fn unapproved<'a>(upstreams: impl IntoIterator<Item = &'a str>) -> Vec<(Stri
 
 /// The trust book planes run on (IF §12.14): the kernel's judge ([`kernel_book::TrustBook`], the serving
 /// kernel's own, so the core admin trust API lists and decides the same keys) over core's durable trust record
-/// ([`DemotionRecord`]: the host-private `trust` rows of the core Store the admin trust verbs keep their decisions
+/// ([`DemotionRecord`]: the host-private `trust` rows of the core Store the admin trust verbs keep their rulings
 /// in), keyed by the plane instance name and the configured upstream name, so every replica and every restart
-/// reads the same decisions, whichever path made them.
+/// reads the same rulings, whichever path made them.
 pub struct CoreTrustBook {
     book: Arc<kernel_book::TrustBook>,
     record: Arc<DemotionRecord>,
@@ -286,7 +286,7 @@ impl CoreTrustBook {
     }
 
     /// Reads what plane instance `plane_name` is admitted with (its approvals, one per configured upstream, from
-    /// [`approval_entry`] or [`unapproved`], and the decisions and quarantines the durable record holds for it)
+    /// [`approval_entry`] or [`unapproved`], and the rulings and quarantines the durable record holds for it)
     /// WITHOUT touching the live book: nothing changes until [`StagedAdmission::commit`], so a generation refused
     /// at any point before its publication leaves the book exactly as it was (TRUST-RELOAD-STAGE). A reload
     /// admits again; a counterparty whose declaration did not change keeps its state. A counterparty decided after

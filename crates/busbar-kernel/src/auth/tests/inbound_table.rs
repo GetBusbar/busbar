@@ -674,7 +674,7 @@ fn the_refusal_rows() {
             "{refusal:?}"
         );
         assert_eq!(
-            found.dialect_status,
+            found.wire_status,
             matches!(refusal, Refusal::BudgetSpent { .. })
         );
         assert_eq!(
@@ -1510,7 +1510,7 @@ fn a_governance_block_is_answered_by_its_row() {
             retry_after_s: None
         }
         .row(true)
-        .dialect_status
+        .wire_status
     );
     assert_eq!(
         Refusal::GroupUnknown.row(true).retry_after_s,

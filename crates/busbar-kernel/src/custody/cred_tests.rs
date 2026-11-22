@@ -674,7 +674,7 @@ fn observed(fx: &Fixture) -> Outcomes {
     let spec = NativeBindingSpec {
         key: SelectedRouteKey {
             plane: "plane".into(),
-            pool: "p".into(),
+            member_set: "p".into(),
             member: "m0".into(),
         },
         destination: DestinationId::new(1),

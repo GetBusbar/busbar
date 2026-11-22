@@ -25,7 +25,7 @@ use crate::refresh::{Report, Throttle, HOST_REPORT};
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct SelectedRouteKey {
     pub plane: Box<str>,
-    pub pool: Box<str>,
+    pub member_set: Box<str>,
     pub member: Box<str>,
 }
 
@@ -58,7 +58,7 @@ const REFRESH_ACTION: &str = "upstream_credential.refresh";
 /// The credential cache hands it the outcomes of the binding's keys ([`CredCache::observe`]).
 pub(crate) struct NativeReport {
     plane: Box<str>,
-    pool: Box<str>,
+    member_set: Box<str>,
     member: Box<str>,
     upstream: Box<str>,
     auth_instance: u64,
@@ -71,7 +71,7 @@ impl NativeReport {
     pub(crate) fn of(spec: &NativeBindingSpec, report: &'static dyn Report) -> Self {
         Self {
             plane: spec.key.plane.clone(),
-            pool: spec.key.pool.clone(),
+            member_set: spec.key.member_set.clone(),
             member: spec.key.member.clone(),
             upstream: spec.upstream.clone(),
             auth_instance: spec.auth_instance,
@@ -89,13 +89,13 @@ impl NativeReport {
     }
 
     fn resource(&self) -> String {
-        format!("member:{}/{}/{}", self.plane, self.pool, self.member)
+        format!("member:{}/{}/{}", self.plane, self.member_set, self.member)
     }
 
     fn fields(&self, cause: &'static str, code: u32) -> Vec<(&'static str, String)> {
         vec![
             ("plane", self.plane.to_string()),
-            ("pool", self.pool.to_string()),
+            ("pool", self.member_set.to_string()),
             ("member", self.member.to_string()),
             ("upstream", self.upstream.to_string()),
             ("reference", self.source()),
@@ -178,7 +178,7 @@ impl NativeReport {
             CredOutcome::Recovered => {
                 let fields = vec![
                     ("plane", self.plane.to_string()),
-                    ("pool", self.pool.to_string()),
+                    ("pool", self.member_set.to_string()),
                     ("member", self.member.to_string()),
                     ("reference", self.source()),
                 ];
@@ -249,7 +249,7 @@ impl NativeBinding {
             || spec.auth_instance == 0
             || spec.credential_namespace == 0
             || spec.key.plane.is_empty()
-            || spec.key.pool.is_empty()
+            || spec.key.member_set.is_empty()
             || spec.key.member.is_empty()
             || spec.upstream.is_empty()
         {
@@ -383,12 +383,12 @@ impl NativeRouteBindings {
         rows: impl IntoIterator<Item = (Box<str>, Box<str>, DestinationId, SelectedCredential)>,
     ) -> Result<Self, PortError> {
         let mut bindings: BindingRows = BTreeMap::new();
-        for (pool, member, destination, credential) in rows {
-            if pool.is_empty() || member.is_empty() {
+        for (member_set, member, destination, credential) in rows {
+            if member_set.is_empty() || member.is_empty() {
                 return Err(refused());
             }
             if let SelectedCredential::Required(binding) = &credential {
-                if binding.key().pool != pool
+                if binding.key().member_set != member_set
                     || binding.key().member != member
                     || binding.destination() != destination
                 {
@@ -396,7 +396,7 @@ impl NativeRouteBindings {
                 }
             }
             if bindings
-                .entry(pool)
+                .entry(member_set)
                 .or_default()
                 .insert(member, (destination, credential))
                 .is_some()
@@ -409,13 +409,13 @@ impl NativeRouteBindings {
 
     pub fn select(
         &self,
-        pool: &str,
+        member_set: &str,
         member: &str,
         destination: DestinationId,
     ) -> Result<&SelectedCredential, PortError> {
         let (stored, credential) = self
             .rows
-            .get(pool)
+            .get(member_set)
             .and_then(|rows| rows.get(member))
             .ok_or_else(refused)?;
         if *stored != destination {

@@ -38,7 +38,7 @@ fn member<'a>(plane: &'a str, provider: &'a str) -> MemberView<'a> {
         plane,
         image: "models",
         provider,
-        dialect: None,
+        wire_format: None,
     }
 }
 
@@ -432,7 +432,7 @@ fn configured_member_dialect_selects_its_own_image_local_auth_row() {
     let members = [
         member("models1", "p"),
         MemberView {
-            dialect: Some("anthropic"),
+            wire_format: Some("anthropic"),
             ..member("models1", "p")
         },
     ];

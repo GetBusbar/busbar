@@ -4268,7 +4268,7 @@ impl ValidateOpened {
                 plane: "validate",
                 image: "",
                 provider: view.name,
-                dialect: None,
+                wire_format: None,
             })
             .collect();
         let bindings = match auth_bindings::bind_providers(&ProviderPlan {

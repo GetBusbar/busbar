@@ -492,7 +492,7 @@ fn test_unauthorized_body_carries_no_busbar_vocabulary() {
     ];
     for path in paths {
         let ingress = crate::plane_driver::dispatch::Ingress::Fallback(
-            crate::ingress::protocols::residual_dialect_for_path(path),
+            crate::ingress::protocols::residual_wire_format_for_path(path),
         );
         let response = unauthorized_ingress_response(ingress);
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
