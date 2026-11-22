@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The 1.5.5 admin token becomes its digest (ADMIN-TOKEN-MIGRATE; docs/migration-1.6.md "The admin
-//! token becomes a digest on the first boot").
+//! The 1.5.5 operator token becomes its digest (docs/migration-1.6.md, the section on the operator
+//! credential's digest written on the first boot).
 //!
 //! A 1.5.5 operator credential is a secret reference on its `identity-providers` definition,
 //! `<name>: {module: <operator>, token: <reference>}`. 1.6.0 reads the operator credential only as
@@ -96,7 +96,7 @@ fn operator_tokens<'a>(
         };
         if !unwritten {
             return Err(Refusal::Config(format!(
-                "{SECTION}.{name}: carries both the 1.5.5 admin token reference (`{TOKEN_KEY}:`) \
+                "{SECTION}.{name}: carries both the 1.5.5 operator token reference (`{TOKEN_KEY}:`) \
                  and `{SETTINGS_KEY}:`, so the upgrade cannot tell which is the operator \
                  credential; remove `{SETTINGS_KEY}:` to have the upgrade write the digest of the \
                  token, or remove `{TOKEN_KEY}:` when `{SETTINGS_KEY}` already holds \
@@ -120,7 +120,7 @@ pub(crate) fn report_operator_tokens(
 ) -> Result<(), Refusal> {
     for (name, _) in operator_tokens(resolved, operator)? {
         report.push(format!(
-            "{SECTION}.{name}: the 1.5.5 admin token reference (`{TOKEN_KEY}:`) becomes the \
+            "{SECTION}.{name}: the 1.5.5 operator token reference (`{TOKEN_KEY}:`) becomes the \
              token's SHA-256 digest in `{SETTINGS_KEY}: {{{DIGEST_KEY}}}` when config.yaml is \
              written, resolved once by core for this upgrade; the digest is not logged and the \
              original reference is kept in config.yaml{BACKUP_SUFFIX}. Busbar no longer holds \
@@ -176,11 +176,11 @@ fn rewrite_operator_tokens(
     for (name, token) in found {
         let digest = digest_of(token).map_err(|why| {
             Refusal::Config(format!(
-                "{SECTION}.{name}.{TOKEN_KEY}: the upgrade could not resolve the 1.5.5 admin \
+                "{SECTION}.{name}.{TOKEN_KEY}: the upgrade could not resolve the 1.5.5 operator \
                  token reference to write its SHA-256 digest ({why}); nothing was written. Make \
                  the reference resolvable for this boot, or replace `{TOKEN_KEY}:` with \
                  `{SETTINGS_KEY}: {{{DIGEST_KEY}: \"<digest>\"}}`, where <digest> is the SHA-256 \
-                 of the admin token as 64 lower-case hex characters: `printf %s \"$token\" | \
+                 of the operator token as 64 lower-case hex characters: `printf %s \"$token\" | \
                  openssl dgst -sha256 -r | cut -d' ' -f1`"
             ))
         })?;
@@ -234,5 +234,5 @@ fn lower_hex(digest: &[u8; 32]) -> String {
 }
 
 #[cfg(test)]
-#[path = "tests/admin_token_tests.rs"]
+#[path = "tests/operator_token_tests.rs"]
 mod tests;

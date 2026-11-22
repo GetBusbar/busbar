@@ -208,7 +208,7 @@ fn v0(text: &str, work: &mut Work<'_>) -> Result<String, Refusal> {
         work.report,
     )?;
     crate::secret_instances::name_modules(root, work.report)?;
-    crate::admin_token::report_operator_tokens(
+    crate::operator_token::report_operator_tokens(
         template.resolved(),
         &work.facts.operator,
         work.report,

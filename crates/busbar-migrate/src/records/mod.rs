@@ -173,9 +173,9 @@ pub struct UsageCell {
     pub headless: bool,
     /// The head: requests and billable requests (token fields 0).
     pub head: Units,
-    /// Per model, in the store's order.
-    pub models: Vec<(String, Units)>,
-    /// Per model entry, in the same order: its counts by the plane's declared classes (scale 6), read from a
+    /// Per lane (1.5.5's priced name), in the store's order.
+    pub lanes: Vec<(String, Units)>,
+    /// Per lane, in the same order: its counts by the plane's declared classes (scale 6), read from a
     /// legacy row by name; empty for an entry read from the 1.5.5 fixed layout (its counts are in [`Units`]).
     pub classes: Vec<Vec<(String, u64)>>,
 }
@@ -189,8 +189,8 @@ pub struct Metering {
     pub key_id: String,
     /// The provider.
     pub provider: String,
-    /// The model.
-    pub model: String,
+    /// The lane (1.5.5's priced name).
+    pub lane: String,
     /// The key's group when it was used.
     pub key_group_at_use: String,
     /// The pricing version.
@@ -665,9 +665,9 @@ pub fn run_with(
 }
 
 /// [`run_with`] on the converting boot, with the groups the planes' answers renamed
-/// (`(1.5.5 name, written name)`, `busbar_migrate::Applied::renamed`): each key's pool grant is
-/// rewritten by [`self_keys::rename_pool_grants`] as it is written, so it reaches exactly the pools
-/// it reached in 1.5.5 (MIG-RENAME-GRANTS).
+/// (`(1.5.5 name, written name)`, `busbar_migrate::Applied::renamed`): each key's group grant is
+/// rewritten by [`self_keys::rename_group_grants`] as it is written, so it reaches exactly the groups
+/// it reached in 1.5.5.
 ///
 /// # Errors
 /// As [`run_with`].
@@ -681,7 +681,7 @@ pub fn run_renamed(
 ) -> Result<Option<Report>, Refusal> {
     let regrant = |native: &mut Native| {
         if let Native::Key(key) = native {
-            self_keys::rename_pool_grants(key, renamed);
+            self_keys::rename_group_grants(key, renamed);
         }
     };
     let found = pass(store, legacy)?;

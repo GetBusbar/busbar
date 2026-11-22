@@ -8,10 +8,10 @@
 //! `D_LEGACY_CLASS`). What 1.5.5's own read did is done here, once, for every store alike:
 //! - a negative count (a request count, a plane's count, a revision) reads as 0;
 //! - the rows of one usage read key `(bucket_id, window_start)` fold into one record ([`Fold`]): the
-//!   request counts of every row summed, a row with no model (or the empty model) the key's head,
-//!   every other row one model entry.
+//!   request counts of every row summed, a row with no lane (or the empty lane) the key's head,
+//!   every other row one lane entry.
 //!
-//! Money is never guessed: a count above what 1.6.0 stores refuses BOUNDS; a model twice in one read
+//! Money is never guessed: a count above what 1.6.0 stores refuses BOUNDS; a lane twice in one read
 //! key, or a head row holding the plane's counts, refuses UNKNOWN; every sum is `checked_add`; and
 //! the totals of the rows equal the totals of the records they fold into ([`Totals`]).
 
@@ -271,8 +271,8 @@ pub(super) struct Part {
     table: String,
     bucket: String,
     window_start: i64,
-    /// `None`: a head row (the table has no model column, or the row's model is empty).
-    model: Option<String>,
+    /// `None`: a head row (the table has no lane column, or the row's lane is empty).
+    lane: Option<String>,
     requests: u64,
     billable_requests: u64,
     classes: Vec<(String, u64)>,
@@ -375,7 +375,7 @@ pub(super) fn read(
                     bucket: day_bucket(&named)?,
                     key_id: named.text("key_id")?.to_owned(),
                     provider: named.text("provider")?.to_owned(),
-                    model: named.text("model")?.to_owned(),
+                    lane: named.text("model")?.to_owned(),
                     key_group_at_use: named.text("key_group_at_use")?.to_owned(),
                     pricing_version: named.text("pricing_version")?.to_owned(),
                     units: Units {
@@ -404,7 +404,7 @@ fn day_bucket(named: &Named<'_>) -> Result<String, Refusal> {
         .ok_or_else(|| named.wrong("bucket", "is not a whole day number"))
 }
 
-/// One row of a usage table: its read key, its model (none for a head row), its request counts (a
+/// One row of a usage table: its read key, its lane (none for a head row), its request counts (a
 /// column the table does not have counts 0: the store kept that count in another of its tables) and
 /// the plane's counts.
 fn usage_part(named: &Named<'_>, legacy: &LegacyColumns<'_>) -> Result<Part, Refusal> {
@@ -416,8 +416,8 @@ fn usage_part(named: &Named<'_>, legacy: &LegacyColumns<'_>) -> Result<Part, Ref
     if named.has("bucket_scope") {
         named.text("bucket_scope")?;
     }
-    let model = if named.has("model") {
-        Some(named.text("model")?).filter(|model| !model.is_empty())
+    let lane = if named.has("model") {
+        Some(named.text("model")?).filter(|lane| !lane.is_empty())
     } else {
         None
     };
@@ -429,10 +429,10 @@ fn usage_part(named: &Named<'_>, legacy: &LegacyColumns<'_>) -> Result<Part, Ref
         }
     };
     let classes = named.classes(&USAGE_COLUMNS, legacy)?;
-    if model.is_none() {
+    if lane.is_none() {
         if let Some((class, _)) = classes.first() {
             return Err(Refusal::Unknown(format!(
-                "a head row (no model) of legacy table `{}` at read key ({bucket}, \
+                "a head row (no lane) of legacy table `{}` at read key ({bucket}, \
                  {window_start}) holds a count of class `{class}`; 1.5.5 never writes this and \
                  never read it, so it is not guessed: nothing native was written",
                 named.table
@@ -443,7 +443,7 @@ fn usage_part(named: &Named<'_>, legacy: &LegacyColumns<'_>) -> Result<Part, Ref
         table: named.table.to_owned(),
         bucket: bucket.to_owned(),
         window_start,
-        model: model.map(str::to_owned),
+        lane: lane.map(str::to_owned),
         requests: count("requests")?,
         billable_requests: count("billable_requests")?,
         classes,
@@ -451,7 +451,7 @@ fn usage_part(named: &Named<'_>, legacy: &LegacyColumns<'_>) -> Result<Part, Ref
 }
 
 /// The rows of one usage read key, folded as 1.5.5's read folded them: every row's request counts
-/// summed, a head row marks the key headed, every other row one model entry with the plane's counts.
+/// summed, a head row marks the key headed, every other row one lane entry with the plane's counts.
 #[derive(Debug)]
 pub(super) struct Fold {
     bucket: String,
@@ -461,7 +461,7 @@ pub(super) struct Fold {
     headed: bool,
     requests: u64,
     billable_requests: u64,
-    models: Vec<(String, Vec<(String, u64)>)>,
+    lanes: Vec<(String, Vec<(String, u64)>)>,
 }
 
 impl Fold {
@@ -474,14 +474,14 @@ impl Fold {
             headed: false,
             requests: 0,
             billable_requests: 0,
-            models: Vec::new(),
+            lanes: Vec::new(),
         }
     }
 
     /// Fold one more row of the key in.
     ///
     /// # Errors
-    /// BOUNDS when a summed request count exceeds what 1.6.0 stores; UNKNOWN for a model the key
+    /// BOUNDS when a summed request count exceeds what 1.6.0 stores; UNKNOWN for a lane the key
     /// already holds (rows that differ only by a column 1.5.5's read ignored; 1.5.5 never writes
     /// this), naming the table ids.
     pub(super) fn add(&mut self, part: Part) -> Result<(), Refusal> {
@@ -495,13 +495,13 @@ impl Fold {
             self.billable_requests,
             part.billable_requests,
         )?;
-        let Some(model) = part.model else {
+        let Some(lane) = part.lane else {
             self.headed = true;
             return Ok(());
         };
-        if self.models.iter().any(|(known, _)| *known == model) {
+        if self.lanes.iter().any(|(known, _)| *known == lane) {
             return Err(Refusal::Unknown(format!(
-                "model `{model}` appears twice in read key ({}, {}) of legacy table `{}`: the rows \
+                "lane `{lane}` appears twice in read key ({}, {}) of legacy table `{}`: the rows \
                  differ only by a column 1.5.5's read ignored, and 1.5.5 never writes this; delete \
                  one. Nothing native was written",
                 self.bucket,
@@ -509,7 +509,7 @@ impl Fold {
                 self.tables.join("`, `")
             )));
         }
-        self.models.push((model, part.classes));
+        self.lanes.push((lane, part.classes));
         Ok(())
     }
 
@@ -518,13 +518,13 @@ impl Fold {
         !self.headed && self.requests == 0 && self.billable_requests == 0
     }
 
-    /// The usage record of the key: the summed requests its head, each model's counts by class.
+    /// The usage record of the key: the summed requests its head, each lane's counts by class.
     pub(super) fn cell(self) -> UsageCell {
         let headless = self.headless();
-        let (models, classes): (Vec<(String, Units)>, Vec<Vec<(String, u64)>>) = self
-            .models
+        let (lanes, classes): (Vec<(String, Units)>, Vec<Vec<(String, u64)>>) = self
+            .lanes
             .into_iter()
-            .map(|(model, counts)| ((model, Units::default()), counts))
+            .map(|(lane, counts)| ((lane, Units::default()), counts))
             .unzip();
         UsageCell {
             bucket: self.bucket,
@@ -535,7 +535,7 @@ impl Fold {
                 billable_requests: self.billable_requests,
                 ..Units::default()
             },
-            models,
+            lanes,
             classes,
         }
     }
@@ -598,7 +598,7 @@ impl Totals {
             ),
             Native::Usage(cell) => {
                 self.add(cell.head.requests, cell.head.billable_requests, &[])?;
-                for ((_, units), classes) in cell.models.iter().zip(&cell.classes) {
+                for ((_, units), classes) in cell.lanes.iter().zip(&cell.classes) {
                     self.add(units.requests, units.billable_requests, classes)?;
                 }
                 Ok(())

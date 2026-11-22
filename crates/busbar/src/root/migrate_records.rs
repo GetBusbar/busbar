@@ -382,7 +382,7 @@ fn ledger_of(cell: &records::UsageCell) -> UsageLedger {
         requests: cell.head.requests,
         billable_requests: cell.head.billable_requests,
         models: cell
-            .models
+            .lanes
             .iter()
             .zip(cell.classes.iter().map(Some).chain(std::iter::repeat(None)))
             .map(|((model, units), classes)| ModelTokens {
@@ -415,7 +415,7 @@ fn metering_of(row: &records::Metering) -> MeteringRow {
         pricing: None,
         scale: busbar_contract::COUNT_SCALE,
         key_id: row.key_id.clone(),
-        model: row.model.clone(),
+        model: row.lane.clone(),
         provider: row.provider.clone(),
         tokens_input,
         tokens_output,

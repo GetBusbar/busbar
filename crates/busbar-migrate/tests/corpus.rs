@@ -521,7 +521,7 @@ fn address(native: &Native) -> String {
         Native::Usage(cell) => format!("usage/{}/{}", cell.bucket, cell.window_start),
         Native::Metering(row) => format!(
             "meter/{}/{}/{}/{}",
-            row.bucket, row.key_id, row.provider, row.model
+            row.bucket, row.key_id, row.provider, row.lane
         ),
         other => format!("{other:?}"),
     }
@@ -699,7 +699,7 @@ fn totals_out(written: &[Native]) -> Totals {
             Native::Usage(cell) => {
                 add("usage", "requests", cell.head.requests);
                 add("usage", "billable_requests", cell.head.billable_requests);
-                for ((_, units), classes) in cell.models.iter().zip(&cell.classes) {
+                for ((_, units), classes) in cell.lanes.iter().zip(&cell.classes) {
                     add("usage", "requests", units.requests);
                     add("usage", "billable_requests", units.billable_requests);
                     for (class, n) in classes {
