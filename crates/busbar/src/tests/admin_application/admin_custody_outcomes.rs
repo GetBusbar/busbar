@@ -292,6 +292,9 @@ async fn app() -> (
 ) {
     busbar_kernel::snapshot::init_for_test(Duration::from_secs(3600));
     crate::dist_root_install::install();
+    // The OIDC key-set fetch registers its sockets on the process reactor; without it no
+    // credential verifies.
+    crate::root::connector::install_io_reactor();
     let library = crate::root::test_plugins::application_store_library();
     let module = crate::root::test_plugins::native_image(&library).name;
     let manifest = crate::root::test_plugins::native_manifest("store", &library, "third-party");

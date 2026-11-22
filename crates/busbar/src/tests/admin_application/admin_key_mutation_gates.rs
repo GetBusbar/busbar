@@ -457,12 +457,15 @@ async fn test_admin_v1_rotate_idempotency_in_flight_is_not_replayed_as_complete(
         .json(&json::json!({"name": "r"}))
         .send()
         .await
-        .unwrap()
-        .bytes()
-        .await
         .unwrap();
+    let minted_status = created.status();
+    let created = created.bytes().await.unwrap();
+    let created_text = String::from_utf8_lossy(&created).into_owned();
     let created = json::parse_value(&created).unwrap();
-    let id = created["id"].as_str().unwrap().to_string();
+    let id = created["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the mint answers a key id: {minted_status} {created_text}"))
+        .to_string();
 
     let rotate_url = format!("{keys_url}/{id}/rotate");
 
