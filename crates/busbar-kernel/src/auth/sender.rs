@@ -146,9 +146,10 @@ pub(crate) async fn judge_method<'h>(
     headers: &'h HeaderMap,
     surface: Surface,
 ) -> SenderConstraint<'h> {
-    let no_authorization_server = app.issuer.is_none();
+    // The owner builds a handle on every boot, dormant or serving: only a serving one verifies.
+    let no_authorization_server = !seam::serves(app.issuer());
     if let Some(token) = proof_token(headers) {
-        let Some(issuer) = app.issuer.as_ref() else {
+        let Some(issuer) = app.issuer().filter(|_| !no_authorization_server) else {
             return refused(Refusal::Unverifiable, surface, no_authorization_server);
         };
         // A proof-of-possession scheme was read, so an owner is linked and names its proof field.
