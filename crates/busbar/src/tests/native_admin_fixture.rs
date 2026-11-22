@@ -206,9 +206,9 @@ impl AdminServing {
     pub(crate) fn wrap_rules(
         mut self,
         wrap: impl FnOnce(
-            Arc<dyn busbar_kernel::appbuild::RootRules>,
-        ) -> Arc<dyn busbar_kernel::appbuild::RootRules>
-        + 'static,
+                Arc<dyn busbar_kernel::appbuild::RootRules>,
+            ) -> Arc<dyn busbar_kernel::appbuild::RootRules>
+            + 'static,
     ) -> Self {
         self.wrap_rules = Some(Box::new(wrap));
         self
