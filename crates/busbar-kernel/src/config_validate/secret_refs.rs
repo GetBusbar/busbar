@@ -310,6 +310,7 @@ fn walk_secret_refs_with_boot_token<'a>(
             unknown_key_refresh_s: _,
             require_if_match: _,
             signing_key,
+            signing_keys_verify_only,
             chain,
             admin_auth,
             methods: _,
@@ -322,6 +323,9 @@ fn walk_secret_refs_with_boot_token<'a>(
         } = auth;
         if let Some(sk) = signing_key {
             refs.push(("auth.signing_key".to_string(), sk));
+        }
+        for (i, key) in signing_keys_verify_only.iter().enumerate() {
+            refs.push((format!("auth.signing_keys_verify_only[{i}]"), key));
         }
 
         for (plane, entries) in [("chain", chain), ("admin_auth", admin_auth)] {
