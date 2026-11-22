@@ -75,13 +75,13 @@ pub struct UnitEnd {
 pub struct UnitMoney {
     /// The caller's key (the balance and the budget chain).
     pub key: Arc<VirtualKey>,
-    /// The generation's cost model (the card and the budget chain).
+    /// The generation's cost model (the rate card and the budget chain).
     pub cost: Arc<CostModel>,
-    /// The pool the unit routes over (a pool-scoped budget applies only to it).
+    /// The member set the unit routes over (a member set-scoped budget applies only to it).
     pub pool: String,
     /// The lane the unit's counts are priced, ledgered and metered under: the serving member's
     /// name, or the ledger lane the plane named ([`MoneySeam::laned`]). An opaque key to the
-    /// kernel; the card and the metering row are keyed by it.
+    /// kernel; the rate card and the metering row are keyed by it.
     pub lane: String,
     /// The plane's billable class names, in its tail's order: a [`UnitCount::class`] indexes them.
     pub classes: Arc<[String]>,

@@ -3,7 +3,7 @@
 
 //! 1.6 growth (plane `D_ROUTE_AUTH_PATH`): the auth facts core's configuration binds to each route of
 //! one plane instance, as the JSON object core writes at that position before the plane's schema
-//! check, `check` and `open`. A plane that describes itself to its clients (a card, a metadata
+//! check, `check` and `open`. A plane that describes itself to its clients (a rate card, a metadata
 //! document) states how a caller authenticates from these facts, never from any auth logic of its
 //! own, and names no auth plugin.
 //!

@@ -223,8 +223,8 @@ impl AuthChainEntry {
 /// validation's to say (`config_validate`).
 #[derive(Debug, Deserialize, Serialize, Clone, Default, PartialEq)]
 pub struct RoleBindingCfg {
-    /// DATA-PLANE grant: pools this role may target. OMITTED = ALL pools;
-    /// an explicit `[]` = NO pools (empty list is the empty set).
+    /// DATA-PLANE grant: member sets this role may target. OMITTED = ALL member sets;
+    /// an explicit `[]` = NO member sets (empty list is the empty set).
     #[serde(default)]
     pub allowed_pools: Option<Vec<String>>,
     /// The `groups:` bucket this role's principals charge through. Absent = no group (unlimited).
@@ -445,7 +445,7 @@ pub struct MintCeilingCfg {
     /// The longest TTL this role may mint, a duration string (`"7d"`, `"24h"`, …) parsed by
     /// `parse_duration_secs`. Absent ⇒ no ceiling-specific cap (the block-level `max_ttl` still applies).
     pub max_ttl: Option<String>,
-    /// The pool grant this role may mint against, the `pools` root term's `allowed_<root term>`,
+    /// The member set grant this role may mint against, the `pools` root term's `allowed_<root term>`,
     /// capped as every other grant field is (see the type's doc).
     pub allowed_pools: Option<Vec<String>>,
     /// The binding modes this role may mint. Absent ⇒ the block-level `binding_modes` applies. Present,
@@ -464,7 +464,7 @@ pub struct MintCeilingCfg {
 /// of the config-vs-store split (policy DECLARES how minting is bounded; the minted tokens themselves
 /// are DATA → store). Every field optional: an omitted `auth.policy:` block is `Default` and changes
 /// nothing (byte-identical existing behavior). A configured block IS enforced: `self_mint` gates the
-/// self-serve path (`auth/self_keys.rs`) and the binding-mode / TTL / pool ceilings are applied at
+/// self-serve path (`auth/self_keys.rs`) and the binding-mode / TTL / member set ceilings are applied at
 /// `MintPolicy::check_mint` (`admin/mod.rs`).
 /// `deny_unknown_fields`: a typo'd policy key must fail boot, not silently disable a control.
 #[derive(Debug, Deserialize, Clone, Default, PartialEq, Serialize)]
@@ -812,7 +812,7 @@ pub struct AuthCfg {
     pub key_ttl: Option<String>,
     /// The resolved `auth.policy:` token-mint POLICY block (1.6.0, additive). Carried verbatim from
     /// [`AuthDeployCfg::policy`]; `Default` when the block is omitted. Enforced at mint:
-    /// `self_mint` gates the self-serve exchange and the TTL / pool / binding-mode ceilings are
+    /// `self_mint` gates the self-serve exchange and the TTL / member set / binding-mode ceilings are
     /// applied at `MintPolicy::check_mint` (see [`AuthPolicyCfg`]).
     pub policy: AuthPolicyCfg,
 }

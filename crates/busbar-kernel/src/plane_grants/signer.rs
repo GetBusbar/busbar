@@ -15,7 +15,7 @@ use super::{HostSigner, SignedJws};
 use crate::plugin_records::RecordsDenied;
 
 /// Signs JWS (RFC 7515) with the host's key. The private-key operation is blocking (a KMS or HSM signer may
-/// call out), so it runs on the blocking pool, never on the request task.
+/// call out), so it runs on the blocking workers, never on the request task.
 pub struct CoreJwsSigner {
     signer: Arc<dyn Signer>,
     protected: Box<str>,

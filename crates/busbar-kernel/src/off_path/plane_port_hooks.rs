@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! `plane_driver::port_hooks`' off-path code: a walk pool's route-policy counters, registered once
+//! `plane_driver::port_hooks`' off-path code: a walk member set's route-policy counters, registered once
 //! when the walk is bound (one handle per deciding name). A request only increments them.
 
 use std::collections::BTreeMap;

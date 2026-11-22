@@ -164,7 +164,7 @@ impl GovState {
         if !self.fleet.enabled() {
             return;
         }
-        // The unit's pool may be qualified by its plane or not: cover the larger of the two fees.
+        // The unit's member set may be qualified by its plane or not: cover the larger of the two fees.
         let fee = cost.request_fee_on(plane).max(cost.request_fee_on(""));
         // The capped buckets are read straight off the cost model's chain: their ids are the
         // model's, borrowed for the whole top-up, never copied for it. The walk is a plain slice

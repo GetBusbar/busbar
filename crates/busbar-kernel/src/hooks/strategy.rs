@@ -1,19 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Pool strategy words (IF §12.25): a pool's ranking strategy is operator vocabulary resolved once at config load,
+//! Member set strategy words (IF §12.25): a member set's ordering strategy is operator vocabulary resolved once at config load,
 //! after every image is described, against the words hook images declare (`Registry::hook_words`). Core keeps no
 //! word table of its own.
 
-/// K8. Resolved once per config load, for each pool that names a strategy word.
+/// K8. Resolved once per config load, for each member set that names a strategy word.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StrategyBinding<'w> {
-    /// The configured or implicit instance name: the strategy word itself, as the pool spells it.
+    /// The configured or implicit instance name: the strategy word itself, as the member set spells it.
     pub instance: &'w str,
     pub implicit: bool,
 }
 
-/// Why a pool's strategy word does not resolve: CONFIG is refused with this, in its `Display` words.
+/// Why a member set's strategy word does not resolve: CONFIG is refused with this, in its `Display` words.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StrategyRefused<'w> {
     /// A configured hook instance carries the word's name, and its image does not declare the word.
@@ -46,7 +46,7 @@ impl std::fmt::Display for StrategyRefused<'_> {
 /// `configured_hooks` = (configured instance name, image identity) for every configured hook instance; `words` =
 /// (image identity, the D_WORD words it declares) for every admitted hook image.
 ///
-/// 1. A configured hook instance named `word` serves the pool if its image declares the word; else CONFIG is
+/// 1. A configured hook instance named `word` serves the member set if its image declares the word; else CONFIG is
 ///    refused. 2. Else the unique admitted image declaring it serves through one implicit instance named after
 ///    the word (bag `{}`; the open checks its D_SCHEMA accepts that). 3. None or several: CONFIG is refused.
 pub fn resolve_strategy<'w>(

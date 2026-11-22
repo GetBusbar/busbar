@@ -4,16 +4,16 @@
 //! THE PRODUCTION FAR END (`BUSBAR-1.6.0.md` Part 3, §12 "The route pump"; THE DESIGN, §5 "One
 //! outbound request, kernel to wire", section 6): the kernel's egress walk for one unit, one attempt at a
 //! time, as the pump asks for it. The driver builds no second walk: every pick is the egress
-//! unit's own stepper ([`Walk`]) — the pick over the pool with its breaker and its permits, the
-//! pool's exhaustion terminals and their Retry-After floor — and the breaker's classification of
+//! unit's own stepper ([`Walk`]) — the pick over the member set with its breaker and its permits, the
+//! member set's exhaustion terminals and their Retry-After floor — and the breaker's classification of
 //! the far end's status and its record ([`Breaker::judge`], [`Breaker::observe`]) are the egress
 //! unit's ports. This file keeps the attempt and the wire, which is the connector's.
 //!
 //! Per attempt, in order:
 //!
 //! 1. [`FarEnd::member`]: the walk's next step (breaker admit + permit, probe owned by the
-//!    attempt), or the pool's terminal: the shed with its Retry-After floor, the spill into a
-//!    fallback pool, the one breaker bypass (least-bad), or the bounded wait for a permit (queue).
+//!    attempt), or the member set's terminal: the shed with its Retry-After floor, the spill into a
+//!    fallback member set, the one breaker bypass (least-bad), or the bounded wait for a permit (queue).
 //! 2. [`FarEnd::send`]: the durable dispatch record, then ONE `fields` call to the member's auth
 //!    binding (THE DESIGN, section 6: the kernel's one call, no kernel-side cache), whose fields lead the
 //!    head before the plane's (1.5.5's egress order), then the connector's open on the plane's declared need, at the target
@@ -23,9 +23,9 @@
 //!    ([`PollConns::poll_read`]). On the first status the breaker classifies it (the step-24
 //!    `Disposition`, 1.5.5's attempt classifier): a success is recorded and spends one unit of the
 //!    member's lifetime budget; a caller fault is relayed to the plane as it came; a hard failure
-//!    (a rejected key: 401/403) takes the member down across every pool and is relayed to the
+//!    (a rejected key: 401/403) takes the member down across every member set and is relayed to the
 //!    plane, whose verdict decides (an auth failure ends the unit, rendered in the caller's own
-//!    dialect; a billing one asks to retry); a passthrough member's 401/403 is the caller's own
+//!    wire format; a billing one asks to retry); a passthrough member's 401/403 is the caller's own
 //!    key failing and records nothing; a transient failure is recorded and the piece fails over
 //!    before the plane sees it. A failure before any answer — refused, reset, the attempt's cap —
 //!    fails over too.
@@ -33,7 +33,7 @@
 //!    answered, each later turn's frame goes into the same connection (`Conns::write`, one message
 //!    per frame), never a second dial; the reads of step 3 go on until its answer ends.
 //!
-//! Deadlines are 1.5.5's: the walk's whole budget is the pool's request timeout, measured from the
+//! Deadlines are 1.5.5's: the walk's whole budget is the member set's request timeout, measured from the
 //! unit's start; the first answer is bounded by the member's attempt cap (never beyond what the walk
 //! has left); the whole send by the walk's remaining budget, or the stream ceiling for a streamed
 //! answer (the plane's stated one, else the deployment's). A plane that states a stream ceiling
@@ -299,8 +299,8 @@ pub struct Egress {
 
     pub telemetry: Arc<dyn Telemetry>,
 
-    /// The pools, keyed by their names as shared text (made once, when the generation is built):
-    /// a unit's route, its walk and its attempts share the key and copy no pool name.
+    /// The member sets, keyed by their names as shared text (made once, when the generation is built):
+    /// a unit's route, its walk and its attempts share the key and copy no member set name.
     pub pools: foldhash::HashMap<Text, Pool>,
 
     pub routes: foldhash::HashMap<DestinationId, MemberRoute>,
@@ -318,14 +318,14 @@ pub struct UnitRoute {
     /// Native receipt grants retain full member identity, including the instance prefix. The
     /// receipt's own map, shared: a unit's route copies no grant.
     pub native_member_grants: Option<Arc<super::request_admission::MemberGrants>>,
-    /// Core-owned member grants, keyed by the actual pool being walked.
-    /// A present map denies pools absent from it, including on fallback and retry.
+    /// Core-owned member grants, keyed by the actual member set being walked.
+    /// A present map denies member sets absent from it, including on fallback and retry.
     pub member_grants: Option<std::collections::BTreeMap<String, Vec<String>>>,
     /// Host-issued confinement of a nested dispatch to one configured member.
-    /// Hook rankings and pool spill cannot widen this binding.
+    /// Hook orderings and member set spill cannot widen this binding.
     pub allowed_member: Option<String>,
-    /// A host-bound child's member: only that member of the pool walked is taken, and no other
-    /// pool, on fallback and retry too ([`Bound`]).
+    /// A host-bound child's member: only that member of the member set walked is taken, and no other
+    /// member set, on fallback and retry too ([`Bound`]).
     pub bound: Option<Bound>,
     /// Deployment-level requirement independent of the plane's selected binding.
     pub connection_required: bool,
@@ -334,7 +334,7 @@ pub struct UnitRoute {
     /// The unit the walk serves; every dispatch
     /// record it writes names this unit.
     pub unit: busbar_contract::UnitKey,
-    /// The pool the unit routes over: the pools' own shared name for it ([`Egress::pool_name`]).
+    /// The member set the unit routes over: the member sets' own shared name for it ([`Egress::pool_name`]).
     pub pool: Text,
     /// The sticky-routing key, if any.
     pub affinity: Option<u64>,
@@ -362,9 +362,9 @@ pub struct UnitRoute {
     pub accept: busbar_plugin_abi::host_side::caller::Accept,
 }
 
-/// The binding of a host-bound child to one member of one pool ([`UnitRoute::bound`]), named by the
-/// pool's own shared texts: a member of `pool` is taken when its operator name is `member`'s; no
-/// member of any other pool is. `member` is `None` when the pool holds no such member (nothing is
+/// The binding of a host-bound child to one member of one member set ([`UnitRoute::bound`]), named by the
+/// member set's own shared texts: a member of `pool` is taken when its operator name is `member`'s; no
+/// member of any other member set is. `member` is `None` when the member set holds no such member (nothing is
 /// taken).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Bound {
@@ -482,10 +482,10 @@ impl Egress {
         budget_secs(&self.pools, pool)
     }
 
-    /// `pool` by the shared name this generation holds it under: the pools' own key, so a unit
-    /// that routes over it copies no name. A pool the generation does not hold is named by no text
+    /// `pool` by the shared name this generation holds it under: the member sets' own key, so a unit
+    /// that routes over it copies no name. A member set the generation does not hold is named by no text
     /// (`Text::EMPTY`): its walk ends at once, on its refusal, and nothing it records or shows
-    /// reads the name (no pool, member, candidate or scope is found under it).
+    /// reads the name (no member set, member, candidate or scope is found under it).
     #[must_use]
     pub fn pool_name(&self, pool: &str) -> Text {
         self.pools
@@ -575,7 +575,7 @@ impl Egress {
         Some(self.probe_member(Text::EMPTY, member, timeout))
     }
 
-    /// A native probe retains the exact configured pool/member selection. A member whose selected
+    /// A native probe retains the exact configured member set/member selection. A member whose selected
     /// row takes no credential (a keyless provider, `api_key: none`) is never probed: a probe of it
     /// says nothing about a lane that never authenticates (docs/configuration.md, health).
     pub fn probe_selected(
@@ -910,10 +910,10 @@ pub struct EgressFarEnd<'e> {
     tiers: Mutex<Vec<(bool, u32)>>,
 }
 
-/// ONE MEMBER'S LIVE STANDING, as the ranking hooks read it (1.5.5 fed every candidate these from
+/// ONE MEMBER'S LIVE STANDING, as the ordering hooks read it (1.5.5 fed every candidate these from
 /// the lane store, and the ones a deployment declares as catalog signals): its latency signal, its
 /// free concurrency, its remaining lifetime budget, and its breaker state, recent error rate and
-/// p95 latency in the routing pool.
+/// p95 latency in the routing member set.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct MemberStanding {
     /// The latency signal (milliseconds), once a sample is recorded.
@@ -922,9 +922,9 @@ pub struct MemberStanding {
     pub available_concurrency: usize,
     /// The remaining lifetime request budget; `None` = unlimited.
     pub budget_remaining: Option<i64>,
-    /// The breaker state in the pool (`closed` | `open` | `half_open`).
+    /// The breaker state in the member set (`closed` | `open` | `half_open`).
     pub breaker_state: Option<&'static str>,
-    /// The recent error rate in the pool, once an outcome is in its window.
+    /// The recent error rate in the member set, once an outcome is in its window.
     pub error_rate: Option<f64>,
     /// The p95 latency (whole milliseconds), once a sample is held.
     pub latency_p95_ms: Option<u64>,
@@ -994,7 +994,7 @@ impl EgressFarEnd<'_> {
         self.facts_of(member).map_or(&[], |f| &f.tags[..])
     }
 
-    /// Whether the unit's grants or binding narrow the members of a pool.
+    /// Whether the unit's grants or binding narrow the members of a member set.
     fn narrows(&self) -> bool {
         self.route.native_member_grants.is_some()
             || self.route.member_grants.is_some()
@@ -1069,7 +1069,7 @@ impl EgressFarEnd<'_> {
             let kept = if c.prioritize.is_none() && !narrows && (0..members.len()).all(keeps) {
                 Cow::Borrowed(members)
             } else {
-                // The preferred set is a group, never a ranking. Encode its lexicographic
+                // The preferred set is a group, never an ordering. Encode its lexicographic
                 // priority ahead of the configured tiers so the existing picker still applies
                 // ordinary rank or SWRR inside each group, plus its normal affinity and admission
                 // rules. Each distinct (outside the set, tier) key gets its dense rank among
@@ -1603,7 +1603,7 @@ impl EgressFarEnd<'_> {
             lane: member.lane,
             unit: self.route.unit,
         };
-        // The pick, the dispatch record and the live attempt share the member's, the pool's and
+        // The pick, the dispatch record and the live attempt share the member's, the member set's and
         // the provider's own names: none is copied.
         let name = member.name.clone();
         let picked_pool = pool.clone();
@@ -2154,7 +2154,7 @@ impl EgressFarEnd<'_> {
         if !dial_admitted(route.accept.unwrap_or(self.route.accept), url) {
             let destination = split(url).0.rsplit('@').next().unwrap_or_default();
             // TRANSPORT-SECURITY-POLICY §4 "Visibility": every refusal is an audit row, as the connector writes
-            // for a Need (`dest:<host>:<instance>`; the walk's pool is the plane instance's).
+            // for a Need (`dest:<host>:<instance>`; the walk's member set is the plane instance's).
             crate::audit_ring::AUDIT.record_by(
                 INSECURE_TRANSPORT_REFUSED,
                 &crate::cold::far_end::insecure_dial_resource(destination, &self.route.pool),
@@ -3422,7 +3422,7 @@ impl FarEnd for EgressFarEnd<'_> {
             return false;
         };
         let needs = self.held_needs();
-        // Indexes are stable positions in this exact admissible pool, including filtered gaps.
+        // Indexes are stable positions in this exact admissible member set, including filtered gaps.
         for (idx, m) in pool.admissible_members().iter().enumerate() {
             if !self.grants_member(pool.name.as_str(), m, &needs) {
                 continue;
