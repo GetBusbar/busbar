@@ -24,6 +24,8 @@ const STALE: &str = "\"999999\"";
 const KEY_STALE: &str = "\"00000000000000ff\"";
 /// Not a quoted entity tag.
 const BAD_ETAG: &str = "not-an-etag";
+/// An `Idempotency-Key` the contract refuses (a space is outside its alphabet).
+const MALFORMED_IDEMPOTENCY_KEY: &str = "two words";
 /// A key id that names no key.
 const MISSING_KEY: &str = "vk_0000000000000000";
 /// A section key no core section and no other plane takes: the fixture plane's.
@@ -109,6 +111,19 @@ impl Served {
         if_match: Option<&str>,
         body: Option<&str>,
     ) -> Result<Answer, String> {
+        self.try_call_keyed(method, path, if_match, None, body)
+            .await
+    }
+
+    /// [`Self::try_call`] carrying an `Idempotency-Key` header when one is given.
+    async fn try_call_keyed(
+        &self,
+        method: &str,
+        path: &str,
+        if_match: Option<&str>,
+        idempotency_key: Option<&str>,
+        body: Option<&str>,
+    ) -> Result<Answer, String> {
         let mut request = self
             .client
             .request(
@@ -118,6 +133,9 @@ impl Served {
             .header("authorization", format!("Bearer {TOKEN}"));
         if let Some(tag) = if_match {
             request = request.header("if-match", tag);
+        }
+        if let Some(key) = idempotency_key {
+            request = request.header("idempotency-key", key);
         }
         if let Some(body) = body {
             request = request
@@ -150,24 +168,25 @@ impl Served {
         })
     }
 
-    /// `body` with its `{store}`, `{plugins}`, `{identity-providers}` and listener-acceptance
-    /// placeholders replaced by those sections of the document this root was started from (a
-    /// candidate that omits the listeners' stated acceptance is refused as BUSBAR-3172 first).
+    /// `body` with its `{store}`, `{plugins}` and `{identity-providers}` placeholders replaced by
+    /// those sections of the document this root was started from, and `{document-without-operator}`
+    /// by that whole document with its identity-provider definitions removed (a complete
+    /// configuration that builds, minus the operator the files define).
     fn filled(&self, body: &str) -> String {
-        [
-            "store",
-            "plugins",
-            "identity-providers",
-            "listen_insecure_transport",
-            "admin_listen_insecure_transport",
-        ]
-        .into_iter()
-        .fold(body.to_string(), |body, section| {
-            body.replace(
-                &format!("{{{section}}}"),
-                &json::to_string(&self.document[section]).expect("a section serializes"),
-            )
-        })
+        let mut without_operator = self.document.clone();
+        without_operator["identity-providers"] = json::json!({});
+        let body = body.replace(
+            "{document-without-operator}",
+            &json::to_string(&without_operator).expect("the document serializes"),
+        );
+        ["store", "plugins", "identity-providers"]
+            .into_iter()
+            .fold(body, |body, section| {
+                body.replace(
+                    &format!("{{{section}}}"),
+                    &json::to_string(&self.document[section]).expect("a section serializes"),
+                )
+            })
     }
 
     /// A setup write that must succeed.
@@ -400,6 +419,8 @@ struct Case {
     template: &'static str,
     path: String,
     if_match: Option<&'static str>,
+    /// The `Idempotency-Key` the request carries, if any.
+    idempotency_key: Option<&'static str>,
     body: Option<String>,
     status: u16,
     code: &'static str,
@@ -465,6 +486,7 @@ macro_rules! c {
             template: $template,
             path: String::from($path),
             if_match: $if_match,
+            idempotency_key: None,
             body: Option::<&str>::map($body, str::to_string),
             status: $status,
             code: $code,
@@ -657,6 +679,9 @@ fn surface_cases() -> Vec<Case> {
         c!("key_usage_unknown", "GET", "/keys/{id}/usage", format!("/keys/{MISSING_KEY}/usage"), None, None, MISSING, NOT_FOUND, "unknown_resource"),
         c!("key_rotate_overlong", "POST", "/keys/{id}/rotate", o("/keys/{overlong}/rotate"), None, None, BAD, INVALID, "overlong"),
         c!("key_rotate_unknown", "POST", "/keys/{id}/rotate", format!("/keys/{MISSING_KEY}/rotate"), None, None, MISSING, NOT_FOUND, "unknown_resource"),
+        // a malformed `Idempotency-Key` is refused before the mint or the rotation looks at anything else
+        Case { idempotency_key: Some(MALFORMED_IDEMPOTENCY_KEY), ..c!("mint_malformed_idempotency_key", "POST", "/keys", "/keys", None, Some(r#"{"name":"k"}"#), BAD, INVALID, "malformed_idempotency_key") },
+        Case { idempotency_key: Some(MALFORMED_IDEMPOTENCY_KEY), ..c!("key_rotate_malformed_idempotency_key", "POST", "/keys/{id}/rotate", "/keys/{live}/rotate", None, None, BAD, INVALID, "malformed_idempotency_key") },
         c!("key_revoke_overlong", "POST", "/keys/{id}/revoke", o("/keys/{overlong}/revoke"), None, None, BAD, INVALID, "overlong"),
         c!("key_revoke_unknown", "POST", "/keys/{id}/revoke", format!("/keys/{MISSING_KEY}/revoke"), None, None, MISSING, NOT_FOUND, "unknown_resource"),
         c!("attach_delete_bad_target", "DELETE", "/hooks/{name}/attachments/{target}", "/hooks/ghost/attachments/pools.", None, None, BAD, INVALID, "malformed_body"),
@@ -667,8 +692,8 @@ fn surface_cases() -> Vec<Case> {
         // configuration documents (the operator's definition is file policy)
         c!("admin_auth_lockout", "PUT", "/admin-auth", "/admin-auth", None, Some(r#"{"admin_auth":["keys"]}"#), CONFLICT, TERMINAL, "lockout_self"),
         c!("apply_invalid_config", "POST", "/config/apply", "/config/apply", None, Some(r#"{"config":{"not_a_config_key":true,"providers":{},"store":{store},"plugins":{plugins}},"providers":{}}"#), BAD, INVALID, "invalid_config"),
-        c!("apply_operator_file_policy", "POST", "/config/apply", "/config/apply", None, Some(r#"{"config":{"providers":{},"store":{store},"plugins":{plugins},"identity-providers":{identity-providers},"listen_insecure_transport":{listen_insecure_transport},"admin_listen_insecure_transport":{admin_listen_insecure_transport}},"providers":{}}"#), CONFLICT, TERMINAL, "operator_file_policy"),
-        c!("validate_operator_file_policy", "POST", "/config/validate", "/config/validate", None, Some(r#"{"config":{"providers":{},"store":{store},"plugins":{plugins},"identity-providers":{identity-providers},"listen_insecure_transport":{listen_insecure_transport},"admin_listen_insecure_transport":{admin_listen_insecure_transport}},"providers":{}}"#), CONFLICT, TERMINAL, "operator_file_policy"),
+        c!("apply_operator_file_policy", "POST", "/config/apply", "/config/apply", None, Some(r#"{"config":{document-without-operator},"providers":{}}"#), CONFLICT, TERMINAL, "operator_file_policy"),
+        c!("validate_operator_file_policy", "POST", "/config/validate", "/config/validate", None, Some(r#"{"config":{document-without-operator},"providers":{}}"#), CONFLICT, TERMINAL, "operator_file_policy"),
         c!("settings_operator_file_policy", "PUT", "/config/settings", "/config/settings", None, Some(r#"{"document_patch":{"set":{"/plugins/dir":"/srv/elsewhere"}}}"#), CONFLICT, TERMINAL, "operator_file_policy"),
         c!("tree_bad_view", "GET", "/config/tree", "/config/tree?view=bogus", None, None, BAD, INVALID, "invalid_query_value"),
         c!("tree_unknown_section", "GET", "/config/tree", "/config/tree?section=no_such_section", None, None, MISSING, NOT_FOUND, "unknown_resource"),
@@ -1005,7 +1030,13 @@ async fn run_surface_batch(index: usize) {
         let path = case.path.replace("{live}", &live).replace("{gone}", &gone);
         let body = case.body.as_deref().map(|body| s.filled(body));
         let line = match s
-            .try_call(case.method, &path, case.if_match, body.as_deref())
+            .try_call_keyed(
+                case.method,
+                &path,
+                case.if_match,
+                case.idempotency_key,
+                body.as_deref(),
+            )
             .await
         {
             Ok(answer) => json::json!({
@@ -1182,6 +1213,48 @@ const UNREACHED: &[(&str, &str, &str, &str)] = &[
         "hook_no_ack",
         "a hook that does not acknowledge a settings push; a settings PATCH commits without \
          pushing to the hook, so no hook image is asked",
+    ),
+    (
+        "POST",
+        "/hooks",
+        "hook_no_ack",
+        "a created hook whose own open the candidate generation's rebuild refuses; no fixture hook \
+         image of this build refuses its own open",
+    ),
+    (
+        "PUT",
+        "/hooks/{name}",
+        "hook_no_ack",
+        "a replaced hook whose own open the candidate generation's rebuild refuses; no fixture \
+         hook image of this build refuses its own open",
+    ),
+    (
+        "POST",
+        "/hooks",
+        "config_candidate_refused",
+        "a hook write whose candidate generation fails to open ANOTHER serving hook; no fixture \
+         hook image of this build refuses its own open",
+    ),
+    (
+        "PUT",
+        "/hooks/{name}",
+        "config_candidate_refused",
+        "a hook write whose candidate generation fails to open ANOTHER serving hook; no fixture \
+         hook image of this build refuses its own open",
+    ),
+    (
+        "DELETE",
+        "/hooks/{name}",
+        "config_candidate_refused",
+        "a hook delete whose candidate generation fails to open a remaining serving hook; no \
+         fixture hook image of this build refuses its own open",
+    ),
+    (
+        "PATCH",
+        "/hooks/{name}/settings",
+        "config_candidate_refused",
+        "a settings PATCH whose candidate generation fails to open a serving hook; no fixture \
+         hook image of this build refuses its own open",
     ),
     (
         "PATCH",
