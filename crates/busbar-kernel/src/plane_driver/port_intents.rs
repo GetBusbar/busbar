@@ -1964,7 +1964,8 @@ enum Screen {
 #[derive(Default)]
 struct HeldWrites {
     opaque: bool,
-    keys: Vec<Box<[u8]>>,
+    /// The held keys, in key order: a read finds a held key under it, or one it lies under, by key.
+    keys: std::collections::BTreeSet<Box<[u8]>>,
 }
 
 impl HeldWrites {
@@ -1973,9 +1974,11 @@ impl HeldWrites {
         for intent in intents {
             match intent {
                 Intent::Store { flags, key, .. } if flags & LK_CHAIN == 0 => {
-                    self.keys.push(lent.bytes(*key).into());
+                    self.keys.insert(lent.bytes(*key).into());
                 }
-                Intent::Delete { key, .. } => self.keys.push(lent.bytes(*key).into()),
+                Intent::Delete { key, .. } => {
+                    self.keys.insert(lent.bytes(*key).into());
+                }
                 intent if prerequisite(intent) || scopes(intent) => {}
                 _ => self.opaque = true,
             }
@@ -1993,16 +1996,23 @@ impl HeldWrites {
         intents.iter().all(|intent| match intent {
             Intent::Lookup { flags, key, .. } => {
                 let read = lent.bytes(*key);
-                self.keys.is_empty()
-                    || (flags & LK_CHAIN == 0
-                        && self
-                            .keys
-                            .iter()
-                            .all(|held| !held.starts_with(read) && !read.starts_with(held)))
+                self.keys.is_empty() || (flags & LK_CHAIN == 0 && !self.sees(read))
             }
             Intent::Work { op, .. } => self.keys.is_empty() || *op != WORK_FIND,
             _ => true,
         })
+    }
+
+    /// Whether a LOOKUP of `read` sees a held key: one `read` is a prefix of (the first held key
+    /// from `read` on, in key order), or one that is a prefix of `read` (each of its shorter
+    /// prefixes, found by key).
+    fn sees(&self, read: &[u8]) -> bool {
+        let under = self
+            .keys
+            .range::<[u8], _>((std::ops::Bound::Included(read), std::ops::Bound::Unbounded))
+            .next()
+            .is_some_and(|held| held.starts_with(read));
+        under || (0..read.len()).any(|end| self.keys.contains(&read[..end]))
     }
 }
 
