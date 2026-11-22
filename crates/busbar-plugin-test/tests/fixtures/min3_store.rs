@@ -83,7 +83,7 @@ const STALL_DESCRIBE: Duration = Duration::from_secs(6);
 pub const INSTALL_PASSWORD: &str = "pw-install-7781";
 /// The text a wrong install binding refuses with.
 const INSTALL_REFUSAL: &str =
-    "the install binding https://installer:pw-install-7781@licence.example names another deployment";
+    "the install binding https://installer:pw-install-7781@binding.example names another deployment";
 
 /// What one config `"id"` saw.
 #[derive(Clone, Debug, Default)]

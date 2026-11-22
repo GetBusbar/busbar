@@ -52,6 +52,7 @@ fn write_configs(dir: &Path, data_port: u16, admin_port: u16) {
         dir.join("config.yaml"),
         format!(
             r#"listen: "127.0.0.1:{data_port}"
+listen_insecure_transport: {{accept: [plaintext], reason: "loopback test listener"}}
 admin_listen: "127.0.0.1:{admin_port}"
 store: {{module: memory}}
 admin_require_mtls: false
@@ -172,11 +173,11 @@ fn no_ledger_series_and_no_keyset_lines_without_data_dir() {
         Some(&token),
     );
 
-    let data_addr = format!("127.0.0.1:{data_port}");
+    let admin_addr = format!("127.0.0.1:{admin_port}");
     let mut status = 0u16;
     let mut body = String::new();
     let ready = wait_for(Duration::from_secs(10), || {
-        let (s, b) = http_request(&data_addr, "GET", "/metrics", None, Some(&token));
+        let (s, b) = http_request(&admin_addr, "GET", "/metrics", None, Some(ADMIN_TOKEN));
         status = s;
         body = b;
         s == 200

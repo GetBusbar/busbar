@@ -19,6 +19,12 @@ use foldhash::HashMap;
 #[path = "../test_support.rs"]
 pub mod test_support;
 
+/// Loopback stand-ins for the far side of a dial (a scripted HTTP/1.1 provider and a CONNECT
+/// proxy), beside the test kit: no request ever runs them.
+#[cfg(any(test, feature = "test-support"))]
+#[path = "../test_support_far_ends.rs"]
+pub mod test_support_far_ends;
+
 // A registration is held as it is sealed, at declaration: off the request path (callers:
 // `seal_anchors` and `seal_private_reach` below).
 impl<V> crate::conns::ByMember<V> {
@@ -265,9 +271,11 @@ impl crate::Connector {
             return Err(ConnError::Refused);
         }
         let located_secure = located.as_ref().is_some_and(|l| l.secure);
-        let at = located.map(|mut l| {
-            l.authority.make_ascii_lowercase();
-            (owner, need, l.authority)
+        let at = located.map(|l| {
+            // The registration's own copy, held as long as it is sealed (off the request path).
+            let mut authority = l.authority.as_str().to_owned();
+            authority.make_ascii_lowercase();
+            (owner, need, authority)
         });
         let sealed = match (&at, anchors.is_empty()) {
             (_, true) => None,
@@ -354,19 +362,21 @@ impl crate::Connector {
                 .remove(owner, need, member);
             return Ok(());
         }
-        let (mut located, _) = self
+        let (located, _) = self
             .place_of(owner, need, target)
             .flatten()
             .ok_or(ConnError::Refused)?;
         if member.is_empty() {
             return Err(ConnError::Refused);
         }
-        located.authority.make_ascii_lowercase();
+        // The registration's own copy, held as long as it is sealed (off the request path).
+        let mut authority = located.authority.as_str().to_owned();
+        authority.make_ascii_lowercase();
         self.reaching.lock().expect("reach").insert(
             owner,
             need,
             member,
-            (located.authority, located.secure),
+            (authority, located.secure),
         );
         Ok(())
     }
@@ -505,6 +515,12 @@ pub(crate) fn copied_fields(fields: &[(&str, &[u8])]) -> Vec<(String, Vec<u8>)> 
         .collect()
 }
 
+/// The instance's client protocol offer as rustls takes it (one owned id per protocol), made once
+/// for a dialled connection's own handshake config and dropped with the connection.
+pub(crate) fn client_alpn(ids: &[Box<str>]) -> Vec<Vec<u8>> {
+    ids.iter().map(|id| id.as_bytes().to_vec()).collect()
+}
+
 /// An owned copy of `bytes` (a dial's method or head target words), once, as the connection is
 /// dialled or opened.
 pub(crate) fn owned_bytes(bytes: &[u8]) -> Vec<u8> {
@@ -524,8 +540,23 @@ impl crate::conns::Connector {
         carriers: Vec<crate::native_dial::NativeCarrier>,
         storage: busbar_contract::storage::StorageSource,
     ) -> Result<(), String> {
+        // Each carrier's client head lines, made once here: every head completion shares them.
+        let client_lines: Vec<std::sync::Arc<[(Vec<u8>, Vec<u8>)]>> = carriers
+            .iter()
+            .map(|one| {
+                one.port
+                    .defaults(busbar_plugin_abi::transport::ROLE_CLIENT)
+                    .iter()
+                    .map(|(name, value)| (name.as_bytes().to_vec(), value.as_bytes().to_vec()))
+                    .collect()
+            })
+            .collect();
         self.native
-            .set(crate::conns::native_conns::Natives { carriers, storage })
+            .set(crate::conns::native_conns::Natives {
+                carriers,
+                client_lines,
+                storage,
+            })
             .map_err(|_| "the native carriers are set once, at boot".to_owned())
     }
 
@@ -534,15 +565,6 @@ impl crate::conns::Connector {
     pub fn carries_natively(&self) -> bool {
         self.native.get().is_some()
     }
-}
-
-/// The client head lines a carrier's transport states, as the head's defaults: made per head completion, as a
-/// framer's located lines were.
-pub(crate) fn native_defaults(lines: &[(Box<str>, Box<str>)]) -> Vec<(Vec<u8>, Vec<u8>)> {
-    lines
-        .iter()
-        .map(|(name, value)| (name.as_bytes().to_vec(), value.as_bytes().to_vec()))
-        .collect()
 }
 
 /// The facts of a native entry's connection, once it exists, as a caller asks for them (off the
@@ -566,7 +588,7 @@ fn connection_facts(
     conn: &crate::native_dial::NativeConnection,
 ) -> busbar_contract::transport::ConnFacts {
     busbar_contract::transport::ConnFacts {
-        sni: conn.located().name.clone(),
+        sni: conn.located().name().map(str::to_owned),
         alpn: conn
             .agreed_alpn()
             .map(|p| String::from_utf8_lossy(p).into_owned()),
@@ -574,6 +596,25 @@ fn connection_facts(
         claim: None,
         peer_key_pin: conn.peer_key_pin().map(str::to_owned),
         client_identity: conn.client_identity(),
+    }
+}
+
+// A core's connections in use are swept over every key only as a connection comes into shared use
+// (a promotion) or a publication retires them (callers: `Idle::share`, `CoreIdle::shared_current`):
+// never per request.
+impl<K: Eq + Hash, C> crate::conns::native_conns::shared::InUse<K, C> {
+    /// Keep, over every key, only the connections `keep` admits; a key left with none, and no dial in
+    /// flight, is forgotten. Run when a connection comes into shared use, so what a key holds never
+    /// outlives its idle timeout by more than the time to the next promotion on its core.
+    pub(crate) fn sweep(&mut self, keep: impl Fn(&C) -> bool) {
+        self.keys.retain(|_, keyed| {
+            let before = keyed.conns.len();
+            keyed.conns.retain(&keep);
+            for _ in keyed.conns.len()..before {
+                keyed.entry.conn_gone();
+            }
+            !(keyed.conns.is_empty() && keyed.entry.empty())
+        });
     }
 }
 

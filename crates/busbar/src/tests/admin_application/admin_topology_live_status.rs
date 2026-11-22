@@ -86,7 +86,7 @@ async fn test_admin_v1_topology_reads_pools_models_providers() {
     });
     let upstream_key = directory.join("provider-key");
     std::fs::write(&upstream_key, "unused-upstream-credential").expect("write provider input");
-    let protocol = crate::dist_root_install::provider_dialects()
+    let protocol = crate::dist_root_install::llm_dialects()
         .into_iter()
         .find(|protocol| *protocol == "openai")
         .expect("the distribution declares its actual linked OpenAI provider dialect");
@@ -192,7 +192,7 @@ async fn test_admin_v1_pool_detail_live_status() {
     });
     let upstream_key = directory.join("provider-key");
     std::fs::write(&upstream_key, "unused-upstream-credential").expect("write provider input");
-    let protocol = crate::dist_root_install::provider_dialects()
+    let protocol = crate::dist_root_install::llm_dialects()
         .into_iter()
         .find(|protocol| *protocol == "openai")
         .expect("the distribution declares its actual linked OpenAI provider dialect");
@@ -288,7 +288,7 @@ async fn test_admin_v1_pool_detail_reports_the_per_pool_breaker_cell() {
     });
     let upstream_key = directory.join("provider-key");
     std::fs::write(&upstream_key, "unused-upstream-credential").expect("write provider input");
-    let protocol = crate::dist_root_install::provider_dialects()
+    let protocol = crate::dist_root_install::llm_dialects()
         .into_iter()
         .find(|protocol| *protocol == "openai")
         .expect("the distribution declares its actual linked OpenAI provider dialect");

@@ -24,6 +24,7 @@ pub(crate) fn hook(kind: HookKind, global: bool) -> HookCfg {
         groups: Vec::new(),
         phase: Vec::new(),
         child_dispatch: None,
+        expose_message: false,
     }
 }
 
@@ -1740,6 +1741,7 @@ static CLASS_PARENT_PLANE: busbar_kernel::plane_driver::registry::PlaneDecl =
             required_config_sections: &[],
             trust_keys: &[],
             served_op_classes: &[],
+            record_attributes: &[],
             caller_credential_refusal: None,
         },
         wire_format_names: |_| &[],

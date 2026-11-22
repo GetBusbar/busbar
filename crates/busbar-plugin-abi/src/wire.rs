@@ -130,6 +130,9 @@ pub struct Wire {
     /// What an `emit` of E_HEAD on stream 0 (a dial) said, waiting for the STREAM_OPENED of its answer:
     /// the sealed lengths, the body bytes given, and whether the set ended or refused the message.
     pending: Option<Pending>,
+    /// The engine dialled on this session (an `emit` of E_HEAD on stream 0): it is a dialled
+    /// connection, whose STREAM_HEADs are the answers of streams it opened, never new streams.
+    dialled: bool,
     shutdown: bool,
 }
 
@@ -154,6 +157,7 @@ impl Wire {
     pub fn asked(&mut self, stream: u64, pieces: u32, body: u64, sealed: &[u32]) {
         if stream == 0 {
             if pieces & E_HEAD != 0 {
+                self.dialled = true;
                 self.pending = Some(Pending {
                     sealed: sealed.to_vec(),
                     given: if pieces & E_BODY != 0 { body } else { 0 },
@@ -207,8 +211,11 @@ impl Wire {
     pub fn record<'a>(&mut self, tag_: u16, body: &'a [u8]) -> Result<Part<'a>, Breach> {
         match tag_ {
             tag::STREAM_HEAD => {
-                // An accepted connection's new stream (L2): open from here on.
-                if let Ok((head, _)) = StreamHead::read_from_prefix(body)
+                // An accepted connection's new stream (L2): open from here on. On a dialled
+                // connection it is the answer of a stream the dial opened: read, never written, so
+                // nothing opens (the request's WIRE_END already closed its stream).
+                if !self.dialled
+                    && let Ok((head, _)) = StreamHead::read_from_prefix(body)
                     && self.at(head.stream).is_none()
                     && head.stream != 0
                 {
@@ -604,6 +611,33 @@ mod tests {
         assert_eq!(
             rule(w.record(tag::WIRE_END, &end(9, END_FLUSH, 0))),
             Some(Rule::L5)
+        );
+    }
+
+    #[test]
+    fn the_answer_head_of_a_dialled_stream_opens_nothing_on_the_wire() {
+        // A dialled session: each exchange's request is written and ended, then its answer's head comes
+        // back as STREAM_HEAD. The answer is read, never written: the validator keeps nothing for it.
+        let mut w = Wire::new();
+        for id in [7u64, 9, 11] {
+            w.asked(0, E_HEAD | E_BODY | E_END, 2, &[]);
+            assert!(w.record(tag::STREAM_OPENED, &id.to_le_bytes()).is_ok());
+            assert!(
+                w.record(tag::WIRE_PART, &part(id, WIRE_PAYLOAD, b"{}"))
+                    .is_ok()
+            );
+            assert!(w.record(tag::WIRE_END, &end(id, END_FLUSH, 0)).is_ok());
+            assert_eq!(w.record(tag::STREAM_HEAD, &head(id)), Ok(Part::Other));
+            assert_eq!(
+                w.open_streams(),
+                0,
+                "stream {id}'s answer left an open stream"
+            );
+        }
+        // A part naming an ended dialled stream is still a breach.
+        assert_eq!(
+            rule(w.record(tag::WIRE_PART, &part(7, WIRE_CONTROL, b"x"))),
+            Some(Rule::L2)
         );
     }
 }

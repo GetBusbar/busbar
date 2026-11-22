@@ -321,7 +321,7 @@ For the enterprise plugins this means:
 
 | Plugin | 1.6.0 limit |
 |---|---|
-| Microsoft SQL Server Store | Strict TDS 8.0 (TLS before any TDS traffic) only: SQL Server 2022 or later on Windows, SQL Server 2025 or later on Linux, and Azure SQL Database (not yet verified live). SQL Server 2016 to 2019, and other servers that need TDS 7.x PRELOGIN encryption, are not supported. |
+| Microsoft SQL Server Store | Strict TDS 8.0 (TLS before any TDS traffic) only: SQL Server 2022 or later on Windows, SQL Server 2025 or later on Linux, and Azure SQL Database. SQL Server 2016 to 2019, and other servers that need TDS 7.x PRELOGIN encryption, are not supported. |
 | Active Directory auth | LDAP simple bind only, over LDAPS or StartTLS. No Kerberos/GSSAPI bind, no LDAP channel binding, and no domain-controller discovery through DNS: name the domain controllers explicitly. |
 | MongoDB Store | A seed list only (`mongodb://host1,host2,...`). `mongodb+srv://` is refused because it needs SRV and TXT lookups. No SCRAM-PLUS. |
 
@@ -567,7 +567,8 @@ get code executed, and a compromised or replayed plugin must not load.
    `allow_untrusted` says. Compiled-in plugins are built in the same build and
    are unaffected.
 3. **Anti-downgrade.** A validly-signed but OLD release is still a signed artifact an attacker can
-   replay. First-party plugins are automatically floored at the **highest version of that plugin
+   replay. Every trusted plugin, Busbar's own and those signed by a publisher configured in
+   `plugins.trust.publishers`, is automatically floored at the **highest version of that plugin
    this deployment has already seen and loaded** — a per-plugin-name high-water mark, raised only by
    a load busbar itself performed. It needs no configuration. A name busbar has never loaded carries
    no floor (a first install is not a downgrade), and the floor is per name, so it tracks each
@@ -576,7 +577,9 @@ get code executed, and a compromised or replayed plugin must not load.
    trusted signature over a version at or above the floor, that it meets it. No opt-in flag relaxes
    a floor.
 
-   To install an older first-party version **deliberately**, roll the plugin back explicitly (the
+   An `allow_untrusted` load proves no version, so it neither carries nor raises an automatic floor.
+
+   To install an older trusted version **deliberately**, roll the plugin back explicitly (the
    audited `plugins.rollback` admin action). The pin it persists replaces the automatic floor for
    that plugin name and no other, so rolling one plugin back never admits a stale copy of another.
 

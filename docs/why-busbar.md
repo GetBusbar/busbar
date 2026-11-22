@@ -70,7 +70,7 @@ Busbar ships as a single binary (dynamically linked against glibc on Linux, with
 2. Set the environment variables your config references (one per provider key).
 3. Run the binary.
 
-There is no Python environment to manage, no Node runtime, and no database to provision: governance runs on an in-memory store (`store: {module: memory}`, ephemeral RAM, zero setup; the block is required in 1.6.0, and the first 1.6.0 boot of a 1.5.5 config inserts it in place), and durability is an opt-in you point at a durable store plugin (`store: { module: <store-plugin> }`). No sidecar is required. Administration uses a separate listener, defaulting to `127.0.0.1:8081`. Health and telemetry routes have their own listener and authentication rules; see [Operations](operations.md#listeners-and-health-checks).
+There is no Python environment to manage, no Node runtime, and no database to provision: governance runs on an in-memory store (`store: {module: memory}`, ephemeral RAM, zero setup; with no `store:` block nothing is kept past the process, and the first 1.6.0 boot of a 1.5.5 config inserts the block in place), and durability is an opt-in you point at a durable store plugin (`store: { module: <store-plugin> }`). No sidecar is required. Administration uses a separate listener, defaulting to `127.0.0.1:8081`. Health and telemetry routes have their own listener and authentication rules; see [Operations](operations.md#listeners-and-health-checks).
 
 **Observability is built in.** Prometheus metrics are exposed at `/metrics` with bounded cardinality: metric labels use configured pool names and fixed enumerations, never raw model strings from client requests. OTLP trace export and a request-log webhook are both optional and configurable. The `/healthz` endpoint is side-effect-free (it never steals a recovery probe) and safe for high-frequency load balancer probing. Note that `/metrics` and `/stats` are not auth-exempt, they go through the same auth check as request traffic, since telemetry is itself a fingerprinting surface.
 
@@ -78,7 +78,7 @@ There is no Python environment to manage, no Node runtime, and no database to pr
 
 **The request body cap is 32 MiB** (`DefaultBodyLimit`), enforced before handler code runs, with protocol-native 413 responses (not bare text).
 
-One auth note for Bedrock: Busbar signs outbound Bedrock requests with AWS SigV4 AND verifies inbound SigV4 (when governance is enabled). Under governance, a Bedrock-SDK client authenticates with a minted `aws_access_key_id` + `aws_secret_access_key` pair: Busbar verifies the signature and enforces budgets / rate limits exactly like a bearer-token client. Without governance, Bedrock ingress requires `auth.chain: []`, with `pools.upstream_credentials: passthrough` to forward the credentials upstream, or plain `chain: []` to ignore them.
+One auth note for Bedrock: Busbar signs outbound Bedrock requests with AWS SigV4 AND verifies inbound SigV4 (when governance is enabled). Under governance, a Bedrock-SDK client authenticates with a SigV4 access key id and secret access key minted with `"issue": ["sigv4"]`: Busbar verifies the signature and enforces budgets / rate limits exactly like a bearer-token client. Without governance, Bedrock ingress requires `auth.chain: []`, with `pools.upstream_credentials: passthrough` to forward the credentials upstream, or plain `chain: []` to ignore them.
 
 ---
 
