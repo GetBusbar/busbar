@@ -162,6 +162,11 @@ async fn booted_with(
     if let Some(rotate) = rotate {
         rotate.await;
     }
+    // A boot settles its issuer once its planes have settled; this boot opens none. Until then the
+    // issuer fails closed and the admin door admits no credential.
+    crate::root::min3_boot::fixture::auth::settle_issuer(&app)
+        .await
+        .expect("the boot's issuer settles as serving settles it");
     app
 }
 
