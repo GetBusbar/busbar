@@ -809,7 +809,10 @@ async fn run(
                     root: &offline_rules,
                     fetch: None,
                     resolve_builtins: false,
-                    secret_axis: None,
+                    // The boot's images published their secret grammar above: a reference to a
+                    // linked secret module (`{env: X}`, a key file) is judged by that axis, as
+                    // `--validate` and the serving boot judge it.
+                    secret_axis: Some(&root::native_secrets::NATIVE),
                 },
             )
             .map(drop)
