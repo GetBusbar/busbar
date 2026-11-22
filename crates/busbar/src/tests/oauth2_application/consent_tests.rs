@@ -58,9 +58,12 @@ pub(super) async fn serve_at(scopes: &[&str]) -> (String, String, ServedAdmin) {
         "tools": { "canonical_uri": origin },
         "store": { "module": store_module, "settings": store_settings },
         "plugins": crate::root::test_plugins::config_document(&trusted()),
-        // The deliberate public posture on the data listener: the anonymous caller with no grant.
+        // The deliberate public posture on the data listener: the anonymous caller, bound to a key (an
+        // anonymous caller with no key is the one 401 on every path, so an unknown path would never
+        // reach its 404).
         "auth": {
             "chain": ["anonymous"],
+            "role_bindings": { "anonymous": { "*": { "allowed_pools": ["*"] } } },
             "admin_auth": [operator],
             "signing_key": { "file": signing_key },
         },
