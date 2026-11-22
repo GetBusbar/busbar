@@ -114,6 +114,34 @@ impl HeadHistory {
         }
     }
 
+    /// THE ANCHORS AS THE STORE RETAINED THEM (audit-chain-digest-v4 §6): a series sampled at
+    /// [`HEAD_SAMPLE_SECONDS`], oldest first, and its tip. Refused unless the series could have
+    /// been sampled by [`HeadHistory::observe`]: strictly increasing positions at least one sample
+    /// interval apart, and a tip at or after the last sample (that sample itself when they share
+    /// a position). A tip and a series come together or not at all.
+    pub fn from_retained(
+        series: Vec<SignedHead>,
+        tip: Option<SignedHead>,
+    ) -> Result<Self, &'static str> {
+        if series.windows(2).any(|pair| {
+            pair[1].seq <= pair[0].seq
+                || pair[1].wall.saturating_sub(pair[0].wall) < HEAD_SAMPLE_SECONDS
+        }) {
+            return Err("retained audit samples are out of order or closer than a sample apart");
+        }
+        match (series.last(), tip.as_ref()) {
+            (None, None) => {}
+            (Some(last), Some(tip))
+                if tip.seq > last.seq || (tip.seq == last.seq && tip == last) => {}
+            _ => return Err("a retained audit tip disagrees with its samples"),
+        }
+        Ok(HeadHistory {
+            sample_seconds: HEAD_SAMPLE_SECONDS,
+            series,
+            tip,
+        })
+    }
+
     /// Take the head as it stands after one sealed record.
     pub(crate) fn observe(&mut self, record: &AuditRecord) {
         let sample_due = match self.series.last() {

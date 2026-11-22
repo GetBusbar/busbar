@@ -222,9 +222,12 @@ compares the fingerprint; a line it accepts is one the node could have sealed.
 Journal fields use existing u32 big-endian byte lengths, and u64 big-endian
 numbers. Header: text `audit.v9`, text `busbar.audit.link.v2`, seq, raw prev32,
 raw hash32, linked_ms. Then existing V8 journal content through attempts_total,
-mandatory records block, billing tables, the optional delivery tail, EOF. The recipe
-domain is supplied by the header, not duplicated in the journal content. Wrong
-recipe/tag pairing, extra bytes, noncanonical options or invalid bounds refuse the entire record.
+mandatory records block, billing tables, the optional delivery tail, the optional
+minted-via tail (text `minted_via`, then `minted_via_issuer` and
+`minted_via_client`, each at most 4096 bytes, framed in the digest after the
+delivery tail as in V7), EOF. The recipe domain is supplied by
+the header, not duplicated in the journal content. Wrong recipe/tag pairing,
+extra bytes, noncanonical options or invalid bounds refuse the entire record.
 
 Bounds: 256 attempts plus one session; 64 classes per partition and in their
 distinct union; 4096 bytes per identity; 64 bytes per class using `[a-z0-9_.:]`;
