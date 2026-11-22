@@ -133,10 +133,57 @@ async fn a_deferred_residual_waits_for_the_next_original_capture_once() {
         "deferred is not Applied"
     );
     let next = FeeCapture::frozen(&gov.fee_debt, &"k".into(), 5, 0, 3, false);
+    // As the flusher does when it freezes the next capture over the reparked residual.
+    first.defer_to(&next);
     associate(&gov, &observer, &next);
     assert_eq!(observer.status(), FeeDebtStatus::Pending);
     next.finish(true, false);
     assert!(matches!(observer.status(), FeeDebtStatus::Complete(_)));
+}
+
+/// The flusher releases the cell before it finishes the older flight (exact_debt.rs
+/// drive_budget_flush_flight), so the next capture of the window can be frozen and offered while
+/// the capture whose residual it consumes is still Pending. The witness still resolves.
+#[tokio::test]
+async fn a_deferred_witness_resolves_when_its_successor_was_offered_first() {
+    let gov = governance().await;
+    let observer = observed(&gov, &["k"]).await;
+    observer.mark(0, "k", 5, 0, 1);
+    let first = FeeCapture::frozen(&gov.fee_debt, &"k".into(), 5, 0, 1, false);
+    associate(&gov, &observer, &first);
+    let next = FeeCapture::frozen(&gov.fee_debt, &"k".into(), 5, 0, 3, false);
+    first.defer_to(&next);
+    associate(&gov, &observer, &next);
+    first.finish(true, true);
+    assert_eq!(
+        observer.status(),
+        FeeDebtStatus::Pending,
+        "the successor is still in flight"
+    );
+    next.finish(true, false);
+    assert_eq!(
+        observer.status(),
+        FeeDebtStatus::Complete(FeeDebtReceipt {
+            applied: 1,
+            cancelled_before_send: 0
+        })
+    );
+}
+
+/// A witness whose successor could not prove its write never publishes a receipt.
+#[tokio::test]
+async fn a_deferred_witness_with_an_unproven_successor_is_unresolved() {
+    let gov = governance().await;
+    let observer = observed(&gov, &["k"]).await;
+    observer.mark(0, "k", 5, 0, 1);
+    let first = FeeCapture::frozen(&gov.fee_debt, &"k".into(), 5, 0, 1, false);
+    associate(&gov, &observer, &first);
+    let next = FeeCapture::frozen(&gov.fee_debt, &"k".into(), 5, 0, 3, false);
+    first.defer_to(&next);
+    associate(&gov, &observer, &next);
+    first.finish(true, true);
+    next.finish(false, false);
+    assert_eq!(observer.status(), FeeDebtStatus::Unresolved);
 }
 
 /// The observer owner is part of the GovState from construction (§3.1: no late binding), so there

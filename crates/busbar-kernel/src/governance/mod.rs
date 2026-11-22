@@ -203,6 +203,9 @@ pub(crate) struct BudgetCell {
     pub(crate) fee_captured: u64,
     /// Live native fee observer targets on this cell; eviction keeps the cell while nonzero.
     pub(crate) fee_obligations: usize,
+    /// Per window, the capture whose deferred residual is parked in `rolled` here: the next
+    /// original capture that unparks that window consumes its witness ([`fee_debt::FeeCapture`]).
+    pub(crate) fee_deferred: std::collections::BTreeMap<u64, std::sync::Weak<fee_debt::FeeCapture>>,
 }
 
 #[derive(Clone)]
@@ -241,6 +244,7 @@ impl BudgetCell {
             let owners = std::mem::take(&mut cell.group_owners);
             let flushing = cell.flushing;
             let flushing_windows = std::mem::take(&mut cell.flushing_windows);
+            let fee_deferred = std::mem::take(&mut cell.fee_deferred);
             let fee = (
                 cell.fee_incarnation,
                 cell.fee_sequence,
@@ -257,6 +261,7 @@ impl BudgetCell {
                 cell.fee_obligations,
             ) = fee;
             cell.flushing_windows = flushing_windows;
+            cell.fee_deferred = fee_deferred;
             cell.rolled = rolled;
             cell.rolled_eras = rolled_eras;
             park_window(&mut cell.rolled, old, unacked);
