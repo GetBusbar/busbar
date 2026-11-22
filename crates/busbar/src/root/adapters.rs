@@ -41,6 +41,7 @@
 //! one disposition table (`Disposition::label`), so there is no second bank to keep in step.
 
 use busbar_contract::caps::{Pass, Route};
+use busbar_kernel_breaker::cell::BreakerState as CellState;
 use busbar_kernel_breaker::cfg::BreakerCfg;
 use busbar_kernel_breaker::classify::Reading;
 use busbar_kernel_breaker::{Breaker as BreakerUnitTrait, BreakerUnit, DestinationId, LaneState};
@@ -119,7 +120,7 @@ impl BreakerAdapter {
 
     /// The unit's destination for one of this adapter's: itself on a unit of the adapter's own; on
     /// a retained unit, the retained destination of the same route, or `None`.
-    fn at(&self, destination: DestinationId) -> Option<DestinationId> {
+    pub(crate) fn at(&self, destination: DestinationId) -> Option<DestinationId> {
         match &self.retained {
             None => Some(destination),
             Some(routes) => routes.get(&destination).copied(),
@@ -189,6 +190,9 @@ struct RetainedRoutes {
 pub(crate) struct RetainedBreaker {
     unit: Arc<BreakerUnit>,
     routes: Mutex<RetainedRoutes>,
+    /// The live generation's lanes: each walked member's model to its retained destinations, what
+    /// `/stats` reads by ([`SeatBreakers`]). Replaced whole by each generation's [`Self::name_lanes`].
+    lanes: Mutex<foldhash::HashMap<Box<str>, Vec<DestinationId>>>,
     /// Each capped member's lifetime request budget, by member name, carried across applies: an
     /// apply never refills a cap (1.5.5 carried `min(old remaining, new cap)`).
     budgets: Mutex<
@@ -202,9 +206,89 @@ impl RetainedBreaker {
         RetainedBreaker {
             unit: Arc::new(BreakerUnit::new()),
             routes: Mutex::default(),
+            lanes: Mutex::default(),
             budgets: Mutex::default(),
         }
     }
+
+    /// Name the live generation's lanes: each walked member's model with the retained destination
+    /// `breaker` (that generation's adapter) records it under. The previous generation's naming is
+    /// dropped whole: a lane an apply removes is read by no later `/stats`.
+    pub(crate) fn name_lanes<'a>(
+        &self,
+        breaker: &BreakerAdapter,
+        members: impl IntoIterator<Item = (DestinationId, &'a str)>,
+    ) {
+        let mut lanes: HashMap<Box<str>, Vec<DestinationId>> = HashMap::default();
+        for (destination, name) in members {
+            let Some(at) = breaker.at(destination) else {
+                continue;
+            };
+            // A member is `<instance> SEP <registration>`; the lane is read by the model it names.
+            let model = name
+                .rsplit(busbar_kernel::governance::PLANE_LANE_SEP)
+                .next()
+                .unwrap_or(name);
+            let held = lanes.entry(model.into()).or_default();
+            if !held.contains(&at) {
+                held.push(at);
+            }
+        }
+        *self.lanes.lock().unwrap_or_else(PoisonError::into_inner) = lanes;
+    }
+
+    /// The lane whose model is `model` as this instance's unit holds it: counts summed and the
+    /// worst state over the lane's destinations. `None` = no walk of this instance serves it.
+    fn read_lane(&self, model: &str) -> Option<(u64, u64, CellState)> {
+        let lanes = self.lanes.lock().unwrap_or_else(PoisonError::into_inner);
+        let destinations = lanes.get(model)?;
+        Some(destinations.iter().fold(
+            (0, 0, CellState::Closed),
+            |(ok, err, state), &at| {
+                let (o, e) = self.unit.lifetime(at).unwrap_or_default();
+                (
+                    ok.saturating_add(o),
+                    err.saturating_add(e),
+                    self.unit.state(at).map_or(state, |held| state.worse(held)),
+                )
+            },
+        ))
+    }
+}
+
+/// Every plane instance's retained breaker, as `/stats` reads the served path through them
+/// ([`busbar_kernel::breaker_readout::BreakerReadout`], D5008): registered on the App by the root
+/// with the seats that record into them.
+pub(crate) struct SeatBreakers(pub(crate) std::collections::BTreeMap<String, Arc<RetainedBreaker>>);
+
+impl busbar_kernel::breaker_readout::BreakerReadout for SeatBreakers {
+    fn lane(&self, model: &str) -> Option<busbar_kernel::breaker_readout::LaneReading> {
+        let (ok, err, state) = self
+            .0
+            .values()
+            .filter_map(|retained| retained.read_lane(model))
+            .reduce(|(ok, err, state), (o, e, s)| {
+                (ok.saturating_add(o), err.saturating_add(e), state.worse(s))
+            })?;
+        Some(busbar_kernel::breaker_readout::LaneReading {
+            ok,
+            err,
+            state: kernel_state(state),
+        })
+    }
+}
+
+/// A breaker cell's state in the words `/stats` reports.
+fn kernel_state(state: CellState) -> busbar_kernel::store::BreakerState {
+    use busbar_kernel::store::BreakerState;
+    match state {
+        CellState::Closed => BreakerState::Closed,
+        CellState::Open { until } => BreakerState::Open { until },
+        CellState::HalfOpen => BreakerState::HalfOpen,
+    }
+}
+
+impl RetainedBreaker {
 
     /// The lifetime budget of `member` under a cap of `max_requests`: the budget the member already
     /// holds, its remaining count lowered to `min(remaining, max_requests)`, or a fresh one for a
@@ -463,10 +547,6 @@ impl Breaker for BreakerAdapter {
 
     fn hard_down_reason(&self, destination: DestinationId) -> Option<String> {
         self.unit.hard_down_reason(self.at(destination)?)
-    }
-
-    fn lifetime(&self, destination: DestinationId) -> Option<(u64, u64)> {
-        self.at(destination).and_then(|at| self.unit.lifetime(at))
     }
 
     fn probed(&self, destination: DestinationId, outcome: Outcome, now: u64, token: &Pass<Route>) {

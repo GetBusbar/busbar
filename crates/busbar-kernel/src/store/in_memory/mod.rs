@@ -41,6 +41,7 @@ impl HealthState {
                 cooldown_until: snap.cooldown_until,
                 streak: snap.streak,
                 err: 0,
+                ok: 0,
             });
             lane.dead.store(snap.dead, Ordering::Relaxed);
             lane.dead_reason
@@ -62,6 +63,7 @@ impl HealthState {
                     cooldown_until: cs.cooldown_until,
                     streak: cs.streak,
                     err: cs.err,
+                    ok: 0,
                 });
             }
         }
@@ -140,6 +142,7 @@ impl HealthState {
                     cooldown_until: ld.cooldown_until,
                     streak: ld.streak,
                     err: 0,
+                    ok: 0,
                 });
                 Arc::new(LaneState {
                     member: ld.member,
@@ -216,6 +219,7 @@ impl HealthState {
             .cell_seeded(pool, lane_destination(lane), |fresh| {
                 fresh.restore(CellSnapshot {
                     err: 0,
+                    ok: 0,
                     ..self.lanes[lane].cell.snapshot()
                 })
             });
@@ -527,6 +531,7 @@ impl HealthState {
             cooldown_until: cooldown,
             streak: 0,
             err: 0,
+            ok: 0,
         });
         let _ = c.acquire(cooldown);
     }
