@@ -762,7 +762,7 @@ dependencies = [
 [[package]]
 name = "busbar-plane-a2a"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-plane-a2a?rev=1cf5f9894f42f0f539d869238add3d29d36aea1c#1cf5f9894f42f0f539d869238add3d29d36aea1c"
+source = "git+https://github.com/GetBusbar/busbar-plane-a2a?rev=6e0f1f5efb8083d0bf78fd710ba57416ba4fe7fe#6e0f1f5efb8083d0bf78fd710ba57416ba4fe7fe"
 dependencies = [
  "busbar-plugin-abi",
  "pbjson",
@@ -827,7 +827,7 @@ dependencies = [
 [[package]]
 name = "busbar-plane-streaming"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-plane-streaming?rev=d13e5d6d966d479518a2ecdd3d43e65eb8baefc4#d13e5d6d966d479518a2ecdd3d43e65eb8baefc4"
+source = "git+https://github.com/GetBusbar/busbar-plane-streaming?rev=676dc0e27f018affb1b3683391187d59db988303#676dc0e27f018affb1b3683391187d59db988303"
 dependencies = [
  "bumpalo",
  "busbar-contract",

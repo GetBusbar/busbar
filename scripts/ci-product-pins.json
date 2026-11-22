@@ -272,13 +272,13 @@
     {
       "repo": "busbar-plane-a2a",
       "url": "https://github.com/GetBusbar/busbar-plane-a2a",
-      "commit": "1cf5f9894f42f0f539d869238add3d29d36aea1c",
+      "commit": "6e0f1f5efb8083d0bf78fd710ba57416ba4fe7fe",
       "package": "busbar-plane-a2a-plugin",
       "kind": "plane",
       "alias": "a2a",
       "image": "libbusbar_plane_a2a_plugin.so",
       "declares": "plane-a2a/declares.json",
-      "lock_sha256": "e1b76216025624564036363c20421019f37cd207cdd7320e9774526ec001c646"
+      "lock_sha256": "4ba5d76fb56fe86f119414d6875aa358c4f33e545933f23fc55748a7d4963b83"
     },
     {
       "repo": "busbar-plane-decisions",
@@ -305,13 +305,13 @@
     {
       "repo": "busbar-plane-streaming",
       "url": "https://github.com/GetBusbar/busbar-plane-streaming",
-      "commit": "471e9d74a209655317f7f9e664c4f3711b4e6fca",
+      "commit": "7c29c51c7245a78e54f7d3fcfb5a769a4da5134e",
       "package": "busbar-plane-streaming-plugin",
       "kind": "plane",
       "alias": "streaming",
       "image": "libbusbar_plane_streaming_plugin.so",
       "declares": "plane-streaming/declares.json",
-      "lock_sha256": "d2164e17c00777ed9f1a0bf8b233660a6804a44d78d618b6b1b40ca27f1c3679"
+      "lock_sha256": "1a45e5088abaa2ce821ccad09054daa9a3b68bedc0bef3fff430a339021c52b2"
     },
     {
       "repo": "busbar-secret-vault",
