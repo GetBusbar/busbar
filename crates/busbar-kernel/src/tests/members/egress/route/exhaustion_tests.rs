@@ -462,7 +462,7 @@ fn the_last_resort_sheds_when_every_member_is_saturated() {
 }
 
 use busbar_kernel_breaker::cfg::BreakerCfg;
-use busbar_kernel_egress::ports::{Breaker, Capacity, Outcome, Permit};
+use busbar_kernel_egress::ports::{Breaker, Outcome, Permit};
 use busbar_kernel_egress::walk::Step;
 
 use super::walk_tests::{answer, ok_200, real_egress, route_over, RealBreaker};
@@ -1250,12 +1250,13 @@ fn queue_won_permit_but_breaker_now_open_never_dispatches() {
     let mut walker = node.walker("p");
     let super::Walker {
         node: n,
+        permits,
         pools,
         token,
         walk,
         shape: _,
     } = &mut walker;
-    let ports = super::ports(n, pools);
+    let ports = super::ports(n, permits, pools);
     let at = n.clock.now();
     let Step::Wait(wait) = walk.next(&ports, n.affinity, token, at) else {
         panic!("expected the queue terminal's wait");
@@ -1272,7 +1273,7 @@ fn queue_won_permit_but_breaker_now_open_never_dispatches() {
         },
     );
     let started = node.clock.now_millis();
-    let waited = node.rt.block_on(parked.wait(&ports));
+    let waited = node.capacity.wait(&node.rt, parked.wait(&ports));
     let woke = waited.at();
     let shed = walk
         .waited(&ports, waited, token, woke)
@@ -1384,16 +1385,14 @@ impl busbar_kernel_egress::walk::Shape for Restrict {
         _pool: &str,
         members: &'m [busbar_kernel_egress::pool::Member],
         _primary: bool,
-    ) -> Option<(
-        std::borrow::Cow<'m, [busbar_kernel_egress::pool::Member]>,
-        Vec<DestinationId>,
-    )> {
+        _order: &mut Vec<DestinationId>,
+    ) -> Option<std::borrow::Cow<'m, [busbar_kernel_egress::pool::Member]>> {
         let kept: Vec<_> = members
             .iter()
             .filter(|m| self.0.contains(&m.destination))
             .cloned()
             .collect();
-        (!kept.is_empty()).then_some((std::borrow::Cow::Owned(kept), Vec::new()))
+        (!kept.is_empty()).then_some(std::borrow::Cow::Owned(kept))
     }
 }
 
