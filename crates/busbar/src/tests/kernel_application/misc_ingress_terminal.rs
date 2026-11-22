@@ -262,13 +262,13 @@ async fn the_refused_terminal_labels_a_configured_pool_with_its_name() {
     let unknown = "ingress-terminal-no-such-pool";
     assert_eq!(
         pool_label(&app, unknown),
-        kernel::telemetry::POOL_LABEL_UNRESOLVED
+        kernel::telemetry::MEMBER_SET_LABEL_UNRESOLVED
     );
     let unresolved_proto = "ingress-terminal-label-unresolved-proto";
     let unresolved = || {
         request_terminals(
             unresolved_proto,
-            Some(kernel::telemetry::POOL_LABEL_UNRESOLVED),
+            Some(kernel::telemetry::MEMBER_SET_LABEL_UNRESOLVED),
         )
     };
     let before = unresolved();
