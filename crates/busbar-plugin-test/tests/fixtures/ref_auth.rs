@@ -137,7 +137,7 @@ impl Auth for RefAuth {
     /// `hmac-chain`: the head carries the seed in hex, and CHAIN_SEED starts the held stream's chain.
     async fn outbound(&self, h: &'static Host, _req: ChainBytes) -> Result<Reply, Fail> {
         let seed = h
-            .hmac_parts(Hash::Sha256, &self.key, &[b"seed"])
+            .hmac_parts(Hash::Sha256, &self.key, &[b"seed".as_slice()])
             .map_err(Fail::from)?;
         let mut hex = Vec::with_capacity(seed.as_slice().len() * 2);
         for byte in seed.as_slice() {
