@@ -1464,7 +1464,7 @@ impl HeldUpstream {
             };
             if head.starts_with("POST ") && arrived_tx.send(()).is_ok() && release_rx.recv().is_ok()
             {
-                crate::test_common::upstream::respond(&mut conn, 200, CHAT_ANSWER);
+                crate::test_common::upstream::respond(&mut conn, 200, &CHAT_ANSWER);
             }
         });
         Self {
