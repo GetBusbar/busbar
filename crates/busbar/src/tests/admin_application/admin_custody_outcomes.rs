@@ -284,126 +284,82 @@ fn isolated() -> bool {
     }
 }
 
+/// The served deployment's admin listener: every key request arrives through it and is judged by
+/// the deployment's native admin authority, as at boot.
+#[derive(Clone)]
+struct Admin {
+    addr: std::net::SocketAddr,
+    client: reqwest::Client,
+}
+
+/// Boot the custody deployment in the production order through the shared native admin fixture,
+/// its application Store admitted over the custody fault wrapper, and serve it on its native
+/// listeners.
 async fn app() -> (
     Arc<Store>,
     Arc<AppHandle>,
-    axum::Router,
-    crate::root::durability::NodeBook,
+    Admin,
+    crate::distribution::rig::native_admin::ServedAdmin,
 ) {
+    use crate::distribution::rig::native_admin;
     busbar_kernel::snapshot::init_for_test(Duration::from_secs(3600));
-    crate::dist_root_install::install();
-    let library = crate::root::test_plugins::application_store_library();
-    let module = crate::root::test_plugins::native_image(&library).name;
-    let manifest = crate::root::test_plugins::native_manifest("store", &library, "third-party");
-    let directory = plugins::scratch("admin-custody-outcomes");
-    let archive = plugins::signed(
-        &plugins::key(0x33),
-        manifest,
-        &std::fs::read(library).unwrap(),
-    );
-    let archive_sha256 = busbar_plugin_loader::sign::sha256_hex(&archive);
-    std::fs::write(directory.join("store.tar.gz"), archive).unwrap();
-    let settings = crate::root::test_plugins::application_store_settings(&directory);
+    let (module, directory, settings) =
+        crate::distribution::rig::actual_store("admin-custody-outcomes");
     assert!(settings.is_object());
     let oidc_path = common::plugins::token_verifier_cdylib_path().expect("actual OIDC artifact");
-    let oidc_module = crate::root::test_plugins::native_image(&oidc_path).name;
-    common::credentials::install_auth_plugin(&directory, &oidc_module, false);
+    let oidc_module = plugins::native_image(&oidc_path).name;
+    common::credentials::install_auth_plugin(&directory, &oidc_module, true);
     let signing = directory.join("signing-key");
     std::fs::write(&signing, hex::encode([9u8; 32])).unwrap();
-    let deploy=busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
+    let plugin_config = plugins::trusted_config(&directory);
+    let operator = native_admin::bind_operator(&plugin_config);
+    let document = json!({
         "providers":{},
-        "identity-providers":{"custody-auth":{"module":oidc_module,"max_admin_scope":"full","settings":common::credentials::settings("api://admin-custody")}},
-        "auth":{"chain":[],"admin_auth":["custody-auth"],"signing_key":{"file":signing},"role_bindings":{"custody-auth":{"custodians":{"admin_scope":"full"}}}},
-        "store":{"module":module,"settings":settings},"advanced":{}
-    }), &crate::root::boot::axis_test_grammar()).unwrap();
-    let config = busbar_kernel::config::resolve(&deploy, &Default::default()).unwrap();
-    let mut plugin_config = busbar_kernel::config::PluginsCfg {
-        enabled: true,
-        dir: directory.to_string_lossy().into_owned(),
-        fetch: vec![
-            busbar_kernel::config::PluginFetch::Url(busbar_kernel::config::UrlFetch {
-                url: "http://127.0.0.1:9/store.tar.gz".into(),
-                sha256: Some(archive_sha256),
-            }),
-            busbar_kernel::config::PluginFetch::Url(busbar_kernel::config::UrlFetch {
-                url: format!("http://127.0.0.1:9/{oidc_module}.tar.gz"),
-                sha256: Some(busbar_plugin_loader::sign::sha256_hex(
-                    &std::fs::read(directory.join(format!("{oidc_module}.tar.gz"))).unwrap(),
-                )),
-            }),
-        ],
-        ..Default::default()
-    };
-    plugin_config
-        .trust
-        .publishers
-        .push(busbar_kernel::config::PluginPublisher {
-            name: "third-party".into(),
-            // The key signs both dropped-in images (install_auth_plugin, third party), so the
-            // operator authorizes this publisher for each by name.
-            plugins: vec![module.clone(), oidc_module.clone()],
-            keys: vec![busbar_kernel::config::PluginPublisherKey {
-                public_key: hex::encode(plugins::key(0x33).verifying_key().as_bytes()),
-                revoked: false,
-            }],
-        });
-    // The start stage over this plugins: block, as main runs it before any configuration is
-    // read: the dropped-in OIDC image is published as a native auth image (its module word
-    // answers, and the principal baseline reads its marked format).
-    crate::root::test_plugins::bind_operator_with_plugins(&plugin_config);
-    let mut observed = None;
-    let fresh = crate::root::test_plugins::provision_fresh_application_store_with_backend(
-        &config,
-        &plugin_config,
-        &directory,
-        |backend| {
-            let store = Store::new(backend);
-            observed = Some(store.clone());
-            store
+        // The identity provider's key set is a loopback JWKS (docs/configuration.md
+        // `outbound.block_private_addresses`).
+        "outbound":{"block_private_addresses":false},
+        "identity-providers":{
+            "custody-auth":{"module":oidc_module,"max_admin_scope":"full","settings":common::credentials::settings("api://admin-custody")},
+            (operator):{"module":operator,"settings":{"sha256":plugins::operator_sha256()}}
         },
+        "auth":{"chain":[],"admin_auth":["custody-auth",operator],"signing_key":{"file":signing},"role_bindings":{"custody-auth":{"custodians":{"admin_scope":"full"}}}},
+        "store":{"module":module,"settings":settings},"advanced":{}
+    });
+    // The Store the boot admits is the custody fault wrapper over the opened backend: the one
+    // the served deployment commits every admin request's custody through.
+    let observed = Arc::new(Mutex::new(None::<Arc<Store>>));
+    let installed = Arc::clone(&observed);
+    let served = native_admin::serve(
+        native_admin::AdminServing::new(document, plugin_config).decorate_store(move |backend| {
+            let store = Store::new(backend);
+            *installed.lock().unwrap() = Some(Arc::clone(&store));
+            store
+        }),
     )
-    .await
-    .expect("the custody fixture exclusively provisions its wrapped native Store");
-    let crate::root::min3_boot::fixture::Admitted {
-        core: anchor,
-        rules,
-    } = fresh
-        .initialize_principal_format(&config, &plugin_config)
-        .await
-        .expect("the new custody namespace receives its principal baseline before serving");
-    let store = observed.expect("the primitive custody fault wrapper was installed");
-    store.core.set(anchor.clone()).ok().unwrap();
-    let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(anchor.clone()).unwrap();
-    let (app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        Some(overlay),
-        Default::default(),
-        Default::default(),
-        (None, None),
-        None,
-        &rules,
-        Some(anchor),
-        true,
-    )
-    .await
-    .unwrap();
-    limits.stage_boot();
-    let book = crate::root::boot::book(&app, &module).await.unwrap();
-    limits.keep().await.unwrap();
-    if let Some(rotate) = rotate {
-        rotate.await;
-    }
-    let app = Arc::new(app);
-    busbar_kernel::boot::hydrate_all(&app)
-        .await
-        .expect("the actual root hydrates its audit stream");
-    let (router, handle) = busbar_kernel::build_router_with_limits(app, 1 << 20, 0, false);
-    (store, handle, router, book)
+    .await;
+    let store = observed
+        .lock()
+        .unwrap()
+        .take()
+        .expect("the primitive custody fault wrapper was installed");
+    let handle = Arc::clone(served.handle());
+    let core = handle
+        .load()
+        .governance
+        .as_ref()
+        .expect("the actual Store opened governance")
+        .core_store_handle()
+        .expect("the actual Store remains admitted");
+    store.core.set(core).ok().unwrap();
+    let admin = Admin {
+        addr: served.addr,
+        client: reqwest::Client::new(),
+    };
+    (store, handle, admin, served)
 }
 
 async fn request(
-    router: axum::Router,
+    router: Admin,
     method: &'static str,
     path: String,
     actor: &'static str,
@@ -411,29 +367,27 @@ async fn request(
     value: Value,
 ) -> axum::response::Response {
     let credential = common::credentials::token_for(actor, &["custodians"], "api://admin-custody");
-    let mut request = axum::http::Request::builder()
-        .method(method)
-        .uri(format!("/api/v1/admin/keys{path}"))
+    let mut request = router
+        .client
+        .request(
+            reqwest::Method::from_bytes(method.as_bytes()).unwrap(),
+            format!("http://{}/api/v1/admin/keys{path}", router.addr),
+        )
         .header("authorization", format!("Bearer {credential}"))
         .header("content-type", "application/json");
     if let Some(token) = token {
         request = request.header("idempotency-key", token);
     }
-    tower::ServiceExt::oneshot(
-        router,
-        request
-            .body(axum::body::Body::from(value.to_string()))
-            .unwrap(),
-    )
-    .await
-    .unwrap()
+    let answer = request.body(value.to_string()).send().await.unwrap();
+    let status = answer.status().as_u16();
+    let bytes = answer.bytes().await.unwrap();
+    axum::http::Response::builder()
+        .status(status)
+        .body(axum::body::Body::from(bytes))
+        .unwrap()
 }
 
-async fn mint(
-    router: axum::Router,
-    actor: &'static str,
-    token: &'static str,
-) -> axum::response::Response {
+async fn mint(router: Admin, actor: &'static str, token: &'static str) -> axum::response::Response {
     request(
         router,
         "POST",
@@ -484,7 +438,7 @@ async fn abandoned_mint_finishes_replay_and_durable_settlement() {
     if isolated() {
         return;
     }
-    let (store, _handle, router, _book) = app().await;
+    let (store, _handle, router, _served) = app().await;
     store.pause_write.store(true, Ordering::SeqCst);
     let release = ReleaseOnDrop(store.write.clone());
     let caller = tokio::spawn(mint(router.clone(), "custody:mint", "mint"));
@@ -546,7 +500,7 @@ async fn abandoned_mint_queued_behind_config_write_still_settles() {
         return;
     }
     use busbar_kernel::config::transaction::{config_transaction, Outcome};
-    let (store, handle, router, _book) = app().await;
+    let (store, handle, router, _served) = app().await;
     let pause = Arc::new(Pause::default());
     let release = ReleaseOnDrop(pause.clone());
     let transaction_handle = handle.clone();
@@ -603,7 +557,7 @@ async fn abandoned_rotate_finishes_replay_without_a_second_generation() {
     if isolated() {
         return;
     }
-    let (store, _handle, router, _book) = app().await;
+    let (store, _handle, router, _served) = app().await;
     let seeded = body(mint(router.clone(), "custody:rotate-seed", "seed").await).await;
     signal(&store.settled).await;
     let id = seeded["id"].as_str().unwrap().to_string();
@@ -665,7 +619,7 @@ async fn key_mutation_store_failures_each_record_a_refusal() {
     if isolated() {
         return;
     }
-    let (store, _handle, router, _book) = app().await;
+    let (store, _handle, router, _served) = app().await;
     let seeded = body(mint(router.clone(), "custody:errors-seed", "seed").await).await;
     let id = seeded["id"].as_str().unwrap().to_string();
     store.fail_read.store(true, Ordering::SeqCst);
@@ -723,7 +677,7 @@ async fn failed_delete_records_the_revocation_that_already_applied() {
     if isolated() {
         return;
     }
-    let (store, _handle, router, _book) = app().await;
+    let (store, _handle, router, _served) = app().await;
     let seeded = body(mint(router.clone(), "custody:delete-seed", "seed").await).await;
     let id = seeded["id"].as_str().unwrap().to_string();
     store.fail_delete.store(true, Ordering::SeqCst);
@@ -777,7 +731,7 @@ async fn lost_mint_reply_does_not_release_a_committed_claim() {
     if isolated() {
         return;
     }
-    let (store, _handle, router, _book) = app().await;
+    let (store, _handle, router, _served) = app().await;
     store.lose_write_reply.store(true, Ordering::SeqCst);
     let first = mint(router.clone(), "custody:lost-mint", "lost").await;
     assert_eq!(first.status(), StatusCode::INTERNAL_SERVER_ERROR);
@@ -838,7 +792,7 @@ async fn lost_rotate_reply_does_not_release_a_committed_claim() {
     if isolated() {
         return;
     }
-    let (store, _handle, router, _book) = app().await;
+    let (store, _handle, router, _served) = app().await;
     let seeded = body(mint(router.clone(), "custody:lost-rotate-seed", "seed").await).await;
     let id = seeded["id"].as_str().unwrap().to_string();
     store.lose_write_reply.store(true, Ordering::SeqCst);
@@ -916,7 +870,7 @@ async fn committed_mint_publishes_without_refresh_and_same_idempotency_cannot_mi
     if isolated() {
         return;
     }
-    let (store, _handle, router, _book) = app().await;
+    let (store, _handle, router, _served) = app().await;
     store.fail_refresh_after_write.store(true, Ordering::SeqCst);
     let response = mint(router.clone(), "custody:applied-refresh", "applied-refresh").await;
     assert_eq!(response.status(), StatusCode::CREATED);
@@ -989,7 +943,7 @@ async fn a_store_error_cannot_spoof_the_typed_committed_mint_outcome() {
     if isolated() {
         return;
     }
-    let (store, _handle, router, _book) = app().await;
+    let (store, _handle, router, _served) = app().await;
     store.refuse_write.store(true, Ordering::SeqCst);
     let response = mint(router.clone(), "custody:spoofed-applied", "spoofed-applied").await;
     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
@@ -1033,7 +987,7 @@ async fn unknown_effect_receipt_refusal_prevents_handler_dispatch() {
     }
     use tower::ServiceExt as _;
 
-    let (store, handle, _router, _book) = app().await;
+    let (store, handle, _router, _served) = app().await;
     store.refuse_replay.store(true, Ordering::SeqCst);
     let effects = Arc::new(AtomicUsize::new(0));
     let handler_effects = effects.clone();
@@ -1073,7 +1027,7 @@ async fn held_history_cursor_bounds_reads_without_a_lifetime_reuse_cap() {
     }
     use busbar_core_admin::idempotency::durable::{self, Settled};
 
-    let (store, handle, _router, _book) = app().await;
+    let (store, handle, _router, _served) = app().await;
     let scoped = durable::scoped_store(
         handle
             .load()
@@ -1173,7 +1127,7 @@ async fn cursor_persistence_refusal_cannot_admit_a_successor() {
     }
     use busbar_core_admin::idempotency::durable::{self, Refused, Settled};
 
-    let (store, handle, _router, _book) = app().await;
+    let (store, handle, _router, _served) = app().await;
     let scoped = durable::scoped_store(
         handle
             .load()
@@ -1207,7 +1161,7 @@ async fn uncertain_cursor_write_cannot_grant_until_its_state_is_observed() {
         return;
     }
     use busbar_core_admin::idempotency::durable::{self, Refused, Settled};
-    let (store, handle, _router, _book) = app().await;
+    let (store, handle, _router, _served) = app().await;
     let scoped = durable::scoped_store(
         handle
             .load()
@@ -1248,7 +1202,7 @@ async fn concurrent_cursor_advances_still_grant_exactly_one_claim() {
         return;
     }
     use busbar_core_admin::idempotency::durable::{self, Refused, Settled};
-    let (_store, handle, _router, _book) = app().await;
+    let (_store, handle, _router, _served) = app().await;
     let scoped = Arc::new(
         durable::scoped_store(
             handle
@@ -1299,7 +1253,7 @@ async fn failed_answer_persistence_keeps_the_acknowledged_intent() {
         return;
     }
     use tower::ServiceExt as _;
-    let (store, handle, _router, _book) = app().await;
+    let (store, handle, _router, _served) = app().await;
     let effects = Arc::new(AtomicUsize::new(0));
     let handler_effects = effects.clone();
     let handler_store = store.clone();
@@ -1364,7 +1318,7 @@ async fn stale_precondition_failed_release_never_dispatches_or_grants_retry() {
         return;
     }
     use tower::ServiceExt as _;
-    let (store, handle, _router, _book) = app().await;
+    let (store, handle, _router, _served) = app().await;
     let effects = Arc::new(AtomicUsize::new(0));
     let router = busbar_core_admin::test_support::with_idempotency(
         counted_settings(effects.clone()),
@@ -1395,7 +1349,7 @@ async fn cancelled_stale_precondition_keeps_exclusion_while_release_is_unknown()
         return;
     }
     use tower::ServiceExt as _;
-    let (store, handle, _router, _book) = app().await;
+    let (store, handle, _router, _served) = app().await;
     let effects = Arc::new(AtomicUsize::new(0));
     let router = busbar_core_admin::test_support::with_idempotency(
         counted_settings(effects.clone()),
