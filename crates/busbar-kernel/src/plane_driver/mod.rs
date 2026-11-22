@@ -53,6 +53,7 @@ pub mod slots;
 pub(crate) mod timing;
 pub mod usage;
 pub mod verify_step;
+pub mod walk_telemetry;
 
 use std::sync::Arc;
 

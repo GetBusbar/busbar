@@ -20,7 +20,7 @@ use busbar_contract::transport::ConnFacts;
 use busbar_kernel_egress::{
     ports::{
         Admit, Breaker, Classified, DestinationId, Dispatched, Disposition, DurabilityUnavailable,
-        Journal, MemberPermits, Outcome, Telemetry, Unavailable, UpstreamStatus,
+        Journal, MemberPermits, Outcome, Unavailable, UpstreamStatus,
     },
     Failover, Member, OnExhausted, Pool,
 };
@@ -496,8 +496,6 @@ pub(super) fn tokio_sleep(at: std::time::Instant) -> busbar_contract::clock::Sle
     Box::pin(tokio::time::sleep_until(tokio::time::Instant::from_std(at)))
 }
 
-struct Quiet;
-
 /// The write-ahead records the walk made, in order.
 #[derive(Default)]
 struct Kept(Mutex<Vec<Dispatched>>);
@@ -508,14 +506,6 @@ impl Journal for Kept {
     }
     fn abandoned(&self, _: &Dispatched) {}
 }
-impl Telemetry for Quiet {
-    fn upstream_attempt(&self, _: &str, _: DestinationId) {}
-    fn upstream_failure(&self, _: &str, _: DestinationId, _: &'static str) {}
-    fn failover(&self, _: &str, _: &'static str) {}
-    fn breaker_trip(&self, _: &str, _: DestinationId) {}
-    fn queued(&self, _: &str, _: i64, _: i64) {}
-}
-
 /// An auth binding answering `authorization: Bearer <credential>`, counting its calls.
 #[derive(Default)]
 struct Bearer {
@@ -695,7 +685,7 @@ fn rig(
         capacity: Arc::new(MemberPermits::default()),
         clock: busbar_contract::clock::HostClock::system(tokio_sleep),
         journal: Arc::clone(&journal) as Arc<dyn Journal>,
-        telemetry: Arc::new(Quiet),
+        telemetry: Arc::new(WalkTelemetry::default()),
         pools: [(POOL.into(), pool)].into_iter().collect(),
         routes,
         stream_ceiling_secs: 600,
@@ -2097,19 +2087,6 @@ async fn hop_by_hop_host_and_length_are_re_derived() {
     );
 }
 
-/// The pool labels the walk's telemetry was handed, attempt by attempt.
-#[derive(Default)]
-struct Labels(Mutex<Vec<(String, DestinationId)>>);
-impl Telemetry for Labels {
-    fn upstream_attempt(&self, pool: &str, d: DestinationId) {
-        self.0.lock().unwrap().push((pool.to_string(), d));
-    }
-    fn upstream_failure(&self, _: &str, _: DestinationId, _: &'static str) {}
-    fn failover(&self, _: &str, _: &'static str) {}
-    fn breaker_trip(&self, _: &str, _: DestinationId) {}
-    fn queued(&self, _: &str, _: i64, _: i64) {}
-}
-
 #[tokio::test]
 async fn test_metric_pool_label_resolves_model_for_default_cell() {
     let mut r = rig(
@@ -2120,8 +2097,11 @@ async fn test_metric_pool_label_resolves_model_for_default_cell() {
         OnExhausted::Status503,
         None,
     );
-    let labels = Arc::new(Labels::default());
-    r.egress.telemetry = Arc::clone(&labels) as Arc<dyn Telemetry>;
+    crate::snapshot::init_for_test(std::time::Duration::from_secs(3600));
+    r.egress.telemetry = Arc::new(WalkTelemetry::new([
+        (DestinationId::new(1), "m1".to_string()),
+        (DestinationId::new(2), "m2".to_string()),
+    ]));
     let t = token();
     let direct = || UnitRoute {
         pool: busbar_contract::kept::Text::EMPTY,
@@ -2172,14 +2152,13 @@ async fn test_metric_pool_label_resolves_model_for_default_cell() {
         assert!(far.send(&t, request()).await);
         let _ = drain(&far, &t).await;
     }
-    assert_eq!(
-        labels.0.lock().unwrap().clone(),
-        vec![
-            ("claude-sonnet".to_string(), DestinationId::new(1)),
-            ("gpt-4o".to_string(), DestinationId::new(2)),
-            ("prod-pool".to_string(), DestinationId::new(1)),
-        ]
-    );
+    use crate::plane_driver::walk_telemetry::tests::scraped;
+    let attempts = crate::telemetry::UPSTREAM_ATTEMPTS_TOTAL;
+    let counted = |pool: &str, lane: &str| scraped(attempts, &[("pool", pool), ("lane", lane)]);
+    assert_eq!(counted("claude-sonnet", "m1"), 1.0);
+    assert_eq!(counted("gpt-4o", "m2"), 1.0);
+    assert_eq!(counted("prod-pool", "m1"), 1.0);
+    assert_eq!(scraped(attempts, &[]), 3.0, "one attempt each, no other");
 }
 
 #[tokio::test]
@@ -3840,28 +3819,29 @@ async fn an_answer_cut_after_its_head_ends_on_a_cut_piece_and_a_complete_one_doe
     );
 }
 
-/// The upstream-failure dispositions the far end counted, in order.
-#[derive(Default)]
-struct Failures {
-    failed: Mutex<Vec<&'static str>>,
-}
-impl Telemetry for Failures {
-    fn upstream_attempt(&self, _: &str, _: DestinationId) {}
-    fn upstream_failure(&self, _: &str, _: DestinationId, disposition: &'static str) {
-        self.failed.lock().unwrap().push(disposition);
+/// The upstream-failure dispositions the far end counted on the real counters, one per count.
+fn failed_dispositions() -> Vec<String> {
+    let mut failed = Vec::new();
+    for sample in crate::snapshot::snapshot()
+        .expect("the actual host recorder is installed")
+        .iter()
+        .flat_map(|f| &f.samples)
+        .filter(|s| s.name == crate::telemetry::UPSTREAM_FAILURES_TOTAL)
+    {
+        let n = sample.value.parse::<f64>().unwrap_or(0.0);
+        let disposition = sample.labels.iter().find(|(k, _)| k == "disposition");
+        let mut counted = 0.0;
+        while counted < n {
+            counted += 1.0;
+            failed.extend(disposition.map(|(_, v)| v.clone()));
+        }
     }
-    fn failover(&self, _: &str, _: &'static str) {}
-    fn breaker_trip(&self, _: &str, _: DestinationId) {}
-    fn queued(&self, _: &str, _: i64, _: i64) {}
+    failed
 }
 
-async fn read_last_as(
-    script: Script,
-    fault: u8,
-) -> (Vec<(DestinationId, Outcome)>, Vec<&'static str>) {
+async fn read_last_as(script: Script, fault: u8) -> (Vec<(DestinationId, Outcome)>, Vec<String>) {
+    crate::snapshot::init_for_test(std::time::Duration::from_secs(3600));
     let mut r = rig(&[("a.test", script)], OnExhausted::Status503, None);
-    let failures = Arc::new(Failures::default());
-    r.egress.telemetry = Arc::clone(&failures) as Arc<dyn Telemetry>;
     let t = token();
     let far = r.egress.unit(UnitRoute {
         once: true,
@@ -3878,7 +3858,7 @@ async fn read_last_as(
     }
     drop(far);
     let observed = r.book.observed.lock().unwrap().clone();
-    let failed = failures.failed.lock().unwrap().clone();
+    let failed = failed_dispositions();
     (observed, failed)
 }
 
