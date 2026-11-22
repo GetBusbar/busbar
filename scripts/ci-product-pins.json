@@ -163,14 +163,14 @@
     },
     {
       "repo": "busbar-transport-http",
-      "url": "https://github.com/GetBusbar/busbar-transport-http",
-      "commit": "666d6c4fff7ee19cb74e64c8c604af3df639abb7",
+      "url": "https://git.getbusbar.dev/GetBusbar/busbar-transport-http",
+      "commit": "55661d5b94735225c4f9d31db10ed209309be328",
       "package": "busbar-transport-http-plugin",
       "kind": "transport",
       "alias": "http",
       "image": "libbusbar_transport_http_plugin.so",
       "declares": "transport-http/declares.json",
-      "lock_sha256": "aa3072e25d4077482c680fa99d7081648b5c096cf42fc94c635d6024b1316ab4"
+      "lock_sha256": "778c819c6720dd54ddd17de226fbef329893c82b0eb9e54bba23708bf6ab0ae3"
     },
     {
       "repo": "busbar-transport-webrtc",

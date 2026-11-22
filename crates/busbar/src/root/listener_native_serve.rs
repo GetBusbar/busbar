@@ -275,7 +275,10 @@ async fn accepted(
     let listener = Arc::clone(&native);
     let ended = async {
         let stream = tokio::net::TcpStream::from_std(admitted.stream).map_err(InputError::Io)?;
-        let opened = native.accepted(stream, security.as_deref()).await?;
+        // The handshake's future (TLS state included) is boxed and let go once the connection is
+        // open: the task holds the largest state of this block for the connection's whole life,
+        // and an idle connection must not hold the accept's.
+        let opened = Box::pin(native.accepted(stream, security.as_deref())).await?;
         Box::pin(supervise(opened, native, node, core, stopped, holders)).await
     }
     .await;
@@ -410,7 +413,8 @@ async fn supervise(
     let (mut lanes, session_lanes) = session::lanes();
     let (close, closed) = oneshot::channel();
     let mut close = Some(close);
-    let driver = session::drive(
+    // Boxed: the driver future is large and an idle connection holds only the pointer.
+    let mut driver = Box::pin(session::drive(
         conn,
         io,
         progress,
@@ -425,8 +429,7 @@ async fn supervise(
             // idle (`serve_admitted`).
             read_holders: Some(holders),
         },
-    );
-    let mut driver = std::pin::pin!(driver);
+    ));
     let mut driver_done = false;
     let mut input_open = true;
     // The request being prepared (one at a time) and the answer in flight, driven here in place;
