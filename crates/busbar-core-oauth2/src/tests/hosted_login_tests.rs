@@ -94,21 +94,21 @@ fn assert_branded_error_page(body: &str, heading: &str) {
     );
     assert!(
         body.contains("class=\"wordmark\">Busbar"),
-        "the error panel carries the Busbar brand lockup: {body}"
+        "the error card carries the Busbar brand lockup: {body}"
     );
     assert!(
         body.contains("class=\"erricon\""),
-        "the error panel shows the alert glyph: {body}"
+        "the error card shows the alert glyph: {body}"
     );
 
     let heading_esc = heading.replace('\'', "&#39;");
     assert!(
         body.contains(&heading_esc),
-        "the error panel heading is human-readable ({heading}): {body}"
+        "the error card heading is human-readable ({heading}): {body}"
     );
     assert!(
         body.contains("class=\"backlink\"") && body.contains("href=\"/auth/token\""),
-        "the error panel links back to sign in: {body}"
+        "the error card links back to sign in: {body}"
     );
     assert!(
         body.contains("Back to sign in"),
