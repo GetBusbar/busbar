@@ -52,9 +52,12 @@ identity-providers:
     module: admin-tokens
     token: {{ env: BUSBAR_ADMIN_TOKEN }}
 auth:
-  chain: []
+  chain: [anonymous]
   admin_auth:
     - admin-tokens
+  role_bindings:
+    anonymous:
+      "*": {{ allowed_pools: [test-model] }}
 providers:
   mock:
     api_key: {{ env: MOCK_KEY }}
