@@ -27,7 +27,7 @@ use std::path::{Path, PathBuf};
 
 mod absent_store;
 mod operator_token;
-pub use operator_token::Operator;
+pub use operator_token::{Operator, VALIDATE_DIGEST};
 mod attempt;
 mod body_cap;
 mod catalog;
