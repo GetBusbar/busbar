@@ -486,7 +486,7 @@ async fn serve(pool_calls: usize, plane: &str, calls: usize) -> (i64, i64) {
             gov.try_admit(&app.cost, &key(), &pools_lane, now).is_ok(),
             "a pools call"
         );
-        gov.record_metering(KEY, POOLS_MODEL, planes().pools, None, now);
+        gov.record_metering(KEY, &pools_lane, POOLS_PROVIDER, None, now);
     }
     for _ in 0..calls {
         let pool = format!("{plane}{PLANE_LANE_SEP}srv.read");
@@ -598,7 +598,7 @@ async fn serve_calls_view(prices: fn() -> Prices, calls: &[Call]) -> (i64, Usage
                     &units(&[("input", *input), ("output", *output)]),
                     now,
                 );
-                gov.record_metering(KEY, POOLS_MODEL, planes().pools, None, now);
+                gov.record_metering(KEY, &pools_lane, POOLS_PROVIDER, None, now);
             }
             Call::Rerank { search_units } => {
                 assert!(gov.try_admit(&cost, &key, &pools_lane, now).is_ok());
@@ -611,7 +611,7 @@ async fn serve_calls_view(prices: fn() -> Prices, calls: &[Call]) -> (i64, Usage
                     &units(&[("search_units", *search_units)]),
                     now,
                 );
-                gov.record_metering(KEY, POOLS_MODEL, planes().pools, None, now);
+                gov.record_metering(KEY, &pools_lane, POOLS_PROVIDER, None, now);
             }
             Call::Session => {
                 gov.record_usage(

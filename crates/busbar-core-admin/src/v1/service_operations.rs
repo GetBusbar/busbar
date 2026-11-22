@@ -1565,7 +1565,7 @@ pub(super) fn project_usage_rows_with_observations(
         for aggregate in [
             &mut total,
             by_member
-                .entry((r.model.clone(), r.provider.clone()))
+                .entry((row_member(&r.model).to_owned(), r.provider.clone()))
                 .or_default(),
             by_key.entry(r.key_id.clone()).or_default(),
         ] {
@@ -1709,6 +1709,21 @@ const SERIES_INSTANCE_KIND: &str = "plane";
 /// The instance a metering row belongs to, derived at read from its plane-qualified `provider`
 /// by the rule `metering_lane` prices with: a non-fallback plane key names its own plane, and
 /// every other row belongs to the fallback (pools) plane. The accrual key is not touched.
+/// The plane of a metering row whose model is a whole plane lane (`plane SEP member`: a plane
+/// lane served by a named provider, whose provider column is that provider).
+fn row_plane(model: &str) -> Option<&str> {
+    model
+        .split_once(busbar_kernel::cost::PLANE_LANE_SEP)
+        .map(|(plane, _)| plane)
+}
+
+/// The member a metering row was ledgered under: its model, less the plane of a whole plane lane.
+fn row_member(model: &str) -> &str {
+    model
+        .split_once(busbar_kernel::cost::PLANE_LANE_SEP)
+        .map_or(model, |(_, member)| member)
+}
+
 fn row_instance(provider: &str) -> String {
     use busbar_kernel::plane_driver::registry::{plane_decl_for, plane_decls};
     match plane_decl_for(provider) {
@@ -1829,9 +1844,9 @@ pub(super) fn project_usage_series(
             let dims = DimValues::of(
                 &r.key_id,
                 &r.key_group_at_use,
-                &r.model,
+                row_member(&r.model),
                 &r.provider,
-                row_instance(&r.provider),
+                row_instance(row_plane(&r.model).unwrap_or(&r.provider)),
             );
             if !dims.admitted(&spec.filters) {
                 continue;

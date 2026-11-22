@@ -376,9 +376,9 @@ fn scoped_headroom(session: bool, pool: &str, lane: &str, other: &str) {
         .unwrap();
         let row = rows
             .iter()
-            .find(|row| row.model == "fallback")
-            .expect("served plane row");
-        assert_eq!((row.provider.as_str(), row.requests), ("tp", 1));
+            .find(|row| row.model == serving)
+            .expect("served plane row, under its whole lane");
+        assert_eq!((row.provider.as_str(), row.requests), ("provider", 1));
         assert_eq!(row.scale, 6);
         assert_eq!(
             row.usage_units,
@@ -387,7 +387,8 @@ fn scoped_headroom(session: bool, pool: &str, lane: &str, other: &str) {
                 .map(|(unit, count)| (unit, i128::from(count)))
                 .collect()
         );
-        assert!(rows.iter().all(|row| !row.model.contains('\u{1f}')));
+        // A served plane row keeps the provider that served it: none is filed under the plane key.
+        assert!(rows.iter().all(|row| row.provider != "tp"), "{rows:?}");
     }
 }
 
