@@ -1384,16 +1384,14 @@ impl busbar_kernel_egress::walk::Shape for Restrict {
         _pool: &str,
         members: &'m [busbar_kernel_egress::pool::Member],
         _primary: bool,
-    ) -> Option<(
-        std::borrow::Cow<'m, [busbar_kernel_egress::pool::Member]>,
-        Vec<DestinationId>,
-    )> {
+        _order: &mut Vec<DestinationId>,
+    ) -> Option<std::borrow::Cow<'m, [busbar_kernel_egress::pool::Member]>> {
         let kept: Vec<_> = members
             .iter()
             .filter(|m| self.0.contains(&m.destination))
             .cloned()
             .collect();
-        (!kept.is_empty()).then_some((std::borrow::Cow::Owned(kept), Vec::new()))
+        (!kept.is_empty()).then_some(std::borrow::Cow::Owned(kept))
     }
 }
 

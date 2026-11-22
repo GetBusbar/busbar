@@ -919,7 +919,7 @@ pub(crate) fn governed_key(
             return Err(DataRefused::Binding);
         }
         let principal = super::Principal {
-            id: issued.subject.clone(),
+            id: issued.subject.as_ref().unwrap_or(&issued.client).clone(),
             name: None,
             roles: issued.scopes.clone(),
             ttl_secs: None,
