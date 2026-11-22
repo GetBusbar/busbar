@@ -73,7 +73,7 @@ pub use host::{
     EngineHost, EngineHostImpl,
 };
 pub use money::{
-    EndPost, FeeRefund, MeasurementRequestGuard, MeasurementRequestState, ObservationPolicy,
+    EndPost, FeeRefund, Lane, MeasurementRequestGuard, MeasurementRequestState, ObservationPolicy,
     ObservationRuntimeError, ParentMoney, PlaneMoney, ReservedRequestLineage,
     ReturnedTicketReservation, SpentTicketReservation, TicketAdoption, TicketReservation, UnitEnd,
     UnitMoney, UsageFold, UsageView,

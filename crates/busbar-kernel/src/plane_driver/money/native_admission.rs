@@ -238,8 +238,10 @@ impl PlaneMoney {
             .collect();
         // The instance's name is the caller's own, shared.
         let instance = request.context().instance_name();
-        let lane = super::instance_lane(&instance);
-        let session_lane = shared(&lane);
+        // The instance's lane is made shared once: the unit's money and its session origin read the
+        // same text.
+        let session_lane = super::instance_lane(&instance);
+        let lane = super::Lane::shared(session_lane.clone());
         let request_pool = shared(request.pool());
         let plan = request
             .cost()
@@ -343,7 +345,7 @@ impl PlaneMoney {
             return Err(NativeAdmissionError::Phase(AdmissionError::Principal));
         }
         let unit = request.unit();
-        let lane = super::instance_lane(request.context().instance());
+        let lane = super::Lane::shared(super::instance_lane(request.context().instance()));
         self.install_child_with(
             parent,
             unit,
@@ -402,7 +404,7 @@ impl PlaneMoney {
             key: request.key().clone(),
             cost: request.cost().clone(),
             pool: request.pool().to_owned(),
-            lane: super::instance_lane(request.context().instance()),
+            lane: super::Lane::shared(super::instance_lane(request.context().instance())),
             classes,
             arrived: request.arrived(),
             mode,
