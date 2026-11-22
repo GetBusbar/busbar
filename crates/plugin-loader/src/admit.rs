@@ -498,7 +498,7 @@ fn manifest_matches(
 /// exit after the unmap; stage.rs `retire_memfd` keeps the memfd of any image glibc leaves in the link map, so its fd
 /// name is never recycled. **No other code drops a `Library`**: an X1 source check (§15 rule 13) finds `Library`
 /// values only in stage.rs and the image table, and a `drop` of one only inside `dlclose_on_worker`; a refused
-/// `Library` is never dropped on a tokio, blocking-pool or libtest thread. A refusal **after** admission
+/// `Library` is never dropped on a tokio, blocking or libtest thread. A refusal **after** admission
 /// (`Registry::add`: NameConflict, DescribeInvalid; a failed `open`) never unloads: describe has run inline on a
 /// caller thread, so the image stays resident in the image table and a later admit of the same bytes returns it.
 /// C-ADMIT-UNLOAD (§14).

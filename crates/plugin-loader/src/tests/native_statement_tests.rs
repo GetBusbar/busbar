@@ -2,7 +2,9 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 use super::*;
-use busbar_artifact_metadata::rendering::{read, ReadFamily, ReadMeasurementClass, ReadNeed};
+use busbar_artifact_metadata::rendering::{
+    read, write, Read, ReadBlob, ReadFamily, ReadMeasurementClass, ReadNeed,
+};
 use busbar_plugin_abi::types::KindCode;
 use zerocopy::FromZeros;
 
