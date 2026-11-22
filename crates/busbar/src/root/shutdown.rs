@@ -6,7 +6,7 @@
 //! aborted (an overrun detaches it and the process exits through `process::exit`, as after
 //! SIGKILL). Money is persisted from the first broadcast, beside the request drain, until just
 //! before the seal phase. The exit is 0 when the writer retired, otherwise 75 (spend saved,
-//! streams cut) or 70 (spend unsaved) by one classification of custody at that moment, with the
+//! transfers cut) or 70 (spend unsaved) by one classification of custody at that moment, with the
 //! evidence on stderr; never 1 from the drain itself.
 //!
 //! Operator intent first marks readiness false and allows the boot-captured deregistration
@@ -671,8 +671,8 @@ pub(crate) async fn finish(post: PostServe<'_>, drain: &ShutdownDrain) -> i32 {
             Phase::Requests,
             async {
                 let mut failed = Vec::new();
-                if let Some(cards) = crate::root::kernel::ROOT_CARD.card_store() {
-                    if let Err(error) = cards.stop_background().await {
+                if let Some(rate_cards) = crate::root::kernel::ROOT_CARD.card_store() {
+                    if let Err(error) = rate_cards.stop_background().await {
                         failed.push(format!("price publisher did not stop: {error}"));
                     }
                 }

@@ -34,7 +34,7 @@ pub(crate) fn downloader(blocked: &[String]) -> impl Fn(&str) -> Result<Vec<u8>,
     }
 }
 
-/// The release asset a GitHub release of a busbar plugin publishes for this binary's target.
+/// The release asset a published release of a busbar plugin publishes for this binary's target.
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct ReleaseAsset {
     /// Its download URL.
