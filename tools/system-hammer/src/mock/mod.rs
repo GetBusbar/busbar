@@ -6,7 +6,7 @@
 //!
 //! The far ends are data: `far-ends.yaml` names each one's request counter, the scenario variables
 //! it states and its routes ([`far_end`]). Beside them the mock serves the shaped answers of
-//! [`llm`] (whole, streamed, with a function call), `/__echo` (a trivial echo, the driver's
+//! [`shaped`] (whole, streamed, with a function call), `/__echo` (a trivial echo, the driver's
 //! self-test) and `/__hammer/stats` (per-far-end request counters).
 //!
 //! There is no artificial delay unless [`MockConfig::delay_us`] or
@@ -15,7 +15,7 @@
 //! per request.
 
 pub mod far_end;
-pub mod llm;
+pub mod shaped;
 
 use bytes::Bytes;
 use far_end::FarEnds;
@@ -23,7 +23,7 @@ use http::{HeaderValue, Request, Response, StatusCode};
 use http_body_util::BodyExt;
 use hyper::body::{Body, Frame, Incoming, SizeHint};
 use hyper_util::rt::{TokioExecutor, TokioIo};
-use llm::{Bodies, Dialect};
+use shaped::Shaped;
 use sonic_rs::Value;
 use std::convert::Infallible;
 use std::net::SocketAddr;
@@ -123,7 +123,8 @@ async fn accepted<T>(r: std::io::Result<T>, stats: &Stats) -> Option<T> {
 
 struct State {
     cfg: MockConfig,
-    bodies: Bodies,
+    /// The shaped far end's counter slot and its prepared answers.
+    shaped: Option<(usize, Shaped)>,
     far_ends: FarEnds,
     stats: Arc<Stats>,
 }
@@ -158,12 +159,21 @@ impl Mock {
         tls_listener.set_nonblocking(true)?;
         let tls_addr = tls_listener.local_addr()?;
         // Each prepared body names the listener that serves it, port included.
-        let far_ends = FarEnds::load([&format!("http://{addr}"), &format!("https://{tls_addr}")])
-            .map_err(std::io::Error::other)?;
+        let mut far_ends =
+            FarEnds::load([&format!("http://{addr}"), &format!("https://{tls_addr}")])
+                .map_err(std::io::Error::other)?;
         let stats = Arc::new(Stats::new(&far_ends.names));
         let vars = far_ends.vars.clone();
+        let shaped = match far_ends.shaped.take() {
+            Some((slot, spec)) => Some((
+                slot,
+                Shaped::build(spec, cfg.reply_pad, cfg.stream_chunks)
+                    .map_err(std::io::Error::other)?,
+            )),
+            None => None,
+        };
         let state = Arc::new(State {
-            bodies: Bodies::build(cfg.reply_pad, cfg.stream_chunks),
+            shaped,
             far_ends,
             cfg,
             stats: Arc::clone(&stats),
@@ -372,10 +382,13 @@ async fn handle(st: &State, req: Request<Incoming>, tls: bool) -> Response<MockB
         return json_reply(&st.stats.snapshot());
     }
 
-    if let (Some(slot), Some((d, path_stream))) = (st.far_ends.shaped, Dialect::of_path(&path)) {
+    if let Some((b, path_stream, slot, sh)) = st
+        .shaped
+        .as_ref()
+        .and_then(|(slot, sh)| sh.of_path(&path).map(|(b, s)| (b, s, *slot, sh)))
+    {
         st.stats.hit(slot);
-        let b = st.bodies.of(d);
-        let stream = path_stream || (query.contains("alt=sse")) || llm::wants_stream(&body);
+        let stream = path_stream || sh.wants_stream(&query, &body);
         if stream {
             let mut r = Response::new(MockBody::Frames {
                 frames: b.stream.clone(),
@@ -393,8 +406,8 @@ async fn handle(st: &State, req: Request<Incoming>, tls: bool) -> Response<MockB
             );
             return r;
         }
-        let whole = if llm::wants_tools(&body) {
-            b.tool.clone()
+        let whole = if sh.wants_function_call(&query, &body) {
+            b.function_call.clone()
         } else {
             b.whole.clone()
         };

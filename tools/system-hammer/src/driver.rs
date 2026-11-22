@@ -13,7 +13,7 @@
 //!   scheduled instants; latency is measured from the SCHEDULED start, so a stalled gateway shows
 //!   up as latency rather than as a silently lower offered rate (no coordinated omission).
 
-use crate::mock::llm::memfind;
+use crate::mock::shaped::memfind;
 use bytes::Bytes;
 use hdrhistogram::Histogram;
 use http::{HeaderMap, HeaderName, HeaderValue, Method, Request, Uri};

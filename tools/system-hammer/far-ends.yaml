@@ -6,9 +6,30 @@
 #
 #   name      the far end's request counter in `/__hammer/stats` (and a case's `mock_hits`)
 #   vars      scenario variables it states: `{NAME}` in a scenario file
-#   shaped    its hits are the shaped answers of src/mock/llm.rs (the request paths that module
-#             recognizes); it has no routes of its own here
-#   routes    method, path | prefix, status [200], content_type [application/json], reply, body,
+#   shaped    its hits are shaped answers (at most one far end has them; src/mock/shaped.rs knows
+#             only the mechanisms):
+#               marker         every answer text starts with it (a `contains:` check looks for it)
+#               function_name  what every function-call answer names (a `contains:` check for it)
+#               stream_when    a request whose query contains one of `query`, or whose body contains
+#                              one of `body`, gets the streamed answer
+#               function_when  a request whose body contains one of `body` gets the function call
+#               shapes         in order, the first whose `upstream` matcher matches the request path
+#                              answers (a matcher: `suffix` or `contains`; `stream: true` streams):
+#                 client         what a client of this shape sends: `path` (`stream_path` when
+#                                streamed; `{TARGET}`), `headers` (`{KEY}` the client credential),
+#                                `body` (`{TARGET}`, `{TEXT}`), the fields `stream` adds when
+#                                streamed and the fields `functions` adds when it declares one
+#                 whole          the answer, `{TEXT}` the answer text
+#                 function_call  the answer that calls `function_name`
+#                 stream         `framing` (sse_data | sse_event | aws-eventstream: an `event` names
+#                                each frame's event, or its `:event-type`), the frames `head`, one
+#                                per content delta (`piece`; `first` and `last` for those deltas
+#                                when they differ), `tail`; `{PIECE}` the delta's text, `{SEQ}` the
+#                                frame's index; `terminator` is what a complete stream carries
+#             `{TARGET}` is the name a client asks for. In a JSON template a placeholder is a JSON
+#             value: `{TEXT}`, `{PIECE}` and `{TARGET}` are quoted strings. Every answer is built
+#             once at start for the configured pad and chunks.
+#   routes   method, path | prefix, status [200], content_type [application/json], reply, body,
 #             results, notify
 #   reply     fixed   `body` as is, `{BASE}` the serving listener's base URL (port included)
 #             count   `body` with `{N}` the route's running count (from 1)
@@ -22,8 +43,169 @@
 # Every body is prepared at start but the JSON-RPC id and the running count, spliced per request.
 
 far_ends:
+  # The shapes are the oracle mock's (`busbar-release-oracle` `mock_upstream/bodies.rs`, which the
+  # upgrade harness `tests/upgrade` vendors byte-for-byte): the same ids, the same 11-in / 7-out
+  # usage, the same function call (`get_weather {"city":"paris"}`) and the same AWS event-stream
+  # framing. What differs is only what a load mock needs: the answer text can be padded to a
+  # configured size, and a stream carries `stream_chunks` content deltas instead of one so a
+  # gateway relays a realistic number of frames.
   - name: llm
-    shaped: true
+    shaped:
+      marker: hammer-ok
+      function_name: get_weather
+      stream_when:
+        query: [alt=sse]
+        body: ['"stream":true', '"stream": true']
+      function_when:
+        body: ['"tools"', '"toolConfig"']
+      shapes:
+        - name: openai
+          upstream:
+            - suffix: /chat/completions
+          client:
+            path: /v1/chat/completions
+            headers: {authorization: 'Bearer {KEY}'}
+            body: '{"model":{TARGET},"max_tokens":16,"messages":[{"role":"user","content":{TEXT}}]}'
+            stream: '{"stream":true}'
+            functions: '{"tools":[{"type":"function","function":{"name":"get_weather","description":"Weather for a city","parameters":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}}}]}'
+          whole: '{"id":"chatcmpl-hammer","object":"chat.completion","created":0,"model":"mock","choices":[{"index":0,"message":{"role":"assistant","content":{TEXT},"refusal":null},"finish_reason":"stop","logprobs":null}],"usage":{"prompt_tokens":11,"completion_tokens":7,"total_tokens":18}}'
+          function_call: '{"id":"chatcmpl-hammer","object":"chat.completion","created":0,"model":"mock","choices":[{"index":0,"message":{"role":"assistant","content":null,"refusal":null,"tool_calls":[{"id":"call_hammer0001","type":"function","function":{"name":"get_weather","arguments":"{\"city\":\"paris\"}"}}]},"finish_reason":"tool_calls","logprobs":null}],"usage":{"prompt_tokens":11,"completion_tokens":7,"total_tokens":18}}'
+          stream:
+            framing: sse_data
+            first:
+              data: '{"id":"chatcmpl-hammer","object":"chat.completion.chunk","created":0,"model":"mock","choices":[{"index":0,"delta":{"role":"assistant","content":{PIECE}},"finish_reason":null}]}'
+            piece:
+              data: '{"id":"chatcmpl-hammer","object":"chat.completion.chunk","created":0,"model":"mock","choices":[{"index":0,"delta":{"content":{PIECE}},"finish_reason":null}]}'
+            tail:
+              - data: '{"id":"chatcmpl-hammer","object":"chat.completion.chunk","created":0,"model":"mock","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":11,"completion_tokens":7,"total_tokens":18}}'
+              - data: '[DONE]'
+            terminator: '[DONE]'
+
+        - name: responses
+          upstream:
+            - suffix: /responses
+          client:
+            path: /v1/responses
+            headers: {authorization: 'Bearer {KEY}'}
+            body: '{"model":{TARGET},"input":{TEXT}}'
+            stream: '{"stream":true}'
+            functions: '{"tools":[{"type":"function","name":"get_weather","description":"Weather for a city","parameters":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}}]}'
+          whole: '{"id":"resp_hammer","object":"response","status":"completed","model":"mock","created_at":0,"error":null,"incomplete_details":null,"instructions":null,"metadata":null,"parallel_tool_calls":true,"temperature":null,"top_p":null,"tool_choice":"auto","tools":[],"output":[{"type":"message","id":"msg_hammer","role":"assistant","status":"completed","content":[{"type":"output_text","text":{TEXT},"annotations":[],"logprobs":[]}]}],"usage":{"input_tokens":11,"output_tokens":7,"total_tokens":18,"input_tokens_details":{"cached_tokens":0},"output_tokens_details":{"reasoning_tokens":0}}}'
+          function_call: '{"id":"resp_hammer","object":"response","status":"completed","model":"mock","created_at":0,"error":null,"incomplete_details":null,"instructions":null,"metadata":null,"parallel_tool_calls":true,"temperature":null,"top_p":null,"tool_choice":"auto","tools":[],"output":[{"type":"function_call","id":"fc_hammer","call_id":"call_hammer0001","name":"get_weather","arguments":"{\"city\":\"paris\"}","status":"completed"}],"usage":{"input_tokens":11,"output_tokens":7,"total_tokens":18,"input_tokens_details":{"cached_tokens":0},"output_tokens_details":{"reasoning_tokens":0}}}'
+          stream:
+            framing: sse_event
+            head:
+              - event: response.created
+                data: '{"type":"response.created","sequence_number":{SEQ},"response":{"id":"resp_hammer","object":"response","model":"mock","created_at":0,"error":null,"incomplete_details":null,"instructions":null,"metadata":null,"parallel_tool_calls":true,"temperature":null,"tool_choice":"auto","tools":[],"top_p":null,"status":"in_progress","output":[]}}'
+            piece:
+              event: response.output_text.delta
+              data: '{"type":"response.output_text.delta","sequence_number":{SEQ},"item_id":"msg_hammer","output_index":0,"content_index":0,"delta":{PIECE}}'
+            tail:
+              - event: response.completed
+                data: '{"type":"response.completed","sequence_number":{SEQ},"response":{"id":"resp_hammer","object":"response","model":"mock","created_at":0,"error":null,"incomplete_details":null,"instructions":null,"metadata":null,"parallel_tool_calls":true,"temperature":null,"tool_choice":"auto","tools":[],"top_p":null,"status":"completed","output":[{"type":"message","id":"msg_hammer","role":"assistant","status":"completed","content":[{"type":"output_text","text":{TEXT},"annotations":[],"logprobs":[]}]}],"usage":{"input_tokens":11,"output_tokens":7,"total_tokens":18}}}'
+            terminator: response.completed
+
+        - name: anthropic
+          upstream:
+            - suffix: /messages
+          client:
+            path: /v1/messages
+            headers: {x-api-key: '{KEY}', anthropic-version: '2023-06-01'}
+            body: '{"model":{TARGET},"max_tokens":64,"messages":[{"role":"user","content":{TEXT}}]}'
+            stream: '{"stream":true}'
+            functions: '{"tools":[{"name":"get_weather","description":"Weather for a city","input_schema":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}}]}'
+          whole: '{"id":"msg_hammer","type":"message","role":"assistant","model":"mock","content":[{"type":"text","text":{TEXT}}],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":11,"output_tokens":7,"cache_creation_input_tokens":null,"cache_read_input_tokens":null}}'
+          function_call: '{"id":"msg_hammer","type":"message","role":"assistant","model":"mock","content":[{"type":"tool_use","id":"toolu_hammer0001","name":"get_weather","input":{"city":"paris"}}],"stop_reason":"tool_use","stop_sequence":null,"usage":{"input_tokens":11,"output_tokens":7,"cache_creation_input_tokens":null,"cache_read_input_tokens":null}}'
+          stream:
+            framing: sse_event
+            head:
+              - event: message_start
+                data: '{"type":"message_start","message":{"id":"msg_hammer","type":"message","role":"assistant","model":"mock","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":11,"output_tokens":0,"cache_creation_input_tokens":null,"cache_read_input_tokens":null}}}'
+              - event: content_block_start
+                data: '{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}'
+            piece:
+              event: content_block_delta
+              data: '{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":{PIECE}}}'
+            tail:
+              - event: content_block_stop
+                data: '{"type":"content_block_stop","index":0}'
+              - event: message_delta
+                data: '{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":7}}'
+              - event: message_stop
+                data: '{"type":"message_stop"}'
+            terminator: message_stop
+
+        - name: gemini
+          upstream:
+            - contains: ':streamGenerateContent'
+              stream: true
+            - contains: ':generateContent'
+          client:
+            path: '/v1beta/models/{TARGET}:generateContent'
+            stream_path: '/v1beta/models/{TARGET}:streamGenerateContent?alt=sse'
+            headers: {x-goog-api-key: '{KEY}'}
+            body: '{"contents":[{"role":"user","parts":[{"text":{TEXT}}]}]}'
+            functions: '{"tools":[{"functionDeclarations":[{"name":"get_weather","description":"Weather for a city","parameters":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}}]}]}'
+          whole: '{"candidates":[{"content":{"role":"model","parts":[{"text":{TEXT}}]},"finishReason":"STOP","index":0}],"usageMetadata":{"promptTokenCount":11,"candidatesTokenCount":7,"totalTokenCount":18},"modelVersion":"mock"}'
+          function_call: '{"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"get_weather","args":{"city":"paris"}}}]},"finishReason":"STOP","index":0}],"usageMetadata":{"promptTokenCount":11,"candidatesTokenCount":7,"totalTokenCount":18},"modelVersion":"mock"}'
+          stream:
+            framing: sse_data
+            piece:
+              data: '{"candidates":[{"content":{"role":"model","parts":[{"text":{PIECE}}]},"index":0}],"modelVersion":"mock"}'
+            last:
+              data: '{"candidates":[{"content":{"role":"model","parts":[{"text":{PIECE}}]},"index":0,"finishReason":"STOP"}],"modelVersion":"mock","usageMetadata":{"promptTokenCount":11,"candidatesTokenCount":7,"totalTokenCount":18}}'
+            terminator: STOP
+
+        - name: cohere
+          upstream:
+            - suffix: /v2/chat
+          client:
+            path: /v2/chat
+            headers: {authorization: 'Bearer {KEY}'}
+            body: '{"model":{TARGET},"messages":[{"role":"user","content":{TEXT}}]}'
+            stream: '{"stream":true}'
+            functions: '{"tools":[{"type":"function","function":{"name":"get_weather","description":"Weather for a city","parameters":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}}}]}'
+          whole: '{"id":"cohere-hammer","finish_reason":"COMPLETE","message":{"role":"assistant","content":[{"type":"text","text":{TEXT}}]},"usage":{"billed_units":{"input_tokens":11,"output_tokens":7},"tokens":{"input_tokens":11,"output_tokens":7}}}'
+          function_call: '{"id":"cohere-hammer","finish_reason":"TOOL_CALL","message":{"role":"assistant","tool_plan":"Look up the weather.","content":[],"tool_calls":[{"id":"call_hammer0001","type":"function","function":{"name":"get_weather","arguments":"{\"city\":\"paris\"}"}}]},"usage":{"billed_units":{"input_tokens":11,"output_tokens":7},"tokens":{"input_tokens":11,"output_tokens":7}}}'
+          stream:
+            framing: sse_data
+            head:
+              - data: '{"type":"message-start","id":"cohere-hammer","delta":{"message":{"role":"assistant","content":[]}}}'
+            piece:
+              data: '{"type":"content-delta","index":0,"delta":{"message":{"content":{"type":"text","text":{PIECE}}}}}'
+            tail:
+              - data: '{"type":"message-end","delta":{"finish_reason":"COMPLETE","usage":{"tokens":{"input_tokens":11,"output_tokens":7}}}}'
+            terminator: message-end
+
+        - name: bedrock
+          upstream:
+            - suffix: /converse-stream
+              stream: true
+            - suffix: /converse
+          client:
+            path: '/model/{TARGET}/converse'
+            stream_path: '/model/{TARGET}/converse-stream'
+            headers: {authorization: 'Bearer {KEY}'}
+            body: '{"messages":[{"role":"user","content":[{"text":{TEXT}}]}]}'
+            functions: '{"toolConfig":{"tools":[{"toolSpec":{"name":"get_weather","description":"Weather for a city","inputSchema":{"json":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}}}}]}}'
+          whole: '{"output":{"message":{"role":"assistant","content":[{"text":{TEXT}}]}},"stopReason":"end_turn","usage":{"inputTokens":11,"outputTokens":7,"totalTokens":18},"metrics":{"latencyMs":0}}'
+          function_call: '{"output":{"message":{"role":"assistant","content":[{"toolUse":{"toolUseId":"tooluse_hammer0001","name":"get_weather","input":{"city":"paris"}}}]}},"stopReason":"tool_use","usage":{"inputTokens":11,"outputTokens":7,"totalTokens":18},"metrics":{"latencyMs":0}}'
+          stream:
+            framing: aws-eventstream
+            head:
+              - event: messageStart
+                data: '{"role":"assistant"}'
+            piece:
+              event: contentBlockDelta
+              data: '{"contentBlockIndex":0,"delta":{"text":{PIECE}}}'
+            tail:
+              - event: contentBlockStop
+                data: '{"contentBlockIndex":0}'
+              - event: messageStop
+                data: '{"stopReason":"end_turn"}'
+              - event: metadata
+                data: '{"usage":{"inputTokens":11,"outputTokens":7,"totalTokens":18},"metrics":{"latencyMs":0}}'
+            terminator: messageStop
 
   - name: mcp
     vars:
