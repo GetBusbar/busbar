@@ -16,7 +16,9 @@
 //!    every other expectation a first ISSUED_WANTED gets core's second call, with the credential scripted by
 //!    [`FakeNeeds::issued`] under the plugin's D_ISSUED_KIND (empty when none was), and a second ISSUED_WANTED is
 //!    BAD_CREDENTIAL. A plugin failure (`PortError`) or a verdict the case did not expect fails the suite and
-//!    names the case;
+//!    names the case. A responder (D_RESPONDER, A4) gets no second call: its every answer is `Responded` (decoded
+//!    under the field rule; RSP_STATUS only on a method in its mask, `Expect::Responded`) or NOT_MINE, never an
+//!    identity, and a head that carries no request field is NOT_MINE on every method;
 //! 5. a plugin that does not declare FB_PROVISION answers `serve` as unsupported without a call;
 //! 6. a config that is not JSON is refused by `check` (never an instance, never a fault);
 //! 7. the instance closes (drops) and nothing the harness collected is a refusal the suite did not expect.
@@ -118,6 +120,41 @@ fn matches(expect: &Expect<'_>, verdict: &Result<VerifyAnswer, PortError>) -> bo
             said.status() == *status && said.fields().eq(fields.iter().copied())
         }
         _ => false,
+    }
+}
+
+/// Every method of the route vocabulary (`busbar_contract` route `METHOD_*`): a responder's bare-head probes.
+const METHODS: [&str; 9] = [
+    "GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "CONNECT", "TRACE",
+];
+
+/// A4 design 3: what a responder (D_RESPONDER `mask`) said to case `n`. Its OK answer decodes as `Responded` under
+/// the field rule (the port's decoder: a forbidden or malformed field, an ID_*, STRIP, REPLAY or ISSUED_WANTED is a
+/// FAULT, so never an identity), names RSP_STATUS only on a head whose method is in its mask, and anything else
+/// it says is NOT_MINE, which core reads as nothing.
+fn responder_said(
+    mask: u32,
+    req: &AuthIn<'_>,
+    verdict: &Result<VerifyAnswer, PortError>,
+    n: usize,
+) {
+    use busbar_contract::abi::transport::route::method_bit;
+    match verdict {
+        Ok(VerifyAnswer::NotMine) => {}
+        Ok(VerifyAnswer::Responded(said)) => assert!(
+            said.status().is_none() || mask & method_bit(req.method) != 0,
+            "auth suite: case {n} ({} {}): a responder names RSP_STATUS only on a method in its D_RESPONDER \
+             mask {mask:#x}",
+            req.method,
+            req.path
+        ),
+        other => panic!(
+            "auth suite: case {n} ({} {}): a responder (D_RESPONDER) answers response fields or NOT_MINE, \
+             never {}",
+            req.method,
+            req.path,
+            describe(other)
+        ),
     }
 }
 
@@ -232,17 +269,24 @@ fn run_on(harness: &Harness, config: &[u8], cases: &[AuthCase<'_>]) {
         assert!(!kind.is_empty(), "auth suite: D_ISSUED_KIND is empty");
     }
 
+    // A4: a responder (D_RESPONDER) answers response fields or nothing; it never identifies.
+    let responder = port.responder();
+
     // Every case through verify: the raw first answer for an ISSUED_WANTED case, else core's final verdict.
     for (n, case) in cases.iter().enumerate() {
         let request_id = u64::try_from(n).unwrap_or(u64::MAX).saturating_add(1);
         let first = call(harness, &*port, request_id, &case.req, None);
         let verdict = match (&case.expect, first) {
             (Expect::IssuedWanted(_), first) => first,
+            (_, first) if responder.is_some() => first,
             (_, Ok(VerifyAnswer::IssuedWanted(id))) => {
                 looked_up(harness, &*port, request_id, &case.req, &id)
             }
             (_, first) => first,
         };
+        if let Some(mask) = responder {
+            responder_said(mask, &case.req, &verdict, n);
+        }
         assert!(
             matches(&case.expect, &verdict),
             "auth suite: case {n} ({} {}): expected {}, got {}",
@@ -251,6 +295,32 @@ fn run_on(harness: &Harness, config: &[u8], cases: &[AuthCase<'_>]) {
             expected(&case.expect),
             describe(&verdict)
         );
+    }
+
+    // A4: a responder answers only what a request asks: a head that carries no request field is NOT_MINE on
+    // every method, whatever the operator's cases cover.
+    if responder.is_some() {
+        for (n, method) in METHODS.into_iter().enumerate() {
+            let req = AuthIn {
+                method,
+                path: "/",
+                query: "",
+                authority: "suite",
+                headers: &[],
+                peer: "",
+                tls_peer_cert: &[],
+                body: &[],
+                now_s: 0,
+            };
+            let request_id = (u64::MAX - 1).saturating_sub(u64::try_from(n).unwrap_or(u64::MAX));
+            let said = call(harness, &*port, request_id, &req, None);
+            assert!(
+                matches!(said, Ok(VerifyAnswer::NotMine)),
+                "auth suite: a responder answers only what a request asks: a head that carries no request \
+                 field ({method} /) must be NOT_MINE, got {}",
+                describe(&said)
+            );
+        }
     }
 
     // A plugin without FB_PROVISION answers serve as unsupported, without a call.
