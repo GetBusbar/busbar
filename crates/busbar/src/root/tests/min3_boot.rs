@@ -1573,7 +1573,7 @@ async fn step_2b_reads_none_and_2c_reads_the_stored_id() {
         images,
         &cfg,
         Guard::from_config(&cfg.destinations()).expect("the guard"),
-        false,
+        None,
     )
     .await
     .expect("the bootstrap stage walks")
@@ -1595,5 +1595,156 @@ async fn step_2b_reads_none_and_2c_reads_the_stored_id() {
         deployment_bytes(&kept),
         Ok(published),
         "a 2c instance reads exactly the id the store keeps"
+    );
+}
+
+/// S-C9 (work half): one generation's WORK custody, built as [`finish_with_store`] builds it: the `models`
+/// section's `work:` bounds read by [`work_bounds`] when the generation is admitted, held by that generation's
+/// [`Shared`] owners over the process's one store. A section the read refuses refuses the generation.
+async fn work_generation(
+    core: &Arc<busbar_kernel::persistence::facade::CoreStore>,
+    section: &str,
+) -> Result<Shared, String> {
+    let section = busbar_contract::yaml::from_str(section).expect("the section is YAML");
+    let sections = std::collections::BTreeMap::from([("models", section)]);
+    let bounds = work_bounds(&sections, |instance| instance)?;
+    let binder: Arc<WorkBinder> = Arc::new(|subject: &str, _now_s: u64| {
+        Ok(busbar_kernel::host_work::RecoveryBinding {
+            principal: subject.to_owned(),
+            generation: "g1".into(),
+            created_at: 1,
+            expires_at: None,
+        })
+    });
+    let shared = Shared::new(
+        Arc::new(StoreRecords::new(Arc::clone(core))),
+        Arc::new(StorePushQueue::new(
+            Arc::clone(core),
+            Arc::new(RetryPolicyImpl::default()),
+        )),
+        Arc::clone(core),
+        binder,
+        bounds,
+        busbar_kernel::auth::native_ticket::TicketCaps::default(),
+    );
+    shared.work.set_recovery_ready(true);
+    Ok(shared)
+}
+
+/// How many WORK_OPENs of one principal the `models` instance admits on `generation` before it answers
+/// `R_RATE_LIMITED` (at most `tries`): the `max_live` that generation applies.
+async fn admitted_opens(generation: &Shared, tries: usize) -> usize {
+    use busbar_plugin_abi::records::Writer as _;
+    let who = Namespace {
+        plugin: "plane-models".into(),
+        name: "models".into(),
+        instance: 1,
+        slot: 0,
+    };
+    let mut identity = busbar_plugin_abi::records::Reply::new();
+    identity
+        .put_text(busbar_plugin_abi::records::tag::ID_SUBJECT, "alice")
+        .expect("a subject fits");
+    for opened in 0..tries {
+        let target = format!("/jobs/{opened}");
+        let open = generation
+            .work
+            .open(&who.caller(), identity.as_bytes(), &target)
+            .await;
+        if let Err(code) = open {
+            assert_eq!(
+                code,
+                busbar_plugin_abi::fail::refused::R_RATE_LIMITED,
+                "only the instance's live bound refuses an open"
+            );
+            return opened;
+        }
+    }
+    tries
+}
+
+const LIVE_WORK: &str = "work: { max_live: 1, retain_s: 60 }\n";
+const RELOADED_WORK: &str = "work: { max_live: 3, retain_s: 60 }\n";
+
+#[tokio::test]
+async fn a_dropped_reload_keeps_the_live_work_bounds() {
+    let core = crate::root::real_store::core().await;
+    let live = work_generation(&core, LIVE_WORK).await.expect("admitted");
+    let candidate = work_generation(&core, RELOADED_WORK)
+        .await
+        .expect("admitted");
+    // The reload is dropped before it serves: its custody goes with it.
+    drop(candidate);
+    assert_eq!(
+        admitted_opens(&live, 4).await,
+        1,
+        "the live generation keeps its own `work.max_live`"
+    );
+    assert_eq!(
+        live.work.bounds_of("models").retain_ms,
+        60_000,
+        "and its own `work.retain_s`"
+    );
+}
+
+#[tokio::test]
+async fn a_rejected_reload_keeps_the_live_work_bounds() {
+    let core = crate::root::real_store::core().await;
+    let live = work_generation(&core, LIVE_WORK).await.expect("admitted");
+    let refused = work_generation(&core, "work: { max_live: 0 }\n")
+        .await
+        .err()
+        .expect("a `work.max_live` of zero refuses the generation");
+    assert!(refused.contains("`models.work`.max_live"), "{refused}");
+    let refused = work_generation(&core, "work: { max_live: 3, burst: 2 }\n")
+        .await
+        .err()
+        .expect("a key that is no work bound refuses the generation");
+    assert!(refused.contains("`burst` is not a work bound"), "{refused}");
+    assert_eq!(
+        admitted_opens(&live, 4).await,
+        1,
+        "the live generation keeps its own `work.max_live`"
+    );
+}
+
+#[tokio::test]
+async fn a_reload_refused_at_commit_keeps_the_live_work_bounds() {
+    let core = crate::root::real_store::core().await;
+    let live = work_generation(&core, LIVE_WORK).await.expect("admitted");
+    // The candidate is admitted whole (its custody ready, its bounds read) and its publication refused.
+    let candidate = work_generation(&core, RELOADED_WORK)
+        .await
+        .expect("admitted");
+    assert_eq!(candidate.work.bounds_of("models").max_live, 3);
+    assert_eq!(
+        admitted_opens(&live, 4).await,
+        1,
+        "a candidate refused at commit never changes the live `work.max_live`"
+    );
+    drop(candidate);
+    assert_eq!(live.work.bounds_of("models").max_live, 1);
+}
+
+#[tokio::test]
+async fn a_committed_reload_applies_the_new_work_max_live() {
+    let core = crate::root::real_store::core().await;
+    let live = work_generation(&core, LIVE_WORK).await.expect("admitted");
+    assert_eq!(admitted_opens(&live, 4).await, 1);
+    let committed = work_generation(&core, RELOADED_WORK)
+        .await
+        .expect("admitted");
+    // The committed generation serves; the one it replaced retires.
+    drop(live);
+    assert_eq!(
+        admitted_opens(&committed, 5).await,
+        3,
+        "the committed generation applies its section's `work.max_live`"
+    );
+    let unbounded = work_generation(&core, "{}\n").await.expect("admitted");
+    assert_eq!(
+        unbounded.work.bounds_of("models"),
+        WorkBounds::DEFAULT,
+        "a section that writes no `work:` keeps the default bounds"
     );
 }

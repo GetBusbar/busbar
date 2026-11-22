@@ -29,6 +29,9 @@
 ))]
 
 mod common;
+/// The operator's root and the card it signs, shared with the A2A end-to-end tests.
+#[path = "e2e_support/signed_card.rs"]
+mod signed_card;
 
 use std::collections::BTreeMap;
 use std::io::Read;
@@ -76,6 +79,8 @@ struct Row {
     path: String,
     /// The plane that serves the row (`core`, `llm`, `mcp`, ...).
     plane: String,
+    /// The admission the row names (`walk:pool`, `upgrade:streaming`, `public`, ...).
+    admission: String,
     body: String,
     /// In caller order: no credential, bad credential, good key, key without the grant.
     cells: [Expect; 4],
@@ -101,8 +106,14 @@ fn rows() -> Vec<Row> {
             .position(|column| *column == name)
             .unwrap_or_else(|| panic!("routes.tsv has no `{name}` column"))
     };
-    let (id, method, path, plane, body) =
-        (at("row"), at("method"), at("path"), at("plane"), at("body"));
+    let (id, method, path, plane, admission, body) = (
+        at("row"),
+        at("method"),
+        at("path"),
+        at("plane"),
+        at("admission"),
+        at("body"),
+    );
     let cells = [
         at("no_credential"),
         at("bad_credential"),
@@ -119,6 +130,7 @@ fn rows() -> Vec<Row> {
                 method: fields[method].to_owned(),
                 path: fields[path].to_owned(),
                 plane: fields[plane].to_owned(),
+                admission: fields[admission].to_owned(),
                 body: fields[body].to_owned(),
                 cells: cells.map(|cell| Expect::parse(fields[cell])),
             }
@@ -226,9 +238,27 @@ fn body_of(word: &str, cap: usize) -> (Option<&'static str>, Vec<u8>, bool) {
             ),
             false,
         ),
-        "nanojev" | "jev" | "classify" => (
+        // The decisions plane's models (law7_plane_sections.yaml): `jev-1` on a jev member, and
+        // `nano-1` on a nanojev one (a legacy ingress reaches a member of its own dialect only).
+        "jev" => (
             JSON,
-            text(r#"{"model":"test-model","state":{"amount":7}}"#),
+            text(
+                r#"{"model":"jev-1","questions":{"q":{"type":"choice","instructions":"pick one","criteria":{"a":"first","b":"second"}}},"state":[{"role":"user","text":"hi"}]}"#,
+            ),
+            false,
+        ),
+        "nanojev" => (
+            JSON,
+            text(
+                r#"{"model":"nano-1","states":[{"id":"q","questions":{"q":{"type":"choice","instructions":"pick one","criteria":{"a":"first","b":"second"}}},"state":"hi"}]}"#,
+            ),
+            false,
+        ),
+        "classify" => (
+            JSON,
+            text(
+                r#"{"version":1,"model":"jev-1","messages":[{"role":"user","text":"hi"}],"tiers":[{"label":"easy","description":"simple"},{"label":"hard","description":"complex"}]}"#,
+            ),
             false,
         ),
         "realtime-mint" => (
@@ -263,6 +293,106 @@ impl Drop for Booted {
     }
 }
 
+/// The fronted agent the fixture registers (law7_plane_sections.yaml `agents:`), as the rows name it.
+const AGENT: &str = "billing";
+
+/// The seed of the operator's root key that pins [`AGENT`].
+const AGENT_ROOT_SEED: u8 = 1;
+
+/// The fronted agent: its card, signed by the operator's root, at the well-known path, and a
+/// JSON-RPC answer to every POST. Only an approved agent serves, and only a rooted pin is
+/// approvable (plane-a2a docs/a2a.md "What Busbar verifies"), so a caller the grant admits meets a
+/// serving agent and the grant is the one judgement that refuses the others. Its port.
+fn start_fronted_agent() -> u16 {
+    use busbar_contract::json::json;
+    let card = signed_card::sign_card(
+        json!({
+            "name": "billing agent",
+            "description": "the inbound table's fronted agent",
+            "version": "1",
+            "protocolVersion": "1.0",
+            "capabilities": {},
+            "defaultInputModes": ["text/plain"],
+            "defaultOutputModes": ["text/plain"],
+            "skills": [],
+            "supportedInterfaces": [
+                { "url": "http://agent.invalid/a2a", "protocolBinding": "JSONRPC", "protocolVersion": "1.0" }
+            ],
+        }),
+        &signed_card::key(AGENT_ROOT_SEED),
+    );
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind the fronted agent");
+    let port = listener.local_addr().expect("its address").port();
+    std::thread::spawn(move || {
+        for mut conn in listener.incoming().flatten() {
+            let card = card.clone();
+            std::thread::spawn(move || {
+                let Some((head, body)) = common::upstream::read_request(&mut conn) else {
+                    return;
+                };
+                let line = head.lines().next().unwrap_or_default();
+                if line.starts_with("GET ") && line.contains("/.well-known/agent-card.json") {
+                    common::upstream::respond(&mut conn, 200, &card);
+                } else if line.starts_with("POST ") {
+                    let id = busbar_contract::json::parse_value(&body)
+                        .map(|request| request["id"].clone())
+                        .unwrap_or_default();
+                    let answer = json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": { "message": {
+                            "messageId": "agent-reply-1",
+                            "role": "ROLE_AGENT",
+                            "parts": [{ "text": "done" }],
+                        }},
+                    });
+                    common::upstream::respond(&mut conn, 200, &answer);
+                } else {
+                    common::upstream::respond(&mut conn, 404, &json!({}));
+                }
+            });
+        }
+    });
+    port
+}
+
+/// The operator connects [`AGENT`] and approves the fingerprint connect reported (plane-a2a
+/// docs/a2a.md "Admin"): without it the registration stays pending and serves no one.
+fn approve_fronted_agent(rt: &tokio::runtime::Runtime, booted: &Booted) {
+    let connected = send(
+        rt,
+        &booted.admin,
+        "POST",
+        &format!("/api/v1/admin/agents/{AGENT}/connect"),
+        Some(ADMIN_TOKEN),
+        (None, Vec::new(), false),
+    );
+    let report = String::from_utf8_lossy(&connected.body).into_owned();
+    assert_eq!(connected.status, 200, "connect reports: {report}");
+    let fingerprint = busbar_contract::json::parse_value(&connected.body)
+        .ok()
+        .and_then(|report| report["fingerprint"].as_str().map(str::to_owned))
+        .unwrap_or_else(|| panic!("connect reports the card's fingerprint: {report}"));
+    let approved = send(
+        rt,
+        &booted.admin,
+        "POST",
+        &format!("/api/v1/admin/agents/{AGENT}/approve"),
+        Some(ADMIN_TOKEN),
+        (
+            Some("application/json"),
+            format!(r#"{{"fingerprint":"{fingerprint}"}}"#).into_bytes(),
+            false,
+        ),
+    );
+    assert_eq!(
+        approved.status,
+        200,
+        "the operator approves the fingerprint connect reported: {}",
+        String::from_utf8_lossy(&approved.body)
+    );
+}
+
 /// The body cap the fixture configures (`limits.request_body_max_bytes`).
 const BODY_CAP: usize = 64 * 1024;
 
@@ -282,14 +412,25 @@ fn boot(upstream: &str, with_planes: bool) -> Booted {
         .expect("generate a signing key");
     assert!(key.status.success(), "--generate-signing-key");
     std::fs::write(dir.join("signing.key"), &key.stdout).unwrap();
-    let planes = if with_planes { PLANE_SECTIONS } else { "" }
-        .replace("{data_port}", &data_port.to_string())
-        .replace("{admin_port}", &admin_port.to_string());
-    let plugins = stage_prometheus(&dir);
+    let planes = if with_planes {
+        let agent_port = start_fronted_agent();
+        let mut planes = PLANE_SECTIONS
+            .replace("{data_port}", &data_port.to_string())
+            .replace("{admin_port}", &admin_port.to_string())
+            .replace("{agent_port}", &agent_port.to_string());
+        planes.push_str(&signed_card::trust_section(
+            AGENT,
+            &signed_card::root_of(&signed_card::key(AGENT_ROOT_SEED)),
+        ));
+        planes
+    } else {
+        String::new()
+    };
+    let plugins = stage_plugins(&dir, with_planes);
     // A resolved provider entry needs `error_map` (the llm plane's provider schema). One provider
     // per dialect whose one-shot operations a v1.5.5 route reaches (an Anthropic member speaks
     // chat and count_tokens only). The decisions plane speaks only decisions dialects, so its
-    // models name a jev provider (`decide`) at the same mock upstream.
+    // models name a jev provider (`decide`) and a nanojev one (`nano`) at the same mock upstream.
     std::fs::write(
         dir.join("providers.yaml"),
         format!(
@@ -297,7 +438,8 @@ fn boot(upstream: &str, with_planes: bool) -> Booted {
              oai:\n  protocol: openai\n  base_url: \"{upstream}\"\n  error_map: {{}}\n\
              co:\n  protocol: cohere\n  base_url: \"{upstream}\"\n  error_map: {{}}\n\
              gem:\n  protocol: gemini\n  base_url: \"{upstream}\"\n  error_map: {{}}\n\
-             decide:\n  protocol: jev\n  base_url: \"{upstream}\"\n"
+             decide:\n  protocol: jev\n  base_url: \"{upstream}\"\n\
+             nano:\n  protocol: nanojev\n  base_url: \"{upstream}\"\n"
         ),
     )
     .unwrap();
@@ -336,6 +478,9 @@ providers:
   gem:
     api_key: {{ env: MOCK_KEY }}
   decide:
+    api_key: {{ env: MOCK_KEY }}
+    auth: bearer
+  nano:
     api_key: {{ env: MOCK_KEY }}
     auth: bearer
 pools:
@@ -411,35 +556,60 @@ fn read_to_string(path: &Path) -> String {
 /// "Health & readiness"; in v1.5.5 too). Unset, no exporter is configured here.
 const PROMETHEUS_IMAGE: &str = "BUSBAR_TEST_EXPORT_PROMETHEUS_CDYLIB";
 
-/// Stage the Prometheus export image under `dir/plugins` as a harness-signed archive, as
-/// `e2e_support::Deployment::staged_image` does, and return the `plugins:` line that admits it
-/// and the `export:` section that configures it (empty when the runner names no image).
-fn stage_prometheus(dir: &Path) -> String {
-    let Some(path) = std::env::var_os(PROMETHEUS_IMAGE) else {
-        return String::new();
+/// The variable a runner names the websocket transport image by (as `e2e_websocket_upgrade.rs`
+/// reads it, `e2e_support::WS_TRANSPORT_IMAGE`). 1.6.0 links no websocket transport: without one
+/// the data listener cannot carry an upgrade and answers every upgrade request 501 before its
+/// grant is judged, so the upgrade row (N08b) is staged one.
+const WS_TRANSPORT_IMAGE: &str = "BUSBAR_TEST_TRANSPORT_WS_CDYLIB";
+
+/// Stage the Prometheus export image (and, with the planes, the websocket transport image) under
+/// `dir/plugins` as harness-signed archives, as `e2e_support::Deployment::staged_image` does, and
+/// return the `plugins:` line that admits them and the `export:` section that configures the
+/// exporter (empty when the runner names no image).
+fn stage_plugins(dir: &Path, with_planes: bool) -> String {
+    let transport = if with_planes {
+        Some(("transport", WS_TRANSPORT_IMAGE))
+    } else {
+        None
     };
-    let library = PathBuf::from(path);
-    assert!(
-        library.is_absolute() && library.is_file(),
-        "{PROMETHEUS_IMAGE} names an existing absolute image: {}",
-        library.display()
-    );
-    let plugins = dir.join("plugins");
-    std::fs::create_dir_all(&plugins).expect("the plugins directory");
-    let manifest =
-        common::plugins::native_manifest("export", &library, common::plugins::FIXTURE_PUBLISHER);
-    let name = manifest.name.clone();
-    let image = std::fs::read(&library).expect("the image reads");
-    let archive = common::plugins::signed(
-        &common::credentials::harness_release_key(),
-        manifest,
-        &image,
-    );
-    std::fs::write(plugins.join(format!("{name}.tar.gz")), archive)
-        .expect("stage the signed archive");
+    let mut staged = false;
+    let mut export = String::new();
+    for (kind, variable) in [("export", PROMETHEUS_IMAGE)].into_iter().chain(transport) {
+        let Some(path) = std::env::var_os(variable) else {
+            continue;
+        };
+        let library = PathBuf::from(path);
+        assert!(
+            library.is_absolute() && library.is_file(),
+            "{variable} names an existing absolute image: {}",
+            library.display()
+        );
+        let plugins = dir.join("plugins");
+        std::fs::create_dir_all(&plugins).expect("the plugins directory");
+        let manifest =
+            common::plugins::native_manifest(kind, &library, common::plugins::FIXTURE_PUBLISHER);
+        let name = manifest.name.clone();
+        let image = std::fs::read(&library).expect("the image reads");
+        let archive = common::plugins::signed(
+            &common::credentials::harness_release_key(),
+            manifest,
+            &image,
+        );
+        std::fs::write(plugins.join(format!("{name}.tar.gz")), archive)
+            .expect("stage the signed archive");
+        staged = true;
+        if kind == "export" {
+            export =
+                "export:\n  metrics: { module: prometheus, settings: { buffer_seconds: 60 } }\n"
+                    .to_owned();
+        }
+    }
+    if !staged {
+        return String::new();
+    }
     format!(
-        "plugins: {}\nexport:\n  metrics: {{ module: prometheus, settings: {{ buffer_seconds: 60 }} }}\n",
-        common::plugins::trusted_config_document(&plugins)
+        "plugins: {}\n{export}",
+        common::plugins::trusted_config_document(&dir.join("plugins"))
     )
 }
 
@@ -486,10 +656,11 @@ fn try_send(
         if let Some(content_type) = content_type {
             req = req.header(reqwest::header::CONTENT_TYPE, content_type);
         }
-        if trailers {
-            // A chunked body announcing a trailer section; the listener answers 400 for it.
-            req = req.header("trailer", "x-checksum").header("te", "trailers");
-        }
+        // A client library sends no trailer section: that request is written by hand.
+        assert!(
+            !trailers,
+            "a trailer section is written by send_with_trailers"
+        );
         let resp = req.body(bytes).send().await?;
         let header = |name: reqwest::header::HeaderName| {
             resp.headers()
@@ -505,6 +676,124 @@ fn try_send(
             body: resp.bytes().await.map(|b| b.to_vec()).unwrap_or_default(),
         })
     })
+}
+
+/// A request whose chunked body ends in a trailer section (RFC 9112 section 7.1.2), written by
+/// hand: a client library sends no trailers. The listener refuses it 400 to a verified caller
+/// (refusal row 8, read with the body, after the caller is verified).
+fn send_with_trailers(addr: &str, method: &str, path: &str, token: Option<&str>) -> Answered {
+    let (content_type, body, _) = body_of("trailers", BODY_CAP);
+    let mut request = request_head(addr, method, path, token);
+    if let Some(content_type) = content_type {
+        request.push_str(&format!("content-type: {content_type}\r\n"));
+    }
+    request.push_str("transfer-encoding: chunked\r\ntrailer: x-checksum\r\n\r\n");
+    let mut bytes = request.into_bytes();
+    bytes.extend_from_slice(format!("{:x}\r\n", body.len()).as_bytes());
+    bytes.extend_from_slice(&body);
+    bytes.extend_from_slice(b"\r\n0\r\nx-checksum: 1\r\n\r\n");
+    send_raw(addr, &bytes)
+}
+
+/// A request that asks to switch to websocket (RFC 6455 section 4.1), written by hand so its
+/// answer's head is read whatever it is (a 101 has no body): an upgrade route's admission judges
+/// exactly this request.
+fn send_upgrade(addr: &str, method: &str, path: &str, token: Option<&str>) -> Answered {
+    let mut request = request_head(addr, method, path, token);
+    request.push_str(
+        "connection: Upgrade\r\nupgrade: websocket\r\nsec-websocket-version: 13\r\n\
+         sec-websocket-key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n",
+    );
+    send_raw(addr, request.as_bytes())
+}
+
+/// The request line and the fields every hand-written request carries, unterminated.
+fn request_head(addr: &str, method: &str, path: &str, token: Option<&str>) -> String {
+    let mut head = format!("{method} {path} HTTP/1.1\r\nhost: {addr}\r\n");
+    if let Some(token) = token {
+        head.push_str(&format!("authorization: Bearer {token}\r\n"));
+    }
+    head
+}
+
+/// Write `request` on a fresh connection and read the answer: its head, then its body by its
+/// stated length or its chunks (a 101 has none).
+fn send_raw(addr: &str, request: &[u8]) -> Answered {
+    use std::io::Write as _;
+    let mut conn = std::net::TcpStream::connect(addr).expect("connect to the data listener");
+    conn.set_read_timeout(Some(Duration::from_secs(30)))
+        .expect("a read timeout");
+    conn.write_all(request).expect("write the request");
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 4096];
+    let mut more = |buf: &mut Vec<u8>| -> bool {
+        match conn.read(&mut chunk) {
+            Ok(0) | Err(_) => false,
+            Ok(n) => {
+                buf.extend_from_slice(&chunk[..n]);
+                true
+            }
+        }
+    };
+    let head_end = loop {
+        if let Some(at) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break at + 4;
+        }
+        assert!(more(&mut buf), "the listener closed before it answered");
+    };
+    let head = String::from_utf8_lossy(&buf[..head_end]).into_owned();
+    let mut lines = head.split("\r\n");
+    let status: u16 = lines
+        .next()
+        .and_then(|line| line.split(' ').nth(1))
+        .and_then(|code| code.parse().ok())
+        .unwrap_or_else(|| panic!("a status line: {head}"));
+    let fields: Vec<(String, String)> = lines
+        .filter_map(|line| line.split_once(':'))
+        .map(|(name, value)| (name.trim().to_ascii_lowercase(), value.trim().to_owned()))
+        .collect();
+    let field = |name: &str| {
+        fields
+            .iter()
+            .find(|(field, _)| field == name)
+            .map(|(_, value)| value.clone())
+    };
+    let mut body = buf[head_end..].to_vec();
+    if status != 101 {
+        if let Some(length) = field("content-length").and_then(|v| v.parse::<usize>().ok()) {
+            while body.len() < length && more(&mut body) {}
+            body.truncate(length);
+        } else if field("transfer-encoding").is_some_and(|v| v.eq_ignore_ascii_case("chunked")) {
+            while !body.windows(5).any(|w| w == b"0\r\n\r\n") && more(&mut body) {}
+            body = dechunked(&body);
+        }
+    }
+    Answered {
+        status,
+        body,
+        challenge: field("www-authenticate"),
+        allow: field("allow"),
+        content_type: field("content-type"),
+    }
+}
+
+/// A chunked body's data, its chunk sizes and terminator removed.
+fn dechunked(mut wire: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    while let Some(at) = wire.windows(2).position(|w| w == b"\r\n") {
+        let size = String::from_utf8_lossy(&wire[..at]);
+        let size = size.split(';').next().unwrap_or("").trim();
+        let Ok(size) = usize::from_str_radix(size, 16) else {
+            break;
+        };
+        let start = at + 2;
+        if size == 0 || wire.len() < start + size {
+            break;
+        }
+        out.extend_from_slice(&wire[start..start + size]);
+        wire = &wire[(start + size + 2).min(wire.len())..];
+    }
+    out
 }
 
 /// The root term each linked plane declares, read from the running node (the admin API's `/kinds`
@@ -632,6 +921,7 @@ fn inbound_table_every_route_answers_every_caller_as_the_table_says() {
     let upstream = common::upstream::Responder::start(BTreeMap::new());
     let booted = boot(&upstream.url(), true);
     let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
+    approve_fronted_agent(&rt, &booted);
     let good = mint(&rt, &booted, "inbound-table-good", false, None);
     let narrow = mint(&rt, &booted, "inbound-table-narrow", true, None);
     // The fixture's MCP section (law7_plane_sections.yaml): canonical_uri on the data listener.
@@ -650,6 +940,23 @@ fn inbound_table_every_route_answers_every_caller_as_the_table_says() {
         true,
         Some(&mcp_audience),
     );
+    // The A2A plane's resource indicator is `<public_url>/a2a` (plane-a2a docs/a2a.md "The
+    // audience"): its mount refuses a credential bound to any other audience.
+    let a2a_audience = format!("http://{}/a2a", booted.data);
+    let a2a_good = mint(
+        &rt,
+        &booted,
+        "inbound-table-a2a-good",
+        false,
+        Some(&a2a_audience),
+    );
+    let a2a_narrow = mint(
+        &rt,
+        &booted,
+        "inbound-table-a2a-narrow",
+        true,
+        Some(&a2a_audience),
+    );
     let mut failures: Vec<String> = Vec::new();
     // The one unverified answer: every 401 with no declared challenge has these exact bytes, one
     // set for a caller that presented no credential and one for a caller whose presented
@@ -660,6 +967,8 @@ fn inbound_table_every_route_answers_every_caller_as_the_table_says() {
     for row in &rows {
         let (good, narrow) = if row.plane == "mcp" {
             (&mcp_good, &mcp_narrow)
+        } else if row.plane == "a2a" {
+            (&a2a_good, &a2a_narrow)
         } else {
             (&good, &narrow)
         };
@@ -670,18 +979,29 @@ fn inbound_table_every_route_answers_every_caller_as_the_table_says() {
             Some(narrow),
         ];
         for (caller, (token, expect)) in tokens.iter().zip(&row.cells).enumerate() {
-            let got = send(
-                &rt,
-                &booted.data,
-                &row.method,
-                &row.path,
-                *token,
-                body_of(&row.body, BODY_CAP),
-            );
+            let got = if row.body == "trailers" {
+                send_with_trailers(&booted.data, &row.method, &row.path, *token)
+            } else if row.admission.starts_with("upgrade:") {
+                send_upgrade(&booted.data, &row.method, &row.path, *token)
+            } else {
+                send(
+                    &rt,
+                    &booted.data,
+                    &row.method,
+                    &row.path,
+                    *token,
+                    body_of(&row.body, BODY_CAP),
+                )
+            };
             if let Some(why) = judge(expect, &got) {
+                let said = String::from_utf8_lossy(&got.body);
                 failures.push(format!(
-                    "{} {} {} [{}]: {why}",
-                    row.id, row.method, row.path, CALLERS[caller]
+                    "{} {} {} [{}]: {why}: {}",
+                    row.id,
+                    row.method,
+                    row.path,
+                    CALLERS[caller],
+                    said.chars().take(240).collect::<String>()
                 ));
                 continue;
             }
@@ -695,9 +1015,18 @@ fn inbound_table_every_route_answers_every_caller_as_the_table_says() {
                 match &unverified[presented] {
                     None => unverified[presented] = Some(this),
                     Some(first) if *first == this => {}
-                    Some(_) => failures.push(format!(
-                        "{} {} {} [{}]: its 401 is not the one unverified answer",
-                        row.id, row.method, row.path, CALLERS[caller]
+                    Some((body, challenge, content_type)) => failures.push(format!(
+                        "{} {} {} [{}]: its 401 is not the one unverified answer: {:?} {:?} {} (the one: {:?} {:?} {})",
+                        row.id,
+                        row.method,
+                        row.path,
+                        CALLERS[caller],
+                        this.2,
+                        this.1,
+                        String::from_utf8_lossy(&this.0),
+                        content_type,
+                        challenge,
+                        String::from_utf8_lossy(body)
                     )),
                 }
             }
@@ -802,6 +1131,7 @@ fn inbound_table_a_key_reaches_only_the_kinds_it_is_granted() {
     let upstream = common::upstream::Responder::start(BTreeMap::new());
     let booted = boot(&upstream.url(), true);
     let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
+    approve_fronted_agent(&rt, &booted);
     let pool_list = r#","allowed_pools":["a-pool-no-row-names"]"#;
     let callers = [
         ("no allowed_ member", String::new()),
@@ -814,11 +1144,21 @@ fn inbound_table_a_key_reaches_only_the_kinds_it_is_granted() {
             format!(r#"{pool_list},"allowed_agents":[]"#),
         ),
     ];
+    // Every grant row is a route of the a2a plane, whose mount admits only a key minted for its
+    // resource indicator `<public_url>/a2a` (plane-a2a docs/a2a.md "The audience"), as the a2a
+    // rows of the first table: the grant is then the one thing that tells the callers apart.
+    let a2a_audience = format!("http://{}/a2a", booted.data);
     let keys: Vec<String> = callers
         .iter()
         .enumerate()
         .map(|(at, (_, grants))| {
-            mint_with_grants(&rt, &booted, &format!("grant-caller-{at}"), grants, None)
+            mint_with_grants(
+                &rt,
+                &booted,
+                &format!("grant-caller-{at}"),
+                grants,
+                Some(&a2a_audience),
+            )
         })
         .collect();
     let third = ROUTES.split("\n\n").nth(2).expect("the grant table");
@@ -1125,7 +1465,12 @@ fn inbound_table_parses() {
             row.id
         );
         if none.status != 401 {
-            assert_eq!(none.status, good.status, "{}: a public route", row.id);
+            // D160: SIGV4-REFUSE-STATUS renders an unverified Bedrock caller as the dialect's
+            // 403; any other non-401 unverified cell must be the public answer.
+            let bedrock_refusal = none.status == 403 && row.body.starts_with("bedrock-");
+            if !bedrock_refusal {
+                assert_eq!(none.status, good.status, "{}: a public route", row.id);
+            }
         }
     }
 }
