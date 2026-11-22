@@ -30,6 +30,9 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use base64::Engine as _;
+use busbar_contract::crypto::ed25519::SigningKey;
 use busbar_contract::json::{json, JsonContainerTrait as _, JsonValueTrait as _, Value};
 use e2e_support::{
     bearer, chat_answer, send, streams_section, Reply, Scripted, ADMISSION_STATUSES,
@@ -44,7 +47,7 @@ const ADMIN_TOKEN_SHA256: &str = "d321b271cf1b9bdf54eb40c5011b7168a5e8ccb42cb18a
 /// the node also registers `other`, not granted). The two plane kinds are stated by the a2a and
 /// mcp images' routes (`agent`, `mcp_server`).
 const BINDING: &str =
-    "{ allowed_pools: [e2e], allowed_agents: [conformance-agent], allowed_tools: [probe] }";
+    "{ allowed_pools: [e2e], allowed_agents: [conformance-agent], allowed_tools: [probe, probe_ping], allowed_decisions: [\"*\"], allowed_streams: [\"*\"] }";
 
 /// The MCP session revision the tests open, and the tool both registrations serve.
 const REVISION: &str = "2025-06-18";
@@ -243,6 +246,75 @@ fn serve_tool(
     let _ = conn.flush();
 }
 
+/// The DER head of an Ed25519 SubjectPublicKeyInfo (RFC 8410): the root key is the SPKI, base64.
+const SPKI_HEAD: [u8; 12] = [
+    0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
+];
+
+/// The fronted A2A agent the conformance registration points at: its card, signed by an operator
+/// root (A2A v1.0 AgentCardSignature: a detached `EdDSA` JWS over the card's canonical JSON
+/// without `signatures`, as `e2e_trust_after_reload.rs` signs it), at the well-known path, and a
+/// JSON-RPC answer to every POST. An unpinned agent is never sighted, so it could not be approved.
+/// Serves for the life of the test process; returns its port and the root the card is pinned to.
+fn a2a_agent() -> (u16, String) {
+    let signer = SigningKey::from_seed(&[1; 32]).expect("an Ed25519 seed");
+    let root =
+        STANDARD.encode([&SPKI_HEAD[..], &signer.verifying_key().to_bytes()[..]].concat());
+    let mut card = json!({
+        "name": "conformance agent",
+        "description": "answers the conformance run",
+        "version": "1",
+        "protocolVersion": "1.0",
+        "capabilities": {},
+        "defaultInputModes": ["text/plain"],
+        "defaultOutputModes": ["text/plain"],
+        "skills": [],
+        "supportedInterfaces": [
+            { "url": "http://agent.invalid/a2a", "protocolBinding": "JSONRPC", "protocolVersion": "1.0" }
+        ],
+    });
+    let payload = card.to_string();
+    let protected =
+        URL_SAFE_NO_PAD.encode(json!({ "alg": "EdDSA", "kid": "conformance-1" }).to_string());
+    let input = format!("{protected}.{}", URL_SAFE_NO_PAD.encode(payload.as_bytes()));
+    let signature = URL_SAFE_NO_PAD.encode(signer.sign(input.as_bytes()));
+    card["signatures"] = json!([{ "protected": protected, "signature": signature }]);
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind the agent");
+    let port = listener.local_addr().expect("its address").port();
+    std::thread::spawn(move || {
+        for conn in listener.incoming().flatten() {
+            let card = card.clone();
+            std::thread::spawn(move || {
+                let mut conn = conn;
+                let Some((head, body)) = common::upstream::read_request(&mut conn) else {
+                    return;
+                };
+                let line = head.lines().next().unwrap_or_default().to_owned();
+                if line.starts_with("GET ") && line.contains("/.well-known/agent-card.json") {
+                    common::upstream::respond(&mut conn, 200, &card);
+                } else if line.starts_with("POST ") {
+                    let id = busbar_contract::json::parse_value(&body)
+                        .map(|request| request["id"].clone())
+                        .unwrap_or_default();
+                    let answer = json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": { "message": {
+                            "messageId": "agent-reply-1",
+                            "role": "ROLE_AGENT",
+                            "parts": [{ "text": "ok" }],
+                        }},
+                    });
+                    common::upstream::respond(&mut conn, 200, &answer);
+                } else {
+                    common::upstream::respond(&mut conn, 404, &json!({}));
+                }
+            });
+        }
+    });
+    (port, root)
+}
+
 /// The MCP plane's sections: the `mcp:` block with no issuer (the plane carries no auth policy)
 /// and two registrations of the one upstream, `probe` (granted) and `other` (not granted).
 fn mcp_sections(data: u16, upstream: &Upstream) -> String {
@@ -251,16 +323,18 @@ fn mcp_sections(data: u16, upstream: &Upstream) -> String {
         busbar_contract::json::to_string(&upstream.ca_pem).expect("a YAML-compatible PEM string");
     let registration = |name: &str| {
         format!(
-            r#"  {name}:
-    url: "https://127.0.0.1:{port}/mcp"
-    tls:
-      pin_spki: ["{pin}"]
-      trust: {ca}
-    pin: {{ mechanism: cert_spki }}
-    verify_ttl: "0s"
-    tools_allow:
-      {TOOL}:
-        description: "{TOOL_DESCRIPTION}"
+            r#"    {name}:
+      url: "https://127.0.0.1:{port}/mcp"
+      tls:
+        pin_spki: ["{pin}"]
+        trust: {ca}
+      core_upstream: true
+      allow_private: true
+      pin: {{ mechanism: cert_spki }}
+      verify_ttl: "0s"
+      tools_allow:
+        {TOOL}:
+          description: "{TOOL_DESCRIPTION}"
 "#,
             port = upstream.port,
             pin = upstream.pin,
@@ -268,12 +342,21 @@ fn mcp_sections(data: u16, upstream: &Upstream) -> String {
     };
     let approval =
         |name: &str| format!("    {name}:\n      items:\n        {TOOL}: \"{digest}\"\n");
+    let (agent_port, root) = a2a_agent();
+    let agents = format!(
+        "agents:\n  format: 2\n  insecure_transport: {{ accept: plaintext, reason: \"loopback test agent\" }}\n  agents:\n    conformance-agent:\n      url: \"http://127.0.0.1:{agent_port}/a2a\"\n      allow_private: true\n      pin: jws_issuer_key\n"
+    );
+    let agent_root = format!(
+        "    conformance-agent:\n      root: {{ mechanism: jws_issuer_key, key: \"{root}\" }}\n"
+    );
     format!(
-        "tools:\n  canonical_uri: \"http://127.0.0.1:{data}/mcp\"\n{}{}trust:\n  tools:\n{}{}",
+        "tools:\n  format: 2\n  canonical_uri: \"http://127.0.0.1:{data}/mcp\"\n  servers:\n{}{}trust:\n  tools:\n{}{}  agents:\n{}{}",
         registration("probe"),
         registration("other"),
         approval("probe"),
-        approval("other")
+        approval("other"),
+        agent_root,
+        agents
     )
 }
 
@@ -430,6 +513,40 @@ fn boot_with(
             connect.text()
         );
     }
+    // The fronted agent serves only once the operator approves the fingerprint connect reports.
+    let connect = send(
+        node.admin,
+        "POST",
+        "/api/v1/admin/agents/conformance-agent/connect",
+        &[("Authorization", operator.as_str())],
+        &[],
+    );
+    assert_eq!(
+        connect.status,
+        200,
+        "the operator connects the conformance agent: {}",
+        connect.text()
+    );
+    let fingerprint = connect.json()["fingerprint"]
+        .as_str()
+        .unwrap_or_else(|| panic!("connect reports the card's fingerprint: {}", connect.text()))
+        .to_owned();
+    let approve = send(
+        node.admin,
+        "POST",
+        "/api/v1/admin/agents/conformance-agent/approve",
+        &[
+            ("Authorization", operator.as_str()),
+            ("Content-Type", "application/json"),
+        ],
+        json!({ "fingerprint": fingerprint }).to_string().as_bytes(),
+    );
+    assert_eq!(
+        approve.status,
+        200,
+        "the operator approves the conformance agent: {}",
+        approve.text()
+    );
     node
 }
 
