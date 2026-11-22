@@ -83,12 +83,12 @@ impl NativeWrite {
                     mutations: vec![if self.write.value.as_slice().is_empty() {
                         Mutation::Delete {
                             schema: self.write.schema.as_str().into(),
-                            key: self.write.key.clone(),
+                            key: self.write.key.to_vec(),
                         }
                     } else {
                         Mutation::Put {
                             schema: self.write.schema.as_str().into(),
-                            key: self.write.key.clone(),
+                            key: self.write.key.to_vec(),
                             value: busbar_contract::Secret::new(
                                 self.write.value.as_slice().to_vec(),
                             ),
@@ -159,7 +159,7 @@ fn native_request(
             .iter()
             .map(|predicate| {
                 Ok(Predicate {
-                    schema: predicate.schema.clone(),
+                    schema: predicate.schema.clone().into_owned(),
                     key: key(&predicate.key)?,
                     expected: match &predicate.expected {
                         conditional::Expected::Absent => Expected::Absent,
@@ -180,12 +180,12 @@ fn native_request(
                         key: at,
                         value,
                     } => Mutation::Put {
-                        schema: schema.clone(),
+                        schema: schema.clone().into_owned(),
                         key: key(at)?,
                         value: busbar_contract::Secret::new(value.clone()),
                     },
                     conditional::Mutation::Delete { schema, key: at } => Mutation::Delete {
-                        schema: schema.clone(),
+                        schema: schema.clone().into_owned(),
                         key: key(at)?,
                     },
                     conditional::Mutation::DeleteRange {
@@ -193,7 +193,7 @@ fn native_request(
                         prefix,
                         exact_key_length,
                     } => Mutation::DeleteRange {
-                        schema: schema.clone(),
+                        schema: schema.clone().into_owned(),
                         prefix: key(prefix)?,
                         exact_key_length: exact_key_length
                             .checked_sub(scope.len() as u64)
@@ -216,7 +216,7 @@ impl ConditionalWrite {
             .request
             .predicates
             .iter()
-            .map(|p| p.schema.clone())
+            .map(|p| p.schema.clone().into_owned())
             .chain(
                 self.request
                     .mutations

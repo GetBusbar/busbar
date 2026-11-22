@@ -32,13 +32,15 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use busbar_contract::secret_ref::SecretRef;
+use busbar_contract::secret_ref::{SecretRef, Sugars};
 use busbar_plugin_abi::host_side::scrub::mask_url;
 
 use busbar_contract::json::{self, JsonContainerTrait as _, JsonValueTrait as _, Map, Value};
 
 use super::{ProgramPin, StdioCommand, UpstreamAuth, UpstreamDef, UpstreamTls};
-use crate::config::min3::{UpstreamAuthCfg, UpstreamAuthForm, UpstreamCfg};
+use crate::config::min3::{
+    registration_secret_ref, UpstreamAuthCfg, UpstreamAuthForm, UpstreamCfg,
+};
 use crate::config_validate::schemes::dial_scheme_of_url;
 use crate::plugin_config::TrustAnchor;
 
@@ -76,15 +78,25 @@ impl UpstreamDef {
         cfg: &UpstreamCfg,
         anchor: &dyn Fn(&str) -> Result<Arc<TrustAnchor>, String>,
     ) -> Result<Self, Vec<String>> {
-        Self::from_config_at(name, &format!("upstreams.{name}"), entry, cfg, anchor)
+        Self::from_config_at(
+            name,
+            &format!("upstreams.{name}"),
+            entry,
+            cfg,
+            &Sugars::default(),
+            anchor,
+        )
     }
 
-    /// Types an entry with a caller-supplied instance/registration path for safe refusal diagnostics.
+    /// Types an entry with a caller-supplied instance/registration path for safe refusal diagnostics. Its
+    /// `command.env` and `tls.client_identity` secret references are read under `sugars`, the grammar of the read
+    /// the entry belongs to ([`Self::from_config`] reads outside any read: canonical references only).
     pub fn from_config_at(
         name: &str,
         diagnostic_path: &str,
         entry: &Value,
         cfg: &UpstreamCfg,
+        sugars: &Sugars,
         anchor: &dyn Fn(&str) -> Result<Arc<TrustAnchor>, String>,
     ) -> Result<Self, Vec<String>> {
         let at = format!("`{diagnostic_path}`");
@@ -135,10 +147,10 @@ impl UpstreamDef {
         let command = map
             .get(&"command")
             .filter(|v| !v.is_null())
-            .and_then(|v| command(&at, v, &mut refused));
+            .and_then(|v| command(&at, v, sugars, &mut refused));
         let tls_given = given(map, "tls");
         let tls = match map.get(&"tls").filter(|v| !v.is_null()) {
-            Some(v) => tls(&at, v, anchor, &mut refused),
+            Some(v) => tls(&at, v, sugars, anchor, &mut refused),
             None => no_tls(),
         };
 
@@ -317,7 +329,12 @@ fn absolute_path(path: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
-fn command(at: &str, value: &Value, refused: &mut Vec<String>) -> Option<StdioCommand> {
+fn command(
+    at: &str,
+    value: &Value,
+    sugars: &Sugars,
+    refused: &mut Vec<String>,
+) -> Option<StdioCommand> {
     let Some(map) = value.as_object() else {
         refused.push(format!(
             "{at}: `command:` must be a map with `argv:` and optional `env:`, `cwd:`, `pin:` and `idle_s:`"
@@ -373,7 +390,7 @@ fn command(at: &str, value: &Value, refused: &mut Vec<String>) -> Option<StdioCo
                     ));
                     continue;
                 }
-                match json::from_value::<SecretRef>(reference) {
+                match registration_secret_ref(reference, sugars) {
                     Ok(reference) => env.push((var.into(), reference)),
                     Err(e) => refused.push(format!(
                         "{at}: `command.env.{var}` must be a secret reference: {e}"
@@ -517,6 +534,7 @@ fn no_tls() -> UpstreamTls {
 fn tls(
     at: &str,
     value: &Value,
+    sugars: &Sugars,
     anchor: &dyn Fn(&str) -> Result<Arc<TrustAnchor>, String>,
     refused: &mut Vec<String>,
 ) -> UpstreamTls {
@@ -551,7 +569,7 @@ fn tls(
     match map.get(&"client_identity") {
         None => {}
         Some(value) if value.is_null() => {}
-        Some(reference) => match json::from_value::<SecretRef>(reference) {
+        Some(reference) => match registration_secret_ref(reference, sugars) {
             Ok(SecretRef::None) => {}
             Ok(reference) => tls.client_identity = Some(reference),
             Err(e) => refused.push(format!(

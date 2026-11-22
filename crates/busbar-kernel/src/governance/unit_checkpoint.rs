@@ -131,9 +131,10 @@ pub struct UnitCheckpoint {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub measurement: Option<crate::host_measurement::MeasurementEvidence>,
     /// The provider answered but its final stated usage was not billed: the `ReasonCode` name that
-    /// ended the unit first (`BUSBAR-5046`). Absent when nothing went unread.
+    /// ended the unit first (`BUSBAR-5046`), the code's own fixed word (a restored checkpoint's is
+    /// read in). Absent when nothing went unread.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub unread: Option<String>,
+    pub unread: Option<busbar_contract::kept::Text>,
     /// Absent is the historical single-lane representation, never an inferred attempt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub partitions: Option<partitions::PartitionedUsageV1>,
@@ -240,34 +241,7 @@ impl GovState {
         if !self.recovery_enabled() {
             return Err(error("running unit custody requires usage recovery"));
         }
-        let mut recovered = sink.replay().await?;
-        let persisted_versions: BTreeMap<_, _> = recovered
-            .iter()
-            .map(|snapshot| (snapshot.id, snapshot.revision))
-            .collect();
-        for snapshot in &mut recovered {
-            snapshot.validate()?;
-            if let Some(partitions) = &mut snapshot.partitions {
-                if !snapshot.ended || partitions.fee.pending() {
-                    partitions.recover_running();
-                    snapshot.ended = true;
-                    snapshot.revision = snapshot
-                        .revision
-                        .checked_add(1)
-                        .ok_or_else(|| error("unit checkpoint revision exhausted"))?;
-                }
-            }
-            if snapshot.partitions.is_some() && snapshot.terminal.is_none() {
-                snapshot.terminal = Some(self.unit_terminal_events(snapshot)?);
-                snapshot.revision = snapshot
-                    .revision
-                    .checked_add(1)
-                    .ok_or_else(|| error("unit checkpoint revision exhausted"))?;
-                snapshot.validate()?;
-            }
-            self.validate_selected_terminal(snapshot)?;
-            sink.recover_audit(snapshot).await?;
-        }
+        let (recovered, persisted_versions) = self.replay_unit_checkpoints(&*sink).await?;
         self.unit_checkpoints
             .sink
             .set(sink)

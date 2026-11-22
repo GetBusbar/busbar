@@ -18,8 +18,8 @@
 use super::*;
 
 use crate::native_listener_fixture::{
-    llm_lane_units, retired, with_native_fixture_serving, NativeFixture, RateCard, CHAT_ANSWER,
-    MODEL, SERVING_POOL,
+    charged, llm_lane_units, retired, with_native_fixture_serving, RateCard, CHAT_ANSWER, MODEL,
+    SERVING_POOL,
 };
 
 /// The flat fee the card states (cents per request): a counted request carries it.
@@ -57,28 +57,6 @@ fn upstream() -> (String, Arc<std::sync::atomic::AtomicUsize>) {
         }
     });
     (url, reached)
-}
-
-/// The key's whole-life bucket as the money book holds it, once every pending budget is
-/// flushed: its admission count, its token count and its spend (cents, the flat fee included).
-async fn charged(fixture: &NativeFixture, key: &str) -> (u64, busbar_contract::Count, i64) {
-    let app = fixture.app.load();
-    let governance = app
-        .governance
-        .as_ref()
-        .expect("the App governs its money on the application Store");
-    governance.flush_budgets().await;
-    let usage = governance
-        .derived_bucket_usage_async(
-            &app.cost,
-            key,
-            busbar_kernel::governance::WINDOW_TOTAL,
-            true,
-            busbar_kernel::store::now(),
-        )
-        .await
-        .expect("the key's bucket reads");
-    (usage.requests, usage.tokens, usage.spend_cents)
 }
 
 /// LEDGER M-3 end to end: the native plane's uncounted local answer (its listing) on a keyed,

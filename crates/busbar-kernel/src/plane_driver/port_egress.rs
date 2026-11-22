@@ -684,9 +684,14 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
         self.0.far.get()?.failure(self.0.token)
     }
 
-    fn hook_candidates(&mut self, wants: &Wants) -> Option<super::hooks::Candidates> {
-        let far = self.0.inspected(wants)?;
-        far.candidates(self.0.token)
+    fn hook_candidates(
+        &mut self,
+        wants: &Wants,
+        each: &mut dyn FnMut(super::hooks::CandidateFacts, &Text),
+    ) -> bool {
+        self.0
+            .inspected(wants)
+            .is_some_and(|far| far.candidates(self.0.token, each))
     }
 
     fn hook_scope(&mut self, wants: &Wants) -> Option<super::RoutedScope> {
@@ -694,16 +699,11 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
         far.scope(self.0.token)
     }
 
-    fn hook_lane(&mut self, wants: &Wants, index: usize) -> Option<String> {
-        let far = self.0.inspected(wants)?;
-        far.candidate_lane(self.0.token, index)
-    }
-
     fn hook_constrain(&mut self, wants: &Wants, constraint: super::hooks::Constraint) -> bool {
         let Some(far) = self.0.inspected(wants) else {
             return false;
         };
-        if far.candidates(self.0.token).is_none() {
+        if !far.candidates(self.0.token, &mut |_, _| {}) {
             return false;
         }
         far.constrain(self.0.token, constraint);
@@ -1452,10 +1452,21 @@ impl PortEgress {
                 .map(|pending| Arc::clone(pending.context().generation().core().units()));
         }
         if let Some(member) = bound {
-            route.member_grants = Some(std::collections::BTreeMap::from([(
-                route.pool.as_str().to_owned(),
-                vec![member.to_owned()],
-            )]));
+            // The bound member, named by the pool's own shared texts: no name is copied.
+            let named = self
+                .egress
+                .pools
+                .get(route.pool.as_str())
+                .and_then(|pool| {
+                    pool.admissible_members().iter().find(|m| {
+                        super::route::operator_name(m.name.as_bytes()) == member.as_bytes()
+                    })
+                })
+                .map(|m| m.name.clone());
+            route.bound = Some(super::far_end::Bound {
+                pool: route.pool.clone(),
+                member: named,
+            });
         }
         self.egress.unit(route).needing(&wants.needs)
     }
