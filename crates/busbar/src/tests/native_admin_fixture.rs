@@ -38,6 +38,15 @@ use busbar_kernel::limits::process_admission::{AdmissionClass, ProcessAdmission}
 /// assembled over it (what the files it was started from say, a section it serves).
 type Edit = Box<dyn FnOnce(&mut busbar_kernel::state::App)>;
 
+/// A decorator over the persistence backend the boot opens for the configured Store.
+type StoreDecorator = Arc<
+    dyn Fn(
+            busbar_contract::persistence::axis::OpenedBackend,
+        ) -> busbar_contract::persistence::axis::OpenedBackend
+        + Send
+        + Sync,
+>;
+
 /// A wrapper over the root rules the served App is published with (a test that observes or
 /// shapes one rule's answer while every other rule is the deployment's own).
 type WrapRules = Box<
@@ -63,7 +72,7 @@ pub(crate) struct AdminServing {
     edits: Vec<Edit>,
     route_edits: Vec<Edit>,
     wrap_rules: Option<WrapRules>,
-    store_layer: Option<crate::root::min3_boot::StoreLayer>,
+    store_decorator: Option<StoreDecorator>,
 }
 
 impl AdminServing {
@@ -90,7 +99,7 @@ impl AdminServing {
             edits: Vec::new(),
             route_edits: Vec::new(),
             wrap_rules: None,
-            store_layer: None,
+            store_decorator: None,
         }
     }
 
@@ -216,20 +225,20 @@ impl AdminServing {
         self
     }
 
-    /// Open the admitted Store's backend through `layer` (a test that observes or delays the
-    /// Store): the boot admits its format over the layer, so the core store, the overlay, the
-    /// governance and every served request reach the Store through it.
+    /// Admit the configured Store over the backend `decorate` returns for the one the boot opens
+    /// (a test observes or shapes every persistence call the served deployment makes, the admin
+    /// requests' commits among them).
     #[must_use]
-    pub(crate) fn store_layer(
+    pub(crate) fn decorate_store(
         mut self,
-        layer: impl Fn(
+        decorate: impl Fn(
                 busbar_contract::persistence::axis::OpenedBackend,
             ) -> busbar_contract::persistence::axis::OpenedBackend
             + Send
             + Sync
             + 'static,
     ) -> Self {
-        self.store_layer = Some(Arc::new(layer));
+        self.store_decorator = Some(Arc::new(decorate));
         self
     }
 }
@@ -631,7 +640,7 @@ pub(crate) async fn prepare(serving: AdminServing) -> (busbar_kernel::state::App
         edits,
         route_edits,
         wrap_rules,
-        store_layer,
+        store_decorator,
     } = serving;
     // The document states the very plugin policy its Store is admitted under, so the grammar
     // admission gives at open is the one the document was read under (BUSBAR-3170).
@@ -721,7 +730,10 @@ pub(crate) async fn prepare(serving: AdminServing) -> (busbar_kernel::state::App
         &cfg,
         guard.clone(),
         None,
-        store_layer,
+        move |backend| match &store_decorator {
+            Some(decorate) => decorate(backend),
+            None => backend,
+        },
     )
     .await
     .expect("admit the staged application Store")
@@ -1280,9 +1292,11 @@ mod native_candidate_factory_tests {
         });
         let served = serve(AdminServing::new(document, trusted)).await;
         let current = served.current();
-        let cfg = served
-            .resolution
-            .resolve_admitted(&served.plugins, &*current.root_rules);
+        let cfg = served.resolution.resolve_admitted(
+            &served.resolution.document,
+            &served.plugins,
+            &*current.root_rules,
+        );
         let preparation = current
             .root_rules
             .prepare_candidate(&cfg, &served.plugins)
