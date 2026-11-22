@@ -311,6 +311,7 @@ tools:
   authorization_servers: ["http://127.0.0.1:{admin}"]
   {SERVER}:
     url: "{url}"
+    allow_private: true
     tls:
       ca_cert_pem: {ca_pem}
     pin:
