@@ -20,7 +20,7 @@ use busbar_contract::caps::{Pass, Route};
 use busbar_contract::conn::{InstanceId, NeedId};
 
 use busbar_kernel_egress::pool::{Member, Pool};
-use busbar_kernel_egress::ports::DestinationId;
+use busbar_kernel_egress::ports::{DestinationId, MemberPermits};
 use busbar_kernel_egress::select::{RequestCtx, WeightedFloor};
 use busbar_kernel_egress::walk::{Shape, Step, Taken, Walk, WalkPorts};
 use busbar_kernel_egress::wire::Shed;
@@ -36,7 +36,7 @@ pub(crate) const STREAM_CEILING_SECS: u64 = 300;
 
 pub(crate) struct Node {
     pub breaker: Arc<TestBreaker>,
-    pub capacity: Arc<TestCapacity>,
+    pub capacity: Slots,
     pub journal: Arc<TestJournal>,
     pub clock: Arc<TestClock>,
     pub telemetry: Arc<TestTelemetry>,
@@ -104,7 +104,7 @@ impl Node {
             .expect("the harness runtime builds");
         let node = Self {
             breaker: Arc::new(TestBreaker::new()),
-            capacity: Arc::new(TestCapacity::new()),
+            capacity: Slots::new(),
             journal: Arc::new(TestJournal::new()),
             clock: Arc::new(TestClock::at(rt.handle().clone(), 1_000)),
             telemetry: Arc::new(TestTelemetry::new()),
@@ -154,9 +154,15 @@ impl Node {
 
     pub fn walker(&self, pool: &str) -> Walker<'_> {
         let pools = self.timed_pools();
-        let walk = Walk::start(&ports(self, &pools), &pool.into(), self.clock.now());
+        let permits = self.capacity.permits();
+        let walk = Walk::start(
+            &ports(self, &permits, &pools),
+            &pool.into(),
+            self.clock.now(),
+        );
         Walker {
             node: self,
+            permits,
             pools,
             token: Pass::<Route>::mint(&crate::seal::acquire()),
             walk,
@@ -169,7 +175,7 @@ impl Node {
             caller: InstanceId(1),
             conns: self.conns.clone(),
             breaker: crate::plane_driver::fixed_breaker(self.breaker.clone()),
-            capacity: self.capacity.clone(),
+            capacity: Arc::new(self.capacity.permits()),
             clock: self.clock.host.clone(),
             journal: self.journal.clone(),
             telemetry: self.telemetry.clone(),
@@ -354,10 +360,11 @@ impl Node {
         ctx: &mut RequestCtx,
     ) -> Option<busbar_kernel_egress::select::Picked<'a>> {
         let token = Pass::<Route>::mint(&crate::seal::acquire());
+        let permits = self.capacity.permits();
         busbar_kernel_egress::select::pick_among(
             &busbar_kernel_egress::select::PickInput {
                 breaker: self.breaker.as_ref(),
-                capacity: self.capacity.as_ref(),
+                capacity: &permits,
                 floor: &self.floor,
                 pool,
                 members,
@@ -373,11 +380,12 @@ impl Node {
 
 fn ports<'p>(
     node: &'p Node,
+    permits: &'p MemberPermits,
     pools: &'p HashMap<busbar_contract::kept::Text, Pool>,
 ) -> WalkPorts<'p> {
     WalkPorts {
         breaker: node.breaker.as_ref(),
-        capacity: node.capacity.as_ref(),
+        capacity: permits,
         clock: &node.clock.host,
         telemetry: node.telemetry.as_ref(),
         pools,
@@ -402,6 +410,7 @@ fn request(member: &str, pool: &str, attempt_no: u32) -> OutboundRequest {
 
 pub(crate) struct Walker<'n> {
     node: &'n Node,
+    permits: MemberPermits,
     pools: HashMap<busbar_contract::kept::Text, Pool>,
     token: Pass<Route>,
     pub walk: Walk,
@@ -419,12 +428,13 @@ impl Walker<'_> {
     pub fn step(&mut self) -> Step {
         let Walker {
             node,
+            permits,
             pools,
             token,
             walk,
             shape,
         } = self;
-        let ports = ports(node, pools);
+        let ports = ports(node, permits, pools);
         let at = node.clock.now();
         match walk.next_shaped(&ports, node.affinity, shape.as_deref(), token, at) {
             Step::Wait(wait) => {
@@ -432,7 +442,7 @@ impl Walker<'_> {
                     Ok(parked) => parked,
                     Err(shed) => return Step::Shed(shed),
                 };
-                let waited = node.rt.block_on(parked.wait(&ports));
+                let waited = node.capacity.wait(&node.rt, parked.wait(&ports));
                 let woke = waited.at();
                 match walk.waited(&ports, waited, token, woke) {
                     Ok(taken) => Step::Take(taken),
@@ -446,12 +456,13 @@ impl Walker<'_> {
     pub fn abandon_wait(&mut self) {
         let Walker {
             node,
+            permits,
             pools,
             token,
             walk,
             shape,
         } = self;
-        let ports = ports(node, pools);
+        let ports = ports(node, permits, pools);
         let at = node.clock.now();
         let Step::Wait(wait) = walk.next_shaped(&ports, node.affinity, shape.as_deref(), token, at)
         else {

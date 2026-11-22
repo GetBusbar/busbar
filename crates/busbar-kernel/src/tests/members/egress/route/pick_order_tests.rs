@@ -101,12 +101,13 @@ fn ordered_walk_empty_order_is_swrr() {
     let real = RealBreaker::new();
     let order: Vec<DestinationId> = Vec::new();
     let token = Pass::<busbar_contract::caps::Route>::mint(&crate::seal::acquire());
+    let permits = node.capacity.permits();
     let pick = || {
         let mut ctx = node.request_ctx();
         pick_among(
             &PickInput {
                 breaker: real.as_ref(),
-                capacity: node.capacity.as_ref(),
+                capacity: &permits,
                 floor: &node.floor,
                 pool: "p",
                 members: &members,
@@ -278,6 +279,15 @@ fn health_only_exhaustion_records_exact_reasons_without_admission_or_a_rotation_
         node.breaker
             .set(DestinationId::new(destination as u64), health);
     }
+    // Every member is also at capacity: a pick that took a slot before the health exclusion
+    // would record the member at capacity, so the exact health reasons prove it never asked.
+    for destination in 0..3 {
+        node.capacity
+            .set_ceiling(DestinationId::new(destination), 1);
+    }
+    let held: Vec<_> = (0..3)
+        .map(|d| node.capacity.saturate(DestinationId::new(d)))
+        .collect();
     let mut ctx = node.request_ctx();
     assert!(node.pick("p", &members, &mut ctx).is_none());
     assert_eq!(
@@ -289,13 +299,8 @@ fn health_only_exhaustion_records_exact_reasons_without_admission_or_a_rotation_
         ]
     );
     assert!(node.breaker.admission_attempts.lock().unwrap().is_empty());
-    assert!(node
-        .capacity
-        .acquisition_attempts
-        .lock()
-        .unwrap()
-        .is_empty());
     assert!(node.breaker.log.lock().unwrap().is_empty());
+    drop(held);
 
     let (fresh, _) = three_lanes();
     for destination in 0..3 {

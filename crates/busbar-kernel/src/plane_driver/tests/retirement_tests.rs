@@ -4,10 +4,42 @@
 use super::*;
 use std::sync::atomic::AtomicPtr;
 
-#[derive(Default)]
+/// The rig's one member: the slot a watched far end's attempt holds is on it.
+const WATCHED: DestinationId = DestinationId::new(1);
+
+/// A pending wait on the watched member's slot.
+type SlotWait = std::pin::Pin<
+    Box<
+        dyn std::future::Future<
+                Output = Result<tokio::sync::OwnedSemaphorePermit, tokio::sync::AcquireError>,
+            > + Send,
+    >,
+>;
+
 struct Probe {
     state: AtomicPtr<Mutex<State>>,
     seen: Mutex<Vec<(&'static str, bool)>>,
+    /// The watched member's one slot, shared with the far end's real permit store.
+    slots: Arc<tokio::sync::Semaphore>,
+}
+
+impl Default for Probe {
+    fn default() -> Self {
+        Self {
+            state: AtomicPtr::default(),
+            seen: Mutex::default(),
+            slots: Arc::new(tokio::sync::Semaphore::new(1)),
+        }
+    }
+}
+
+/// A waiter's wake, which the semaphore runs inside the release of the slot it waits on.
+struct Wakes(Arc<Probe>, &'static str);
+
+impl std::task::Wake for Wakes {
+    fn wake(self: Arc<Self>) {
+        self.0.check(self.1);
+    }
 }
 
 impl Probe {
@@ -27,6 +59,21 @@ impl Probe {
     fn callback(self: &Arc<Self>, effect: &'static str) -> Arc<dyn Fn() + Send + Sync> {
         let probe = self.clone();
         Arc::new(move || probe.check(effect))
+    }
+
+    /// Queue behind the attempt's held slot, so the slot's release is checked as `effect` at the
+    /// moment the far end returns it.
+    fn watch_release(self: &Arc<Self>, effect: &'static str) -> SlotWait {
+        let mut waiting: SlotWait = Box::pin(Arc::clone(&self.slots).acquire_owned());
+        let waker = std::task::Waker::from(Arc::new(Wakes(self.clone(), effect)));
+        assert!(
+            waiting
+                .as_mut()
+                .poll(&mut Context::from_waker(&waker))
+                .is_pending(),
+            "the attempt holds the watched member's one slot"
+        );
+        waiting
     }
 
     fn assert_effects(&self, expected: &[&'static str]) {
@@ -54,60 +101,10 @@ impl Journal for WatchingJournal {
     }
 }
 
-struct WatchingCapacity(Arc<Probe>);
-
-struct WatchingPermit {
-    destination: DestinationId,
-    callback: Arc<dyn Fn() + Send + Sync>,
-}
-
-impl std::fmt::Debug for WatchingPermit {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("WatchingPermit")
-            .field("destination", &self.destination)
-            .finish_non_exhaustive()
-    }
-}
-
-impl std::fmt::Debug for WatchingCapacity {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("WatchingCapacity")
-    }
-}
-
-impl PermitHandle for WatchingPermit {
-    fn destination(&self) -> DestinationId {
-        self.destination
-    }
-}
-
-impl Drop for WatchingPermit {
-    fn drop(&mut self) {
-        (self.callback)();
-    }
-}
-
-impl Capacity for WatchingCapacity {
-    fn try_acquire(&self, destination: DestinationId) -> Option<Permit> {
-        self.0.check("capacity");
-        Some(Permit::new(Box::new(WatchingPermit {
-            destination,
-            callback: self.0.callback("permit"),
-        })))
-    }
-
-    fn acquire_any<'a>(
-        &'a self,
-        _: &'a [DestinationId],
-    ) -> BoxFut<'a, Option<(DestinationId, Permit)>> {
-        Box::pin(std::future::ready(None))
-    }
-}
-
 fn watching(script: Script) -> (Rig, Arc<Probe>) {
     let mut r = rig(&[("a.test", script)], OnExhausted::Status503, None);
     let probe = Arc::new(Probe::default());
-    r.egress.capacity = Arc::new(WatchingCapacity(probe.clone()));
+    r.egress.capacity = Arc::new(MemberPermits::new([(WATCHED, probe.slots.clone())]));
     r.egress.journal = Arc::new(WatchingJournal(probe.clone()));
     *r.table.on_close.lock().unwrap() = Some(probe.callback("close"));
     *r.book.on_refund.lock().unwrap() = Some(probe.callback("refund"));
@@ -124,6 +121,7 @@ async fn settling_an_unanswered_attempt_retires_outside_the_state_mutex() {
     );
     let t = token();
     assert!(matches!(far.member(&t, 1).await, Pick::Member { .. }));
+    let _released = probe.watch_release("permit");
     assert!(far.send(&t, request()).await);
     far.settle();
     probe.assert_effects(&["close", "journal", "permit"]);
@@ -141,6 +139,7 @@ async fn settling_a_buffered_success_refunds_outside_the_state_mutex() {
     );
     let t = token();
     let _ = far.member(&t, 1).await;
+    let _released = probe.watch_release("permit");
     assert!(far.send(&t, request()).await);
     let head = far.next(&t).await.expect("the success head");
     assert!(!head.last);
@@ -161,6 +160,7 @@ async fn a_complete_attempt_retires_outside_the_state_mutex() {
     );
     let t = token();
     let _ = far.member(&t, 1).await;
+    let _released = probe.watch_release("permit");
     assert!(far.send(&t, request()).await);
     let pieces = drain(&far, &t).await;
     assert!(pieces.last().is_some_and(|piece| piece.last));
@@ -181,6 +181,7 @@ async fn a_cut_buffered_answer_refunds_and_closes_outside_the_state_mutex() {
     );
     let t = token();
     let _ = far.member(&t, 1).await;
+    let _released = probe.watch_release("permit");
     assert!(far.send(&t, request()).await);
     let pieces = drain(&far, &t).await;
     assert!(pieces.last().is_some_and(|piece| piece.last && piece.cut));
@@ -199,6 +200,7 @@ async fn an_open_error_abandons_its_dispatch_outside_the_state_mutex() {
     );
     let t = token();
     let _ = far.member(&t, 1).await;
+    let _released = probe.watch_release("permit");
     assert!(!far.send(&t, request()).await);
     probe.assert_effects(&["journal", "permit"]);
     assert_eq!(r.table.closed.load(Ordering::SeqCst), 0);
@@ -216,6 +218,7 @@ async fn an_unwinding_close_still_retires_the_detached_resources_outside_the_mut
     );
     let t = token();
     let _ = far.member(&t, 1).await;
+    let _released = probe.watch_release("permit");
     assert!(far.send(&t, request()).await);
 
     {
@@ -258,6 +261,7 @@ async fn dropping_an_unanswered_far_end_retires_its_live_attempt_once() {
     );
     let t = token();
     assert!(matches!(far.member(&t, 1).await, Pick::Member { .. }));
+    let _released = probe.watch_release("permit");
     assert!(far.send(&t, request()).await);
 
     drop(far);
@@ -420,51 +424,30 @@ async fn selection_classification_clock_and_telemetry_callbacks_leave_state_unlo
     }
 }
 
-struct QueueCapacity(Arc<Probe>);
-impl Capacity for QueueCapacity {
-    fn try_acquire(&self, _: DestinationId) -> Option<Permit> {
-        self.0.check("capacity_full");
-        None
-    }
-    fn acquire_any<'a>(
-        &'a self,
-        waiting: &'a [DestinationId],
-    ) -> BoxFut<'a, Option<(DestinationId, Permit)>> {
-        self.0.check("capacity_queue");
-        let destination = waiting.first().copied();
-        Box::pin(async move {
-            destination.map(|destination| {
-                (
-                    destination,
-                    Permit::new(Box::new(WatchingPermit {
-                        destination,
-                        callback: self.0.callback("permit"),
-                    })),
-                )
-            })
-        })
-    }
-}
-
 #[tokio::test]
 async fn queued_selection_parking_waiting_and_recheck_leave_state_unlocked() {
     let (mut rig, probe) = all_watching(Script::Answer(200, None, vec![b"body"]));
     rig.egress.pools.get_mut(POOL).unwrap().on_exhausted = OnExhausted::Queue { max_ms: 100 };
-    rig.egress.capacity = Arc::new(QueueCapacity(probe.clone()));
+    let held = Arc::clone(&probe.slots)
+        .try_acquire_owned()
+        .expect("the watched member's one slot is free before the request");
     let far = Box::pin(rig.egress.unit(route()));
     probe.state.store(
         (&far.state as *const Mutex<State>).cast_mut(),
         Ordering::Release,
     );
     let token = token();
-    assert!(matches!(far.member(&token, 1).await, Pick::Member { .. }));
+    let mut pick = Box::pin(far.member(&token, 1));
+    let first = std::future::poll_fn(|cx| Poll::Ready(pick.as_mut().poll(cx))).await;
+    assert!(
+        first.is_pending(),
+        "a member at capacity parks the pick in the queue"
+    );
+    drop(held);
+    assert!(matches!(pick.await, Pick::Member { .. }));
     far.settle();
     let seen = probe.seen.lock().unwrap();
     assert!(seen.iter().all(|(_, available)| *available), "{seen:?}");
-    assert!(
-        seen.iter().any(|(effect, _)| *effect == "capacity_queue"),
-        "{seen:?}"
-    );
     assert_eq!(
         seen.iter()
             .filter(|(effect, _)| *effect == "queued")
@@ -477,52 +460,9 @@ async fn queued_selection_parking_waiting_and_recheck_leave_state_unlocked() {
     drop(far);
 }
 
-#[derive(Debug)]
-struct SemaphoreCapacity(Arc<tokio::sync::Semaphore>);
-
-#[derive(Debug)]
-struct SemaphorePermit {
-    destination: DestinationId,
-    _permit: tokio::sync::OwnedSemaphorePermit,
-}
-
-impl PermitHandle for SemaphorePermit {
-    fn destination(&self) -> DestinationId {
-        self.destination
-    }
-}
-
-impl Capacity for SemaphoreCapacity {
-    fn try_acquire(&self, destination: DestinationId) -> Option<Permit> {
-        self.0.clone().try_acquire_owned().ok().map(|permit| {
-            Permit::new(Box::new(SemaphorePermit {
-                destination,
-                _permit: permit,
-            }))
-        })
-    }
-
-    fn acquire_any<'a>(
-        &'a self,
-        _: &'a [DestinationId],
-    ) -> BoxFut<'a, Option<(DestinationId, Permit)>> {
-        Box::pin(std::future::ready(None))
-    }
-}
-
 #[tokio::test]
 async fn returning_a_semaphore_permit_wakes_a_waiter_outside_the_state_mutex() {
-    struct Reenter(Arc<Probe>);
-    impl std::task::Wake for Reenter {
-        fn wake(self: Arc<Self>) {
-            self.0.check("permit_wake");
-        }
-    }
-
-    let (mut r, probe) = watching(Script::Silent);
-
-    let slots = Arc::new(tokio::sync::Semaphore::new(1));
-    r.egress.capacity = Arc::new(SemaphoreCapacity(slots.clone()));
+    let (r, probe) = watching(Script::Silent);
     let far = Box::pin(r.egress.unit(route()));
     probe.state.store(
         (&far.state as *const Mutex<State>).cast_mut(),
@@ -531,13 +471,14 @@ async fn returning_a_semaphore_permit_wakes_a_waiter_outside_the_state_mutex() {
     let t = token();
     assert!(matches!(far.member(&t, 1).await, Pick::Member { .. }));
     assert!(far.send(&t, request()).await);
-    let mut waiting = Box::pin(slots.acquire_owned());
-    let waker = std::task::Waker::from(Arc::new(Reenter(probe.clone())));
-    let mut cx = Context::from_waker(&waker);
-    assert!(waiting.as_mut().poll(&mut cx).is_pending());
+    let mut waiting = probe.watch_release("permit_wake");
     far.settle();
     probe.assert_effects(&["close", "journal", "permit_wake"]);
-    assert!(waiting.as_mut().poll(&mut cx).is_ready());
+    let waker = std::task::Waker::noop();
+    assert!(waiting
+        .as_mut()
+        .poll(&mut Context::from_waker(waker))
+        .is_ready());
     probe.state.store(std::ptr::null_mut(), Ordering::Release);
     drop(far);
 }
