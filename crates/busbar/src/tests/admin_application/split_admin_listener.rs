@@ -23,7 +23,8 @@ async fn split_admin_listener_no_double_exposure() {
     let operator_token = directory.join("operator-token");
     std::fs::write(&signing_key, hex::encode([7u8; 32])).expect("write the test signing input");
     std::fs::write(&operator_token, "admintok").expect("write the test operator input");
-    let operator = crate::root::test_plugins::bind_operator();
+    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
+    let operator = crate::root::test_plugins::bind_operator_with_plugins(&plugin_config);
     let mut document = json::json!({
         "providers": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
@@ -61,7 +62,6 @@ async fn split_admin_listener_no_double_exposure() {
         .expect("the actual admin deployment resolves");
     let rules = Arc::new(crate::root::door_steps::Rules::default())
         as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
     let crate::root::min3_boot::fixture::Admitted {
         core: anchor,
         rules,
