@@ -159,12 +159,30 @@ fn plain_idle_connections() {
     std::thread::sleep(PLAIN_IDLE);
     let after = node.resident();
     let after_split = node.split();
+    // Two more readings, said with the others (no bound is read from them): a second request on
+    // each connection, idle again, says whether what the first left is a one-time growth or grows
+    // with each request; the connections closed says whether the growth is held by them or left
+    // in the node when they are gone.
+    for (n, conn) in held.iter_mut().enumerate() {
+        conn.write_all(HEALTHZ).expect("send the second request");
+        let status = answer(conn);
+        assert_eq!(status, 200, "connection {n} is answered 200 again");
+    }
+    std::thread::sleep(PLAIN_IDLE);
+    let again = node.resident();
+    let again_split = node.split();
+    drop(held);
+    std::thread::sleep(PLAIN_IDLE);
+    let closed = node.resident();
+    let closed_split = node.split();
     let per_accepted = accepted.saturating_sub(before) / PLAIN_CONNECTIONS;
     let per_idle = after.saturating_sub(before) / PLAIN_CONNECTIONS;
     let readings = format!(
         "resident before {before} B ({before_split}), after accepting {PLAIN_CONNECTIONS} \
          connections {accepted} B ({accepted_split}), after one request on each, idle \
-         {PLAIN_IDLE:?}, {after} B ({after_split})"
+         {PLAIN_IDLE:?}, {after} B ({after_split}), after a second request on each, idle \
+         {PLAIN_IDLE:?}, {again} B ({again_split}), {PLAIN_IDLE:?} after all closed {closed} B \
+         ({closed_split})"
     );
     let _ = writeln!(
         std::io::stderr(),
@@ -184,7 +202,6 @@ fn plain_idle_connections() {
          {PER_IDLE_CONNECTION_BOUND} B (v1.5.5: {V155_PLAIN_IDLE} B): it keeps request or answer \
          storage while idle (at accept, before any request: {per_accepted} B); {readings}"
     );
-    drop(held);
 }
 
 /// 2,000 TLS connections, handshaken and left idle for 2 s: every one is still open and answers one
@@ -229,6 +246,17 @@ fn tls_idle_connections() {
     }
     let answered = held.len() - unanswered.len();
     let per_idle = idle.saturating_sub(before) / held.len().max(1) as u64;
+    let handshaken = held.len();
+    // Two more readings, said with the others (no bound is read from them): the connections idle
+    // again after their request, and the connections closed (whether the growth is held by them or
+    // left in the node when they are gone).
+    std::thread::sleep(PLAIN_IDLE);
+    let served = node.resident();
+    let served_split = node.split();
+    drop(held);
+    std::thread::sleep(PLAIN_IDLE);
+    let closed = node.resident();
+    let closed_split = node.split();
     let log = node.log();
     let ended: Vec<&str> = log
         .lines()
@@ -238,12 +266,11 @@ fn tls_idle_connections() {
         .collect();
     let _ = writeln!(
         std::io::stderr(),
-        "e2e_idle_connection_memory tls: {TLS_CONNECTIONS} connections, {} handshaken, {} refused \
-         at the handshake, {answered} answered 200 after {TLS_IDLE:?} idle; resident before {before} \
-         B, idle {idle} B ({per_idle} B per idle connection; bound {PER_IDLE_TLS_CONNECTION_BOUND} B, \
-         v1.5.5 {V155_TLS_IDLE} B)\nfirst refusals: \
+        "e2e_idle_connection_memory tls: {TLS_CONNECTIONS} connections, {handshaken} handshaken, {} \
+         refused at the handshake, {answered} answered 200 after {TLS_IDLE:?} idle; resident before \
+         {before} B, idle {idle} B ({per_idle} B per idle connection; bound \
+         {PER_IDLE_TLS_CONNECTION_BOUND} B, v1.5.5 {V155_TLS_IDLE} B)\nfirst refusals: \
          {:?}\nfirst unanswered: {:?}\nthe node's warning lines ({} in all, the first 20):\n{}",
-        held.len(),
         refused.len(),
         refused.iter().take(5).collect::<Vec<_>>(),
         unanswered.iter().take(5).collect::<Vec<_>>(),
@@ -261,8 +288,9 @@ fn tls_idle_connections() {
         per_idle <= PER_IDLE_TLS_CONNECTION_BOUND,
         "an idle TLS connection adds {per_idle} B to the node's resident size, over \
          {PER_IDLE_TLS_CONNECTION_BOUND} B (v1.5.5: {V155_TLS_IDLE} B); resident before {before} B \
-         ({before_split}), with {} idle TLS connections {idle} B ({idle_split})",
-        held.len()
+         ({before_split}), with {handshaken} idle TLS connections {idle} B ({idle_split}), after \
+         one request on each, idle {PLAIN_IDLE:?}, {served} B ({served_split}), {PLAIN_IDLE:?} \
+         after all closed {closed} B ({closed_split})"
     );
 }
 
