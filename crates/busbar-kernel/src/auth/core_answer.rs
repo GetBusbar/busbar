@@ -222,7 +222,12 @@ pub fn in_dialect(core: CoreAnswer, refusal: Refusal, rendered: Vec<ToClient>) -
     answer
 }
 
-/// The `ClientRefusal` a row records and hands a plane to render (`cold::auth::answer`).
-pub fn client_refusal(row: &Row, text: &str) -> crate::refusal::ClientRefusal {
-    crate::cold::auth::answer::client_refusal(row, text)
+/// The `ClientRefusal` a row records and hands a plane to render. `text`: the words of a row that
+/// has none of its own, fixed in the program like the row's own, so the record copies neither.
+pub fn client_refusal(row: &Row, text: &'static str) -> crate::refusal::ClientRefusal {
+    crate::refusal::ClientRefusal {
+        status: row.status,
+        code: row.code,
+        text: std::borrow::Cow::Borrowed(row.text.unwrap_or(text)),
+    }
 }
