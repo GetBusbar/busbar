@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The data listener's scrape routes behind the auth chain (LEDGER S-R35, the prometheus `/metrics`
-//! auth case deleted with the old export door). A node whose `auth.chain` is configured and whose
-//! `export` names the prometheus sink mounts `/metrics` and `/metrics/hooks` on the data listener;
-//! the sink declares the paths, core authenticates before it calls the sink. A caller with no
-//! credential, or one nobody issued, is given the one unverified answer and no exposition; a caller
-//! holding a key the operator minted is served the exposition.
+//! The scrape routes take admin auth (owner decision: the metrics endpoint is ADMIN auth; v1.5.5
+//! served `/metrics` on the operator's side). A node whose `export` names the prometheus sink
+//! answers `/metrics` and `/metrics/hooks` on the admin listener only: the sink declares the paths
+//! as `RouteAuth::Admin` scrape routes, the admin chain authenticates before core hands the text
+//! scrape to the sink. A caller with no credential, or one nobody issued, is refused and given no
+//! exposition; the operator is served the exposition. The data listener does not mount the paths:
+//! a key the operator minted is told 404 there, never the exposition.
 
 #![cfg(unix)]
 #![cfg(linked_section_pools)]
@@ -15,7 +16,7 @@ mod common;
 mod e2e_support;
 
 use busbar_contract::json::json;
-use e2e_support::{bearer, chat_answer, llm, send, Reply, Scripted, WAIT};
+use e2e_support::{bearer, chat_answer, llm, send, Reply, Scripted, ADMIN_TOKEN, WAIT};
 use std::time::Instant;
 
 /// The variable a runner names the dropped-in prometheus export image by (the
@@ -23,8 +24,7 @@ use std::time::Instant;
 /// the image; a node that neither links it nor is given it refuses to boot, and the test fails.
 const PROMETHEUS_IMAGE: &str = "BUSBAR_TEST_EXPORT_PROMETHEUS_CDYLIB";
 
-/// The prometheus sink as an operator configures it (operations.md: the data listener's
-/// `/metrics` exists only when a Prometheus export is configured).
+/// The prometheus sink as an operator configures it.
 const EXPORT: &str =
     "export:\n  metrics: { module: prometheus, settings: { buffer_seconds: 60 } }\n";
 
@@ -42,8 +42,8 @@ fn scrape(port: u16, path: &str, credential: Option<&str>) -> Reply {
 
 /// Whether the reply carries any exposition sample line: in the text format a sample is a metric
 /// name (`[a-zA-Z_:][a-zA-Z0-9_:]*`) followed by its labels (`{`) or by whitespace and a value.
-/// A JSON refusal body (`{"error":..}`) is not one, so the refusal asserted above is not read as
-/// a leak, while any leaked sample line still is.
+/// A JSON refusal body (`{"error":..}`) is not one, so the refusals asserted below are not read
+/// as a leak, while any leaked sample line still is.
 fn has_samples(reply: &Reply) -> bool {
     reply.text().lines().any(|line| {
         let starts_name = line
@@ -58,26 +58,25 @@ fn has_samples(reply: &Reply) -> bool {
 }
 
 #[test]
-fn metrics_scrape_refuses_the_unauthenticated_and_serves_the_authenticated() {
+fn metrics_scrape_is_served_to_the_operator_on_the_admin_listener_only() {
     let upstream = Scripted::start(200, &chat_answer(1, 1));
     let node = llm("metrics-scrape", &upstream, None)
         .staged_release_image("export", PROMETHEUS_IMAGE)
         .section(EXPORT)
         .boot();
 
-    // The authenticated scrape first: it proves the route is mounted and the sink serves, so the
-    // refusals below are the auth chain's, not a missing route's. The registry is ready once the
-    // first snapshot exists; until then the route answers 503, never a body.
-    let key = node.mint(&json!({ "name": "e2e-metrics-scrape" }));
+    // The operator's scrape first: it proves the sink serves, so the refusals below are the
+    // admin chain's, not a missing route's. The registry is ready once the first snapshot exists;
+    // until then the route answers 503, never a body.
     let deadline = Instant::now() + WAIT;
     let served = loop {
-        let reply = scrape(node.data, "/metrics", Some(&key.token));
+        let reply = scrape(node.admin, "/metrics", Some(ADMIN_TOKEN));
         if reply.status != 503 {
             break reply;
         }
         assert!(
             Instant::now() < deadline,
-            "the authenticated scrape never left 503: {}",
+            "the operator's scrape never left 503: {}",
             reply.text()
         );
         std::thread::sleep(std::time::Duration::from_millis(50));
@@ -85,22 +84,23 @@ fn metrics_scrape_refuses_the_unauthenticated_and_serves_the_authenticated() {
     assert_eq!(
         served.status,
         200,
-        "the authenticated scrape is served: {}",
+        "the operator's scrape is served: {}",
         served.text()
     );
     assert!(
         served
             .header("content-type")
             .is_some_and(|value| value.starts_with("text/plain; version=0.0.4")),
-        "the authenticated scrape is the Prometheus exposition: {:?}",
+        "the operator's scrape is the Prometheus exposition: {:?}",
         served.header("content-type")
     );
     assert!(
         has_samples(&served),
-        "the authenticated scrape carries samples:\n{}",
+        "the operator's scrape carries samples:\n{}",
         served.text()
     );
 
+    let key = node.mint(&json!({ "name": "e2e-metrics-scrape" }));
     for path in SCRAPE_PATHS {
         for (caller, credential) in [
             ("no credential", None),
@@ -109,31 +109,38 @@ fn metrics_scrape_refuses_the_unauthenticated_and_serves_the_authenticated() {
                 Some("bbk_not_a_key_anyone_issued"),
             ),
         ] {
-            let refused = scrape(node.data, path, credential);
-            assert!(
-                refused.is_the_unverified_answer(),
-                "GET {path} [{caller}]: answered {} {:?} {}",
+            let refused = scrape(node.admin, path, credential);
+            assert_eq!(
+                refused.status,
+                401,
+                "admin GET {path} [{caller}]: answered {} {:?} {}",
                 refused.status,
                 refused.header("content-type"),
                 refused.text()
             );
-            // RFC 6750 §3.1: a presented credential that is rejected is told `invalid_token`;
-            // a caller that presented none is told no error.
-            let expected = match credential {
-                None => "Bearer",
-                Some(_) => "Bearer error=\"invalid_token\"",
-            };
-            assert_eq!(
-                refused.header("www-authenticate"),
-                Some(expected),
-                "GET {path} [{caller}]: the challenge names no realm, resource or reason"
-            );
             assert!(
                 !has_samples(&refused) && !refused.text().contains("# TYPE"),
-                "GET {path} [{caller}]: a refused scrape leaks exposition:\n{}",
+                "admin GET {path} [{caller}]: a refused scrape leaks exposition:\n{}",
                 refused.text()
             );
         }
+
+        // A data-plane key is not an operator credential: the data listener does not serve the
+        // scrape at all.
+        let data = scrape(node.data, path, Some(&key.token));
+        assert_eq!(
+            data.status,
+            404,
+            "data GET {path} [a minted key]: answered {} {:?} {}",
+            data.status,
+            data.header("content-type"),
+            data.text()
+        );
+        assert!(
+            !has_samples(&data) && !data.text().contains("# TYPE"),
+            "data GET {path} [a minted key]: the data listener leaks exposition:\n{}",
+            data.text()
+        );
     }
 
     assert_eq!(upstream.posts(""), 0, "no scrape reached a provider");

@@ -7,6 +7,7 @@
 //! counted per (stream, level). The real-image arms (export-file, export-otlp) are filed on #217.
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -15,7 +16,9 @@ use busbar_contract::export_calls::{Delivered as Queued, ExportCalls, Family, Sa
 use busbar_plugin_abi::host_side::caller::{BoxFut, InstanceLimits};
 use busbar_plugin_abi::kinds::export::export as x;
 
-use super::{AppendBytes, AppendDenied, DestAppend, PortDoor};
+use super::{BoundDisk, PortDoor};
+use busbar_contract::secure::SecureVec;
+use busbar_ports::binder::{BindError, ConfigBinder, DestDef, RefSource, TrustAnchor};
 use busbar_ports::export::{Custody, Delivered, ExportPort, FamilyIn, RecorderNeeds, ScopeInfo};
 use busbar_ports::{CallCx, PortError};
 
@@ -196,32 +199,126 @@ impl ExportPort for Double {
     }
 }
 
-/// The disk lane double: records each append, joined with newlines.
-#[derive(Default)]
+/// The pump's instance in these tests: the one its [`BoundDisk`] asks the binder about.
+const INSTANCE: u64 = 1;
+
+/// A real bound disk: the host's disk lane over a binder that binds exactly one `dest` handle of [`INSTANCE`]
+/// to a fresh file ([`Disk::at`]), or none at all ([`Disk::foreign`]). What landed is read back from the file.
 struct Disk {
-    appended: Mutex<Vec<(u32, Vec<u8>)>>,
-    deny: Mutex<Option<AppendDenied>>,
+    bound: Arc<BoundDisk>,
+    path: Option<Arc<str>>,
 }
 
-impl DestAppend for Disk {
-    fn append(&self, dest: u32, bytes: AppendBytes<'_>) -> Result<(), AppendDenied> {
-        if let Some(d) = *self.deny.lock().unwrap() {
-            return Err(d);
+impl Disk {
+    fn at(handle: u32) -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let file = std::env::temp_dir().join(format!(
+            "busbar-export-pump-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let path: Arc<str> = Arc::from(file.to_str().expect("a UTF-8 temp dir"));
+        let dest = Arc::new(DestDef {
+            key: Arc::from(handle.to_string()),
+            path: Arc::clone(&path),
+            rotate_mb: 64,
+            keep: 0,
+        });
+        Self::over(Dests(Some((handle, dest))), Some(path))
+    }
+
+    fn foreign() -> Self {
+        Self::over(Dests(None), None)
+    }
+
+    fn over(dests: Dests, path: Option<Arc<str>>) -> Self {
+        let lane = Arc::new(crate::host_disk::DiskLane::default());
+        Self {
+            bound: Arc::new(BoundDisk::new(INSTANCE, Arc::new(dests), lane)),
+            path,
         }
-        let bytes = match bytes {
-            AppendBytes::Batch(lines) => lines.iter().fold(Vec::new(), |mut b, l| {
-                b.extend_from_slice(l);
-                b.push(b'\n');
-                b
-            }),
-            AppendBytes::Owned(b) => b,
-        };
-        self.appended.lock().unwrap().push((dest, bytes));
-        Ok(())
+    }
+
+    fn bound(&self) -> Arc<BoundDisk> {
+        Arc::clone(&self.bound)
+    }
+
+    /// The bytes on the bound file so far (none before the first append).
+    fn appended(&self) -> Vec<u8> {
+        let path = self.path.as_deref().expect("a bound disk");
+        match std::fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(e) => panic!("{path}: {e}"),
+        }
     }
 }
 
-fn open(port: Arc<Double>, disk: Arc<Disk>) -> Arc<PortDoor> {
+/// The binder side of [`Disk`]: the one bound `dest` (handle, definition) of [`INSTANCE`], or none. The pump
+/// only looks destinations up; its file goes with the last [`BoundDisk`] holding it.
+struct Dests(Option<(u32, Arc<DestDef>)>);
+
+impl Drop for Dests {
+    fn drop(&mut self) {
+        if let Some((_, dest)) = &self.0 {
+            let _ = std::fs::remove_file(&*dest.path);
+        }
+    }
+}
+
+impl ConfigBinder for Dests {
+    fn bind(
+        &self,
+        _: u64,
+        _: &[u8],
+        _: &[&str],
+        _: &[&str],
+        _: &[&str],
+        _: &[&str],
+    ) -> Result<Vec<u8>, BindError> {
+        unreachable!("the export pump binds no config")
+    }
+    fn resolve_refs<'a>(
+        &'a self,
+        _: u64,
+        _: u32,
+        _: Vec<u8>,
+        _: &'a dyn RefSource,
+    ) -> BoxFut<'a, Result<SecureVec, BindError>> {
+        unreachable!("the export pump resolves no reference")
+    }
+    fn unbind(&self, _: u64) {}
+    fn bind_any(
+        &self,
+        _: u64,
+        _: &[u8],
+        _: &[&str],
+        _: &[&str],
+        _: &[&str],
+        _: &[&str],
+    ) -> Result<Vec<u8>, BindError> {
+        unreachable!("the export pump binds no config")
+    }
+    fn unbind_refs(&self, _: u64, _: &[u8]) -> Result<SecureVec, BindError> {
+        unreachable!("the export pump restores no config")
+    }
+    fn secret(&self, _: u64, _: u32) -> Option<busbar_contract::secret_ref::SecretRef> {
+        None
+    }
+    fn trust(&self, _: u64, _: u32) -> Option<Arc<TrustAnchor>> {
+        None
+    }
+    fn dest(&self, instance: u64, handle: u32) -> Option<Arc<DestDef>> {
+        match &self.0 {
+            Some((bound, dest)) if instance == INSTANCE && handle == *bound => {
+                Some(Arc::clone(dest))
+            }
+            _ => None,
+        }
+    }
+}
+
+fn open(port: Arc<Double>, disk: Arc<BoundDisk>) -> Arc<PortDoor> {
     PortDoor::open(
         "export.test",
         port,
@@ -258,7 +355,7 @@ fn prepared_export_does_not_start_delivery_until_publication() {
     let door = PortDoor::prepare(
         "prepared",
         port,
-        Arc::new(Disk::default()),
+        Disk::at(0).bound(),
         &InstanceLimits::default(),
         Arc::new(Observations::default()),
         clock(),
@@ -282,7 +379,7 @@ fn prepared_export_does_not_start_delivery_until_publication() {
 #[test]
 fn streams_0_1_2_reach_the_port_with_minted_deliveries() {
     let (port, rx) = Double::new(&[x::STREAM_METRICS, x::STREAM_LOGS, x::STREAM_TRACES]);
-    let door = open(port, Arc::new(Disk::default()));
+    let door = open(port, Disk::at(0).bound());
     assert_eq!(door.streams(), &[0, 1, 2]);
     let mut seen = Vec::new();
     for stream in [x::STREAM_METRICS, x::STREAM_LOGS, x::STREAM_TRACES] {
@@ -303,7 +400,7 @@ fn streams_0_1_2_reach_the_port_with_minted_deliveries() {
 #[test]
 fn an_undeclared_stream_is_shed_not_delivered() {
     let (port, rx) = Double::new(&[x::STREAM_LOGS]);
-    let door = open(port, Arc::new(Disk::default()));
+    let door = open(port, Disk::at(0).bound());
     assert_eq!(
         door.deliver(x::STREAM_TRACES as u8, b"{}".to_vec(), Box::new(())),
         Queued::Shed
@@ -321,7 +418,7 @@ fn a_failed_send_resends_the_same_delivery_with_the_next_attempt() {
         backend_status: None,
         error: None,
     }));
-    let door = open(port, Arc::new(Disk::default()));
+    let door = open(port, Disk::at(0).bound());
     send(&door, x::STREAM_LOGS, "a");
     let first = next(&rx);
     let again = next(&rx);
@@ -347,7 +444,7 @@ fn the_unaccepted_rest_is_a_new_line_set_with_the_next_attempt() {
         accepted: 1,
         custody: ACCEPTED,
     }));
-    let door = open(port, Arc::new(Disk::default()));
+    let door = open(port, Disk::at(0).bound());
     send(&door, x::STREAM_LOGS, "x");
     let _ = next(&rx); // the pump is held inside this call
     send(&door, x::STREAM_LOGS, "a");
@@ -370,8 +467,8 @@ fn an_append_with_no_bytes_lands_the_delivered_lines_verbatim() {
         bytes: None,
         accepted: 1,
     }));
-    let disk = Arc::new(Disk::default());
-    let door = open(port, disk.clone());
+    let disk = Disk::at(0);
+    let door = open(port, disk.bound());
     send(&door, x::STREAM_LOGS, "{\"a\":1}");
     let _ = next(&rx);
     let deadline = std::time::Instant::now() + WAIT;
@@ -380,10 +477,7 @@ fn an_append_with_no_bytes_lands_the_delivered_lines_verbatim() {
     {
         std::thread::sleep(Duration::from_millis(10));
     }
-    assert_eq!(
-        *disk.appended.lock().unwrap(),
-        vec![(0, b"{\"a\":1}\n".to_vec())]
-    );
+    assert_eq!(disk.appended(), b"{\"a\":1}\n");
     assert_eq!(
         door.custody_total(x::STREAM_LOGS, x::CUSTODY_ACCEPTED),
         1,
@@ -400,9 +494,7 @@ fn a_foreign_destination_drops_the_lines_without_a_resend() {
         bytes: None,
         accepted: 1,
     }));
-    let disk = Arc::new(Disk::default());
-    *disk.deny.lock().unwrap() = Some(AppendDenied::Foreign);
-    let door = open(port, disk);
+    let door = open(port, Disk::foreign().bound());
     send(&door, x::STREAM_LOGS, "a");
     let _ = next(&rx);
     assert!(rx.recv_timeout(Duration::from_millis(300)).is_err());
@@ -423,7 +515,7 @@ fn facts_and_ceiling_are_read_through_the_port() {
         pending: false,
         rendered: Mutex::new(Vec::new()),
     });
-    let door = open(port, Arc::new(Disk::default()));
+    let door = open(port, Disk::at(0).bound());
     assert!(door.takes_span_records());
     assert_eq!(door.custody_ceiling(), Some(x::CUSTODY_DURABLE));
     let r = door.recorder_requirements().expect("D_RECORDER read");
@@ -435,7 +527,7 @@ fn facts_and_ceiling_are_read_through_the_port() {
 #[test]
 fn a_scrape_renders_the_lowered_snapshot_at_scope_metrics() {
     let (port, _rx) = Double::new(&[x::STREAM_METRICS]);
-    let door = open(port.clone(), Arc::new(Disk::default()));
+    let door = open(port.clone(), Disk::at(0).bound());
     let sample = |name: &str, labels: &[(&str, &str)], value: &str| Sample {
         name: name.into(),
         labels: labels
@@ -702,7 +794,7 @@ fn the_flat_lowering_lends_the_port_what_the_nested_lowering_did() {
 #[test]
 fn the_flat_lowering_reaches_the_port_through_scrape_and_render_scope() {
     let (port, _rx) = Double::new(&[x::STREAM_METRICS]);
-    let door = open(port.clone(), Arc::new(Disk::default()));
+    let door = open(port.clone(), Disk::at(0).bound());
     let families = lowering_fixtures();
     assert_eq!(door.scrape(&families).unwrap(), b"rendered");
     let served = door
@@ -788,8 +880,8 @@ fn each_attempt_lends_the_tail_not_yet_accepted() {
         accepted: 1,
         custody: ACCEPTED,
     }));
-    let disk = Arc::new(Disk::default());
-    let door = open(port, disk.clone());
+    let disk = Disk::at(0);
+    let door = open(port, disk.bound());
     send(&door, x::STREAM_LOGS, "x");
     let _ = next(&rx); // the pump is held inside this call
     for line in ["a", "b", "c", "d"] {
@@ -819,7 +911,7 @@ fn each_attempt_lends_the_tail_not_yet_accepted() {
     assert_eq!(resent.attempt, 3);
     // Out of attempts after the third send: c and d are dropped, never sent again.
     assert!(rx.recv_timeout(Duration::from_millis(300)).is_err());
-    assert_eq!(*disk.appended.lock().unwrap(), vec![(0, b"a\n".to_vec())]);
+    assert_eq!(disk.appended(), b"a\n");
     assert_eq!(door.delivered(), 3, "x, a and b");
     assert_eq!(door.dropped(), 2);
 }
@@ -834,7 +926,7 @@ fn a_terminal_limit_failure_is_not_reoffered() {
         backend_status: None,
         error: None,
     }));
-    let door = open(port, Arc::new(Disk::default()));
+    let door = open(port, Disk::at(0).bound());
     let lines = [super::Line {
         stream: x::STREAM_LOGS as u8,
         bytes: busbar_contract::secure::SecureVec::from(b"limit-line".to_vec()),
@@ -857,7 +949,7 @@ fn draining_rejects_new_lines_and_finishes_the_accepted_queue() {
     let (port, rx) = Double::new(&[x::STREAM_LOGS]);
     let (release, gate) = channel();
     *port.gate.lock().unwrap() = Some(gate);
-    let door = open(port, Arc::new(Disk::default()));
+    let door = open(port, Disk::at(0).bound());
     send(&door, x::STREAM_LOGS, "first");
     let _ = next(&rx);
     send(&door, x::STREAM_LOGS, "queued");
@@ -886,7 +978,7 @@ fn stop_cancels_a_pending_call_without_an_unbounded_join() {
     }
     let (mut port, calls) = Double::new(&[x::STREAM_LOGS]);
     Arc::get_mut(&mut port).unwrap().pending = true;
-    let (door, observer) = observed(port, Arc::new(Disk::default()));
+    let (door, observer) = observed(port, Disk::at(0).bound());
     door.start().unwrap();
     let (released, custody) = channel();
     assert_eq!(
@@ -936,7 +1028,7 @@ fn stop_interrupts_a_long_retry_after_without_another_offer() {
         backend_status: None,
         error: None,
     }));
-    let door = open(port, Arc::new(Disk::default()));
+    let door = open(port, Disk::at(0).bound());
     let (released, custody) = channel();
     assert_eq!(
         door.deliver(
@@ -969,7 +1061,7 @@ fn stop_interrupts_a_long_retry_after_without_another_offer() {
 fn a_later_stop_request_cannot_extend_the_first_deadline() {
     let (mut port, calls) = Double::new(&[x::STREAM_LOGS]);
     Arc::get_mut(&mut port).unwrap().pending = true;
-    let door = open(port, Arc::new(Disk::default()));
+    let door = open(port, Disk::at(0).bound());
     send(&door, x::STREAM_LOGS, "held");
     let _ = next(&calls);
     let first = std::time::Instant::now();
@@ -993,7 +1085,7 @@ fn declared_scopes_are_get_routes_before_the_pump_starts() {
     let door = PortDoor::prepare(
         "observations",
         port,
-        Arc::new(Disk::default()),
+        Disk::at(0).bound(),
         &InstanceLimits::default(),
         Arc::new(Observations::default()),
         clock(),
@@ -1007,7 +1099,7 @@ fn declared_scopes_are_get_routes_before_the_pump_starts() {
     assert!(door
         .routes()
         .iter()
-        .all(|route| { route.method == RouteMethod::Get && route.auth == RouteAuth::None }));
+        .all(|route| { route.method == RouteMethod::Get && route.auth == RouteAuth::Admin }));
     assert_eq!(door.public_routes(), ["/metrics", "/observations/hooks"]);
     assert!(
         door.pump.lock().unwrap().is_none(),
@@ -1024,7 +1116,7 @@ impl busbar_contract::export_calls::ExportObserver for Observations {
     }
 }
 
-fn observed(port: Arc<Double>, disk: Arc<Disk>) -> (Arc<PortDoor>, Arc<Observations>) {
+fn observed(port: Arc<Double>, disk: Arc<BoundDisk>) -> (Arc<PortDoor>, Arc<Observations>) {
     let observer = Arc::new(Observations::default());
     let door = PortDoor::prepare(
         "observed",
@@ -1051,7 +1143,7 @@ fn retained_lines(n: usize) -> Vec<super::Line> {
 fn rng_failure_never_offers_a_fabricated_delivery_and_can_recover() {
     use busbar_contract::export_calls::{ExportDropReason, ExportObservation};
     let (port, calls) = Double::new(&[x::STREAM_LOGS]);
-    let (door, observer) = observed(port, Arc::new(Disk::default()));
+    let (door, observer) = observed(port, Disk::at(0).bound());
     let counter = std::sync::OnceLock::new();
     door.shared
         .deliver_set_with(x::STREAM_LOGS as u8, &retained_lines(2), || {
@@ -1105,7 +1197,7 @@ fn observer_records_exact_accepted_prefixes_and_terminal_remainder() {
         backend_status: None,
         error: None,
     }));
-    let (door, observer) = observed(port, Arc::new(Disk::default()));
+    let (door, observer) = observed(port, Disk::at(0).bound());
     door.shared
         .deliver_set(x::STREAM_LOGS as u8, &retained_lines(3));
     assert_eq!(
@@ -1133,7 +1225,7 @@ fn observer_records_exact_accepted_prefixes_and_terminal_remainder() {
 fn observer_separates_capture_integrity_queue_full_and_stopped() {
     use busbar_contract::export_calls::{ExportDropReason, ExportLossKind, ExportObservation};
     let (port, _) = Double::new(&[x::STREAM_LOGS]);
-    let (door, observer) = observed(port, Arc::new(Disk::default()));
+    let (door, observer) = observed(port, Disk::at(0).bound());
     door.shed(ExportLossKind::CaptureRefused);
     door.shed(ExportLossKind::IntegrityFailed);
     assert_eq!(
@@ -1194,11 +1286,12 @@ fn observer_append_acknowledges_only_successful_disk_custody() {
             bytes: None,
             accepted: 2,
         }));
-        let disk = Arc::new(Disk::default());
-        if foreign {
-            *disk.deny.lock().unwrap() = Some(AppendDenied::Foreign);
-        }
-        let (door, observer) = observed(port, disk);
+        let disk = if foreign {
+            Disk::foreign()
+        } else {
+            Disk::at(7)
+        };
+        let (door, observer) = observed(port, disk.bound());
         door.shared
             .deliver_set(x::STREAM_LOGS as u8, &retained_lines(2));
         let expected = if foreign {
@@ -1222,7 +1315,7 @@ fn observer_maps_only_canonical_positive_wire_custody() {
     use busbar_contract::export_calls::{ExportCustodyLevel, ExportObservation};
     use busbar_contract::export_stream::ExportStream;
     let (port, _) = Double::new(&[x::STREAM_LOGS]);
-    let (door, observer) = observed(port, Arc::new(Disk::default()));
+    let (door, observer) = observed(port, Disk::at(0).bound());
     for wire in [x::CUSTODY_NONE, x::CUSTODY_INDEXED + 1, u32::MAX] {
         door.shared.count_custody(x::STREAM_LOGS as u8, wire, 1);
     }
@@ -1256,7 +1349,7 @@ fn observer_ignores_zero_and_invalid_custody_levels() {
     use busbar_contract::export_calls::{ExportCustodyLevel, ExportObservation};
     use busbar_contract::export_stream::ExportStream;
     let (port, _) = Double::new(&[x::STREAM_LOGS]);
-    let (door, observer) = observed(port, Arc::new(Disk::default()));
+    let (door, observer) = observed(port, Disk::at(0).bound());
     for level in [0, 4, u32::MAX] {
         door.shared.count_custody(x::STREAM_LOGS as u8, level, 1);
     }
@@ -1279,7 +1372,7 @@ fn observer_ignores_zero_and_invalid_custody_levels() {
 fn observer_reports_stopping_inflight_bytes_once() {
     use busbar_contract::export_calls::{ExportDropReason, ExportObservation};
     let (port, calls) = Double::new(&[x::STREAM_LOGS]);
-    let (door, observer) = observed(port, Arc::new(Disk::default()));
+    let (door, observer) = observed(port, Disk::at(0).bound());
     door.begin_drain(Instant::now());
     door.shared
         .deliver_set(x::STREAM_LOGS as u8, &retained_lines(2));
@@ -1303,7 +1396,7 @@ fn observer_records_one_drop_after_zero_ack_exhausts_attempts() {
             custody: ACCEPTED,
         }));
     }
-    let (door, observer) = observed(port, Arc::new(Disk::default()));
+    let (door, observer) = observed(port, Disk::at(0).bound());
     door.shared
         .deliver_set(x::STREAM_LOGS as u8, &retained_lines(2));
     assert_eq!(
@@ -1325,7 +1418,7 @@ fn observer_records_one_drop_after_zero_ack_exhausts_attempts() {
 // DES-454 r3.1 §4 (core #454): the export swap seam. The kernel's export lane keeps one door; a credential
 // rotation (and, reusing the seam, an export reload, #461) swaps the port and its disk lane under it together.
 
-fn binding(port: Arc<Double>, disk: Arc<Disk>) -> super::ExportBinding {
+fn binding(port: Arc<Double>, disk: Arc<BoundDisk>) -> super::ExportBinding {
     super::ExportBinding { port, disk }
 }
 
@@ -1359,13 +1452,13 @@ fn a_swap_delivers_the_set_in_flight_and_the_queue_once_in_order() {
     let (old, old_rx) = Double::new(&[x::STREAM_LOGS]);
     let (new, new_rx) = Double::new(&[x::STREAM_LOGS]);
     let release = gated(&old);
-    let door = open(Arc::clone(&old), Arc::new(Disk::default()));
+    let door = open(Arc::clone(&old), Disk::at(0).bound());
     send(&door, x::STREAM_LOGS, "a");
     assert_eq!(next(&old_rx).lines, vec![b"a".to_vec()]);
     send(&door, x::STREAM_LOGS, "b");
     let held = door.binding();
     let predecessor = door
-        .swap_binding(&held, binding(Arc::clone(&new), Arc::new(Disk::default())))
+        .swap_binding(&held, binding(Arc::clone(&new), Disk::at(0).bound()))
         .map_err(|(why, _)| why)
         .expect("the same shape swaps");
     assert!(Arc::ptr_eq(&predecessor, &held));
@@ -1388,13 +1481,13 @@ fn the_attempt_after_a_swap_goes_to_the_successor_with_the_same_delivery() {
     let (new, new_rx) = Double::new(&[x::STREAM_LOGS]);
     old.answer(Err(denied()));
     let release = gated(&old);
-    let (door, observer) = observed(Arc::clone(&old), Arc::new(Disk::default()));
+    let (door, observer) = observed(Arc::clone(&old), Disk::at(0).bound());
     door.start().unwrap();
     send(&door, x::STREAM_LOGS, "a");
     let first = next(&old_rx);
     door.swap_binding(
         &door.binding(),
-        binding(Arc::clone(&new), Arc::new(Disk::default())),
+        binding(Arc::clone(&new), Disk::at(0).bound()),
     )
     .map_err(|(why, _)| why)
     .expect("swaps");
@@ -1413,10 +1506,10 @@ fn the_attempt_after_a_swap_goes_to_the_successor_with_the_same_delivery() {
 fn scrape_and_render_scope_are_served_by_the_successor() {
     let (old, _) = Double::new(&[x::STREAM_METRICS]);
     let (new, _) = Double::new(&[x::STREAM_METRICS]);
-    let door = open(Arc::clone(&old), Arc::new(Disk::default()));
+    let door = open(Arc::clone(&old), Disk::at(0).bound());
     door.swap_binding(
         &door.binding(),
-        binding(Arc::clone(&new), Arc::new(Disk::default())),
+        binding(Arc::clone(&new), Disk::at(0).bound()),
     )
     .map_err(|(why, _)| why)
     .expect("swaps");
@@ -1442,7 +1535,7 @@ fn scrape_and_render_scope_are_served_by_the_successor() {
 #[test]
 fn a_successor_of_another_shape_is_refused_and_handed_back() {
     let (old, old_rx) = Double::new(&[x::STREAM_LOGS]);
-    let door = open(Arc::clone(&old), Arc::new(Disk::default()));
+    let door = open(Arc::clone(&old), Disk::at(0).bound());
     let held = door.binding();
     let (streams, _) = Double::new(&[x::STREAM_LOGS, x::STREAM_TRACES]);
     let (mut ceiling, _) = Double::new(&[x::STREAM_LOGS]);
@@ -1453,10 +1546,7 @@ fn a_successor_of_another_shape_is_refused_and_handed_back() {
     Arc::get_mut(&mut scopes).unwrap().scopes.clear();
     for successor in [streams, ceiling, span, scopes] {
         let refused = door
-            .swap_binding(
-                &held,
-                binding(Arc::clone(&successor), Arc::new(Disk::default())),
-            )
+            .swap_binding(&held, binding(Arc::clone(&successor), Disk::at(0).bound()))
             .err()
             .expect("refused");
         assert_eq!(refused.0, super::SwapRefused::ShapeChanged);
@@ -1476,22 +1566,19 @@ fn a_stale_or_draining_swap_is_refused() {
     let (old, _) = Double::new(&[x::STREAM_LOGS]);
     let (first, _) = Double::new(&[x::STREAM_LOGS]);
     let (second, _) = Double::new(&[x::STREAM_LOGS]);
-    let door = open(old, Arc::new(Disk::default()));
+    let door = open(old, Disk::at(0).bound());
     let held = door.binding();
-    door.swap_binding(&held, binding(first, Arc::new(Disk::default())))
+    door.swap_binding(&held, binding(first, Disk::at(0).bound()))
         .map_err(|(why, _)| why)
         .expect("swaps");
     let stale = door
-        .swap_binding(
-            &held,
-            binding(Arc::clone(&second), Arc::new(Disk::default())),
-        )
+        .swap_binding(&held, binding(Arc::clone(&second), Disk::at(0).bound()))
         .err()
         .expect("stale");
     assert_eq!(stale.0, super::SwapRefused::Superseded);
     door.begin_drain(Instant::now() + WAIT);
     let draining = door
-        .swap_binding(&door.binding(), binding(second, Arc::new(Disk::default())))
+        .swap_binding(&door.binding(), binding(second, Disk::at(0).bound()))
         .err()
         .expect("draining");
     assert_eq!(draining.0, super::SwapRefused::Stopping);
@@ -1503,8 +1590,8 @@ fn a_stale_or_draining_swap_is_refused() {
 fn an_append_export_keeps_writing_after_a_swap_and_the_predecessor_closing() {
     let (old, old_rx) = Double::new(&[x::STREAM_LOGS]);
     let (new, new_rx) = Double::new(&[x::STREAM_LOGS]);
-    let old_disk = Arc::new(Disk::default());
-    let new_disk = Arc::new(Disk::default());
+    let old_disk = Disk::at(0);
+    let new_disk = Disk::at(0);
     let append = || {
         Ok(Delivered::Append {
             dest: 0,
@@ -1515,11 +1602,11 @@ fn an_append_export_keeps_writing_after_a_swap_and_the_predecessor_closing() {
     old.answer(append());
     new.answer(append());
     new.answer(append());
-    let door = open(Arc::clone(&old), Arc::clone(&old_disk));
+    let door = open(Arc::clone(&old), old_disk.bound());
     send(&door, x::STREAM_LOGS, "before");
     next(&old_rx);
     let predecessor = door
-        .swap_binding(&door.binding(), binding(new, Arc::clone(&new_disk)))
+        .swap_binding(&door.binding(), binding(new, new_disk.bound()))
         .map_err(|(why, _)| why)
         .expect("swaps");
     send(&door, x::STREAM_LOGS, "after");
@@ -1529,17 +1616,11 @@ fn an_append_export_keeps_writing_after_a_swap_and_the_predecessor_closing() {
     send(&door, x::STREAM_LOGS, "closed");
     next(&new_rx);
     let deadline = Instant::now() + WAIT;
-    while new_disk.appended.lock().unwrap().len() < 2 && Instant::now() < deadline {
+    while new_disk.appended() != b"after\nclosed\n" && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(5));
     }
-    assert_eq!(
-        *old_disk.appended.lock().unwrap(),
-        vec![(0, b"before\n".to_vec())]
-    );
-    assert_eq!(
-        *new_disk.appended.lock().unwrap(),
-        vec![(0, b"after\n".to_vec()), (0, b"closed\n".to_vec())]
-    );
+    assert_eq!(old_disk.appended(), b"before\n");
+    assert_eq!(new_disk.appended(), b"after\nclosed\n");
 }
 
 /// T32 (door side): once the attempt running on the predecessor ends, the pump holds no clone of it, so the
@@ -1549,11 +1630,11 @@ fn the_pump_releases_the_predecessor_once_its_attempt_ends() {
     let (old, old_rx) = Double::new(&[x::STREAM_LOGS]);
     let (new, new_rx) = Double::new(&[x::STREAM_LOGS]);
     let release = gated(&old);
-    let door = open(old, Arc::new(Disk::default()));
+    let door = open(old, Disk::at(0).bound());
     send(&door, x::STREAM_LOGS, "a");
     next(&old_rx);
     let predecessor = door
-        .swap_binding(&door.binding(), binding(new, Arc::new(Disk::default())))
+        .swap_binding(&door.binding(), binding(new, Disk::at(0).bound()))
         .map_err(|(why, _)| why)
         .expect("swaps");
     assert!(

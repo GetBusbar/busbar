@@ -55,6 +55,24 @@ macro_rules! isolated {
             .with_writer(std::io::stderr)
             .try_init();
     };
+    // The child owns the process-global tracing dispatcher itself (it installs its own observer),
+    // so the rig must not install the stderr formatter first.
+    ($child:expr, $witness:expr, own_dispatcher) => {
+        if std::env::var_os($child).is_none() {
+            crate::distribution::rig::run_isolated(
+                $child,
+                $witness,
+                crate::distribution::rig::Isolation {
+                    thread: "the test runner names its exact test thread",
+                    spawn: "start the isolated actual-root case",
+                    timeout: std::time::Duration::from_secs(90),
+                    failed: "the actual-root child failed",
+                    timed_out: "the actual-root child timed out",
+                },
+            );
+            return;
+        }
+    };
 }
 
 /// The messages and deadline of one isolated re-run.
@@ -68,6 +86,7 @@ pub(super) struct Isolation {
 
 /// The parent side of `isolated!`: run this exact test in a child and judge it.
 pub(super) fn run_isolated(child_var: &str, witness: &str, isolation: Isolation) {
+    use std::io::Read as _;
     struct Child(std::process::Child);
     impl Drop for Child {
         fn drop(&mut self) {
@@ -84,22 +103,31 @@ pub(super) fn run_isolated(child_var: &str, witness: &str, isolation: Isolation)
             .args(["--exact", &name, "--nocapture"])
             .env(child_var, "1")
             .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
             .spawn()
             .expect(isolation.spawn),
     );
+    let drain = |pipe: Option<Box<dyn std::io::Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut text = String::new();
+            if let Some(mut pipe) = pipe {
+                let _ = pipe.read_to_string(&mut text);
+            }
+            text
+        })
+    };
+    let out = drain(child.0.stdout.take().map(|p| Box::new(p) as _));
+    let err = drain(child.0.stderr.take().map(|p| Box::new(p) as _));
     let until = std::time::Instant::now() + isolation.timeout;
     loop {
         if let Some(status) = child.0.try_wait().unwrap() {
-            use std::io::Read;
-            let mut output = String::new();
-            child
-                .0
-                .stdout
-                .take()
-                .unwrap()
-                .read_to_string(&mut output)
-                .unwrap();
-            assert!(status.success(), "{}: {status}: {output}", isolation.failed);
+            let output = out.join().unwrap();
+            let errors = err.join().unwrap();
+            assert!(
+                status.success(),
+                "{}: {status}: {output}\n{errors}",
+                isolation.failed
+            );
             assert!(
                 output.contains(witness),
                 "the exact child did not complete its assertions: {output}"
@@ -118,20 +146,12 @@ pub(super) fn actual_store(
     tag: &str,
 ) -> (String, std::path::PathBuf, busbar_contract::json::Value) {
     crate::dist_root_install::install();
-    let store_library = crate::root::test_plugins::application_store_library();
-    let module = crate::root::test_plugins::native_image(&store_library).name;
-    let manifest = crate::root::test_plugins::native_manifest(
-        "store",
-        &store_library,
-        crate::root::test_plugins::FIXTURE_PUBLISHER,
-    );
     let directory = crate::root::test_plugins::scratch(tag);
-    let archive = crate::root::test_plugins::signed(
-        &crate::dist_root_install::release_key(),
-        manifest,
-        &std::fs::read(store_library).expect("the actual Store artifact reads"),
-    );
-    std::fs::write(directory.join("store.tar.gz"), archive).expect("stage the actual Store");
+    let [module] = <[String; 1]>::try_from(crate::root::test_plugins::stage(
+        &directory,
+        &[crate::root::test_plugins::STORE_IMAGE],
+    ))
+    .expect("one staged Store");
     let settings = crate::root::test_plugins::application_store_settings(&directory);
     (module, directory, settings)
 }

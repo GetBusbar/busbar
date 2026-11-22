@@ -11,7 +11,7 @@
 use super::browser::{
     cookie_path, location, path_of, percent_decode, query_param, send, sent_to, Jar,
 };
-use super::consent_tests::{register_client, serve_at};
+use super::consent_tests::{register_client, serve_at, OPERATOR};
 use busbar_contract::route::RouteAuth;
 
 const REDIRECT_URI: &str = "http://127.0.0.1:9999/cb";
@@ -44,7 +44,8 @@ fn header(headers: &reqwest::header::HeaderMap, name: &str) -> String {
 
 #[tokio::test]
 async fn the_data_listener_declares_no_operator_route() {
-    let (_origin, _admin, app) = serve_at(&[SCOPE], false).await;
+    let (_origin, _admin, served) = serve_at(&[SCOPE]).await;
+    let app = served.current();
     assert!(app.issuer().is_some(), "the AS is configured");
     let admin_lines: Vec<_> = busbar_kernel::base_data_core_lines(&app)
         .into_iter()
@@ -59,7 +60,7 @@ async fn the_data_listener_declares_no_operator_route() {
 
 #[tokio::test]
 async fn the_approval_pages_answer_only_on_the_admin_listener() {
-    let (origin, admin, _app) = serve_at(&[SCOPE], false).await;
+    let (origin, admin, _app) = serve_at(&[SCOPE]).await;
     let client = no_redirects();
     for path in ["/device", "/consent", "/oauth/device", "/oauth/consent"] {
         for method in [reqwest::Method::GET, reqwest::Method::POST] {
@@ -82,6 +83,7 @@ async fn the_approval_pages_answer_only_on_the_admin_listener() {
     let (status, body) = {
         let response = client
             .get(format!("{admin}/oauth/device"))
+            .bearer_auth(OPERATOR)
             .send()
             .await
             .expect("request");
@@ -94,6 +96,7 @@ async fn the_approval_pages_answer_only_on_the_admin_listener() {
     let (status, body) = {
         let response = client
             .get(format!("{admin}/oauth/consent"))
+            .bearer_auth(OPERATOR)
             .send()
             .await
             .expect("request");
@@ -107,10 +110,10 @@ async fn the_approval_pages_answer_only_on_the_admin_listener() {
 
 #[tokio::test]
 async fn the_consent_hop_names_the_admin_origin_and_binds_the_answer_to_the_starting_browser() {
-    let (origin, admin, _app) = serve_at(&[SCOPE], false).await;
+    let (origin, admin, _app) = serve_at(&[SCOPE]).await;
     let client_id = register_client(&origin, REDIRECT_URI, SCOPE).await;
     let client = no_redirects();
-    let mut jar = Jar::new(false);
+    let mut jar = Jar::operator(false);
     let authorize = format!(
         "{origin}/authorize?response_type=code&client_id={client_id}\
          &redirect_uri=http%3A%2F%2F127.0.0.1%3A9999%2Fcb&state=s1&scope={SCOPE}\
@@ -184,6 +187,7 @@ async fn the_consent_hop_names_the_admin_origin_and_binds_the_answer_to_the_star
 
     let mut forced = no_redirects()
         .post(&consent_page)
+        .bearer_auth(OPERATOR)
         .header(reqwest::header::ORIGIN, "https://attacker.example")
         .form(&[
             ("return", return_to.as_str()),

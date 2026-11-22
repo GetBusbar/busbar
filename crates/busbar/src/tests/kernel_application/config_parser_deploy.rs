@@ -39,6 +39,7 @@ pub(crate) fn base_deploy() -> DeployCfg {
         plane_reserved: Default::default(),
         plane_registration_hooks: Default::default(),
         instance_sections: Default::default(),
+        backend_section: None,
         store: None,
         secrets: Default::default(),
         advanced: AdvancedCfg::default(),
@@ -85,7 +86,7 @@ fn admin_require_mtls_defaults_on_and_the_retired_key_loud_fails() {
 #[test]
 fn test_identity_provider_definition_is_referenced_by_name_from_both_planes() {
     crate::dist_root_install::install();
-    let op = busbar_kernel::config::operator_provider();
+    let op = crate::root::test_plugins::bind_operator();
     let deploy: DeployCfg = parse_deploy_text(&format!(
         "identity-providers:\n  \
            corp-ad: {{ module: ad, max_admin_scope: full, settings: {{ server: \"ldaps://corp\" }} }}\n  \
@@ -178,6 +179,7 @@ fn test_dangling_identity_provider_reference_is_an_error() {
 #[test]
 fn test_token_on_a_non_operator_provider_is_an_error() {
     crate::dist_root_install::install();
+    crate::root::test_plugins::bind_operator();
     let deploy: DeployCfg = parse_deploy_text(
         "identity-providers:\n  corp-ad: { module: ad, token: { env: X } }\n\
          auth: { chain: [corp-ad] }\nproviders: {}\n",
@@ -241,6 +243,10 @@ fn test_pools_reserved_hooks_key() {
     crate::dist_root_install::install();
 
     let doc = crate::distribution::config_validation_application::Doc::new()
+        .section(
+            "hooks",
+            serde_json::json!({ "pii": { "module": "h", "kind": "gate" } }),
+        )
         .block("hooks", serde_json::json!(["pii"]))
         .pool(
             "fast",
@@ -556,12 +562,28 @@ fn test_auth_policy_ceiling_allowed_pools_three_state() {
 #[test]
 fn test_otlp_folds_into_an_export_instance() {
     crate::dist_root_install::install();
-    let defs: busbar_kernel::config::ExportDefs = yaml::from_str(
-        "traces:\n  module: otlp\n  settings: { url: \"http://localhost:4318/v1/traces\" }\n",
-    )
+    // otlp is a dropped-in export image, not a linked one: it resolves only under the read that
+    // holds the admitted images, as the boot's `resolve_export_in` is given it.
+    let directory = crate::root::test_plugins::scratch("otlp-folds-into-an-export-instance");
+    let module = crate::root::test_plugins::stage_dropped_in(
+        &directory,
+        "export",
+        "BUSBAR_TEST_EXPORT_OTLP_CDYLIB",
+    );
+    let plugins = crate::root::test_plugins::trusted_config(&directory);
+    let process = crate::root::boot::images::process().expect("the process plugin resources");
+    let images = crate::root::boot::images::fixture(&process, &plugins)
+        .expect("the dropped-in otlp image is admitted and described");
+    let defs: busbar_kernel::config::ExportDefs = yaml::from_str(&format!(
+        "traces:\n  module: {module}\n  settings: {{ url: \"http://localhost:4318/v1/traces\" }}\n"
+    ))
     .expect("an otlp export instance parses");
     let mut errors = Vec::new();
-    let export = busbar_kernel::config::resolve_export(&defs, &mut errors);
+    let export = busbar_kernel::config::resolve_export_in(
+        &defs,
+        &mut errors,
+        busbar_kernel::config::ExportRead(Some(std::sync::Arc::new(images))),
+    );
     assert!(errors.is_empty(), "{errors:?}");
     let otlp: Vec<_> = export
         .plugins
