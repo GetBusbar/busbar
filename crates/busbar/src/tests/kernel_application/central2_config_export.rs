@@ -2,12 +2,31 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 use busbar_kernel::config::*;
 
+/// `document` read as the boot reads config.yaml with the export images installed: the exporters a
+/// configuration names are separately built plugins, so the read is admitted over a plugins
+/// directory that holds them, and exporters answer from that read's admitted images.
+fn read_with_exporters(tag: &str, document: serde_json::Value) -> Result<DeployCfg, Vec<String>> {
+    let directory = crate::root::test_plugins::scratch(tag);
+    crate::root::test_plugins::stage(
+        &directory,
+        &[
+            crate::root::test_plugins::PROMETHEUS_IMAGE,
+            crate::root::test_plugins::WEBHOOK_IMAGE,
+        ],
+    );
+    crate::distribution::config_validation_application::boot_read_under(
+        document,
+        &crate::root::test_plugins::trusted_config(&directory),
+    )
+}
+
 #[test]
 fn test_limits_set_value_overrides_default() {
-    crate::dist_root_install::install();
-    // Typed under the linked images' prepared read, as the boot types config.yaml: exporters answer
-    // from that read's admitted images.
-    let deploy: DeployCfg = crate::distribution::config_validation_application::boot_read(
+    const CHILD: &str = "BUSBAR_CENTRAL2_EXPORT_LIMITS_5B1E";
+    const WITNESS: &str = "actual root case test_limits_set_value_overrides_default completed";
+    isolated!(CHILD, WITNESS);
+    let deploy: DeployCfg = read_with_exporters(
+        "central2-export-limits",
         serde_json::json!({
             "listen": "0.0.0.0:8080",
             "providers": { "acme": { "api_key": { "env": "ACME_KEY" } } },
@@ -49,17 +68,23 @@ fn test_limits_set_value_overrides_default() {
     assert_eq!(l.pool_max_idle_per_host, DEFAULT_POOL_MAX_IDLE_PER_HOST);
     assert_eq!(l.default_probe_timeout_secs, DEFAULT_PROBE_TIMEOUT_SECS);
     assert_eq!(l.hard_down_cooldown_secs, DEFAULT_HARD_DOWN_COOLDOWN_SECS);
+    println!("{WITNESS}");
 }
 
 #[test]
 fn export_named_map_allows_two_instances_of_one_module() {
-    crate::dist_root_install::install();
-    // Exporters answer from the read's admitted images, as the boot judges them.
-    let boot = crate::distribution::config_validation_application::boot_read(serde_json::json!({
-        "listen": "0.0.0.0:8080",
-        "providers": { "acme": { "api_key": { "env": "ACME_KEY" } } },
-        "pools": { "models": { "widget": { "provider": "acme", "max_concurrent": 10 } } }
-    }))
+    const CHILD: &str = "BUSBAR_CENTRAL2_EXPORT_NAMED_7C3A";
+    const WITNESS: &str =
+        "actual root case export_named_map_allows_two_instances_of_one_module completed";
+    isolated!(CHILD, WITNESS);
+    let boot = read_with_exporters(
+        "central2-export-named",
+        serde_json::json!({
+            "listen": "0.0.0.0:8080",
+            "providers": { "acme": { "api_key": { "env": "ACME_KEY" } } },
+            "pools": { "models": { "widget": { "provider": "acme", "max_concurrent": 10 } } }
+        }),
+    )
     .expect("the minimal document parses under the boot's read");
     let read = ExportRead(boot.grammar.read_context());
     let defs: busbar_kernel::config::ExportDefs = busbar_contract::yaml::from_str(
@@ -124,4 +149,5 @@ fn export_named_map_allows_two_instances_of_one_module() {
             .any(|e| e.starts_with("export.x.module: unknown exporter 'nope'")),
         "an unknown export module is refused by name, never with an empty list; got {errors:?}"
     );
+    println!("{WITNESS}");
 }
