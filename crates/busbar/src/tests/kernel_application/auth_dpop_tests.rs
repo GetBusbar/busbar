@@ -61,15 +61,18 @@ async fn no_authorization_server(tag: &str) -> (Arc<busbar_kernel::state::App>, 
         // The battery's identity provider is a loopback JWKS (docs/configuration.md
         // `outbound.block_private_addresses`).
         "outbound": { "block_private_addresses": false },
+        // The data chain reads a credential from `x-api-key` as well as `authorization`: its
+        // `keys` member's configured carriers, the product's one way to name a secondary field.
         "identity-providers": {
             "corp": { "module": oidc_module, "settings": common::credentials::settings(AUDIENCE) },
+            "keys": { "module": "keys", "settings": { "carriers": ["authorization", "x-api-key"] } },
             (operator): {
                 "module": operator,
                 "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_secret) }
             }
         },
         "auth": {
-            "chain": ["corp"], "signing_key": { "file": signing },
+            "chain": ["corp", "keys"], "admin_auth": [operator], "signing_key": { "file": signing },
             "key_ttl": "1h",
             "role_bindings": { "corp": { "eng": { "group": "team" } } }
         },

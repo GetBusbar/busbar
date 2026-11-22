@@ -22,10 +22,17 @@ async fn test_admin_v1_named_map_rejects_an_under_scoped_caller() {
         settings.is_object(),
         "the actual Store settings are an object"
     );
-    let oidc_path = common::plugins::token_verifier_cdylib_path()
-        .expect("the freshly built actual OIDC product is required");
-    let oidc_module = crate::root::test_plugins::native_image(&oidc_path).name;
-    common::credentials::install_auth_plugin(&directory, &oidc_module, true);
+    // The OIDC identity provider and the deployment's `prometheus` export are separately installed
+    // plugins, staged beside the Store as the fixture publisher.
+    let [oidc_module, _prometheus_module] =
+        <[String; 2]>::try_from(crate::root::test_plugins::stage(
+            &directory,
+            &[
+                crate::root::test_plugins::OIDC_IMAGE,
+                crate::root::test_plugins::PROMETHEUS_IMAGE,
+            ],
+        ))
+        .expect("two staged images");
     let viewer_token = common::credentials::token_for("viewers", &["viewers"], AUDIENCE);
     let signing_key = directory.join("signing-key");
     let operator_token = directory.join("operator-token");

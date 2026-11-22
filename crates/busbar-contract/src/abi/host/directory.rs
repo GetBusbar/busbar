@@ -3,7 +3,7 @@
 
 //! THE `directory` HOST SERVICES (1.6.0, auth v4): a provisioning auth instance's neutral
 //! subject/group/member records, kept by the kernel. Seven services, appended to
-//! [`HostSlots`](super::service::HostSlots) after `hook.child` ([`super::service::op`]
+//! the host services after `hook.child` ([`super::service::op`]
 //! `DIRECTORY_GET` … `DIRECTORY_DELETE`), on the shared service call shape.
 //!
 //! WHO MAY CALL. Auth instances only ([`super::access`]), and at call time only an instance whose

@@ -48,15 +48,23 @@ What stays per node:
 - **Circuit-breaker and target health.** Each node learns upstream health from its own traffic, on
   every plane. A new node re-learns within seconds; nothing needs sharing.
 - **Governance state in `store: memory` is per-instance; enforcement is per-node either
-  way.** The `store:` block is required in 1.6.0 (the first 1.6.0 boot of a 1.5.5 config inserts `store: {module: memory}`); `memory` is ephemeral RAM per instance. A cluster-shared
+  way.** The `store:` block is optional and literal in 1.6.0: absent means no store, and features that keep records are refused by name (BUSBAR-3120); the first 1.6.0 boot of a 1.5.5 config inserts `store: {module: memory}`; `memory` is ephemeral RAM per instance. A cluster-shared
   store plugin genuinely shares keys and the token ledger across N nodes (but
   NOT the durable audit log - see below), and each node's write-behind flush ships
   ADDITIVE per-(model, tier) token deltas so the store converges on the true fleet
-  totals - but the budget hard
-  cap is still checked from each node's in-memory counters, so between flushes N nodes
-  splitting traffic can admit up to ~N times a configured cap. For a strict single
-  ceiling, run a single instance (scale vertically); the proxy path itself scales
-  horizontally without this caveat.
+  totals. Hard caps (`requests`, `tokens`, `budget`) hold across the **fleet** on any
+  store that is not `memory`: each node admits only against credit it has reserved from
+  the shared store, and the store hands out credit by an atomic conditional write that
+  never lets the fleet's reserved total pass the cap. So N nodes together admit no more
+  than one node would. A node reserves credit only when its own runs out, asking for what the next request
+  needs plus as much again as it has already spent in the window (never more than is
+  left), so a busy node touches the store less and less often. Once the fleet's credit
+  is spent, every node answers 429 until the window rolls; if a node cannot reach the
+  store to reserve, it answers 429 without a `Retry-After`. Tokens are still counted when the response lands,
+  so a `tokens` or `budget` cap can be overshot by the tokens of requests already in
+  flight, exactly as on one node. Credit a node reserved but did not spend is returned
+  at graceful shutdown. A node that crashes keeps its unspent credit until the window
+  rolls, so the fleet may admit slightly less than the cap, never more.
 - **Every node writes the durable admin audit log, each to its own chain.** A node
   appends its audit rows to a hash chain of its own in the shared store, named by
   the node id boot allocates it (`node_<16 hex>`, the id `core/process` lists; a
@@ -75,9 +83,8 @@ What stays per node:
   alone cannot show a whole chain, or a chain's newest rows, being deleted: keep the
   exported stream as the external record.
 
-So: for a gateway without group limits, scale out freely behind an LB. With limits,
-either accept the per-node cap semantics over a shared store, or keep enforcement on
-one instance and scale the box, not the count.
+So: scale out freely behind an LB. Over a shared store the hard caps hold for the whole
+fleet; over `store: memory` every node enforces its caps alone.
 
 ### First start with several replicas
 
@@ -284,7 +291,7 @@ Inbound TLS, mutual TLS, certificate rotation and connection hardening are on th
 | `/readyz` | Data and admin listeners | Authentication exempt; listener TLS/mTLS still applies. `200 ok` when configured planes, usable lanes, governance custody and journal admission are ready, else `503 not ready`. A side-effect-free snapshot; it does not probe a remote store. Use it for readiness and load-balancer checks. |
 | `/healthz` | Data and admin listeners | Observational response, kept for compatibility. |
 | `/stats` | Data listener | Per-lane health snapshot and pool membership, JSON; behind the auth chain. Field reference: [observability → /stats](observability.md#stats). |
-| `/metrics`, `/metrics/hooks` | Admin listener (always); `/metrics` also on the data listener when a metrics export instance is configured | See [observability → /metrics](observability.md#metrics). |
+| `/metrics`, `/metrics/hooks` | Admin listener only, with admin auth (the data listener never serves them) | See [observability → /metrics](observability.md#metrics). |
 | `/api/v1/admin/*` | Admin listener, default `127.0.0.1:8081` | The configured admin authentication; a network-exposed admin listener requires mTLS unless explicitly waived. |
 
 An upstream outage can make `/readyz` or `/healthz` return `503` while the process is healthy,
@@ -321,8 +328,8 @@ guarantee delivery through an arbitrarily slow external load balancer.
 
 Metrics, `/stats` and the signals to alert on are documented in
 [observability](observability.md): [metrics to watch](observability.md#metrics-to-watch), the
-[metric reference](observability.md#metric-reference), and how `/metrics` is enabled
-([metrics are opt-in](observability.md#metrics-are-opt-in)). Every operator log line carries a
+[metric reference](observability.md#metric-reference), and how `/metrics` is served
+([/metrics](observability.md#metrics)). Every operator log line carries a
 `BUSBAR-NNNN` code; look it up in the [diagnostics catalog](diagnostics.md).
 
 ### Audit flusher stall
@@ -396,8 +403,8 @@ Where the rest lives:
 - Containing a self-serve key (disable, revoke, delete across sign-in and Refresh):
   [token exchange](token-exchange.md).
 
-> Limit windows are per-process, and the caps are enforced per node even over a shared store
-> (see the fleet caveat above).
+> Limit windows are per-process; hard caps hold across the fleet on a shared store
+> (see the fleet notes above).
 
 ## Platforms: ARM and Windows
 

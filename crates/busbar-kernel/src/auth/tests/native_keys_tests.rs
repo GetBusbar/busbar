@@ -325,11 +325,11 @@ fn record(scope: Scope) -> RouteRecord {
 }
 
 #[test]
-fn a_restricted_key_must_hold_a_grant_of_a_kind_the_routes_record_names() {
+fn a_key_must_hold_a_grant_of_a_kind_the_routes_record_names() {
     let mcp = record(Scope::walk_and_selected("mcp_server", &["mcp_tool"]));
     assert!(
-        holds_record_scope(&mcp, &key_with(None)),
-        "an unrestricted key"
+        !holds_record_scope(&mcp, &key_with(None)),
+        "a key that states no grant list reaches nothing (ARCH-DECISIONS 7, deny by default)"
     );
     assert!(holds_record_scope(
         &mcp,
@@ -358,7 +358,7 @@ fn a_restricted_key_must_hold_a_grant_of_a_kind_the_routes_record_names() {
 #[test]
 fn an_issued_grant_is_admitted_by_keys_for_its_own_audience_only() {
     let issued = |audience: &str| Issued {
-        subject: "user-1".to_owned(),
+        subject: Some("user-1".to_owned()),
         client: "client-1".to_owned(),
         scopes: vec!["read".to_owned()],
         audience: audience.to_owned(),

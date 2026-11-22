@@ -113,6 +113,86 @@ async fn a_client_that_names_itself_after_the_deployment_is_refused() {
     assert!(matches!(refusal, RegistrationFailure::Unauthorized));
 }
 
+/// #437: the deployment's name spelled in look-alike letters is the same impersonation. Each name
+/// here reads as "busbar" on a consent screen: Cyrillic and Greek letters, fullwidth forms, and an
+/// invisible character between the letters.
+#[tokio::test]
+async fn a_client_named_after_the_deployment_in_confusable_letters_is_refused() {
+    let issuer = issuer(&["tools:read"]).await;
+    for name in [
+        "\u{0412}usbar Gateway",
+        "busb\u{0430}r",
+        "\u{0392}USBAR",
+        "bu\u{0455}bar",
+        "\u{FF42}\u{FF55}\u{FF53}\u{FF42}\u{FF41}\u{FF52}",
+        "bus\u{200B}bar",
+    ] {
+        let mut metadata = attempt(Some("tools:read"), None);
+        metadata.client_name = Some(name.to_string());
+        match issuer
+            .server()
+            .register_dynamic_client(&metadata, None)
+            .await
+        {
+            Err(RegistrationFailure::Unauthorized) => {}
+            Err(other) => panic!("{name:?} was refused for another reason: {other:?}"),
+            Ok(info) => panic!(
+                "{name:?} impersonates the deployment and registered as {}",
+                info.client_id
+            ),
+        }
+    }
+    let mut metadata = attempt(Some("tools:read"), None);
+    metadata.client_name = Some("Acme Agent".to_string());
+    issuer
+        .server()
+        .register_dynamic_client(&metadata, None)
+        .await
+        .expect("a name that is not the deployment's registers");
+}
+
+/// #359 SEC-L7: registration admits only the redirect URIs a client ID metadata document may
+/// name (`cimd::is_safe_redirect_scheme`): https, http to a loopback address, or a reverse-domain
+/// private scheme. A self-registered client must not send a credential in clear text over the
+/// network, to a script URI, or to a URI carrying userinfo.
+#[tokio::test]
+async fn a_registration_with_an_unsafe_redirect_uri_is_refused() {
+    let issuer = issuer(&["tools:read"]).await;
+    for uri in [
+        "http://app.example.com/callback",
+        "javascript:alert(1)",
+        "data:text/html,hello",
+        "file:///etc/passwd",
+        "https://user@app.example.com/callback",
+        "myapp:/callback",
+    ] {
+        let mut metadata = attempt(Some("tools:read"), None);
+        metadata.redirect_uris = vec![uri.to_string()];
+        match issuer
+            .server()
+            .register_dynamic_client(&metadata, None)
+            .await
+        {
+            Err(RegistrationFailure::Unauthorized) => {}
+            Err(other) => panic!("{uri:?} was refused for another reason: {other:?}"),
+            Ok(info) => panic!("{uri:?} registered as {}", info.client_id),
+        }
+    }
+    for uri in [
+        "https://app.example.com/callback",
+        "http://127.0.0.1:3000/callback",
+        "com.example.app:/callback",
+    ] {
+        let mut metadata = attempt(Some("tools:read"), None);
+        metadata.redirect_uris = vec![uri.to_string()];
+        issuer
+            .server()
+            .register_dynamic_client(&metadata, None)
+            .await
+            .unwrap_or_else(|e| panic!("{uri:?} is a safe redirect and was refused: {e:?}"));
+    }
+}
+
 #[tokio::test]
 async fn registration_is_on_whenever_the_issuer_is() {
     let cfg = OauthAsCfg {

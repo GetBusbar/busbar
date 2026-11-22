@@ -20,7 +20,9 @@
 //!   kind), `ring`, `sha2`, `hmac`, `md-5`, `aes`, `cipher`, `ed25519-dalek` and `curve25519-dalek` are built only beneath
 //!   `busbar-crypto*`. Dev edges count: tests use the facade too. And `curve25519-dalek` is built
 //!   only beneath `busbar-crypto-backend`, never by the facade itself: a FIPS build swaps the
-//!   backend and keeps the facade, and admits no unvalidated crypto crate (QE-BOOT-KEYCHECK).
+//!   backend and keeps the facade, and admits no unvalidated crypto crate (QE-BOOT-KEYCHECK). And
+//!   the seam itself links no third-party random source (`rand`, `rand_core`, `rand_chacha`,
+//!   `chacha20`, `getrandom`): its randomness is the backend's DRBG (#288).
 //! - `migrate-flag-text`, `migrate-retired-words`, `migrate-anchors`: the migrate-on-boot checks
 //!   (`migrate.rs`).
 //! - `migrate-overlay-separation`, `migrate-overlay-keys`, `migrate-overlay-docs`: the 1.5.5
@@ -35,6 +37,7 @@
 //! - `core-boundary`, `plugin-boundary <repo-dir>`: the core/plugin boundary rules S1-S10 (`boundary.rs`).
 //! - `no-known-red`: no known-red, baseline or allow-failure list of failing tests (TST-8, busbar#280;
 //!   `known_red.rs`).
+//! - `no-uncompiled-tests`: every `.rs` file under `dist/default/tests` and `crates/*/tests` is compiled by a Cargo target (`uncompiled_tests.rs`).
 //! - `rule-13`: a dlopened library leaves the loader only by IF §11.1's two exits (IF §15 rule 13, I13).
 //! - With arguments, the first one naming the check: `template-drift`, `patch-drift`, `no-host-link`,
 //!   `plugin-rules` and `c-alias`, run from a plugin repo's CI against the repo or its files.
@@ -62,9 +65,10 @@ mod migrate_size;
 mod no_serde_json;
 mod record_op_source;
 mod spdx;
+mod uncompiled_tests;
 
 /// Checks over core's own tree: with no argument every one runs.
-const CHECKS: [&str; 19] = [
+const CHECKS: [&str; 20] = [
     "no-getrandom",
     "no-known-red",
     "spdx-headers",
@@ -84,6 +88,7 @@ const CHECKS: [&str; 19] = [
     "migrate-overlay-docs",
     "migrate-size",
     "record-op-source",
+    "no-uncompiled-tests",
 ];
 /// Checks that take arguments (a plugin repo, files). Named first, the rest of the command line is theirs.
 const ARG_CHECKS: [&str; 9] = [
@@ -129,6 +134,12 @@ const SEAM_ONLY: [&str; 8] = [
 /// Crates only core's software backend may build: never the facade, which a FIPS build keeps
 /// (QE-BOOT-KEYCHECK: curve25519-dalek decompresses pinned Ed25519 keys in the backend alone).
 const BACKEND_ONLY: [&str; 1] = ["curve25519-dalek"];
+/// Third-party random sources. Every random byte the seam hands out (nonces, secrets, handshake
+/// randoms) is the backend's DRBG, so the facade and the backend build none of these at run time:
+/// core #288, where dimpl drew DTLS record nonces, its cookie secret and the handshake Random from
+/// rand's ThreadRng. Build-time edges do not count (cc's jobserver reads getrandom while compiling
+/// AWS-LC; nothing of it links).
+const THIRD_PARTY_RNG: [&str; 5] = ["rand", "rand_core", "rand_chacha", "chacha20", "getrandom"];
 
 fn main() -> ExitCode {
     let root = repo_root();
@@ -155,6 +166,7 @@ fn main() -> ExitCode {
             "migrate-overlay-docs" => migrate_overlay::docs(&root),
             "migrate-size" => migrate_size::run(&root),
             "record-op-source" => record_op_source::record_op_source(&root),
+            "no-uncompiled-tests" => uncompiled_tests::no_uncompiled_tests(&root),
             "fleet-manifest" => fleet::fleet_manifest(&root),
             "c-alias" => fleet::c_alias(&root, rest),
             "c-transport" => core_src::c_transport(&root),
@@ -596,6 +608,7 @@ fn crypto_graph_report(root: &Path) -> Result<(Vec<String>, Vec<String>), String
     let (mut findings, mut tracked) = seam_outside_graph(root, &recorded)?;
     let facade = cargo_tree(root, &["--package", SEAM, "--prune", BACKEND])?;
     findings.extend(backend_only_reached(&facade));
+    findings.extend(seam_rng(root)?);
     let shipped = root.join("dist/default");
     if shipped.join("Cargo.toml").is_file() {
         let (fail, note) = seam_outside_graph(&shipped, &recorded)?;
@@ -695,8 +708,32 @@ fn seam_outside_graph(
     ))
 }
 
+/// Each third-party random source the facade and its backend link (every feature and target, run-time
+/// edges), with the path that reaches it. Read in the root workspace, where busbar-crypto is a member and
+/// `--all-features` is every feature it has: the shipped and the FIPS build turn on a subset of them.
+fn seam_rng(root: &Path) -> Result<Vec<String>, String> {
+    let seam = cargo_tree_edges(root, &["--package", SEAM], "normal")?;
+    Ok(seam_rng_reached(&seam))
+}
+
+/// Each third-party random source in the seam's listing, with the path that reaches it.
+fn seam_rng_reached(tree: &str) -> Vec<String> {
+    reached(
+        tree,
+        &THIRD_PARTY_RNG,
+        "beneath busbar-crypto*, a random source outside the backend's DRBG",
+        &BTreeMap::new(),
+    )
+    .0
+}
+
 /// `cargo tree` over every feature, target and edge kind, as `--prefix depth` lines of `{p}`.
 fn cargo_tree(root: &Path, select: &[&str]) -> Result<String, String> {
+    cargo_tree_edges(root, select, "normal,build,dev")
+}
+
+/// `cargo tree` over every feature and target and the given edge kinds, as `--prefix depth` lines of `{p}`.
+fn cargo_tree_edges(root: &Path, select: &[&str], edges: &str) -> Result<String, String> {
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let output = Command::new(cargo)
         .current_dir(root)
@@ -707,7 +744,7 @@ fn cargo_tree(root: &Path, select: &[&str]) -> Result<String, String> {
             "--target",
             "all",
             "--edges",
-            "normal,build,dev",
+            edges,
             "--prefix",
             "depth",
             "--format",
@@ -799,3 +836,6 @@ mod release_targets_tests;
 
 #[cfg(test)]
 mod core_scan_tests;
+
+#[cfg(test)]
+mod uncompiled_tests_tests;

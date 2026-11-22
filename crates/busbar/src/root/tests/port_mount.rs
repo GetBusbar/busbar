@@ -328,7 +328,7 @@ mod optional_principal {
 fn a_blocked_admission_is_answered_with_its_status_and_the_wait_it_names() {
     use busbar_kernel::governance::LimitBlocked;
     let limit = |metric, retry_after| LimitBlocked::Limit {
-        group: "g".into(),
+        group: busbar_contract::kept::Text::fixed("g"),
         metric,
         window: None,
         scope: None,
@@ -341,7 +341,9 @@ fn a_blocked_admission_is_answered_with_its_status_and_the_wait_it_names() {
     let waited = blocked_response(&limit("requests", Some(30)));
     assert_eq!(waited.status(), StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(waited.headers()[header::RETRY_AFTER], "30");
-    let frozen = blocked_response(&LimitBlocked::Disabled("g".into()));
+    let frozen = blocked_response(&LimitBlocked::Disabled(busbar_contract::kept::Text::fixed(
+        "g",
+    )));
     assert_eq!(frozen.status(), StatusCode::FORBIDDEN);
 }
 
@@ -356,7 +358,7 @@ fn a_blocked_admission_renders_as_the_budget_units_door_does() {
     use busbar_kernel::governance::LimitBlocked;
     use busbar_plugin_abi::fail::refused::{R_BUDGET, R_POLICY, R_RATE_LIMITED};
     let limit = |metric: &'static str, retry_after| LimitBlocked::Limit {
-        group: "g".into(),
+        group: busbar_contract::kept::Text::fixed("g"),
         metric,
         window: Some("day"),
         scope: None,
@@ -382,14 +384,18 @@ fn a_blocked_admission_renders_as_the_budget_units_door_does() {
     let (_, wait) = blocked_client(&limit("requests", Some(12)));
     assert_eq!(wait, Some(12), "a rate limit carries the wait it names");
 
-    let (frozen, wait) = blocked_client(&LimitBlocked::Disabled("g".into()));
+    let (frozen, wait) = blocked_client(&LimitBlocked::Disabled(
+        busbar_contract::kept::Text::fixed("g"),
+    ));
     assert_eq!(
         (frozen.code, frozen.status, wait),
         (R_POLICY, 403, None),
         "a disabled group is frozen"
     );
 
-    let (missing, wait) = blocked_client(&LimitBlocked::MissingGroup("g".into()));
+    let (missing, wait) = blocked_client(&LimitBlocked::MissingGroup(
+        busbar_contract::kept::Text::fixed("g"),
+    ));
     assert_eq!(missing.code, R_POLICY, "a missing group is a scope refusal");
     assert_ne!(
         missing.code, R_BUDGET,
@@ -400,7 +406,9 @@ fn a_blocked_admission_renders_as_the_budget_units_door_does() {
         "a missing group is never rate limited"
     );
     assert_eq!(wait, None, "a missing group names no wait");
-    let rendered = blocked_response(&LimitBlocked::MissingGroup("g".into()));
+    let rendered = blocked_response(&LimitBlocked::MissingGroup(
+        busbar_contract::kept::Text::fixed("g"),
+    ));
     assert!(
         rendered.headers().get(header::RETRY_AFTER).is_none(),
         "a missing group is answered with no Retry-After"
@@ -1015,6 +1023,84 @@ mod native_route_plan {
         assert_eq!(distinct.port_seats.len(), 2);
     }
 
+    /// A seated plane's ROUTE_ADMIN routes are in the served `GET /openapi.json` (its fragment's
+    /// paths under the admin mount, each operation marked `x-busbar-plane`, its schemas in
+    /// `components`) and in its `/kinds` row's `runtime.plane.routes`. With no plane admin
+    /// fragment seated the served document is the core document byte for byte.
+    #[tokio::test]
+    async fn a_seated_planes_admin_routes_are_in_the_served_openapi_and_its_kinds_row() {
+        let core = Arc::new(KernelServices::new());
+        let mut stats = Plane::admin(&[(3, METHOD_GET, "/stats")]);
+        Arc::get_mut(&mut stats).expect("unshared").openapi = Some(
+            r##"{"/stats":{"get":{"summary":"plane stats","responses":{"200":{"description":"ok","content":{"application/json":{"schema":{"$ref":"#/components/schemas/PlaneStats"}}}}}}},"components":{"schemas":{"PlaneStats":{"type":"object"}}}}"##
+                .to_owned(),
+        );
+        let published = busbar_kernel::export::plugin::assemble_routes(
+            app(ConfigTables::default()),
+            &busbar_kernel::config::ExportCfg::default(),
+            vec![seat(&core, "alpha", &stats)],
+            busbar_kernel::export::plugin::Exports::default(),
+        )
+        .expect("one plane's admin route is published");
+        let served: serde_json::Value = serde_json::from_str(
+            &busbar_core_admin::test_support::openapi_json_for(&published.port_seats),
+        )
+        .expect("the served document is JSON");
+        let path = busbar_kernel::api::ap("/stats");
+        assert_eq!(
+            served["paths"][path.as_str()]["get"]["x-busbar-plane"],
+            "alpha",
+            "the plane's admin path is served, marked with its plane: {}",
+            served["paths"][path.as_str()]
+        );
+        assert_eq!(
+            served["components"]["schemas"]["PlaneStats"]["type"], "object",
+            "the plane's schemas are served"
+        );
+        let core_doc: serde_json::Value =
+            serde_json::from_str(&busbar_core_admin::test_support::openapi_json()).unwrap();
+        for (core_path, item) in core_doc["paths"].as_object().unwrap() {
+            assert_eq!(
+                &served["paths"][core_path], item,
+                "{core_path} stays core's"
+            );
+        }
+
+        let routes: serde_json::Value = serde_json::from_str(
+            &busbar_core_admin::test_support::plane_routes_json(&published.port_seats, "alpha"),
+        )
+        .unwrap();
+        assert_eq!(
+            routes,
+            serde_json::json!([{ "route": 3, "path": path, "methods": ["GET"] }]),
+            "the plane's kinds row lists its admin routes"
+        );
+        let none: serde_json::Value = serde_json::from_str(
+            &busbar_core_admin::test_support::plane_routes_json(&published.port_seats, "beta"),
+        )
+        .unwrap();
+        assert_eq!(none, serde_json::json!([]), "another instance has none");
+
+        let data_only = busbar_kernel::export::plugin::assemble_routes(
+            app(ConfigTables::default()),
+            &busbar_kernel::config::ExportCfg::default(),
+            vec![seat(
+                &core,
+                "alpha",
+                &Plane::data(&[(1, METHOD_POST, "/v1/chat")], ENVELOPE),
+            )],
+            busbar_kernel::export::plugin::Exports::default(),
+        )
+        .expect("a data plane is published");
+        for seats in [&data_only.port_seats[..], &[]] {
+            assert_eq!(
+                busbar_core_admin::test_support::openapi_json_for(seats),
+                busbar_core_admin::test_support::openapi_json(),
+                "with no plane admin fragment seated the served document is the core document"
+            );
+        }
+    }
+
     /// Two planes mounting one method and path on one listener refuse it, the refusal naming the
     /// listener, the method, the path, both planes and how to resolve it. Each plane on a listener of
     /// its own (its own guest list) is admitted, and one path under two methods is no conflict.
@@ -1261,7 +1347,6 @@ mod native_route_plan {
             caller_credential: None,
             ticket: None,
             host_ticket_admission: None,
-            consumed_fields: Vec::new(),
             engine: Arc::clone(&app) as Arc<dyn std::any::Any + Send + Sync>,
             slot: Arc::new(()),
             scheme: 0,
@@ -1414,8 +1499,8 @@ mod native_route_plan {
     }
 
     /// A ROUTE_CATALOG route lists, through `models_of` and the models plane's (fallback) qualifier,
-    /// the governed key's view: the pools it is granted and the models they route, every pool and
-    /// model for a key with no scope list, nothing for a key whose scope list is explicitly empty,
+    /// the governed key's view: the pools it is granted (a pool grant does not list the models behind it), every
+    /// pool and model for a key with no scope list, nothing for a key whose scope list is explicitly empty,
     /// and nothing for a request with no governance context.
     #[test]
     fn models_plane_qualifier_lists_the_fallback_catalog() {
@@ -1430,7 +1515,8 @@ mod native_route_plan {
         };
         assert_eq!(
             super::super::models_of(&engine, Some(&key(Some(vec![ScopeRef::pool("fast")])))),
-            ["fast", "alpha"]
+            ["fast"],
+            "a pool grant lists the pool, never the models it routes: those need their own grant"
         );
         assert_eq!(
             super::super::models_of(&engine, Some(&key(None))),
@@ -1595,7 +1681,7 @@ async fn record_unit_is_request_id() {
 
     // Refused.
     let mut refused = blocked_response(&busbar_kernel::governance::LimitBlocked::Limit {
-        group: "g".into(),
+        group: busbar_contract::kept::Text::fixed("g"),
         metric: "requests",
         window: None,
         scope: None,

@@ -135,9 +135,9 @@ impl BreakerAdapter {
         destination: DestinationId,
         budget: Arc<busbar_kernel_breaker::budget::LifetimeBudget>,
     ) -> Result<(), String> {
-        let at = self.at(destination).ok_or_else(|| {
-            format!("a lifetime budget names {destination:?}, no route of this generation")
-        })?;
+        let at = self
+            .at(destination)
+            .ok_or_else(|| crate::root::cold::budget_names_no_route(destination))?;
         self.unit.share_budget(at, budget);
         Ok(())
     }
@@ -266,12 +266,10 @@ impl RetainedBreaker {
                 }
             };
             if !held.insert(at) {
-                return Err(format!(
-                    "two destinations of one route ({destination:?}): their breaker health would merge"
-                ));
+                return Err(crate::root::cold::route_stated_twice(destination));
             }
             if mapped.insert(destination, at).is_some() {
-                return Err(format!("destination {destination:?} names two routes"));
+                return Err(crate::root::cold::destination_names_two_routes(destination));
             }
         }
         Ok(BreakerAdapter {
@@ -423,9 +421,9 @@ impl Breaker for BreakerAdapter {
         self.recording().observe(pool, at, outcome, cfg, now, token)
     }
 
-    fn suppressing(&self, destination: DestinationId, now: u64) -> bool {
+    fn suppressed_since(&self, destination: DestinationId, now: u64) -> Option<u64> {
         self.at(destination)
-            .is_some_and(|at| self.unit.suppressing(at, now))
+            .and_then(|at| self.unit.suppressed_since(at, now))
     }
 
     fn probed(&self, destination: DestinationId, outcome: Outcome, now: u64, token: &Pass<Route>) {
