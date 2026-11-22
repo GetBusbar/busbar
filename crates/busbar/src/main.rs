@@ -2261,6 +2261,12 @@ mod native_opens_no_money;
 #[path = "tests/native_full_journal.rs"]
 mod native_full_journal;
 
+/// SECURITY, LEDGER S-R14: a refused native egress dial through the HTTP image names its host,
+/// never its userinfo, and is rate-limited, on the fixture.
+#[cfg(all(test, distribution_root, unix))]
+#[path = "tests/native_egress_refusal.rs"]
+mod native_egress_refusal;
+
 /// A kept-alive connection's stalled request is ended at its own deadline, on the fixture.
 #[cfg(all(test, distribution_root, unix))]
 #[path = "tests/native_connection_clocks.rs"]
