@@ -73,35 +73,6 @@ fn on_exhausted_input_of(o: &config::OnExhausted) -> OnExhaustedInput {
     }
 }
 
-pub fn resolve_member_context_max<'p, K>(
-    member_sets: impl IntoIterator<Item = (K, &'p config::PoolCfg)>,
-) -> Result<HashMap<String, Option<usize>>, String> {
-    let mut resolved: HashMap<String, Option<usize>> = HashMap::new();
-    for (_, set) in member_sets {
-        for m in &set.members {
-            match resolved.get(&m.model) {
-                None => {
-                    resolved.insert(m.model.clone(), m.context_max);
-                }
-                Some(None) => {
-                    resolved.insert(m.model.clone(), m.context_max);
-                }
-                Some(Some(existing)) => match m.context_max {
-                    None => {}
-                    Some(c) if c == *existing => {}
-                    Some(c) => {
-                        return Err(format!(
-                            "model '{}' has conflicting context_max across pools ({} vs {}); a model maps to one lane and must declare a single context_max",
-                            m.model, existing, c
-                        ));
-                    }
-                },
-            }
-        }
-    }
-    Ok(resolved)
-}
-
 /// One lane per member across every plane's provider catalog (ROOT-TERM-CUT: each plane
 /// configures its own members in its own block), in member order. A member two planes configure
 /// with a different provider or different limits cannot share one lane, so it is refused rather
@@ -124,7 +95,7 @@ fn catalog_lanes(
                         || first.max_requests != member.max_requests
                     {
                         return Err(format!(
-                            "model '{}' is configured by planes '{other}' and '{instance}' with a different provider or limits; a model maps to one lane and must state one provider, max_concurrent and max_requests",
+                            "member '{}' is configured by planes '{other}' and '{instance}' with a different provider or limits; a member maps to one lane and must state one provider, max_concurrent and max_requests",
                             member.model
                         ));
                     }
@@ -153,7 +124,7 @@ fn catalog_member_sets(
             };
             if let Some((other, _)) = sets.insert(name.as_str(), (instance.as_str(), &set.config)) {
                 return Err(format!(
-                    "pool '{name}' is configured by planes '{other}' and '{instance}'; a pool name must be unique across planes"
+                    "member set '{name}' is configured by planes '{other}' and '{instance}'; a member set name must be unique across planes"
                 ));
             }
         }
@@ -2158,7 +2129,7 @@ async fn build_app_native(
     for (name, member) in catalog_lanes(&catalogs)? {
         let Some(provider_cfg) = cfg.providers.get(&member.provider) else {
             return Err(format!(
-                "model '{name}' references unknown provider '{}'",
+                "member '{name}' names provider '{}', which the root `providers:` map does not hold",
                 member.provider
             ));
         };
@@ -2208,8 +2179,9 @@ async fn build_app_native(
         );
     }
 
+    // A member's window across its sets is the owning plane's judgment of its own block, made
+    // when the configuration was validated; the lane tables carry no window.
     let named_sets = catalog_member_sets(&catalogs)?;
-    resolve_member_context_max(named_sets.iter().copied())?;
 
     // Each lane's provider protocol was judged against the admitted planes when the
     // configuration was resolved (`config::resolve_with_provider_planes`).
@@ -2235,7 +2207,7 @@ async fn build_app_native(
         for m in set.members.iter() {
             let Some(&lane_idx) = by_member.get(&m.model) else {
                 return Err(format!(
-                    "pool '{name}' references unknown model '{}'",
+                    "member set '{name}' names member '{}', which no lane holds",
                     m.model
                 ));
             };

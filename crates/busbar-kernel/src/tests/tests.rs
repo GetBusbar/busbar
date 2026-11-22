@@ -4,7 +4,7 @@
 use super::*;
 
 use crate::appbuild::{
-    inert_durable_keys_banner, open_relay_banner, resolve_member_context_max,
+    inert_durable_keys_banner, open_relay_banner,
     stateful_plane_ephemeral_store_warn,
 };
 use crate::preflight::is_real_auth_plugin_ref;
@@ -14,9 +14,6 @@ use crate::router::{
 };
 use axum::Router;
 use busbar_contract::json::{self, JsonValueTrait};
-use std::collections::HashMap;
-
-use crate::config::{PoolCfg, PoolMember};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn test_inbound_concurrency_layer_added_only_when_positive() {
@@ -142,75 +139,6 @@ async fn test_inbound_over_capacity_sheds_immediately_and_admitted_request_compl
     let r1 = req1.await.unwrap().expect("request 1 completes");
     assert_eq!(r1.status().as_u16(), 200);
     server.abort();
-}
-
-fn pool(members: Vec<PoolMember>) -> PoolCfg {
-    PoolCfg {
-        upstream_credentials: None,
-        members,
-        breaker: None,
-        failover: None,
-        on_exhausted: None,
-        affinity: None,
-        policy: crate::config::PoolPolicy::default(),
-        gates: Vec::new(),
-        base_named: false,
-        ..Default::default()
-    }
-}
-
-fn member(model: &str, context_max: Option<usize>) -> PoolMember {
-    PoolMember {
-        reasoning: None,
-        model: model.to_string(),
-        weight: 1,
-        attempt_timeout_ms: None,
-        context_max,
-        tier: None,
-        tags: Vec::new(),
-    }
-}
-
-#[test]
-fn test_resolve_model_context_max_explicit_wins_over_none() {
-    let mut pools = HashMap::new();
-    pools.insert("a".to_string(), pool(vec![member("m", Some(128_000))]));
-    pools.insert("b".to_string(), pool(vec![member("m", None)]));
-    let resolved = resolve_member_context_max(&pools).expect("None must not override Some");
-    assert_eq!(resolved.get("m"), Some(&Some(128_000)));
-}
-
-#[test]
-fn test_resolve_model_context_max_identical_values_ok() {
-    let mut pools = HashMap::new();
-    pools.insert("a".to_string(), pool(vec![member("m", Some(64_000))]));
-    pools.insert("b".to_string(), pool(vec![member("m", Some(64_000))]));
-    let resolved = resolve_member_context_max(&pools).expect("identical values must not conflict");
-    assert_eq!(resolved.get("m"), Some(&Some(64_000)));
-}
-
-#[test]
-fn test_resolve_model_context_max_conflict_is_loud() {
-    let mut pools = HashMap::new();
-    pools.insert("a".to_string(), pool(vec![member("m", Some(128_000))]));
-    pools.insert("b".to_string(), pool(vec![member("m", Some(32_000))]));
-    let err =
-        resolve_member_context_max(&pools).expect_err("conflicting context_max must be rejected");
-    assert!(err.contains("conflicting context_max"), "got: {err}");
-    assert!(err.contains('m'), "error must name the model; got: {err}");
-    assert!(
-        err.contains("128000") && err.contains("32000"),
-        "error must show both values; got: {err}"
-    );
-}
-
-#[test]
-fn test_resolve_model_context_max_none_everywhere() {
-    let mut pools = HashMap::new();
-    pools.insert("a".to_string(), pool(vec![member("m", None)]));
-    pools.insert("b".to_string(), pool(vec![member("m", None)]));
-    let resolved = resolve_member_context_max(&pools).expect("all-None resolves to None");
-    assert_eq!(resolved.get("m"), Some(&None));
 }
 
 #[test]
