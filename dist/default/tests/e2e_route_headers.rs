@@ -260,7 +260,7 @@ mod e2e_route_headers {
         let (status, minted) = gateway.admin(
             "POST",
             "/api/v1/admin/keys",
-            Some(r#"{"name":"route-hdr-migrated"}"#),
+            Some(r#"{"name":"route-hdr-migrated","allowed_pools":["test-model"]}"#),
         );
         assert!(status < 300, "mint a key: {status} {minted}");
         let token = minted
