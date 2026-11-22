@@ -3,11 +3,9 @@
 
 //! The walk ports' tables, built once per configured walk or published generation.
 
-use std::sync::Arc;
-
 use busbar_kernel_egress::ports::DestinationId;
 
-use crate::root::egress_ports::{LabelBound, MemberPermits, Wait, WalkTelemetry};
+use crate::root::egress_ports::{LabelBound, WalkTelemetry};
 
 impl WalkTelemetry {
     /// The members' lane names, gathered once per configured walk.
@@ -18,19 +16,5 @@ impl WalkTelemetry {
             names,
             bound: LabelBound::default(),
         }
-    }
-}
-
-impl MemberPermits {
-    /// A wait-for-any's pending acquisitions: one per limited destination, in the given order,
-    /// built when the walk has to queue (every named member is at capacity).
-    pub(crate) fn waits(&self, destinations: &[DestinationId]) -> Vec<(DestinationId, Wait)> {
-        let mut waits = Vec::with_capacity(destinations.len());
-        for d in destinations {
-            if let Some(slots) = self.limits.get(d) {
-                waits.push((*d, Box::pin(Arc::clone(slots).acquire_owned()) as Wait));
-            }
-        }
-        waits
     }
 }
