@@ -432,6 +432,20 @@ impl Plan {
         self.overlay.as_ref()
     }
 
+    /// For a plan that `--validate` judges in memory and never writes: the 1.5.5 admin token
+    /// reference becomes the settings shape boot's write gives it, without resolving the reference
+    /// (no secret instance is open). Boot's own write resolves it and refuses one that does not.
+    ///
+    /// # Errors
+    /// CONFIG when an operator definition carries both `token:` and `settings:`.
+    #[cold]
+    #[inline(never)]
+    pub fn judge_operator_tokens(&mut self) -> Result<(), Refusal> {
+        entered!(other);
+        self.planned = admin_token::judge_operator_tokens(&self.planned, &self.facts)?;
+        Ok(())
+    }
+
     /// The stamped document [`write`] puts in place of config.yaml.
     #[must_use]
     pub fn planned(&self) -> &str {
