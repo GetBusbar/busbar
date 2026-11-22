@@ -1694,6 +1694,46 @@ mod tests {
         }
     }
 
+    fn frame_style(methods: u64, flags: u64) -> Reply {
+        use busbar_plugin_abi::auth::tag as at;
+        let mut out = Reply::new();
+        mask(&mut out, tag::D_METHODS, methods);
+        out.put_text(at::D_OUTBOUND_STYLE, "hmac-chain").unwrap();
+        out.put_pod_tail(at::D_STYLE_FLAGS, &MaskRec { mask: flags }, b"hmac-chain")
+            .unwrap();
+        out
+    }
+
+    #[test]
+    fn a_frame_style_needs_m_frame_and_per_request_and_is_never_caller() {
+        use busbar_plugin_abi::auth::{
+            M_FRAME, M_OUTBOUND, STYLE_CALLER, STYLE_FRAME, STYLE_PER_REQUEST, STYLE_SCOPE,
+        };
+        let methods = M_OUTBOUND | M_FRAME;
+        for ok in [
+            frame_style(methods, STYLE_FRAME | STYLE_PER_REQUEST),
+            frame_style(methods, STYLE_FRAME | STYLE_PER_REQUEST | STYLE_SCOPE),
+            // M_FRAME with no frame style, and a per-request style without STYLE_FRAME, are unchanged.
+            frame_style(methods, STYLE_PER_REQUEST),
+            frame_style(M_OUTBOUND, STYLE_PER_REQUEST),
+        ] {
+            decode_described(KindCode::Auth, Records::new(ok.as_bytes())).expect("admits");
+        }
+        for bad in [
+            frame_style(M_OUTBOUND, STYLE_FRAME | STYLE_PER_REQUEST),
+            frame_style(methods, STYLE_FRAME),
+            frame_style(methods, STYLE_FRAME | STYLE_PER_REQUEST | STYLE_CALLER),
+        ] {
+            let e = decode_described(KindCode::Auth, Records::new(bad.as_bytes()))
+                .err()
+                .expect("refused");
+            assert_eq!(
+                (e.code, e.field),
+                (RefusalCode::DescribeInvalid, "describe.style_flags")
+            );
+        }
+    }
+
     #[test]
     fn a_retired_tag_is_refused_in_every_kind_describe() {
         // NEEDS ARCH-E01 385 (c), D9: a retired number is a fault for ever, whichever kind states it.
