@@ -2,7 +2,7 @@
 
 Busbar exposes separate liveness and readiness probes, per-lane topology, and Prometheus metrics. This page documents each, plus the signals worth alerting on.
 
-Cross-references: [Circuit breaker](/docs/circuit-breaker/) · [In-flight failover](/docs/failover/) · [Configuration](/docs/configuration/#export) · [MCP](https://github.com/GetBusbar/busbar-plane-mcp/blob/main/docs/mcp.md) and [A2A](https://github.com/GetBusbar/busbar-plane-a2a/blob/main/docs/a2a.md) (what each of the other two planes emits).
+Cross-references: [Circuit breaker](/docs/circuit-breaker/) · [In-flight failover](/docs/failover/) · [Configuration](/docs/configuration/#export) · [MCP](https://github.com/GetBusbar/busbar-plane-tools/blob/main/docs/mcp.md) and [A2A](https://github.com/GetBusbar/busbar-plane-agents/blob/main/docs/a2a.md) (what each of the other two planes emits).
 
 ## /livez and /readyz
 
@@ -95,17 +95,17 @@ Scraping is not required for correctness. A gateway with the instance configured
 the model (LLM) plane `busbar_requests_total` and `busbar_request_duration_seconds` are labelled `ingress_protocol`, `pool`, `outcome` (the counter) and
 `ingress_protocol`, `pool` (the histogram), with **no** `plane` label.
 The MCP and A2A planes emit a parallel pair, `busbar_plane_requests_total` and
-`busbar_plane_request_duration_seconds`, which add a `plane` label (`mcp`, `a2a`) so tool calls and
+`busbar_plane_request_duration_seconds`, which add a `plane` label holding the plane key (`tools`, `agents`) so tool calls and
 agent tasks are compared with `sum by (plane)`. On those planes `pool` currently reads `unresolved`
 (the plane's door counts the request before its routing target is resolved).
 
-`ingress_protocol` reads `jsonrpc` on the `mcp` plane, because JSON-RPC 2.0 is the one wire format
+`ingress_protocol` reads `jsonrpc` on the `tools` (MCP) plane, because JSON-RPC 2.0 is the one wire format
 that plane speaks — a transport is not a wire format, and MCP over streamable HTTP and MCP over
-stdio are the same message shape. **On the `a2a` plane it names the binding leg the request
+stdio are the same message shape. **On the `agents` (A2A) plane it names the binding leg the request
 actually arrived on**: `jsonrpc`, `http+json` or `grpc`. That plane declares three wire formats and
 labels its own requests from inside the reader, because two of the three are spoken at the same
 door and only the reader knows which one spoke, so `sum by (ingress_protocol)
-(rate(busbar_plane_requests_total{plane="a2a"}[5m]))` compares the three bindings against each other
+(rate(busbar_plane_requests_total{plane="agents"}[5m]))` compares the three bindings against each other
 directly. The one exception is a refusal issued *before* any A2A handler runs — an audience-bound
 `401`, a `413`, a `404` — which carries the binding the **door** declares: `jsonrpc` for everything
 under the `/a2a` mount (including the HTTP+JSON rows, which live under it), and `grpc` for the
@@ -113,7 +113,7 @@ under the `/a2a` mount (including the HTTP+JSON rows, which live under it), and 
 label of its own.
 
 A refusal issued before a plane's handler runs is counted too: a `401` on an audience-bound MCP
-endpoint appears as `busbar_plane_requests_total{plane="mcp",outcome="client_error"}`. That is
+endpoint appears as `busbar_plane_requests_total{plane="tools",outcome="client_error"}`. That is
 deliberate, and it is the signal an operator most often has nothing else to see.
 
 > **Note:** `busbar_requests_total` and `busbar_request_duration_seconds` are model-plane-only and have no `plane` label. Per-plane request counts for MCP and A2A
@@ -326,7 +326,7 @@ keeps the type tracing-opentelemetry 0.33 gave it: an `i64`, `bool` or `f64` fie
 `HOTPATH_LEVEL` is `DEBUG`, not the `tracing::Level::TRACE` variant, because it pairs with the
 OTHER half of the one-spot policy: the console filter (`observability::console_filter`) and the
 OTLP floor taken from it when the subscriber is installed. Logs are always written to stderr, never
-stdout, so stdout stays free for a plane serving its protocol there (the core `--stdio` flag, which serves the one configured plane line route; see [mcp.md](https://github.com/GetBusbar/busbar-plane-mcp/blob/main/docs/mcp.md)). Stderr takes the log filter (default `info`, so hot-path spans are off). OTLP floors at
+stdout, so stdout stays free for a plane serving its protocol there (the core `--stdio` flag, which serves the one configured plane line route; see [mcp.md](https://github.com/GetBusbar/busbar-plane-tools/blob/main/docs/mcp.md)). Stderr takes the log filter (default `info`, so hot-path spans are off). OTLP floors at
 `DEBUG` unconditionally, specifically so pointing an OTLP-exporting `kind: export` instance at a collector gets
 the request-path spans without ALSO having to set `log: debug` and flood stderr with every debug
 line in the process. Both stay off at the default `info` filter either way. Set

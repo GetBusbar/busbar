@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Cold code of `crate::export_pump`: the text of a refusal or a failed start, spelled only when
+//! Cold code of `crate::export::pump`: the text of a refusal or a failed start, spelled only when
 //! one happens.
 
 use busbar_ports::PortError;
