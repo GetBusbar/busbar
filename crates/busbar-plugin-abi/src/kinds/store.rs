@@ -290,7 +290,7 @@ crate::kind! {
                 pub fn read<'a, N: crate::host_side::needs::Needs>(
                     &'a self,
                     drv: &'a mut crate::host_side::driver::Driver<'a, N>,
-                    req: crate::host_side::pool::PooledOut,
+                    req: crate::host_side::out_bufs::HostOut,
                 ) -> impl core::future::Future<
                     Output = Result<crate::host_side::answer::OwnedAnswer, crate::fail::CallError>,
                 > + Send
@@ -308,7 +308,7 @@ crate::kind! {
                 pub fn scan<'a, N: crate::host_side::needs::Needs>(
                     &'a self,
                     drv: &'a mut crate::host_side::driver::Driver<'a, N>,
-                    req: crate::host_side::pool::PooledOut,
+                    req: crate::host_side::out_bufs::HostOut,
                 ) -> impl core::future::Future<
                     Output = Result<crate::host_side::answer::OwnedAnswer, crate::fail::CallError>,
                 > + Send
@@ -326,7 +326,7 @@ crate::kind! {
                 pub fn commit<'a, N: crate::host_side::needs::Needs>(
                     &'a self,
                     drv: &'a mut crate::host_side::driver::Driver<'a, N>,
-                    req: crate::host_side::pool::PooledOut,
+                    req: crate::host_side::out_bufs::HostOut,
                 ) -> impl core::future::Future<
                     Output = Result<crate::host_side::answer::OwnedAnswer, crate::fail::CallError>,
                 > + Send
@@ -344,7 +344,7 @@ crate::kind! {
                 pub fn clock<'a, N: crate::host_side::needs::Needs>(
                     &'a self,
                     drv: &'a mut crate::host_side::driver::Driver<'a, N>,
-                    req: crate::host_side::pool::PooledOut,
+                    req: crate::host_side::out_bufs::HostOut,
                 ) -> impl core::future::Future<
                     Output = Result<crate::host_side::answer::OwnedAnswer, crate::fail::CallError>,
                 > + Send
@@ -361,7 +361,7 @@ crate::kind! {
 
                 pub fn info<'o>(
                     &self,
-                    buf: &'o mut crate::host_side::pool::PooledOut,
+                    buf: &'o mut crate::host_side::out_bufs::HostOut,
                 ) -> Result<crate::host_side::answer::Answer<'o>, crate::fail::CallError> {
                     crate::host_side::proxy::sync(&self.inst, crate::host_side::proxy::entry(M_INFO), buf, |lease| {
                         pack::info(crate::host_side::proxy::now(), |call| self.live.call(slot::info, call, lease))

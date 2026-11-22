@@ -12,7 +12,9 @@ use core::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
 use busbar_plugin_abi::fail::{CallError, FaultReason};
-use busbar_plugin_abi::host::{CallStack, Caller, Driver, First, InstanceLimits, NeedRow, Pool};
+use busbar_plugin_abi::host::{
+    BufQueues, CallStack, Caller, Driver, First, InstanceLimits, NeedRow,
+};
 use busbar_plugin_abi::need::op;
 use busbar_plugin_abi::types::KindCode;
 use busbar_plugin_test::FakeNeeds;
@@ -91,7 +93,7 @@ fn a_need_outside_the_kinds_row_faults() {
     let needs = FakeNeeds::new();
     {
         let mut drv = Driver::new(&needs, caller()).with_row(NeedRow::EMPTY);
-        let req = Pool::global().acquire(1 << 20);
+        let req = BufQueues::global().acquire(1 << 20);
         let mut fut = pin!(drv.run(0, 1 << 20, req, |_, lease| first(fx::start(
             &instance, b"secret", lease
         ))));
@@ -109,7 +111,7 @@ fn a_need_outside_the_kinds_row_faults() {
         "the chain made no Need, so nothing is released"
     );
     let mut drv = Driver::new(&needs, caller());
-    let req = Pool::global().acquire(1 << 20);
+    let req = BufQueues::global().acquire(1 << 20);
     let mut fut = pin!(drv.run(0, 1 << 20, req, |_, lease| first(fx::start(
         &instance,
         b"refuse-plain",

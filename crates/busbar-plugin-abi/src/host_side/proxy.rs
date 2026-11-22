@@ -20,7 +20,7 @@ use crate::fail::{CallError, FaultReason};
 use crate::host_side::answer::{Answer, OwnedAnswer};
 use crate::host_side::driver::{Driver, First, Instance, report_fault, step};
 use crate::host_side::needs::Needs;
-use crate::host_side::pool::PooledOut;
+use crate::host_side::out_bufs::HostOut;
 use crate::types::Status;
 
 /// The watchdog's entry index of a kind method: its `M_*` bit number (IF §10.6).
@@ -33,7 +33,7 @@ pub(crate) const fn entry(method_bit: u64) -> u8 {
 pub(crate) fn sync<'o>(
     inst: &Instance,
     entry: u8,
-    buf: &'o mut PooledOut,
+    buf: &'o mut HostOut,
     call: impl FnOnce(&mut OutLease) -> Status,
 ) -> Result<Answer<'o>, CallError> {
     if !inst.is_live() {
@@ -45,7 +45,7 @@ pub(crate) fn sync<'o>(
     Answer::parse(status, buf.bytes()).map_err(|reason| report_fault(inst.slot, false, reason))
 }
 
-/// The fixed-storage counterpart of `sync`. Exactly one callback; no pool acquisition, growth or replay.
+/// The fixed-storage counterpart of `sync`. Exactly one callback; no buffer-queue acquisition, growth or replay.
 /// The caller has already admitted and charged the input and the complete output backing.
 pub(crate) fn sync_fixed<'o>(
     inst: &Instance,
@@ -76,7 +76,7 @@ pub(crate) fn sync_fixed<'o>(
 pub(crate) fn opener<'o, K: Kind>(
     inst: &Instance,
     entry: u8,
-    buf: &'o mut PooledOut,
+    buf: &'o mut HostOut,
     call: impl FnOnce(&mut OutLease) -> (Status, Option<Session<K>>),
 ) -> Result<(Option<Session<K>>, Answer<'o>), CallError> {
     if !inst.is_live() {
@@ -96,13 +96,13 @@ pub(crate) async fn chain<'a, 'i, K, N, F>(
     inst: &'a Instance,
     drv: &'a mut Driver<'a, N>,
     entry: u8,
-    req: PooledOut,
+    req: HostOut,
     start: F,
 ) -> Result<OwnedAnswer, CallError>
 where
     K: Kind,
     N: Needs,
-    F: FnOnce(&mut PooledOut, &mut OutLease) -> First<'i, K> + Send,
+    F: FnOnce(&mut HostOut, &mut OutLease) -> First<'i, K> + Send,
 {
     if !inst.is_live() {
         return Err(CallError::Quarantined);
@@ -114,12 +114,12 @@ where
 
 /// A chain's argument buffers: `req`'s pooled block lent as buffer 0, its written bytes as the argument, and the
 /// index to build the raw argument from. busbar-ffi keeps the block until the token retires, then zeroes those
-/// bytes (I11) and gives the block back to the pool (`pool::give_back`): no copy and no allocation (IF §0 I5: an
+/// bytes (I11) and gives the block back to the queues (`out_bufs::give_back`): no copy and no allocation (IF §0 I5: an
 /// async chain's request buffer is the pooled one). `req` is empty after.
-pub fn staged(req: &mut PooledOut) -> (busbar_ffi::host::ChainBufs, usize) {
+pub fn staged(req: &mut HostOut) -> (busbar_ffi::host::ChainBufs, usize) {
     let mut bufs = busbar_ffi::host::ChainBufs::new();
     let at = match req.take_block() {
-        Some((block, len)) => bufs.lend_block(block, len, crate::host_side::pool::give_back),
+        Some((block, len)) => bufs.lend_block(block, len, crate::host_side::out_bufs::give_back),
         None => bufs.push(Vec::new()),
     };
     (bufs, at)

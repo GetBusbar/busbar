@@ -27,7 +27,7 @@ use busbar_plugin_abi::host_side::caller::{
 use busbar_plugin_abi::host_side::driver::Image;
 use busbar_plugin_abi::host_side::entry;
 use busbar_plugin_abi::host_side::needs::Needs;
-use busbar_plugin_abi::host_side::pool::Pool;
+use busbar_plugin_abi::host_side::out_bufs::BufQueues;
 use busbar_plugin_abi::host_side::scrub::Scrub;
 use busbar_plugin_abi::host_side::watch::ENTRY_DESCRIBE;
 use busbar_plugin_abi::need::{egress, need_flag, op};
@@ -2959,7 +2959,7 @@ pub(crate) fn describe_with(
         },
         &crate::watchdog::describe_row(),
     );
-    let mut buf = Pool::global().acquire(max_out);
+    let mut buf = BufQueues::global().acquire(max_out);
     let status = entry::guard(lease.slot(), ENTRY_DESCRIBE, &mut buf, cross).ok_or_else(|| {
         named(Refusal::new(
             RefusalCode::DescribeInvalid,

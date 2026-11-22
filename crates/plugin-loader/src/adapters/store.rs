@@ -26,7 +26,7 @@ use busbar_plugin_abi::host_side::answer::Answer;
 use busbar_plugin_abi::host_side::caller::{CallStack, Caller};
 use busbar_plugin_abi::host_side::driver::{Driver, Instance};
 use busbar_plugin_abi::host_side::needs::Needs;
-use busbar_plugin_abi::host_side::pool::{sync_bufs, Pool, PooledOut};
+use busbar_plugin_abi::host_side::out_bufs::{sync_bufs, BufQueues, HostOut};
 use busbar_plugin_abi::host_side::scrub::fail_text;
 use busbar_plugin_abi::kinds::store::store as wire;
 use busbar_plugin_abi::records::Full;
@@ -260,8 +260,8 @@ fn request(
     max_out: usize,
     op: &Op,
     seal: &(dyn KernelSeal + Send + Sync),
-) -> Result<PooledOut, Full> {
-    let mut req = Pool::global().acquire(max_out);
+) -> Result<HostOut, Full> {
+    let mut req = BufQueues::global().acquire(max_out);
     match op {
         Op::Read(r) => codec::encode_read(&mut req, r)?,
         Op::Scan(s) => codec::encode_scan(&mut req, s)?,

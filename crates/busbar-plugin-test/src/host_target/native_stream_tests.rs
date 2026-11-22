@@ -227,7 +227,7 @@ fn limits() -> StreamLimits {
     StreamLimits {
         header_bytes: 4096,
         header_fields: 16,
-        streams: 4,
+        stream_count: 4,
         messages: 4,
         message_bytes: 4096,
         assembly_bytes: 4096,
@@ -396,7 +396,7 @@ fn native_wire_end_stops_the_echo_of_its_stream_and_of_no_other() {
 fn native_wire_end_before_any_message_is_noted_within_the_stream_bound() {
     let mut state = EchoState::new(1, 4, 32);
     state.output_ended(0);
-    assert!(state.streams.is_empty());
+    assert!(state.open.is_empty());
     state.output_ended(1);
     state.body(1, MSG_BINARY | MSG_FIN, b"late").unwrap();
     assert_eq!(state.next(), None);

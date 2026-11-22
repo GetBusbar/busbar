@@ -15,7 +15,7 @@ use busbar_plugin_abi::host_side::caller::{CallStack, Caller};
 use busbar_plugin_abi::host_side::needs::{
     ConnId, DirNeed, FetchNeed, NeedErr, NeedOut, Needs, OpenNeed, RecordNeed, TlsMode,
 };
-use busbar_plugin_abi::host_side::pool::{observe_pool, PoolEvent};
+use busbar_plugin_abi::host_side::out_bufs::{observe_bufs, BufEvent};
 use busbar_plugin_abi::host_side::scrub::Scrub;
 use busbar_plugin_loader::instance::{OpenError, Registry};
 use busbar_ports::CallCx;
@@ -309,13 +309,13 @@ static OWNER: OnceLock<std::thread::ThreadId> = OnceLock::new();
 /// The pool observer: every block this test's thread takes and returns, in the fixture's trace, each return
 /// with whether its bytes were all zero and whether the watched slot was still leased (its record still in the
 /// slot table).
-fn observe(event: PoolEvent<'_>) {
+fn observe(event: BufEvent<'_>) {
     if OWNER.get() != Some(&std::thread::current().id()) {
         return;
     }
     match event {
-        PoolEvent::Taken { block } => fx::step(Step::Taken(block)),
-        PoolEvent::Released { block, bytes } => {
+        BufEvent::Taken { block } => fx::step(Step::Taken(block)),
+        BufEvent::Released { block, bytes } => {
             fx::step(Step::Returned {
                 block,
                 zeroed: bytes.iter().all(|&b| b == 0),
@@ -326,7 +326,7 @@ fn observe(event: PoolEvent<'_>) {
 }
 
 /// Round 8: the boot future dropped on this thread while the probe's `open` is parked on a SECRET that never
-/// answers, with the pool instrumented (`pool::observe_pool`). The chain's four blocks (`req`, both OutBufs and
+/// answers, with the pool instrumented (`pool::observe_bufs`). The chain's four blocks (`req`, both OutBufs and
 /// `results`) stay out of the pool, so nothing can take them again, until the cancel has dropped the plugin's
 /// future and returned (the driver's `Needs::release` runs only after `cancel` returns); then each comes back
 /// once, all zero, while the slot is still leased; the lease goes last.
@@ -334,7 +334,7 @@ fn observe(event: PoolEvent<'_>) {
 fn buffers_are_released_zeroed_after_cancel_returns_and_the_lease_last() {
     let me = std::thread::current().id();
     assert!(OWNER.set(me).is_ok(), "one watching test per process");
-    observe_pool(observe);
+    observe_bufs(observe);
     let needs = Arc::new(SlotNeeds(ParkNeeds::default()));
     let registry: &'static Registry = Box::leak(Box::new(fx::registry(
         Arc::clone(&needs),

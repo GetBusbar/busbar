@@ -17,7 +17,7 @@ use busbar_plugin_abi::host_side::answer::{decode_metrics, Answer};
 use busbar_plugin_abi::host_side::caller::Caller;
 use busbar_plugin_abi::host_side::driver::Driver;
 use busbar_plugin_abi::host_side::needs::Needs;
-use busbar_plugin_abi::host_side::pool::{sync_bufs, Pool};
+use busbar_plugin_abi::host_side::out_bufs::{sync_bufs, BufQueues};
 use busbar_plugin_abi::host_side::scrub::{fail_text, Scrub};
 use busbar_plugin_abi::kinds::hook::hook::{
     tag, Verdict as VerdictRec, M_ON_IO, VERB_REJECT, VERB_REWRITE,
@@ -164,7 +164,7 @@ impl<N: Needs> HookPort for HookAdapter<N> {
             });
             return HookCall::Done(r);
         }
-        let mut req = Pool::global().acquire(inst.max_out);
+        let mut req = BufQueues::global().acquire(inst.max_out);
         if encode_view(&mut req, view).is_err() {
             return HookCall::Done(Err(view_too_big()));
         }
