@@ -2,8 +2,8 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! PLANES LEDGE WHAT THEY DID; CORE PRICES IT (ARCH-DECISIONS §2, D3). A plane declares its own
-//! billable units and records `(unit, count)`; the core reads that plane's card for that unit and
-//! multiplies. The card is built from whatever units the plane declared: no class is reserved, and
+//! billable units and records `(unit, count)`; the core reads that plane's rate card for that unit and
+//! multiplies. The rate card is built from whatever units the plane declared: no class is reserved, and
 //! no unit is special to the core.
 
 use serde::Deserialize as _;
@@ -27,9 +27,9 @@ fn lane_y() -> String {
     format!("y{PLANE_LANE_SEP}moves")
 }
 
-/// The configured card: plane X prices `stuff` at 2.75 micro-units, plane Y prices `token` and
+/// The configured rate card: plane X prices `stuff` at 2.75 micro-units, plane Y prices `token` and
 /// `cache` at its own rates. Each lane carries the units ITS plane declared, and nothing else.
-fn card() -> RateCard {
+fn rate_card() -> RateCard {
     let (x, y) = (lane_x(), lane_y());
     RateCard::from_config(
         Some([
@@ -43,13 +43,13 @@ fn card() -> RateCard {
     )
 }
 
-/// What a tally at the card makes of one row, in whole nano-units.
+/// What a tally at the rate card makes of one row, in whole nano-units.
 fn priced(
-    card: &RateCard,
+    rate_card: &RateCard,
     lane: &str,
     counts: &[(&str, u64)],
 ) -> Result<u128, crate::cost::MoneyError> {
-    let mut tally = Tally::at_card(card);
+    let mut tally = Tally::at_rate_card(rate_card);
     tally.row(
         lane,
         0,
@@ -66,8 +66,8 @@ fn priced(
 /// read from its decimal text and every step after it is integer: no float in the path.
 #[test]
 fn plane_unit_price_stuff_27_at_2_75_is_exactly_74_25() {
-    let card = card();
-    let exact = priced(&card, &lane_x(), &[("stuff", 27)]);
+    let rate_card = rate_card();
+    let exact = priced(&rate_card, &lane_x(), &[("stuff", 27)]);
     assert_eq!(exact, Ok(74_250), "74.25 micro-units, exactly");
     assert_eq!(
         exact.and_then(super::micros_nanos),
@@ -75,26 +75,27 @@ fn plane_unit_price_stuff_27_at_2_75_is_exactly_74_25() {
         "spend_micros is the exact sum truncated once"
     );
     assert_eq!(
-        card.lane_rates(&lane_x())
+        rate_card
+            .lane_rates(&lane_x())
             .filter(|r| r.class_priced("stuff"))
             .map(|r| r.nanos_per_unit("stuff")),
         Some(2_750),
-        "the card holds the plane's own unit at its configured rate"
+        "the rate card holds the plane's own unit at its configured rate"
     );
 }
 
-/// Each plane's units price on its own card: plane Y's `token` is not plane X's, and a unit a plane
+/// Each plane's units price on its own rate card: plane Y's `token` is not plane X's, and a unit a plane
 /// did not price refuses rather than reading zero.
 #[test]
 fn plane_unit_price_is_per_plane_and_an_unpriced_unit_refuses() {
-    let card = card();
+    let rate_card = rate_card();
     assert_eq!(
-        priced(&card, &lane_y(), &[("token", 10), ("cache", 4)]),
+        priced(&rate_card, &lane_y(), &[("token", 10), ("cache", 4)]),
         Ok(10 * 1_000 + 4 * 500)
     );
     assert!(
         matches!(
-            priced(&card, &lane_x(), &[("token", 1)]),
+            priced(&rate_card, &lane_x(), &[("token", 1)]),
             Err(crate::cost::MoneyError::ClassUnpriced { ref class, .. }) if class == "token"
         ),
         "plane X declared no `token`: a hit refuses, it is never priced at nothing"

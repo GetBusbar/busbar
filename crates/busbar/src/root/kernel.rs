@@ -315,7 +315,7 @@ impl RootHistory {
             let seq = next.append(busbar_kernel_ledger::cost::PriceEntryDraft {
                 effective_from,
                 effective_until: None,
-                card: card.clone(),
+                rate_card: card.clone(),
                 appended_at: now_ms,
                 author: busbar_kernel_ledger::cost::Author::Config { policy_epoch },
             });
@@ -486,7 +486,7 @@ impl RootHistory {
         } else {
             None
         };
-        seal(&draft.card, base).map_err(AmendRefused::Seal)?;
+        seal(&draft.rate_card, base).map_err(AmendRefused::Seal)?;
 
         if let Some(store) = store {
             let until = correction
@@ -943,7 +943,7 @@ impl PriceTableApplied {
         busbar_kernel_ledger::cost::PriceEntryDraft {
             effective_from: self.effective_from,
             effective_until: None,
-            card: self.form.card(),
+            rate_card: self.form.card(),
             appended_at: self.appended_at,
             author: busbar_kernel_ledger::cost::Author::Config {
                 policy_epoch: self.policy_epoch,
@@ -1092,7 +1092,7 @@ impl Correction {
     ) -> Option<busbar_kernel_ledger::cost::FeeRefused> {
         let fee = self.fee?;
         let base = view.sole_entry_over(self.effective_from, self.effective_until)?;
-        base.card().fee_corrected(self.fee_target(), fee).err()
+        base.rate_card().fee_corrected(self.fee_target(), fee).err()
     }
 
     #[must_use]
@@ -1101,7 +1101,9 @@ impl Correction {
         view: busbar_kernel_ledger::cost::HistoryView<'_>,
     ) -> Option<(CorrectionBase, busbar_kernel_ledger::cost::PriceEntryDraft)> {
         let base = view.sole_entry_over(self.effective_from, self.effective_until)?;
-        let card = base.card().corrected(self.cells.iter().cloned(), None)?;
+        let card = base
+            .rate_card()
+            .corrected(self.cells.iter().cloned(), None)?;
         // A flat fee equal to the one in force changes nothing (a record seals the flat fee of every
         // card it corrects, a current card's 0 included); any other fee lands on what it names.
         let card = match self.fee {
@@ -1113,12 +1115,12 @@ impl Correction {
         Some((
             CorrectionBase::Key {
                 key: base.key(),
-                card_digest: base.card().digest(),
+                card_digest: base.rate_card().digest(),
             },
             busbar_kernel_ledger::cost::PriceEntryDraft {
                 effective_from: self.effective_from,
                 effective_until: self.effective_until,
-                card,
+                rate_card: card,
                 appended_at: self.appended_at,
                 author: self.author.clone(),
             },
@@ -1147,7 +1149,7 @@ impl Correction {
         card_digest: [u8; 32],
     ) -> Result<busbar_kernel_ledger::cost::PriceEntryDraft, BaseMismatch> {
         let entry = history.entry(&key).ok_or(BaseMismatch::MissingBase)?;
-        if entry.card().digest() != card_digest {
+        if entry.rate_card().digest() != card_digest {
             return Err(BaseMismatch::BaseDigest);
         }
         let view = history.snapshot(key);
@@ -1397,7 +1399,7 @@ fn journalled_amendment(body: &[u8]) -> Option<JournalledPriceTable> {
         busbar_kernel_ledger::cost::PriceEntryDraft {
             effective_from: amendment.effective_from,
             effective_until: amendment.effective_until,
-            card: busbar_kernel_ledger::cost::RateCard::from_nano_rates(
+            rate_card: busbar_kernel_ledger::cost::RateCard::from_nano_rates(
                 cells,
                 amendment.sealed_fee,
             ),

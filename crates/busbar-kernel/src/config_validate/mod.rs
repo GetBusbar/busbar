@@ -11,7 +11,9 @@ use crate::diagnostics::{
 };
 use crate::plane_driver::registry::plane_decl_for;
 use busbar_contract::abi::export::CheckPhase;
-use busbar_kernel_ledger::cost::{flat_card_present, split_plane_lane, PER_REQUEST, PER_SESSION};
+use busbar_kernel_ledger::cost::{
+    flat_rate_card_present, split_plane_lane, PER_REQUEST, PER_SESSION,
+};
 
 const MAX_AFFINITY_HEADER_NAME_LEN: usize = 64;
 
@@ -1118,7 +1120,7 @@ pub fn rate_card_advisories(cfg: &RootCfg) -> Vec<String> {
     let Some(card) = cfg.rate_card.as_ref() else {
         return Vec::new();
     };
-    let flat_card = flat_card_present(card.keys().map(|key| split_plane_lane(key).0));
+    let flat_card = flat_rate_card_present(card.keys().map(|key| split_plane_lane(key).0));
     let lanes = priced_lanes(cfg);
     // Refusals are reported by validation itself; only the advisories are wanted here.
     let mut refusals = Vec::new();
@@ -1439,7 +1441,7 @@ fn judge_cost_model(cfg: &RootCfg, errors: &mut Vec<String>, advisories: &mut Ad
     // there is no card to complete, so completeness is not judged and boot says nothing about it.
     // Once any card is present, every plane's lanes are judged against it.
     if let Some(card) = cfg.rate_card.as_ref() {
-        let flat_card = flat_card_present(card.keys().map(|key| split_plane_lane(key).0));
+        let flat_card = flat_rate_card_present(card.keys().map(|key| split_plane_lane(key).0));
         for d in crate::plane_driver::registry::plane_decls() {
             let gaps = judge_plane_card(&d.declaration, card, flat_card, &lanes, errors);
             raise_unpriced(&d.declaration, gaps, advisories);

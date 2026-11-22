@@ -83,7 +83,7 @@ pub fn derive_spend_micros_row(
         b,
         &std::collections::BTreeMap::<String, Count>::new(),
     )
-    .spend_micros_at_card(cost.card())
+    .spend_micros_at_rate_card(cost.card())
 }
 
 pub fn derive_spend_micros_row_classes<C: Copy + Into<Count>>(
@@ -92,7 +92,7 @@ pub fn derive_spend_micros_row_classes<C: Copy + Into<Count>>(
     b: &UsageBreakdown,
     classes: &std::collections::BTreeMap<String, C>,
 ) -> Result<i64, busbar_kernel::cost::MoneyError> {
-    metered_row(cost, model, b, classes).spend_micros_at_card(cost.card())
+    metered_row(cost, model, b, classes).spend_micros_at_rate_card(cost.card())
 }
 
 fn metered_row<'a, C: Copy + Into<Count>>(
@@ -253,7 +253,7 @@ pub(crate) fn usage_refusal(
             lane: lane.clone(),
             class: None,
         },
-        MoneyError::NoCardInForce { .. } | MoneyError::Overflow => AdminError::Internal,
+        MoneyError::NoRateCardInForce { .. } | MoneyError::Overflow => AdminError::Internal,
     }
 }
 
@@ -279,12 +279,12 @@ fn row_card<'a>(
     use busbar_kernel::cost::{EntryId, MoneyError};
     let entry_id = match EntryId::parse_metering_version(&row.pricing_version) {
         Some(Some(id)) => Some(id),
-        Some(None) => return Err(MoneyError::NoCardInForce { at: wall_at }),
+        Some(None) => return Err(MoneyError::NoRateCardInForce { at: wall_at }),
         None => None,
     };
     // The one rule `/records` prices a sealed unit by, too (ADMIN-API-1.6 §3.2).
     busbar_kernel::cost::price_era(view, entry_id, row.priced_from_ms, wall_at)
-        .ok_or(MoneyError::NoCardInForce { at: wall_at })
+        .ok_or(MoneyError::NoRateCardInForce { at: wall_at })
 }
 
 fn row_counts(b: &UsageBreakdown) -> impl Iterator<Item = (&'static str, Count)> + '_ {

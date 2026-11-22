@@ -465,7 +465,7 @@ fn records_price_through_amendments_and_voids() {
     history.append(PriceEntryDraft {
         effective_from: 0,
         effective_until: None,
-        card: card(1.0),
+        rate_card: card(1.0),
         appended_at: 0,
         author: Author::Config { policy_epoch: 0 },
     });
@@ -508,7 +508,7 @@ fn records_price_through_amendments_and_voids() {
     history.append(PriceEntryDraft {
         effective_from: arrived / 86_400_000 * 86_400_000,
         effective_until: None,
-        card: card(2.0),
+        rate_card: card(2.0),
         appended_at: arrived + 60_000,
         author: Author::Amend {
             reason_hash: [7; 32],

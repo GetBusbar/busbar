@@ -86,7 +86,7 @@ pub struct Adjustment<'a, T = i64> {
     /// The lane (model) the counts were earned on.
     pub model: &'a str,
     /// THE ENTRY: the `effective_from` of the card entry the counts were priced with. It must be the
-    /// entry they were dated with at [`Self::card_epoch_ms`] (the latest era the epoch day's
+    /// entry they were dated with at [`Self::rate_card_epoch_ms`] (the latest era the epoch day's
     /// metering of the key and lane carries at or before it); any other is refused.
     pub entry_era: u64,
     /// Exact raw rate entry, when known. A missing identity retains legacy dating semantics.
@@ -94,7 +94,7 @@ pub struct Adjustment<'a, T = i64> {
     /// THE CARD EPOCH: the corrected unit's arrival instant in milliseconds, whose card its counts
     /// price at. It picks each bucket's window (the one holding it), the segment in that window,
     /// and the metering day — never the instant the correction is made.
-    pub card_epoch_ms: u64,
+    pub rate_card_epoch_ms: u64,
     /// The signed delta per class. Zero deltas are ignored.
     pub delta: &'a BTreeMap<String, T>,
     /// The instant the correction is made, wall seconds: the touched cells' last touch, and nothing
@@ -189,7 +189,7 @@ impl std::fmt::Display for AdjustRefused {
             AdjustRefused::NoCardInForce { at } => write!(
                 f,
                 "the corrected unit's card cannot be resolved: {}",
-                MoneyError::NoCardInForce { at: *at }
+                MoneyError::NoRateCardInForce { at: *at }
             ),
             AdjustRefused::NotInForce { named, in_force } => write!(
                 f,
@@ -270,7 +270,7 @@ impl GovState {
         if self.resume_usage_correction(adj, action_id).await? {
             return Ok(Ok(()));
         }
-        if let Err(refused) = check_epoch(adj.card_epoch_ms, crate::store::now_ms()) {
+        if let Err(refused) = check_epoch(adj.rate_card_epoch_ms, crate::store::now_ms()) {
             return Ok(Err(refused));
         }
         if nonzero(adj.delta).next().is_none() {
@@ -286,7 +286,7 @@ impl GovState {
             }
         }
 
-        let at = adj.card_epoch_ms;
+        let at = adj.rate_card_epoch_ms;
         if let Some(history) = crate::rate_apply::dated_history() {
             if history.current().entry_at(at).is_none() {
                 return Ok(Err(AdjustRefused::NoCardInForce { at }));
