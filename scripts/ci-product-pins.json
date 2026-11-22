@@ -305,13 +305,13 @@
     {
       "repo": "busbar-plane-streaming",
       "url": "https://github.com/GetBusbar/busbar-plane-streaming",
-      "commit": "471e9d74a209655317f7f9e664c4f3711b4e6fca",
+      "commit": "8f49dbaec21e391a0deb772cda59d46dc4f1114c",
       "package": "busbar-plane-streaming-plugin",
       "kind": "plane",
       "alias": "streaming",
       "image": "libbusbar_plane_streaming_plugin.so",
       "declares": "plane-streaming/declares.json",
-      "lock_sha256": "d2164e17c00777ed9f1a0bf8b233660a6804a44d78d618b6b1b40ca27f1c3679"
+      "lock_sha256": "1a45e5088abaa2ce821ccad09054daa9a3b68bedc0bef3fff430a339021c52b2"
     },
     {
       "repo": "busbar-secret-vault",
