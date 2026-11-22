@@ -225,9 +225,14 @@ async fn test_mint_auto_provisions_leaf_from_child_default() {
     );
     // A group change (mint auto-provisioning) builds its generation over the files the App was
     // started from: the root is started from files that define exactly these groups.
+    // The files are the whole configuration the root is started from, so they carry the
+    // deliberate plaintext acceptance every fixture listener carries.
+    let mut file_document = document.clone();
+    file_document["listen_insecure_transport"] =
+        json::json!({ "accept": ["plaintext"], "reason": "test fixture listener" });
     let config_path = directory.join("config.json");
     let providers_path = directory.join("providers.json");
-    std::fs::write(&config_path, json::to_vec_pretty(&document).unwrap()).unwrap();
+    std::fs::write(&config_path, json::to_vec_pretty(&file_document).unwrap()).unwrap();
     std::fs::write(&providers_path, b"{}").unwrap();
     let (addr, handle, _kept) = crate::distribution::rig::native_admin::serve(
         crate::distribution::rig::native_admin::AdminServing::new(
