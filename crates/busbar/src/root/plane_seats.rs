@@ -63,6 +63,7 @@ use busbar_kernel::plane_driver::port_session::Effects;
 use busbar_kernel::plane_driver::provider_catalog::{CatalogPlan, CatalogPool, RouteKind};
 use busbar_kernel::plane_driver::request_admission::{RequestRoutes, SectionPool};
 use busbar_kernel::plane_driver::route_input::HealthModeInput;
+use busbar_kernel::plane_driver::EgressConns;
 use busbar_kernel::plugin_records::RecordsDenied;
 use busbar_kernel::probe::{run_probers, ProbeCfg, ProbeMember, ProbeSchedule};
 use busbar_kernel::teller::Kernel;
@@ -106,7 +107,8 @@ pub(crate) type AnchorFn =
 
 /// The connection table core's own upstream exchanges ride (the process's connector). The seat's
 /// declaring calls are plain closures over the one connector, not a trait; `conns` is the connector's
-/// connection calls the seat's walk and its held requests ride.
+/// connection calls as the kernel walk takes them, built once over it: the seat's walk and its held
+/// requests ride the same value.
 #[derive(Clone)]
 pub(crate) struct ConnTable {
     /// The connector's `declare`.
@@ -114,7 +116,7 @@ pub(crate) struct ConnTable {
     /// The connector's `anchor`.
     pub(crate) anchor: AnchorFn,
     /// The connector's connection calls (the kernel walk's table, R42-S5-S2-S2).
-    pub(crate) conns: Arc<dyn PollConns>,
+    pub(crate) conns: Arc<EgressConns>,
 }
 
 impl ConnTable {
@@ -142,7 +144,7 @@ impl ConnTable {
                     PollConns::anchor(&*anchoring, owner, need, member, target, anchors)
                 },
             ),
-            conns: Arc::clone(connector) as Arc<dyn PollConns>,
+            conns: super::connector::egress_conns(connector),
         })
     }
 }
@@ -686,7 +688,7 @@ impl HeldHttp for UpstreamHttp {
 
 /// The streamed body of one held response; dropping it closes the connection.
 struct HeldBody {
-    conns: Arc<dyn PollConns>,
+    conns: Arc<EgressConns>,
     owner: InstanceId,
     conn: ConnId,
     buf: Vec<u8>,
@@ -1487,7 +1489,7 @@ fn egress_of(
     }
     Ok(busbar_kernel::plane_driver::Egress {
         caller: owner,
-        conns: super::connector::egress_conns(&table.conns),
+        conns: Arc::clone(&table.conns),
         breaker: busbar_kernel::plane_driver::fixed_breaker(Arc::new(breaker)),
         capacity: Arc::new(super::egress_ports::MemberPermits {
             limits: catalog
