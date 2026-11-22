@@ -185,6 +185,10 @@ async fn application(directory: &Path, first: bool) -> Served {
         .expect("the actual governance exists")
         .clone();
     let store = prepared.core();
+    // Right after Store admission, as `main` does: a process that owns this namespace's first
+    // start arms the one exit path, so leaving on purpose hands it over (FIRST-START-TAKEOVER
+    // §2.7) and the next process of this namespace takes over at once, not after the stall window.
+    crate::root::exit::arm(&store);
     let (addr, handle, kept) = prepared.serve(app).await.into_parts();
     Served {
         addr,
@@ -192,6 +196,16 @@ async fn application(directory: &Path, first: bool) -> Served {
         kept,
         store,
         gov,
+    }
+}
+
+impl Served {
+    /// Leave the process on purpose, as `main` leaves: the listener stops, the armed first start
+    /// is handed over while the Store is still open, then the deployment stops.
+    async fn leave(self) {
+        self.handle.abort();
+        crate::root::exit::hand_over_before_return();
+        self.kept.stop().await;
     }
 }
 
@@ -251,8 +265,7 @@ async fn an_idempotent_mint_retried_after_a_restart_is_refused_not_minted_twice(
             .count();
         assert_eq!(minted, 1, "exactly one key exists for one Idempotency-Key");
     }
-    served.handle.abort();
-    served.kept.stop().await;
+    served.leave().await;
     println!("{WITNESS}");
 }
 
@@ -335,7 +348,6 @@ async fn an_idempotent_rotate_retried_after_a_restart_is_refused_not_rotated_twi
             "the first rotate's token still authenticates: no second rotate ran"
         );
     }
-    served.handle.abort();
-    served.kept.stop().await;
+    served.leave().await;
     println!("{WITNESS}");
 }
