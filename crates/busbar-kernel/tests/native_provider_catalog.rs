@@ -527,8 +527,8 @@ fn the_1_5_5_descriptor_typed_provider_keys_reach_the_plane_that_owns_them() {
     let catalog = "p:\n  protocol: wire-a\n  base_url: https://upstream.example/api\n  max_output_key: max_completion_tokens\n  anthropic_adaptive_thinking: true\n  native_structured_output: false\n  model_capabilities: [{models: ['wire-*'], native_structured_output: true, reasoning_none: true}]\n";
     let deployment = "providers:\n  p:\n    api_key: {module: fixture-secret, settings: {slot: lane-key}}\npools:\n  models:\n    m0: {provider: p, upstream_model: wire-model-a}\n";
     let schema = r#"{"type":"object","properties":{"max_output_key":{"enum":["max_tokens","max_completion_tokens"]},"anthropic_adaptive_thinking":{"type":"boolean"},"native_structured_output":{"type":"boolean"},"model_capabilities":{"type":"array"}},"additionalProperties":false}"#;
-    let result = resolved(catalog, deployment, &[plane("llm", &["wire-a"], schema)]);
-    let targets: Vec<_> = result.catalogs["llm"].targets().values().collect();
+    let result = resolved(catalog, deployment, &[plane("models", &["wire-a"], schema)]);
+    let targets: Vec<_> = result.catalogs["models"].targets().values().collect();
     assert!(!targets.is_empty(), "the model is served by the plane");
     for target in targets {
         let projection: busbar_contract::json::Value =
