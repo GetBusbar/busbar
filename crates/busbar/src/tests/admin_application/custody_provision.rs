@@ -285,6 +285,20 @@ async fn auto_provision_stops_at_the_group_ceiling() {
         "store": { "module": module, "settings": settings },
         "advanced": {  },
     });
+    // A group-provisioning mint builds its next generation over the files the root was started
+    // from: those files are this whole document (with the deliberate plaintext acceptance every
+    // fixture listener carries), and they define exactly the `groups` it names.
+    let mut file_document = document.clone();
+    file_document["listen_insecure_transport"] =
+        serde_json::json!({ "accept": ["plaintext"], "reason": "test fixture listener" });
+    let config_path = directory.join("config.json");
+    let providers_path = directory.join("providers.json");
+    std::fs::write(
+        &config_path,
+        serde_json::to_vec_pretty(&file_document).expect("the file document renders"),
+    )
+    .expect("write the configuration file the root starts from");
+    std::fs::write(&providers_path, b"{}").expect("write the providers file");
     // Read as the product reads a configuration file: its own JSON value, numbers kept numbers.
     let document = busbar_contract::json::parse_value(
         serde_json::to_string(&document)
@@ -299,7 +313,9 @@ async fn auto_provision_stops_at_the_group_ceiling() {
         crate::distribution::rig::native_admin::AdminServing::new(
             document,
             crate::root::test_plugins::trusted_config(&directory),
-        ),
+        )
+        .base_groups(["team".to_owned()].into_iter().collect())
+        .config_paths(Some(config_path), Some(providers_path)),
     )
     .await;
 
