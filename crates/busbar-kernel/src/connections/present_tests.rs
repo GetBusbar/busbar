@@ -41,6 +41,7 @@ async fn present(grants: &SeatGrants<StoreRecords>, subject: Option<&str>) -> Ca
         scope: None,
         caller_grant: None,
         min_valid_s: 0,
+        framed: false,
     };
     grants.present(cx(), subject, "github", &request).await
 }
@@ -185,6 +186,7 @@ async fn an_upstream_without_a_caller_connection_is_never_presented() {
         scope: None,
         caller_grant: None,
         min_valid_s: 0,
+        framed: false,
     };
     for upstream in ["plain", "open", "unknown"] {
         assert!(

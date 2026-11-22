@@ -11,7 +11,9 @@ use busbar_contract::config::UpstreamCreds;
 use busbar_contract::conn::OwnedHead;
 use busbar_contract::dest::DestinationId;
 use busbar_contract::secure::SecureVec;
-use busbar_plugin_abi::auth::{FB_NEEDS_BODY_HASH, STYLE_CALLER, STYLE_PER_REQUEST, STYLE_SCOPE};
+use busbar_plugin_abi::auth::{
+    FB_NEEDS_BODY_HASH, STYLE_CALLER, STYLE_FRAME, STYLE_PER_REQUEST, STYLE_SCOPE,
+};
 use busbar_plugin_abi::host_side::caller::BoxFut;
 use busbar_ports::auth::{AuthPort, OutboundAnswer, UpstreamIn};
 use busbar_ports::{CallCx, PortError};
@@ -314,6 +316,7 @@ impl NativeBinding {
             scope: req.scope.filter(|_| self.scoped()),
             caller_grant: None,
             min_valid_s: self.cache.policy().refresh_ahead_s,
+            framed: self.spec.style_flags & STYLE_FRAME != 0,
         };
         if self.spec.style_flags & STYLE_PER_REQUEST != 0 {
             return complete(self.port.outbound(cx, &input).await?, None)
