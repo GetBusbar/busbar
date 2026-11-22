@@ -473,7 +473,11 @@ impl Slots {
 
     /// Run a wait on the harness runtime, releasing the `saturate_until_waited` slots once the wait
     /// has queued (its first poll is pending), and not before.
-    pub fn wait<F: Future>(&self, rt: &tokio::runtime::Runtime, wait: F) -> F::Output {
+    pub fn release_once_queued<F: Future>(
+        &self,
+        rt: &tokio::runtime::Runtime,
+        wait: F,
+    ) -> F::Output {
         rt.block_on(async {
             let mut wait = std::pin::pin!(wait);
             if let Poll::Ready(out) =
