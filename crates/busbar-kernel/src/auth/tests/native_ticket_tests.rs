@@ -432,6 +432,54 @@ async fn a_ticket_is_minted_only_for_a_principal_being_served() {
     assert!(rig.bound.mint(&plane.caller(), ask("frank")).await.is_err());
 }
 
+/// A2-VERIFY-USE (review 2, item 2): a subject served on a delegated token is the root's key id.
+/// No mint for it is made while it is served, even beside the root's own request, so no ticket
+/// ever redeems as the root's row for a delegate; once the delegate's request ends the root mints.
+#[tokio::test]
+async fn a_subject_served_on_a_delegated_token_mints_no_ticket() {
+    let rig = rig().await;
+    let plane = who(NAME);
+    let root = key("key-root", "g1");
+    rig.book.put(&root);
+    let mut effective = (*root).clone();
+    effective.allowed_scopes = Some(vec![]);
+    effective.admin = None;
+    let effective = Arc::new(effective);
+
+    let delegate = rig.issuers.enter_delegate(INSTANCE, "key-root", &effective);
+    assert!(
+        rig.bound
+            .mint(&plane.caller(), ask("key-root"))
+            .await
+            .is_err(),
+        "a delegated unit is refused a ticket"
+    );
+    let own = rig.issuers.enter(INSTANCE, "key-root", &root);
+    assert!(
+        rig.bound
+            .mint(&plane.caller(), ask("key-root"))
+            .await
+            .is_err(),
+        "the root's own request beside a delegate's does not lend the delegate a ticket"
+    );
+    drop(delegate);
+    assert!(
+        rig.bound
+            .mint(&plane.caller(), ask("key-root"))
+            .await
+            .is_err(),
+        "the refusal lasts until every request of the subject has ended"
+    );
+    drop(own);
+    let _own = rig.issuers.enter(INSTANCE, "key-root", &root);
+    let (ticket, _) = rig
+        .bound
+        .mint(&plane.caller(), ask("key-root"))
+        .await
+        .expect("the root alone mints");
+    assert!(!ticket.is_empty());
+}
+
 #[tokio::test]
 async fn a_ticket_with_no_issuer_binding_is_refused() {
     let rig = rig().await;
