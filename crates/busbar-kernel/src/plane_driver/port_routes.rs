@@ -313,6 +313,12 @@ fn refuse_reserved<'a>(
                 pattern: m.pattern.clone(),
             });
         }
+        if crate::auth::delegate::claims_delegate_path(&m.pattern) {
+            return Err(RouteRefused::DelegateReserved {
+                route: m.route,
+                pattern: m.pattern.clone(),
+            });
+        }
     }
     Ok(())
 }

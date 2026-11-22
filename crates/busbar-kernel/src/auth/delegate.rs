@@ -13,3 +13,13 @@
 
 /// The delegate collection: `POST` mints, `GET` lists. `DELETE {AUTH_DELEGATE_PATH}/{id}` revokes.
 pub(crate) const AUTH_DELEGATE_PATH: &str = "/auth/delegate";
+
+/// Whether a route pattern claims the delegate surface: the collection itself, or any path under
+/// it (a literal, a parameter or a catch-all segment after `/auth/delegate/`). A pattern that only
+/// shares a prefix of the last segment (`/auth/delegates`) is another path, and a parameter beside
+/// the `delegate` literal (`/auth/{name}`) is no claim on it (the router prefers the literal).
+pub(crate) fn claims_delegate_path(pattern: &str) -> bool {
+    pattern
+        .strip_prefix(AUTH_DELEGATE_PATH)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
