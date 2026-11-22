@@ -1,18 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-use super::{
-    browser::{answer_consent, location, query_param, send, Jar},
-};
-use busbar_contract::json::JsonValueTrait as _;
+use super::browser::{answer_consent, location, query_param, send, Jar};
 use crate::distribution::rig::native_admin::ServedAdmin;
+use busbar_contract::json::JsonValueTrait as _;
 use busbar_core_oauth2::config::OauthAsCfg;
 
 const REDIRECT_URI: &str = "http://127.0.0.1:9999/cb";
 const OFFSITE_REDIRECT_URI: &str = "https://client.example/cb";
 const SCOPE: &str = "read";
 const CHALLENGE: &str = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
-
 
 /// The operator's credential: the approval pages are admin pages, so the operator's browser
 /// presents it to the admin listener (the native admin chain defaults to the operator credential).
