@@ -36,8 +36,42 @@ fn isolated() -> bool {
     true
 }
 
-async fn application() -> (Arc<busbar_kernel::state::App>, Scratch) {
-    application_with_native_keys(false).await
+/// The actual root served on its native listeners over the actual Store: every admin request is
+/// judged by the native admin authority, as the admin listener judges it in production.
+async fn served() -> (
+    std::net::SocketAddr,
+    tokio::task::JoinHandle<()>,
+    crate::distribution::rig::native_admin::Kept,
+    Scratch,
+) {
+    let (module, directory, settings) =
+        crate::distribution::rig::actual_store("telemetry-admin-actual-store");
+    assert!(
+        settings.is_object(),
+        "the actual Store settings are an object"
+    );
+    let signing_key = directory.join("signing-key");
+    let operator_token = directory.join("operator-token");
+    std::fs::write(&signing_key, hex::encode([7u8; 32])).expect("write the test signing input");
+    std::fs::write(&operator_token, "admintok").expect("write the test operator input");
+    let plugins = crate::root::test_plugins::trusted_config(&directory);
+    let operator = crate::distribution::rig::native_admin::bind_operator(&plugins);
+    let mut document = json::json!({
+        "providers": {},
+        "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
+        "store": { "module": module, "settings": settings },
+        "advanced": {  },
+        "identity-providers": {},
+    });
+    document["identity-providers"][operator] = json::json!({
+        "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) },
+    });
+    let (addr, server, kept) = crate::distribution::rig::native_admin::serve(
+        crate::distribution::rig::native_admin::AdminServing::new(document, plugins),
+    )
+    .await
+    .into_parts();
+    (addr, server, kept, Scratch(directory))
 }
 
 async fn application_with_native_keys(
@@ -53,7 +87,9 @@ async fn application_with_native_keys(
     let operator_token = directory.join("operator-token");
     std::fs::write(&signing_key, hex::encode([7u8; 32])).expect("write the test signing input");
     std::fs::write(&operator_token, "admintok").expect("write the test operator input");
-    let operator = busbar_kernel::config::operator_provider();
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
     let mut document = json::json!({
         "providers": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
@@ -158,13 +194,9 @@ async fn info_process_generation_is_available_without_metrics_and_changes_on_res
         return;
     }
     assert!(!busbar_kernel::snapshot::recorder_installed());
-    let (app, _scratch) = application().await;
-    let (_, router, handle) =
-        busbar_core_admin::build_split_routers_with_limits(app, 64 * 1024, 16, false);
+    let (addr, server, kept, _scratch) = served().await;
+    let handle = kept.handle().clone();
     assert!(!busbar_kernel::snapshot::recorder_installed());
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(5))
         .build()
@@ -224,6 +256,7 @@ async fn info_process_generation_is_available_without_metrics_and_changes_on_res
     assert_eq!(again["incarnation"], nonce);
     server.abort();
     let _ = server.await;
+    kept.stop().await;
     println!("{MARKER}{nonce}");
 }
 
@@ -233,38 +266,33 @@ async fn admin_metrics_without_export() {
         return;
     }
     busbar_kernel::snapshot::init_for_test(std::time::Duration::from_secs(60));
-    let (app, _scratch) = application().await;
-    let router = busbar_core_admin::build_router(app);
-    use tower::ServiceExt as _;
+    let (addr, server, kept, _scratch) = served().await;
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(5))
+        .build()
+        .unwrap();
     let get = |accept: Option<&str>, bearer: Option<&str>, path: &str| {
-        let mut request = axum::http::Request::builder().uri(path.to_owned());
+        let mut request = client.get(format!("http://{addr}{path}"));
         if let Some(accept) = accept {
             request = request.header("accept", accept);
         }
         if let Some(token) = bearer {
-            request = request.header("authorization", format!("Bearer {token}"));
+            request = request.bearer_auth(token);
         }
-        request.body(axum::body::Body::empty()).unwrap()
+        request.send()
     };
     for path in ["/metrics", "/metrics/hooks"] {
-        let response = router.clone().oneshot(get(None, None, path)).await.unwrap();
+        let response = get(None, None, path).await.unwrap();
         assert_eq!(response.status(), 401, "{path} is behind the admin door");
     }
 
-    let response = router
-        .clone()
-        .oneshot(get(None, Some(TOKEN), "/metrics"))
-        .await
-        .unwrap();
+    let response = get(None, Some(TOKEN), "/metrics").await.unwrap();
     assert_eq!(response.status(), 200);
     assert!(response.headers()["content-type"]
         .to_str()
         .unwrap()
         .starts_with("text/plain; version=0.0.4"));
-    let bytes = axum::body::to_bytes(response.into_body(), 1 << 22)
-        .await
-        .unwrap();
-    let text = String::from_utf8(bytes.to_vec()).unwrap();
+    let text = response.text().await.unwrap();
     assert!(
         text.contains("# TYPE busbar_build_info gauge\n"),
         "no export plugin is configured and the registry is still on:\n{text}"
@@ -274,32 +302,27 @@ async fn admin_metrics_without_export() {
         env!("CARGO_PKG_VERSION")
     )));
 
-    let response = router
-        .clone()
-        .oneshot(get(
-            Some("application/openmetrics-text"),
-            Some(TOKEN),
-            "/metrics",
-        ))
-        .await
-        .unwrap();
-    let bytes = axum::body::to_bytes(response.into_body(), 1 << 22)
-        .await
-        .unwrap();
+    let response = get(
+        Some("application/openmetrics-text"),
+        Some(TOKEN),
+        "/metrics",
+    )
+    .await
+    .unwrap();
+    let bytes = response.bytes().await.unwrap();
     assert!(bytes.ends_with(b"# EOF\n"));
 
-    let response = router
-        .oneshot(get(Some("application/json"), Some(TOKEN), "/metrics"))
+    let response = get(Some("application/json"), Some(TOKEN), "/metrics")
         .await
         .unwrap();
     assert_eq!(response.status(), 200);
-    let bytes = axum::body::to_bytes(response.into_body(), 1 << 22)
-        .await
-        .unwrap();
-    let body = json::parse_value(&bytes).unwrap();
+    let body = json::parse_value(&response.bytes().await.unwrap()).unwrap();
     assert!(body["families"]
         .as_array()
         .unwrap()
         .iter()
         .any(|f| f["name"] == "busbar_build_info" && f["type"] == "gauge"));
+    server.abort();
+    let _ = server.await;
+    kept.stop().await;
 }

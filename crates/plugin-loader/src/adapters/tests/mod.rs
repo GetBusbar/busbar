@@ -3,9 +3,15 @@
 
 //! The 1.6 interface growth as the loader reads it (ARCH E01).
 
+mod formats;
 mod growth_describe;
+mod head_span;
+mod mount;
 mod pull_scopes;
+mod requires_section;
 mod retain_max;
+mod retired_items;
+mod route_charges;
 mod route_span;
 mod t_protocol;
 mod transport_declares;

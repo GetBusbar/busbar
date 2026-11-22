@@ -73,12 +73,12 @@ fn a_changed_upstream_timeout_changes_the_client_settings_an_unrelated_apply_doe
 }
 
 #[test]
-fn retired_upstream_environment_cannot_override_current_config() {
+fn retired_upstream_environment_applies_over_the_configuration_as_1_5_5_did() {
     const CHILD: &str = "BUSBAR_RETIRED_UPSTREAM_POLICY_CHILD";
     if std::env::var_os(CHILD).is_none() {
         let name = concat!(
             module_path!(),
-            "::retired_upstream_environment_cannot_override_current_config"
+            "::retired_upstream_environment_applies_over_the_configuration_as_1_5_5_did"
         );
         let name = name.split_once("::").unwrap().1;
         let output = std::process::Command::new(std::env::current_exe().unwrap())
@@ -94,6 +94,6 @@ fn retired_upstream_environment_cannot_override_current_config() {
         return;
     }
     let settings = client_settings(&LimitsResolved::default());
-    assert!(!settings.upstream_http1_only);
-    assert!(!settings.upstream_h2_prior_knowledge);
+    assert!(settings.upstream_http1_only);
+    assert!(settings.upstream_h2_prior_knowledge);
 }

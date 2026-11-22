@@ -143,8 +143,13 @@ impl PortDemuxer {
 }
 
 impl Demuxer for PortDemuxer {
-    fn demux(&self, key: &str, message: &[u8]) -> Result<Option<Demuxed>, PortError> {
-        demux(&*self.0, key, message)
+    fn demux(
+        &self,
+        key: &str,
+        message: &[u8],
+        tail: &mut Vec<u8>,
+    ) -> Result<Option<Demuxed>, PortError> {
+        demux(&*self.0, key, message, tail)
     }
 }
 
@@ -241,12 +246,12 @@ impl UpstreamHost {
 }
 
 /// Where one inbound channel message goes (§8.6 DemuxRec): `slot` ≠ 0 to that attachment, else by `flags`
-/// (DX_OUTSTANDING with `tail` as its fallback, DX_BROADCAST with `tail` as the key, DX_FINAL, DX_RESIGHT).
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// (DX_OUTSTANDING with the tail as its fallback, DX_BROADCAST with the tail as the key, DX_FINAL, DX_RESIGHT).
+/// The tail is written into the caller's buffer ([`demux`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Demuxed {
     pub slot: u64,
     pub flags: u32,
-    pub tail: Vec<u8>,
 }
 
 /// `PlanePort::demux`: the plane's answer for one framed inbound `message` on channel `key`. `None` = the plane
@@ -259,15 +264,20 @@ pub fn demux(
     port: &dyn PlanePort,
     key: &str,
     message: &[u8],
+    tail: &mut Vec<u8>,
 ) -> Result<Option<Demuxed>, PortError> {
     let mut found = None;
+    tail.clear();
     port.demux(key, message, &mut |out| {
-        if let PlaneOut::Demux { slot, flags, tail } = out {
-            found = Some(Demuxed {
-                slot,
-                flags,
-                tail: tail.to_vec(),
-            });
+        if let PlaneOut::Demux {
+            slot,
+            flags,
+            tail: lent,
+        } = out
+        {
+            tail.clear();
+            tail.extend_from_slice(lent);
+            found = Some(Demuxed { slot, flags });
         }
     })?;
     Ok(found)

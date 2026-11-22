@@ -664,7 +664,7 @@ impl ConditionalChain {
             Expected::Bytes(bytes) => Some(bytes),
         })?;
         request.predicates.push(Predicate {
-            schema: CHAIN_LIFE_SCHEMA.as_str().to_string(),
+            schema: std::borrow::Cow::Borrowed(CHAIN_LIFE_SCHEMA.as_str()),
             key: life_key.clone(),
             expected: self.life.clone(),
         });
@@ -678,7 +678,7 @@ impl ConditionalChain {
             ConditionalChainAction::Drop => {
                 let next_life = life.checked_add(1).ok_or("chain life overflow")?;
                 request.mutations.push(Mutation::Put {
-                    schema: CHAIN_LIFE_SCHEMA.as_str().to_string(),
+                    schema: std::borrow::Cow::Borrowed(CHAIN_LIFE_SCHEMA.as_str()),
                     key: life_key,
                     value: next_life.to_be_bytes().to_vec(),
                 });
@@ -692,7 +692,7 @@ impl ConditionalChain {
                     .ok_or(WRITE_FAILED)?;
 
                 request.mutations.push(Mutation::DeleteRange {
-                    schema: self.schema.as_str().to_string(),
+                    schema: std::borrow::Cow::Borrowed(self.schema.as_str()),
                     prefix,
                     exact_key_length,
                 });
@@ -705,7 +705,7 @@ impl ConditionalChain {
         let mut next = match &before.tail {
             Some((key, body)) => {
                 request.predicates.push(Predicate {
-                    schema: self.schema.as_str().to_string(),
+                    schema: std::borrow::Cow::Borrowed(self.schema.as_str()),
                     key: key.clone(),
                     expected: Expected::Bytes(body.to_vec()),
                 });
@@ -724,7 +724,7 @@ impl ConditionalChain {
             }
             let key = record_key(instance, &chain_key(self.scope.as_bytes(), next));
             request.predicates.push(Predicate {
-                schema: self.schema.as_str().to_string(),
+                schema: std::borrow::Cow::Borrowed(self.schema.as_str()),
                 key: key.clone(),
                 expected: Expected::Absent,
             });
@@ -739,7 +739,7 @@ impl ConditionalChain {
             let body = encode(&record).ok_or(CHAIN_RECORD_TOO_LARGE)?;
             RecordBytes::new(body.clone()).map_err(|_| CHAIN_RECORD_TOO_LARGE)?;
             request.mutations.push(Mutation::Put {
-                schema: self.schema.as_str().to_string(),
+                schema: std::borrow::Cow::Borrowed(self.schema.as_str()),
                 key: key.clone(),
                 value: body.clone(),
             });
@@ -859,7 +859,7 @@ async fn held_async(
         for (key, value) in page.rows {
             stored.push((
                 key,
-                RecordBytes::new(value.expose(&crate::seal::lend()).clone())
+                RecordBytes::new(value.into_exposed(&crate::seal::lend()))
                     .map_err(|_| CHAIN_RECORD_TOO_LARGE)?,
             ));
         }
@@ -886,7 +886,7 @@ pub(crate) async fn observe_life_async(
     let seal = crate::seal::lend();
     parse_life(bytes.as_ref().map(|value| value.expose(&seal).as_slice()))?;
     Ok(bytes.map_or(Expected::Absent, |value| {
-        Expected::Bytes(value.expose(&seal).clone())
+        Expected::Bytes(value.into_exposed(&seal))
     }))
 }
 

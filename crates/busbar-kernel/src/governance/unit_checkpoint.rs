@@ -131,9 +131,10 @@ pub struct UnitCheckpoint {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub measurement: Option<crate::host_measurement::MeasurementEvidence>,
     /// The provider answered but its final stated usage was not billed: the `ReasonCode` name that
-    /// ended the unit first (`BUSBAR-5046`). Absent when nothing went unread.
+    /// ended the unit first (`BUSBAR-5046`), the code's own fixed word (a restored checkpoint's is
+    /// read in). Absent when nothing went unread.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub unread: Option<String>,
+    pub unread: Option<busbar_contract::kept::Text>,
     /// Absent is the historical single-lane representation, never an inferred attempt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub partitions: Option<partitions::PartitionedUsageV1>,
@@ -203,7 +204,7 @@ pub(crate) struct UnitCheckpointBook {
 
 impl UnitCheckpointBook {
     /// The terminal-backlog mirror the admission gate reads (SHUTDOWN-HANG F4a).
-    pub(super) fn terminal_counter(&self) -> Arc<std::sync::atomic::AtomicU64> {
+    pub(super) fn terminal_counter(&self) -> Arc<super::drain::Backlog> {
         self.pending.terminal_counter()
     }
 }
@@ -230,6 +231,86 @@ impl Drop for InitialActivation<'_> {
 }
 
 impl GovState {
+    /// Bind after usage recovery is attached and before admitting any units. A recovered running
+    /// unit ends at its last confirmed report, without reconstructing an admission or a fee. Off the
+    /// request path: called once at boot (the root's `boot`), before any unit is admitted.
+    pub async fn attach_unit_checkpoint_sink(
+        &self,
+        sink: Arc<dyn UnitCheckpointSink>,
+    ) -> RecordStoreResult<()> {
+        if !self.recovery_enabled() {
+            return Err(error("running unit custody requires usage recovery"));
+        }
+        let mut recovered = sink.replay().await?;
+        let persisted_versions: BTreeMap<_, _> = recovered
+            .iter()
+            .map(|snapshot| (snapshot.id, snapshot.revision))
+            .collect();
+        for snapshot in &mut recovered {
+            snapshot.validate()?;
+            if let Some(partitions) = &mut snapshot.partitions {
+                if !snapshot.ended || partitions.fee.pending() {
+                    partitions.recover_running();
+                    snapshot.ended = true;
+                    snapshot.revision = snapshot
+                        .revision
+                        .checked_add(1)
+                        .ok_or_else(|| error("unit checkpoint revision exhausted"))?;
+                }
+            }
+            if snapshot.partitions.is_some() && snapshot.terminal.is_none() {
+                snapshot.terminal = Some(self.unit_terminal_events(snapshot)?);
+                snapshot.revision = snapshot
+                    .revision
+                    .checked_add(1)
+                    .ok_or_else(|| error("unit checkpoint revision exhausted"))?;
+                snapshot.validate()?;
+            }
+            self.validate_selected_terminal(snapshot)?;
+            sink.recover_audit(snapshot).await?;
+        }
+        self.unit_checkpoints
+            .sink
+            .set(sink)
+            .map_err(|_| error("unit checkpoint sink already attached"))?;
+        {
+            let mut pending = self.unit_checkpoints.pending.lock();
+            for mut snapshot in recovered {
+                // A selected running recovery was advanced before audit reconstruction above;
+                // its recovered disposition must still be published, not treated as an ACK.
+                let persisted = persisted_versions.get(&snapshot.id).copied();
+                if !snapshot.ended {
+                    snapshot.ended = true;
+                    snapshot.revision = snapshot
+                        .revision
+                        .checked_add(1)
+                        .ok_or_else(|| error("unit checkpoint revision exhausted"))?;
+                }
+                if pending
+                    .insert(snapshot.id, Pending::recovered(snapshot, persisted))
+                    .is_some()
+                {
+                    return Err(error("duplicate running unit checkpoint"));
+                }
+            }
+        }
+        if let Err(failed) = self.flush_unit_checkpoints().await {
+            let owned = self.unit_checkpoints.pending.lock().all(|entry| {
+                entry.persisted() == Some(entry.snapshot().revision)
+                    && entry.snapshot().terminal.as_ref().is_some_and(|events| {
+                        events
+                            .iter()
+                            .all(|event| self.recovery_event(event.operation_id).is_some())
+                    })
+            });
+            if !owned {
+                return Err(failed);
+            }
+            tracing::warn!(error = %failed, "recovered unit targets remain admission-blocked while durable usage custody awaits resolution");
+        }
+        Ok(())
+    }
+
     /// Install initial custody and publish admission under the same book lock. The caller holds
     /// its Open shard throughout and must not reenter this book from `publish`. On refusal it
     /// retains responsibility for removing Open and releasing the original pending admission.

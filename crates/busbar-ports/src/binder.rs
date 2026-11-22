@@ -16,7 +16,10 @@ use busbar_plugin_abi::host_side::caller::BoxFut;
 /// grant: plugin-loader host_services.rs:3209 and its test `disk_append_writes_only_to_a_granted_bound_destination`),
 /// and `keep` ≤ host_disk.rs `MAX_KEEP` (64), else BindError::BadDest. The plugin sees only `{"$dest": n}`.
 pub struct DestDef {
-    pub path: Box<str>,
+    /// The key a disk append names this destination by (its handle, as text), made once at bind.
+    pub key: std::sync::Arc<str>,
+    /// Shared with every append to it: an append moves a reference, never a copy.
+    pub path: std::sync::Arc<str>,
     pub rotate_mb: u64,
     pub keep: u32,
 }
@@ -151,7 +154,9 @@ pub trait ConfigBinder: Send + Sync + 'static {
     /// value is never written back: one found anywhere else => NotAReference naming the pointer (core text; the
     /// write-back is skipped, logged and audited, the instance keeps serving). An n that was not bound =>
     /// NotAReference (the plugin invented one).
-    fn unbind_refs(&self, instance: u64, bound: &[u8]) -> Result<Vec<u8>, BindError>;
+    /// The answer is wiped custody: a 1.x literal left at a secret position travels in it, and the work is done on
+    /// the bytes, never in a JSON tree (#436).
+    fn unbind_refs(&self, instance: u64, bound: &[u8]) -> Result<SecureVec, BindError>;
     /// Custody's lookup. None for an unknown instance or an out-of-range handle.
     fn secret(&self, instance: u64, handle: u32) -> Option<busbar_contract::secret_ref::SecretRef>;
     /// The connector's lookup for OPEN/STARTTLS/FETCH `trust`.

@@ -1,6 +1,6 @@
 # Hooks: your logic on the request path
 
-Hooks let your policy inspect, steer, or rewrite a request before it reaches an upstream. A **gate** can affect execution; a **tap** observes without deciding. Busbar bounds hook execution and applies the configured `on_error` behavior when a gate fails. Use `on_error: reject` when a request must not continue without its required check.
+Hooks let your policy inspect, steer, or rewrite a request before it reaches an upstream. A **gate** can affect execution; a **tap** observes without deciding. Busbar bounds hook execution and applies the configured `on_error` behavior when a gate fails. Use `on_error: reject` when a request must not continue without its required check. A `prompt: rw` hook that names no `on_error` gets `reject`: a rewrite that fails, or that the plane cannot apply to the request, refuses the request rather than letting the content the hook was meant to change go on unchanged.
 
 When a rewrite fails and `on_error` names a fallback hook, core sends the fallback
 the original request projection, subject to that hook's content grants. Partial or
@@ -134,7 +134,7 @@ ancestors). `phase:` limits WHICH STAGES it fires at. Because both live on the d
 one module with two different scopes means two named entries (`pii-eng`, `pii-all`), not one entry
 with a magic flag.
 
-**Gates fire concurrently.** All of a request's decision gates (the pool's own and every all-pools attach) fire at once against the same candidate set, then reconcile deterministically: any **reject** wins (the lowest-`priority` gate's status/message surfaces), **restrict**s intersect, and with several **order**s the last in the priority chain wins, re-validated against the post-restrict set. Added latency is the slowest gate, not the sum.
+**Gates fire concurrently.** All of a request's decision gates (the pool's own and every all-pools attach) fire at once against the same candidate set, then reconcile deterministically: any **reject** wins (the lowest-`priority` gate's status surfaces, and its message when that gate sets `expose_message: true`), **restrict**s intersect, and with several **order**s the last in the priority chain wins, re-validated against the post-restrict set. Added latency is the slowest gate, not the sum.
 
 **A hook picks its observation stages** with `phase:`, a **LIST**. Omitting `phase:` means exactly these four core stages:
 
@@ -223,6 +223,11 @@ to the one registered upstream the caller's grant selected, so there is nothing 
 fails applies its own `on_error` exactly as on the pool plane — `on_error: reject` means a control
 an operator declared load-bearing cannot be skipped by being broken.
 
+The order is the pool plane's on every plane: each `prompt: rw` rewrite runs first, then the gates,
+so a gate screens the rewritten request (what would go upstream), never the caller's original. A
+rewrite the plane cannot apply to a tool call or an A2A message follows the rewriting hook's
+`on_error`, as above.
+
 A refusal is answered in the plane's own error vocabulary — MCP `-32000` with the hook's status and
 message, A2A a `-32004` ProtoJSON error body — and is recorded: the MCP per-call log carries the
 reason token `hook_rejected`, distinct from `not_granted`, because "your key does not reach this
@@ -278,10 +283,10 @@ For `kind: hook` plugins, the manifest `needs` field (set with `--needs-prompt r
 A gate answers with exactly one of:
 
 - **nothing / abstain**: no opinion; Busbar proceeds as it normally would.
-- **reject** (`{"reject": {"status": 451, "message": "..."}}`): no upstream is dispatched; the caller gets a dialect-native error. Status clamped to 400 to 499 (default 403) so the caller's SDK catches the right typed class (429 → rate-limit, 401 → auth, …); message sanitized. Fail-closed: a malformed reject degrades to the defaults, never to silently routing the request. With `prompt: ro`, this is the PII-screen primitive: see content, say no, before it leaves your network.
+- **reject** (`{"reject": {"status": 451, "message": "..."}}`): no upstream is dispatched; the caller gets a dialect-native error. Status clamped to 400 to 499 (default 403) so the caller's SDK catches the right typed class (429 → rate-limit, 401 → auth, …). The error text is Busbar's own (`the request was refused by policy`); the hook's message is appended, sanitized and capped at 300 characters, only when the hook definition sets `expose_message: true`, so nothing a hook says reaches a caller unless the operator chose to show it. Fail-closed: a malformed reject degrades to the defaults, never to silently routing the request. With `prompt: ro`, this is the PII-screen primitive: see content, say no, before it leaves your network.
 - **restrict** (`{"restrict": {"tags_any": ["baa"]}}`): only members carrying one of those `tags` may serve. The restriction **persists across failover** (every hop stays inside the surviving set); an empty intersection follows the gate's `on_empty` (default `reject`, fail-closed).
 - **order** (`{"order": [idx, ...]}`): rank the surviving candidates, most-preferred first (omitted members are demoted, not excluded). That order becomes the failover walk: Busbar tries your first choice, and on a pre-first-byte failure walks to your second. You choose the order; the breaker, concurrency caps, and failover budget still apply.
-- **rewrite** (`{"rewrite": {"messages": [...], "tools": [...]}}`): replace the request body (compression, redaction). Requires `prompt: rw`. Note the asymmetry: a hook *receives* messages as `{role, text}` (the flattened projection) but *replies* in body form (`{role, content}`); the system prompt is not rewritable; and a forwarded reply is capped (the plugin documents the cap, 64 KiB for the first-party forwarder), which bounds very large rewrites through the forwarder. Body-only: a rewrite never changes routing, the principal, or the target dialect. It fires **before dispatch and before the routing decision**, so both the decision and every upstream see the rewritten body, and it persists across failover. Token accounting (budgets, metrics) is on the provider-reported usage of the rewritten body: the savings are real and measured. A malformed/oversized rewrite follows `on_error` (default: proceed with the body **unmodified**; a broken compressor never corrupts a request). Pre-existing hazard, not introduced by reasoning-text projection but now more visible because of it: the write-back is **not index-aligned**. A hook that echoes what it was projected as literal `{role, content}` text loses every image/`tool_use`/`tool_result`/`signature`/cache-control block in that turn (only its text survives), and now also promotes any projected reasoning text (or the redacted-reasoning marker) into a real, visible content block shipped upstream. If your `rw` hook only inspects and passes through, prefer returning no `rewrite` (abstain) over echoing the projection verbatim.
+- **rewrite** (`{"rewrite": {"messages": [...], "tools": [...]}}`): replace the request body (compression, redaction). Requires `prompt: rw`. Note the asymmetry: a hook *receives* messages as `{role, text}` (the flattened projection) but *replies* in body form (`{role, content}`); the system prompt is not rewritable; and a forwarded reply is capped (the plugin documents the cap, 64 KiB for the first-party forwarder), which bounds very large rewrites through the forwarder. Body-only: a rewrite never changes routing, the principal, or the target dialect. It fires **before dispatch and before the routing decision**, so both the decision and every upstream see the rewritten body, and it persists across failover. Token accounting (budgets, metrics) is on the provider-reported usage of the rewritten body: the savings are real and measured. A malformed/oversized rewrite, or one the plane answers it cannot apply to this request (`R_INVALID`: the plane keeps the original), is the hook's failure and follows `on_error`. A `prompt: rw` hook that names no `on_error` fails closed (`reject`: a 503, and the unmodified body goes nowhere); an optional transformation such as a compressor sets `on_error: nothing` to proceed with the body **unmodified** instead. Either way a broken rewrite never corrupts a request, and the hook's audit record says `modify` only for a rewrite the plane applied (one it could not apply is recorded `pass`, failed). Pre-existing hazard, not introduced by reasoning-text projection but now more visible because of it: the write-back is **not index-aligned**. A hook that echoes what it was projected as literal `{role, content}` text loses every image/`tool_use`/`tool_result`/`signature`/cache-control block in that turn (only its text survives), and now also promotes any projected reasoning text (or the redacted-reasoning marker) into a real, visible content block shipped upstream. If your `rw` hook only inspects and passes through, prefer returning no `rewrite` (abstain) over echoing the projection verbatim.
 
 ## Ordering
 
@@ -314,7 +319,9 @@ A gate answers with exactly one of:
 |---|---|
 | Hook is slow | Cut off at `timeout_ms` (default 1 ms; raise it when your hook hits a DB or the network), decision coerced to `on_error` |
 | Hook errors, returns garbage, or is saturated | Same: `on_error` |
-| `on_error: nothing` (default) | **Does not participate**: the failing gate drops out of the decision entirely and can never displace another gate's verdict. The right posture for gates whose job is orthogonal to routing (a compressor, a logger-gate): their failure should never reshape traffic. |
+| A rewrite the plane cannot apply to the request | The plane keeps the original; the rewriting hook has failed, so its `on_error` applies (`reject` refuses the request; any other keeps the original) |
+| No `on_error` named | `reject` for a `prompt: rw` hook (a rewrite must not fail open); `nothing` for every other grant |
+| `on_error: nothing` (default except `prompt: rw`) | **Does not participate**: the failing gate drops out of the decision entirely and can never displace another gate's verdict. The right posture for gates whose job is orthogonal to routing (a compressor, a logger-gate): their failure should never reshape traffic. |
 | `on_error: weighted` | Falls back to the weighted floor: a broken hook is indistinguishable from no hook. Behaviorally identical to `nothing` (in the concurrent reconcile both mean "didn't participate"); the two names exist so a config reads correctly: `weighted` for ordering gates, `nothing` for everything else. |
 | `on_error: first` | Config order, deterministic |
 | `on_error: reject` | Fail closed with a 503, for security gates, where an unscreened request is worse than none. Docs mandate this for security gates. |
@@ -380,54 +387,49 @@ hook's decision logic is the same on either path.
 
 ## Management calls: `configure`, `describe`, `status`
 
-- **`configure`**: a hook plugin receives its `settings:` map when it is opened. A live change is
-  pushed with `PATCH /api/v1/admin/hooks/{name}/settings`: Busbar calls `configure` with the hook's
-  instance name, the new settings and a `settings_version`. The plugin must acknowledge that exact
-  version within 5s; only an exact acknowledgment commits the change (audited, versioned,
-  persisted). A refusal or timeout commits nothing and the operator gets a `400`. A
-  forwarder validates its own settings (a refused value refuses the whole push) and applies an
-  acknowledged change to the next call.
-- **`describe`**: reply with your self-description ENVELOPE, `{"schema": <settings JSON Schema>}`.
-  Busbar serves `schema` at `GET /api/v1/admin/hooks/{name}/schema`. Optional: no answer (or `{}`)
-  and the API reports `schema: null`.
-- **`status`**: the control-plane read: reply your **observed** state,
-  `{"status": {"settings_version": N, "settings": {...}, "metrics": [ ... ]}}`, and Busbar surfaces
-  it at `GET /api/v1/admin/hooks/{name}/status` with a desired-vs-reported **drift** verdict. Busbar
-  serves only the settings **key names** there (`settings_keys`), never the values, on either side:
-  the bag you echo is the SECRET-RESOLVED one Busbar pushed you, and that read is reachable at
-  read-only admin scope. The drifting key names are reported in `drift_keys`. The
-  `metrics` ARRAY is how your hook feeds its own operational data to the control plane (a prompt
-  compressor reports `chars_saved_total`; a dashboard built on Busbar sees what each plug is doing)
-  instead of running its own dashboard. Each entry is Prometheus/OpenMetrics-shaped:
-  ```jsonc
-  {"name": "chars_saved_total",       // ^[a-z][a-z0-9_]{0,63}$ ; counters SHOULD end _total
-   "type": "counter"|"gauge"|"histogram",
-   "value": 812000,                   // counter/gauge scalar; a histogram's is its sample count
-   "labels":    {"pool": "chat"},     // Prometheus DIMENSIONS: several entries may share a name
-   "quantiles": {"0.5": 12, "0.95": 34, "0.99": 51},   // a histogram's distribution (p50/p95/p99)
-   "estimated": true, "ci_low": 27.7, "ci_high": 35.7, // mark + bound an ESTIMATE vs a measured fact
-   "label": "Characters saved", "unit": "%", "viz": "counter"|"gauge"|"sparkline"|"histogram",
-   "max": 100, "help": "..."}
-  ```
-  Beyond `name`+`type` everything is optional; the simplest hook sends `{name, type, value}`.
-  **`labels` is how you break a metric down by dimension** (per-pool, per-model, per-strategy): a
-  hook that runs on several pools reports one entry per pool (it receives `request.pool` on every
-  call), so `GET /api/v1/admin/hooks/{name}/status` returns the whole picture and a dashboard drills down by
-  label. A hook is ONE instance no matter how many pools reference it, so this labeled self-report,
-  not a per-pool endpoint, is how per-pool numbers surface. `histogram`+`quantiles` carries a
-  latency distribution a mean would hide; `estimated`/`ci_*` marks a value your hook derived from a
-  control group. Names/label keys are charset-enforced, every string sanitized + length-bounded,
-  every number finite (a `prompt: ro` hook cannot smuggle content into a scrape). Busbar BOUNDS
-  everything (64 entries/reply, 8 labels/entry); a malformed entry is dropped whole, a malformed
-  optional member individually, never the reply. Time series are the CONSUMER's job (a
-  dashboard samples `status` and accumulates); an engine-retained `series` member is the reserved
-  additive path. Optional: reply `{}` and Busbar treats status as unsupported.
+- **Settings and admin writes**: a hook plugin receives its `settings:` map when it is opened.
+  Every admin write to the hooks (`POST /api/v1/admin/hooks`, `PUT` and `DELETE
+  /api/v1/admin/hooks/{name}`, `PATCH /api/v1/admin/hooks/{name}/settings`) builds a new
+  configuration generation the way a reload does: every hook it leaves is opened afresh with its
+  settings, the edited overlay is persisted, and only then is the new generation published. The
+  next call runs on the reopened hook; a deleted hook is closed and no longer called. Nothing is
+  committed on a refusal, and the running generation keeps serving with the old settings:
+  - the edited hook's own open refused, failed or timed out: `400` with reason `hook_no_ack`, the
+    hook's own words in `details.text`;
+  - any other refusal of the candidate: `400` with reason `config_candidate_refused` and
+    `details: {cause, detail}`, where `cause` is `instance_open_failed` (another instance did not
+    open; `detail` names it) or `candidate_invalid` (the candidate failed its build or validation).
+
+  A write serializes with other configuration changes for the length of one full reopen. Metric
+  series of the hook whose name and declaration are unchanged carry on across the write; a refused
+  write never touches them.
+- **Schema (`D_SCHEMA`)**: a hook image states its settings JSON Schema in its describe (`D_SCHEMA`),
+  which admission holds to the authoritative-schema rules. Busbar serves that admitted schema at
+  `GET /api/v1/admin/hooks/{name}/schema`; the schema a package's Statement carries is served only
+  for a package no admission described. No `D_SCHEMA` and the API reports `schema: null`.
+- **Metrics (`D_METRIC` / `METRIC`)**: a hook image declares its metrics in its describe, one
+  `D_METRIC` each (an id, `counter`, `gauge` or `summary`, a name matching `[a-z_][a-z0-9_]{0,63}`
+  and at most 8 label keys; `kind` and `instance` are core's). Any OK answer may then carry `METRIC`
+  records (`id`, `add` for a counter, `set` for a gauge, `observe` for a summary, a finite value and
+  the label values in declared order). Busbar records them under the hook's configured name, labelled
+  `kind="hook"` and `instance="<name>"`, at most 256 label sets per metric per instance (the excess is
+  dropped and audited `plugin_metric_cardinality` once). An observation of an undeclared id is
+  dropped and audited `plugin_metric_undeclared` once per instance and id; a malformed `METRIC`
+  record is a fault of that call. A series survives a reload that keeps the hook's name and its
+  declaration. The admin `GET /metrics/hooks` and an exporter's hooks scope serve them for every
+  hook the running configuration defines; a summary is served as `<name>_sum` and `<name>_count`
+  counters and `<name>_min` and `<name>_max` gauges. A hook that declares no metric costs nothing
+  per call.
+- **Status**: `GET /api/v1/admin/hooks/{name}/status` serves the desired settings **key names**
+  (`settings_keys`, never the values) and the configuration version, and `metrics`: that hook's own
+  samples from the hooks scope as `{name, type, value, labels}` (labels without `kind` and
+  `instance`). A native hook echoes no running settings, so `reported` and `drift` are `null` and
+  `drift_keys` is empty.
 - **Reserved:** the reply field name **`report`** is reserved on per-request replies for per-request
   hook data; do not use it for anything else.
 
-`describe` and `status` are fully optional: a hook that ignores them keeps working. None of the
-management calls can delay or fail request traffic: they run on a fresh management instance, never
-on a request's call.
+`D_SCHEMA` and `D_METRIC` are optional: a hook that declares neither keeps working. Reading a
+hook's schema, status or metrics never calls the hook, so it cannot delay or fail request traffic.
 
 ## Shipped hook plugins
 

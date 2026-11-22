@@ -35,6 +35,7 @@ static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 mod alloc_gate_instrument;
 
 pub mod canary;
+
 // busbar:request-path
 #[cfg_attr(
     not(test),
@@ -316,7 +317,6 @@ pub mod host_records;
 )]
 pub mod host_records_async;
 pub mod host_units;
-pub mod host_verify;
 pub mod host_work;
 // busbar:request-path
 #[cfg_attr(
