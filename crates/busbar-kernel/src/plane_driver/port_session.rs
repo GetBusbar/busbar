@@ -1357,6 +1357,12 @@ impl Answer {
                     dest: self.lent.put(dest.as_bytes()),
                 });
             }
+            // The loader holds it to `request` and `piece` answers and a 1..=128-byte name; a DATA unit's answer
+            // may not state it (it is no read a DATA unit is allowed, below).
+            PlaneOut::PoolHealth { check, pool } => self.intents.push(Intent::PoolHealth {
+                check,
+                pool: self.lent.put(pool.as_bytes()),
+            }),
             PlaneOut::Lookup { flags, limit, key } => self.intents.push(Intent::Lookup {
                 flags,
                 limit,
