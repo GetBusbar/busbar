@@ -29,6 +29,13 @@ fn reserved_exact_paths() -> [&'static str; 6] {
     ]
 }
 
+/// Whether `path` is one core itself reserves (its health probes, `/stats`, `/auth/token`, the connect
+/// door). A4: such a route is core's own, called server to server; the data chain's responders never run
+/// on it and its answer carries no stamp.
+pub fn is_core_reserved(path: &str) -> bool {
+    reserved_exact_paths().contains(&path)
+}
+
 /// The plugin KIND that declared a route — drives namespace confinement (a hook is confined more
 /// tightly than an export sink, which alone may claim the well-known `/metrics`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
