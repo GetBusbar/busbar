@@ -128,6 +128,8 @@ pub(crate) fn owner() -> IssuerHandle {
             proof_scheme: "DPoP",
             proof_field: "dpop",
             constraint_texts: TEXTS,
+            // The test owner's every built handle issues: a generation with no handle serves nothing.
+            serves: |_| true,
         });
     });
     Arc::new(())
