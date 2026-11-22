@@ -361,6 +361,17 @@ impl Kept {
         self.publish_document(|_| {}, edit).await
     }
 
+    /// [`Self::publish_variant`] whose commit awaits `persist` before it publishes: a test holds
+    /// the configuration transaction open there and releases it when its assertion is made.
+    pub(crate) async fn publish_variant_persisting(
+        &self,
+        edit: impl FnOnce(&mut busbar_kernel::state::App) + Send + 'static,
+        persist: impl std::future::Future<Output = Result<(), String>> + Send + 'static,
+    ) -> Arc<busbar_kernel::state::App> {
+        self.publish_document_persisting(|_| {}, edit, persist)
+            .await
+    }
+
     /// [`Self::publish_variant`] over the served document with `amend` applied to it first (a price
     /// a test moves between generations): the next generation reads the amended document through
     /// the same admitted read and native candidate factory.
@@ -368,6 +379,17 @@ impl Kept {
         &self,
         amend: impl FnOnce(&mut busbar_contract::json::Value),
         edit: impl FnOnce(&mut busbar_kernel::state::App) + Send + 'static,
+    ) -> Arc<busbar_kernel::state::App> {
+        self.publish_document_persisting(amend, edit, async { Ok(()) })
+            .await
+    }
+
+    /// [`Self::publish_document`] whose commit awaits `persist` before it publishes.
+    async fn publish_document_persisting(
+        &self,
+        amend: impl FnOnce(&mut busbar_contract::json::Value),
+        edit: impl FnOnce(&mut busbar_kernel::state::App) + Send + 'static,
+        persist: impl std::future::Future<Output = Result<(), String>> + Send + 'static,
     ) -> Arc<busbar_kernel::state::App> {
         use busbar_kernel::config::transaction::{Outcome, TxnError};
         let mut document = self.resolution.document.clone();
@@ -399,7 +421,7 @@ impl Kept {
                     let value = Arc::clone(&next);
                     Ok(Outcome::commit_rates_async_then(
                         next,
-                        async { Ok(()) },
+                        persist,
                         limits,
                         "served admin fixture variant".to_owned(),
                         // A document with a signing key yields the governance credential rotation
