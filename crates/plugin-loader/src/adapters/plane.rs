@@ -2996,6 +2996,61 @@ mod tests {
         assert!(decode(declaration, up, &long).is_err());
     }
 
+    /// OUTPUT-GATE (pm/OUTPUT-GATE-DESIGN.md section 3, streamed text): a streamed answer states the output
+    /// facts of the client records each piece answer carries (its delta), so core can screen a hold-back
+    /// window before the END. An OUTPUT riding no client record and no END is a fault; still once per answer.
+    #[test]
+    fn a_streamed_piece_answer_hands_on_its_output_delta_with_its_client_records() {
+        let bare_declaration = Declaration::new(0, &[], &[]).unwrap();
+        let declaration = bare_declaration.with_output(Some("chat1.out"));
+        let decode = |out: &Reply| -> Result<Vec<String>, FaultReason> {
+            let mut got = Vec::new();
+            decode_answer(
+                Call::Piece(p::FROM_UPSTREAM),
+                false,
+                declaration,
+                None,
+                None,
+                Records::new(out.as_bytes()),
+                &mut |item| {
+                    got.push(match item {
+                        PlaneOut::Output {
+                            content_type,
+                            bytes,
+                        } => format!("output {content_type} {}", bytes.len()),
+                        PlaneOut::End => "end".to_owned(),
+                        _ => "other".to_owned(),
+                    });
+                },
+            )
+            .map(|()| got)
+        };
+        // The first piece: the head and the first event, with the facts that event carries.
+        let mut first = Reply::new();
+        respond(&mut first, 200);
+        first.put(t::BODY, b"data: hi\n\n").unwrap();
+        first.put(t::OUTPUT, b"{\"text\":\"hi\"}\n").unwrap();
+        assert_eq!(
+            decode(&first).expect("a streamed piece states its delta"),
+            ["other", "other", "output chat1.out 14"]
+        );
+        // A later piece: one more event and its delta, no END.
+        let mut later = Reply::new();
+        later.put(t::BODY, b"data: there\n\n").unwrap();
+        later.put(t::OUTPUT, b"{\"text\":\" there\"}\n").unwrap();
+        assert_eq!(
+            decode(&later).expect("every piece with client records states its delta"),
+            ["other", "output chat1.out 18"]
+        );
+        // Facts of nothing the client is handed: a fault.
+        let mut bare = Reply::new();
+        bare.put(t::OUTPUT, b"{\"text\":\"\"}\n").unwrap();
+        assert!(decode(&bare).is_err());
+        // Still once per answer.
+        later.put(t::OUTPUT, b"{\"text\":\"\"}\n").unwrap();
+        assert!(decode(&later).is_err());
+    }
+
     fn route(r: &mut Reply, route: u32, methods: u32, flags: u32, auth: u32, pattern: &str) {
         let rec = p::RouteRec {
             route,
