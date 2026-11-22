@@ -104,3 +104,26 @@ fn runtime_hook_config_accepts_only_canonical_module_and_phase() {
         busbar_contract::json::parse_str(r#"{"kind":"tap","module":"observer"}"#).unwrap();
     assert_eq!(default.resolved_stages(), CORE_HOOK_PHASES);
 }
+
+/// BUSBAR-3173: a gate that keeps both defaults (no `on_error`, the 1 ms deadline, a prompt grant that
+/// does not fail closed) is the one the boot and `--validate` warn about; naming either, a `rw`
+/// grant, or being a tap takes it out.
+#[test]
+fn only_a_gate_on_both_defaults_fails_open_by_default() {
+    for (body, expected) in [
+        (r#"{"kind":"gate","module":"m"}"#, true),
+        (r#"{"kind":"gate","module":"m","prompt":"ro"}"#, true),
+        (r#"{"kind":"gate","module":"m","timeout_ms":1}"#, true),
+        (
+            r#"{"kind":"gate","module":"m","on_error":"nothing"}"#,
+            false,
+        ),
+        (r#"{"kind":"gate","module":"m","on_error":"reject"}"#, false),
+        (r#"{"kind":"gate","module":"m","timeout_ms":50}"#, false),
+        (r#"{"kind":"gate","module":"m","prompt":"rw"}"#, false),
+        (r#"{"kind":"tap","module":"m"}"#, false),
+    ] {
+        let hook: HookCfg = busbar_contract::json::parse_str(body).unwrap();
+        assert_eq!(hook.fails_open_by_default(), expected, "{body}");
+    }
+}

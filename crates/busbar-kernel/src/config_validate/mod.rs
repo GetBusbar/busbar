@@ -6,8 +6,9 @@ use busbar_kernel_identity::operator;
 
 use crate::config::RootCfg;
 use crate::diagnostics::{
-    coded, diag_warn, CONFIG_AUTH_CHAIN_FULL_SCOPE, CONFIG_OPEN_ADMIN_MINT, CONFIG_OPERATOR_INERT,
-    CONFIG_PASSTHROUGH_UNUSED_APIKEY, CONFIG_RATE_CARD_ALL_ZERO, CONFIG_RATE_CARD_MISSING,
+    coded, diag_warn, CONFIG_AUTH_CHAIN_FULL_SCOPE, CONFIG_HOOK_FAILS_OPEN_DEFAULT_DEADLINE,
+    CONFIG_OPEN_ADMIN_MINT, CONFIG_OPERATOR_INERT, CONFIG_PASSTHROUGH_UNUSED_APIKEY,
+    CONFIG_RATE_CARD_ALL_ZERO, CONFIG_RATE_CARD_MISSING,
 };
 use crate::plane_driver::registry::plane_decl_for;
 use busbar_contract::abi::export::CheckPhase;
@@ -245,6 +246,19 @@ fn judge_with_plugins(
     for (hook_name, hook) in &cfg.hooks {
         if let Err(refusal) = validate_hook_timeout(hook_name, hook.timeout_ms) {
             errors.push(coded::config_hook_invalid(refusal).into());
+        }
+        if hook.fails_open_by_default() {
+            let hook_name = hook_name.clone();
+            advisories.raise(move || {
+                diag_warn!(
+                    CONFIG_HOOK_FAILS_OPEN_DEFAULT_DEADLINE,
+                    "gate hook '{hook_name}' names no on_error and keeps the default {}ms deadline: \
+                     a failure or a missed deadline lets the request through unchecked. Set \
+                     `on_error: reject` and a `timeout_ms` the hook can meet on a gate that must \
+                     not be skipped, or write `on_error: nothing` where passing is intended.",
+                    crate::config::DEFAULT_POLICY_TIMEOUT_MS
+                )
+            });
         }
         if hook.plugin.trim().is_empty() {
             errors.push(
