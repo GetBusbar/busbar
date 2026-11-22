@@ -2295,6 +2295,29 @@ fn deploy(text: &str) -> Result<Deploy, String> {
     })
 }
 
+/// The grant a cell's key states: every item of each section the table's config writes, each
+/// section named by the plane's root term (`allowed_<root term>: ["*"]`, the one per-plane grant;
+/// key access is deny by default).
+fn plane_grants(plane: &str, config: &str) -> Map {
+    let tree: Value = busbar_contract::yaml::from_str(config)
+        .unwrap_or_else(|e| panic!("XDIALECT {plane}: deploy.yaml's config: {e}"));
+    let sections = tree
+        .as_object()
+        .unwrap_or_else(|| panic!("XDIALECT {plane}: deploy.yaml's config writes no section"));
+    let mut grants = Map::new();
+    for (root, _) in sections.iter() {
+        grants.insert(
+            &format!("allowed_{root}"),
+            Value::from(vec![Value::from("*")]),
+        );
+    }
+    assert!(
+        !grants.is_empty(),
+        "XDIALECT {plane}: deploy.yaml's config writes no section"
+    );
+    grants
+}
+
 /// One run of a cell (a stream row runs four times: three cuts and a failing far end).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Run {
@@ -2314,6 +2337,8 @@ struct Matrix<'t> {
     runtime: tokio::runtime::Runtime,
     far_ends: BTreeMap<String, FarEnd>,
     node: Node,
+    /// The grant every cell's key states: `allowed_<root term>: ["*"]` for the plane's sections.
+    grants: Map,
     keys: AtomicU64,
     /// (case, caller, upstream) -> the content the whole row's caller read.
     whole_content: BTreeMap<(String, String, String), String>,
@@ -2364,6 +2389,7 @@ impl<'t> Matrix<'t> {
         for dialect in far_ends.keys() {
             config = config.replace(&format!("{{far_end:{dialect}}}"), &base(dialect));
         }
+        let grants = plane_grants(plane, &config);
         let node = deployment.section(&config).boot();
         Matrix {
             plane: plane.to_owned(),
@@ -2371,20 +2397,28 @@ impl<'t> Matrix<'t> {
             runtime,
             far_ends,
             node,
+            grants,
             keys: AtomicU64::new(0),
             whole_content: BTreeMap::new(),
             bills: BTreeMap::new(),
         }
     }
 
+    /// A key of its own for one cell, granted every item of the plane's root term (key access
+    /// is deny by default: a key that states no grant reaches nothing and is refused 403).
     fn mint(&self, sigv4: bool) -> Result<(Key, Option<SigV4Key>), String> {
         let n = self.keys.fetch_add(1, Ordering::Relaxed);
-        let name = format!("xdialect-{}-{n}", self.plane);
+        let mut spec = self.grants.clone();
+        spec.insert(
+            "name",
+            Value::from(format!("xdialect-{}-{n}", self.plane).as_str()),
+        );
         if sigv4 {
-            let (key, akid, secret) = super::mint_aws(&self.node, &name)?;
+            spec.insert("issue", Value::from(vec![Value::from("sigv4")]));
+            let (key, akid, secret) = super::mint_aws(&self.node, &Value::from(spec))?;
             Ok((key, Some((akid, secret))))
         } else {
-            Ok((self.node.mint(&json!({ "name": name })), None))
+            Ok((self.node.mint(&Value::from(spec)), None))
         }
     }
 
