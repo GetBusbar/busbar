@@ -82,85 +82,26 @@ async fn mint_failure_after_the_provision_commit_still_records_the_committed_gro
     let signing_key = directory.join("signing.key");
     std::fs::write(&signing_key, [7u8; 32]).expect("write the configured signing key");
     let operator = crate::root::test_plugins::bind_operator();
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        serde_json::json!({
-            "providers": {},
-            "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
-            "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
-            "groups": { "team": {} },
-            "store": { "module": module, "settings": settings },
-            "advanced": {  },
-        }),
-        &crate::root::boot::axis_test_grammar(),
-    )
-    .expect("the product deployment parses");
-    let config = busbar_kernel::config::resolve(&deploy, &Default::default())
-        .expect("the product deployment resolves");
     let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-    let rules = Arc::new(crate::root::door_steps::Rules::default())
-        as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let crate::root::min3_boot::fixture::Fixture {
-        backend: opened,
-        rules,
-        owners,
-    } = crate::root::min3_boot::fixture::open(&config, &plugin_config, rules.clone())
-        .await
-        .expect("the actual signed Store opens through the normal bootstrap");
-    let core = crate::root::real_store::core_over(Arc::new(RefusesKeyWrites(opened))).await;
-    let serving = crate::root::min3_boot::fixture::ServingFixture::over(owners, core.clone());
-    let served_config = busbar_kernel::config::resolve(&deploy, &Default::default())
-        .expect("the product deployment resolves for the native admin authority");
-    let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(core.clone())
-        .expect("the actual Store provides the provision commit's durable overlay");
-    let (mut app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        Some(overlay),
-        Default::default(),
-        Default::default(),
-        (None, None),
-        None,
-        &rules,
-        Some(core.clone()),
-        false,
+    let document = serde_json::json!({
+        "providers": {},
+        "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
+        "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
+        "groups": { "team": {} },
+        "store": { "module": module, "settings": settings },
+        "advanced": {  },
+    });
+    // The deployment boots and serves in the production order, on its native listeners (the
+    // native admin authority judges a request only on the admission the native listener gave
+    // it), over a Store that refuses every identity write: the provision commits, the mint fails.
+    let served = crate::distribution::rig::native_admin::serve(
+        crate::distribution::rig::native_admin::AdminServing::new(document, plugin_config)
+            .wrap_store(|store| Arc::new(RefusesKeyWrites(store))),
     )
-    .await
-    .expect("the actual product builds the provision deployment");
-    // The native admin authority over the deployment's opened auth instances, installed as main
-    // completes the boot: without it no admin credential verifies and every request is a 401.
-    let auth = serving
-        .auth(&served_config, &app)
-        .await
-        .expect("every configured identity provider opens as serving opens it");
-    let epoch = app
-        .config_generation
-        .load(std::sync::atomic::Ordering::Acquire);
-    crate::root::min3_admin_auth::install(&mut app, Arc::clone(&auth.set), epoch)
-        .expect("the native admin chain installs");
-
-    limits.stage_boot();
-    crate::root::kernel::ROOT_CARD
-        .keep_in_store(core, 101)
-        .expect("native rate history binding");
-    crate::root::kernel::ROOT_CARD
-        .boot_in_store(None)
-        .await
-        .expect("the actual rate-card Store boots before activation");
-    limits.keep().await.expect("the product limits commit");
-    if let Some(rotate) = rotate {
-        rotate.await;
-    }
-    let app = Arc::new(app);
-    busbar_kernel::boot::hydrate_all(&app)
-        .await
-        .expect("the actual root hydrates its audit stream");
-    let (_data, admin, handle) =
-        busbar_kernel::build_split_routers_with_limits(app, 1 << 20, 0, false);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("a port");
-    let address = listener.local_addr().expect("an address");
-    let serving_task = tokio::spawn(async move { axum::serve(listener, admin).await });
+    .await;
+    let handle = Arc::clone(served.handle());
+    let (address, serving_task, _served) = served.into_parts();
+    let client = crate::root::test_plugins::operator_client();
     let client = crate::root::test_plugins::operator_client();
     let versions_before = handle
         .load()
