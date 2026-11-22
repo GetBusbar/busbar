@@ -344,7 +344,7 @@ fn a_member_scope_is_no_pool_grant_on_the_catalog_seat() {
     let routes = catalog_routes();
     let key = |scope: &str| {
         Arc::new(VirtualKey {
-            id: format!("granted-{scope}").into(),
+            id: format!("granted-{scope}"),
             enabled: true,
             allowed_scopes: Some(vec![busbar_contract::records::ScopeRef::pool(scope)]),
             ..Default::default()
@@ -541,6 +541,7 @@ fn command_registration_retains_the_real_definition_without_a_url_walk() {
         name: "command".into(),
         resource: None,
         allow_private: false,
+        insecure_transport: None,
         url: None,
         command: Some(StdioCommand {
             argv: vec!["/usr/bin/true".into()],

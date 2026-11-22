@@ -30,11 +30,11 @@ pub const TRANSPORT: u32 = 2;
 pub const CORE_MINOR: u32 = 0;
 pub const STORE_MINOR: u32 = 0;
 pub const SECRET_MINOR: u32 = 0;
-pub const AUTH_MINOR: u32 = 0;
-pub const HOOK_MINOR: u32 = 0;
-pub const EXPORT_MINOR: u32 = 0;
+const AUTH_MINOR: u32 = 0;
+const HOOK_MINOR: u32 = 0;
+const EXPORT_MINOR: u32 = 0;
 pub const PLANE_MINOR: u32 = 0;
-pub const TRANSPORT_MINOR: u32 = 0;
+const TRANSPORT_MINOR: u32 = 0;
 
 /// The engine version, which is this crate's package version.
 pub const ENGINE: EngineVersion = EngineVersion {

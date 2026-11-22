@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 #[path = "native_store_startup.rs"]
 mod native_fixture;
-pub(crate) use native_fixture::core_over;
+pub(crate) use native_fixture::{core_over, started};
 
 /// Build a canonical fixture reference from the admitted source owner's grammar.
 pub fn source_reference(
@@ -34,6 +34,84 @@ pub fn application_store_library() -> PathBuf {
         "the actual application Store image exists"
     );
     path
+}
+
+/// A separately built MIN-3 image a child-boot fixture stages: its `kind`, the scripts/test-libs.sh
+/// variable that names its file, and the archive stem it is staged under in the plugins directory.
+#[derive(Clone, Copy)]
+pub struct TestImage {
+    pub kind: &'static str,
+    pub variable: &'static str,
+    pub archive: &'static str,
+}
+
+/// The application Store (the sqlite row); staged as `store.tar.gz`, the name inventory tests read.
+pub const STORE_IMAGE: TestImage = TestImage {
+    kind: "store",
+    variable: "BUSBAR_TEST_SQLITE_CDYLIB",
+    archive: "store",
+};
+
+/// The token-verifying OIDC identity provider (the oidc row).
+pub const OIDC_IMAGE: TestImage = TestImage {
+    kind: "auth",
+    variable: "BUSBAR_TEST_AUTH_OIDC_CDYLIB",
+    archive: "oidc",
+};
+
+/// The OAuth auth-chain module (the oauth row).
+pub const OAUTH_IMAGE: TestImage = TestImage {
+    kind: "auth",
+    variable: "BUSBAR_TEST_AUTH_OAUTH_CDYLIB",
+    archive: "oauth",
+};
+
+/// The Prometheus exporter (the export-prometheus row).
+pub const PROMETHEUS_IMAGE: TestImage = TestImage {
+    kind: "export",
+    variable: "BUSBAR_TEST_EXPORT_PROMETHEUS_CDYLIB",
+    archive: "export-prometheus",
+};
+
+/// The request-log webhook exporter (the export-webhook row).
+pub const WEBHOOK_IMAGE: TestImage = TestImage {
+    kind: "export",
+    variable: "BUSBAR_TEST_EXPORT_WEBHOOK_CDYLIB",
+    archive: "export-webhook",
+};
+
+/// Stage every image in `images` into `directory`, each signed as [`FIXTURE_PUBLISHER`] with the key
+/// [`trusted_config`] trusts, its manifest completed from its stamp and header. Returns each image's
+/// stamped module name, in order. An unset or missing image fails naming its variable: never a skip.
+pub fn stage(directory: &Path, images: &[TestImage]) -> Vec<String> {
+    let signing_key = key(0x5a);
+    images
+        .iter()
+        .map(|image| {
+            let path = PathBuf::from(std::env::var_os(image.variable).unwrap_or_else(|| {
+                panic!(
+                    "{} is unset: it names the {} image the fixture stages (. scripts/test-libs.sh && test_libs); this test never skips",
+                    image.variable, image.kind
+                )
+            }));
+            assert!(
+                path.is_absolute() && path.is_file(),
+                "{} must name an existing image file, got {}",
+                image.variable,
+                path.display()
+            );
+            let manifest = native_manifest(image.kind, &path, FIXTURE_PUBLISHER);
+            let module = manifest.name.clone();
+            let bytes = std::fs::read(&path)
+                .unwrap_or_else(|e| panic!("{} image reads: {e}", image.variable));
+            std::fs::write(
+                directory.join(format!("{}.tar.gz", image.archive)),
+                signed(&signing_key, manifest, &bytes),
+            )
+            .unwrap_or_else(|e| panic!("stage the {} image: {e}", image.variable));
+            module
+        })
+        .collect()
 }
 
 pub fn application_store_settings(directory: &Path) -> busbar_contract::json::Value {
@@ -85,9 +163,28 @@ pub fn trusted_config(directory: &Path) -> busbar_kernel::config::PluginsCfg {
     trusted_config_with_key(directory, &key(0x5a))
 }
 
+/// [`trusted_config`] whose publisher also signs the exact canonical `candidates` a test installs
+/// later through the admin API (a configured publisher signs only the names its `plugins` lists).
+pub fn trusted_config_admitting(
+    directory: &Path,
+    candidates: &[&str],
+) -> busbar_kernel::config::PluginsCfg {
+    trusted_config_naming(directory, &key(0x5a), candidates)
+}
+
 pub(crate) fn trusted_config_with_key(
     directory: &Path,
     signing_key: &SigningKey,
+) -> busbar_kernel::config::PluginsCfg {
+    trusted_config_naming(directory, signing_key, &[])
+}
+
+/// The staged archives' canonical names and `candidates`, each named once: several archives may
+/// carry one image, and the trust policy refuses a publisher that names a plugin twice.
+fn trusted_config_naming(
+    directory: &Path,
+    signing_key: &SigningKey,
+    candidates: &[&str],
 ) -> busbar_kernel::config::PluginsCfg {
     let mut archives: Vec<_> = std::fs::read_dir(directory)
         .expect("the fixture plugin directory exists")
@@ -109,6 +206,16 @@ pub(crate) fn trusted_config_with_key(
             })
         })
         .collect();
+    let names: std::collections::BTreeSet<String> = archives
+        .iter()
+        .map(|path| {
+            tarball::unpack(&std::fs::read(path).expect("fixture archive reads"))
+                .expect("fixture archive unpacks")
+                .manifest
+                .name
+        })
+        .chain(candidates.iter().map(|name| (*name).to_owned()))
+        .collect();
     let mut config = busbar_kernel::config::PluginsCfg {
         enabled: true,
         dir: directory.to_string_lossy().into_owned(),
@@ -121,15 +228,7 @@ pub(crate) fn trusted_config_with_key(
         .publishers
         .push(busbar_kernel::config::PluginPublisher {
             name: FIXTURE_PUBLISHER.into(),
-            plugins: archives
-                .iter()
-                .map(|path| {
-                    tarball::unpack(&std::fs::read(path).expect("fixture archive reads"))
-                        .expect("fixture archive unpacks")
-                        .manifest
-                        .name
-                })
-                .collect(),
+            plugins: names.into_iter().collect(),
             keys: vec![busbar_kernel::config::PluginPublisherKey {
                 public_key: hex::encode(signing_key.verifying_key().as_bytes()),
                 revoked: false,
@@ -243,6 +342,27 @@ pub fn release_policy(release: &SigningKey) -> TrustPolicy {
     }
 }
 
+/// Stage the separately built image `variable` names (`scripts/test-libs.sh`) under `directory` as
+/// a fixture-signed `kind` archive, as an operator drops it in; its stamp names the module. Unset
+/// is a failure naming the variable, never a skip.
+pub(crate) fn stage_dropped_in(directory: &Path, kind: &str, variable: &str) -> String {
+    let path = PathBuf::from(std::env::var_os(variable).unwrap_or_else(|| {
+        panic!("{variable} is unset: it names the image under test (. scripts/test-libs.sh && test_libs); this test never skips")
+    }));
+    assert!(
+        path.is_absolute() && path.is_file(),
+        "{variable} must name an existing image file, got {}",
+        path.display()
+    );
+    let manifest = native_manifest(kind, &path, FIXTURE_PUBLISHER);
+    let module = manifest.name.clone();
+    let bytes = std::fs::read(&path).expect("read the separately built image");
+    let archive = signed(&key(0x5a), manifest, &bytes);
+    std::fs::write(directory.join(format!("{module}.tar.gz")), archive)
+        .expect("stage the signed archive");
+    module
+}
+
 pub fn scratch(tag: &str) -> PathBuf {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let next = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -341,7 +461,7 @@ pub fn native_schema_bomb_path() -> Option<PathBuf> {
 /// The operator admin token an admin test presents, as `Authorization: Bearer`. 1.6 has no open
 /// admin posture (`admin_auth: []` is refused at boot, ADMIN-API-1.6-ONE-MODEL §8.1.1), so an
 /// admin test configures the operator credential and sends this token.
-const OPERATOR_TOKEN: &str = "admintok";
+pub const OPERATOR_TOKEN: &str = "admintok";
 
 /// The operator's 1.6 settings digest, `identity-providers.<operator>.settings.sha256`: the
 /// SHA-256 of [`OPERATOR_TOKEN`] as 64 lower-case hex characters.

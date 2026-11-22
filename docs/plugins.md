@@ -16,13 +16,13 @@ a protocol, such as HTTP, gRPC, WebSocket or WebRTC, over bytes that core's carr
 sockets, UDP and a started program's stdio are core's carriers, never plugins.)
 
 **Plugins speak the memory ABI only** (since 1.6.0). Every kind has one ABI, and all seven share one
-mechanism: a plugin exports ONE symbol, `busbar_plugin_door`, which answers a table of typed slots
-passed as bytes in memory. There is no JSON call contract and no separate "hot" and "cold" lane any
-more. **A compiled-in plugin is a dropped-in plugin:** a compiled-in plugin exports the same door and is
+interface: a plugin exports ONE symbol, `busbar_plugin`, which returns its header and a table of typed
+slots passed as bytes in memory. There is no JSON call contract and no separate "hot" and "cold" lane any
+more. **A compiled-in plugin is a dropped-in plugin:** a compiled-in plugin registers the same header and is
 called through the same table, and the same checks run on both, so a build that links a plugin in and
 a tarball that is dropped into the plugins directory are indistinguishable to Busbar. The `memory`
-store is such a plugin, compiled in. The engine crate keeps `#![forbid(unsafe_code)]`; the FFI `unsafe` is isolated in
-`busbar-ffi`. For plugin authors, [Rebuilding a plugin against the
+store is such a plugin, linked into the default distribution. The plugin-boundary `unsafe` is in `busbar-ffi`
+(every `unsafe` site is registered in `unsafe.yaml`). For plugin authors, [Rebuilding a plugin against the
 1.6.0 SDK](plugin-sdk-migration-1.6.md) is the build guide.
 
 **A plugin built against an earlier SDK does not load.** Boot refuses it with a message naming
@@ -43,35 +43,26 @@ the rebuild against the 1.6.0 SDK. See [Plugins and
 
 ## What makes it a plugin
 
-"A plugin is a plugin" above is a claim, and it is enforced mechanically rather than reviewed by
-hand. The rule: **anything busbar calls a plugin must survive being made downloadable-only.** If it
+"A plugin is a plugin" above is a design rule: **anything busbar calls a plugin must survive being made downloadable-only.** If it
 shipped uninstalled tomorrow, core would still have to work: boot, serve, and answer. If core stops
 working, then core assumed it always had that module, and that module is not a plugin; it is part of
 the engine wearing a plugin's name.
 
-The rule applies on two axes, against a config that references zero plugins: only `keys` (the
-inline signed-key verifier), `weighted` (the inline SWRR floor), and `store.module: memory`, which is
-the compiled-in store plugin, not a dropped-in one:
-
-- **compiled out**: built `--no-default-features`, so the built-in plugin features are not in
-  the binary at all;
-- **not installed**: built with default features, but `plugins.dir` holds zero artifacts, so core
-  cannot assume some `dlopen`ed plugin is present on disk. The first axis cannot cover this: a
-  compiled-in feature is not a dlopened artifact.
-
-On both axes busbar must boot, serve `/healthz`, answer the admin plane, and proxy a request to an
-upstream: removing the built-in plugins must change nothing core serves.
+The build shape follows it: `crates/busbar` is the core binary with no plugin linked, and the default
+distribution (`dist/default`) links its plugins (among them the memory store, the env and file secrets, the five
+planes, the HTTP and WebRTC transports and the first-party auth modules) through the same admission
+path a dropped-in tarball takes. Core names no plugin.
 
 What is *not* a violation: a config that names a plugin the binary does not have. That is a loud,
 fail-closed boot error, and it is the compliance-by-compilation guarantee working as designed.
-An `auth.admin_auth` entry naming a built-in auth plugin on a `--no-default-features` binary
+An `auth.admin_auth` entry naming an auth module the binary does not have
 refuses to boot rather than silently disabling the admin API.
 
 ## The artifact
 
 One plugin is one `.tar.gz` per (plugin, target) containing exactly two members:
 
-- the cdylib (`.so` / `.dylib` / `.dll`) exporting `busbar_plugin_door`, the memory ABI for its `kind`;
+- the cdylib (`.so` / `.dylib` / `.dll`) exporting `busbar_plugin`, the memory ABI for its `kind`;
 - `manifest.json`, the signed manifest.
 
 ```json
@@ -81,7 +72,7 @@ One plugin is one `.tar.gz` per (plugin, target) containing exactly two members:
   "kind": "store",
   "version": "1.6.0",
   "publisher": "acme",
-  "abi_version": 3,
+  "abi_version": 4,
   "sha256": "<64-hex sha256 of the cdylib bytes>",
   "signature": "<128-hex ed25519 signature over the canonical manifest>",
   "description": "example store plugin",
@@ -129,10 +120,11 @@ you can name the tarball anything.
 config name (`example`). `store.module:` accepts either. `kind` is one of the seven plugin kinds:
 `store`, `secret`, `auth`, `hook`, `export`, `plane` or `transport`. `version` is strict semver.
 `abi_version` declares which version of its kind's memory ABI the cdylib was built against. It is
-set **per kind**: store `3`, secret `2`, auth `3`, hook `2`, export `3`, plane `1`, transport `1`
-(`busbar_contract::abi::<kind>::ABI_VERSION` is authoritative). The host accepts exactly the
-current version of each kind: older and newer are both refused at boot, naming the plugin, rather
-than mis-called. The mechanism has its own version too, stamped in every door.
+set **per kind**: store `4`, secret `3`, auth `4`, hook `3`, export `4`, plane `2`, transport `2`
+(`busbar_plugin_abi::versions` is authoritative), and must equal the kind version in the library's
+stamp. The core contract has its own version too (`3`), stamped in every image. The loader admits a
+library only when, for core and its kind, the first number equals this engine's and the second is not
+above it; anything else is refused at boot, naming the plugin, rather than mis-called.
 
 ### Plugins and 1.6.0
 
@@ -185,15 +177,14 @@ permissions. Disabling dynamic plugins does not disable linked built-ins.
 
 ## Building a store plugin
 
-A store plugin implements `busbar_contract::abi::sdk::store::v4::Backend`. Core prepares
+A store plugin implements the `busbar_plugin_abi::Store` kind trait (store contract 4). Core prepares
 reads, scans and atomic commits; the plugin translates those operations into its database's
 native requests. Accounting arithmetic, credential rules and plane relationships remain in core.
 The backend also provides its clock and native bootstrap/inspection operations for automatic
 startup migration.
 
-Start with the fleet generator's `plugin new store <name>`. The canonical scaffold supplies the typed
-kind, lifecycle, narrow ABI entry, export wrapper and linked/dropped conformance tests. Keep
-runtime modules private. See [SDK migration and authoring](plugin-sdk-migration-1.6.md#one-entry-seven-kinds).
+The glue is `plugin!(Store, <Type>)` in the logic crate and `export!` in the cdylib crate, tested with
+`busbar-plugin-test`'s store suite. See [Rebuilding a plugin against the 1.6.0 SDK](plugin-sdk-migration-1.6.md#one-header-one-symbol).
 
 Build per target:
 
@@ -241,8 +232,7 @@ Store's plugin version pins at boot, or would be at the next start after a rollb
 refuses with BUSBAR-3170 and names both owners; a version change with an equal declaration never
 refuses.
 
-A secret plugin implements the secret kind's typed lifecycle and `resolve`/`check` slots under
-`busbar_contract::abi`. Per-reference settings describe the requested secret; instance settings
+A secret plugin implements the `busbar_plugin_abi::Secret` kind trait (secret contract 3). Per-reference settings describe the requested secret; instance settings
 configure the backend. Use the shared credential SDK for guarded response bodies, selected JSON
 values and opaque held results. Readable secret bytes must not escape into logs, persisted
 configuration or unrelated plugin state. An unresolved reference fails boot or config apply.
@@ -275,11 +265,11 @@ secrets:
 
 ## Auth plugins (`kind: auth`)
 
-An auth plugin uses `abi::sdk::auth_door` and the auth kind's typed slots. It may declare inbound
-verification, hosted login or outbound credential preparation. `auth_verify_door!` lowers a
-`VerifyPlugin` implementation into the same validated entry used by a dropped library; other
-capabilities use the corresponding auth SDK helpers. Core retains the policy decisions and
-credential authority. See [SDK authoring](plugin-sdk-migration-1.6.md).
+An auth plugin implements the `busbar_plugin_abi::Auth` kind trait (auth contract 4). Its methods
+are `verify` (inbound verification), `login` (hosted login), `outbound` (outbound credential
+preparation), `refresh` and `serve` (public routes); the plugin declares the ones it implements
+(`M_VERIFY`, `M_LOGIN`, `M_OUTBOUND`, `M_REFRESH`, `M_SERVE`) and the others answer unsupported. Core
+retains the policy decisions and credential authority. See [SDK authoring](plugin-sdk-migration-1.6.md).
 
 An identity provider returns **identity only**: who the caller is (`id` + `roles`). Policy (which
 pools, which group's limits, which admin scope) is resolved by Busbar from
@@ -296,8 +286,8 @@ See [configuration.md](configuration.md#identity-provider-plugins) for how an au
 
 ### Login-capable auth plugins
 
-An auth plugin may declare the auth kind's login capability (the `begin_login`/`complete_login`
-slots of auth ABI v3). Such a plugin can mint a self-serve key via `/auth/token`, through the
+An auth plugin may declare the auth kind's login capability (`M_LOGIN`; the `login` method, called
+with step `LOGIN_BEGIN`, `LOGIN_COMPLETE` or `LOGIN_CREDENTIAL`). Such a plugin can mint a self-serve key via `/auth/token`, through the
 [token-exchange](token-exchange.md) browser or credential flow, depending on what it declares. A
 verify-only auth plugin still loads for chain use, but hosted login needs a plugin that declares
 the login capability. Which flows and identities a plugin offers is described in the plugin's own
@@ -331,28 +321,24 @@ For the enterprise plugins this means:
 
 | Plugin | 1.6.0 limit |
 |---|---|
-| Microsoft SQL Server Store | Strict TDS 8.0 (TLS before any TDS traffic) only: SQL Server 2022 or later on Windows, SQL Server 2025 or later on Linux, and Azure SQL Database (not yet verified live). SQL Server 2016 to 2019, and other servers that need TDS 7.x PRELOGIN encryption, are not supported. |
+| Microsoft SQL Server Store | Strict TDS 8.0 (TLS before any TDS traffic) only: SQL Server 2022 or later on Windows, SQL Server 2025 or later on Linux, and Azure SQL Database. SQL Server 2016 to 2019, and other servers that need TDS 7.x PRELOGIN encryption, are not supported. |
 | Active Directory auth | LDAP simple bind only, over LDAPS or StartTLS. No Kerberos/GSSAPI bind, no LDAP channel binding, and no domain-controller discovery through DNS: name the domain controllers explicitly. |
 | MongoDB Store | A seed list only (`mongodb://host1,host2,...`). `mongodb+srv://` is refused because it needs SRV and TXT lookups. No SCRAM-PLUS. |
 
-These are product limits, not configuration options: there is no setting that turns them on. The
-1.6.0 decision on the audit ask that requested them (A10, #352) is to decline all four for this
-release and take them as input for 1.7.
+These are product limits, not configuration options: there is no setting that turns them on. 1.6.0 declines all four.
 
 ## Hook plugins (`kind: hook`)
 
 Hook plugins load over the same signed memory ABI as every other kind. They are in-process dlopen
-consumers: the hook `cdylib` exports the one `busbar_plugin_door` symbol and the engine loads and
+consumers: the hook `cdylib` exports the one `busbar_plugin` symbol and the engine loads and
 calls it directly. Trust is signature-based, not process-based: the manifest `kind` and the signed
-Statement are cross-checked against the door at load, and the signed `needs`
-field caps what grants the plugin may receive. For process isolation of out-of-process logic, the
-a hook plugin can forward the decision to an out-of-process sidecar; a hook is always a
-signed plugin.
+Statement are cross-checked against the library at load, and the signed `needs`
+field caps what grants the plugin may receive. For process isolation, a hook plugin can forward
+the decision to an out-of-process sidecar; a hook is always a signed plugin.
 
-A Rust hook implements `abi::sdk::hook::{Hook, HookOpen}` and uses `hook_door!`. It receives a
-typed projection and returns typed decisions or rewrites. The SDK's `projection_json` and
-`lower_transform_reply` support integrations that need JSON without creating a second ABI.
-Configuration acknowledgement uses `Result` and the existing checkpoint contract.
+A Rust hook implements the `busbar_plugin_abi::Hook` kind trait (hook contract 3): `on` for a
+synchronous opinion and `on_io` for one that needs host I/O, each given the decision point and a
+typed view, and returning typed decisions or rewrites.
 
 Core grants prompt/user access only when both operator configuration and the signed declaration
 allow it. Core validates the returned decision and applies its policy. The plugin cannot widen
@@ -374,10 +360,9 @@ plugin's own documentation. See [hooks.md](hooks.md) for how hooks are wired.
 A plugin's manifest may carry `settings_schema`: a JSON Schema (draft 2020-12) document describing
 the shape of its `settings:` block, embedded and signed alongside everything else. It powers `GET
 /plugins/{file}/schema`. A UI can render an install/config form for a plugin **without ever
-loading it**, because the schema comes from the signed manifest, not a runtime `describe` call
-(store/secret/auth plugins have no such call). A `kind: hook` plugin's live `describe`
-narrows this baseline when the plugin is loaded and answers; the manifest schema is what every kind
-gets, including one that has never run.
+loading it**, because the schema comes from the signed manifest, not from running the plugin. When the
+manifest also carries the signed Statement (rendered from the plugin's `describe` at pack time),
+the Statement's schema takes precedence over `settings_schema`.
 
 Pass `--settings-schema-file <path.json>` to `busbar-plugin-pack pack`. The file is validated,
 never generated, at pack time:
@@ -469,7 +454,7 @@ schema, and no single fleet member's `describe`, could ever enumerate the valid 
 fleet at template-authoring time. A fleet template using `x-busbar-ref` is validated per-member, at
 apply time, against that member's own admin API listing.
 
-### `x-busbar-restart-required`: restart scoping
+### Restart scoping
 
 Whether a settings change needs a process restart to take effect is a property of the ENGINE's
 binding lifecycle for that plugin `kind`, not something a plugin author has visibility into:
@@ -493,14 +478,6 @@ same module are offered through live refresh; a refused refresh retains its prio
 instance membership, module and streams/fields projections remain restart-to-apply for push delivery;
 the named-map admin response reports pending changes through `reload_to_apply` and `note`.
 
-A per-field `x-busbar-restart-required` overrides the kind default, but only in ONE direction
-without qualification: `true` (more restart-cautious than the kind default) is always honored. The
-safe direction to be wrong in is an unnecessary restart. `false` against a kind default of `true`
-(claiming a `store`/`secret` field is hot-appliable) is honored ONLY when the manifest's trust
-verdict is `trusted` AND `publisher == "busbar"`. That is the same trust+publisher gate
-`schema_derived` uses, for the same reason: a third-party claim in the direction that could cause a silently-dropped
-setting is not trusted; a claim in the fail-safe direction is.
-
 ## Signing and packaging
 
 Generate a keypair once (the private half is your signing secret; the public half is what
@@ -509,7 +486,7 @@ operators allowlist):
 ```sh
 busbar-plugin-pack keygen
 # private (BUSBAR_SIGN_KEY, keep secret): 9f2c...
-# public  (publishers allowlist): 4ab1...
+# public  (publishers allowlist / BUSBAR_RELEASE_PUBKEY): 4ab1...
 ```
 
 Then sign and package in one step:
@@ -582,7 +559,8 @@ get code executed, and a compromised or replayed plugin must not load.
    `allow_untrusted` says. Compiled-in plugins are built in the same build and
    are unaffected.
 3. **Anti-downgrade.** A validly-signed but OLD release is still a signed artifact an attacker can
-   replay. First-party plugins are automatically floored at the **highest version of that plugin
+   replay. Every trusted plugin, Busbar's own and those signed by a publisher configured in
+   `plugins.trust.publishers`, is automatically floored at the **highest version of that plugin
    this deployment has already seen and loaded** — a per-plugin-name high-water mark, raised only by
    a load busbar itself performed. It needs no configuration. A name busbar has never loaded carries
    no floor (a first install is not a downgrade), and the floor is per name, so it tracks each
@@ -591,7 +569,9 @@ get code executed, and a compromised or replayed plugin must not load.
    trusted signature over a version at or above the floor, that it meets it. No opt-in flag relaxes
    a floor.
 
-   To install an older first-party version **deliberately**, roll the plugin back explicitly (the
+   An `allow_untrusted` load proves no version, so it neither carries nor raises an automatic floor.
+
+   To install an older trusted version **deliberately**, roll the plugin back explicitly (the
    audited `plugins.rollback` admin action). The pin it persists replaces the automatic floor for
    that plugin name and no other, so rolling one plugin back never admits a stale copy of another.
 
@@ -625,8 +605,7 @@ get code executed, and a compromised or replayed plugin must not load.
    The same pre-staging gate covers all seven kinds, including cold plugin checks invoked by
    `--validate` and native migrations invoked by the first-boot migration. These commands open no
    application Store; any dropped native checker or migrator they execute must therefore carry
-   the immutable fetch pin from their operator input. This includes a native migrator downloaded
-   from the release index: the index's version/tag and a valid publisher signature do not replace
+   the immutable fetch pin from their operator input. A valid publisher signature does not replace
    the matching operator archive hash. A missing pin is an actionable refusal,
    rather than permission to execute an unbounded older artifact. Once the Store is bound, each
    actual native opening rechecks its exact candidate against the Store floor, even if its
@@ -667,8 +646,8 @@ get code executed, and a compromised or replayed plugin must not load.
    never the whole temp directory, so boot time does not grow with the size of `$TMPDIR`.
    Staging directories left at the top of the temp directory by a pre-1.6.0 busbar are not swept;
    the OS temp cleaner reaps them, or remove `$TMPDIR/busbar-plugins-*` by hand.
-7. **The engine stays memory-safe.** The engine crate compiles under `forbid(unsafe_code)`; the
-   FFI is confined to `busbar-ffi`. The loader also bounds every plugin response (a buggy or
+7. **The plugin boundary is confined.** The FFI for plugins is confined to `busbar-ffi`, and every
+   `unsafe` site in the tree is registered with its count in `unsafe.yaml`. The loader also bounds every plugin response (a buggy or
    hostile plugin cannot force an unbounded allocation).
 8. **Pre-flight checks are shared; boot checks the effective runtime configuration.**
    `busbar --validate` reads the selected config and provider catalog, checks consistency and

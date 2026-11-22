@@ -236,7 +236,8 @@ impl Listening {
     /// A stopped listener back in service, on its own worker: it binds a new socket at the same address, which
     /// joins the `SO_REUSEPORT` group (the shut socket is closed with the old handle).
     fn rejoin(&mut self) -> std::io::Result<()> {
-        let fresh = reactor::register(socket::listen(&self.local.to_string())?)?;
+        let local = crate::StackText::<{ crate::SOCKET_TEXT }>::of(&self.local);
+        let fresh = reactor::register(socket::listen(local.as_str())?)?;
         *self.stop.socket() = Some(fresh.socket().try_clone()?);
         self.sock = fresh;
         self.stop.stopped.store(false, Ordering::Release);

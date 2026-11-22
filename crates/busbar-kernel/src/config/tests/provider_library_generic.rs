@@ -757,7 +757,7 @@ fn v155_entry_loads_unchanged() {
     let auth_settings =
         json::to_value(&c.auth_settings.authoring(&seal)).expect("the binding's settings");
     assert_eq!(
-        auth_settings.get(&"subject").and_then(|v| v.as_str()),
+        auth_settings.get("subject").and_then(|v| v.as_str()),
         Some("svc@example")
     );
     for key in ["api_key", "subject", "auth", "base_url", "protocol"] {
@@ -841,4 +841,226 @@ fn provider_library_generic_defaults_overlay_by_key() {
         "a shipped entry alone is not the deployment's"
     );
     assert!(merged.get(&"mine").is_some());
+}
+
+// ---- ONE GRAMMAR (DESIGN-REFINE DD.3 item 3, card DD-6): the catalog file reads every connection form the library
+// resolves, and `protocol` is read the same way on both paths. ----
+
+/// A catalog text as the library sees it: plain maps.
+fn catalog_map(text: &str) -> Map {
+    let value: Value = busbar_contract::yaml::with_deserializer(text, |d| {
+        <Value as serde::Deserialize>::deserialize(d)
+    })
+    .expect("the catalog reads as plain maps");
+    map(value)
+}
+
+fn shipped_catalog_text() -> String {
+    std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../providers.yaml"),
+    )
+    .expect("the shipped providers.yaml")
+}
+
+/// The MCP entries the shipped catalog carries, each verified on its owner's own page.
+const SHIPPED_MCP: [(&str, &str); 4] = [
+    ("microsoft-learn-mcp", "https://learn.microsoft.com/api/mcp"),
+    ("cloudflare-docs-mcp", "https://docs.mcp.cloudflare.com/mcp"),
+    ("github-mcp", "https://api.githubcopilot.com/mcp/"),
+    ("stripe-mcp", "https://mcp.stripe.com"),
+];
+
+#[test]
+fn provider_library_one_grammar_an_entry_written_with_url_and_tls_parses_in_the_catalog() {
+    let grammar = crate::config::Grammar::empty();
+    let text =
+        "docs-mcp:\n  protocol: mcp\n  url: https://docs.example/mcp\n  tls:\n    pin_spki: AAAA\n";
+    let catalog =
+        catalog_from_str(text, &grammar).expect("a url and tls entry parses in the catalog");
+    let entry = &catalog["docs-mcp"];
+    assert_eq!(entry.protocol, "mcp");
+    // `url` is the destination; `base_url` its second spelling. The catalog reads them as one key.
+    assert_eq!(entry.base_url, "https://docs.example/mcp");
+    assert!(
+        entry.options.contains_key("tls"),
+        "tls is carried for the plane that reaches the entry"
+    );
+    assert!(
+        !entry.options.contains_key("url"),
+        "url is the destination, never an option"
+    );
+
+    // The library reads the same text to the same destination.
+    let shipped = catalog_map(text);
+    let deployed = map(json::json!({"docs-mcp": {}}));
+    let lib = Library {
+        shipped: &shipped,
+        deployed: &deployed,
+    };
+    let c = resolve_in(
+        &lib,
+        &Planes::new(),
+        "tools",
+        "tools.docs",
+        &json::json!({"provider": "docs-mcp"}),
+    )
+    .expect("the library resolves the same entry");
+    assert_eq!(
+        text_of(&c, "url").as_deref(),
+        Some("https://docs.example/mcp")
+    );
+    assert!(
+        c.core.get(&"tls").is_some(),
+        "tls is core's on the library path"
+    );
+
+    // Two spellings of the one destination are refused, either order, naming both and never the value.
+    for both in [
+        "x:\n  protocol: mcp\n  url: https://one.example\n  base_url: https://two.example\n",
+        "x:\n  protocol: mcp\n  base_url: https://two.example\n  url: https://one.example\n",
+    ] {
+        let refused = catalog_from_str(both, &grammar)
+            .err()
+            .expect("url and base_url together are refused")
+            .to_string();
+        assert!(
+            refused.contains("`url`") && refused.contains("`base_url`"),
+            "{refused}"
+        );
+        assert!(
+            !refused.contains("one.example") && !refused.contains("two.example"),
+            "{refused}"
+        );
+    }
+}
+
+#[test]
+fn provider_library_one_grammar_an_entry_with_command_parses_in_the_catalog() {
+    let grammar = crate::config::Grammar::empty();
+    let text = "local-tools:\n  protocol: mcp\n  command: /usr/local/bin/tools-server\n";
+    let catalog = catalog_from_str(text, &grammar).expect("a command entry parses in the catalog");
+    let entry = &catalog["local-tools"];
+    assert_eq!(entry.protocol, "mcp");
+    assert!(entry.base_url.is_empty(), "a command connection has no URL");
+    assert_eq!(
+        entry.options.get("command").and_then(|v| v.as_str()),
+        Some("/usr/local/bin/tools-server")
+    );
+
+    // An entry stating no destination at all is refused as 1.5.5 refused it.
+    let none = catalog_from_str("x:\n  protocol: mcp\n", &grammar)
+        .err()
+        .expect("an entry without a destination is refused")
+        .to_string();
+    assert!(none.contains("missing field `base_url`"), "{none}");
+}
+
+#[test]
+fn provider_library_one_grammar_protocol_is_judged_by_the_referencing_plane() {
+    let text = shipped_catalog_text();
+    let shipped = catalog_map(&text);
+    let parsed = catalog_from_str(&text, &crate::config::Grammar::empty())
+        .expect("the shipped catalog parses");
+    let mut deployed = Map::new();
+    for (name, url) in SHIPPED_MCP {
+        let entry = parsed
+            .get(name)
+            .unwrap_or_else(|| panic!("{name} is shipped"));
+        assert_eq!(entry.protocol, "mcp", "{name}");
+        assert_eq!(entry.base_url, url, "{name}");
+        deployed.insert(&name, json::json!({}));
+    }
+    let lib = Library {
+        shipped: &shipped,
+        deployed: &deployed,
+    };
+    let planes = Planes::new();
+    for (name, url) in SHIPPED_MCP {
+        let reference = json::json!({"provider": name});
+        // The plane declaring the entry's word resolves it.
+        let c = resolve_in(&lib, &planes, "tools", "tools.t", &reference)
+            .expect("the plane declaring the entry's protocol resolves it");
+        assert_eq!(c.protocol.as_deref(), Some("mcp"));
+        assert_eq!(text_of(&c, "url").as_deref(), Some(url));
+        assert!(c.core.get(&"protocol").is_none() && c.plane.get(&"protocol").is_none());
+
+        // A plane that does not declare it is refused, naming the words that plane declares.
+        let refused = resolve_in(&lib, &planes, "pools", "pools.models.m", &reference)
+            .expect_err("a plane that does not declare the entry's protocol is refused");
+        assert!(
+            refused
+                .iter()
+                .any(|e| e.contains(&format!("providers.{name}"))
+                    && e.contains("`mcp`")
+                    && e.contains("`anthropic`, `openai`")),
+            "{refused:?}"
+        );
+        // With no admitted plane declaring it, likewise, and the refusal still names the plane's words.
+        let models = planes.admitted()[0];
+        let alone = [models];
+        let referrer = Referrer {
+            plane: models,
+            admitted: &alone,
+        };
+        let unowned = resolve_full(&lib, "pools.models.m", &reference, Some(&referrer), &[])
+            .expect_err("no admitted plane declares `mcp`");
+        assert!(
+            unowned
+                .iter()
+                .any(|e| e.contains("`mcp`") && e.contains("`anthropic`, `openai`")),
+            "{unowned:?}"
+        );
+        assert!(!refused.iter().chain(&unowned).any(|e| e.contains(url)));
+    }
+}
+
+#[test]
+fn provider_library_one_grammar_a_1_5_5_catalog_reads_as_before() {
+    let text = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/migration-corpus/providers/v1.5.5_providers.yaml"),
+    )
+    .expect("the 1.5.5 catalog");
+    let raw = catalog_map(&text);
+    let parsed = catalog_from_str(&text, &crate::config::Grammar::empty())
+        .expect("the 1.5.5 catalog parses");
+    assert_eq!(parsed.len(), raw.len());
+    let s = |v: Option<&Value>| v.and_then(|v| v.as_str()).map(str::to_owned);
+    for (name, entry) in raw.iter() {
+        let def = &parsed[name];
+        let entry = entry.as_object().expect("an entry map");
+        assert_eq!(
+            Some(def.protocol.clone()),
+            s(entry.get(&"protocol")),
+            "{name}"
+        );
+        assert_eq!(
+            Some(def.base_url.clone()),
+            s(entry.get(&"base_url")),
+            "{name}"
+        );
+        assert_eq!(def.path, s(entry.get(&"path")), "{name}");
+        let errors: std::collections::HashMap<String, String> = entry
+            .get(&"error_map")
+            .and_then(|v| v.as_object())
+            .map(|m| {
+                m.iter()
+                    .map(|(k, v)| (k.to_owned(), v.as_str().unwrap_or_default().to_owned()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert_eq!(def.error_map, errors, "{name}");
+        assert!(def.options.is_empty(), "{name}: no key moved into options");
+        assert!(def.auth.is_none() && def.health.is_none(), "{name}");
+    }
+    // A 1.5.5 entry without its destination is refused with 1.5.5's words.
+    let missing = catalog_from_str("p:\n  protocol: openai\n", &crate::config::Grammar::empty())
+        .err()
+        .expect("refused")
+        .to_string();
+    assert!(missing.contains("missing field `base_url`"), "{missing}");
+}
+
+fn text_of(c: &Connection, key: &str) -> Option<String> {
+    text(c, "core", key)
 }

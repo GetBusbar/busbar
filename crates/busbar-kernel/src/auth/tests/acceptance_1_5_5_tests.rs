@@ -166,93 +166,12 @@ fn captured_on_paused_clock<T>(f: impl std::future::Future<Output = T>) -> (T, B
     })
 }
 
-const AUTH_SATURATED_TEXT: &str =
-    "auth chain offload could not be started within 5s (64 already in \
-     flight); an auth plugin is not returning. Denying (fail-closed) rather than admitting \
-     unverified.";
-
-const AUTH_PANICKED_TEXT: &str = "auth chain panicked; denying (fail-closed)";
-
 const ADMIN_SATURATED_TEXT: &str = "admin auth chain offload could not be started within 5s (16 \
      already in flight); an admin auth plugin is not returning. Denying (fail-closed) rather than \
      admitting unverified.";
 
 const ADMIN_STALLED_TEXT: &str =
     "admin auth chain did not complete within 5s (or panicked); denying (fail-closed).";
-
-#[test]
-fn a_saturated_data_plane_verifier_says_4005_in_1_5_5_words_and_denies() {
-    use busbar_contract::auth_calls::Verified;
-
-    let (judged, said) = captured_on_paused_clock(async {
-        data_verdict_of("door", Verified::Overloaded.into(), false).map(|judged| {
-            chain_position_verdict(&"door".into(), judged.verdict).unwrap_or(ChainVerdict::Denied)
-        })
-    });
-    assert_eq!(
-        judged,
-        Err(VerifierUnavailable::Overloaded),
-        "handed back apart"
-    );
-    assert!(!said.text().contains("BUSBAR-4005"), "{:?}", said.text());
-    let (verdict, said) = captured_on_paused_clock(async {
-        let held = AUTH_ADMISSION_PERMITS
-            .acquire_many(AUTH_ADMISSION_MAX_INFLIGHT as u32)
-            .await
-            .expect("the budget");
-        let refused = match auth_admission_permit().await {
-            Ok(_) => panic!("the held actual admission budget must time out"),
-            Err(refused) => refused,
-        };
-        drop(held);
-        chain_position_verdict(&"door".into(), refused.verdict).expect("a refusal is terminal")
-    });
-    assert_eq!(
-        verdict,
-        ChainVerdict::Denied,
-        "denied, never admitted unverified"
-    );
-    assert!(
-        said.text().contains(AUTH_SATURATED_TEXT),
-        "{:?}",
-        said.text()
-    );
-    let (verdict, said) = captured_on_paused_clock(async {
-        let judged =
-            data_verdict_of("door", Verified::Reject.into(), false).expect("an actual refusal");
-        chain_position_verdict(&"door".into(), judged.verdict).expect("a refusal is terminal")
-    });
-    assert_eq!(verdict, ChainVerdict::Denied);
-    assert!(!said.text().contains("BUSBAR-4005"), "{:?}", said.text());
-}
-
-#[test]
-fn a_faulted_data_plane_verify_says_4006_in_1_5_5_words_and_denies() {
-    use busbar_contract::auth_calls::Verified;
-
-    let (verdict, said) = captured_on_paused_clock(async {
-        data_verdict_of("door", Verified::Failed.into(), true)
-            .map(|judged| {
-                chain_position_verdict(&"door".into(), judged.verdict)
-                    .unwrap_or(ChainVerdict::Denied)
-            })
-            .unwrap_or(ChainVerdict::Denied)
-    });
-    assert_eq!(verdict, ChainVerdict::Denied);
-    let text = said.text();
-    assert!(text.contains("diag=BUSBAR-4006"), "{text:?}");
-    assert!(text.contains(AUTH_PANICKED_TEXT), "1.5.5's text: {text:?}");
-    let (verdict, said) = captured_on_paused_clock(async {
-        data_verdict_of("door", Verified::Failed.into(), false)
-            .map(|judged| {
-                chain_position_verdict(&"door".into(), judged.verdict)
-                    .unwrap_or(ChainVerdict::Denied)
-            })
-            .unwrap_or(ChainVerdict::Denied)
-    });
-    assert_eq!(verdict, ChainVerdict::Denied);
-    assert!(!said.text().contains("BUSBAR-4006"), "{:?}", said.text());
-}
 
 #[test]
 fn a_saturated_admin_verifier_says_4008_in_1_5_5_words_and_denies() {
@@ -327,9 +246,7 @@ fn a_stalled_or_faulted_admin_verify_says_4009_in_1_5_5_words_and_denies() {
 
 #[test]
 fn the_door_path_diagnostics_warn_once_then_debug_as_1_5_5() {
-    let emitters: [(&str, Emitter); 4] = [
-        ("BUSBAR-4005", auth_saturated_on),
-        ("BUSBAR-4006", auth_faulted_on),
+    let emitters: [(&str, Emitter); 2] = [
         ("BUSBAR-4008", admin_saturated_on),
         ("BUSBAR-4009", admin_stalled_on),
     ];

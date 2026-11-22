@@ -29,6 +29,7 @@ const MAX_DURATION_MS: u64 = MAX_DURATION_SECS * 1_000;
 /// plane's (its `pools:` block, ROOT-TERM-CUT); a case that needs them reads a [`Doc`].
 pub(crate) fn make_root_cfg(providers: HashMap<String, config::ProviderCfg>) -> RootCfg {
     crate::dist_root_install::install();
+    crate::root::test_plugins::bind_operator();
     config::RootCfg {
         login_limits: Default::default(),
         plane_defs: Default::default(),
@@ -126,7 +127,7 @@ pub(crate) fn make_provider(
 
 fn shipped_protocol(nth: usize) -> &'static str {
     crate::dist_root_install::install();
-    crate::dist_root_install::provider_dialects()
+    crate::dist_root_install::llm_dialects()
         .into_iter()
         .nth(nth)
         .unwrap_or_else(|| {
@@ -277,13 +278,36 @@ pub(crate) fn linked_provider_planes(
 /// grammar and their provider planes), so a configuration resolved from it carries the provider
 /// catalogs its plane blocks resolve to (the llm plane's models and pools are served from them).
 pub(crate) fn boot_read(document: serde_json::Value) -> Result<config::DeployCfg, Vec<String>> {
-    crate::dist_root_install::install();
-    let process = crate::root::boot::images::process().expect("the process plugin resources");
     let plugins = config::PluginsCfg {
         enabled: false,
         ..Default::default()
     };
-    let input = config::grammar::PhaseOneIn::of(&plugins);
+    read_admitted_under(document, &plugins)
+}
+
+/// The boot read of a deployment that is built under `plugins`: the document states that very
+/// plugin policy, and its read is admitted under it, so the build judges the policy its read
+/// was admitted under (a read admitted under another policy is refused at build).
+pub(crate) fn boot_read_under(
+    mut document: serde_json::Value,
+    plugins: &config::PluginsCfg,
+) -> Result<config::DeployCfg, Vec<String>> {
+    if document.get("plugins").is_none() {
+        document["plugins"] =
+            serde_json::to_value(crate::root::test_plugins::config_document(plugins))
+                .map_err(|e| vec![e.to_string()])?;
+    }
+    read_admitted_under(document, plugins)
+}
+
+fn read_admitted_under(
+    document: serde_json::Value,
+    plugins: &config::PluginsCfg,
+) -> Result<config::DeployCfg, Vec<String>> {
+    crate::dist_root_install::install();
+    crate::root::test_plugins::bind_operator();
+    let process = crate::root::boot::images::process().expect("the process plugin resources");
+    let input = config::grammar::PhaseOneIn::of(plugins);
     let read = crate::root::boot::images::prepare(&process, &input)
         .and_then(|images| images.prepared_read(&input))
         .map(std::sync::Arc::new)
@@ -316,6 +340,7 @@ impl Doc {
     /// acceptance (#359 SEC-L1), the explicit open auth posture (#358) and the linked store.
     pub(crate) fn new() -> Self {
         crate::dist_root_install::install();
+        crate::root::test_plugins::bind_operator();
         let plaintext = serde_json::json!({
             "accept": ["plaintext"], "reason": "test fixture listener"
         });
@@ -326,7 +351,7 @@ impl Doc {
         let serde_json::Value::Object(root) = serde_json::json!({
             "listen_insecure_transport": plaintext,
             "admin_listen_insecure_transport": plaintext,
-            "auth": { "chain": [] },
+            "auth": crate::root::test_plugins::operator_auth(), "identity-providers": crate::root::test_plugins::operator_identity_providers(),
             "store": { "module": store },
         }) else {
             unreachable!("a JSON object literal")
@@ -341,9 +366,20 @@ impl Doc {
 
     /// A provider entry `name` of `protocol` at `base_url`, keyed by the unset variable `API_KEY`,
     /// with the fixture catalog's one error-map row (as [`make_provider`] writes it).
-    pub(crate) fn provider(mut self, name: &str, protocol: &str, base_url: &str) -> Self {
+    pub(crate) fn provider(self, name: &str, protocol: &str, base_url: &str) -> Self {
+        self.provider_mapping(name, protocol, base_url, ("400", "client_error"))
+    }
+
+    /// As [`Doc::provider`], with the catalog's one error-map row `(code, class)` as given.
+    pub(crate) fn provider_mapping(
+        mut self,
+        name: &str,
+        protocol: &str,
+        base_url: &str,
+        (code, class): (&str, &str),
+    ) -> Self {
         let def: config::ProviderDef = busbar_contract::yaml::from_str(&format!(
-            "protocol: {protocol}\nbase_url: \"{base_url}\"\nerror_map:\n  \"400\": client_error\n"
+            "protocol: {protocol}\nbase_url: \"{base_url}\"\nerror_map:\n  \"{code}\": {class}\n"
         ))
         .expect("the fixture provider definition parses");
         self.defs.insert(name.to_string(), def);
@@ -372,6 +408,12 @@ impl Doc {
     /// Any other key of the block (`rate_card`, `fees`, `hooks`, `upstream_credentials`, ...).
     pub(crate) fn block(mut self, key: &str, value: serde_json::Value) -> Self {
         self.block.insert(key.to_string(), value);
+        self
+    }
+
+    /// A core section of the document (`hooks`, `groups`, ...), beside the llm plane's block.
+    pub(crate) fn section(mut self, key: &str, value: serde_json::Value) -> Self {
+        self.root.insert(key.to_string(), value);
         self
     }
 
@@ -411,6 +453,43 @@ impl Doc {
         validate(&self.read()?.config)
     }
 
+    /// The verdict `--validate` gives over the linked plane image: core's refusals, else the plane's
+    /// own dry-run check of its block (`ValidateOpened::plane_refusals`), which is where the llm
+    /// plane refuses what only it owns (reserved model and pool names, `max_requests`, ...).
+    pub(crate) fn plane_refusals(&self) -> Result<(), Vec<String>> {
+        let cfg = self.read()?.config;
+        validate(&cfg)?;
+        let plugins = config::PluginsCfg {
+            enabled: false,
+            ..Default::default()
+        };
+        let process = crate::root::boot::images::process().expect("the process plugin resources");
+        let images = crate::root::boot::images::prepare(
+            &process,
+            &config::grammar::PhaseOneIn::of(&plugins),
+        )
+        .map_err(|refusal| vec![refusal.0])?;
+        let aliases = images.aliases.clone();
+        let guard = crate::root::connector::dest_judge(&cfg).guard().clone();
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .expect("the validation runtime builds");
+        runtime.block_on(async {
+            let opened =
+                crate::root::min3_boot::ValidateOpened::open(&process, images.images, &cfg, guard)
+                    .await
+                    .map_err(|refused| vec![refused])?;
+            let refusals = opened.plane_refusals(&cfg, &aliases).await;
+            if refusals.is_empty() {
+                Ok(())
+            } else {
+                Err(refusals)
+            }
+        })
+    }
+
     /// The groups the llm plane's block holds, as core's walk reads them (its `D_GROUP_PATH` and
     /// `D_UPSTREAM_PATH` pointers, `/*` and `/models/*`), each with core's group grammar.
     pub(crate) fn groups(&self) -> std::collections::BTreeMap<String, config::PoolCfg> {
@@ -445,8 +524,14 @@ fn test_validate_rejects_non_https_base_url() {
             "http://api.example.com",
             "must use a secure connection for a public host",
         ),
-        ("file:///etc/shadow", "no admitted transport claims"),
-        ("", "absolute registered transport claim"),
+        (
+            "file:///etc/shadow",
+            "BUSBAR-3132: provider 'p' base_url claim 'file': scheme `file` is not one core dials: the accepted schemes are `http` and `https`. See https://getbusbar.com/docs/1.6/errors/BUSBAR-3132",
+        ),
+        (
+            "",
+            "BUSBAR-3132: provider 'p' base_url claim '<missing>': the destination has no scheme: it must begin with one of `http` and `https`. See https://getbusbar.com/docs/1.6/errors/BUSBAR-3132",
+        ),
     ] {
         let mut providers = HashMap::new();
         providers.insert("p".to_string(), make_provider(proto_a(), bad, "API_KEY"));
@@ -528,7 +613,7 @@ fn test_validate_rejects_oversized_max_concurrent() {
             make_model("myprovider", tokio::sync::Semaphore::MAX_PERMITS),
         );
     let errs = doc
-        .refusals()
+        .plane_refusals()
         .expect_err("an oversized max_concurrent must fail validation");
     assert!(
         errs.iter()
@@ -609,7 +694,7 @@ fn test_validate_rejects_zero_max_requests() {
         .model("capped", positive);
 
     let errs = doc
-        .refusals()
+        .plane_refusals()
         .expect_err("max_requests: 0 must fail validation");
     assert!(
         errs.iter()
@@ -668,7 +753,7 @@ fn test_localhost_is_allowed_by_default() {
 fn test_validate_rejects_pool_named_api() {
     let errs = valid_doc()
         .pool("api", make_pool(vec![make_member("mymodel")]))
-        .refusals()
+        .plane_refusals()
         .expect_err("a pool named 'api' must fail validation");
     assert!(
         errs.iter()
@@ -703,7 +788,7 @@ fn test_validate_rejects_provider_named_api() {
 fn test_validate_rejects_pool_named_admin_with_legacy_message() {
     let errs = valid_doc()
         .pool("admin", make_pool(vec![make_member("mymodel")]))
-        .refusals()
+        .plane_refusals()
         .expect_err("a pool named 'admin' must fail validation");
     let want = "pool name 'admin' is reserved: 'admin' is a built-in management prefix (the auth middleware routes /admin and /admin/* to the operator admin surface), so a pool reachable via that path is unreachable to clients and bypasses per-pool governance; rename it";
     assert!(
@@ -721,7 +806,7 @@ fn test_validate_rejects_provider_named_admin_with_legacy_message() {
     );
     let cfg = make_root_cfg(providers);
     let errs = validate(&cfg).expect_err("a provider named 'admin' must fail validation");
-    let want = "provider name 'admin' is reserved: 'admin' is a built-in management prefix (the auth middleware routes /admin and /admin/* to the operator admin surface), so a provider reachable via the adhoc /admin/<model> route is unreachable to clients; rename it";
+    let want = "BUSBAR-3103: provider name 'admin' is reserved: 'admin' is a built-in management prefix (the auth middleware routes /admin and /admin/* to the operator admin surface), so a provider reachable via the adhoc /admin/<model> route is unreachable to clients; rename it. See https://getbusbar.com/docs/1.6/errors/BUSBAR-3103";
     assert!(
         errs.iter().any(|e| e == want),
         "expected the exact legacy reserved-name error for the provider; got: {errs:?}"
@@ -733,7 +818,7 @@ fn test_validate_rejects_provider_named_admin_with_legacy_message() {
 fn test_validate_rejects_model_named_admin_with_legacy_message() {
     let errs = valid_doc()
         .model("admin", make_model("myprovider", 10))
-        .refusals()
+        .plane_refusals()
         .expect_err("a model named 'admin' must fail validation");
     let want = "model name 'admin' is reserved: 'admin' is a built-in management prefix (the auth middleware routes /admin and /admin/* to the operator admin surface), so a model reachable via /admin/v1/messages is unreachable to clients and bypasses per-model governance; rename it";
     assert!(
@@ -1020,6 +1105,8 @@ fn test_validate_rejects_bad_chain_and_role_binding_scopes() {
 
 #[test]
 fn a_verb_allow_list_naming_an_unknown_verb_is_refused_at_validation() {
+    // The admin verb table the names are judged against is the admin surface's: installed as boot installs it.
+    busbar_core_admin::install();
     let errors_for = |yaml: &str| -> Vec<String> {
         let binding: config::RoleBindingCfg =
             busbar_contract::yaml::from_str(yaml).expect("`verbs:` is a role-binding key");
@@ -1141,8 +1228,14 @@ fn test_validate_rejects_admin_token_without_module() {
     cfg.auth = Some(auth.clone());
 
     validate(&cfg).expect("the distribution includes the configured operator module");
+    // No archive is staged: the operator module is linked, so no publisher is trusted (a publisher
+    // naming no plugin is a refused trust policy).
     let directory = crate::root::test_plugins::scratch("missing-admin-auth-module");
-    let plugins = crate::root::test_plugins::trusted_config(&directory);
+    let plugins = config::PluginsCfg {
+        enabled: true,
+        dir: directory.to_string_lossy().into_owned(),
+        ..Default::default()
+    };
     let registry = busbar_kernel::plugins_preflight(
         None,
         None,
@@ -1367,6 +1460,10 @@ fn test_1_5_2_keys_chain_external_admin_needs_full_scope_to_mint() {
 
 #[test]
 fn test_validate_token_on_non_operator_entry_rejected() {
+    // Bind the linked operator first: the fixture's default admin chain then resolves, and the
+    // misplaced token is the refusal that is read.
+    crate::dist_root_install::install();
+    crate::root::test_plugins::bind_operator();
     let mut cfg = make_root_cfg(valid_providers());
     let mut auth = config::AuthCfg::default_none();
     let mut entry = config::AuthChainEntry::bare("keys");
@@ -1380,8 +1477,9 @@ fn test_validate_token_on_non_operator_entry_rejected() {
     assert!(
         errs.iter().any(|e| *e
             == format!(
-                "auth chain entry 'keys' sets `token:`, which belongs to the built-in \
-                 `{op}` module only; move it, e.g.:\n\n    admin_auth:\n      - \
+                "BUSBAR-3115: auth chain entry 'keys' sets `token:`, which belongs to the \
+                 built-in `{op}` module only; move it, e.g. See \
+                 https://getbusbar.com/docs/1.6/errors/BUSBAR-3115\n\n    admin_auth:\n      - \
                  {op}: {{ token: {{ env: BUSBAR_ADMIN_TOKEN }} }}\n"
             )),
         "expected the misplaced-token error with its relocation hint; got: {errs:?}"
@@ -1597,7 +1695,7 @@ fn test_a_metadata_entry_naming_no_host_refuses_startup_naming_the_entry() {
     let errs = validate(&cfg).expect_err("an entry naming no usable host refuses startup");
     for key in ["security.blocked_metadata_hosts"] {
         for entry in NO_HOST_ENTRIES {
-            let head = format!("{key} entry '{entry}' names no usable host: ");
+            let head = format!("BUSBAR-3122: {key} entry '{entry}' names no usable host: ");
             let lines: Vec<&String> = errs.iter().filter(|e| e.starts_with(&head)).collect();
             assert_eq!(lines.len(), 1, "one error for `{entry}` in {key}: {errs:?}");
             assert!(
@@ -1629,7 +1727,9 @@ fn test_a_metadata_entry_naming_no_host_refuses_startup_naming_the_entry() {
          match a destination. Write the host in ASCII (an internationalized name as its punycode \
          'xn--' form), or remove it",
     ] {
-        assert!(errs.iter().any(|e| e == said), "{said}: {errs:?}");
+        let said: String =
+            busbar_kernel::diagnostics::coded::config_metadata_host_entry_invalid(said).into();
+        assert!(errs.iter().any(|e| e == &said), "{said}: {errs:?}");
     }
 
     let mut cfg = no_host_entries_baseline();
@@ -1690,6 +1790,8 @@ fn test_a_cidr_metadata_entry_is_refused_with_the_1_5_5_text() {
         let said = format!(
             "{key} entry '{entry}' contains '/' (CIDR is not supported here): these lists are matched by EXACT IP or hostname, so a CIDR/slash entry silently never matches and is a no-op. List exact IPs/hostnames instead (e.g. '169.254.169.254', not '169.254.0.0/16')"
         );
+        let said: String =
+            busbar_kernel::diagnostics::coded::config_metadata_host_entry_invalid(said).into();
         assert!(errs.iter().any(|e| e == &said), "{said}: {errs:?}");
     }
     assert!(
@@ -2372,7 +2474,7 @@ fn gate_hook(plugin: &str, timeout_ms: u64) -> config::HookCfg {
         kind: config::HookKind::Gate,
         plugin: plugin.to_string(),
         timeout_ms,
-        on_error: "weighted".to_string(),
+        on_error: Some("weighted".to_string()),
         prompt: config::PromptAccess::No,
         user: config::UserAccess::No,
         priority: 0,
@@ -2384,6 +2486,7 @@ fn gate_hook(plugin: &str, timeout_ms: u64) -> config::HookCfg {
         groups: Vec::new(),
         phase: Vec::new(),
         child_dispatch: None,
+        expose_message: false,
     }
 }
 
@@ -2412,7 +2515,7 @@ fn test_pool_and_all_pools_undefined_hook_ref_rejected() {
 fn test_hook_on_error_unknown_name_rejected() {
     let mut cfg = hooks_test_cfg();
     let mut h = gate_hook("test-hook", 150);
-    h.on_error = "nonexistent".to_string();
+    h.on_error = Some("nonexistent".to_string());
     cfg.hooks.insert("a".to_string(), h);
     let errs = validate(&cfg).expect_err("an unknown on_error name must be rejected");
     assert!(
@@ -2426,7 +2529,7 @@ fn test_hook_on_error_unknown_name_rejected() {
 fn test_hook_on_error_tap_fallback_rejected() {
     let mut cfg = hooks_test_cfg();
     let mut gate = gate_hook("test-hook", 150);
-    gate.on_error = "watcher".to_string();
+    gate.on_error = Some("watcher".to_string());
     let mut tap = gate_hook("test-hook", 150);
     tap.kind = config::HookKind::Tap;
     cfg.hooks.insert("a".to_string(), gate);
@@ -2443,9 +2546,9 @@ fn test_hook_on_error_tap_fallback_rejected() {
 fn test_hook_on_error_cycle_rejected() {
     let mut cfg = hooks_test_cfg();
     let mut a = gate_hook("test-hook", 150);
-    a.on_error = "b".to_string();
+    a.on_error = Some("b".to_string());
     let mut b = gate_hook("test-hook", 150);
-    b.on_error = "a".to_string();
+    b.on_error = Some("a".to_string());
     cfg.hooks.insert("a".to_string(), a);
     cfg.hooks.insert("b".to_string(), b);
     let errs = validate(&cfg).expect_err("an on_error cycle must be rejected");
@@ -2456,7 +2559,7 @@ fn test_hook_on_error_cycle_rejected() {
 
     let mut cfg = hooks_test_cfg();
     let mut selfy = gate_hook("test-hook", 150);
-    selfy.on_error = "s".to_string();
+    selfy.on_error = Some("s".to_string());
     cfg.hooks.insert("s".to_string(), selfy);
     let errs = validate(&cfg).expect_err("a self-referencing on_error must be rejected");
     assert!(
@@ -2469,7 +2572,7 @@ fn test_hook_on_error_cycle_rejected() {
 fn test_hook_on_error_terminating_chain_ok() {
     let mut cfg = hooks_test_cfg();
     let mut a = gate_hook("test-hook", 150);
-    a.on_error = "b".to_string();
+    a.on_error = Some("b".to_string());
     let b = gate_hook("test-hook", 150);
     cfg.hooks.insert("a".to_string(), a);
     cfg.hooks.insert("b".to_string(), b);
@@ -2482,7 +2585,7 @@ fn test_hook_on_error_terminating_chain_ok() {
 
     let mut cfg = hooks_test_cfg();
     let mut c = gate_hook("test-hook", 150);
-    c.on_error = "cheapest".to_string();
+    c.on_error = Some("cheapest".to_string());
     cfg.hooks.insert("c".to_string(), c);
     if let Err(errs) = validate(&cfg) {
         assert!(
@@ -2495,6 +2598,7 @@ fn test_hook_on_error_terminating_chain_ok() {
 #[test]
 fn test_hook_reserved_name_rejected() {
     crate::dist_root_install::install();
+    crate::root::test_plugins::bind_operator();
     for reserved in [
         "weighted",
         "cheapest",
@@ -2866,6 +2970,9 @@ fn cost_cfg(model_names: &[&str]) -> RootCfg {
 
 /// The llm plane as the registry declares it: the classes its card prices.
 fn llm_plane() -> &'static busbar_kernel::plane_driver::registry::PlaneDecl {
+    // The registry holds the admitted plane images' rows only once the start stage has published
+    // them: a test whose first read is this one installs the distribution first.
+    crate::dist_root_install::install();
     busbar_kernel::plane_driver::registry::plane_decl_for(
         busbar_kernel::plane_driver::dispatch::fallback_key(),
     )
@@ -3639,7 +3746,15 @@ fn test_validate_role_binding_group_must_exist() {
 
 #[test]
 fn test_validate_role_binding_reserved_role_name_rejected() {
+    // The operator principal is the bound operator row's stated fact (OPERATOR-FROM-ADMITTED-AUTH):
+    // the process binds it at start, as `main` does. The deployment below activates no operator
+    // row (its chains are `keys` alone), and the principal id stays reserved.
     let mut cfg = make_root_cfg(valid_providers());
+    busbar_kernel::preflight::install_operator(crate::root::auth_bindings::operator_binding());
+    assert!(
+        !config::operator_principal_id().is_empty(),
+        "the linked operator row states its principal"
+    );
     cfg.auth = Some(auth_with_binding(
         &["keys"],
         "keys",
@@ -3660,6 +3775,7 @@ fn test_validate_role_binding_reserved_role_name_rejected() {
 /// `yaml` read as boot reads config.yaml (the linked grammar).
 fn read_yaml(yaml: &str) -> Result<config::DeployCfg, Vec<String>> {
     crate::dist_root_install::install();
+    crate::root::test_plugins::bind_operator();
     config::deploy_from_yaml_str(yaml, &crate::root::boot::axis_test_grammar())
         .map_err(|e| vec![e.to_string()])
 }
@@ -3696,6 +3812,7 @@ fn test_validate_runs_on_resolved_root_cfg_clean_config() {
     let yaml = operator
         + r#"
 listen: "0.0.0.0:8080"
+listen_insecure_transport: { accept: [plaintext], reason: "test fixture listener" }
 auth:
   chain:
     - keys
@@ -3799,6 +3916,7 @@ store:
 fn test_validate_accepts_plugin_backed_secret_module_config() {
     let yaml = r#"
 listen: "0.0.0.0:8080"
+listen_insecure_transport: { accept: [plaintext], reason: "test fixture listener" }
 providers:
   acme:
     api_key: { module: acme-vault, settings: { path: "secret/data/acme#key" } }
@@ -3829,6 +3947,7 @@ store:
 fn test_validate_runs_on_resolved_root_cfg_collects_new_surface_faults() {
     let yaml = r#"
 listen: "0.0.0.0:8080"
+listen_insecure_transport: { accept: [plaintext], reason: "test fixture listener" }
 auth:
   chain:
     - keys
@@ -3969,11 +4088,11 @@ fn test_validate_refuses_per_lane_durations_past_the_runtime_horizon() {
         .refusals()
         .expect_err("over-horizon per-lane durations must fail validation");
     for needle in [
-        "model 'm' has attempt_timeout_ms: 18446744073709551615, above the maximum",
-        "member 'm' has attempt_timeout_ms: 946080000001, above the maximum",
+        "BUSBAR-3105: model 'm' has attempt_timeout_ms: 18446744073709551615, above the maximum of 946080000000 ms",
+        "BUSBAR-3105: pool 'p' member 'm' has attempt_timeout_ms: 946080000001, above the maximum of 946080000000 ms",
     ] {
         assert!(
-            errs.iter().any(|e| e.contains(needle)),
+            errs.iter().any(|e| e.starts_with(needle)),
             "expected a named refusal containing {needle:?}; got: {errs:?}"
         );
     }
@@ -3999,6 +4118,8 @@ fn test_validate_refuses_per_lane_durations_past_the_runtime_horizon() {
 
 #[test]
 fn an_empty_error_map_is_valid_and_an_unknown_class_word_is_not() {
+    crate::dist_root_install::install();
+    crate::root::test_plugins::bind_operator();
     let cfg_with = |error_map: HashMap<String, String>| {
         let mut p = make_provider(proto_a(), "https://api.example.com", "API_KEY");
         p.error_map = error_map;
@@ -4010,10 +4131,18 @@ fn an_empty_error_map_is_valid_and_an_unknown_class_word_is_not() {
         validate(&cfg_with(HashMap::new())).is_ok(),
         "an empty error_map relies on the HTTP status and is valid"
     );
-    let errs = validate(&cfg_with(
-        [("1234".to_string(), "not_a_status_class".to_string())].into(),
-    ))
-    .expect_err("an unknown class word is refused");
+    // KA-F34 (D62): the class word is judged at resolve, for a provider a model reaches.
+    let errs = Doc::new()
+        .provider_mapping(
+            "p",
+            proto_a(),
+            "https://api.example.com",
+            ("1234", "not_a_status_class"),
+        )
+        .model("m", make_model("p", 10))
+        .read()
+        .err()
+        .expect("an unknown class word is refused");
     assert!(errs.join(" | ").contains("invalid StatusClass"), "{errs:?}");
 }
 
@@ -4354,8 +4483,8 @@ fn listener_refusals(tail: &str) -> Vec<String> {
 const LISTENER_TLS: &str = "{ cert: { module: source, settings: { id: cert } }, key: { module: source, settings: { id: key } } }";
 
 /// #359 SEC-L1 (owner ruling L1 "Refuse, give remedy"): a root listener without TLS refuses to boot unless its
-/// explicit, audited acceptance is written beside it. No address is exempt (the default loopback admin
-/// listener included), the refusal is coded and carries the one-line remedy, and only `plaintext` with a real
+/// explicit, audited acceptance is written beside it. Only a listener bound solely to loopback is exempt (UD-22: the default admin
+/// listener), the refusal is coded and carries the one-line remedy, and only `plaintext` with a real
 /// reason is an acceptance.
 #[test]
 fn a_root_listener_without_tls_refuses_unless_its_plaintext_acceptance_is_written() {
@@ -4368,15 +4497,15 @@ fn a_root_listener_without_tls_refuses_unless_its_plaintext_acceptance_is_writte
         })
     };
 
-    // Neither TLS nor an acceptance: both listeners refuse, loopback admin included, each with its remedy.
+    // Neither TLS nor an acceptance: the default data listener (0.0.0.0) refuses with its remedy; the default admin listener is bound to loopback only, which needs no acceptance (UD-22, docs BUSBAR-3172).
     let errors = listener_refusals("");
     assert!(
         refused(&errors, "listen_insecure_transport"),
         "a plaintext data listener refuses with its remedy: {errors:?}"
     );
     assert!(
-        refused(&errors, "admin_listen_insecure_transport"),
-        "the default loopback admin listener has no exemption: {errors:?}"
+        !refused(&errors, "admin_listen_insecure_transport"),
+        "the default loopback admin listener needs no acceptance: {errors:?}"
     );
     let errors = listener_refusals("admin_listen: 0.0.0.0:9090\nadmin_require_mtls: false\n");
     assert!(

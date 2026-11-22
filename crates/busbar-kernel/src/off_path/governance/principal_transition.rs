@@ -1249,7 +1249,7 @@ fn read_generation(rows: &dyn RecordRows, bytes: &[u8], depth: usize) -> Result<
     Ok(head)
 }
 
-/// Early anchor-store fence, including --ignore-overlay, before effective config is recovered.
+/// Early anchor-store fence, including --config-only, before effective config is recovered.
 fn guard_rows(
     rows: &dyn RecordRows,
     store_sha256: &str,
@@ -1461,7 +1461,7 @@ async fn native_receipt_snapshot(
     let mut snapshot = BTreeMap::new();
     for (address, bytes) in collection.rows {
         let bytes =
-            busbar_contract::kinds::RecordBytes::new(bytes.expose(&crate::seal::lend()).clone())
+            busbar_contract::kinds::RecordBytes::new(bytes.into_exposed(&crate::seal::lend()))
                 .map_err(|_| "principal receipt exceeds original record bound")?;
         snapshot.insert(address.key[prefix.len()..].to_vec(), bytes);
     }
@@ -1855,7 +1855,7 @@ pub async fn apply(
         },
     ];
     predicates.push(Predicate {
-        schema: plan.specification.witness.schema.clone(),
+        schema: plan.specification.witness.schema.clone().into(),
         key: hex::decode(&plan.specification.witness.key_hex).map_err(|_| "invalid witness")?,
         expected: Expected::Bytes(
             hex::decode(&plan.specification.witness.value_hex).map_err(|_| "invalid witness")?,
@@ -2373,7 +2373,7 @@ pub async fn reauthorize(
                     expected: Expected::Absent,
                 },
                 Predicate {
-                    schema: receipt.witness.schema.clone(),
+                    schema: receipt.witness.schema.clone().into(),
                     key: witness_key,
                     expected: Expected::Bytes(witness_value),
                 },
@@ -2546,7 +2546,7 @@ async fn initialize_namespace(
             return Err("invalid namespace witness".into());
         }
         predicates.push(Predicate {
-            schema: witness.schema.clone(),
+            schema: witness.schema.clone().into(),
             key,
             expected: Expected::Bytes(value),
         });

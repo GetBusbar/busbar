@@ -53,10 +53,13 @@ fn e2e_xdialect_a2a() {
     xdialect::run("a2a");
 }
 
+/// MCP's table is caller revision x upstream form x operation (XD-6), so it runs through its own
+/// runner (`e2e_support::xdialect_mcp`): sessions, the HTTP+SSE stream and a stdio child are no
+/// single request and answer.
 #[cfg(linked_section_tools)]
 #[test]
 fn e2e_xdialect_mcp() {
-    xdialect::run("mcp");
+    e2e_support::xdialect_mcp::run();
 }
 
 // ---------------------------------------------------------------------------------------------

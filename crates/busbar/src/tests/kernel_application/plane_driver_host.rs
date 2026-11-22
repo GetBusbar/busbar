@@ -43,10 +43,12 @@ async fn a_role_bound_standing_is_rechecked_against_the_live_snapshot_bindings()
         settings.is_object(),
         "the actual store settings are an object"
     );
+    // 1.6.0 always needs an admin credential: bind the linked operator before the read.
+    crate::root::test_plugins::bind_operator();
     let deploy = kernel::config::deploy_from_deserializer(
         serde_json::json!({
             "providers": {},
-            "auth": { "chain": [] },
+            "auth": crate::root::test_plugins::operator_auth(), "identity-providers": crate::root::test_plugins::operator_identity_providers(),
             "store": { "module": module, "settings": settings },
             "advanced": {  },
         }),
@@ -146,10 +148,12 @@ async fn the_host_hook_read_port_seals_one_access_amendment_on_the_node_journal(
             settings.is_object(),
             "the actual store settings are an object"
         );
+        // 1.6.0 always needs an admin credential: bind the linked operator before the read.
+        crate::root::test_plugins::bind_operator();
         let deploy = kernel::config::deploy_from_deserializer(
             serde_json::json!({
                 "providers": {},
-                "auth": { "chain": [] },
+                "auth": crate::root::test_plugins::operator_auth(), "identity-providers": crate::root::test_plugins::operator_identity_providers(),
                 "store": { "module": module, "settings": settings },
                 "advanced": {  },
             }),

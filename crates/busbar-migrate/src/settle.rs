@@ -124,9 +124,18 @@ pub struct Applied {
     text: String,
     report: Vec<String>,
     secrets: Vec<SecretFile>,
+    renamed: Vec<crate::renamed_pools::Renamed>,
 }
 
 impl Applied {
+    /// The groups a plane's answer renamed, `(1.5.5 name, written name)` (MIG-RENAME-GRANTS): the
+    /// role bindings of [`Applied::text`] already grant the written names, and the records step
+    /// rewrites each stored key's grant the same way.
+    #[must_use]
+    pub fn renamed(&self) -> &[(String, String)] {
+        &self.renamed
+    }
+
     /// The document after the settled answers.
     #[must_use]
     pub fn text(&self) -> &str {
@@ -258,9 +267,19 @@ fn settle_block(
         // are lifted off the section before the plane reads it, so the plane's bag never carries
         // them: they stay as the operator wrote them. A bag that states one otherwise is a plane
         // writing core's configuration: refused, nothing written. The one exception is a route
-        // audience the plane's migrate adds ([`settle_routes`]).
+        // audience the plane's migrate adds ([`settle_routes`]). The reserved section keys core
+        // consumes (the all-section `hooks:` attach list, `upstream_credentials`,
+        // `usage_observations`) are core's the same way: a plane's bag that leaves one out never
+        // drops the operator's (an all-pools gate would otherwise vanish on the upgrade).
         let mut settled = bag.clone();
-        for key in busbar_kernel::config::prepass::PLANE_CORE_KEYS {
+        for key in busbar_kernel::config::prepass::PLANE_CORE_KEYS
+            .into_iter()
+            .chain(
+                busbar_contract::section::RESERVED_SECTION_KEYS
+                    .iter()
+                    .copied(),
+            )
+        {
             let written = block.get_key(key);
             if key == busbar_kernel::config::prepass::PLANE_ROUTES_KEY {
                 if let Some(routes) =
@@ -680,11 +699,13 @@ pub fn apply_settled(
 ) -> Result<Applied, Refusal> {
     let mut report = Vec::new();
     let mut secrets = Vec::new();
+    let mut renamed: Vec<crate::renamed_pools::Renamed> = Vec::new();
     if settled.is_empty() {
         return Ok(Applied {
             text: text.to_owned(),
             report,
             secrets,
+            renamed,
         });
     }
     let template = Template::read(text, env, "config.yaml")?;
@@ -700,6 +721,7 @@ pub fn apply_settled(
             text: text.to_owned(),
             report,
             secrets,
+            renamed,
         });
     };
     for answer in settled {
@@ -730,7 +752,11 @@ pub fn apply_settled(
             )
         })?;
         let before = (stamped && !answer.core_cfg.is_empty()).then(|| block.clone());
+        let handed = (answer.placement == BagPlacement::Block).then(|| block.clone());
         settle_block(block, answer, &dir, &mut report, &mut secrets)?;
+        if let Some(handed) = handed {
+            renamed.extend(crate::renamed_pools::renamed(&handed, block));
+        }
         if let Some(before) = before {
             // On a stamped document an approval stands only beside the conversion it came from:
             // the instance's own section, written in an older shape that held the operator's root
@@ -766,6 +792,14 @@ pub fn apply_settled(
             }
         }
     }
+    // A 1.5.5 name two answers renamed differently is no certain rename for either.
+    let twice: Vec<String> = renamed
+        .iter()
+        .filter(|(old, _)| renamed.iter().filter(|(other, _)| other == old).count() > 1)
+        .map(|(old, _)| old.clone())
+        .collect();
+    renamed.retain(|(old, _)| !twice.contains(old));
+    crate::renamed_pools::rewrite_bindings(root, &renamed, &mut report);
     let patched = rewrite(text, template.tree(), &after, "config.yaml")?;
     if patched != text {
         template.parity(&patched, &after, env, "config.yaml")?;
@@ -774,6 +808,7 @@ pub fn apply_settled(
         text: patched,
         report,
         secrets,
+        renamed,
     })
 }
 

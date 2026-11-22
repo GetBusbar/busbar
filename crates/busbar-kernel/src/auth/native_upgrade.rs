@@ -61,6 +61,14 @@ impl NativeUpgradeRoute {
         if seat.driver.has_hooks(mounted.route) {
             return Err("the native upgrade path does not run route hooks");
         }
+        // D6: an upgrade route reads its caller's credential; on a plane that states its mount it
+        // is served only bound to that resource (`native_data::unbound_resource`).
+        if super::native_data::unbound_resource(seat) {
+            return Err(
+                "the plane states its mount and no public URL is configured to name the \
+                 resource it is, so the upgrade route would be served unbound",
+            );
+        }
         Ok(())
     }
 
@@ -175,8 +183,10 @@ impl NativeUpgradeRoute {
             return Err(DataRefused::Binding);
         }
         // The sender constraint as a data route judges it: its proof names core's public URL
-        // (else the plane's audience). This path hands no token to core's own verifier.
-        let snapshot = judge_sender(
+        // (else the plane's audience). This path hands no token to core's own verifier, and a
+        // credential core's issuer issued is core's alone to judge (`native_data::judge_by_core`):
+        // proven or presented as a bearer, it is refused here, never handed to an instance.
+        let (snapshot, proven) = judge_sender(
             binding.app(),
             snapshot,
             &self.chain,
@@ -185,6 +195,13 @@ impl NativeUpgradeRoute {
             false,
         )
         .await?;
+        if proven.is_some()
+            || super::native_keys::issued(binding.app(), &snapshot, &self.chain, self.cred_header())
+                .await?
+                .is_some()
+        {
+            return Err(DataRefused::Credential);
+        }
         if let Some(audience) = self.audience.as_deref() {
             super::native_data::refuse_foreign_audience(&snapshot, &self.chain, audience)?;
         }
@@ -198,6 +215,9 @@ impl NativeUpgradeRoute {
             return Err(DataRefused::Credential);
         };
         let mut key = None;
+        // The reason the gate's closure refused for (the gate reports only that it did): a key
+        // without the grant is row 10, a disabled key row 3, as on the data path.
+        let mut refused = DataRefused::Policy;
         let lease = binding
             .handle()
             .admit_current(binding.app(), binding.invocation(), |app| {
@@ -208,15 +228,13 @@ impl NativeUpgradeRoute {
                 {
                     return Err(DataRefused::Binding);
                 }
-                key = Some(super::native_data::governed_key(
-                    app,
-                    &prepared,
-                    &self.chain,
-                    now,
-                )?);
+                key = Some(
+                    super::native_data::governed_key(app, &prepared, &self.chain, now)
+                        .inspect_err(|reason| refused = *reason)?,
+                );
                 Ok(())
             })
-            .map_err(|_| DataRefused::Policy)?;
+            .map_err(|_| refused)?;
         match prepared.claim_classified().await {
             super::native_admin::NativeReplayClaim::Claimed => {}
             super::native_admin::NativeReplayClaim::Duplicate => return Err(DataRefused::Replay),

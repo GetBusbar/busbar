@@ -418,7 +418,7 @@ pub(crate) fn carry_plaintext_providers(
 
 /// The reason the upgrade writes in a provider's own acceptance for its 1.5.5 plaintext token endpoint on
 /// loopback (UD-60 shape): one printable line that says who wrote it and why.
-pub const CARRIED_TOKEN_URL_REASON: &str =
+const CARRIED_TOKEN_URL_REASON: &str =
     "1.5.5 fetched this provider's tokens from its loopback http:// token_url, carried by the 1.6.0 upgrade";
 
 /// The warning line of a carried token-endpoint acceptance reads `BUSBAR-3162: providers.<name>` then this.
@@ -571,7 +571,7 @@ mod tests {
     }
 
     fn facts(env: crate::Env) -> Facts {
-        let mut facts = Facts::of_process(Vec::new(), Vec::new());
+        let mut facts = Facts::of_process(Vec::new(), Vec::new(), "BUSBAR_PROVIDERS");
         facts.env = env;
         facts
     }
