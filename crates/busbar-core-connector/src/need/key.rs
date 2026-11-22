@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! THE NEED POOL (IF 6.1, 13): conns keyed by value, so a hit is always a conn dialled, judged and
+//! THE NEED REUSE SET (IF 6.1, 13): conns keyed by value, so a hit is always a conn dialled, judged and
 //! verified for this very destination and name.
 //!
 //! [`NeedKey`] isolates runtime instances, compares `dest`, `sni` and `alpn` by value (never by their hash), carries the judged
@@ -63,31 +63,31 @@ pub struct Pooled<V> {
     /// The ALPN negotiated when it was dialled or upgraded (empty when none).
     pub alpn: Box<str>,
     /// The guard publication generation its dial was judged under (`crate::guard::generation`): a conn
-    /// judged before a later `Guard::publish` is never lent again (C-POOL-STATE, C-POOL-WARM).
+    /// judged before a later `Guard::publish` is never lent again (C-REUSE SET-STATE, C-REUSE SET-WARM).
     pub judged_under: u64,
 }
 
-/// The pool, generic over its hasher (the binary uses [`RandomState`]; a test may pin a constant
+/// The reuse set, generic over its hasher (the binary uses [`RandomState`]; a test may pin a constant
 /// one to prove a hit never rests on the hash alone).
 #[derive(Debug)]
-pub struct NeedPool<V, S = RandomState> {
+pub struct NeedReuse<V, S = RandomState> {
     map: Mutex<HashMap<NeedKey, Vec<Pooled<V>>, S>>,
     per_key: usize,
 }
 
-impl<V> NeedPool<V, RandomState> {
-    /// A pool holding at most `per_key` idle conns per key.
+impl<V> NeedReuse<V, RandomState> {
+    /// A reuse set holding at most `per_key` idle conns per key.
     #[must_use]
     pub fn new(per_key: usize) -> Self {
         Self::with_hasher(per_key, RandomState::new())
     }
 }
 
-impl<V, S: BuildHasher> NeedPool<V, S> {
-    /// A pool over `hasher`.
+impl<V, S: BuildHasher> NeedReuse<V, S> {
+    /// A reuse set over `hasher`.
     #[must_use]
     pub fn with_hasher(per_key: usize, hasher: S) -> Self {
-        NeedPool {
+        NeedReuse {
             map: Mutex::new(HashMap::with_hasher(hasher)),
             per_key,
         }
@@ -107,7 +107,7 @@ impl<V, S: BuildHasher> NeedPool<V, S> {
         hit
     }
 
-    /// Pool `conn` under `key`. Over the per-key cap the conn comes back for the caller to close.
+    /// Reuse set `conn` under `key`. Over the per-key cap the conn comes back for the caller to close.
     ///
     /// # Errors
     /// The conn itself, when the key already holds `per_key` idle conns.
