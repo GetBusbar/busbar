@@ -113,7 +113,7 @@ async fn dial(server: Tls, trust: &EgressTrust, name: &str) -> Result<(), String
 async fn dial_config(server: Tls, config: rustls::ClientConfig, name: &str) -> Result<(), String> {
     let (server_io, client_io) = tokio::io::duplex(8192);
     let serving = tokio::spawn(async move {
-        let raw: Box<dyn RawIo> = Box::new(TokioAsyncReadCompatExt::compat(server_io));
+        let raw = TokioAsyncReadCompatExt::compat(server_io);
         let mut secured = server
             .wrap(crate::raw_progress::test_io(
                 raw,
@@ -137,7 +137,7 @@ async fn dial_config(server: Tls, config: rustls::ClientConfig, name: &str) -> R
         Arc::new(config),
         ServerName::try_from(name.to_string()).unwrap(),
     );
-    let raw: Box<dyn RawIo> = Box::new(TokioAsyncReadCompatExt::compat(client_io));
+    let raw = TokioAsyncReadCompatExt::compat(client_io);
     let client = async {
         let mut secured = dial
             .wrap(crate::raw_progress::test_io(
