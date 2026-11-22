@@ -236,12 +236,15 @@ else
   case "$SPEC_TRIPLE" in
     *-windows-msvc) CRT_FLAG="-Ctarget-feature=+crt-static" ;;
   esac
+  # The capture tool is built before, and apart from, the measured build: no remap flags, no receipt wrapper.
+  cargo build --locked -p busbar-release-tools --bin cargo-capture --target-dir target/release-tools
+  CARGO_CAPTURE="$(pwd)/target/release-tools/debug/cargo-capture"
   # Path remapping, the same two flags pgo-build.sh passes (see REMAP_FLAGS there).
   REMAP_HOME="${CARGO_HOME:-$HOME/.cargo}"
   case "$(pwd)$REMAP_HOME" in *[[:space:]]*) echo "[release-build] the checkout or CARGO_HOME path contains whitespace; --remap-path-prefix cannot be passed through RUSTFLAGS" >&2; exit 1 ;; esac
   REMAP_FLAGS="--remap-path-prefix=$(pwd)=/busbar --remap-path-prefix=$REMAP_HOME=/cargo"
   BUSBAR_PROVENANCE_SOURCE="$RECEIPT_SOURCE" BUSBAR_PROVENANCE_WRAPPER=1 RUSTC_WRAPPER="$RECEIPT_WRAPPER" \
-  RUSTFLAGS="${REMAP_FLAGS}${EMIT_RELOCS:+ $EMIT_RELOCS}${LSE_FLAG:+ $LSE_FLAG}${CRT_FLAG:+ $CRT_FLAG}" "$PY" scripts/release/cargo_capture.py --directory "$EVIDENCE_DIR/cargo-core" -- build --release --locked --manifest-path dist/default/Cargo.toml --bin busbar --target-dir target --target "$SPEC_TRIPLE"
+  RUSTFLAGS="${REMAP_FLAGS}${EMIT_RELOCS:+ $EMIT_RELOCS}${LSE_FLAG:+ $LSE_FLAG}${CRT_FLAG:+ $CRT_FLAG}" "$CARGO_CAPTURE" --directory "$EVIDENCE_DIR/cargo-core" -- build --release --locked --manifest-path dist/default/Cargo.toml --bin busbar --target-dir target --target "$SPEC_TRIPLE"
   BIN="target/${SPEC_TRIPLE}/release/${SPEC_EXE}"
   scripts/build-provenance-gate.sh "$BIN" release false
 fi

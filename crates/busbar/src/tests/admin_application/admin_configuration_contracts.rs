@@ -179,6 +179,8 @@ async fn test_admin_v1_config_validate_dry_run() {
     document["identity-providers"][operator] = json::json!({
         "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) },
     });
+    let auth = document["auth"].clone();
+    let identity_providers = document["identity-providers"].clone();
     let (addr, handle, _book) =
         crate::distribution::rig::actual_root(document, &directory, &module).await;
     let client = reqwest::Client::new();
@@ -198,6 +200,9 @@ async fn test_admin_v1_config_validate_dry_run() {
 
     let proposed = json::json!({
         "config": {
+            "auth": auth,
+            "identity-providers": identity_providers,
+            "listen_insecure_transport": {"accept": ["plaintext"], "reason": "test fixture data listener"},
             "providers": { "acme": { "api_key": { "env": "ACME_KEY" } } },
             "store": {"module": module, "settings": settings},
             "plugins": plugin_document
@@ -226,6 +231,9 @@ async fn test_admin_v1_config_validate_dry_run() {
 
     let proposed = json::json!({
         "config": {
+            "auth": auth,
+            "identity-providers": identity_providers,
+            "listen_insecure_transport": {"accept": ["plaintext"], "reason": "test fixture data listener"},
             "secrets": { "acme-vault": { "module": "acme-vault", "settings": {} } },
             "providers": {},
             "store": {"module": module, "settings": settings},
@@ -295,6 +303,8 @@ async fn test_admin_v1_config_validate_accepts_1_6_0_additive_top_level_keys() {
     document["identity-providers"][operator] = json::json!({
         "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) },
     });
+    let auth = document["auth"].clone();
+    let identity_providers = document["identity-providers"].clone();
     let (addr, handle, _book) =
         crate::distribution::rig::actual_root(document, &directory, &module).await;
     let client = reqwest::Client::new();
@@ -304,7 +314,8 @@ async fn test_admin_v1_config_validate_accepts_1_6_0_additive_top_level_keys() {
         "config": {
             "oauth_as": null,
             "providers": {},
-            "auth": {"chain": []},
+            "auth": auth,
+            "identity-providers": identity_providers,
             "listen_insecure_transport": {"accept": ["plaintext"], "reason": "test fixture data listener"},
             "store": {"module": module, "settings": settings},
             "plugins": plugin_document
@@ -396,6 +407,7 @@ async fn test_admin_v1_config_apply_accepts_the_boot_shape_and_refuses_an_unknow
 
     let lifted = apply(json::json!({
         "oauth_as": null,
+        "listen_insecure_transport": {"accept": ["plaintext"], "reason": "test fixture data listener"},
         "providers": {},
         "auth": auth,
         "identity-providers": identity_providers,
