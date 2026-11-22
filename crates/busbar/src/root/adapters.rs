@@ -242,17 +242,18 @@ impl RetainedBreaker {
     fn read_lane(&self, model: &str) -> Option<(u64, u64, CellState)> {
         let lanes = self.lanes.lock().unwrap_or_else(PoisonError::into_inner);
         let destinations = lanes.get(model)?;
-        Some(destinations.iter().fold(
-            (0, 0, CellState::Closed),
-            |(ok, err, state), &at| {
-                let (o, e) = self.unit.lifetime(at).unwrap_or_default();
-                (
-                    ok.saturating_add(o),
-                    err.saturating_add(e),
-                    self.unit.state(at).map_or(state, |held| state.worse(held)),
-                )
-            },
-        ))
+        Some(
+            destinations
+                .iter()
+                .fold((0, 0, CellState::Closed), |(ok, err, state), &at| {
+                    let (o, e) = self.unit.lifetime(at).unwrap_or_default();
+                    (
+                        ok.saturating_add(o),
+                        err.saturating_add(e),
+                        self.unit.state(at).map_or(state, |held| state.worse(held)),
+                    )
+                }),
+        )
     }
 }
 
@@ -289,7 +290,6 @@ fn kernel_state(state: CellState) -> busbar_kernel::store::BreakerState {
 }
 
 impl RetainedBreaker {
-
     /// The lifetime budget of `member` under a cap of `max_requests`: the budget the member already
     /// holds, its remaining count lowered to `min(remaining, max_requests)`, or a fresh one for a
     /// member not capped before. Never refilled.
