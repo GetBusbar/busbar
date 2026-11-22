@@ -1077,7 +1077,7 @@ fn denial_outcome(status: axum::http::StatusCode) -> Option<Outcome> {
         // A path or verb the router does not serve, asked by a caller the middleware admitted:
         // the admin envelope's own `not_found` / `method_not_allowed`. It refuses this request,
         // so it records its unit and carries its authority to the listener like any other.
-        404 => Some(Outcome::Refused(StepName::Route, ReasonCode::NotFound)),
+        404 => Some(Outcome::Refused(StepName::Route, ReasonCode::NoDestination)),
         405 => Some(Outcome::Refused(
             StepName::Route,
             ReasonCode::MethodNotAllowed,
