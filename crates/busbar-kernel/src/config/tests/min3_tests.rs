@@ -371,16 +371,9 @@ secrets:
 }
 
 /// A deployment read under a grammar that admits one plane instance per name, each section written
-/// under its root term (`mcp` -> `tools:`, `a2a` -> `agents:`; DESIGN-REFINE G2).
+/// under its root term, which for these planes is the plane key (`tools:`, `agents:`; DESIGN-REFINE G2).
 fn plane_deploy(yaml: &str, instances: &[&str]) -> crate::config::DeployCfg {
     use crate::config::grammar::{Item, ItemKind, Standing};
-    fn term(name: &str) -> &str {
-        match name {
-            "mcp" => "tools",
-            "a2a" => "agents",
-            other => other,
-        }
-    }
     let grammar = crate::config::Grammar::new(Default::default(), Default::default(), Vec::new())
         .with_items(
             instances
@@ -397,7 +390,7 @@ fn plane_deploy(yaml: &str, instances: &[&str]) -> crate::config::DeployCfg {
         .with_section_keys(
             instances
                 .iter()
-                .map(|name| (term(name).to_owned(), (*name).to_owned())),
+                .map(|name| ((*name).to_owned(), (*name).to_owned())),
         );
     crate::config::deploy_from_yaml_str(yaml, &grammar)
         .unwrap_or_else(|e| panic!("the config parses: {e}"))
@@ -417,12 +410,12 @@ tools:
 agents:
   peer: { url: "https://agent.example/a2a" }
 "#,
-        &["mcp", "a2a"],
+        &["tools", "agents"],
     );
     let bag = deploy
         .instance_sections
-        .get("mcp")
-        .expect("the mcp section");
+        .get("tools")
+        .expect("the tools section");
     assert!(
         bag.get("insecure_transport").is_none(),
         "insecure_transport is lifted off before the plane sees its section: {bag:?}"
@@ -430,22 +423,22 @@ agents:
     assert!(bag.get("docs").is_some(), "the plane keeps its own entries");
     let cfg = crate::config::resolve(&deploy, &std::collections::HashMap::new()).expect("resolves");
     assert_eq!(
-        crate::appbuild::instance_limits(&cfg, "mcp", "mcp").accept,
+        crate::appbuild::instance_limits(&cfg, "tools", "tools").accept,
         Accept(Accept::PLAINTEXT)
     );
     assert_eq!(
         cfg.min3
             .insecure_transport
-            .get(&(Box::from("mcp"), Box::from("mcp")))
+            .get(&(Box::from("tools"), Box::from("tools")))
             .map(|t| &*t.reason),
         Some("loopback test upstream")
     );
     assert_eq!(
-        crate::appbuild::instance_limits(&cfg, "a2a", "a2a").accept,
+        crate::appbuild::instance_limits(&cfg, "agents", "agents").accept,
         Accept::default(),
         "a plane section without the key: verified TLS only"
     );
-    assert!(cfg.instance_sections()["mcp"]
+    assert!(cfg.instance_sections()["tools"]
         .get("insecure_transport")
         .is_none());
 }
@@ -462,7 +455,7 @@ tools:
 agents:
   insecure_transport: { accept: plaintext }
 "#,
-        &["mcp", "a2a"],
+        &["tools", "agents"],
     ))
     .err()
     .expect("refused");
@@ -868,7 +861,7 @@ fn route_auth_instances_parse_by_plane_and_route_and_refuse_naming_the_path() {
     let with = |routes: &str| {
         let mut cfg = deploy("providers: {}\n");
         cfg.plane_routes.insert(
-            "streaming".into(),
+            "streams".into(),
             busbar_contract::yaml::from_str(routes).expect("yaml"),
         );
         cfg
@@ -877,7 +870,7 @@ fn route_auth_instances_parse_by_plane_and_route_and_refuse_naming_the_path() {
         .unwrap()
         .route_auth_instances;
     assert_eq!(
-        parsed[&(Box::from("streaming"), 5)],
+        parsed[&(Box::from("streams"), 5)],
         vec![Box::<str>::from("twilio"), Box::from("standard")]
     );
     assert!(parse_min3(&deploy("providers: {}\n"))
@@ -885,19 +878,16 @@ fn route_auth_instances_parse_by_plane_and_route_and_refuse_naming_the_path() {
         .route_auth_instances
         .is_empty());
     for (routes, path) in [
-        (
-            "{five: {auth_instances: [twilio]}}",
-            "streaming.routes.five",
-        ),
+        ("{five: {auth_instances: [twilio]}}", "streams.routes.five"),
         (
             "{\"5\": {auth_instances: []}}",
-            "streaming.routes.5.auth_instances",
+            "streams.routes.5.auth_instances",
         ),
         (
             "{\"5\": {auth_instances: [a, a]}}",
-            "streaming.routes.5.auth_instances",
+            "streams.routes.5.auth_instances",
         ),
-        ("{\"5\": {auth: principal}}", "streaming.routes"),
+        ("{\"5\": {auth: principal}}", "streams.routes"),
     ] {
         let why = parse_min3(&with(routes)).err().expect(routes);
         assert!(
@@ -908,7 +898,7 @@ fn route_auth_instances_parse_by_plane_and_route_and_refuse_naming_the_path() {
 }
 
 /// D6 / DESIGN-REFINE §17: `<plane>.routes.<id>.audience` is core's, the form a plane's migrate writes
-/// back (plane-mcp binds the 1.5.5 `canonical_uri` on routes 2, 3 and 4). The written document must
+/// back (plane-tools binds the 1.5.5 `canonical_uri` on routes 2, 3 and 4). The written document must
 /// load again on the next boot (CF8-MCP-MIGRATE-REBOOT: it was refused BUSBAR-3129 `unknown field
 /// audience`), beside or without `auth_instances`; an audience no token can name is refused naming
 /// its path, never dropped.
@@ -917,7 +907,7 @@ fn route_audience_is_read_by_plane_and_route_beside_auth_instances_and_refused_w
     let with = |routes: &str| {
         let mut cfg = deploy("providers: {}\n");
         cfg.plane_routes.insert(
-            "mcp".into(),
+            "tools".into(),
             busbar_contract::yaml::from_str(routes).expect("yaml"),
         );
         cfg
@@ -932,7 +922,7 @@ fn route_audience_is_read_by_plane_and_route_beside_auth_instances_and_refused_w
         assert_eq!(
             parsed
                 .route_audiences
-                .get(&(Box::from("mcp"), route))
+                .get(&(Box::from("tools"), route))
                 .map(|a| &**a),
             Some(AUDIENCE),
             "route {route}"
@@ -940,7 +930,7 @@ fn route_audience_is_read_by_plane_and_route_beside_auth_instances_and_refused_w
     }
     assert_eq!(
         parsed.route_auth_instances.keys().collect::<Vec<_>>(),
-        vec![&(Box::<str>::from("mcp"), 4)],
+        vec![&(Box::<str>::from("tools"), 4)],
         "a route that writes no auth_instances states no explicit chain"
     );
     for written in [
@@ -954,7 +944,7 @@ fn route_audience_is_read_by_plane_and_route_beside_auth_instances_and_refused_w
             .err()
             .expect(written);
         assert!(
-            why.iter().any(|reason| reason.contains("mcp.routes")),
+            why.iter().any(|reason| reason.contains("tools.routes")),
             "{written}: {why:?}"
         );
     }
@@ -1360,12 +1350,12 @@ tools:
   docs: { url: "http://127.0.0.1:9000/mcp" }
   insecure_transport: { accept: plaintext, reason: "loopback test upstream" }
 "#,
-        &["mcp"],
+        &["tools"],
     );
     let cfg = crate::config::resolve(&deploy, &std::collections::HashMap::new()).expect("resolves");
     assert!(cfg
         .min3
         .insecure_transport
-        .contains_key(&(Box::from("mcp"), Box::from("mcp"))));
+        .contains_key(&(Box::from("tools"), Box::from("tools"))));
     assert_eq!(instance_acceptances(&cfg), Vec::new());
 }
