@@ -676,15 +676,35 @@ impl AdminService {
 
         let now = busbar_kernel::store::now();
 
-        prune_catalog_cache(&mut catalog_cache().lock().unwrap(), now);
+        // A cached entry is proven at the clock reading that keyed it (`inserted_at`), so an
+        // unchanged directory fingerprints the same way on every read of that entry (see
+        // `archive_stat_key`); a miss scans and keys its entry at this read's `now`.
+        let proving = {
+            let mut cache = catalog_cache().lock().unwrap();
+            prune_catalog_cache(&mut cache, now);
+            cache
+                .get(&self.app.plugins_dir)
+                .map(|entry| entry.inserted_at)
+        };
+        let fingerprint_at = |reference: u64| {
+            plugins_dir_fingerprint_at(
+                &self.app.plugins_dir,
+                &|file| admission.is_tarball(file),
+                admission.max_tarball_bytes(),
+                reference,
+            )
+        };
+        let key_of = |fingerprint: u64| {
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            fingerprint.hash(&mut hasher);
+            (admission as *const dyn PluginAdmission as *const ()).hash(&mut hasher);
+            format!("{:?}", self.app.plugins_cfg).hash(&mut hasher);
+            hasher.finish()
+        };
 
         static FINGERPRINT_WARNED: std::sync::atomic::AtomicBool =
             std::sync::atomic::AtomicBool::new(false);
-        let before = match plugins_dir_fingerprint(
-            &self.app.plugins_dir,
-            &|file| admission.is_tarball(file),
-            admission.max_tarball_bytes(),
-        ) {
+        let before = match fingerprint_at(proving.unwrap_or(now)) {
             Ok(fp) => {
                 FINGERPRINT_WARNED.store(false, std::sync::atomic::Ordering::Relaxed);
                 Some(fp)
@@ -710,29 +730,27 @@ impl AdminService {
             }
         };
 
-        if let Some(before) = before {
-            let mut hasher = std::collections::hash_map::DefaultHasher::new();
-            before.hash(&mut hasher);
-            (admission as *const dyn PluginAdmission as *const ()).hash(&mut hasher);
-            format!("{:?}", self.app.plugins_cfg).hash(&mut hasher);
-            let key = hasher.finish();
-
+        if let (Some(before), Some(at)) = (before, proving) {
+            let key = key_of(before);
             if let Some(entry) = catalog_cache().lock().unwrap().get(&self.app.plugins_dir) {
-                if entry.key == key {
+                if entry.inserted_at == at && entry.key == key {
                     out.extend(entry.rows.iter().cloned());
                     return Ok(out);
                 }
             }
+        }
+        // A miss whose proof was judged at an older reading reads the directory again at `now`,
+        // the reading its scan is proven and keyed at.
+        let before = match (before, proving) {
+            (Some(_), Some(at)) if at != now => fingerprint_at(now).ok(),
+            (before, _) => before,
+        };
 
+        if let Some(before) = before {
+            let key = key_of(before);
             let (rows, settled) = consistent_scan(
                 before,
-                || {
-                    plugins_dir_fingerprint(
-                        &self.app.plugins_dir,
-                        &|file| admission.is_tarball(file),
-                        admission.max_tarball_bytes(),
-                    )
-                },
+                || fingerprint_at(now),
                 || {
                     Self::scan_store_plugin_rows(
                         &self.app.plugins_dir,
@@ -2540,6 +2558,7 @@ fn validate_config_blocking(
 ) -> Result<Result<ConfigValidateView, AdminError>, AdminError> {
     let grammar = super::phase_one(
         &plugins,
+        &std::collections::BTreeMap::new(),
         busbar_kernel::config::grammar::Fetch::None,
         "config.validate",
         rules.as_ref(),

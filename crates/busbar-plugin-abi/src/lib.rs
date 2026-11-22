@@ -48,6 +48,7 @@ pub mod host_side;
 pub mod json;
 pub mod kind;
 pub mod kinds;
+pub mod ladder;
 #[cfg(feature = "memio")]
 pub mod memio;
 pub mod need;
