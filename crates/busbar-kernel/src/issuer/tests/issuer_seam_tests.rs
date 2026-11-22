@@ -99,6 +99,7 @@ pub(crate) fn owner() -> IssuerHandle {
             input_schema: || busbar_contract::json::json!({"type": "object"}),
             check: |_| Ok(Vec::new()),
             build: owner_build,
+            settle: |_, _| Box::pin(async { Ok(()) }),
             mount: same,
             mount_operator: same,
             judge: owner_judge,
