@@ -100,7 +100,7 @@ pub(super) fn before_verification(
         .driver
         .render_unverified(route, &head.method, &head.target, &record)
     {
-        Some(rendered) => core_answer::in_dialect(core, rendered),
+        Some(rendered) => core_answer::in_dialect(core, refusal, rendered),
         None => core,
     };
     data::refusal_response(answer.into_items(), &binding.request().storage())
@@ -156,7 +156,7 @@ pub(super) fn route(
     binding: &RequestBinding,
     refusal: Refusal,
     verified: bool,
-    text: &str,
+    text: &'static str,
     challenge: Option<&str>,
     renderer: Option<Renderer<'_>>,
 ) -> Result<Response, InputError> {

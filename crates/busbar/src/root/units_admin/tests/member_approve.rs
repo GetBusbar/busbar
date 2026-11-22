@@ -127,6 +127,7 @@ async fn a_node(trust: Arc<busbar_kernel::host_services::KernelServices>) -> axu
         bare,
         crate::root::kernel::new_kernel(),
         1 << 20,
+        std::sync::Arc::new(busbar_core_admin::keys::KeyReplayCache::new()),
         move |dispatch| {
             let mut units = crate::root::kernel::ProductionUnits::admin_only_sharing(
                 dispatch,
