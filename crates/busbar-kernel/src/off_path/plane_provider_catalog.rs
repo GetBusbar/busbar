@@ -69,7 +69,7 @@ fn name_ok(name: &str) -> bool {
     !name.is_empty() && !name.chars().any(char::is_control)
 }
 
-/// The dialect a member speaks: its entry's `protocol`, one fact in one place (DESIGN-REFINE PROVIDERS
+/// The wire format a member speaks: its entry's `protocol`, one fact in one place (DESIGN-REFINE PROVIDERS
 /// question 1). A member naming `provider:` states none; one that restates a different word is refused
 /// ([`restated_protocol`]), so the entry's binding is never presented a second way.
 fn dialect<'a>(model: &'a ModelCfg, providers: &'a ResolvedProviders) -> Option<&'a str> {
@@ -78,7 +78,7 @@ fn dialect<'a>(model: &'a ModelCfg, providers: &'a ResolvedProviders) -> Option<
 
 /// The refusal of a member at `at` that restates a protocol other than its entry's. An equal word is the
 /// entry's own and is left to the plane's migration to drop; a different one would rebind the entry's
-/// credential to another dialect. Names the member, the entry, both words and the fix, never a value.
+/// credential to another wire format. Names the member, the entry, both words and the fix, never a value.
 fn restated_protocol(at: &str, model: &ModelCfg, entry: &str) -> Option<String> {
     let word = model.protocol.as_deref()?;
     (word != entry).then(|| {
@@ -244,7 +244,7 @@ fn own_members(deploy: &DeployCfg, plane: &ProviderPlane) -> Result<Own, Vec<Str
     let key = section_key(deploy, plane);
     let member_paths: Vec<&str> = plane.member_paths.iter().map(String::as_str).collect();
     let group_paths: Vec<&str> = plane.group_paths.iter().map(String::as_str).collect();
-    // Core's words at the block's top level name no group (1.5.5 refused a pool so named).
+    // Core's words at the block's top level name no group (1.5.5 refused a member set so named).
     let reserved: Vec<String> = RESERVED_SECTION_KEYS
         .iter()
         .filter(|word| **word != USAGE_OBSERVATIONS_KEY)
@@ -460,7 +460,7 @@ pub fn resolve(
             }
         }
         // A member of a group is served when it is one of the plane's own, through a provider
-        // speaking the plane's dialect; each member that is not is refused once, by its cause.
+        // speaking the plane's wire format; each member that is not is refused once, by its cause.
         for (name, pool) in &own.pools {
             if !name_ok(name) {
                 errors.push(format!(
@@ -698,14 +698,14 @@ pub fn resolve(
     Ok(catalogs)
 }
 
-/// Where a pool's members are read from: one plane's own members (ROOT-TERM-CUT G4), with its
+/// Where a member set's members are read from: one plane's own members (ROOT-TERM-CUT G4), with its
 /// block's all-group `upstream_credentials` default.
 struct Members<'a> {
     models: &'a dyn Fn(&str) -> Option<&'a ModelCfg>,
     credentials: Option<busbar_contract::config::UpstreamCreds>,
 }
 
-/// What every pool of one resolve reads beside its members.
+/// What every member set of one resolve reads beside its members.
 struct Inputs<'a> {
     deploy: &'a DeployCfg,
     providers: &'a ResolvedProviders,
@@ -804,8 +804,8 @@ fn add_pool(
 }
 
 impl CatalogPlan {
-    /// Auth selection shares a provider/dialect binding, while custody remains keyed by the
-    /// complete selected pool/member route. This does not select or open an auth port. Keyed once
+    /// Auth selection shares a provider/wire format binding, while custody remains keyed by the
+    /// complete selected member set/member route. This does not select or open an auth port. Keyed once
     /// per configured target, when the root stages the catalog's auth rows.
     pub fn attempt_key(
         &self,

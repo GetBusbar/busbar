@@ -31,7 +31,7 @@
 //! instance of it, hand-built. So all three of these are LOUD errors at `--validate`/boot:
 //!
 //! 1. a stream this release has **no producer** for ([`stream_produced`]);
-//! 2. a stream the instance's **module cannot carry** (the streams its sink declares);
+//! 2. a stream the instance's **module cannot carry** (the flows its sink declares);
 //! 3. a `fields:` list that omits a **pinned** field, or names a field this release does not
 //!    produce.
 
@@ -85,7 +85,7 @@ pub(crate) fn produced_fields(stream: ExportStream) -> &'static [ExportField] {
     }
 }
 
-/// The streams whose records carry the unit's label facts as `attr.<name>` members
+/// The flows whose records carry the unit's label facts as `attr.<name>` members
 /// (docs/plugin-interface-1.6-growth.md, Export: "`attr.<key>` (one per FK_LABEL fact, opaque
 /// key/value)"): the per-request log, the one per-request record this release produces.
 pub(crate) const ATTR_STREAMS: &[ExportStream] = &[ExportStream::Logs];
@@ -96,7 +96,7 @@ pub(crate) const ATTR_PREFIX: &str = "attr.";
 /// The name a record's read amendment states for its label members, whatever their names.
 pub(crate) const ATTR_MEMBERS: &str = "attr.*";
 
-/// One sink's PROJECTION: the streams it subscribes to and the fields it is granted, as two dense
+/// One sink's PROJECTION: the flows it subscribes to and the fields it is granted, as two dense
 /// bitmasks. `Copy` and pointer-free, so the request-finish path reads it with an `AND`+compare.
 ///
 /// The field mask is a GRANT, not a filter: [`ProjectedRecord`] can only write a field the mask
@@ -106,7 +106,7 @@ pub(crate) struct Projection {
     streams: u16,
     fields: u64,
     /// The sink is granted the unit's label facts (`attr.<name>`, one member per FK_LABEL fact
-    /// its plane stated) on the streams that carry them ([`ATTR_STREAMS`]).
+    /// its plane stated) on the flows that carry them ([`ATTR_STREAMS`]).
     attrs: bool,
 }
 

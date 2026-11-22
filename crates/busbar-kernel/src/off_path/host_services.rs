@@ -283,7 +283,7 @@ impl KernelServices {
 }
 
 /// A sighting that changes a counterparty's trust state (a drift demotion, or the automatic clear
-/// that restores it): its durable settlement on the pool and the kernel's audit row. It runs once per
+/// that restores it): its durable settlement on the member set and the kernel's audit row. It runs once per
 /// trust-state change, never for a sighting that leaves the state as it was.
 pub(crate) fn settle_sighting(
     (d, pool): (&Demotions, &dyn Offload),

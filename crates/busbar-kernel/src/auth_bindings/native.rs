@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Generation-owned native credentials, selected by the actual pool/member attempt.
+//! Generation-owned native credentials, selected by the actual member set/member attempt.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -369,7 +369,7 @@ pub enum SelectedCredential {
     Required(Arc<NativeBinding>),
 }
 
-/// Pool -> member -> the destination and the credential its route selects.
+/// Member set -> member -> the destination and the credential its route selects.
 type BindingRows = BTreeMap<Box<str>, BTreeMap<Box<str>, (DestinationId, SelectedCredential)>>;
 
 /// Every configured row is explicit, including no-auth rows. Omission never grants permission.

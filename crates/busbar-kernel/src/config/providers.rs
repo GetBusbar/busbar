@@ -11,8 +11,8 @@ use serde_json::Value;
 use busbar_contract::secret_ref::SecretRef;
 
 pub struct ProviderCfg {
-    /// The dialect the provider speaks, as the catalog (or a deployment override) names it, carried
-    /// as an opaque word. The kernel supplies no dialect of its own (BUSBAR-1.6.0.md #49: the kernel
+    /// The wire format the provider speaks, as the catalog (or a deployment override) names it, carried
+    /// as an opaque word. The kernel supplies no wire format of its own (BUSBAR-1.6.0.md #49: the kernel
     /// contains zero transport-protocol literals), so an omitted key here is EMPTY. A resolved
     /// provider always carries one, because the catalog's `ProviderDef::protocol` is required; the
     /// default for a key omitted elsewhere is the speaking plane's own.
@@ -47,14 +47,14 @@ pub struct ProviderCfg {
     /// (decimal-int, IPv4-mapped IPv6, trailing-dot). For an everywhere-unblock use
     /// `security.allow_metadata_hosts`; for a full disable use `security.allow_all_metadata`.
     /// Loopback / RFC-1918 / CGNAT / public targets are allowed regardless — a client never chooses a
-    /// provider URL (model NAME → operator pool → operator URL), so private upstreams pose no
+    /// provider URL (model NAME → operator member set → operator URL), so private upstreams pose no
     /// client-driven SSRF and local models (Ollama / vLLM) "just work" with no entry. Default empty
     /// (all metadata blocked).
     pub allow_metadata_hosts: Vec<String>,
     /// The provider's options: every key of the entry that is not one of
     /// the keys above, under its far end's own wire name (`OpenAI-Organization`, `api-version`,
-    /// ...), carried unread into the plane's table. The plane that speaks the provider's dialect
-    /// judges each one against that dialect's list ([`judge_options`]); the kernel names none.
+    /// ...), carried unread into the plane's table. The plane that speaks the provider's wire format
+    /// judges each one against that wire format's list ([`judge_options`]); the kernel names none.
     /// Read by [`deployments`] beside the typed keys, so a typed key's refusal keeps its path and
     /// position.
     pub options: ProviderTable,
@@ -217,7 +217,7 @@ pub struct ProviderDef {
     #[serde(default)]
     pub allow_metadata_hosts: Vec<String>,
     /// The entry's OPTIONS: every key that is not one of the keys above, under its far end's own
-    /// wire name, judged at resolve by the plane that speaks its dialect;
+    /// wire name, judged at resolve by the plane that speaks its wire format;
     /// the catalog follows the `config.yaml` rule (see [`ProviderDeploy::options`]).
     #[serde(skip)]
     pub options: ProviderTable,
@@ -292,8 +292,8 @@ pub struct ProviderDeploy {
     pub insecure_transport: Option<busbar_contract::yaml::Value>,
     /// The provider's options: every key of the entry that is not one of
     /// the keys above, under its far end's own wire name (`OpenAI-Organization`, `api-version`,
-    /// ...), carried unread into the plane's table. The plane that speaks the provider's dialect
-    /// judges each one against that dialect's list ([`judge_options`]); the kernel names none.
+    /// ...), carried unread into the plane's table. The plane that speaks the provider's wire format
+    /// judges each one against that wire format's list ([`judge_options`]); the kernel names none.
     /// Read by [`deployments`] beside the typed keys, so a typed key's refusal keeps its path and
     /// position.
     pub options: ProviderTable,

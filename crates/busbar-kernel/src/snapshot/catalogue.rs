@@ -330,7 +330,7 @@ pub const HOST_METRICS: &[MetricDecl] = &[
         Some(Unit::Count),
         "Budget-group cap minus derived spend for the current window",
     ),
-    // Lanes and pools (scrape time).
+    // Lanes and member sets (scrape time).
     row(
         LANE_STATE,
         Gauge,

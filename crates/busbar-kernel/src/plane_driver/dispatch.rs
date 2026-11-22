@@ -35,12 +35,12 @@
 //!
 //! So the superset rule is derived from [`wire_formats`] rather than written as
 //! `matches!(key, FALLBACK_KEY)`. That makes it a RULE rather than a fact about today's planes: the
-//! day a second dialect lands on some plane, that plane earns an IR and the test says so. And the
-//! fallback plane's dialect count is read off the real protocol registry, so a new dialect does not
+//! day a second wire format lands on some plane, that plane earns an IR and the test says so. And the
+//! fallback plane's wire format count is read off the real protocol registry, so a new wire format does not
 //! depend on anyone remembering to bump a literal here.
 //!
 //! A TRANSPORT IS NOT A WIRE FORMAT. A plane can be reachable over several transports while every
-//! one of them carries the same message shape. Counting transports would hand a single-dialect
+//! one of them carries the same message shape. Counting transports would hand a single-wire format
 //! plane an IR it has not earned.
 //!
 //! ## Each plane still owns ONE canonical type
@@ -72,7 +72,7 @@ pub fn fallback_key() -> &'static str {
         .unwrap_or("")
 }
 
-/// A door's card/lane qualifier (the card qualifier): the prefix of every lane the door routes,
+/// A door's rate card/lane qualifier (the rate card qualifier): the prefix of every lane the door routes,
 /// `""` for the models plane (its lanes are unqualified). It is NOT a plane key (LINT-RULES R29):
 /// it has no `Deref`, `AsRef`, `PartialEq<str>`, `From` or `Display` bridge to a string, so it can
 /// be neither compared with [`fallback_key`] nor passed where a plane key is expected. The plane
@@ -214,17 +214,17 @@ pub struct PlaneDispatch {
 ///
 /// The wire format is recorded WITH the path rather than derived from the plane, and that is what
 /// keeps the ingress boundary able to label a plane that speaks more than one. [`wire_formats`]
-/// answers "how many dialects does this plane translate between" — a fact about the plane, and the
+/// answers "how many wire formats does this plane translate between" — a fact about the plane, and the
 /// threshold the superset rule reads. It cannot answer "which one is being spoken right
 /// now", because that is a fact about the DOOR the request came through. A plane whose bindings each
 /// have their own door can answer it at the door; one whose bindings share a door cannot, and says so
 /// by declaring its CANONICAL format on that claim.
 ///
 /// A plane with two bindings can be both at once, which is why this is a per-claim fact and not a
-/// per-plane one: its primary mount can answer more than one dialect on a shared door, so its claim
+/// per-plane one: its primary mount can answer more than one wire format on a shared door, so its claim
 /// names the canonical one (the one a door refusal's body is shaped in) and the plane's own receive
-/// path labels those requests itself with the dialect it actually read; a secondary, dedicated mount
-/// answers exactly one dialect and nothing else, so its claim names that dialect and the boundary
+/// path labels those requests itself with the wire format it actually read; a secondary, dedicated mount
+/// answers exactly one wire format and nothing else, so its claim names that wire format and the boundary
 /// can label it before any handler runs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Claim {
@@ -309,14 +309,14 @@ impl PlaneDispatch {
 /// Two variants, and the split is the mount table's: a path is CLAIMED by a plane the operator
 /// mounted, or it is not and belongs to the fallback. There is deliberately no third variant for
 /// "unknown": an unrecognised path is not a fourth kind of thing, it is a fallback path whose
-/// dialect is not legible, which is what `Fallback(None)` says.
+/// wire format is not legible, which is what `Fallback(None)` says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ingress {
     /// A path a plane CLAIMS BY MOUNT, at a segment boundary, named by its registry key.
     Mounted(&'static str),
     /// The fallback plane. `Some(dialect)` when the path shape names one of the registered fallback
-    /// dialects; `None` when it names none — a bare `/`, a typo, a probe. `None` is a real answer
-    /// and not a failure: what to SAY to a caller whose dialect is unknown is a decision for the
+    /// wire formats; `None` when it names none — a bare `/`, a typo, a probe. `None` is a real answer
+    /// and not a failure: what to SAY to a caller whose wire format is unknown is a decision for the
     /// site composing the reply, not for the resolver, which would otherwise have to invent a
     /// protocol identity for a path that carries none.
     Fallback(Option<&'static str>),

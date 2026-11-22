@@ -41,8 +41,8 @@ fn lanes_of<'m>(instance: &str, members: impl Iterator<Item = &'m str>) -> Arc<[
 /// THE SEAT'S ROUTE LANES, checked and made once per generation for `RequestRoutes::new`: the
 /// catalog's walks in `catalog.pools()` order, the registration walk, and each registered
 /// member's own one-lane walk, each with its members' qualified names. An empty or control-bearing
-/// instance, a catalog or registration of another instance, a registration pool its own pools do
-/// not hold, or a registration pool the catalog also selects refuses.
+/// instance, a catalog or registration of another instance, a registration member set its own member sets do
+/// not hold, or a registration member set the catalog also selects refuses.
 pub(crate) fn route_lanes(
     instance: &str,
     catalog: Option<&CatalogPlan>,
@@ -83,8 +83,8 @@ pub(crate) fn route_lanes(
 }
 
 impl RequestRoutes {
-    /// Root lends the seat's section pools before publishing its routes, once per generation. A
-    /// name that aliases the registration pool or a catalog selector, an empty pool, a member that
+    /// Root lends the seat's section member sets before publishing its routes, once per generation. A
+    /// name that aliases the registration member set or a catalog selector, an empty member set, a member that
     /// is not one of the seat's walked registrations, or a fallback outside the section refuses
     /// ([`section_lanes`]).
     pub fn with_section_pools(
@@ -105,9 +105,9 @@ impl RequestRoutes {
     }
 }
 
-/// THE SEAT'S SECTION POOL LANES, checked and made once per generation for
-/// [`RequestRoutes::with_section_pools`], pool for pool in `pools` order. A name that aliases the
-/// instance, the registration pool or a catalog selector, an empty pool, a member that is not one
+/// THE SEAT'S SECTION MEMBER SET LANES, checked and made once per generation for
+/// [`RequestRoutes::with_section_pools`], member set for member set in `pools` order. A name that aliases the
+/// instance, the registration member set or a catalog selector, an empty member set, a member that is not one
 /// of the seat's walked registrations, or a fallback outside the section refuses.
 fn section_lanes(
     instance: &str,
@@ -198,7 +198,7 @@ pub fn group_entries<'b>(
     use busbar_contract::yaml::{MappingExt as _, Value, ValueExt as _};
     // The words core holds at a block's top level: its section words and the ones it lifts off the
     // block. A group's own settings (`breaker`, `tier`, `work`, ...) are words inside a group, so a
-    // group may take one as its name, as a 1.5.5 pool could.
+    // group may take one as its name, as a 1.5.5 member set could.
     let core_word = |name: &str| {
         RESERVED_SECTION_KEYS.contains(&name)
             || crate::config::prepass::PLANE_CARD_KEYS.contains(&name)
@@ -263,7 +263,7 @@ pub fn group_entries<'b>(
 
 /// Every member entry at a plane's member paths (its D_UPSTREAM_PATH pointers, each ending in its
 /// only `*`) in its block, as `(name, where, entry)` in written order: the provider-backed members
-/// of a plane that states dialects (ROOT-TERM-CUT G4). A path the block does not hold has none.
+/// of a plane that states wire formats (ROOT-TERM-CUT G4). A path the block does not hold has none.
 ///
 /// # Errors
 /// A pointer that is not `*`-final, a parent that is not a mapping, an entry that is not a mapping,

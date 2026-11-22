@@ -27,7 +27,7 @@ use crate::plane_driver::native_hook_bindings::{
 use crate::plane_driver::port_hooks::{Call, RouteCounters, Taps};
 
 /// Resolve implicit strategy opens before S8, using only the actual seat's attachment roots and
-/// pools. `configured` maps configured hook names to admitted image identities; `words` includes
+/// member sets. `configured` maps configured hook names to admitted image identities; `words` includes
 /// every admitted hook image, even those that have not been opened. The root opens each returned
 /// instance with empty settings through normal schema, Needs and limit admission.
 pub fn implicit_strategies(
@@ -191,7 +191,7 @@ impl WalkBinding {
         }
     }
 
-    /// Whether this walk runs the configured pool `name`'s own attachments.
+    /// Whether this walk runs the configured member set `name`'s own attachments.
     fn walks_pool(&self, name: &str) -> bool {
         match self {
             Self::Registration { pool, .. } => pool == name,
@@ -322,7 +322,7 @@ impl WalkPlan {
 
 impl Inputs {
     /// The seat `section`'s inputs over the walks its egress runs: the registration `pool` named
-    /// like the seat and every pool and direct model of the seat's own provider catalog (the one
+    /// like the seat and every member set and direct model of the seat's own provider catalog (the one
     /// this candidate configuration resolved, retained by its read), each walked under the key its
     /// far end reports for a unit's scope.
     pub fn capture(cfg: &RootCfg, section: String, pool: Option<String>) -> Result<Self, String> {
@@ -334,7 +334,7 @@ impl Inputs {
     }
 
     /// [`Self::capture`] over an explicit provider `catalog` for the seat (`None`: the seat walks
-    /// no catalog pool).
+    /// no catalog member set).
     pub fn capture_walking(
         cfg: &RootCfg,
         section: String,
@@ -366,14 +366,14 @@ impl Inputs {
             }
         }
         // A typed plane section states its section-level `hooks` itself; a section the kernel
-        // carries raw (e.g. the `pools:` block, where a 1.5.5 all-pools `pools.hooks` gate now
+        // carries raw (e.g. the `pools:` block, where a 1.5.5 all-member sets `pools.hooks` gate now
         // lives) states them as its top-level `hooks` list, judged by `resolve` like the typed one.
         let section_names = match &section_cfg {
             Some(section_cfg) => section_cfg.section_hooks.clone(),
             None => raw_section_hooks(cfg, &section)?,
         };
-        // The registration pool's configuration is the seat catalog's pool of that name, if the
-        // plane configures one (ROOT-TERM-CUT: a plane's pools are its own); else the default.
+        // The registration member set's configuration is the seat catalog's member set of that name, if the
+        // plane configures one (ROOT-TERM-CUT: a plane's member sets are its own); else the default.
         let walks = pool
             .as_ref()
             .map(|pool| WalkBinding::Registration {
@@ -399,7 +399,7 @@ impl Inputs {
         })
     }
 
-    /// Whether this seat walks the configured pool `name` with that pool's own attachments.
+    /// Whether this seat walks the configured member set `name` with that member set's own attachments.
     pub fn walks_pool(&self, name: &str) -> bool {
         self.plan.walks.iter().any(|walk| walk.walks_pool(name))
     }

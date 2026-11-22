@@ -37,7 +37,7 @@ pub fn fallback_pools_authorized(
 
     key.allowed_scopes.as_ref()?;
     let view = app.engine_tables_view();
-    // Walk the fallback chain until it ends, a pool is refused, or it loops. Brent's cycle check
+    // Walk the fallback chain until it ends, a member set is refused, or it loops. Brent's cycle check
     // holds one earlier chain member (moved in, never copied) instead of a set of visited names.
     let mut anchor: std::borrow::Cow<'_, str> = std::borrow::Cow::Borrowed(pool);
     let mut next = view.on_exhausted_fallback(pool)?;
