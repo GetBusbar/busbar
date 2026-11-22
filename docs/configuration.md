@@ -837,6 +837,8 @@ Lets a principal delegate a strict subset of its own authority as a Busbar-signe
 
 A reload is validated by the same rules. A reload that turns `enabled` off stops new mints at once and leaves live delegated tokens valid until they expire (`exp`) or are revoked.
 
+A delegated token stands on its root key. It never carries admin authority: it is refused on every admin route and at `/auth/token`. A streamed answer or a WebSocket session opened on a delegate ends at the token's expiry (`exp`), or at the root key's expiry when that is earlier, and ends at once when the root key is revoked, disabled, rotated or deleted.
+
 ##### Rotating the signing key with delegated credentials
 
 Three steps; no delegate fails in any step, including a fleet that is mid-rollout:
