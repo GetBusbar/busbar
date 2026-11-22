@@ -216,6 +216,15 @@ impl Candidate {
         })?;
         let kind = KindCode::from_raw(r.kind)
             .ok_or_else(|| format!("the Statement names kind {}", r.kind))?;
+        // `Need::details` is reserved (I15): no transport reads it, so a need that states any
+        // is refused here, where every plugin's needs are admitted, rather than carried unread.
+        if let Some(at) = r.needs.iter().position(|need| {
+            need.details.fmt != 0 || need.details.flags != 0 || !need.details.bytes.is_empty()
+        }) {
+            return Err(format!(
+                "need {at} states details: `Need::details` is reserved and must be zero"
+            ));
+        }
         if kind == KindCode::Transport {
             let claims: Vec<_> = r.claims.iter().map(String::as_str).collect();
             busbar_contract::abi::transport::listener_bindings::read(&r.extensions.bytes, &claims)?;
