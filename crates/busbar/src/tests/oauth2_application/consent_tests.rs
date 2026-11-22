@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-use super::{
-    application_with_document,
-    browser::{answer_consent, location, query_param, send, Jar},
-};
+use super::browser::{answer_consent, location, query_param, send, Jar};
 use busbar_contract::json::JsonValueTrait as _;
 use busbar_core_oauth2::config::OauthAsCfg;
 use std::sync::Arc;
@@ -65,7 +62,14 @@ pub(super) async fn serve_at(
             "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&credential) },
         });
     }
-    let app = application_with_document(document).await;
+    // A serving issuer needs a route audience: the staged `oauth-resource` verifier (audience =
+    // `public_url`) is the one registration_tests build on; chainless, the issuer is dormant.
+    let deployment = super::AsDeployment {
+        public_url: &origin,
+        block: &oauth,
+    };
+    let app =
+        super::build_application(Some(deployment), None, true, Some(document), None, None).await;
     super::serve_split(Arc::clone(&app), listener, admin_listener, false);
     (origin, format!("http://{admin_listen}"), app)
 }
