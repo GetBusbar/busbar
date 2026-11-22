@@ -304,15 +304,10 @@ async fn credential_body_binding_survives_process_cache_loss() {
         .await
         .unwrap()
         .is_ok());
-    assert_eq!(
-        durable::claim_bound(store.as_ref(), &key, b, now + IDEMPOTENCY_TTL_SECS).await,
-        Ok(Err(Refused::InFlight)),
-        "a caller timestamp cannot expire the store's still-live claim"
-    );
-    // Tokens remain live through their deadline second; cross it in real time.
-    tokio::time::sleep(std::time::Duration::from_secs(6)).await;
-    let after_expiry = busbar_kernel::store::now();
-    assert!(after_expiry > now + IDEMPOTENCY_TTL_SECS);
+    // The claim is held (ADMIN-OPS-IDEMPOTENT): only its settled answer ages out, at the store
+    // reading the caller (keys.rs) takes. Once that answer has aged out, one new action proceeds
+    // and the binding it writes refuses the old bytes.
+    let after_expiry = now + IDEMPOTENCY_TTL_SECS;
     assert!(durable::claim_bound(store.as_ref(), &key, b, after_expiry)
         .await
         .unwrap()
@@ -320,6 +315,32 @@ async fn credential_body_binding_survives_process_cache_loss() {
     assert!(durable::claim_bound(store.as_ref(), &key, a, after_expiry)
         .await
         .is_err());
+}
+
+/// ADMIN-OPS-IDEMPOTENT (CONSOLE-API-GAPS #9): a key mint or rotate whose first attempt never
+/// settled (the process died, the store lost the reply, an internal error after the effect may
+/// have committed) is in flight for good. The replay window ages out settled answers only; it
+/// never turns an unknown credential effect into permission to mint a second live key.
+#[tokio::test]
+async fn an_unsettled_key_claim_never_lapses_into_a_second_mint() {
+    let store = durable_store().await;
+    // The actual store judges claim expiry by its own wall clock. Backdate the first claim so
+    // the replay window has elapsed by the retry without advancing that clock.
+    let then = busbar_kernel::store::now() - IDEMPOTENCY_TTL_SECS + 2;
+    let key = key("unsettled-mint-actor", "create:12:unsettled-01");
+    let body = busbar_contract::digest::sha256(br#"{"name":"once"}"#);
+    durable::claim_bound(store.as_ref(), &key, body, then)
+        .await
+        .unwrap()
+        .expect("the first mint claims its key");
+    tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+    let retry_at = busbar_kernel::store::now();
+    assert!(retry_at > then + IDEMPOTENCY_TTL_SECS);
+    assert_eq!(
+        durable::claim_bound(store.as_ref(), &key, body, retry_at).await,
+        Ok(Err(Refused::InFlight)),
+        "an unsettled mint is never run again because time passed"
+    );
 }
 
 async fn replay_rows(store: &busbar_kernel::persistence::scoped::ScopedStore) -> usize {
@@ -347,7 +368,9 @@ async fn settle_sweep_bounded() {
     let store = durable_store().await;
     for n in 0..3 {
         let k = key("sweeper", &format!("old-{n}"));
-        let claim = durable::claim(store.as_ref(), &k, old).await.unwrap();
+        // The Store refuses a claim already past its expiry: claim now, date only the settle old
+        // (the sweep reads the settle time).
+        let claim = durable::claim(store.as_ref(), &k, now).await.unwrap();
         durable::settle(store.as_ref(), &claim, old + 1, &Settled::Answer(vec![1]))
             .await
             .unwrap();

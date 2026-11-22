@@ -155,14 +155,18 @@ impl Agent {
 }
 
 /// A node registering [`AGENT`] at `agent`, pinned to `root` by `jws_issuer_key`, strict-live
-/// (`reverify_ttl: 0s`), over plaintext loopback. The section is the documented one (`docs/a2a.md`).
+/// (`reverify_ttl: 0s`), over plaintext loopback, in the documented format-2 form
+/// (`docs/configuration.md` "trust": the pin word in the plane section, the root under
+/// `trust.agents`).
 fn boot(tag: &str, agent: &Agent, root: &str) -> Node {
     Deployment::new(tag)
         .section(&format!(
-            "agents:\n  insecure_transport: {{ accept: plaintext, reason: \"loopback test agent\" }}\n  \
+            "agents:\n  format: 2\n  \
+             insecure_transport: {{ accept: plaintext, reason: \"loopback test agent\" }}\n  \
              agents:\n    {AGENT}:\n      url: \"http://127.0.0.1:{port}/a2a\"\n      \
-             allow_private: true\n      reverify_ttl: 0s\n      \
-             pin: {{ mechanism: jws_issuer_key, key: \"{root}\" }}\n",
+             allow_private: true\n      reverify_ttl: 0s\n      pin: jws_issuer_key\n\
+             trust:\n  agents:\n    {AGENT}:\n      \
+             root: {{ mechanism: jws_issuer_key, key: \"{root}\" }}\n",
             port = agent.port,
         ))
         .boot()
@@ -223,7 +227,7 @@ fn caller(node: &Node) -> String {
     node.mint(&json!({
         "name": "e2e-a2a-trust",
         "audience": format!("http://127.0.0.1:{}/a2a", node.data),
-        "allowed_scopes": [{ "kind": "agent", "value": AGENT }],
+        "allowed_agents": [AGENT],
     }))
     .token
 }
