@@ -400,8 +400,8 @@ fn binding(port: Arc<dyn AuthPort>, auth_instance: u64, member: &str) -> NativeB
     let cache = Arc::new(CredCache::new(policy, |_, _| Retry::Stop, |_, _| {}));
     let spec = NativeBindingSpec {
         key: SelectedRouteKey {
-            plane: "llm".into(),
-            pool: "providers".into(),
+            plane: "models".into(),
+            member_set: "providers".into(),
             member: member.into(),
         },
         destination: DestinationId::new(auth_instance),
