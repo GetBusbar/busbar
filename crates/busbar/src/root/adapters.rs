@@ -412,10 +412,14 @@ impl Breaker for BreakerAdapter {
         now: u64,
         token: &Pass<Route>,
     ) -> bool {
-        let Some(cfg) = self.policy.for_pool(pool) else {
+        let Some(at) = self.at(destination) else {
             return false;
         };
-        let Some(at) = self.at(destination) else {
+        let Some(cfg) = self.policy.for_pool(pool) else {
+            // No policy for the pool: nothing to trip, but a served answer still counts.
+            if matches!(outcome, Outcome::Success) {
+                self.unit.count_ok(at);
+            }
             return false;
         };
         self.recording().observe(pool, at, outcome, cfg, now, token)
@@ -424,6 +428,10 @@ impl Breaker for BreakerAdapter {
     fn suppressed_since(&self, destination: DestinationId, now: u64) -> Option<u64> {
         self.at(destination)
             .and_then(|at| self.unit.suppressed_since(at, now))
+    }
+
+    fn lifetime(&self, destination: DestinationId) -> Option<(u64, u64)> {
+        self.at(destination).and_then(|at| self.unit.lifetime(at))
     }
 
     fn probed(&self, destination: DestinationId, outcome: Outcome, now: u64, token: &Pass<Route>) {

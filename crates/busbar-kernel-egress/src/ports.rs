@@ -164,6 +164,12 @@ pub trait Breaker: Send + Sync {
     /// while no cell suppresses. Readiness states it as when the last usable lane went down.
     fn suppressed_since(&self, destination: DestinationId, now: u64) -> Option<u64>;
 
+    /// Side-effect-free: `(ok, err)` answers recorded for `destination` over its lifetime, what
+    /// `/stats` reports; `None` where this breaker keeps no such count.
+    fn lifetime(&self, _destination: DestinationId) -> Option<(u64, u64)> {
+        None
+    }
+
     /// Side-effect-free: whether the breaker suppresses `destination` in ANY cell — the health
     /// prober's trigger, read from [`Self::suppressed_since`].
     fn suppressing(&self, destination: DestinationId, now: u64) -> bool {

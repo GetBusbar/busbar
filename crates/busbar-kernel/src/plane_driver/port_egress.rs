@@ -173,6 +173,11 @@ pub trait PortUpstream: Send + Sync {
     fn usable(&self, _now: u64) -> Option<LaneHealth> {
         None
     }
+    /// THE LIFETIME `(ok, err)` of the member the operator names `model` on this walk, as its breaker
+    /// counts them: `None` = no such member, or a breaker that keeps no count. Reads only.
+    fn lifetime(&self, _model: &str) -> Option<(u64, u64)> {
+        None
+    }
     fn walk<'a>(
         &'a self,
         facts: SessionFacts,
@@ -1503,6 +1508,17 @@ impl PortUpstream for PortEgress {
             }
         }
         down.map(LaneHealth::DownSince)
+    }
+
+    fn lifetime(&self, model: &str) -> Option<(u64, u64)> {
+        let sep = crate::governance::PLANE_LANE_SEP;
+        let member = self
+            .egress
+            .pools
+            .values()
+            .flat_map(|pool| pool.members.iter())
+            .find(|member| member.name.as_str().rsplit(sep).next() == Some(model))?;
+        (self.egress.breaker)().lifetime(member.destination)
     }
 
     fn walk<'a>(
