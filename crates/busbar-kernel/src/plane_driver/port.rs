@@ -1948,6 +1948,14 @@ async fn drive_session(
             .data
             .as_deref()
             .map(crate::auth::native_data::NativeDataPending::admitted_key),
+    )
+    // A principal admitted on a delegated token opens no recoverable work (its subject names
+    // the root, whose row a recovery binding is captured from).
+    .with_delegated(
+        effects
+            .data
+            .as_deref()
+            .is_some_and(crate::auth::native_data::NativeDataPending::delegated),
     );
     let session = carrier.map(|carrier| {
         carrier
