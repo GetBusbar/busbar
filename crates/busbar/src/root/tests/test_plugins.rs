@@ -36,6 +36,77 @@ pub fn application_store_library() -> PathBuf {
     path
 }
 
+/// A separately built MIN-3 image a child-boot fixture stages: its `kind`, the scripts/test-libs.sh
+/// variable that names its file, and the archive stem it is staged under in the plugins directory.
+#[derive(Clone, Copy)]
+pub struct TestImage {
+    pub kind: &'static str,
+    pub variable: &'static str,
+    pub archive: &'static str,
+}
+
+/// The application Store (the sqlite row); staged as `store.tar.gz`, the name inventory tests read.
+pub const STORE_IMAGE: TestImage = TestImage {
+    kind: "store",
+    variable: "BUSBAR_TEST_SQLITE_CDYLIB",
+    archive: "store",
+};
+
+/// The token-verifying OIDC identity provider (the oidc row).
+pub const OIDC_IMAGE: TestImage = TestImage {
+    kind: "auth",
+    variable: "BUSBAR_TEST_AUTH_OIDC_CDYLIB",
+    archive: "oidc",
+};
+
+/// The OAuth auth-chain module (the oauth row).
+pub const OAUTH_IMAGE: TestImage = TestImage {
+    kind: "auth",
+    variable: "BUSBAR_TEST_AUTH_OAUTH_CDYLIB",
+    archive: "oauth",
+};
+
+/// The Prometheus exporter (the export-prometheus row).
+pub const PROMETHEUS_IMAGE: TestImage = TestImage {
+    kind: "export",
+    variable: "BUSBAR_TEST_EXPORT_PROMETHEUS_CDYLIB",
+    archive: "export-prometheus",
+};
+
+/// Stage every image in `images` into `directory`, each signed as [`FIXTURE_PUBLISHER`] with the key
+/// [`trusted_config`] trusts, its manifest completed from its stamp and header. Returns each image's
+/// stamped module name, in order. An unset or missing image fails naming its variable: never a skip.
+pub fn stage(directory: &Path, images: &[TestImage]) -> Vec<String> {
+    let signing_key = key(0x5a);
+    images
+        .iter()
+        .map(|image| {
+            let path = PathBuf::from(std::env::var_os(image.variable).unwrap_or_else(|| {
+                panic!(
+                    "{} is unset: it names the {} image the fixture stages (. scripts/test-libs.sh && test_libs); this test never skips",
+                    image.variable, image.kind
+                )
+            }));
+            assert!(
+                path.is_absolute() && path.is_file(),
+                "{} must name an existing image file, got {}",
+                image.variable,
+                path.display()
+            );
+            let manifest = native_manifest(image.kind, &path, FIXTURE_PUBLISHER);
+            let module = manifest.name.clone();
+            let bytes = std::fs::read(&path)
+                .unwrap_or_else(|e| panic!("{} image reads: {e}", image.variable));
+            std::fs::write(
+                directory.join(format!("{}.tar.gz", image.archive)),
+                signed(&signing_key, manifest, &bytes),
+            )
+            .unwrap_or_else(|e| panic!("stage the {} image: {e}", image.variable));
+            module
+        })
+        .collect()
+}
+
 pub fn application_store_settings(directory: &Path) -> busbar_contract::json::Value {
     busbar_contract::json::json!({ "db_path": directory.join("application.sqlite") })
 }
