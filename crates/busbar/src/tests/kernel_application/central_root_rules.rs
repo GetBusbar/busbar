@@ -417,7 +417,7 @@ async fn a_configuration_the_root_rules_refuse_is_refused_by_the_build() {
         "the rules' words, before anything is built"
     );
     config.public_url = None;
-    let (app, _, _) = crate::root::real_store::build_app(
+    let (app, _, _, reader) = crate::root::real_store::build_app_reading(
         {
             let mut candidate = busbar_kernel::config::resolve(&deploy, &Default::default())
                 .expect("the same product deployment resolves");
@@ -426,17 +426,20 @@ async fn a_configuration_the_root_rules_refuse_is_refused_by_the_build() {
             candidate
         },
         plugin_config.clone(),
-        None,
-        Default::default(),
-        Default::default(),
         (None, None),
-        None,
         &rules,
     )
     .await
     .expect("a configuration they pass builds as before");
+    // The fixture hands the App a reader that wraps the caller's rules with the secret view:
+    // the App holds exactly that reader, and the reader applies exactly the caller's rules.
+    let given: Arc<dyn RootRules> = reader.clone();
     assert!(
-        std::sync::Arc::ptr_eq(&app.root_rules, &rules),
+        std::sync::Arc::ptr_eq(&app.root_rules, &given),
         "the built App keeps the rules it was built under"
+    );
+    assert!(
+        std::sync::Arc::ptr_eq(reader.policy(), &rules),
+        "the reader applies exactly the rules it was given"
     );
 }
