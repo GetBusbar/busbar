@@ -559,14 +559,13 @@ async fn returning_a_semaphore_permit_wakes_a_waiter_outside_the_state_mutex() {
     let t = token();
     assert!(matches!(far.member(&t, 1).await, Pick::Member { .. }));
     assert!(far.send(&t, request()).await);
-    let mut waiting = probe.watch_release("permit_wake");
+    let mut waiting: SlotWait = Box::pin(Arc::clone(&probe.slots).acquire_owned());
+    let waker = std::task::Waker::from(Arc::new(Wakes(probe.clone(), "permit_wake")));
+    let mut cx = Context::from_waker(&waker);
+    assert!(waiting.as_mut().poll(&mut cx).is_pending());
     far.settle();
     probe.assert_effects(&["close", "journal", "permit_wake"]);
-    let waker = std::task::Waker::noop();
-    assert!(waiting
-        .as_mut()
-        .poll(&mut Context::from_waker(waker))
-        .is_ready());
+    assert!(waiting.as_mut().poll(&mut cx).is_ready());
     probe.state.store(std::ptr::null_mut(), Ordering::Release);
     drop(far);
 }
