@@ -137,7 +137,7 @@ fn hook_refusal_line(
     hooks: Vec<HookApplied>,
 ) -> Result<AuditInputs, &'static str> {
     let registered = node.checked_arrived()?;
-    let card = crate::root::kernel::ROOT_CARD.pin();
+    let card = crate::root::kernel::ROOT_RATE_CARD.pin();
     let (kernel, _) = node.kernel_and_keys();
     Ok(AuditInputs {
         subject: Subject::PrincipalId(Text::from(Arc::<str>::from(principal))),

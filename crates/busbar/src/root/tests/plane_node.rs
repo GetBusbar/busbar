@@ -210,7 +210,7 @@ const EPOCH: u64 = 1_700_000_000;
 fn history_of(entries: &[(u64, f64)]) -> crate::root::kernel::PinnedHistory {
     let mut history = busbar_kernel_ledger::cost::History::new();
     for (n, (from, output)) in entries.iter().enumerate() {
-        let card = crate::root::kernel::card_from_config(
+        let card = crate::root::kernel::rate_card_from_config(
             [(
                 "lane",
                 busbar_contract::billing::RawTierRates {
@@ -276,7 +276,7 @@ async fn a_unit_prices_at_the_entry_in_force_when_it_arrived_and_not_at_the_head
 async fn a_snapshot_pinned_at_admission_cannot_see_an_entry_appended_behind_it() {
     let holder = crate::root::kernel::RootHistory::default();
     holder.apply(
-        crate::root::kernel::card_from_config(
+        crate::root::kernel::rate_card_from_config(
             [(
                 "lane",
                 busbar_contract::billing::RawTierRates {
@@ -296,7 +296,7 @@ async fn a_snapshot_pinned_at_admission_cannot_see_an_entry_appended_behind_it()
         .expect("the boot resolution put an entry in place");
 
     holder.apply(
-        crate::root::kernel::card_from_config(
+        crate::root::kernel::rate_card_from_config(
             [(
                 "lane",
                 busbar_contract::billing::RawTierRates {
@@ -455,7 +455,7 @@ fn fee_history_of(
 ) -> crate::root::kernel::PinnedHistory {
     let mut history = busbar_kernel_ledger::cost::History::new();
     for (n, (from, input, output, fee)) in entries.iter().enumerate() {
-        let card = crate::root::kernel::card_from_config(
+        let card = crate::root::kernel::rate_card_from_config(
             [(
                 "lane",
                 busbar_contract::billing::RawTierRates {
@@ -1213,7 +1213,7 @@ async fn binding_the_node_keeps_every_confirmed_card_in_the_native_store() {
     holder
         .keep_in_store(core.clone(), 7)
         .expect("native price owner binds");
-    holder.card_applied(&card(3.0), "boot");
+    holder.rate_card_applied(&card(3.0), "boot");
     (holder.boot_in_store(None))
         .await
         .expect("opening card is confirmed");
@@ -1236,7 +1236,7 @@ async fn binding_the_node_keeps_every_confirmed_card_in_the_native_store() {
         .unwrap(),
     ));
     super::bind_node_book(&Node::new(), holder, book);
-    let prices = holder.card_store().unwrap();
+    let prices = holder.rate_card_store().unwrap();
     let prepared = (prices.prepare(&card(5.0), "test"))
         .await
         .expect("successor prepares");
@@ -1253,22 +1253,25 @@ async fn binding_the_node_keeps_every_confirmed_card_in_the_native_store() {
     assert!(cards.iter().any(|entry| entry.key == successor));
     let restarted: &'static RootHistory = Box::leak(Box::default());
     restarted.keep_in_store(core, 7).unwrap();
-    restarted.card_applied(&card(5.0), "boot");
+    restarted.rate_card_applied(&card(5.0), "boot");
     (restarted.boot_in_store(None))
         .await
         .expect("native price history reopens");
     assert_eq!(
-        restarted.card_store().unwrap().entries(),
+        restarted.rate_card_store().unwrap().entries(),
         cards,
         "binding never loses a confirmed card"
     );
-    assert_eq!(restarted.card_store().unwrap().in_force(), Some(card(5.0)));
+    assert_eq!(
+        restarted.rate_card_store().unwrap().in_force(),
+        Some(card(5.0))
+    );
     (journal.flush())
         .await
         .expect("node journal confirms its originals");
     prices.stop_background().await.unwrap();
     restarted
-        .card_store()
+        .rate_card_store()
         .unwrap()
         .stop_background()
         .await
