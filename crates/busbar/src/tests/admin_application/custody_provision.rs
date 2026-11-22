@@ -96,12 +96,11 @@ async fn mint_failure_after_the_provision_commit_still_records_the_committed_gro
     // it), over a Store that refuses every identity write: the provision commits, the mint fails.
     let served = crate::distribution::rig::native_admin::serve(
         crate::distribution::rig::native_admin::AdminServing::new(document, plugin_config)
-            .wrap_store(|store| Arc::new(RefusesKeyWrites(store))),
+            .decorate_store(|store| Arc::new(RefusesKeyWrites(store))),
     )
     .await;
     let handle = Arc::clone(served.handle());
     let (address, serving_task, _served) = served.into_parts();
-    let client = crate::root::test_plugins::operator_client();
     let client = crate::root::test_plugins::operator_client();
     let versions_before = handle
         .load()
@@ -193,7 +192,7 @@ async fn mint_failure_after_the_provision_commit_still_records_the_committed_gro
     serving_task.abort();
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn auto_provision_stops_at_the_group_ceiling() {
     use std::time::Duration;
     const CHILD: &str = "BUSBAR_ADMIN_GROUP_CEILING_CHILD";
@@ -225,9 +224,9 @@ async fn auto_provision_stops_at_the_group_ceiling() {
     let signing = directory.join("signing-key");
     std::fs::write(&signing, hex::encode([9u8; 32]))
         .expect("write the actual configured signing key");
-    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
     let document = serde_json::json!({
         "providers": {},
+        "outbound": { "block_private_addresses": false },
         "identity-providers": {
             "test-scope-module": { "module": oidc_module, "max_admin_scope": "full", "settings": common::credentials::settings("api://admin-group-ceiling") }
         },
@@ -241,15 +240,40 @@ async fn auto_provision_stops_at_the_group_ceiling() {
         "store": { "module": module, "settings": settings },
         "advanced": {  },
     });
-    // The deployment boots and serves in the production order, on its native listeners: the
-    // native admin authority judges a request only on the admission the native listener gave it.
+    // A group-provisioning mint builds its next generation over the files the root was started
+    // from: those files are this whole document (with the deliberate plaintext acceptance every
+    // fixture listener carries), and they define exactly the `groups` it names.
+    let mut file_document = document.clone();
+    file_document["listen_insecure_transport"] =
+        serde_json::json!({ "accept": ["plaintext"], "reason": "test fixture listener" });
+    let config_path = directory.join("config.json");
+    let providers_path = directory.join("providers.json");
+    std::fs::write(
+        &config_path,
+        serde_json::to_vec_pretty(&file_document).expect("the file document renders"),
+    )
+    .expect("write the configuration file the root starts from");
+    std::fs::write(&providers_path, b"{}").expect("write the providers file");
+    // Read as the product reads a configuration file: its own JSON value, numbers kept numbers.
+    let document = busbar_contract::json::parse_value(
+        serde_json::to_string(&document)
+            .expect("the deployment document renders")
+            .as_bytes(),
+    )
+    .expect("the deployment document is JSON");
+    // The start stage over this plugins: block runs inside the served boot, as main runs it before
+    // any configuration is read: the dropped-in OIDC image is published as a native auth image, so
+    // its module word answers the admin chain.
     let served = crate::distribution::rig::native_admin::serve(
-        crate::distribution::rig::native_admin::AdminServing::new(document, plugin_config),
+        crate::distribution::rig::native_admin::AdminServing::new(
+            document,
+            crate::root::test_plugins::trusted_config(&directory),
+        )
+        .base_groups(["team".to_owned()].into_iter().collect())
+        .config_paths(Some(config_path), Some(providers_path)),
     )
     .await;
-    let handle = Arc::clone(served.handle());
-    let (address, _server, _served) = served.into_parts();
-    let client = reqwest::Client::new();
+
     const SUBJECT: &str = "test:ceiling-audit";
     static ACCEPTED: std::sync::OnceLock<
         std::sync::Mutex<Option<tokio::sync::oneshot::Sender<audit_ring::AuditEntry>>>,
@@ -269,48 +293,51 @@ async fn auto_provision_stops_at_the_group_ceiling() {
         &["minters"],
         "api://admin-group-ceiling",
     );
-    let request = |name: &str, group: &str| {
-        client
-            .post(format!("http://{address}/api/v1/admin/keys"))
-            .bearer_auth(&token)
-            .json(&json::json!({"name":name,"group":group,"parent":"team"}))
-            .send()
+    let client = reqwest::Client::new();
+    let addr = served.addr;
+    let mint = |name: &'static str, group: &'static str| {
+        let request = client
+            .post(format!("http://{addr}/api/v1/admin/keys"))
+            .header("authorization", format!("Bearer {token}"))
+            .header("content-type", "application/json")
+            .body(
+                json::json!({
+                    "name":name,"group":group,"parent":"team",
+                })
+                .to_string(),
+            );
+        async move {
+            let response = tokio::time::timeout(Duration::from_secs(10), request.send())
+                .await
+                .expect("the actual mint is bounded")
+                .expect("the native listener answers");
+            let status = response.status();
+            tokio::time::timeout(Duration::from_secs(10), response.bytes())
+                .await
+                .expect("the actual mint body is bounded")
+                .expect("the actual mint body reads");
+            status
+        }
     };
-    let first = tokio::time::timeout(Duration::from_secs(10), request("k1", "user:alice"))
-        .await
-        .expect("the actual first mint is bounded")
-        .expect("the actual admin surface answers");
     assert_eq!(
-        first.status(),
+        mint("k1", "user:alice").await,
         StatusCode::CREATED,
         "the first self-mint provisions its leaf"
     );
-    tokio::time::timeout(Duration::from_secs(10), first.bytes())
-        .await
-        .expect("the actual mint body is bounded")
-        .unwrap();
     let (send, receive) = tokio::sync::oneshot::channel();
     ACCEPTED
         .set(std::sync::Mutex::new(Some(send)))
         .expect("the isolated observer installs once");
     busbar_kernel::audit::auditlog::install_accepted_entry_test_hook(accepted);
-    let second = tokio::time::timeout(Duration::from_secs(10), request("k2", "user:bob"))
-        .await
-        .expect("the actual ceiling mint is bounded")
-        .expect("the actual admin surface answers");
     assert_eq!(
-        second.status(),
+        mint("k2", "user:bob").await,
         StatusCode::CONFLICT,
         "the ceiling refuses the next auto-provision"
     );
     assert!(
-        !handle.load().groups_registry.contains_key("user:bob"),
+        !served.current().groups_registry.contains_key("user:bob"),
         "and nothing was provisioned"
     );
-    tokio::time::timeout(Duration::from_secs(10), second.bytes())
-        .await
-        .expect("the actual refusal body is bounded")
-        .unwrap();
     let recorded = tokio::time::timeout(Duration::from_secs(5), receive)
         .await
         .expect("the ceiling refusal audit must be published")
@@ -320,18 +347,11 @@ async fn auto_provision_stops_at_the_group_ceiling() {
         audit_ring::OUTCOME_REJECTED,
         "the ceiling refusal must write its own `key.create`/rejected audit row"
     );
-    let third = tokio::time::timeout(Duration::from_secs(10), request("k3", "user:alice"))
-        .await
-        .expect("the actual repeat mint is bounded")
-        .expect("the actual admin surface answers");
     assert_eq!(
-        third.status(),
+        mint("k3", "user:alice").await,
         StatusCode::CREATED,
         "a mint that provisions nothing is unaffected by the ceiling"
     );
-    tokio::time::timeout(Duration::from_secs(10), third.bytes())
-        .await
-        .expect("the actual repeat body is bounded")
-        .unwrap();
+    served.stop().await;
     println!("{WITNESS}");
 }

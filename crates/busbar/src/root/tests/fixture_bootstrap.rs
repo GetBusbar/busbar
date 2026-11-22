@@ -157,7 +157,7 @@ pub(crate) async fn open_reader(
         .boot_plan_with_core(&specs, &built.sugars, &roots)
         .map_err(|error| format!("{error:?}"))?;
     let startup = Arc::default();
-    let deployment = deployment_read(startup, None);
+    let deployment = deployment_read(startup);
     let steps = BootstrapSteps {
         registry: &built.registry,
         instances: &specs,
