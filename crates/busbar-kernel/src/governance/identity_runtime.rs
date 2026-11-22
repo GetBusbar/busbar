@@ -169,13 +169,15 @@ impl GovState {
                 "signed-token minting is unavailable: no signing key is configured".into(),
             )
         })?;
-        let (binding, generation) =
+        let (mut binding, generation) =
             crate::off_path::governance::state::state_signed_binding(spec, now)?;
+        // The audience is part of the key, not only of this one token: rotation re-mints for it.
+        binding.aud = audience.map(str::to_owned);
         let _key = self.identity_key_guard(&binding.id).await;
         let commit = self.core.identity().compare_key(None, &binding).await?;
         let binding = committed_key(&commit, &binding.id)?;
         self.publish_identity(commit);
-        let token = match audience {
+        let token = match binding.aud.as_deref() {
             Some(a) => {
                 material
                     .signer
@@ -283,8 +285,16 @@ impl GovState {
         // Rotation replaces the secret, not the principal's hard expiry. Keep the
         // signed claim and returned expiry within both the key and mint-policy limits.
         let exp = key.expires_at.map_or(exp, |deadline| exp.min(deadline));
+        // An audience-bound key stays bound: the rotated token is minted for the audience on the
+        // row, never as a plain token an unbound mount would admit.
+        let token = match key.aud.as_deref() {
+            Some(aud) => material
+                .signer
+                .mint_for_audience(id, exp, Some(&generation), aud, None),
+            None => material.signer.mint(id, exp, Some(&generation)),
+        };
         Ok(Some(RotatedCredential {
-            token: material.signer.mint(id, exp, Some(&generation)).into(),
+            token: token.into(),
             key,
             exp,
         }))
