@@ -1655,16 +1655,6 @@ fn same_counts(last: &[UnitCount], units: &[UnitCount]) -> bool {
             .all(|(a, b)| a.class == b.class && a.source == b.source && a.amount == b.amount)
 }
 
-/// A plane instance's own lane, `<instance><PLANE_LANE_SEP>`, spelled at its exact length, as the
-/// shared text its units read ([`Lane::shared`]) rather than each copying.
-pub(super) fn instance_lane(instance: &str) -> busbar_contract::kept::Text {
-    let sep = crate::governance::PLANE_LANE_SEP;
-    let mut lane = String::with_capacity(instance.len() + sep.len_utf8());
-    lane.push_str(instance);
-    lane.push(sep);
-    busbar_contract::kept::Text::from(Arc::<str>::from(lane))
-}
-
 /// The counts that are usage (not the unit's fee classes), in their order, read lazily.
 fn usage_only<'a>(
     m: &'a UnitMoney,
