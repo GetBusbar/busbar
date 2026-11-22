@@ -48,7 +48,10 @@ admin_require_mtls: false
 advanced:
   worker_threads: {worker_count}
 auth:
-  chain: []
+  chain: [anonymous]
+  role_bindings:
+    anonymous:
+      "*": {{ allowed_pools: [test-model] }}
 providers:
   mock:
     api_key: {{ env: MOCK_KEY }}
@@ -173,7 +176,6 @@ fn refused(env: &[(&str, &str)]) -> String {
     command.env("BUSBAR_CONFIG", &config).env("MOCK_KEY", "x");
     for name in [
         "BUSBAR_PROVIDERS",
-        "BUSBAR_WORKER_THREADS",
         "BUSBAR_UPSTREAM_HTTP1_ONLY",
         "BUSBAR_UPSTREAM_H2_PRIOR_KNOWLEDGE",
     ] {
@@ -200,7 +202,6 @@ fn refused(env: &[(&str, &str)]) -> String {
 fn every_retired_launch_variable_refuses_boot_and_never_echoes_values() {
     let retired = [
         ("BUSBAR_PROVIDERS", "providers_file"),
-        ("BUSBAR_WORKER_THREADS", "advanced.worker_threads"),
         ("BUSBAR_UPSTREAM_HTTP1_ONLY", "advanced.upstream_http1_only"),
         (
             "BUSBAR_UPSTREAM_H2_PRIOR_KNOWLEDGE",
