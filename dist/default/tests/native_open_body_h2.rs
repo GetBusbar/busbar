@@ -273,7 +273,8 @@ fn runtime() -> &'static tokio::runtime::Runtime {
 
 /// One plane instance's seat with one registration, `far`, at `addr` under the far end's CA: the connector the
 /// root builds, its HTTP carrier the linked http image, the registration's need declared and anchored as the
-/// seat's egress does.
+/// seat's egress does. A seat is built outside `runtime()`: the harness drives its admission and open on its own
+/// runtime, which cannot start inside another.
 struct Seat {
     owner: InstanceId,
     connector: Connector,
@@ -442,10 +443,10 @@ fn later() -> Vec<Vec<u8>> {
 /// answers; later writes are DATA in order; the empty ending write gives END_STREAM and no reset.
 #[test]
 fn an_open_body_states_no_length_sends_its_opening_first_and_ends_only_on_its_end() {
+    let pki = pki();
+    let (addr, mut rx) = runtime().block_on(h2_far_end(&pki, Answer::AfterOpening));
+    let seat = seat(61, addr, &pki);
     runtime().block_on(async {
-        let pki = pki();
-        let (addr, mut rx) = h2_far_end(&pki, Answer::AfterOpening).await;
-        let seat = seat(61, addr, &pki);
         let conn = seat.open(OPENING, true).expect("the open");
         assert_eq!(
             seat.head(conn).await,
@@ -473,10 +474,10 @@ fn an_open_body_states_no_length_sends_its_opening_first_and_ends_only_on_its_en
 /// UP_OPEN then UP_CUT (the exchange is let go before its body's end): RST_STREAM, never END_STREAM.
 #[test]
 fn a_cut_open_body_is_reset_and_never_ended() {
+    let pki = pki();
+    let (addr, mut rx) = runtime().block_on(h2_far_end(&pki, Answer::AfterOpening));
+    let seat = seat(62, addr, &pki);
     runtime().block_on(async {
-        let pki = pki();
-        let (addr, mut rx) = h2_far_end(&pki, Answer::AfterOpening).await;
-        let seat = seat(62, addr, &pki);
         let conn = seat.open(OPENING, true).expect("the open");
         assert_eq!(seat.head(conn).await, 200);
         seat.write(conn, LATER[0]).await;
@@ -494,10 +495,10 @@ fn a_cut_open_body_is_reset_and_never_ended() {
 /// it (only the body's own end ends it cleanly), never leaving the stream half open.
 #[test]
 fn an_open_body_outlives_a_finished_answer_and_its_cut_still_resets() {
+    let pki = pki();
+    let (addr, mut rx) = runtime().block_on(h2_far_end(&pki, Answer::WholeAfterOpening));
+    let seat = seat(63, addr, &pki);
     runtime().block_on(async {
-        let pki = pki();
-        let (addr, mut rx) = h2_far_end(&pki, Answer::WholeAfterOpening).await;
-        let seat = seat(63, addr, &pki);
         let conn = seat.open(OPENING, true).expect("the open");
         assert_eq!(seat.head(conn).await, 200);
         seat.to_end(conn).await;
@@ -519,10 +520,10 @@ fn an_open_body_outlives_a_finished_answer_and_its_cut_still_resets() {
 /// A whole body is as before: its length stated and its one DATA ending the stream.
 #[test]
 fn a_whole_body_states_its_length_and_ends_with_its_one_data() {
+    let pki = pki();
+    let (addr, mut rx) = runtime().block_on(h2_far_end(&pki, Answer::AfterOpening));
+    let seat = seat(64, addr, &pki);
     runtime().block_on(async {
-        let pki = pki();
-        let (addr, mut rx) = h2_far_end(&pki, Answer::AfterOpening).await;
-        let seat = seat(64, addr, &pki);
         let conn = seat.open(OPENING, false).expect("the open");
         assert_eq!(seat.head(conn).await, 200);
         seat.to_end(conn).await;
@@ -543,10 +544,10 @@ fn a_whole_body_states_its_length_and_ends_with_its_one_data() {
 /// request byte leaves.
 #[test]
 fn an_open_body_is_refused_on_a_session_that_does_not_multiplex_before_any_request_byte() {
+    let pki = pki();
+    let (addr, mut rx) = runtime().block_on(h1_far_end(&pki));
+    let seat = seat(65, addr, &pki);
     runtime().block_on(async {
-        let pki = pki();
-        let (addr, mut rx) = h1_far_end(&pki).await;
-        let seat = seat(65, addr, &pki);
         let conn = seat.open(OPENING, true).expect("the open");
         let read = seat.piece(conn).await;
         assert_eq!(
