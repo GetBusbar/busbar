@@ -1828,7 +1828,9 @@ impl Task {
         if acts.is_empty() {
             return Flow::Go;
         }
-        let flow = self.apply_acts(acts, io, write_timeout, clock).await;
+        // Boxed, made only for an answer and let go once it is carried: the write's state is not
+        // part of the session task, which an idle connection holds whole.
+        let flow = Box::pin(self.apply_acts(acts, io, write_timeout, clock)).await;
         acts.clear();
         flow
     }
@@ -1871,9 +1873,9 @@ impl Task {
         write_timeout: Duration,
         clock: &mut Option<(Instant, u64)>,
     ) -> Flow {
-        let flow = self
-            .feed_turn(conn, io, (stream, piece), write_timeout, clock)
-            .await;
+        // Boxed, made for this turn and let go after it (as `apply`'s write): an idle session task
+        // holds none of the turn's gathered answers or its write.
+        let flow = Box::pin(self.feed_turn(conn, io, (stream, piece), write_timeout, clock)).await;
         conn.actions().clear();
         flow
     }
@@ -2299,7 +2301,9 @@ where
             io.ledger().caller_eof();
         }
         if !feeds_open && task.idle() && !eof && !io.ledger().has_responses() {
-            return close_by_core(
+            // Each close is boxed where it is made (once, at the end): the goodbye's write is not
+            // part of the task an idle connection holds.
+            return Box::pin(close_by_core(
                 conn,
                 io,
                 wire::CR_NORMAL,
@@ -2307,7 +2311,7 @@ where
                 wiring.drain_grace,
                 &wiring.counters,
                 &mut clock,
-            )
+            ))
             .await;
         }
         // The answer's bytes are out: what the reads wrote is wiped now, before the wait.
@@ -2410,7 +2414,7 @@ where
         let answered = match step {
             Step::Again => continue,
             Step::Close(reason) => {
-                return close_by_core(
+                return Box::pin(close_by_core(
                     conn,
                     io,
                     reason,
@@ -2418,7 +2422,7 @@ where
                     wiring.drain_grace,
                     &wiring.counters,
                     &mut clock,
-                )
+                ))
                 .await;
             }
             // Core's reader took inbound body: on a session that multiplexes, the credit that reopens
@@ -2441,7 +2445,7 @@ where
                 // A stream the engine reset has no end mark after the write timeout: the engine closes
                 // the connection, which is the one way left to make its verdict final.
                 if io.ledger().overdue(now, wiring.write_timeout) {
-                    return close_by_core(
+                    return Box::pin(close_by_core(
                         conn,
                         io,
                         wire::CR_NORMAL,
@@ -2449,7 +2453,7 @@ where
                         wiring.drain_grace,
                         &wiring.counters,
                         &mut clock,
-                    )
+                    ))
                     .await;
                 }
                 // One turn's answers, gathered in the session's array: the stall's resets, then a due timer's.
