@@ -171,15 +171,42 @@ reached its caller:
 | 122 | `delivery_reason` | text | delivery tail |
 | 123 | `delivery_body_bytes` | number | delivery tail |
 
+### The delegate tail
+
+Positions 124 to 133 follow the line's other content, after any minted-via tail, ONLY when
+the unit was admitted on a delegated `bbd_` token (A2 v2 section 9). A line without it has no
+delegate tail and keeps its digest byte for byte; a verifier frames the tail exactly when the
+published line carries `delegate`, whose value is always the text `delegate`. The subject stays
+the root key id; the tail names the token with no key row to resolve: `delegate_id` is the
+token id, `delegate_chain` its ancestor token ids outermost first (at most 2), `delegate_exp`
+its expiry in Unix seconds, `delegate_audience` its audience (empty, with
+`delegate_audience_present` `0`, when unbound), `delegate_ceiling` its own spend ceiling in
+micros (`0`, with `delegate_ceiling_present` `0`, when it has none) and
+`delegate_scope_digest` the SHA-256, as 64 lowercase hex characters, of the token's canonical
+scopes: the same digest the token's `credential.delegate` mint row carries as `sc_digest`.
+
+| Position | Field | Kind | Present |
+| --- | --- | --- | --- |
+| 124 | `delegate` | text | delegate tail |
+| 125 | `delegate_id` | text | delegate tail |
+| 126 | `delegate_chain_count` | number | delegate tail |
+| 127 | `delegate_chain[]` | text | delegate tail |
+| 128 | `delegate_exp` | number | delegate tail |
+| 129 | `delegate_audience_present` | number | delegate tail |
+| 130 | `delegate_audience` | text | delegate tail |
+| 131 | `delegate_ceiling_present` | number | delegate tail |
+| 132 | `delegate_ceiling` | number | delegate tail |
+| 133 | `delegate_scope_digest` | text | delegate tail |
+
 The link, absorbed last:
 
 | Position | Field | Kind |
 | --- | --- | --- |
-| 124 | `linked_ms` | number |
-| 125 | `seq` | number |
-| 126 | `prev_hash` | bytes32 |
+| 134 | `linked_ms` | number |
+| 135 | `seq` | number |
+| 136 | `prev_hash` | bytes32 |
 
-Positions 2 to 56, 121 to 123 and 124 to 126 hold what the same fields hold in
+Positions 2 to 56, 121 to 133 and 134 to 136 hold what the same fields hold in
 [audit-link-v1.md](audit-link-v1.md) ("What the fields hold"); `rate_card_key_present` and
 `rate_card_version` keep its spelling rules.
 

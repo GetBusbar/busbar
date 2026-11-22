@@ -355,6 +355,41 @@ fn visit_unit_facts(unit: &crate::record::UnitFacts, billing: bool, f: &mut impl
     }
     visit_delivery_tail(unit.delivery.as_ref(), f);
     visit_minted_tail(unit.minted_via.as_ref(), f);
+    visit_delegate_tail(unit.delegate.as_ref(), f);
+}
+
+/// THE DELEGATE TAIL (A2 v2 section 9; `docs/audit-chain-digest-v7.md`): the delegated token the
+/// unit was admitted on, framed ONLY when the record seals it, after the minted-via tail and
+/// behind its mark. A record without it keeps its digest byte for byte, under whichever recipe
+/// seals it. The scope lists are not framed: their digest binds the record to the mint row.
+fn visit_delegate_tail(delegate: Option<&crate::record::DelegateFacts>, f: &mut impl FieldSink) {
+    let Some(delegate) = delegate else {
+        return;
+    };
+    f.text("delegate", crate::record::DELEGATE_MARK);
+    f.text("delegate_id", &delegate.id);
+    f.num("delegate_chain_count", delegate.chain.len() as u64);
+    for id in &delegate.chain {
+        f.text("delegate_chain[]", id);
+    }
+    f.num("delegate_exp", delegate.exp);
+    f.num(
+        "delegate_audience_present",
+        u64::from(delegate.audience.is_some()),
+    );
+    f.text(
+        "delegate_audience",
+        delegate.audience.as_deref().unwrap_or(""),
+    );
+    f.num(
+        "delegate_ceiling_present",
+        u64::from(delegate.ceiling.is_some()),
+    );
+    f.num("delegate_ceiling", delegate.ceiling.unwrap_or(0));
+    f.text_fmt(
+        "delegate_scope_digest",
+        format_args!("{}", crate::record::HexBytes(&delegate.scope_digest)),
+    );
 }
 
 /// THE MINTED-VIA TAIL (OAUTH-CORE S14; `docs/audit-chain-digest-v7.md`): the provider that issued
