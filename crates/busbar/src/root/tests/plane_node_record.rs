@@ -35,7 +35,7 @@ impl Rig {
     async fn new(cards: Option<crate::root::kernel::PinnedHistory>) -> Self {
         let store = crate::root::durability::tests::NativeFixture::new(7).await;
         let book = Arc::new(Mutex::new(store.book().await));
-        let node = Arc::new(Node::with_cards(Arc::new(move || cards.clone())));
+        let node = Arc::new(Node::with_rate_cards(Arc::new(move || cards.clone())));
         node.bind_book(Arc::clone(&book));
         let post = Arc::new(NodeEndPost::new(Arc::clone(&node)));
         Self {

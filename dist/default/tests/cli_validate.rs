@@ -599,7 +599,7 @@ fn validate_accepts_a_pool_ranked_by_a_native_hook_images_declared_word() {
     let (code, stdout, stderr) = run_busbar(&dir, &["--validate"]);
     assert_eq!(code, 0, "stdout={stdout} stderr={stderr}");
     assert!(
-        stdout.contains("ok: config valid — 1 provider(s), 1 model(s), 1 pool(s)"),
+        stdout.contains("ok: config valid — 1 provider(s), 1 member(s), 1 member group(s)"),
         "got {stdout}"
     );
     let _ = std::fs::remove_dir_all(&dir);
@@ -617,7 +617,7 @@ fn validate_accepts_root_pools_named_after_a_reserved_sub_key_as_1_5_5_did() {
     let (code, stdout, stderr) = run_busbar(&dir, &["--validate"]);
     assert_eq!(code, 0, "stdout={stdout} stderr={stderr}");
     assert!(
-        stdout.contains("ok: config valid — 1 provider(s), 1 model(s), 2 pool(s)"),
+        stdout.contains("ok: config valid — 1 provider(s), 1 member(s), 2 member group(s)"),
         "got {stdout}"
     );
     let _ = std::fs::remove_dir_all(&dir);
