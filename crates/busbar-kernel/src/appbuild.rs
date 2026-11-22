@@ -428,7 +428,19 @@ impl RawDocuments<'_> {
         self,
         read: Arc<config::grammar::PreparedConfigRead>,
     ) -> Result<LoadedConfig, String> {
-        read.check_plugins(&self.plugins_block()?)?;
+        self.typed_prepared_pinned(read, &std::collections::BTreeMap::new())
+    }
+
+    /// [`Self::typed_prepared`] where the read was admitted under the Store's version pins: the
+    /// document's own `plugins:` block is held to the same pins before it is compared.
+    pub fn typed_prepared_pinned(
+        self,
+        read: Arc<config::grammar::PreparedConfigRead>,
+        pins: &std::collections::BTreeMap<String, String>,
+    ) -> Result<LoadedConfig, String> {
+        let mut block = self.plugins_block()?;
+        config::overlay::apply_plugin_versions(&mut block, pins);
+        read.check_plugins(&block)?;
         let mut loaded = self.typed(read.grammar())?;
         read.attach(&mut loaded.deploy)?;
         Ok(loaded)
@@ -958,7 +970,11 @@ impl DiskRead {
             },
         )?;
         let mut loaded = match read {
-            Some(read) => raw.typed_prepared(read)?,
+            Some(read) => {
+                let none = std::collections::BTreeMap::new();
+                let pins = doc.as_ref().map_or(&none, |doc| &doc.plugin_versions);
+                raw.typed_prepared_pinned(read, pins)?
+            }
             None => raw.typed(grammar)?,
         };
         // A stored patch from an earlier binary that moves the operator credential is refused at
