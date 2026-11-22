@@ -114,7 +114,7 @@ pub struct MemberView<'a> {
     pub member: &'a str,
     /// `v`: the configured name of the plane instance serving the member's member set.
     pub plane: &'a str,
-    /// The identity of `v`'s image (selects its D_DIALECT_AUTH rows).
+    /// The identity of `v`'s image (selects its wire-format auth rows).
     pub image: &'a str,
     pub provider: &'a str,
     /// The member's wire format override, if configured; resolution remains image-local.
@@ -125,7 +125,7 @@ pub struct MemberView<'a> {
 pub struct ProviderPlan<'a> {
     pub members: &'a [MemberView<'a>],
     pub providers: &'a [ProviderView<'a>],
-    /// `Registry::dialect_auth()`.
+    /// Each image's wire-format auth rows, as the plugin registry decoded them.
     pub rows: &'a [(&'a str, Vec<DialectAuthOwned>)],
     /// `Registry::outbound_styles()`.
     pub styles: &'a [(&'a str, Vec<&'a str>)],
@@ -184,7 +184,7 @@ fn row_of<'r>(
 fn no_row_text(member: &str, provider: &str, wire_format: &str) -> String {
     format!(
         "member '{member}': provider '{provider}' states no `auth:` and its plane declares no default style for \
-         the dialect '{wire_format}'"
+         the wire format '{wire_format}'"
     )
 }
 
@@ -196,7 +196,7 @@ fn squat_text(name: &str, owner_path: &str) -> String {
 
 fn fill_text(instance: &str) -> String {
     format!(
-        "`auth.{instance}`: its core settings differ between the providers, dialects or serving planes that reach \
+        "`auth.{instance}`: its core settings differ between the providers, wire formats or serving planes that reach \
          it; write `settings` explicitly"
     )
 }

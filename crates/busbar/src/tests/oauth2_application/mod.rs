@@ -143,6 +143,35 @@ fn serve_split(
 }
 
 fn serve_boot_jwks(listener: std::net::TcpListener, app: Arc<App>) {
+    let _ = serve_boot_front(listener).set(busbar_kernel::build_router(app));
+}
+
+/// The issuer's public origin, over TLS, before its App is published: the deployment that is its
+/// own protected resource opens its verifier (which reads the issuer's discovery document and key
+/// set at this origin) before the issuer it serves exists. The returned slot takes the router that
+/// answers; until then every request is refused 503, and the verifier reads the origin again when
+/// it next needs a key.
+fn serve_boot_front(listener: std::net::TcpListener) -> Arc<std::sync::OnceLock<axum::Router>> {
+    let slot: Arc<std::sync::OnceLock<axum::Router>> = Arc::default();
+    let answering = Arc::clone(&slot);
+    let router = axum::Router::new().fallback(move |request: axum::extract::Request| {
+        let answering = Arc::clone(&answering);
+        async move {
+            match answering.get() {
+                Some(router) => tower::ServiceExt::oneshot(router.clone(), request)
+                    .await
+                    .unwrap_or_else(|never| match never {}),
+                None => axum::response::IntoResponse::into_response(
+                    axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                ),
+            }
+        }
+    });
+    serve_boot_router(listener, router);
+    slot
+}
+
+fn serve_boot_router(listener: std::net::TcpListener, router: axum::Router) {
     struct Server {
         stop: Option<tokio::sync::oneshot::Sender<()>>,
         thread: Option<std::thread::JoinHandle<()>>,
@@ -167,7 +196,7 @@ fn serve_boot_jwks(listener: std::net::TcpListener, app: Arc<App>) {
             let listener = tokio::net::TcpListener::from_std(listener)
                 .expect("the actual JWKS listener enters its runtime");
             tokio::select! {
-                _ = serve_tls(listener, busbar_kernel::build_router(app)) => {},
+                _ = serve_tls(listener, router) => {},
                 _ = stopped => {},
             }
         });
