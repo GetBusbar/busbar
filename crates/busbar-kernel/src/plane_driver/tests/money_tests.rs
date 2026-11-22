@@ -647,7 +647,7 @@ async fn a_plane_lane_unit_meters_on_the_planes_row() {
             rows[0].provider.as_str(),
             rows[0].requests
         ),
-        ("srv_read", "tp", 1)
+        ("tp\u{1f}srv_read", "unused", 1)
     );
 }
 
@@ -684,7 +684,7 @@ async fn a_plane_named_lane_is_the_units_ledger_lane_not_its_route_entry() {
             rows[0].provider.as_str(),
             rows[0].requests
         ),
-        ("srv_read", "tp", 1)
+        ("tp\u{1f}srv_read", "srv", 1)
     );
     let models: Vec<String> = r
         .gov
