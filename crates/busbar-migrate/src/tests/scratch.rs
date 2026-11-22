@@ -123,6 +123,12 @@ pub(crate) fn facts() -> crate::Facts {
 pub(crate) const CARRIED_LISTEN: &str = "listen_insecure_transport:\n  accept:\n  - plaintext\n  \
      reason: served without TLS by 1.5.5, carried by the 1.6.0 upgrade\n";
 
+/// The `auth:` block the upgrade appends to a 1.5.5 config that has none (MIG-155-SHAPES, owner 20
+/// Nov: old settings are migrated, never refused; docs/migration-1.6.md): the explicit open chain
+/// 1.5.5 served and the binding that keeps its reach (every pool), as the writer emits it.
+pub(crate) const OPEN_CHAIN_1_5_5: &str = "auth:\n  chain:\n  - anonymous\n  role_bindings:\n    \
+     anonymous:\n      \"*\":\n        allowed_pools:\n        - \"*\"\n";
+
 /// A strict parse that accepts every document.
 pub(crate) fn accept(_: &str, _: Option<&str>) -> Result<(), String> {
     Ok(())
