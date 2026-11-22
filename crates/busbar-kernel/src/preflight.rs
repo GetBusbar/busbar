@@ -163,6 +163,10 @@ pub struct RootInstall {
     /// module's chains are built natively by the root (its admin chains in `root::min3_admin_auth`), never opened through
     /// the door auth axis. `None` = no native auth image is admitted.
     pub native_auth: Option<fn(&str) -> bool>,
+    /// The settings paths the admitted native (MIN-3) image answering `module` (its identity, its alias or a former
+    /// name) declares in its describe: what config validation polices a reference in its settings by when no registry
+    /// row resolves `module` (a linked image has none). `None` = no native image is admitted.
+    pub native_slots: Option<fn(&str) -> Option<DeclaredSlots>>,
     /// The shapes core mints issued credentials with (IF §12.8): per issued kind an admitted native auth image
     /// declares (`D_ISSUED_KIND`), the shape its `D_ISSUED_SHAPE` states, as the root's image prepare decoded them
     /// at admission. `None` = no admitted image declares an issued kind, and every mint naming one is refused.
@@ -409,6 +413,31 @@ pub fn native_auth_answers(module: &str) -> bool {
     root_rows()
         .native_auth
         .is_some_and(|answers| answers(module))
+}
+
+/// The settings paths one image declares (`.`-joined, as a Statement's slots): where its settings hold a secret
+/// (D_SECRET_PATH) and where they may hold a reference that is not secret (D_REF_PATH).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DeclaredSlots {
+    pub secret: Vec<String>,
+    pub reference: Vec<String>,
+}
+
+/// The declared settings paths of the image `module` names: its registry row's (a dropped-in image), else the
+/// admitted native image's that answers it ([`RootInstall::native_slots`]; a linked image has no registry row),
+/// else none, so every reference in its settings is refused.
+#[must_use]
+pub fn declared_slots(registry: &dyn PluginRows, module: &str) -> DeclaredSlots {
+    if registry.resolve(module).is_some() {
+        return DeclaredSlots {
+            secret: registry.secret_slots(module),
+            reference: registry.reference_slots(module),
+        };
+    }
+    root_rows()
+        .native_slots
+        .and_then(|slots| slots(module))
+        .unwrap_or_default()
 }
 
 /// The issued shapes the admitted native auth images declare ([`RootInstall::native_issued`]); empty when the root
