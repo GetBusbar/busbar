@@ -1163,6 +1163,39 @@ pub fn scope_request_sync<T>(request: Option<Arc<AuditRequest>>, work: impl FnOn
     }
 }
 
+/// What the rows of the admin request in flight read from its task: its id, its correlation and its
+/// [`AuditRequest`]. Captured before the request's work moves onto a blocking worker, where task-locals
+/// do not follow, so a row written there carries its request id and key and counts as the request's row.
+pub struct RowScope {
+    request_id: Option<String>,
+    correlation: Option<crate::admin::gate::Correlation>,
+    request: Option<Arc<AuditRequest>>,
+}
+
+impl RowScope {
+    /// The scope of the request in flight (each part `None` outside one).
+    #[must_use]
+    pub fn current() -> Self {
+        Self {
+            request_id: crate::admin::gate::request_id_in_scope(),
+            correlation: crate::admin::gate::correlation_in_scope(),
+            request: current_request(),
+        }
+    }
+
+    /// Run `work` inside this scope.
+    pub fn enter<T>(self, work: impl FnOnce() -> T) -> T {
+        let Self {
+            request_id,
+            correlation,
+            request,
+        } = self;
+        crate::admin::gate::in_request_scope_sync(request_id, correlation, move || {
+            scope_request_sync(request, work)
+        })
+    }
+}
+
 /// What one admin request tells the rows it causes (ADMIN-API-1.6 section 7.2).
 #[derive(Default)]
 struct RequestAudit {
