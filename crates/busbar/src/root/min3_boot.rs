@@ -2163,11 +2163,26 @@ impl Steps<'_> {
     }
 }
 
+/// What stands over the opened Store before core admits it.
+pub(crate) type StoreWrap = Box<
+    dyn FnOnce(
+            busbar_contract::persistence::axis::OpenedBackend,
+        ) -> busbar_contract::persistence::axis::OpenedBackend
+        + Send,
+>;
+
 /// S6 attaches the Store and establishes its deployment identity without constructing serving dependencies.
-fn deployment_read(startup: Arc<Mutex<Option<Startup>>>) -> Box<DeploymentRead> {
+fn deployment_read(
+    startup: Arc<Mutex<Option<Startup>>>,
+    wrap: Option<StoreWrap>,
+) -> Box<DeploymentRead> {
+    let wrap = Mutex::new(wrap);
     Box::new(
         move |handle: &StoreHandle| -> BoxFut<'static, Result<[u8; 16], String>> {
-            let backend = handle.backend.clone();
+            let mut backend = handle.backend.clone();
+            if let Some(wrap) = wrap.lock().unwrap_or_else(PoisonError::into_inner).take() {
+                backend = wrap(backend);
+            }
             let startup = Arc::clone(&startup);
             Box::pin(async move {
                 let admitted = super::boot::admit_format(backend, true).await?;
@@ -2461,6 +2476,19 @@ pub(crate) async fn prepare_bootstrap(
     guard: Guard,
     stdio: bool,
 ) -> Result<Option<(BootstrapReady, Startup)>, String> {
+    prepare_bootstrap_over(runtime, process, file_images, cfg, guard, stdio, None).await
+}
+
+/// [`prepare_bootstrap`] with `wrap` standing over the opened Store before core admits it.
+pub(crate) async fn prepare_bootstrap_over(
+    runtime: tokio::runtime::Handle,
+    process: &busbar_plugin_loader::process::ProcessResources,
+    file_images: super::boot::images::FileImages,
+    cfg: &RootCfg,
+    guard: Guard,
+    stdio: bool,
+    wrap: Option<StoreWrap>,
+) -> Result<Option<(BootstrapReady, Startup)>, String> {
     let protected_images = Arc::new(file_images.protect(cfg)?);
     let protected_instances = Arc::new(super::boot::inputs::BootInstances::capture(cfg));
     let images = file_images.images;
@@ -2524,7 +2552,7 @@ pub(crate) async fn prepare_bootstrap(
     core_modules.dedup();
     let core_refs: Vec<&str> = core_modules.iter().map(String::as_str).collect();
     let startup: Arc<Mutex<Option<Startup>>> = Arc::default();
-    let reader = deployment_read(Arc::clone(&startup));
+    let reader = deployment_read(Arc::clone(&startup), wrap);
     let storeless = match cfg.store {
         Some(_) => None,
         None => Some(storeless_startup(&startup).await?),
