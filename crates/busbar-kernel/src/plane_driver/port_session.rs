@@ -1536,6 +1536,19 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
         Self::begin_in(calls, req, body, effects, None)
     }
 
+    /// A refusal core decided inside the session (an output gate's, after the member answered), rendered by
+    /// the session's plane in the request's dialect (`render(RENDER_REFUSAL)`), or core's own answer when the
+    /// plane cannot render it.
+    pub fn render_refusal(
+        &self,
+        req: &PlaneIn<'_>,
+        refusal: &crate::refusal::ClientRefusal,
+        effects: &dyn Effects,
+    ) -> Vec<ToClient> {
+        super::port_auth::rendered_refusal(self.calls, req, refusal, effects)
+            .unwrap_or_else(|| super::port_auth::plain_refusal(refusal))
+    }
+
     /// [`Self::begin`], where a USAGE the first answer states and the session refuses is handed to
     /// `books` (`Books::refused`) before the session is dropped: the refused class is audited though
     /// no session outlives the refusal.
