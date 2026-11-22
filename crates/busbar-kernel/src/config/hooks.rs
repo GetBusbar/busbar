@@ -458,6 +458,16 @@ impl HookCfg {
             .unwrap_or_else(|| default_on_error(self.prompt))
     }
 
+    /// Whether this is a gate that runs fail-open on defaults alone: no `on_error` of its own, a
+    /// prompt grant that does not fail closed, and the default deadline. Such a gate silently drops
+    /// out when it is slow (BUSBAR-3173).
+    pub fn fails_open_by_default(&self) -> bool {
+        self.kind == HookKind::Gate
+            && self.on_error.is_none()
+            && default_on_error(self.prompt) == ON_ERROR_NOTHING
+            && self.timeout_ms == DEFAULT_POLICY_TIMEOUT_MS
+    }
+
     /// Whether this hook observes at `stage`.
     pub fn fires_at_stage(&self, stage: HookStage) -> bool {
         let phases = if self.phase.is_empty() {
