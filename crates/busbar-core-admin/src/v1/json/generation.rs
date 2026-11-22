@@ -130,7 +130,7 @@ fn etag_at(generation: u64) -> String {
     format!("\"{deployment}.{generation}\"")
 }
 
-fn rel_path(path: &str) -> &str {
+pub(super) fn rel_path(path: &str) -> &str {
     path.strip_prefix(crate::v1::contract::ADMIN_PREFIX)
         .unwrap_or(path)
 }
@@ -392,15 +392,24 @@ pub(crate) fn live_incarnation() -> Option<&'static str> {
     busbar_kernel::snapshot::process_generation().map(|(nonce, _)| nonce)
 }
 
-fn self_idempotent(req: &Request, rel: &str) -> bool {
+/// The verb-table row of the route `req` matched (its template, else the path `rel` itself).
+pub(super) fn matched_row(req: &Request, rel: &str) -> Option<&'static crate::verb::VerbRow> {
     let template = req
         .extensions()
         .get::<axum::extract::MatchedPath>()
-        .map_or(rel, |m| rel_path(m.as_str()));
+        .map_or(rel_path(rel), |m| rel_path(m.as_str()));
     let full = format!("{}{template}", crate::v1::contract::ADMIN_PREFIX);
-    crate::verb::verb_for(req.method().as_str(), &full)
-        .and_then(crate::verb::row_of)
-        .is_some_and(|row| row.self_idempotent)
+    crate::verb::verb_for(req.method().as_str(), &full).and_then(crate::verb::row_of)
+}
+
+/// A request the idempotency layer answered from its retained result: the original request
+/// performed (and audited) the operation; the replay performs nothing.
+pub(super) fn replayed(response: &Response) -> bool {
+    response.headers().contains_key(REPLAYED)
+}
+
+fn self_idempotent(req: &Request, rel: &str) -> bool {
+    matched_row(req, rel).is_some_and(|row| row.self_idempotent)
 }
 
 fn operation_store(app: &App) -> Option<busbar_kernel::persistence::scoped::ScopedStore> {
@@ -417,7 +426,7 @@ fn operation_id(principal: &str, key: &str) -> String {
     )
 }
 
-fn principal_of(req: &Request) -> String {
+pub(super) fn principal_of(req: &Request) -> String {
     req.extensions()
         .get::<busbar_kernel::auth::AuthPrincipal>()
         .map_or_else(|| "anonymous".to_string(), |p| p.actor_id().to_string())
