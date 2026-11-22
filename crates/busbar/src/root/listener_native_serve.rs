@@ -391,6 +391,7 @@ async fn supervise(
     let OpenedConnection {
         mut ingress,
         conn,
+        first_head_due,
         io,
         progress,
         delivery,
@@ -502,6 +503,9 @@ async fn supervise(
                 .iter()
                 .filter_map(super::InputSlot::next_deadline)
                 .min()
+                // No head read yet: the connection is held to its first head's due time, so one
+                // that sends nothing (or never completes a head) is closed at the request bound.
+                .or_else(|| (heads == 0).then_some(first_head_due))
                 .map(tokio::time::Instant::from_std),
         );
         aim(
