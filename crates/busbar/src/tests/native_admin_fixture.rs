@@ -320,13 +320,27 @@ impl Kept {
         &self,
         edit: impl FnOnce(&mut busbar_kernel::state::App) + Send + 'static,
     ) -> Arc<busbar_kernel::state::App> {
+        self.publish_document(|_| {}, edit).await
+    }
+
+    /// [`Self::publish_variant`] over the served document with `amend` applied to it first (a price
+    /// a test moves between generations): the next generation reads the amended document through
+    /// the same admitted read and native candidate factory.
+    pub(crate) async fn publish_document(
+        &self,
+        amend: impl FnOnce(&mut busbar_contract::json::Value),
+        edit: impl FnOnce(&mut busbar_kernel::state::App) + Send + 'static,
+    ) -> Arc<busbar_kernel::state::App> {
         use busbar_kernel::config::transaction::{Outcome, TxnError};
+        let mut document = self.resolution.document.clone();
+        amend(&mut document);
+        let document = &document;
         let published: Result<Arc<busbar_kernel::state::App>, TxnError> =
             busbar_kernel::config::transaction::config_reload_transaction(&self.app, |txn| {
                 let current = Arc::clone(txn.app());
-                let cfg = self
-                    .resolution
-                    .resolve_admitted(&self.plugins, &*current.root_rules);
+                let cfg =
+                    self.resolution
+                        .resolve_admitted(document, &self.plugins, &*current.root_rules);
                 let plugins = self.plugins.clone();
                 Ok(txn.store_write_async(async move {
                     let (mut next, rotation, limits) =
@@ -462,6 +476,7 @@ impl Resolution {
     /// generation's instances from exactly that retained read; a merely bound grammar carries none.
     fn resolve_admitted(
         &self,
+        document: &busbar_contract::json::Value,
         plugins: &busbar_kernel::config::PluginsCfg,
         rules: &dyn busbar_kernel::appbuild::RootRules,
     ) -> busbar_kernel::config::RootCfg {
@@ -472,9 +487,8 @@ impl Resolution {
             )
             .expect("the serving generation's rules admit the document's plugins again"),
         );
-        let mut deploy =
-            busbar_kernel::config::deploy_from_deserializer(&self.document, read.grammar())
-                .expect("the served admin deployment parses under its admitted read");
+        let mut deploy = busbar_kernel::config::deploy_from_deserializer(document, read.grammar())
+            .expect("the served admin deployment parses under its admitted read");
         read.attach(&mut deploy)
             .expect("the read attaches to the document parsed under it");
         let resolved = busbar_kernel::config::resolve_with_provider_planes(
@@ -719,7 +733,7 @@ pub(crate) async fn prepare(serving: AdminServing) -> (busbar_kernel::state::App
     // file-policy reference, as `main` sets it (OPERATOR-FROM-ADMITTED-AUTH §000.1).
     // Read under the admitted grammar, as boot reads it: that read retains the provider catalogs
     // the App's lane tables are built from (a merely bound grammar retains none: no lanes).
-    let mut boot_cfg = resolution.resolve_admitted(&plugins, &*rules);
+    let mut boot_cfg = resolution.resolve_admitted(&resolution.document, &plugins, &*rules);
     boot_cfg.operator_file_defs = Some(Arc::new(busbar_kernel::config::OperatorFileDefs::of(
         &resolution.deploy.identity_providers,
     )));
