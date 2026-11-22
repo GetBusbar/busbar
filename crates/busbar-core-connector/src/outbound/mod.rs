@@ -12,7 +12,7 @@
 //! * [`seal`]: sealed credentials. The transport is told a slot and a length; the engine writes the
 //!   bytes at the socket.
 //! * [`credit`]: what a multiplexed session may make the engine hold, and the credit that reopens a
-//!   stream's window as its reader reads.
+//!   stream window as its reader reads.
 //! * [`lend`]: which connection an open rides (a stream on one in use, a kept idle one, a dial).
 //! * [`redial`]: what was sent decides: send again, charge the provider, and what is recorded.
 //! * [`tunnel`]: the operator's proxy on the dial: the CONNECT, its answer, and the proxy reached

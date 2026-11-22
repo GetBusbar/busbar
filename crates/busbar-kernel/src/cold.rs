@@ -40,6 +40,7 @@ pub(crate) fn text_cut_latch(
 
 // Sections as submodules (cold/<section>.rs), so the slices that fill them do not collide.
 pub(crate) mod auth;
+pub(crate) mod export_pump;
 pub(crate) mod far_end;
 pub(crate) mod governance;
 pub(crate) mod host;
@@ -85,7 +86,7 @@ pub(crate) fn runtime_slot_key_first(plane_key: &str) -> &'static str {
     format!("{plane_key}:runtime").leak()
 }
 
-/// `plane_driver::route_tables`: a configured pool's queue-depth slot, keyed once, on its first
+/// `plane_driver::route_tables`: a configured member set's queue-depth slot, keyed once, on its first
 /// queued request.
 #[cold]
 pub(crate) fn first_queued_depth(
@@ -146,8 +147,8 @@ pub(crate) fn retry_after_field(name: &[u8], wait: u32) -> (Vec<u8>, Vec<u8>) {
 
 // --- ingress ---
 
-/// `ingress::ingress_error`: an ingress refusal in the dialect `proto` names, its envelope as the
-/// JSON body and its dialect's fields on the head. Spelled only on that refusal.
+/// `ingress::ingress_error`: an ingress refusal in the wire format `proto` names, its envelope as the
+/// JSON body and its wire format's fields on the head. Spelled only on that refusal.
 #[cold]
 #[inline(never)]
 pub(crate) fn ingress_error(
