@@ -37,6 +37,10 @@ pub fn install() {
         crate::root::test_plugins::publish_linked_start();
         crate::register_protocols();
         crate::register_diagnostics();
+        // main's registration of its OAuth owner (the hosted login and core's issuer seam, whose
+        // sender-constraint reading every native route consults), once per process: the seam is
+        // process-wide and registers once, so every test that needs it takes it from here.
+        busbar_core_oauth2::install::<crate::root::connector::AuthServerConns>();
         let deploy = busbar_kernel::config::deploy_from_yaml_str(
             "providers: {}\n",
             &crate::root::boot::axis_test_grammar(),

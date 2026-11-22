@@ -690,7 +690,7 @@ mod audience_bound_dpop {
 
     /// The upgrade route of an audience-bound plane, the unrouted judgement and a keyed core route
     /// judge a DPoP presentation's proof as a data route's preparation does
-    /// (`native_dpop::judge`): no site refuses it unjudged, and none admits it unproven. This
+    /// (`native_sender::judge`): no site refuses it unjudged, and none admits it unproven. This
     /// deployment has no authorization server, so each proof is unverifiable: refused, with its
     /// reason recorded, and no chain runs and no replay key is spent.
     #[tokio::test]

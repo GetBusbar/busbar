@@ -321,8 +321,8 @@ async fn serve(fapi2: bool) -> Subject {
     busbar_kernel::snapshot::init_for_test(std::time::Duration::from_secs(3600));
     let (store_module, directory, store_settings) =
         crate::distribution::rig::actual_store("fapi2-served");
-    // The composition root's registration of its issuer of core credentials, as main makes it.
-    busbar_core_oauth2::install::<crate::root::connector::AuthServerConns>();
+    // The root's registrations, its issuer of core credentials among them, as main makes them.
+    crate::dist_root_install::install();
 
     // The resource's token verifier: the pinned OIDC product image, dropped in beside the Store.
     let verifier = crate::root::test_plugins::token_verifier_cdylib_path()

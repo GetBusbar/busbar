@@ -2465,9 +2465,8 @@ async fn openapi_host_authoring_uses_installed_oauth_owner_and_loader_parser() {
     const CHILD: &str = "BUSBAR_P095_42_HOST_AUTHORING";
     const WITNESS: &str = "P095-42 host authoring forms completed";
     isolated!(CHILD, WITNESS);
+    // The root's registrations, its OAuth owner among them, as main makes them.
     crate::dist_root_install::install();
-    // The composition root's registration of its OAuth owner, as main makes it.
-    busbar_core_oauth2::install::<busbar_core_oauth2::NoConnections>();
     let doc = json::to_value(&busbar_core_admin::test_support::openapi_doc())
         .expect("the generated administrative document is JSON");
     let definitions = &doc["x-busbar-config-schemas"]["schema"]["$defs"];

@@ -26,7 +26,8 @@ pub(super) async fn serve_at(scopes: &[&str]) -> (String, String, ServedAdmin) {
     busbar_kernel::snapshot::init_for_test(std::time::Duration::from_secs(3600));
     let (store_module, directory, store_settings) =
         crate::distribution::rig::actual_store("oauth-consent");
-    busbar_core_oauth2::install::<crate::root::connector::AuthServerConns>();
+    // The root's registrations, its OAuth owner among them, as main makes them.
+    crate::dist_root_install::install();
     let trusted = || crate::root::test_plugins::trusted_config(&directory);
     let operator = crate::distribution::rig::native_admin::bind_operator(&trusted());
     let credential = directory.join("operator-token");
