@@ -2,8 +2,8 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! THE EGRESS WALK'S CONNECTION TABLE, as the kernel holds it: one concrete value carrying, as
-//! plain closures, exactly the connection calls the walk ([`super::far_end`]) makes and nothing
-//! else. The kernel cannot name the process's connector (the connector's crate is built on the
+//! plain closures, exactly the connection calls the walk (`far_end.rs`) makes and nothing else.
+//! The kernel cannot name the process's connector (the connector's crate is built on the
 //! kernel), so the composition root fills this value from the one connector it owns and hands it
 //! in on [`super::Egress::conns`]; a test fills it from its own scripted table. The arrow from the
 //! kernel to the connector is the closures, not a trait.
