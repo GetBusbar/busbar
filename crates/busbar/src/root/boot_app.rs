@@ -211,6 +211,8 @@ pub(crate) struct Preparation {
     pub definitions: HashMap<String, ProviderDef>,
     /// The boot's admitted planes and its registrations' references, joined onto its library view.
     pub library_join: busbar_kernel::config::library_view::LibraryJoin,
+    /// D295: the boot's plane instances, narrating its boot lines.
+    pub narration: crate::root::min3_boot::PlaneNarration,
     pub base_hook_names: HashSet<String>,
     pub base_group_names: HashSet<String>,
     pub config_path: PathBuf,
@@ -304,6 +306,7 @@ async fn prepare_inner(input: Preparation) -> Result<ReadyCandidate, Box<Prepara
         deploy,
         definitions,
         library_join,
+        narration,
         base_hook_names,
         base_group_names,
         config_path,
@@ -360,6 +363,7 @@ async fn prepare_inner(input: Preparation) -> Result<ReadyCandidate, Box<Prepara
             config_paths: (Some(config_path), Some(providers_path)),
             rules: &rules,
             boot_store: core.clone(),
+            narrator: Some(&narration),
         }))
         .await
         {
