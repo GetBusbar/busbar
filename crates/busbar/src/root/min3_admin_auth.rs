@@ -18,6 +18,23 @@ use super::credentials::AppCredentials;
 use super::min3_auth::AuthSet;
 use super::min3_auth::{AuthOwners, OpenedAuth};
 
+/// The boot refuses an empty `auth.chain` in every shape, with the one text a slot that mounts a plane
+/// route gives ([`EMPTY_CHAIN_REFUSED`](busbar_kernel::auth::native_chain::EMPTY_CHAIN_REFUSED)): a
+/// candidate with no data route builds no data chain, so the refusal is made here, once, for the
+/// configuration the process boots. Admin apply does not come through here and keeps answering a
+/// `chain: []` document as before.
+pub(crate) fn refuse_empty_boot_chain(app: &App) -> Result<(), String> {
+    let empty = app
+        .config_projection
+        .as_ref()
+        .and_then(|value| value.downcast_ref::<super::door_steps::DoorConfig>())
+        .is_some_and(|config| config.data_chain.is_empty());
+    if empty {
+        return Err(busbar_kernel::auth::native_chain::EMPTY_CHAIN_REFUSED.to_owned());
+    }
+    Ok(())
+}
+
 /// Assemble every configured native admin position before this candidate is published.
 ///
 /// A position is left unset (it answers "not mine") only when it is the operator credential with
