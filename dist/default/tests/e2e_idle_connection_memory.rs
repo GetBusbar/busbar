@@ -414,10 +414,14 @@ impl Drop for Node {
         let _ = self.node.kill();
         let _ = self.node.wait();
         if std::thread::panicking() {
-            // The allocator's statement first: it is what the failing reading is made of.
+            // The allocator's statement first, said short: it is what the failing reading is made
+            // of, and a failing test's saved output keeps only its first lines.
             let log = self.log();
             let (log, stats) = log.split_at(log.find(ALLOCATOR_STATS).unwrap_or(log.len()));
-            eprintln!("--- the node's allocator at exit:\n{stats}\n--- the node's log:\n{log}");
+            eprintln!(
+                "--- the node's allocator at exit: {}\n--- the node's log:\n{log}",
+                allocator_summary(stats)
+            );
         }
         let _ = std::fs::remove_dir_all(&self.dir);
     }
@@ -612,6 +616,86 @@ providers: {{}}
 
 fn log(dir: &Path) -> String {
     std::fs::read_to_string(dir.join("node.log")).unwrap_or_default()
+}
+
+/// The merged arenas' totals jemalloc's statement states (bytes), said with the per-class table.
+const ALLOCATOR_TOTALS: [&str; 8] = [
+    "small:",
+    "large:",
+    "active:",
+    "resident:",
+    "retained:",
+    "metadata:",
+    "tcache_bytes:",
+    "tcache_stashed_bytes:",
+];
+
+/// jemalloc's exit statement ([`ALLOCATOR_CONF`]) in a few lines: its `Allocated:` line, the merged
+/// arenas' totals ([`ALLOCATOR_TOTALS`]), and one `size:allocated/nmalloc/held` per size class that
+/// served anything (small classes: `curregs` held; large: `curlextents`). A class whose `nmalloc`
+/// is about the connections' count times k is what each connection takes; one still `held` about
+/// the connections' count at exit is kept after they are gone.
+fn allocator_summary(stats: &str) -> String {
+    if stats.is_empty() {
+        return "no statement (the node did not exit through its own exit)".to_owned();
+    }
+    let mut totals: Vec<String> = Vec::new();
+    let mut classes: Vec<String> = Vec::new();
+    // Where size, allocated, nmalloc and held sit in a table's row (its header names them).
+    let mut columns: Option<[usize; 4]> = None;
+    for line in stats.lines() {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        let Some(&first) = words.first() else {
+            columns = None;
+            continue;
+        };
+        if first == "Allocated:" {
+            totals.push(line.trim().to_owned());
+            continue;
+        }
+        let table = match (first, words.get(1)) {
+            ("bins:", Some(&"size")) => Some("curregs"),
+            ("large:", Some(&"size")) => Some("curlextents"),
+            _ => None,
+        };
+        if let Some(held) = table {
+            // A row has no heading word: each column sits one to the left of its name.
+            let at = |name: &str| {
+                words
+                    .iter()
+                    .position(|word| *word == name)
+                    .and_then(|i| i.checked_sub(1))
+            };
+            columns = match (at("size"), at("allocated"), at("nmalloc"), at(held)) {
+                (Some(size), Some(allocated), Some(nmalloc), Some(held)) => {
+                    Some([size, allocated, nmalloc, held])
+                }
+                _ => None,
+            };
+            continue;
+        }
+        if let Some(columns) = columns {
+            if first.parse::<u64>().is_ok() {
+                let [size, allocated, nmalloc, held] = columns.map(|i| *words.get(i).unwrap_or(&"?"));
+                if nmalloc != "0" {
+                    classes.push(format!("{size}:{allocated}/{nmalloc}/{held}"));
+                }
+                continue;
+            }
+            if first == "---" {
+                continue;
+            }
+            columns = None;
+        }
+        if ALLOCATOR_TOTALS.contains(&first) && words.get(1).is_some_and(|word| word.parse::<u64>().is_ok()) {
+            totals.push(format!("{first} {}", words.get(1).unwrap_or(&"?")));
+        }
+    }
+    format!(
+        "{}\nsize classes served (size:allocated/nmalloc/held): {}",
+        totals.join(", "),
+        classes.join(" ")
+    )
 }
 
 /// A CA and a leaf for 127.0.0.1 it signed: (CA PEM, leaf PEM, leaf key PEM).
