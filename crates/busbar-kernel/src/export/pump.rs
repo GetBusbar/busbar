@@ -33,7 +33,7 @@ use busbar_plugin_abi::fail::CallError;
 use busbar_plugin_abi::host_side::caller::CallStack;
 use busbar_plugin_abi::kinds::export::export as x;
 
-use busbar_ports::export::{Delivered, ExportPort, FamilyIn, SampleIn};
+use busbar_ports::export::{Delivered, ExportPort};
 use busbar_ports::{CallCx, PortError};
 
 /// Lines one instance holds queued before the kernel's next line is shed (the old door's bound).
@@ -133,9 +133,9 @@ fn mint_delivery_with(
 
 pub use crate::off_path::export_pump::stream_ids;
 
-struct Line {
+pub(crate) struct Line {
     stream: u8,
-    bytes: SecureVec,
+    pub(crate) bytes: SecureVec,
     _hold: Box<dyn Send>,
 }
 
@@ -392,8 +392,7 @@ impl Shared {
         mut mint: impl FnMut() -> Result<u64, busbar_contract::crypto::RngError>,
     ) {
         // The set's views, made once: each attempt lends the tail not yet accepted. Released with the set.
-        let mut views: Vec<&[u8]> = Vec::with_capacity(lines.len());
-        views.extend(lines.iter().map(|l| l.bytes.as_slice()));
+        let views = crate::off_path::export_pump::set_views(lines);
         // No random id, no offer: a fabricated id could repeat across runs and make a deduplicating receiver drop
         // real records. The lines are refused and counted; a later set retries the seed.
         let Ok(mut delivery) = mint() else {
@@ -753,24 +752,6 @@ impl PortDoor {
     pub fn dropped(&self) -> u64 {
         self.shared.shed.load(Ordering::Relaxed)
     }
-
-    fn render(
-        &self,
-        binding: &ExportBinding,
-        scope: u32,
-        families: &[Family],
-    ) -> Result<Vec<u8>, String> {
-        let mut body = Vec::new();
-        with_snapshot(families, |snapshot| {
-            binding
-                .port
-                .render(scope, snapshot, &mut |_content_type, bytes| {
-                    body.extend_from_slice(bytes)
-                })
-        })
-        .map_err(|e| crate::cold::export_pump::render_failed(&self.shared.label, &e))?;
-        Ok(body)
-    }
 }
 
 impl Drop for PortDoor {
@@ -844,7 +825,7 @@ impl ExportCalls for PortDoor {
             headers: Vec::new(),
             body: Vec::new(),
         };
-        with_snapshot(families, |snapshot| {
+        crate::off_path::export_pump::with_snapshot(families, |snapshot| {
             binding
                 .port
                 .render(scope, snapshot, &mut |content_type, bytes| {
@@ -892,7 +873,13 @@ impl ExportCalls for PortDoor {
     }
 
     fn scrape(&self, families: &[Family]) -> Result<Vec<u8>, String> {
-        self.render(&self.shared.binding.load_full(), x::SCOPE_METRICS, families)
+        let binding = self.shared.binding.load_full();
+        crate::off_path::export_pump::render(
+            &*binding.port,
+            x::SCOPE_METRICS,
+            families,
+            &self.shared.label,
+        )
     }
 
     fn scrape_hooks(&self, families: &[Family]) -> Result<Vec<u8>, Cow<'static, str>> {
@@ -905,8 +892,13 @@ impl ExportCalls for PortDoor {
         {
             return Err(Cow::Borrowed(NO_HOOK_FAMILIES));
         }
-        self.render(&binding, x::SCOPE_HOOKS, families)
-            .map_err(Cow::Owned)
+        crate::off_path::export_pump::render(
+            &*binding.port,
+            x::SCOPE_HOOKS,
+            families,
+            &self.shared.label,
+        )
+        .map_err(Cow::Owned)
     }
 
     fn status(&self) -> Option<Vec<u8>> {
@@ -949,105 +941,6 @@ fn same_shape(served: &dyn ExportPort, next: &dyn ExportPort) -> bool {
             .iter()
             .zip(next.scopes())
             .all(|(a, b)| a.scope == b.scope && a.path == b.path)
-}
-
-/// The FAMILY_* of a recorder family kind. Untyped families render as gauges: the MIN-3 snapshot has no
-/// untyped family.
-fn family_kind(kind: u8) -> u32 {
-    match busbar_contract::export_calls::type_word(kind) {
-        Some("counter") => x::FAMILY_COUNTER,
-        Some("histogram") => x::FAMILY_HISTOGRAM,
-        Some("summary") => x::FAMILY_SUMMARY,
-        _ => x::FAMILY_GAUGE,
-    }
-}
-
-fn number(v: &str) -> f64 {
-    v.trim().parse::<f64>().unwrap_or(f64::NAN)
-}
-
-/// One sample's role, bound and the label it does not keep (the `le` / `quantile` coordinate becomes `bound`).
-fn sample_shape(
-    family: &Family,
-    sample_name: &str,
-    labels: &[(String, String)],
-) -> (u32, f64, Option<&'static str>) {
-    let suffix = sample_name.strip_prefix(family.name.as_str()).unwrap_or("");
-    let coordinate = |key: &str| {
-        labels
-            .iter()
-            .find(|(k, _)| k == key)
-            .map(|(_, v)| number(v))
-    };
-    match suffix {
-        "_bucket" => (
-            x::SAMPLE_BUCKET,
-            coordinate("le").unwrap_or(f64::NAN),
-            Some("le"),
-        ),
-        "_sum" => (x::SAMPLE_SUM, f64::NAN, None),
-        "_count" => (x::SAMPLE_COUNT, f64::NAN, None),
-        _ if family_kind(family.kind) == x::FAMILY_SUMMARY => match coordinate("quantile") {
-            Some(q) => (x::SAMPLE_QUANTILE, q, Some("quantile")),
-            None => (x::SAMPLE_VALUE, f64::NAN, None),
-        },
-        _ => (x::SAMPLE_VALUE, f64::NAN, None),
-    }
-}
-
-/// The labels a sample keeps, in recorder order: all but its `drop` coordinate.
-fn kept<'f>(
-    labels: &'f [(String, String)],
-    drop: Option<&'static str>,
-) -> impl Iterator<Item = (&'f str, &'f str)> {
-    labels
-        .iter()
-        .filter(move |(k, _)| Some(k.as_str()) != drop)
-        .map(|(k, v)| (k.as_str(), v.as_str()))
-}
-
-/// Lowers the recorder snapshot into the port's borrowed snapshot and runs `f` over it. Three lists per
-/// scrape whatever the family count: every kept label, every sample, every family; each sample lends its run
-/// of the labels and each family its run of the samples, in recorder order. Released when `f` returns.
-fn with_snapshot<R>(families: &[Family], f: impl FnOnce(&[FamilyIn<'_>]) -> R) -> R {
-    let all = || {
-        families
-            .iter()
-            .flat_map(|fam| fam.samples.iter().map(move |s| (fam, s)))
-    };
-    let mut labels: Vec<(&str, &str)> =
-        Vec::with_capacity(all().map(|(_, s)| s.labels.len()).sum());
-    for (fam, s) in all() {
-        let (_, _, drop) = sample_shape(fam, &s.name, &s.labels);
-        labels.extend(kept(&s.labels, drop));
-    }
-    let mut samples: Vec<SampleIn<'_>> = Vec::with_capacity(all().count());
-    let mut at = 0usize;
-    for (fam, s) in all() {
-        let (role, bound, drop) = sample_shape(fam, &s.name, &s.labels);
-        let end = at + kept(&s.labels, drop).count();
-        samples.push(SampleIn {
-            value: number(&s.value),
-            bound,
-            ts_ms: 0,
-            role,
-            labels: &labels[at..end],
-        });
-        at = end;
-    }
-    let mut snapshot: Vec<FamilyIn<'_>> = Vec::with_capacity(families.len());
-    let mut at = 0usize;
-    for fam in families {
-        let end = at + fam.samples.len();
-        snapshot.push(FamilyIn {
-            kind: family_kind(fam.kind),
-            name: &fam.name,
-            help: fam.help.as_deref().unwrap_or(""),
-            samples: &samples[at..end],
-        });
-        at = end;
-    }
-    f(&snapshot)
 }
 
 #[cfg(test)]
