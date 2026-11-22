@@ -7,7 +7,7 @@
 
 use busbar_contract::config::dialect_styles::{self as styles, Settings, UpstreamForm};
 use busbar_contract::config::{outbound_owner, UpstreamCreds};
-use busbar_plugin_abi::auth::{STYLE_CALLER, STYLE_PER_REQUEST, STYLE_SCOPE};
+use busbar_plugin_abi::auth::{STYLE_CALLER, STYLE_FRAME, STYLE_PER_REQUEST, STYLE_SCOPE};
 
 use super::{check_style, squat_text, CredentialFrom, ImplicitInstance, OperatorAuth};
 use crate::config::min3::{UpstreamAuthCfg, UpstreamAuthForm};
@@ -276,6 +276,14 @@ fn resolve_upstreams(
             }
         };
         let mask = flags(&module, &style);
+        // 1.6 growth (A1): until core frames held streams (A1-CORE-FRAME) a STYLE_FRAME style binds nowhere: fail closed.
+        if mask & STYLE_FRAME != 0 {
+            refused.push(format!(
+                "`upstreams.{}.auth` names the frame style `{style}` (STYLE_FRAME); this engine does not frame held streams yet",
+                u.name
+            ));
+            continue;
+        }
         let caller = mask & STYLE_CALLER != 0;
         let is_form = implicit.is_some();
         if let Err(why) =

@@ -27,7 +27,7 @@ use busbar_kernel::plane_driver::port_upstream::TargetIdentity;
 use busbar_kernel::plane_driver::provider_catalog::{CatalogPlan, ProviderAuthSelection};
 use busbar_kernel::plane_driver::{MemberRoute, ResponseKeep};
 use busbar_kernel::upstreams::{ConfiguredUpstreams, UpstreamAuth, UpstreamDef};
-use busbar_plugin_abi::auth::{STYLE_CALLER, STYLE_PER_REQUEST, STYLE_SCOPE};
+use busbar_plugin_abi::auth::{STYLE_CALLER, STYLE_FRAME, STYLE_PER_REQUEST, STYLE_SCOPE};
 use serde::Serialize;
 use tokio::sync::Semaphore;
 
@@ -256,6 +256,13 @@ pub(crate) fn prepare(
             let style = styles
                 .get(name)
                 .ok_or("required provider style is not admitted")?;
+            // 1.6 growth (A1): until core frames held streams (A1-CORE-FRAME) a STYLE_FRAME style binds nowhere: fail closed.
+            if style.flags & STYLE_FRAME != 0 {
+                return Err(format!(
+                    "`providers.{}` binds the frame style `{name}` (STYLE_FRAME); this engine does not frame held streams yet",
+                    target.provider
+                ));
+            }
             (
                 Selection::Required(attempt),
                 Some(UpstreamAuth {

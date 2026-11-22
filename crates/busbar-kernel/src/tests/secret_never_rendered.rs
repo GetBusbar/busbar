@@ -155,6 +155,7 @@ impl AuthPort for SourcePort {
                     query: Vec::new(),
                     cache_s: 600,
                     grant_update: None,
+                    chain_seed: None,
                 }),
                 Source::Outage => Err(PortError::Failed {
                     code: F_UNAVAILABLE,
@@ -267,6 +268,7 @@ fn input() -> UpstreamIn<'static> {
         scope: None,
         caller_grant: None,
         min_valid_s: 0,
+        framed: false,
     }
 }
 

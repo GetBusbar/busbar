@@ -34,7 +34,9 @@ use busbar_plugin_abi::fail::refused::R_UNSUPPORTED;
 use busbar_plugin_abi::host_side::caller::CallStack;
 use busbar_plugin_abi::plugin::Plugin;
 use busbar_plugin_abi::types::KindCode;
-use busbar_ports::auth::{AuthIn, AuthPort, ServeIn, Verify, VerifyAnswer};
+use busbar_ports::auth::{
+    AuthIn, AuthPort, FrameIn, FrameOut, OutboundAnswer, ServeIn, UpstreamIn, Verify, VerifyAnswer,
+};
 use busbar_ports::{CallCx, PortError};
 
 use super::harness::Harness;
@@ -344,6 +346,18 @@ fn run_on(harness: &Harness, config: &[u8], cases: &[AuthCase<'_>]) {
         );
     }
 
+    // A1: every frame style (STYLE_FRAME) of the image runs the frame conformance.
+    let identity = harness.identity();
+    let styles = harness.registry().outbound_styles();
+    let framed = styles
+        .iter()
+        .filter(|(image, _)| *image == identity)
+        .flat_map(|(_, words)| words.iter())
+        .filter(|style| harness.registry().style_flags(identity, style) & abi::STYLE_FRAME != 0);
+    for style in framed {
+        frame_conformance(harness, &*port, style);
+    }
+
     // A config that is not JSON is refused as a config, never opened.
     assert!(
         harness.check("suite-bad", b"\xff not json").is_err(),
@@ -360,6 +374,98 @@ fn run_on(harness: &Harness, config: &[u8], cases: &[AuthCase<'_>]) {
         "auth suite: refusals beyond the bad-config probe: {refusals:?}"
     );
     harness.assert_needs_declared("auth");
+}
+
+/// What a frame answer says, for failure messages. Never prints the wrapped bytes or the state.
+fn said(answer: &Result<FrameOut, PortError>) -> String {
+    match answer {
+        Ok(out) => format!(
+            "an answer (FR_OUT {} bytes, FR_CHAIN_NEXT {} bytes)",
+            out.out.len(),
+            out.chain_next.len()
+        ),
+        Err(e) => format!("{e:?}"),
+    }
+}
+
+/// A1 design 4.1, the frame conformance of one STYLE_FRAME `style`: its `outbound` answers CHAIN_SEED (the port's
+/// decoder holds it to 1..=1024 bytes); a frame answer is within its bounds (FR_OUT at most payload + 4 KiB,
+/// FR_CHAIN_NEXT 1..=1024 bytes, any other tag a FAULT, all enforced by the port's decoder); the state is only
+/// what core passes (the same state and message give the same answer, so a failed call that core does not
+/// apply leaves nothing behind) and advances on an OK answer; FRAME_LAST with an empty payload is answered; a
+/// zero-length payload without FRAME_LAST is answered or refused, never failed.
+fn frame_conformance(harness: &Harness, port: &dyn AuthPort, style: &str) {
+    let head = UpstreamIn {
+        method: "POST",
+        url: "https://suite.invalid/stream",
+        headers: &[],
+        body_sha256: None,
+        caller_cred: &[],
+        scope: None,
+        caller_grant: None,
+        min_valid_s: 0,
+        framed: true,
+    };
+    let seed = match harness.block_on(port.outbound(cx(u64::MAX - 20), &head)) {
+        Ok(OutboundAnswer {
+            chain_seed: Some(seed),
+            ..
+        }) => seed,
+        Ok(_) => panic!("auth suite: frame style {style:?}: outbound answered without CHAIN_SEED"),
+        Err(e) => {
+            panic!("auth suite: frame style {style:?}: outbound must answer CHAIN_SEED, got {e:?}")
+        }
+    };
+    let now_s = 1_700_000_000;
+    let frame = |n: u64, chain: &[u8], payload: &[u8], last: bool| {
+        let req = FrameIn {
+            chain,
+            payload,
+            last,
+            now_s,
+        };
+        harness.block_on(port.frame(cx(u64::MAX - 20 + n), &req))
+    };
+    let ok = |what: &str, answer: Result<FrameOut, PortError>| match answer {
+        Ok(out) => out,
+        Err(e) => panic!("auth suite: frame style {style:?}: {what} must be answered, got {e:?}"),
+    };
+    let first = ok(
+        "a message on the seed",
+        frame(1, seed.as_slice(), b"one", false),
+    );
+    let again = ok(
+        "the same message again",
+        frame(2, seed.as_slice(), b"one", false),
+    );
+    assert!(
+        first.out == again.out && first.chain_next.as_slice() == again.chain_next.as_slice(),
+        "auth suite: frame style {style:?}: the chain state is only what core passes: the same state and message \
+         must give the same answer"
+    );
+    let second = ok(
+        "the next message",
+        frame(3, first.chain_next.as_slice(), b"two", false),
+    );
+    assert!(
+        second.chain_next.as_slice() != first.chain_next.as_slice(),
+        "auth suite: frame style {style:?}: an OK answer advances the chain state"
+    );
+    let large = vec![0x5a; 64 * 1024];
+    ok(
+        "a 64 KiB message",
+        frame(4, second.chain_next.as_slice(), &large, false),
+    );
+    let empty = frame(5, second.chain_next.as_slice(), b"", false);
+    assert!(
+        matches!(&empty, Ok(_) | Err(PortError::Refused { .. })),
+        "auth suite: frame style {style:?}: a zero-length payload without FRAME_LAST is answered or refused, got {}",
+        said(&empty)
+    );
+    ok(
+        "FRAME_LAST",
+        frame(6, second.chain_next.as_slice(), b"", true),
+    );
 }
 
 #[cfg(test)]

@@ -92,8 +92,15 @@ pub mod auth {
     pub fn login(a: &Answer<'_>, step: u32, connect: bool) -> Result<(), FaultReason> {
         judged(a, || grammar::decode_login(step, connect, a.records()))
     }
-    pub fn outbound(a: &Answer<'_>) -> Result<(), FaultReason> {
-        judged(a, || grammar::decode_outbound(a.records()))
+    /// `outbound`; `framed` says the binding's style declared STYLE_FRAME (CHAIN_SEED required, else refused).
+    pub fn outbound(a: &Answer<'_>, framed: bool) -> Result<(), FaultReason> {
+        judged(a, || grammar::decode_outbound(a.records(), framed))
+    }
+    /// 1.6 growth (A1), `frame` for a payload of `payload_len` bytes.
+    pub fn frame(a: &Answer<'_>, payload_len: usize) -> Result<(), FaultReason> {
+        judged(a, || {
+            busbar_ports::codec::auth::decode_frame(a.records(), payload_len)
+        })
     }
     pub fn refresh(a: &Answer<'_>) -> Result<(), FaultReason> {
         judged(a, || grammar::decode_refresh(a.records()))

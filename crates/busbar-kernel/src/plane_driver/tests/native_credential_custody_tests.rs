@@ -131,6 +131,7 @@ impl AuthPort for SourcePort {
                     query: Vec::new(),
                     cache_s: 600,
                     grant_update: None,
+                    chain_seed: None,
                 }),
                 Source::Outage(text) => Err(PortError::Failed {
                     code: F_UNAVAILABLE,
@@ -390,6 +391,7 @@ async fn the_per_hop_binding_never_renders_the_secret_in_a_debug_line() {
         scope: None,
         caller_grant: None,
         min_valid_s: 0,
+        framed: false,
     };
     let cx = || CallCx {
         deadline: std::time::Instant::now() + Duration::from_secs(10),

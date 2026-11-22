@@ -29,6 +29,7 @@ pub struct OwnedUpstreamIn {
     scope: Option<Box<str>>,
     caller_grant: Option<SecureVec>,
     min_valid_s: u32,
+    framed: bool,
 }
 
 fn own(pairs: &[Pair<'_>]) -> Owned {
@@ -61,6 +62,7 @@ impl OwnedUpstreamIn {
             scope: req.scope.map(Box::from),
             caller_grant: req.caller_grant.map(SecureVec::from),
             min_valid_s: req.min_valid_s,
+            framed: req.framed,
         }
     }
 
@@ -77,6 +79,7 @@ impl OwnedUpstreamIn {
             scope: self.scope.as_deref(),
             caller_grant: self.caller_grant.as_deref(),
             min_valid_s: self.min_valid_s,
+            framed: self.framed,
         };
         port.outbound(cx, &req).await
     }
