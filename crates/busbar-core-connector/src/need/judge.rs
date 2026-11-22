@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! THE NEED JUDGE (IF 13, round 8): on a pool miss only, `judge_name_with`, then `Resolve`, then
+//! THE NEED JUDGE (IF 13, round 8): on a reuse set miss only, `judge_name_with`, then `Resolve`, then
 //! `judge_answer_with`, then `Guard::not_the_node(class, addr, true)` on every admitted address
 //! (the node's own ports are refused in every class), all before one byte is sent.
 //!

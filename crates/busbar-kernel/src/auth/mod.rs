@@ -555,7 +555,7 @@ pub enum VerifierUnavailable {
     /// Its instance's `max_inflight` was full and the call was not queued.
     /// HTTP callers report 503 for this overload.
     Overloaded,
-    /// It answered NO VERDICT: FAILED (a module failure, e.g. an identity provider plugin whose key set is
+    /// It answered NO VERDICT: FAILED (a module failure, e.g. an OIDC plugin whose key set is
     /// unavailable), a FAULT, or a timeout. HTTP callers report 503 for this module failure,
     /// never 401.
     NoVerdict,
@@ -719,10 +719,6 @@ fn ingress_for_path(app: &crate::state::App, path: &str) -> crate::plane_driver:
     }
 }
 
-fn vendor_auth_failure_message(proto: &str) -> &'static str {
-    crate::ingress::protocols::vendor_auth_failure_message(proto)
-}
-
 pub fn auth_failure_status_and_kind(proto: &str) -> (StatusCode, &'static str) {
     let (status, kind) = crate::ingress::protocols::auth_failure_status_and_kind(proto);
     StatusCode::from_u16(status)
@@ -742,15 +738,11 @@ fn refuse_door((refuse, target): &RefusalDoor) -> Response {
     refuse(busbar_contract::caps::ReasonCode::Unauthenticated, target)
 }
 
-fn unauthorized_response(
-    app: &crate::state::App,
-    path: &str,
-    door: Option<&RefusalDoor>,
-) -> Response {
+fn unauthorized_response(door: Option<&RefusalDoor>) -> Response {
     if let Some(door) = door {
         return refuse_door(door);
     }
-    unauthorized_ingress_response(ingress_for_path(app, path))
+    unverified_response()
 }
 
 /// The one rendering of a sender-constraint refusal for the door and plane admission: the RFC 9728
@@ -791,11 +783,10 @@ fn sender_constraint_native(
     )
 }
 
-fn unauthorized_ingress_response(ingress: crate::plane_driver::dispatch::Ingress) -> Response {
-    let wire_format = crate::ingress::native::envelope_wire_format(ingress);
-    let message = vendor_auth_failure_message(wire_format);
-    let (status, kind) = auth_failure_status_and_kind(wire_format);
-    crate::ingress::native::native_error(ingress, status, kind, message)
+/// The one 401 of a caller that is not verified (D157, R06): core's answer, the same status, head
+/// fields and body bytes on every route and on none (`core_answer::unverified`).
+fn unverified_response() -> Response {
+    exchange::unverified(false)
 }
 
 /// The inbound candidate credential: the first credential on a configured carrier, the same
@@ -926,7 +917,7 @@ async fn run_admin_chain(
     carried: &mut AdminCarried,
     invocation: Option<&native_admin::Invocation>,
 ) -> AdminChainAnswer {
-    // No anonymous admin posture (admin API 1.6 spec §8.1): an empty chain identifies no one,
+    // No anonymous admin posture (ADMIN-API-1.6-ONE-MODEL §8.1): an empty chain identifies no one,
     // so it falls through to the closed verdict below. Boot refuses `admin_auth: []` (§8.1.1).
     let candidate = carried_named(
         app.admin_modules
@@ -1682,7 +1673,7 @@ pub(crate) fn admin_scope_from_bindings(
 }
 
 /// The per-verb allow-list an identified admin principal holds beside its rung grants.
-/// Each verb is authorized by the per-verb allow-list on the admin credential
+/// Each verb is authorized by the per-verb allow-list on the admin token
 /// (`verbs: [ … ]` or `verbs: "*"`; `read-only` and
 /// `full` stay the 1.5.5 shorthands). Built only for a principal some bound role grants verbs BY
 /// NAME; every other principal is judged on its rungs alone, as 1.5.5 judged it.
@@ -1726,7 +1717,7 @@ fn admin_rejected_response(reason: &str) -> Response {
     response
 }
 
-/// The admin door's 429: `rate_limited` (BUSBAR-8108) with the ACTUAL time until the source's oldest
+/// The admin door's 429: `rate_limited` (BUSBAR-8108) with the REAL time until the source's oldest
 /// refused credential leaves its window.
 fn rate_limited_after(retry_after_secs: u64) -> Response {
     let mut response = rate_limited_response();
@@ -1746,17 +1737,11 @@ fn rate_limited_response() -> Response {
     response
 }
 
-pub(crate) fn unauthorized_with_completion_taps(
-    app: &std::sync::Arc<crate::state::App>,
-    path: &str,
-    door: Option<&RefusalDoor>,
-) -> Response {
-    scoped_unauthorized_with_completion_taps(app, path, door, None, false)
+pub(crate) fn unauthorized_with_completion_taps(door: Option<&RefusalDoor>) -> Response {
+    scoped_unauthorized_with_completion_taps(door, None, false)
 }
 
 pub(crate) fn scoped_unauthorized_with_completion_taps(
-    app: &std::sync::Arc<crate::state::App>,
-    path: &str,
     door: Option<&RefusalDoor>,
     admission: Option<&crate::plane_driver::dispatch::PlaneAdmission>,
     client_token_present: bool,
@@ -1765,7 +1750,7 @@ pub(crate) fn scoped_unauthorized_with_completion_taps(
         IdentityRefusal::Denied,
         admission,
         client_token_present,
-        || unauthorized_response(app, path, door),
+        || unauthorized_response(door),
     )
 }
 
@@ -2092,7 +2077,7 @@ async fn auth_middleware_held(
             busbar_contract::caps::StepName::Authenticate,
             busbar_contract::caps::ReasonCode::Unauthenticated,
         );
-        return Err(unauthorized_response(&app, req.uri().path(), None));
+        return Err(unauthorized_response(None));
     }
     let inbound_headers = inbound
         .as_ref()
@@ -2600,11 +2585,7 @@ async fn auth_middleware_held(
     // (`NativeChain`) alone, before this router sees it. One reaching this layer with no native
     // admission was admitted by nobody: it is refused, and no chain runs here for it.
     let Some(inbound) = inbound.as_ref() else {
-        return Err(unauthorized_response(
-            &app,
-            path,
-            door(req.method()).as_ref(),
-        ));
+        return Err(unauthorized_response(door(req.method()).as_ref()));
     };
 
     let signed = inbound.inner.signed.then(|| inbound.verdict());
@@ -2628,13 +2609,7 @@ async fn auth_middleware_held(
             Some(verdict)
         }
         Ok(None) => None,
-        Err(()) => {
-            return Err(unauthorized_response(
-                &app,
-                path,
-                door(req.method()).as_ref(),
-            ))
-        }
+        Err(()) => return Err(unauthorized_response(door(req.method()).as_ref())),
     };
     let verdict = if let Some(verdict) = signed {
         verdict
@@ -2699,7 +2674,7 @@ async fn auth_middleware_held(
                 refusal,
                 admission.as_ref(),
                 client_token.is_some(),
-                || unauthorized_with_completion_taps(&app, path, door(req.method()).as_ref()),
+                || unauthorized_with_completion_taps(door(req.method()).as_ref()),
             ));
         }
     }
@@ -2805,6 +2780,11 @@ mod plugin_chain_tests;
 #[cfg(test)]
 #[path = "tests/chain_walk_tests.rs"]
 mod chain_walk_tests;
+
+/// A4: a data chain's responders run apart from its verifiers and stamp the answer.
+#[cfg(test)]
+#[path = "tests/responder_chain_tests.rs"]
+mod responder_chain_tests;
 
 #[cfg(test)]
 #[path = "tests/no_axis_tests.rs"]
