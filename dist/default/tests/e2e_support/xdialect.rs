@@ -2351,8 +2351,14 @@ impl<'t> Matrix<'t> {
                 other => panic!("XDIALECT {plane}: deploy.yaml stages `{other}`, which this harness does not have"),
             };
         }
+        // A table names the providers its own plane reaches, of protocols that plane declares:
+        // `error_map` is the llm plane's provider key, so only the llm table's entries carry it.
         for (name, protocol, far_end) in &plan.providers {
-            deployment = deployment.keyless_provider(name, protocol, &base(far_end));
+            deployment = if plane == "llm" {
+                deployment.keyless_provider(name, protocol, &base(far_end))
+            } else {
+                deployment.keyless_non_llm_provider(name, protocol, &base(far_end))
+            };
         }
         let mut config = plan.config.clone();
         for dialect in far_ends.keys() {
