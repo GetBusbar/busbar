@@ -173,7 +173,7 @@ pub use pool::{
     DEFAULT_FAILOVER_DEADLINE_SECS,
 };
 pub use select::{RequestCtx, WeightedFloor};
-pub use walk::{Shape, Step, Taken, Walk, WalkPorts};
+pub use walk::{Shape, Shaped, Step, Taken, Walk, WalkPorts};
 pub use wire::Shed;
 
 #[cfg(test)]

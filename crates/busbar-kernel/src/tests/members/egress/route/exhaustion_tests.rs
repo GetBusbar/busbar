@@ -1379,19 +1379,21 @@ fn a_stated_member_reads_its_own_wait_and_a_stranger_reads_none() {
 struct Restrict(Vec<DestinationId>);
 
 impl busbar_kernel_egress::walk::Shape for Restrict {
-    fn shape<'m>(
+    fn shape(
         &self,
         _pool: &str,
-        members: &'m [busbar_kernel_egress::pool::Member],
+        members: &[busbar_kernel_egress::pool::Member],
         _primary: bool,
         _order: &mut Vec<DestinationId>,
-    ) -> Option<std::borrow::Cow<'m, [busbar_kernel_egress::pool::Member]>> {
-        let kept: Vec<_> = members
-            .iter()
-            .filter(|m| self.0.contains(&m.destination))
-            .cloned()
-            .collect();
-        (!kept.is_empty()).then_some(std::borrow::Cow::Owned(kept))
+        kept: &mut Vec<busbar_kernel_egress::pool::Member>,
+    ) -> Option<busbar_kernel_egress::Shaped> {
+        kept.extend(
+            members
+                .iter()
+                .filter(|m| self.0.contains(&m.destination))
+                .cloned(),
+        );
+        (!kept.is_empty()).then_some(busbar_kernel_egress::Shaped::Kept)
     }
 }
 
