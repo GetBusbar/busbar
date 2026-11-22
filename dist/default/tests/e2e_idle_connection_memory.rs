@@ -67,7 +67,22 @@ const WARM_REQUESTS: usize = 200;
 const OPEN_FILES: u64 = 16_384;
 
 /// The node's allocator configuration (jemalloc, prefixed `_RJEM_`): freed pages go back at once.
-const ALLOCATOR_CONF: (&str, &str) = ("_RJEM_MALLOC_CONF", "dirty_decay_ms:0,muzzy_decay_ms:0");
+/// At its exit the allocator states what it allocated (`stats_print`): its totals (allocated,
+/// active, resident, the threads' caches) and each size class it served (how many allocations, how
+/// many still held), merged over its arenas (`stats_print_opts`: no configuration dump, no
+/// per-arena, destroyed, mutex, extent or hpa tables). A failing reading is said with it, so the
+/// size class an accepted connection takes is read, not guessed.
+const ALLOCATOR_CONF: (&str, &str) = (
+    "_RJEM_MALLOC_CONF",
+    "dirty_decay_ms:0,muzzy_decay_ms:0,stats_print:true,stats_print_opts:gdaxeh",
+);
+
+/// Where the allocator's exit statement begins in the node's log (jemalloc's own heading).
+const ALLOCATOR_STATS: &str = "___ Begin jemalloc statistics ___";
+
+/// How long the node is given to stop on SIGTERM (and state its allocator at exit) before it is
+/// killed: the drain wait `boot_lines_neutrality` gives the same binary.
+const STOP_GRACE: Duration = Duration::from_secs(60);
 
 /// Set in the child: the name of the case it runs.
 const CHILD: &str = "BUSBAR_E2E_IDLE_CONNECTION_MEMORY_CHILD";
@@ -386,10 +401,23 @@ struct Node {
 
 impl Drop for Node {
     fn drop(&mut self) {
+        // Asked to stop, the node ends through its own exit, where its allocator states what it
+        // allocated ([`ALLOCATOR_CONF`]); one that does not stop in time is killed.
+        let _ = Command::new("kill")
+            .arg("-TERM")
+            .arg(self.node.id().to_string())
+            .status();
+        let until = Instant::now() + STOP_GRACE;
+        while Instant::now() < until && matches!(self.node.try_wait(), Ok(None)) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
         let _ = self.node.kill();
         let _ = self.node.wait();
         if std::thread::panicking() {
-            eprintln!("--- the node's log:\n{}", self.log());
+            // The allocator's statement first: it is what the failing reading is made of.
+            let log = self.log();
+            let (log, stats) = log.split_at(log.find(ALLOCATOR_STATS).unwrap_or(log.len()));
+            eprintln!("--- the node's allocator at exit:\n{stats}\n--- the node's log:\n{log}");
         }
         let _ = std::fs::remove_dir_all(&self.dir);
     }
