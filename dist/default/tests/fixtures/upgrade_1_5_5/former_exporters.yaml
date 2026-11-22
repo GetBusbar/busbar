@@ -9,9 +9,14 @@ providers:
 models:
   test-model:
     provider: mock
-# A keyed deployment (an `auth:`-less 1.5.5 open relay is refused on its own, BUSBAR-8014).
+# A keyed deployment as 1.5.5 ran one (docs/upgrade-to-1.5.5.md): the signing key it requires with
+# `keys` and the operator token that mints keys. Without either 1.6.0 refuses it on its own (BUSBAR-3115).
+identity-providers:
+  admin-tokens: { module: admin-tokens, token: { env: BUSBAR_ADMIN_TOKEN } }
 auth:
+  signing_key: { env: BUSBAR_SIGNING_KEY }
   chain: [keys]
+  admin_auth: [admin-tokens]
 export:
   metrics: { module: prometheus, settings: { buffer_seconds: 60 } }
   traces: { module: otlp, settings: { url: "https://otel.example.com/v1/traces" } }
