@@ -75,7 +75,8 @@ fn node(tag: &str, upstream: &Scripted, headers: Option<&str>) -> (Node, Key, Ke
         deployment = deployment.section(&format!("telemetry:\n  response_headers: {headers}\n"));
     }
     let node = deployment.boot();
-    let open = node.mint(&json!({ "name": "route-hdr-open" }));
+    // `Value::from_str` copies its text into a JSON string, so the specs are built as objects.
+    let open = node.mint(&json!({ "name": "route-hdr-open", "allowed_pools": ["*"] }));
     let scoped = node.mint(&json!({ "name": "route-hdr-scoped", "allowed_pools": [OTHER_POOL] }));
     (node, open, scoped)
 }
@@ -259,7 +260,7 @@ mod e2e_route_headers {
         let (status, minted) = gateway.admin(
             "POST",
             "/api/v1/admin/keys",
-            Some(r#"{"name":"route-hdr-migrated"}"#),
+            Some(r#"{"name":"route-hdr-migrated","allowed_pools":["test-model"]}"#),
         );
         assert!(status < 300, "mint a key: {status} {minted}");
         let token = minted

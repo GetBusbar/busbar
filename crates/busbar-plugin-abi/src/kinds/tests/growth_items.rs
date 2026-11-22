@@ -479,3 +479,50 @@ fn need_child() {
         assert_ne!(other, op::CHILD, "op {other} is not CHILD");
     }
 }
+
+/// MIGRATE-INTERFACE M3: `D_FORMATS` is a common describe item with its frozen number, distinct from every other
+/// common tag and from every retired one; `FMT_CHECK_SETTLES` is flags bit 1 and the one known flag.
+#[test]
+fn common_formats() {
+    use crate::records::{FMT_CHECK_SETTLES, FMT_KNOWN, FormatsRec, tag};
+    assert_eq!(tag::D_FORMATS, 0x004E);
+    assert!(
+        tag::D_FORMATS < 0x0100,
+        "a common tag lies below the kind ranges"
+    );
+    for other in [
+        tag::TEXT,
+        tag::FAIL,
+        tag::TOKEN,
+        tag::NEED,
+        tag::NEED_RES,
+        tag::FACT,
+        tag::FACT_TEXT,
+        tag::PAIR,
+        tag::INSTANCE,
+        tag::CONFIG,
+        tag::CORE_CFG,
+        tag::ERROR,
+        tag::D_METHODS,
+        tag::D_FACTS,
+        tag::D_SCHEMA,
+        tag::D_MAX_OUT,
+        tag::D_CEILING,
+        tag::D_SECRET_PATH,
+        tag::D_TRUST_PATH,
+        tag::D_METRIC,
+        tag::D_REF_PATH,
+        tag::D_ERRORS,
+        tag::METRIC,
+        tag::REC_PRED,
+        tag::REC_PUT,
+        tag::REC_DEL,
+        tag::ENDPOINT,
+    ] {
+        assert_ne!(other, tag::D_FORMATS, "{other:#06x} is not D_FORMATS");
+    }
+    assert!(!tag::RETIRED.contains(&tag::D_FORMATS));
+    assert_eq!(size_of::<FormatsRec>(), 24);
+    assert_eq!(FMT_CHECK_SETTLES, 2);
+    assert_eq!(FMT_KNOWN, FMT_CHECK_SETTLES);
+}
