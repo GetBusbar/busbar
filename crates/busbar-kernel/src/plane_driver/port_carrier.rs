@@ -39,7 +39,7 @@ use tokio::sync::mpsc;
 use super::port_channels::{Channels, UpstreamHost};
 use super::port_intents::{Detach, Namespace, Resolver};
 use super::port_serve::{absorb, Books, Ran};
-use super::port_session::{hand_out, Answer, Calls, Effects, SessionError, Task};
+use super::port_session::{hand_out, screen_out, Answer, Calls, Effects, SessionError, Task};
 use super::port_upstream::{Candidate, Failure, Members, Wants};
 use crate::channels::signals::{Registered, SignalRegistry, Signalled};
 use crate::channels::{ChannelMsg, UpstreamChannels};
@@ -460,7 +460,19 @@ impl CarrierSession {
             };
             Self::apply(task, answer, ran, resolver, effects, books).await?;
             effects.observed_usage(task.usage());
-            if !hand_out(effects, &mut ran.client).await {
+            // OUTPUT-GATE (pm/OUTPUT-GATE-DESIGN.md sections 3, 4): on a unit whose selection holds an output
+            // gate a delivery's items go out only once its gates allowed what the plane stated of them.
+            // Refused (or stated not at all): they never reach the client and the held session ends with the
+            // refusal.
+            let from = ran.output.counted.min(ran.client.len());
+            let new = ran.client.get(from..).unwrap_or_default();
+            if let Err(refused) = screen_out(effects, &mut ran.output, new).await {
+                ran.client.truncate(from);
+                return Err(refused);
+            }
+            let handed = hand_out(effects, &mut ran.client).await;
+            ran.output.handed(&ran.client);
+            if !handed {
                 if ran.detach.is_none() {
                     return Ok(());
                 }
