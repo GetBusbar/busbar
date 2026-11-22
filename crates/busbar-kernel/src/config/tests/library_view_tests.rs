@@ -56,7 +56,7 @@ fn fixture() -> (LibraryView, HashMap<String, ProviderDef>) {
         accepted.clone(),
     );
     // Another section's instance of the same name is not this entry's acceptance.
-    acceptances.insert(("llm".into(), "keyless".into()), accepted);
+    acceptances.insert(("models".into(), "keyless".into()), accepted);
 
     let view = LibraryView::of_deployed(&providers, |name| name == "vault-auth", &acceptances);
     let mut catalog = HashMap::new();
