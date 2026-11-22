@@ -327,27 +327,29 @@ async fn auto_provision_stops_at_the_group_ceiling() {
                 .expect("the actual mint is bounded")
                 .expect("the native admin listener answers");
             let status = response.status();
-            tokio::time::timeout(Duration::from_secs(10), response.bytes())
+            let body = tokio::time::timeout(Duration::from_secs(10), response.bytes())
                 .await
                 .expect("the actual mint body is bounded")
                 .expect("the actual mint body reads");
-            status
+            (status, String::from_utf8_lossy(&body).into_owned())
         }
     };
+    let (status, body) = mint("k1", "user:alice").await;
     assert_eq!(
-        mint("k1", "user:alice").await,
+        status,
         StatusCode::CREATED,
-        "the first self-mint provisions its leaf"
+        "the first self-mint provisions its leaf: {body}"
     );
     let (send, receive) = tokio::sync::oneshot::channel();
     ACCEPTED
         .set(std::sync::Mutex::new(Some(send)))
         .expect("the isolated observer installs once");
     busbar_kernel::audit::auditlog::install_accepted_entry_test_hook(accepted);
+    let (status, body) = mint("k2", "user:bob").await;
     assert_eq!(
-        mint("k2", "user:bob").await,
+        status,
         StatusCode::CONFLICT,
-        "the ceiling refuses the next auto-provision"
+        "the ceiling refuses the next auto-provision: {body}"
     );
     assert!(
         !kept
@@ -366,10 +368,11 @@ async fn auto_provision_stops_at_the_group_ceiling() {
         audit_ring::OUTCOME_REJECTED,
         "the ceiling refusal must write its own `key.create`/rejected audit row"
     );
+    let (status, body) = mint("k3", "user:alice").await;
     assert_eq!(
-        mint("k3", "user:alice").await,
+        status,
         StatusCode::CREATED,
-        "a mint that provisions nothing is unaffected by the ceiling"
+        "a mint that provisions nothing is unaffected by the ceiling: {body}"
     );
     serving.abort();
     println!("{WITNESS}");
