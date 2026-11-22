@@ -77,6 +77,24 @@ pub struct SeatScope {
     pub pool: Option<String>,
 }
 
+/// What the seat's plane states that its hook tables bind against: its admitted route ids and the type of the
+/// output document it states (D_OUTPUT_CONTENT_TYPE, `PlanePort::output_content_type`; `None` = it states no
+/// output, and an output gate attached to the seat is refused).
+pub struct SeatPlane<'a> {
+    pub routes: Vec<u32>,
+    pub output: Option<&'a str>,
+}
+
+/// A bare route list: the routes of a plane that states no output.
+impl From<Vec<u32>> for SeatPlane<'_> {
+    fn from(routes: Vec<u32>) -> Self {
+        Self {
+            routes,
+            output: None,
+        }
+    }
+}
+
 /// Complete per-seat policy, frozen before the driver or any tick worker is published.
 pub struct Bindings {
     pub(crate) scope: SeatScope,
@@ -112,6 +130,12 @@ impl Bindings {
     /// Includes possible pool/container attachments, not merely the currently known section hooks.
     pub fn active(&self, route: u32) -> bool {
         self.scope.routes.contains(&route) && self.tables.active()
+    }
+
+    /// OUTPUT-GATE: whether a unit on this route may select an output gate, so its plane is asked to state
+    /// its output (RQ_OUTPUT). The unit's own selection decides whether anything is held.
+    pub fn screens_output(&self, route: u32) -> bool {
+        self.scope.routes.contains(&route) && self.tables.screening
     }
 
     /// True when a gate, rewrite or routing policy can enforce this route.
@@ -160,6 +184,7 @@ impl Bindings {
             gates: Arc::clone(&selected.gates),
             policy: selected.policy.clone(),
             taps: selected.taps.clone(),
+            output: Arc::clone(&selected.output),
             key: key.map(|k| CallerKey {
                 id: k.id.clone(),
                 name: k.name.clone(),
@@ -192,6 +217,8 @@ pub(crate) struct Attached {
     pub(crate) rewrites: Vec<Bound>,
     pub(crate) gates: Vec<Bound>,
     pub(crate) taps: Vec<(HookStage, Bound)>,
+    /// OUTPUT-GATE: the output gates (`phase: [output]`), decided at POINT_ROUTE on what the unit answered.
+    pub(crate) outputs: Vec<Bound>,
 }
 
 /// Pure immutable attachment tables; this is not an expanded runtime Binder constructor.
@@ -202,6 +229,9 @@ pub struct WalkTables {
     /// Whether any attachment of the tables is active (resp. enforcing), decided when they froze.
     pub(crate) active: bool,
     pub(crate) enforcing: bool,
+    /// Whether any attachment is an output gate: a unit of this seat then asks its plane for its output
+    /// (RQ_OUTPUT). Decided when the tables froze; `false` = today's path, byte for byte.
+    pub(crate) screening: bool,
 }
 
 pub(crate) struct PoolTable {
@@ -218,6 +248,9 @@ pub(crate) struct Chosen {
     pub(crate) policy: Option<Arc<Call>>,
     pub(crate) taps: Taps,
     pub(crate) counters: Option<Arc<RouteCounters>>,
+    /// OUTPUT-GATE: the output gates this caller runs on the unit's answer, in priority order; empty = nothing
+    /// is held and no output is read.
+    pub(crate) output: Arc<[Arc<Call>]>,
 }
 
 /// Every caller group's selection in one scope (`off_path::plane_native_hooks` builds it from the tables and the
@@ -284,6 +317,7 @@ impl Bindings {
             policy: chosen.policy.clone(),
             taps: chosen.taps.clone(),
             counters: chosen.counters.clone(),
+            output: Arc::clone(&chosen.output),
         };
         Self {
             scope: SeatScope {
@@ -298,6 +332,7 @@ impl Bindings {
                 walks: BTreeMap::new(),
                 active: true,
                 enforcing: true,
+                screening: !chosen.output.is_empty(),
             },
             selections: Selections {
                 unscoped: Frozen {
