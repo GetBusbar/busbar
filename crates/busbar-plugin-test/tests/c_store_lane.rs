@@ -174,7 +174,7 @@ fn a_ceiling_above_the_lane_range_is_clamped_and_logged() {
     images.admit(admitted).expect("the lane image is described");
     let clamps = capture.with_message("plugin ceiling clamped into its range");
     assert_eq!(clamps.len(), 1, "one clamp, logged once");
-    let scan_bit = busbar_plugin_abi::kinds::store::M_SCAN
+    let scan_bit = busbar_plugin_abi::kinds::store::store::M_SCAN
         .trailing_zeros()
         .to_string();
     assert_eq!(clamps[0].field("entry"), Some(scan_bit.as_str()));

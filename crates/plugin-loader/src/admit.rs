@@ -217,7 +217,7 @@ pub use busbar_artifact_verifier::kind_word;
 /// The fingerprint this engine's source computes for a kind's contract (`<kind>::FP`).
 fn kind_fp(kind: KindCode) -> u64 {
     match kind {
-        KindCode::Store => busbar_plugin_abi::kinds::store::FP,
+        KindCode::Store => busbar_plugin_abi::kinds::store::store::FP,
         KindCode::Secret => busbar_plugin_abi::secret::FP,
         KindCode::Auth => busbar_plugin_abi::auth::FP,
         KindCode::Hook => busbar_plugin_abi::hook::FP,
