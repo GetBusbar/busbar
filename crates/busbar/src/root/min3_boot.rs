@@ -1024,11 +1024,16 @@ impl RegistrationLibrary {
                     format!("{}: the plane image has not been admitted", instance.name)
                 })?;
                 Ok((
-                    section_key(&described, &instance.name),
-                    plane_dialects(&described),
+                    instance.identity.as_str(),
+                    (
+                        section_key(&described, &instance.name),
+                        plane_dialects(&described),
+                    ),
                 ))
             })
             .collect::<Result<Vec<_>, String>>()?;
+        refuse_shared_dialect_words(&planes)?;
+        let planes = planes.into_iter().map(|(_, plane)| plane).collect();
         Self::new(providers, planes).map(|library| Self { sugars, ..library })
     }
 
@@ -1168,10 +1173,39 @@ impl RegistrationLibrary {
     }
 }
 
-/// BUSBAR-3412 at admission: no dialect word is declared by two admitted plane images. Red: no refusal yet.
+/// BUSBAR-3412 at admission: no dialect word (D_DIALECT) is declared by two admitted plane images. `planes` pairs
+/// each configured plane instance's image identity with its (block, words); an image run as several instances
+/// declares its words once, so only distinct images can share one. Refused here, where the admitted planes are
+/// joined into the library, so boot, `--validate` and a configuration reload all judge it, and refused even when
+/// no entry or registration names the word (a hook word is refused only on use).
 fn refuse_shared_dialect_words(planes: &[(&str, (String, Vec<String>))]) -> Result<(), String> {
-    let _ = planes;
-    Ok(())
+    let mut seen = std::collections::BTreeSet::new();
+    let once: Vec<&(String, Vec<String>)> = planes
+        .iter()
+        .filter(|(identity, _)| seen.insert(*identity))
+        .map(|(_, plane)| plane)
+        .collect();
+    let words: Vec<Vec<&str>> = once
+        .iter()
+        .map(|(_, dialects)| dialects.iter().map(String::as_str).collect())
+        .collect();
+    let admitted: Vec<busbar_kernel::config::providers::LibraryPlane<'_>> = once
+        .iter()
+        .zip(&words)
+        .map(
+            |((block, _), dialects)| busbar_kernel::config::providers::LibraryPlane {
+                block: block.as_str(),
+                dialects: dialects.as_slice(),
+                schema: None,
+            },
+        )
+        .collect();
+    busbar_kernel::config::providers::refuse_shared_dialect_words(&admitted).map_err(|refused| {
+        format!(
+            "{}: {refused}",
+            busbar_kernel::diagnostics::CONFIG_DIALECT_WORD_SHARED.banner()
+        )
+    })
 }
 
 /// The upstream dialect words plane image `described` declares (D_DIALECT), in describe order.
