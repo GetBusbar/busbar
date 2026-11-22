@@ -383,22 +383,22 @@ async fn signed_replay_claimed(
     }
 }
 
-fn strike_named<'s>(
+/// Strike the lines `strips` names (each read lazily, as often as needed): the field lines are
+/// carried for the transport to strip, the query keys are taken out of the request's URI.
+fn strike_named<'s, I: Iterator<Item = (&'s str, StripPlace)>>(
     req: &mut Request<Body>,
     consumed: &mut ConsumedCredentials,
-    strips: impl Iterator<Item = &'s Strip> + Clone,
+    strips: impl Fn() -> I,
 ) {
     consumed.carry_iter(
-        strips
-            .clone()
-            .filter(|s| s.place == StripPlace::Field)
-            .filter_map(|s| HeaderName::from_bytes(s.name.as_bytes()).ok()),
+        strips()
+            .filter(|(_, place)| *place == StripPlace::Field)
+            .filter_map(|(name, _)| HeaderName::from_bytes(name.as_bytes()).ok()),
     );
-    let keys = strips.filter(|s| s.place == StripPlace::Query);
-    if keys.clone().next().is_none() {
+    if !strips().any(|(_, place)| place == StripPlace::Query) {
         return;
     }
-    let named = |key: &str| keys.clone().any(|s| s.name == key);
+    let named = |key: &str| strips().any(|(name, place)| place == StripPlace::Query && name == key);
     if let Some(uri) = without_query_where(req.uri(), &named) {
         *req.uri_mut() = uri;
     }
@@ -852,10 +852,42 @@ type AdminChainAnswer = (ChainVerdict, Option<busbar_contract::authz::Scope>);
 /// replay claim — the provider and the claim — which the admin door claims before admitting, and
 /// whether the walk was denied because a module answered NO VERDICT (the admin door then answers
 /// 503 with `Retry-After`, SIGN-auth-kind 2026-10-30).
+/// The lines an admin judgement names for the transport to strip: those the chain's positions
+/// named, then the identifying native position's own, read from its identity where it keeps them
+/// (never copied out).
+#[derive(Debug, Default)]
+pub(crate) struct AdminStrips {
+    named: Vec<Strip>,
+    identity: Option<busbar_ports::auth::Identity>,
+}
+
+impl AdminStrips {
+    /// A native identity's own lines alone.
+    fn of_identity(identity: &busbar_ports::auth::Identity) -> Self {
+        Self {
+            named: Vec::new(),
+            identity: Some(identity.clone()),
+        }
+    }
+
+    /// Every line, in order: name and place.
+    fn lines(&self) -> impl Iterator<Item = (&str, StripPlace)> {
+        let own = self
+            .identity
+            .iter()
+            .flat_map(busbar_ports::auth::Identity::strip)
+            .map(|name| (name, StripPlace::Field));
+        self.named
+            .iter()
+            .map(|strip| (&*strip.name, strip.place))
+            .chain(own)
+    }
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct AdminCarried {
     native: Option<std::sync::Arc<native_admin::PreparedIdentity>>,
-    strips: Vec<Strip>,
+    strips: AdminStrips,
     replay: Option<(String, Box<Replay>)>,
     no_verdict: bool,
     /// The closed 401 reason a presented `keys` admin credential was refused for.
@@ -867,7 +899,7 @@ fn carry_admin_outcome(
     name: &str,
     outcome: Judgement,
 ) -> (AuthVerdict, Option<Box<Replay>>) {
-    carried.strips.extend(outcome.strips);
+    carried.strips.named.extend(outcome.strips);
     if outcome.no_verdict {
         verify_without_verdict("admin", name, "no verdict");
         carried.no_verdict = true;
@@ -1023,9 +1055,8 @@ async fn run_admin_chain(
                         return (ChainVerdict::Denied, None);
                     }
                     let identity = prepared.identity();
-                    carried
-                        .strips
-                        .extend(identity.strip().map(|name| Strip::field(name.to_owned())));
+                    // The identity's own lines are read from it when they are struck.
+                    carried.strips.identity = Some(identity.clone());
                     let verdict = ChainVerdict::Identified {
                         module: admin_module(name),
                         principal: principal_of_identity(identity),
@@ -1264,7 +1295,7 @@ async fn judge_admin_door(
     headers: &HeaderMap,
     probe: bool,
     claim: bool,
-) -> Result<(AdminDoor, Vec<Strip>), VerifierUnavailable> {
+) -> Result<(AdminDoor, AdminStrips), VerifierUnavailable> {
     let (verdict, cap, replay, no_verdict, strips, denial) =
         judge_admin_chain(app, method, target, headers, probe).await;
     let verdict = admin_chain_outcome(verdict, no_verdict)?;
@@ -1355,7 +1386,7 @@ async fn judge_admin_chain(
     Option<busbar_contract::authz::Scope>,
     Option<(String, Box<Replay>)>,
     bool,
-    Vec<Strip>,
+    AdminStrips,
     Option<&'static str>,
 ) {
     let mut carried = AdminCarried::default();
@@ -1503,7 +1534,7 @@ pub async fn admin_verdict_for(
 async fn judge_admin_invocation(
     invocation: &native_admin::Invocation,
     headers: &HeaderMap,
-) -> Result<(AdminVerdict, Vec<Strip>, Option<AdminWho>), VerifierUnavailable> {
+) -> Result<(AdminVerdict, AdminStrips, Option<AdminWho>), VerifierUnavailable> {
     let app = &invocation.selected;
     let method = invocation.request.method();
     let target = invocation.request.target();
@@ -1514,7 +1545,7 @@ async fn judge_admin_invocation(
         headers,
         invocation.request.body(),
     ) {
-        return Ok((AdminDoor::Denied.into(), Vec::new(), None));
+        return Ok((AdminDoor::Denied.into(), AdminStrips::default(), None));
     }
     let mut carried = AdminCarried::default();
     let (verdict, cap) = run_admin_chain(
@@ -2299,11 +2330,8 @@ async fn auth_middleware_held(
             let door = execution
                 .door_for(lease.generation())
                 .ok_or_else(admin_unauthorized_response)?;
-            let strips = prepared
-                .identity()
-                .strip()
-                .map(|name| Strip::field(name.to_owned()))
-                .collect();
+            // The identity's own lines, read from it when they are struck.
+            let strips = AdminStrips::of_identity(prepared.identity());
             (door, strips, execution.who())
         } else if let Some(admission) = inbound.as_ref().filter(|_| !deferred_core_admin) {
             let verdict = admission.admin_verdict();
@@ -2319,7 +2347,7 @@ async fn auth_middleware_held(
             if let Some(execution) = admission.admin_execution() {
                 req.extensions_mut().insert(execution);
             }
-            (verdict.door, Vec::new(), admission.admin_who())
+            (verdict.door, AdminStrips::default(), admission.admin_who())
         } else if app.native_admin.is_none() && physical_pending.is_none() {
             let headers = inbound_headers.unwrap_or_else(|| req.headers());
             let (verdict, cap, replay, no_verdict, strips, denial) =
@@ -2458,7 +2486,7 @@ async fn auth_middleware_held(
         {
             req.extensions_mut().insert(AdminWhoSlot(who));
         }
-        strike_named(&mut req, &mut consumed, strips.iter());
+        strike_named(&mut req, &mut consumed, || strips.lines());
         req.extensions_mut().insert(consumed);
 
         if (presented && matches!(door, AdminDoor::Denied))
@@ -2655,7 +2683,13 @@ async fn auth_middleware_held(
                 req.extensions_mut().insert(authority);
             }
             // The lines to strip are the admission's: the native chain named them.
-            strike_named(&mut req, &mut consumed, inbound.inner.strips.iter());
+            strike_named(&mut req, &mut consumed, || {
+                inbound
+                    .inner
+                    .strips
+                    .iter()
+                    .map(|strip| (&*strip.name, strip.place))
+            });
             req.extensions_mut().insert(consumed);
         }
         Err(refusal) => {
