@@ -642,7 +642,7 @@ pub trait ClientSink: Send + Sync {
     /// The caller's messages after an upgrade (§12.27): `Some` only on the client side of an upgrade
     /// request's hand-over. With it, a session whose plane commits with RESPOND(101) is relayed as a message
     /// session ([`super::port_duplex`]); without it (every other request) no session carries a message.
-    fn messages(&self) -> Option<&dyn super::port_duplex::ClientMessages> {
+    fn messages(&self) -> Option<&super::port_duplex::ClientMessages> {
         None
     }
 

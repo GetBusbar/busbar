@@ -40,8 +40,12 @@
 //! ending); UP_BODY on a message exchange is the plane's breach ([`Violation::BadRecords`]).
 
 use std::collections::VecDeque;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll};
 use std::time::Duration;
+
+use tokio::sync::mpsc;
 
 use busbar_plugin_abi::fail::refused::R_NO_ROUTE;
 use busbar_plugin_abi::plane::{
@@ -109,16 +113,133 @@ pub const fn caller_close_code(upstream: u32) -> Option<u16> {
     }
 }
 
-/// The caller's side of an upgraded session, as the relay reads it. The listener's hand-over implements it
-/// (the adopted transport session feeds it); a test implements it over a script.
-pub trait ClientMessages: Send + Sync {
+/// An upgraded session's limit, held by one side at a time: the caller's side of the session
+/// ([`ClientMessages`]) until the connection's hand-over, then the connection's supervisor, which ends the
+/// adopted session at it as timed out (CR_TIMEOUT). One holder, so the session is ended at its limit once
+/// and for one reason.
+pub struct SessionLimit(Mutex<Option<tokio::time::Instant>>);
+
+impl SessionLimit {
+    /// The limit while the caller's side holds it; `None` once handed over (or never stated).
+    #[must_use]
+    pub fn at(&self) -> Option<tokio::time::Instant> {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The limit, handed to the connection's supervisor: the caller's side holds it no more.
+    #[must_use]
+    pub fn hand_over(&self) -> Option<tokio::time::Instant> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).take()
+    }
+}
+
+/// What the caller's side knows of how its session is ending.
+#[derive(Default)]
+struct CallerEnd {
+    /// The session reached its limit: the plane session is told the caller is gone, and nothing more is
+    /// written for it.
+    limited: bool,
+    /// Why the session ends, when the end is not the plane's own orderly one.
+    cause: Option<Ending>,
+}
+
+/// The caller's side of an upgraded session, as the relay reads it: the caller's events, put on the
+/// channel whose receiver it holds (by the listener's connection supervisor from the adopted transport
+/// session, or by a test), and the session's limit while it holds it ([`SessionLimit`]).
+pub struct ClientMessages {
+    from_caller: Mutex<mpsc::Receiver<ClientEvent>>,
+    /// The session's latest end, held here until the hand-over.
+    limit: Arc<SessionLimit>,
+    /// The limit's timer, made the first time the plane session waits for the caller.
+    alarm: Mutex<Option<Pin<Box<tokio::time::Sleep>>>>,
+    end: Mutex<CallerEnd>,
+}
+
+impl ClientMessages {
+    /// The caller's side over the events `from_caller` receives, ended at `until` at the latest
+    /// (`None` = no limit is stated here).
+    #[must_use]
+    pub fn new(
+        from_caller: mpsc::Receiver<ClientEvent>,
+        until: Option<tokio::time::Instant>,
+    ) -> Self {
+        Self {
+            from_caller: Mutex::new(from_caller),
+            limit: Arc::new(SessionLimit(Mutex::new(until))),
+            alarm: Mutex::new(None),
+            end: Mutex::new(CallerEnd::default()),
+        }
+    }
+
+    fn end(&self) -> std::sync::MutexGuard<'_, CallerEnd> {
+        self.end.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The session's limit, for the side that takes it over.
+    #[must_use]
+    pub fn limit(&self) -> &Arc<SessionLimit> {
+        &self.limit
+    }
+
+    /// Whether the session's limit has passed (while this side holds it).
+    #[must_use]
+    pub fn past_limit(&self) -> bool {
+        self.limit
+            .at()
+            .is_some_and(|until| tokio::time::Instant::now() >= until)
+    }
+
+    /// Whether the session was cut at its limit.
+    #[must_use]
+    pub fn limited(&self) -> bool {
+        self.end().limited
+    }
+
+    /// The session is cut at its limit: the caller is gone from here on.
+    pub fn cut(&self) {
+        self.end().limited = true;
+    }
+
+    /// Why the session ends, when the end is not the plane's own orderly one.
+    #[must_use]
+    pub fn cause(&self) -> Option<Ending> {
+        self.end().cause
+    }
+
     /// The next thing the caller did. `Pending` (with `cx`'s waker kept) while it did nothing. After `Closed`
     /// or `Gone` it is not polled again. Cancel-safe: a poll that returned `Pending` took nothing.
-    fn poll_message(&self, cx: &mut Context<'_>) -> Poll<ClientEvent>;
+    pub fn poll_message(&self, cx: &mut Context<'_>) -> Poll<ClientEvent> {
+        // The limit first: a caller that is still talking at the limit is cut all the same. After the
+        // hand-over the limit is the connection's supervisor's, not this side's.
+        if let Some(until) = self.limit.at() {
+            if self.limited() {
+                return Poll::Ready(ClientEvent::Gone);
+            }
+            let reached = {
+                let mut alarm = self.alarm.lock().unwrap_or_else(PoisonError::into_inner);
+                let sleep = alarm.get_or_insert_with(|| Box::pin(tokio::time::sleep_until(until)));
+                std::future::Future::poll(sleep.as_mut(), cx).is_ready()
+            };
+            if reached {
+                self.cut();
+                return Poll::Ready(ClientEvent::Gone);
+            }
+        }
+        let mut from_caller = self
+            .from_caller
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        match from_caller.poll_recv(cx) {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready(Some(event)) => Poll::Ready(event),
+            // Every sender was let go: the connection is over.
+            Poll::Ready(None) => Poll::Ready(ClientEvent::Gone),
+        }
+    }
 
     /// The session is ending for `cause`; told before the END item that follows it is handed over.
-    fn ending(&self, cause: Ending) {
-        let _ = cause;
+    pub fn ending(&self, cause: Ending) {
+        self.end().cause = Some(cause);
     }
 }
 
@@ -211,7 +332,7 @@ enum Event {
 
 struct Relay<'a, R> {
     rest: &'a mut R,
-    client: &'a dyn ClientMessages,
+    client: &'a ClientMessages,
     effects: &'a dyn Effects,
     /// The far end still takes and gives messages.
     up_open: bool,
@@ -367,7 +488,7 @@ fn upstream_failed() -> Result<Reply, SessionError> {
 pub(super) async fn relay<K: Calls + ?Sized, R: UpChunks>(
     task: &mut Task<'_, K>,
     rest: &mut R,
-    client: &dyn ClientMessages,
+    client: &ClientMessages,
     asked: Asked,
     effects: &dyn Effects,
 ) -> Result<Relayed, SessionError> {
