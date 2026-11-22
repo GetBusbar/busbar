@@ -738,7 +738,7 @@ pub(crate) fn assemble_admin_slot(
         return Err("native plugin admin Need routes have no complete physical producer".into());
     }
     let prepared = PreparedListener::new_admin(app)?
-        .with_dispatch_layer(super::listener::deferred_dispatch_layer);
+        .with_dispatch_layer(super::units_admin::live::admin_dispatch_layer);
     let core: Vec<_> = prepared
         .core_lines()
         .map(|(path, method, auth)| (path.to_owned(), method, auth, "core/admin".to_owned()))
