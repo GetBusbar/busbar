@@ -1,3 +1,4 @@
+| `output_window_bytes`, when stated, is 1 to 4194304 and only on an output gate | a window must fit one output document; on any other hook it would do nothing |
 # Hooks: your logic on the request path
 
 Hooks let your policy inspect, steer, or rewrite a request before it reaches an upstream. A **gate** can affect execution; a **tap** observes without deciding. Busbar bounds hook execution and applies the configured `on_error` behavior when a gate fails. Use `on_error: reject` when a request must not continue without its required check. A `prompt: rw` hook that names no `on_error` gets `reject`: a rewrite that fails, or that the plane cannot apply to the request, refuses the request rather than letting the content the hook was meant to change go on unchanged.
@@ -145,8 +146,10 @@ with a magic flag.
 | `routing` | every dispatch attempt | `attempt_number`, `model` (the dispatched member), `remaining_candidates`, `previous_failure` |
 | `response` | the outcome | `outcome` + `status`, including the **synthetic rejected completion**, so an audit tap sees denials, not just served traffic |
 
-A stage word outside these four (for example an older `route`, `attempt` or `completion`) is
-rejected at boot; the error lists the accepted words.
+A stage word outside these four and `output` (for example an older `route`, `attempt` or
+`completion`) is rejected at boot; the error lists the accepted words. `output` is not an
+observation stage: it makes a gate an [output gate](#output-gates), and an omitted `phase:` never
+includes it.
 
 Stage payloads ride a top-level `stage` object on the (shape-only) per-request projection, with
 only the stage's own fields present:
@@ -165,6 +168,85 @@ The completion `outcome` vocabulary is `ok | failed | rejected_by_gate | rejecte
 **append-only**: treat unknown outcomes as "not ok", never crash on one. The `user:` grant
 projects identity on **gate decision payloads only**; tap and transform payloads omit identity
 (adding it later is an append-only change; key your parser on field presence).
+
+## Output gates
+
+A request-stage gate decides before anything is sent upstream. An **output gate** screens what the
+upstream answered (a model's reply, a tool's result, an agent's artifact) and can block it before
+the caller receives it: the place for DLP, PII and content policy on responses. It is a gate whose
+only phase is `output`:
+
+```yaml
+hooks:
+  dlp-out:
+    module: <dlp-hook-plugin>
+    kind: gate
+    phase: [output]          # the only phase: an output gate decides at this one stage
+    prompt: ro               # REQUIRED: the gate is shown the output it screens
+    user: ro                 # optional: the caller and the request's end user
+    timeout_ms: 300          # REQUIRED: a missed deadline blocks the response
+    # output_window_bytes: 4096  # a stream is held back and screened this many bytes at a time
+    # on_error: reject       # the default and the only accepted value
+```
+
+An output gate **fails closed**, and the rules are enforced at startup and on every admin hook write:
+
+| Rule | Why |
+|---|---|
+| `kind: gate`, and `output` is its only phase | it decides; a `response` tap already observes how a request ended |
+| `on_error` is `reject` (the default; any other terminal or a fallback chain is refused) | a failing, slow or broken screen blocks the response, never waves it through |
+| `timeout_ms` is stated (the 1 ms default is refused) | a missed deadline blocks, so the default would block every response |
+| no `prompt: rw` | output is screened, never rewritten |
+| `prompt: ro` is stated | without it the gate would see shapes only, never the output it screens |
+| it is never another gate's `on_error` fallback | a fallback runs at the request stage |
+
+The gate reads the output from the serving plane's own model of the answer (its results, artifacts
+and events), never from the bytes of a wire dialect, so one gate works across every protocol a plane
+speaks. Only **abstain** allows: a reject blocks, and so does a restrict, an order, a rewrite or a verb
+the core does not know (fail closed). A refusal is answered in the caller's dialect at the gate's status,
+as a request-stage reject is. An output gate costs nothing where none is attached: no response is
+held and nothing is projected.
+
+**Where it can be attached.** A plane screens its output only once it states that output to core
+(it declares the type of its output document). Attaching an output gate (to `pools.hooks:`, a
+section's `hooks:` or a pool, server or agent) where the serving plane states none is refused at
+startup, naming the hook: a configured output gate is never silently inert. Each plane lists support
+on its own page when it ships it. How a block lands then depends on the kind of answer:
+
+- **A request/response answer** is held until it is complete, screened, then released or refused.
+  Every output gate the request selects runs at once and sees the stage `output` (`S_STAGE = 4`) with
+  the plane's output document as its content (to a gate granted `prompt: ro`); any reject wins, at
+  the rejecting gate's status, and a gate that fails, times out or cannot be shown the document it
+  was granted blocks. Nothing of a blocked answer reaches the caller; the usage the upstream stated
+  is still billed (the upstream cost was incurred), and the response stage, the unit summary and
+  the per-request record report `rejected_by_gate`.
+- **A streamed answer** is released in bounded windows, each screened before it is sent: the stream
+  is held until `output_window_bytes` bytes for the caller are waiting (default 4194304, the most one
+  output document carries; with several output gates the smallest window) or the stream ends. The
+  window's gates see the output stated for it, led by the last part of the previous window, so text
+  split across two windows is still seen whole. A smaller window streams sooner and screens more
+  often. A block of the first window (nothing sent yet) is answered as a whole refusal in the
+  caller's dialect at the gate's status, reported `rejected_by_gate`, and billed the usage observed
+  so far. A block of a later window ends the stream with the dialect's error event; what was released
+  before it stays released.
+- **A realtime voice session** is screened on its text: text deltas, transcripts and tool calls (a
+  tool call is held until screened, so it never runs unscreened). A block ends the session with a
+  reason.
+
+**What is screened, and what is refused.** Where an output gate is attached, every piece of content
+that would reach the caller passes an output gate first, whatever produced it: the upstream's
+answer, an answer the plane gives itself without calling an upstream, a command's answer, the
+closing part of the answer, a message a held session (a carrier) delivers later, and a message of a
+two-way session (a WebSocket or realtime session). The reply to a second upstream call the plane
+makes inside the same answer is screened too, in its own window. Only Busbar's own refusals and the
+response's status line, headers and end are not screened: they are Busbar's, not the upstream's.
+
+Content the plane states nothing about for the gates, or says it cannot describe (an image, audio,
+a block it does not model), is **refused**, never let through: the gates are not asked, and the
+caller gets the output gate's unavailable refusal (`rejected_by_gate`). Before anything was sent the
+refusal is the whole answer; after, the answer stops there; a held session or a two-way session
+ends. So a plane that has not yet been taught to describe a kind of answer cannot serve it where an
+output gate is attached.
 
 ## The other two planes: MCP tool calls and A2A submissions (1.6.0)
 
