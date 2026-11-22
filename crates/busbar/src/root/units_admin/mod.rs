@@ -326,8 +326,8 @@ impl AdminDispatch for RefusingDispatch {
     }
 }
 
-/// One row of the one ledger, priced: a bucket's current window, its counts priced at the card each
-/// was earned under (MONEY-DESIGN §3: money is counts x the card, computed in core).
+/// One row of the one ledger, priced: a bucket's current window, its counts priced at the rate card
+/// each was earned under (MONEY-DESIGN §3: money is counts x the rate card, computed in core).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LedgerRow {
     /// The bucket: a key's id.
@@ -340,8 +340,8 @@ pub(crate) struct LedgerRow {
     pub fee_count: u64,
 }
 
-/// A row the card refused to price (#42): it is withheld from the figures and named, never served
-/// as the priced remainder.
+/// A row the rate card refused to price (#42): it is withheld from the figures and named, never
+/// served as the priced remainder.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RefusedRow {
     /// The bucket.
@@ -357,7 +357,7 @@ pub(crate) struct RefusedRow {
 pub(crate) struct PricedLedger {
     /// The priced rows, in bucket order. A row nothing was counted in is not a row.
     pub rows: Vec<LedgerRow>,
-    /// The rows the card refused to price.
+    /// The rows the rate card refused to price.
     pub refused: Vec<RefusedRow>,
 }
 
@@ -1136,7 +1136,7 @@ async fn refusal_answer(
 /// `GET /ledger/rate-history`: one page of the history AS THE STORE HOLDS IT. Each page reads the
 /// store's history afresh, never this node's copy (which a rescan refreshes only every few
 /// seconds), so every node answers the same rows for the same store state. It writes nothing and
-/// takes no lock the card holder, admission or the flusher takes.
+/// takes no lock the rate card holder, admission or the flusher takes.
 async fn rate_history_page(
     target: &str,
     history: &crate::root::kernel::RootHistory,
@@ -1261,7 +1261,7 @@ async fn amend_rate_history_effect(
     };
     // ROOT-TERM-CUT: a plane's request fee is its own (its block's `fees.per_request`); `plane`
     // names the plane registry key whose fee `per_request_fee` corrects. Absent, the fee is the flat
-    // card's, which only a card with a flat fee holds.
+    // rate card's, which only a rate card with a flat fee holds.
     let fee_plane = match obj.get(&"plane") {
         None => None,
         Some(v) if v.is_null() => None,
@@ -1344,7 +1344,7 @@ async fn amend_rate_history_effect(
         fee_plane,
     };
     let seq = history
-        .amend_by(&correction, &attribution.principal, |card, base| {
+        .amend_by(&correction, &attribution.principal, |rate_card, base| {
             if history
                 .pin()
                 .is_some_and(|pinned| already_applied(pinned.view(), &correction))
@@ -1357,7 +1357,7 @@ async fn amend_rate_history_effect(
                 effective_until,
                 amended_at_ms: appended_at_ms,
                 sealed_over: Some(base),
-                sealed_fee: card.fee(),
+                sealed_fee: rate_card.fee(),
                 rates: correction
                     .cells
                     .iter()
@@ -1365,7 +1365,7 @@ async fn amend_rate_history_effect(
                     .collect::<std::collections::BTreeSet<_>>()
                     .into_iter()
                     .map(|(lane, class)| {
-                        let nanos = card
+                        let nanos = rate_card
                             .lane_rates(&lane)
                             .filter(|rates| rates.class_priced(&class))
                             .map(|rates| rates.nanos_per_unit(&class));
@@ -1397,8 +1397,8 @@ async fn amend_rate_history_effect(
                 busbar_kernel_ledger::cost::FeeRefused::NoFlatFee,
             ) => {
                 tracing::warn!(
-                    "amend_rate_history refused: the card over the window has no flat fee; its \
-                     request fees are its planes' own, so name the plane whose fee \
+                    "amend_rate_history refused: the rate card over the window has no flat fee; \
+                     its request fees are its planes' own, so name the plane whose fee \
                      `per_request_fee` corrects in `plane`"
                 );
                 GovernanceError::Validation
@@ -1407,8 +1407,8 @@ async fn amend_rate_history_effect(
                 busbar_kernel_ledger::cost::FeeRefused::NoPlane,
             ) => {
                 tracing::warn!(
-                    "amend_rate_history refused: the card over the window holds no card or fees \
-                     for the `plane` named"
+                    "amend_rate_history refused: the rate card over the window holds no \
+                     rate card or fees for the `plane` named"
                 );
                 GovernanceError::Validation
             }
@@ -1417,7 +1417,7 @@ async fn amend_rate_history_effect(
                     boundary,
                     "amend_rate_history refused: the correction's boundary falls inside a metering \
                      row (a UTC day per price era) and would reprice all of it or none of it; \
-                     correct from a UTC day boundary or the start of the card in force"
+                     correct from a UTC day boundary or the start of the rate card in force"
                 );
                 GovernanceError::Validation
             }
@@ -1507,16 +1507,16 @@ pub(crate) struct AmendmentRecord {
     pub effective_until: Option<u64>,
     /// When the correction was admitted, milliseconds.
     pub amended_at_ms: u64,
-    /// `Some` on new v4 records: the cells are set over the exact keyed card and digest resolved
-    /// at amend time. Old v3 records retain a distinct original-chain ordinal. A restart rebuilds
-    /// only over the resolved identity holding that card, or refuses it
+    /// `Some` on new v4 records: the cells are set over the exact keyed rate card and digest
+    /// resolved at amend time. Old v3 records retain a distinct original-chain ordinal. A restart
+    /// rebuilds only over the resolved identity holding that rate card, or refuses it
     /// ([`crate::root::kernel::CorrectionRefused`]). `None` for a `v1`/`v2` record, whose cells
-    /// and fee were the whole card it sealed.
+    /// and fee were the whole rate card it sealed.
     pub sealed_over: Option<crate::root::kernel::CorrectionBase>,
-    /// THE SEALED CARD'S FEE, MINOR UNITS — named `sealed_fee` and not the wire spelling.
+    /// THE SEALED RATE CARD'S FEE, MINOR UNITS — named `sealed_fee` and not the wire spelling.
     ///
     /// This is the journal's own internal record shape, not the wire: it stores what the sealed
-    /// [`busbar_kernel_ledger::cost::RateCard`] already resolved (`card.fee()`), never the
+    /// [`busbar_kernel_ledger::cost::RateCard`] already resolved (`rate_card.fee()`), never the
     /// operator's raw JSON field. Kept off the `per_request_fee`/`fee_cents` spellings on purpose —
     /// `[rules.one-pricing-site.fee_allowed.amend-rate-history]` reviews exactly four reads of that
     /// wire name in this file (the parse, the shape refusal, the relay to the `Correction`, and
@@ -1524,9 +1524,9 @@ pub(crate) struct AmendmentRecord {
     /// and giving it the wire's own name would silently spend two of the grant's four slots on a
     /// binary journal format that was never reviewed as a wire reader.
     pub sealed_fee: i64,
-    /// `(lane, class, nanos_per_unit)` for every cell the correction named, as the card sealed it.
-    /// `None` is a cell the card could not represent: UNPRICED, so a hit on it refuses (#42) — never
-    /// a zero.
+    /// `(lane, class, nanos_per_unit)` for every cell the correction named, as the rate card
+    /// sealed it. `None` is a cell the rate card could not represent: UNPRICED, so a hit on it
+    /// refuses (#42) — never a zero.
     pub rates: Vec<(String, String, Option<u64>)>,
     /// Empty on every record this node writes (#77(9): no operator signs a correction); a record
     /// written before that ruling holds `sha256(operator key)`, hex.
