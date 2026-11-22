@@ -13,8 +13,7 @@ use busbar_contract::ids::RecordSchemaId;
 use busbar_contract::kinds::RecordBytes;
 use busbar_contract::records::Retention;
 use busbar_contract::services::{
-    merge_list, Caller, CredentialRead, DiskDest, HookAsk, Later, NestAsk, Ran, Reading,
-    RecordsList, Stored,
+    merge_list, Caller, CredentialRead, DiskDest, Later, NestAsk, Ran, Reading, RecordsList, Stored,
 };
 
 #[path = "host_observations.rs"]
@@ -25,7 +24,6 @@ mod recovery_runtime;
 pub(crate) use recovery_runtime::recovery_binding_of;
 pub(crate) use recovery_runtime::ActiveSet;
 pub use recovery_runtime::RecoveryWork;
-pub(crate) use recovery_runtime::CALLERS;
 
 pub const QUEUE_FULL: &str = "the record write queue is full";
 
@@ -41,7 +39,6 @@ mod invocation_context_tests;
 use crate::host_records::{
     record_key, Acked, Owed as WriteOwed, PendingRecords, RecordRows, Write, WriteBehind,
 };
-use crate::host_units::StageAnswer;
 use crate::host_work::{
     owner_of, parse_reference, reference_text, refusal as work_refusal, Owner, Work, WorkBook,
     WorkBounds, WORK_SCHEMA,
@@ -859,7 +856,7 @@ impl NativeWorkWriter {
             [WORK_SCHEMA.as_str()],
         )
     }
-    fn put(&self, key: Vec<u8>, value: RecordBytes, acked: Acked) {
+    fn put(&self, key: crate::host_records::WriteKey, value: RecordBytes, acked: Acked) {
         let instance = Arc::clone(&self.instance);
         let owed = WriteOwed::new(acked);
         let batcher = Arc::clone(&self.batcher);
@@ -1737,6 +1734,18 @@ impl KernelServices {
         self
     }
 
+    /// ONE TRUST BOOK ACROSS GENERATIONS (A2T-RELOAD; DECISIONS-LOG TRUST-BOOT): this kernel judges and decides in
+    /// `serving`'s own book, never in a fresh one. A reload's kernel built over it re-admits its plane instances,
+    /// when it is published (TRUST-RELOAD-STAGE: [`crate::trust::plane_book::CoreTrustBook::stage`], committed by
+    /// the publishing swap), into the book the admin trust verbs decide in (the admission keeps a
+    /// same-pin counterparty's state and never undoes a decision made while it reads), so no window exists in
+    /// which a decision lands in a book the serving generation does not read.
+    #[must_use]
+    pub fn sharing_trust_book(mut self, serving: &KernelServices) -> Self {
+        self.trust = Arc::clone(&serving.trust);
+        self
+    }
+
     /// Admit `label`'s declared facts. Runs when a plane instance is admitted (boot, reload),
     /// never on a request. The label is the caller's own shared one: it keys the instance here
     /// and names it in a refusal, and is copied for neither.
@@ -2127,11 +2136,13 @@ impl KernelServices {
         &self.pending
     }
 
+    /// The write keeps `key` as its own: the caller hands it over, it is not copied, and the
+    /// write's overlay row shares it.
     pub fn record_write(
         &self,
         caller: &Caller,
         kind: &str,
-        key: &[u8],
+        key: Arc<[u8]>,
         value: RecordBytes,
         acked: Acked,
     ) -> Result<(), &'static str> {
@@ -2173,7 +2184,7 @@ impl KernelServices {
             self.chain_of(caller, kind)
         };
         if chain.is_some() {
-            if crate::host_chains::scope_of(key).is_none() {
+            if crate::host_chains::scope_of(&key).is_none() {
                 return Err(crate::host_chains::CHAIN_SCOPE_UNFIT);
             }
             let room = busbar_contract::bounded::MAX_RECORD_BYTES
@@ -2190,11 +2201,11 @@ impl KernelServices {
                 Some(_) => (0, crate::host_records::WriteBytes::Own(value)),
                 None => {
                     let shared = Arc::new(value);
-                    let seq = pending.enqueue(caller.namespace(), schema.as_str(), key, &shared);
+                    let seq = pending.enqueue(caller.namespace(), schema.as_str(), &key, &shared);
                     (seq, crate::host_records::WriteBytes::Shared(shared))
                 }
             };
-            let key = key.to_vec();
+            let key = crate::host_records::WriteKey::Bytes(key);
             Write {
                 instance: Arc::clone(caller.namespace()),
                 schema,
@@ -2367,7 +2378,7 @@ impl KernelServices {
             let schema = schema_at(predicate.kind, false)?;
             request.predicates.reserve(1);
             request.predicates.push(Predicate {
-                schema: schema.as_str().to_string(),
+                schema: std::borrow::Cow::Borrowed(schema.as_str()),
                 key: record_key(caller.namespace(), &predicate.key),
                 expected: predicate.expected.clone(),
             });
@@ -2378,7 +2389,7 @@ impl KernelServices {
                 RecordMutation::Put { kind, key, value } => {
                     let schema = schema_at(*kind, false)?;
                     Mutation::Put {
-                        schema: schema.as_str().to_string(),
+                        schema: std::borrow::Cow::Borrowed(schema.as_str()),
                         key: record_key(caller.namespace(), key),
                         value: value.clone(),
                     }
@@ -2386,7 +2397,7 @@ impl KernelServices {
                 RecordMutation::Delete { kind, key } => {
                     let schema = schema_at(*kind, false)?;
                     Mutation::Delete {
-                        schema: schema.as_str().to_string(),
+                        schema: std::borrow::Cow::Borrowed(schema.as_str()),
                         key: record_key(caller.namespace(), key),
                     }
                 }
@@ -2911,7 +2922,7 @@ impl KernelServices {
         caller: &Caller,
         ticket: busbar_contract::abi::mechanism::ticket::Ticket,
         unit: Option<u64>,
-        observation: busbar_contract::observation::Observation,
+        observation: busbar_contract::observation::Observation<'static>,
         done: busbar_contract::services::ObservationDone,
     ) -> Result<(), &'static str> {
         self.observation_submit(caller, ticket, unit, observation, done)
@@ -3838,8 +3849,11 @@ impl KernelServices {
                     let now_ms = wall_ms();
                     for gone in book.sweep(&writer.instance, now_ms, bounds.retain_ms) {
                         if let Ok(empty) = RecordBytes::new(Vec::new()) {
-                            let gone = gone.to_vec();
-                            writer.put(gone, empty, Box::new(|_| {}));
+                            writer.put(
+                                crate::host_records::WriteKey::Reference(gone),
+                                empty,
+                                Box::new(|_| {}),
+                            );
                         }
                     }
                     let mut reference = [0; 16];
@@ -3874,7 +3888,7 @@ impl KernelServices {
                         reference,
                         owed: Some(owed),
                     };
-                    let key = reference.to_vec();
+                    let key = crate::host_records::WriteKey::Reference(reference);
                     writer.put(key, row, Box::new(move |result| opening.answer(result)));
                 }));
                 return Ran::Later;
@@ -4011,7 +4025,7 @@ impl KernelServices {
                     self.work.cancel_settle(handle);
                     return Ran::Now(Stored::refused(work_refusal::TOO_LONG));
                 };
-                let key = settled.reference.to_vec();
+                let key = crate::host_records::WriteKey::Reference(settled.reference);
                 let unwritten = Unwritten {
                     book: Arc::clone(&self.work),
                     handle,
@@ -4059,62 +4073,6 @@ impl KernelServices {
         )
     }
 
-    /// `content.scan`: pass `content` through the gates the unit `unit` binds.
-    pub fn content_scan(
-        &self,
-        caller: &Caller,
-        unit: Option<u64>,
-        content: &[u8],
-        later: Later,
-    ) -> Ran {
-        let stage = match self.stage_of(caller, unit) {
-            Ok(stage) => stage,
-            Err(refused) => return Ran::Now(refused),
-        };
-        let content = content.to_vec();
-        stage.scan(
-            content,
-            Box::new(move |answer| {
-                later(match answer {
-                    StageAnswer::Pass => Stored::ready(svc::CONTENT_PASS),
-                    StageAnswer::Stop { .. } => Stored::ready(svc::CONTENT_BLOCK),
-
-                    StageAnswer::Rewrote { .. } => failed(STAGE_ANSWERED_AMISS),
-                    StageAnswer::Failed(why) => failed(why),
-                });
-            }),
-        );
-        Ran::Later
-    }
-
-    /// `hook.call`: run `ask` over the hook stage the unit `unit` binds.
-    pub fn hook_call(&self, caller: &Caller, unit: Option<u64>, ask: HookAsk, later: Later) -> Ran {
-        let stage = match self.stage_of(caller, unit) {
-            Ok(stage) => stage,
-            Err(refused) => return Ran::Now(refused),
-        };
-        stage.call(
-            ask,
-            Box::new(move |answer| {
-                later(match answer {
-                    StageAnswer::Pass => Stored::ready(0),
-                    StageAnswer::Rewrote { index, rewrite } => Stored {
-                        bytes: rewrite,
-                        spans: Vec::new(),
-                        ..Stored::ready(1 + u64::from(index))
-                    },
-                    StageAnswer::Stop { status, words } => Stored {
-                        bytes: words.into_bytes(),
-                        spans: Vec::new(),
-                        ..Stored::ready(u64::from(status))
-                    },
-                    StageAnswer::Failed(why) => failed(why),
-                });
-            }),
-        );
-        Ran::Later
-    }
-
     /// `snapshot.read`: the host's metric families of `scope`.
     pub fn snapshot_read(&self, _caller: &Caller, scope: u32, later: Later) -> Ran {
         // Capture the crossing's owned authorization before moving onto an async task.
@@ -4123,37 +4081,6 @@ impl KernelServices {
             return Ran::Now(Stored::refused(NO_POOL));
         };
         submit_async(pool, later, async move { read.await.stored() })
-    }
-}
-
-pub(crate) const STAGE_NO_UNIT: &str = "the crossing serves no unit in flight";
-
-pub(crate) const STAGE_NOT_BOUND: &str = "the unit's hook stage is not bound yet";
-
-pub(crate) const STAGE_NOT_YOURS: &str = "the unit runs on another instance";
-
-pub(crate) const STAGE_ANSWERED_AMISS: &str = "the hook stage answered outside the service's shape";
-
-impl KernelServices {
-    fn stage_of(
-        &self,
-        caller: &Caller,
-        unit: Option<u64>,
-    ) -> Result<Arc<dyn crate::host_units::UnitHookStage>, Stored> {
-        if self.facts(caller).is_none() {
-            return Err(Stored::refused(NOT_ADMITTED));
-        }
-        let Some(unit) = unit.filter(|u| self.units.get(*u).is_some()) else {
-            return Err(Stored::refused(STAGE_NO_UNIT));
-        };
-        let stage = self
-            .units
-            .stage(unit)
-            .ok_or_else(|| Stored::refused(STAGE_NOT_BOUND))?;
-        if stage.instance() != caller.namespace().as_ref() {
-            return Err(Stored::refused(STAGE_NOT_YOURS));
-        }
-        Ok(stage)
     }
 }
 

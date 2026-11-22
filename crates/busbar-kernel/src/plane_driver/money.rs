@@ -35,10 +35,19 @@ pub use observations::{ObservationPolicy, ObservationRuntimeError};
 
 const NANOS_PER_MICRO: u128 = 1_000;
 
+/// The unit's captured audit facts, written by `post` straight into the buffer that keeps them.
+fn captured_facts(post: &dyn EndPost, key: UnitKey) -> Option<AuditFacts> {
+    let mut facts = Vec::new();
+    post.checkpoint_facts(key, &mut facts)
+        .then(|| AuditFacts::from(facts))
+}
+
 pub trait EndPost: Send + Sync {
     fn post(&self, ctx: &UnitCtx, ended: Ended);
-    fn checkpoint_facts(&self, _key: UnitKey) -> Option<Vec<u8>> {
-        None
+    /// Writes the unit's captured audit facts into `out`, the caller's buffer, handed in empty;
+    /// `false` (with `out` left empty) when the unit has none.
+    fn checkpoint_facts(&self, _key: UnitKey, _out: &mut Vec<u8>) -> bool {
+        false
     }
     fn checkpoint_decoded(&self, _key: UnitKey, _class: busbar_contract::caps::OpClassId) {}
 }
@@ -105,7 +114,10 @@ pub enum FeeRefund {
 }
 
 impl FeeRefund {
-    fn is_fee(&self, class: u32) -> bool {
+    /// Whether `class` is one of the plane's declared fee units: the fee charged at admission,
+    /// never a usage line (#21).
+    #[must_use]
+    pub fn is_fee(&self, class: u32) -> bool {
         match self {
             FeeRefund::CallerStatus => false,
             FeeRefund::PlaneFeeUnits(fees) => fees.contains(&class),
@@ -357,6 +369,10 @@ struct FeeAccount {
     state: Mutex<FeeState>,
     /// Where the final fee result is published (read by selected checkpoints without participating).
     completion: Arc<crate::governance::unit_checkpoint::partitions::SelectedFeeCompletion>,
+    /// The admission's grant, whose `concurrent` slots are freed when its last participant (the
+    /// owner and every child or reservation sharing it) has settled: the same step that settles
+    /// the fee (SESSION-SLOT-ORDER). Weak: the account never keeps the grant, nor its drain hold.
+    grant: std::sync::Weak<AdmitGrant>,
 }
 
 struct FeeParticipation {
@@ -416,6 +432,11 @@ impl Drop for FeeParticipation {
         }
         // Counts alone are not completion: publish only after the existing refund mutations.
         if let Some(result) = result {
+            // Every participant has settled: the admission's slots are free in this same step,
+            // before its record can be read, never before (SESSION-SLOT-ORDER).
+            if let Some(grant) = self.account.grant.upgrade() {
+                grant.settled();
+            }
             self.account.completion.complete(result);
         }
     }
@@ -468,7 +489,7 @@ impl Open {
         money: Arc<UnitMoney>,
         grant: Option<Arc<AdmitGrant>>,
         fee: FeeParticipation,
-        checkpoint_audit: Option<Vec<u8>>,
+        checkpoint_audit: Option<AuditFacts>,
     ) -> Self {
         Self {
             native: None,
@@ -479,7 +500,7 @@ impl Open {
             observation_pending: None,
             observation_classes: Default::default(),
             checkpoint_id: crate::door::op_id().0,
-            checkpoint_audit: checkpoint_audit.map(AuditFacts::from),
+            checkpoint_audit,
             identity: Arc::new(()),
             grant,
             fee,
@@ -761,6 +782,9 @@ impl PlaneMoney {
                 child_incurred: false,
             }),
             completion: Arc::default(),
+            grant: grant
+                .as_ref()
+                .map_or_else(std::sync::Weak::new, Arc::downgrade),
         });
         let open = Open::new(
             money,
@@ -770,7 +794,7 @@ impl PlaneMoney {
                 owner: true,
                 refundable: false,
             },
-            self.post.checkpoint_facts(key),
+            captured_facts(self.post.as_ref(), key),
         );
         let replaced = {
             let mut all = self.shard(key);
@@ -933,7 +957,7 @@ impl PlaneMoney {
             Arc::new(money),
             Some(grant),
             fee,
-            self.post.checkpoint_facts(child),
+            captured_facts(self.post.as_ref(), child),
         );
         all.insert(child, open);
         drop(all);
@@ -1034,7 +1058,7 @@ impl PlaneMoney {
         if parent.parent == child {
             return Err(ReasonCode::Unpriced.into());
         }
-        let checkpoint_audit = self.post.checkpoint_facts(child);
+        let checkpoint_audit = captured_facts(self.post.as_ref(), child);
         let make_child = |open: &Open| -> Result<Open, ReasonCode> {
             // An original parent must still own its fee; a descendant's parent must still be
             // the very non-owning unit captured, sharing the original's fee account.
@@ -1218,6 +1242,8 @@ impl PlaneMoney {
         open.fee.refundable = open.money.fee.refunds(caller_status, &open.last);
     }
 
+    /// The unit's last reported counts by class (tests read what the unit last reported).
+    #[cfg(test)]
     #[must_use]
     pub fn last_counts(&self, key: UnitKey) -> Option<Vec<(u32, Count)>> {
         self.usage_fold(key)?
@@ -1360,10 +1386,7 @@ impl PlaneMoney {
             measurement: None,
             unread: None,
             partitions: None,
-            audit: self
-                .post
-                .checkpoint_facts(key)
-                .map(AuditFacts::from)
+            audit: captured_facts(self.post.as_ref(), key)
                 .or_else(|| open.checkpoint_audit.clone()),
         })
     }
@@ -1390,7 +1413,8 @@ impl PlaneMoney {
             return false;
         }
         if let Some(mut snapshot) = self.checkpoint_snapshot(key, open, counts, metered) {
-            snapshot.unread = unread.map(|reason| reason.as_str().to_string());
+            snapshot.unread =
+                unread.map(|reason| busbar_contract::kept::Text::fixed(reason.as_str()));
             busbar_contract::stage_probe::tick(
                 busbar_contract::stage_probe::Derive::CheckpointStage,
             );
@@ -1608,19 +1632,19 @@ impl MoneySeam for PlaneMoney {
         };
         // CHECKPOINT ONLY ON CHANGE (SP-M2): a piece whose counts and checkpoint facts equal the
         // last ones taken replaces nothing and stages nothing; the budget is still asked below.
-        let facts = self.post.checkpoint_facts(ctx.key);
+        let facts = captured_facts(self.post.as_ref(), ctx.key);
         let unchanged = open.rev != 0
             && !open.snapshot_refused
             && same_counts(&open.last, units)
             && facts
                 .as_ref()
-                .is_none_or(|audit| open.checkpoint_audit.as_deref() == Some(audit.as_slice()));
+                .is_none_or(|audit| open.checkpoint_audit.as_ref() == Some(audit));
         if !unchanged {
             open.last.clear();
             open.last.extend_from_slice(units);
             open.rev = open.rev.wrapping_add(1);
             if let Some(audit) = facts {
-                open.checkpoint_audit = Some(AuditFacts::from(audit));
+                open.checkpoint_audit = Some(audit);
             }
         }
         if !unchanged && self.gov.unit_checkpoints_enabled() && !open.ledgered {

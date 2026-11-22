@@ -357,6 +357,17 @@ impl Node {
     fn log(&self) -> String {
         std::fs::read_to_string(self.dir.join("busbar.log")).unwrap_or_default()
     }
+
+    /// The log's last ERROR line (else its last line), so a failed assertion's first line names it.
+    fn last_error(&self) -> String {
+        let log = self.log();
+        let lines = || log.lines().map(str::trim).filter(|line| !line.is_empty());
+        lines()
+            .rfind(|line| line.contains("ERROR"))
+            .or_else(|| lines().next_back())
+            .unwrap_or("<empty log>")
+            .to_string()
+    }
 }
 
 fn client() -> reqwest::Client {
@@ -531,7 +542,12 @@ async fn e2e_mcp_grant_a_caller_with_no_grant_never_sees_the_tool_and_cannot_cal
     // a node that serves nothing or an approval that does not hold.
     for tool in [GRANTED, UNGRANTED] {
         let (status, body) = call(&node, &full, tool).await;
-        assert_eq!(status, 200, "a key granted `{tool}` is served it: {body}");
+        assert_eq!(
+            status,
+            200,
+            "a key granted `{tool}` is served it ({status}; the node's last error: {}): {body}",
+            node.last_error()
+        );
         assert!(
             body.contains(&format!("{tool}: grant")),
             "the served call carries the upstream's answer: {body}"

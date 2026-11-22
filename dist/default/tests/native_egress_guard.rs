@@ -935,21 +935,36 @@ impl AuthRig {
             limits: InstanceLimits::default(),
             public_url: None,
             caller_upstreams: &[],
+            route_auth: None,
             store_migration: None,
         }
     }
 
     /// Open `config` as a new instance and mint once: whether the mint answered a credential.
     fn mint(&self, style: &str, config: &busbar_contract::json::Value) -> bool {
+        self.try_mint(style, config)
+            .unwrap_or_else(|refusal| panic!("the instance opens: {refusal}"))
+    }
+
+    /// Open `config` as a new instance and mint once: whether the mint answered a credential, or the open's
+    /// refusal when the instance does not open.
+    fn try_mint(
+        &self,
+        style: &str,
+        config: &busbar_contract::json::Value,
+    ) -> Result<bool, String> {
         let bytes = busbar_contract::json::to_vec(config).expect("json");
         let name = format!("{style}-{}", self.opened.fetch_add(1, Ordering::SeqCst));
         let spec = self.spec(&name, &bytes);
         self.runtime.block_on(async {
-            let port: Arc<dyn AuthPort> = self
+            let port: Arc<dyn AuthPort> = match self
                 .registry
                 .open_auth(&spec, &self.needs, &self.refs)
                 .await
-                .unwrap_or_else(|e| panic!("{name}: the instance opens: {e:?}"));
+            {
+                Ok(port) => port,
+                Err(e) => return Err(format!("{name}: {e:?}")),
+            };
             let ask = UpstreamIn {
                 method: "POST",
                 url: "https://upstream.example/v1/chat",
@@ -969,7 +984,8 @@ impl AuthRig {
             tokio::time::timeout(Duration::from_secs(30), port.outbound(cx, &ask))
                 .await
                 .expect("the mint answers within 30 s")
-                .is_ok()
+                .map(|_| true)
+                .or(Ok(false))
         })
     }
 
@@ -983,6 +999,32 @@ impl AuthRig {
                     continue;
                 }
                 let before = canary.reached();
+                // KA-F34: the loader refuses a declared cloud-metadata endpoint at open, for every plugin, before
+                // any lookup, dial or custody. The guard's own verdict covers the rest, which the loader cannot
+                // know: an operator's metadata name and an operator-blocked address.
+                let at_open = busbar_contract::net::target_host(endpoint).is_some_and(|host| {
+                    busbar_contract::net::host_is_cloud_metadata(&host)
+                        || busbar_contract::net::host_is_link_local_v6(&host)
+                });
+                if at_open {
+                    let refusal = self
+                        .try_mint(style, &config)
+                        .expect_err(&format!("{style}: `{endpoint}` is refused at open"));
+                    assert!(
+                        refusal.contains("BUSBAR-3132"),
+                        "{style}: `{endpoint}` is refused at open as a metadata endpoint: {refusal}"
+                    );
+                    assert_eq!(
+                        canary.reached(),
+                        before,
+                        "{style}: the open at `{endpoint}` reached no far end"
+                    );
+                    assert!(
+                        self.observations.drain().facts.is_empty(),
+                        "{style}: the open at `{endpoint}` made no lookup, dial or custody"
+                    );
+                    continue;
+                }
                 assert!(
                     !self.mint(style, &config),
                     "{style}: a mint at `{endpoint}` is refused"

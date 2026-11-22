@@ -310,7 +310,13 @@ async fn read_document(
         )
         .await
         .map_err(|_| format!("fetching `{url}` failed: {missed}"))?
-        .map_err(|e| format!("fetching `{url}` failed: {e}"))?;
+        .map_err(|e| match table.conns.failure_cause(table.owner, conn) {
+            // The connection's own cause says which step failed; the error alone does not.
+            Some(cause) if !cause.text.is_empty() => {
+                format!("fetching `{url}` failed: {e}: {}", cause.text)
+            }
+            _ => format!("fetching `{url}` failed: {e}"),
+        })?;
         match piece.kind {
             PieceKind::Completion => break,
 
@@ -415,7 +421,7 @@ fn is_absolute_uri(value: &str) -> bool {
 
 /// Network callbacks use TLS, except for loopback receivers. Native callbacks
 /// use a reverse-domain private scheme (RFC 8252 section 7.1).
-fn is_safe_redirect_scheme(value: &str) -> bool {
+pub(crate) fn is_safe_redirect_scheme(value: &str) -> bool {
     let Some((scheme, _)) = value.split_once(':') else {
         return false;
     };

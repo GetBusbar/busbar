@@ -201,11 +201,14 @@ async fn keys_chain_preserves_carriers_disable_revoke_and_metering_controls() {
         enabled_id
     );
 
+    // A request is the llm plane's: its pool is qualified by the plane, so it charges that
+    // plane's own `fees.per_request` (the `pools:` block above), not the flat card fee.
+    let pool = format!("llm{}pa", busbar_kernel::governance::PLANE_LANE_SEP);
     drop(
         gov.try_admit(
             &app.cost,
             context.key().unwrap(),
-            "pa",
+            &pool,
             busbar_kernel::store::now(),
         )
         .unwrap(),
@@ -357,6 +360,9 @@ async fn open_chain_without_operator_still_inserts_default_context() {
     let signing = directory.join("signing-key");
     std::fs::write(&signing, hex::encode([7u8; 32])).expect("normal configured signing key");
 
+    // No operator on the data chain; the admin API still needs its credential in 1.6.0 (the closed
+    // default admin chain over the linked operator, bound before the read).
+    crate::root::test_plugins::bind_operator();
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         serde_json::json!({
             "providers": {},
@@ -569,22 +575,18 @@ async fn ordinary_oidc_chain_without_operator_ignores_persisted_keys() {
     let oidc_path = common::plugins::token_verifier_cdylib_path().expect("actual OIDC library");
     let oidc_module = crate::root::test_plugins::native_image(&oidc_path).name;
     common::credentials::install_auth_plugin(&directory, &oidc_module, true);
-    // 1.6 has no admin API without a credential (BUSBAR-3115, ADMIN-API-1.6-ONE-MODEL §8.1.1): a
-    // deployment with no operator row is refused at build. "Without operator" is the deployment
-    // that writes no `auth.admin_auth`: the operator row is present only as the default admin
-    // chain's credential, and it is named nowhere on the data chain.
-    let operator = crate::distribution::rig::native_admin::bind_operator(
-        &crate::root::test_plugins::trusted_config(&directory),
-    );
-    let operator_secret = directory.join("operator-token");
-    std::fs::write(&operator_secret, "admintok").expect("normal configured operator secret");
+    // The start stage over the staged images (the dropped-in OIDC image answers its module word)
+    // runs in `native_admin`'s boot, as `main` runs it before any configuration is read.
     let document = busbar_contract::json::json!({
         "providers": {},
         // The battery's identity provider is a loopback JWKS (docs/configuration.md
         // `outbound.block_private_addresses`).
         "outbound": { "block_private_addresses": false },
-        "identity-providers": busbar_contract::json::json!({"ordinary-oidc":{"module":oidc_module,"settings":common::credentials::settings(AUDIENCE)}, (operator):{"module":operator,"settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_secret) }}}),
-        "auth": { "chain": ["ordinary-oidc"], "signing_key": {"file": signing},
+        "identity-providers": busbar_contract::json::json!({"ordinary-oidc":{"module":oidc_module,"settings":common::credentials::settings(AUDIENCE)}}),
+        // No operator credential is configured: the deployment names no operator-backed
+        // provider, and lists its admin providers explicitly (the same ordinary OIDC provider),
+        // since leaving auth.admin_auth unset would take the default [<operator>, keys] chain.
+        "auth": { "chain": ["ordinary-oidc"], "admin_auth": ["ordinary-oidc"], "signing_key": {"file": signing},
             "role_bindings": {"ordinary-oidc":{"bound":{}}} },
         "pools": { "fees": { "per_request": 1 } },
         "store": { "module": module, "settings": settings },

@@ -438,6 +438,14 @@ impl Wire {
         Ok((outcome, run))
     }
 
+    /// A head is mid-way: some stream's sealed values are not all covered yet (a head may spill into
+    /// a later answer). Until they are, the queue is not given to the socket: a head that never
+    /// covers its values is refused at the first payload part or the end, and nothing of it has
+    /// left the engine (rule L9).
+    pub(crate) fn head_open(&self) -> bool {
+        self.streams.iter().any(|one| !one.slots.covered())
+    }
+
     /// The socket has taken `flushed` bytes in all and the socket queue is empty of them.
     pub(crate) fn accepted(&mut self, flushed: u64) {
         self.ledger.accepted(flushed);

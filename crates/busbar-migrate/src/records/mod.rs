@@ -41,11 +41,11 @@ use units::LegacyColumns;
 /// The most rows one page (one commit) carries.
 pub const PAGE: u32 = 4096;
 
-/// A generic legacy row (`busbar_plugin_abi::store::R0_ROW`): key = this tag, the TEXT table id, then the
+/// A generic legacy row (`busbar_plugin_abi::kinds::store::store::R0_ROW`): key = this tag, the TEXT table id, then the
 /// row's key cells; value = the table id, then the row's cells in its head's order.
 pub const ROW: u8 = 8;
 
-/// A legacy table's head (`busbar_plugin_abi::store::R0_HEAD`): key = this tag and the TEXT table id;
+/// A legacy table's head (`busbar_plugin_abi::kinds::store::store::R0_HEAD`): key = this tag and the TEXT table id;
 /// value = the table id, the role (the 1.5.5 R0 tag its records held), the key-cell count, then one
 /// reference name per value cell. Heads are not counted in SUMMARY.
 pub const HEAD: u8 = 9;
@@ -661,6 +661,29 @@ pub fn run_with(
     inputs: &Inputs<'_>,
     legacy: Option<&LegacyColumns<'_>>,
 ) -> Result<Option<Report>, Refusal> {
+    run_renamed(store, inputs, legacy, &[])
+}
+
+/// [`run_with`] on the converting boot, with the groups the planes' answers renamed
+/// (`(1.5.5 name, written name)`, `busbar_migrate::Applied::renamed`): each key's pool grant is
+/// rewritten by [`self_keys::rename_pool_grants`] as it is written, so it reaches exactly the pools
+/// it reached in 1.5.5 (MIG-RENAME-GRANTS).
+///
+/// # Errors
+/// As [`run_with`].
+#[cold]
+#[inline(never)]
+pub fn run_renamed(
+    store: &dyn RecordStore,
+    inputs: &Inputs<'_>,
+    legacy: Option<&LegacyColumns<'_>>,
+    renamed: &[(String, String)],
+) -> Result<Option<Report>, Refusal> {
+    let regrant = |native: &mut Native| {
+        if let Native::Key(key) = native {
+            self_keys::rename_pool_grants(key, renamed);
+        }
+    };
     let found = pass(store, legacy)?;
     let rows: u64 = found.remaining.iter().map(|r| r[1]).sum();
     let Some((mut summary, mut held)) = found.summary else {
@@ -720,7 +743,8 @@ pub fn run_with(
         let mut taken: BTreeSet<Vec<u8>> = BTreeSet::new();
         for (key, value) in &page {
             if cells::tag_of(key) != Some(ROW) {
-                let row = convert::row(key, value, inputs.seal, inputs.self_id)?;
+                let mut row = convert::row(key, value, inputs.seal, inputs.self_id)?;
+                regrant(&mut row.native);
                 let tag = usize::from(cells::tag_of(key).unwrap_or(0));
                 next.tags[tag][2] += row.fold;
                 next.tags[tag][3] += 1;
@@ -738,9 +762,10 @@ pub fn run_with(
             }
             match legacy_rows::read(key, value, &found.heads, legacy, inputs.self_id)? {
                 Read::Record {
-                    native,
+                    mut native,
                     self_unverified,
                 } => {
+                    regrant(&mut native);
                     report.self_keys_unverified += u64::from(self_unverified);
                     written.add_native(&native)?;
                     consume(&mut c, &mut next, key, value.clone());
