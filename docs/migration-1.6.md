@@ -519,6 +519,16 @@ units; do not add a currency field. See [the admin API](admin-api.md).
 Card history follows the Store's durability. An ephemeral Store loses it on restart. Do not
 rely on the retired host journal for rate-card recovery.
 
+## Store data upgrade
+
+Each Store upgrades a 1.5.5 dataset into the current format on the first 1.6.0 boot and
+preserves its core records. An interrupted upgrade resumes when you start 1.6.0 again. A Store
+refuses a live 1.5.5 writer and data newer than the running binary. Restoring the pre-upgrade
+backup returns the deployment to 1.5.5 (see [rolling back](#rolling-back)).
+
+A retired launch variable is either carried into the configuration with the same behavior or
+refused with an explanation; worker count and upstream protocol never change silently.
+
 ## Telemetry queries
 
 The OTLP export implementation prefixes bare span and span-event attribute names with
