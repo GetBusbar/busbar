@@ -100,7 +100,7 @@ const FACT_KEYS: [&str; 8] = [
 ];
 /// The scale of a 1.6.0 unit count: whole units x 10^6.
 const SCALE: u128 = 1_000_000;
-/// The R0 roles of the legacy tables whose rows are money (`busbar_plugin_abi::store`).
+/// The R0 roles of the legacy tables whose rows are money (`busbar_plugin_abi::kinds::store`).
 const USAGE: i64 = 5;
 const METERING: i64 = 6;
 /// The R0 role of a key table.
@@ -911,6 +911,7 @@ fn facts_of(case: &Case, dir: &Path) -> Facts {
         open_units: case.facts.open_units.clone(),
         catalog_keys: case.facts.catalog_keys.clone(),
         env: case_env,
+        providers_env: "BUSBAR_PROVIDERS",
         cwd: dir.to_path_buf(),
         ephemeral_stores: case.facts.ephemeral_stores.clone(),
         moves: Moves::default(),
