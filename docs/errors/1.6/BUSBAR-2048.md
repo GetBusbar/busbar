@@ -8,11 +8,11 @@ slug: docs/1.6/errors/BUSBAR-2048
 
 ## What it means
 
-A plane journal scope that had been evicted from the in-memory cache was read back from               the durable store to take its next record, and the persisted tail does NOT verify               against its own hash chain, which is tamper evidence surfaced at runtime rather than at               boot. The chain resumes from the broken tail and the write is not refused, because               refusing here would convert a detection control into a deletion primitive.
+A plane journal scope that had been evicted from the in-memory cache was read back from the durable store to take its next record, and the persisted tail does NOT verify against its own hash chain, which is tamper evidence surfaced at runtime rather than at boot. The chain resumes from the broken tail and the write is not refused, because refusing here would convert a detection control into a deletion primitive.
 
 ## How to fix it
 
-Treat the durable governance store as compromised until explained: capture it for              forensic review before it is overwritten, then restore from a trusted backup once the              cause is understood.
+Treat the durable governance store as compromised until explained: capture it for forensic review before it is overwritten, then restore from a trusted backup once the cause is understood.
 
 ---
 
