@@ -94,6 +94,10 @@
         "signing_key": {
           "optional": true,
           "type": "SecretRef"
+        },
+        "signing_keys_verify_only": {
+          "optional": true,
+          "type": "Vec<SecretRef>"
         }
       },
       "kind": "struct",
@@ -105,6 +109,10 @@
         "binding_modes": {
           "optional": true,
           "type": "Vec<BindingMode>"
+        },
+        "delegated_mint": {
+          "optional": true,
+          "type": "DelegatedMintCfg"
         },
         "max_ttl": {
           "optional": true,
@@ -164,6 +172,85 @@
         "locked": {
           "optional": true,
           "type": "bool"
+        }
+      },
+      "kind": "struct",
+      "transparent": false
+    },
+    "DelegatedInstanceCfg": {
+      "deny_unknown_fields": true,
+      "fields": {},
+      "kind": "struct",
+      "transparent": false
+    },
+    "DelegatedMintCfg": {
+      "deny_unknown_fields": true,
+      "fields": {
+        "enabled": {
+          "optional": true,
+          "type": "bool"
+        },
+        "instances": {
+          "optional": true,
+          "type": "std::collections::BTreeMap<String, DelegatedInstanceCfg>"
+        },
+        "max_ceiling_micros": {
+          "optional": true,
+          "type": "u64"
+        },
+        "max_depth": {
+          "optional": true,
+          "type": "u32"
+        },
+        "max_ttl": {
+          "optional": true,
+          "type": "String"
+        },
+        "principals": {
+          "optional": true,
+          "type": "DelegatedPrincipalsCfg"
+        },
+        "rate": {
+          "optional": true,
+          "type": "DelegatedRateCfg"
+        },
+        "require_ceiling": {
+          "optional": true,
+          "type": "bool"
+        }
+      },
+      "kind": "struct",
+      "transparent": false
+    },
+    "DelegatedPrincipalsCfg": {
+      "deny_unknown_fields": true,
+      "fields": {
+        "groups": {
+          "optional": true,
+          "type": "Vec<String>"
+        },
+        "ids": {
+          "optional": true,
+          "type": "Vec<String>"
+        },
+        "labels": {
+          "optional": true,
+          "type": "std::collections::BTreeMap<String, String>"
+        }
+      },
+      "kind": "struct",
+      "transparent": false
+    },
+    "DelegatedRateCfg": {
+      "deny_unknown_fields": true,
+      "fields": {
+        "max": {
+          "optional": true,
+          "type": "u32"
+        },
+        "window": {
+          "optional": true,
+          "type": "String"
         }
       },
       "kind": "struct",
