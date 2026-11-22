@@ -2325,11 +2325,11 @@ pub async fn verify_core_key(
 /// route is a visit to an address a plane seat minted, so its caller holds that seat's audience. A key bound to
 /// none is judged first, exactly as on every core route; only a credential that one refuses is judged for each
 /// audience in turn. An audience not named stays the one 401.
-pub async fn verify_core_key_for<'a>(
+pub async fn verify_core_key_for(
     chain: &Arc<NativeChain>,
     binding: &Arc<RequestBinding>,
     cx: CallCx,
-    audiences: impl IntoIterator<Item = &'a str>,
+    audiences: &[Box<str>],
 ) -> Result<crate::inbound::native::CoreKeyAuthorization, DataRefused> {
     let live_at = binding
         .check_live_now()
@@ -2366,7 +2366,7 @@ pub async fn verify_core_key_for<'a>(
             snapshot.clone(),
             proven.clone(),
             None,
-            Some(audience),
+            Some(&**audience),
         )
         .await;
     }
