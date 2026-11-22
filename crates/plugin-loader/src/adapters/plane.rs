@@ -122,6 +122,9 @@ pub struct PlaneDescribe {
     pub project_keys: Vec<Box<str>>,
     /// D_CONTENT_TYPE: the plane's content document name.
     pub content_type: Option<Box<str>>,
+    /// D_OUTPUT_CONTENT_TYPE: the plane's output document name (OUTPUT-GATE); `None` = it cannot state
+    /// its output, and no output gate may be attached where it serves.
+    pub output_content_type: Option<Box<str>>,
     /// D_LEGACY_CLASS*: (legacy name, declared usage class), for migrate.
     pub legacy_classes: Vec<(Box<str>, Box<str>)>,
     /// D_GROUP_PATH*: RFC 6901 pointers to this plane's member groups (`*`-final), at most four.
@@ -663,13 +666,16 @@ pub fn decode_describe(
             t::D_CONTENT_TYPE => {
                 let bad = DescribeInvalid("describe.content_type");
                 let name = rec.text().map_err(|_| bad)?;
-                let b = name.as_bytes();
-                let ok = (1..=64).contains(&b.len())
-                    && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit())
-                    && b.iter().all(|c| {
-                        c.is_ascii_lowercase() || c.is_ascii_digit() || b".+-".contains(c)
-                    });
-                if !ok || d.content_type.replace(name.into()).is_some() {
+                if !is_content_type_name(name) || d.content_type.replace(name.into()).is_some() {
+                    return Err(bad);
+                }
+            }
+            t::D_OUTPUT_CONTENT_TYPE => {
+                let bad = DescribeInvalid("describe.output_content_type");
+                let name = rec.text().map_err(|_| bad)?;
+                if !is_content_type_name(name)
+                    || d.output_content_type.replace(name.into()).is_some()
+                {
                     return Err(bad);
                 }
             }
@@ -1646,6 +1652,15 @@ fn need<'o>(rec: &Rec<'o>, declaration: Declaration<'_>) -> Result<PlaneOut<'o>,
     Ok(PlaneOut::Want(f.key, FactRef::Text(text)))
 }
 
+/// A content document name (D_CONTENT_TYPE, D_OUTPUT_CONTENT_TYPE): `[a-z0-9][a-z0-9.+-]{0,63}`.
+fn is_content_type_name(name: &str) -> bool {
+    let b = name.as_bytes();
+    (1..=64).contains(&b.len())
+        && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit())
+        && b.iter()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || b".+-".contains(c))
+}
+
 /// CONTENT (1.6 growth): the plane's content document, of the type it declared (D_CONTENT_TYPE). A plane that
 /// declared no content type states no CONTENT.
 fn content<'o>(rec: &Rec<'o>, declaration: Declaration<'o>) -> Result<PlaneOut<'o>, RecErr> {
@@ -2346,6 +2361,10 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
 
     fn refusal_envelope(&self, route: u32) -> bool {
         self.describe.refusal_envelope_routes.contains(&route)
+    }
+
+    fn output_content_type(&self) -> Option<&str> {
+        self.describe.output_content_type.as_deref()
     }
 
     fn admin_openapi(&self) -> Option<&str> {

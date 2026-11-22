@@ -526,3 +526,32 @@ fn common_formats() {
     assert_eq!(FMT_CHECK_SETTLES, 2);
     assert_eq!(FMT_KNOWN, FMT_CHECK_SETTLES);
 }
+
+/// OUTPUT-GATE (pm/OUTPUT-GATE-DESIGN.md section 2): the plane's output document type (describe), the
+/// output record of a `piece` answer and the request want bit, each the next free number of its range,
+/// and the hook stage an output decide call states.
+#[test]
+fn output_gate_items() {
+    use plane::tag as p;
+    assert_eq!(p::D_OUTPUT_CONTENT_TYPE, 0x01B5);
+    assert!(is_describe(p::D_OUTPUT_CONTENT_TYPE) && p::LIST.contains(&p::D_OUTPUT_CONTENT_TYPE));
+    assert!(!plane::RETIRED_TAGS.contains(&p::D_OUTPUT_CONTENT_TYPE));
+    assert_eq!(p::OUTPUT, 0x0176);
+    assert!(is_call(p::OUTPUT) && p::LIST.contains(&p::OUTPUT));
+    assert!(!plane::RETIRED_TAGS.contains(&p::OUTPUT));
+    assert_ne!(p::OUTPUT, p::CONTENT);
+    assert_eq!(plane::RQ_OUTPUT, 8);
+    assert_eq!(
+        plane::RQ_OUTPUT & (plane::RQ_PROJECT | plane::RQ_RECOVERY | plane::RQ_AFFINITY),
+        0
+    );
+    assert_eq!(hook::STAGE_OUTPUT, 4);
+    assert!(
+        ![
+            hook::STAGE_CANDIDATE,
+            hook::STAGE_ROUTING,
+            hook::STAGE_RESPONSE
+        ]
+        .contains(&hook::STAGE_OUTPUT)
+    );
+}
