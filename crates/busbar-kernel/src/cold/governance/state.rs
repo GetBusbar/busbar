@@ -18,20 +18,6 @@ pub(crate) fn mod_error_text(error: &dyn std::fmt::Display) -> String {
     format!("{error}")
 }
 
-/// `mod`: the per-bucket overflow sentinel a metering cell coalesces into once its shard is at cap.
-#[cold]
-pub(crate) fn mod_overflow_sentinel(key: &MeterKey) -> MeterKey {
-    (
-        crate::governance::METERING_OVERFLOW_KEY_ID.to_owned(),
-        key.1,
-        crate::governance::METERING_OVERFLOW_LABEL.to_owned(),
-        crate::governance::METERING_OVERFLOW_LABEL.to_owned(),
-        key.4,
-        String::new(),
-        key.6.clone(),
-    )
-}
-
 /// `mod`: a metering cell's owned identity, copied from the probe once, when the cell is created.
 #[cold]
 pub(crate) fn mod_meter_key_first(key: &MeterKey) -> MeterKey {
