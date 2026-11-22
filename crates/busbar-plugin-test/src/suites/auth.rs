@@ -93,6 +93,9 @@ fn expected(expect: &Expect<'_>) -> String {
         Expect::KeysStale => "keys stale".to_owned(),
         Expect::NotMine => "not mine".to_owned(),
         Expect::Rejected(code) => format!("rejected (code {code})"),
+        Expect::Responded { status, fields } => {
+            format!("responded (status {status:?}, {} fields)", fields.len())
+        }
     }
 }
 
@@ -111,6 +114,9 @@ fn matches(expect: &Expect<'_>, verdict: &Result<VerifyAnswer, PortError>) -> bo
         (Expect::KeysStale, Ok(VerifyAnswer::KeysStale)) => true,
         (Expect::NotMine, Ok(VerifyAnswer::NotMine)) => true,
         (Expect::Rejected(want), Ok(VerifyAnswer::Refused { code, .. })) => code == want,
+        (Expect::Responded { status, fields }, Ok(VerifyAnswer::Responded(said))) => {
+            said.status() == *status && said.fields().eq(fields.iter().copied())
+        }
         _ => false,
     }
 }
@@ -731,6 +737,177 @@ mod tests {
             issued::VERIFIES.load(Ordering::SeqCst),
             7,
             "two calls for each final verdict after ISSUED_WANTED, one for the raw ISSUED_WANTED case"
+        );
+    }
+
+    /// A4 responder fixtures (D_RESPONDER = OPTIONS). Each answers `vary: origin` to a head carrying `origin`, and
+    /// RSP_STATUS 204 on such an OPTIONS head; what each does besides is its name.
+    mod responder {
+        use super::*;
+        use busbar_contract::abi::transport::route::METHOD_OPTIONS;
+        use busbar_plugin_abi::records::U32Rec;
+
+        fn describe_responder(d: &mut Describe<'_>) {
+            d.schema(r#"{"type":"object"}"#);
+            d.methods(abi::M_VERIFY);
+            // MaskRec: one little-endian u64 of method bits.
+            d.item(tag::D_RESPONDER, &u64::from(METHOD_OPTIONS).to_le_bytes());
+        }
+
+        fn check_json(config: &[u8]) -> Result<(), Fail> {
+            busbar_contract::json::parse_value(config)
+                .map(|_| ())
+                .map_err(|_| Fail::refused(R_CONFIG))
+        }
+
+        /// The stamp of a head that carries `origin` (or of every head, with `always`); NOT_MINE otherwise.
+        fn stamp(req: &AuthReq<'_>, out: &mut Out<'_>, always: bool) -> Result<(), Fail> {
+            let full = |_| Fail::refused(R_CONFIG);
+            let origin = req
+                .headers
+                .get()
+                .iter()
+                .any(|pair| pair.name.get() == "origin");
+            if !origin && !always {
+                return Err(Fail::refused(abi::NOT_MINE));
+            }
+            out.put_pair(tag::RSP_FIELD, "vary", b"origin")
+                .map_err(full)?;
+            if origin && req.method.get() == "OPTIONS" {
+                out.put_pod(tag::RSP_STATUS, &U32Rec { value: 204, _r: 0 })
+                    .map_err(full)?;
+            }
+            Ok(())
+        }
+
+        /// Conforming: nothing (NOT_MINE) on a head without `origin`.
+        pub mod conforming {
+            use super::*;
+            pub struct Conforming;
+            impl Open for Conforming {
+                async fn open(_: &'static Host, _: ChainBytes) -> Result<Self, Fail> {
+                    Ok(Self)
+                }
+                fn check(_: &Host, config: &[u8], _: &mut Endpoints<'_>) -> Result<(), Fail> {
+                    check_json(config)
+                }
+                fn describe(d: &mut Describe<'_>) {
+                    describe_responder(d);
+                }
+            }
+            impl busbar_plugin_abi::Auth for Conforming {
+                fn verify(
+                    &self,
+                    _: &Host,
+                    req: &AuthReq<'_>,
+                    out: &mut Out<'_>,
+                ) -> Result<(), Fail> {
+                    stamp(req, out, false)
+                }
+            }
+            busbar_plugin_abi::plugin!(Auth, Conforming, name: "fixture-responder-auth");
+        }
+
+        /// Stamps every head, one that carries no request field included: a responder answers only what a request
+        /// asks, so the suite refuses it.
+        pub mod stamps_every_head {
+            use super::*;
+            pub struct Always;
+            impl Open for Always {
+                async fn open(_: &'static Host, _: ChainBytes) -> Result<Self, Fail> {
+                    Ok(Self)
+                }
+                fn check(_: &Host, config: &[u8], _: &mut Endpoints<'_>) -> Result<(), Fail> {
+                    check_json(config)
+                }
+                fn describe(d: &mut Describe<'_>) {
+                    describe_responder(d);
+                }
+            }
+            impl busbar_plugin_abi::Auth for Always {
+                fn verify(
+                    &self,
+                    _: &Host,
+                    req: &AuthReq<'_>,
+                    out: &mut Out<'_>,
+                ) -> Result<(), Fail> {
+                    stamp(req, out, true)
+                }
+            }
+            busbar_plugin_abi::plugin!(Auth, Always, name: "fixture-responder-always-auth");
+        }
+    }
+
+    /// The one request field a responder fixture answers to.
+    fn origin() -> [busbar_plugin_abi::types::Pair<'static>; 1] {
+        [busbar_plugin_abi::types::Pair {
+            name: busbar_plugin_abi::types::Str::new("origin"),
+            value: busbar_plugin_abi::types::Bytes::new(b"https://app.example"),
+        }]
+    }
+
+    fn from_origin<'a>(
+        method: &'a str,
+        headers: &'a [busbar_plugin_abi::types::Pair<'a>],
+    ) -> busbar_ports::auth::AuthIn<'a> {
+        busbar_ports::auth::AuthIn {
+            method,
+            headers,
+            ..request("/mcp")
+        }
+    }
+
+    /// A conforming responder's cases: an OK answer is `Responded` under the field rule (RSP_STATUS only on its
+    /// masked OPTIONS), and a head with no `origin` is NOT_MINE.
+    #[test]
+    fn suite_passes_a_conforming_responder() {
+        let origin = origin();
+        let vary: &[(&str, &[u8])] = &[("vary", b"origin".as_slice())];
+        let cases = [
+            AuthCase {
+                req: from_origin("OPTIONS", &origin),
+                expect: Expect::Responded {
+                    status: Some(204),
+                    fields: vary,
+                },
+            },
+            AuthCase {
+                req: from_origin("POST", &origin),
+                expect: Expect::Responded {
+                    status: None,
+                    fields: vary,
+                },
+            },
+            AuthCase {
+                req: request("/mcp"),
+                expect: Expect::NotMine,
+            },
+        ];
+        run(
+            &responder::conforming::PLUGIN,
+            b"{}",
+            FakeNeeds::new(),
+            &cases,
+        );
+    }
+
+    /// A responder that stamps a head carrying no request field fails the suite, whatever its own cases say.
+    #[test]
+    #[should_panic(expected = "a head that carries no request field")]
+    fn suite_refuses_a_responder_that_stamps_a_bare_head() {
+        let origin = origin();
+        let cases = [AuthCase {
+            req: from_origin("POST", &origin),
+            expect: Expect::Responded {
+                status: None,
+                fields: &[("vary", b"origin".as_slice())],
+            },
+        }];
+        run(
+            &responder::stamps_every_head::PLUGIN,
+            b"{}",
+            FakeNeeds::new(),
+            &cases,
         );
     }
 }
