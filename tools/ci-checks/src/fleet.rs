@@ -37,6 +37,13 @@ pub(crate) struct Entry {
     /// The concept words the plugin declares as its own (its root term, resource kinds, units, protocol
     /// words): the core boundary scan refuses them in core (`boundary.rs`, rule S2).
     pub vocabulary: Vec<String>,
+    /// Core's own crate that serves this plugin's protocol (`issuer_crate:`): inside it the entry's
+    /// vocabulary is core's word (`boundary.rs`, S2 and S12).
+    pub issuer_crate: Option<String>,
+    /// The well-known authorization-server paths of that protocol, which core serves (S9).
+    pub issuer_paths: Vec<String>,
+    /// The well-known protected-resource paths of that protocol, which a plane never states (S7).
+    pub resource_paths: Vec<String>,
 }
 
 /// The entries and the excluded repo list of a `plugins.yaml`.
@@ -44,6 +51,8 @@ pub(crate) struct Entry {
 pub(crate) struct Registry {
     pub entries: Vec<Entry>,
     pub excluded: Vec<String>,
+    /// Core's compound words a plugin's vocabulary word may sit inside (`core_compounds:`).
+    pub core_compounds: Vec<String>,
 }
 
 fn strip_comment(value: &str) -> &str {
@@ -80,6 +89,9 @@ pub(crate) fn parse_registry(text: &str) -> Registry {
         }
         let indent = line.len() - trimmed.len();
         if indent == 0 {
+            if let Some(rest) = trimmed.strip_prefix("core_compounds:") {
+                registry.core_compounds = inline_list(strip_comment(rest));
+            }
             in_excluded = trimmed.split(':').next() == Some("excluded_repos");
             continue;
         }
@@ -114,6 +126,12 @@ pub(crate) fn parse_registry(text: &str) -> Registry {
             entry.retired = inline_list(strip_comment(rest));
         } else if let Some(rest) = trimmed.strip_prefix("vocabulary:") {
             entry.vocabulary = inline_list(strip_comment(rest));
+        } else if let Some(rest) = trimmed.strip_prefix("issuer_crate:") {
+            entry.issuer_crate = Some(unquote(strip_comment(rest)));
+        } else if let Some(rest) = trimmed.strip_prefix("issuer_paths:") {
+            entry.issuer_paths = inline_list(strip_comment(rest));
+        } else if let Some(rest) = trimmed.strip_prefix("resource_paths:") {
+            entry.resource_paths = inline_list(strip_comment(rest));
         }
     }
     registry
