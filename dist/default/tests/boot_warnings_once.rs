@@ -18,6 +18,33 @@ use std::time::{Duration, Instant};
 
 const HETEROGENEOUS: &str = "heterogeneous pool: cross-protocol failover translates via the IR";
 
+/// The auth block every boot here needs: an empty chain is refused at load, so the node authenticates
+/// by signed keys and its admin plane by one token (the shape `boot_lines_neutrality` boots with).
+fn auth_block(dir: &std::path::Path) -> String {
+    let key = Command::new(common::boot::exe())
+        .arg("--generate-signing-key")
+        .output()
+        .expect("run --generate-signing-key");
+    assert!(key.status.success(), "generate-signing-key failed");
+    let path = dir.join("signing.key");
+    std::fs::write(&path, &key.stdout).unwrap();
+    format!(
+        concat!(
+            "identity-providers:\n",
+            "  admin-tokens:\n",
+            "    module: admin-tokens\n",
+            "    token: {{ env: BUSBAR_ADMIN_TOKEN }}\n",
+            "auth:\n",
+            "  chain:\n",
+            "    - keys\n",
+            "  signing_key: {{ file: '{}' }}\n",
+            "  admin_auth:\n",
+            "    - admin-tokens\n",
+        ),
+        path.display()
+    )
+}
+
 #[test]
 fn a_heterogeneous_pool_warning_prints_once_per_boot() {
     let dir = std::env::temp_dir().join(format!(
@@ -44,9 +71,7 @@ fn a_heterogeneous_pool_warning_prints_once_per_boot() {
 admin_listen: "127.0.0.1:{admin_port}"
 admin_require_mtls: false
 store: {{module: memory}}
-auth:
-  chain: []
-providers:
+{auth}providers:
   first:
     api_key: {{ env: BOOT_WARNINGS_ONCE_KEY }}
   second:
@@ -61,7 +86,8 @@ pools:
     members:
       - model: m-first
       - model: m-second
-"#
+"#,
+            auth = auth_block(&dir)
         ),
     )
     .unwrap();
@@ -71,6 +97,7 @@ pools:
         .env("BUSBAR_CONFIG", dir.join("config.yaml"))
         .env_remove("BUSBAR_PROVIDERS")
         .env("BOOT_WARNINGS_ONCE_KEY", "x")
+        .env("BUSBAR_ADMIN_TOKEN", "boot-warnings-once-admin-token")
         .env("RUST_LOG", "info")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -132,9 +159,7 @@ fn a_fresh_instance_transition_that_serves_prints_the_warning_once() {
 admin_listen: "127.0.0.1:{admin_port}"
 admin_require_mtls: false
 store: {{module: memory}}
-auth:
-  chain: []
-providers:
+{auth}providers:
   first:
     api_key: {{ env: BOOT_WARNINGS_ONCE_KEY }}
   second:
@@ -149,7 +174,8 @@ pools:
     members:
       - model: m-first
       - model: m-second
-"#
+"#,
+            auth = auth_block(&dir)
         ),
     )
     .unwrap();
@@ -160,6 +186,7 @@ pools:
             .env("BUSBAR_CONFIG", dir.join("config.yaml"))
             .env_remove("BUSBAR_PROVIDERS")
             .env("BOOT_WARNINGS_ONCE_KEY", "x")
+            .env("BUSBAR_ADMIN_TOKEN", "boot-warnings-once-admin-token")
             .env("RUST_LOG", "info")
             .stdin(Stdio::null());
         command

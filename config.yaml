@@ -16,6 +16,10 @@
 #
 # This example builds up from the simplest case to progressively richer pools — read top to bottom.
 
+# The 1.6.0 config stamp, first key: without it the boot reads this file as 1.5.x and upgrades it in place,
+# and the shape below is already 1.6.0.
+config_version: 1
+
 # ── Listen address ───────────────────────────────────────────────────────────────────────────────
 listen: "0.0.0.0:8080"
 
@@ -171,52 +175,6 @@ providers:
     # Bedrock auth is AWS SigV4: the secret holds `ACCESS_KEY_ID:SECRET_ACCESS_KEY[:SESSION_TOKEN]`.
     api_key: { env: AWS_BEDROCK_CREDS }
 
-# ── Models ───────────────────────────────────────────────────────────────────────────────────────
-# Each model names its provider, a per-model concurrency cap (max_concurrent), and an optional
-# lifetime request budget (max_requests; -1 = unlimited). A model is a "lane" with its own semaphore
-# and health state. Clients can target a model directly (`POST /<model>/v1/messages`) or via a pool.
-#
-# default_max_tokens (optional): output-token default injected ONLY when a cross-protocol translation
-# targets a backend that REQUIRES max_tokens (the Anthropic Messages API) and the source request
-# omitted it — legal for OpenAI clients, which rely on the server default. Without it, such a request
-# 400s with `max_tokens: Field required`. Unset falls back to a conservative 4096; a caller-supplied
-# max_tokens is always preserved. No effect on same-protocol passthrough. Must be > 0 when set.
-# (Bedrock Converse defaults maxTokens when omitted, so it needs no injection.)
-models:
-  claude-sonnet:
-    provider: anthropic
-    max_concurrent: 20
-    max_requests: -1
-    # default_max_tokens: 4096   # backfill when an OpenAI client omits max_tokens (else 4096)
-    # reasoning: true   # declare that THIS model accepts thinking params: with it, a translated
-    #                   # reasoning ask (OpenAI reasoning_effort / Gemini thinkingBudget) reaches
-    #                   # this lane as Anthropic thinking{budget_tokens}; without it the ask is
-    #                   # dropped (warned) and never sent, so a non-thinking model never 400s.
-  claude-haiku:
-    provider: anthropic
-    max_concurrent: 40
-    max_requests: -1
-  gpt-4o:
-    provider: openai
-    max_concurrent: 20
-    max_requests: -1
-  gpt-4o-mini:
-    provider: openai
-    max_concurrent: 50
-    max_requests: -1
-  gemini-1.5-pro:
-    provider: gemini
-    max_concurrent: 15
-    max_requests: -1
-  glm-4.6:
-    provider: z.ai
-    max_concurrent: 10
-    max_requests: -1
-  claude-sonnet-bedrock:
-    provider: bedrock
-    max_concurrent: 20
-    max_requests: -1
-
 # ── Pools ────────────────────────────────────────────────────────────────────────────────────────
 # A pool is a named set of weighted member models. Its members' concurrency caps stack into one
 # aggregate, and the breaker fails a request over to a healthy member when one is tripped. Target a
@@ -230,6 +188,51 @@ pools:
   #                            configured key) or `passthrough` (forward the caller's). A SCALAR, so
   #                            a pool's own value REPLACES it.
   upstream_credentials: own
+
+  # ── Models ───────────────────────────────────────────────────────────────────────────────────────
+  # Each model names its provider, a per-model concurrency cap (max_concurrent), and an optional
+  # lifetime request budget (max_requests; -1 = unlimited). A model is a "lane" with its own semaphore
+  # and health state. Clients can target a model directly (`POST /<model>/v1/messages`) or via a pool.
+  #
+  # default_max_tokens (optional): output-token default injected ONLY when a cross-protocol translation
+  # targets a backend that REQUIRES max_tokens (the Anthropic Messages API) and the source request
+  # omitted it — legal for OpenAI clients, which rely on the server default. Without it, such a request
+  # 400s with `max_tokens: Field required`. Unset falls back to a conservative 4096; a caller-supplied
+  # max_tokens is always preserved. No effect on same-protocol passthrough. Must be > 0 when set.
+  # (Bedrock Converse defaults maxTokens when omitted, so it needs no injection.)
+  models:
+    claude-sonnet:
+      provider: anthropic
+      max_concurrent: 20
+      max_requests: -1
+      # default_max_tokens: 4096   # backfill when an OpenAI client omits max_tokens (else 4096)
+      # reasoning: true   # declare that THIS model accepts thinking params: with it, a translated
+      #                   # reasoning ask (OpenAI reasoning_effort / Gemini thinkingBudget) reaches
+      #                   # this lane as Anthropic thinking{budget_tokens}; without it the ask is
+      #                   # dropped (warned) and never sent, so a non-thinking model never 400s.
+    claude-haiku:
+      provider: anthropic
+      max_concurrent: 40
+      max_requests: -1
+    gpt-4o:
+      provider: openai
+      max_concurrent: 20
+      max_requests: -1
+    gpt-4o-mini:
+      provider: openai
+      max_concurrent: 50
+      max_requests: -1
+    gemini-1.5-pro:
+      provider: gemini
+      max_concurrent: 15
+      max_requests: -1
+    glm-4.6:
+      provider: z.ai
+      max_concurrent: 10
+      max_requests: -1
+    claude-sonnet-bedrock:
+      provider: bedrock
+      max_concurrent: 20
 
   # 1) Simplest pool: a single model. Useful to give a model a stable public name / alias.
   haiku:
