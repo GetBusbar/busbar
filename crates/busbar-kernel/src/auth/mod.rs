@@ -1038,7 +1038,21 @@ async fn run_admin_chain(
                 Some(Ok(
                     native_admin::PreparedAnswer::Rejected | native_admin::PreparedAnswer::Held,
                 )) => return (ChainVerdict::Denied, None),
-                Some(Err(_)) | None => {
+                Some(Err(error)) => {
+                    tracing::warn!(
+                        provider = %name,
+                        ?error,
+                        "admin auth: the native verification answered no verdict (a port error)"
+                    );
+                    carried.no_verdict = true;
+                    return (ChainVerdict::Denied, None);
+                }
+                None => {
+                    tracing::warn!(
+                        provider = %name,
+                        probe,
+                        "admin auth: the native verification did not answer within its bound"
+                    );
                     carried.no_verdict = true;
                     return (ChainVerdict::Denied, None);
                 }
