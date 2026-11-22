@@ -31,7 +31,6 @@ impl GovState {
         sink: &dyn UnitCheckpointSink,
         ids: &[[u8; 16]],
     ) -> Vec<([u8; 16], RecordStoreError)> {
-        let mut mark = heap_mark();
         let mut failed = Vec::new();
         let mut items = Vec::with_capacity(ids.len());
         for id in ids {
@@ -41,7 +40,6 @@ impl GovState {
                 Err(why) => failed.push((*id, why)),
             }
         }
-        heap_step(1, &mut mark);
 
         // P: persist every item whose revision is not yet persisted.
         let moved: Vec<usize> = (0..items.len())
@@ -65,7 +63,6 @@ impl GovState {
                 }
             }
         }
-        heap_step(2, &mut mark);
         // A running item is done once persisted; a failed one leaves the batch.
         items.retain_mut(|item| match item.failed.take() {
             Some(why) => {
@@ -101,7 +98,6 @@ impl GovState {
                 }
             }
         }
-        heap_step(3, &mut mark);
         // V-K2: drive every selected operation of the batch to Settled, in lockstep.
         let mut operations: Vec<(usize, [u8; 16])> = Vec::new();
         for (at, item) in items.iter().enumerate() {
@@ -134,7 +130,6 @@ impl GovState {
                 }
             }
         }
-        heap_step(4, &mut mark);
         // R: recovered targets refreshed, then one removal per settled unit.
         for item in &mut items {
             if item.failed.is_none() && item.recovered {
@@ -143,7 +138,6 @@ impl GovState {
                 }
             }
         }
-        heap_step(5, &mut mark);
         items.retain_mut(|item| match item.failed.take() {
             Some(why) => {
                 failed.push((item.id, why));
@@ -164,7 +158,6 @@ impl GovState {
                 .collect();
             sink.remove_batch(&removals).await
         };
-        heap_step(6, &mut mark);
         let mut results = results.into_iter();
         for item in &items {
             match results.next() {
@@ -185,11 +178,9 @@ impl GovState {
                     }
                     pending.remove(&item.id);
                     drop(pending);
-                    heap_step(7, &mut mark);
                     for event in item.snapshot.terminal.iter().flatten() {
                         self.forget_confirmed_recovery(event.operation_id);
                     }
-                    heap_step(8, &mut mark);
                 }
                 Some(Err(why)) => failed.push((item.id, why)),
                 None => failed.push((item.id, error("unit checkpoint batch result missing"))),
@@ -430,24 +421,4 @@ fn same_checkpoint_cell(a: Option<&BudgetCell>, b: Option<&BudgetCell>) -> bool 
         }
         _ => false,
     }
-}
-
-/// DIAGNOSTIC (RSS-PER-CALL, removed before landing): the live heap now, in a test-support build.
-fn heap_mark() -> i128 {
-    #[cfg(feature = "test-support")]
-    let mark = crate::heap_probe::at();
-    #[cfg(not(feature = "test-support"))]
-    let mark = 0;
-    mark
-}
-
-/// DIAGNOSTIC (RSS-PER-CALL, removed before landing): the heap grown since `mark`, added to
-/// `phase`.
-fn heap_step(phase: usize, mark: &mut i128) {
-    #[cfg(feature = "test-support")]
-    {
-        *mark = crate::heap_probe::add(phase, *mark);
-    }
-    #[cfg(not(feature = "test-support"))]
-    let _ = (phase, mark);
 }
