@@ -26,11 +26,12 @@ use busbar_contract::conn::codes::{
     CAUSE_SECURITY, DIRECTION_OUTBOUND, EGRESS_OPEN_WEB, KEEP_NAMED,
 };
 use busbar_contract::conn::{
-    Bytes, ConnError, ConnId, DeclaredConns, InstanceId, NeedId, NeedRefusal, OpenDesc, PieceKind,
-    PollConns,
+    Bytes, ConnError, ConnId, Conns, DeclaredConns, InstanceId, NeedId, NeedRefusal, OpenDesc,
+    PieceKind, PollConns,
 };
 use busbar_contract::rendering::{ReadBlob, ReadNeed};
 use busbar_contract::secure::SecureVec;
+use busbar_core_connector::Connector;
 use busbar_kernel::plane_driver::port_fetch::{PlaneFetch, PlaneFetchReply, PlaneFetchRequest};
 use busbar_kernel::retry::PortError;
 use busbar_plugin_abi::fail::failed::{F_PROTOCOL, F_TIMEOUT, F_UNAVAILABLE};
@@ -74,8 +75,7 @@ fn push_need() -> ReadNeed {
 /// The connector the fetches ride, and the owner their Need is declared under.
 pub(crate) struct ConnectorPlaneFetch {
     owner: InstanceId,
-    declared: Arc<dyn DeclaredConns>,
-    conns: Arc<dyn PollConns>,
+    connector: Arc<Connector>,
     /// The Need each pinned CA rides, by the CA's digest: declared once, on its first delivery.
     pinned: Mutex<HashMap<[u8; 32], NeedId>>,
 }
@@ -83,23 +83,9 @@ pub(crate) struct ConnectorPlaneFetch {
 impl ConnectorPlaneFetch {
     /// Over the process's one connector, under the root's owner.
     pub(crate) fn root() -> Self {
-        let one = crate::root::connector::the();
-        Self::over(
-            crate::root::connector::ROOT_OWNER,
-            Arc::clone(one) as Arc<dyn DeclaredConns>,
-            Arc::clone(one) as Arc<dyn PollConns>,
-        )
-    }
-
-    pub(crate) fn over(
-        owner: InstanceId,
-        declared: Arc<dyn DeclaredConns>,
-        conns: Arc<dyn PollConns>,
-    ) -> Self {
         Self {
-            owner,
-            declared,
-            conns,
+            owner: crate::root::connector::ROOT_OWNER,
+            connector: Arc::clone(crate::root::connector::the()),
             pinned: Mutex::new(HashMap::new()),
         }
     }
@@ -115,7 +101,7 @@ impl ConnectorPlaneFetch {
             .and_then(|held| FIRST_PINNED_NEED.checked_add(held))
             .map(NeedId)
             .ok_or_else(|| refused(R_DENIED, "no Need is left for another pinned CA"))?;
-        self.declared
+        self.connector
             .declare_pinned(self.owner, need, &push_need(), &anchor.der)
             .map_err(|_| {
                 refused(
@@ -132,10 +118,16 @@ impl ConnectorPlaneFetch {
         if let Some(anchor) = pinned {
             return self.pinned_need(anchor);
         }
-        if self.declared.declared(self.owner, PUSH_NEED) != Some(Ok(())) {
-            self.declared
-                .declare(self.owner, PUSH_NEED, &push_need(), None, None)
-                .map_err(|_| refused(R_DENIED, "the fetch's need was refused"))?;
+        if self.connector.declared(self.owner, PUSH_NEED) != Some(Ok(())) {
+            DeclaredConns::declare(
+                &*self.connector,
+                self.owner,
+                PUSH_NEED,
+                &push_need(),
+                None,
+                None,
+            )
+            .map_err(|_| refused(R_DENIED, "the fetch's need was refused"))?;
         }
         Ok(PUSH_NEED)
     }
@@ -181,7 +173,7 @@ struct Held<'a> {
 
 impl Drop for Held<'_> {
     fn drop(&mut self) {
-        let _ = self.fetch.conns.close(self.fetch.owner, self.conn);
+        let _ = self.fetch.connector.close(self.fetch.owner, self.conn);
     }
 }
 
@@ -228,7 +220,7 @@ impl ConnectorPlaneFetch {
             }
             let timeout_ms = u64::try_from(left.as_millis()).unwrap_or(u64::MAX).max(1);
             let conn = self
-                .conns
+                .connector
                 .open(
                     self.owner,
                     need,
@@ -245,7 +237,7 @@ impl ConnectorPlaneFetch {
                 .map_err(|error| match error {
                     ConnError::Timeout => failed(F_TIMEOUT, "the callback did not answer in time"),
                     ConnError::Fault => failed(F_UNAVAILABLE, "the host failed the fetch"),
-                    _ => before_a_line(self.declared.refusal(self.owner, need)),
+                    _ => before_a_line(self.connector.refusal(self.owner, need)),
                 })?;
             let held = Held { fetch: self, conn };
             self.answer(&held, request.max_body, deadline).await
@@ -270,7 +262,7 @@ impl ConnectorPlaneFetch {
         loop {
             let piece = tokio::time::timeout_at(
                 deadline,
-                std::future::poll_fn(|cx| self.conns.poll_read(self.owner, conn, cx, &mut buf)),
+                std::future::poll_fn(|cx| self.connector.poll_read(self.owner, conn, cx, &mut buf)),
             )
             .await
             .map_err(|_| failed(F_TIMEOUT, "the callback did not answer in time"))?
@@ -324,10 +316,10 @@ impl ConnectorPlaneFetch {
 
     /// What a connection that failed mid-fetch means for a retry.
     fn lost(&self, conn: ConnId, error: ConnError) -> PortError {
-        if let Some(refusal) = self.declared.conn_refusal(self.owner, conn) {
+        if let Some(refusal) = self.connector.conn_refusal(self.owner, conn) {
             return before_a_line(Some(refusal));
         }
-        match self.declared.cause(self.owner, conn) {
+        match self.connector.cause(self.owner, conn) {
             Some(cause) if cause.stage == CAUSE_SECURITY => refused(
                 R_DENIED,
                 "the callback's certificate is not trusted for its host",

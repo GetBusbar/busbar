@@ -11,7 +11,7 @@
 //! Every rule below holds on both paths, applied by core in front of the transport.
 //!
 //! The judge is asked once for the connection this FETCH dials (an [`Admission`], so a pooled
-//! connection is never judged again and a client that pools its own still judges every dial it
+//! connection is never judged again and a client that reuse sets its own still judges every dial it
 //! makes). The request goes out as the plugin stated it; the exchange adds no `Authorization`, no
 //! cookie, no proxy and no credential of any kind, follows no redirect (a 3xx is the answer),
 //! retries nothing, and holds the response to the header and body caps and to the one deadline
