@@ -37,8 +37,9 @@ struct FarEndSpec {
     name: String,
     #[serde(default)]
     vars: BTreeMap<String, String>,
+    /// Its hits are shaped answers ([`super::shaped`]).
     #[serde(default)]
-    shaped: bool,
+    shaped: Option<super::shaped::Spec>,
     #[serde(default)]
     routes: Vec<RouteSpec>,
 }
@@ -120,8 +121,9 @@ pub struct FarEnds {
     pub names: Vec<String>,
     /// The scenario variables the far ends state, [`SIGNER_KEY_VAR`] included.
     pub vars: Vec<(String, String)>,
-    /// The counter slot of the far end whose hits are the shaped answers, if one is `shaped`.
-    pub shaped: Option<usize>,
+    /// The counter slot of the far end whose hits are the shaped answers, and its spec, if one is
+    /// `shaped`.
+    pub shaped: Option<(usize, super::shaped::Spec)>,
     routes: Vec<Route>,
 }
 
@@ -152,14 +154,16 @@ impl FarEnds {
             if out.names.contains(&fe.name) {
                 return Err(format!("far-ends.yaml: far end {} twice", fe.name));
             }
-            if fe.shaped {
+            if let Some(spec) = fe.shaped {
                 if out.shaped.is_some() {
                     return Err(format!(
                         "far-ends.yaml: {} is a second shaped far end",
                         fe.name
                     ));
                 }
-                out.shaped = Some(slot);
+                spec.check()
+                    .map_err(|e| format!("far-ends.yaml: {}: {e}", fe.name))?;
+                out.shaped = Some((slot, spec));
             }
             out.vars.extend(fe.vars);
             for spec in fe.routes {
@@ -177,6 +181,19 @@ impl FarEnds {
     pub fn find(&self, method: &Method, path: &str) -> Option<&Route> {
         self.routes.iter().find(|r| r.matches(method, path))
     }
+}
+
+/// The shaped far end's spec, read from the compiled-in table (no listener needed: a scenario's
+/// generated cases are built from it).
+pub fn shaped_spec() -> Result<super::shaped::Spec, String> {
+    let table: Table = crate::scenario::yaml(TABLE).map_err(|e| format!("far-ends.yaml: {e}"))?;
+    let spec = table
+        .far_ends
+        .into_iter()
+        .find_map(|fe| fe.shaped)
+        .ok_or("far-ends.yaml: no shaped far end")?;
+    spec.check().map_err(|e| format!("far-ends.yaml: {e}"))?;
+    Ok(spec)
 }
 
 impl Route {
