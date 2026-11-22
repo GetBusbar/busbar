@@ -2144,6 +2144,11 @@ fn session_ending(ran: &Result<Ran, SessionError>) -> SessionEnding {
     use busbar_plugin_abi::fail::refused::R_NO_ROUTE;
     let (outcome, reason) = match ran {
         Ok(ran) if ran.exhausted => ("failed", Some(Reason::Refused(R_NO_ROUTE))),
+        // The unit's output gates refused what its member answered (pm/OUTPUT-GATE-DESIGN.md section 3).
+        Ok(Ran {
+            rejected_by_gate: Some(code),
+            ..
+        }) => ("rejected_by_gate", Some(Reason::Refused(*code))),
         Ok(_) => ("completed", None),
         Err(SessionError::CoreRefused(code)) => ("refused", Some(Reason::Refused(*code))),
         Err(SessionError::HookRefused(refusal) | SessionError::AdmissionRefused(refusal)) => {

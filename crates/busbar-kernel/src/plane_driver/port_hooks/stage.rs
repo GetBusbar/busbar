@@ -127,8 +127,8 @@ impl Stage {
     /// OUTPUT-GATE (pm/OUTPUT-GATE-DESIGN.md sections 2.3, 3, 4): the unit's output gates, all at once at
     /// POINT_ROUTE with `S_STAGE = STAGE_OUTPUT`, on the output document its plane stated with the answered
     /// attempt's END (lent as CONTENT of its declared type only to a call granted `prompt: ro`). A REJECT wins,
-    /// at the rejecting gate's own status (the first in priority order); only REJECT and ABSTAIN are verbs here,
-    /// so a restrict, an order or a rewrite allows. A gate that fails, times out or cannot be lent the document
+    /// at the rejecting gate's own status (the first in priority order); only ABSTAIN allows, so a restrict, an
+    /// order, a rewrite or an unknown verb refuses as a failed gate does (fail closed). A gate that fails, times out or cannot be lent the document
     /// it was granted refuses: `on_error: reject` is the only terminal an output gate may state. The response
     /// taps are told `rejected_by_gate`, and the calls' records reach the unit's journal.
     async fn screen_output(
@@ -181,7 +181,18 @@ impl Stage {
                         self.selected.counters.as_deref(),
                     ));
                 }
-                Ok(_) => {}
+                Ok((_, answer)) if answer.verb == abi::VERB_ABSTAIN => {}
+                // A restrict, an order, a rewrite or a verb this core does not know has no meaning on
+                // what was already answered: the gate did not allow it, so it refuses (fail closed).
+                Ok((called, answer)) => {
+                    crate::diag_debug!(
+                        crate::diagnostics::DECISION_GATE_REJECTED,
+                        hook = &*called.name,
+                        verb = answer.verb,
+                        "an output gate answered a verb other than reject or abstain: refused"
+                    );
+                    verdict = Err(unavailable());
+                }
                 Err(_) => verdict = Err(unavailable()),
             }
         }
