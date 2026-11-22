@@ -44,6 +44,9 @@ async fn test_admin_v1_config_settings_round_trip_survives_reload() {
     );
     let mut document = json::json!({
         "providers": {},
+        // The identity provider's key set is a loopback JWKS (docs/configuration.md
+        // `outbound.block_private_addresses`).
+        "outbound": { "block_private_addresses": false },
         "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture data listener" },
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
