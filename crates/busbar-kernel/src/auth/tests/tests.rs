@@ -1776,7 +1776,8 @@ fn admin_door_counts_only_presented_and_refused_credentials_per_source() {
 
 #[tokio::test]
 async fn a_sender_constraint_refusal_without_resource_metadata_names_its_reason_natively() {
-    let description = dpop::Refusal::BoundBearer.description(true);
+    crate::issuer::issuer_seam_tests::owner();
+    let description = sender::Refusal::BoundBearer.description(true);
     for ingress in [
         crate::plane_driver::dispatch::Ingress::Fallback(None),
         crate::plane_driver::dispatch::Ingress::Mounted("tools"),

@@ -112,8 +112,9 @@ async fn mode_refused_exchange_leaves_its_verified_identitys_replay_claim_unclai
 
 #[tokio::test]
 async fn dpop_refusal_names_the_sender_constraint() {
+    crate::issuer::issuer_seam_tests::owner();
     let response = refusal(
-        &ExchangeError::SenderConstraint(crate::auth::dpop::Refusal::Unverifiable),
+        &ExchangeError::SenderConstraint(crate::auth::sender::Refusal::Unverifiable),
         true,
     );
     let status = response.status().as_u16();
@@ -247,7 +248,7 @@ async fn an_unverified_exchange_is_the_one_unverified_answer() {
         "Bearer error=\"invalid_token\""
     );
     let bound = refusal(
-        &ExchangeError::SenderConstraint(crate::auth::dpop::Refusal::Unverifiable),
+        &ExchangeError::SenderConstraint(crate::auth::sender::Refusal::Unverifiable),
         true,
     );
     assert_eq!(

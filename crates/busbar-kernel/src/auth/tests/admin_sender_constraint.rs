@@ -15,6 +15,7 @@ fn jwt(cnf: json::Value) -> String {
 
 #[test]
 fn every_admin_bearer_occurrence_requires_its_sender_proof() {
+    crate::issuer::issuer_seam_tests::owner();
     for confirmation in [
         json::json!({"jkt": "key-thumbprint"}),
         json::json!({"jkt": ""}),
@@ -268,6 +269,7 @@ mod native_gate {
 
     #[test]
     fn the_native_admin_gate_refuses_a_sender_constraint_downgrade() {
+        crate::issuer::issuer_seam_tests::owner();
         let (operator, invocation) = gate(|_| {});
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -384,6 +386,7 @@ mod native_gate {
 
 #[test]
 fn explicit_dpop_presentations_remain_the_verifying_providers_responsibility() {
+    crate::issuer::issuer_seam_tests::owner();
     let token = jwt(json::json!({"jkt": "key-thumbprint"}));
     let mut headers = HeaderMap::new();
     headers.insert(AUTHORIZATION, format!("DPoP {token}").parse().unwrap());

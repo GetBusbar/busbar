@@ -753,7 +753,7 @@ fn sender_constraint_response(
     path: &str,
     door: Option<&RefusalDoor>,
     resource_metadata: Option<&str>,
-    reason: dpop::Refusal,
+    reason: sender::Refusal,
 ) -> Response {
     let ingress = ingress_for_path(app, path);
     let description = reason.description(app.issuer.is_none());
@@ -1837,12 +1837,12 @@ fn admin_unavailable_response() -> Response {
     resp
 }
 
-pub(crate) fn gate_consumed(app: &App, is_admin: bool, dpop_proven: bool) -> ConsumedCredentials {
+pub(crate) fn gate_consumed(app: &App, is_admin: bool, proof_proven: bool) -> ConsumedCredentials {
     consumed_from_carriers(
         app.auth.carriers(),
         (!app.admin_chain.is_empty()).then(|| app.admin_modules.operator.carriers()),
         is_admin,
-        dpop_proven,
+        proof_proven,
     )
 }
 
@@ -1850,7 +1850,7 @@ fn consumed_from_carriers(
     carriers: &[HeaderName],
     operator_carriers: Option<&[String]>,
     is_admin: bool,
-    dpop_proven: bool,
+    proof_proven: bool,
 ) -> ConsumedCredentials {
     let mut consumed = ConsumedCredentials::carrying(carriers);
     if let Some(operator_carriers) = operator_carriers {
@@ -1860,8 +1860,9 @@ fn consumed_from_carriers(
                 .filter_map(|w| HeaderName::from_bytes(w.as_bytes()).ok()),
         );
     }
-    if dpop_proven || is_admin {
-        consumed.carry(&[dpop::DPOP_HEADER]);
+    // A judged proof is spent: no chain member and no plane is handed the owner's proof field.
+    if proof_proven || is_admin {
+        consumed.carry_iter(sender::proof_field());
     }
     consumed
 }
@@ -2167,29 +2168,29 @@ async fn auth_middleware_held(
             .map(busbar_contract::redacted::Secret::new),
     };
 
-    let mut dpop_proven = false;
+    let mut proof_proven = false;
 
     let mut read = None;
     if !is_admin {
-        match dpop::judge(
+        match sender::judge(
             &app,
             req.method(),
             path,
             inbound_headers.unwrap_or_else(|| req.headers()),
-            dpop::Surface::Door,
+            sender::Surface::Door,
         )
         .await
         {
-            dpop::SenderConstraint::Unconstrained => {}
-            dpop::SenderConstraint::Proven(token) => {
-                dpop_proven = true;
+            sender::SenderConstraint::Unconstrained => {}
+            sender::SenderConstraint::Proven(token) => {
+                proof_proven = true;
                 // A unit's proven token is lent from the unit below. A plain request's is lent
                 // from `req`, which is rewritten below: its one copy, into the wiping type.
                 held = inbound
                     .is_none()
                     .then(|| busbar_contract::redacted::Secret::new(token.to_owned()));
             }
-            dpop::SenderConstraint::Refused(reason) => {
+            sender::SenderConstraint::Refused(reason) => {
                 if let Some(inbound) = inbound.as_ref() {
                     inbound.refuse(
                         busbar_contract::caps::StepName::Authenticate,
@@ -2207,14 +2208,14 @@ async fn auth_middleware_held(
         }
     }
     let client_token: Option<&str> = match inbound.as_ref() {
-        Some(inbound) if dpop_proven => dpop::dpop_token(inbound.original_headers()),
+        Some(inbound) if proof_proven => sender::proof_token(inbound.original_headers()),
         Some(_) => carried,
         None => held
             .as_ref()
             .map(|token| token.expose(&crate::seal::lend()).as_str()),
     };
 
-    let mut consumed = gate_consumed(&app, is_admin, dpop_proven);
+    let mut consumed = gate_consumed(&app, is_admin, proof_proven);
     consumed.caller = verified_caller_credential(
         inbound
             .as_ref()
@@ -2749,7 +2750,7 @@ pub use caller_credential::{CallerCredential, ConsumedCredentials};
 
 pub mod audience;
 
-pub mod dpop;
+pub mod sender;
 
 pub mod challenge;
 

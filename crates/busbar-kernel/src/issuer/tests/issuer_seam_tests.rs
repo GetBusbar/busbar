@@ -9,8 +9,8 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use super::seam::{
-    admission_of, install, judge, Constraint, Issued, IssuerBuild, IssuerHandle, IssuerSeam,
-    IssuerVerdict, Presentation,
+    admission_of, install, judge, Constraint, ConstraintTexts, Issued, IssuerBuild, IssuerHandle,
+    IssuerSeam, IssuerVerdict, Presentation,
 };
 use crate::auth::native_data::DataRefused;
 use crate::core_routes::CoreRouter;
@@ -89,10 +89,28 @@ pub(crate) fn owner_challenge(audience: &str) -> Option<String> {
     Some(format!("Bearer resource=\"{audience}\""))
 }
 
+/// The test owner's words for a refused sender-constrained presentation: the real owner's
+/// (`busbar-core-oauth2` `sender::TEXTS`), which the door's refusals are asserted against.
+pub(crate) const PROOF_FAILED_DESCRIPTION: &str =
+    "A DPoP-bound access token needs its DPoP proof (RFC 9449), and this one did not verify.";
+pub(crate) const BOUND_BEARER_DESCRIPTION: &str =
+    "This access token is DPoP-bound (cnf.jkt) and cannot be presented as a bearer token \
+     (RFC 9449 section 7.2). Present it with the DPoP scheme and a DPoP proof.";
+pub(crate) const UNVERIFIABLE_DESCRIPTION: &str =
+    "This deployment does not verify DPoP proofs, so a DPoP-bound or DPoP-scheme presentation \
+     cannot be accepted (RFC 9449). Present an unbound bearer token.";
+const TEXTS: ConstraintTexts = ConstraintTexts {
+    proof_failed: PROOF_FAILED_DESCRIPTION,
+    bound_bearer: BOUND_BEARER_DESCRIPTION,
+    unverifiable: UNVERIFIABLE_DESCRIPTION,
+};
+
 static OWNER: std::sync::Once = std::sync::Once::new();
 
 /// The kernel's one test owner, installed once per process (the seam is process-wide), and a
-/// handle it judges with. Every kernel test that needs an issuer uses this one.
+/// handle it judges with. It names its sender constraint as the real owner does (a `cnf.jkt` binds,
+/// the `DPoP` scheme, the `dpop` proof field), so the door's judgement reads in kernel tests as it
+/// does in a build. Every kernel test that needs an issuer uses this one.
 pub(crate) fn owner() -> IssuerHandle {
     OWNER.call_once(|| {
         install(IssuerSeam {
@@ -106,9 +124,10 @@ pub(crate) fn owner() -> IssuerHandle {
             challenge: owner_challenge,
             no_route: |_, _| false,
             constraint: |_, _| Constraint::Unbound,
-            bound: |_| false,
-            proof_scheme: "Proof",
-            proof_field: "proof",
+            bound: |token| crate::auth::audience::Bearer::read(token).key_bound(),
+            proof_scheme: "DPoP",
+            proof_field: "dpop",
+            constraint_texts: TEXTS,
         });
     });
     Arc::new(())
