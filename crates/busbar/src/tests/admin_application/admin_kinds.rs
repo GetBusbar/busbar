@@ -182,20 +182,24 @@ async fn kinds_list_every_category_and_core() {
         );
     }
     for row in items(&kinds) {
-        assert_eq!(
-            keys(&row),
-            [
-                "category",
-                "descriptors_uniform",
-                "display",
-                "etag",
-                "instance_count",
-                "kind",
-                "record_attributes",
-                "views",
-            ],
-            "a /kinds row is closed: {row}"
-        );
+        // A plane kind's row also states its plane (ARCH-PLAN D4): the root term its image
+        // declared, the key member that grants it, and whether the document writes its section.
+        let plane = row["category"] == "plane";
+        let mut expected = vec![
+            "category",
+            "descriptors_uniform",
+            "display",
+            "etag",
+            "instance_count",
+            "kind",
+            "record_attributes",
+            "views",
+        ];
+        if plane {
+            expected.extend(["grant_field", "root_term", "served"]);
+            expected.sort_unstable();
+        }
+        assert_eq!(keys(&row), expected, "a /kinds row is closed: {row}");
     }
     let core = items(&kinds)
         .into_iter()
@@ -428,7 +432,8 @@ async fn secret_positions_never_values() {
         .get(&format!("/kinds/auth/instances/{}", s.operator))
         .await;
     assert_eq!(provider.status, 200, "{}", provider.text);
-    let token = &provider.body["config"]["token"];
+    // 1.6 states the operator credential as the instance's `settings.sha256` (no `token:`).
+    let token = &provider.body["config"]["settings"]["sha256"];
     assert_eq!(
         keys(token),
         ["secret_ref", "set"],
