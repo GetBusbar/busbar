@@ -193,7 +193,7 @@ async fn an_idempotency_key_survives_a_client_disconnect_mid_mint() {
     let crate::root::min3_boot::fixture::Fixture {
         backend: anchor,
         rules,
-        owners: _owners,
+        owners,
     } = crate::root::min3_boot::fixture::open(&config, &plugin_config, rules.clone())
         .await
         .expect("the actual Store opens the configuration authority");
@@ -209,9 +209,10 @@ async fn an_idempotency_key_survives_a_client_disconnect_mid_mint() {
         fired: std::sync::atomic::AtomicBool::new(false),
     });
     let anchor = crate::root::real_store::core_over(gated_store.clone()).await;
+    let serving = crate::root::min3_boot::fixture::ServingFixture::over(owners, anchor.clone());
     let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(anchor.clone())
         .expect("the actual Store supports conditional configuration records");
-    let (app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
+    let (mut app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
         crate::root::test_plugins::plaintext_listeners(config),
         plugin_config,
         Some(overlay),
@@ -233,6 +234,12 @@ async fn an_idempotency_key_survives_a_client_disconnect_mid_mint() {
     if let Some(rotate) = rotate {
         rotate.await;
     }
+    let resolved = busbar_kernel::config::resolve(&deploy, &Default::default())
+        .expect("the actual admin deployment resolves");
+    let _admin = serving
+        .install_admin(&resolved, &mut app, &[])
+        .await
+        .expect("the actual root installs its native admin authority");
     let router =
         busbar_kernel::build_router(crate::root::real_store::hydrated(Arc::new(app)).await);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -405,7 +412,7 @@ async fn test_admin_v1_rotate_idempotency_in_flight_is_not_replayed_as_complete(
     let crate::root::min3_boot::fixture::Fixture {
         backend: anchor,
         rules,
-        owners: _owners,
+        owners,
     } = crate::root::min3_boot::fixture::open(&config, &plugin_config, rules.clone())
         .await
         .expect("the actual Store opens the configuration authority");
@@ -418,9 +425,10 @@ async fn test_admin_v1_rotate_idempotency_in_flight_is_not_replayed_as_complete(
         slow_on_call: 1,
     });
     let anchor = crate::root::real_store::core_over(slow_store.clone()).await;
+    let serving = crate::root::min3_boot::fixture::ServingFixture::over(owners, anchor.clone());
     let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(anchor.clone())
         .expect("the actual Store supports conditional configuration records");
-    let (app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
+    let (mut app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
         crate::root::test_plugins::plaintext_listeners(config),
         plugin_config,
         Some(overlay),
@@ -442,6 +450,12 @@ async fn test_admin_v1_rotate_idempotency_in_flight_is_not_replayed_as_complete(
     if let Some(rotate) = rotate {
         rotate.await;
     }
+    let resolved = busbar_kernel::config::resolve(&deploy, &Default::default())
+        .expect("the actual admin deployment resolves");
+    let _admin = serving
+        .install_admin(&resolved, &mut app, &[])
+        .await
+        .expect("the actual root installs its native admin authority");
     let router =
         busbar_kernel::build_router(crate::root::real_store::hydrated(Arc::new(app)).await);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -553,7 +567,7 @@ async fn test_patch_interleaved_with_delete_never_resurrects_key() {
     let crate::root::min3_boot::fixture::Fixture {
         backend: anchor,
         rules,
-        owners: _owners,
+        owners,
     } = crate::root::min3_boot::fixture::open(&config, &plugin_config, rules.clone())
         .await
         .expect("the actual Store opens the configuration authority");
@@ -566,9 +580,10 @@ async fn test_patch_interleaved_with_delete_never_resurrects_key() {
         release: std::sync::Mutex::new(release_rx),
     });
     let anchor = crate::root::real_store::core_over(store.clone()).await;
+    let serving = crate::root::min3_boot::fixture::ServingFixture::over(owners, anchor.clone());
     let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(anchor.clone())
         .expect("the actual Store supports conditional configuration records");
-    let (app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
+    let (mut app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
         crate::root::test_plugins::plaintext_listeners(config),
         plugin_config,
         Some(overlay),
@@ -590,6 +605,12 @@ async fn test_patch_interleaved_with_delete_never_resurrects_key() {
     if let Some(rotate) = rotate {
         rotate.await;
     }
+    let resolved = busbar_kernel::config::resolve(&deploy, &Default::default())
+        .expect("the actual admin deployment resolves");
+    let _admin = serving
+        .install_admin(&resolved, &mut app, &[])
+        .await
+        .expect("the actual root installs its native admin authority");
     let gov = app
         .governance
         .as_ref()
@@ -719,7 +740,7 @@ async fn test_rotate_interleaved_with_delete_never_resurrects_key() {
     let crate::root::min3_boot::fixture::Fixture {
         backend: anchor,
         rules,
-        owners: _owners,
+        owners,
     } = crate::root::min3_boot::fixture::open(&config, &plugin_config, rules.clone())
         .await
         .expect("the actual Store opens the configuration authority");
@@ -732,9 +753,10 @@ async fn test_rotate_interleaved_with_delete_never_resurrects_key() {
         release: std::sync::Mutex::new(release_rx),
     });
     let anchor = crate::root::real_store::core_over(store.clone()).await;
+    let serving = crate::root::min3_boot::fixture::ServingFixture::over(owners, anchor.clone());
     let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(anchor.clone())
         .expect("the actual Store supports conditional configuration records");
-    let (app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
+    let (mut app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
         crate::root::test_plugins::plaintext_listeners(config),
         plugin_config,
         Some(overlay),
@@ -756,6 +778,12 @@ async fn test_rotate_interleaved_with_delete_never_resurrects_key() {
     if let Some(rotate) = rotate {
         rotate.await;
     }
+    let resolved = busbar_kernel::config::resolve(&deploy, &Default::default())
+        .expect("the actual admin deployment resolves");
+    let _admin = serving
+        .install_admin(&resolved, &mut app, &[])
+        .await
+        .expect("the actual root installs its native admin authority");
     let gov = app
         .governance
         .as_ref()
@@ -882,7 +910,7 @@ async fn test_cancelled_patch_keeps_gate_held_for_full_store_mutation() {
     let crate::root::min3_boot::fixture::Fixture {
         backend: anchor,
         rules,
-        owners: _owners,
+        owners,
     } = crate::root::min3_boot::fixture::open(&config, &plugin_config, rules.clone())
         .await
         .expect("the actual Store opens the configuration authority");
@@ -895,9 +923,10 @@ async fn test_cancelled_patch_keeps_gate_held_for_full_store_mutation() {
         release: std::sync::Mutex::new(release_rx),
     });
     let anchor = crate::root::real_store::core_over(store.clone()).await;
+    let serving = crate::root::min3_boot::fixture::ServingFixture::over(owners, anchor.clone());
     let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(anchor.clone())
         .expect("the actual Store supports conditional configuration records");
-    let (app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
+    let (mut app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
         crate::root::test_plugins::plaintext_listeners(config),
         plugin_config,
         Some(overlay),
@@ -919,6 +948,12 @@ async fn test_cancelled_patch_keeps_gate_held_for_full_store_mutation() {
     if let Some(rotate) = rotate {
         rotate.await;
     }
+    let resolved = busbar_kernel::config::resolve(&deploy, &Default::default())
+        .expect("the actual admin deployment resolves");
+    let _admin = serving
+        .install_admin(&resolved, &mut app, &[])
+        .await
+        .expect("the actual root installs its native admin authority");
     let gov = app
         .governance
         .as_ref()
@@ -1045,7 +1080,7 @@ async fn a_delete_of_another_key_is_not_held_behind_a_patch_parked_in_the_store(
     let crate::root::min3_boot::fixture::Fixture {
         backend: anchor,
         rules,
-        owners: _owners,
+        owners,
     } = crate::root::min3_boot::fixture::open(&config, &plugin_config, rules.clone())
         .await
         .expect("the actual Store opens the configuration authority");
@@ -1058,9 +1093,10 @@ async fn a_delete_of_another_key_is_not_held_behind_a_patch_parked_in_the_store(
         release: std::sync::Mutex::new(release_rx),
     });
     let anchor = crate::root::real_store::core_over(store.clone()).await;
+    let serving = crate::root::min3_boot::fixture::ServingFixture::over(owners, anchor.clone());
     let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(anchor.clone())
         .expect("the actual Store supports conditional configuration records");
-    let (app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
+    let (mut app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
         crate::root::test_plugins::plaintext_listeners(config),
         plugin_config,
         Some(overlay),
@@ -1082,6 +1118,12 @@ async fn a_delete_of_another_key_is_not_held_behind_a_patch_parked_in_the_store(
     if let Some(rotate) = rotate {
         rotate.await;
     }
+    let resolved = busbar_kernel::config::resolve(&deploy, &Default::default())
+        .expect("the actual admin deployment resolves");
+    let _admin = serving
+        .install_admin(&resolved, &mut app, &[])
+        .await
+        .expect("the actual root installs its native admin authority");
     let gov = app
         .governance
         .as_ref()

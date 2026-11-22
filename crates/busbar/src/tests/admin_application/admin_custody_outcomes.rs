@@ -284,12 +284,14 @@ fn isolated() -> bool {
     }
 }
 
-async fn app() -> (
-    Arc<Store>,
-    Arc<AppHandle>,
-    axum::Router,
-    crate::root::durability::NodeBook,
-) {
+/// What the custody fixture retains for as long as its router serves: the money book and the
+/// opened auth instances its native admin chain judges with.
+struct Kept {
+    _book: crate::root::durability::NodeBook,
+    _admin: crate::root::min3_boot::fixture::auth::AuthFixture,
+}
+
+async fn app() -> (Arc<Store>, Arc<AppHandle>, axum::Router, Kept) {
     busbar_kernel::snapshot::init_for_test(Duration::from_secs(3600));
     crate::dist_root_install::install();
     let library = crate::root::test_plugins::application_store_library();
@@ -310,8 +312,12 @@ async fn app() -> (
     common::credentials::install_auth_plugin(&directory, &oidc_module, false);
     let signing = directory.join("signing-key");
     std::fs::write(&signing, hex::encode([9u8; 32])).unwrap();
+    // The custody identity provider is a loopback JWKS: the one allowance for a private identity
+    // provider is the private-address refusal off (docs/configuration.md
+    // `outbound.block_private_addresses`).
     let deploy=busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
         "providers":{},
+        "outbound":{"block_private_addresses":false},
         "identity-providers":{"custody-auth":{"module":oidc_module,"max_admin_scope":"full","settings":common::credentials::settings("api://admin-custody")}},
         "auth":{"chain":[],"admin_auth":["custody-auth"],"signing_key":{"file":signing},"role_bindings":{"custody-auth":{"custodians":{"admin_scope":"full"}}}},
         "store":{"module":module,"settings":settings},"advanced":{}
@@ -364,6 +370,8 @@ async fn app() -> (
     )
     .await
     .expect("the custody fixture exclusively provisions its wrapped native Store");
+    // Serving over this one admitted Store: the native admin chain below opens through it.
+    let serving = fresh.serving();
     let crate::root::min3_boot::fixture::Admitted {
         core: anchor,
         rules,
@@ -374,7 +382,7 @@ async fn app() -> (
     let store = observed.expect("the primitive custody fault wrapper was installed");
     store.core.set(anchor.clone()).ok().unwrap();
     let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(anchor.clone()).unwrap();
-    let (app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
+    let (mut app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
         crate::root::test_plugins::plaintext_listeners(config),
         plugin_config,
         Some(overlay),
@@ -394,12 +402,25 @@ async fn app() -> (
     if let Some(rotate) = rotate {
         rotate.await;
     }
+    let resolved = busbar_kernel::config::resolve(&deploy, &Default::default()).unwrap();
+    let admin = serving
+        .install_admin(&resolved, &mut app, &["custody-auth"])
+        .await
+        .expect("the actual root installs its native admin authority over custody-auth");
     let app = Arc::new(app);
     busbar_kernel::boot::hydrate_all(&app)
         .await
         .expect("the actual root hydrates its audit stream");
     let (router, handle) = busbar_kernel::build_router_with_limits(app, 1 << 20, 0, false);
-    (store, handle, router, book)
+    (
+        store,
+        handle,
+        router,
+        Kept {
+            _book: book,
+            _admin: admin,
+        },
+    )
 }
 
 async fn request(
@@ -484,7 +505,7 @@ async fn abandoned_mint_finishes_replay_and_durable_settlement() {
     if isolated() {
         return;
     }
-    let (store, _handle, router, _book) = app().await;
+    let (store, _handle, router, _kept) = app().await;
     store.pause_write.store(true, Ordering::SeqCst);
     let release = ReleaseOnDrop(store.write.clone());
     let caller = tokio::spawn(mint(router.clone(), "custody:mint", "mint"));
@@ -546,7 +567,7 @@ async fn abandoned_mint_queued_behind_config_write_still_settles() {
         return;
     }
     use busbar_kernel::config::transaction::{config_transaction, Outcome};
-    let (store, handle, router, _book) = app().await;
+    let (store, handle, router, _kept) = app().await;
     let pause = Arc::new(Pause::default());
     let release = ReleaseOnDrop(pause.clone());
     let transaction_handle = handle.clone();
@@ -603,7 +624,7 @@ async fn abandoned_rotate_finishes_replay_without_a_second_generation() {
     if isolated() {
         return;
     }
-    let (store, _handle, router, _book) = app().await;
+    let (store, _handle, router, _kept) = app().await;
     let seeded = body(mint(router.clone(), "custody:rotate-seed", "seed").await).await;
     signal(&store.settled).await;
     let id = seeded["id"]
@@ -668,7 +689,7 @@ async fn key_mutation_store_failures_each_record_a_refusal() {
     if isolated() {
         return;
     }
-    let (store, _handle, router, _book) = app().await;
+    let (store, _handle, router, _kept) = app().await;
     let seeded = body(mint(router.clone(), "custody:errors-seed", "seed").await).await;
     let id = seeded["id"]
         .as_str()
@@ -729,7 +750,7 @@ async fn failed_delete_records_the_revocation_that_already_applied() {
     if isolated() {
         return;
     }
-    let (store, _handle, router, _book) = app().await;
+    let (store, _handle, router, _kept) = app().await;
     let seeded = body(mint(router.clone(), "custody:delete-seed", "seed").await).await;
     let id = seeded["id"]
         .as_str()
@@ -786,7 +807,7 @@ async fn lost_mint_reply_does_not_release_a_committed_claim() {
     if isolated() {
         return;
     }
-    let (store, _handle, router, _book) = app().await;
+    let (store, _handle, router, _kept) = app().await;
     store.lose_write_reply.store(true, Ordering::SeqCst);
     let first = mint(router.clone(), "custody:lost-mint", "lost").await;
     assert_eq!(first.status(), StatusCode::INTERNAL_SERVER_ERROR);
@@ -847,7 +868,7 @@ async fn lost_rotate_reply_does_not_release_a_committed_claim() {
     if isolated() {
         return;
     }
-    let (store, _handle, router, _book) = app().await;
+    let (store, _handle, router, _kept) = app().await;
     let seeded = body(mint(router.clone(), "custody:lost-rotate-seed", "seed").await).await;
     let id = seeded["id"]
         .as_str()
@@ -928,7 +949,7 @@ async fn committed_mint_publishes_without_refresh_and_same_idempotency_cannot_mi
     if isolated() {
         return;
     }
-    let (store, _handle, router, _book) = app().await;
+    let (store, _handle, router, _kept) = app().await;
     store.fail_refresh_after_write.store(true, Ordering::SeqCst);
     let response = mint(router.clone(), "custody:applied-refresh", "applied-refresh").await;
     assert_eq!(response.status(), StatusCode::CREATED);
@@ -1001,7 +1022,7 @@ async fn a_store_error_cannot_spoof_the_typed_committed_mint_outcome() {
     if isolated() {
         return;
     }
-    let (store, _handle, router, _book) = app().await;
+    let (store, _handle, router, _kept) = app().await;
     store.refuse_write.store(true, Ordering::SeqCst);
     let response = mint(router.clone(), "custody:spoofed-applied", "spoofed-applied").await;
     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
@@ -1045,7 +1066,7 @@ async fn unknown_effect_receipt_refusal_prevents_handler_dispatch() {
     }
     use tower::ServiceExt as _;
 
-    let (store, handle, _router, _book) = app().await;
+    let (store, handle, _router, _kept) = app().await;
     store.refuse_replay.store(true, Ordering::SeqCst);
     let effects = Arc::new(AtomicUsize::new(0));
     let handler_effects = effects.clone();
@@ -1085,7 +1106,7 @@ async fn held_history_cursor_bounds_reads_without_a_lifetime_reuse_cap() {
     }
     use busbar_core_admin::idempotency::durable::{self, Settled};
 
-    let (store, handle, _router, _book) = app().await;
+    let (store, handle, _router, _kept) = app().await;
     let scoped = durable::scoped_store(
         handle
             .load()
@@ -1185,7 +1206,7 @@ async fn cursor_persistence_refusal_cannot_admit_a_successor() {
     }
     use busbar_core_admin::idempotency::durable::{self, Refused, Settled};
 
-    let (store, handle, _router, _book) = app().await;
+    let (store, handle, _router, _kept) = app().await;
     let scoped = durable::scoped_store(
         handle
             .load()
@@ -1219,7 +1240,7 @@ async fn uncertain_cursor_write_cannot_grant_until_its_state_is_observed() {
         return;
     }
     use busbar_core_admin::idempotency::durable::{self, Refused, Settled};
-    let (store, handle, _router, _book) = app().await;
+    let (store, handle, _router, _kept) = app().await;
     let scoped = durable::scoped_store(
         handle
             .load()
@@ -1260,7 +1281,7 @@ async fn concurrent_cursor_advances_still_grant_exactly_one_claim() {
         return;
     }
     use busbar_core_admin::idempotency::durable::{self, Refused, Settled};
-    let (_store, handle, _router, _book) = app().await;
+    let (_store, handle, _router, _kept) = app().await;
     let scoped = Arc::new(
         durable::scoped_store(
             handle
@@ -1311,7 +1332,7 @@ async fn failed_answer_persistence_keeps_the_acknowledged_intent() {
         return;
     }
     use tower::ServiceExt as _;
-    let (store, handle, _router, _book) = app().await;
+    let (store, handle, _router, _kept) = app().await;
     let effects = Arc::new(AtomicUsize::new(0));
     let handler_effects = effects.clone();
     let handler_store = store.clone();
@@ -1376,7 +1397,7 @@ async fn stale_precondition_failed_release_never_dispatches_or_grants_retry() {
         return;
     }
     use tower::ServiceExt as _;
-    let (store, handle, _router, _book) = app().await;
+    let (store, handle, _router, _kept) = app().await;
     let effects = Arc::new(AtomicUsize::new(0));
     let router = busbar_core_admin::test_support::with_idempotency(
         counted_settings(effects.clone()),
@@ -1407,7 +1428,7 @@ async fn cancelled_stale_precondition_keeps_exclusion_while_release_is_unknown()
         return;
     }
     use tower::ServiceExt as _;
-    let (store, handle, _router, _book) = app().await;
+    let (store, handle, _router, _kept) = app().await;
     let effects = Arc::new(AtomicUsize::new(0));
     let router = busbar_core_admin::test_support::with_idempotency(
         counted_settings(effects.clone()),

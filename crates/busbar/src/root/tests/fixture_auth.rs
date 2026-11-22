@@ -136,4 +136,26 @@ impl ServingFixture {
             _needs: needs,
         })
     }
+
+    /// `app`'s native admin authority installed as root installs it before it publishes a
+    /// candidate (`min3_admin_auth::install`), over the auth instances `cfg` configures opened as
+    /// serving opens them ([`Self::auth`]). A native (MIN-3) auth image named by `auth.admin_auth`
+    /// is judged only by that chain (the door axis opens nothing for it), so an App built by hand
+    /// and served without it refuses every admin credential. Each instance in `warm` holds its
+    /// issuer's key set first ([`AuthFixture::warm`]). The returned owner is retained for as long
+    /// as the App serves.
+    pub(crate) async fn install_admin(
+        &self,
+        cfg: &RootCfg,
+        app: &mut busbar_kernel::state::App,
+        warm: &[&str],
+    ) -> Result<AuthFixture, String> {
+        let auth = self.auth(cfg, app).await?;
+        auth.warm(warm).await;
+        let epoch = app
+            .config_generation
+            .load(std::sync::atomic::Ordering::Acquire);
+        crate::root::min3_admin_auth::install(app, Arc::clone(&auth.set), epoch)?;
+        Ok(auth)
+    }
 }
