@@ -725,6 +725,10 @@ async fn the_admin_catalog_row_for_a_harness_signed_plugin(
     let router = busbar_core_admin::build_router(app);
     let request = axum::http::Request::builder()
         .uri("/api/v1/admin/plugins?type=store")
+        .header(
+            "authorization",
+            format!("Bearer {}", busbar_kernel::test_hooks::operator::TOKEN),
+        )
         .body(axum::body::Body::empty())
         .expect("a request");
     std::env::set_var(
