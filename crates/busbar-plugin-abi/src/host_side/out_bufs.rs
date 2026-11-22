@@ -675,7 +675,7 @@ mod tests {
     fn flat_words_rollback_in_the_real_pooled_sink() {
         let mut out = HostOut {
             buf: Some(OutBuf::zeroed(20, 20)),
-            pool: Some(pool(1)),
+            queues: Some(pool(1)),
         };
         out.put(tag::TEXT, b"").unwrap();
         let prefix = out.bytes().to_vec();
