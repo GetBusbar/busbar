@@ -69,8 +69,9 @@ fn the_production_pgo_trainer_configuration_validates() {
 /// entry states only `protocol` and `base_url`, which is all docs/providers.md requires (`error_map`
 /// and `auth` are optional), and the keys come from `config.yaml` `providers.<name>.api_key {env}`.
 /// The catalog is accepted as written. The deployment writes no `auth:` block, the open relay 1.5.5
-/// ran: boot refuses it (BUSBAR-8014, a security refusal the upgrade never writes around) and so
-/// does `--validate`; that is the one refusal, and it names the fix.
+/// ran, and it is a 1.5.5 document: the upgrade migrates it (writes `auth: { chain: [anonymous] }` and the
+/// binding that keeps its reach) and says so in one BUSBAR-8014 line; `--validate` accepts it as boot
+/// upgrades it. BUSBAR-8014 stays a refusal for a 1.6-authored config (decision D67).
 #[cfg(all(unix, linked_section_pools))]
 #[test]
 fn the_published_benchmark_catalog_is_accepted_and_its_open_relay_refused() {
@@ -104,17 +105,20 @@ fn the_published_benchmark_catalog_is_accepted_and_its_open_relay_refused() {
     let stderr = String::from_utf8_lossy(&validated.stderr);
     assert_eq!(
         validated.status.code(),
-        Some(1),
+        Some(0),
         "stdout={stdout} stderr={stderr}"
     );
     assert!(
         !stderr.contains("schema /required") && !stderr.contains("error_map"),
         "the catalog is accepted as written: {stderr}"
     );
-    let refusals: Vec<&str> = stderr.lines().filter(|l| l.starts_with("  - ")).collect();
     assert!(
-        refusals.len() == 1 && refusals[0].contains("BUSBAR-8014"),
-        "the one refusal is the open relay: {stderr}"
+        stdout.contains("BUSBAR-8014") && stdout.contains("ok: config valid"),
+        "the open relay is migrated and says so, never refused: stdout={stdout} stderr={stderr}"
+    );
+    assert!(
+        !stderr.lines().any(|l| l.starts_with("  - ")),
+        "no refusal line: {stderr}"
     );
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -847,12 +851,14 @@ fn the_signing_gate_reference_reaches_the_dropped_in_tarball_past_a_linked_alias
         let out = format!("{stdout}{stderr}");
         if linked {
             assert_eq!(code, 0, "the linked row answers `{name}`: {out}");
+            // The tarball names publisher `busbar` and carries no seal: the first-party verifier
+            // refuses it for the missing release seal (sign.rs first_party_signer_evidence).
             assert!(
                 stdout.contains("0 validated, 1 skipped")
                     && stdout.lines().any(|l| {
                         l.trim_start()
                             .starts_with(&format!("skipped: {name} (p.tar.gz) "))
-                            && l.contains("manifest carries no signature")
+                            && l.contains("Busbar artifacts require a release seal")
                     }),
                 "the loader's verdict names the unsigned tarball under test: {out}"
             );
