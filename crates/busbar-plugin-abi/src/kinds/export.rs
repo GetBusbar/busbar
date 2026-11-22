@@ -97,6 +97,12 @@ crate::kind! {
             /// At most once, only with M_RENDER, never beside D_SCOPE; else DescribeInvalid. The operator may not
             /// write that position.
             D_SCOPES_PATH = 0x4001;
+            /// The image runs as ONE instance (the door's `one_instance` mark, stated in a MIN-3 describe). Body =
+            /// the refusal words: UTF-8 text, non-empty, which core appends after "a second `module: <name>`
+            /// instance (already defined as '<first>')." when it refuses a second instance of the module at config
+            /// load. At most once; a second, an empty or a non-UTF-8 body is DescribeInvalid. Absent = any number
+            /// of instances.
+            D_ONE_INSTANCE = 0x4002;
         }
         consts {
             REQUIRED: u64 = 0;
