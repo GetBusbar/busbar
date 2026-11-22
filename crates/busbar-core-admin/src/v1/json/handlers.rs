@@ -33,7 +33,12 @@ fn reject(action: &str, resource: &str, actor: &str, e: &AdminError) -> Response
 }
 
 pub(crate) async fn info(State(handle): State<Arc<AppHandle>>) -> Response {
-    respond(StatusCode::OK, service(&handle).info().await)
+    let app = handle.load();
+    let not_ready = handle.readiness(&app);
+    respond(
+        StatusCode::OK,
+        AdminService::new(app).info(&not_ready).await,
+    )
 }
 
 /// The `?include=` decorations a list read asks for: a comma list whose every name is one of
@@ -2286,8 +2291,10 @@ pub(crate) async fn put_auth(
     // asked, which a configuration transaction does not wait on): the candidate is the selected
     // configuration with the new chain, and the transaction below commits only on that same
     // version, so the guard's verdict is about the configuration it changes.
+    // An empty chain identifies no one (1.6.0 has no open admin posture), so it never survives: the
+    // caller would be locked out with everyone else.
     let judged = handle.load();
-    let survives = req.admin_auth.is_empty() || {
+    let survives = !req.admin_auth.is_empty() && {
         let mut candidate = busbar_kernel::state::App::clone(&judged);
         candidate.admin_chain = req.admin_auth.clone();
         busbar_kernel::auth::dry_run_admin_scope_for(
@@ -2308,26 +2315,41 @@ pub(crate) async fn put_auth(
         if let Some(e) = stale_if_match(Some(judged), current.config_version) {
             return Err(e);
         }
-
-
-
-
-
-
+        // ADMIN-API-1.6-ONE-MODEL §8.1: an empty chain is the removed open admin posture. It is
+        // the lock-out guard's terminal 409 whatever else the deployment allows, and changes
+        // nothing.
+        if req.admin_auth.is_empty() {
+            return Err(AdminError::Conflict(
+                "an empty admin_auth chain identifies no one: 1.6.0 has no open admin posture, so \
+                 it would lock every caller out of the admin API. Name at least one admin \
+                 provider; nothing was changed"
+                    .into(),
+            ));
+        }
         if current.overlay_path.is_none() {
             return Err(AdminError::Validation(
                 busbar_kernel::config::overlay::NO_WRITABLE_OVERLAY_MSG.to_string(),
             ));
         }
-
-
-
         let in_process = busbar_kernel::preflight::root_rows().in_process_auth;
+        // A defined `identity-providers.<name>` an admitted `kind: auth` plugin answers: the
+        // operator row (by its key or canonical name: a provider under another name backed by the
+        // operator module is the operator credential) or a native auth image. The candidate built
+        // below opens it exactly as a boot does, and refuses it if it cannot.
+        let defined = |name: &str| {
+            current.identity_providers.get(name).is_some_and(|def| {
+                let module = def.module.trim();
+                !module.is_empty()
+                    && (busbar_kernel::config::names_operator(module)
+                        || busbar_kernel::preflight::native_auth_answers(module))
+            })
+        };
         for name in &req.admin_auth {
             let known = name == busbar_kernel::config::KEYS_MODULE
                 || current.admin_modules.operator.is(name)
                 || current.admin_modules.modules.contains_key(name)
-                || in_process.is_some_and(|answers| answers(name));
+                || in_process.is_some_and(|answers| answers(name))
+                || defined(name);
             if !known {
                 return Err(AdminError::Validation(format!(
                     "admin_auth names '{name}', which no admitted `kind: auth` plugin answers to"
@@ -2335,8 +2357,6 @@ pub(crate) async fn put_auth(
                 .declared(Cond::UnknownModule));
             }
         }
-        // An empty chain is refused by the kernel's one admission policy (409 conflict) at commit:
-        // 1.6.0 has no open admin posture (ADMIN-API-1.6-ONE-MODEL §8.1).
         if !survives {
             return Err(AdminError::Conflict(
                 "the new admin_auth chain would not grant THIS caller full scope — refusing to lock \
@@ -3277,15 +3297,19 @@ pub(crate) async fn put_config_settings(
                 .into(),
         ));
     }
-    let req: busbar_kernel::config::overlay::RootSettings = match serde_json::from_value(raw) {
-        Ok(r) => r,
-        Err(e) => {
-            return err_json(&AdminError::Validation(format!(
-                "malformed config settings body: {}",
-                describe_body_error(&e)
-            )))
-        }
-    };
+    let req: busbar_kernel::config::overlay::RootSettings =
+        match busbar_kernel::config::overlay::RootSettings::deserialize_under(
+            raw,
+            &settings_sugars(&handle.load()),
+        ) {
+            Ok(r) => r,
+            Err(e) => {
+                return err_json(&AdminError::Validation(format!(
+                    "malformed config settings body: {}",
+                    describe_body_error(&e)
+                )))
+            }
+        };
     let reload_to_apply = reload_to_apply_fields(&req);
     let want = req.clone();
     let pending = reload_to_apply.clone();
@@ -5728,8 +5752,7 @@ fn live_stream_components(schemas: &mut serde_json::Map<String, serde_json::Valu
                            "description": described.join("; ")},
                 "message": {"type": "string",
                             "description": "Core-written English; never parsed."}
-            },
-            "additionalProperties": false
+            }
         }),
     );
 }

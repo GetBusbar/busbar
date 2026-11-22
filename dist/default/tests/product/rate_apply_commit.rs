@@ -8,6 +8,15 @@ use crate::root::test_plugins as plugins;
 
 use busbar_kernel::rate_apply::{PreparedRates, RateApply, RateCommit, RawRates};
 
+// The deployment states its fee under `pools.fees`: the llm plane's own fee. The root card's flat
+// figure is the absent fee, 0, so the plane's fee is what a committed apply raises.
+fn llm_per_request(rates: &RawRates<'_>) -> i64 {
+    rates
+        .plane_fees
+        .get("llm")
+        .map_or(0, |fees| fees.per_request)
+}
+
 struct Recorder(Arc<Mutex<Vec<i64>>>);
 
 struct PendingRate {
@@ -38,13 +47,13 @@ impl RateApply for Recorder {
     ) -> busbar_kernel::rate_apply::RateFuture<'a, Result<Box<dyn PreparedRates>, String>> {
         let pending = PendingRate {
             seen: self.0.clone(),
-            flat_minor: rates.flat_minor,
+            flat_minor: llm_per_request(rates),
         };
         Box::pin(async move { Ok(Box::new(pending) as Box<dyn PreparedRates>) })
     }
 
     fn rates_applied(&self, rates: &RawRates<'_>) {
-        self.0.lock().unwrap().push(rates.flat_minor);
+        self.0.lock().unwrap().push(llm_per_request(rates));
     }
 }
 

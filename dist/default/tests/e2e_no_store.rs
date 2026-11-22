@@ -99,6 +99,19 @@ fn a_config_that_names_no_store_validates_boots_and_answers_healthz() {
         assert!(Instant::now() < deadline, "/healthz never answered");
         std::thread::sleep(Duration::from_millis(20));
     }
+    let listed = command(&dir)
+        .arg("--list-plugins")
+        .output()
+        .expect("run busbar --list-plugins");
+    let listed = format!(
+        "{}{}",
+        String::from_utf8_lossy(&listed.stdout),
+        String::from_utf8_lossy(&listed.stderr)
+    );
+    assert!(
+        !listed.contains("store.module"),
+        "no store instance is listed for a config that names none: {listed}"
+    );
     let said = std::fs::read_to_string(&log).unwrap_or_default();
     assert!(
         !said.contains("store: in-memory"),

@@ -74,6 +74,12 @@ pub struct HookDefCfg {
     /// part of `settings`; judged by [`crate::hook_child::check_grant`]. Absent = no child.
     #[serde(default)]
     pub child_dispatch: Option<crate::hook_child::Grant>,
+    /// Whether the MESSAGE of this gate's `reject` reaches the caller (sanitized, capped at
+    /// 300 bytes, appended to core's policy text). Default `false`:
+    /// a refusal is stated in core's words only, so nothing a hook says leaks to a caller unless the
+    /// operator chose to show it.
+    #[serde(default)]
+    pub expose_message: bool,
 }
 
 pub type HookDefs = indexmap::IndexMap<String, HookDefCfg>;
@@ -387,6 +393,9 @@ pub struct HookCfg {
     /// registration.
     #[serde(default)]
     pub child_dispatch: Option<crate::hook_child::Grant>,
+    /// Carried from [`HookDefCfg::expose_message`]: this gate's reject MESSAGE reaches the caller.
+    #[serde(default)]
+    pub expose_message: bool,
 }
 impl HookCfg {
     /// Borrow the exact authoring representation under concrete kernel authority.
@@ -413,6 +422,11 @@ impl HookCfg {
             phase: &'a Vec<HookStage>,
             #[serde(skip_serializing_if = "Option::is_none")]
             child_dispatch: &'a Option<crate::hook_child::Grant>,
+            #[serde(skip_serializing_if = "is_false")]
+            expose_message: &'a bool,
+        }
+        fn is_false(value: &&bool) -> bool {
+            !**value
         }
         View {
             kind: &self.kind,
@@ -430,6 +444,7 @@ impl HookCfg {
             groups: &self.groups,
             phase: &self.phase,
             child_dispatch: &self.child_dispatch,
+            expose_message: &self.expose_message,
         }
     }
 }
