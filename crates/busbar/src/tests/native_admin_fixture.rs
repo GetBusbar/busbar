@@ -404,6 +404,15 @@ impl ServedAdmin {
         (self.addr, self.handle, self.kept)
     }
 
+    /// Edit the App the deployment serves, as a runtime swap of its published handle does: the
+    /// boot completes over the App the document built (its policy, hooks and governance owner
+    /// agree with the document), then this edit replaces what is served.
+    pub(crate) async fn edit_app(&self, edit: impl FnOnce(&mut busbar_kernel::state::App)) {
+        let mut later = (*self.kept.app.load()).clone();
+        edit(&mut later);
+        self.kept.app.swap(Arc::new(later)).await;
+    }
+
     /// Stop serving and join the generation workers.
     pub(crate) async fn stop(self) {
         self.handle.abort();
@@ -698,7 +707,9 @@ pub(crate) async fn prepare(serving: AdminServing) -> (busbar_kernel::state::App
     ));
     // Boot is a disk read: the built App holds the document's operator definitions as the operator
     // file-policy reference, as `main` sets it (OPERATOR-FROM-ADMITTED-AUTH §000.1).
-    let mut boot_cfg = resolution.resolve().0;
+    // Read under the admitted grammar, as boot reads it: that read retains the provider catalogs
+    // the App's lane tables are built from (a merely bound grammar retains none: no lanes).
+    let mut boot_cfg = resolution.resolve_admitted(&plugins, &*rules);
     boot_cfg.operator_file_defs = Some(Arc::new(busbar_kernel::config::OperatorFileDefs::of(
         &resolution.deploy.identity_providers,
     )));
