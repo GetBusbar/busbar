@@ -12,6 +12,8 @@
 //! presented and rejected (never which check rejected it).
 
 use super::admission_table::{Refusal, Row, TEXT_UNVERIFIED};
+/// The `Allow` value of a methods mask, written out of line with the rest of a refusal's answer.
+pub use crate::cold::auth::answer::allow_value;
 use crate::plane_driver::port_session::ToClient;
 use crate::plane_driver::HeadFields;
 
