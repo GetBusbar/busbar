@@ -22,7 +22,7 @@ const PROOF_FIELD: &str = "x-test-proof";
 
 fn issued(bound: bool) -> Issued {
     Issued {
-        subject: "user-1".to_owned(),
+        subject: Some("user-1".to_owned()),
         client: "client-1".to_owned(),
         scopes: vec!["read".to_owned()],
         audience: URL.to_owned(),
