@@ -1037,3 +1037,195 @@ async fn a_reload_and_a_close_leave_no_verdict_cache_entries_behind() {
         "a closed generation's verdict cache is freed with it"
     );
 }
+
+/// A4 design 3: a responder image (D_RESPONDER = OPTIONS). It never identifies: every head is NOT_MINE here.
+struct Responder;
+
+impl busbar_ports::auth::AuthPort for Responder {
+    fn facts(&self) -> u64 {
+        0
+    }
+    fn cred_headers(&self) -> &[Box<str>] {
+        &[]
+    }
+    fn issued_kind(&self) -> Option<&str> {
+        None
+    }
+    fn responder(&self) -> Option<u32> {
+        Some(busbar_contract::abi::transport::route::METHOD_OPTIONS)
+    }
+    fn verify<'a>(
+        &'a self,
+        _: busbar_ports::CallCx,
+        _: &busbar_ports::auth::AuthIn<'_>,
+        _: Option<&[u8]>,
+    ) -> busbar_ports::auth::Verify<'a> {
+        busbar_ports::auth::Verify::Done(Ok(busbar_ports::auth::VerifyAnswer::NotMine))
+    }
+    fn login<'a>(
+        &'a self,
+        _: busbar_ports::CallCx,
+        _: busbar_ports::auth::LoginIn<'a>,
+    ) -> busbar_plugin_abi::host_side::caller::BoxFut<
+        'a,
+        Result<busbar_ports::auth::LoginAnswer, busbar_ports::PortError>,
+    > {
+        Box::pin(async { Err(not_declared()) })
+    }
+    fn outbound<'a>(
+        &'a self,
+        _: busbar_ports::CallCx,
+        _: &'a busbar_ports::auth::UpstreamIn<'a>,
+    ) -> busbar_plugin_abi::host_side::caller::BoxFut<
+        'a,
+        Result<busbar_ports::auth::OutboundAnswer, busbar_ports::PortError>,
+    > {
+        Box::pin(async { Err(not_declared()) })
+    }
+    fn refresh<'a>(
+        &'a self,
+        _: busbar_ports::CallCx,
+    ) -> busbar_plugin_abi::host_side::caller::BoxFut<
+        'a,
+        Result<Option<u32>, busbar_ports::PortError>,
+    > {
+        Box::pin(async { Err(not_declared()) })
+    }
+    fn serve<'a>(
+        &'a self,
+        _: busbar_ports::CallCx,
+        _: &'a busbar_ports::auth::ServeIn<'a>,
+    ) -> busbar_plugin_abi::host_side::caller::BoxFut<
+        'a,
+        Result<busbar_ports::auth::ServeOut, busbar_ports::PortError>,
+    > {
+        Box::pin(async { Err(not_declared()) })
+    }
+}
+
+/// The opened responder's name in [`installed_with_responder`].
+const RESPONDER: &str = "cors";
+
+/// `install` over `base` with one opened responder ([`RESPONDER`]) beside whatever `base` opened, after
+/// `configure` edits the candidate: what the candidate's publication would answer.
+async fn installed_with_responder(
+    base: &App,
+    configure: impl FnOnce(&mut App),
+) -> Result<(), String> {
+    use busbar_kernel::auth::native_chain::{AuthOwners, OpenedAuth};
+    let mut app = base.clone();
+    configure(&mut app);
+    let opened = vec![OpenedAuth {
+        who: busbar_kernel::plane_driver::port_intents::Namespace {
+            plugin: "auth-cors".into(),
+            name: RESPONDER.into(),
+            instance: 51,
+            slot: 4,
+        },
+        port: Arc::new(Responder) as Arc<dyn busbar_ports::auth::AuthPort>,
+        methods: busbar_plugin_abi::auth::M_VERIFY,
+        out_of_process: false,
+        limits: busbar_plugin_abi::host_side::caller::InstanceLimits::default(),
+    }];
+    let (_directory, holds, _refresh) = busbar_kernel::directory::KernelDirectory::prepare(
+        crate::root::real_store::core().await,
+        Arc::new(busbar_kernel::directory::LogEvents),
+        Vec::new(),
+    )
+    .await
+    .expect("the directory prepares");
+    let set = super::AuthSet::new(
+        opened,
+        &holds,
+        AuthOwners {
+            issued: Arc::new(Unreached),
+            replay: Arc::new(Unreached),
+            cache: Arc::new(busbar_kernel::auth::verdicts::Verdicts::new(
+                busbar_kernel::auth::verdicts::VerdictPolicy::DEFAULT,
+            )),
+        },
+        std::time::Duration::from_secs(30),
+    )
+    .expect("the candidate's auth set");
+    let epoch = app
+        .config_generation
+        .load(std::sync::atomic::Ordering::Acquire);
+    install(&mut app, Arc::new(set), epoch)
+}
+
+/// The boot refusal `refused` names the responder, the setting and the registered code `code`.
+fn refused_for_the_responder(refused: Result<(), String>, code: &str, setting: &str) {
+    let text = refused.expect_err("a responder holding admin authority refuses the candidate");
+    assert!(
+        text.contains(code) && text.contains(setting) && text.contains(RESPONDER),
+        "the refusal names {code}, `{setting}` and the responder: {text}"
+    );
+}
+
+/// A4 design 3: a responder answers response fields and never identifies, so the admin chain cannot hold one.
+#[tokio::test]
+async fn a_responder_named_in_admin_auth_is_refused() {
+    let test = OperatorReload::new();
+    let base = booted_with(test.deployment(None), &test.rules).await;
+    let refused = installed_with_responder(&base, |app| {
+        app.admin_chain = vec![RESPONDER.to_owned()];
+    })
+    .await;
+    refused_for_the_responder(refused, "BUSBAR-3115", "auth.admin_auth");
+}
+
+/// A4 design 3: a binding under a responder would grant to principals it never identifies: refused.
+#[tokio::test]
+async fn a_responder_bound_in_role_bindings_is_refused() {
+    let test = OperatorReload::new();
+    let base = booted_with(test.deployment(None), &test.rules).await;
+    let refused = installed_with_responder(&base, |app| {
+        app.role_bindings.insert(
+            RESPONDER.to_owned(),
+            BTreeMap::from([(
+                "browser".into(),
+                busbar_kernel::config::RoleBindingCfg {
+                    allowed_pools: None,
+                    group: None,
+                    admin_scope: Some("read-only".into()),
+                    verbs: None,
+                    plane_grants: Default::default(),
+                },
+            )]),
+        );
+    })
+    .await;
+    refused_for_the_responder(refused, "BUSBAR-3114", "auth.role_bindings");
+}
+
+/// A4 design 3: an admin ceiling on a responder caps an authority it can never hold: refused.
+#[tokio::test]
+async fn a_responder_with_max_admin_scope_is_refused() {
+    let test = OperatorReload::new();
+    let base = booted_with(test.deployment(None), &test.rules).await;
+    let refused = installed_with_responder(&base, |app| {
+        let definition: busbar_kernel::config::IdentityProviderCfg =
+            busbar_contract::yaml::from_str("module: cors\nmax_admin_scope: read-only")
+                .expect("a provider definition");
+        app.identity_providers
+            .insert(RESPONDER.to_owned(), definition);
+    })
+    .await;
+    refused_for_the_responder(refused, "BUSBAR-3113", "max_admin_scope");
+}
+
+/// A responder in the data chain alone holds no admin authority: the candidate installs, and the admin door
+/// keeps no position for it (it is never a chain `PUT /admin-auth` may name).
+#[tokio::test]
+async fn a_responder_without_admin_authority_installs() {
+    let test = OperatorReload::new();
+    let base = booted_with(test.deployment(None), &test.rules).await;
+    let definition: busbar_kernel::config::IdentityProviderCfg =
+        busbar_contract::yaml::from_str("module: cors").expect("a provider definition");
+    installed_with_responder(&base, |app| {
+        app.identity_providers
+            .insert(RESPONDER.to_owned(), definition);
+    })
+    .await
+    .expect("a responder with no admin authority installs");
+}
