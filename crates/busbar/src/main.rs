@@ -1727,6 +1727,9 @@ async fn run(
             );
             native_listeners.push((bind, native, native_alpn));
         }
+        // The admin listener binds before any data listener starts answering, so the admin API is
+        // up by the time /healthz is (the sort is stable: the rest keep their plan order).
+        native_listeners.sort_by_key(|(bind, ..)| bind.at != "admin_listen");
         for (bind, native, native_alpn) in native_listeners {
             let addr = bind.listen.to_string();
             #[cfg(unix)]
