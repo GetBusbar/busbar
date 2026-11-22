@@ -3300,15 +3300,19 @@ pub(crate) async fn put_config_settings(
                 .into(),
         ));
     }
-    let req: busbar_kernel::config::overlay::RootSettings = match serde_json::from_value(raw) {
-        Ok(r) => r,
-        Err(e) => {
-            return err_json(&AdminError::Validation(format!(
-                "malformed config settings body: {}",
-                describe_body_error(&e)
-            )))
-        }
-    };
+    let req: busbar_kernel::config::overlay::RootSettings =
+        match busbar_kernel::config::overlay::RootSettings::deserialize_under(
+            raw,
+            &settings_sugars(&handle.load()),
+        ) {
+            Ok(r) => r,
+            Err(e) => {
+                return err_json(&AdminError::Validation(format!(
+                    "malformed config settings body: {}",
+                    describe_body_error(&e)
+                )))
+            }
+        };
     let reload_to_apply = reload_to_apply_fields(&req);
     let want = req.clone();
     let pending = reload_to_apply.clone();
@@ -5756,8 +5760,7 @@ fn live_stream_components(schemas: &mut serde_json::Map<String, serde_json::Valu
                            "description": described.join("; ")},
                 "message": {"type": "string",
                             "description": "Core-written English; never parsed."}
-            },
-            "additionalProperties": false
+            }
         }),
     );
 }
