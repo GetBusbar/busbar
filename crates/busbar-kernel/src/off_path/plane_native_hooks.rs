@@ -95,6 +95,13 @@ pub fn implicit_strategies(
                     "hook attachment `{name}` fallback `{current}` is not a gate"
                 ));
             }
+            // An output gate screens output only; as a request-stage fallback it would run on the
+            // wrong side of the request.
+            if fallback.is_output_gate() {
+                return Err(format!(
+                    "hook attachment `{name}` fallback `{current}` is an output gate"
+                ));
+            }
             current = fallback.on_error();
         }
     }
@@ -557,6 +564,13 @@ impl Calls<'_> {
                     "hook attachment `{name}` fallback `{current}` is not a gate"
                 ));
             }
+            // An output gate screens output only; as a request-stage fallback it would run on the
+            // wrong side of the request.
+            if fallback.is_output_gate() {
+                return Err(format!(
+                    "hook attachment `{name}` fallback `{current}` is an output gate"
+                ));
+            }
             call.fallbacks
                 .push(Arc::new(self.one(current, fallback, point)?));
             current = fallback.on_error();
@@ -644,8 +658,17 @@ impl Attached {
         // Validate every named attachment before role filtering; an unrepresentable name cannot
         // vanish through the legacy filter_map helpers.
         for name in names {
-            if !calls.hooks.contains_key(name) {
+            let Some(hook) = calls.hooks.get(name) else {
                 return Err(format!("hook attachment `{name}` has no definition"));
+            };
+            // An output gate screens what the upstream answered, which only a plane that states
+            // its output can hand core; no plane states it yet, so attaching one is refused here
+            // rather than bound as a request-stage gate or left inert (docs/hooks.md "Output gates").
+            if hook.is_output_gate() {
+                return Err(format!(
+                    "hook attachment `{name}` is an output gate, and the plane serving this scope \
+                     does not state its output: an output gate cannot be attached here"
+                ));
             }
         }
         for (name, hook) in decision_definitions(calls.hooks, names) {
@@ -925,6 +948,8 @@ impl WalkTables {
                     HookStage::Candidate => &mut candidate,
                     HookStage::Routing => &mut routing,
                     HookStage::Response => &mut response,
+                    // Taps bind at the core stages only (`Attached::build`): `output` is a gate stage.
+                    HookStage::Output => continue,
                 }
                 .push(call);
             }

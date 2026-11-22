@@ -95,7 +95,7 @@ hooks.*.settings: any
 hooks.*.groups: list
 hooks.*.groups[]: string
 hooks.*.phase: list
-hooks.*.phase[]: one of request | candidate | routing | response
+hooks.*.phase[]: one of request | candidate | routing | response | output
 hooks.*.kind: one of tap | gate
 hooks.*.timeout_ms: integer
 hooks.*.on_error: any
