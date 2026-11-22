@@ -122,7 +122,9 @@ async fn instance_settings_survives_a_cold_sqlite_reopen() {
             .unwrap();
         let first_status = first.status();
         let first_text = first.text().await.unwrap();
-        // The Store is a protected boot instance: any changed Store input is refused.
+        // The Store is a protected boot instance: any changed Store input is refused. The
+        // operator log names the protected input; the public answer of a document edit stays
+        // generic (busbar-core-admin v1/json/config_document.rs).
         assert_eq!(
             first_status,
             StatusCode::BAD_REQUEST,
@@ -130,8 +132,8 @@ async fn instance_settings_survives_a_cold_sqlite_reopen() {
         );
         assert!(
             first_text.contains("BUSBAR-8105")
-                && first_text.contains("protected boot instance inputs changed at store"),
-            "the refusal names the protected Store input: {first_text}"
+                && first_text.contains("patched configuration failed runtime validation"),
+            "the refusal is the runtime-validation refusal: {first_text}"
         );
         assert!(std::sync::Arc::ptr_eq(&installed, &fixture.handle.load()));
         assert_eq!(
@@ -211,9 +213,12 @@ async fn instance_settings_survives_a_cold_sqlite_reopen() {
         let seal = busbar_kernel::seal::acquire();
         let settings = store.settings.authoring(&seal);
         let settings = serde_json::to_value(settings).unwrap();
-        assert_ne!(
-            settings["busy_timeout_ms"], 4321,
-            "the refused edit never reaches a cold reopen"
+        let booted = config.store.as_ref().unwrap().settings.authoring(&seal);
+        let booted = serde_json::to_value(booted).unwrap();
+        assert_ne!(settings["busy_timeout_ms"], 4321);
+        assert_eq!(
+            settings["busy_timeout_ms"], booted["busy_timeout_ms"],
+            "a cold reopen keeps the busy_timeout_ms the operator file booted with"
         );
         assert_eq!(
             settings["db_path"],
@@ -335,16 +340,20 @@ async fn instance_settings_uses_one_config_transaction_and_retains_exact_replay(
         .await
         .unwrap();
     let first_status = first.status();
-    let first_text = first.text().await.unwrap();
+    let first_etag = first.headers().get("etag").cloned();
+    let first_bytes = first.bytes().await.unwrap();
+    let first_text = String::from_utf8_lossy(&first_bytes);
     assert_eq!(
         first_status,
         StatusCode::BAD_REQUEST,
         "instance edit: {first_text}"
     );
+    // The operator log names the protected input (root/boot/inputs.rs); the public answer of a
+    // document edit stays generic (busbar-core-admin v1/json/config_document.rs).
     assert!(
         first_text.contains("BUSBAR-8105")
-            && first_text.contains("protected boot instance inputs changed at store"),
-        "the refusal names the protected Store input: {first_text}"
+            && first_text.contains("patched configuration failed runtime validation"),
+        "the refusal is the runtime-validation refusal: {first_text}"
     );
     assert!(!first_text.contains("application.sqlite"));
     assert!(std::sync::Arc::ptr_eq(&before, &fixture.handle.load()));
@@ -358,6 +367,35 @@ async fn instance_settings_uses_one_config_transaction_and_retains_exact_replay(
         serde_json::to_vec_pretty(&fixture.document).unwrap(),
         "the operator source remains intact"
     );
+
+    // The refusal is the retained outcome of its key: the same key and bytes replay it exactly.
+    let replay = client
+        .put(&endpoint)
+        .header("If-Match", etag)
+        .header("Idempotency-Key", "instance-refused")
+        .header("Content-Type", "application/json")
+        .body(body.clone())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(replay.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(replay.headers().get("etag").cloned(), first_etag);
+    assert_eq!(replay.headers()["idempotent-replayed"], "true");
+    assert_eq!(replay.bytes().await.unwrap(), first_bytes);
+    assert!(std::sync::Arc::ptr_eq(&before, &fixture.handle.load()));
+    // Other bytes under the same key are an idempotency mismatch.
+    let mismatched = client
+        .put(&endpoint)
+        .header("If-Match", etag)
+        .header("Idempotency-Key", "instance-refused")
+        .header("Content-Type", "application/json")
+        .body(edit(action, 4322))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(mismatched.status(), StatusCode::CONFLICT);
+    assert!(std::sync::Arc::ptr_eq(&before, &fixture.handle.load()));
+    // A fresh key with another value is refused the same way.
     let changed = client
         .put(&endpoint)
         .header("If-Match", etag)
