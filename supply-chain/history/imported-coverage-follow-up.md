@@ -2,7 +2,7 @@
 
 This is evidence for core #390 against core `5edf820275`. It is not an audit,
 exemption, publisher-trust decision, or a passing cargo-vet result.
-The baseline [coverage inventory](coverage-gaps.tsv) stays unchanged.
+The baseline [coverage inventory](coverage-gaps.tsv) is the baseline, except that the dunce fork rows were removed once the fork was dropped.
 
 ## Exact import repair
 
@@ -36,7 +36,7 @@ CI must resolve the complete graphs before any claim of full coverage.
 | `aws-lc-sys 0.47.0@git:3469edb` | Aranya has only a registry `0.28.0 -> 0.39.0` delta. Obtain external coverage of the exact fork, including a covered base, or separately approve a trust disposition. |
 | `backon 1.6.0` | Aranya has only `safe-to-run` delta `1.3.0 -> 1.4.0`, with no applicable full base in the checked providers. It neither reaches 1.6.0 nor establishes deployment coverage. External coverage or explicit trust disposition required. |
 | `cmake 0.1.58` | Google full 0.1.49 plus Aranya delta to 0.1.54 provides a covered alternative. The locked aws-lc-sys manifest accepts ^0.1.54. See the tradeoff below before a version decision. No audit path reaches 0.1.58. |
-| `dunce 1.0.5@git:bb4757b` | Aranya and Zcash each audit registry 1.0.5. Neither covers the fork delta. Returning to registry code would discard the retained Windows path fixes; require external exact-delta coverage or an explicit disposition. |
+| `dunce 1.0.5@git:bb4757b` | Resolved: the fork was dropped for registry dunce 1.0.5, covered by the imported Aranya and Zcash full audits in both `imports.lock` files. The fork rows are removed from `coverage-gaps.tsv`. |
 | `fs_extra 1.3.0@git:70f4786` | No matching audit, wildcard, or publisher entry in the seven snapshots. External exact-fork coverage or explicit disposition required. |
 | `granit-parser 2.1.0@git:d31e929` | No matching records. The mandated YAML stack's patch cannot be certified by unrelated registry identity. External exact-fork coverage or explicit disposition required. |
 | `h2 0.4.18@git:d6146a5` | Registry deltas and upstream publisher-trust entries exist; none attests the fork. Do not downgrade to the old audited 0.4.x deltas: RustSec now requires >=0.4.16 for RUSTSEC-2026-0258. |
