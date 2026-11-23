@@ -66,7 +66,9 @@ async fn test_admin_v1_config_settings_persist_failure_does_not_install_limits()
     let operator_token = directory.join("operator-token");
     std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the test signing input");
     std::fs::write(&operator_token, "admintok").expect("write the test operator input");
-    let operator = crate::root::test_plugins::bind_operator();
+    let operator = crate::root::test_plugins::bind_operator_with_plugins(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
     let mut document = json::json!({
         "providers": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
@@ -101,16 +103,16 @@ async fn test_admin_v1_config_settings_persist_failure_does_not_install_limits()
     let providers_path = dir.join("providers.json");
     std::fs::write(&providers_path, json::to_vec_pretty(&definitions).unwrap()).unwrap();
     std::fs::write(&config_path, json::to_vec_pretty(&document).unwrap()).unwrap();
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        &document,
-        &crate::root::boot::axis_test_grammar(),
-    )
-    .expect("the actual admin deployment parses");
+    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
+    let read = crate::root::boot::axis_test_read(&plugin_config);
+    let mut deploy = busbar_kernel::config::deploy_from_deserializer(&document, read.grammar())
+        .expect("the actual admin deployment parses");
+    read.attach(&mut deploy)
+        .expect("the document was parsed under the admitted read");
     let config = busbar_kernel::config::resolve(&deploy, &definitions)
         .expect("the actual admin deployment resolves");
     let rules = Arc::new(crate::root::door_steps::Rules::default())
         as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
     let crate::root::min3_boot::fixture::Fixture {
         backend: anchor,
         rules,
@@ -219,7 +221,9 @@ async fn test_admin_v1_config_settings_persist_failure_does_not_rotate_gov_crede
     let token_path = directory.join("operator-token");
     std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the test signing input");
     std::fs::write(&token_path, "admintok-v1").expect("write the test operator input");
-    let operator = crate::root::test_plugins::bind_operator();
+    let operator = crate::root::test_plugins::bind_operator_with_plugins(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
     let mut document = json::json!({
         "providers": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
@@ -231,7 +235,8 @@ async fn test_admin_v1_config_settings_persist_failure_does_not_rotate_gov_crede
         &crate::root::test_plugins::trusted_config(&directory),
     );
     document["identity-providers"][operator] = json::json!({
-        "module": operator, "token": { "file": token_path },
+        "module": operator,
+        "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&token_path) },
     });
     let dir = directory.clone();
     let upstream_key = directory.join("provider-key");
