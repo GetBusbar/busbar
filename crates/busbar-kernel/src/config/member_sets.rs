@@ -43,24 +43,24 @@ pub fn lane(instance: &str, member: &str) -> String {
 /// member sets sit in its block, the scope kinds its grants and limits name, the words an operator
 /// reads for them and the capacities a request may need of a member.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct MemberSetDecl {
+pub struct MemberSetDecl<'a> {
     /// The plane's registry key: its instance name.
-    pub instance: &'static str,
+    pub instance: &'a str,
     /// The config key its block is read under.
-    pub root_term: &'static str,
+    pub root_term: &'a str,
     /// Where its members sit in its block (RFC 6901, each ending in its only `*`).
-    pub member_paths: &'static [&'static str],
+    pub member_paths: &'a [&'a str],
     /// Where its member sets sit in its block (RFC 6901, each ending in its only `*`).
-    pub set_paths: &'static [&'static str],
+    pub set_paths: &'a [&'a str],
     /// The scope kinds it declares, in its declared order.
-    pub scope_kinds: &'static [&'static str],
+    pub scope_kinds: &'a [&'a str],
     /// The words an operator reads for its member sets and members.
     pub words: MemberSetWords,
     /// The capacity names a request may need of one of its members.
-    pub want_keys: &'static [&'static str],
+    pub want_keys: &'a [&'a str],
 }
 
-impl MemberSetDecl {
+impl MemberSetDecl<'static> {
     /// The member-set facts of the plane `decl` declares.
     #[must_use]
     pub fn of(decl: &PlaneDeclaration) -> Self {
@@ -113,6 +113,27 @@ pub struct MemberSetCfg {
     pub member_granted: bool,
 }
 
+impl MemberSetCfg {
+    /// The set's own knobs folded into its members, as core's member-set grammar defines them,
+    /// every plane alike: its `weights` give a member written without its own weight its weight,
+    /// and its `tier` and `attempt_timeout_ms` reach every member that states none.
+    pub fn fold_members(&mut self) {
+        for member in &mut self.members {
+            if let Some(&weight) = self.weights.get(&member.name) {
+                if member.weight == default_weight() {
+                    member.weight = weight;
+                }
+            }
+            if member.tier.is_none() {
+                member.tier.clone_from(&self.tier);
+            }
+            if member.attempt_timeout_ms.is_none() {
+                member.attempt_timeout_ms = self.attempt_timeout_ms;
+            }
+        }
+    }
+}
+
 /// ONE MEMBER OF A MEMBER SET: the registration it names and the kind-level member words.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MemberRef {
@@ -146,6 +167,155 @@ impl MemberRef {
             attrs: BTreeMap::new(),
         }
     }
+
+    /// The registration it names.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+}
+
+/// THE MEMBER KEYS A PLANE'S OWN SCHEMA STATES at one place of its block: every property its
+/// settings schema (`D_SCHEMA`) names for an entry there, and which of them carries an
+/// `x-busbar-role` annotation. What the reader keeps for the plane (`owns`) and what names a
+/// member's far-end name (the role [`UPSTREAM_NAME_ROLE`]) come from here, never from a list of
+/// core's.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SchemaKeys {
+    keys: std::collections::BTreeSet<String>,
+    roles: BTreeMap<String, String>,
+}
+
+/// The schema annotation that marks one member property as the member's far-end name.
+pub const SCHEMA_ROLE_KEY: &str = "x-busbar-role";
+
+/// The [`SCHEMA_ROLE_KEY`] value of the property naming a member's far-end name.
+pub const UPSTREAM_NAME_ROLE: &str = "upstream-name";
+
+/// How deep the schema walk follows `$ref` and combinators before it stops (a cycle ends here).
+const SCHEMA_DEPTH: usize = 16;
+
+impl SchemaKeys {
+    /// The keys `schema` (a plane's settings schema, JSON) states for an entry at any of
+    /// `pointers` (RFC 6901 into the plane's block, `*` for every entry of a map or a list). No
+    /// schema, a schema that is no JSON, or a place it says nothing of: no key.
+    #[must_use]
+    pub fn of<'p>(schema: Option<&str>, pointers: impl IntoIterator<Item = &'p str>) -> Self {
+        let mut out = SchemaKeys::default();
+        let Some(root) = schema.and_then(|text| {
+            busbar_contract::json::parse_foreign::<serde_json::Value>(text.as_bytes()).ok()
+        }) else {
+            return out;
+        };
+        for pointer in pointers {
+            let mut nodes = Vec::new();
+            schema_expand(&root, &root, SCHEMA_DEPTH, &mut nodes);
+            for token in pointer.split('/').filter(|token| !token.is_empty()) {
+                let token = token.replace("~1", "/").replace("~0", "~");
+                nodes = schema_step(&root, &nodes, &token);
+            }
+            for node in nodes {
+                let Some(properties) = node.get("properties").and_then(|p| p.as_object()) else {
+                    continue;
+                };
+                for (key, property) in properties {
+                    out.keys.insert(key.clone());
+                    if let Some(role) = property.get(SCHEMA_ROLE_KEY).and_then(|r| r.as_str()) {
+                        out.roles.insert(key.clone(), role.to_owned());
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Whether the schema states `key` there.
+    #[must_use]
+    pub fn owns(&self, key: &str) -> bool {
+        self.keys.contains(key)
+    }
+
+    /// The key whose property carries the annotation `role`, if one does.
+    #[must_use]
+    pub fn with_role(&self, role: &str) -> Option<&str> {
+        self.roles
+            .iter()
+            .find(|(_, stated)| stated.as_str() == role)
+            .map(|(key, _)| key.as_str())
+    }
+}
+
+/// `node` and every schema it stands for: its `$ref` target (inside `root`), its `allOf` / `anyOf`
+/// / `oneOf` branches and its `then` / `else`, each in turn.
+fn schema_expand<'s>(
+    root: &'s serde_json::Value,
+    node: &'s serde_json::Value,
+    depth: usize,
+    out: &mut Vec<&'s serde_json::Value>,
+) {
+    let Some(object) = node.as_object() else {
+        return;
+    };
+    if depth == 0 {
+        return;
+    }
+    out.push(node);
+    if let Some(target) = object
+        .get("$ref")
+        .and_then(|reference| reference.as_str())
+        .and_then(|reference| reference.strip_prefix('#'))
+        .and_then(|pointer| root.pointer(pointer))
+    {
+        schema_expand(root, target, depth - 1, out);
+    }
+    for combinator in ["allOf", "anyOf", "oneOf"] {
+        for branch in object
+            .get(combinator)
+            .and_then(|branches| branches.as_array())
+            .into_iter()
+            .flatten()
+        {
+            schema_expand(root, branch, depth - 1, out);
+        }
+    }
+    for branch in ["then", "else"] {
+        if let Some(branch) = object.get(branch) {
+            schema_expand(root, branch, depth - 1, out);
+        }
+    }
+}
+
+/// The schemas of the child `token` (`*`: any child) of an entry each of `nodes` describes: its
+/// named property, else what its `additionalProperties`, `patternProperties` and `items` state.
+fn schema_step<'s>(
+    root: &'s serde_json::Value,
+    nodes: &[&'s serde_json::Value],
+    token: &str,
+) -> Vec<&'s serde_json::Value> {
+    let mut next = Vec::new();
+    for &node in nodes {
+        let named = (token != "*")
+            .then(|| node.get("properties").and_then(|p| p.get(token)))
+            .flatten();
+        if let Some(child) = named {
+            schema_expand(root, child, SCHEMA_DEPTH, &mut next);
+            continue;
+        }
+        for key in ["additionalProperties", "items"] {
+            if let Some(child) = node.get(key) {
+                schema_expand(root, child, SCHEMA_DEPTH, &mut next);
+            }
+        }
+        for child in node
+            .get("patternProperties")
+            .and_then(|patterns| patterns.as_object())
+            .into_iter()
+            .flat_map(|patterns| patterns.values())
+        {
+            schema_expand(root, child, SCHEMA_DEPTH, &mut next);
+        }
+    }
+    next
 }
 
 /// ONE REGISTRATION at a plane's member path: the connection words core owns and the plane's own
@@ -325,6 +495,9 @@ fn read_member(
                 out.weight = busbar_contract::yaml::from_value(value.clone())
                     .map_err(|why| format!("`{MEMBER_WEIGHT_KEY}`: {why}"))?;
             }
+            // A key written as null is unwritten, as the earlier typed reader read it.
+            MEMBER_TIER_KEY | MEMBER_ATTEMPT_TIMEOUT_KEY if value.is_null() => {}
+            k if value.is_null() && decl.want_keys.contains(&k) => {}
             MEMBER_TIER_KEY => {
                 out.tier = Some(match (value.as_str(), value.as_u64()) {
                     (Some(word), _) => word.to_owned(),
@@ -518,7 +691,7 @@ mod tests {
 
     /// A made-up plane: its members are trucks, its member sets convoys, and a request may need a
     /// truck's `payload_max`.
-    const CONVOYS: MemberSetDecl = MemberSetDecl {
+    const CONVOYS: MemberSetDecl<'static> = MemberSetDecl {
         instance: "haulage",
         root_term: "fleet",
         member_paths: &["/trucks/*"],
@@ -706,5 +879,25 @@ mod tests {
     fn a_lane_joins_the_instance_and_the_member() {
         assert_eq!(lane("haulage", "t1"), format!("haulage{LANE_SEP}t1"));
         assert_eq!(lane("haulage", "t1"), "haulage\u{1f}t1");
+    }
+
+    /// The keys a plane's own settings schema states at a place of its block, through `$ref`,
+    /// `anyOf` and `additionalProperties` / `items`, with the far-end-name role: what `owns` reads.
+    #[test]
+    fn a_plane_s_schema_states_its_own_member_keys() {
+        let schema = r##"{"$defs":{"truck":{"properties":{"axles":{"x-busbar-role":"upstream-name"},"colour":{}}},"convoy":{"properties":{"members":{"items":{"properties":{"axles":{}}}}}}},"properties":{"trucks":{"anyOf":[{"additionalProperties":{"$ref":"#/$defs/truck"}},{"type":"null"}]},"convoys":{"additionalProperties":{"$ref":"#/$defs/convoy"}}}}"##;
+        let trucks = SchemaKeys::of(Some(schema), ["/trucks/*"]);
+        assert!(trucks.owns("axles") && trucks.owns("colour"));
+        assert!(!trucks.owns("payload_max"));
+        assert_eq!(trucks.with_role(UPSTREAM_NAME_ROLE), Some("axles"));
+        let set_members = SchemaKeys::of(Some(schema), ["/convoys/*/members/*"]);
+        assert!(set_members.owns("axles"));
+        assert!(!set_members.owns("colour"));
+        assert_eq!(set_members.with_role(UPSTREAM_NAME_ROLE), None);
+        assert_eq!(SchemaKeys::of(None, ["/trucks/*"]), SchemaKeys::default());
+        assert_eq!(
+            SchemaKeys::of(Some("not json"), ["/trucks/*"]),
+            SchemaKeys::default()
+        );
     }
 }

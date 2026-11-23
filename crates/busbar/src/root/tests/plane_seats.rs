@@ -392,6 +392,14 @@ async fn catalog_allocated(collision: bool, rotated: bool) -> (CatalogSeat, Stri
             schema: r#"{"type":"object","properties":{},"additionalProperties":false}"#.into(),
             member_paths: vec!["/models/*".to_owned()],
             group_paths: Vec::new(),
+            words: busbar_contract::member_set::MemberSetWords {
+                set: "pool",
+                sets: "pools",
+                member: "model",
+                members: "models",
+            },
+            want_keys: vec!["context_max".into()],
+            settings_schema: Some(LLM_SETTINGS_SCHEMA.into()),
         }],
     )
     .unwrap();
@@ -1667,25 +1675,28 @@ fn compose_with_pools(pools: &str) -> (Result<SeatWiring, String>, Arc<Table>) {
     (composed, table)
 }
 
+/// D5: a member set of one member is a member set on every plane (it walks, it is breakered, it
+/// may fall back); an empty one is refused under the member-set number a catalog set gets, in
+/// the plane's words.
 #[test]
-fn a_failover_pool_needs_two_members() {
-    let refused = read_pools("mcp", "pools:\n  search:\n    members: [alpha]\n")
-        .expect_err("a one-member pool refuses the boot");
-    assert!(refused.starts_with("BUSBAR-3127: "), "{refused}");
-    assert!(
-        refused.contains(
-            "mcp: /pools/search: a failover member group needs at least TWO members (it has 1)"
-        ),
-        "{refused}"
-    );
+fn a_one_member_set_reads_and_an_empty_one_is_refused_under_the_member_set_number() {
+    let one = read_pools("mcp", "pools:\n  search:\n    members: [alpha]\n")
+        .expect("a one-member set reads");
+    assert_eq!(one["mcp"]["search"].group.members, ["alpha"]);
+    let mut seat = SeatMemberSet::of("mcp", &upstreams()).expect("the seat's pool");
+    extend_sections("mcp", &mut seat, &one["mcp"]).expect("the one-member set walks");
+    assert_eq!(seat.pools["search"].members.len(), 1);
+
     let none = read_pools("mcp", "pools:\n  search:\n    members: []\n")
-        .expect_err("an empty pool refuses the boot");
+        .expect_err("an empty set refuses the boot");
+    let set = busbar_kernel::plane_driver::registry::words_of("mcp").set;
     assert!(
-        none.starts_with("BUSBAR-3127: ") && none.contains("(it has 0)"),
+        none.starts_with("BUSBAR-3105: ")
+            && none.contains(&format!("{set} 'search' has no members")),
         "{none}"
     );
     let read = read_pools("mcp", "pools:\n  search:\n    members: [alpha, beta]\n")
-        .expect("a two-member pool reads");
+        .expect("a two-member set reads");
     assert_eq!(read["mcp"]["search"].group.members, ["alpha", "beta"]);
 }
 
@@ -1744,12 +1755,15 @@ fn a_planes_pool_breaker_block_is_held_to_the_same_rule_and_carried() {
         )
     };
     let refused = pools(0).expect_err("a zero cooldown refuses the boot");
+    let set = busbar_kernel::plane_driver::registry::words_of("mcp").set;
     assert!(
-        refused.contains(
-            "pool 'mcp: /pools/search' breaker base_cooldown_secs must be >= 1 (got 0); a zero \
-             cooldown re-admits a tripped backend immediately, defeating the breaker's back-off"
-        ),
-        "the top-level pools' rule, in its own words: {refused}"
+        refused.starts_with("BUSBAR-3110: ")
+            && refused.contains(&format!(
+                "{set} 'search' breaker base_cooldown_secs must be >= 1 (got 0); a zero \
+                 cooldown re-admits a tripped backend immediately, defeating the breaker's \
+                 back-off"
+            )),
+        "the member-set breaker rule, in the plane's words: {refused}"
     );
     let unknown = read_pools(
         "mcp",
@@ -1841,8 +1855,11 @@ async fn a_tool_pool_member_that_names_no_server_is_refused() {
     assert!(composed.is_ok(), "{:?}", composed.err());
 }
 
+/// D5: a section member set honours every policy word a catalog member set does, read by the one
+/// member-set reader; only its `hooks:` list (read by a catalog plane's hook plan alone) is refused,
+/// and a word no member set knows is refused in serde's sentence.
 #[test]
-fn a_plane_pool_refuses_each_field_its_plane_does_not_honour() {
+fn a_plane_pool_honours_every_member_set_policy_word() {
     for instance in ["mcp", "a2a"] {
         let pool = |extra: &str| {
             read_pools(
@@ -1855,41 +1872,90 @@ fn a_plane_pool_refuses_each_field_its_plane_does_not_honour() {
         let honoured = pool(
             "    on_exhausted: { fallback_pool: q }\n    member_granted: true\n    breaker: {}\n",
         )
-        .unwrap_or_else(|e| panic!("every honoured field reads for `{instance}`: {e}"));
+        .unwrap_or_else(|e| panic!("the fallback, grant and breaker read for `{instance}`: {e}"));
         let p = &honoured[instance]["p"];
         assert_eq!(p.group.fallback.as_deref(), Some("q"));
         assert!(p.group.member_granted);
         assert!(p.breaker.is_some());
-        for (extra, named) in [
-            ("    hooks: [audit]\n", "hooks"),
-            ("    failover: { max_hops: 2 }\n", "failover"),
-            ("    affinity: { mode: session }\n", "affinity"),
-            (
-                "    upstream_credentials: passthrough\n",
-                "upstream_credentials",
-            ),
-            ("    weights: { x: 3 }\n", "weights"),
-            ("    tier: large\n", "tier"),
-            ("    attempt_timeout_ms: 500\n", "attempt_timeout_ms"),
-            ("    repeatable: [read]\n", "repeatable"),
+        for extra in [
+            "    failover: { max_hops: 2 }\n",
+            "    affinity: { mode: session }\n",
+            "    upstream_credentials: passthrough\n",
+            "    weights: { m1: 3 }\n",
+            "    tier: large\n",
+            "    attempt_timeout_ms: 500\n",
+            "    repeatable: [read]\n",
+            "    on_exhausted: reject\n",
+            "    on_exhausted: least_bad\n",
+            "    on_exhausted: { queue: { max_ms: 5 } }\n",
         ] {
-            let refused = pool(extra).expect_err("a field no section pool honours refuses");
-            assert!(
-                refused.starts_with("BUSBAR-3127: ")
-                    && refused.contains(&format!("{instance}: /pools/p: unknown field `{named}`")),
-                "a `{instance}` pool must refuse `{named}:`, naming it: {refused}"
-            );
+            pool(extra).unwrap_or_else(|e| {
+                panic!("a `{instance}` member set honours `{}`: {e}", extra.trim())
+            });
         }
-        // `on_exhausted` is honoured only as a fallback pool: any other spelling would be ignored.
-        for written in ["reject", "least_bad", "{ queue: { max_ms: 5 } }"] {
-            let refused = pool(&format!("    on_exhausted: {written}\n"))
-                .expect_err("an on_exhausted the section pool does not honour refuses");
-            assert!(
-                refused.contains(&format!("{instance}: /pools/p: `on_exhausted` must be")),
-                "{refused}"
-            );
-        }
+        let refused = pool("    hooks: [audit]\n").expect_err("a section set's hooks refuse");
+        assert!(
+            refused.starts_with("BUSBAR-3127: ")
+                && refused.contains(&format!(
+                    "{instance}: member group `p`: `hooks` is not honoured"
+                )),
+            "{refused}"
+        );
+        let refused = pool("    unknown_knob: 1\n").expect_err("an unknown word refuses");
+        assert!(
+            refused.starts_with("BUSBAR-3127: ")
+                && refused.contains(&format!(
+                    "{instance}: /pools/p: unknown field `unknown_knob`"
+                )),
+            "{refused}"
+        );
     }
+}
+
+/// D5: a section member set's policy reaches its walk through the set half a catalog set's walk is
+/// built by: its weights, failover budget and exclusions, `on_exhausted` and its members' capacity
+/// tags and per-attempt caps.
+#[test]
+fn a_plane_pools_policy_reaches_its_walk() {
+    let read = read_pools(
+        "mcp",
+        "pools:\n  search:\n    members:\n      - { name: alpha, weight: 3, tags: [capacity.slots=4], \
+         attempt_timeout_ms: 250 }\n      - beta\n    failover: { timeout_secs: 9, max_hops: 1, \
+         exclusions: [beta] }\n    on_exhausted: { queue: { max_ms: 50 } }\n  spare:\n    \
+         members: [beta]\n    weights: { beta: 2 }\n    on_exhausted: least_bad\n",
+    )
+    .expect("the sets read");
+    let mut seat = SeatMemberSet::of("mcp", &upstreams()).expect("the seat's pool");
+    extend_sections("mcp", &mut seat, &read["mcp"]).expect("the sets walk");
+    let search = &seat.pools["search"];
+    let walked: Vec<(String, u32, u32)> = search
+        .members
+        .iter()
+        .map(|member| (member.name.as_str().to_owned(), member.weight, member.tier))
+        .collect();
+    assert_eq!(
+        walked,
+        [(lane("alpha"), 3, 0), (lane("beta"), 1, 0)],
+        "a set that writes a weight turns its weights at one rung"
+    );
+    assert!(search.members[0].carries("slots", 4));
+    assert_eq!(search.members[0].attempt_timeout_ms, Some(250));
+    assert_eq!(search.failover().timeout_secs, 9);
+    assert_eq!(search.failover().max_hops, 1);
+    assert_eq!(search.failover().exclusions, [lane("beta")]);
+    assert_eq!(
+        search.on_exhausted,
+        busbar_kernel_egress::OnExhausted::Queue { max_ms: 50 }
+    );
+    let spare = &seat.pools["spare"];
+    assert_eq!(
+        spare.members[0].weight, 2,
+        "the set's `weights:` reach its member"
+    );
+    assert_eq!(
+        spare.on_exhausted,
+        busbar_kernel_egress::OnExhausted::LeastBad
+    );
 }
 
 // ---- Plane section pools: reading, tiers, breaker carry (P095-41; cut-root/TESTS.tsv rows 172, 173,
@@ -2182,6 +2248,14 @@ fn red_3g_deals_a_root_pool_named_after_a_knob_as_a_pool() {
                 schema: r#"{"type":"object","additionalProperties":false}"#.into(),
                 member_paths: vec!["/models/*".into()],
                 group_paths: vec!["/*".into()],
+                words: busbar_contract::member_set::MemberSetWords {
+                    set: "pool",
+                    sets: "pools",
+                    member: "model",
+                    members: "models",
+                },
+                want_keys: vec!["context_max".into()],
+                settings_schema: Some(LLM_SETTINGS_SCHEMA.into()),
             },
         ],
     )
@@ -2231,6 +2305,7 @@ fn a_plane_declaring_its_group_path_has_its_groups_read_there() {
         groups: vec!["/*".into()],
         upstreams: vec!["/models/*".into()],
         catalog: false,
+        ..DeclaredPaths::default()
     };
     let read = section_groups(
         &BTreeMap::from([("llm", block.clone())]),
@@ -3179,3 +3254,8 @@ mod held_http_credential {
         );
     }
 }
+
+/// The llm plane's settings schema, as much of it as says which member keys are the plane's own: a
+/// model owns `upstream_model` (its far-end name), `default_max_tokens`, `reasoning` and
+/// `prompt_caching`; a pool member owns `reasoning`.
+const LLM_SETTINGS_SCHEMA: &str = r##"{"$defs":{"set":{"properties":{"members":{"items":{"properties":{"reasoning":{}}}}}}},"properties":{"models":{"additionalProperties":{"properties":{"upstream_model":{"x-busbar-role":"upstream-name"},"default_max_tokens":{},"reasoning":{},"prompt_caching":{}}}},"pools":{"additionalProperties":{"$ref":"#/$defs/set"}}},"additionalProperties":{"$ref":"#/$defs/set"}}"##;

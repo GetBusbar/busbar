@@ -202,11 +202,7 @@ impl NativeRequestMoney {
             // checkpoint's own: both shared. The walk's names are learned with this attempt: one
             // shared text each, made here, shared by every later copy of the checkpoint.
             instance: self.request.context().instance_name(),
-            selected_pool: partition_pool(
-                &self.request,
-                &parts.request_pool,
-                selected.member_set(),
-            ),
+            selected_pool: partition_set(&self.request, &parts.request_pool, selected.member_set()),
             resource: selected.resource().map(shared_name),
             usage: UsagePartition {
                 lane: shared_name(selected.qualified_member()),
@@ -498,20 +494,20 @@ mod tests;
 /// (`provider_catalog::walk_key`). An attempt in the request's own walk records the request's
 /// own qualified member set (`instance\u{1f}domain`). Any other walk key is recorded as it is,
 /// and the partition rule judges it.
-fn partition_pool(
+fn partition_set(
     request: &AdmittedRequest,
-    request_pool: &busbar_contract::kept::Text,
-    walk_pool: &str,
+    request_set: &busbar_contract::kept::Text,
+    walk_set: &str,
 ) -> busbar_contract::kept::Text {
-    if request.walk_key() == Some(walk_pool) {
+    if request.walk_key() == Some(walk_set) {
         // The checkpoint holds the request's own member set name already: share it.
-        if *request_pool == request.member_set() {
-            request_pool.clone()
+        if *request_set == request.member_set() {
+            request_set.clone()
         } else {
             shared_name(request.member_set())
         }
     } else {
-        shared_name(walk_pool)
+        shared_name(walk_set)
     }
 }
 

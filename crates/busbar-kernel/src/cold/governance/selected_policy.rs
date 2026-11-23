@@ -5,7 +5,7 @@
 //! the refusal text of a selected-rate definition the compiler refuses, and of a checkpoint whose custody stays
 //! unresolved. Spelled only when the definition or the checkpoint is refused.
 
-/// `selected_policy`: a group whose selected policy does not match the current group model.
+/// `selected_policy`: a group whose selected policy does not match the current group definition.
 #[cold]
 pub(crate) fn selected_policy_group_mismatch(name: &str) -> String {
     format!("groups.{name}: selected policy does not match current group model")

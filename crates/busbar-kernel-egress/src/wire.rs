@@ -3,10 +3,10 @@
 
 //! The client-facing answers this unit can produce, and the literal words in them.
 
-/// The kind a shed carries when the pool had nowhere to send the request.
+/// The kind a shed carries when the member set had nowhere to send the request.
 pub const KIND_OVERLOADED: &str = "overloaded";
 
-/// The words a shed says when the pool is exhausted.
+/// The words a shed says when the member set is exhausted.
 pub const DETAIL_OVERLOADED: &str = "The service is temporarily overloaded. Please retry shortly.";
 
 /// The kind an internal failure before any send carries.
@@ -19,7 +19,7 @@ pub const DETAIL_REQUEST_TIMEOUT: &str = "The request timed out. Please retry sh
 pub const DETAIL_INTERNAL_ERROR: &str =
     "We received an unexpected internal error. Please try again.";
 
-/// The words a spill says when a gate's restriction left no eligible member in the pool it spilled
+/// The words a spill says when a gate's restriction left no eligible member in the member set it spilled
 pub(crate) const DETAIL_RESTRICT_NO_LANE: &str =
     "No upstream satisfies a required gate's restriction. Please retry shortly.";
 
@@ -31,7 +31,7 @@ pub const STATUS_INTERNAL_ERROR: u16 = 500;
 
 /// A refusal this unit produced, in the words the previous release used.
 ///
-/// The `retry_after_secs` field is what the exhaustion terminal computed from the pool's own
+/// The `retry_after_secs` field is what the exhaustion terminal computed from the member set's own
 /// members; it is present only where the previous release sent the header.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Shed {
@@ -66,7 +66,7 @@ impl Shed {
         }
     }
 
-    /// The pool is exhausted: the overload shed with the terminal's computed wait.
+    /// The member set is exhausted: the overload shed with the terminal's computed wait.
     #[must_use]
     pub fn overloaded(retry_after_secs: u64) -> Self {
         Self {
@@ -86,7 +86,7 @@ impl Shed {
         )
     }
 
-    /// The pool has no members at all. Same words as an exhausted pool and, like the previous
+    /// The member set has no members at all. Same words as an exhausted member set and, like the previous
     #[must_use]
     pub fn empty_pool() -> Self {
         Self::of(
@@ -97,7 +97,7 @@ impl Shed {
         )
     }
 
-    /// A gate's restriction left no eligible member in the pool a spill landed in.
+    /// A gate's restriction left no eligible member in the member set a spill landed in.
     #[must_use]
     pub fn restrict_no_lane() -> Self {
         Self::of(

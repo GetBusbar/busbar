@@ -510,13 +510,6 @@ pub struct RootCfg {
     /// the typed `export` projection above, for the same reason `identity_providers` is carried:
     /// the admin API serves DEFINITIONS, not the lowered per-module runtime shape.
     pub export_defs: ExportDefs,
-    /// EACH PLANE'S FAILOVER POOLS, by config section: the section's reserved `pools` sub-key,
-    /// carried through `resolve` VERBATIM — operator intent, like `plane_defs` beside it, projected
-    /// onto `state::App::plane_pools` at build. A section with no member sets has no entry.
-    pub plane_pools: std::collections::BTreeMap<
-        &'static str,
-        std::collections::BTreeMap<String, crate::config::pools::CandidatePoolCfg>,
-    >,
     /// LAW 7 — the plane config sections this config writes content into (the deletion gate's
     /// `is_present()`). A linked plane whose section is absent hydrates, starts, builds and serves
     /// nothing; see `state::App::plane_configured`.
@@ -731,7 +724,7 @@ pub fn augment_config_error(err: impl std::fmt::Display) -> String {
 }
 
 pub use busbar_kernel::config::providers::{
-    HealthCfg, HealthMode, ModelCfg, ProviderCfg, ProviderDef, ProviderDeploy, ProviderTable,
+    HealthCfg, HealthMode, ProviderCfg, ProviderDef, ProviderDeploy, ProviderTable,
     ResolvedProvider,
 };
 
@@ -747,10 +740,10 @@ pub use busbar_kernel::config::pools::{
     default_max_hops, default_min_requests, default_threshold, default_trip_mode, default_weight,
     default_window_secs, is_strategy_name, parse_strategy, AffinityCfg, AffinityMode, BreakerCfg,
     BreakerTripConfig, BreakerTripMode, FailoverCfg, MemberSetPolicy, OnExhausted, OnExhaustedCfg,
-    PoolCfg, PoolMember, PoolPolicy, DEFAULT_BREAKER_BASE_COOLDOWN_SECS,
-    DEFAULT_BREAKER_CONSECUTIVE_N, DEFAULT_BREAKER_MAX_COOLDOWN_SECS, DEFAULT_BREAKER_MIN_REQUESTS,
-    DEFAULT_BREAKER_THRESHOLD, DEFAULT_BREAKER_WINDOW_SECS, STRATEGY_CHEAPEST, STRATEGY_FASTEST,
-    STRATEGY_LEAST_BUSY, STRATEGY_USAGE,
+    DEFAULT_BREAKER_BASE_COOLDOWN_SECS, DEFAULT_BREAKER_CONSECUTIVE_N,
+    DEFAULT_BREAKER_MAX_COOLDOWN_SECS, DEFAULT_BREAKER_MIN_REQUESTS, DEFAULT_BREAKER_THRESHOLD,
+    DEFAULT_BREAKER_WINDOW_SECS, STRATEGY_CHEAPEST, STRATEGY_FASTEST, STRATEGY_LEAST_BUSY,
+    STRATEGY_USAGE,
 };
 
 pub use busbar_kernel::config::pools::{
@@ -2458,7 +2451,6 @@ fn resolve_advised(
                     .iter()
                     .map(|(s, c)| (*s, c.clone_box()))
                     .collect(),
-                plane_pools: Default::default(),
                 tls: deploy.tls.clone(),
                 admin_listen: deploy.admin_listen.clone(),
                 admin_tls: deploy.admin_tls.clone(),
@@ -2466,7 +2458,6 @@ fn resolve_advised(
                 auth: resolved_auth,
                 providers: resolved_providers,
                 hooks: hooks_registry,
-
                 admin_auth: admin_auth_names,
                 groups: deploy.groups.clone(),
                 rate_card: compose_plane_rate_cards(None, &deploy.plane_rate_cards),
@@ -2728,7 +2719,6 @@ impl std::fmt::Debug for RootCfg {
             .field("export", &self.export)
             .field("identity_providers", &self.identity_providers)
             .field("export_defs", &self.export_defs)
-            .field("plane_pools", &self.plane_pools)
             .field("plane_sections", &self.plane_sections)
             .finish()
     }

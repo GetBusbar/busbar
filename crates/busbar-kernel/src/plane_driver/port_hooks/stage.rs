@@ -233,7 +233,7 @@ impl Stage {
                     crate::diag_debug!(
                         crate::diagnostics::DECISION_GATE_REJECTED,
                         hook = &*called.name,
-                        pool = &*self.scope.member_set,
+                        member_set = &*self.scope.member_set,
                         "an output gate rejected what the upstream answered"
                     );
                     rejecting = true;
@@ -730,7 +730,7 @@ pub(crate) async fn enforce<K: Calls + ?Sized, M: Members, S: UpSend>(
                 crate::diag_debug!(
                     crate::diagnostics::DECISION_GATE_REJECTED,
                     hook = &*called.name,
-                    pool = &*stage.scope.member_set,
+                    member_set = &*stage.scope.member_set,
                     "a decision gate rejected the request"
                 );
                 return Err(rejected(
@@ -917,8 +917,8 @@ fn unpriced(policy: &super::Call, verb: u32, stage: &Stage) {
                 crate::diag_warn!(
                     crate::diagnostics::ROUTING_POLICY_ABSTAINED_UNPRICED,
                     policy = &**policy.decider(),
-                    pool = &*stage.scope.member_set,
-                    "the pool's routing policy made no choice and no member has a known routing cost; the pool uses weighted round-robin"
+                    member_set = &*stage.scope.member_set,
+                    "the member set's routing policy made no choice and no member has a known routing cost; the member set uses weighted round-robin"
                 );
             }
         }
@@ -945,7 +945,7 @@ fn apply(
             crate::diag_debug!(
                 crate::diagnostics::ROUTING_POLICY_REJECTED,
                 hook = &*call.name,
-                "the pool's routing policy rejected the request"
+                "the member set's routing policy rejected the request"
             );
             return Err(rejected(call, answer, route, refusals, counters));
         }

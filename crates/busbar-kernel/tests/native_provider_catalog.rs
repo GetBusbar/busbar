@@ -2,18 +2,52 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 use busbar_contract::json::JsonValueTrait as _;
+use busbar_kernel::config::member_sets::{read_members, MemberCfg, MemberSetDecl};
 use busbar_kernel::config::providers::CORE_PROVIDER_KEYS;
-use busbar_kernel::config::ModelCfg;
+
+/// One model entry written as `source`, read by the one member reader in the llm plane's words (its
+/// schema owns `upstream_model`, `default_max_tokens`, `reasoning` and `prompt_caching`).
+fn read_model(source: &str) -> Result<MemberCfg, Vec<String>> {
+    const OWNED: [&str; 4] = [
+        "upstream_model",
+        "default_max_tokens",
+        "reasoning",
+        "prompt_caching",
+    ];
+    let decl = MemberSetDecl {
+        instance: "chat",
+        root_term: "pools",
+        member_paths: &["/models/*"],
+        set_paths: &["/*"],
+        scope_kinds: &[],
+        words: busbar_contract::member_set::MemberSetWords::CORE,
+        want_keys: &["context_max"],
+    };
+    let entry: busbar_contract::yaml::Value =
+        busbar_contract::yaml::from_str(source).map_err(|why| vec![why.to_string()])?;
+    let block = busbar_contract::yaml::Value::Map(vec![(
+        "models".into(),
+        busbar_contract::yaml::Value::Map(vec![("m".into(), entry)]),
+    )]);
+    read_members(&block, &decl, &|key: &str| OWNED.contains(&key))
+        .map(|mut members| members.remove("m").expect("the model is read"))
+}
 
 #[test]
 fn configured_model_accepts_its_adopted_dialect_override() {
     for key in ["protocol", "dialect"] {
         let source =
             format!("provider: deployment\nupstream_model: wire-model\n{key}: second-dialect\n");
-        let model: ModelCfg = busbar_contract::yaml::from_str(&source)
-            .expect("IF 8.6: model dialect overrides the provider dialect");
+        let model =
+            read_model(&source).expect("IF 8.6: model dialect overrides the provider dialect");
         assert_eq!(model.provider, "deployment");
-        assert_eq!(model.upstream_model.as_deref(), Some("wire-model"));
+        assert_eq!(
+            model
+                .params
+                .get("upstream_model")
+                .and_then(busbar_contract::yaml::ValueExt::as_str),
+            Some("wire-model")
+        );
     }
 }
 
@@ -97,7 +131,7 @@ fn a_member_naming_provider_speaks_its_entrys_protocol_alone() {
 #[test]
 fn both_model_dialect_spellings_are_not_two_independent_overrides() {
     let source = "provider: deployment\nprotocol: first\ndialect: second\n";
-    assert!(busbar_contract::yaml::from_str::<ModelCfg>(source).is_err());
+    assert!(read_model(source).is_err());
 }
 
 #[test]
@@ -123,6 +157,14 @@ fn plane(instance: &str, dialects: &[&str], schema: &str) -> ProviderPlane {
         schema: schema.into(),
         member_paths: vec!["/models/*".into()],
         group_paths: vec!["/*".into()],
+        words: busbar_contract::member_set::MemberSetWords {
+            set: "pool",
+            sets: "pools",
+            member: "model",
+            members: "models",
+        },
+        want_keys: vec!["context_max".into()],
+        settings_schema: Some(LLM_SETTINGS_SCHEMA.into()),
     }
 }
 
@@ -573,3 +615,8 @@ fn a_plane_whose_section_is_absent_has_no_catalog() {
         "only the plane whose section is written has a catalog"
     );
 }
+
+/// The llm plane's settings schema, as much of it as says which member keys are the plane's own: a
+/// model owns `upstream_model` (its far-end name), `default_max_tokens`, `reasoning` and
+/// `prompt_caching`; a pool member owns `reasoning`.
+const LLM_SETTINGS_SCHEMA: &str = r##"{"$defs":{"set":{"properties":{"members":{"items":{"properties":{"reasoning":{}}}}}}},"properties":{"models":{"additionalProperties":{"properties":{"upstream_model":{"x-busbar-role":"upstream-name"},"default_max_tokens":{},"reasoning":{},"prompt_caching":{}}}},"pools":{"additionalProperties":{"$ref":"#/$defs/set"}}},"additionalProperties":{"$ref":"#/$defs/set"}}"##;

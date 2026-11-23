@@ -95,15 +95,6 @@ pub struct App {
     /// firing sites pass `incremental: None`. Env-driven, not config, so activating it does not touch
     /// the `config-schema.snapshot.json` baseline.
     pub incremental_scan: bool,
-    /// THE PER-PLANE FAILOVER MEMBER SET MAPS, keyed by the plane's stable
-    /// decl key (the opaque registry key) — a registry-keyed map in place of the former plane-named
-    /// member set field, so core carries no plane vocabulary in its own field names. Each plane's
-    /// entry is its own resolved member set-member set (member selection derives lanes from member position).
-    /// Read on the plane's submission/route path through [`App::plane_pools`].
-    pub plane_pools: std::collections::BTreeMap<
-        &'static str,
-        std::collections::BTreeMap<String, crate::config::pools::CandidatePoolCfg>,
-    >,
     pub auth: Arc<crate::auth::AuthMiddleware>,
     /// The validated plugin registry: every admitted plugin row, read by the admin plugin surfaces
     /// and the config validation of plugin references. Cheap to clone (Arc-backed).
@@ -395,11 +386,6 @@ pub struct AppParts {
 
     pub incremental_scan: bool,
 
-    pub plane_pools: std::collections::BTreeMap<
-        &'static str,
-        std::collections::BTreeMap<String, crate::config::pools::CandidatePoolCfg>,
-    >,
-
     pub auth: Arc<crate::auth::AuthMiddleware>,
 
     pub plugin_registry: Arc<dyn busbar_contract::plugin_rows::PluginRows>,
@@ -664,7 +650,6 @@ impl App {
             limits,
             session_store,
             incremental_scan,
-            plane_pools,
             auth,
             plugin_registry,
             hook_registry,
@@ -747,7 +732,6 @@ impl App {
             limits,
             session_store,
             incremental_scan,
-            plane_pools,
             auth,
             plugin_registry,
             hook_registry,
@@ -912,13 +896,6 @@ impl App {
         if let Some(limits) = &self.limits {
             busbar_kernel::config::limits::publish(limits);
         }
-    }
-
-    pub fn plane_pools(
-        &self,
-        plane_key: &str,
-    ) -> Option<&std::collections::BTreeMap<String, crate::config::pools::CandidatePoolCfg>> {
-        self.plane_pools.get(plane_key)
     }
 }
 

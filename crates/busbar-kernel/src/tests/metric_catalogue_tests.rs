@@ -7,13 +7,18 @@
 use super::*;
 use busbar_contract::plane::{check_metric_families, MetricFamily, PlaneDeclaration, COUNTER};
 
-/// One golden line per family: `name kind [sorted,labels] unit plane_carried`, sorted by name.
+/// The words the default image's fallback plane states on core's series (the test fallback plane
+/// states exactly busbar-plane-llm's).
+const FALLBACK: &[(&str, &str)] = crate::test_hooks::metric_words::FALLBACK;
+
+/// One golden line per family: `name kind [sorted,labels] unit plane_carried`, sorted by name, each
+/// family's label keys under the [`FALLBACK`] words.
 fn golden_lines() -> String {
     let mut rows: Vec<&MetricDecl> = HOST_METRICS.iter().collect();
     rows.sort_by_key(|d| d.name);
     let mut out = String::new();
     for d in rows {
-        let mut labels = d.labels.to_vec();
+        let mut labels = d.label_keys_in(FALLBACK);
         labels.sort();
         out.push_str(&format!(
             "{} {} [{}] {} {}\n",
@@ -173,7 +178,9 @@ fn carries(name: &'static str, label_keys: &'static [&'static str]) -> Result<()
         kind: COUNTER,
         label_keys,
     }]));
-    check_metric_families(&[&plane("p", families)], plane_carried_series())
+    let series = plane_carried_series(FALLBACK);
+    let carried: Vec<(&str, &[&str])> = series.iter().map(|(n, l)| (*n, l.as_slice())).collect();
+    check_metric_families(&[&plane("p", families)], &carried)
 }
 
 /// C5: the plane-carried list is derived from the catalogue. Every `plane_carried` row is
@@ -181,10 +188,11 @@ fn carries(name: &'static str, label_keys: &'static [&'static str]) -> Result<()
 /// (`root::linked::PLANE_CARRIED_SERIES`) held before the derivation.
 #[test]
 fn the_plane_carried_series_are_the_catalogue_rows_with_their_labels() {
-    let carried = plane_carried_series();
+    let carried = plane_carried_series(FALLBACK);
     for d in HOST_METRICS.iter().filter(|d| d.plane_carried) {
-        assert!(carried.contains(&(d.name, d.labels)), "{}", d.name);
-        assert_eq!(carries(d.name, d.labels), Ok(()), "{}", d.name);
+        let keys: &'static [&'static str] = d.label_keys_in(FALLBACK).leak();
+        assert!(carried.contains(&(d.name, keys.to_vec())), "{}", d.name);
+        assert_eq!(carries(d.name, keys), Ok(()), "{}", d.name);
     }
     let mut names: Vec<&str> = carried.iter().map(|(n, _)| *n).collect();
     names.sort();
@@ -235,5 +243,32 @@ fn the_key_spend_and_token_help_says_all_time_not_budget_window() {
         let d = HOST_METRICS.iter().find(|d| d.name == name).expect(name);
         assert!(d.help.contains("all-time"), "{name}: {}", d.help);
         assert!(!d.help.contains("budget window"), "{name}: {}", d.help);
+    }
+}
+
+/// GENERIC-MEMBERS 3.4: core names no plane's word in a row. A plane's label keys and help words
+/// are the ones it states (the test plane's `convoy` / `truck`); a slot it states no word for is
+/// left out, as the emitter leaves that label out.
+#[test]
+fn a_row_reads_the_label_keys_and_help_words_the_plane_states() {
+    use busbar_contract::plane::metric_labels::{MEMBER_LABEL, MEMBER_SET_LABEL};
+    let lane = HOST_METRICS
+        .iter()
+        .find(|d| d.name == LANE_REQUEST_DURATION_SECONDS)
+        .expect("the lane duration row");
+    let fleet: &[(&str, &'static str)] = &[(MEMBER_SET_LABEL, "convoy"), (MEMBER_LABEL, "truck")];
+    assert_eq!(
+        lane.label_keys_in(fleet),
+        ["convoy", "target", "truck", "instance"]
+    );
+    assert_eq!(lane.label_keys_in(&[]), ["target", "instance"]);
+    assert_eq!(
+        lane.help_in("convoy", "truck"),
+        "Request duration in seconds by lane, labelled convoy, target, truck and instance"
+    );
+    for d in HOST_METRICS {
+        for word in ["pool", "model"] {
+            assert!(!d.labels.contains(&word), "{}: {word}", d.name);
+        }
     }
 }

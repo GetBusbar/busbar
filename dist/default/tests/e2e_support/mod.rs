@@ -589,6 +589,41 @@ impl Deployment {
         )
     }
 
+    /// Write the deployment and start the real binary on it, as [`Deployment::boot`] would, for a boot
+    /// it must refuse: its exit status and everything it printed. Panics if it ever serves both
+    /// listeners, or neither exits nor serves within the boot deadline.
+    pub fn refused(self) -> (std::process::ExitStatus, String) {
+        let config = self.write();
+        let log = self.dir.join("node.log");
+        let out = std::fs::File::create(&log).expect("the node's log");
+        let mut command = self.command(&config);
+        command
+            .stdout(out.try_clone().expect("the node's log, twice"))
+            .stderr(out);
+        let mut child = common::boot::Reap(command.spawn().expect("spawn busbar"));
+        let printed = || std::fs::read_to_string(&log).unwrap_or_default();
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let status = loop {
+            if let Some(status) = child.try_wait().expect("try_wait") {
+                break status;
+            }
+            assert!(
+                !common::boot::log_shows_data_and_admin_listening(&printed()),
+                "busbar served a deployment it must refuse:\n{}",
+                printed()
+            );
+            assert!(
+                Instant::now() < deadline,
+                "busbar neither refused nor served:\n{}",
+                printed()
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        let printed = printed();
+        let _ = std::fs::remove_dir_all(&self.dir);
+        (status, printed)
+    }
+
     /// The real binary on this deployment's `config`, with the environment it runs in.
     fn command(&self, config: &std::path::Path) -> Command {
         let mut command = Command::new(common::boot::exe());

@@ -1228,8 +1228,8 @@ impl Answer {
                 });
             }
             PlaneOut::Want(key, value) => {
-                // The one want an upstream reply's answer may state is W_NEEDS: the need an
-                // FC_RETRY_ELSEWHERE failure raises for the later members (kept with its facts).
+                // The one want an upstream reply's answer may state is W_NEEDS: the need a failure that
+                // continues the walk raises for the later members (kept with its facts).
                 let raised = key == W_NEEDS && origin == Origin::Piece(FROM_UPSTREAM);
                 if !raised && !matches!(origin, Origin::Request | Origin::Piece(FROM_CORE)) {
                     return Err(Violation::ForwardOutOfPlace(origin));
