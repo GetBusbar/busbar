@@ -66,8 +66,8 @@ async fn every_swap_re_attaches_the_probers_the_root_bound() {
     .await
     .expect("the actual product builds the swap deployment");
     limits.stage_boot();
-    if !crate::root::kernel::ROOT_CARD.keeps_store() {
-        crate::root::kernel::ROOT_CARD
+    if !crate::root::kernel::ROOT_RATE_CARD.keeps_store() {
+        crate::root::kernel::ROOT_RATE_CARD
             .keep_in_store(
                 app.governance
                     .as_ref()
@@ -78,7 +78,7 @@ async fn every_swap_re_attaches_the_probers_the_root_bound() {
             )
             .expect("the native rate-card Store binds");
     }
-    crate::root::kernel::ROOT_CARD
+    crate::root::kernel::ROOT_RATE_CARD
         .boot_in_store(None)
         .await
         .expect("the configured product Store boots its rate-card history");
