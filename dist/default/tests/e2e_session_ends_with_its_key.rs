@@ -734,6 +734,18 @@ fn delegate_ends_with_its_root(tag: &str, lapse: Lapse, door: Door) {
         later
     };
     let root = mint(&node, "e2e-root", root_expires, None);
+    if let Some(at) = root_expires {
+        // Mint expiry belongs to the bbk_ credential. A delegate stands on the root ROW:
+        // publish that row's earlier expiry before either live answer is admitted.
+        let answer = node.operator(
+            "PATCH",
+            &format!("/api/v1/admin/keys/{}", root.id),
+            Some(&json!({ "expires_at": at })),
+        );
+        assert_eq!(answer.status, 200, "publish root expiry: {}", answer.text());
+        let row = node.operator("GET", &format!("/api/v1/admin/keys/{}", root.id), None);
+        assert_eq!(row.json()["expires_at"], json!(at));
+    }
     let kept_root = mint(&node, "e2e-kept-root", None, None);
     let delegate = delegate_of(&node, &root, token_expires);
     let kept = delegate_of(&node, &kept_root, later);
