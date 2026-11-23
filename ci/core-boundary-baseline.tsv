@@ -284,14 +284,13 @@ S2:concept-words	crates/busbar-kernel/src/resource_admission.rs	5
 S2:concept-words	crates/busbar-kernel/src/router.rs	1
 S2:concept-words	crates/busbar-kernel/src/seal.rs	2
 S2:concept-words	crates/busbar-kernel/src/served_lanes.rs	33
-S2:concept-words	crates/busbar-kernel/src/snapshot/catalogue.rs	46
-S2:concept-words	crates/busbar-kernel/src/snapshot/mod.rs	30
+S2:concept-words	crates/busbar-kernel/src/snapshot/catalogue.rs	3
+S2:concept-words	crates/busbar-kernel/src/snapshot/mod.rs	1
 S2:concept-words	crates/busbar-kernel/src/snapshot/money.rs	3
 S2:concept-words	crates/busbar-kernel/src/state.rs	20
 S2:concept-words	crates/busbar-kernel/src/store/in_memory/availability.rs	41
 S2:concept-words	crates/busbar-kernel/src/store/in_memory/mod.rs	13
 S2:concept-words	crates/busbar-kernel/src/store/vocab.rs	20
-S2:concept-words	crates/busbar-kernel/src/telemetry.rs	1
 S2:concept-words	crates/busbar-kernel/src/teller.rs	1
 S2:concept-words	crates/busbar-kernel/src/trust/section.rs	1
 S2:concept-words	crates/busbar-kernel/src/upstreams/declared.rs	9
