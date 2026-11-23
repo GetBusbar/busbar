@@ -1,6 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
+//! A webhook export to a private address is refused at its dial, and the refusal is audited. The
+//! webhook image dials in the loopback-allowed class (`egress::LOOPBACK_ALLOWED`, 1.5.5 parity: a
+//! receiver on loopback is admitted), which still refuses a private address; the destination is
+//! judged when the sink dials, so the test makes one export happen (one served request) and reads
+//! the audit chain for the refusal's `egress.dial_refused` row.
+
 #![cfg(unix)]
 #![cfg(linked_section_pools)]
 
@@ -15,7 +21,10 @@ use std::time::{Duration, Instant};
 
 const ADMIN_TOKEN: &str = "bind-refusal-audited-admin-token";
 
-const REFUSED_URL: &str = "http://127.0.0.1:9/sidecar";
+/// The private (RFC 1918) host the sink names, spelled as the connector tests spell it.
+const PRIVATE_HOST: &str = "\x310.0.0.7";
+
+const REFUSED_URL: &str = concat!("http://", "\x310.0.0.7", ":9/sidecar");
 
 /// The variable `scripts/test-libs.sh` names the request-log-webhook export image by. 1.6.0 ships
 /// the former built-in sinks as installed plugins, so the sink under test is staged, not linked.
@@ -57,11 +66,15 @@ fn fixture_dir() -> PathBuf {
     d
 }
 
-fn write_configs(dir: &Path, data_port: u16, admin_port: u16) {
+fn write_configs(dir: &Path, data_port: u16, admin_port: u16, upstream: u16) {
     stage_webhook(dir);
+    // A provider that answers, so the one request is served and its unit is exported.
     std::fs::write(
         dir.join("providers.yaml"),
-        "mock:\n  protocol: anthropic\n  base_url: \"http://127.0.0.1:9\"\n",
+        format!(
+            "mock:\n  protocol: openai\n  base_url: \"http://127.0.0.1:{upstream}\"\n  \
+             error_map: {{}}\n"
+        ),
     )
     .unwrap();
     let key_hex = Command::new(common::boot::exe())
@@ -89,7 +102,7 @@ auth:
   admin_auth:
     - admin-tokens
 export:
-  hook: {{ module: request-log-webhook, settings: {{ url: "{REFUSED_URL}" }}, insecure_transport: {{ accept: plaintext, reason: "loopback test sink" }} }}
+  hook: {{ module: request-log-webhook, settings: {{ url: "{REFUSED_URL}" }}, insecure_transport: {{ accept: plaintext, reason: "plaintext test sink" }} }}
 providers:
   mock:
     api_key: {{ env: MOCK_KEY }}
@@ -165,10 +178,19 @@ fn dechunk(mut rest: &str) -> String {
 }
 
 #[test]
-fn a_loopback_webhook_refusal_at_boot_is_one_audit_record() {
+fn a_private_webhook_refusal_is_one_audit_record() {
     let dir = fixture_dir();
     let (data_port, admin_port) = (common::boot::free_port(), common::boot::free_port());
-    write_configs(&dir, data_port, admin_port);
+    let upstream = common::chat_spend::chat_upstream(
+        json::parse_foreign(
+            &json::to_vec(&json::json!({
+                "prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2
+            }))
+            .expect("the usage is JSON"),
+        )
+        .expect("the usage reads as the upstream's"),
+    );
+    write_configs(&dir, data_port, admin_port, upstream);
     let log_path = dir.join("out.log");
     let _dump = common::boot::DumpOnPanic(&log_path);
     let log = std::fs::File::create(&log_path).unwrap();
@@ -185,43 +207,89 @@ fn a_loopback_webhook_refusal_at_boot_is_one_audit_record() {
             .expect("spawn busbar"),
     );
 
+    // The sink's destination is judged when it dials, not at boot: the node boots and serves.
     let deadline = Instant::now() + Duration::from_secs(60);
-    let body = loop {
+    loop {
         if let Some(status) = child.0.try_wait().expect("try_wait") {
-            panic!("busbar exited ({status:?}) with the refused sink configured");
+            panic!("busbar exited ({status:?}) with the private sink configured");
         }
-        if let Some((200, body)) = admin_get(admin_port, "/api/v1/admin/audit?limit=100") {
-            break body;
+        if let Some((200, _)) = admin_get(admin_port, "/api/v1/admin/audit?limit=1") {
+            break;
         }
         assert!(
             Instant::now() < deadline,
             "the admin listener never answered"
         );
         std::thread::sleep(Duration::from_millis(50));
-    };
+    }
 
-    let page: json::Value = json::parse_value(body.as_bytes()).expect("the audit page is JSON");
-    let items = page["items"].as_array().expect("the page lists items");
+    // One served request: its unit is the one export, which dials the private sink.
+    let (status, minted) = common::chat_spend::http(
+        admin_port,
+        "POST",
+        "/api/v1/admin/keys",
+        Some(ADMIN_TOKEN),
+        Some(r#"{"name":"bind-refusal","allowed_pools":["*"]}"#),
+    );
+    assert!(status < 300, "mint a key: {status} {minted}");
+    let token = minted
+        .split("\"token\":\"")
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .unwrap_or_else(|| panic!("the admin API mints a key: {minted}"))
+        .to_owned();
+    let (status, answer) = common::chat_spend::http(
+        data_port,
+        "POST",
+        "/v1/chat/completions",
+        Some(&token),
+        Some(r#"{"model":"test-model","messages":[{"role":"user","content":"hi"}]}"#),
+    );
+    assert_eq!(status, 200, "the request is served: {answer}");
+
+    // The refused dial's row: `egress.dial_refused`, the destination and the guard's reason.
+    let wanted = format!("dest:{PRIVATE_HOST}:9:internal");
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let items = loop {
+        if let Some((200, body)) = admin_get(admin_port, "/api/v1/admin/audit?limit=100") {
+            let page: json::Value =
+                json::parse_value(body.as_bytes()).expect("the audit page is JSON");
+            let items: Vec<json::Value> = page["items"]
+                .as_array()
+                .expect("the page lists items")
+                .iter()
+                .cloned()
+                .collect();
+            if items.iter().any(|i| i["action"] == "egress.dial_refused") {
+                break items;
+            }
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no egress.dial_refused row after the export was due"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    };
     let refusals: Vec<&json::Value> = items
         .iter()
-        .filter(|i| i["action"] == "plugin.need")
+        .filter(|i| i["action"] == "egress.dial_refused")
         .collect();
     assert_eq!(
         refusals.len(),
         1,
-        "one record for the one refused need: {items:#?}"
+        "one record for the one refused dial: {items:#?}"
     );
     let record = refusals[0];
-    assert_eq!(record["outcome"], "rejected");
-    assert_eq!(record["principal"], "host");
+    assert_eq!(record["outcome"], "rejected", "{record:?}");
+    assert_eq!(record["principal"], "system", "{record:?}");
     let resource = record["resource"].as_str().expect("a resource");
-    assert!(
-        resource.starts_with("plugin:export/") && resource.ends_with(".refused"),
-        "the sink's kind and the host's word: {resource}"
+    assert_eq!(
+        resource, wanted,
+        "the refused destination (host and port) and the guard's reason"
     );
     assert!(
-        !resource.contains("127.0.0.1") && !resource.contains("http"),
-        "no plugin setting reaches the chain: {resource}"
+        !resource.contains("http") && !resource.contains("sidecar"),
+        "only the destination's authority reaches the chain, never the URL: {resource}"
     );
     drop(child);
     let _ = std::fs::remove_dir_all(&dir);
