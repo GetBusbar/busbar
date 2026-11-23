@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
+use std::sync::Arc;
+
 use busbar_contract::crypto::testing::rcgen::{
     BasicConstraints, CertificateParams, DnType, IsCa, Issuer, KeyPair,
 };
-use std::sync::Arc;
 
 /// The far end's CA (PEM, the registration's `tls.trust`) and its `127.0.0.1` leaf (DER) with the leaf's key.
 pub struct Pki {

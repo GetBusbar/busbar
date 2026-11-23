@@ -309,10 +309,10 @@ pub fn post_json(port: u16, path: &str, token: &str, body: &[u8]) -> Reply {
 
 /// A deployment being written: the fixed part every node here shares, and what one test adds.
 pub struct Deployment {
-    upstream_timeout_secs: Option<u64>,
     dir: PathBuf,
     pub data: u16,
     pub admin: u16,
+    pub upstream_request_timeout_secs: Option<u64>,
     providers: Vec<(String, String, String)>,
     /// Providers that take no credential (`api_key: none`), by name.
     keyless: Vec<String>,
@@ -350,10 +350,10 @@ impl Deployment {
         ));
         std::fs::create_dir_all(&dir).expect("the deployment's directory");
         Deployment {
-            upstream_timeout_secs: None,
             dir,
             data: common::boot::free_port(),
             admin: common::boot::free_port(),
+            upstream_request_timeout_secs: None,
             providers: Vec::new(),
             keyless: Vec::new(),
             non_llm: Vec::new(),
@@ -446,11 +446,6 @@ impl Deployment {
     pub fn identity(mut self, name: &str, definition: &str) -> Deployment {
         self.identities
             .push_str(&format!("  {name}: {definition}\n"));
-        self
-    }
-
-    pub fn upstream_timeout_secs(mut self, seconds: u64) -> Deployment {
-        self.upstream_timeout_secs = Some(seconds);
         self
     }
 
@@ -683,7 +678,7 @@ store: {{module: memory}}
 public_url: "{public_url}"
 limits:
   request_body_max_bytes: {BODY_CAP}
-{timeout}{plugins}identity-providers:
+{upstream_timeout}{plugins}identity-providers:
   admin-tokens:
     module: admin-tokens
     settings: {{ sha256: "{ADMIN_TOKEN_SHA256}" }}
@@ -694,11 +689,12 @@ limits:
 {role_bindings}{providers}{sections}"#,
                 data = self.data,
                 admin = self.admin,
+                upstream_timeout = self
+                    .upstream_request_timeout_secs
+                    .map_or_else(String::new, |secs| format!(
+                        "  upstream_request_timeout_secs: {secs}\n"
+                    )),
                 public_url = self.public_url(),
-                timeout = self
-                    .upstream_timeout_secs
-                    .map(|s| format!("  upstream_request_timeout_secs: {s}\n"))
-                    .unwrap_or_default(),
                 identities = self.identities,
                 signing = signing.display(),
                 sections = self.sections,
