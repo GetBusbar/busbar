@@ -42,7 +42,7 @@ async fn put(addr: std::net::SocketAddr, fee: i64) -> reqwest::Response {
 }
 /// The per-request fee a card charges for the LLM plane; a card that states no plane fees charges
 /// none.
-fn llm_fee(card: &busbar_kernel::config::card::CardFields) -> i64 {
+fn llm_fee(card: &busbar_kernel::config::card::RateCardFields) -> i64 {
     card.plane_fees.get(LLM).map_or(0, |fees| fees.per_request)
 }
 async fn reload(addr: std::net::SocketAddr) -> reqwest::Response {

@@ -11,13 +11,13 @@ fn entry(input: f64) -> RateEntryCfg {
     }
 }
 
-fn card() -> CardFields {
+fn card() -> RateCardFields {
     let mut planes = PlaneRateCards::new();
     planes.insert(
         "tools".to_string(),
         BTreeMap::from([("tool-a".to_string(), entry(3.0))]),
     );
-    CardFields {
+    RateCardFields {
         rate_card: Some(BTreeMap::from([("m".to_string(), entry(1.0))])),
         plugin_rate_cards: Default::default(),
         per_request_fee: 2,
@@ -35,12 +35,12 @@ fn card() -> CardFields {
 #[test]
 fn a_card_round_trips_through_its_stored_bytes() {
     let card = card();
-    let back = CardFields::from_bytes(&card.to_bytes()).expect("stored card");
+    let back = RateCardFields::from_bytes(&card.to_bytes()).expect("stored card");
     assert_eq!(back, card);
     assert_eq!(back.digest(), card.digest());
     assert_eq!(
-        CardFields::default(),
-        CardFields::from_bytes(&CardFields::default().to_bytes()).unwrap()
+        RateCardFields::default(),
+        RateCardFields::from_bytes(&RateCardFields::default().to_bytes()).unwrap()
     );
 }
 

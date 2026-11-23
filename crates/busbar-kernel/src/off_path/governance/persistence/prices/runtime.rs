@@ -6,7 +6,7 @@ use super::{
     Activation, EntryAuthor, Outcome, Phase, PricePlan, Snapshot, StoredEntry, StoredIntent,
     VoidRecord,
 };
-use crate::{config::card::CardFields, persistence::facade::CoreStore};
+use crate::{config::card::RateCardFields, persistence::facade::CoreStore};
 use busbar_kernel_ledger::cost::{EntryKey, History, RateCard};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -87,7 +87,7 @@ pub struct PriceTableStore {
     incarnation: [u8; 8],
     counter: AtomicU32,
     state: Mutex<State>,
-    rates: fn(&CardFields) -> RateCard,
+    rates: fn(&RateCardFields) -> RateCard,
     published: arc_swap::ArcSwapOption<History>,
     node_published: arc_swap::ArcSwapOption<History>,
     loaded: AtomicBool,
@@ -230,7 +230,7 @@ impl PriceTableStore {
     pub fn new(
         store: Arc<CoreStore>,
         node: u64,
-        rates: fn(&CardFields) -> RateCard,
+        rates: fn(&RateCardFields) -> RateCard,
     ) -> Result<Arc<Self>, String> {
         let authority = store
             .authority()
@@ -309,7 +309,7 @@ impl PriceTableStore {
             .map(|(key, _)| *key)
             .or_else(|| state.voiding.keys().next().copied())
     }
-    pub fn own(&self) -> Option<(EntryKey, CardFields)> {
+    pub fn own(&self) -> Option<(EntryKey, RateCardFields)> {
         let state = self.lock();
         let key = state.own?;
         state
@@ -318,7 +318,7 @@ impl PriceTableStore {
             .get(&key)
             .map(|entry| (key, entry.card.clone()))
     }
-    pub fn rate_card_at(&self, at: u64) -> Option<(EntryKey, CardFields)> {
+    pub fn rate_card_at(&self, at: u64) -> Option<(EntryKey, RateCardFields)> {
         let state = self.lock();
         let history = state.snapshot.history(self.rates);
         let key = history.current().entry_at(at)?.key();
@@ -328,7 +328,7 @@ impl PriceTableStore {
             .get(&key)
             .map(|entry| (key, entry.card.clone()))
     }
-    pub fn in_force(&self) -> Option<CardFields> {
+    pub fn in_force(&self) -> Option<RateCardFields> {
         self.is_loaded()
             .then(|| self.rate_card_at(now_ms()).map(|(_, rate_card)| rate_card))
             .flatten()
@@ -648,7 +648,7 @@ impl PriceTableStore {
     }
     pub async fn boot(
         self: &Arc<Self>,
-        rate_card: &CardFields,
+        rate_card: &RateCardFields,
         origin: &str,
         migrated: Vec<StoredEntry>,
     ) -> Result<(), String> {
@@ -729,7 +729,11 @@ impl PriceTableStore {
         self.start_background()?;
         Ok(())
     }
-    pub async fn apply(self: &Arc<Self>, rate_card: &CardFields, origin: &str) -> Option<EntryKey> {
+    pub async fn apply(
+        self: &Arc<Self>,
+        rate_card: &RateCardFields,
+        origin: &str,
+    ) -> Option<EntryKey> {
         Some(
             self.prepare(rate_card, origin)
                 .await
@@ -742,21 +746,21 @@ impl PriceTableStore {
     }
     pub async fn prepare(
         self: &Arc<Self>,
-        rate_card: &CardFields,
+        rate_card: &RateCardFields,
         origin: &str,
     ) -> Result<PreparedRateCard, String> {
         self.prepare_with(rate_card, origin, false).await
     }
     pub async fn prepare_recovery(
         self: &Arc<Self>,
-        rate_card: &CardFields,
+        rate_card: &RateCardFields,
         origin: &str,
     ) -> Result<PreparedRateCard, String> {
         self.prepare_with(rate_card, origin, true).await
     }
     async fn prepare_with(
         self: &Arc<Self>,
-        rate_card: &CardFields,
+        rate_card: &RateCardFields,
         origin: &str,
         recovery: bool,
     ) -> Result<PreparedRateCard, String> {
@@ -885,7 +889,7 @@ impl PriceTableStore {
         self: &Arc<Self>,
         from: u64,
         until: u64,
-        rate_card: CardFields,
+        rate_card: RateCardFields,
         reason_hash: [u8; 32],
         actor: &str,
     ) -> Result<EntryKey, String> {
@@ -897,7 +901,7 @@ impl PriceTableStore {
         self: &Arc<Self>,
         window: (u64, u64),
         base: Option<EntryKey>,
-        rate_card: CardFields,
+        rate_card: RateCardFields,
         reason_hash: [u8; 32],
         actor: &str,
     ) -> Result<EntryKey, String> {

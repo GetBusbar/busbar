@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 use super::*;
-use crate::config::card::CardFields;
+use crate::config::card::RateCardFields;
 use busbar_kernel_ledger::cost::{ClassPrice, LaneClass, RateCard};
 
 fn cards(text: &str) -> PluginRateCards {
@@ -33,15 +33,18 @@ fn stored_common_rates_refuse_an_unknown_kind_or_a_bad_name() {
 #[test]
 fn common_rates_roundtrip_in_stored_cards_without_changing_legacy_bytes() {
     let old = br#"{"rate_card":null,"per_request_fee":0,"planes":{}}"#;
-    assert_eq!(CardFields::from_bytes(old).unwrap().to_bytes(), old);
+    assert_eq!(RateCardFields::from_bytes(old).unwrap().to_bytes(), old);
     let rates = cards("hook: { gate: { input: '0.125', calls: 0 } }");
-    let fields = CardFields {
+    let fields = RateCardFields {
         plugin_rate_cards: rates.clone(),
-        ..CardFields::default()
+        ..RateCardFields::default()
     };
-    assert_eq!(CardFields::from_bytes(&fields.to_bytes()).unwrap(), fields);
     assert_eq!(
-        CardFields::from_composed(fields.composed().as_ref(), 0, Default::default()),
+        RateCardFields::from_bytes(&fields.to_bytes()).unwrap(),
+        fields
+    );
+    assert_eq!(
+        RateCardFields::from_composed(fields.composed().as_ref(), 0, Default::default()),
         fields
     );
     let raw = fields.rates();
@@ -62,7 +65,7 @@ fn common_rates_roundtrip_in_stored_cards_without_changing_legacy_bytes() {
         ClassPrice::Unpriced
     );
     assert_eq!(
-        CardFields::default().differing_fields(&fields),
+        RateCardFields::default().differing_fields(&fields),
         ["plugin_rate_cards"]
     );
 }
@@ -70,13 +73,13 @@ fn common_rates_roundtrip_in_stored_cards_without_changing_legacy_bytes() {
 #[test]
 fn common_composition_preserves_an_explicit_empty_legacy_card() {
     assert!(compose(None, &cards("hook: {} ")).is_none());
-    let fields = CardFields {
+    let fields = RateCardFields {
         rate_card: Some(Default::default()),
         plugin_rate_cards: cards("hook: { gate: { calls: 1 } }"),
-        ..CardFields::default()
+        ..RateCardFields::default()
     };
     assert_eq!(
-        CardFields::from_composed(fields.composed().as_ref(), 0, Default::default()),
+        RateCardFields::from_composed(fields.composed().as_ref(), 0, Default::default()),
         fields
     );
 }

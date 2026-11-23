@@ -12,7 +12,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use axum::response::Response;
-use busbar_kernel::config::card::CardFields;
+use busbar_kernel::config::card::RateCardFields;
 use busbar_kernel::config::RateEntryCfg;
 use busbar_kernel::cost::{measurement_lane, EntryKey, HistoryView, RateCard, PLANE_LANE_SEP};
 use busbar_kernel::governance::persistence::prices::{EntryAuthor, Snapshot, StoredEntry};
@@ -116,7 +116,7 @@ pub struct RateHistoryEntry {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub envelope: Option<String>,
     /// The card.
-    pub card: RateHistoryCard,
+    pub card: RateHistoryRateCard,
 }
 
 /// A span of instants, start inclusive, end exclusive.
@@ -159,14 +159,15 @@ pub struct RateHistoryMigration {
 /// A whole card, as the entry stores it. Every money figure is an exact decimal string.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[cfg_attr(feature = "openapi-schema", derive(schemars::JsonSchema))]
-pub struct RateHistoryCard {
+#[serde(rename = "RateHistoryCard")]
+pub struct RateHistoryRateCard {
     /// The flat per-request fee, in minor units (hundredths of the cost unit the card is priced
     /// in), as decimal text.
     pub per_request_fee_minor: String,
     /// Every rate card the entry holds: the flat card (`plane` null, the pools plane's) when one
     /// is configured, then each other plane's own card. A plane with no card here is not priced
     /// by this entry; a card here that names no lane refuses to price that lane.
-    pub cards: Vec<RateHistoryPlaneCard>,
+    pub cards: Vec<RateHistoryPlaneRateCard>,
     /// Each other plane's own fees.
     pub plane_fees: Vec<RateHistoryPlaneFees>,
     /// Plugin measurement rates, by plugin kind and configured namespace.
@@ -176,7 +177,8 @@ pub struct RateHistoryCard {
 /// One plane's card.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[cfg_attr(feature = "openapi-schema", derive(schemars::JsonSchema))]
-pub struct RateHistoryPlaneCard {
+#[serde(rename = "RateHistoryPlaneCard")]
+pub struct RateHistoryPlaneRateCard {
     /// The plane registry key; null for the flat card.
     pub plane: Option<String>,
     /// The lanes the card prices, in lane order.
@@ -191,7 +193,8 @@ pub struct RateHistoryLane {
     pub lane: String,
     /// The lane as the whole card keys it: the lane for the flat card, `<plane>` U+001F `<lane>`
     /// for another plane's (the spelling the amend verb takes).
-    pub card_lane: String,
+    #[serde(rename = "card_lane")]
+    pub rate_card_lane: String,
     /// Every class the lane prices. A lane with no `cache_write` row prices cache writes at its
     /// `input` rate.
     pub rates: Vec<RateHistoryRate>,
@@ -233,7 +236,8 @@ pub struct RateHistoryMeasurement {
     /// The configured namespace.
     pub namespace: String,
     /// The measurement lane as the whole card keys it.
-    pub card_lane: String,
+    #[serde(rename = "card_lane")]
+    pub rate_card_lane: String,
     /// Every class the namespace prices.
     pub rates: Vec<RateHistoryRate>,
 }
@@ -374,18 +378,21 @@ fn row(
     }
 }
 
-fn rate_card(fields: &CardFields) -> RateHistoryCard {
-    let flat = fields.rate_card.as_ref().map(|lanes| RateHistoryPlaneCard {
-        plane: None,
-        lanes: lanes
-            .iter()
-            .map(|(lane, rates)| lane_rates(lane, lane.clone(), rates))
-            .collect(),
-    });
+fn rate_card(fields: &RateCardFields) -> RateHistoryRateCard {
+    let flat = fields
+        .rate_card
+        .as_ref()
+        .map(|lanes| RateHistoryPlaneRateCard {
+            plane: None,
+            lanes: lanes
+                .iter()
+                .map(|(lane, rates)| lane_rates(lane, lane.clone(), rates))
+                .collect(),
+        });
     let planes = fields
         .plane_rate_cards
         .iter()
-        .map(|(plane, lanes)| RateHistoryPlaneCard {
+        .map(|(plane, lanes)| RateHistoryPlaneRateCard {
             plane: Some(plane.clone()),
             lanes: lanes
                 .iter()
@@ -394,7 +401,7 @@ fn rate_card(fields: &CardFields) -> RateHistoryCard {
                 })
                 .collect(),
         });
-    RateHistoryCard {
+    RateHistoryRateCard {
         per_request_fee_minor: fields.per_request_fee.to_string(),
         cards: flat.into_iter().chain(planes).collect(),
         plane_fees: fields
@@ -415,7 +422,7 @@ fn rate_card(fields: &CardFields) -> RateHistoryCard {
                     .map(move |(namespace, classes)| RateHistoryMeasurement {
                         kind: kind.clone(),
                         namespace: namespace.clone(),
-                        card_lane: measurement_lane(kind, namespace),
+                        rate_card_lane: measurement_lane(kind, namespace),
                         rates: classes
                             .iter()
                             .map(|(class, rate)| exact_rate(class, rate.nanos_per_unit()))
@@ -456,7 +463,7 @@ fn lane_rates(lane: &str, rate_card_lane: String, rates: &RateEntryCfg) -> RateH
     );
     RateHistoryLane {
         lane: lane.to_string(),
-        card_lane: rate_card_lane,
+        rate_card_lane,
         rates: out,
     }
 }

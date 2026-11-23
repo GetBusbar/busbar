@@ -131,7 +131,7 @@ pub enum AdjustRefused {
         delta: Count,
     },
     /// No rate-card entry covers the corrected unit's epoch: its rate card cannot be resolved.
-    NoCardInForce {
+    NoRateCardInForce {
         /// The epoch, unix milliseconds.
         at: u64,
     },
@@ -186,7 +186,7 @@ impl std::fmt::Display for AdjustRefused {
                 "bucket `{bucket}` holds {count} `{class}` in that segment, and {delta} would take \
                  it out of range"
             ),
-            AdjustRefused::NoCardInForce { at } => write!(
+            AdjustRefused::NoRateCardInForce { at } => write!(
                 f,
                 "the corrected unit's rate card cannot be resolved: {}",
                 MoneyError::NoRateCardInForce { at: *at }
@@ -289,7 +289,7 @@ impl GovState {
         let at = adj.rate_card_epoch_ms;
         if let Some(history) = crate::rate_apply::dated_history() {
             if history.current().entry_at(at).is_none() {
-                return Ok(Err(AdjustRefused::NoCardInForce { at }));
+                return Ok(Err(AdjustRefused::NoRateCardInForce { at }));
             }
         }
 

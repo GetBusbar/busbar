@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-use crate::config::card::CardFields;
+use crate::config::card::RateCardFields;
 use busbar_contract::billing::RawTierRates;
 
 pub struct RawRates<'r> {
@@ -21,7 +21,7 @@ pub type RateFuture<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = 
 pub trait RateApply: Send + Sync {
     fn prepare<'a>(
         &'a self,
-        _rate_card: &'a CardFields,
+        _rate_card: &'a RateCardFields,
         _rates: &'a RawRates<'_>,
         _origin: &'a str,
     ) -> RateFuture<'a, Result<Box<dyn PreparedRates>, String>> {
@@ -32,7 +32,7 @@ pub trait RateApply: Send + Sync {
 
     fn prepare_recovery<'a>(
         &'a self,
-        rate_card: &'a CardFields,
+        rate_card: &'a RateCardFields,
         rates: &'a RawRates<'_>,
         origin: &'a str,
     ) -> RateFuture<'a, Result<Box<dyn PreparedRates>, String>> {
@@ -40,7 +40,7 @@ pub trait RateApply: Send + Sync {
     }
 
     fn rates_applied(&self, rates: &RawRates<'_>);
-    fn card_applied(&self, _rate_card: &CardFields, _origin: &str) {}
+    fn rate_card_was_applied(&self, _rate_card: &RateCardFields, _origin: &str) {}
 }
 
 pub trait RateCommit: Send {
@@ -66,14 +66,14 @@ impl PreparedRates for NoRates {
 /// Capture ambient provenance synchronously, before returning a future. Async
 /// callers with an explicit origin should call prepare_with_origin directly.
 pub fn prepare<'a>(
-    rate_card: &'a CardFields,
+    rate_card: &'a RateCardFields,
     rates: &'a RawRates<'_>,
 ) -> RateFuture<'a, Result<Box<dyn PreparedRates>, String>> {
     let origin = crate::config::card::origin::current();
     Box::pin(async move { prepare_with_origin(rate_card, rates, &origin).await })
 }
 pub async fn prepare_with_origin(
-    rate_card: &CardFields,
+    rate_card: &RateCardFields,
     rates: &RawRates<'_>,
     origin: &str,
 ) -> Result<Box<dyn PreparedRates>, String> {
@@ -83,7 +83,7 @@ pub async fn prepare_with_origin(
     }
 }
 pub async fn prepare_recovery_with_origin(
-    rate_card: &CardFields,
+    rate_card: &RateCardFields,
     rates: &RawRates<'_>,
     origin: &str,
 ) -> Result<Box<dyn PreparedRates>, String> {
@@ -131,11 +131,11 @@ pub fn dated_history() -> Option<std::sync::Arc<busbar_kernel_ledger::cost::Hist
     dater().and_then(|holder| holder.history())
 }
 
-pub fn card_applied(rate_card: &CardFields) {
+pub fn rate_card_was_applied(rate_card: &RateCardFields) {
     let origin = crate::config::card::origin::current();
     holder()
         .into_iter()
-        .for_each(|h| h.card_applied(rate_card, &origin));
+        .for_each(|h| h.rate_card_was_applied(rate_card, &origin));
 }
 
 pub fn rates_applied(rates: &RawRates<'_>) {

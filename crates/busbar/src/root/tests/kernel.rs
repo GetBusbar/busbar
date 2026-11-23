@@ -6,12 +6,12 @@ use busbar_contract::json;
 
 #[test]
 fn measurement_card_history_keeps_exact_open_classes_and_legacy_absence() {
-    use busbar_kernel::config::card::CardFields;
+    use busbar_kernel::config::card::RateCardFields;
     use busbar_kernel_ledger::cost::{measurement_lane, UnitRate};
     let lane = measurement_lane("store", "primary");
     let nanos = (1_u64 << 53) + 1;
     let fields = cells_onto(
-        &CardFields::default(),
+        &RateCardFields::default(),
         &[(lane.clone(), "input".into(), nanos)],
         None,
     );
@@ -634,7 +634,7 @@ async fn actual_card_store_and_root_rate_apply_gate_the_real_app_generation_comm
             },
         )])
     };
-    let boot = busbar_kernel::config::card::CardFields {
+    let boot = busbar_kernel::config::card::RateCardFields {
         plane_fees: fee_of(BOOT_FEE),
         ..Default::default()
     };
@@ -680,7 +680,7 @@ async fn actual_card_store_and_root_rate_apply_gate_the_real_app_generation_comm
         let before_limits = busbar_kernel::config::limits::installed();
         let before_era = PriceTableRepricer.era_at(busbar_kernel::store::now_ms());
         let before_own = ROOT_RATE_CARD.rate_card_store().unwrap().own();
-        let card = busbar_kernel::config::card::CardFields {
+        let card = busbar_kernel::config::card::RateCardFields {
             plane_fees: fee_of(fee),
             ..Default::default()
         };
@@ -797,7 +797,7 @@ fn plane_fees() -> busbar_kernel::config::PlaneFeesMap {
     )])
 }
 
-fn fields_at(price: f64) -> busbar_kernel::config::card::CardFields {
+fn fields_at(price: f64) -> busbar_kernel::config::card::RateCardFields {
     let lanes = lanes_at(price);
     let fees = plane_fees();
     let units = [("gpt".to_string(), "search_units".to_string(), 2_000)];
@@ -812,7 +812,7 @@ fn fields_at(price: f64) -> busbar_kernel::config::card::CardFields {
 }
 async fn seed_price(
     core: &busbar_kernel::persistence::facade::CoreStore,
-    card: busbar_kernel::config::card::CardFields,
+    card: busbar_kernel::config::card::RateCardFields,
     at: u64,
 ) {
     use busbar_kernel::governance::persistence::prices::{
@@ -863,7 +863,7 @@ async fn seed_price(
 }
 async fn price_holder(
     core: Arc<busbar_kernel::persistence::facade::CoreStore>,
-    card: &busbar_kernel::config::card::CardFields,
+    card: &busbar_kernel::config::card::RateCardFields,
 ) -> &'static RootHistory {
     let holder: &'static RootHistory = Box::leak(Box::default());
     holder.keep_in_store(core, 7).unwrap();
@@ -914,7 +914,7 @@ fn usage_row_micros(holder: &RootHistory, priced_from_ms: u64, input: u64) -> i6
         &std::collections::BTreeMap::new(),
     );
     use busbar_core_admin::v1::service::read_path_money as invoice;
-    invoice::derive_spend_micros_row_at_card(
+    invoice::derive_spend_micros_row_at_rate_card(
         &history.current(),
         priced_from_ms,
         &live,

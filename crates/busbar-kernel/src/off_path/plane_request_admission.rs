@@ -259,7 +259,7 @@ pub fn group_entries<'b>(
     // group may take one as its name, as a 1.5.5 member set could.
     let core_word = |name: &str| {
         RESERVED_SECTION_KEYS.contains(&name)
-            || crate::config::prepass::PLANE_CARD_KEYS.contains(&name)
+            || crate::config::prepass::PLANE_RATE_CARD_KEYS.contains(&name)
             || [PLANE_ROUTES_KEY, PLANE_INSECURE_TRANSPORT_KEY].contains(&name)
     };
     let parents = if group_paths.is_empty() {

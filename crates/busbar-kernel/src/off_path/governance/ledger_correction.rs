@@ -1545,7 +1545,7 @@ impl GovState {
             }
             if let Some(history) = crate::rate_apply::dated_history() {
                 if history.current().entry_at(adj.rate_card_epoch_ms).is_none() {
-                    return Ok(Err(AdjustRefused::NoCardInForce {
+                    return Ok(Err(AdjustRefused::NoRateCardInForce {
                         at: adj.rate_card_epoch_ms,
                     }));
                 }
@@ -1635,7 +1635,7 @@ impl GovState {
                         .rate_card_for_raw_era(metered_era, adj.rate_card_epoch_ms)
                         .is_none()
                 {
-                    return Ok(Err(AdjustRefused::NoCardInForce {
+                    return Ok(Err(AdjustRefused::NoRateCardInForce {
                         at: adj.rate_card_epoch_ms,
                     }));
                 }
