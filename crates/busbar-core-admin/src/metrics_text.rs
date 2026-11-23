@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The admin `/metrics` text encoder: Prometheus text 0.0.4 and OpenMetrics, written by core with
+//! The admin `/metrics` text encoder: text exposition 0.0.4 and OpenMetrics, written by core with
 //! no dependency (ADMIN-API-1.6 section 12).
 //!
 //! It walks the snapshot families once, in the order the recorder produced them, and appends to one
@@ -15,8 +15,8 @@ use std::fmt::{self, Write};
 /// The two text representations `Accept` can select.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Format {
-    /// Prometheus text exposition 0.0.4 (`text/plain; version=0.0.4`).
-    Prometheus,
+    /// Text exposition 0.0.4 (`text/plain; version=0.0.4`).
+    PlainText,
     /// OpenMetrics text (`application/openmetrics-text`).
     OpenMetrics,
 }
@@ -24,7 +24,7 @@ pub(crate) enum Format {
 impl Format {
     pub(crate) const fn content_type(self) -> &'static str {
         match self {
-            Self::Prometheus => "text/plain; version=0.0.4; charset=utf-8",
+            Self::PlainText => "text/plain; version=0.0.4; charset=utf-8",
             Self::OpenMetrics => "application/openmetrics-text; version=1.0.0; charset=utf-8",
         }
     }

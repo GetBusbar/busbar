@@ -265,7 +265,7 @@ pub fn page(snapshot: &Snapshot, window: &Window) -> RateHistoryPage {
 /// resolves them and its spans in force computed over the whole stored history.
 #[must_use]
 pub fn entries(snapshot: &Snapshot) -> Vec<RateHistoryEntry> {
-    // The spans depend on dates, voids and keys only, never on a figure: no card is built.
+    // The spans depend on dates, voids and keys only, never on a figure: no rate card is built.
     let history = snapshot.history(|_| RateCard::absent(0));
     let view = history.current();
     let mut spans = in_force(&view);
@@ -284,7 +284,7 @@ pub fn entries(snapshot: &Snapshot) -> Vec<RateHistoryEntry> {
         .collect()
 }
 
-/// Where each entry is the card in force: the answer of `entry_at` is constant between two
+/// Where each entry is the rate card in force: the answer of `entry_at` is constant between two
 /// consecutive window boundaries, so it is asked once per boundary and runs of one owner merged.
 fn in_force(view: &HistoryView<'_>) -> BTreeMap<EntryKey, Vec<RateHistorySpan>> {
     let mut bounds = vec![0u64];
@@ -370,11 +370,11 @@ fn row(
         correction,
         migrated_from,
         envelope: stored.correction.as_deref().map(hex::encode),
-        card: card(&stored.card),
+        card: rate_card(&stored.card),
     }
 }
 
-fn card(fields: &CardFields) -> RateHistoryCard {
+fn rate_card(fields: &CardFields) -> RateHistoryCard {
     let flat = fields.rate_card.as_ref().map(|lanes| RateHistoryPlaneCard {
         plane: None,
         lanes: lanes
@@ -427,8 +427,8 @@ fn card(fields: &CardFields) -> RateHistoryCard {
 }
 
 /// A lane's rates: the four token classes as the configuration stores them (`cache_write` only
-/// when configured) and every open class, each with the figure the card prices it at.
-fn lane_rates(lane: &str, card_lane: String, rates: &RateEntryCfg) -> RateHistoryLane {
+/// when configured) and every open class, each with the figure the rate card prices it at.
+fn lane_rates(lane: &str, rate_card_lane: String, rates: &RateEntryCfg) -> RateHistoryLane {
     let priced = rates.raw_tier_rates();
     let tiers = [
         ("input", Some(rates.input_utok), priced.input),
@@ -456,12 +456,12 @@ fn lane_rates(lane: &str, card_lane: String, rates: &RateEntryCfg) -> RateHistor
     );
     RateHistoryLane {
         lane: lane.to_string(),
-        card_lane,
+        card_lane: rate_card_lane,
         rates: out,
     }
 }
 
-/// A rate the card holds as whole nano-units: its micro-unit text is exact by construction.
+/// A rate the rate card holds as whole nano-units: its micro-unit text is exact by construction.
 fn exact_rate(class: &str, nanos: u64) -> RateHistoryRate {
     RateHistoryRate {
         class: class.to_string(),
