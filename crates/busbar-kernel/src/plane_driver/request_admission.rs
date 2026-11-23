@@ -393,6 +393,22 @@ impl RequestRoutes {
         approves(key, self.scope_kind.as_deref(), name)
     }
 
+    /// Approve's item half before the plane names the item (DESIGN-REFINE GS-1): whether `key`'s
+    /// grant of this seat's kind names at least one item this seat's walk holds, by the walk's own
+    /// lookups (`held`, and a member-granted section member set's members). A key whose list names none
+    /// of them can reach nothing here whatever the request asks for, so it is refused before the
+    /// plane judges the request's shape. A key holding no grant of the seat's kind, and a seat
+    /// that declares none, are left to the kind half (`grant::holds_kind`) and the walk.
+    pub(crate) fn names_a_held_item(&self, key: &VirtualKey) -> bool {
+        self.scope_kind.as_deref().is_none_or(|kind| {
+            let grants = crate::plane_grants::grant::Grants::of(key);
+            !grants.holds_kind(kind)
+                || grants.reaches_any(kind, |item| {
+                    self.held(item).is_some() || self.section_member_named(item)
+                })
+        })
+    }
+
     // Catalog and registration walks are ordinary member set/direct scope. Member-granted member sets are
     // the section member sets, granted per member in `section_grants` (#108, R5).
     fn member_grants(
