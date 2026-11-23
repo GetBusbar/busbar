@@ -236,7 +236,7 @@ mod fixture {
     use super::*;
     use crate::raw::KindCode;
     use crate::raw::{Bytes, ChainBytes, Host, Out, Status, Token};
-    use crate::shim::{ChainFut, Opening, Starts, Step};
+    use crate::shim::{ChainFut, Opening, Step};
     use crate::slots::{ChainBox, ChainRef, Slots};
     use crate::vt::{ChainArgs, kind};
 
@@ -279,10 +279,7 @@ mod fixture {
         fn opened(_token: Token, _out: &mut Out<'_>) -> Status {
             Status::OK
         }
-    }
-
-    impl Starts<0> for Fixture {
-        fn start<'i>(
+        fn start<'i, const S: usize>(
             _p: &'i (),
             _h: &'static Host,
             args: ChainArgs<'_>,

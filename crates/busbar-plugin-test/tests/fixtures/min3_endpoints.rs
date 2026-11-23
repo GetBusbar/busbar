@@ -246,7 +246,7 @@ pub mod transport {
 /// `long-dest` (2,049 bytes), `bad-op` (op SECRET), `egress-five` (egress class 5) and `bit-200` (TLS_REQUIRED with
 /// the retired 0x200). Any other config answers no record.
 pub mod raw {
-    use busbar_ffi::shim::{ChainFut, Image, Opening, Starts, Step};
+    use busbar_ffi::shim::{ChainFut, Image, Opening, Step};
     use busbar_ffi::slots::{ChainBox, ChainRef, Slots};
     use busbar_ffi::vt::kind;
     use busbar_ffi::{plugin, Bytes, ChainBytes, LinkedPlugin, Out, Status, Str, Token};
@@ -375,10 +375,7 @@ pub mod raw {
         fn opened(token: Token, out: &mut Out<'_>) -> Status {
             bridge::opened(token, out)
         }
-    }
-
-    impl Starts<0> for RawImage {
-        fn start<'i>(
+        fn start<'i, const S: usize>(
             _p: &'i RawPlugin,
             _h: &'static Host,
             _args: ChainArgs<'_>,

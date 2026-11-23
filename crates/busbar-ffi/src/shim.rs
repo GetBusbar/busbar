@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The plugin-side entries (IF §6.4; core 3.0, interface revision C.3) and the safe adapter traits `kind!`
+//! The plugin-side entries (IF §6.4; core 3.0, interface revision C.3) and the safe `Image` trait `kind!`
 //! and `plugin!` implement.
 //!
 //! Every entry has the one shape `Entry(inst, host, &Call, &mut RawOut)`. There are five kind shims, one per
@@ -70,7 +70,15 @@ pub enum Opening<R, X> {
     Chain(ChainFut<'static, R>, X),
 }
 
-/// One image: what `plugin!` emits per plugin type, over the kind-independent header entries.
+/// One image: what `plugin!` emits per plugin type, over the kind-independent header entries, and the
+/// per-slot methods of its kind's table (`kind!` writes them out, slot by slot, inside its one impl).
+///
+/// The five slot methods are one per role a table position can have, each generic over the slot `S`
+/// (the method's index in its kind's table): `call` (a plain sync method), `begin` (a session opener),
+/// `on` (a method on a live session), `end` (the method that consumes its session) and `start` (an async
+/// method). A call that does not follow the method's layout (a short head, a missing text or blob) is the
+/// image's FAULT. A slot with no method of that role is FAULT too: that is the default, and no table
+/// position of the role points there (`plain`, `opens`, `on_session`, `ends` and `starts` build them).
 pub trait Image: Sized + 'static {
     type Plugin: Send + Sync + 'static;
     type Session: Send + 'static;
@@ -98,55 +106,61 @@ pub trait Image: Sized + 'static {
     fn parked(token: Token, out: &mut Out<'_>) -> Status;
     /// After a session opener's `Ok`: write the session TOKEN first in the answer; returns OK.
     fn opened(token: Token, out: &mut Out<'_>) -> Status;
-}
 
-/// A plain sync method, one impl per slot `S` (the method's index in its kind's table). A call that does
-/// not follow the method's layout (a short head, a missing text or blob) is the adapter's FAULT.
-pub trait Plain<const S: usize>: Image {
-    fn call(p: &Self::Plugin, h: &'static Host, args: Args<'_>, out: &mut Out<'_>) -> Status;
-}
+    /// The plain sync method at slot `S`.
+    fn call<const S: usize>(
+        _p: &Self::Plugin,
+        _h: &'static Host,
+        _args: Args<'_>,
+        _out: &mut Out<'_>,
+    ) -> Status {
+        Status::FAULT
+    }
 
-/// A session opener: Ok = the new session, which the shim inserts before `Image::opened` writes its
-/// TOKEN; Err = the status of the FAIL written (or FAULT for a call off its layout).
-pub trait Opens<const S: usize>: Image {
-    fn begin(
-        p: &Self::Plugin,
-        h: &'static Host,
-        args: Args<'_>,
-        out: &mut Out<'_>,
-    ) -> Result<Self::Session, Status>;
-}
+    /// The session opener at slot `S`: Ok = the new session, which the shim inserts before
+    /// `Image::opened` writes its TOKEN; Err = the status of the FAIL written (or FAULT for a call off its
+    /// layout).
+    fn begin<const S: usize>(
+        _p: &Self::Plugin,
+        _h: &'static Host,
+        _args: Args<'_>,
+        _out: &mut Out<'_>,
+    ) -> Result<Self::Session, Status> {
+        Err(Status::FAULT)
+    }
 
-/// A method on a live session: the shim resolves `Call::session` to `&mut Session`.
-pub trait OnSession<const S: usize>: Image {
-    fn on(
-        p: &Self::Plugin,
-        h: &'static Host,
-        s: &mut Self::Session,
-        args: Args<'_>,
-        out: &mut Out<'_>,
-    ) -> Status;
-}
+    /// The method on a live session at slot `S`: the shim resolves `Call::session` to `&mut Session`.
+    fn on<const S: usize>(
+        _p: &Self::Plugin,
+        _h: &'static Host,
+        _s: &mut Self::Session,
+        _args: Args<'_>,
+        _out: &mut Out<'_>,
+    ) -> Status {
+        Status::FAULT
+    }
 
-/// A method that consumes its session: the shim removes it first.
-pub trait Ends<const S: usize>: Image {
-    fn end(
-        p: &Self::Plugin,
-        h: &'static Host,
-        s: Self::Session,
-        args: Args<'_>,
-        out: &mut Out<'_>,
-    ) -> Status;
-}
+    /// The method at slot `S` that consumes its session: the shim removes it first.
+    fn end<const S: usize>(
+        _p: &Self::Plugin,
+        _h: &'static Host,
+        _s: Self::Session,
+        _args: Args<'_>,
+        _out: &mut Out<'_>,
+    ) -> Status {
+        Status::FAULT
+    }
 
-/// An async method: start the chain future over the plugin it borrows. None: the call is off its layout
-/// (FAULT). Nothing borrowed from `args` can enter the future: numbers are copied, bytes are `ChainBytes`.
-pub trait Starts<const S: usize>: Image {
-    fn start<'i>(
-        p: &'i Self::Plugin,
-        h: &'static Host,
-        args: ChainArgs<'_>,
-    ) -> Option<(ChainFut<'i, Self::Reply>, Self::Inbox)>;
+    /// The async method at slot `S`: start the chain future over the plugin it borrows. None: the call is
+    /// off its layout (FAULT). Nothing borrowed from `args` can enter the future: numbers are copied, bytes
+    /// are `ChainBytes`.
+    fn start<'i, const S: usize>(
+        _p: &'i Self::Plugin,
+        _h: &'static Host,
+        _args: ChainArgs<'_>,
+    ) -> Option<(ChainFut<'i, Self::Reply>, Self::Inbox)> {
+        None
+    }
 }
 
 std::thread_local! {
@@ -218,7 +232,7 @@ fn drive_new<M: Image>(
 /// # Safety
 /// Uphold the module entry contract: this is `M`'s live instance, borrowed only for the call; `call` and
 /// `out` stay valid throughout. The adapter receives a shared plugin borrow and cannot free the instance.
-unsafe extern "C" fn plain_entry<M: Plain<S>, const S: usize>(
+unsafe extern "C" fn plain_entry<M: Image, const S: usize>(
     inst: *const c_void,
     h: &'static Host,
     call: &Call<'_>,
@@ -231,13 +245,13 @@ unsafe extern "C" fn plain_entry<M: Plain<S>, const S: usize>(
     };
     let mut out = Out::new(out, h);
     let _clock = Clock::enter(call.mono_ns());
-    contain(|| <M as Plain<S>>::call(i.plugin(), h, Args::new(call), &mut out))
+    contain(|| M::call::<S>(i.plugin(), h, Args::new(call), &mut out))
 }
 
 /// # Safety
 /// Uphold the module entry contract. The new session is inserted into this same instance; the host owns
 /// the returned token and must retain the instance until end or cancel.
-unsafe extern "C" fn opens_entry<M: Opens<S>, const S: usize>(
+unsafe extern "C" fn opens_entry<M: Image, const S: usize>(
     inst: *const c_void,
     h: &'static Host,
     call: &Call<'_>,
@@ -251,7 +265,7 @@ unsafe extern "C" fn opens_entry<M: Opens<S>, const S: usize>(
     let mut out = Out::new(out, h);
     let _clock = Clock::enter(call.mono_ns());
     contain(
-        || match <M as Opens<S>>::begin(i.plugin(), h, Args::new(call), &mut out) {
+        || match M::begin::<S>(i.plugin(), h, Args::new(call), &mut out) {
             Ok(session) => match i.sessions().insert_raw(session) {
                 Some((index, generation)) => M::opened(pack(true, index, generation), &mut out),
                 None => Status::FAULT,
@@ -264,7 +278,7 @@ unsafe extern "C" fn opens_entry<M: Opens<S>, const S: usize>(
 /// # Safety
 /// Uphold the module entry contract. Exclude every other access or removal of the session
 /// `call.session` names until the adapter's mutable session borrow ends; the slot remains instance-owned.
-unsafe extern "C" fn on_session_entry<M: OnSession<S>, const S: usize>(
+unsafe extern "C" fn on_session_entry<M: Image, const S: usize>(
     inst: *const c_void,
     h: &'static Host,
     call: &Call<'_>,
@@ -287,7 +301,7 @@ unsafe extern "C" fn on_session_entry<M: OnSession<S>, const S: usize>(
         let Some(s) = i.sessions().get_mut_raw(index, generation) else {
             return Status::FAULT;
         };
-        <M as OnSession<S>>::on(i.plugin(), h, s, Args::new(call), &mut out)
+        M::on::<S>(i.plugin(), h, s, Args::new(call), &mut out)
     })
 }
 
@@ -295,7 +309,7 @@ unsafe extern "C" fn on_session_entry<M: OnSession<S>, const S: usize>(
 /// Uphold the module entry contract, with exclusive ownership of the session token through removal and
 /// the adapter call. The removed session is consumed here; the host must retire its handle before
 /// allowing another use, while retaining the instance through this call.
-unsafe extern "C" fn ends_entry<M: Ends<S>, const S: usize>(
+unsafe extern "C" fn ends_entry<M: Image, const S: usize>(
     inst: *const c_void,
     h: &'static Host,
     call: &Call<'_>,
@@ -313,7 +327,7 @@ unsafe extern "C" fn ends_entry<M: Ends<S>, const S: usize>(
     let mut out = Out::new(out, h);
     let _clock = Clock::enter(call.mono_ns());
     contain(|| match i.sessions().remove_raw(index, generation) {
-        Some(s) => <M as Ends<S>>::end(i.plugin(), h, s, Args::new(call), &mut out),
+        Some(s) => M::end::<S>(i.plugin(), h, s, Args::new(call), &mut out),
         None => Status::FAULT,
     })
 }
@@ -322,7 +336,7 @@ unsafe extern "C" fn ends_entry<M: Ends<S>, const S: usize>(
 /// Uphold the module entry contract. Retain the instance and every blob of `call` (immutable) until any
 /// returned chain retires: `tie` erases the plugin borrow, and `drive_new` parks the future only in this
 /// instance; its `ChainBytes` point at the blobs.
-unsafe extern "C" fn starts_entry<M: Starts<S>, const S: usize>(
+unsafe extern "C" fn starts_entry<M: Image, const S: usize>(
     inst: *const c_void,
     h: &'static Host,
     call: &Call<'_>,
@@ -339,8 +353,7 @@ unsafe extern "C" fn starts_entry<M: Starts<S>, const S: usize>(
         let Some(id) = ChainId::mint(i.serial()) else {
             return Status::FAULT;
         };
-        let Some((fut, extra)) = <M as Starts<S>>::start(i.plugin(), h, ChainArgs::new(call, &id))
-        else {
+        let Some((fut, extra)) = M::start::<S>(i.plugin(), h, ChainArgs::new(call, &id)) else {
             return Status::FAULT;
         };
         drive_new::<M>(i.chains(), ChainBox::new(tie(fut), id, extra), &mut out)
@@ -348,27 +361,27 @@ unsafe extern "C" fn starts_entry<M: Starts<S>, const S: usize>(
 }
 
 /// The table position of a plain sync method of image `M` at slot `S`.
-pub const fn plain<M: Plain<S>, const S: usize>() -> Slot<M> {
+pub const fn plain<M: Image, const S: usize>() -> Slot<M> {
     let entry: Entry = plain_entry::<M, S>;
     Slot::new(entry)
 }
 /// The table position of a session opener.
-pub const fn opens<M: Opens<S>, const S: usize>() -> Slot<M> {
+pub const fn opens<M: Image, const S: usize>() -> Slot<M> {
     let entry: Entry = opens_entry::<M, S>;
     Slot::new(entry)
 }
 /// The table position of a method on a live session.
-pub const fn on_session<M: OnSession<S>, const S: usize>() -> Slot<M> {
+pub const fn on_session<M: Image, const S: usize>() -> Slot<M> {
     let entry: Entry = on_session_entry::<M, S>;
     Slot::new(entry)
 }
 /// The table position of the method that consumes its session.
-pub const fn ends<M: Ends<S>, const S: usize>() -> Slot<M> {
+pub const fn ends<M: Image, const S: usize>() -> Slot<M> {
     let entry: Entry = ends_entry::<M, S>;
     Slot::new(entry)
 }
 /// The table position of an async method.
-pub const fn starts<M: Starts<S>, const S: usize>() -> Slot<M> {
+pub const fn starts<M: Image, const S: usize>() -> Slot<M> {
     let entry: Entry = starts_entry::<M, S>;
     Slot::new(entry)
 }

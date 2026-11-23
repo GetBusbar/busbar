@@ -1092,9 +1092,7 @@ mod call_tests {
 
     use crate::header::{LinkedPlugin, STAMP_KIND_AT, STAMP_SIZE, StampBytes, plugin};
     use crate::raw::{ChainBytes, HostFns, KindCode, Out, Str};
-    use crate::shim::{
-        self, ChainFut, Ends, Image, OnSession, Opening, Opens, Plain, Starts, Step,
-    };
+    use crate::shim::{self, ChainFut, Image, Opening, Step};
     use crate::slots::{ChainBox, ChainRef, Inst, Slots, unpack};
     use crate::vt::{Args, ChainArgs, Table, kind};
 
@@ -1202,11 +1200,14 @@ mod call_tests {
             assert!(put(out, TAG_TOKEN, token));
             Status::OK
         }
-    }
 
-    /// Plain: answers plugin + head number + the length of blob 0 + the clock handed in.
-    impl Plain<PLAIN> for Fx {
-        fn call(p: &u64, _h: &'static Host, args: Args<'_>, out: &mut Out<'_>) -> Status {
+        /// Plain: answers plugin + head number + the length of blob 0 + the clock handed in.
+        fn call<const S: usize>(
+            p: &u64,
+            _h: &'static Host,
+            args: Args<'_>,
+            out: &mut Out<'_>,
+        ) -> Status {
             let (Some(n), Some(blob)) = (first(&args), args.blob(0)) else {
                 return Status::FAULT;
             };
@@ -1218,10 +1219,8 @@ mod call_tests {
                 Status::FAULT
             }
         }
-    }
-    /// Opens: the session's state is the head number.
-    impl Opens<OPENS> for Fx {
-        fn begin(
+        /// Opens: the session's state is the head number.
+        fn begin<const S: usize>(
             _p: &u64,
             _h: &'static Host,
             args: Args<'_>,
@@ -1231,10 +1230,8 @@ mod call_tests {
                 .map(|n| Live(u64::from(n)))
                 .ok_or(Status::FAULT)
         }
-    }
-    /// On a session: adds the head number to the session and answers the sum.
-    impl OnSession<ON> for Fx {
-        fn on(
+        /// On a session: adds the head number to the session and answers the sum.
+        fn on<const S: usize>(
             _p: &u64,
             _h: &'static Host,
             s: &mut Live,
@@ -1251,21 +1248,23 @@ mod call_tests {
                 Status::FAULT
             }
         }
-    }
-    /// Ends: answers the session's last state.
-    impl Ends<ENDS> for Fx {
-        fn end(_p: &u64, _h: &'static Host, s: Live, _args: Args<'_>, out: &mut Out<'_>) -> Status {
+        /// Ends: answers the session's last state.
+        fn end<const S: usize>(
+            _p: &u64,
+            _h: &'static Host,
+            s: Live,
+            _args: Args<'_>,
+            out: &mut Out<'_>,
+        ) -> Status {
             if put(out, TAG_ECHO, s.0) {
                 Status::OK
             } else {
                 Status::FAULT
             }
         }
-    }
-    /// Starts: pends as many times as the head's number says (once without a head), then answers the length
-    /// of blob 0, read inside the chain. The future holds a [`ChainDrop`].
-    impl Starts<STARTS> for Fx {
-        fn start<'i>(
+        /// Starts: pends as many times as the head's number says (once without a head), then answers the length
+        /// of blob 0, read inside the chain. The future holds a [`ChainDrop`].
+        fn start<'i, const S: usize>(
             _p: &'i u64,
             _h: &'static Host,
             args: ChainArgs<'_>,
