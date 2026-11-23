@@ -1488,6 +1488,27 @@ impl MeterCounts {
         "tokens_cache_write",
     ];
 
+    /// The count each of [`Self::COLUMNS`] holds, at the same position.
+    #[must_use]
+    pub fn columns(&self) -> [Count; 4] {
+        [
+            self.tokens_input,
+            self.tokens_output,
+            self.tokens_cache_read,
+            self.tokens_cache_write,
+        ]
+    }
+
+    /// The count each of [`Self::COLUMNS`] holds, at the same position, to write.
+    pub fn columns_mut(&mut self) -> [&mut Count; 4] {
+        [
+            &mut self.tokens_input,
+            &mut self.tokens_output,
+            &mut self.tokens_cache_read,
+            &mut self.tokens_cache_write,
+        ]
+    }
+
     /// The class whose count each of [`Self::COLUMNS`] holds, at the same position: the class a
     /// plane declared the column's name for (`units::legacy_class`).
     #[must_use]
