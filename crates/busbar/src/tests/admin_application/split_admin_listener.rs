@@ -78,8 +78,10 @@ async fn split_admin_listener_no_double_exposure() {
 
     assert_eq!(
         get(data_addr, &admin_path, Some("admintok")).await,
-        404,
-        "data router must NOT serve the admin surface even for an authenticated admin request"
+        401,
+        "data router must NOT serve the admin surface even for an authenticated admin request: \
+         the data listener authenticates before it routes (fail closed), and an admin credential \
+         is no data credential"
     );
 
     assert_eq!(get(admin_addr, "/healthz", None).await, 200);

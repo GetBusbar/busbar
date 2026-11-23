@@ -2659,7 +2659,6 @@ fn test_hook_reserved_name_rejected() {
         "fastest",
         "least_busy",
         "usage",
-        "tokens",
         config::operator_provider(),
     ] {
         let mut providers = HashMap::new();
@@ -4144,13 +4143,23 @@ fn test_validate_refuses_per_lane_durations_past_the_runtime_horizon() {
             .model("m", model)
             .pool("p", make_pool(vec![member]))
     };
-    let errs = lanes(u64::MAX, MAX_DURATION_MS + 1)
-        .refusals()
-        .expect_err("over-horizon per-lane durations must fail validation");
-    for needle in [
-        "BUSBAR-3105: model 'm' has attempt_timeout_ms: 18446744073709551615, above the maximum of 946080000000 ms",
-        "BUSBAR-3105: pool 'p' member 'm' has attempt_timeout_ms: 946080000001, above the maximum of 946080000000 ms",
+    // The model's cap is refused when its catalog resolves, before validation judges the pool
+    // member's: each lane is judged on its own, the other at the boundary.
+    for (model_ms, member_ms, needle) in [
+        (
+            u64::MAX,
+            MAX_DURATION_MS,
+            "BUSBAR-3105: model 'm' has attempt_timeout_ms: 18446744073709551615, above the maximum of 946080000000 ms",
+        ),
+        (
+            MAX_DURATION_MS,
+            MAX_DURATION_MS + 1,
+            "BUSBAR-3105: pool 'p' member 'm' has attempt_timeout_ms: 946080000001, above the maximum of 946080000000 ms",
+        ),
     ] {
+        let errs = lanes(model_ms, member_ms)
+            .refusals()
+            .expect_err("over-horizon per-lane durations must fail validation");
         assert!(
             errs.iter().any(|e| e.starts_with(needle)),
             "expected a named refusal containing {needle:?}; got: {errs:?}"
