@@ -115,7 +115,7 @@ pub(crate) async fn admit_format_with(
             pending_operations: 4096,
             conflict_retries: 16,
             scan_items: 4096,
-            // Include framing above the existing 16-MiB OAuth logical cell.
+            // Include framing above the existing 16-MiB issuer logical cell.
             scan_bytes: 32 * 1024 * 1024,
         },
         // The configured adapter may initialize only a proven wholly empty
@@ -1506,7 +1506,7 @@ pub(crate) async fn compose_book(
         &super::durability::DurabilityConfig::default(),
         node,
         journal,
-        Some(&crate::root::kernel::ROOT_CARD),
+        Some(&crate::root::kernel::ROOT_RATE_CARD),
         journal_history_budget(),
     )
     .await
@@ -1559,8 +1559,9 @@ pub(crate) struct BookPreparation {
     lease_watch: Option<LeaseWatch>,
     node_lease_task: Option<NodeLeaseTask>,
     node_lease: Option<Arc<busbar_kernel::persistence::boot_identity::NodeLease>>,
-    /// Whether this book binds and boots the rate-card history (`ROOT_CARD`) itself: always, but for
-    /// a test that bound that history over its own Store calls first ([`book_over_kept_prices`]).
+    /// Whether this book binds and boots the rate-card history (`ROOT_RATE_CARD`) itself: always,
+    /// but for a test that bound that history over its own Store calls first
+    /// ([`book_over_kept_prices`]).
     binds_prices: bool,
 }
 struct LeaseWatch {
@@ -1771,7 +1772,7 @@ impl BookPreparation {
         );
         self.phase = BookPhase::BindPrices;
         if self.binds_prices {
-            super::kernel::ROOT_CARD.keep_in_store(self.core.clone(), node)?;
+            super::kernel::ROOT_RATE_CARD.keep_in_store(self.core.clone(), node)?;
         }
         self.phase = BookPhase::BuildDurability;
         self.durability = Some(
@@ -1787,7 +1788,7 @@ impl BookPreparation {
         );
         self.phase = BookPhase::BootPrices;
         if self.binds_prices {
-            super::kernel::ROOT_CARD.boot_bound_store().await?;
+            super::kernel::ROOT_RATE_CARD.boot_bound_store().await?;
         }
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -1987,16 +1988,16 @@ pub async fn book(
     .map(|(book, _)| book)
 }
 
-/// The boot book over a rate-card history the caller already bound and booted (`ROOT_CARD`, over
-/// its own Store calls, as a test that injects price-history faults does): every other phase is the
-/// production book's, so the node it serves has its journal, response-intent signer and audit. A
-/// history that is not bound yet is refused: a book never serves without one.
+/// The boot book over a rate-card history the caller already bound and booted (`ROOT_RATE_CARD`,
+/// over its own Store calls, as a test that injects price-history faults does): every other phase
+/// is the production book's, so the node it serves has its journal, response-intent signer and
+/// audit. A history that is not bound yet is refused: a book never serves without one.
 #[cfg(test)]
 pub(crate) async fn book_over_kept_prices(
     app: &busbar_kernel::state::App,
     store: &str,
 ) -> Result<super::durability::NodeBook, BookFailure> {
-    if !super::kernel::ROOT_CARD.keeps_store() {
+    if !super::kernel::ROOT_RATE_CARD.keeps_store() {
         return Err(BookFailure::unstarted(
             "the caller has not bound the rate-card history".into(),
         ));
@@ -2033,7 +2034,7 @@ mod start_scan_tests;
 /// scheme gives its security, its default port and the carrier it rides, and the build must assign that carrier
 /// to a transport image. No plugin is asked what a URL means and nothing is opened. `rows` is the configuration's
 /// admitted plugins; the build's carrier assignment is read from its own generated tables, a separately installed
-/// carrier's image counting only when `rows` admits it (so a ws:// provider with no websocket image installed is
+/// carrier's image counting only when `rows` admits it (so a ws:// provider with no carrier image for that scheme installed is
 /// refused here, at configuration, never at request time).
 pub(crate) fn locate_provider_destination(
     rows: &Arc<dyn PluginRows>,

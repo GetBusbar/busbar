@@ -957,8 +957,9 @@ mod tests {
             assert!(!validator.is_valid(&bad), "{bad}");
             assert!(!parses(&bad), "{bad}");
         }
-        // The card and fee are the plane block's (ROOT-TERM-CUT): the wire schema names neither (a
-        // stored overlay's are still read, and `put_config_settings` refuses a request naming one).
+        // The rate card and fee are the plane block's (ROOT-TERM-CUT): the wire schema names
+        // neither (a stored overlay's are still read, and `put_config_settings` refuses a request
+        // naming one).
         for retired in [json!({"per_request_fee": 42}), json!({"rate_card": {}})] {
             assert!(!validator.is_valid(&retired), "{retired}");
         }
