@@ -22,7 +22,7 @@ pub struct ConfiguredUpstreams {
 #[derive(Clone)]
 struct Registration {
     definition: Arc<UpstreamDef>,
-    dialect: Option<Box<str>>,
+    protocol: Option<Box<str>>,
 }
 
 impl ConfiguredUpstreams {
@@ -39,13 +39,13 @@ impl ConfiguredUpstreams {
         &mut self,
         name: Box<str>,
         definition: Arc<UpstreamDef>,
-        dialect: Option<Box<str>>,
+        protocol: Option<Box<str>>,
     ) {
         self.by_name.insert(
             name,
             Registration {
                 definition,
-                dialect,
+                protocol,
             },
         );
     }
@@ -108,7 +108,7 @@ impl Upstreams for ConfiguredUpstreams {
     fn registration(&self, name: &str) -> Option<(Arc<UpstreamDef>, Option<&str>)> {
         self.by_name
             .get(name)
-            .map(|r| (Arc::clone(&r.definition), r.dialect.as_deref()))
+            .map(|r| (Arc::clone(&r.definition), r.protocol.as_deref()))
     }
 }
 
