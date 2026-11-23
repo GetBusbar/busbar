@@ -1450,6 +1450,7 @@ async fn amend_rate_history_outcome(
         .map_err(|refused| match refused {
             crate::root::kernel::AmendRefused::NoHistory => GovernanceError::NotFound,
             crate::root::kernel::AmendRefused::NoSolePriceTable => GovernanceError::Validation,
+            crate::root::kernel::AmendRefused::StaleBase => GovernanceError::Conflict,
             crate::root::kernel::AmendRefused::Fee(
                 busbar_kernel_ledger::cost::FeeRefused::NoFlatFee,
             ) => {
