@@ -99,6 +99,11 @@ struct Table {
     fail_defaults: std::sync::atomic::AtomicBool,
     /// Whether the framer's head states the body's length (`HeadDefaults::states_length`).
     states_length: std::sync::atomic::AtomicBool,
+    /// Whether every far end's session states S_MULTIPLEX (an HTTP/2 session): only then is an open request
+    /// body carried.
+    multiplexes: std::sync::atomic::AtomicBool,
+    /// Whether each open's request body was open (`OpenDesc::open_body`).
+    open_bodies: Mutex<Vec<bool>>,
 }
 
 fn piece(kind: PieceKind, len: usize, status: Option<(u32, Option<u64>)>) -> Piece {
@@ -157,6 +162,7 @@ impl Table {
                 .map(|(_, v)| v.to_vec()),
         );
         self.withins.lock().unwrap().push(d.within.to_vec());
+        self.open_bodies.lock().unwrap().push(d.open_body);
         self.opened.lock().unwrap().push((
             d.target.to_string(),
             d.fields
@@ -178,6 +184,17 @@ impl Table {
             .map(|(_, s)| s.clone())
             .unwrap_or(Script::Refused);
         let id = self.next.fetch_add(1, Ordering::SeqCst) + 1;
+        // An open body rides only a session that states S_MULTIPLEX: on any other the connector refuses it
+        // at its first poll, before a byte of it is sent, so its first read answers the refusal.
+        if d.open_body && !self.multiplexes.load(Ordering::SeqCst) {
+            self.read_fails
+                .lock()
+                .unwrap()
+                .insert(id, ConnError::Refused);
+            self.live.lock().unwrap().insert(id, VecDeque::new());
+            self.bytes.lock().unwrap().insert(id, VecDeque::new());
+            return Ok(ConnId(id));
+        }
         let (pieces, bytes) = match script {
             Script::Refused => return Err(ConnError::Refused),
             Script::OpenFails(err) => return Err(err),
@@ -5372,6 +5389,9 @@ mod auth_fields_copy_tests;
 
 #[path = "native_credential_custody_tests.rs"]
 mod native_credential_custody_tests;
+
+#[path = "far_end_open_body_tests.rs"]
+mod far_end_open_body_tests;
 
 #[tokio::test]
 async fn native_credential_hashes_exact_body_bytes() {
