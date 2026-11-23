@@ -90,6 +90,13 @@ fn priced_m0() -> Value {
     priced(&["m0"])
 }
 
+/// The llm plane's acceptance of its plaintext loopback upstream (TRANSPORT-SECURITY-POLICY s4:
+/// `<kind>.<name>.insecure_transport`; absent = verified TLS only): without it the walk refuses
+/// the dial before a byte is sent, so the upstream's refusal never reaches the breaker.
+fn loopback_plaintext() -> Value {
+    json::json!({"accept": "plaintext", "reason": "loopback refusing upstream"})
+}
+
 /// The llm plane's card pricing every one of `models`. A present card is AUTHORITATIVE and
 /// COMPLETE (config_validate: a configured model with no rate entry is refused), so a
 /// configuration that adds a model prices it too.
@@ -210,6 +217,7 @@ async fn test_admin_v1_config_apply_body_swaps_and_carries_health() {
     document["providers"] = json::json!({"test-provider":{"api_key":{"file":upstream_key}}});
     document["pools"] = json::json!({"models": {"m0":{"provider":"test-provider","max_concurrent":4}}, "p":{"members":[{"model":"m0"}]}});
     document["pools"]["rate_card"] = priced_m0();
+    document["pools"]["insecure_transport"] = loopback_plaintext();
     let config_path = dir.join("config.json");
     let providers_path = dir.join("providers.json");
     std::fs::write(
@@ -261,6 +269,7 @@ async fn test_admin_v1_config_apply_body_swaps_and_carries_health() {
             "providers": {"test-provider": {"api_key": {"file": upstream_key}}},
             "pools": {
                 "rate_card": priced(&["m0", "m-applied"]),
+                "insecure_transport": loopback_plaintext(),
                 "models": {
                     "m0": {"provider": "test-provider", "max_concurrent": 4},
                     "m-applied": {"provider": "test-provider", "max_concurrent": 4}
@@ -384,6 +393,7 @@ async fn test_admin_v1_config_reload_swaps_disk_truth_and_carries_health() {
     document["providers"] = json::json!({"test-provider":{"api_key":{"file":upstream_key}}});
     document["pools"] = json::json!({"models": {"m0":{"provider":"test-provider","max_concurrent":4}}, "p":{"members":[{"model":"m0"}]}});
     document["pools"]["rate_card"] = priced_m0();
+    document["pools"]["insecure_transport"] = loopback_plaintext();
     let config_path = dir.join("config.json");
     let providers_path = dir.join("providers.json");
     std::fs::write(
@@ -399,6 +409,7 @@ async fn test_admin_v1_config_reload_swaps_disk_truth_and_carries_health() {
     models["m-new"] = json::json!({"provider":"test-provider","max_concurrent":4});
     disk["pools"] = json::json!({"models": models, "reload-pool":{"members":[{"model":"m0"},{"model":"m-new"}]}});
     disk["pools"]["rate_card"] = priced(&["m0", "m-new"]);
+    disk["pools"]["insecure_transport"] = loopback_plaintext();
     std::fs::write(&config_path, json::to_vec_pretty(&disk).unwrap()).unwrap();
     let (mut app, prepared) = crate::distribution::rig::native_admin::prepare(
         crate::distribution::rig::native_admin::AdminServing::new(
