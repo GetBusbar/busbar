@@ -4,7 +4,7 @@
 use crate::config::{ExportDefCfg, ExportDefs};
 use crate::export::projection::{
     produced_fields, resolve_projection, FieldValue, ProjectedRecord, Projection, ProjectionUnion,
-    PRODUCED_STREAMS,
+    PRODUCED_FLOWS,
 };
 use busbar_contract::export_calls::codes::ExportField;
 use busbar_contract::export_stream::ExportStream;
@@ -39,14 +39,14 @@ fn assert_error_mentions(errors: &[String], needles: &[&str]) {
 fn producerless_stream_is_a_loud_config_error() {
     let producerless: Vec<&str> = ExportStream::ALL
         .iter()
-        .filter(|s| !PRODUCED_STREAMS.contains(*s))
+        .filter(|s| !PRODUCED_FLOWS.contains(*s))
         .map(|s| s.as_token())
         .collect();
     assert_eq!(
         producerless.len(),
         6,
         "this release produces {} of the {} frozen streams; the producerless set is {producerless:?}",
-        PRODUCED_STREAMS.len(),
+        PRODUCED_FLOWS.len(),
         ExportStream::ALL.len()
     );
     for stream in producerless {
@@ -621,7 +621,7 @@ fn produced_fields_are_a_subset_of_the_documented_defaults() {
                 s.as_token()
             );
         }
-        if !PRODUCED_STREAMS.contains(s) {
+        if !PRODUCED_FLOWS.contains(s) {
             assert!(
                 produced_fields(*s).is_empty(),
                 "{} has no producer, so it can claim no produced fields",

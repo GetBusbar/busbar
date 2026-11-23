@@ -20,7 +20,7 @@
 //!    the member's sealed `base_url` and the plane's path spell. The connector judges and pins the
 //!    address and dials exactly it (CONNECTOR-19), so a name's refusal keeps 1.5.5's timing.
 //! 3. [`FarEnd::next`]: the connector's pieces, read through the task's own waker
-//!    ([`PollConns::poll_read`]). On the first status the breaker classifies it (the step-24
+//!    ([`super::EgressConns::poll_read`]). On the first status the breaker classifies it (the step-24
 //!    `Disposition`, 1.5.5's attempt classifier): a success is recorded and spends one unit of the
 //!    member's lifetime budget; a caller fault is relayed to the plane as it came; a hard failure
 //!    (a rejected key: 401/403) takes the member down across every member set and is relayed to the
@@ -39,9 +39,9 @@
 //! answer (the plane's stated one, else the deployment's). A plane that states a stream ceiling
 //! also has it stamped as the unit's deadline once the route is known ([`Egress::deadline_ns`]).
 //!
-//! The kernel names no plane here and no plugin: the connection table is the contract's
-//! [`PollConns`], the auth binding the contract's [`OutboundAuth`], and both are handed in by the
-//! composition root.
+//! The kernel names no plane here and no plugin: the connection table is the kernel's own
+//! [`super::EgressConns`] (the connector's calls as closures), the auth binding the contract's
+//! [`OutboundAuth`], and both are handed in by the composition root.
 
 use std::borrow::Cow;
 use std::future::Future;
@@ -59,15 +59,15 @@ use busbar_contract::caps::{CallId, Pass, ReasonCode, Route};
 use busbar_contract::clock::{Deadline, HostClock, Reading as HostReading};
 use busbar_contract::conn::codes::CAUSE_PROXY;
 use busbar_contract::conn::{
-    ConnCause, ConnError, ConnId, InstanceId, NeedId, OpenDesc, PieceKind, PollConns,
+    ConnCause, ConnError, ConnId, InstanceId, NeedId, OpenDesc, PieceKind,
 };
 use busbar_contract::kept::Text;
 use busbar_contract::transport::wire::{WireFault, WireStatus, WireStatusClass};
 use busbar_kernel_egress::{
     attempt::attempt_cap_ms,
     ports::{
-        disposition, net, Breaker, Capacity, Classified, DestinationId, Dispatched, Disposition,
-        Journal, Outcome, Permit, StatedLabels, Telemetry, UpstreamStatus,
+        disposition, net, Breaker, Classified, DestinationId, Dispatched, Disposition, Journal,
+        MemberPermits, Outcome, Permit, StatedLabels, Telemetry, UpstreamStatus,
     },
     walk::budget_secs,
     Member, Pool, Shape, Shed, Step, Taken, Walk, WalkPorts,
@@ -287,11 +287,11 @@ pub fn fixed_breaker(breaker: Arc<dyn Breaker>) -> BreakerSource {
 pub struct Egress {
     pub caller: InstanceId,
 
-    pub conns: Arc<dyn PollConns>,
+    pub conns: Arc<super::EgressConns>,
 
     pub breaker: BreakerSource,
 
-    pub capacity: Arc<dyn Capacity>,
+    pub capacity: Arc<MemberPermits>,
 
     pub clock: HostClock,
 
@@ -1600,7 +1600,9 @@ impl EgressFarEnd<'_> {
             attempt,
             pool: pool.clone(),
             destination: member.destination,
-            lane: member.lane,
+            // The member's name is its lane key (`plane<SEP>member`, as the seat built the
+            // pool): the dial names the lane it went to, shared, never copied.
+            lane: Some(member.name.clone()),
             unit: self.route.unit,
         };
         // The pick, the dispatch record and the live attempt share the member's, the member set's and
