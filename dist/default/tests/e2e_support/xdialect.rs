@@ -2970,9 +2970,22 @@ impl<'t> Matrix<'t> {
                 .any(|spelling| spelling["transport"].as_str() == Some("sigv4"))
         });
         if signs {
+            // The principal the verifier identifies is granted under its role binding (deny by
+            // default; a 1.5.5 upgrade writes the same `auth.role_bindings.aws."*"`, BUSBAR-3408):
+            // every item of the plane under test, as every minted key here is.
+            let grant = match plane {
+                "llm" => "allowed_pools",
+                "decisions" => "allowed_decisions",
+                "a2a" => "allowed_agents",
+                "streaming" => "allowed_streams",
+                other => {
+                    panic!("XDIALECT {other}: this harness knows no grant field for the plane")
+                }
+            };
             deployment = deployment
                 .identity("aws", "{ module: sigv4, issued_kinds: [sigv4] }")
-                .chain("[keys, aws]");
+                .chain("[keys, aws]")
+                .role_binding("aws", &format!("{{ {grant}: [\"*\"] }}"));
         }
         let public_url = deployment.public_url();
         let node = deployment.section(&config).boot();
