@@ -742,10 +742,16 @@ fn revoked_session_ends() {
         "the usage stated before the cut is billed: {record}"
     );
     assert_eq!(
-        // The plane's per-session fee unit is core's `per_session` (busbar_contract::plane::PER_SESSION).
-        record["usage"]["classes"]["per_session"],
-        "1",
+        // The plane's per-session fee unit is core's `per_session` (busbar_contract::plane::PER_SESSION):
+        // a fee unit is the fee charged at admission, counted in `fee_count`, never a usage class
+        // (a committed upgrade is a live session since 3480e600, whose report drops fee units).
+        record["usage"]["fee_count"],
+        1,
         "the session fee of a session the far end answered is billed: {record}"
+    );
+    assert!(
+        record["usage"]["classes"]["per_session"].is_null(),
+        "a fee unit is never billed as a usage class too: {record}"
     );
     // The unrevoked session is still open: nothing of it has settled.
     assert_eq!(
