@@ -3,6 +3,7 @@
 
 //! The per-(member set, destination) circuit-breaker state machine.
 
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Mutex;
 
@@ -13,72 +14,97 @@ const ST_CLOSED: u64 = 0;
 const ST_OPEN: u64 = 1;
 const ST_HALF_OPEN: u64 = 2;
 
-/// Bounded capacity of a cell's sliding outcome window (recent request outcomes feeding the
-const OUTCOME_WINDOW_CAPACITY: usize = 1024;
+/// Maximum number of occupied seconds retained in one cell's outcome window.
+const OUTCOME_WINDOW_BUCKET_CAPACITY: usize = 1024;
 
 /// Lock a `std::sync::Mutex` without panicking on poison — a poisoned outcome-window or
 fn lock_recover<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// A bounded sliding window of recent outcomes (success/error), used to compute the error-rate trip
-/// signal. Backed by a `VecDeque` so dropping the oldest entry at capacity is O(1). Each entry
-/// carries the errors recorded up to and including itself, so the counts inside any window are two
-/// subtractions after one binary search.
+#[derive(Clone, Copy, Debug, Default)]
+struct OutcomeCounts {
+    total: u64,
+    errors: u64,
+}
+
+#[derive(Clone, Debug)]
+struct OutcomeBucket {
+    second: u64,
+    /// Cumulative outcome and error counts through this second.
+    through: OutcomeCounts,
+}
+
+/// Recent outcomes for the error-rate trip signal. Every occupied second takes one bucket.
+/// Dropping the oldest bucket at capacity is O(1). Window counts are two subtractions after one
+/// binary search.
 #[derive(Debug, Clone)]
 struct OutcomeWindow {
-    /// `(timestamp_secs, errors recorded up to and including this outcome)`, oldest at the front.
-    /// Timestamps never decrease from front to back (`push` holds a late outcome at the newest
-    /// second).
-    entries: std::collections::VecDeque<(u64, u64)>,
+    /// Buckets sorted by second, oldest at the front.
+    buckets: VecDeque<OutcomeBucket>,
     capacity: usize,
-    /// Errors recorded in all outcomes ever pushed.
-    errors_pushed: u64,
-    /// The error count of the last outcome dropped at the front (0 when none was).
-    errors_dropped: u64,
+    /// Cumulative counts through the most recently evicted bucket, or zero before any eviction.
+    before_oldest: OutcomeCounts,
 }
 
 impl OutcomeWindow {
     fn new(capacity: usize) -> Self {
         Self {
-            entries: std::collections::VecDeque::new(),
+            buckets: VecDeque::new(),
             capacity,
-            errors_pushed: 0,
-            errors_dropped: 0,
+            before_oldest: OutcomeCounts::default(),
         }
     }
 
-    fn push(&mut self, ts: u64, is_error: bool) {
-        if self.entries.len() >= self.capacity {
-            if let Some((_, through)) = self.entries.pop_front() {
-                self.errors_dropped = through;
+    fn push(&mut self, second: u64, is_error: bool) {
+        let mut through = self
+            .buckets
+            .back()
+            .map_or(self.before_oldest, |bucket| bucket.through);
+        through.total = through.total.wrapping_add(1);
+        through.errors = through.errors.wrapping_add(u64::from(is_error));
+
+        if let Some(newest) = self.buckets.back_mut() {
+            // An outcome stamped earlier than the newest one counts in the newest second.
+            if second <= newest.second {
+                newest.through = through;
+                return;
             }
         }
-        // An outcome stamped earlier than the newest one is held at the newest one's second.
-        let ts = self
-            .entries
-            .back()
-            .map_or(ts, |(newest, _)| ts.max(*newest));
-        self.errors_pushed = self.errors_pushed.saturating_add(u64::from(is_error));
-        self.entries.push_back((ts, self.errors_pushed));
+
+        if self.buckets.len() == self.capacity {
+            if let Some(oldest) = self.buckets.pop_front() {
+                self.before_oldest = oldest.through;
+            }
+        }
+        self.buckets.push_back(OutcomeBucket { second, through });
     }
 
     /// How many outcomes fall inside the window, and how many of those were errors, in one lookup.
     fn outcomes_in_window(&self, now: u64, window_s: u64) -> (usize, usize) {
-        let start = now.saturating_sub(window_s);
-        let first = self.entries.partition_point(|(ts, _)| *ts < start);
-        let total = self.entries.len() - first;
-        let before = match first.checked_sub(1).and_then(|at| self.entries.get(at)) {
-            Some((_, through)) => *through,
-            None => self.errors_dropped,
+        let Some(newest) = self.buckets.back() else {
+            return (0, 0);
         };
-        let errors = usize::try_from(self.errors_pushed - before).unwrap_or(usize::MAX);
-        (total, errors)
+        let start = now.saturating_sub(window_s);
+        let first = self.buckets.partition_point(|bucket| bucket.second < start);
+        let before = if first == 0 {
+            self.before_oldest
+        } else {
+            self.buckets[first - 1].through
+        };
+
+        // Wrapping differences recover the window counts even if the lifetime prefixes rolled over.
+        let total = newest.through.total.wrapping_sub(before.total);
+        let errors = newest.through.errors.wrapping_sub(before.errors);
+        (
+            usize::try_from(total).unwrap_or(usize::MAX),
+            usize::try_from(errors).unwrap_or(usize::MAX),
+        )
     }
 
     fn clear(&mut self) {
-        self.entries.clear();
-        self.errors_dropped = self.errors_pushed;
+        self.buckets.clear();
+        self.before_oldest = OutcomeCounts::default();
     }
 }
 
@@ -126,7 +152,7 @@ impl BreakerCell {
             probe_epoch: AtomicU64::new(0),
             err: AtomicU64::new(0),
             ok: AtomicU64::new(0),
-            outcome_window: Mutex::new(OutcomeWindow::new(OUTCOME_WINDOW_CAPACITY)),
+            outcome_window: Mutex::new(OutcomeWindow::new(OUTCOME_WINDOW_BUCKET_CAPACITY)),
             transition_lock: Mutex::new(()),
         }
     }
@@ -190,7 +216,8 @@ impl BreakerCell {
         self.probe_in_flight.load(Ordering::Acquire)
     }
 
-    /// `(outcomes, errors)` recorded within `window_s` seconds of `now` — the error-rate trip
+    /// `(outcomes, errors)` since `now - window_s` inclusive, from the most recent 1,024 occupied
+    /// seconds retained by the cell.
     pub fn outcomes_in_window(&self, now: u64, window_s: u64) -> (usize, usize) {
         lock_recover(&self.outcome_window).outcomes_in_window(now, window_s)
     }
