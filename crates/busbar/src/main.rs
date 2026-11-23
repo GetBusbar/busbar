@@ -775,6 +775,23 @@ async fn run(
             root::exit::arm(&admitted);
         }
         if bootstrap_ready.converting() {
+            // Step 2a has opened the secret instances. Judge and open the same operator
+            // credential that step 5 writes, rather than its retired 1.5.5 `token:` shape.
+            let (deploy, defs) = if root::migrate::digest_held()
+                .unwrap_or_else(|error| die(error))
+            {
+                let digested = busbar_kernel::load_config_from_disk_judged(
+                    &config_path,
+                    providers_override.as_deref(),
+                    ignore_overlay,
+                    config::EnvSubst::Strict,
+                    &config_rules,
+                )
+                .unwrap_or_else(|error| die(error));
+                (digested.deploy, digested.defs)
+            } else {
+                (deploy, defs)
+            };
             // The converting boot opens the deployment's own instances under its full resolved
             // configuration and provider catalogs, so every authored and implicit (provider) auth
             // binding opens and settles its converting CONFIG (a 1.5.5 key file among them). No
