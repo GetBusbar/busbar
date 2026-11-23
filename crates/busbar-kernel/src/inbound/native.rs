@@ -736,8 +736,11 @@ impl RequestBinding {
             return bound.router.clone();
         }
         drop(held);
+        // Native core execution bypasses the legacy common layers. Keep the handler's unwind
+        // inside this router, while the caller still holds its physical execution authority.
         let router = (self.prepared.dispatch_layer)(self.prepared.router.clone())
-            .with_state(self.handle.clone());
+            .with_state(self.handle.clone())
+            .layer(crate::router::CatchPanicLayer::new(self.handle.clone()));
         self.bound.store(Some(Arc::new(BoundRouter {
             prepared: Arc::downgrade(&self.prepared),
             handle: Arc::downgrade(&self.handle),
