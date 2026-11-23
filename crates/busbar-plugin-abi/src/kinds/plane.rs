@@ -877,6 +877,9 @@ crate::kind! {
             /// and only UP_END ends the body (END_STREAM); UP_CUT and every other exit reset it. It rides only a
             /// session that states S_MULTIPLEX, else the attempt fails UnsentOpenRefused. 0x0176 is OUTPUT, 0x0177 OUTPUT_UNREAD.
             UP_OPEN = 0x0178;
+            /// Session-bound CREDENTIAL Need and its matching result in P_CREDENTIAL.
+            CREDENTIAL = 0x0179;
+            CREDENTIAL_ANS = 0x017A;
             /// 1.6 growth (E01), describe: the one root config key this plane owns (TEXT,
             /// `[a-z][a-z0-9_]{0,31}`; at most one). Core hands the whole block under that key to the plane,
             /// opaque, and reads none of it beyond its own reserved keys.
@@ -1039,9 +1042,6 @@ crate::kind! {
             D_METRIC_LABEL = 0x01B6;
             ML_SLOT = 0x01B7;
             ML_WORD = 0x01B8;
-            /// Session-bound CREDENTIAL Need and its matching result in P_CREDENTIAL.
-            CREDENTIAL = 0x01BB;
-            CREDENTIAL_ANS = 0x01BC;
             /// 1.6 growth, describe: RFC 6901 pointer (same grammar and rules as D_UPSTREAM_PATH) to this plane's
             /// member groups. Core applies its group settings (breaker, on_exhausted, affinity, gates, tier) there
             /// and names no group key of its own. At most four.
