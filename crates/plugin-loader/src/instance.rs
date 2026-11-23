@@ -376,14 +376,14 @@ impl Images {
             .unwrap_or(0)
     }
 
-    /// Round 12: the identities of admitted **compiled-in** (`Image::Linked`) store images whose describe facts
-    /// carry `store::FB_EPHEMERAL`, in admission order. Read only by K9's absent-store rule (§12.10 item 1;
-    /// MIGRATE-ON-BOOT r15 §3 1d); drop-ins are never listed.
+    /// Round 12: the identities of admitted **first-party** (`Signer::first_party`) store images whose describe
+    /// facts carry `store::FB_EPHEMERAL`, in admission order. Read only by K9's absent-store rule (§12.10 item 1;
+    /// MIGRATE-ON-BOOT r15 §3 1d); an image busbar does not vouch for is never listed, however it arrived.
     pub fn ephemeral_stores(&self) -> Vec<&str> {
         self.entries
             .iter()
             .filter(|e| {
-                matches!(e.signer, crate::admit::Signer::Linked)
+                e.signer.first_party()
                     && e.described.kind == KindCode::Store
                     && e.described.facts & busbar_plugin_abi::kinds::store::store::FB_EPHEMERAL != 0
             })
@@ -463,7 +463,8 @@ impl Images {
 
     /// Whether the image with this identity is compiled into this build. False for an unknown identity.
     pub fn linked(&self, identity: &str) -> bool {
-        matches!(self.signer(identity), Some(crate::admit::Signer::Linked))
+        self.signer(identity)
+            .is_some_and(crate::admit::Signer::compiled_in)
     }
 
     /// Whether the image with this identity is linked or verified against an embedded release key. False for
@@ -833,15 +834,15 @@ impl Registry {
             .unwrap_or(0)
     }
 
-    /// Round 12: the identities of admitted **compiled-in** (`Image::Linked`) store images whose describe facts
-    /// carry `store::FB_EPHEMERAL`, in admission order. Read only by K9's absent-store rule (§12.10 item 1;
-    /// MIGRATE-ON-BOOT r15 §3 1d); drop-ins are never listed.
+    /// Round 12: the identities of admitted **first-party** (`Signer::first_party`) store images whose describe
+    /// facts carry `store::FB_EPHEMERAL`, in admission order. Read only by K9's absent-store rule (§12.10 item 1;
+    /// MIGRATE-ON-BOOT r15 §3 1d); an image busbar does not vouch for is never listed, however it arrived.
     pub fn ephemeral_stores(&self) -> Vec<&str> {
         self.images
             .entries
             .iter()
             .filter(|e| {
-                matches!(e.signer, crate::admit::Signer::Linked)
+                e.signer.first_party()
                     && e.described.kind == KindCode::Store
                     && e.described.facts & busbar_plugin_abi::kinds::store::store::FB_EPHEMERAL != 0
             })
