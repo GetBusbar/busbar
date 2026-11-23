@@ -260,24 +260,23 @@ pub fn declare_root_term<'a>(term: &str, kinds: impl IntoIterator<Item = &'a str
 }
 
 /// The loaded planes' declarations, `(root term, scope kinds)`: the member set grant, the registered
-/// planes, then the planes the loaded images describe.
+/// images, then registered planes as a fallback. A loaded image's current declaration takes
+/// precedence over its static registration's vocabulary.
 fn declared_planes() -> impl Iterator<Item = (&'static str, &'static [&'static str])> {
     let described = DESCRIBED
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone();
-    std::iter::once(POOL_PLANE)
-        .chain(
-            crate::plane_driver::registry::plane_decls()
-                .iter()
-                .map(|decl| {
-                    (
-                        decl.declaration.config_section,
-                        decl.declaration.scope_kinds,
-                    )
-                }),
-        )
-        .chain(described)
+    std::iter::once(POOL_PLANE).chain(described).chain(
+        crate::plane_driver::registry::plane_decls()
+            .iter()
+            .map(|decl| {
+                (
+                    decl.declaration.config_section,
+                    decl.declaration.scope_kinds,
+                )
+            }),
+    )
 }
 
 /// [`grant_field_in`] over the loaded planes: the one place a grant field is named.
