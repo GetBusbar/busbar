@@ -471,7 +471,7 @@ impl Plan {
     #[inline(never)]
     pub fn hold_judged_operator_tokens(&mut self) -> Result<(), Refusal> {
         entered!(other);
-        let judged = admin_token::judge_operator_tokens(&self.planned, &self.facts)?;
+        let judged = operator_token::judge_operator_tokens(&self.planned, &self.facts)?;
         self.judged = (judged != self.planned).then_some(judged);
         Ok(())
     }
