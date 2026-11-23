@@ -96,14 +96,13 @@ pub fn metering_row(
     busbar_contract::records::MeteringRow {
         pricing: None,
         scale: 0,
-        usage_units: Default::default(),
+        // Each legacy count under the class it projects, whole (scale 0); a zero count is not carried.
+        usage_units: usage
+            .map(crate::off_path::governance::runtime::legacy_usage_whole)
+            .unwrap_or_default(),
         key_id,
         model: member,
         provider,
-        tokens_input: i128::from(usage.map(|u| u.input).unwrap_or(0)),
-        tokens_output: i128::from(usage.map(|u| u.output).unwrap_or(0)),
-        tokens_cache_read: i128::from(usage.and_then(|u| u.cache_read).unwrap_or(0)),
-        tokens_cache_write: i128::from(usage.and_then(|u| u.cache_creation).unwrap_or(0)),
         requests: 1,
         billable_requests: 1,
         key_group_at_use: String::new(),
