@@ -220,6 +220,7 @@ impl GovState {
             fee_debt: super::fee_debt::FeeDebtProducer::default(),
             storeless: false,
             deleting_budget_buckets: std::sync::Mutex::new(std::collections::BTreeSet::new()),
+            fee_released: tokio::sync::Notify::new(),
             pending_metering: PendingMetering::new(),
             unit_checkpoints,
             admissions,
@@ -528,11 +529,7 @@ impl GovState {
         if usage_units.clone().next().is_none() {
             return Ok(());
         }
-        let (model, provider) = if plane.is_empty() {
-            (lane, provider.unwrap_or(""))
-        } else {
-            (subject, plane)
-        };
+        let (model, provider) = metering_columns(lane, plane, subject, provider);
         let key = MeterKeyRef {
             key_id: &key.id,
             bucket: metering_bucket(now),
@@ -596,11 +593,12 @@ impl GovState {
             }
             (plane, subject) => {
                 let add = MeterCounts::request(&std::collections::BTreeMap::new());
+                let (model, provider) = metering_columns(lane, plane, subject, provider);
                 self.try_record_metered_request_in_era(
                     key_id,
                     key_group_at_use,
-                    subject,
-                    plane,
+                    model,
+                    provider,
                     add,
                     now,
                     era,
@@ -1848,6 +1846,28 @@ impl GovState {
         }
         let obligations = cell.fee_obligations.saturating_sub(1);
         cell.mutate(|cell| cell.fee_obligations = obligations);
+        drop(map);
+        self.fee_released.notify_waiters();
+    }
+
+    /// Wait until no native fee observer holds an obligation on `bucket`'s cell. A deletion
+    /// revokes the key first, so every live request on it is cut and retires its observer;
+    /// each release wakes this wait.
+    pub(crate) async fn await_fee_obligations_released(&self, bucket: &str) {
+        loop {
+            let released = self.fee_released.notified();
+            tokio::pin!(released);
+            released.as_mut().enable();
+            let held = self
+                .budget
+                .write(bucket)
+                .get(bucket)
+                .is_some_and(|cell| cell.fee_obligations != 0);
+            if !held {
+                return;
+            }
+            released.await;
+        }
     }
 
     /// This GovState with its trusted native fee-debt observer owner (the Node book), held
@@ -2180,6 +2200,26 @@ impl GovState {
 
 /// Every budget shard, as a flush mask.
 const ALL_SHARDS: u64 = u64::MAX >> (64 - GOV_SHARDS);
+
+/// The metering row's `(model, provider)` columns for one unit on `lane` (split as `plane`,
+/// `subject`), served by `provider`. An unqualified lane is its own model, with its upstream
+/// provider. A plane lane served by a named provider keeps the whole lane as its model and the
+/// serving provider as its provider, so the row holds the member AND the provider that served it
+/// (the per-member usage read totals spend by provider from it); the readers take a model that
+/// holds the plane separator as the lane itself (`metering_lane`, `on_lane`). A plane lane no
+/// provider served is filed `(subject, plane)`: the plane key in the provider column names its lane.
+fn metering_columns<'a>(
+    lane: &'a str,
+    plane: &'a str,
+    subject: &'a str,
+    provider: Option<&'a str>,
+) -> (&'a str, &'a str) {
+    match provider {
+        _ if plane.is_empty() => (lane, provider.unwrap_or("")),
+        Some(served) if !served.is_empty() => (lane, served),
+        _ => (subject, plane),
+    }
+}
 
 /// The backstop found a dirty cell in a shard whose flag was clear: every mutable shard access
 /// sets the flag, so this is a bug. It is flushed by the same walk; tests fail, release audits once.

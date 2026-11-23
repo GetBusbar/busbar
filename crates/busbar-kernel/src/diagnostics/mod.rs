@@ -292,6 +292,12 @@ diagnostics! {
         "The migration removed `security.allow_metadata_hosts`, `security.allow_all_metadata` or a provider's `allow_metadata_hosts`, naming each removed entry. 1.6.0 refuses cloud metadata for every outbound connection and no configuration admits it; a destination the carve-out reached is now refused.",
         "If a removed entry reached an instance credential endpoint, move that workload to workload-identity federation (IRSA, AKS workload identity, GKE workload identity federation) through a projected token file.";
 
+    /// Two admitted planes declare one dialect word; the deployment is refused at admission.
+    CONFIG_DIALECT_WORD_SHARED = 3412, Config, Fatal, "dialect-word-shared-by-two-planes", "1.6.0", false,
+        "A protocol word is declared by two loaded planes",
+        "Two admitted planes declare the same upstream dialect word (the protocol a `providers:` entry speaks), so the entry could not be given to one of them. The message names the word and both planes. It is refused at startup, on `--validate` and on a configuration reload, even when no entry or registration uses the word.",
+        "Load only one of the two planes, or install a plane image that does not declare the word, then restart.";
+
     /// A plugin declares a retired ABI value or need shape; the plugin or need is refused.
     PLUGIN_DECLARES_RETIRED_ABI_VALUE = 6017, Plugins, Fatal, "plugin-declares-retired-abi-value", "1.6.0", false,
         "A plugin declares a retired ABI value",
@@ -345,6 +351,12 @@ diagnostics! {
         "An auth plugin states the operator credential but is not first-party (ignored)",
         "An admitted auth plugin states the operator credential, but it is not first-party (not signed by a busbar release key), so it never becomes the operator credential. Nothing in the configuration references it, so it is ignored and the boot continues; each boot also writes an auth.operator.inert audit row naming it.",
         "Remove the plugin from plugins.dir, or narrow plugins.trust so it is not admitted. To make a plugin the operator credential, install the first-party operator credential plugin.";
+
+    /// A gate hook names no `on_error` (so it fails open) and no `timeout_ms` (so its deadline is 1 ms). Warned at boot and by `--validate`.
+    CONFIG_HOOK_FAILS_OPEN_DEFAULT_DEADLINE = 3173, Config, Actionable, "config-hook-fails-open-default-deadline", "1.6.0", false,
+        "A gate hook fails open under the default 1 ms deadline",
+        "A gate hook names no `on_error`, its prompt grant is not `rw`, and its `timeout_ms` is the 1 ms default (left out, or written as 1). It therefore runs under the defaults: a failure or a missed deadline lets the request through (`on_error: nothing`), and the deadline is 1 ms. A hook that does real work, or a host under load, misses a 1 ms deadline, so a slow security gate silently drops out and requests pass unchecked. The configuration is admitted and the defaults are unchanged; this is a warning, once per hook at boot and under `--validate`.",
+        "On every gate that must not be skipped, set `on_error: reject` and a `timeout_ms` the hook can meet under load. Set `on_error: nothing` explicitly where letting the request through is the intent; the warning then stops.";
 
     /// upstream_credentials: passthrough with a non-empty configured api_key on a provider; key is inert.
     CONFIG_PASSTHROUGH_UNUSED_APIKEY = 3013, Config, Actionable, "config-passthrough-unused-apikey", "1.6.0", false,
@@ -1003,6 +1015,12 @@ diagnostics! {
         "A plane reported usage with a scale past micro-units (the quantity is rounded)",
         "A plane instance reported USAGE with a scale above 6. The ledger counts in micro-units, so busbar rounded the quantity half-even to six decimal places before checkpointing or billing it. Each rounding is audited as `plane_usage_rounded` (verdict `degraded`) under the request's principal, naming the unit and the class.",
         "None needed for a plane that reports at most nine decimal places and tolerates micro-unit rounding. If the rounding matters, have the plane report in a coarser unit so the quantity fits six decimal places.";
+
+    /// A unit nested into a route another plane instance claims, with no operator grant naming it; core refuses it and audits `nest_refused`.
+    PLANE_NEST_CROSS_CLAIM = 7113, Plane, Actionable, "plane-nest-cross-claim", "1.6.0", false,
+        "A plane nested into a route another plane instance claims (the nest is refused)",
+        "Plane isolation is enforced: a unit may nest only into routes its own plane instance claims. A nest whose selected route is claimed by another plane instance, with no operator `child_dispatch` grant naming that route, is refused before anything runs, opens money or reserves input, whatever that route's auth class. Each refusal is audited as `nest_refused` (verdict `refused`) under the parent's principal, naming the parent unit, the asking and the selected instance.",
+        "If the plane is meant to call another plane's route, the operator grants it explicitly with a hook `child_dispatch` grant naming that plane, operation and target. Otherwise fix the plane to nest only into its own routes.";
 
     TRUST_VERIFY_REFUSED_ON_DRIFT = 7097, Plane, BenignRecurring, "trust-verify-refused-on-drift", "1.6.0", true,
         "Verify-on-call refused a call because the upstream's advertised surface drifted — RETIRED",
@@ -1694,11 +1712,11 @@ diagnostics! {
         "RETIRED. Nothing emits this code: in 1.6 config.yaml holds the operator token's SHA-256 (`settings: {sha256: ...}`), never the token, so busbar cannot see the token's length at boot or reload. Its entropy is still the only thing between an online guesser and the admin API.",
         "Nothing emits this code. Use at least 32 random bytes for the operator token (for example `openssl rand -hex 32`) and configure its SHA-256.";
 
-    /// A DPoP-bound token or DPoP presentation was refused (RFC 9449). Emitted per refusal by `auth::dpop`, never with the token.
+    /// A key-bound token or a proof-of-possession presentation was refused. Emitted per refusal by `auth::sender`, never with the token.
     AUTH_SENDER_CONSTRAINT_REFUSED = 4032, Auth, Actionable, "auth-sender-constraint-refused", "1.6.0", false,
-        "Sender-constrained (DPoP) credential refused",
-        "A DPoP-bound token or DPoP presentation was refused because its sender constraint was not met or cannot be verified here",
-        "Have the client present a DPoP proof (with `oauth_as` configured) or an unbound token; if the IdP binds tokens for bearer-only clients, change the IdP client";
+        "Sender-constrained credential refused",
+        "A key-bound token or a proof-of-possession presentation was refused because its sender constraint was not met or cannot be verified here",
+        "Have the client present its key-bound token with the proof of possession the refusal names (an issuer that verifies such proofs must be configured) or an unbound token; if the IdP binds tokens for bearer-only clients, change the IdP client";
 
     /// A login-limits setting is out of range or malformed; boot refuses.
     CONFIG_LOGIN_LIMITS_INVALID = 3133, Config, Fatal, "config-login-limits-invalid", "1.6.0", false,
