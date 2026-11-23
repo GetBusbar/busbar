@@ -10,8 +10,8 @@
 /secrets
 /plugins
 /limits/upstream_request_timeout_secs
-/limits/pool_max_idle_per_host
-/limits/pool_idle_timeout_secs
+/limits/idle_conns_per_host
+/limits/idle_conn_timeout_secs
 /limits/max_inbound_concurrent
 /telemetry/response_headers
 /shutdown/deregister_delay
