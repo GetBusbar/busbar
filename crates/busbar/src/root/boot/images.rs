@@ -328,6 +328,9 @@ impl FileImages {
         crate::root::native_operator::NATIVE.publish_issued(
             busbar_kernel::issued::IssuedShapes::new(self.images.issued_shapes()),
         );
+        // The settings paths each admitted image declares: what config validation polices a reference in a
+        // linked image's settings by (it has no registry row).
+        crate::root::native_slots::publish(&self.images, &self.aliases);
     }
 
     /// Install these images' auth images as the kernel's native auth images (R16): what a principal
