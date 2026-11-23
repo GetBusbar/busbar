@@ -1157,7 +1157,8 @@ impl Shape for EgressFarEnd<'_> {
         order: &mut Vec<DestinationId>,
         kept: &mut Vec<Member>,
     ) -> Option<Shaped> {
-        self.constrained(member_set, members, primary, order, kept).ok()
+        self.constrained(member_set, members, primary, order, kept)
+            .ok()
     }
 }
 
