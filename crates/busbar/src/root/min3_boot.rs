@@ -305,7 +305,8 @@ impl Shared {
 pub(crate) struct Booted {
     pub(crate) registry: Arc<MinRegistry>,
     _bootstrap_registry: Arc<MinRegistry>,
-    _channel_accounts: Arc<ChannelAccounts>,
+    channel_accounts: Arc<ChannelAccounts>,
+    staged_budgets: Mutex<Option<RequestBudgets>>,
     pub(crate) framers: super::min3_framers::NativeFramers,
     pub(crate) transport_sources: TransportSources,
     pub(crate) inventories: Arc<super::min3_physical::Inventories>,
@@ -354,7 +355,29 @@ impl Booted {
     /// breakers `/readyz` and `/info` read.
     #[cfg(test)]
     pub(crate) fn hard_down_every_lane(&self, now: u64) {
-        self._channel_accounts.hard_down_every_route(now);
+        self.channel_accounts.hard_down_every_route(now);
+    }
+
+    /// Commit this generation's capped members once, immediately before request admission switches.
+    pub(crate) fn publish_request_budgets(&self) {
+        if let Some(next) = self
+            .staged_budgets
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+        {
+            let mut published = self
+                .channel_accounts
+                .request_budgets
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            for members in next.values() {
+                for (cap, ledger) in members.values() {
+                    ledger.cap_remaining(*cap);
+                }
+            }
+            *published = next;
+        }
     }
 
     /// Publishes the metric sinks this generation's opens staged into the process recorder (once:
@@ -532,9 +555,14 @@ pub(crate) struct Configured {
     pub(crate) limits: busbar_plugin_abi::host_side::caller::InstanceLimits,
 }
 
+/// The published generation's capped members, keyed by the catalog's admitted image and instance name.
+type RequestBudgets =
+    std::collections::BTreeMap<(String, String), super::plane_seats::MemberBudgets>;
+
 /// Process capacity, stable configured-instance accounts and each plane instance's breaker survive
 /// serving generations. A reopened native runtime ID does not create another capacity allowance.
 struct ChannelAccounts {
+    request_budgets: Mutex<RequestBudgets>,
     process: busbar_kernel::channels::budget::ChannelBudget,
     instances: Mutex<
         std::collections::BTreeMap<
@@ -550,6 +578,7 @@ impl ChannelAccounts {
     fn new() -> Self {
         Self {
             process: busbar_kernel::channels::budget::ChannelBudget::new(),
+            request_budgets: Mutex::default(),
             instances: Mutex::default(),
             breakers: Mutex::default(),
         }
@@ -3975,20 +4004,33 @@ pub(super) async fn finish_with_store(
         )
         .insert(destination, binding);
     }
+    let mut next_budgets = RequestBudgets::new();
     for (name, staged) in staged_catalogs {
         let groups = provider_plan
             .groups
             .get(&name)
             .ok_or("staged catalog has no retained member group policy")?
             .clone();
+        let plan = provider_catalogs
+            .remove(&name)
+            .ok_or("staged catalog lost its exact resolved plan")?;
+        let sealed = staged.seal(&outbound)?;
+        let key = (plan.image.clone(), plan.instance.clone());
+        let (members, budgets) = {
+            let published = channel_accounts
+                .request_budgets
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            super::plane_seats::lifetime_budgets(&plan, &sealed, published.get(&key))?
+        };
+        if !members.is_empty() {
+            next_budgets.insert(key, members);
+        }
         let catalog = super::plane_seats::CatalogSeat {
-            plan: Arc::new(
-                provider_catalogs
-                    .remove(&name)
-                    .ok_or("staged catalog lost its exact resolved plan")?,
-            ),
-            sealed: staged.seal(&outbound)?,
+            plan: Arc::new(plan),
+            sealed,
             groups,
+            budgets,
         };
         steps.seat.catalogs.insert(name, Arc::new(catalog));
     }
@@ -4091,7 +4133,8 @@ pub(super) async fn finish_with_store(
     );
     let ticking = seats.clone();
     let booted = Arc::new(Booted {
-        _channel_accounts: channel_accounts,
+        channel_accounts,
+        staged_budgets: Mutex::new(Some(next_budgets)),
         resolver: Arc::clone(candidate_secrets.resolver()),
         breakers: breaker_readout,
         registry: built.registry,

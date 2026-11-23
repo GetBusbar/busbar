@@ -36,6 +36,7 @@ pub(crate) fn install_initial(
     let boot = Arc::clone(&native);
     install(app, native, services, None)?;
     // The boot generation is the one that serves: its opens' metric sinks are the live ones.
+    boot.publish_request_budgets();
     boot.publish_metrics();
     Ok(())
 }
@@ -50,7 +51,9 @@ pub(crate) fn install_prepared(
     if app.prepared_generation().is_none() {
         return Err("native workers have no reserved publication generation".into());
     }
-    install(app, native, services, Some(workers))
+    let budgets = Arc::clone(&native);
+    install(app, native, services, Some(workers))?;
+    app.stage_request_budgets(Arc::new(move || budgets.publish_request_budgets()))
 }
 
 fn install(
