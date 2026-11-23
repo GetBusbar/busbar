@@ -745,13 +745,22 @@ fn walk_links(schema: &Value, config: &Value, out: &mut Vec<Value>) {
     }
 }
 
-/// `runtime.plane` (§5.3): what core holds about a plane instance, read off the registry and the
-/// refresh report: its declaration (`facts`), the ROUTE_ADMIN routes the plane's seats mount
-/// (`routes`, [`plane_routes`], the same table `GET /openapi.json` reads their fragments off) and
-/// its last provider refresh. Nothing is served that core never fills (the door-era `collisions`,
+/// `runtime.plane` (§5.3): what core holds about a plane instance, read off the registry, the
+/// instance's served seat and the refresh report: its declaration (`facts`), the ROUTE_ADMIN routes
+/// the plane's seats mount (`routes`, [`plane_routes`], the same table `GET /openapi.json` reads
+/// their fragments off), its declared data and upgrade routes (`data_routes`, the engine's own route
+/// listing, ARCH-DECISIONS 3: empty when no seat of the instance is served; a declared route the
+/// listener plan withholds is still listed, and the boot log names each withheld route) and its
+/// last provider refresh. Nothing is served that core never fills (the door-era `collisions`,
 /// `claims` and `egress` lists are gone).
 pub(crate) fn plane_runtime(app: &App, decl: &PlaneDecl) -> Value {
     let routes = plane_routes(&app.port_seats, decl.key);
+    let data_routes = app
+        .port_seats
+        .iter()
+        .find(|seat| seat.instance == decl.key)
+        .map(|seat| declared_routes(seat.driver.routes()))
+        .unwrap_or_default();
     let refresh = app
         .plane_refresh
         .snapshot()
@@ -763,8 +772,62 @@ pub(crate) fn plane_runtime(app: &App, decl: &PlaneDecl) -> Value {
     let mut plane = Map::new();
     plane.insert("facts", plane_facts(decl));
     plane.insert("routes", Value::from(routes));
+    plane.insert("data_routes", Value::from(data_routes));
     plane.insert("last_refresh", refresh);
     Value::from(plane)
+}
+
+/// One row per route a plane instance declares for the data listeners: its data routes and its
+/// ROUTE_UPGRADE routes (`surface`), each with the HTTP methods it declares, its path pattern as
+/// the plane declared it and the auth classes it runs under (§12.11). Admin, line and recovery
+/// routes are not on the data listeners and are not listed here.
+fn declared_routes(routes: &busbar_kernel::plane_driver::port_routes::PortRoutes) -> Vec<Value> {
+    use busbar_contract::route::{
+        METHOD_DELETE, METHOD_GET, METHOD_PATCH, METHOD_POST, METHOD_PUT,
+    };
+    use busbar_plugin_abi::plane::{
+        AUTH_OPERATOR, AUTH_OPTIONAL, AUTH_PRINCIPAL, AUTH_PUBLIC, AUTH_SIGNED_INGRESS, AUTH_TICKET,
+    };
+    // The five verbs a data route is mounted on (the root's `port_mount::methods_of`).
+    const METHODS: [(u32, &str); 5] = [
+        (METHOD_GET, "GET"),
+        (METHOD_POST, "POST"),
+        (METHOD_PUT, "PUT"),
+        (METHOD_PATCH, "PATCH"),
+        (METHOD_DELETE, "DELETE"),
+    ];
+    const CLASSES: [(u32, &str); 6] = [
+        (AUTH_PRINCIPAL, "principal"),
+        (AUTH_OPTIONAL, "optional"),
+        (AUTH_PUBLIC, "public"),
+        (AUTH_TICKET, "ticket"),
+        (AUTH_SIGNED_INGRESS, "signed_ingress"),
+        (AUTH_OPERATOR, "operator"),
+    ];
+    let named = |mask: u32, table: &[(u32, &'static str)]| {
+        Value::from(
+            table
+                .iter()
+                .filter(|(bit, _)| mask & bit != 0)
+                .map(|(_, word)| Value::from(*word))
+                .collect::<Vec<_>>(),
+        )
+    };
+    routes
+        .data
+        .iter()
+        .map(|mounted| ("data", mounted))
+        .chain(routes.upgrade.iter().map(|mounted| ("upgrade", mounted)))
+        .map(|(surface, mounted)| {
+            let mut row = Map::new();
+            row.insert("route", Value::from(mounted.route));
+            row.insert("surface", Value::from(surface));
+            row.insert("methods", named(mounted.methods, &METHODS[..]));
+            row.insert("path", Value::from(&*mounted.pattern));
+            row.insert("auth", named(mounted.effective, &CLASSES[..]));
+            Value::from(row)
+        })
+        .collect()
 }
 
 /// The request methods a route's method mask can name, in the order a route row lists them.
