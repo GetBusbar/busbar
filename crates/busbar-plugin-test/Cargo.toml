@@ -77,6 +77,14 @@ name = "credential_plane"
 path = "tests/fixtures/credential_plane.rs"
 crate-type = ["cdylib"]
 
+# The widgets plane (GENERIC-UNITS f) as a dropped-in cdylib: two made-up count classes and one money walk route charging
+# both, so a distribution test proves a unit core never names is priced, limited and budgeted. `scripts/test-libs.sh`
+# builds it (BUSBAR_TEST_PLANE_WIDGETS_CDYLIB). Never a row of dist/default; never in a release build.
+[[example]]
+name = "widgets_plane"
+path = "tests/fixtures/widgets_plane.rs"
+crate-type = ["cdylib"]
+
 [[test]]
 name = "canary_scan"
 path = "tests/canary_scan.rs"
@@ -139,6 +147,11 @@ path = "tests/c_zeroize_grow_arena.rs"
 [[test]]
 name = "c_rendezvous"
 path = "tests/c_rendezvous.rs"
+
+# The widgets plane's describe: the image's one exported symbol (`busbar_plugin`) is this binary's own.
+[[test]]
+name = "widgets_plane_describe"
+path = "tests/widgets_plane_describe.rs"
 
 [features]
 # Host targets, off by default and never in a release build: a plugin repository enables one in its
