@@ -26,7 +26,7 @@ fn tripped() -> (BreakerUnit, DestinationId) {
 }
 
 fn state(unit: &BreakerUnit, pool: &str, d: DestinationId) -> LaneState {
-    Breaker::state(&unit, pool, d, NOW, &route_token())
+    Breaker::state(unit, pool, d, NOW, &route_token())
 }
 
 #[test]
