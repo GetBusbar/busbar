@@ -1004,7 +1004,7 @@ crate::kind! {
             /// (for example a protocol's initialization and empty catalogue). This changes only the
             /// empty-walk mount decision; caller verification, grants and money remain the route's
             /// own admission. Absent: the existing mount rule applies.
-            D_ROUTE_EMPTY_WALK = 0x01B9;
+            D_ROUTE_EMPTY_WALK = 0x01BA;
             /// 1.6 growth (D287), describe, additive: one metric word the plane owns on core's series.
             /// Nested, in order: ML_SLOT (TEXT: the slot core names, `busbar_contract::plane::metric_labels`:
             /// `member_set_label`, `member_label`, `producer_drive` or `help.<family>`, at most 128 bytes)
