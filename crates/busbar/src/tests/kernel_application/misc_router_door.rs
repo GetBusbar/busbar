@@ -83,8 +83,8 @@ async fn data_router(doors: Vec<PlaneRouteSpec>) -> Router {
     std::fs::remove_file(&operator_token)
         .expect("the actual operator module resolved its credential during boot");
     limits.stage_boot();
-    if !crate::root::kernel::ROOT_CARD.keeps_store() {
-        crate::root::kernel::ROOT_CARD
+    if !crate::root::kernel::ROOT_RATE_CARD.keeps_store() {
+        crate::root::kernel::ROOT_RATE_CARD
             .keep_in_store(
                 app.governance
                     .as_ref()
@@ -95,7 +95,7 @@ async fn data_router(doors: Vec<PlaneRouteSpec>) -> Router {
             )
             .expect("the native rate-card Store binds");
     };
-    crate::root::kernel::ROOT_CARD
+    crate::root::kernel::ROOT_RATE_CARD
         .boot_in_store(None)
         .await
         .expect("the configured product Store boots its rate-card history");
