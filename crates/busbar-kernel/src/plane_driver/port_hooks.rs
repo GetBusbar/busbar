@@ -502,6 +502,8 @@ pub struct Selected {
     /// OUTPUT-GATE: the output gates this unit runs on what its upstream answered, in priority order; empty =
     /// nothing is held and no output is read (shared with the seat's frozen selection).
     pub output: Arc<[Arc<Call>]>,
+    /// Explicit permission on this selected plane route; absent configuration denies unread content.
+    pub allow_unread_output: bool,
 }
 
 /// Selection uses the same configured scope as the native egress walk, never a body field.
