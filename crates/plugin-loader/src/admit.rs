@@ -370,7 +370,7 @@ fn image_refusal(e: &ImageError) -> Refusal {
             RefusalCode::ImageBounds,
             what,
             "a header size or entry count this engine cannot read",
-            "a header at least as large as core 3.0's, with at most 56 table entries",
+            "a header at least as large as core 2.0's, with at most 56 table entries",
         ),
     }
 }

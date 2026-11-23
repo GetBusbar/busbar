@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! THE REFERENCE EXPORT (export 4.0): the smallest sink that uses what the export contract's `deliver` carries
+//! THE REFERENCE EXPORT (export 3.0): the smallest sink that uses what the export contract's `deliver` carries
 //! after the revision. `deliver`'s head is `stream u32, delivery u64, attempt u32, lines u32` and its one blob is
 //! the batch (one TEXT record per line). The reference HOLDS THE HOST TO ITS OWN STATEMENT: it counts the TEXT
 //! records of the batch and refuses (R_INVALID, both numbers in the text) when the count is not `lines`; when

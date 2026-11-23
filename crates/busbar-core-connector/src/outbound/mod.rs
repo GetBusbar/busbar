@@ -5,7 +5,7 @@
 //! part that owns no socket and calls no plugin, so each is proven alone against a reference
 //! transport before the real one exists.
 //!
-//! * [`records`]: the transport 2.0 records these parts read, in the contract's own layouts.
+//! * [`records`]: the transport 1.0 records these parts read, in the contract's own layouts.
 //! * [`delivery`]: the delivery record (`whole` / `part` / `none`, the reason, the body bytes), the
 //!   per-stream entry that produces it for an answer and for a provider attempt, the rules L2 to L7
 //!   the engine checks on every answer, and the hold on an answer's last piece.

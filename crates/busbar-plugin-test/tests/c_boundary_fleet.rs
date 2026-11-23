@@ -58,7 +58,7 @@ fn cx() -> CallCx {
 }
 
 // ---------------------------------------------------------------------------------------------------------
-// secret 3.0
+// secret 2.0
 // ---------------------------------------------------------------------------------------------------------
 
 /// The secret suite on the reference: the suite and the engine's secret adapter agree on the kind.
@@ -120,7 +120,7 @@ fn secret_no_stated_lease_is_none_not_zero() {
 }
 
 // ---------------------------------------------------------------------------------------------------------
-// export 4.0
+// export 3.0
 // ---------------------------------------------------------------------------------------------------------
 
 /// The export suite on the reference sink (which refuses any batch whose record count is not the stated
@@ -180,7 +180,7 @@ fn export_deliver_states_the_batchs_line_count_and_every_head_number() {
 }
 
 // ---------------------------------------------------------------------------------------------------------
-// hook 3.0
+// hook 2.0
 // ---------------------------------------------------------------------------------------------------------
 
 /// The reference hook records every call to any instance in one process-wide log (`ref_hook::SEEN`), and the
@@ -304,7 +304,7 @@ fn hook_route_hands_over_the_candidates_in_view_order() {
 }
 
 // ---------------------------------------------------------------------------------------------------------
-// auth 4.0
+// auth 3.0
 // ---------------------------------------------------------------------------------------------------------
 
 /// RFC 4231 test case 2: HMAC-SHA256 under the key `Jefe` of `what do ya want for nothing?`.
@@ -382,7 +382,7 @@ fn auth_the_hmac_over_parts_is_the_mac_of_the_concatenation() {
 }
 
 // ---------------------------------------------------------------------------------------------------------
-// store 4.0
+// store 3.0
 // ---------------------------------------------------------------------------------------------------------
 
 /// The engine tree holds no conforming store (a store's rows are its own; the store suite runs on the shipped

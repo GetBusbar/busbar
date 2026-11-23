@@ -12,7 +12,7 @@
 //! RED at the integration head: the native dial hands the transport the credential in the clear,
 //! sends the sealing metadata upstream as headers, never puts a query key in the URL, and refuses
 //! every destination the proxy choice selects. GREEN when the dial is on the outbound parts
-//! (`busbar_core_connector::outbound`) and the image speaks transport 2.0.
+//! (`busbar_core_connector::outbound`) and the image speaks transport 1.0.
 //!
 //! The same file proves the parts at the boundary before the real image exists: built with the
 //! reference transport fixture in place of `busbar_transport_http::PLUGIN` (the one line in
