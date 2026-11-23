@@ -708,7 +708,7 @@ busbar-plane-decisions = { git = "https://git.getbusbar.dev/GetBusbar/busbar-pla
 # Published MIN-3 A2A implementation, linked through its PLUGIN header. 8c69b84 (card/R90) is dev 6e0f1f5,
 # which holds the XD-5 translation table (plane-a2a-plugin/tests/vendor_spec/xdialect), merged with 1cf5f98
 # (card/A2A-CONNECT-SIGHT), which states W_SIGHT on its connect FORWARD: the operator's sighting fetch.
-busbar-plane-a2a = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-a2a", rev = "8c69b84680211b9cb7c95b214bcfff65c10998e9" }
+busbar-plane-a2a = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-a2a", rev = "a9ad2ae4fa6b0507b30e914391a49cadcf8a84a9" }
 # Published MIN-3 streaming implementation and its matching dropped-in artifact. 8f49dba declares only its
 # far-end words (openai_realtime, gemini_live: A3-STREAMS-OWN-WORDS) and refuses a session.model that is not a
 # streams.models member (PV-7).
