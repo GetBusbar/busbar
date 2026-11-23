@@ -19,11 +19,11 @@ pub struct WalkTelemetry {
     pub(crate) bound: LabelBound,
 }
 
-/// THE WORDS A PLANE MAY STATE AS ITS ATTEMPTS' COUNTER LABELS (`OnPieceOut::metric_pool` /
-/// `metric_lane`), bounded so no plane can mint a series per distinct string: per walk member set, the
-/// set words (the configured set labels and the entry names the walk over it can reach) and
-/// the `lane` words (those entry names), and the plane's declared lane vocabulary beside them
-/// (`PlaneTail::metric_lanes`). Empty: nothing stated is taken.
+/// THE WORDS A PLANE MAY STATE AS ITS ATTEMPTS' COUNTER LABELS (the plane ABI's stated set
+/// and lane label spans), bounded so no plane can mint a series per distinct string: per walk
+/// member set, the set words (the configured set labels and the entry names the walk over it
+/// can reach) and the `lane` words (those entry names), and the plane's declared lane
+/// vocabulary beside them (`PlaneTail::metric_lanes`). Empty: nothing stated is taken.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LabelBound {
     pub(crate) reach: HashMap<String, (BTreeSet<String>, BTreeSet<String>)>,
@@ -131,27 +131,27 @@ impl WalkTelemetry {
 
     /// A fresh Closed→Open trip: counted, and named once (BUSBAR-5038) so the operator learns
     /// which target of which member set is down.
-    pub fn breaker_trip(&self, pool: &str, destination: DestinationId) {
+    pub fn breaker_trip(&self, member_set: &str, destination: DestinationId) {
         let target = self.lane(destination);
-        crate::telemetry::breaker_trip_on(pool, target);
+        crate::telemetry::breaker_trip_on(member_set, target);
         crate::diagnostics::diag_warn!(
             crate::diagnostics::PLANE_BREAKER_TRIPPED,
-            pool,
+            member_set,
             target,
-            "a pool member's breaker tripped open; dispatches to it fast-fail until its half-open probe recovers it"
+            "a set member's breaker tripped open; dispatches to it fast-fail until its half-open probe recovers it"
         );
     }
 
     /// A fresh hard-down on a definitive auth/billing answer: counted as a trip, and named once
     /// (BUSBAR-5039).
-    pub fn breaker_hard_down(&self, pool: &str, destination: DestinationId) {
+    pub fn breaker_hard_down(&self, member_set: &str, destination: DestinationId) {
         let target = self.lane(destination);
-        crate::telemetry::breaker_trip_on(pool, target);
+        crate::telemetry::breaker_trip_on(member_set, target);
         crate::diagnostics::diag_warn!(
             crate::diagnostics::PLANE_BREAKER_HARD_DOWN,
-            pool,
+            member_set,
             target,
-            "a pool member answered a definitive auth/billing failure; its breaker is hard-down for the sticky cooldown"
+            "a set member answered a definitive auth/billing failure; its breaker is hard-down for the sticky cooldown"
         );
     }
 
