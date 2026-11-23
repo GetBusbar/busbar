@@ -238,9 +238,7 @@ fn node(tag: &str, tls: &Pki, members: &[&Member], head_budget: Option<Duration>
     }
 
     let mut deployment = Deployment::new(tag);
-    if let Some(budget) = head_budget {
-        deployment = deployment.upstream_timeout_secs(budget.as_secs());
-    }
+    deployment.upstream_request_timeout_secs = head_budget.map(|budget| budget.as_secs());
     let reference_auth = members
         .iter()
         .any(|member| matches!(member.style, Style::Hmac(_)));
