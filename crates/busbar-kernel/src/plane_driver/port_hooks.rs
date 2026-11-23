@@ -215,6 +215,12 @@ impl Projection {
         wipe_field(take_one(&mut self.fields, |(name, _)| {
             &**name == FIELD_END_USER
         }));
+        self.unlend();
+    }
+
+    /// The request's content is let go and its shape kept, the end user with it: what a unit's output gates
+    /// are shown of the request beside the answered output (OUTPUT-GATE, as the request decide showed it).
+    fn unlend(&mut self) {
         self.conversation = None;
         self.content_type = None;
         self.expects.clear();
@@ -224,7 +230,7 @@ impl Projection {
 #[derive(Clone)]
 struct CandidateView {
     facts: CandidateFacts,
-    /// The member's pricing lane: its name in the pool, shared.
+    /// The member's pricing lane: its name in the member set, shared.
     lane: busbar_contract::kept::Text,
 }
 
@@ -320,6 +326,9 @@ pub struct Call {
     pub name: Arc<str>,
     pub port: Arc<dyn HookPort>,
     pub timeout: Duration,
+    /// OUTPUT-GATE: the streamed hold-back window in client bytes when this call is an output gate
+    /// (its definition's `output_window_bytes`, validated at load); a unit holds its gates' smallest.
+    pub output_window: u64,
     pub prompt: PromptAccess,
     pub user: UserAccess,
     pub signals: RequestedSignals,
@@ -420,8 +429,8 @@ impl Call {
 /// The 4xx statuses a hook refusal can carry (`RefusalMap::for_hook` clamps to 400..=499).
 pub(crate) const REJECT_STATUSES: usize = 100;
 
-/// `busbar_route_policy_{selections,rejections}_total` for one bound walk pool: a handle per name
-/// that can decide the walk (every rewrite, gate and base policy of the pool's scope and their
+/// `busbar_route_policy_{selections,rejections}_total` for one bound walk member set: a handle per name
+/// that can decide the walk (every rewrite, gate and base policy of the member set's scope and their
 /// fallbacks, by [`Call::decider`]), resolved once when the walk is bound.
 pub struct RouteCounters {
     pub(crate) pool: Arc<str>,
@@ -488,8 +497,11 @@ pub struct Selected {
     pub rate_headroom: Option<f64>,
     pub cost: Arc<CostModel>,
     pub reads: HookRead,
-    /// The route-policy counters of the selected walk pool; `None` outside a pool walk.
+    /// The route-policy counters of the selected walk member set; `None` outside a member set walk.
     pub counters: Option<Arc<RouteCounters>>,
+    /// OUTPUT-GATE: the output gates this unit runs on what its upstream answered, in priority order; empty =
+    /// nothing is held and no output is read (shared with the seat's frozen selection).
+    pub output: Arc<[Arc<Call>]>,
 }
 
 /// Selection uses the same configured scope as the native egress walk, never a body field.
