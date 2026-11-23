@@ -47,6 +47,9 @@
 //!   document's package). Checks ProtoJSON field names, scalar ranges, enums, repeated fields,
 //!   maps, oneofs and `google.api.field_behavior = REQUIRED`. Imports are offline: unresolved
 //!   types fail closed; the standard JSON forms of Struct, Value, Empty and Timestamp are known.
+//!   Append `;jsonrpc=request:<method>` to check the message inside JSON-RPC 2.0 `params`, or
+//!   `;jsonrpc=result` to check it inside a successful response/event's `result`. The envelope
+//!   is checked too; an error response never satisfies a successful result shape.
 //!
 //! Several rows for one `(dialect, op, kind)` mean any of them (an event is valid when it is an
 //! instance of one of them).
@@ -572,6 +575,47 @@ pub struct ProtoShape {
     label: String,
     root: String,
     types: BTreeMap<String, ProtoType>,
+    envelope: Option<ProtoEnvelope>,
+}
+
+#[derive(Debug)]
+enum ProtoEnvelope {
+    Request(String),
+    Result,
+}
+
+impl ProtoEnvelope {
+    fn payload<'v>(&self, instance: &'v Value) -> Result<&'v Value, String> {
+        let object = instance
+            .as_object()
+            .ok_or_else(|| "JSON-RPC: expected an object".to_owned())?;
+        if instance["jsonrpc"].as_str() != Some("2.0") {
+            return Err("JSON-RPC: jsonrpc must be 2.0".to_owned());
+        }
+        let id = object
+            .get("id")
+            .ok_or_else(|| "JSON-RPC: missing id".to_owned())?;
+        if !(id.is_string() || id.is_null() || (id.is_number() && proto_integer(id).is_some())) {
+            return Err("JSON-RPC: id must be a string, integer or null".to_owned());
+        }
+        let (member, allowed): (&str, &[&str]) = match self {
+            Self::Request(method) => {
+                if instance["method"].as_str() != Some(method.as_str()) {
+                    return Err(format!("JSON-RPC: expected method {method}"));
+                }
+                ("params", &["jsonrpc", "id", "method", "params"])
+            }
+            Self::Result => ("result", &["jsonrpc", "id", "result"]),
+        };
+        for (name, _) in object.iter() {
+            if !allowed.contains(&name) {
+                return Err(format!("JSON-RPC: unexpected envelope member {name}"));
+            }
+        }
+        object
+            .get(member)
+            .ok_or_else(|| format!("JSON-RPC: missing {member}"))
+    }
 }
 
 struct ProtoReader<'a> {
@@ -917,6 +961,19 @@ fn proto_resolve(types: &BTreeMap<String, ProtoType>, scope: &str, ty: &str) -> 
 /// # Errors
 /// Malformed declarations, unknown message names, or unresolved imported field types.
 pub fn proto(name: &str, bytes: &[u8], pointer: &str) -> Result<ProtoShape, SpecError> {
+    let (message, envelope) = match pointer.split_once(';') {
+        None => (pointer, None),
+        Some((message, "jsonrpc=result")) => (message, Some(ProtoEnvelope::Result)),
+        Some((message, binding)) => {
+            let method = binding
+                .strip_prefix("jsonrpc=request:")
+                .filter(|method| !method.is_empty() && !method.contains([';', ' ', '\t', '\n']))
+                .ok_or_else(|| {
+                    SpecError::new(format!("{name}: invalid proto envelope {binding}"))
+                })?;
+            (message, Some(ProtoEnvelope::Request(method.to_owned())))
+        }
+    };
     let mut reader = ProtoReader {
         tokens: proto_tokens(text(name, bytes)?)?,
         at: 0,
@@ -947,7 +1004,7 @@ pub fn proto(name: &str, bytes: &[u8], pointer: &str) -> Result<ProtoShape, Spec
             }
         }
     }
-    let root = proto_resolve(&reader.types, &package, pointer)
+    let root = proto_resolve(&reader.types, &package, message)
         .filter(|root| matches!(reader.types.get(root), Some(ProtoType::Message { .. })))
         .ok_or_else(|| SpecError::new(format!("{name}: message `{pointer}` names nothing")))?;
     let mut resolved = BTreeMap::new();
@@ -992,9 +1049,10 @@ pub fn proto(name: &str, bytes: &[u8], pointer: &str) -> Result<ProtoShape, Spec
         }
     }
     Ok(ProtoShape {
-        label: format!("{name}#{root}"),
+        label: format!("{name}#{pointer}"),
         root,
         types: reader.types,
+        envelope,
     })
 }
 
@@ -1121,7 +1179,11 @@ impl ProtoShape {
     /// # Errors
     /// The first invalid member, with its path and expected type.
     pub fn check(&self, instance: &Value) -> Result<(), String> {
-        self.value(&self.root, instance, "")
+        let payload = match &self.envelope {
+            Some(envelope) => envelope.payload(instance)?,
+            None => instance,
+        };
+        self.value(&self.root, payload, "")
     }
 
     fn value(&self, ty: &str, value: &Value, path: &str) -> Result<(), String> {
