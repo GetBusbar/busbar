@@ -9,9 +9,7 @@
 //! is recorded in `fixtures/xdialect/a2a/SOURCE.md`) through `e2e_support::xdialect`; each is gated on the
 //! linked plane as `inbound_table.rs` is. A plane whose pinned checkout has no table fails with
 //! `no translation table at the pinned revision`: the red-first record, turned green by its plane
-//! card (XD-2 llm, XD-3 decisions, XD-4 streaming, XD-5 a2a, XD-6 mcp). The llm table runs in
-//! parts (`LLM_SPLIT`), one test each, so that no test mints more keys than one operator may in a
-//! minute; `e2e_xdialect_llm` is its first part.
+//! card (XD-2 llm, XD-3 decisions, XD-4 streaming, XD-5 a2a, XD-6 mcp).
 //!
 //! The self-test holds the harness itself: the checks are pure functions over what was captured,
 //! so it plants a silent drop, an invented member, a bill that differs between two pairs and an
@@ -33,138 +31,10 @@ use e2e_support::xdialect::{
     StreamExpect,
 };
 
-/// The llm table is split by caller dialect family, each family's rows cut into parts by
-/// upstream dialect (`xdialect::family_part`): a row mints one key, the admin API mints at most
-/// 60 a minute per principal (`MINT_BUDGET`, no operator setting), and every part boots its own
-/// node, so its operator mints within its own budget and the parts run side by side. Every row of
-/// the table is in exactly one part; a caller dialect the split does not name fails every part.
-/// `e2e_xdialect_llm` is the anthropic family's first part.
-#[cfg(linked_section_pools)]
-const LLM_SPLIT: &[(&str, usize)] = &[
-    ("anthropic", 2),
-    ("openai", 3),
-    ("responses", 2),
-    ("gemini", 3),
-    ("bedrock", 2),
-    ("cohere", 2),
-];
-
-/// The anthropic family's first part (its rows to the first half of the upstream dialects).
 #[cfg(linked_section_pools)]
 #[test]
 fn e2e_xdialect_llm() {
-    xdialect::run_part("llm", LLM_SPLIT, "anthropic", 1);
-}
-
-#[cfg(linked_section_pools)]
-#[test]
-fn e2e_xdialect_llm_anthropic_2() {
-    xdialect::run_part("llm", LLM_SPLIT, "anthropic", 2);
-}
-
-#[cfg(linked_section_pools)]
-#[test]
-fn e2e_xdialect_llm_openai_1() {
-    xdialect::run_part("llm", LLM_SPLIT, "openai", 1);
-}
-
-#[cfg(linked_section_pools)]
-#[test]
-fn e2e_xdialect_llm_openai_2() {
-    xdialect::run_part("llm", LLM_SPLIT, "openai", 2);
-}
-
-#[cfg(linked_section_pools)]
-#[test]
-fn e2e_xdialect_llm_openai_3() {
-    xdialect::run_part("llm", LLM_SPLIT, "openai", 3);
-}
-
-#[cfg(linked_section_pools)]
-#[test]
-fn e2e_xdialect_llm_responses_1() {
-    xdialect::run_part("llm", LLM_SPLIT, "responses", 1);
-}
-
-#[cfg(linked_section_pools)]
-#[test]
-fn e2e_xdialect_llm_responses_2() {
-    xdialect::run_part("llm", LLM_SPLIT, "responses", 2);
-}
-
-#[cfg(linked_section_pools)]
-#[test]
-fn e2e_xdialect_llm_gemini_1() {
-    xdialect::run_part("llm", LLM_SPLIT, "gemini", 1);
-}
-
-#[cfg(linked_section_pools)]
-#[test]
-fn e2e_xdialect_llm_gemini_2() {
-    xdialect::run_part("llm", LLM_SPLIT, "gemini", 2);
-}
-
-#[cfg(linked_section_pools)]
-#[test]
-fn e2e_xdialect_llm_gemini_3() {
-    xdialect::run_part("llm", LLM_SPLIT, "gemini", 3);
-}
-
-#[cfg(linked_section_pools)]
-#[test]
-fn e2e_xdialect_llm_bedrock_1() {
-    xdialect::run_part("llm", LLM_SPLIT, "bedrock", 1);
-}
-
-#[cfg(linked_section_pools)]
-#[test]
-fn e2e_xdialect_llm_bedrock_2() {
-    xdialect::run_part("llm", LLM_SPLIT, "bedrock", 2);
-}
-
-#[cfg(linked_section_pools)]
-#[test]
-fn e2e_xdialect_llm_cohere_1() {
-    xdialect::run_part("llm", LLM_SPLIT, "cohere", 1);
-}
-
-#[cfg(linked_section_pools)]
-#[test]
-fn e2e_xdialect_llm_cohere_2() {
-    xdialect::run_part("llm", LLM_SPLIT, "cohere", 2);
-}
-
-/// The split itself: every row of the pinned llm table is in exactly one part, and no part mints
-/// more keys than one operator may in a minute (no node is booted).
-#[cfg(linked_section_pools)]
-#[test]
-fn e2e_xdialect_llm_split() {
-    let table = xdialect::load("llm");
-    let mut hits = vec![0_usize; table.cells.len()];
-    for (family, parts) in LLM_SPLIT {
-        for part in 1..=*parts {
-            let cells = xdialect::family_part(&table.cells, LLM_SPLIT, family, part)
-                .unwrap_or_else(|why| panic!("{why}"));
-            assert!(cells.len() <= xdialect::MINT_BUDGET);
-            for cell in cells {
-                let at = table
-                    .cells
-                    .iter()
-                    .position(|row| std::ptr::eq(row, cell))
-                    .expect("a part holds rows of the table");
-                hits[at] += 1;
-            }
-        }
-    }
-    for (cell, hits) in table.cells.iter().zip(&hits) {
-        assert_eq!(
-            *hits,
-            1,
-            "{} ({}) is in {hits} parts of the split, not exactly one",
-            cell.label(),
-            cell.case
-        );
-    }
+    xdialect::run("llm");
 }
 
 #[cfg(linked_section_decisions)]

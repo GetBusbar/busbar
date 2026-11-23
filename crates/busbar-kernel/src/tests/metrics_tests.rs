@@ -1010,12 +1010,16 @@ macro_rules! gauge_plane {
                     served_op_classes: &[],
                     record_attributes: &[],
                     caller_credential_refusal: None,
-                    // A fallback plane states busbar-plane-llm's metric words (D298).
+                    // A fallback plane states a fallback plane's metric words (D298).
                     metric_labels: if $fallback {
                         crate::test_hooks::metric_words::FALLBACK
                     } else {
                         &[]
                     },
+                    member_paths: &[],
+                    member_set_paths: &[],
+                    words: busbar_contract::member_set::MemberSetWords::CORE,
+                    want_keys: &[],
                 },
                 wire_format_names: |_| &[],
                 provider_dialects: |_| &[],

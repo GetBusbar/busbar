@@ -175,6 +175,10 @@ static FACTS_PLANE: busbar_kernel::plane_driver::registry::PlaneDeclaration =
         trust_keys: &[],
         caller_credential_refusal: None,
         metric_labels: &[],
+        member_paths: &[],
+        member_set_paths: &[],
+        words: busbar_contract::member_set::MemberSetWords::CORE,
+        want_keys: &[],
     };
 
 #[test]
@@ -218,11 +222,11 @@ fn a_plane_kind_row_carries_its_registry_key() {
 // the plane's own image stated them (its D_DIALECT items, in describe order). The lists below are
 // the planes' own describe lists (plane-decisions `tail::DIALECTS`, plane-streaming `DIALECTS`, the
 // LLM plane's codec dialects): core names none of them.
-const DECISIONS_WORDS: [&str; 4] = ["jev", "nanojev", "gemini-decisions", "openai-decisions"];
+const DECISIONS_WORDS: [&str; 4] = ["jev", "nanojev", "beta-decisions", "openai-decisions"];
 const STREAMING_WORDS: [&str; 5] = [
     "openai-realtime",
     "gemini-live",
-    "twilio-media-streams",
+    "delta-media-streams",
     "openai",
     "gemini",
 ];

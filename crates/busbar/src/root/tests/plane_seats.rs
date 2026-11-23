@@ -277,7 +277,7 @@ fn upstreams() -> Arc<ConfiguredUpstreams> {
     let section = json!({
         "alpha": {"url": "https://alpha.example/v1", "tls": {"pin_spki": [PIN_HEX]}},
         "beta": {"url": "http://beta.internal:8080"},
-        "files": {"command": {"argv": ["/opt/mcp/files"]}},
+        "files": {"command": {"argv": ["/opt/plane-a/files"]}},
     });
     Arc::new(
         ConfiguredUpstreams::from_config(
@@ -362,7 +362,7 @@ async fn catalog_allocated(collision: bool, rotated: bool) -> (CatalogSeat, Stri
         Grammar::new(Default::default(), Default::default(), Vec::new()).with_items(vec![Item {
             kind: ItemKind::Section,
             name: "mcp".to_owned(),
-            module: "stub-mcp".to_owned(),
+            module: "stub-example".to_owned(),
             image: "linked".to_owned(),
             standing: Standing::Counts,
         }]);
@@ -2300,7 +2300,7 @@ mod breaker_across_applies {
             "aardvark": {"url": "https://aardvark.example/v1"},
             "alpha": {"url": "https://alpha.example/v1", "tls": {"pin_spki": [PIN_HEX]}},
             "beta": {"url": "http://beta.internal:8080"},
-            "files": {"command": {"argv": ["/opt/mcp/files"]}},
+            "files": {"command": {"argv": ["/opt/plane-a/files"]}},
         }))
     }
 
@@ -2309,7 +2309,7 @@ mod breaker_across_applies {
         table_of(json!({
             "aardvark": {"url": "https://aardvark.example/v1"},
             "beta": {"url": "http://beta.internal:8080"},
-            "files": {"command": {"argv": ["/opt/mcp/files"]}},
+            "files": {"command": {"argv": ["/opt/plane-a/files"]}},
         }))
     }
 
@@ -2455,21 +2455,42 @@ mod breaker_across_applies {
             live.cooldown_remaining(&fast, moved, at, &token) > 0,
             "the model's learned health follows its pool and member to its new destination"
         );
+        // Every other catalog route dials the same member of the same endpoint from another walk
+        // group: a hard-down is a fact about the shared upstream and trips each of them
+        // (docs/circuit-breaker.md "Breaker cell"). No registration carries anything of it.
+        let catalogued: Vec<DestinationId> = after
+            .sealed
+            .associations
+            .values()
+            .map(|association| association.destination)
+            .collect();
         for association in after.sealed.associations.values() {
             if association.destination != moved {
                 assert!(
-                    !live.suppressing(association.destination, at),
-                    "{:?} carries nothing of the tripped model route's",
+                    live.suppressing(association.destination, at),
+                    "{:?} dials the tripped model route's member and endpoint: hard-down with it",
                     association.destination
                 );
             }
+        }
+        for member in second
+            .members
+            .iter()
+            .filter(|member| !catalogued.contains(&member.destination))
+        {
+            assert!(
+                live.ready("mcp", member.destination, at, &token)
+                    && !live.suppressing(member.destination, at),
+                "{}: carries nothing of the tripped model route's",
+                member.upstream
+            );
         }
     }
 
     /// D228: a hard-down the plane read states its reason in its own words, and the serving
     /// breaker keeps that reason on the route's retained destination: the generation after an
-    /// apply that moves the route reads the same reason at its new destination, and no other
-    /// route reads it.
+    /// apply that moves the route reads the same reason at its new destination, as does every
+    /// route dialing the same member endpoint from another walk group; no registration reads it.
     #[tokio::test]
     async fn a_stated_hard_down_s_reason_follows_the_model_route_to_its_new_destination() {
         let token = busbar_kernel::test_hooks::tokens::pass::<Route>();
@@ -2522,15 +2543,36 @@ mod breaker_across_applies {
             Some("credential rejected"),
             "the stated reason follows the model route to its new destination"
         );
+        // Every other catalog route dials the same member of the same endpoint from another walk
+        // group: the hard-down trips it with the same stated reason (docs/circuit-breaker.md
+        // "Breaker cell"). No registration reads the reason.
+        let catalogued: Vec<DestinationId> = after
+            .sealed
+            .associations
+            .values()
+            .map(|association| association.destination)
+            .collect();
         for association in after.sealed.associations.values() {
             if association.destination != moved {
                 assert_eq!(
-                    live.hard_down_reason(association.destination),
-                    None,
-                    "{:?} reads no reason of the tripped model route's",
+                    live.hard_down_reason(association.destination).as_deref(),
+                    Some("credential rejected"),
+                    "{:?} dials the tripped model route's member and endpoint: it reads the reason",
                     association.destination
                 );
             }
+        }
+        for member in second
+            .members
+            .iter()
+            .filter(|member| !catalogued.contains(&member.destination))
+        {
+            assert_eq!(
+                live.hard_down_reason(member.destination),
+                None,
+                "{}: reads no reason of the tripped model route's",
+                member.upstream
+            );
         }
     }
 
@@ -2629,11 +2671,11 @@ async fn a_registration_auth_is_selected_by_its_bound_instance_and_never_dialled
     let mut split = busbar_kernel::upstreams::declared(
         "mcp",
         &json!({"servers": {
-            "keyed": {"url": "https://keyed.internal/mcp",
+            "keyed": {"url": "https://keyed.internal/plane-a",
                       "auth": {"bearer": {"module": "env", "settings": {"key": "KEYED_TOKEN"}}}},
-            "named": {"url": "https://named.internal/mcp", "auth": "named-auth"},
-            "mine": {"url": "https://mine.internal/mcp", "auth": "caller-auth"},
-            "open": {"url": "https://open.internal/mcp"}
+            "named": {"url": "https://named.internal/plane-a", "auth": "named-auth"},
+            "mine": {"url": "https://mine.internal/plane-a", "auth": "caller-auth"},
+            "open": {"url": "https://open.internal/plane-a"}
         }}),
         &["/servers/*"],
         &busbar_kernel::plugin_config::upstream_anchor,
@@ -2898,7 +2940,7 @@ mod held_http_credential {
             Box::pin(async move {
                 self.calls.fetch_add(1, Ordering::SeqCst);
                 assert!(
-                    req.url.starts_with("https://named.internal/mcp/"),
+                    req.url.starts_with("https://named.internal/plane-a/"),
                     "the binding is asked for the held request's own target: {}",
                     req.url
                 );
@@ -2927,9 +2969,9 @@ mod held_http_credential {
         let mut split = busbar_kernel::upstreams::declared(
             "mcp",
             &json!({"servers": {
-                "named": {"url": "https://named.internal/mcp", "auth": "named-auth"},
-                "mine": {"url": "https://mine.internal/mcp", "auth": "caller-auth"},
-                "open": {"url": "https://open.internal/mcp"}
+                "named": {"url": "https://named.internal/plane-a", "auth": "named-auth"},
+                "mine": {"url": "https://mine.internal/plane-a", "auth": "caller-auth"},
+                "open": {"url": "https://open.internal/plane-a"}
             }}),
             &["/servers/*"],
             &busbar_kernel::plugin_config::upstream_anchor,

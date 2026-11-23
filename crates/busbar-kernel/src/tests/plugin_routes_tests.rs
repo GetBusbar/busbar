@@ -54,7 +54,7 @@ fn decl(
 fn collision_is_a_loud_failure_naming_the_owner() {
     let mut decls = vec![
         decl(
-            "prometheus",
+            "example",
             RouteKind::Export,
             "/metrics",
             RouteMethod::Get,
@@ -76,7 +76,7 @@ fn collision_is_a_loud_failure_naming_the_owner() {
     let err = expect_err(build_route_table(decls));
     assert_eq!(
         err,
-        "plugin \"datadog\" cannot register GET /metrics — already registered by \"prometheus\""
+        "plugin \"datadog\" cannot register GET /metrics — already registered by \"example\""
     );
 }
 
@@ -197,7 +197,7 @@ fn confinement_export_metrics_exception_and_reserved_routes() {
     assert!(build_route_table(vec![RouteDecl {
         scrape: true,
         ..decl(
-            "prometheus",
+            "example",
             RouteKind::Export,
             "/metrics",
             RouteMethod::Get,
@@ -218,7 +218,7 @@ fn confinement_export_metrics_exception_and_reserved_routes() {
     .is_ok());
 
     assert!(expect_err(build_route_table(vec![decl(
-        "prometheus",
+        "example",
         RouteKind::Export,
         "/stats",
         RouteMethod::Get,
@@ -233,7 +233,7 @@ fn confinement_export_metrics_exception_and_reserved_routes() {
         let scrape = RouteDecl {
             scrape: true,
             ..decl(
-                "prometheus",
+                "example",
                 RouteKind::Export,
                 path,
                 RouteMethod::Get,
@@ -268,7 +268,7 @@ fn only_the_scrape_sink_claims_metrics_hooks() {
             "x",
         )
     };
-    assert!(build_route_table(vec![hooks("prometheus", RouteKind::Export, true)]).is_ok());
+    assert!(build_route_table(vec![hooks("example", RouteKind::Export, true)]).is_ok());
     for refused in [
         hooks("datadog", RouteKind::Export, false),
         hooks("sr", RouteKind::Hook, false),
@@ -302,16 +302,16 @@ fn admin_auth_route_is_classified_to_the_admin_plane_only() {
 #[test]
 fn head_is_looked_up_as_the_declared_get_route() {
     let table = build_route_table(vec![decl(
-        "prometheus",
+        "example",
         RouteKind::Export,
-        "/exports/prometheus/scrape",
+        "/exports/example/scrape",
         RouteMethod::Get,
         RouteAuth::None,
         "prom",
     )])
     .unwrap();
     assert_eq!(
-        table.declared_auth("/exports/prometheus/scrape", &axum::http::Method::HEAD),
+        table.declared_auth("/exports/example/scrape", &axum::http::Method::HEAD),
         Some(RouteAuth::None),
         "a HEAD to a declared GET plugin route must resolve to that route's declared auth"
     );
@@ -434,7 +434,7 @@ fn paths_awaiting_restart_flags_only_newly_declared_unmounted_paths() {
                 .map(|p| RouteDecl {
                     scrape: true,
                     ..decl(
-                        "prometheus",
+                        "example",
                         RouteKind::Export,
                         p,
                         RouteMethod::Get,

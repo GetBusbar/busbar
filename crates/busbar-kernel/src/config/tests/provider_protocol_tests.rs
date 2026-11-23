@@ -5,7 +5,7 @@
 //! (D_DIALECT), and core keeps no list of its own. Judged where the configuration is resolved
 //! with those planes: the boot's typed configuration carries no prepared read, so a judgement
 //! made later from the configuration alone saw no plane and refused every provider
-//! ("unknown protocol 'openai' (supported: )").
+//! ("unknown protocol '<dialect>' (supported: )").
 
 use crate::config::{self, providers};
 use crate::plane_driver::provider_catalog::ProviderPlane;
@@ -41,8 +41,8 @@ fn resolve(protocol: &str, planes: &[ProviderPlane]) -> Result<(), Vec<String>> 
 /// A provider whose `protocol` an admitted plane declares resolves.
 #[test]
 fn a_protocol_an_admitted_plane_declares_resolves() {
-    let planes = [plane_declaring(&["anthropic", "gemini", "openai"])];
-    for protocol in ["openai", "anthropic", "gemini"] {
+    let planes = [plane_declaring(&["beta", "gamma", "alpha"])];
+    for protocol in ["alpha", "beta", "gamma"] {
         if let Err(errors) = resolve(protocol, &planes) {
             panic!("a provider naming '{protocol}' resolves: {errors:?}");
         }
@@ -53,12 +53,11 @@ fn a_protocol_an_admitted_plane_declares_resolves() {
 #[test]
 fn a_protocol_no_admitted_plane_declares_is_refused_naming_the_supported_ones() {
     // docs/errors/1.6/BUSBAR-3126.md states the line: the words sorted.
-    let planes = [plane_declaring(&["openai", "anthropic"])];
+    let planes = [plane_declaring(&["alpha", "beta"])];
     let errors = resolve("nope", &planes).expect_err("an undeclared protocol is refused");
     assert!(
-        errors.iter().any(|e| e.contains(
-            "provider 'mock' has unknown protocol 'nope': must be one of: anthropic, openai"
-        )),
+        errors.iter().any(|e| e
+            .contains("provider 'mock' has unknown protocol 'nope': must be one of: alpha, beta")),
         "{errors:?}"
     );
 }
@@ -66,13 +65,13 @@ fn a_protocol_no_admitted_plane_declares_is_refused_naming_the_supported_ones() 
 /// The supported set is every admitted plane's declared dialects, each once.
 #[test]
 fn the_supported_set_is_what_the_admitted_planes_declare() {
-    let mut second = plane_declaring(&["openai", "responses"]);
+    let mut second = plane_declaring(&["alpha", "delta"]);
     second.instance = "models-2".into();
-    let planes = [plane_declaring(&["anthropic", "openai"]), second];
+    let planes = [plane_declaring(&["beta", "alpha"]), second];
     let supported = super::supported_provider_dialects(&planes);
-    assert_eq!(supported, ["anthropic", "openai", "responses"]);
+    assert_eq!(supported, ["alpha", "beta", "delta"]);
     assert_eq!(
-        super::provider_protocol_refusal(&supported, "mock", "openai"),
+        super::provider_protocol_refusal(&supported, "mock", "alpha"),
         None
     );
 }
@@ -81,8 +80,8 @@ fn the_supported_set_is_what_the_admitted_planes_declare() {
 #[test]
 fn with_no_declaring_plane_the_refusal_says_none_is_supported() {
     let supported = super::supported_provider_dialects(&[]);
-    let refusal = super::provider_protocol_refusal(&supported, "mock", "openai")
-        .expect("no plane declares 'openai'");
+    let refusal = super::provider_protocol_refusal(&supported, "mock", "alpha")
+        .expect("no plane declares 'alpha'");
     assert!(
         refusal.contains("supported: none; no admitted plane declares a provider protocol"),
         "{refusal}"

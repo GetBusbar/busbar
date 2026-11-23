@@ -955,11 +955,14 @@ mod native_route_plan {
 
     const OVERSIZED: &str = "the request body exceeds the configured limit";
 
-    /// The tools plane (its own segment `/mcp`) and the residual plane that takes every other path.
+    /// The tools plane (its own segment `/plane-a`) and the residual plane that takes every other path.
     fn tools_and_residual() -> (Arc<Plane>, Arc<Plane>) {
         (
             Plane::data(
-                &[(1, METHOD_POST, "/mcp"), (2, METHOD_POST, "/mcp/{*rest}")],
+                &[
+                    (1, METHOD_POST, "/plane-a"),
+                    (2, METHOD_POST, "/plane-a/{*rest}"),
+                ],
                 JSON_RPC,
             ),
             Plane::data(&[(1, METHOD_POST, "/{*rest}")], ENVELOPE),
@@ -1170,28 +1173,32 @@ mod native_route_plan {
         ])
         .unwrap();
         // The normal spellings reach their mounts.
-        assert_eq!(owner(&plan, "POST", "/mcp").as_deref(), Some("tools"));
+        assert_eq!(owner(&plan, "POST", "/plane-a").as_deref(), Some("tools"));
         assert_eq!(
-            owner(&plan, "POST", "/mcp/tools/list").as_deref(),
+            owner(&plan, "POST", "/plane-a/tools/list").as_deref(),
             Some("tools")
         );
         assert_eq!(owner(&plan, "POST", "/v1/chat").as_deref(), Some("llm"));
         for unnormal in [
-            "/v1/../mcp",
-            "/v1/./../mcp/tools/list",
-            "/mcp/../v1/chat",
-            "/mcp/./tools/list",
-            "/mcp/%2e%2e/v1/chat",
-            "/v1/%2E%2E/mcp",
-            "/v1/.%2e/mcp",
-            "/mcp/..",
-            "//mcp",
-            "/v1//mcp",
-            "/mcp//tools/list",
+            "/v1/../plane-a",
+            "/v1/./../plane-a/tools/list",
+            "/plane-a/../v1/chat",
+            "/plane-a/./tools/list",
+            "/plane-a/%2e%2e/v1/chat",
+            "/v1/%2E%2E/plane-a",
+            "/v1/.%2e/plane-a",
+            "/plane-a/..",
+            "//plane-a",
+            "/v1//plane-a",
+            "/plane-a//tools/list",
         ] {
             assert_eq!(owner(&plan, "POST", unnormal), None, "{unnormal}");
         }
-        for encoded in ["/mcp%2Ftools/list", "/v1%2F..%2Fmcp", "/x%2fmcp"] {
+        for encoded in [
+            "/plane-a%2Ftools/list",
+            "/v1%2F..%2Fplane-a",
+            "/x%2fplane-a",
+        ] {
             assert_eq!(
                 owner(&plan, "POST", encoded).as_deref(),
                 Some("llm"),
@@ -1200,7 +1207,7 @@ mod native_route_plan {
         }
     }
 
-    /// The tools mount claims its own segment (`/mcp`, and what is under it) and nothing beside it:
+    /// The tools mount claims its own segment (`/plane-a`, and what is under it) and nothing beside it:
     /// a path that only begins like it, a shorter one, or one naming it under another segment is the
     /// residual plane's, and a refusal there is rendered in the residual plane's envelope.
     #[tokio::test]
@@ -1212,14 +1219,20 @@ mod native_route_plan {
             seat(&core, "llm", &residual),
         ])
         .unwrap();
-        for sibling in ["/mcpx", "/mcpx/tools", "/mc", "/xmcp", "/v1/mcp"] {
+        for sibling in [
+            "/plane-ax",
+            "/plane-ax/tools",
+            "/mc",
+            "/xplane-a",
+            "/v1/plane-a",
+        ] {
             assert_eq!(
                 owner(&plan, "POST", sibling).as_deref(),
                 Some("llm"),
                 "{sibling}"
             );
         }
-        assert_eq!(refusal_at(&plan, "/mcpx").await.1, ENVELOPE);
+        assert_eq!(refusal_at(&plan, "/plane-ax").await.1, ENVELOPE);
         assert!(tools.rendered.lock().unwrap().is_empty());
     }
 
@@ -1234,14 +1247,17 @@ mod native_route_plan {
             seat(&core, "llm", &residual),
         ])
         .unwrap();
-        assert_eq!(owner(&plan, "POST", "/mcp").as_deref(), Some("tools"));
+        assert_eq!(owner(&plan, "POST", "/plane-a").as_deref(), Some("tools"));
         assert_eq!(
-            owner(&plan, "POST", "/mcp/tasks/send").as_deref(),
+            owner(&plan, "POST", "/plane-a/tasks/send").as_deref(),
             Some("tools")
         );
-        assert_eq!(owner(&plan, "POST", "/mcp-sibling").as_deref(), Some("llm"));
-        assert_eq!(refusal_at(&plan, "/mcp/tasks/send").await.1, JSON_RPC);
-        assert_eq!(refusal_at(&plan, "/mcp-sibling").await.1, ENVELOPE);
+        assert_eq!(
+            owner(&plan, "POST", "/plane-a-sibling").as_deref(),
+            Some("llm")
+        );
+        assert_eq!(refusal_at(&plan, "/plane-a/tasks/send").await.1, JSON_RPC);
+        assert_eq!(refusal_at(&plan, "/plane-a-sibling").await.1, ENVELOPE);
         assert_eq!(
             tools
                 .rendered
@@ -1269,7 +1285,7 @@ mod native_route_plan {
             seat(&core, "llm", &residual),
         ])
         .unwrap();
-        let (status, body) = refusal_at(&plan, "/mcp").await;
+        let (status, body) = refusal_at(&plan, "/plane-a").await;
         assert_eq!(status, 413);
         use busbar_contract::json::JsonValueTrait as _;
         let rpc = busbar_contract::json::parse_value(&body).expect("a JSON body");

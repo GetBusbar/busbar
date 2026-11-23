@@ -78,6 +78,10 @@ pub(crate) fn declaration_of(reg: &'static PlaneRegistration) -> PlaneDeclaratio
         trust_keys: reg.trust_keys.as_slice(),
         caller_credential_refusal: reg.caller_credential_refusal,
         metric_labels: &[],
+        member_paths: &[],
+        member_set_paths: &[],
+        words: busbar_contract::member_set::MemberSetWords::CORE,
+        want_keys: &[],
         served_op_classes: &[],
         record_attributes: &[],
     }

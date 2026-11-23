@@ -14,11 +14,11 @@ use busbar_contract::secret_ref::SecretRef;
 /// ```yaml
 /// identity-providers:
 ///   admin-tokens: { module: admin-tokens, token: { env: BUSBAR_ADMIN_TOKEN } }
-///   corp-ad:      { module: ad, settings: { server: "ldaps://corp" }, max_admin_scope: read-only }
+///   corp-sso:     { module: example-sso, settings: { server: "ldaps://sso.example.com" }, max_admin_scope: read-only }
 /// auth:
-///   chain:      [keys, corp-ad]     # ← bare NAMES
-///   admin_auth: [admin-tokens, corp-ad]
-///   role_bindings: { corp-ad: { platform: { admin_scope: full } } }
+///   chain:      [keys, corp-sso]     # ← bare NAMES
+///   admin_auth: [admin-tokens, corp-sso]
+///   role_bindings: { corp-sso: { platform: { admin_scope: full } } }
 /// ```
 ///
 /// This REVERSES the 1.5.0 inlining: an IdP that serves BOTH planes used to be defined twice (once in

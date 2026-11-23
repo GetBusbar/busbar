@@ -1415,7 +1415,7 @@ mod tests {
                     _r: 0,
                 },
             )?;
-            w.put_pair(generic::PAIR, "sec-websocket-protocol", b"chat")
+            w.put_pair(generic::PAIR, "x-example-protocol", b"chat")
         })
     }
 

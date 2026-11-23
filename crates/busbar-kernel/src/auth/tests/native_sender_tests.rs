@@ -35,27 +35,31 @@ fn bound() -> String {
 #[test]
 fn the_proof_names_the_public_origin_and_the_path_as_received() {
     assert_eq!(
-        received_at("https://gw.example.com/mcp", "/mcp").as_deref(),
-        Some("https://gw.example.com/mcp")
+        received_at("https://gw.example.com/example", "/example").as_deref(),
+        Some("https://gw.example.com/example")
     );
     assert_eq!(
-        received_at("https://gw.example.com:8443/mcp?x=1#frag", "/mcp/messages").as_deref(),
-        Some("https://gw.example.com:8443/mcp/messages"),
+        received_at(
+            "https://gw.example.com:8443/example?x=1#frag",
+            "/example/messages"
+        )
+        .as_deref(),
+        Some("https://gw.example.com:8443/example/messages"),
         "no query and no fragment; the port is part of the origin"
     );
     assert_eq!(
-        received_at("https://gw.example.com", "/mcp").as_deref(),
-        Some("https://gw.example.com/mcp")
+        received_at("https://gw.example.com", "/example").as_deref(),
+        Some("https://gw.example.com/example")
     );
     for (public, path) in [
-        ("gw.example.com/mcp", "/mcp"),
-        ("https:///mcp", "/mcp"),
-        ("ftp://gw.example.com/mcp", "/mcp"),
-        ("https://gw.example.com/mcp", "mcp"),
-        ("https://gw.example.com/mcp", ""),
-        ("https://gw.example.com/mcp", "/mcp?x=1"),
-        ("https://gw.example.com/mcp", "/mcp#frag"),
-        ("https://user@gw.example.com/mcp", "/mcp"),
+        ("gw.example.com/example", "/example"),
+        ("https:///example", "/example"),
+        ("ftp://gw.example.com/example", "/example"),
+        ("https://gw.example.com/example", "example"),
+        ("https://gw.example.com/example", ""),
+        ("https://gw.example.com/example", "/example?x=1"),
+        ("https://gw.example.com/example", "/example#frag"),
+        ("https://user@gw.example.com/example", "/example"),
     ] {
         assert_eq!(
             received_at(public, path),
@@ -71,7 +75,7 @@ fn only_a_proven_verdict_is_an_admission() {
         subject: Some("user-1".to_owned()),
         client: "client-1".to_owned(),
         scopes: Vec::new(),
-        audience: "https://gw.example.com/mcp".to_owned(),
+        audience: "https://gw.example.com/example".to_owned(),
         bound,
         live_until_s: 4_102_444_800,
     };
@@ -104,12 +108,12 @@ fn a_proven_token_reaches_the_chain_as_a_bearer_and_its_proof_reaches_nobody() {
         ("content-type", b"application/json"),
         ("Authorization", presented.as_bytes()),
         ("DPoP", b"a.b.c"),
-        ("mcp-session-id", b"s1"),
+        ("x-example-session", b"s1"),
     ];
     let original = ChargedRequestSnapshot::capture(
         SnapshotInput {
             method: "POST",
-            path: "/mcp",
+            path: "/example",
             query: "a=1",
             query_present: true,
             authority: "gw.example.com",
@@ -130,7 +134,7 @@ fn a_proven_token_reaches_the_chain_as_a_bearer_and_its_proof_reaches_nobody() {
         vec![
             ("content-type", b"application/json".as_slice()),
             ("Authorization", bearer.as_bytes()),
-            ("mcp-session-id", b"s1".as_slice()),
+            ("x-example-session", b"s1".as_slice()),
         ],
         "the scheme is rewritten in place and the spent proof is dropped; nothing else moves"
     );
@@ -155,7 +159,7 @@ fn a_view_the_request_cannot_pay_for_is_refused() {
     let original = ChargedRequestSnapshot::capture(
         SnapshotInput {
             method: "POST",
-            path: "/mcp",
+            path: "/example",
             query: "",
             query_present: false,
             authority: "gw.example.com",
@@ -190,7 +194,7 @@ fn dpop_body_charged_once() {
         ChargedRequestSnapshot::capture(
             SnapshotInput {
                 method: "POST",
-                path: "/mcp",
+                path: "/example",
                 query: "",
                 query_present: false,
                 authority: "gw.example.com",
@@ -244,7 +248,7 @@ fn dpop_body_charged_once() {
     assert_eq!(view.body(), original.body());
     assert_eq!(&view.body_bytes()[..], body.as_slice());
     assert_eq!(view.method(), "POST");
-    assert_eq!(view.target(), "/mcp");
+    assert_eq!(view.target(), "/example");
     assert!(view.request().same_request(original.request()));
     drop(original);
     // The view keeps the original's body alive, still charged once.
