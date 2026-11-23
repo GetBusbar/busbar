@@ -22,7 +22,7 @@ const STREAM_COUNT: u32 = 10;
 /// The metrics snapshot stream: pulled through `render`, never pushed through `deliver`.
 const STREAM_METRICS: u32 = 0;
 const STREAM_TRACES: u32 = 2;
-/// `prompts` and `completions` have no producer and are never sent (C-EXPORT-STREAMS (d)).
+/// Stream ids 7 and 8 are reserved: they have no producer and are never sent (C-EXPORT-STREAMS (d)).
 const RESERVED: [u32; 2] = [7, 8];
 const CUSTODY_INDEXED: u32 = 3;
 
