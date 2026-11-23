@@ -58,6 +58,8 @@
 
 mod common;
 mod e2e_support;
+#[path = "e2e_support/signed_card.rs"]
+mod signed_card;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
@@ -856,20 +858,23 @@ fn tool_call(node: &Node, key: &Key, label: &str) {
 
 const AGENT: &str = "ledger";
 
-fn agent_card() -> Value {
-    serde_json::json!({
-        "name": "ledger agent",
-        "description": "posts ledger entries",
-        "version": "1",
-        "protocolVersion": "1.0",
-        "capabilities": {},
-        "defaultInputModes": ["text/plain"],
-        "defaultOutputModes": ["text/plain"],
-        "skills": [],
-        "supportedInterfaces": [
-            { "url": "http://agent.invalid/a2a", "protocolBinding": "JSONRPC", "protocolVersion": "1.0" }
-        ],
-    })
+fn agent_card() -> busbar_contract::json::Value {
+    signed_card::sign_card(
+        json!({
+            "name": "ledger agent",
+            "description": "posts ledger entries",
+            "version": "1",
+            "protocolVersion": "1.0",
+            "capabilities": {},
+            "defaultInputModes": ["text/plain"],
+            "defaultOutputModes": ["text/plain"],
+            "skills": [],
+            "supportedInterfaces": [
+                { "url": "http://agent.invalid/a2a", "protocolBinding": "JSONRPC", "protocolVersion": "1.0" }
+            ],
+        }),
+        &signed_card::key(1),
+    )
 }
 
 struct Agent {
@@ -1315,9 +1320,10 @@ mod e2e_plane_facts_wire {
                 "agents:\n  format: 2\n  insecure_transport: {{ accept: plaintext, reason: \"loopback test agent\" }}\n  \
                  agents:\n    {AGENT}:\n      \
                  url: \"http://127.0.0.1:{port}/a2a\"\n      allow_private: true\n      \
-                 pin: unpinned\n",
+                 pin: jws_issuer_key\n",
                 port = agent.port,
             ))
+            .section(&signed_card::trust_section(AGENT, &signed_card::root_of(&signed_card::key(1))))
             .boot();
         let connected = node.operator(
             "POST",
