@@ -818,10 +818,56 @@ fn opening_door() -> &'static busbar_kernel::plane_driver::registry::PlaneDecl {
     .expect("folds")
 }
 
+/// A loopback provider that refuses every call with 401. Core reads a 401 as the destination's
+/// hard fault (`WireFault::Hard`): the one call that reaches a member trips every cell of that
+/// member hard-down (`BreakerUnit::hard_down_all`) in the seat's retained breaker, the production
+/// path by which an upstream goes down.
+fn refusing_upstream() -> u16 {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind the refusing upstream");
+    let port = listener.local_addr().expect("its address").port();
+    std::thread::spawn(move || {
+        for mut conn in listener.incoming().flatten() {
+            std::thread::spawn(move || {
+                if crate::test_common::upstream::read_request(&mut conn).is_some() {
+                    crate::test_common::upstream::respond(
+                        &mut conn,
+                        401,
+                        &r#"{"error":{"message":"invalid api key"}}"#,
+                    );
+                }
+            });
+        }
+    });
+    port
+}
+
+/// One anonymous OpenAI chat call naming `model` over the native listener at `addr`: its status
+/// and body.
+async fn chat(addr: std::net::SocketAddr, model: &str) -> (u16, String) {
+    let resp = reqwest::Client::new()
+        .post(format!("http://{addr}/v1/chat/completions"))
+        .header("content-type", "application/json")
+        .body(format!(
+            r#"{{"model":"{model}","messages":[{{"role":"user","content":"ping"}}]}}"#
+        ))
+        .send()
+        .await
+        .expect("the native listener answers the chat call");
+    let status = resp.status().as_u16();
+    (status, resp.text().await.expect("the chat answer reads"))
+}
+
+/// `/healthz` judges the model lanes the booted seats walk (`endpoints::seats_usable`), through
+/// each seat's own breaker: the product is booted to the end as `main` boots it (the shared native
+/// listener fixture: `min3_boot::finish`, then `assemble_routes` installing the seats), and its
+/// only upstream goes down through the real egress (a 401 trips the member hard-down in every
+/// cell). An opened plane beside the lanes never makes a node with every lane down ready.
 #[tokio::test]
 async fn healthz_with_model_lanes_every_cell_open_stays_unready_beside_an_opened_plane() {
+    use crate::native_listener_fixture::{
+        plane_card, retired, with_native_fixture, Deployment, MODEL, POOL,
+    };
     register_planes();
-    let fallback = linked::fallback();
     let door = opening_door();
     let section = busbar_kernel::plane_driver::door::DoorSection::new(
         door.door,
@@ -844,77 +890,70 @@ async fn healthz_with_model_lanes_every_cell_open_stays_unready_beside_an_opened
         busbar_kernel::plane_driver::door::opened(slot.as_ref()),
         "the door opened"
     );
-    let yaml = r#"providers:
-  fixture: {api_key: none}
-pools:
-  models:
-    model-h: {provider: fixture}
-  p: {members: [model-h]}
-"#;
-    crate::dist_root_install::install();
-    let library_path = crate::root::test_plugins::application_store_library();
-    let module = crate::root::test_plugins::native_image(&library_path).name;
-    let manifest = crate::root::test_plugins::native_manifest(
-        "store",
-        &library_path,
-        plugins::FIXTURE_PUBLISHER,
-    );
-    let library = std::fs::read(library_path).expect("the actual store library reads");
-    let directory = plugins::scratch(&format!(
-        "endpoints_cross_plane-{}",
-        busbar_kernel::door::op_id().counter()
-    ));
-    let archive = plugins::signed(&crate::dist_root_install::release_key(), manifest, &library);
-    std::fs::write(directory.join("store.tar.gz"), archive)
-        .expect("stage the actual store archive");
-    let settings = crate::root::test_plugins::application_store_settings(&directory);
-    assert!(
-        settings.is_object(),
-        "the actual store settings are an object"
-    );
-    let mut document: serde_json::Value = busbar_contract::yaml::from_str(yaml)
-        .expect("the concrete product deployment is valid YAML");
-    document["store"] = serde_json::json!({"module": module, "settings": settings});
-    document["auth"] = serde_json::json!({"chain": []});
-    document["advanced"] = serde_json::json!({});
-    let plugin_config = plugins::trusted_config(&directory);
-    let (app, rotate, limits, _booted) = build_product(document, plugin_config).await;
-    limits.stage_boot();
-    let _book = crate::root::boot::book(&app, "configured-store")
-        .await
-        .expect("the actual configured Store binds boot rate history before activation");
-    limits.keep().await.expect("the product limits commit");
-    if let Some(rotate) = rotate {
-        rotate.await;
-    }
-    let app = Arc::new(app);
-
-    let mut app = app;
-    let state = Arc::make_mut(&mut app);
-    state.plane_slots.insert(door.key, slot);
-    state.plane_sections = Some(
-        [fallback.config_section, door.config_section]
-            .into_iter()
-            .collect(),
-    );
-
-    let healthz = |app: Arc<App>| async move {
-        let resp = busbar_kernel::endpoints::healthz(CurrentApp(app)).await;
-        let status = resp.status().as_u16();
-        let body = axum::body::to_bytes(resp.into_body(), 1024).await.unwrap();
-        (status, body.to_vec())
+    let port = refusing_upstream();
+    // The llm plane's one model on the refusing upstream, served alone and through the pool; the
+    // anonymous caller may call both, so every lane the seat walks can be reached.
+    let deployment = Deployment {
+        card: plane_card(),
+        sections: format!(
+            "auth:\n  chain: [anonymous]\n  role_bindings:\n    anonymous:\n      \"*\": {{ \
+             allowed_pools: [{POOL}, {MODEL}] }}\nproviders:\n  upstream:\n    api_key: none\n\
+             {pools}:\n  models:\n    {MODEL}:\n      provider: upstream\n  insecure_transport: \
+             {{ accept: plaintext, reason: \"loopback refusing upstream\" }}\n  {POOL}:\n    \
+             members:\n      - {{ model: {MODEL} }}\n",
+            pools = busbar_contract::section::RESERVED_POOLS_KEY,
+        ),
+        catalog: format!(
+            "upstream:\n  protocol: openai\n  base_url: \"http://127.0.0.1:{port}\"\n  \
+             error_map: {{}}\n"
+        ),
     };
-    assert_eq!(
-        healthz(app.clone()).await,
-        (200, b"ok".to_vec()),
-        "a ready lane answers ready"
-    );
-    let t = now();
-    app.store.force_open_in("", 0, t + 600);
-    app.store.force_open_in("p", 0, t + 600);
-    assert_eq!(
-        healthz(app).await,
-        (503, b"no usable lanes".to_vec()),
-        "with model lanes, every cell Open is unready whatever else opened"
-    );
+    with_native_fixture(deployment, |fixture| async move {
+        let healthz = |app: Arc<App>| async move {
+            let resp = busbar_kernel::endpoints::healthz(CurrentApp(app)).await;
+            let status = resp.status().as_u16();
+            let body = axum::body::to_bytes(resp.into_body(), 1024).await.unwrap();
+            (status, body.to_vec())
+        };
+        // The booted App, the opened door's slot beside its seats.
+        let beside_the_door = |mut app: Arc<App>| {
+            let state = Arc::make_mut(&mut app);
+            state.plane_slots.insert(door.key, Arc::clone(&slot));
+            state
+                .plane_sections
+                .get_or_insert_with(Default::default)
+                .insert(door.config_section);
+            app
+        };
+        assert!(
+            !fixture.app.load().port_seats.is_empty(),
+            "the finished boot installs the configured plane's seat"
+        );
+        assert_eq!(
+            healthz(beside_the_door(fixture.app.load())).await,
+            (200, b"ok".to_vec()),
+            "a ready lane answers ready"
+        );
+
+        let (shutdown_tx, shutdown_rx) = tokio::sync::broadcast::channel::<()>(1);
+        let (addr, serving) = fixture.spawn(crate::recv_shutdown(shutdown_rx));
+        for name in [POOL, MODEL] {
+            let (status, body) = chat(addr, name).await;
+            assert_ne!(status, 200, "the refusing upstream serves no call: {body}");
+        }
+        retired(&fixture.node).await;
+
+        assert_eq!(
+            healthz(beside_the_door(fixture.app.load())).await,
+            (503, b"no usable lanes".to_vec()),
+            "with model lanes, every cell Open is unready whatever else opened"
+        );
+
+        shutdown_tx.send(()).expect("signal the listener to stop");
+        tokio::time::timeout(std::time::Duration::from_secs(2), serving)
+            .await
+            .expect("the listener stops once shutdown fires")
+            .expect("the listener task joins");
+    })
+    .await;
 }
