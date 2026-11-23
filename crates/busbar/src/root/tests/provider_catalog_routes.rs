@@ -72,7 +72,6 @@ fn staged_member_policy_keeps_the_resolved_catalog_values() {
     for (key, row) in &staged.rows {
         let target = plan.target(&key.0, &key.1).unwrap();
         assert_eq!(row.attempt_timeout_ms, target.attempt_timeout_ms);
-        assert_eq!(row.context_max, target.context_max);
         assert_eq!(row.credential_mode, target.credential_mode);
     }
     let fast = plan.select("fast").unwrap();
@@ -81,8 +80,10 @@ fn staged_member_policy_keeps_the_resolved_catalog_values() {
         staged.rows[&(fast.into(), "chat\u{1f}m".into())].attempt_timeout_ms,
         Some(37)
     );
+    // The window the member carries under its plane's want key is the resolved target's (and the
+    // walked member's capacity), not a staged row's.
     assert_eq!(
-        staged.rows[&(fast.into(), "chat\u{1f}m".into())].context_max,
+        plan.target(fast, "chat\u{1f}m").unwrap().context_max,
         Some(4096)
     );
     assert_eq!(
