@@ -62,10 +62,17 @@ fn rig() -> Rig {
             },
         ),
     ]);
-    let rate = || crate::config::RateEntryCfg {
-        input_utok: 1.0,
-        units: BTreeMap::from([("bytes".into(), UnitRate::from_whole_micros(2).unwrap())]),
-        ..Default::default()
+    let rate = || {
+        crate::config::RateEntryCfg::of([
+            (busbar_contract::records::UNIT_INPUT, 1000),
+            (busbar_contract::records::UNIT_OUTPUT, 0),
+            (busbar_contract::records::UNIT_CACHE_READ, 0),
+            (busbar_contract::records::UNIT_CACHE_WRITE, 1000),
+            (
+                "bytes",
+                UnitRate::from_whole_micros(2).unwrap().nanos_per_unit(),
+            ),
+        ])
     };
     let card = BTreeMap::from([
         ("m".into(), rate()),

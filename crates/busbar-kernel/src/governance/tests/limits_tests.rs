@@ -46,7 +46,8 @@ fn model(groups: &[(&str, GroupCfg)]) -> CostModel {
     CostModel::resolve_parts(None, 0, &map)
 }
 
-fn model_with_card(groups: &[(&str, GroupCfg)], fee: i64, card: &[(&str, f64, f64)]) -> CostModel {
+/// `card` lanes price input and output at the given nano-units per unit, both cache classes at 0.
+fn model_with_card(groups: &[(&str, GroupCfg)], fee: i64, card: &[(&str, u64, u64)]) -> CostModel {
     let map: BTreeMap<String, GroupCfg> = groups
         .iter()
         .map(|(n, g)| (n.to_string(), g.clone()))
@@ -56,13 +57,12 @@ fn model_with_card(groups: &[(&str, GroupCfg)], fee: i64, card: &[(&str, f64, f6
         .map(|(m, i, o)| {
             (
                 m.to_string(),
-                crate::config::RateEntryCfg {
-                    input_utok: *i,
-                    output_utok: *o,
-                    cache_read_utok: 0.0,
-                    cache_write_utok: Some(0.0),
-                    ..Default::default()
-                },
+                crate::config::RateEntryCfg::of([
+                    (busbar_contract::records::UNIT_INPUT, *i),
+                    (busbar_contract::records::UNIT_OUTPUT, *o),
+                    (busbar_contract::records::UNIT_CACHE_READ, 0),
+                    (busbar_contract::records::UNIT_CACHE_WRITE, 0),
+                ]),
             )
         })
         .collect();
@@ -267,7 +267,7 @@ async fn budget_cap_derives_from_ledger_and_rate_card() {
             ),
         )],
         0,
-        &[("m", 10.0, 0.0)],
+        &[("m", 10_000, 0)],
     );
     let k = key("vk_b", Some("g"));
     let now = 1_700_000_000;
@@ -664,7 +664,7 @@ async fn accrual_and_hydrate_cover_every_chain_bucket() {
             ),
         )],
         0,
-        &[("m", 10.0, 0.0)],
+        &[("m", 10_000, 0)],
     );
     let k = key("vk_acc", Some("g"));
     let now = 1_700_000_000;
@@ -857,7 +857,7 @@ async fn pool_scoped_accrual_and_refund_mirror_the_charge() {
             ),
         )],
         0,
-        &[("m", 10.0, 0.0)],
+        &[("m", 10_000, 0)],
     );
     let k = key("vk_pa", Some("team"));
     let now = 1_700_000_000;
@@ -945,7 +945,7 @@ async fn budget_block_carries_downgrade_target() {
 #[tokio::test]
 async fn an_open_class_priced_in_config_is_charged_and_capped_end_to_end() {
     let card: BTreeMap<String, crate::config::RateEntryCfg> = busbar_contract::yaml::from_str(
-        "rerank: { input_utok: 1, units: { search_units: 2000 } }\n",
+        "rerank: { units: { input: 1, output: 0, cache_read: 0, cache_write: 1, search_units: 2000 } }\n",
     )
     .expect("an open class parses under units:");
     let groups: BTreeMap<String, GroupCfg> = [(
@@ -1010,8 +1010,10 @@ async fn an_open_class_the_present_card_does_not_price_refuses_and_absent_reads_
     let now = 1_700_000_000;
     let k = key("vk_rerank", Some("g"));
 
-    let silent: BTreeMap<String, crate::config::RateEntryCfg> =
-        busbar_contract::yaml::from_str("rerank: { input_utok: 1 }\n").expect("parses");
+    let silent: BTreeMap<String, crate::config::RateEntryCfg> = busbar_contract::yaml::from_str(
+        "rerank: { units: { input: 1, output: 0, cache_read: 0, cache_write: 1 } }\n",
+    )
+    .expect("parses");
     let cm = CostModel::resolve_parts(Some(&silent), 0, &groups);
     let usage = busbar_contract::billing::Usage {
         usage_units: units.clone(),
@@ -1228,7 +1230,7 @@ async fn an_adjust_moves_the_key_group_and_metrics_reads_of_the_budget_book() {
     let cm = model_with_card(
         &[("g", group_cfg(None, true, vec![day]))],
         0,
-        &[("m", 2.5, 0.0)],
+        &[("m", 2_500, 0)],
     );
     let k = key("vk_q51_adjust_reads", Some("g"));
     g.core_store()
@@ -1288,7 +1290,7 @@ async fn an_adjust_larger_than_its_segment_is_refused_and_moves_nothing() {
     let cm = model_with_card(
         &[("g", group_cfg(None, true, vec![day]))],
         0,
-        &[("m", 2.5, 0.0)],
+        &[("m", 2_500, 0)],
     );
     let k = key("vk_adjust_exceeds", Some("g"));
     g.core_store()
@@ -1385,7 +1387,7 @@ async fn admit_after_adjust(id: &'static str, recorded: u64, corrected: u64) -> 
     let cm = model_with_card(
         &[(group, group_cfg(None, true, vec![day]))],
         0,
-        &[("m", 2.5, 0.0)],
+        &[("m", 2_500, 0)],
     );
     let k = key(id, Some(group));
     g.core_store()
@@ -1453,7 +1455,7 @@ async fn q64_two_pools(
     let cm = model_with_card(
         &[(group, group_cfg(None, true, limits))],
         0,
-        &[("m", 2.5, 0.0)],
+        &[("m", 2_500, 0)],
     );
     let k = key(id, Some(group));
     g.core_store()
@@ -1586,7 +1588,7 @@ fn minute_fee_model() -> CostModel {
             ),
         )],
         10,
-        &[("m", 1.0, 1.0)],
+        &[("m", 1_000, 1_000)],
     )
 }
 
