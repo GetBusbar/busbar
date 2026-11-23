@@ -1826,7 +1826,7 @@ impl GovState {
                         ExactUsageDelta {
                             requests: -1,
                             billable_requests: 0,
-                            models: Vec::new(),
+                            lanes: Vec::new(),
                         },
                     );
                     cell.dirty = true;
