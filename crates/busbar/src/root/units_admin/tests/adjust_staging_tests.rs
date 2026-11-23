@@ -228,8 +228,8 @@ impl Fixture {
                         &cost,
                         &Adjustment {
                             key_id: &correction.key,
-                            pool: &correction.member_group,
-                            model: &correction.lane,
+                            set: &correction.member_group,
+                            lane: &correction.lane,
                             entry_era: era,
                             entry_id: None,
                             rate_card_epoch_ms: correction.rate_card_epoch_ms,
