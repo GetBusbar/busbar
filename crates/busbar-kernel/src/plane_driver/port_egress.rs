@@ -1208,9 +1208,18 @@ async fn open_on<'a, F: FarEnd>(
         failed_over(far, token, attempt);
         return Err(SendFailed);
     }
+    read_open_with_messages(far, token, open_body, queued, attempt).await
+}
+
+async fn read_open_with_messages<'a, F: FarEnd>(
+    far: &'a F,
+    token: &'a Pass<Route>,
+    open_body: bool,
+    queued: Vec<(u32, Vec<u8>)>,
+    attempt: Option<&'a Owned<Option<AttemptTiming>>>,
+) -> Result<UpOpen<Chunks<'a, F>>, SendFailed> {
     let queued = if open_body {
-        write_opening(far, token, queued).await;
-        Vec::new()
+        write_opening(far, token, queued).await?
     } else {
         queued
     };
@@ -1220,19 +1229,35 @@ async fn open_on<'a, F: FarEnd>(
     Ok(opened)
 }
 
-/// An open body's writes before its head, in plane order. A write the far end does not take (gone, refused,
-/// or past the request body limit) stops them: the head read that follows fails the attempt and names why.
-async fn write_opening<F: FarEnd>(far: &F, token: &Pass<Route>, queued: Vec<(u32, Vec<u8>)>) {
+/// Write complete opening messages before reading the head. The relay completes a trailing fragment.
+async fn write_opening<F: FarEnd>(
+    far: &F,
+    token: &Pass<Route>,
+    queued: Vec<(u32, Vec<u8>)>,
+) -> Result<Vec<(u32, Vec<u8>)>, SendFailed> {
+    let mut partial: Option<(u32, Vec<u8>)> = None;
     for (flags, bytes) in queued {
+        let (kind, body) = match partial.take() {
+            Some((kind, mut prior)) => {
+                prior.extend_from_slice(&bytes);
+                (kind, prior)
+            }
+            None => (flags, bytes),
+        };
+        if flags & MSG_FIN == 0 {
+            partial = Some((kind, body));
+            continue;
+        }
         let request = OutboundRequest {
-            body: bytes,
-            text: flags & MSG_TEXT != 0,
+            body,
+            text: kind & MSG_TEXT != 0,
             ..OutboundRequest::default()
         };
         if !far.write(token, request).await {
-            break;
+            return Err(SendFailed);
         }
     }
+    Ok(partial.into_iter().collect())
 }
 
 /// The far end refused the send, or its walk's own table failed it over: the attempt ends as a retry, for the
@@ -1351,19 +1376,7 @@ impl<'s, 'w, F: FarEnd + Send> UpSend for WalkSend<'s, 'w, F> {
         let attempt = handoff.take_committed()?;
         Ok(SelectedOpen {
             opened: if sent {
-                let queued = if open_body {
-                    write_opening(far, s.token, queued).await;
-                    Vec::new()
-                } else {
-                    queued
-                };
-                read_open(far, s.token, Some(&s.attempt))
-                    .await
-                    .map(|mut opened| {
-                        opened.rest.queued = queued;
-                        opened.rest.open_body = open_body;
-                        opened
-                    })
+                read_open_with_messages(far, s.token, open_body, queued, Some(&s.attempt)).await
             } else {
                 s.attempt_failed(far);
                 Err(SendFailed)
