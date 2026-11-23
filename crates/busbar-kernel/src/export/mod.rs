@@ -12,7 +12,7 @@ pub use scrape::{
 };
 pub mod traces;
 
-use crate::export::projection::{ProjectedRecord, Rendered};
+use crate::export::projection::{FieldValue, ProjectedRecord, Rendered};
 
 /// Host-owned user configuration capabilities (the admin configuration schema), built off the
 /// request path.
@@ -41,6 +41,19 @@ pub(crate) struct RequestLogFacts<'a> {
     pub(crate) latency_ms: u64,
     /// The unit's label facts (`plane_driver::port_serve::Labels`), each the member `attr.<name>`.
     pub(crate) labels: &'a [(Box<str>, busbar_ports::FactVal)],
+    /// What the unit's ledger line stated as it sealed; `None` where no line was sealed for it.
+    pub(crate) sealed: Option<SealedLine<'a>>,
+}
+
+/// WHAT A UNIT'S SEALED LEDGER LINE STATES, as `GET /records` serves it: carried by its
+/// request-log record as the members `attributes` and `usage` (`{"classes":{..}}`), beside the
+/// flat `attr.<key>` label members (D389).
+#[derive(Clone, Copy, Debug)]
+pub struct SealedLine<'a> {
+    /// Each record attribute its plane declared (`FK_CORE_SERVED`, `FK_CORE_NAMED`), by name.
+    pub attributes: &'a std::collections::BTreeMap<String, String>,
+    /// Each counted class of the line, its count as decimal text.
+    pub classes: &'a std::collections::BTreeMap<String, String>,
 }
 
 /// The request-log record for one sink, written straight to its projection.
@@ -49,6 +62,13 @@ pub(crate) fn build_request_log(
     f: &RequestLogFacts,
 ) -> Rendered {
     let mut rec = ProjectedRecord::new(projection, ExportStream::Logs);
+    if let Some(sealed) = f.sealed {
+        rec.set(
+            ExportField::Attributes,
+            FieldValue::StringMap(sealed.attributes),
+        );
+        rec.set(ExportField::Usage, FieldValue::UsageClasses(sealed.classes));
+    }
     if let Some(id) = f.correlation_id {
         rec.set(ExportField::CorrelationId, id);
     }
@@ -88,6 +108,8 @@ pub struct NativeRequestLog<'a> {
     pub latency_ms: u64,
     /// The label facts of the unit's request answer.
     pub labels: &'a [(Box<str>, busbar_ports::FactVal)],
+    /// What the unit's ledger line stated as it sealed; `None` where none was sealed.
+    pub sealed: Option<SealedLine<'a>>,
 }
 
 /// The operation class a native DATA unit's answer is delivered under (its delivery's own,
@@ -114,6 +136,7 @@ pub fn deliver_native_request_log(app: &crate::state::App, log: &NativeRequestLo
             outcome: crate::telemetry::outcome_of(log.status),
             latency_ms: log.latency_ms,
             labels: log.labels,
+            sealed: log.sealed,
         },
     );
 }
