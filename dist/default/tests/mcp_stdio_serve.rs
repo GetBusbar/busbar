@@ -281,12 +281,13 @@ fn meta() -> serde_json::Value {
 
 #[test]
 fn the_catalog_sections_are_required_only_when_a_linked_plane_requires_them() {
-    const PROVIDERS_1_5_5: &str = "[error] config.yaml: invalid YAML: missing field `providers`";
-    const STAMP: &str = "BUSBAR-3015: ";
+    const PROVIDERS_1_5_5: &str = "missing field `providers`";
     let dir = fixture_dir("catalog");
     std::fs::write(dir.join("providers.yaml"), "").unwrap();
     // Everything else the 1.6.0 boot requires is stated (a deliberate plaintext loopback listener,
     // an explicit open chain), so the one thing judged is whether the catalog sections are required.
+    // The document writes no plane section, so it opens no plane (LAW 7: no section, no plane): a
+    // linked plane it never opens requires nothing of it, whichever planes are linked.
     std::fs::write(
         dir.join("config.yaml"),
         "listen: \"127.0.0.1:0\"\nlisten_insecure_transport: { accept: [plaintext], reason: \"loopback test listener\" }\nadmin_listen_insecure_transport: { accept: [plaintext], reason: \"loopback test admin listener\" }\nstore: {module: memory}\nauth:\n  chain: []\n",
@@ -300,22 +301,15 @@ fn the_catalog_sections_are_required_only_when_a_linked_plane_requires_them() {
         .expect("run busbar --validate");
     let _ = std::fs::remove_dir_all(&dir);
     let stderr = String::from_utf8_lossy(&out.stderr);
-    if cfg!(linked_section_pools) {
-        assert_eq!(out.status.code(), Some(1), "{stderr}");
-        let stamped = PROVIDERS_1_5_5.replacen("[error] ", &format!("[error] {STAMP}"), 1);
-        assert!(
-            stderr
-                .lines()
-                .any(|l| l == stamped && l.replacen(STAMP, "", 1) == PROVIDERS_1_5_5),
-            "the 1.5.5 missing-field line, byte for byte: {stderr}"
-        );
-    } else {
-        assert_eq!(
-            out.status.code(),
-            Some(0),
-            "no linked plane requires either section: {stderr}"
-        );
-    }
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "no opened plane requires either section: {stderr}"
+    );
+    assert!(
+        !stderr.contains(PROVIDERS_1_5_5),
+        "a plane the document does not open requires no `providers`: {stderr}"
+    );
 }
 
 #[test]
@@ -610,14 +604,10 @@ fn the_line_flag_with_no_plane_claiming_the_carrier_refuses_and_binds_nothing() 
         panic!("a line-carrier launch no plane claims must refuse, not serve: {e}\n{stderr}")
     });
     assert_ne!(code, 0, "the refusal exits nonzero: {stderr}");
-    // A linked plane is an instance with or without its section (this file runs only where the
-    // MCP plane is linked), so the MCP plane still claims the carrier; with no `mcp:` block it has
-    // no audience to bind a session to, and the start is refused naming that.
+    // A plane with no section makes no instance (LAW 7), so no configured plane serves a line
+    // route and the launch is refused with the coded `StdioRefusal::None` text.
     assert!(
-        stderr.contains(
-            "busbar: mcp stdio serve refused to start: this deployment's `mcp:` block states no \
-             canonical resource, so a stdio session has no audience to be bound to."
-        ),
+        stderr.contains("`--stdio`: no configured plane serves a line route"),
         "the line carrier's refusal names why: {stderr}"
     );
     assert!(

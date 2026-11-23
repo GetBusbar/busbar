@@ -22,7 +22,7 @@ const PROOF_FIELD: &str = "x-test-proof";
 
 fn issued(bound: bool) -> Issued {
     Issued {
-        subject: "user-1".to_owned(),
+        subject: Some("user-1".to_owned()),
         client: "client-1".to_owned(),
         scopes: vec!["read".to_owned()],
         audience: URL.to_owned(),
@@ -99,6 +99,7 @@ pub(crate) fn owner() -> IssuerHandle {
             input_schema: || busbar_contract::json::json!({"type": "object"}),
             check: |_| Ok(Vec::new()),
             build: owner_build,
+            settle: |_, _| Box::pin(async { Ok(()) }),
             mount: same,
             mount_operator: same,
             judge: owner_judge,

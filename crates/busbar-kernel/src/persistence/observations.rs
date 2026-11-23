@@ -192,7 +192,7 @@ impl DatedRecord {
 pub struct JournalEntry {
     pub settlement_id: [u8; 16],
     pub scope: ScopeId,
-    pub observation: Observation,
+    pub observation: Observation<'static>,
     pub accounting_time: u64,
     pub observed_at: u64,
     pub serving_subject: String,
@@ -225,7 +225,7 @@ struct WorkRow {
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct ComponentRow {
-    observation: Observation,
+    observation: Observation<'static>,
     settlement_id: [u8; 16],
     nanos: u128,
     quarantined: bool,
@@ -446,7 +446,7 @@ impl ObservationStore {
     pub async fn submit(
         &self,
         scope: &BoundScope,
-        observation: &Observation,
+        observation: &Observation<'_>,
         observed_at: u64,
     ) -> Result<Receipt, Error> {
         observation.validate().map_err(|_| Error::Invalid)?;
@@ -492,7 +492,7 @@ impl ObservationStore {
                 return Err(Error::Corrupt);
             }
             if let Some(existing) = &row.event_key {
-                if existing != &observation.event_key {
+                if existing.as_slice() != &*observation.event_key {
                     return Err(Error::Unauthorized);
                 }
             }
@@ -559,7 +559,7 @@ impl ObservationStore {
                 if row.components.len() >= MAX_COMPONENTS {
                     return Err(Error::Budget);
                 }
-                row.components.push(observation.component_key.clone());
+                row.components.push(observation.component_key.to_vec());
             }
             if row.revisions >= MAX_REVISIONS_PER_SCOPE {
                 return Err(Error::Budget);
@@ -569,7 +569,7 @@ impl ObservationStore {
             if restore_reservation {
                 row.reservation_held = true;
             }
-            row.event_key = Some(observation.event_key.clone());
+            row.event_key = Some(observation.event_key.to_vec());
             let old_counts = previous
                 .as_ref()
                 .filter(|p| p.observation.state == State::Final)
@@ -598,7 +598,7 @@ impl ObservationStore {
             let journal = JournalEntry {
                 settlement_id: id.operation,
                 scope: scope.id,
-                observation: observation.clone(),
+                observation: observation.owned(),
                 accounting_time: binding.rate_time,
                 observed_at,
                 serving_subject: binding.serving_subject.as_str().to_owned(),
@@ -625,7 +625,7 @@ impl ObservationStore {
                 changes.push((
                     component,
                     encode(&ComponentRow {
-                        observation: observation.clone(),
+                        observation: observation.owned(),
                         settlement_id: id.operation,
                         nanos: next_nanos,
                         quarantined: false,

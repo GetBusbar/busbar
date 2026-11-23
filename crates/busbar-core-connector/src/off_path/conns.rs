@@ -495,7 +495,7 @@ pub(crate) fn forget_owned<K: Eq + Hash, V>(map: &mut HashMap<K, V>, owned: impl
     map.retain(|k, _| !owned(k));
 }
 
-/// An owned copy of an optional name (a dialled connection's pool key), once, as the connection is
+/// An owned copy of an optional name (a dialled connection's reuse set key), once, as the connection is
 /// dialled.
 pub(crate) fn owned_name(name: Option<&str>) -> Option<String> {
     name.map(str::to_owned)
@@ -540,8 +540,23 @@ impl crate::conns::Connector {
         carriers: Vec<crate::native_dial::NativeCarrier>,
         storage: busbar_contract::storage::StorageSource,
     ) -> Result<(), String> {
+        // Each carrier's client head lines, made once here: every head completion shares them.
+        let client_lines: Vec<std::sync::Arc<[(Vec<u8>, Vec<u8>)]>> = carriers
+            .iter()
+            .map(|one| {
+                one.port
+                    .defaults(busbar_plugin_abi::transport::ROLE_CLIENT)
+                    .iter()
+                    .map(|(name, value)| (name.as_bytes().to_vec(), value.as_bytes().to_vec()))
+                    .collect()
+            })
+            .collect();
         self.native
-            .set(crate::conns::native_conns::Natives { carriers, storage })
+            .set(crate::conns::native_conns::Natives {
+                carriers,
+                client_lines,
+                storage,
+            })
             .map_err(|_| "the native carriers are set once, at boot".to_owned())
     }
 
@@ -550,15 +565,6 @@ impl crate::conns::Connector {
     pub fn carries_natively(&self) -> bool {
         self.native.get().is_some()
     }
-}
-
-/// The client head lines a carrier's transport states, as the head's defaults: made per head completion, as a
-/// framer's located lines were.
-pub(crate) fn native_defaults(lines: &[(Box<str>, Box<str>)]) -> Vec<(Vec<u8>, Vec<u8>)> {
-    lines
-        .iter()
-        .map(|(name, value)| (name.as_bytes().to_vec(), value.as_bytes().to_vec()))
-        .collect()
 }
 
 /// The facts of a native entry's connection, once it exists, as a caller asks for them (off the
@@ -617,7 +623,7 @@ impl crate::conns::native_conns::Idle {
     /// stand by every later one (no allocation after the first).
     pub(crate) fn made_cores(&self) -> &[crate::conns::native_conns::CoreIdle] {
         self.cores.get_or_init(|| {
-            let count = crate::pool::shard_count().max(1);
+            let count = crate::reuse::shard_count().max(1);
             let mut cores = Vec::with_capacity(count);
             cores.resize_with(count, crate::conns::native_conns::CoreIdle::default);
             cores.into_boxed_slice()
@@ -631,7 +637,7 @@ pub(crate) fn sweep_native_idle(
     core: &crate::conns::native_conns::CoreIdle,
     epoch: std::time::Instant,
     now: std::time::Instant,
-    posture: crate::pool::PoolPosture,
+    posture: crate::reuse::ReusePosture,
 ) {
     let mut spent = Vec::new();
     let mut oldest = None::<std::time::Instant>;
