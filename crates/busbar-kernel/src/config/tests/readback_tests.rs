@@ -178,7 +178,7 @@ fn public_pool_readback_exposes_typed_routing_without_opaque_tags() {
         "on_exhausted":{"queue":{"max_ms":100}},
         "affinity":{"mode":"session","header_name":"x-session-id"}
     }).to_string()).unwrap();
-    let view = pool_view(&pool, crate::tests::LLM_SETS.words);
+    let view = member_set_view(&pool, crate::tests::LLM_SETS.words);
     assert_eq!(view["members"][0]["weight"], 3);
     assert_eq!(
         view["members"][0]["tags"],
