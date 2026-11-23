@@ -10,7 +10,7 @@ use super::port_serve::{Books, UnitBooks};
 use super::port_session::{RequestDeclaration, SessionError};
 use super::port_upstream::{Members, Wants};
 use super::request_admission::{
-    AdmittedRequest, RequestAllocation, RequestPoolReceipt, RequestRoutes,
+    AdmittedRequest, RequestAllocation, RequestMemberSetReceipt, RequestRoutes,
 };
 use crate::host_services::InvocationContext;
 use crate::refusal::ClientRefusal;
@@ -51,7 +51,7 @@ pub(crate) fn challenge_scope_refusal(
 
 /// The refusal of a forwarded name no route of the seat serves (no catalog walk, section member set,
 /// member or registration holds it, or no name and no configured default): v1.5.5's 404 for an
-/// unknown model, reason `no_destination` (class NotFound). Decided before any money and before
+/// unknown member, reason `no_destination` (class NotFound). Decided before any money and before
 /// any upstream is dialled, so nothing is charged. `R_NOT_FOUND` lets the plane answer in its own
 /// wire format's not-found words; core's text names nothing.
 pub(crate) fn no_destination_refusal() -> ClientRefusal {
@@ -120,11 +120,13 @@ impl AdmittedUnit {
 }
 
 enum Commit {
-    Ordinary(Box<dyn FnOnce(RequestPoolReceipt) -> Result<AdmittedUnit, ClientRefusal> + Send>),
+    Ordinary(
+        Box<dyn FnOnce(RequestMemberSetReceipt) -> Result<AdmittedUnit, ClientRefusal> + Send>,
+    ),
     Selected(
         Box<
             dyn FnOnce(
-                    RequestPoolReceipt,
+                    RequestMemberSetReceipt,
                     RequestDeclaration,
                 ) -> Result<AdmittedUnit, ClientRefusal>
                 + Send,
@@ -138,7 +140,7 @@ enum Commit {
 /// ends the request's admission.
 pub(crate) struct ResolvedWalk {
     commit: Commit,
-    receipt: RequestPoolReceipt,
+    receipt: RequestMemberSetReceipt,
     declaration: RequestDeclaration,
 }
 
@@ -160,7 +162,9 @@ impl Pending {
         allocation: RequestAllocation,
         routes: Arc<RequestRoutes>,
         journal: Option<Arc<dyn super::HookJournal>>,
-        commit: impl FnOnce(RequestPoolReceipt) -> Result<AdmittedUnit, ClientRefusal> + Send + 'static,
+        commit: impl FnOnce(RequestMemberSetReceipt) -> Result<AdmittedUnit, ClientRefusal>
+            + Send
+            + 'static,
     ) -> Self {
         Self {
             context: allocation.context().clone(),
@@ -180,7 +184,10 @@ impl Pending {
         allocation: RequestAllocation,
         routes: Arc<RequestRoutes>,
         journal: Option<Arc<dyn super::HookJournal>>,
-        commit: impl FnOnce(RequestPoolReceipt, RequestDeclaration) -> Result<AdmittedUnit, ClientRefusal>
+        commit: impl FnOnce(
+                RequestMemberSetReceipt,
+                RequestDeclaration,
+            ) -> Result<AdmittedUnit, ClientRefusal>
             + Send
             + 'static,
     ) -> Self {

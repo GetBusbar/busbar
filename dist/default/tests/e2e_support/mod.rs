@@ -550,6 +550,7 @@ impl Deployment {
             data: self.data,
             admin: self.admin,
             log,
+            command,
         };
         let deadline = Instant::now() + Duration::from_secs(60);
         loop {
@@ -718,6 +719,8 @@ pub struct Node {
     pub data: u16,
     pub admin: u16,
     log: PathBuf,
+    /// How the process was started: [`Node::reboot`] starts it again the same way.
+    command: Command,
 }
 
 impl Drop for Node {
@@ -761,6 +764,25 @@ impl Node {
             if Instant::now() >= deadline {
                 return None;
             }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// Start the node again on the same directory, store and ports, once its process has exited (a
+    /// test reads after a restart what the stopped process left settled). Returns once both
+    /// listeners answer.
+    pub fn reboot(&mut self) {
+        assert!(
+            self.child.try_wait().expect("try_wait").is_some(),
+            "a node is rebooted only after its process exited"
+        );
+        self.child = self.command.spawn().expect("spawn busbar again");
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while !(common::boot::healthz_answers(self.data) && common::boot::healthz_answers(self.admin)) {
+            if let Some(status) = self.child.try_wait().expect("try_wait") {
+                panic!("busbar exited before serving again ({status:?})");
+            }
+            assert!(Instant::now() < deadline, "busbar never served again");
             std::thread::sleep(Duration::from_millis(50));
         }
     }

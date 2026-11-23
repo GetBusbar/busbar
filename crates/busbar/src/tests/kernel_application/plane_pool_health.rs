@@ -19,7 +19,7 @@ use super::misc_ingress_terminal::deployment;
 async fn pool_health_reads_the_serving_generations_live_lanes() {
     let pool = "pool-health-live";
     let app = deployment(pool).await;
-    let members = app.engine_tables_view().pool_members(pool);
+    let members = app.engine_tables_view().member_set_members(pool);
     let &[(lane, _weight)] = members.as_slice() else {
         panic!("the deployment's pool has its one member: {members:?}");
     };

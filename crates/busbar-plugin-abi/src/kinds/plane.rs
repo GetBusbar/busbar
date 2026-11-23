@@ -859,6 +859,13 @@ crate::kind! {
             /// The pool-health intent (PoolRec + pool name) and its core-built answer (PoolAns, P_POOL).
             POOL_HEALTH = 0x0174;
             POOL_HEALTH_ANS = 0x0175;
+            /// A1 open request body (plane 2.0, additive): an empty record, allowed only in exchange 0's `upstream`
+            /// answer of a message session whose far-end carrier has no messages (not CARRIER_WEBSOCKET); anywhere
+            /// else FAULT BadRecords. Core opens that exchange's body and does not end it: the head states no
+            /// body length, the opening UP_BODY goes out without an end, each later UP_MSG is sent as body bytes,
+            /// and only UP_END ends the body (END_STREAM); UP_CUT and every other exit reset it. It rides only a
+            /// session that states S_MULTIPLEX, else the attempt fails UnsentOpenRefused. 0x0176 is OUTPUT, 0x0177 OUTPUT_UNREAD.
+            UP_OPEN = 0x0178;
             /// 1.6 growth (E01), describe: the one root config key this plane owns (TEXT,
             /// `[a-z][a-z0-9_]{0,31}`; at most one). Core hands the whole block under that key to the plane,
             /// opaque, and reads none of it beyond its own reserved keys.
@@ -999,6 +1006,12 @@ crate::kind! {
             /// dialect bytes. Absent: the plane cannot state its output, and an output gate attached to a
             /// scope it serves is refused at load. A describe written without it still loads.
             D_OUTPUT_CONTENT_TYPE = 0x01B5;
+            /// 1.6 growth (SESSION-BUDGET-CUT, SESSION-DRAIN), describe, additive, at most once, empty body:
+            /// this image answers core's end-with-reason (`piece(FROM_CORE, 0, P_ENDING, EndingRec)`) and
+            /// low-balance notice (`piece(FROM_CORE, 0, P_LOW_BALANCE, LowBalanceRec)`) on its live sessions.
+            /// Absent: core sends neither and ends a held unit exactly as before (no last message from the
+            /// plane). A describe written without it still loads.
+            D_ENDING = 0x01B9;
             /// D168, additive describe fact: U32Rec (value = a declared Walk route's id, _r = 0), no tail,
             /// at most once per route. The route serves even when its configured walk has no member
             /// (for example a protocol's initialization and empty catalogue). This changes only the
@@ -1015,12 +1028,6 @@ crate::kind! {
             D_METRIC_LABEL = 0x01B6;
             ML_SLOT = 0x01B7;
             ML_WORD = 0x01B8;
-            /// 1.6 growth (SESSION-BUDGET-CUT, SESSION-DRAIN), describe, additive, at most once, empty body:
-            /// this image answers core's end-with-reason (`piece(FROM_CORE, 0, P_ENDING, EndingRec)`) and
-            /// low-balance notice (`piece(FROM_CORE, 0, P_LOW_BALANCE, LowBalanceRec)`) on its live sessions.
-            /// Absent: core sends neither and ends a held unit exactly as before (no last message from the
-            /// plane). A describe written without it still loads.
-            D_ENDING = 0x01B9;
             /// 1.6 growth, describe: RFC 6901 pointer (same grammar and rules as D_UPSTREAM_PATH) to this plane's
             /// member groups. Core applies its group settings (breaker, on_exhausted, affinity, gates, tier) there
             /// and names no group key of its own. At most four.

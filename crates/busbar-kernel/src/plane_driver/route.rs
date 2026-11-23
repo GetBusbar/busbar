@@ -58,7 +58,7 @@ pub struct FarPiece {
     /// On a `cut` piece of a far end whose wire carries messages: the code it closed with, as its
     /// transport stated it (`PollConns::close_code`); `None` where it stated none.
     pub close_code: Option<u32>,
-    /// On a body piece of a far end that answered a WebSocket handshake with 101: what the piece is of its
+    /// On a body piece of a far end that answered a message transport handshake with 101: what the piece is of its
     /// message. `None` on every other piece (a byte stream has no messages).
     pub message: Option<FarMessage>,
 }
@@ -73,10 +73,10 @@ pub struct FarMessage {
     pub fin: bool,
 }
 
-/// [`OutboundRequest::need`] of a request that rides the member's WebSocket transport (the plane stated
-/// `CARRIER_WEBSOCKET`): the far end resolves it to the member's need whose transport spells the base URL
-/// `ws://` or `wss://` ([`super::far_end::MemberRoute::websocket_ride`]); a member with none is not sent to.
-pub const RIDE_WEBSOCKET: u32 = u32::MAX;
+/// [`OutboundRequest::need`] of a request that rides the member's message transport (the plane stated
+/// its message carrier): the far end resolves it to the member's need whose transport spells the base URL
+/// `ws://` or `wss://` ([`super::far_end::MemberRoute::message_ride`]); a member with none is not sent to.
+pub const RIDE_MESSAGES: u32 = u32::MAX;
 
 /// What the walk answers for an attempt: the member to try, or the member set's exhaustion terminal.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -87,7 +87,7 @@ pub enum Pick {
         /// The member's configured name: the member set member's own shared name.
         name: Text,
         /// The member set's configured name: the member sets' own shared name for it.
-        pool: Text,
+        member_set: Text,
         /// Whether the member relays the caller's own credential to the far end (its upstream
         /// credentials are passthrough); the plane is told on every piece from this attempt on.
         passthrough: bool,
@@ -127,7 +127,7 @@ pub struct OutboundRequest {
     /// The member the walk picked: the pick's own shared name.
     pub member: Text,
     /// The member set the walk picked it from: the pick's own shared name.
-    pub pool: Text,
+    pub member_set: Text,
     /// The attempt's number, from `1`.
     pub attempt_no: u32,
     /// The verb.
@@ -150,6 +150,9 @@ pub struct OutboundRequest {
     /// The exchange waives its member's credential (`OUTBOUND_NONE`): no member credential is sent.
     /// The default, `false`, sends the member's credential.
     pub no_member_auth: bool,
+    /// The exchange opened its body (UP_OPEN): the head states no body length, the body is sent without
+    /// its end, and only an orderly close ends it ([`busbar_contract::conn::OpenDesc::open_body`]).
+    pub open_body: bool,
 }
 
 /// THE ROUTE THE KERNEL RESOLVED FOR A UNIT, as its in-session hooks are scoped: the member set label its
@@ -159,7 +162,7 @@ pub struct OutboundRequest {
 pub struct RoutedScope {
     /// The member set label (routed-order planes: the global and this member set's hooks): the member set's shared
     /// name.
-    pub pool: busbar_contract::kept::Text,
+    pub member_set: busbar_contract::kept::Text,
     /// The container (gate-first planes: the hooks attached to this entry).
     pub container: busbar_contract::kept::Text,
 }
@@ -220,7 +223,7 @@ pub trait FarEnd: Sync {
     }
 
     /// The candidates of the member set the walk routes over, handed to `each` in member set order, each with
-    /// its exact pricing lane (never its display model name). `false` = this far end has none to
+    /// its exact pricing lane (never its display wire name). `false` = this far end has none to
     /// show (no member set it routes over).
     fn candidates(
         &self,
@@ -316,11 +319,16 @@ pub trait FarEnd: Sync {
     ) -> impl Future<Output = bool> + Send + 'a;
 
     /// The engine closes its side of a held message session (a WebSocket far end that answered 101): the
-    /// far end is written the close and no frame after it. `false` = nothing was open to close, or the close
-    /// could not be written (the connection is gone either way). A far end with no messages (the default)
-    /// closes nothing.
-    fn close<'a>(&'a self, token: &'a Pass<Route>) -> impl Future<Output = bool> + Send + 'a {
-        let _ = token;
+    /// far end is written the close and no frame after it. `orderly` = the plane ended it (UP_END): only then
+    /// is an open request body ended (E_END); any other close shuts it unended, and its stream is reset (a
+    /// WebSocket far end is written its close either way). `false` = nothing was written. A far end with no
+    /// messages and no open body (the default) closes nothing.
+    fn close<'a>(
+        &'a self,
+        token: &'a Pass<Route>,
+        orderly: bool,
+    ) -> impl Future<Output = bool> + Send + 'a {
+        let _ = (token, orderly);
         async { false }
     }
 }

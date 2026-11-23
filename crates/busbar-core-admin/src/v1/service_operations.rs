@@ -351,9 +351,11 @@ impl AdminService {
         // The breaker serving records into, folded once per listing by pool cell.
         let served = busbar_kernel::served_lanes::ServedLanes::by_cell(&self.app, now);
         let mut details: Vec<PoolDetailView> = view
-            .pools()
+            .member_sets()
             .iter()
-            .map(|(name, _)| self.routing_detail(name, &view.pool_members(name), &served, now))
+            .map(|(name, _)| {
+                self.routing_detail(name, &view.member_set_members(name), &served, now)
+            })
             .collect();
         details.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(Page::single(details))

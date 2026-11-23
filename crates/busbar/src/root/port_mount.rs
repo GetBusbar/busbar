@@ -1021,7 +1021,7 @@ async fn answer(
             client: Some(client),
             carrier: seat.carrier.clone(),
             intents: Arc::clone(&seat.intents),
-            models: members,
+            members,
             // A mounted route's request states no deadline of its own here.
             deadline: None,
         };

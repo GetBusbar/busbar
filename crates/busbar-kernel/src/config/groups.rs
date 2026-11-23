@@ -517,6 +517,7 @@ const LIMIT_KEYS: &[&str] = &[
     "pool",
     "on_exhaust",
     "downgrade_to",
+    "on_exhaustion",
     "id",
     "upstream_resource",
     "per_key",

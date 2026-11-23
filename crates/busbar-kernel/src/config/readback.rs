@@ -594,9 +594,9 @@ fn catalog_views(cfg: &RootCfg) -> Vec<(String, Value)> {
             .values()
             .map(|m| {
                 (
-                    m.model.as_str(),
+                    m.member.as_str(),
                     json!({
-                        "provider": m.provider, "upstream_model": m.wire_model,
+                        "provider": m.provider, "upstream_model": m.wire_name,
                         "max_requests": m.max_requests, "max_concurrent": m.max_concurrent,
                     }),
                 )
@@ -620,8 +620,8 @@ fn catalog_views(cfg: &RootCfg) -> Vec<(String, Value)> {
             let names: Vec<&str> = hooks.iter().filter_map(|hook| hook.as_str()).collect();
             view.insert(REGISTRATION_HOOKS_KEY.to_owned(), json!(names));
         }
-        for pool in plan.pools().values() {
-            if let RouteKind::NamedPool(name) = &pool.kind {
+        for pool in plan.member_sets().values() {
+            if let RouteKind::NamedMemberSet(name) = &pool.kind {
                 view.insert(name.clone(), pool_view(&pool.config));
             }
         }
