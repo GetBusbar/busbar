@@ -516,11 +516,22 @@ impl NativeNodeHandle {
     /// was refused (no line staged): the unit's finish fails, and the entry keeps its exact
     /// custody for the Node pulse, which retries the same step.
     pub(crate) fn seal_ended(&self) -> Result<bool, InputError> {
+        self.seal_ended_reading(|_| ())
+            .map(|sealed| sealed.is_some())
+    }
+
+    /// [`Self::seal_ended`], then `read` over the line just staged, under the same entry lock:
+    /// what the unit's sealed line holds, read once at its seal (its request-log record carries
+    /// it). `Ok(None)` where `seal_ended` answers `Ok(false)`.
+    pub(crate) fn seal_ended_reading<R>(
+        &self,
+        read: impl FnOnce(&busbar_kernel_audit::AuditInputs) -> R,
+    ) -> Result<Option<R>, InputError> {
         let Some(node) = self.node.upgrade() else {
-            return Ok(false);
+            return Ok(None);
         };
         let Some(durability) = node.book.get().cloned() else {
-            return Ok(false);
+            return Ok(None);
         };
         let mut guard = node
             .lost
@@ -529,13 +540,18 @@ impl NativeNodeHandle {
         let Some(native) = native_mut(&mut guard, self.class, self.key, self.call)
             .filter(|native| native.terminal.is_some())
         else {
-            return Ok(false);
+            return Ok(None);
         };
-        if node.stage_terminal(&durability, native, self.key) {
-            Ok(true)
-        } else {
-            Err(InputError::TerminalStage)
+        if !node.stage_terminal(&durability, native, self.key) {
+            return Err(InputError::TerminalStage);
         }
+        // A staged entry holds its frozen line (`stage_terminal` stages only a frozen one).
+        native
+            .frozen
+            .as_ref()
+            .map(|frozen| read(frozen.inputs()))
+            .map(Some)
+            .ok_or(InputError::TerminalStage)
     }
 
     /// Output that never registered: W04's opaque carrier receipt (`carrier_retired`) plus the

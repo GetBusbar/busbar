@@ -231,6 +231,15 @@ pub enum ExportField {
     NodeId,
     /// The read-time reference to the content a line carries.
     ContentRef,
+    /// The unit's RECORD ATTRIBUTES, as its sealed ledger line holds them (`GET /records`
+    /// `attributes`): one object, each fact its plane declared (`FK_CORE_SERVED`,
+    /// `FK_CORE_NAMED`) under its declared name. Beside, never instead of, the flat
+    /// `attr.<key>` label members.
+    Attributes,
+    /// The unit's sealed usage: `{"classes":{<class>:<count as decimal text>}}`, the class
+    /// counts of its ledger line (`GET /records` `usage.classes`). Beside, never instead of,
+    /// the flat `usage.<class>` members.
+    Usage,
 }
 
 impl ExportField {
@@ -279,6 +288,8 @@ impl ExportField {
         ExportField::DeploymentId,
         ExportField::NodeId,
         ExportField::ContentRef,
+        ExportField::Attributes,
+        ExportField::Usage,
     ];
 
     /// The stable snake_case wire/config token for this field — the SAME spelling serde emits, and
@@ -327,6 +338,8 @@ impl ExportField {
             ExportField::DeploymentId => "deployment_id",
             ExportField::NodeId => "node_id",
             ExportField::ContentRef => "content_ref",
+            ExportField::Attributes => "attributes",
+            ExportField::Usage => "usage",
         }
     }
 
