@@ -498,12 +498,15 @@ async fn document_patch_is_durable_conditional_and_preserves_hidden_base_configu
             let etag = response
                 .headers()
                 .get("etag")
-                .unwrap()
-                .to_str()
-                .unwrap()
-                .to_owned();
+                .map(|etag| etag.to_str().unwrap().to_owned());
             let body = json::parse_value(&response.bytes().await.unwrap()).unwrap();
-            assert_eq!(status, StatusCode::OK, "sequence response: {body}");
+            // The status first: a refused write carries no ETag, and its body names why.
+            assert_eq!(
+                status,
+                StatusCode::OK,
+                "sequence response to {request}: {body}"
+            );
+            let etag = etag.unwrap_or_else(|| panic!("a committed write carries its ETag: {body}"));
             assert_eq!(etag, current_etag(&client, &endpoint).await);
             assert_eq!(
                 body["configuration"]["config_version"],
