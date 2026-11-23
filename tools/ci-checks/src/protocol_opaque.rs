@@ -2,7 +2,8 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! S13 protocol-word-opaque (E01 phase 2, PM 08:50; owner rule D-CORE-KNOWS-KINDS): a provider-entry `protocol`
-//! word (what a plane states as D_PROVIDER_PROTOCOL; core's former name for it was "dialect") is OPAQUE to core.
+//! word (what a plane states as D_PROVIDER_PROTOCOL; core once called it by another
+//! name, still recognised through [`WORD_NAMES`] and [`LIST_NAMES`]) is OPAQUE to core.
 //! Core matches it byte for byte against another word a plugin stated, never against a word of its own: no
 //! string literal is compared to a protocol word, whatever the literal says. S3 forbids the plugin words it knows
 //! of (`plugins.yaml` vocabulary); S13 forbids the shape, so a word no `plugins.yaml` lists is caught too.
