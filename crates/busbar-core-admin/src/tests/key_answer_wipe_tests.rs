@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! #436 WipeProof rows: a mint or rotate answer carries a once-shown secret (the key's token, the
-//! issued AWS secret access key), so it is built straight into wiped custody and no copy of the secret
+//! issued secret access key), so it is built straight into wiped custody and no copy of the secret
 //! is left in freed memory once the answer is dropped. Linux only (A23); the test binary runs on
 //! jemalloc with freed pages kept mapped (lib.rs, `.cargo/config.toml`).
 
@@ -45,8 +45,8 @@ fn a_mint_answer_leaves_no_copy_of_its_issued_secret() {
     {
         let secret = proof.text_payload();
         let issued = IssuedAnswer {
-            kind: "aws-sigv4",
-            public_id: "AKIAWIPEPROOF0000001",
+            kind: "alpha",
+            public_id: "pubid-wipe-proof-0001",
             secret: secret.as_str(),
         };
         let answer =
@@ -74,8 +74,8 @@ fn a_key_answer_sent_as_a_response_leaves_no_copy_once_the_response_is_dropped()
 fn a_key_answer_is_the_view_with_its_secrets_escaped() {
     let view = view();
     let issued = IssuedAnswer {
-        kind: "aws-sigv4",
-        public_id: "AKIA0000",
+        kind: "alpha",
+        public_id: "pubid-0000",
         secret: "s/e\"c\\r\u{1}t",
     };
     let answer = secret_key_answer(&view, "tok\"en\n", Some(issued)).expect("an answer");
@@ -88,7 +88,7 @@ fn a_key_answer_is_the_view_with_its_secrets_escaped() {
         "group_provisioned": false,
         "credentials": [],
         "token": "tok\"en\n",
-        "issued": [{"kind": "aws-sigv4", "public_id": "AKIA0000", "secret": "s/e\"c\\r\u{1}t"}]
+        "issued": [{"kind": "alpha", "public_id": "pubid-0000", "secret": "s/e\"c\\r\u{1}t"}]
     });
     assert_eq!(read, want);
     let bare = secret_key_answer(&super::json!({}), "t", None).expect("an answer");

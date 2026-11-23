@@ -184,21 +184,21 @@ fn a_backend_only_crate_reached_from_the_facade_is_named_with_its_path() {
     assert!(backend_only_reached(&clean).is_empty());
 }
 
-/// Postgres SCRAM (#289): `postgres-protocol` builds `sha2`, `hmac` and `md-5` itself, so a graph
+/// A store's SCRAM (#289): `postgres-protocol` builds `sha2`, `hmac` and `md-5` itself, so a graph
 /// that reaches `hmac` or `md-5` outside the seam is a seam bypass exactly as `sha2` is. The
 /// backend is pruned from the listing, so its own `md-5` (the Q9a legacy exception) never shows.
 #[test]
 fn rustcrypto_macs_and_md5_built_outside_the_seam_are_named_with_their_paths() {
     const SHIPPED: &str = "0busbar-default v1.6.0 (/r/dist/default)\n\
-                           1busbar-store-postgres v0.1.0\n\
+                           1busbar-store-example v0.1.0\n\
                            2postgres-protocol v0.6.12\n\
                            3hmac v0.12.1\n3md-5 v0.10.6\n3sha2 v0.10.9\n";
     assert_eq!(
         seam_only_reached(SHIPPED),
         [
-            "hmac v0.12.1 is built outside busbar-crypto*: busbar-default -> busbar-store-postgres -> postgres-protocol -> hmac",
-            "md-5 v0.10.6 is built outside busbar-crypto*: busbar-default -> busbar-store-postgres -> postgres-protocol -> md-5",
-            "sha2 v0.10.9 is built outside busbar-crypto*: busbar-default -> busbar-store-postgres -> postgres-protocol -> sha2",
+            "hmac v0.12.1 is built outside busbar-crypto*: busbar-default -> busbar-store-example -> postgres-protocol -> hmac",
+            "md-5 v0.10.6 is built outside busbar-crypto*: busbar-default -> busbar-store-example -> postgres-protocol -> md-5",
+            "sha2 v0.10.9 is built outside busbar-crypto*: busbar-default -> busbar-store-example -> postgres-protocol -> sha2",
         ]
     );
 }
@@ -207,8 +207,8 @@ const RECORDED_DENY: &str = r#"
 [bans]
 deny = [
     # { crate = "commented", wrappers = ["x"], reason = "tracked: a#1" },
-    { crate = "hmac", wrappers = ["postgres-protocol"], reason = "SCRAM, tracked: busbar-store-postgres#11" },
-    { crate = "aes", wrappers = ["busbar-transport-webrtc", "other"], reason = "tracked: busbar-transport-webrtc#13" },
+    { crate = "hmac", wrappers = ["postgres-protocol"], reason = "SCRAM, tracked: busbar-store-example#11" },
+    { crate = "aes", wrappers = ["busbar-transport-example", "other"], reason = "tracked: busbar-transport-example#13" },
     { crate = "sha2", wrappers = ["postgres-protocol"], reason = "a ban exception with no issue" },
     { crate = "ring@0.16", reason = "no wrappers" }, { crate = "boring" },
 ]
@@ -221,11 +221,11 @@ fn recorded_exceptions_are_the_deny_rows_that_name_wrappers_and_an_issue() {
         recorded.keys().map(String::as_str).collect::<Vec<_>>(),
         ["aes", "hmac"]
     );
-    assert_eq!(recorded["hmac"].issue, "busbar-store-postgres#11");
+    assert_eq!(recorded["hmac"].issue, "busbar-store-example#11");
     assert_eq!(recorded["hmac"].parents, ["postgres-protocol"]);
     assert_eq!(
         recorded["aes"].parents,
-        ["busbar-transport-webrtc", "other"]
+        ["busbar-transport-example", "other"]
     );
 }
 
@@ -234,17 +234,17 @@ fn recorded_exceptions_are_the_deny_rows_that_name_wrappers_and_an_issue() {
 #[test]
 fn an_unrecorded_crate_fails_and_a_recorded_one_passes_and_is_listed() {
     const SHIPPED: &str = "0busbar-default v1.6.0 (/r/dist/default)\n\
-                           1busbar-store-postgres v0.1.0\n\
+                           1busbar-store-example v0.1.0\n\
                            2postgres-protocol v0.6.12\n\
                            3hmac v0.12.1\n3sha2 v0.10.9\n\
-                           1busbar-transport-webrtc v0.1.0\n2aes v0.8.4\n\
+                           1busbar-transport-example v0.1.0\n2aes v0.8.4\n\
                            1other-plugin v0.1.0\n2hmac v0.12.1\n2ring v0.17.14\n";
     let recorded = recorded_exceptions(RECORDED_DENY);
     let (failures, tracked) = reached(SHIPPED, &SEAM_ONLY, "outside busbar-crypto*", &recorded);
     assert_eq!(
         failures,
         [
-            "sha2 v0.10.9 is built outside busbar-crypto*: busbar-default -> busbar-store-postgres -> postgres-protocol -> sha2",
+            "sha2 v0.10.9 is built outside busbar-crypto*: busbar-default -> busbar-store-example -> postgres-protocol -> sha2",
             "hmac v0.12.1 is built outside busbar-crypto*: busbar-default -> other-plugin -> hmac",
             "ring v0.17.14 is built outside busbar-crypto*: busbar-default -> other-plugin -> ring",
         ]
@@ -252,8 +252,8 @@ fn an_unrecorded_crate_fails_and_a_recorded_one_passes_and_is_listed() {
     assert_eq!(
         tracked,
         [
-            "hmac v0.12.1 is built outside busbar-crypto*: busbar-default -> busbar-store-postgres -> postgres-protocol -> hmac (tracked: busbar-store-postgres#11)",
-            "aes v0.8.4 is built outside busbar-crypto*: busbar-default -> busbar-transport-webrtc -> aes (tracked: busbar-transport-webrtc#13)",
+            "hmac v0.12.1 is built outside busbar-crypto*: busbar-default -> busbar-store-example -> postgres-protocol -> hmac (tracked: busbar-store-example#11)",
+            "aes v0.8.4 is built outside busbar-crypto*: busbar-default -> busbar-transport-example -> aes (tracked: busbar-transport-example#13)",
         ]
     );
 }

@@ -739,7 +739,7 @@ fn the_one_401() {
     // A declared challenge changes that one header and nothing else; a rejected credential adds
     // its `error` to the declared Bearer challenge and keeps every declared parameter.
     let metadata =
-        "Bearer resource_metadata=\"https://gw.example/.well-known/oauth-protected-resource/mcp\"";
+        "Bearer resource_metadata=\"https://gw.example/.well-known/oauth-protected-resource/resource\"";
     let declared = core_answer::unverified(false, Some(metadata));
     assert_eq!(declared.status, absent.status);
     assert_eq!(declared.body, absent.body);
@@ -757,12 +757,12 @@ fn the_one_401() {
         declared_wrong.fields[1],
         (
             b"www-authenticate".to_vec(),
-            b"Bearer error=\"invalid_token\", resource_metadata=\"https://gw.example/.well-known/oauth-protected-resource/mcp\"".to_vec()
+            b"Bearer error=\"invalid_token\", resource_metadata=\"https://gw.example/.well-known/oauth-protected-resource/resource\"".to_vec()
         )
     );
 }
 
-/// Owner rule 42 (RFC 6750 §3.1, MCP authorization): a verified key that holds no grant for what
+/// Owner rule 42 (RFC 6750 §3.1, a plane's authorization): a verified key that holds no grant for what
 /// the request names is answered `403` with `error="insufficient_scope"` in the Bearer challenge
 /// and as the body's `error.code`, with a readable message. A declared Bearer challenge keeps its
 /// parameters (`resource_metadata`); a challenge in another scheme is not sent on the 403.
@@ -786,14 +786,14 @@ fn a_key_without_the_grant_is_answered_insufficient_scope() {
         br#"{"error":{"code":"insufficient_scope","message":"Your API key does not have permission to access this resource."}}"#
     );
     let metadata =
-        "Bearer resource_metadata=\"https://gw.example/.well-known/oauth-protected-resource/mcp\"";
+        "Bearer resource_metadata=\"https://gw.example/.well-known/oauth-protected-resource/resource\"";
     let declared = core_answer::answer(denied, &denied.row(true), "", Some(metadata));
     assert_eq!(declared.body, answer.body);
     assert_eq!(
         declared.fields[1],
         (
             b"www-authenticate".to_vec(),
-            b"Bearer error=\"insufficient_scope\", resource_metadata=\"https://gw.example/.well-known/oauth-protected-resource/mcp\"".to_vec()
+            b"Bearer error=\"insufficient_scope\", resource_metadata=\"https://gw.example/.well-known/oauth-protected-resource/resource\"".to_vec()
         )
     );
     assert_eq!(
@@ -1038,17 +1038,17 @@ fn www_authenticate_states_no_check_and_keeps_its_quoting() {
 #[test]
 fn a_scope_kind_has_one_owner() {
     let llm: [Box<str>; 1] = ["pool".into()];
-    let mcp: [Box<str>; 2] = ["mcp_server".into(), "mcp_tool".into()];
+    let servers: [Box<str>; 2] = ["alpha_server".into(), "beta_tool".into()];
     let streaming: [Box<str>; 1] = ["stream".into()];
-    let thief: [Box<str>; 1] = ["mcp_tool".into()];
+    let thief: [Box<str>; 1] = ["beta_tool".into()];
     let honest = [
         KindClaim {
             image: "plane-llm",
             kinds: &llm,
         },
         KindClaim {
-            image: "plane-mcp",
-            kinds: &mcp,
+            image: "plane-b",
+            kinds: &servers,
         },
         KindClaim {
             image: "plane-streaming",
@@ -1058,17 +1058,17 @@ fn a_scope_kind_has_one_owner() {
     assert_eq!(contested_kind(&honest), None);
     let contested = [
         KindClaim {
-            image: "plane-mcp",
-            kinds: &mcp,
+            image: "plane-b",
+            kinds: &servers,
         },
         KindClaim {
-            image: "plane-x",
+            image: "plane-a",
             kinds: &thief,
         },
     ];
     assert_eq!(
         contested_kind(&contested),
-        Some(("mcp_tool", "plane-mcp", "plane-x"))
+        Some(("beta_tool", "plane-b", "plane-a"))
     );
 }
 
@@ -1174,13 +1174,13 @@ fn a_record_is_what_its_plane_states() {
     };
     use Admission as Ad;
     let none: [Box<str>; 0] = [];
-    let tools: [Box<str>; 1] = ["mcp_tool".into()];
+    let tools: [Box<str>; 1] = ["beta_tool".into()];
     let key_or_ticket = AUTH_PRINCIPAL | AUTH_TICKET;
     let both = SCOPE_WALK | SCOPE_SELECTED;
     #[rustfmt::skip]
     let rows = [
         (0, AUTH_PRINCIPAL, &none[..], SCOPE_WALK, MONEY_UNIT, CALLERS_SHARED, "pool", Ad::Walk, Money::Unit),
-        (0, AUTH_PRINCIPAL, &tools[..], both, MONEY_UNIT, CALLERS_DISTINCT, "mcp_server", Ad::Selected, Money::Unit),
+        (0, AUTH_PRINCIPAL, &tools[..], both, MONEY_UNIT, CALLERS_DISTINCT, "alpha_server", Ad::Selected, Money::Unit),
         (0, AUTH_PRINCIPAL, &none[..], SCOPE_NONE, MONEY_UNIT, CALLERS_SHARED, "", Ad::PrincipalOnly, Money::Unit),
         (ROUTE_CATALOG, AUTH_PRINCIPAL, &none[..], SCOPE_WALK, MONEY_NONE, CALLERS_SHARED, "pool", Ad::Catalog, Money::None),
         (0, AUTH_PUBLIC, &none[..], SCOPE_NONE, MONEY_NONE, CALLERS_SHARED, "", Ad::Public, Money::None),
@@ -1236,22 +1236,22 @@ fn the_record_on_the_wire() {
     };
     use busbar_plugin_abi::plane::{AUTH_PRINCIPAL, AUTH_PUBLIC, ROUTE_CATALOG};
     let none: [Box<str>; 0] = [];
-    let tools: [Box<str>; 1] = ["mcp_tool".into()];
+    let tools: [Box<str>; 1] = ["beta_tool".into()];
     let item = AdmissionItem {
         route: 2,
         scope: SCOPE_WALK | SCOPE_SELECTED,
         money: MONEY_UNIT,
         callers: CALLERS_DISTINCT,
-        walk_kind: "mcp_server",
+        walk_kind: "alpha_server",
     };
     let body = encode_admission(&item);
-    assert_eq!(body.len(), 16 + "mcp_server".len());
+    assert_eq!(body.len(), 16 + "alpha_server".len());
     assert_eq!(decode_admission(&body), Some(item));
     assert_eq!(decode_admission(&body[..15]), None);
     let record = RouteRecord::from_wire(0, AUTH_PRINCIPAL, None, &tools, &item, Some("Bearer"))
         .expect("a stated record");
     assert_eq!(admission_of(&record), Admission::Selected);
-    assert_eq!(record.scope.walk.as_deref(), Some("mcp_server"));
+    assert_eq!(record.scope.walk.as_deref(), Some("alpha_server"));
     assert_eq!(record.caller_state, CallerState::Distinct);
     assert_eq!(record.money, Money::Unit);
     assert_eq!(record.challenge.as_deref(), Some("Bearer"));
@@ -1381,7 +1381,7 @@ fn the_reference_plane_crosses_the_wire_unchanged() {
     );
 }
 
-/// Gap G10a: a seat's walk kind is what its routes state, so a key scoped to an MCP server, an
+/// Gap G10a: a seat's walk kind is what its routes state, so a key scoped to a server, an
 /// agent, a decisions model or a streaming member is judged under that kind and not refused
 /// everywhere for want of one.
 #[test]
@@ -1389,7 +1389,7 @@ fn a_seats_walk_kind_is_what_its_routes_state() {
     use crate::auth::route_record::seat_walk_kind;
     let record = |scope| stated(RouteClass::Data, Who::PRINCIPAL, scope, Money::Unit);
     let public = stated(RouteClass::Data, Who::PUBLIC, Scope::none(), Money::None);
-    for kind in ["pool", "mcp_server", "agent", "decisions", "streaming"] {
+    for kind in ["pool", "alpha_server", "agent", "decisions", "streaming"] {
         let routes = [
             record(Scope::walk(kind)),
             public.clone(),
@@ -1401,15 +1401,15 @@ fn a_seats_walk_kind_is_what_its_routes_state() {
     assert_eq!(seat_walk_kind(std::iter::empty()), Ok(None));
     let mixed = [record(Scope::walk("agent")), record(Scope::walk("pool"))];
     assert_eq!(seat_walk_kind(&mixed), Err(("agent", "pool")));
-    // A selected kind is not the walk's: MCP walks `mcp_server` and selects `mcp_tool`.
-    let mcp = [record(Scope::walk_and_selected(
-        "mcp_server",
-        &["mcp_tool"],
+    // A selected kind is not the walk's: one plane walks `alpha_server` and selects `beta_tool`.
+    let servers = [record(Scope::walk_and_selected(
+        "alpha_server",
+        &["beta_tool"],
     ))];
-    assert_eq!(seat_walk_kind(&mcp), Ok(Some("mcp_server")));
+    assert_eq!(seat_walk_kind(&servers), Ok(Some("alpha_server")));
 }
 
-/// An audience-bound plane (MCP's `canonical_uri`) is served, and no less strictly than the
+/// An audience-bound plane (a plane's `canonical_uri`) is served, and no less strictly than the
 /// path it replaces: a credential that states no audience is not enough, and one minted for
 /// another resource is refused. The binding is judged before any verifier runs.
 #[test]
@@ -1425,22 +1425,25 @@ fn an_audience_bound_plane_takes_only_a_bound_credential() {
             part("sig")
         )
     };
-    let mcp = "https://gw.example/mcp";
+    let resource = "https://gw.example/resource";
     let rows = [
-        (jwt(r#"{"aud":"https://gw.example/mcp"}"#), Binding::Bound),
         (
-            jwt(r#"{"aud":["x","https://gw.example/mcp"]}"#),
+            jwt(r#"{"aud":"https://gw.example/resource"}"#),
             Binding::Bound,
         ),
         (
-            jwt(r#"{"aud":"https://other.example/mcp"}"#),
+            jwt(r#"{"aud":["x","https://gw.example/resource"]}"#),
+            Binding::Bound,
+        ),
+        (
+            jwt(r#"{"aud":"https://other.example/resource"}"#),
             Binding::Mismatch,
         ),
         (jwt(r#"{"sub":"nobody-in-particular"}"#), Binding::Mismatch),
         ("an-opaque-gateway-key".to_owned(), Binding::Opaque),
     ];
     for (token, binding) in rows {
-        assert_eq!(inspect_bearer(&token, mcp), binding, "{token}");
+        assert_eq!(inspect_bearer(&token, resource), binding, "{token}");
         // What `refuse_foreign_audience` does with each: only a bound one goes on to the chain.
         let goes_on = matches!(binding, Binding::Bound | Binding::Deferred);
         assert_eq!(goes_on, binding == Binding::Bound, "{token}");
@@ -1460,7 +1463,7 @@ fn an_audience_bound_plane_takes_only_a_bound_credential() {
             scope: crate::auth::route_record::wire::SCOPE_WALK,
             money: crate::auth::route_record::wire::MONEY_UNIT,
             callers: crate::auth::route_record::wire::CALLERS_DISTINCT,
-            walk_kind: "mcp_server",
+            walk_kind: "alpha_server",
         },
         None,
     )

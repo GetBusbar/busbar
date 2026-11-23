@@ -192,7 +192,7 @@ fn head(budget: &Arc<ProcessAdmission>, method: &str) -> Arc<ChargedRequestSnaps
     ChargedRequestSnapshot::capture(
         SnapshotInput {
             method,
-            path: "/mcp",
+            path: "/example",
             query: "",
             query_present: false,
             authority: "",

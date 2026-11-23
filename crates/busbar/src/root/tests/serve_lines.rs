@@ -22,8 +22,8 @@ fn the_credential_variable_is_spelled_from_the_plane_and_the_carrier() {
     assert_eq!(env_credential("x", "y"), "BUSBAR_X_Y_CREDENTIAL");
     // B-N11: an identity-named instance still spells a name a shell can export.
     assert_eq!(
-        env_credential("busbar-plane-mcp.v2", "stdio"),
-        "BUSBAR_BUSBAR_PLANE_MCP_V2_STDIO_CREDENTIAL"
+        env_credential("busbar-plane-a.v2", "stdio"),
+        "BUSBAR_BUSBAR_PLANE_A_V2_STDIO_CREDENTIAL"
     );
 }
 
@@ -574,14 +574,14 @@ async fn an_existing_input_error_survives_the_output_drain_timeout() {
 fn the_one_line_plane_is_bound_and_two_are_refused_naming_both() {
     assert_eq!(one_line_plane(&[]), Ok(None));
     assert_eq!(
-        one_line_plane(&[("llm", false), ("mcp", true)]),
+        one_line_plane(&[("plane-b", false), ("plane-a", true)]),
         Ok(Some(1))
     );
-    assert_eq!(one_line_plane(&[("llm", false)]), Ok(None));
-    let refusal = one_line_plane(&[("mcp", true), ("llm", false), ("mcp-2", true)])
+    assert_eq!(one_line_plane(&[("plane-b", false)]), Ok(None));
+    let refusal = one_line_plane(&[("plane-a", true), ("plane-b", false), ("plane-a-2", true)])
         .expect_err("two line planes are ambiguous");
-    assert!(refusal.contains("`mcp`"), "{refusal}");
-    assert!(refusal.contains("`mcp-2`"), "{refusal}");
+    assert!(refusal.contains("`plane-a`"), "{refusal}");
+    assert!(refusal.contains("`plane-a-2`"), "{refusal}");
     assert!(refusal.contains("first line"), "{refusal}");
 }
 

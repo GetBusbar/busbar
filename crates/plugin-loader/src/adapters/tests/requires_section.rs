@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! D_REQUIRES_SECTION (ENGINE-DESCRIBE-REQUIRES-SECTION): a described plane names the top-level config sections
-//! it requires a document to carry (the llm plane: `providers`). The loader keeps them in declared order, refuses a
+//! it requires a document to carry (a plane: `providers`). The loader keeps them in declared order, refuses a
 //! malformed name and a repeat, and a describe written without it still loads.
 
 use crate::adapters::plane::{decode_describe, DescribeInvalid};

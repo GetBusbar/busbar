@@ -288,23 +288,23 @@ fn a_declared_cloud_metadata_endpoint_is_refused_at_open() {
     ] {
         for accept in [VERIFIED, PLAINTEXT, UNVERIFIED] {
             let text = config_text(judge_endpoints(
-                "auth.google",
+                "auth.example",
                 "oauth",
                 accept,
                 &[ep(TLS_REQUIRED, dest)],
             ));
             assert!(
-                text.starts_with("BUSBAR-3132: auth.google (module oauth)"),
+                text.starts_with("BUSBAR-3132: auth.example (module oauth)"),
                 "{dest}: {text}"
             );
             assert!(text.contains("cloud-metadata"), "{dest}: {text}");
         }
     }
     assert!(judge_endpoints(
-        "auth.google",
+        "auth.example",
         "oauth",
         VERIFIED,
-        &[ep(TLS_REQUIRED, "https://oauth2.googleapis.com/token")]
+        &[ep(TLS_REQUIRED, "https://api.example.com/token")]
     )
     .is_ok());
 }

@@ -713,7 +713,7 @@ impl IntentHost for Recording {
     fn signal(&self, _: &[u8], _: Option<[u8; 32]>) {}
 }
 
-/// A native request's record write (the MCP session record an `initialize` stores) is held by the
+/// A native request's record write (the session record an opening message stores) is held by the
 /// pending admission's screen: it is made only once the money admitted the request, so a request
 /// the money refuses never writes. The money is asked first, and the write never follows a refusal.
 #[tokio::test]

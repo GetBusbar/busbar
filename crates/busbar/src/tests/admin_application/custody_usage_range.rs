@@ -16,12 +16,12 @@ const LANE: &str = "adjustment-range-model";
 const PROVIDER: &str = "adjustment-range-provider";
 const DISPLAY_NAME: &str = "adjustment range";
 
-/// The LLM plane's qualified lane for [`LANE`]: where a priced llm unit is metered and corrected.
+/// The plane's qualified lane for [`LANE`]: where a priced unit is metered and corrected.
 fn lane() -> String {
     super::admin_usage_history::llm_lane(LANE)
 }
 
-/// The enforcement card: the composed card, whose llm lanes are plane-qualified, at zero.
+/// The enforcement card: the composed card, whose lanes are plane-qualified, at zero.
 fn zero_cost() -> CostModel {
     let rates = BTreeMap::from([(
         lane(),
