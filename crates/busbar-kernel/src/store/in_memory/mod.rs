@@ -290,7 +290,7 @@ pub fn breaker_cfg_to_runtime(cfg: &crate::config::BreakerCfg) -> BreakerCfg {
     }
 }
 
-pub fn pool_breaker_cfg(
+pub fn set_breaker_cfg(
     cfg: Option<&crate::config::BreakerCfg>,
 ) -> busbar_kernel_breaker::cfg::BreakerCfg {
     fsm_cfg(&cfg.map(breaker_cfg_to_runtime).unwrap_or_default())

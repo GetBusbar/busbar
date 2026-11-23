@@ -172,7 +172,7 @@ pub(crate) fn advise_heterogeneous<'a>(
         let protocols = protocols.into_iter().collect::<Vec<_>>().join("+");
         advisories.raise(move || {
             diag_warn!(
-                crate::diagnostics::CONFIG_POOL_HETEROGENEOUS,
+                crate::diagnostics::CONFIG_MEMBER_SET_HETEROGENEOUS,
                 member_set = %name,
                 protocols = %protocols,
                 "heterogeneous {set}: cross-protocol failover translates via the IR and may not preserve all provider features"

@@ -29,7 +29,7 @@ fn ctx(key: u64) -> UnitCtx {
     }
 }
 
-fn card_cost(budget_cents: Option<u64>) -> Arc<CostModel> {
+fn card_cost(budget_cents: Option<u64>) -> Arc<CostBasis> {
     let limits = budget_cents
         .map(|amount| {
             vec![LimitCfg {
@@ -61,10 +61,10 @@ fn card_cost(budget_cents: Option<u64>) -> Arc<CostModel> {
             ..Default::default()
         },
     )]);
-    Arc::new(CostModel::resolve_parts(Some(&card), 0, &groups))
+    Arc::new(CostBasis::resolve_parts(Some(&card), 0, &groups))
 }
 
-fn unit(cost: &Arc<CostModel>) -> UnitMoney {
+fn unit(cost: &Arc<CostBasis>) -> UnitMoney {
     UnitMoney {
         key: Arc::new(VirtualKey {
             id: "k".into(),

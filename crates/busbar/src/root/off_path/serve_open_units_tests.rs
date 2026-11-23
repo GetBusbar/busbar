@@ -44,7 +44,7 @@ async fn a_boot_generation_unit_open_at_exit_is_reported() {
         UnitKey::new(81),
         UnitMoney {
             key,
-            cost: Arc::new(busbar_kernel::cost::CostModel::resolve_parts(
+            cost: Arc::new(busbar_kernel::cost::CostBasis::resolve_parts(
                 None,
                 0,
                 &std::collections::BTreeMap::new(),

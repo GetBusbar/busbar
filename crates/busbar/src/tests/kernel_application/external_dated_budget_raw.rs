@@ -17,7 +17,7 @@ const TOTAL_CENTS: i64 = 83;
 const OPEN_UNIT: &str = "bytes";
 const OPEN_UNIT_MICROS: u64 = 2;
 
-fn raw_cost(rate: f64, fee: i64) -> CostModel {
+fn raw_cost(rate: f64, fee: i64) -> CostBasis {
     let mut groups = BTreeMap::new();
     groups.insert(
         "team".to_string(),
@@ -48,7 +48,7 @@ fn raw_cost(rate: f64, fee: i64) -> CostModel {
             ..Default::default()
         },
     )]);
-    CostModel::resolve_parts(Some(&card), fee, &groups)
+    CostBasis::resolve_parts(Some(&card), fee, &groups)
 }
 
 fn raw_card(rate: f64, fee: i64) -> RateCard {
@@ -84,7 +84,7 @@ fn confirm(holder: &Holder, at: u64, rate: f64, fee: i64, epoch: u64) -> RawRate
 
 fn accrue(
     gov: &GovState,
-    cost: &CostModel,
+    cost: &CostBasis,
     key: &VirtualKey,
     now: u64,
 ) -> busbar_kernel::governance::AdmitGrant {

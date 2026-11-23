@@ -310,7 +310,7 @@ impl PlaneCfg for DoorSection {
         self.ledger_lanes_for(&decl.declaration)
     }
 
-    fn model_provider_refs(&self) -> Vec<(String, String)> {
+    fn member_provider_refs(&self) -> Vec<(String, String)> {
         use busbar_contract::section::{MODEL_PROVIDER_KEY, RESERVED_MODELS_KEY};
         self.value
             .get(RESERVED_MODELS_KEY)

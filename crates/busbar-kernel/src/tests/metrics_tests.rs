@@ -135,7 +135,7 @@ async fn test_scrape_gauges_key_spend_and_remaining() {
         .await
         .unwrap();
 
-    let cost = crate::cost::CostModel::flat(1);
+    let cost = crate::cost::CostBasis::flat(1);
 
     let (recorder, handle) = local_source(GAUGE_IDLE_TIMEOUT);
     with_recorder(&recorder, async {
@@ -208,7 +208,7 @@ async fn test_scrape_gauges_uncapped_group_bucket_no_remaining() {
                 ..Default::default()
             },
         )]);
-    let cost = crate::cost::CostModel::resolve_parts(None, 0, &groups);
+    let cost = crate::cost::CostBasis::resolve_parts(None, 0, &groups);
 
     money::refresh_governance_gauges(&gov, &cost, crate::store::now())
         .await
@@ -276,7 +276,7 @@ async fn test_scrape_gauges_bucket_model_tier_and_key_labels() {
             ..Default::default()
         },
     )]);
-    let cost = crate::cost::CostModel::resolve_parts(None, 1, &groups);
+    let cost = crate::cost::CostBasis::resolve_parts(None, 1, &groups);
 
     gov.record_usage(
         &cost,
@@ -292,7 +292,7 @@ async fn test_scrape_gauges_bucket_model_tier_and_key_labels() {
         1_700_000_000,
     );
 
-    let cost = crate::cost::CostModel::resolve_parts(None, 1, &groups);
+    let cost = crate::cost::CostBasis::resolve_parts(None, 1, &groups);
     money::refresh_governance_gauges(&gov, &cost, crate::store::now())
         .await
         .unwrap();
@@ -425,7 +425,7 @@ async fn test_key_gauge_limit_truncation() {
     }
 
     let gov = Arc::new(GovState::new_with_core(store, None, None).await.unwrap());
-    let cost = crate::cost::CostModel::flat(1);
+    let cost = crate::cost::CostBasis::flat(1);
 
     money::refresh_governance_gauges(&gov, &cost, crate::store::now())
         .await
@@ -527,7 +527,7 @@ async fn test_key_gauge_limit_warning_fires_exactly_past_the_boundary() {
     async {
         money::refresh_governance_gauges(
             &app_at_limit,
-            &crate::cost::CostModel::flat(1),
+            &crate::cost::CostBasis::flat(1),
             crate::store::now(),
         )
         .await
@@ -554,7 +554,7 @@ async fn test_key_gauge_limit_warning_fires_exactly_past_the_boundary() {
     async {
         money::refresh_governance_gauges(
             &app_over_limit,
-            &crate::cost::CostModel::flat(1),
+            &crate::cost::CostBasis::flat(1),
             crate::store::now(),
         )
         .await
@@ -578,7 +578,7 @@ async fn test_cardinality_invariant_no_raw_secret_in_labels() {
     let key = sample_vkey("vk_carinv_test01");
     let gov = gov_with_key(key).await;
 
-    let cost = crate::cost::CostModel::flat(1);
+    let cost = crate::cost::CostBasis::flat(1);
 
     money::refresh_governance_gauges(&gov, &cost, crate::store::now())
         .await
@@ -856,7 +856,7 @@ async fn seed_viewed_key(store: &CoreStore, id: &str, input: u64) -> VirtualKey 
     key
 }
 
-fn priced_at(input_utok: f64, fee: i64) -> crate::cost::CostModel {
+fn priced_at(input_utok: f64, fee: i64) -> crate::cost::CostBasis {
     let card = std::collections::BTreeMap::from([(
         "m".to_string(),
         crate::config::RateEntryCfg {
@@ -864,7 +864,7 @@ fn priced_at(input_utok: f64, fee: i64) -> crate::cost::CostModel {
             ..Default::default()
         },
     )]);
-    crate::cost::CostModel::resolve_parts(Some(&card), fee, &Default::default())
+    crate::cost::CostBasis::resolve_parts(Some(&card), fee, &Default::default())
 }
 
 fn spend_of(out: &[busbar_contract::export_calls::Family], key: &str) -> String {
@@ -1141,7 +1141,7 @@ async fn bucket_token_and_spend_gauges_are_the_1_5_5_lines() {
             ..Default::default()
         },
     )]);
-    let cost = crate::cost::CostModel::resolve_parts(Some(&card), 0, &Default::default());
+    let cost = crate::cost::CostBasis::resolve_parts(Some(&card), 0, &Default::default());
     gov.record_usage(
         &cost,
         &key,
@@ -1248,7 +1248,7 @@ async fn bucket_token_gauges_follow_the_lane_planes_declared_token_classes() {
     crate::plane_driver::registry::publish_planes(&[&GAUGE_FALLBACK_PLANE, &GAUGE_AUDIO_PLANE]);
     let key = sample_vkey("vk_gauge_audio");
     let gov = gov_with_key(key.clone()).await;
-    let cost = crate::cost::CostModel::resolve_parts(None, 0, &Default::default());
+    let cost = crate::cost::CostBasis::resolve_parts(None, 0, &Default::default());
     gov.record_usage(
         &cost,
         &key,
@@ -1365,7 +1365,7 @@ async fn scrape_reads_once_per_key() {
             .unwrap();
     }
     let gov = Arc::new(GovState::new_with_core(store, None, None).await.unwrap());
-    let cost = crate::cost::CostModel::flat(1);
+    let cost = crate::cost::CostBasis::flat(1);
     counting.take();
     let listed = gov.all_keys_async().await.unwrap();
     assert_eq!(listed.len(), KEYS);
@@ -1402,7 +1402,7 @@ async fn the_admission_gate_counts_are_gauges() {
     crate::snapshot::init_for_test(Duration::from_secs(3600));
     let key = sample_vkey("vk_gate_gauges");
     let gov = gov_with_key(key.clone()).await;
-    let cost = crate::cost::CostModel::flat(1);
+    let cost = crate::cost::CostBasis::flat(1);
     let held = gov
         .try_admit(&cost, &key, "", crate::store::now())
         .expect("a governed admission");

@@ -708,7 +708,7 @@ async fn correction_common_positives_keep_same_timestamp_fee_refunds_in_both_raw
         assert_eq!(
             units(
                 &dated,
-                &era_model(new, MODEL),
+                &era_lane(new, MODEL),
                 busbar_contract::records::UNIT_INPUT
             ),
             i128::from(CONCURRENT_INPUT)
@@ -1433,9 +1433,9 @@ async fn independent_entry_refund_posts_while_only_the_matching_entry_negative_i
     let (_, capacity) = gov
         .quarantined_correction_negative_capacity(&key.id, 0)
         .unwrap();
-    assert_eq!(exact_count(&capacity, &era_model(entry_b, &lane)), 2);
+    assert_eq!(exact_count(&capacity, &era_lane(entry_b, &lane)), 2);
     assert_eq!(
-        exact_count(&capacity, &era_model(entry_a, &lane)),
+        exact_count(&capacity, &era_lane(entry_a, &lane)),
         0,
         "distinct entries sharing a start never grant each other dependency capacity"
     );
@@ -1449,7 +1449,7 @@ async fn independent_entry_refund_posts_while_only_the_matching_entry_negative_i
                 .get_usage(&era_bucket(&key.id), 0)
                 .await
                 .unwrap(),
-            &era_model(entry_a, &lane)
+            &era_lane(entry_a, &lane)
         ),
         1
     );
@@ -1467,7 +1467,7 @@ async fn independent_entry_refund_posts_while_only_the_matching_entry_negative_i
                 .get_usage(&era_bucket(&key.id), 0)
                 .await
                 .unwrap(),
-            &era_model(entry_a, &lane)
+            &era_lane(entry_a, &lane)
         ),
         0,
         "independent era-A negative reaches the actual Store while era-B stays quarantined"
@@ -1515,7 +1515,7 @@ async fn independent_entry_refund_posts_while_only_the_matching_entry_negative_i
         .quarantined_correction_negative_capacity(&key.id, 0)
         .unwrap();
     assert_eq!(
-        exact_count(&capacity, &era_model(entry_b, &lane)),
+        exact_count(&capacity, &era_lane(entry_b, &lane)),
         1,
         "confirmed absorbed custody reduces only the matching entry's capacity"
     );
@@ -1537,7 +1537,7 @@ async fn independent_entry_refund_posts_while_only_the_matching_entry_negative_i
     let (_, capacity) = restarted
         .quarantined_correction_negative_capacity(&key.id, 0)
         .unwrap();
-    assert_eq!(exact_count(&capacity, &era_model(entry_b, &lane)), 1);
+    assert_eq!(exact_count(&capacity, &era_lane(entry_b, &lane)), 1);
 }
 
 #[tokio::test]

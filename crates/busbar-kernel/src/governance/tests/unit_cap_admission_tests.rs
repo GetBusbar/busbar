@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use busbar_kernel_ledger::cost::PLANE_LANE_SEP;
 
 use crate::config::groups::{GroupCfg, LimitCfg, LimitMetric, LimitWindow};
-use crate::cost::CostModel;
+use crate::cost::CostBasis;
 use crate::governance::units::{install_unit_sums, UnitSum};
 use crate::governance::{GovState, LimitBlocked, VirtualKey};
 
@@ -45,7 +45,7 @@ async fn gov() -> GovState {
 
 /// Group `g` with one minute bucket: a request cap far above anything these tests send (so the
 /// bucket exists and is capped), plus a `widget_points` cap of `cap` written into its named caps.
-fn rates_with_sum_cap(cap: u64) -> CostModel {
+fn rates_with_sum_cap(cap: u64) -> CostBasis {
     let limit = LimitCfg {
         selected: None,
         of: None,
@@ -67,7 +67,7 @@ fn rates_with_sum_cap(cap: u64) -> CostModel {
             ..Default::default()
         },
     );
-    let mut cm = CostModel::resolve_parts(None, 0, &groups);
+    let mut cm = CostBasis::resolve_parts(None, 0, &groups);
     assert_eq!(cm.groups.len(), 1, "one group");
     assert_eq!(cm.groups[0].buckets.len(), 1, "one minute bucket");
     let bucket = &mut cm.groups[0].buckets[0];

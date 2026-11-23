@@ -58,7 +58,7 @@ fn usage_group_cfg() -> GroupCfg {
 
 fn usage_cost(
     groups: &std::collections::BTreeMap<String, GroupCfg>,
-) -> busbar_kernel::cost::CostModel {
+) -> busbar_kernel::cost::CostBasis {
     let card = std::collections::BTreeMap::from([(
         super::admin_usage_history::llm_lane("m"),
         busbar_kernel::config::RateEntryCfg {
@@ -69,7 +69,7 @@ fn usage_cost(
             ..Default::default()
         },
     )]);
-    busbar_kernel::cost::CostModel::resolve_parts(Some(&card), 0, groups)
+    busbar_kernel::cost::CostBasis::resolve_parts(Some(&card), 0, groups)
 }
 
 fn usage_key(group: &str) -> VirtualKey {

@@ -399,7 +399,7 @@ fn billed(
     card: &std::collections::BTreeMap<String, busbar_kernel::config::RateEntryCfg>,
     counts: &[(&str, u64)],
 ) -> u128 {
-    let model = busbar_kernel::cost::CostModel::resolve_parts(
+    let model = busbar_kernel::cost::CostBasis::resolve_parts(
         Some(card),
         0,
         &std::collections::BTreeMap::new(),

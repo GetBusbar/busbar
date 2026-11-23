@@ -1639,7 +1639,7 @@ mod caller_rig {
     use crate::plane_driver::port_egress::MemberTarget;
     use crate::plane_driver::{fixed_breaker, Egress, UnitRoute};
 
-    /// The production breaker unit on the default ladder (`store::pool_breaker_cfg(None)`), bound as the
+    /// The production breaker unit on the default ladder (`store::set_breaker_cfg(None)`), bound as the
     /// root binds it: a hard-down parks the member for the sticky cooldown.
     struct Production {
         unit: BreakerUnit,
@@ -1761,7 +1761,7 @@ mod caller_rig {
             conns: Arc::clone(&e.conns),
             breaker: fixed_breaker(Arc::new(Production {
                 unit: BreakerUnit::new(),
-                cfg: crate::store::pool_breaker_cfg(None),
+                cfg: crate::store::set_breaker_cfg(None),
             }) as Arc<dyn Breaker>),
             capacity: Arc::clone(&e.capacity),
             clock: e.clock.clone(),

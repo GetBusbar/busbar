@@ -3,7 +3,7 @@
 
 use super::super::fold_adjustments;
 use busbar_contract::records::{MeteringRow, UNIT_INPUT};
-use busbar_kernel::cost::{CostModel, History};
+use busbar_kernel::cost::{CostBasis, History};
 use busbar_kernel::governance::UsageAdjustment;
 use std::collections::BTreeMap;
 
@@ -12,7 +12,7 @@ const LANE: &str = "adjustment-range-model";
 const PROVIDER: &str = "adjustment-range-provider";
 const OTHER_ERA: u64 = 1;
 
-fn zero_cost() -> CostModel {
+fn zero_cost() -> CostBasis {
     let rates = BTreeMap::from([(
         LANE.into(),
         busbar_kernel::config::RateEntryCfg {
@@ -23,7 +23,7 @@ fn zero_cost() -> CostModel {
             ..Default::default()
         },
     )]);
-    CostModel::resolve_parts(Some(&rates), 0, &BTreeMap::new())
+    CostBasis::resolve_parts(Some(&rates), 0, &BTreeMap::new())
 }
 
 fn row(model: &str, era: u64, count: i128) -> MeteringRow {

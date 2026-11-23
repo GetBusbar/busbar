@@ -82,14 +82,14 @@ impl ExactUsageDelta {
     pub(crate) fn is_zero(&self) -> bool {
         self.requests == 0
             && self.billable_requests == 0
-            && crate::off_path::governance::runtime::exact_debt_models_zero(&self.models)
+            && crate::off_path::governance::runtime::exact_debt_lanes_zero(&self.models)
     }
     pub(crate) fn unit(&mut self, lane: &str, unit: &str, change: i128) {
         if change == 0 {
             return;
         }
         let position =
-            crate::off_path::governance::runtime::exact_debt_model_index(&self.models, lane);
+            crate::off_path::governance::runtime::exact_debt_lane_index(&self.models, lane);
         let row = match position {
             Some(position) => &mut self.models[position],
             None => {
@@ -108,7 +108,7 @@ impl ExactUsageDelta {
     }
     fn subtract_unit(&mut self, lane: &str, unit: &str, count: i128) -> Option<()> {
         if let Some(position) =
-            crate::off_path::governance::runtime::exact_debt_model_index(&self.models, lane)
+            crate::off_path::governance::runtime::exact_debt_lane_index(&self.models, lane)
         {
             let slot = self.models[position]
                 .usage_units
@@ -174,7 +174,7 @@ impl ExactUsageDelta {
                 }
                 let name = if dated {
                     era_name
-                        .get_or_insert_with(|| era_model(lane.era, &lane.model))
+                        .get_or_insert_with(|| era_lane(lane.era, &lane.model))
                         .as_str()
                 } else {
                     &*lane.model
@@ -294,7 +294,7 @@ impl SegmentedUsage {
             if !names.insert(&lane.model) {
                 return Err(invalid());
             }
-            if let Some((era, name)) = lane.model.split_once(ERA_MODEL_SEP) {
+            if let Some((era, name)) = lane.model.split_once(ERA_LANE_SEP) {
                 if name.is_empty() || parse_era_tag(era)?.is_none() {
                     return Err(invalid());
                 }
@@ -396,7 +396,7 @@ impl SegmentedUsage {
                     crate::off_path::governance::runtime::exact_debt_unit_in_era(
                         dated,
                         era,
-                        ERA_MODEL_SEP,
+                        ERA_LANE_SEP,
                         model,
                         unit,
                         count,

@@ -450,7 +450,7 @@ impl GovState {
 
     pub fn record_counts_served_in_era(
         &self,
-        cost: &crate::cost::CostModel,
+        cost: &crate::cost::CostBasis,
         key: &VirtualKey,
         pool: &str,
         model: &str,
@@ -466,7 +466,7 @@ impl GovState {
     /// and carried ([`crate::governance::FeeCharge::chain`]), where it carried one.
     pub fn record_counts_served_on(
         &self,
-        cost: &crate::cost::CostModel,
+        cost: &crate::cost::CostBasis,
         key: &VirtualKey,
         chain: Option<&crate::cost::ChainPlan>,
         pool: &str,
@@ -489,7 +489,7 @@ impl GovState {
         let mut targets: ChainScratch<ChainTarget<'_>> = ChainScratch::new();
         match cost.chain_carried(key, chain) {
             Ok(chain) => {
-                targets.extend(chain.iter().filter(|b| b.applies_to_pool(pool)).map(|b| {
+                targets.extend(chain.iter().filter(|b| b.applies_to_set(pool)).map(|b| {
                     ChainTarget {
                         bucket: b.bucket_id,
                         window: budget_window(b.window, now),
@@ -752,7 +752,7 @@ impl GovState {
 
     pub fn rate_headroom(
         &self,
-        cost: &crate::cost::CostModel,
+        cost: &crate::cost::CostBasis,
         key: &VirtualKey,
         pool: Option<&str>,
         now: u64,
@@ -760,7 +760,7 @@ impl GovState {
         let chain = cost.chain_for(key).ok()?;
         self.rate_headroom_on(
             chain.iter().copied().filter(|bucket| match pool {
-                Some(pool) => bucket.applies_to_pool(pool),
+                Some(pool) => bucket.applies_to_set(pool),
                 None => bucket.scope.is_none(),
             }),
             now,
@@ -907,7 +907,7 @@ impl GovState {
 
     pub async fn hydrate_budgets_async(
         &self,
-        cost: &crate::cost::CostModel,
+        cost: &crate::cost::CostBasis,
         now: u64,
     ) -> RecordStoreResult<()> {
         let keys = self.core_store()?.identity().list_keys().await?;
@@ -946,7 +946,7 @@ impl GovState {
 
     pub(crate) fn price_cell(
         &self,
-        cost: &crate::cost::CostModel,
+        cost: &crate::cost::CostBasis,
         include_request_fee: bool,
         cell: &BudgetCell,
     ) -> RecordStoreResult<Result<DerivedUsage, MoneyError>> {
@@ -966,7 +966,7 @@ impl GovState {
     /// zero default is used after restart; a failed authoritative read refuses spend.
     pub async fn check_observation_admission(
         &self,
-        cost: &crate::cost::CostModel,
+        cost: &crate::cost::CostBasis,
         key: &VirtualKey,
         pool: &str,
         now: u64,
@@ -976,10 +976,10 @@ impl GovState {
     }
 
     /// [`Self::check_observation_admission`] over the budget chain the unit resolved once for
-    /// its admission ([`crate::cost::CostModel::plan_chain`]), where it resolved one.
+    /// its admission ([`crate::cost::CostBasis::plan_chain`]), where it resolved one.
     async fn check_observation_admission_on(
         &self,
-        cost: &crate::cost::CostModel,
+        cost: &crate::cost::CostBasis,
         key: &VirtualKey,
         chain: Option<&crate::cost::ChainPlan>,
         pool: &str,
@@ -1002,14 +1002,14 @@ impl GovState {
             Ok(false) => return Ok(()),
             Ok(true) => {}
             Err(_) => {
-                return Err(chain.iter().find(|b| b.applies_to_pool(pool)).map_or_else(
+                return Err(chain.iter().find(|b| b.applies_to_set(pool)).map_or_else(
                     || LimitBlocked::MissingGroup(Text::fixed("accounting unavailable")),
                     |b| blocked(b, "budget"),
                 ))
             }
         }
         let ordinary = self.ordinary_budget_state_on(cost, &chain, now);
-        for bucket in chain.iter().filter(|b| b.applies_to_pool(pool)) {
+        for bucket in chain.iter().filter(|b| b.applies_to_set(pool)) {
             let window = budget_window(bucket.window, now);
             let total = store
                 .budget(&crate::plane_driver::observation_budget_id(
@@ -1120,7 +1120,7 @@ impl GovState {
     /// always refreshes above; this cache never proves that an unhydrated liability is zero.
     pub fn budget_state(
         &self,
-        cost: &crate::cost::CostModel,
+        cost: &crate::cost::CostBasis,
         key: &VirtualKey,
         now: u64,
     ) -> Vec<busbar_contract::hooks::BudgetBucketState> {
@@ -1134,7 +1134,7 @@ impl GovState {
     /// [`Self::budget_state`]: the last authoritative read plus the observation liability.
     pub(crate) fn session_budget_remaining(
         &self,
-        cost: &crate::cost::CostModel,
+        cost: &crate::cost::CostBasis,
         key: &VirtualKey,
         now: u64,
         pool: &str,
@@ -1146,7 +1146,7 @@ impl GovState {
             chain
                 .iter()
                 .copied()
-                .filter(|bucket| bucket.applies_to_pool(pool))
+                .filter(|bucket| bucket.applies_to_set(pool))
         };
         let mut states = self.ordinary_budget_state_buckets(cost, buckets(), now);
         self.apply_observation_liability(&mut states);
@@ -1184,7 +1184,7 @@ impl GovState {
 
     pub(crate) fn ordinary_budget_state(
         &self,
-        cost: &crate::cost::CostModel,
+        cost: &crate::cost::CostBasis,
         key: &VirtualKey,
         now: u64,
     ) -> Vec<busbar_contract::hooks::BudgetBucketState> {
@@ -1205,7 +1205,7 @@ impl GovState {
 
     fn ordinary_budget_state_on(
         &self,
-        cost: &crate::cost::CostModel,
+        cost: &crate::cost::CostBasis,
         chain: &crate::cost::Chain<'_>,
         now: u64,
     ) -> Vec<busbar_contract::hooks::BudgetBucketState> {
@@ -1214,7 +1214,7 @@ impl GovState {
 
     fn ordinary_budget_state_buckets<'a>(
         &self,
-        cost: &crate::cost::CostModel,
+        cost: &crate::cost::CostBasis,
         buckets: impl Iterator<Item = crate::cost::ChainBucket<'a>>,
         now: u64,
     ) -> Vec<busbar_contract::hooks::BudgetBucketState> {
@@ -1332,7 +1332,7 @@ impl GovState {
     /// base). An unqualified pool is the pools plane's and charges `per_request_fee:`.
     pub fn try_admit(
         &self,
-        cost: &crate::cost::CostModel,
+        cost: &crate::cost::CostBasis,
         key: &VirtualKey,
         pool: &str,
         now: u64,
@@ -1344,7 +1344,7 @@ impl GovState {
     /// not derived again. A `None` chain is resolved here.
     pub fn try_admit_planned(
         &self,
-        cost: &crate::cost::CostModel,
+        cost: &crate::cost::CostBasis,
         key: &VirtualKey,
         pool: &str,
         now: u64,
@@ -1360,7 +1360,7 @@ impl GovState {
     /// (its route charges no fee unit), so the unit settles at nothing.
     pub(crate) fn try_admit_counted(
         &self,
-        cost: &crate::cost::CostModel,
+        cost: &crate::cost::CostBasis,
         key: &VirtualKey,
         pool: &str,
         now: u64,
@@ -1374,7 +1374,7 @@ impl GovState {
     /// shard lock as that charge. Target refusal leaves the admission gate closed.
     pub(crate) fn try_admit_observed(
         &self,
-        cost: &crate::cost::CostModel,
+        cost: &crate::cost::CostBasis,
         key: &VirtualKey,
         pool: &str,
         now: u64,
@@ -1388,7 +1388,7 @@ impl GovState {
     /// ([`Self::try_admit_counted`]): no budget is judged.
     pub(crate) fn try_admit_observed_as(
         &self,
-        cost: &crate::cost::CostModel,
+        cost: &crate::cost::CostBasis,
         key: &VirtualKey,
         pool: &str,
         now: u64,
@@ -1407,7 +1407,7 @@ impl GovState {
         // by the key's id, made shared text once, here.
         let mut applicable: smallvec::SmallVec<[Text; 16]> = smallvec::SmallVec::new();
         for bucket in resolved.iter() {
-            if bucket.applies_to_pool(lane_pool) {
+            if bucket.applies_to_set(lane_pool) {
                 applicable.push(match bucket.bucket_text {
                     Some(name) => name.clone(),
                     None => crate::cold::governance::state::state_key_bucket_name(bucket.bucket_id),
@@ -1425,7 +1425,7 @@ impl GovState {
     /// is not (DESIGN-REFINE MONEY-DECLARED-UNITS). Everything else is judged and charged alike.
     fn admit_checked(
         &self,
-        cost: &crate::cost::CostModel,
+        cost: &crate::cost::CostBasis,
         key: &VirtualKey,
         pool: &str,
         now: u64,
@@ -1441,7 +1441,7 @@ impl GovState {
 
         // Chains are a handful of buckets deep: the admission scratch lives on the stack.
         let mut buckets: ChainScratch<&crate::cost::ChainBucket<'_>> = ChainScratch::new();
-        buckets.extend(chain.iter().filter(|b| b.applies_to_pool(pool)));
+        buckets.extend(chain.iter().filter(|b| b.applies_to_set(pool)));
         let groups = cost.groups();
 
         // A recovered unit may have sent only part of its raw custody. Admit against exact
@@ -1659,7 +1659,7 @@ impl GovState {
     /// at all is `None`: the unit stays on its pool and admission answers it.
     pub fn budget_downgrade(
         &self,
-        cost: &crate::cost::CostModel,
+        cost: &crate::cost::CostBasis,
         key: &VirtualKey,
         plane: &str,
         pool: &str,
@@ -1667,7 +1667,7 @@ impl GovState {
     ) -> Option<Text> {
         let chain = cost.chain_carried(key, None).ok()?;
         let fee = cost.request_fee_on(plane);
-        for bucket in chain.iter().filter(|b| b.applies_to_pool(pool)) {
+        for bucket in chain.iter().filter(|b| b.applies_to_set(pool)) {
             if bucket.requests_cap.is_none()
                 && bucket.unit_caps.is_empty()
                 && bucket.unit_budgets.is_empty()
@@ -1694,7 +1694,7 @@ impl GovState {
     /// the window `now` names, and changes nothing. `None`: the budget is not spent.
     pub fn budget_spent(
         &self,
-        cost: &crate::cost::CostModel,
+        cost: &crate::cost::CostBasis,
         key: &VirtualKey,
         pool: &str,
         now: u64,
@@ -1706,7 +1706,7 @@ impl GovState {
                 return Some(crate::cold::governance::state::state_missing_group(missing))
             }
         };
-        for bucket in chain.iter().filter(|b| b.applies_to_pool(pool)) {
+        for bucket in chain.iter().filter(|b| b.applies_to_set(pool)) {
             // A budget of a unit refuses a child once the unit's settled count reaches its cap,
             // by admission's rule ([`dry_unit_budget`]).
             if !bucket.unit_budgets.is_empty() {
@@ -1949,7 +1949,7 @@ impl GovState {
 
     pub fn refund_fee_unit(
         &self,
-        cost: &crate::cost::CostModel,
+        cost: &crate::cost::CostBasis,
         key: &VirtualKey,
         pool: &str,
         now: u64,
@@ -2006,7 +2006,7 @@ impl GovState {
 
     pub fn refund_fee_unit_in_era(
         &self,
-        cost: &crate::cost::CostModel,
+        cost: &crate::cost::CostBasis,
         key: &VirtualKey,
         pool: &str,
         now: u64,
@@ -2024,7 +2024,7 @@ impl GovState {
             return;
         };
 
-        for bucket in chain.iter().filter(|b| b.applies_to_pool(pool)) {
+        for bucket in chain.iter().filter(|b| b.applies_to_set(pool)) {
             self.refund_bucket(bucket.bucket_id, bucket.window, now, lane, era);
         }
     }
@@ -2066,7 +2066,7 @@ impl GovState {
     /// every shard, one lock at a time, releases each cell that holds nothing unwritten and whose
     /// window has passed (`state_sweep_budget_shard`). A quiet shard is swept like a busy one, and
     /// no admission pays for it.
-    pub fn sweep_budgets(&self, cost: &crate::cost::CostModel, now: u64) {
+    pub fn sweep_budgets(&self, cost: &crate::cost::CostBasis, now: u64) {
         for mut map in self.budget.sweep_each() {
             crate::off_path::governance::state::state_sweep_budget_shard(&mut map, cost, now);
         }
@@ -2397,7 +2397,7 @@ fn bucket_blocked(
     bucket: &crate::cost::ChainBucket<'_>,
     cell: Option<&BudgetCell>,
     window: u64,
-    cost: &crate::cost::CostModel,
+    cost: &crate::cost::CostBasis,
     fee: i64,
     money: bool,
 ) -> Option<Block> {

@@ -3408,7 +3408,7 @@ fn test_validate_rate_card_entry_omitting_a_class_is_accepted_and_never_bills_it
 
     let priced = |card: &std::collections::BTreeMap<String, config::RateEntryCfg>,
                   units: &std::collections::BTreeMap<String, u64>| {
-        let model = busbar_kernel::cost::CostModel::resolve_parts(
+        let model = busbar_kernel::cost::CostBasis::resolve_parts(
             Some(card),
             0,
             &std::collections::BTreeMap::new(),

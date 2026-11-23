@@ -47,7 +47,7 @@ async fn initial_install_requires_the_exact_unpublished_app_and_shared_governor(
     let groups = groups(2);
     let mut app = crate::inbound::native::tests::app();
     let app = Arc::get_mut(&mut app).unwrap();
-    app.cost = Arc::new(CostModel::resolve_parts(None, 0, &groups));
+    app.cost = Arc::new(CostBasis::resolve_parts(None, 0, &groups));
     let pending =
         |cost| SelectedPolicy::compile(&groups, cost, &[target(Some("r"), true)], None).unwrap();
     assert!(pending(app.cost.clone()).install_initial(app).is_err());
@@ -62,7 +62,7 @@ async fn initial_install_requires_the_exact_unpublished_app_and_shared_governor(
             .unwrap(),
     );
     app.governance = Some(gov.clone());
-    let different_cost = Arc::new(CostModel::resolve_parts(None, 0, &groups));
+    let different_cost = Arc::new(CostBasis::resolve_parts(None, 0, &groups));
     assert!(pending(different_cost).install_initial(app).is_err());
     assert!(
         app.selected_policy.is_none(),
@@ -268,7 +268,7 @@ fn compiled(
     groups: &BTreeMap<String, GroupCfg>,
     previous: Option<&SelectedPolicy>,
 ) -> PendingSelectedPolicy {
-    let cost = Arc::new(CostModel::resolve_parts(None, 0, groups));
+    let cost = Arc::new(CostBasis::resolve_parts(None, 0, groups));
     SelectedPolicy::compile(groups, cost, &[target(Some("r"), true)], previous).unwrap()
 }
 
@@ -319,7 +319,7 @@ fn rule_rename_metric_change_and_resource_move_start_new_coverage() {
         ("rpm", "requests", "other"),
     ] {
         let changed: BTreeMap<String, GroupCfg> = busbar_contract::yaml::from_str(&format!("team:\n  limits:\n    - {{id: {id}, upstream_resource: p/{resource}, {metric}: 2, per: minute, per_key: true, enforcement: process}}" )).unwrap();
-        let cost = Arc::new(CostModel::resolve_parts(None, 0, &changed));
+        let cost = Arc::new(CostBasis::resolve_parts(None, 0, &changed));
         let changed = SelectedPolicy::compile(
             &changed,
             cost,
@@ -339,17 +339,17 @@ fn rule_rename_metric_change_and_resource_move_start_new_coverage() {
 #[test]
 fn unknown_target_and_unsupported_tokens_refuse_compilation() {
     let groups = groups(1);
-    let cost = Arc::new(CostModel::resolve_parts(None, 0, &groups));
+    let cost = Arc::new(CostBasis::resolve_parts(None, 0, &groups));
     assert!(SelectedPolicy::compile(&groups, cost.clone(), &[target(None, true)], None).is_err());
     let tokens = busbar_contract::yaml::from_str("team:\n  limits:\n    - {id: tpm, upstream_resource: p/r, tokens: 3, per: minute, per_key: true, enforcement: process}").unwrap();
-    let cost = Arc::new(CostModel::resolve_parts(None, 0, &tokens));
+    let cost = Arc::new(CostBasis::resolve_parts(None, 0, &tokens));
     assert!(SelectedPolicy::compile(&tokens, cost, &[target(Some("r"), false)], None).is_err());
 }
 
 #[test]
 fn conflicting_actual_target_labels_refuse_and_shared_labels_are_allowed() {
     let groups = groups(1);
-    let cost = Arc::new(CostModel::resolve_parts(None, 0, &groups));
+    let cost = Arc::new(CostBasis::resolve_parts(None, 0, &groups));
     assert!(SelectedPolicy::compile(
         &groups,
         cost.clone(),
@@ -378,13 +378,13 @@ fn ancestor_and_child_template_rule_counts_are_checked_without_truncation() {
     source.push_str("child:\n  parent: root\n  limits:\n");
     source.push_str(&row(32));
     let too_many = busbar_contract::yaml::from_str(&source).unwrap();
-    let cost = Arc::new(CostModel::resolve_parts(None, 0, &too_many));
+    let cost = Arc::new(CostBasis::resolve_parts(None, 0, &too_many));
     assert!(SelectedPolicy::compile(&too_many, cost, &[target(Some("r"), true)], None).is_err());
     let mut template_source = "root:\n  child_default:\n    limits:\n".to_owned();
     for id in 0..33 {
         template_source.push_str(&format!("  {}", row(id)));
     }
     let template = busbar_contract::yaml::from_str(&template_source).unwrap();
-    let cost = Arc::new(CostModel::resolve_parts(None, 0, &template));
+    let cost = Arc::new(CostBasis::resolve_parts(None, 0, &template));
     assert!(SelectedPolicy::compile(&template, cost, &[target(Some("r"), true)], None).is_err());
 }

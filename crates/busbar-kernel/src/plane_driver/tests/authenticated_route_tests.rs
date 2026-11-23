@@ -367,7 +367,7 @@ fn request(unit: u64, key: VirtualKey) -> Request {
     };
     let allocation = RequestAllocation::new(
         context.clone(),
-        Arc::new(crate::cost::CostModel::resolve_parts(
+        Arc::new(crate::cost::CostBasis::resolve_parts(
             None,
             0,
             &Default::default(),

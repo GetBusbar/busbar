@@ -22,8 +22,8 @@ use crate::governance::state::ledger_adjust::{
     AdjustRefused, Adjustment, ADJUST_DOWN_BUCKET, ADJUST_UP_BUCKET,
 };
 use crate::governance::{
-    budget_window, era_bucket, era_model, era_tag, BudgetCell, CorrectionBranch, GovState,
-    MeteringRow, ModelCell, RecordStoreError, RecordStoreResult, ERA_FEE_UNIT,
+    budget_window, era_bucket, era_lane, era_tag, BudgetCell, CorrectionBranch, GovState,
+    MeteringRow, LaneCell, RecordStoreError, RecordStoreResult, ERA_FEE_UNIT,
 };
 use crate::off_path::governance::ledger as ledger_off_path;
 use busbar_contract::count::{Count, COUNT_SCALE};
@@ -447,7 +447,7 @@ impl GovState {
     /// Resume retained correction work after fresh Store-backed budget hydration.
     pub async fn resume_correction_verdicts(
         &self,
-        cost: &crate::cost::CostModel,
+        cost: &crate::cost::CostBasis,
     ) -> RecordStoreResult<()> {
         let mut first_error = None;
         for event in self.selected_recovery_events() {
@@ -477,7 +477,7 @@ impl GovState {
 
     pub(crate) async fn resume_adopted_correction(
         &self,
-        cost: &crate::cost::CostModel,
+        cost: &crate::cost::CostBasis,
         operation_id: [u8; 16],
     ) -> Result<(), RecoveryError> {
         let unavailable = |error: RecordStoreError| {
@@ -625,7 +625,7 @@ impl GovState {
 
     pub(crate) async fn resolve_correction_recovery(
         &self,
-        cost: &crate::cost::CostModel,
+        cost: &crate::cost::CostBasis,
         resolution: &RecoveryResolution,
     ) -> Result<(), RecoveryError> {
         resolution.validate_quiescence()?;
@@ -794,7 +794,7 @@ impl GovState {
 
     async fn finish_unlanded_correction(
         &self,
-        cost: &crate::cost::CostModel,
+        cost: &crate::cost::CostBasis,
         pending: &PendingCorrection,
         parent: &RecoveryEvent,
     ) -> RecordStoreResult<()> {
@@ -1522,7 +1522,7 @@ impl GovState {
 
     pub(crate) async fn correct_usage(
         &self,
-        cost: &crate::cost::CostModel,
+        cost: &crate::cost::CostBasis,
         adj: &Adjustment<'_, Count>,
         day: u64,
         action_id: Option<&str>,
@@ -1533,7 +1533,7 @@ impl GovState {
 
     async fn correct_usage_with_parent(
         &self,
-        cost: &crate::cost::CostModel,
+        cost: &crate::cost::CostBasis,
         adj: &Adjustment<'_, Count>,
         day: u64,
         parent_operation_id: Option<[u8; 16]>,
@@ -1588,7 +1588,7 @@ impl GovState {
                 Ok(chain) => ledger_off_path::ledger_correction_targets(
                     chain
                         .iter()
-                        .filter(|bucket| bucket.applies_to_pool(adj.pool))
+                        .filter(|bucket| bucket.applies_to_set(adj.pool))
                         .map(|bucket| {
                             (
                                 bucket.bucket_id,
@@ -1732,7 +1732,7 @@ impl GovState {
                         if era != RawRateEra::legacy(0) {
                             prepare!(move_unit(
                                 &mut dated_after,
-                                &era_model(era, adj.model),
+                                &era_lane(era, adj.model),
                                 class,
                                 change.micros(),
                             ));
@@ -2006,7 +2006,7 @@ fn capture_target(
             if model.era != RawRateEra::legacy(0) {
                 exact(add_units_difference(
                     &mut combined_dated,
-                    &era_model(model.era, &model.model),
+                    &era_lane(model.era, &model.model),
                     &model.cur,
                     &model.flushed_era,
                 ))?;
@@ -2048,7 +2048,7 @@ fn capture_target(
             {
                 let (flushed, flushed_era) =
                     ledger_off_path::ledger_correction_baselines(&base.cur);
-                before.models.extend(ModelCell::new(
+                before.models.extend(LaneCell::new(
                     base.model,
                     base.era,
                     BTreeMap::new(),

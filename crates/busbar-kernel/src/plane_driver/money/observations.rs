@@ -287,7 +287,7 @@ impl PlaneMoney {
             .budget_state(&money.cost, &money.key, money.arrived);
         let budgets = chain
             .iter()
-            .filter(|b| b.applies_to_pool(set))
+            .filter(|b| b.applies_to_set(set))
             .map(|bucket| -> Result<BudgetBinding, ObservationRuntimeError> {
                 let window = crate::governance::budget_window(bucket.window, money.arrived);
                 let spent = ordinary

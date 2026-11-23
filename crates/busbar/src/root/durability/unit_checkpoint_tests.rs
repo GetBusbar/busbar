@@ -583,7 +583,7 @@ async fn actual_store_terminal_replay_after_apply_before_ack_does_not_double_cha
     );
     // An old process's monotonic dedupe age cannot be reconstructed from a wall-clock stamp.
     // The admin surface remains available, while the affected admission waits for a verdict.
-    let cost = busbar_kernel::cost::CostModel::resolve_parts(None, 0, &Default::default());
+    let cost = busbar_kernel::cost::CostBasis::resolve_parts(None, 0, &Default::default());
     let key = busbar_contract::records::VirtualKey {
         id: report.principal.clone(),
         enabled: true,
@@ -1407,7 +1407,7 @@ async fn actual_store_measurement_lost_applied_ack_replays_exact_raw_identity_on
         measurement_total(&resumed, &terminal, "work").await,
         Count::ONE
     );
-    let cost = busbar_kernel::cost::CostModel::resolve_parts(None, 0, &Default::default());
+    let cost = busbar_kernel::cost::CostBasis::resolve_parts(None, 0, &Default::default());
     let unknown = resumed.recovery().list(None, 100).await.unwrap();
     assert!(unknown
         .iter()

@@ -84,7 +84,7 @@ pub fn generation_matches(generation_hash: &str, presented: Option<&str>) -> boo
 /// accrual after that is a linear scan over the few models the bucket actually used plus integer
 /// adds - no hashing, no allocation.
 #[derive(Clone)]
-pub(crate) struct ModelCell {
+pub(crate) struct LaneCell {
     pub(crate) model: std::sync::Arc<str>,
     /// The rate card start and optional exact entry identity captured for these counts (Q14, #79).
     /// Only legacy zero is undated; a known opening entry remains distinct. One cell per
@@ -97,8 +97,8 @@ pub(crate) struct ModelCell {
     /// The last durably-ACKNOWLEDGED (flushed) unit counters — the additive-flush baseline.
     pub(crate) flushed: std::collections::BTreeMap<String, Count>,
     pub(crate) flushed_era: std::collections::BTreeMap<String, Count>,
-    /// Zero-sized and never read: only [`ModelCell::new`] can build one, so only it writes a
-    /// `ModelCell` literal. The leading `_` marks it a marker field, like a `PhantomData`.
+    /// Zero-sized and never read: only [`LaneCell::new`] can build one, so only it writes a
+    /// `LaneCell` literal. The leading `_` marks it a marker field, like a `PhantomData`.
     _seal: model_cell_seal::Seal,
 }
 
@@ -106,11 +106,11 @@ mod model_cell_seal {
     use super::Count;
     use std::collections::BTreeMap;
 
-    /// Only `ModelCell::new` can build this, so only it can write a `ModelCell` literal.
+    /// Only `LaneCell::new` can build this, so only it can write a `LaneCell` literal.
     #[derive(Clone, Copy)]
     pub(super) struct Seal(());
 
-    impl super::ModelCell {
+    impl super::LaneCell {
         /// The only constructor. Refuses the poison shape: an unnamed lane with no count in
         /// `cur`, `flushed` or `flushed_era` (it prices as LaneUnpriced and carries nothing).
         /// A NAMED model with all-empty maps is allowed (dated-era split on load; correction
@@ -129,7 +129,7 @@ mod model_cell_seal {
             if model.is_empty() && empty {
                 return None;
             }
-            Some(super::ModelCell {
+            Some(super::LaneCell {
                 model,
                 era,
                 cur,
@@ -178,7 +178,7 @@ pub(crate) struct BudgetCell {
     pub(crate) flushed_billable_requests: u64,
     /// Per-(model, era, tier) token counters + flush baselines. Small Vec (the models this bucket
     /// actually used), scanned linearly.
-    pub(crate) models: Vec<ModelCell>,
+    pub(crate) models: Vec<LaneCell>,
     /// The fee base split by the rate card era each billable request was admitted under, so each fee
     /// prices at the rate card in force when that request was admitted.
     pub(crate) fee_eras: RawFeeEras,
@@ -373,7 +373,7 @@ impl BudgetCell {
                     }
                 }
                 if !cur.is_empty() {
-                    cell.models.extend(ModelCell::new(
+                    cell.models.extend(LaneCell::new(
                         model.into(),
                         era,
                         cur,
@@ -410,7 +410,7 @@ impl BudgetCell {
 
     fn spend(
         &self,
-        cost: &crate::cost::CostModel,
+        cost: &crate::cost::CostBasis,
         include_fee: bool,
     ) -> Result<busbar_kernel_ledger::cost::Money, busbar_kernel_ledger::cost::MoneyError> {
         use busbar_kernel_ledger::usage::{price_dated_counts_raw, DatedHistory};
@@ -425,11 +425,11 @@ impl BudgetCell {
     /// The periodic shard sweep's model prune, on one cell (the sweep itself is off-path).
     #[cfg(test)]
     fn prune_dead_models(&mut self) {
-        crate::off_path::governance::state::mod_prune_dead_models(self);
+        crate::off_path::governance::state::mod_prune_dead_lanes(self);
     }
 
     #[cfg(test)]
-    fn advance_model_baselines(&mut self, acked: &[ModelCell], dated: bool) {
+    fn advance_model_baselines(&mut self, acked: &[LaneCell], dated: bool) {
         self.mutate(|cell| {
             for s in acked {
                 let at = (cell.models.iter()).position(|m| m.model == s.model && m.era == s.era);
@@ -447,7 +447,7 @@ impl BudgetCell {
                         } else {
                             (s.cur.clone(), Default::default())
                         };
-                        cell.models.extend(ModelCell::new(
+                        cell.models.extend(LaneCell::new(
                             s.model.clone(),
                             s.era,
                             std::collections::BTreeMap::new(),
@@ -494,7 +494,7 @@ pub(crate) const ERA_FEE_UNIT: &str = "billable_requests";
 
 const ERA_BUCKET_PREFIX: &str = "e:";
 
-pub(crate) const ERA_MODEL_SEP: char = '\u{1f}';
+pub(crate) const ERA_LANE_SEP: char = '\u{1f}';
 
 const RAW_ERA_PREFIX: &str = "busbar.raw-era.v1:";
 
@@ -532,8 +532,8 @@ pub(crate) fn parse_era_tag(tag: &str) -> RecordStoreResult<Option<RawRateEra>> 
     Ok(tag.parse::<u64>().ok().map(RawRateEra::legacy))
 }
 
-pub(crate) fn era_model(era: RawRateEra, model: &str) -> String {
-    era_text(format_args!("{}{ERA_MODEL_SEP}{model}", EraTag(era)))
+pub(crate) fn era_lane(era: RawRateEra, model: &str) -> String {
+    era_text(format_args!("{}{ERA_LANE_SEP}{model}", EraTag(era)))
 }
 
 #[cfg(test)]
@@ -1436,7 +1436,7 @@ pub(crate) fn issue_credential(
 /// Whether `key` reaches the pool `pool`, judged by the one Approve rule
 /// ([`crate::plane_grants::grant::Grants::permits`]): deny by default, `["*"]` alone is every
 /// pool, an admin credential holds no data-plane grant.
-pub fn pool_allowed(key: &VirtualKey, pool: &str) -> bool {
+pub fn set_allowed(key: &VirtualKey, pool: &str) -> bool {
     crate::plane_grants::grant::Grants::of(key).permits("pool", pool)
 }
 

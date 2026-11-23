@@ -17,7 +17,7 @@ use crate::audit::amend::NodeAmendments;
 use crate::config::hooks::HookRegistry;
 use crate::config::HookStage;
 use crate::config::{HookCfg, HookKind, PolicyOnError, RootCfg};
-use crate::cost::CostModel;
+use crate::cost::CostBasis;
 use crate::governance::GovState;
 use crate::hooks::RequestedSignals;
 use crate::plane_driver::native_hook_bindings::{
@@ -456,7 +456,7 @@ impl Inputs {
         opened: &BTreeMap<String, OpenedHook>,
         words: &BTreeMap<String, Vec<Box<str>>>,
         governance: Arc<GovState>,
-        cost: Arc<CostModel>,
+        cost: Arc<CostBasis>,
         amendments: Arc<NodeAmendments>,
     ) -> Result<Bindings, String> {
         let SeatPlane { routes, output } = plane.into();
@@ -501,7 +501,7 @@ impl Bindings {
         opened: &BTreeMap<String, OpenedHook>,
         words: &BTreeMap<String, Vec<Box<str>>>,
         governance: Arc<GovState>,
-        cost: Arc<CostModel>,
+        cost: Arc<CostBasis>,
         amendments: Arc<NodeAmendments>,
     ) -> Result<Self, String> {
         Inputs::capture(cfg, scope.section, scope.member_set)?.bind(

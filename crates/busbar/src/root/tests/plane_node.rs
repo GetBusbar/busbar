@@ -537,7 +537,7 @@ fn invoice_micros(
         classes: Default::default(),
     };
     let cost =
-        busbar_kernel::cost::CostModel::resolve_parts(None, 0, &std::collections::BTreeMap::new());
+        busbar_kernel::cost::CostBasis::resolve_parts(None, 0, &std::collections::BTreeMap::new());
     invoice::derive_spend_micros_row_at_rate_card(&view, at, card, &cost, &report.lane, &row)
         .expect("the invoice's card prices every lane the fixture serves")
 }
@@ -751,7 +751,7 @@ async fn an_unpriced_class_on_a_present_card_keeps_its_counts_row_and_the_read_r
         classes: Default::default(),
     };
     let cost =
-        busbar_kernel::cost::CostModel::resolve_parts(None, 0, &std::collections::BTreeMap::new());
+        busbar_kernel::cost::CostBasis::resolve_parts(None, 0, &std::collections::BTreeMap::new());
     assert!(
         invoice::derive_spend_micros_row_at_rate_card(&view, at.ms(), card, &cost, "lane", &row)
             .is_err(),
@@ -877,7 +877,7 @@ async fn record_report(
     let gov = (busbar_kernel::governance::GovState::new_with_core(core.clone(), None, None))
         .await
         .unwrap();
-    let cost = busbar_kernel::cost::CostModel::flat(0);
+    let cost = busbar_kernel::cost::CostBasis::flat(0);
     for _ in 0..report.fee_count {
         gov.try_admit(&cost, &key, "", at.secs())
             .expect("fixture admission");

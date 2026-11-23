@@ -12,7 +12,7 @@ use busbar_kernel_ledger::cost::{whole, Money, MoneyError, Tally, STANDARD_TIER_
 use std::collections::BTreeMap;
 
 fn bucket_money<'a>(
-    model: &CostModel,
+    model: &CostBasis,
     rows: impl IntoIterator<Item = (&'a str, &'a BTreeMap<String, u64>)>,
     billable_requests: u64,
 ) -> Result<Money, MoneyError> {
@@ -45,8 +45,8 @@ fn card(entries: &[(&str, f64, f64)]) -> BTreeMap<String, RateEntryCfg> {
 fn resolve_card_fee(
     rate_card: Option<&BTreeMap<String, RateEntryCfg>>,
     per_request_fee: i64,
-) -> CostModel {
-    CostModel::resolve_parts(rate_card, per_request_fee, &BTreeMap::new())
+) -> CostBasis {
+    CostBasis::resolve_parts(rate_card, per_request_fee, &BTreeMap::new())
 }
 
 fn limit(metric: LimitMetric, amount: u64, per: Option<LimitWindow>) -> LimitCfg {
@@ -66,7 +66,7 @@ fn limit(metric: LimitMetric, amount: u64, per: Option<LimitWindow>) -> LimitCfg
 #[test]
 fn selected_resource_limits_never_enter_request_money_buckets() {
     let groups = busbar_contract::yaml::from_str("team:\n  limits:\n    - {requests: 9, per: minute}\n    - {id: rpm, upstream_resource: p/r, per_key: true, enforcement: process, requests: 1, per: minute}\n    - {id: tpm, upstream_resource: p/r, per_key: true, enforcement: process, tokens: 2, per: minute}").unwrap();
-    let cost = CostModel::resolve_parts(None, 0, &groups);
+    let cost = CostBasis::resolve_parts(None, 0, &groups);
     let group = cost.group_named("team").unwrap();
     assert_eq!(group.buckets.len(), 1);
     assert_eq!(group.buckets[0].requests_cap, Some(9));
@@ -255,7 +255,7 @@ fn group_limits_resolve_to_per_window_buckets() {
             ],
         ),
     )]);
-    let cm = CostModel::resolve_parts(None, 0, &groups);
+    let cm = CostBasis::resolve_parts(None, 0, &groups);
     let g = cm.group_named("bob").expect("resolved");
     assert!(g.enabled);
     assert_eq!(g.concurrent_cap, Some(5));
@@ -298,7 +298,7 @@ fn duplicate_metric_same_window_keeps_the_minimum() {
             ],
         ),
     )]);
-    let cm = CostModel::resolve_parts(None, 0, &groups);
+    let cm = CostBasis::resolve_parts(None, 0, &groups);
     let g = cm.group_named("g").unwrap();
     assert_eq!(g.buckets[0].requests_cap, Some(7));
     assert_eq!(g.concurrent_cap, Some(3));
@@ -325,7 +325,7 @@ fn chain_resolves_key_then_group_window_buckets() {
             ),
         ),
     ]);
-    let cm = CostModel::resolve_parts(None, 0, &groups);
+    let cm = CostBasis::resolve_parts(None, 0, &groups);
     let k = key(Some("growth"));
     let chain = cm.chain_for(&k).expect("resolves");
     let got: Vec<(String, &str, Option<u64>, Option<i64>)> = chain
@@ -389,7 +389,7 @@ fn unit_caps_keep_the_minimum_per_name_and_ride_the_chain() {
             ],
         ),
     )]);
-    let cm = CostModel::resolve_parts(None, 0, &groups);
+    let cm = CostBasis::resolve_parts(None, 0, &groups);
     let g = cm.group_named("widgets").unwrap();
     let minute = g.buckets.iter().find(|b| b.window == "minute").unwrap();
     assert_eq!(minute.tokens_cap, Some(300));
@@ -421,7 +421,7 @@ fn unit_caps_keep_the_minimum_per_name_and_ride_the_chain() {
 
 #[test]
 fn chain_with_missing_group_fails_closed_naming_it() {
-    let cm = CostModel::resolve_parts(None, 0, &BTreeMap::new());
+    let cm = CostBasis::resolve_parts(None, 0, &BTreeMap::new());
     let k = key(Some("ghost"));
     match cm.chain_for(&k) {
         Err(missing) => assert_eq!(missing, "ghost"),
