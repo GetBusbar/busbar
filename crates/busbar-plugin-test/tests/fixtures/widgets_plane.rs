@@ -221,7 +221,7 @@ impl Plane for WidgetsPlane {
         out.put_pod(
             t::UP_CARRIER,
             &p::UpCarrier {
-                carrier: p::CARRIER_HTTP,
+                carrier: busbar_ports::plane::core_carrier::HTTP,
                 outbound: p::OUTBOUND_NONE,
             },
         )?;

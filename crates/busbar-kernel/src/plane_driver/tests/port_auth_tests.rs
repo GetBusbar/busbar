@@ -1696,7 +1696,7 @@ mod carriers {
                 members: "models",
             },
             want_keys: vec!["context_max".into()],
-            settings_schema: Some(LLM_SETTINGS_SCHEMA.into()),
+            settings_schema: Some(super::LLM_SETTINGS_SCHEMA.into()),
         }];
         let resolved = crate::config::resolve_with_provider_planes(&deploy, &definitions, &planes)
             .unwrap_or_else(|errors| panic!("{errors:?}"));
