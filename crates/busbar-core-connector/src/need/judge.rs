@@ -145,8 +145,18 @@ impl<R: Resolve> Judge<R> {
         }
     }
 
-    /// Record a fixed denial without consulting any process or store singleton.
-    pub fn denied(&self, host: &str, owner: u64, class: u32, verdict: u64) {
+    /// Record a fixed denial in the generation's observations, and audit it as every refused dial
+    /// is audited: one BUSBAR-5051 line and one `egress.dial_refused` row naming the host, the
+    /// guard's reason and the owner (rate-limited per host and reason).
+    pub fn denied(&self, host: &str, owner: (u64, u32), class: u32, verdict: u64) {
+        crate::conns::egress_audit::dial_refused(
+            host,
+            Some(class),
+            crate::conns::egress_audit::verdict_name(verdict),
+            Some(owner),
+            &mut None,
+        );
+        let owner = owner.0;
         self.observations.record(
             host,
             Some(owner),
@@ -199,7 +209,7 @@ impl<R: Resolve> Judge<R> {
         self.guard
             .judge_name_with(host, class, false, reach)
             .map_err(|why| {
-                self.denied(host, owner.0, class, why.verdict);
+                self.denied(host, owner, class, why.verdict);
                 NeedErr::Denied
             })?;
         let proxy = self
@@ -259,7 +269,7 @@ impl<R: Resolve> Judge<R> {
         delegated: bool,
     ) -> Result<Vec<SocketAddr>, NeedErr> {
         let refused = |why: crate::guard::Refusal| {
-            self.denied(host, owner.0, class, why.verdict);
+            self.denied(host, owner, class, why.verdict);
             NeedErr::Denied
         };
         let ips = match self

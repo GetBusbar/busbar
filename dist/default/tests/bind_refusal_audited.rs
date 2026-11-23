@@ -248,7 +248,7 @@ fn a_private_webhook_refusal_is_one_audit_record() {
     assert_eq!(status, 200, "the request is served: {answer}");
 
     // The refused dial's row: `egress.dial_refused`, the destination and the guard's reason.
-    let wanted = format!("dest:{PRIVATE_HOST}:9:internal");
+    let wanted = format!("dest:{PRIVATE_HOST}:internal");
     let deadline = Instant::now() + Duration::from_secs(60);
     let items = loop {
         if let Some((200, body)) = admin_get(admin_port, "/api/v1/admin/audit?limit=100") {
@@ -285,7 +285,7 @@ fn a_private_webhook_refusal_is_one_audit_record() {
     let resource = record["resource"].as_str().expect("a resource");
     assert_eq!(
         resource, wanted,
-        "the refused destination (host and port) and the guard's reason"
+        "the refused destination host (no port, path or userinfo) and the guard's reason"
     );
     assert!(
         !resource.contains("http") && !resource.contains("sidecar"),
