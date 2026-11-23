@@ -555,7 +555,7 @@ async fn fails_closed_and_names_the_member(answer: Source) {
             lines
                 .iter()
                 .any(|line| line.contains("(\"member\", \"m0\")")
-                    && line.contains("(\"pool\", \"p\")")
+                    && line.contains("(\"member_set\", \"p\")")
                     && line.contains("(\"plane\", \"plane\")")),
             "the operator's report names the member: {lines:?}"
         );
