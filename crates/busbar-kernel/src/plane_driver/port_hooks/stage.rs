@@ -217,7 +217,11 @@ impl Stage {
         }))
         .await;
         let mut ran = Vec::with_capacity(results.len());
-        let mut verdict = Ok(());
+        let mut verdict = if output.is_some() {
+            Ok(())
+        } else {
+            Err(unavailable())
+        };
         let mut rejecting = false;
         for (outcome, records) in results {
             ran.extend(records);
@@ -482,6 +486,9 @@ impl Effects for Observed<'_> {
     }
     fn screens_output(&self) -> bool {
         !self.stage.selected.output.is_empty()
+    }
+    fn allow_unread_output(&self) -> bool {
+        self.stage.selected.allow_unread_output
     }
     fn output_window(&self) -> u64 {
         self.stage
@@ -1387,6 +1394,16 @@ mod tests {
             allowed.lock().unwrap().is_empty(),
             "nothing reached the hook"
         );
+        let shape_only = configured(
+            Arc::new(Gate(abi::VERB_ABSTAIN, allowed.clone())),
+            PromptAccess::No,
+            UserAccess::No,
+        );
+        let missing = Observed::new(&quiet, stage(vec![shape_only]), 7, &refusals);
+        assert!(matches!(
+            missing.screen_output(None).await,
+            Err(SessionError::HookRefused(refusal)) if refusal.status == 503
+        ));
     }
 
     /// OUTPUT-GATE (pm/OUTPUT-GATE-DESIGN.md sections 2.3, 4): on what was already answered only ABSTAIN allows.
