@@ -50,13 +50,19 @@ pub struct UsageAdjustment<T = i128> {
     pub delta: BTreeMap<String, T>,
 }
 
+/// The stored count of `class` on `row`: the column that holds `class` (its position in
+/// [`MeterCounts::column_classes`], the first such when two hold the same class), else the row's
+/// `usage_units` entry, zero when absent. A class no column holds is read, never refused.
 pub(crate) fn metered_count(row: &MeteringRow, class: &str) -> RecordStoreResult<Count> {
-    let raw = match class {
-        busbar_contract::records::UNIT_INPUT => row.tokens_input,
-        busbar_contract::records::UNIT_OUTPUT => row.tokens_output,
-        busbar_contract::records::UNIT_CACHE_READ => row.tokens_cache_read,
-        busbar_contract::records::UNIT_CACHE_WRITE => row.tokens_cache_write,
-        other => row.usage_units.get(other).copied().unwrap_or(0),
+    let column = MeterCounts::column_classes()
+        .iter()
+        .position(|held| *held == class);
+    let raw = match column {
+        Some(0) => row.tokens_input,
+        Some(1) => row.tokens_output,
+        Some(2) => row.tokens_cache_read,
+        Some(3) => row.tokens_cache_write,
+        _ => row.usage_units.get(class).copied().unwrap_or(0),
     };
     Count::from_stored(raw, row.scale).map_err(crate::governance::store_error)
 }
