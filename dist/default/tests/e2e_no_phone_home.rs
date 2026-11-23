@@ -38,7 +38,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use serde_json::{json, Value};
+use busbar_contract::json::{json, JsonValueTrait as _, Value};
 
 /// Set in the environment of the namespaced re-execution of case 1.
 const INSIDE: &str = "BUSBAR_E2E_NO_PHONE_HOME_INSIDE";
@@ -111,7 +111,7 @@ impl Far {
                     let method = parts.next().unwrap_or("");
                     let raw_path = parts.next().unwrap_or("");
                     let path = format!("/{}", raw_path.trim_start_matches('/'));
-                    let rpc: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                    let rpc: Value = busbar_contract::json::parse_value(&body).unwrap_or_default();
                     let rpc_method = rpc["method"].as_str().unwrap_or("").to_string();
                     let id = rpc["id"].clone();
                     let key = if rpc_method.is_empty() {
@@ -545,7 +545,7 @@ async fn drive((data, admin): (u16, u16), n: usize, red: bool) -> Vec<String> {
         let url = admin_url("/keys");
         async move {
             let (status, body) = send(&c, "POST", &url, ADMIN_TOKEN, &[], &spec.to_string()).await;
-            let token = serde_json::from_str::<Value>(&body)
+            let token = busbar_contract::json::parse_value(body.as_bytes())
                 .ok()
                 .and_then(|v| v["token"].as_str().map(str::to_string));
             (status, body, token)
@@ -604,7 +604,7 @@ async fn drive((data, admin): (u16, u16), n: usize, red: bool) -> Vec<String> {
     if status != 200 {
         failures.push(format!("connect the agent: {status} {view}"));
     } else {
-        let fingerprint = serde_json::from_str::<Value>(&view)
+        let fingerprint = busbar_contract::json::parse_value(view.as_bytes())
             .ok()
             .and_then(|v| v["fingerprint"].as_str().map(str::to_string))
             .unwrap_or_default();
