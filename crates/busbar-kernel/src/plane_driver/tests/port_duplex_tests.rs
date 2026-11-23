@@ -22,7 +22,9 @@ use busbar_plugin_abi::plane::{
 use busbar_ports::plane::{PlaneIn, PlaneOut, TargetIn};
 use busbar_ports::PortError;
 
-use super::{caller_close_code, piece_flags, ClientEvent, ClientMessages, Ending, UpMessage};
+use super::{
+    caller_close_code, piece_flags, ClientEvent, ClientMessages, DrainNotice, Ending, UpMessage,
+};
 use crate::plane_driver::port_intents::Resolver;
 use crate::plane_driver::port_session::{
     finish, Calls, ClientSink, Effects, SessionError, Task, ToClient, UpExchange, Violation,
@@ -1928,4 +1930,74 @@ fn a_session_with_no_gate_relays_every_message_and_is_never_blocked() {
             .all(|h| h.2 != busbar_plugin_abi::plane::P_ENDING),
         "no P_ENDING is sent"
     );
+}
+
+/// SESSION-DRAIN-S2: the engine drains. A held session on a plane that states D_ENDING is handed
+/// `piece(FROM_CORE, 0, P_ENDING, EndingRec { reason: END_DRAINING })` once, its last message reaches the
+/// caller, the caller's side is told the end is the restart's (CR_DRAIN, written by the connection) and the
+/// drain notice is answered, so the connection closes only after that last message.
+#[test]
+fn a_draining_engine_hands_a_held_sessions_plane_the_reason_and_answers_after_its_last_message() {
+    let (notice, mut answered) = DrainNotice::new();
+    let mut session = Session::new(
+        vec![
+            Step::Caller(ClientEvent::Draining(notice)),
+            Step::Far(Ok(None)),
+        ],
+        vec![
+            commit(),
+            vec![It::Msg(TEXT, b"restarting")],
+            vec![It::End, It::Finish],
+        ],
+    );
+    session.plane.ending = true;
+    let ran = session.run();
+    assert!(ran.result.is_ok(), "{:?}", ran.result);
+    let mut reason = vec![0u8; 8];
+    reason[..4].copy_from_slice(&busbar_plugin_abi::plane::END_DRAINING.to_le_bytes());
+    let handed = ran.plane.handed();
+    assert_eq!(
+        handed
+            .iter()
+            .filter(|h| h.2 == busbar_plugin_abi::plane::P_ENDING)
+            .collect::<Vec<_>>(),
+        [&(FROM_CORE, 0, busbar_plugin_abi::plane::P_ENDING, reason)],
+        "the plane is told once that core ends the unit for a drain"
+    );
+    assert_eq!(
+        client_view(&ran.side_items)[..2],
+        ["head 101".to_owned(), format!("msg {TEXT} restarting")],
+        "the plane's last message is handed out for the caller"
+    );
+    assert_eq!(
+        ran.endings,
+        [Ending::Draining],
+        "the caller's close is the restart's"
+    );
+    assert_eq!(answered.try_recv(), Ok(()), "the drain notice is answered");
+}
+
+/// A plane that does not state D_ENDING is never sent P_ENDING on a drain: the notice is answered at once
+/// and the connection closes the caller's side as a restart.
+#[test]
+fn a_draining_engine_answers_at_once_for_a_plane_without_d_ending() {
+    let (notice, mut answered) = DrainNotice::new();
+    let ran = Session::new(
+        vec![
+            Step::Caller(ClientEvent::Draining(notice)),
+            Step::Far(Ok(None)),
+        ],
+        vec![commit(), vec![It::End, It::Finish]],
+    )
+    .run();
+    assert!(ran.result.is_ok(), "{:?}", ran.result);
+    assert!(
+        ran.plane
+            .handed()
+            .iter()
+            .all(|h| h.2 != busbar_plugin_abi::plane::P_ENDING),
+        "no P_ENDING is sent"
+    );
+    assert_eq!(ran.endings, [Ending::Draining]);
+    assert_eq!(answered.try_recv(), Ok(()), "the drain notice is answered");
 }
