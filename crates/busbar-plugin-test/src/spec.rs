@@ -601,7 +601,7 @@ impl ProtoEnvelope {
             return Err("JSON-RPC: jsonrpc must be 2.0".to_owned());
         }
         let id = object
-            .get("id")
+            .get(&"id")
             .ok_or_else(|| "JSON-RPC: missing id".to_owned())?;
         if !(id.as_str().is_some()
             || id.is_null()
@@ -624,7 +624,7 @@ impl ProtoEnvelope {
             }
         }
         object
-            .get(member)
+            .get(&member)
             .ok_or_else(|| format!("JSON-RPC: missing {member}"))
     }
 }
@@ -1576,7 +1576,7 @@ impl ProtoShape {
             }
             _ => {
                 let n = match self.types.get(ty) {
-                    Some(ProtoType::Enum(names)) if value.is_string() => i128::from(
+                    Some(ProtoType::Enum(names)) if value.is_str() => i128::from(
                         *names
                             .get(value.as_str().ok_or("expected enum")?)
                             .ok_or("unknown enum")?,
@@ -1675,7 +1675,7 @@ impl ProtoShape {
                         } else if n == f64::NEG_INFINITY {
                             Value::from("-Infinity")
                         } else {
-                            Value::from(n)
+                            Value::new_f64(n).ok_or("double is not finite")?
                         }
                     }
                     "sfixed32" => Value::from(n as i32),
@@ -1765,13 +1765,13 @@ impl ProtoShape {
                     .remove(&field.json_name)
                     .unwrap_or_else(|| Value::from(Map::new()));
                 map.as_object_mut().ok_or("expected map")?.insert(
-                    key,
+                    &key,
                     match value {
                         Some(value) => value,
                         None => self.wire_default(&field.ty)?,
                     },
                 );
-                object.insert(field.json_name.clone(), map);
+                object.insert(&field.json_name, map);
             } else {
                 if field.repeated {
                     let mut entries = object
@@ -1792,7 +1792,7 @@ impl ProtoShape {
                     } else {
                         array.push(self.decode_field(&field.ty, kind, &mut input)?);
                     }
-                    object.insert(field.json_name.clone(), entries);
+                    object.insert(&field.json_name, entries);
                 } else {
                     if let Some(group) = &field.oneof {
                         for other in fields.iter().filter(|other| {
@@ -1815,7 +1815,7 @@ impl ProtoShape {
                         continue;
                     }
                     let value = self.decode_field(&field.ty, kind, &mut input)?;
-                    object.insert(field.json_name.clone(), value);
+                    object.insert(&field.json_name, value);
                 }
             }
         }
@@ -1826,7 +1826,7 @@ impl ProtoShape {
             } else {
                 self.decode_message(&field.ty, &parts.concat())?
             };
-            object.insert(field.json_name.clone(), value);
+            object.insert(&field.json_name, value);
         }
         Ok(Value::from(object))
     }
@@ -1863,7 +1863,7 @@ impl ProtoShape {
                 } else {
                     self.wire_default(&field.ty)?
                 };
-                object.insert(field.json_name.clone(), default);
+                object.insert(&field.json_name, default);
             }
         }
         Ok(())
@@ -1894,8 +1894,13 @@ impl ProtoShape {
                         .as_f64()
                         .filter(|n| n.is_finite())
                         .ok_or("Value number is not finite")?;
-                    self.encode_field(2, "double", &Value::from(number), out)?;
-                } else if value.is_string() {
+                    self.encode_field(
+                        2,
+                        "double",
+                        &Value::new_f64(number).ok_or("Value number is not finite")?,
+                        out,
+                    )?;
+                } else if value.is_str() {
                     self.encode_field(3, "string", value, out)?;
                 } else if value.as_bool().is_some() {
                     self.encode_field(4, "bool", value, out)?;
@@ -1949,7 +1954,7 @@ impl ProtoShape {
                             _ => return Err("undocumented Struct map entry field".into()),
                         }
                     }
-                    object.insert(key.as_str().ok_or("expected Struct key")?.to_owned(), value);
+                    object.insert(key.as_str().ok_or("expected Struct key")?, value);
                 }
                 Ok(Value::from(object))
             }
@@ -1982,7 +1987,7 @@ impl ProtoShape {
                                     previous
                                         .as_object_mut()
                                         .ok_or("expected Struct")?
-                                        .insert(key.to_owned(), entry.take());
+                                        .insert(key, entry.take());
                                 }
                                 previous
                             } else {
@@ -2045,7 +2050,7 @@ impl ProtoShape {
                 "string" | "bytes" => Value::from(""),
                 "bool" => Value::from(false),
                 "int64" | "uint64" | "sint64" | "fixed64" | "sfixed64" => Value::from("0"),
-                "double" | "float" => Value::from(0.0),
+                "double" | "float" => Value::new_f64(0.0).ok_or("no wire default for a float")?,
                 "int32" | "uint32" | "sint32" | "fixed32" | "sfixed32" => Value::from(0),
                 _ => return Err(format!("no wire default for {ty}")),
             },
