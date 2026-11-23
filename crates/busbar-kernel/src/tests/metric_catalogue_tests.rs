@@ -49,6 +49,7 @@ busbar_breaker_trips_total counter [lane,pool] - plane_carried\n\
 busbar_bucket_budget_remaining_cents gauge [bucket,group,window] count -\n\
 busbar_bucket_spend_cents gauge [bucket,group,window] count -\n\
 busbar_bucket_tokens gauge [bucket,model,tier] - -\n\
+busbar_budget_overshoot_micros_total counter [limit] - -\n\
 busbar_build_info gauge [version] - -\n\
 busbar_card_history_alarms_total counter [] - -\n\
 busbar_export_audit_integrity_failures_total counter [instance] - -\n\
