@@ -3,7 +3,7 @@
 
 //! The kernel services the core-resolved intents run on (IF §12.1, §12.11): what [`KernelIntents`] holds beside
 //! its records, push queue and signals. A service not installed answers its fail-closed value (no grant, an
-//! internal destination, a refused mint), never an unchecked yes.
+//! internal destination, a refused issue), never an unchecked yes.
 //!
 //! [`KernelIntents`]: super::port_intents::KernelIntents
 
@@ -25,11 +25,11 @@ pub struct Services {
     pub entitlements: Option<Arc<dyn Entitlements>>,
     /// JUDGE (§12.1).
     pub judge: Option<PlaneJudge>,
-    /// MINT (§12.11).
+    /// I_ISSUE_FOR_RESOURCE (§12.11): the credential issuing store.
     pub tickets: Option<Arc<dyn Tickets>>,
     /// SIGN (§12.11).
     pub signer: Option<Arc<dyn HostSigner>>,
-    /// CONNECT (§12.12).
+    /// The connections store behind RF_CONNECT_URL and connection status (§12.12).
     pub connections:
         Option<Arc<crate::connections::StoreConnections<Arc<crate::plugin_records::StoreRecords>>>>,
     /// SIGHT and TRUST (§12.14).

@@ -23,7 +23,7 @@ pub(crate) fn expiry_key(id: &str, expiry: u64) -> Vec<u8> {
 }
 
 /// The stable reason a unit admitted on a delegated `bbd_` token is refused a ticket, on the
-/// host's `ticket.mint` and on a plane's MINT alike.
+/// host's `ticket.mint` and on a plane's I_ISSUE_FOR_RESOURCE alike.
 pub const DELEGATED_MINTS_NO_TICKET: &str =
     "no ticket is minted: a delegated credential mints no ticket";
 

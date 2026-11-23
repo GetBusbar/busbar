@@ -357,7 +357,7 @@ fn under(spans: &[Span], span: &Span, names: &[&str]) -> bool {
 fn the_request_paths_spans_reach_the_collector_as_1_5_5_named_them() {
     let upstream = Scripted::start(200, &chat_answer(1, 1));
     let (collector, seen) = common::otlp::collector();
-    // The Bedrock routes carry their caller's credential in `authorization` (D_ROUTE_CRED_HEADER):
+    // The Bedrock routes carry their caller's credential in `authorization`:
     // 1.6 serves such a route only once an auth instance reads that header, so the chain holds the
     // distribution's linked SigV4 verifier (its 1.5.5 module word `sigv4`) beside `keys`, as
     // sigv4_both_ways.rs does; a Bearer key is admitted there.

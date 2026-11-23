@@ -88,7 +88,8 @@ pub enum ChainEnd {
     },
 }
 
-/// `VerdictKey.credential` (§12.28): SHA-256, through the facade, over, for each D_CRED_HEADER name in declared
+/// `VerdictKey.credential` (§12.28): SHA-256, through the facade, over, for each header-carrier field name
+/// (`AuthPort::cred_headers`: the instance's D_CARRIER `CF_HEADER` fields) in declared
 /// order, the u32 LE name length, the name, the u32 LE count of that header's values on the request and each
 /// value with its u32 LE length. No allocation.
 #[must_use]

@@ -182,7 +182,7 @@ impl MemberRoute {
         fn message_transport(url: &str) -> bool {
             crate::config_validate::schemes::dial_scheme_of_url(url).is_ok_and(|scheme| {
                 scheme.carrier(busbar_plugin_abi::plane::CARRIER_DEFAULT)
-                    == Ok(busbar_plugin_abi::plane::CARRIER_WEBSOCKET)
+                    == Ok(busbar_ports::plane::core_carrier::WEBSOCKET)
             })
         }
         // [`Self::ride_messages`] keeps the need it bound with a framed spelling.

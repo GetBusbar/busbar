@@ -10,7 +10,7 @@ use crate::host::HostFns;
 use crate::plugin::__rt::host::{OpenAnswer, OutLease};
 use crate::plugin::__rt::image::Admitted;
 use crate::plugin::__rt::kind as marker;
-use crate::records::{BOOT_LINE_INFO, BOOT_LINE_STDERR, BootLineRec, FailRec, Records};
+use crate::records::{BootLineRec, FailRec, Records, BOOT_LINE_INFO, BOOT_LINE_STDERR};
 
 static HOST: Host = Host::new(
     0,

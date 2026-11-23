@@ -264,7 +264,7 @@ fn run_on(harness: &Harness, config: &[u8], cases: &[AuthCase<'_>]) {
     for header in port.cred_headers() {
         assert!(
             !header.is_empty() && header.bytes().all(|b| !b.is_ascii_uppercase()),
-            "auth suite: D_CRED_HEADER {header:?} must be non-empty lowercase"
+            "auth suite: D_CARRIER header field {header:?} must be non-empty lowercase"
         );
     }
     if let Some(kind) = port.issued_kind() {
@@ -479,6 +479,18 @@ mod tests {
     use busbar_plugin_abi::records::{Out, Writer};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    /// One D_CARRIER: the request header `field` this fixture reads its credential from.
+    fn header_carrier(d: &mut Describe<'_>, field: &str) {
+        d.item_pod_nested(
+            tag::D_CARRIER,
+            &busbar_plugin_abi::auth::CarrierRec {
+                place: busbar_plugin_abi::auth::CF_HEADER,
+                flags: 0,
+            },
+            |w| w.put_text(tag::DC_FIELD, field),
+        );
+    }
+
     static VERIFIES: AtomicUsize = AtomicUsize::new(0);
     static REFRESHES: AtomicUsize = AtomicUsize::new(0);
     pub struct RawAuth;
@@ -494,7 +506,7 @@ mod tests {
         fn describe(d: &mut Describe<'_>) {
             d.schema(r#"{"type":"object"}"#);
             d.methods(abi::M_VERIFY | abi::M_REFRESH);
-            d.item_text(tag::D_CRED_HEADER, "authorization");
+            header_carrier(d, "authorization");
         }
     }
     impl busbar_plugin_abi::Auth for RawAuth {
@@ -577,7 +589,7 @@ mod tests {
             fn describe(d: &mut Describe<'_>) {
                 d.schema(r#"{"type":"object"}"#);
                 d.methods(abi::M_VERIFY);
-                d.item_text(tag::D_CRED_HEADER, "webhook-signature");
+                header_carrier(d, "webhook-signature");
             }
         }
         impl busbar_plugin_abi::Auth for ReplayAuth {
@@ -707,7 +719,7 @@ mod tests {
             fn describe(d: &mut Describe<'_>) {
                 d.schema(r#"{"type":"object"}"#);
                 d.methods(abi::M_VERIFY);
-                d.item_text(tag::D_CRED_HEADER, "authorization");
+                header_carrier(d, "authorization");
                 d.item_text(tag::D_ISSUED_KIND, KIND);
                 d.item_pod_nested(
                     tag::D_ISSUED_SHAPE,
@@ -785,7 +797,7 @@ mod tests {
             fn describe(d: &mut Describe<'_>) {
                 d.schema(r#"{"type":"object"}"#).secret_path("/token");
                 d.methods(abi::M_VERIFY);
-                d.item_text(tag::D_CRED_HEADER, "authorization");
+                header_carrier(d, "authorization");
             }
             fn settled(&self, out: &mut Out<'_>) -> Result<(), Full> {
                 settled::config(out, &self.0)?;

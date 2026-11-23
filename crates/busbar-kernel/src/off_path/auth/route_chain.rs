@@ -5,7 +5,7 @@
 //! effective chain, each refused as CONFIG text naming the route. Both run when routes are loaded,
 //! never per request; the request path only classifies with [`crate::auth::route_chain::applied_class`].
 
-use busbar_plugin_abi::plane::AUTH_TICKET;
+use busbar_ports::plane::route_who;
 
 use crate::auth::route_chain::{class_word, ConfiguredAuth, RouteAuth, CLASSES, EITHER};
 
@@ -20,7 +20,7 @@ pub fn effective_classes(route: &str, mask: u32, configured: Option<u32>) -> Res
             return Err(format!("route '{route}' offers no auth class"));
         }
         return Ok(if mask & EITHER == EITHER {
-            lowest | AUTH_TICKET
+            lowest | route_who::TICKET
         } else {
             lowest
         });

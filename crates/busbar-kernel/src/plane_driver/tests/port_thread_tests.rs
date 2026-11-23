@@ -15,9 +15,8 @@ use busbar_contract::abi::mechanism::KindCode;
 use busbar_contract::services::Caller;
 use busbar_plugin_abi::fail::FaultReason;
 use busbar_plugin_abi::host_side::caller::BoxFut;
-use busbar_plugin_abi::plane::AUTH_PUBLIC;
 use busbar_ports::plane::{
-    PlaneIn, PlaneOut, PlanePort, PlaneSession, RouteInfo, TargetIn, UsageClass,
+    route_who, PlaneIn, PlaneOut, PlanePort, PlaneSession, RouteInfo, TargetIn, UsageClass,
 };
 use busbar_ports::{CallCx, PortError};
 
@@ -59,7 +58,7 @@ impl Recording {
                 route: 1,
                 methods: 1,
                 flags: 0,
-                auth: AUTH_PUBLIC,
+                auth: route_who::PUBLIC,
                 pattern: "/threads".into(),
                 cred_header: None,
                 resource_kinds: Default::default(),

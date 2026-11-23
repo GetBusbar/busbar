@@ -31,7 +31,7 @@ fn resolved(sections: &str) -> RootCfg {
     defs.insert(
         "acme".to_string(),
         // A plane row's hooks are inert (R19): the protocol is a word the admitted plane images
-        // declare (`D_DIALECT`), as the configuration fixtures read it.
+        // declare (`D_PROVIDER_PROTOCOL`), as the configuration fixtures read it.
         busbar_contract::yaml::from_str(&format!(
             "protocol: {}\nbase_url: https://api.example.com\n",
             crate::distribution::config_validation_application::proto_a()

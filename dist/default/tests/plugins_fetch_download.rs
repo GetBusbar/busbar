@@ -35,9 +35,9 @@ use busbar_core_connector::fetch::{download, Table};
 use busbar_core_connector::native_dial::NativeCarrier;
 use busbar_core_connector::reuse::ReusePosture;
 use busbar_core_connector::{Connector, DialJudge, Judged, Verdict};
-use busbar_plugin_abi::plane::CARRIER_HTTP;
 use busbar_plugin_test::fake_needs::FakeNeeds;
 use busbar_plugin_test::suites::harness::Harness;
+use busbar_ports::plane::core_carrier;
 
 /// The longest any one far end waits on the download.
 const PATIENCE: Duration = Duration::from_secs(20);
@@ -124,7 +124,7 @@ fn registry(judge: Arc<dyn DialJudge>) -> Registry {
                 messages: port.messages(),
                 owned_head: Arc::from(port.owned_head()),
                 port,
-                carrier: CARRIER_HTTP,
+                carrier: core_carrier::HTTP,
                 stall_ms: None,
             }],
             StorageSource::new(Arc::new(Unmetered) as Arc<dyn StorageAccount>),

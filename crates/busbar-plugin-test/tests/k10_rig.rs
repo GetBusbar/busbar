@@ -307,8 +307,7 @@ impl Deployment {
         self.seen.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
-    /// The production intent host of plane instance (`PLANE_PLUGIN`, `PLANE_NAME`) over K10's services: ENTITLE
-    /// grants `chat`, MINT seals with a host key, SIGN uses an Ed25519 host signer, CONNECT runs `connections`.
+    /// The production intent host of plane instance (`PLANE_PLUGIN`, `PLANE_NAME`) over K10's services: X
     pub fn intents(
         &self,
         connections: Arc<StoreConnections<Arc<StoreRecords>>>,
@@ -346,12 +345,13 @@ impl Deployment {
     }
 }
 
-/// ENTITLE's grant set: every principal holds `chat`.
+/// ENTITLE's grant set: every principal holds `chat` and `realtime:calls` (the resource I_ISSUE_FOR_RESOURCE issues for).
 struct Chat;
 
 impl GrantResolver for Chat {
     fn grants(&self, _identity: &[u8], sink: &mut dyn FnMut(&str)) {
         sink("chat");
+        sink("realtime:calls");
     }
 }
 
@@ -376,35 +376,23 @@ pub(crate) struct Piece {
     pub(crate) bytes: Vec<u8>,
 }
 
-/// One plane answer with a CONNECT, a SIGN, a MINT, an ENTITLE and a LOOKUP (after the STORE it reads), stated
+/// One plane answer with a SIGN, an I_ISSUE_FOR_RESOURCE, an ENTITLE and a LOOKUP (after the STORE it reads), stated
 /// in the reverse of the §8.6 delivery order, resolved by core as the verified `SUBJECT`. Called off the runtime
 /// (the production host blocks on it, as it does from `spawn_blocking`).
 /// The intents are resolved on `rt`, as a request's task resolves them.
-pub fn resolve(
-    rt: &tokio::runtime::Runtime,
-    host: &KernelIntents<StoreRecords>,
-    connect_op: u32,
-) -> Vec<Piece> {
+pub fn resolve(rt: &tokio::runtime::Runtime, host: &KernelIntents<StoreRecords>) -> Vec<Piece> {
     let mut lent = Lent::default();
     let answer = vec![
-        Intent::Connect {
-            check: 5,
-            op: connect_op,
-            upstream: lent.put(CONNECTED.as_bytes()),
-            return_to: Some(lent.put(b"/settings/connections")),
-        },
         Intent::Sign {
             check: 4,
             flags: busbar_plugin_abi::plane::SIGN_JWS_COMPACT,
             payload: lent.put(br#"{"name":"agent-card"}"#),
         },
-        Intent::Mint {
+        Intent::Issue {
             check: 3,
-            flags: busbar_plugin_abi::plane::MINT_ONCE,
+            flags: busbar_plugin_abi::plane::ISSUE_ONCE,
             ttl_s: 60,
-            scope: Some(lent.put(b"realtime")),
-            audience: Some(lent.put(b"calls")),
-            prefix: Some(lent.put(b"ek_")),
+            resource: lent.put(b"realtime:calls"),
             record: None,
         },
         Intent::Entitle {
@@ -446,8 +434,8 @@ pub fn order(pieces: &[Piece]) -> Vec<u32> {
 
 /// The §8.6 order of the result kinds this answer produces.
 pub fn if_order() -> Vec<u32> {
-    use busbar_plugin_abi::plane::{P_CONNECT, P_ENTITLE, P_LOOKUP, P_MINTED, P_SIGNED};
-    vec![P_LOOKUP, P_ENTITLE, P_MINTED, P_SIGNED, P_CONNECT]
+    use busbar_plugin_abi::plane::{P_ENTITLE, P_ISSUED, P_LOOKUP, P_SIGNED};
+    vec![P_LOOKUP, P_ENTITLE, P_ISSUED, P_SIGNED]
 }
 
 /// The bytes of the one piece with `flags`.

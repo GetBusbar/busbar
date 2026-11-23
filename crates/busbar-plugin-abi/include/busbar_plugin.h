@@ -99,14 +99,14 @@ enum { BB_LOG_ERROR = 1, BB_LOG_WARN = 2, BB_LOG_INFO = 3, BB_LOG_DEBUG = 4, BB_
 #define BB_TAG_RESOURCE_VALUE 0x016Bu
 #define BB_TAG_RESOURCE_FORWARD 0x016Cu
 #define BB_TAG_RESOURCE_UPSTREAM 0x016Du
-#define BB_TAG_RESOURCE_DIALECT 0x016Eu
-#define BB_TAG_RESOURCE_MODEL 0x016Fu
+#define BB_TAG_RESOURCE_PROTOCOL 0x017Cu
+#define BB_TAG_RESOURCE_UPSTREAM_NAME 0x017Du
 #define BB_TAG_RESOURCE_SELECTED 0x0170u
 #define BB_TAG_RESOURCE_ECHO 0x0171u
-#define BB_TAG_RESOURCE_POOL 0x0172u
+#define BB_TAG_RESOURCE_GROUP 0x017Bu
 #define BB_TAG_RESOURCE_MEMBER 0x0173u
 #define BB_TAG_D_ROUTE_RESOURCES 0x0199u
-#define BB_TAG_D_REGISTRATION_DEFAULT_DIALECT 0x01BBu
+#define BB_TAG_D_REGISTRATION_DEFAULT_PROTOCOL 0x01BBu
 
 typedef struct { bb_str name; bb_bytes value; } bb_pair;
 /* Core 3.0: there are no per-kind view structs and no per-kind table types. A kind's table is an array of

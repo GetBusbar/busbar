@@ -8,7 +8,7 @@
 //!   request, before any plugin call: the body is capped by the instance's `limits` (413); the request head goes to
 //!   **this instance's own** verify exactly as an inbound request (no credential 401 with `WWW-Authenticate:
 //!   Bearer`, REFUSED 401, FAILED the §12.15 mapping); the verified principal must equal an entry of
-//!   `provisioning.clients` (else 403); `Authorization`, `Cookie` and the instance's D_CRED_HEADER headers are
+//!   `provisioning.clients` (else 403); `Authorization`, `Cookie` and the instance's D_CARRIER header carriers are
 //!   stripped; `serve` is called with Q_CLIENT = the matched entry. Each refusal is audited
 //!   `provision_refused{instance, status}` with no credential text.
 //! - **The guard's admin.** `GET /admin/provisioning/{instance}/guard` and `POST
@@ -105,13 +105,13 @@ pub struct Admitted<'a> {
 }
 
 /// Step 2, after this instance's own verify: NoCredential and Refused are 401, Failed(s) is `s`, a
-/// principal that is no entry of `clients` is 403; else `Authorization`, `Cookie` and `cred_headers` are
+/// principal that is no entry of `clients` is 403; else `Authorization`, `Cookie` and `carrier_headers` are
 /// stripped from the head.
 pub fn admitted<'a>(
     capped: Capped,
     verified: Verified,
     clients: &'a [Box<str>],
-    cred_headers: &[HeaderName],
+    carrier_headers: &[HeaderName],
 ) -> Result<Admitted<'a>, StatusCode> {
     let client = match verified {
         Verified::NoCredential | Verified::Refused => return Err(StatusCode::UNAUTHORIZED),
@@ -122,7 +122,7 @@ pub fn admitted<'a>(
         },
     };
     let mut request = capped.0;
-    strip_credentials(request.headers_mut(), cred_headers);
+    strip_credentials(request.headers_mut(), carrier_headers);
     Ok(Admitted { client, request })
 }
 

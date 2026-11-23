@@ -12,16 +12,15 @@ use busbar_plugin_abi::fail::failed::F_UNAVAILABLE;
 use busbar_plugin_abi::fail::refused::{R_DENIED, R_INVALID, R_NOT_FOUND, R_UNSUPPORTED};
 use busbar_plugin_abi::host_side::caller::{BoxFut, Caller};
 use busbar_plugin_abi::plane::{
-    CommittedRec, ConnectAns, IssuedRec, LookupHit, MintedRec, ObsReceipt, ObsScopeAns, RefusalRec,
-    SignedRec, TrustAns, TrustItemState, UsageRec, WorkAns, CONNECT_BEGIN, CONNECT_STATUS,
-    CONN_READY, CONN_REFUSED, DEST_ALLOWED, DEST_INTERNAL, DISTRUST_CHANGED, DISTRUST_NONE,
-    DISTRUST_NOT_APPROVED, DISTRUST_UNSIGHTED, FROM_CORE, ISSUE_ONCE, JUDGE_REFUSE_PRIVATE,
-    JUDGE_RESOLVE, LK_CALLER, LK_PREFIX, MINT_ONCE, OBS_ATTACH, OBS_CREATE, OBS_FINAL, OBS_READY,
-    OBS_REFUSED, P_COMMITTED, P_CONNECT, P_ENTITLE, P_ISSUED, P_JUDGED, P_LOOKUP, P_MINTED,
-    P_OBSERVED, P_RENDEZVOUS, P_RV_FAILED, P_SIGNED, P_STORE_FAILED, P_TRUST, P_WORK, RV_ACCEPT,
-    RV_REMOTE, SIGNED_ALGORITHM, SIGNED_VERIFIED, SIGN_JWS_COMPACT, SIGN_JWS_DETACHED,
-    TRUST_SERVES, TRUST_STATE, TS_APPROVED, TS_SIGHTED, WORK_FIND, WORK_LIVE, WORK_OPEN,
-    WORK_SETTLE, WORK_SETTLED,
+    CommittedRec, IssuedRec, LookupHit, ObsReceipt, ObsScopeAns, RefusalRec, SignedRec, TrustAns,
+    TrustItemState, UsageRec, WorkAns, DEST_ALLOWED, DEST_INTERNAL, DISTRUST_CHANGED,
+    DISTRUST_NONE, DISTRUST_NOT_APPROVED, DISTRUST_UNSIGHTED, FROM_CORE, ISSUE_ONCE,
+    JUDGE_REFUSE_PRIVATE, JUDGE_RESOLVE, LK_CALLER, LK_PREFIX, OBS_ATTACH, OBS_CREATE, OBS_FINAL,
+    OBS_READY, OBS_REFUSED, P_COMMITTED, P_ENTITLE, P_ISSUED, P_JUDGED, P_LOOKUP, P_OBSERVED,
+    P_RENDEZVOUS, P_RV_FAILED, P_SIGNED, P_STORE_FAILED, P_TRUST, P_WORK, RV_ACCEPT, RV_REMOTE,
+    SIGNED_ALGORITHM, SIGNED_VERIFIED, SIGN_JWS_COMPACT, SIGN_JWS_DETACHED, TRUST_SERVES,
+    TRUST_STATE, TS_APPROVED, TS_SIGHTED, WORK_FIND, WORK_LIVE, WORK_OPEN, WORK_SETTLE,
+    WORK_SETTLED,
 };
 use busbar_plugin_abi::records::{commit, tag as g, RecPredRec, RecPutRec, Records, Reply, Writer};
 use busbar_ports::plane::{PlaneIn, PlaneOut, TargetIn};
@@ -131,10 +130,6 @@ enum It {
         scope: Option<[u8; 32]>,
     },
     Observe,
-    Mint {
-        flags: u32,
-        record: Option<&'static [u8]>,
-    },
     Sign {
         flags: u32,
     },
@@ -142,10 +137,6 @@ enum It {
     Issue {
         resource: &'static str,
         record: Option<&'static [u8]>,
-    },
-    Connect {
-        op: u32,
-        return_to: Option<&'static str>,
     },
     Judge {
         dest: &'static str,
@@ -281,15 +272,6 @@ fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
                 payload: b"doc",
                 signatures: b"[]",
             }),
-            It::Mint { flags, record } => sink(PlaneOut::Mint {
-                check: 5,
-                flags: *flags,
-                ttl_s: 60,
-                scope: Some("realtime"),
-                audience: Some("ticket"),
-                prefix: Some("ek_"),
-                record: *record,
-            }),
             It::Sign { flags } => sink(PlaneOut::Sign {
                 check: 6,
                 flags: *flags,
@@ -301,12 +283,6 @@ fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
                 ttl_s: 600,
                 resource,
                 record: *record,
-            }),
-            It::Connect { op, return_to } => sink(PlaneOut::Connect {
-                check: 7,
-                op: *op,
-                upstream: "github",
-                return_to: *return_to,
             }),
             It::Judge { dest, class, flags } => sink(PlaneOut::Judge {
                 check: 4,
@@ -436,7 +412,6 @@ struct Host {
     granted: Vec<&'static str>,
     verdict: u32,
     refuse: Option<u32>,
-    conn_state: u32,
     distrust: u32,
     signed: (u32, &'static str),
     state_items: Vec<busbar_ports::plane::TrustItem<'static>>,
@@ -575,16 +550,6 @@ impl IntentHost for Host {
         o: &'a ObservationIn<'a>,
     ) -> BoxFut<'a, (u32, Vec<u8>)> {
         Box::pin(async move { self.observe_now(identity, o) })
-    }
-
-    fn connect<'a>(
-        &'a self,
-        op: u32,
-        subject: &'a str,
-        upstream: &'a str,
-        return_to: Option<&'a str>,
-    ) -> BoxFut<'a, (u32, Option<Box<str>>)> {
-        Box::pin(async move { self.connect_now(op, subject, upstream, return_to) })
     }
 }
 
@@ -823,21 +788,6 @@ impl Host {
             String::from_utf8_lossy(o.evidence)
         ));
         (self.obs_status, b"receipt".to_vec())
-    }
-
-    fn connect_now(
-        &self,
-        op: u32,
-        subject: &str,
-        upstream: &str,
-        return_to: Option<&str>,
-    ) -> (u32, Option<Box<str>>) {
-        self.note(format!(
-            "connect op={op} subject={subject} upstream={upstream} return_to={return_to:?}"
-        ));
-        let url = (op == CONNECT_BEGIN && self.conn_state == CONN_READY)
-            .then(|| Box::from("https://idp.example/consent"));
-        (self.conn_state, url)
     }
 }
 
@@ -1745,69 +1695,6 @@ fn only_piece(script: &Script, flags: u32) -> Vec<u8> {
     got[0].2.clone()
 }
 
-#[test]
-fn mint_seals_a_ticket_for_the_verified_subject_and_answers_minted_with_its_text_and_expiry() {
-    let script = Script {
-        request: vec![It::Mint {
-            flags: MINT_ONCE,
-            record: Some(b"rec"),
-        }],
-        ..Script::default()
-    };
-    let host = Host::default();
-    run_as(&script, &host, b"ID").unwrap();
-    assert_eq!(
-        host.seen(),
-        ["mint subject=alice scope=realtime aud=ticket ttl=60 once=true prefix=ek_ record=3"]
-    );
-    let bytes = only_piece(&script, P_MINTED);
-    let rec = Records::new(&bytes).next().unwrap().unwrap();
-    assert_eq!(rec.tag, busbar_plugin_abi::plane::tag::MINTED);
-    let (ans, text) = rec.pod_tail::<MintedRec>().unwrap();
-    assert_eq!(
-        (ans.check, ans.status, ans.expires_at_s, text),
-        (5, 0, 1234, &b"ek_bbt1.xyz"[..])
-    );
-}
-
-#[test]
-fn mint_with_no_verified_subject_is_denied_and_the_host_is_never_asked() {
-    let script = Script {
-        request: vec![It::Mint {
-            flags: 0,
-            record: None,
-        }],
-        ..Script::default()
-    };
-    let host = Host::default();
-    run(&script, &host, None).unwrap();
-    assert!(host.seen().is_empty());
-    let bytes = only_piece(&script, P_MINTED);
-    let rec = Records::new(&bytes).next().unwrap().unwrap();
-    let (ans, text) = rec.pod_tail::<MintedRec>().unwrap();
-    assert_eq!((ans.status, ans.expires_at_s, text.len()), (R_DENIED, 0, 0));
-}
-
-#[test]
-fn a_mint_the_host_refuses_answers_its_generic_code_and_no_ticket() {
-    let script = Script {
-        request: vec![It::Mint {
-            flags: 0,
-            record: None,
-        }],
-        ..Script::default()
-    };
-    let host = Host {
-        refuse: Some(R_UNSUPPORTED),
-        ..Host::default()
-    };
-    run_as(&script, &host, b"ID").unwrap();
-    let bytes = only_piece(&script, P_MINTED);
-    let rec = Records::new(&bytes).next().unwrap().unwrap();
-    let (ans, text) = rec.pod_tail::<MintedRec>().unwrap();
-    assert_eq!((ans.status, text.len()), (R_UNSUPPORTED, 0));
-}
-
 /// The resource the issue intents of these tests name: a member of a plane-declared kind.
 const RESOURCE: &str = "streams:test-model";
 
@@ -1963,67 +1850,11 @@ fn sign_answers_a_compact_jws_or_the_detached_pieces_or_a_refusal() {
 }
 
 #[test]
-fn connect_runs_as_the_verified_subject_and_answers_the_state_and_the_begin_url() {
-    let connect = |op: u32, subject: bool| {
-        let script = Script {
-            request: vec![It::Connect {
-                op,
-                return_to: Some("/done"),
-            }],
-            ..Script::default()
-        };
-        let host = Host {
-            conn_state: CONN_READY,
-            ..Host::default()
-        };
-        if subject {
-            run_as(&script, &host, b"ID").unwrap();
-        } else {
-            run(&script, &host, None).unwrap();
-        }
-        (host.seen(), only_piece(&script, P_CONNECT))
-    };
-    let (seen, bytes) = connect(CONNECT_BEGIN, true);
-    assert_eq!(
-        seen,
-        ["connect op=1 subject=alice upstream=github return_to=Some(\"/done\")"]
-    );
-    let rec = Records::new(&bytes).next().unwrap().unwrap();
-    assert_eq!(rec.tag, busbar_plugin_abi::plane::tag::CONNECT_ANS);
-    let (ans, url) = rec.pod_tail::<ConnectAns>().unwrap();
-    assert_eq!(
-        (ans.check, ans.state, url),
-        (7, CONN_READY, &b"https://idp.example/consent"[..])
-    );
-
-    // STATUS carries no URL.
-    let (_, bytes) = connect(CONNECT_STATUS, true);
-    let rec = Records::new(&bytes).next().unwrap().unwrap();
-    let (ans, url) = rec.pod_tail::<ConnectAns>().unwrap();
-    assert_eq!((ans.state, url.len()), (CONN_READY, 0));
-
-    // No verified subject: refused here, the host never asked.
-    let (seen, bytes) = connect(CONNECT_BEGIN, false);
-    assert!(seen.is_empty());
-    let rec = Records::new(&bytes).next().unwrap().unwrap();
-    let (ans, url) = rec.pod_tail::<ConnectAns>().unwrap();
-    assert_eq!((ans.state, url.len()), (CONN_REFUSED, 0));
-}
-
-#[test]
-fn minted_signed_and_connect_pieces_come_after_entitle_and_judged_in_the_if_order() {
+fn the_signed_piece_comes_after_entitle_and_judged_in_the_if_order() {
     let script = Script {
         request: vec![
-            It::Connect {
-                op: CONNECT_STATUS,
-                return_to: None,
-            },
             It::Sign {
                 flags: SIGN_JWS_COMPACT,
-            },
-            It::Mint {
-                flags: 0,
-                record: None,
             },
             It::Judge {
                 dest: "example.com",
@@ -2036,7 +1867,7 @@ fn minted_signed_and_connect_pieces_come_after_entitle_and_judged_in_the_if_orde
     };
     run_as(&script, &Host::default(), b"ID").unwrap();
     let kinds: Vec<u32> = script.got().iter().map(|p| p.1).collect();
-    assert_eq!(kinds, [P_ENTITLE, P_JUDGED, P_MINTED, P_SIGNED, P_CONNECT]);
+    assert_eq!(kinds, [P_ENTITLE, P_JUDGED, P_SIGNED]);
 }
 
 fn trust_answers(bytes: &[u8]) -> Vec<(u32, u32, Vec<u8>)> {
@@ -2228,10 +2059,6 @@ fn a_host_with_no_service_installed_answers_fail_closed() {
     }))
     .is_err());
     assert!(finish(host.sign(b"x", false)).is_err());
-    assert_eq!(
-        finish(host.connect(CONNECT_STATUS, "alice", "github", None)).0,
-        CONN_REFUSED
-    );
     assert_ne!(host.trust_serves("github", None), DISTRUST_NONE);
     let mut items = TrustItems::default();
     let (verdict, root) = host.trust_state("github", &mut items);
@@ -2495,19 +2322,12 @@ fn p_observed_comes_after_p_committed_and_before_p_work() {
                 flags: RV_ACCEPT,
                 description: "o",
             },
-            It::Connect {
-                op: CONNECT_STATUS,
-                return_to: None,
-            },
         ],
         ..Script::default()
     };
     run_as(&script, &Host::default(), b"ID").unwrap();
     let kinds: Vec<u32> = script.got().iter().map(|p| p.1).collect();
-    assert_eq!(
-        kinds,
-        [P_COMMITTED, P_OBSERVED, P_WORK, P_CONNECT, P_RENDEZVOUS]
-    );
+    assert_eq!(kinds, [P_COMMITTED, P_OBSERVED, P_WORK, P_RENDEZVOUS]);
 }
 
 #[test]

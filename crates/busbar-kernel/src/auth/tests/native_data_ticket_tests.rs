@@ -434,8 +434,12 @@ async fn a_ticket_route_with_no_desk_serves_nobody() {
 }
 
 #[test]
-fn a_ticket_request_is_handed_to_its_plane_as_a_ticket() {
-    use busbar_plugin_abi::plane::{AUTH_PRINCIPAL, AUTH_TICKET};
-    assert_eq!(auth_class(true), AUTH_TICKET);
-    assert_eq!(auth_class(false), AUTH_PRINCIPAL);
+fn a_ticket_request_is_handed_to_its_plane_as_a_holder_known_by_its_record() {
+    // 1.6.0: PlaneReq.auth is the route's CALLER_* class. A ticket is admitted on a HOLDER route,
+    // so its request is a holder's; the plane knows it presented a core-issued credential by its
+    // non-empty ticket_record (asserted end to end in
+    // `a_minted_ticket_admits_one_request_on_its_route_as_its_issuer`).
+    use busbar_plugin_abi::plane::CALLER_HOLDER;
+    assert_eq!(auth_class(true), CALLER_HOLDER);
+    assert_eq!(auth_class(false), CALLER_HOLDER);
 }

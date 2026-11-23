@@ -518,24 +518,26 @@ impl PortDriver {
         admin_hydrate(&*self.port, stored).await
     }
 
-    /// The tickets this instance admits on an `AUTH_TICKET` route (default: none; `port_serve::TicketGate` is the
-    /// production door, built where the ticket key is known).
+    /// The core-issued credentials (tickets) this instance admits on a route whose core bits hold
+    /// `route_who::TICKET` (default: none; `port_serve::TicketGate` is the production door, built where the ticket
+    /// key is known).
     #[must_use]
     pub fn with_tickets(mut self, tickets: Arc<dyn TicketDoor>) -> Self {
         self.tickets = tickets;
         self
     }
 
-    /// The instance's native ticket desk (`auth::native_ticket`): where its ticket routes redeem and where its
-    /// served principals are entered for a MINT. Set only where core's ticket store is open.
+    /// The instance's native ticket desk (`auth::native_ticket`): where the credentials core issued for its
+    /// resources (`I_ISSUE_FOR_RESOURCE`) redeem, and where its served principals are entered for that issue.
+    /// Set only where core's ticket store is open.
     #[must_use]
     pub fn with_ticket_desk(mut self, desk: Arc<crate::auth::native_ticket::TicketDesk>) -> Self {
         self.ticket_desk = Some(desk);
         self
     }
 
-    /// The instance's native ticket desk; `None`: core's ticket store is shut, so no ticket route of this
-    /// instance is mounted.
+    /// The instance's native ticket desk; `None`: core's ticket store is shut, so no route of this instance
+    /// redeems an issued credential (its HOLDER routes admit principals only).
     #[must_use]
     pub fn ticket_desk(&self) -> Option<&Arc<crate::auth::native_ticket::TicketDesk>> {
         self.ticket_desk.as_ref()
@@ -569,6 +571,14 @@ impl PortDriver {
                 if !authorization.made_on(self, input.route) {
                     return Err(ServeError::Invocation(
                         "the ticket's admission is not this route's",
+                    ));
+                }
+                // A credential core issued is a step of a HOLDER route's chain (its core bits hold
+                // PRINCIPAL; an admin route's hold OPERATOR alone): no other route is served as one.
+                let route = self.mounted.get(&input.route).ok_or(ServeError::NoRoute)?;
+                if route.effective & busbar_ports::plane::route_who::PRINCIPAL == 0 {
+                    return Err(ServeError::Invocation(
+                        "a ticket's admission on a route that admits no ticket",
                     ));
                 }
                 Admitted::ticket(authorization.identity().clone(), record)
@@ -713,14 +723,8 @@ impl PortDriver {
         let admission = if let Some(data) = data {
             ServingAdmission::Data(data)
         } else if let Some(ticket) = ticket {
-            // A ticket route's own class must be among the route's: nothing else is served as a ticket.
-            if ticket.auth == busbar_plugin_abi::plane::AUTH_TICKET
-                && route.effective & busbar_plugin_abi::plane::AUTH_TICKET == 0
-            {
-                return Err(ServeError::Invocation(
-                    "a ticket's admission on a route that admits no ticket",
-                ));
-            }
+            // The native admission, already judged against this route ([`Self::serve_unbilled`]: an issued
+            // credential only on a route whose core bits hold PRINCIPAL).
             ServingAdmission::Credentials(Ok(ticket))
         } else {
             ServingAdmission::Credentials(
@@ -1012,7 +1016,7 @@ pub struct LineCaller {
 
 /// A line's admission (IF §12.11): the carrier's principal is the one credential a line has, so a PRINCIPAL route
 /// takes it as the identity (ID_SUBJECT), OPTIONAL takes it when the carrier is authenticated, PUBLIC takes none.
-/// A line has no credential header, so a ticket never applies and PRINCIPAL beside TICKET runs PRINCIPAL.
+/// A line carries no bearer, so an issued credential never applies: PRINCIPAL beside TICKET runs PRINCIPAL.
 pub(crate) async fn admit_line(
     route: u32,
     effective: u32,
@@ -1427,8 +1431,9 @@ pub struct HttpIn {
     pub body: bytes::Bytes,
     pub request_id: u64,
     /// The credential carriers core judged this request on (lowercase header names): never lent to the plane
-    /// ([`Self::each_header`]), so neither the plane nor anything it forwards upstream sees them (`D_CRED_HEADER`:
-    /// "core strips it upstream"). Shared with the route that owns the list; nothing is copied per request.
+    /// ([`Self::each_header`]), so neither the plane nor anything it forwards upstream sees them (a header
+    /// `D_CARRIER`: core strips it upstream). Shared with the route that owns the list; nothing is copied per
+    /// request.
     withheld: Option<Arc<[Box<str>]>>,
 }
 
@@ -1466,8 +1471,8 @@ pub fn is_withheld_by_core(name: &str) -> bool {
         || crate::issuer::seam::proof_field().is_some_and(|field| field.eq_ignore_ascii_case(name))
 }
 
-/// The credential carriers every admitted auth instance declares (its `D_CRED_HEADER*`), lowercase and once each,
-/// beside core's own fields: a head field a client's credential travels in whichever route's chain judged the
+/// The credential carriers every admitted auth instance declares (its header `D_CARRIER` fields), lowercase and once
+/// each, beside core's own fields: a head field a client's credential travels in whichever route's chain judged the
 /// request, so no plane is lent one, on a route whose chain never read it as on one that did. Additive for the
 /// process, like the stated kinds (`port_routes`): a carrier is never withdrawn, so a reload that drops an instance
 /// keeps withholding its carrier (closed, never open). Read lock-free on every lent field, and found by its name in
@@ -1547,9 +1552,9 @@ pub(crate) static DECLARED_QUERY_CARRIERS: std::sync::LazyLock<
 pub use crate::off_path::plane_port::{declare_carriers, declare_query_carriers};
 
 /// Declare every credential carrier one admitted auth instance reads ([`declare_carriers`]), from what its image
-/// states: its `D_CRED_HEADER*` names and every `D_CARRIER` presented in a header, a `CF_PROOF` field included (a
-/// proof binds the caller's credential, so it is the caller's too). A `CF_COOKIE` carrier names a cookie inside
-/// `cookie`, which core always withholds. A `CF_QUERY` carrier is a query parameter
+/// states: every `D_CARRIER` presented in a header (`AuthPort::cred_headers` lists the same fields), a `CF_PROOF`
+/// field included (a proof binds the caller's credential, so it is the caller's too). A `CF_COOKIE` carrier names a
+/// cookie inside `cookie`, which core always withholds. A `CF_QUERY` carrier is a query parameter
 /// ([`declare_query_carriers`]): never lent in the plane's query.
 pub fn declare_auth_carriers(port: &dyn busbar_ports::auth::AuthPort) {
     declare_query_carriers(
@@ -2489,7 +2494,7 @@ mod forward_span {
     use busbar_contract::services::Caller;
     use busbar_plugin_abi::fail::FaultReason;
     use busbar_plugin_abi::host_side::caller::BoxFut;
-    use busbar_plugin_abi::plane::AUTH_PUBLIC;
+    use busbar_plugin_abi::plane::CALLER_PUBLIC;
     use busbar_ports::plane::{
         HeadSpan, PlaneIn, PlaneOut, PlanePort, PlaneSession, RouteInfo, TargetIn, UsageClass,
     };
@@ -2528,7 +2533,7 @@ mod forward_span {
                     route: 1,
                     methods: 1,
                     flags: 0,
-                    auth: AUTH_PUBLIC,
+                    auth: busbar_ports::plane::route_who::PUBLIC,
                     pattern: pattern.into(),
                     cred_header: None,
                     resource_kinds: Default::default(),
@@ -2544,6 +2549,9 @@ mod forward_span {
         fn route_admission(&self, _: u32) -> Option<(u32, u32, u32, &str)> {
             use busbar_plugin_abi::plane::{CALLERS_SHARED, MONEY_NONE, SCOPE_NONE};
             Some((SCOPE_NONE, MONEY_NONE, CALLERS_SHARED, ""))
+        }
+        fn route_caller(&self, route: u32) -> Option<u32> {
+            (route == 1).then_some(CALLER_PUBLIC)
         }
         fn route_span(&self, route: u32) -> Option<&str> {
             (route == 1).then_some(self.span.as_deref()).flatten()

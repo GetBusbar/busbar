@@ -74,7 +74,7 @@ fn every_seat_is_given_the_services_the_boot_can_build_and_no_more() {
     );
     assert!(
         services.tickets.is_some(),
-        "MINT has the ticket store the seat was built with"
+        "I_ISSUE_FOR_RESOURCE has the ticket store the seat was built with"
     );
     // Not built at boot: each answers its fail-closed value until its owner installs it.
     assert!(services.entitlements.is_none());
@@ -127,7 +127,7 @@ fn tickets_are_shut_without_a_signing_key_and_open_with_one() {
         !keyed.tickets.is_ticket("Bearer-token"),
         "a credential that is not a ticket is never one"
     );
-    // One bound store behind the MINT and the native door: what one seals the other opens.
+    // One bound store behind the issuing path and the native door: what one seals the other opens.
     let door = keyed
         .door
         .expect("a signing key opens the native ticket door");
@@ -515,7 +515,7 @@ fn the_boot_types_only_the_declared_registration_table() {
 }
 
 /// PV-1-WIRE: a plane registration naming a `providers:` entry (`provider: <name>`) resolves against the load's
-/// providers library, never an empty one. The MCP plane as it is pinned (D_UPSTREAM_PATH `/servers/*`, D_DIALECT
+/// providers library, never an empty one. The MCP plane as it is pinned (D_UPSTREAM_PATH `/servers/*`, D_PROVIDER_PROTOCOL
 /// `mcp`, no provider schema) walks its servers as registrations; a server naming the operator's
 /// `microsoft-learn-mcp` (the catalog's `mcp` entry, `api_key: none`) dials the entry's url, and the plane's bag
 /// keeps neither the reference nor the url. Refused as the library refuses: a name the operator's document does
@@ -525,7 +525,7 @@ fn the_boot_types_only_the_declared_registration_table() {
 fn a_registration_naming_a_providers_entry_takes_its_connection_from_the_library() {
     use busbar_contract::json::JsonValueTrait as _;
     use busbar_kernel::upstreams::Upstreams as _;
-    use busbar_plugin_abi::plane::tag::{D_DIALECT, D_PROVIDER_SCHEMA, D_UPSTREAM_PATH};
+    use busbar_plugin_abi::plane::tag::{D_PROVIDER_PROTOCOL, D_PROVIDER_SCHEMA, D_UPSTREAM_PATH};
     let described = |items: &[(u16, &str)]| busbar_plugin_loader::instance::Described {
         kind: KindCode::Plane,
         methods: 0,
@@ -537,10 +537,13 @@ fn a_registration_naming_a_providers_entry_takes_its_connection_from_the_library
         schema: None,
         metrics: Vec::new(),
     };
-    let mcp = described(&[(D_UPSTREAM_PATH, "/servers/*"), (D_DIALECT, "mcp")]);
+    let mcp = described(&[
+        (D_UPSTREAM_PATH, "/servers/*"),
+        (D_PROVIDER_PROTOCOL, "mcp"),
+    ]);
     let llm = described(&[
         (D_UPSTREAM_PATH, "/models/*"),
-        (D_DIALECT, "anthropic"),
+        (D_PROVIDER_PROTOCOL, "anthropic"),
         (D_PROVIDER_SCHEMA, "{}"),
     ]);
     let pointers: Vec<&str> = mcp.registration_paths().collect();
