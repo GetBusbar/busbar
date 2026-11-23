@@ -1605,6 +1605,8 @@ impl GovState {
                 return Err(bucket_refusal(bucket, "budget", None, None, None));
             }
         }
+        #[cfg(test)]
+        admit_pause::reached();
 
         for &gi in chain.group_indices() {
             if !groups[gi].enabled {
@@ -1764,6 +1766,21 @@ impl GovState {
             }
         }
 
+        // The marks were read above before any guard. A terminal checkpoint that failed to apply
+        // since then left its counts out of the cells and marked its targets before its unit's
+        // hold could go back (by `settle_unit_hold` under these guards, or by the grant's drop
+        // under the hold table's lock, which the reservation above took after it). So a window
+        // judged here without that hold carries the mark: read again, still under every guard
+        // and before anything is charged. A refusal drops the grant, and its hold with it.
+        for bucket in &buckets {
+            let window = budget_window(bucket.window, now);
+            if self.unresolved_unit_target(bucket.bucket_id, window) {
+                drop(guards);
+                drop(grant);
+                return Err(bucket_refusal(bucket, "budget", None, None, None));
+            }
+        }
+
         let era = crate::rate_apply::era_at(wall_ms());
 
         // One fee request on a plane's fee lane: the unit map is built once per process.
@@ -1900,6 +1917,26 @@ impl GovState {
                 &mut named,
             ) {
                 return Err(unit_budget_refusal(bucket, unit, now));
+            }
+        }
+        // FAIL CLOSED, as admission: a window a terminal checkpoint failed to apply to is short of
+        // that unit's counts, so no hold grows on it. Read under the guards judged under; a hold
+        // kept or shrunk cannot pass a cap and is resized as before. Refused, the hold stands.
+        {
+            let held = grant.unit_hold();
+            for (at, leg) in legs.iter().enumerate() {
+                let mut asked = Ok(Count::ZERO);
+                for same in legs.iter().filter(|same| same.cell == leg.cell) {
+                    asked = asked.and_then(|sum: Count| sum.checked_add(same.estimate));
+                }
+                let holding = held
+                    .as_ref()
+                    .map_or(Count::ZERO, |hold| hold.held(&leg.cell));
+                let grows = !matches!(asked, Ok(asked) if asked <= holding);
+                let (bi, _) = named[at];
+                if grows && self.unresolved_unit_target(buckets[bi].bucket_id, leg.cell.window) {
+                    return Err(bucket_refusal(buckets[bi], "budget", None, None, None));
+                }
             }
         }
         let mut held = grant.unit_hold();
@@ -2932,6 +2969,28 @@ pub(crate) fn durable_cell(
 
 #[path = "money_view.rs"]
 pub(crate) mod money_view;
+
+/// Test seam: one step run on this thread between admission's read of the unresolved-target marks
+/// and its first shard guard, so a test lands a concurrent step exactly there.
+#[cfg(test)]
+pub(crate) mod admit_pause {
+    use std::cell::RefCell;
+
+    thread_local! {
+        static STEP: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+    }
+
+    /// Runs `step` once, the next time an admission on this thread reaches the pause point.
+    pub(crate) fn once(step: impl FnOnce() + 'static) {
+        STEP.with(|slot| *slot.borrow_mut() = Some(Box::new(step)));
+    }
+
+    pub(super) fn reached() {
+        if let Some(step) = STEP.with(|slot| slot.borrow_mut().take()) {
+            step();
+        }
+    }
+}
 
 /// Whether `key`'s stored `expires_at` has passed as of `now` (owner-signed 2026-10-30, SEC-VKEY):
 /// `expires_at == now` is already expired, as a token's `exp == now` is.

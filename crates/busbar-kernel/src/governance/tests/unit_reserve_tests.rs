@@ -16,6 +16,7 @@ use busbar_kernel_ledger::cost::PLANE_LANE_SEP;
 
 use crate::config::groups::{GroupCfg, LimitCfg};
 use crate::cost::CostModel;
+use crate::governance::unit_checkpoint::{UnitCheckpoint, UnitTarget};
 use crate::governance::unit_window::CellKey;
 use crate::governance::units::{install_unit_sums, UnitSum};
 use crate::governance::{budget_window, whole_count, GovState, LimitBlocked, VirtualKey};
@@ -473,4 +474,215 @@ async fn reserve_settle_refund_and_retry_racing_never_pass_the_cap_nor_charge_tw
         "the ledger holds exactly the actuals posted, and no hold is left"
     );
     assert_eq!(g.unit_windows.live_cells(), 0);
+}
+
+/// A unit's terminal checkpoint, as the money owner finishes it: the counts the unit used on the
+/// fixture lane, charged to the group's monthly bucket in `at`'s window.
+fn terminal_checkpoint(k: &VirtualKey, actual: &[(&str, u64)], at: u64) -> UnitCheckpoint {
+    UnitCheckpoint {
+        id: [0x5e; 16],
+        revision: 0,
+        unit: 0x5e,
+        principal: k.id.clone(),
+        group: "g".to_string(),
+        arrived: at,
+        lane: lane(),
+        provider: None,
+        era_at: 0,
+        era_entry: None,
+        units: counts(actual),
+        targets: vec![UnitTarget {
+            bucket: bucket(),
+            window: budget_window("month", at),
+            group: Some("g".to_string()),
+        }],
+        metered: true,
+        ended: false,
+        terminal: None,
+        audit: Some(b"{}".to_vec().into()),
+        measurement: None,
+        unread: None,
+        partitions: None,
+    }
+}
+
+/// WHO: an admission racing the terminal checkpoint of a unit that holds the whole budget.
+/// DOES: the admission reads the unresolved-target marks (clear), then, before it takes its shard
+/// guards, the unit's terminal checkpoint fails to apply (its counts never reach the cell, so the
+/// failure marks the target unresolved) and the unit ends (its hold goes back by the grant's
+/// drop). The admission then judges the window under its guards: it must be refused, and charge
+/// and hold nothing.
+/// WHY: from the failure on, the window's settled count is short by everything the unit used and
+/// its hold is gone; only the mark stands between the window and a second full budget's worth.
+#[tokio::test]
+async fn an_admission_racing_a_failed_terminal_checkpoint_does_not_admit_on_the_short_window() {
+    install_fixture();
+    let g = Arc::new(gov().await);
+    g.attach_recovery_sink(Arc::new(
+        crate::governance::recovery::tests::Journal::default(),
+    ))
+    .await
+    .expect("usage recovery attaches");
+    let fixture = crate::governance::unit_checkpoint_store::fixture::fixture().await;
+    g.attach_unit_checkpoint_sink(fixture.sink)
+        .await
+        .expect("unit custody attaches");
+    let cm = monthly_budget(10);
+    let k = key("vk_s7_failed_terminal");
+    let window = budget_window("month", NOW);
+
+    let a = admit(&g, &cm, &k, &[("widgets", 10)], NOW).expect("10 of 10");
+    assert_eq!(used(&g, NOW), (n(0), n(10)));
+    assert_eq!(
+        admit(&g, &cm, &k, &[("widgets", 1)], NOW).unwrap_err(),
+        dry_monthly(NOW),
+        "while the unit runs, its hold refuses the next unit"
+    );
+
+    // The unit used all 10. Its terminal checkpoint will fail to apply: the cell already holds the
+    // largest count of an unrelated class on an unrelated lane, so no total of it is representable.
+    let snapshot = terminal_checkpoint(&k, &[("widgets", 10)], NOW);
+    g.stage_unit_checkpoint(snapshot.clone());
+    {
+        let bucket = bucket();
+        let mut cells = g.budget.write(&bucket);
+        cells
+            .get_mut(bucket.as_str())
+            .expect("the admitted cell")
+            .accrue_raw(
+                "unrelated-lane",
+                busbar_kernel_ledger::cost::RawRateEra::default(),
+                &[("filler".to_string(), busbar_contract::count::MAX)]
+                    .into_iter()
+                    .collect(),
+            )
+            .expect("an unrelated count fills its own slot");
+    }
+    let charged = requests(&g);
+    assert!(!g.unresolved_unit_target(&bucket(), window));
+
+    let finisher = Arc::clone(&g);
+    crate::governance::state::admit_pause::once(move || {
+        assert!(finisher.finish_unit_checkpoint(snapshot));
+        assert!(
+            finisher.unresolved_unit_target(&bucket(), window),
+            "the terminal checkpoint failed to apply, so its target is marked unresolved"
+        );
+        drop(a);
+    });
+    let raced = admit(&g, &cm, &k, &[("widgets", 10)], NOW).map(drop);
+
+    assert_eq!(
+        used(&g, NOW).0,
+        n(0),
+        "the failed checkpoint's counts never reached the cell: the window is short by 10"
+    );
+    assert_eq!(
+        raced,
+        Err(LimitBlocked::Limit {
+            group: busbar_contract::kept::Text::fixed("g"),
+            metric: "budget",
+            window: Some("month"),
+            scope: None,
+            downgrade_to: None,
+            retry_after: None,
+            of: None,
+        }),
+        "an admission that judged the window after the failed terminal admitted on the short \
+         window: 10 more on a budget of 10 whose 10 used are not counted"
+    );
+    assert_eq!(used(&g, NOW), (n(0), n(0)), "the refusal holds nothing");
+    assert_eq!(requests(&g), charged, "and charges nothing");
+}
+
+/// A store-backed governance with usage recovery and unit custody attached.
+async fn custody_gov() -> GovState {
+    let g = gov().await;
+    g.attach_recovery_sink(Arc::new(
+        crate::governance::recovery::tests::Journal::default(),
+    ))
+    .await
+    .expect("usage recovery attaches");
+    let fixture = crate::governance::unit_checkpoint_store::fixture::fixture().await;
+    g.attach_unit_checkpoint_sink(fixture.sink)
+        .await
+        .expect("unit custody attaches");
+    g
+}
+
+/// The group's monthly cell already holds the largest count of an unrelated class on an unrelated
+/// lane, so no total of it is representable: the next terminal checkpoint on it fails to apply.
+fn fill_unrelated_class(g: &GovState) {
+    let bucket = bucket();
+    let mut cells = g.budget.write(&bucket);
+    cells
+        .get_mut(bucket.as_str())
+        .expect("the admitted cell")
+        .accrue_raw(
+            "unrelated-lane",
+            busbar_kernel_ledger::cost::RawRateEra::default(),
+            &[("filler".to_string(), busbar_contract::count::MAX)]
+                .into_iter()
+                .collect(),
+        )
+        .expect("an unrelated count fills its own slot");
+}
+
+/// WHO: a running unit that retries with a larger estimate after another unit's terminal
+/// checkpoint failed to apply on the same window.
+/// DOES: the growing resize is refused exactly as admission refuses a marked window, and the
+/// present hold stands unchanged; a resize that keeps or shrinks the hold is still allowed.
+/// WHY: the failed unit's counts are not in the cell and its hold is gone, so the window's
+/// settled count is short; growing a hold on it could pass the cap. Fail closed, as admission.
+#[tokio::test]
+async fn a_retry_does_not_grow_its_hold_on_a_window_a_failed_terminal_checkpoint_left_short() {
+    install_fixture();
+    let g = custody_gov().await;
+    let cm = monthly_budget(10);
+    let k = key("vk_s7_failed_terminal_retry");
+    let window = budget_window("month", NOW);
+
+    let a = admit(&g, &cm, &k, &[("widgets", 5)], NOW).expect("5 of 10");
+    let b = admit(&g, &cm, &k, &[("widgets", 5)], NOW).expect("10 of 10");
+    assert_eq!(used(&g, NOW), (n(0), n(10)));
+
+    // B used its 5; its terminal checkpoint fails to apply, and B ends (its hold goes back).
+    fill_unrelated_class(&g);
+    assert!(g.finish_unit_checkpoint(terminal_checkpoint(&k, &[("widgets", 5)], NOW)));
+    assert!(
+        g.unresolved_unit_target(&bucket(), window),
+        "the terminal checkpoint failed to apply, so its target is marked unresolved"
+    );
+    drop(b);
+    assert_eq!(
+        used(&g, NOW),
+        (n(0), n(5)),
+        "the window is short by B's 5: neither counted nor held"
+    );
+
+    let marked = LimitBlocked::Limit {
+        group: busbar_contract::kept::Text::fixed("g"),
+        metric: "budget",
+        window: Some("month"),
+        scope: None,
+        downgrade_to: None,
+        retry_after: None,
+        of: None,
+    };
+    assert_eq!(
+        g.resize_unit_hold(&cm, &k, &a, &pool(), NOW, &est(&[("widgets", 8)])),
+        Err(marked),
+        "a retry grew its hold on a window a failed terminal checkpoint left short"
+    );
+    assert_eq!(
+        used(&g, NOW),
+        (n(0), n(5)),
+        "the present hold stands unchanged"
+    );
+
+    g.resize_unit_hold(&cm, &k, &a, &pool(), NOW, &est(&[("widgets", 5)]))
+        .expect("keeping the hold cannot pass a cap");
+    g.resize_unit_hold(&cm, &k, &a, &pool(), NOW, &est(&[("widgets", 3)]))
+        .expect("shrinking the hold cannot pass a cap");
+    assert_eq!(used(&g, NOW), (n(0), n(3)));
 }
