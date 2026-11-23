@@ -18,7 +18,7 @@ fn limits() -> Limits {
 }
 fn header() -> Header {
     Header {
-        owner: *b"legacy.sqlite.v1",
+        owner: *b"legacy.format.v1",
         physical: 6,
         catalogue_digest: digest(b"native catalogue"),
         native_anchor_digest: [0; 32],

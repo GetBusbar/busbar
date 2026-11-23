@@ -367,8 +367,8 @@ async fn a_need_never_reaches_the_engines_own_ports_as_the_root_composes_the_gua
     assert_eq!(judged, (5 + 1) * (6 + 5));
 }
 
-/// Rule 37: an OIDC issuer is judged under the private-address rule whichever class its documents go out in. With
-/// `ca_cert_pem` (a pinned destination) auth-oidc states the default class, without it the open-web class; under the
+/// Rule 37: an auth issuer is judged under the private-address rule whichever class its documents go out in. With
+/// `ca_cert_pem` (a pinned destination) an auth plugin states the default class, without it the open-web class; under the
 /// shipped default (`block_private_addresses: true`) both refuse a private or loopback issuer, and only a
 /// deployment that turns the rule off reaches one. The operator-infrastructure class is the one that may.
 #[tokio::test]

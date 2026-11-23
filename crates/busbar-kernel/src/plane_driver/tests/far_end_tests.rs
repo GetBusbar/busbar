@@ -5672,7 +5672,7 @@ async fn an_attempt_moves_its_fields_into_the_head_and_copies_no_value() {
 
 /// A provider's `base_url` is a prefix, not the API root: the far end's URL is `base_url` (less its
 /// trailing `/`s) followed by the plane's own path, which always begins `/v1/<operation>` for an
-/// OpenAI-protocol provider. This is v1.5.5's composition, kept for upgrades; docs/providers.md says
+/// provider of the `/v1`-path protocol kind. This is v1.5.5's composition, kept for upgrades; docs/providers.md says
 /// so and its examples carry no `/v1`.
 #[test]
 fn test_base_url_is_a_prefix_the_plane_appends_its_v1_path_to() {
@@ -5713,9 +5713,9 @@ fn test_base_url_is_a_prefix_the_plane_appends_its_v1_path_to() {
     }
 }
 
-/// A target of `/` alone is the configured endpoint itself (the MCP plane dials its server's `url`
+/// A target of `/` alone is the configured endpoint itself (a plane dials its server's `url`
 /// with it): the endpoint's path is left as written, never given a trailing `/`, so a server at
-/// `http://h/mcp` is POSTed at `/mcp`, not `/mcp/`. A base with no path is the root.
+/// `http://h/endpoint` is POSTed at `/endpoint`, not `/endpoint/`. A base with no path is the root.
 #[test]
 fn test_a_slash_target_leaves_the_configured_endpoint_path_unchanged() {
     let url = |base: &str, target: &str| {
@@ -5724,17 +5724,17 @@ fn test_a_slash_target_leaves_the_configured_endpoint_path_unchanged() {
         out
     };
     for (base, want) in [
-        ("http://h/mcp", "http://h/mcp"),
-        ("http://h/mcp/", "http://h/mcp/"),
+        ("http://h/endpoint", "http://h/endpoint"),
+        ("http://h/endpoint/", "http://h/endpoint/"),
         ("https://h:8443/a/b", "https://h:8443/a/b"),
         ("http://h", "http://h/"),
         ("http://h/", "http://h/"),
-        ("http://h\\mcp", "http://h/mcp"),
+        ("http://h\\endpoint", "http://h/endpoint"),
     ] {
         assert_eq!(url(base, "/"), want, "{base} + /");
     }
     // Any other target still joins under the base, less its trailing `/`s.
-    assert_eq!(url("http://h/mcp/", "/x"), "http://h/mcp/x");
+    assert_eq!(url("http://h/endpoint/", "/x"), "http://h/endpoint/x");
 }
 
 #[path = "frame_auth_tests.rs"]

@@ -5,10 +5,10 @@
 //! Crash-sweep cases run on the F5 store double (real fence semantics: control rows, `Exact`
 //! predicates, per-writer epoch admission); in-boot cases on the in-memory test backend.
 //!
-//! R9's real-database case belongs to the store fixtures (W40/W41) on Postgres, MySQL, SQLite
-//! and Memory. Its Valkey case waits on store-valkey V-RANGE (DES-264 §3.8): today a Valkey
-//! range delete scans the whole keyspace and leaves tombstones, so the bound does not hold
-//! there and no Valkey case is claimed here.
+//! R9's real-database case belongs to the store fixtures (W40/W41) on each SQL backend and
+//! on the in-memory backend. Its key-value-store case waits on that store's range delete
+//! (DES-264 §3.8): today a key-value range delete scans the whole keyspace and leaves
+//! tombstones, so the bound does not hold there and no key-value case is claimed here.
 
 use std::sync::atomic::Ordering;
 use std::sync::Arc;

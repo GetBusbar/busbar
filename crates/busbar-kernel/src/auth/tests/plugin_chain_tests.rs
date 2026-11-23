@@ -28,7 +28,7 @@ fn auth_plugin_role_binding_and_scope_cap_apply() {
     );
     cfg.role_bindings.insert("idp".into(), roles);
     let operator = crate::auth::Operator::new("operator-provider");
-    let mut principal = crate::auth::Principal::from_id("oidc:alice");
+    let mut principal = crate::auth::Principal::from_id("example:alice");
     principal.roles = vec!["platform".to_string()];
     let bound = crate::auth::admin_scope_from_bindings(
         &cfg.role_bindings,

@@ -691,6 +691,10 @@ impl std::fmt::Debug for NativeConnection {
     }
 }
 
+/// A framer wake due within this is one it asked for at once (WAKE_AT now): the framer reads the time after
+/// the drive does, by the length of its own call.
+const WAKE_NOW: Duration = Duration::from_millis(10);
+
 /// A timer on the process's one runtime, whichever thread polls it, due `after` past `from`: a reading the
 /// operation already took, so arming a timer reads no clock of its own.
 fn timer_at(from: Instant, after: Duration) -> Pin<Box<tokio::time::Sleep>> {
@@ -1023,7 +1027,7 @@ impl NativeConnection {
             if self.take_piece_ready(stream) || self.cause.is_some() {
                 continue;
             }
-            if self.eof || self.phase == Phase::Closed {
+            if self.ended_short() {
                 return Poll::Ready(Err(NativeFailure::at(
                     stage::CONNECT,
                     "the far end closed the connection before the answer ended",
@@ -1031,6 +1035,29 @@ impl NativeConnection {
             }
             return Poll::Pending;
         }
+    }
+
+    /// The far end is gone and nothing more of the answer can come: the session closed, or the far
+    /// end's EOF was read and the framer owes no turn. A framer whose run stopped short of the bytes it
+    /// was handed (its run budget, or an answer with no room for every record) asks to be woken at
+    /// once (WAKE_AT now); the far end may have closed long before those bytes are framed, so the
+    /// pieces still in them are waited for, not taken for a cut. The wake was polled in this drive
+    /// (`timer_ready`), so the reader is woken when it fires.
+    fn ended_short(&mut self) -> bool {
+        if self.phase == Phase::Closed {
+            return true;
+        }
+        if !self.eof {
+            return false;
+        }
+        if self.closing || !self.session.as_ref().is_some_and(TransportConn::is_live) {
+            return true;
+        }
+        let Some(due) = self.wake.as_ref().map(|wake| wake.deadline().into_std()) else {
+            return true;
+        };
+        // A wake further off (the request ceiling, a keep-alive) is no turn owed for bytes held now.
+        due.saturating_duration_since(self.now().0) > WAKE_NOW
     }
 
     /// Whether the next read of `stream` will not pend: a piece is waiting, or the connection failed or
@@ -1043,7 +1070,7 @@ impl NativeConnection {
         }
         match self.progress(cx) {
             Err(_) => true,
-            Ok(_) => self.take_piece_ready(stream) || self.eof || self.phase == Phase::Closed,
+            Ok(_) => self.take_piece_ready(stream) || self.ended_short(),
         }
     }
 

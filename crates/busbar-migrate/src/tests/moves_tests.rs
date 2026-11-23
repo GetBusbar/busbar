@@ -138,7 +138,7 @@ fn the_card_moves_by_the_declared_map_with_every_class_explicit_and_exact() {
 }
 
 /// UPG-FIX-2: a plane's legacy map names its 1.5.5 fee (`per_request_fee`) as its fee class, as
-/// plane-llm declares it. The fee is priced by `fees`, never by a card lane: the moved card holds no
+/// a plane declares it. The fee is priced by `fees`, never by a card lane: the moved card holds no
 /// fee class (a card naming one is refused BUSBAR-3118 at boot), and the fee figure moves exactly.
 #[test]
 fn the_moved_card_prices_no_fee_class_and_the_fee_moves_exactly() {

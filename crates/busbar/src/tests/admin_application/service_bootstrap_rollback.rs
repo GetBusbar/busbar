@@ -42,7 +42,7 @@ async fn rollback_refuses_the_anchor_below_its_operator_bootstrap_floor_before_a
     std::fs::write(directory.join("store.tar.gz"), &archive)
         .expect("stage the actual store archive");
     let settings =
-        serde_json::json!({"db_path":directory.join("bootstrap.sqlite"), "busy_timeout_ms":2000});
+        serde_json::json!({"db_path":directory.join("bootstrap.db"), "busy_timeout_ms":2000});
     assert!(
         settings.is_object(),
         "the actual store settings are an object"
@@ -299,7 +299,8 @@ async fn safe_anchor_and_nonanchor_rollbacks_preserve_the_existing_pin_merge() {
         plugins_cfg
             .min_versions
             .insert(target_name.clone(), target_version.clone());
-        let settings = serde_json::json!({"db_path":directory.join("bootstrap.sqlite"), "busy_timeout_ms":2000});
+        let settings =
+            serde_json::json!({"db_path":directory.join("bootstrap.db"), "busy_timeout_ms":2000});
         assert!(
             settings.is_object(),
             "the actual store settings are an object"
@@ -415,7 +416,7 @@ async fn an_upload_cannot_replace_the_anchor_with_a_target_only_the_running_pin_
     std::fs::write(directory.join("store.tar.gz"), &archive)
         .expect("stage the actual store archive");
     let settings =
-        serde_json::json!({"db_path":directory.join("bootstrap.sqlite"), "busy_timeout_ms":2000});
+        serde_json::json!({"db_path":directory.join("bootstrap.db"), "busy_timeout_ms":2000});
     assert!(
         settings.is_object(),
         "the actual store settings are an object"
