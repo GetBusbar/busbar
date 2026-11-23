@@ -215,11 +215,19 @@ impl Pending {
         &self,
     ) -> Result<ExecutionAdmission, AdminCompletionRefused> {
         // Consume before the first await. A cancelled or failed store call cannot retry this right.
-        if self.spent.swap(true, Ordering::AcqRel)
-            || !Arc::ptr_eq(&self.invocation.request, self.prepared.request())
-            || self.invocation.cx.request_id != self.invocation.id.request_id().get()
-            || std::time::Instant::now() >= self.invocation.cx.deadline
-        {
+        let spent = self.spent.swap(true, Ordering::AcqRel);
+        let foreign = !Arc::ptr_eq(&self.invocation.request, self.prepared.request());
+        let other_id = self.invocation.cx.request_id != self.invocation.id.request_id().get();
+        let late = std::time::Instant::now() >= self.invocation.cx.deadline;
+        if spent || foreign || other_id || late {
+            // Diagnostic: which guard refused the native admin completion.
+            tracing::warn!(
+                spent,
+                foreign,
+                other_id,
+                late,
+                "native admin completion refused before admission"
+            );
             return Err(AdminCompletionRefused::Unavailable);
         }
         let lease = self
@@ -238,7 +246,14 @@ impl Pending {
                     },
                 }
             })
-            .map_err(|_| AdminCompletionRefused::Unavailable)?;
+            .map_err(|refusal| {
+                // Diagnostic: a stale generation or a policy refusal of the admission.
+                tracing::warn!(
+                    stale = matches!(refusal, crate::state::AdmissionRefusal::StaleGeneration),
+                    "native admin completion refused at admission"
+                );
+                AdminCompletionRefused::Unavailable
+            })?;
         match self.prepared.claim_classified().await {
             NativeReplayClaim::Claimed => {}
             NativeReplayClaim::Duplicate => {
@@ -260,7 +275,11 @@ impl Pending {
                     },
                 )))
             }
-            NativeReplayClaim::Inconsistent => return Err(AdminCompletionRefused::Unavailable),
+            NativeReplayClaim::Inconsistent => {
+                // Diagnostic: the identity's replay facts are inconsistent.
+                tracing::warn!("native admin completion refused: inconsistent replay claim");
+                return Err(AdminCompletionRefused::Unavailable);
+            }
         }
         // Publication after the lease is not cancellation of this already-admitted operation.
         Ok(ExecutionAdmission {
