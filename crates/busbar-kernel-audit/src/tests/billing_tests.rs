@@ -15,7 +15,7 @@ fn facts(attempts: u32) -> BillingFacts {
     };
     BillingFacts {
         revision: 9,
-        request_pool: "p\u{1f}original".into(),
+        request_member_group: "p\u{1f}original".into(),
         routing_generation: 3,
         era: BillingEra {
             effective_from: 17,
@@ -49,7 +49,7 @@ fn facts(attempts: u32) -> BillingFacts {
                 instance: "p".into(),
                 lane: "p\u{1f}model".into(),
                 provider: Some("configured".into()),
-                selected_pool: Some("p\u{1f}selected".into()),
+                selected_member_group: Some("p\u{1f}selected".into()),
                 resource: None,
                 transport: Some(Transport::Committed),
                 finality: Finality::Complete,

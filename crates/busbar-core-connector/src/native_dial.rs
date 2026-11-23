@@ -861,15 +861,9 @@ impl NativeConnection {
     // ---------------------------------------------------------------------------------------------------------
     // The exchange.
 
-    /// Open one exchange: on the first, `begin(ROLE_CLIENT)` once the handshake agreed its protocol; then
-    /// `emit(0, E_HEAD)` with `head`'s records, and E_END at once unless `body_follows`. `head` is taken (and
-    /// wiped) once its records are encoded. Ready with the stream the framer opened.
-    pub fn poll_send_head(
-        &mut self,
-        cx: &mut Context<'_>,
-        head: &mut Option<NativeHead>,
-        body_follows: bool,
-    ) -> Poll<Result<u64, NativeFailure>> {
+    /// Finish the handshake and begin the transport session before inspecting its capabilities or sending
+    /// a request. Readiness here emits no request head or body.
+    pub(crate) fn poll_session(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), NativeFailure>> {
         self.drive();
         if let Err(failure) = self.progress(cx) {
             return Poll::Ready(Err(failure));
@@ -886,6 +880,19 @@ impl NativeConnection {
         if let Err(failure) = self.begin_session() {
             return Poll::Ready(Err(self.fail(failure)));
         }
+        Poll::Ready(Ok(()))
+    }
+
+    /// Open one exchange: on the first, `begin(ROLE_CLIENT)` once the handshake agreed its protocol; then
+    /// `emit(0, E_HEAD)` with `head`'s records, and E_END at once unless `body_follows`. `head` is taken (and
+    /// wiped) once its records are encoded. Ready with the stream the framer opened.
+    pub fn poll_send_head(
+        &mut self,
+        cx: &mut Context<'_>,
+        head: &mut Option<NativeHead>,
+        body_follows: bool,
+    ) -> Poll<Result<u64, NativeFailure>> {
+        std::task::ready!(self.poll_session(cx))?;
         // The head is lent, not taken: its owner keeps it while the request may still be sent again
         // (`outbound::redial::keeps_head`) and wipes it by dropping it. Its sealed values leave its fields
         // here, into slots the engine alone holds; on a head sent again they are offered back
@@ -1055,11 +1062,22 @@ impl NativeConnection {
 
     /// Core is done with `stream` before its end (the caller went away): `emit(stream, E_RESET)` and forget it.
     pub fn reset(&mut self, stream: u64) {
+        self.reset_stream(stream, false);
+    }
+
+    /// Core cuts `stream` while its request body is still open (an open body never given its end): the framer
+    /// still holds the stream even when its answer is over, so it is reset (`emit(stream, E_RESET)`) all the
+    /// same and never ended (no E_END), then forgotten.
+    pub fn cut(&mut self, stream: u64) {
+        self.reset_stream(stream, true);
+    }
+
+    fn reset_stream(&mut self, stream: u64, body_open: bool) {
         self.drive();
         let Some(gone) = self.lanes.remove(&stream) else {
             return;
         };
-        let over = gone.over;
+        let over = gone.over && !body_open;
         drop(gone);
         if !over && self.session.as_ref().is_some_and(TransportConn::is_live) {
             // Code 0: core's own cancel, no wire code (the framer maps it to its protocol's cancel). Only this
