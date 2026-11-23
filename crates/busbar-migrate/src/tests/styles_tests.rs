@@ -9,7 +9,7 @@ use busbar_contract::yaml::{self, Value, ValueExt};
 
 use crate::styles::resolve;
 
-const DEFERRED: &str = "config_version: 1\nauth:\n  anthropic-outbound:\n    module: {\"$style\": jwt-bearer}\n    config: {style: jwt-bearer, credential: {env: KEY}}\n  mine:\n    module: written-by-hand\n    config: {style: other}\n";
+const DEFERRED: &str = "config_version: 1\nauth:\n  example-outbound:\n    module: {\"$style\": jwt-bearer}\n    config: {style: jwt-bearer, credential: {env: KEY}}\n  mine:\n    module: written-by-hand\n    config: {style: other}\n";
 
 fn tree(text: &str) -> Value {
     yaml::from_str(text).expect("parses")
@@ -24,10 +24,7 @@ fn a_style_becomes_the_unique_declaring_identity_and_only_that_binding_changes()
     let (written, lines) = resolve(DEFERRED, &styles).expect("resolves");
     let tree = tree(&written);
     assert_eq!(
-        tree.at("auth")
-            .at("anthropic-outbound")
-            .at("module")
-            .as_str(),
+        tree.at("auth").at("example-outbound").at("module").as_str(),
         Some("auth-jwt")
     );
     assert_eq!(
@@ -36,7 +33,7 @@ fn a_style_becomes_the_unique_declaring_identity_and_only_that_binding_changes()
     );
     assert_eq!(
         tree.at("auth")
-            .at("anthropic-outbound")
+            .at("example-outbound")
             .at("config")
             .at("style")
             .as_str(),
@@ -60,7 +57,7 @@ fn no_declaring_plugin_refuses_config_naming_the_binding_and_the_style() {
     assert_eq!(refused.word(), "CONFIG");
     let text = refused.to_string();
     assert!(
-        text.contains("`auth.anthropic-outbound`: no admitted auth plugin implements the outbound style `jwt-bearer`; write `module:`"),
+        text.contains("`auth.example-outbound`: no admitted auth plugin implements the outbound style `jwt-bearer`; write `module:`"),
         "{text}"
     );
 }
@@ -71,7 +68,7 @@ fn several_declaring_plugins_refuse_config_naming_them() {
     let refused = resolve(DEFERRED, &styles).unwrap_err();
     let text = refused.to_string();
     assert!(
-        text.contains("`auth.anthropic-outbound`")
+        text.contains("`auth.example-outbound`")
             && text.contains("several do")
             && text.contains("auth-a")
             && text.contains("auth-b"),

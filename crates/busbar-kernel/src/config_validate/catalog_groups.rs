@@ -89,7 +89,7 @@ fn fallback_target(pool: &PoolCfg) -> Option<&str> {
 
 /// Core's group grammar over every plane's named groups: members (BUSBAR-3105), failover (3106),
 /// `on_exhausted` (3107), affinity (3108), fallback cycles (3109), breaker (3110) and the hooks a
-/// group names (3111); the heterogeneous-group advisory. A member's context window is the llm
+/// group names (3111); the heterogeneous-group advisory. A member's context window is the owning
 /// plane's check over its own block (BUSBAR-3102), never core's.
 pub(super) fn judge(
     cfg: &RootCfg,

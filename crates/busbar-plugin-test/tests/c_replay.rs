@@ -26,7 +26,7 @@ fn a_replay_claim_is_won_once_on_every_replica() {
     let first = StoreReplay::new(StoreRecords::new(Arc::clone(&shared)));
     let second = StoreReplay::new(StoreRecords::new(Arc::clone(&shared)));
     let who = plane();
-    let key = b"sigv4/AKIDEXAMPLE/20261116T000000Z/9f2c";
+    let key = b"alpha/example-key/20261116T000000Z/9f2c";
     assert_eq!(rt.block_on(first.claim(&who, key, 300)), Ok(true));
     assert_eq!(
         rt.block_on(second.claim(&who, key, 300)),
@@ -35,7 +35,7 @@ fn a_replay_claim_is_won_once_on_every_replica() {
     );
     assert_eq!(rt.block_on(first.claim(&who, key, 300)), Ok(false));
     assert_eq!(
-        rt.block_on(second.claim(&who, b"sigv4/AKIDEXAMPLE/20261116T000000Z/9f2d", 300)),
+        rt.block_on(second.claim(&who, b"alpha/example-key/20261116T000000Z/9f2d", 300)),
         Ok(true),
         "another request is a first sighting"
     );

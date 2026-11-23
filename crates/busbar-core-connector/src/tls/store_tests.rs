@@ -285,25 +285,25 @@ fn destination_anchors_replace_the_roots_for_the_matching_host_only() {
     let private = ca("Private CA");
     let other = ca("Other CA");
     let s = build(&format!(
-        "destinations:\n  - match: ldap.corp.internal\n    trust_anchors: [{}]\n",
+        "destinations:\n  - match: dir.corp.internal\n    trust_anchors: [{}]\n",
         inline(&private.pem())
     ))
     .expect("store");
-    let for_ldap = s
-        .config_for("ldap.corp.internal:636")
+    let for_dir = s
+        .config_for("dir.corp.internal:636")
         .expect("ok")
         .expect("own");
     handshake(
-        for_ldap.clone(),
-        "ldap.corp.internal",
-        private.issue("ldap.corp.internal"),
+        for_dir.clone(),
+        "dir.corp.internal",
+        private.issue("dir.corp.internal"),
     )
     .expect("a server chaining to the listed CA verifies for the matching host");
     assert!(
         handshake(
-            for_ldap,
-            "ldap.corp.internal",
-            other.issue("ldap.corp.internal")
+            for_dir,
+            "dir.corp.internal",
+            other.issue("dir.corp.internal")
         )
         .is_err(),
         "a chain to any other CA fails: the entry's anchors are exclusive"
@@ -726,7 +726,7 @@ fn native_cached_config_cannot_survive_operator_anchor_withdrawal() {
 
 // ---- rule 37: a Need carrying its own CA is a pinned destination -----------------------------
 
-/// Rule 37 (the OIDC issuer egress class): a Need that carries the instance's own CA (auth-oidc's issuer documents
+/// Rule 37 (an auth plugin's issuer egress class): a Need that carries the instance's own CA (an auth plugin's issuer documents
 /// when `ca_cert_pem` is set) names a pinned destination of the operator's own, trusted with that CA alone. The
 /// policy roots beside it (the bundled public roots, the global `trust_anchors`, a matched entry's anchors even with
 /// `include_roots`) verify nothing on that dial. The same store, dialled by a Need with no CA of its own, keeps the

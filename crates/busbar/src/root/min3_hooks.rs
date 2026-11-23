@@ -78,6 +78,59 @@ impl Plan {
         Ok(Self { inputs, exposed })
     }
 
+    /// The implicit strategy hook instances the captured seats need: a member set (or an `on_error`
+    /// chain) naming a strategy word no configured hook carries is served by one instance named after
+    /// the word, opened with empty settings from the unique admitted image declaring it
+    /// (`plane_native_hooks::implicit_strategies`). Without these rows the seat's bind finds no opened
+    /// port for the word and refuses every member set naming a declared strategy word. A
+    /// configuration whose words do not resolve yields no row here: the bind refuses it in its own
+    /// words.
+    pub(crate) fn implicit(
+        &self,
+        cfg: &RootCfg,
+        registry: &MinRegistry,
+        instances: &[Configured],
+    ) -> Vec<Configured> {
+        let configured = cfg
+            .hooks
+            .iter()
+            .map(|(name, hook)| {
+                (
+                    name.clone(),
+                    registry
+                        .identity_of(&hook.plugin)
+                        .unwrap_or_else(|| hook.plugin.clone()),
+                )
+            })
+            .collect::<BTreeMap<_, _>>();
+        let words = registry
+            .hook_words()
+            .into_iter()
+            .map(|(image, words)| (image.to_owned(), words.into_iter().map(Box::from).collect()))
+            .collect::<BTreeMap<String, Vec<Box<str>>>>();
+        let mut implicit = BTreeMap::new();
+        for inputs in self.inputs.values() {
+            if let Ok(needed) = inputs.implicit_strategies(&configured, &words) {
+                implicit.extend(needed);
+            }
+        }
+        implicit
+            .into_iter()
+            .filter(|(word, _)| {
+                !instances
+                    .iter()
+                    .any(|one| one.kind == KindCode::Hook && one.name == *word)
+            })
+            .map(|(word, image)| Configured {
+                kind: KindCode::Hook,
+                identity: image,
+                limits: busbar_kernel::appbuild::instance_limits(cfg, "hooks", &word),
+                name: word,
+                config: b"{}".to_vec(),
+            })
+            .collect()
+    }
+
     fn check_instances(&self, instances: &[Configured]) -> Result<(), String> {
         let mut planes = BTreeSet::new();
         for instance in instances.iter().filter(|one| one.kind == KindCode::Plane) {
