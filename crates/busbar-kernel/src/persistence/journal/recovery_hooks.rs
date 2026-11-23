@@ -888,13 +888,27 @@ impl StoreJournal<'_> {
             .try_reserve_exact(rows.len())
             .map_err(|_| Error::Budget)?;
         let mut ordinals = located.iter();
+        // A checkpoint's retirement also deletes its exclusively owned terminal receipts.
+        // Each deletion carries the same checkpoint original: validate every reference above,
+        // then put its exact-byte predicate in the candidate only once.
+        let mut originals = std::collections::BTreeMap::<u64, &[u8]>::new();
         for row in rows {
             for record in row.records {
                 let ordinal = *ordinals.next().ok_or(Error::Invalid)?;
-                predicates.push(Predicate {
-                    address: self.address(b'R', ordinal),
-                    expected: ExpectedValue::Exact(Secret::new(record.body.clone())),
-                });
+                match originals.entry(ordinal) {
+                    std::collections::btree_map::Entry::Occupied(previous) => {
+                        if *previous.get() != record.body.as_slice() {
+                            return Err(Error::Corrupt);
+                        }
+                    }
+                    std::collections::btree_map::Entry::Vacant(entry) => {
+                        entry.insert(&record.body);
+                        predicates.push(Predicate {
+                            address: self.address(b'R', ordinal),
+                            expected: ExpectedValue::Exact(Secret::new(record.body.clone())),
+                        });
+                    }
+                }
             }
             predicates.push(Predicate {
                 address: row.address.clone(),

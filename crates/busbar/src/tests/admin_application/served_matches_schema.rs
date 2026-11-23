@@ -110,8 +110,8 @@ fn configure_every_plane(app: &mut busbar_kernel::state::App) {
         legacy: false,
         required_sections: &[],
         record_attributes: &[],
-        metric_labels: &[],
         dialects: &[],
+        metric_labels: &[],
     });
     registry::install_described_planes(vec![probe]).expect("the probe plane is no fallback");
     let sections = app.plane_sections.get_or_insert_with(Default::default);

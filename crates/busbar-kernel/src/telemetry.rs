@@ -356,8 +356,9 @@ pub(crate) static UNBANKED_TRANSLATIONS: Handles<LabelMap<metrics::Counter>> =
 /// `busbar_unit_refusals_total`: instance -> reason -> handle.
 pub(crate) static UNBANKED_UNIT_REFUSALS: Handles<LabelMap<metrics::Counter>> =
     std::sync::LazyLock::new(RwLock::default);
-/// The member set-depth gauge's interned member set label values.
-pub(crate) static MEMBER_SET_LABELS: Handles<Arc<str>> = std::sync::LazyLock::new(RwLock::default);
+/// `busbar_pool_queued`: member set -> handle.
+pub(crate) static UNBANKED_MEMBER_SET_QUEUED: Handles<metrics::Gauge> =
+    std::sync::LazyLock::new(RwLock::default);
 
 /// Bump the kept handle for `(a, b)`; false when that label set has none yet.
 fn bump_kept(cache: &Handles<LabelMap<metrics::Counter>>, a: &str, b: &str) -> bool {
@@ -392,18 +393,16 @@ pub fn failover_on(member_set_label: &str, reason: &'static str) {
 }
 
 pub fn member_set_queued_on(member_set_label: &str, depth: i64) {
-    let kept = MEMBER_SET_LABELS
-        .read()
-        .unwrap_or_else(|p| p.into_inner())
-        .get(member_set_label)
-        .map(Arc::clone);
-    match kept {
-        Some(member_set) => {
-            metrics::gauge!(crate::snapshot::MEMBER_SET_QUEUED, "pool" => member_set)
-                .set(depth as f64);
+    {
+        let held = UNBANKED_MEMBER_SET_QUEUED
+            .read()
+            .unwrap_or_else(|p| p.into_inner());
+        if let Some(gauge) = held.get(member_set_label) {
+            gauge.set(depth as f64);
+            return;
         }
-        None => crate::cold::host::telemetry_member_set_queued_first(member_set_label, depth),
     }
+    crate::cold::host::telemetry_member_set_queued_first(member_set_label, depth);
 }
 
 pub fn translation(from: &str, to: &str) {
@@ -438,6 +437,46 @@ pub(crate) fn metric_word(slot: &str) -> Option<&'static str> {
         .map(|(_, word)| *word)
 }
 
+/// The label names the fallback plane states for core's member set and member labels (D287,
+/// `D_METRIC_LABEL`), read once where slots or a scrape's series are built. `None`: the plane states
+/// no word for that slot and core emits no such label.
+#[derive(Clone, Copy)]
+pub(crate) struct MetricWords {
+    pub(crate) member_set: Option<&'static str>,
+    pub(crate) member: Option<&'static str>,
+}
+
+impl MetricWords {
+    pub(crate) fn of_fallback() -> Self {
+        use busbar_contract::plane::metric_labels::{MEMBER_LABEL, MEMBER_SET_LABEL};
+        Self {
+            member_set: metric_word(MEMBER_SET_LABEL),
+            member: metric_word(MEMBER_LABEL),
+        }
+    }
+}
+
+/// One series' `(name, value)` pairs in core's order, each label whose name is `None` (a plane slot
+/// the fallback plane states no word for) left out.
+pub(crate) fn stated_pairs<'a, const N: usize>(
+    pairs: [(Option<&'static str>, &'a str); N],
+) -> Vec<(&'static str, &'a str)> {
+    pairs
+        .into_iter()
+        .filter_map(|(name, value)| Some((name?, value)))
+        .collect()
+}
+
+/// [`stated_pairs`] as recorder labels.
+pub(crate) fn stated_labels<const N: usize>(
+    pairs: [(Option<&'static str>, &str); N],
+) -> Vec<metrics::Label> {
+    pairs
+        .into_iter()
+        .filter_map(|(name, value)| Some(metrics::Label::new(name?, value.to_owned())))
+        .collect()
+}
+
 /// The phase name of the fallback plane's producer drive, as the plane states it.
 pub(crate) fn producer_drive() -> Option<&'static str> {
     metric_word(busbar_contract::plane::metric_labels::PRODUCER_DRIVE)
@@ -448,18 +487,19 @@ pub(crate) fn phase_duration_slot(
     plane: &str,
     phase: &str,
     protocol: &str,
+    words: MetricWords,
     member_set: &str,
 ) -> [HistogramSlot; OUTCOMES.len()] {
     std::array::from_fn(|i| {
         histogram_slot(
             REQUEST_PHASE_DURATION,
-            &[
-                ("plane", plane),
-                ("phase", phase),
-                ("pool", member_set),
-                ("ingress_protocol", protocol),
-                ("outcome", OUTCOMES[i]),
-            ],
+            &stated_pairs([
+                (Some("plane"), plane),
+                (Some("phase"), phase),
+                (words.member_set, member_set),
+                (Some("ingress_protocol"), protocol),
+                (Some("outcome"), OUTCOMES[i]),
+            ]),
         )
     })
 }

@@ -14,9 +14,9 @@ use crate::diag_warn;
 use crate::diagnostics::TELEMETRY_SLOT_TABLE_FULL;
 use crate::telemetry::{
     bank_key, counter_slot, declared_wire_formats, histogram_slot, phase_duration_slot, registry,
-    AppSlots, CounterSlot, HistogramSlot, LaneFamily, LocalBank, MountedFamily, RequestFamily,
-    SlotDesc, SlotTable, COUNTER_CHUNK, DISPOSITIONS, HIST_CHUNK, HIST_PARKED, KEY_SEP,
-    MEMBER_SET_LABEL_UNRESOLVED, OUTCOMES, REASONS, RESPONSE_READY,
+    stated_pairs, AppSlots, CounterSlot, HistogramSlot, LaneFamily, LocalBank, MountedFamily,
+    RequestFamily, SlotDesc, SlotTable, COUNTER_CHUNK, DISPOSITIONS, HIST_CHUNK, HIST_PARKED,
+    KEY_SEP, MEMBER_SET_LABEL_UNRESOLVED, OUTCOMES, REASONS, RESPONSE_READY,
 };
 
 /// The process's translation slot table: one slot per ordered pair of the model plane's declared
@@ -45,7 +45,8 @@ pub(crate) fn translation_slots() -> Vec<(&'static str, &'static str, CounterSlo
 
 impl AppSlots {
     /// One duration histogram per lane, keyed by the lane id alone at record time. The labels
-    /// `pool`, `target`, `model` and `instance` are read from the lane table here, once, so the
+    /// member set, `target`, member and `instance` (the member set's and the member's under the
+    /// fallback plane's words, D287) are read from the lane table here, once, so the
     /// request path hashes no label. Lanes past `telemetry.max_lane_series` fold into
     /// `target="other"` and are counted (`dropped.lane_series`).
     pub(crate) fn attach_lane_durations<'a>(
@@ -55,6 +56,7 @@ impl AppSlots {
         cap: usize,
     ) {
         use crate::snapshot::LANE_REQUEST_DURATION_SECONDS;
+        let words = crate::telemetry::MetricWords::of_fallback();
 
         let mut lane_set: std::collections::BTreeMap<usize, &str> = Default::default();
         for (set, lanes) in &self.lane {
@@ -83,12 +85,12 @@ impl AppSlots {
             };
             durations[idx] = histogram_slot(
                 LANE_REQUEST_DURATION_SECONDS,
-                &[
-                    ("pool", set),
-                    ("target", target),
-                    ("model", member_label),
-                    ("instance", instance),
-                ],
+                &stated_pairs([
+                    (words.member_set, set),
+                    (Some("target"), target),
+                    (words.member, member_label),
+                    (Some("instance"), instance),
+                ]),
             );
         }
         crate::telemetry::count_lane_series_dropped(folded);
@@ -113,7 +115,9 @@ impl AppSlots {
         ingress_labels.sort();
         ingress_labels.dedup();
 
-        // The producer drive's phase is the fallback plane's word: no word, no producer phase series.
+        // The member set label and the producer drive's phase are the fallback plane's words (D287):
+        // no member set word, no such label; no drive word, no producer phase series.
+        let words = crate::telemetry::MetricWords::of_fallback();
         let producer_drive = crate::telemetry::producer_drive();
         let mut request =
             HashMap::with_capacity_and_hasher(ingress_labels.len(), Default::default());
@@ -124,20 +128,20 @@ impl AppSlots {
                     requests: std::array::from_fn(|oi| {
                         counter_slot(
                             REQUESTS_TOTAL,
-                            &[
-                                ("ingress_protocol", proto),
-                                ("pool", set),
-                                ("outcome", OUTCOMES[oi]),
-                            ],
+                            &stated_pairs([
+                                (Some("ingress_protocol"), proto),
+                                (words.member_set, set),
+                                (Some("outcome"), OUTCOMES[oi]),
+                            ]),
                         )
                     }),
                     producer_duration: producer_drive
                         .map_or([HistogramSlot::INVALID; OUTCOMES.len()], |drive| {
-                            phase_duration_slot(plane, drive, proto, set)
+                            phase_duration_slot(plane, drive, proto, words, set)
                         }),
                     duration: histogram_slot(
                         REQUEST_DURATION_SECONDS,
-                        &[("ingress_protocol", proto), ("pool", set)],
+                        &stated_pairs([(Some("ingress_protocol"), proto), (words.member_set, set)]),
                     ),
                 })
                 .collect();
@@ -166,21 +170,21 @@ impl AppSlots {
                     LaneFamily {
                         attempts: counter_slot(
                             UPSTREAM_ATTEMPTS_TOTAL,
-                            &[("pool", set), ("lane", lane_label)],
+                            &stated_pairs([(words.member_set, set), (Some("lane"), lane_label)]),
                         ),
                         failures: std::array::from_fn(|di| {
                             counter_slot(
                                 UPSTREAM_FAILURES_TOTAL,
-                                &[
-                                    ("pool", set),
-                                    ("lane", lane_label),
-                                    ("disposition", DISPOSITIONS[di]),
-                                ],
+                                &stated_pairs([
+                                    (words.member_set, set),
+                                    (Some("lane"), lane_label),
+                                    (Some("disposition"), DISPOSITIONS[di]),
+                                ]),
                             )
                         }),
                         trips: counter_slot(
                             BREAKER_TRIPS_TOTAL,
-                            &[("pool", set), ("lane", lane_label)],
+                            &stated_pairs([(words.member_set, set), (Some("lane"), lane_label)]),
                         ),
                     },
                 );
@@ -190,7 +194,10 @@ impl AppSlots {
             let key: Box<str> = Box::from(*set);
             failover.entry(key).or_insert_with(|| {
                 std::array::from_fn(|ri| {
-                    counter_slot(FAILOVERS_TOTAL, &[("pool", set), ("reason", REASONS[ri])])
+                    counter_slot(
+                        FAILOVERS_TOTAL,
+                        &stated_pairs([(words.member_set, set), (Some("reason"), REASONS[ri])]),
+                    )
                 })
             });
         }
@@ -209,19 +216,23 @@ impl AppSlots {
                         requests: std::array::from_fn(|oi| {
                             counter_slot(
                                 PLANE_REQUESTS_TOTAL,
-                                &[
-                                    ("plane", key),
-                                    ("ingress_protocol", proto),
-                                    ("pool", set),
-                                    ("outcome", OUTCOMES[oi]),
-                                ],
+                                &stated_pairs([
+                                    (Some("plane"), key),
+                                    (Some("ingress_protocol"), proto),
+                                    (words.member_set, set),
+                                    (Some("outcome"), OUTCOMES[oi]),
+                                ]),
                             )
                         }),
                         duration: histogram_slot(
                             PLANE_REQUEST_DURATION_SECONDS,
-                            &[("plane", key), ("ingress_protocol", proto), ("pool", set)],
+                            &stated_pairs([
+                                (Some("plane"), key),
+                                (Some("ingress_protocol"), proto),
+                                (words.member_set, set),
+                            ]),
                         ),
-                        phase: phase_duration_slot(key, RESPONSE_READY, proto, set),
+                        phase: phase_duration_slot(key, RESPONSE_READY, proto, words, set),
                     })
                     .collect();
                 (key, families)

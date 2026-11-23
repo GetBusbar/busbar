@@ -42,6 +42,38 @@ pub(crate) struct UsageCustody {
     pub(crate) verdict: Option<RawVerdict>,
 }
 
+impl UsageCustody {
+    fn apply_chunk(&mut self) {
+        self.plain.subtract(&self.chunk_plain);
+        self.dated.subtract(&self.chunk_dated);
+        self.plain.merge(&self.absorbed_plain);
+        self.dated.merge(&self.absorbed_dated);
+        self.absorbed_plain = ExactUsageDelta::default();
+        self.absorbed_dated = ExactUsageDelta::default();
+    }
+}
+
+/// The Applied payload when the original chunk exhausts its custody. A remainder
+/// needs a new child and cannot be retired as an exclusively owned terminal root.
+pub(crate) fn terminal_applied_payload(
+    event: &RecoveryEvent,
+) -> RecordStoreResult<Option<Vec<u8>>> {
+    match event.kind {
+        RecoveryKind::Usage => {
+            let mut custody: UsageCustody = decode(&event.payload)?;
+            custody.apply_chunk();
+            if !custody.plain.is_zero() || !custody.dated.is_zero() {
+                return Ok(None);
+            }
+            custody.plain = ExactUsageDelta::default();
+            custody.dated = ExactUsageDelta::default();
+            encode(&custody).map(Some)
+        }
+        RecoveryKind::Metering => Ok(Some(event.payload.clone())),
+        RecoveryKind::Correction => Ok(None),
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct MeteringCustody {
@@ -716,10 +748,7 @@ impl GovState {
         match event.kind {
             RecoveryKind::Usage => {
                 let mut custody: UsageCustody = decode(&event.payload)?;
-                custody.plain.subtract(&custody.chunk_plain);
-                custody.dated.subtract(&custody.chunk_dated);
-                custody.plain.merge(&custody.absorbed_plain);
-                custody.dated.merge(&custody.absorbed_dated);
+                custody.apply_chunk();
                 // Read here, after the ledger commit this payload records: the remainder is
                 // first sent now, not when the pass that drove the commit began.
                 let child = Self::usage_recovery_child(
@@ -732,8 +761,6 @@ impl GovState {
                 custody.handoffs.extend(child);
                 custody.plain = ExactUsageDelta::default();
                 custody.dated = ExactUsageDelta::default();
-                custody.absorbed_plain = ExactUsageDelta::default();
-                custody.absorbed_dated = ExactUsageDelta::default();
                 encode(&custody)
             }
             RecoveryKind::Metering => Ok(event.payload.clone()),
