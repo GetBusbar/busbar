@@ -417,11 +417,19 @@ fn untagged(resp: Response) -> Response {
 }
 
 mod envelope;
-pub use envelope::{err_json, err_json_cond, ok_json};
+pub use envelope::{err_json, err_json_cond, ok_exact_json, ok_json};
 
 fn respond<T: Serialize>(status: StatusCode, result: Result<T, AdminError>) -> Response {
     match result {
         Ok(view) => ok_json(status, &view),
+        Err(e) => err_json(&e),
+    }
+}
+
+/// [`respond`] through [`ok_exact_json`], for a view that carries a `busbar_contract::json::Value`.
+fn respond_exact<T: Serialize>(status: StatusCode, result: Result<T, AdminError>) -> Response {
+    match result {
+        Ok(view) => ok_exact_json(status, &view),
         Err(e) => err_json(&e),
     }
 }
