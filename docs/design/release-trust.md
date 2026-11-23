@@ -70,7 +70,7 @@ code, which stays unverified.
 **The gate claim (check 13, #260).** A release seal says who released an artefact; on a FIPS
 build that is not enough. The release signers also threshold-sign, in each target entry, what was
 checked for it: the crypto backend it was built and checked against, and the commit at which each
-release gate ran for it (`crypto-graph`: the facade backend is the only crypto in the graph;
+of the two gates ran for it (`crypto-graph`: the facade backend is the only crypto in the graph;
 `fips-verify`: every shipped object links the validated module alone and boots in FIPS mode). A
 FIPS build loads a first-party plugin only when that claim names its own backend and both gates,
 and refuses it `crypto_unattested` otherwise, whatever `plugins.trust` says. A build whose backend

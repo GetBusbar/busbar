@@ -68,10 +68,10 @@ fn library() -> LibraryView {
 
 #[test]
 fn test_library_view_lists_each_entry_with_protocol_references_deployed_and_credential_binding() {
-    let rows = serde_json::to_value(library_entry_views(&library())).unwrap();
+    let rows = busbar_contract::json::to_value(&library_entry_views(&library())).unwrap();
     assert_eq!(
         rows,
-        serde_json::json!([
+        busbar_contract::json::json!([
             {"name": "a-inline", "protocol": "proto-a", "deployed": true,
              "credential": {"binding": "inline"}, "allow_private": false,
              "insecure_transport": null, "host": "https://a.example.com",
@@ -93,7 +93,7 @@ fn test_library_view_lists_each_entry_with_protocol_references_deployed_and_cred
 fn test_library_view_body_holds_no_reference_no_plane_word_and_no_model_count() {
     let rows = library_entry_views(&library());
     assert_eq!(rows.len(), 3, "one row per library entry");
-    let body = serde_json::to_string(&rows).unwrap();
+    let body = busbar_contract::json::to_string(&rows).unwrap();
     assert!(!body.contains(REFERENCE_SLOT), "{body}");
     assert!(!body.contains("fixture-source"), "{body}");
     assert!(!body.contains("model_count"), "{body}");
