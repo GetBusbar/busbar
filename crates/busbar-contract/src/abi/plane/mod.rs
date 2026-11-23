@@ -513,8 +513,8 @@ pub enum RefusalCode {
     Revoked = 14,
     /// `ScopeDenied`.
     ScopeDenied = 15,
-    /// `PoolNotPermitted`.
-    PoolNotPermitted = 16,
+    /// `MemberSetNotPermitted`.
+    MemberSetNotPermitted = 16,
     /// `NoRate`.
     NoRate = 17,
     /// `HookVeto`.
@@ -616,7 +616,7 @@ impl RefusalCode {
         RefusalCode::ChallengeExhausted,
         RefusalCode::Revoked,
         RefusalCode::ScopeDenied,
-        RefusalCode::PoolNotPermitted,
+        RefusalCode::MemberSetNotPermitted,
         RefusalCode::NoRate,
         RefusalCode::HookVeto,
         RefusalCode::NoDestination,

@@ -17,8 +17,8 @@ fn the_transport_client_reads_the_operators_limits_and_not_a_default() {
     let settings = client_settings(&limits);
     assert_eq!(settings.request_body_max_bytes, 1024);
     assert_eq!(settings.response_body_max_bytes, 1024);
-    assert_eq!(settings.pool_max_idle_per_host, 7);
-    assert_eq!(settings.pool_idle_timeout_secs, 11);
+    assert_eq!(settings.max_idle_per_host, 7);
+    assert_eq!(settings.idle_timeout_secs, 11);
     assert!(settings.upstream_http1_only);
     assert!(!settings.upstream_h2_prior_knowledge);
 

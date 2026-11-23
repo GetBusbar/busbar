@@ -50,7 +50,7 @@ pub struct RoutingRequest<'a> {
     pub signals: crate::SignalBag,
     /// The request's session, opaque octets the plane named (the memory ABI's
     /// [`RequestView::session`](crate::abi::hook::RequestView::session)); `None` = no session.
-    /// Never on the 1.5.5 JSON wire ([`crate::hook_wire::build`] does not read it): only the memory
+    /// Never on the 1.5.5 JSON wire (no JSON request-wire builder reads it): only the memory
     /// ABI's view carries it.
     pub session: Option<&'a [u8]>,
 }
