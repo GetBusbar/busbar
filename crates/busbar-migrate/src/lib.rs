@@ -793,11 +793,15 @@ fn rerun(plan: &Plan, settled: &[Settled], check: Check<'_>) -> Result<Rerun, Re
             )
         )));
     }
-    let applied = apply_settled(&again.text, &plan.path, settled, false, plan.facts.env)?;
-    applied.text().clone_into(&mut again.text);
     // The 1.5.5 operator token resolves only now that the secret instances
     // are open; the written document carries its digest, never the reference.
+    // Replace it before filing the plugin's settled settings: that answer was
+    // opened under the digested document and must not sit beside the old token,
+    // which would make our own intermediate document look like two authored
+    // credentials. The source's token/settings ambiguity was refused at step 1.
     again.text = operator_token::digest_operator_tokens(&again.text, &plan.facts)?;
+    let applied = apply_settled(&again.text, &plan.path, settled, false, plan.facts.env)?;
+    applied.text().clone_into(&mut again.text);
     judge(&again, &plan.facts, check)?;
     Ok(Rerun::Ready(Box::new(Ready {
         now,
