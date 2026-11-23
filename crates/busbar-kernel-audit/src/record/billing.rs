@@ -850,6 +850,16 @@ pub(crate) fn record_valid(record: &super::AuditRecord) -> bool {
                 && record.unit.minted_via.as_ref().is_none_or(|minted| {
                     minted.issuer.len() <= ID_BYTES && minted.client.len() <= ID_BYTES
                 })
+                && record.unit.delegate.as_ref().is_none_or(|delegate| {
+                    delegate.id.len() <= ID_BYTES
+                        && delegate.chain.len() <= crate::record::DELEGATE_CHAIN_SLOTS
+                        && delegate.chain.iter().all(|id| id.len() <= ID_BYTES)
+                        && delegate
+                            .audience
+                            .as_ref()
+                            .is_none_or(|audience| audience.len() <= ID_BYTES)
+                        && delegate.ceiling != Some(0)
+                })
         }
         (crate::recipe::Recipe::V9, None) | (_, Some(_)) => false,
         (_, None) => true,

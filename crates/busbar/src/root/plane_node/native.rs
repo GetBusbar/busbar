@@ -248,6 +248,10 @@ impl Node {
                 },
             );
         }
+        // A2 v2 section 9: the unit's record names the delegated token that admitted it.
+        if let Some(delegate) = allocation.delegate_facts() {
+            native.post.delegate(key, delegate);
+        }
         Ok((handle, unit, ordinary))
     }
 }

@@ -204,7 +204,12 @@ fn write_unit_facts(w: &mut Writer, unit: &crate::record::UnitFacts, billing: bo
     // goes on to a delivery tail frames the records tail first, empty or not, so the delivery
     // tail (and the minted-via tail) always stands at one place.
     let records = &unit.records;
-    if billing || !records.is_empty() || unit.delivery.is_some() || unit.minted_via.is_some() {
+    if billing
+        || !records.is_empty()
+        || unit.delivery.is_some()
+        || unit.minted_via.is_some()
+        || unit.delegate.is_some()
+    {
         if billing {
             w.num(u64::from(records.user.is_some()));
             w.text(records.user.as_deref().unwrap_or(""));
@@ -234,6 +239,21 @@ fn write_unit_facts(w: &mut Writer, unit: &crate::record::UnitFacts, billing: bo
         w.text(crate::record::MINTED_VIA_MARK);
         w.text(&minted.issuer);
         w.text(&minted.client);
+    }
+    // The delegate tail, after the minted-via tail: its mark, the token id, the ancestor ids, the
+    // expiry, the audience, the ceiling and the scope digest (A2 v2 section 9).
+    if let Some(delegate) = &unit.delegate {
+        w.text(crate::record::DELEGATE_MARK);
+        w.text(&delegate.id);
+        w.num(delegate.chain.len() as u64);
+        for id in &delegate.chain {
+            w.text(id);
+        }
+        w.num(delegate.exp);
+        w.opt_text(delegate.audience.as_deref());
+        w.num(u64::from(delegate.ceiling.is_some()));
+        w.num(delegate.ceiling.unwrap_or(0));
+        w.bytes(&delegate.scope_digest);
     }
 }
 
