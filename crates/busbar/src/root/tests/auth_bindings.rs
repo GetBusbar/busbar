@@ -207,8 +207,8 @@ fn the_operator_refusals_name_the_root_words() {
     let misplaced = busbar_kernel_identity::operator::misplaced_token(op, "keys");
     assert_eq!(
         misplaced,
-        word_1_5_5("misplaced_token"),
-        "1.5.5's line, byte for byte"
+        word_1_5_5("misplaced_token").replace("BUSBAR_ADMIN_TOKEN", "BUSBAR_OPERATOR_TOKEN"),
+        "1.5.5's line, byte for byte except the example env name (1.6.0 renames it to the operator kind)"
     );
     assert!(
         misplaced.starts_with("auth chain entry 'keys' sets `token:`"),
@@ -220,7 +220,7 @@ fn the_operator_refusals_name_the_root_words() {
     );
     assert!(
         misplaced.contains(&format!(
-            "- {op}: {{ token: {{ env: BUSBAR_ADMIN_TOKEN }} }}"
+            "- {op}: {{ token: {{ env: BUSBAR_OPERATOR_TOKEN }} }}"
         )),
         "{misplaced}"
     );
