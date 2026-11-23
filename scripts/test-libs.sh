@@ -66,7 +66,12 @@ test_lib() { # test_lib <name> <variable> <repository>
   test "$(git -C "$source" rev-parse HEAD)" = "$revision" || return 1
   test -z "$(git -C "$source" status --porcelain --untracked-files=no)" || { echo "test-libs: $source is not the pinned source"; return 1; }
   printf '%s  %s\n' "$lock" "$source/Cargo.lock" | sha256sum -c --quiet || { echo "test-libs: $repo lock differs from its pin"; return 1; }
-  test "$(cut -d' ' -f1 "$source/.busbar-ref")" = "$sdk" || { echo "test-libs: $repo source SDK differs from the declared product cohort"; return 1; }
+  # The cohort is the pinned SDK commit, or `candidate`: a plugin source following the engine tag candidate
+  # (the E01 tips) names no commit, and the build below patches every busbar crate to this tree either way.
+  case "$(cut -d' ' -f1 "$source/.busbar-ref")" in
+    "$sdk" | candidate) ;;
+    *) echo "test-libs: $repo source SDK differs from the declared product cohort"; return 1 ;;
+  esac
   contract=$(git -C "$root" rev-parse HEAD) || return 1
   patches=$(test_lib_contract_patches "$root" "$source/Cargo.lock") || { echo "test-libs: $repo names a busbar crate this tree does not carry"; return 1; }
   # The patches re-resolve the busbar rows of the plugin's lock (not --locked); the pinned lock is put

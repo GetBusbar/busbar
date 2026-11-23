@@ -46,18 +46,18 @@
       "alias": "sigv4",
       "image": "libbusbar_auth_sigv4_plugin.so",
       "declares": "auth-sigv4/declares.json",
-      "lock_sha256": "2a92607c56261732f364de666d0353f4e8d007964cf076bd8b3400662d250233"
+      "lock_sha256": "4e28af8fde50a2cf0f258964aa2f10f9503927eb50c062d10d1da854043c08e7"
     },
     {
       "repo": "busbar-auth-webhook-signature",
       "url": "https://github.com/GetBusbar/busbar-auth-webhook-signature",
-      "commit": "c19a349906d78095ee759f0a5e771c763b1eaec2",
+      "commit": "bd01f213bef831e090893eff634c170464e9db85",
       "package": "busbar-auth-webhook-signature-plugin",
       "kind": "auth",
       "alias": "webhook-signature",
       "image": "libbusbar_auth_webhook_signature_plugin.so",
       "declares": "auth-webhook-signature/declares.json",
-      "lock_sha256": "adce9fed7c7e7f630eaf6e783ec8e892e0f98083fbb392d7156dab35cf6850d3"
+      "lock_sha256": "bc24305150a6183095bf9a0be25c196f17db3066a74efc0a597b3f21c5f39151"
     },
     {
       "repo": "busbar-export-file",
@@ -222,13 +222,13 @@
     {
       "repo": "busbar-auth-oidc",
       "url": "https://github.com/GetBusbar/busbar-auth-oidc",
-      "commit": "f769ed543bf934cc6bf603adb6af222bcc099775",
+      "commit": "73500fc432d39119d7d5fb9e725b4f40f372e252",
       "package": "busbar-auth-oidc-plugin",
       "kind": "auth",
       "alias": "oidc",
       "image": "libbusbar_auth_oidc_plugin.so",
       "declares": "auth-oidc/declares.json",
-      "lock_sha256": "7dfbcf7247656e3e2350fa024effadee9cc32fbd379232982844cc5489fd4e81",
+      "lock_sha256": "bea275fe95c2864d8b794d470256726f6b49651b7c5576143550057250ec559b",
       "former_names": [
         "busbar-auth-oidc-plugin"
       ]
