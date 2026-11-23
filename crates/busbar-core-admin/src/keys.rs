@@ -924,7 +924,7 @@ async fn complete_key_mutation(
 ) -> Response {
     let context = busbar_kernel::auth::effect::current();
     let audit_request = busbar_kernel::audit::auditlog::current_request();
-    // The spawned task does not inherit the admin request's task-locals: carry its request id and
+    // The spawned future does not inherit the admin request's async-locals: carry its request id and
     // correlation across, so the refusal envelope, its `X-Request-Id` and the audit row all name
     // the one request id the admin unit minted (a refused key write answered its own fallback id).
     let request_id = busbar_kernel::admin::gate::request_id_in_scope();
