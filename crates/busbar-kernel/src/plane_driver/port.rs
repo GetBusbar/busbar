@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use busbar_contract::services::{Caller, Incarnation};
 use busbar_plugin_abi::fail::failed::F_INTERNAL;
-use busbar_plugin_abi::plane::{ADMIN_CARRIER_END, ADMIN_TICK, RQ_PROJECT};
+use busbar_plugin_abi::plane::{ADMIN_CARRIER_END, ADMIN_TICK, RQ_OUTPUT, RQ_PROJECT};
 use busbar_plugin_abi::records::{tag as g, Reply, U64Rec, Writer};
 use busbar_ports::plane::{PlaneIn, PlanePort};
 use busbar_ports::{CallCx, PortError};
@@ -279,7 +279,7 @@ pub struct PortSeat {
     /// The instance's record namespace (§12.5): the caller its pushes are queued under.
     pub who: Namespace,
     /// The egress walk a FORWARD runs over (`PortEgress`); `None` = this instance forwards nothing yet (its
-    /// pool is not configured: a FORWARD fails `NotDriven`).
+    /// member set is not configured: a FORWARD fails `NotDriven`).
     pub upstream: Option<Arc<dyn PortUpstream>>,
     /// The channel carrier a session's CHANNEL, EX_MSG, WAKE_AT and DETACH run over (`PortCarrier`); `None` = this
     /// instance has no carrier yet: a CHANNEL is `P_ERROR` and a session ends with its walk.
@@ -737,7 +737,7 @@ impl PortDriver {
             .map_err(|_| ServeError::Cancelled)?
     }
 
-    /// Render a core refusal in this exact admitted route's dialect without opening a unit.
+    /// Render a core refusal in this exact admitted route's wire format without opening a unit.
     pub fn render_refusal_now(
         &self,
         route: u32,
@@ -1327,14 +1327,15 @@ pub struct HttpIn {
 /// `cookie`), and, until each is declared by the reader that takes it ([`declare_carriers`]), the fields of core's
 /// `keys` reader (`x-api-key`, `x-goog-api-key`: its configured `issued::KeyCarriers`), the vendor key fields a
 /// client may present (`api-key`, `x-amz-security-token`), the 1.5 admin carrier an old client may still send its
-/// secret in (`x-admin-token`) and the DPoP proof core verifies itself (RFC 9449, `auth::dpop::DPOP_HEADER`). Every
-/// carrier an admitted instance declares is withheld beside these. A plane is
+/// secret in (`x-admin-token`). Core names no proof of possession here: the field one travels in is the issuer
+/// owner's ([`crate::issuer::seam::proof_field`]), withheld beside these when a build links one
+/// ([`is_withheld_by_core`]). Every carrier an admitted instance declares is withheld beside these. A plane is
 /// never lent one of them, whatever the route's chain read (an anonymous chain reads none): the plane builds every
 /// upstream request from what it is lent, so a credential the client presented to Busbar never reaches an upstream
 /// through it. The upstream gets the credential core seals for it; a caller's own credential reaches an upstream only
 /// through core's configured passthrough (`upstream_credentials: passthrough`, the lent `auth::CallerCredential`),
 /// never through the plane.
-pub const CLIENT_CREDENTIAL_FIELDS: [&str; 9] = [
+pub const CLIENT_CREDENTIAL_FIELDS: [&str; 8] = [
     "authorization",
     "proxy-authorization",
     "cookie",
@@ -1343,8 +1344,18 @@ pub const CLIENT_CREDENTIAL_FIELDS: [&str; 9] = [
     "x-goog-api-key",
     "x-amz-security-token",
     "x-admin-token",
-    "dpop",
 ];
+
+/// Whether `name` is a head field core withholds whatever is admitted: one of [`CLIENT_CREDENTIAL_FIELDS`] or the
+/// field the issuer owner carries a proof of possession in ([`crate::issuer::seam::proof_field`]; a proof binds
+/// the caller's credential, so it is the caller's too). A build that links no owner reads no proof, so names none.
+#[must_use]
+pub fn is_withheld_by_core(name: &str) -> bool {
+    CLIENT_CREDENTIAL_FIELDS
+        .iter()
+        .any(|field| field.eq_ignore_ascii_case(name))
+        || crate::issuer::seam::proof_field().is_some_and(|field| field.eq_ignore_ascii_case(name))
+}
 
 /// The credential carriers every admitted auth instance declares (its `D_CRED_HEADER*`), lowercase and once each,
 /// beside core's own fields: a head field a client's credential travels in whichever route's chain judged the
@@ -1388,13 +1399,12 @@ pub fn declare_auth_carriers(port: &dyn busbar_ports::auth::AuthPort) {
     );
 }
 
-/// Whether `name` is a head field a client's credential travels in: one of [`CLIENT_CREDENTIAL_FIELDS`] or a
-/// carrier an admitted auth instance declared ([`declare_carriers`]).
+/// Whether `name` is a head field a client's credential travels in: one core withholds whatever is admitted
+/// ([`is_withheld_by_core`]: [`CLIENT_CREDENTIAL_FIELDS`] and the owner's proof field) or a carrier an admitted
+/// auth instance declared ([`declare_carriers`]).
 #[must_use]
 pub fn is_client_credential(name: &str) -> bool {
-    CLIENT_CREDENTIAL_FIELDS
-        .iter()
-        .any(|field| field.eq_ignore_ascii_case(name))
+    is_withheld_by_core(name)
         || DECLARED_CARRIERS
             .load()
             .iter()
@@ -1824,10 +1834,23 @@ async fn serve_session(
             .as_ref()
             .and_then(|u| u.journal.as_deref())
             .is_some_and(|journal| journal.keeps_end_user());
+    // OUTPUT-GATE: only a seat that holds an output gate asks the plane for its output (RQ_OUTPUT); every
+    // other unit is today's request, byte for byte.
+    let output = effects
+        .hooks
+        .as_ref()
+        .is_some_and(|hooks| hooks.binder.screens_output(route.route));
+    let mut flags = 0;
+    if project {
+        flags |= RQ_PROJECT;
+    }
+    if output {
+        flags |= RQ_OUTPUT;
+    }
     let query = http.query();
     let build = one_lifetime(|auth, identity, ticket_record| PlaneIn {
         route: route.route,
-        flags: if project { RQ_PROJECT } else { 0 },
+        flags,
         auth,
         method: http.method(),
         path: http.path(),
@@ -1862,7 +1885,7 @@ async fn serve_session(
     };
     if route.catalog {
         // A ROUTE_CATALOG route lists the granted members of its walk kind: the plane renders core's list in its
-        // dialect, no session runs. The rendered answer goes where a session's would: to the route
+        // wire format, no session runs. The rendered answer goes where a session's would: to the route
         // layer's client sink when it gave one (it waits for the head there), else into `Ran`.
         let mut names: smallvec::SmallVec<[&str; 32]> = smallvec::SmallVec::new();
         names.extend(models.iter().map(String::as_str));
@@ -2025,7 +2048,7 @@ async fn drive_session(
             .and_then(super::port_admission::Pending::admitted)
         {
             // The admission key is plane-qualified (`<plane>\x1f<pool>`); the span carries the
-            // pool as the operator named it.
+            // member set as the operator named it.
             let qualified = admitted.request.pool();
             let pool = qualified
                 .split_once(crate::telemetry::KEY_SEP)
@@ -2074,7 +2097,7 @@ async fn drive_session(
         }
         // A request whose own admission has not run (its walk unresolved, no unit opened, nothing
         // charged) is still the caller's to answer: the failure is said here and the request is
-        // refused as failed, in the plane's dialect, exactly as an admission refusal is. Without
+        // refused as failed, in the plane's wire format, exactly as an admission refusal is. Without
         // this the native path has neither an execution nor a refusal to settle and closes the
         // connection with no bytes.
         Err(error)
@@ -2170,7 +2193,7 @@ fn first_status(items: &[ToClient]) -> Option<u16> {
 
 /// THE UNIT'S `busbar::request` SUMMARY (docs/observability.md), emitted once as its session ends,
 /// inside its `forward` span, from the facts core holds of it: its admission's (the entry it
-/// named, the pool it walked, its key's id, how governance decided), its walk's, and how it ended.
+/// named, the member set it walked, its key's id, how governance decided), its walk's, and how it ended.
 /// The plane's own words (ingress, op) are its label fields on `forward`, never a word of core's.
 fn summarize(
     summary: &super::timing::UnitSummary,

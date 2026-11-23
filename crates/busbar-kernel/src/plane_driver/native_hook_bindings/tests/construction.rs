@@ -275,6 +275,7 @@ fn fixture_tables(
         calls.hooks,
         calls.opened,
         calls.words,
+        None,
     )
 }
 
@@ -683,7 +684,7 @@ fn typed_walk_tables_keep_named_pools_direct_models_and_registration_distinct() 
         ],
     )
     .unwrap();
-    let tables = plan.bind(&hooks, &ports, &BTreeMap::new()).unwrap();
+    let tables = plan.bind(&hooks, &ports, &BTreeMap::new(), None).unwrap();
     let groups = BTreeMap::new();
     for (pool, container, expected) in [
         ("shared", "shared", vec!["global", "fast"]),
@@ -720,7 +721,7 @@ fn direct_model_plan_never_inherits_default_pool_strategy_or_its_fallback_open()
         .unwrap()
         .is_empty());
     let tables = plan
-        .bind(&hooks, &BTreeMap::new(), &BTreeMap::new())
+        .bind(&hooks, &BTreeMap::new(), &BTreeMap::new(), None)
         .unwrap();
     assert!(!tables.active());
     assert!(!tables.enforcing());
@@ -750,9 +751,9 @@ fn pool_only_enforcement_and_ports_stay_in_their_instance_generation() {
         .into_iter()
         .collect::<BTreeMap<_, _>>();
     let old_port = first["guard"].port.clone();
-    let old = plan.bind(&hooks, &first, &BTreeMap::new()).unwrap();
+    let old = plan.bind(&hooks, &first, &BTreeMap::new(), None).unwrap();
     first.insert("guard".into(), opened(1 << POINT_ROUTE, 0, &[]));
-    let replacement = plan.bind(&hooks, &first, &BTreeMap::new()).unwrap();
+    let replacement = plan.bind(&hooks, &first, &BTreeMap::new(), None).unwrap();
     assert!(old.active() && old.enforcing());
     assert!(old
         .select_scope(None, &BTreeMap::new(), "", "")
@@ -840,7 +841,7 @@ fn one_frozen_plan_opens_and_selects_each_pools_own_strategy_port() {
             (name.clone(), port)
         })
         .collect::<BTreeMap<_, _>>();
-    let tables = plan.bind(&hooks, &ports, &words).unwrap();
+    let tables = plan.bind(&hooks, &ports, &words, None).unwrap();
     for name in ["fast", "slow"] {
         let policy = tables
             .select_scope(None, &BTreeMap::new(), name, name)
@@ -1024,15 +1025,18 @@ async fn each_catalog_walk_selects_its_own_pool_gates_and_an_unwalked_pool_refus
     let inputs =
         Inputs::capture_walking(&cfg, "seat".into(), Some("seat".into()), Some(&catalog)).unwrap();
     assert!(
-        inputs.walks_pool("e2e"),
+        inputs.walks_member_set("e2e"),
         "the catalog pool runs its own hooks"
     );
     assert!(
-        inputs.walks_pool("seat"),
+        inputs.walks_member_set("seat"),
         "the registration pool runs its own hooks"
     );
-    assert!(!inputs.walks_pool("model"), "a direct model is no pool");
-    assert!(!inputs.walks_pool("foreign"));
+    assert!(
+        !inputs.walks_member_set("model"),
+        "a direct model is no pool"
+    );
+    assert!(!inputs.walks_member_set("foreign"));
     let governance = Arc::new(
         GovState::new_with_core(crate::real_store::core().await, None, None)
             .await
@@ -1116,5 +1120,103 @@ fn a_prompt_rw_hook_without_on_error_fails_closed() {
         .named("guard", point)
         .unwrap();
         assert_eq!(call.on_error, expected, "prompt: {prompt}{on_error}");
+    }
+}
+
+/// OUTPUT-GATE (pm/OUTPUT-GATE-DESIGN.md section 4): an output gate attached where no plane states
+/// its output is refused when the tables are bound, naming the hook, at every attach point. It is
+/// never bound as a request-stage gate, so it can never be silently inert or screen the wrong side.
+#[test]
+fn an_output_gate_attached_where_no_plane_states_output_is_refused() {
+    let screen: HookCfg = busbar_contract::json::parse_str(
+        r#"{"kind":"gate","module":"image","phase":["output"],"prompt":"ro","timeout_ms":250}"#,
+    )
+    .expect("`output` is a hook stage word");
+    let hooks = [("screen".into(), screen)]
+        .into_iter()
+        .collect::<HookRegistry>();
+    let ports = hooks
+        .keys()
+        .map(|name| (name.clone(), opened(1 << POINT_ROUTE, FB_WANTS_PROMPT, &[])))
+        .collect();
+    let words = BTreeMap::new();
+    let calls = Calls {
+        hooks: &hooks,
+        opened: &ports,
+        words: &words,
+    };
+    let pool = crate::config::PoolCfg {
+        gates: vec!["screen".into()],
+        ..Default::default()
+    };
+    for (global, section, pool) in [
+        (vec!["screen".into()], vec![], None),
+        (vec![], vec!["screen".into()], None),
+        (vec![], vec![], Some(&pool)),
+    ] {
+        let refused = fixture_tables(&calls, &global, &section, pool)
+            .err()
+            .expect("an output gate no plane serves is refused");
+        assert!(refused.contains("`screen` is an output gate"), "{refused}");
+    }
+}
+
+/// OUTPUT-GATE (pm/OUTPUT-GATE-DESIGN.md sections 4, 5): where the seat's plane states its output document
+/// (D_OUTPUT_CONTENT_TYPE) an output gate binds at every attach point as the selection's `output`, never as a
+/// request-stage gate, and the tables then ask the plane for its output (RQ_OUTPUT). Without an output gate the
+/// tables screen nothing and every selection's `output` is empty: nothing is held, today's path.
+#[test]
+fn an_output_gate_binds_where_the_plane_states_output_and_costs_nothing_elsewhere() {
+    let screen: HookCfg = busbar_contract::json::parse_str(
+        r#"{"kind":"gate","module":"image","phase":["output"],"prompt":"ro","timeout_ms":250}"#,
+    )
+    .expect("`output` is a hook stage word");
+    let guard: HookCfg = busbar_contract::json::parse_str(r#"{"kind":"gate","module":"image"}"#)
+        .expect("a request gate");
+    let hooks = [("screen".into(), screen), ("guard".into(), guard)]
+        .into_iter()
+        .collect::<HookRegistry>();
+    let ports = hooks
+        .keys()
+        .map(|name| (name.clone(), opened(1 << POINT_ROUTE, FB_WANTS_PROMPT, &[])))
+        .collect::<BTreeMap<_, _>>();
+    let words = BTreeMap::new();
+    let pool = crate::config::PoolCfg {
+        gates: vec!["screen".into()],
+        ..Default::default()
+    };
+    let bind = |global: Vec<String>, pool: Option<&crate::config::PoolCfg>, output| {
+        let walks = pool
+            .map(|config| WalkBinding::Registration {
+                pool: "fixture-pool".into(),
+                config: config.clone(),
+            })
+            .into_iter()
+            .collect();
+        WalkPlan::new(global, vec!["guard".into()], walks)
+            .unwrap()
+            .bind(&hooks, &ports, &words, output)
+    };
+    let groups = BTreeMap::new();
+    for (global, pool, scope) in [
+        (vec!["screen".into()], None, ""),
+        (vec![], Some(&pool), "fixture-pool"),
+    ] {
+        let tables = bind(global, pool, Some("chat1.out")).expect("the plane states its output");
+        assert!(
+            tables.screening,
+            "an output gate asks the plane for its output"
+        );
+        let chosen = tables.select_scope(None, &groups, scope, "").unwrap();
+        assert_eq!(names(&chosen.output), ["screen"]);
+        assert_eq!(names(&chosen.gates), ["guard"], "never a request gate");
+    }
+    // Zero cost: no output gate, whether or not the plane states its output.
+    for output in [None, Some("chat1.out")] {
+        let tables = bind(vec![], None, output).unwrap();
+        assert!(!tables.screening, "nothing asks the plane for its output");
+        let chosen = tables.select_scope(None, &groups, "", "").unwrap();
+        assert!(chosen.output.is_empty(), "nothing is held");
+        assert_eq!(names(&chosen.gates), ["guard"]);
     }
 }
