@@ -27,9 +27,11 @@ pub(crate) struct Admitted {
     pub(crate) sugars: Sugars,
     /// Every name and alias of an admitted secret image, with its identity and reference schema.
     pub(crate) sources: BTreeMap<String, SecretSource>,
-    /// The names and aliases of the linked (compiled-in) secret images.
+    /// The current document's configured and implicit instance bindings, once typed.
+    pub(crate) instances: Option<BTreeMap<String, SecretSource>>,
+    /// The identities of the linked (compiled-in) secret images.
     pub(crate) linked: BTreeSet<String>,
-    /// The names and aliases of the secret images that declare module-level settings (a describe
+    /// The identities of the secret images that declare module-level settings (a describe
     /// D_SCHEMA for their `secrets.<module>` block), linked and dropped-in alike.
     pub(crate) declaring_schema: BTreeSet<String>,
 }
@@ -95,10 +97,14 @@ impl NativeSecrets {
     }
 
     pub(crate) fn source(&self, module: &str) -> Option<SecretSource> {
-        self.admitted
-            .load()
-            .as_ref()
-            .and_then(|admitted| admitted.sources.get(module).cloned())
+        self.admitted.load().as_ref().and_then(|admitted| {
+            admitted
+                .instances
+                .as_ref()
+                .unwrap_or(&admitted.sources)
+                .get(module)
+                .cloned()
+        })
     }
 }
 
