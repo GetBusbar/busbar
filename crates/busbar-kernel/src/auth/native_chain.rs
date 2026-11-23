@@ -109,6 +109,8 @@ struct InstanceFacts {
     all_declare_headers: bool,
     /// The declared credential headers.
     headers: HeaderNames,
+    /// The opened instances' names, in chain order.
+    names: Box<[Arc<str>]>,
 }
 
 impl InstanceFacts {
@@ -129,6 +131,10 @@ impl InstanceFacts {
                     .iter()
                     .map(|header| &**header)
             })),
+            names: instances
+                .iter()
+                .map(|instance| Arc::clone(&instance.opened.who.name))
+                .collect(),
         }
     }
 }
