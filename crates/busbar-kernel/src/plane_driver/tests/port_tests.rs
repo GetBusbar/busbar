@@ -196,6 +196,7 @@ fn carrier(authenticated: bool) -> LineCaller {
     LineCaller {
         principal: Arc::from("ada"),
         authenticated,
+        admitted: None,
     }
 }
 
