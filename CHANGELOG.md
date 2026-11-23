@@ -501,16 +501,11 @@ Each of these is an owner-accepted difference from 1.5.5: additive, or strictly 
 - **Top-level validation messages keep 1.5.5's key list.** An `expected one of` list names
   exactly the keys 1.5.5 named; the plane keys (`mcp`, `oauth_as`, `tools`, `agents`, `streams`, `decisions`, …)
   parse but are not named in it.
-- **Group-limit validation messages know the new keys.** A group limit's refusals, wherever a config
-  or group body is validated (boot/validate stderr, exit 1; the 400 `error.message` of admin groups
-  POST/PUT/PATCH, config reload and config document PUT), now name every key a limit accepts:
-  `tokens_input`, `tokens_output`, `tokens_cache_read` and `tokens_cache_write` follow
-  `requests | tokens | budget | concurrent`, and the unknown-key list also names `admission` and
-  `on_exhaustion`. Same refusal, exit code and HTTP status. The no-metric-key sentence no longer ends
-  `concurrent)` and the `expecting` line no longer reads `concurrent and <window>`; a log match on
-  1.5.5's full text of those two sentences stops matching (match the leading bytes instead). The
-  unknown-key sentence keeps 1.5.5's text as a prefix. The example config.yaml comment,
-  docs/configuration.md's `limits` row and docs/config-at-a-glance.md list the per-class token metrics.
+- **Group-limit validation messages keep 1.5.5's metric names and key-list prefix.** The
+  no-metric-key sentence and the `expecting` line still name `requests | tokens | budget |
+  concurrent`. The unknown-key list keeps 1.5.5's keys first; it does not name `admission` or
+  `on_exhaustion`, even though a budget limit accepts `on_exhaustion: finish`. Refusal exit codes
+  and HTTP statuses are unchanged.
 - **An inline literal where a secret reference belongs is refused without echoing it.** Every
   secret-bearing key takes a reference — `{ env: VAR }`, `{ file: /path }`, or a secret module —
   and pasting the value inline is the mistake that grammar exists to prevent. 1.5.5 rejected it
