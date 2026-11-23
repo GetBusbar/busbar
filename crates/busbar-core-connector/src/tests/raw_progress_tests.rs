@@ -202,13 +202,12 @@ async fn real_tcp_factory_observes_the_socket_write_boundary() {
 
 /// SPEED-KEEPALIVE: a session gives a turn's answer to its connection as ONE vectored write
 /// (`session_delivery.rs` `write_runs`). Every layer between the session and the socket (the
-/// session's stream, the secured stream, the erased plain connection, the carrier) must pass those
+/// session's stream, the secured stream, its plaintext layer, the carrier) must pass those
 /// slices on whole. One that passes on only the first slice splits a small answer's head and body
 /// into two socket writes: two TCP segments, two wakeups of the client and twice the kernel's send
 /// work for each kept-alive request.
 #[tokio::test]
 async fn a_vectored_write_crosses_the_plain_connection_chain_whole() {
-    use busbar_contract::transport::wire::SecuredIo;
     use busbar_kernel::limits::process_admission::{AdmissionClass, ProcessAdmission};
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
@@ -224,7 +223,7 @@ async fn a_vectored_write_crosses_the_plain_connection_chain_whole() {
         super::tcp(accepted),
         budget.connection_storage(AdmissionClass::Data),
     );
-    let mut session = super::session(SecuredIo::anonymous(plain));
+    let mut session = super::session(crate::tls::Secured::plain(plain));
     let head = b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n";
     let took = session
         .write_vectored(&[IoSlice::new(head), IoSlice::new(b"ok")])

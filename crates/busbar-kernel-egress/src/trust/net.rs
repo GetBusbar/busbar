@@ -7,8 +7,6 @@ pub use busbar_contract::net::*;
 
 use foldhash::HashSet;
 
-use crate::cold::scheme_of;
-
 /// WHY A GUARDED FETCH WAS REFUSED — the FACT, not the sentence.
 ///
 /// Every arm names the URL, host or address that caused it, because a refusal an operator cannot
@@ -55,13 +53,10 @@ pub fn split_url(url: &str) -> Result<(bool, String, u16, String), AddressRefusa
         Some(scheme) if scheme.eq_ignore_ascii_case("https") => true,
         Some(scheme) if scheme.eq_ignore_ascii_case("http") => false,
         _ => {
-            return Err(AddressRefusal::Scheme {
-                url: redact_userinfo(url),
-                scheme: scheme_of(url),
-            });
+            return Err(crate::cold::scheme_refused(url));
         }
     };
-    let no_host = || AddressRefusal::NoHost(redact_userinfo(url));
+    let no_host = || crate::cold::no_host(url);
     let parts = parse_url(url).map_err(|_| no_host())?;
 
     if parts.userinfo {
@@ -72,9 +67,10 @@ pub fn split_url(url: &str) -> Result<(bool, String, u16, String), AddressRefusa
 }
 
 /// The URL as a refusal may repeat it, through core's one redactor (`abi::host::scrub::mask_url`, IF §12.16):
-/// everything an authority put before its last `@` replaced by the scrub mask.
-pub fn redact_userinfo(url: &str) -> String {
-    crate::cold::redact_userinfo(url)
+/// everything an authority put before its last `@` replaced by the scrub mask. Borrowed when there
+/// is nothing to mask.
+pub fn redact_userinfo(url: &str) -> std::borrow::Cow<'_, str> {
+    busbar_plugin_abi::host_side::scrub::mask_url(url)
 }
 
 /// An upstream BASE URL with its authority's userinfo removed (`scheme://user:pass@host:port/path` ->
