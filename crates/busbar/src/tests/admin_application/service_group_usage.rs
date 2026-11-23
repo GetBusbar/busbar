@@ -61,13 +61,12 @@ fn usage_cost(
 ) -> busbar_kernel::cost::CostModel {
     let card = std::collections::BTreeMap::from([(
         super::admin_usage_history::llm_lane("m"),
-        busbar_kernel::config::RateEntryCfg {
-            input_utok: 10.0,
-            output_utok: 10.0,
-            cache_read_utok: 0.0,
-            cache_write_utok: Some(0.0),
-            ..Default::default()
-        },
+        busbar_kernel::config::RateEntryCfg::of([
+            (busbar_contract::records::UNIT_INPUT, 10000),
+            (busbar_contract::records::UNIT_OUTPUT, 10000),
+            (busbar_contract::records::UNIT_CACHE_READ, 0),
+            (busbar_contract::records::UNIT_CACHE_WRITE, 0),
+        ]),
     )]);
     busbar_kernel::cost::CostModel::resolve_parts(Some(&card), 0, groups)
 }

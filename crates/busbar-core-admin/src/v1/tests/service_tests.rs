@@ -598,13 +598,12 @@ mod dated_rate_card_history {
     fn newest_cost() -> busbar_kernel::cost::CostModel {
         let rates = std::collections::BTreeMap::from([(
             LANE.to_string(),
-            busbar_kernel::config::RateEntryCfg {
-                input_utok: 1.0,
-                output_utok: 0.0,
-                cache_read_utok: 0.0,
-                cache_write_utok: Some(0.0),
-                ..Default::default()
-            },
+            busbar_kernel::config::RateEntryCfg::of([
+                (busbar_contract::records::UNIT_INPUT, 1000),
+                (busbar_contract::records::UNIT_OUTPUT, 0),
+                (busbar_contract::records::UNIT_CACHE_READ, 0),
+                (busbar_contract::records::UNIT_CACHE_WRITE, 0),
+            ]),
         )]);
         busbar_kernel::cost::CostModel::resolve_parts(
             Some(&rates),
@@ -1358,10 +1357,12 @@ fn fractional_metering_row_matches_canonical_tally_and_keeps_numeric_json() {
     let cost = CostModel::resolve_parts(
         Some(&BTreeMap::from([(
             "fractional-model".into(),
-            busbar_kernel::config::RateEntryCfg {
-                input_utok: 16.0,
-                ..Default::default()
-            },
+            busbar_kernel::config::RateEntryCfg::of([
+                (busbar_contract::records::UNIT_INPUT, 16000),
+                (busbar_contract::records::UNIT_OUTPUT, 0),
+                (busbar_contract::records::UNIT_CACHE_READ, 0),
+                (busbar_contract::records::UNIT_CACHE_WRITE, 16000),
+            ]),
         )])),
         0,
         &BTreeMap::new(),
@@ -1427,10 +1428,12 @@ fn submicro_metering_rows_project_once_per_final_usage_view() {
     let cost = Arc::new(CostModel::resolve_parts(
         Some(&BTreeMap::from([(
             "fractional-model".into(),
-            busbar_kernel::config::RateEntryCfg {
-                input_utok: 16.0,
-                ..Default::default()
-            },
+            busbar_kernel::config::RateEntryCfg::of([
+                (busbar_contract::records::UNIT_INPUT, 16000),
+                (busbar_contract::records::UNIT_OUTPUT, 0),
+                (busbar_contract::records::UNIT_CACHE_READ, 0),
+                (busbar_contract::records::UNIT_CACHE_WRITE, 16000),
+            ]),
         )])),
         0,
         &BTreeMap::new(),

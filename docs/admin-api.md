@@ -625,7 +625,7 @@ Every money figure in `card` is a decimal string, never a JSON number:
   class**; `nanos_per_unit` = `micro_per_unit` x 1000, an integer). `null` means the stored figure
   is finer than one nano-unit (more than three decimal places of micro-units) and the card holds
   that class **unpriced**: it is never rounded and never read as zero. See "A rate finer than one
-  nano-unit" below. A lane with no `cache_write` row prices cache writes at its `input` rate.
+  nano-unit" below. A class the lane does not list is unpriced.
 - `plane_fees[]`: each other plane's `per_request_minor` and `per_session_minor`, in **minor
   units**.
 - `measurements[]`: plugin measurement rates by `kind` and `namespace`, with the same `rates[]`.

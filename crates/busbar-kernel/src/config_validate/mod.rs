@@ -1283,15 +1283,7 @@ fn judge_plane_card(
         }
         let missing: Vec<_> = declared
             .clone()
-            .filter(|class| {
-                !rate.is_some_and(|rate| {
-                    // A 1.5.5 lane prices every token class (an omitted tier at 0); a 1.6.0
-                    // lane prices only what it writes under `units`.
-                    (busbar_contract::records::RESERVED_UNITS.contains(class)
-                        && !rate.prices_tokens_by_units())
-                        || rate.units.contains_key(*class)
-                })
-            })
+            .filter(|class| !rate.is_some_and(|rate| rate.units.contains_key(*class)))
             .collect();
         if missing.is_empty() {
             continue;
@@ -1453,55 +1445,10 @@ fn validate_cost_model(cfg: &RootCfg, errors: &mut Vec<String>) {
 fn judge_cost_model(cfg: &RootCfg, errors: &mut Vec<String>, advisories: &mut Advisories) {
     if let Some(card) = &cfg.rate_card {
         for (key, r) in card {
-            let (plane, lane) = split_plane_lane(key);
-            let at = crate::plane_driver::registry::plane_decl_for(plane)
-                .map_or(plane, |d| d.config_section);
-            let path = format!(
-                "{at}{}rate_card['{lane}']",
-                if at.is_empty() { "" } else { "." }
-            );
-            let tiers = [
-                ("input_utok", r.input_utok),
-                ("output_utok", r.output_utok),
-                ("cache_read_utok", r.cache_read_utok),
-                ("cache_write_utok", r.cache_write_rate()),
-            ];
-            for (tier, v) in tiers {
-                if !v.is_finite() || v < 0.0 {
-                    errors.push(
-                        coded::config_rate_card_invalid(format!(
-                            "{path}.{tier} must be a finite, non-negative \
-                         number of micro-units per token (got {v})"
-                        ))
-                        .into(),
-                    );
-                } else if busbar_kernel_ledger::cost::representable_nano_rate(v).is_none() {
-                    errors.push(coded::config_rate_card_invalid(format!(
-                        "{path}.{tier} = {v} micro-units per token is a rate the card \
-                         cannot hold (a non-zero rate is a whole number of nano-units, at most three \
-                         decimal places, up to about 1.8e16; it is never rounded), so the class \
-                         would bill as unpriced; configure 0 to make it free, or an exact rate"
-                    )).into());
-                }
-            }
-
-            // One class, one price: a lane pricing a token class under `units` and as its 1.5.5
-            // `*_utok` field is refused, never one figure silently winning.
-            let twice = r.priced_twice();
-            if !twice.is_empty() {
-                errors.push(
-                    coded::config_rate_card_invalid(format!(
-                        "{path} prices {} twice, as `<class>_utok` and under `units`; write each \
-                         class once, under `units`",
-                        twice.join(", ")
-                    ))
-                    .into(),
-                );
-            }
-            if !lane.is_empty()
-                && tiers.iter().all(|(_, v)| v.is_finite() && *v == 0.0)
-                && r.units.values().all(|rate| rate.nanos_per_unit() == 0)
-            {
+            let lane = split_plane_lane(key).1;
+            // Every rate is exact by construction (`UnitRate` refuses at parse a rate the card
+            // cannot hold), so the one judgement left is an entry that prices everything at zero.
+            if !lane.is_empty() && r.units.values().all(|rate| rate.nanos_per_unit() == 0) {
                 let key = lane.to_string();
                 advisories.raise(move || {
                     diag_warn!(

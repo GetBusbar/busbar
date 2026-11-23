@@ -33,14 +33,13 @@ pub struct PlaneUnits {
 
 impl PlaneUnits {
     /// The classes a rate card entry prices under its `units:`: every declared class except core's fee
-    /// units (priced by `fees`) and the reserved token classes (priced by the entry's `*_utok`
-    /// fields, which every entry carries).
-    pub fn open_classes(&self) -> impl Iterator<Item = &str> + '_ {
+    /// units (priced by `fees`).
+    pub fn priced_classes(&self) -> impl Iterator<Item = &str> + '_ {
         self.classes.iter().map(String::as_str).filter(|class| {
             !matches!(
                 *class,
                 busbar_contract::plane::PER_REQUEST | busbar_contract::plane::PER_SESSION
-            ) && !busbar_contract::records::RESERVED_UNITS.contains(class)
+            )
         })
     }
 }
@@ -128,7 +127,7 @@ fn judge_owner(
         let lane = split_plane_lane(key).1;
         let entry = card.get(key);
         let missing: Vec<&str> = plane
-            .open_classes()
+            .priced_classes()
             .filter(|class| !entry.is_some_and(|entry| entry.units.contains_key(*class)))
             .collect();
         if missing.is_empty() {
