@@ -56,8 +56,8 @@ fn a_changed_upstream_timeout_changes_the_client_settings_an_unrelated_apply_doe
         "an apply that changes no client-affecting setting carries the same timeout"
     );
     assert_eq!(
-        crate::root::connector::pool_posture(&prior),
-        crate::root::connector::pool_posture(&unchanged)
+        crate::root::connector::idle_posture(&prior),
+        crate::root::connector::idle_posture(&unchanged)
     );
 
     let changed = LimitsResolved {
