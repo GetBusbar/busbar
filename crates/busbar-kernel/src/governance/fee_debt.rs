@@ -582,11 +582,16 @@ impl Drop for FeeDebtObserver {
         let Some(gov) = self.gov.upgrade() else {
             return;
         };
-        let state = self
-            .state
-            .get_mut()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for target in &state.targets {
+        // The observer is going away: its targets are moved out and retired one by one (their
+        // backing credit, a later field, still drops after them).
+        let targets = std::mem::take(
+            &mut self
+                .state
+                .get_mut()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .targets,
+        );
+        for target in targets {
             if target.incarnation != 0 {
                 gov.release_fee_obligation(&target.bucket, target.incarnation);
             }

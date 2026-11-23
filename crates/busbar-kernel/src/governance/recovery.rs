@@ -151,13 +151,7 @@ impl RecoveryEvent {
     pub fn fingerprint(&self) -> Result<[u8; 32], RecoveryError> {
         #[cfg(test)]
         FINGERPRINTS.with(|count| count.set(count.get().wrapping_add(1)));
-        // Each payload byte is written as at most three digits and a comma.
-        super::json_digest(
-            b"busbar.usage-recovery.event.v1\0",
-            self,
-            self.payload.len().saturating_mul(4),
-        )
-        .map_err(|error| {
+        super::json_digest(b"busbar.usage-recovery.event.v1\0", self).map_err(|error| {
             super::rendered_error(
                 RecoveryError::Invalid,
                 format_args!("invalid recovery event: {error}"),
