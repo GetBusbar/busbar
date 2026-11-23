@@ -83,7 +83,7 @@ PYEOF
 #
 # THIS GUARD IS RELIED ON BY TWO OTHER CHECKS AND WAS ITSELF UNEXERCISED.
 #
-# release-build.sh and pgo-build.sh call `require` before a compiler starts. `assert-embedded`
+# pgo-build.sh calls `require` before a compiler starts (busbar-release build, the release tooling, checks the key itself). `assert-embedded`
 # checks the entire list in a packaged archive; verify-artifact.py also checks the shipped binary.
 # So a guard that had quietly stopped discriminating would take BOTH of those green with it, and
 # the failure it exists to catch is invisible by construction: a missing key produces a binary that
