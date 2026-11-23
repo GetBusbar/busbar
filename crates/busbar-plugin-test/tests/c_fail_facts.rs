@@ -235,7 +235,7 @@ fn auth_adapter_maps_the_facts() {
 
     let scrub = Scrub::new();
     let code = PluginCode {
-        plugin: "auth-oidc",
+        plugin: "auth-ref",
         number: 12,
     };
     assert_eq!(

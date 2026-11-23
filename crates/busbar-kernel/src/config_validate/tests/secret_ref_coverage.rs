@@ -441,10 +441,10 @@ listen: "127.0.0.1:8080"
 public_url: "https://busbar.example.com"
 providers: {}
 identity-providers:
-  corp-oidc:
-    module: oidc
+  corp-idp:
+    module: idp-ref
     browser_login:
-      client_secret: { module: fixture-source, settings: { slot: BUSBAR_TEST_OIDC_CLIENT_SECRET } }
+      client_secret: { module: fixture-source, settings: { slot: BUSBAR_TEST_IDP_CLIENT_SECRET } }
 auth:
   chain: []
 "#;
@@ -494,8 +494,8 @@ identity-providers:
   OPERATOR:
     module: OPERATOR
     token: { module: fixture-source, settings: { slot: BUSBAR_TEST_ADMIN_TOKEN } }
-  corp-oidc:
-    module: oidc
+  corp-idp:
+    module: idp-ref
     browser_login: {}
 auth:
   chain: [keys]
