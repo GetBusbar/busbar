@@ -20,7 +20,7 @@ use crate::plane_driver::port::{PortDriver, PortSeat};
 use crate::plane_driver::port_auth::NoTickets;
 use crate::plane_driver::port_routes::{plan, Mounted, PortRoutes, RouteRefused};
 use crate::plane_driver::timing::{
-    Head, Pick, Site, Spans, CORE_SPANS, ENTRY_TARGET, FORWARD_FIELDS, FORWARD_LABELS_MAX,
+    Head, Pick, Site, Spans, CORE_SPANS, ENTRY_TARGET, FORWARD_CORE_FIELDS, FORWARD_LABELS_MAX,
     FORWARD_TARGET,
 };
 use crate::plane_driver::CoreAudit;
@@ -94,9 +94,12 @@ impl PortSeat {
 /// word of either: the entry names are the plane's data.
 fn bind_spans(port: &dyn PlanePort, mounted: &BTreeMap<u32, Arc<Mounted>>) -> Spans {
     use busbar_plugin_abi::plane::FK_LABEL;
-    let mut fields: Vec<&str> = FORWARD_FIELDS.to_vec();
+    let mut fields: Vec<&str> = crate::plane_driver::timing::forward_fields(
+        crate::telemetry::MetricWords::of_fallback().member_set,
+    )
+    .to_vec();
     for (_, flags, name) in port.fact_keys() {
-        if fields.len() == FORWARD_FIELDS.len() + FORWARD_LABELS_MAX {
+        if fields.len() == FORWARD_CORE_FIELDS + FORWARD_LABELS_MAX {
             break;
         }
         if flags & FK_LABEL != 0 && !fields.contains(&&**name) {

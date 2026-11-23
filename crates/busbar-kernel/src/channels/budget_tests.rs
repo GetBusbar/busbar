@@ -31,7 +31,7 @@ fn general_saturation_preserves_one_protected_reply_and_rolls_back_failure() {
         .reserve_reply(
             Claim {
                 bytes: REPLY_BYTES,
-                completions: 1,
+                replies: 1,
                 ..Claim::default()
             },
             None,
@@ -41,7 +41,7 @@ fn general_saturation_preserves_one_protected_reply_and_rolls_back_failure() {
     assert!(unit
         .reserve_reply(
             Claim {
-                completions: 1,
+                replies: 1,
                 ..Claim::default()
             },
             None
@@ -176,7 +176,7 @@ fn split_charge_survives_origin_drop_and_reclassification_is_atomic() {
         .reserve_reply(
             Claim {
                 bytes: REPLY_BYTES,
-                completions: 1,
+                replies: 1,
                 ..Claim::default()
             },
             None,

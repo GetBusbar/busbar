@@ -1361,17 +1361,17 @@ pub fn grant_scopes(
 pub use crate::off_path::governance::state::plane_grant_kinds;
 
 /// Whether `field` has the shape of a plane grant: `allowed_` and a nonempty root term, other than
-/// the grant field of core's own member set table (`allowed_<CORE_TABLE_KIND>s`, a named field
+/// the grant field of core's own member set table (`allowed_<core_table_kind()>s`, a named field
 /// wherever it is accepted). What a configuration parse holds before any plane is loaded; whether a
 /// loaded plane's root term is named is validation's to say ([`plane_grant_kinds`]).
 pub fn is_plane_grant_field(field: &str) -> bool {
     field.strip_prefix("allowed_").is_some_and(|term| {
-        !term.is_empty() && term.strip_suffix('s') != Some(crate::endpoints::CORE_TABLE_KIND)
+        !term.is_empty() && term.strip_suffix('s') != Some(crate::endpoints::core_table_kind())
     })
 }
 
 pub fn plane_declares_kind(kind: &str) -> bool {
-    kind != crate::endpoints::CORE_TABLE_KIND
+    kind != crate::endpoints::core_table_kind()
         && (crate::plane_driver::registry::scope_kind_index(kind).is_some()
             || crate::plane_driver::port_routes::kind_stated(kind))
 }
@@ -1438,7 +1438,7 @@ pub(crate) fn issue_credential(
 /// is every member set, an admin credential holds no data-plane grant.
 pub fn set_allowed(key: &VirtualKey, member_set: &str) -> bool {
     crate::plane_grants::grant::Grants::of(key)
-        .permits(crate::endpoints::CORE_TABLE_KIND, member_set)
+        .permits(crate::endpoints::core_table_kind(), member_set)
 }
 
 pub fn budget_window(period: &str, now: u64) -> u64 {

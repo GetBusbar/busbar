@@ -42,8 +42,8 @@ fn a_second_plane_declaring_an_admitted_dialect_word_is_refused_naming_both_and_
         .expect_err("a second plane declaring `x` is refused");
     assert_eq!(
         refusal,
-        "CONFIG: admitted planes `stub-a` and `stub-b` both declare the dialect `x`; a provider's \
-         `protocol` names exactly one plane, so a dialect word may be declared by one admitted \
+        "CONFIG: admitted planes `stub-a` and `stub-b` both declare the protocol `x`; a provider's \
+         `protocol` names exactly one plane, so a protocol word may be declared by one admitted \
          plane only"
     );
     // The refused image recorded nothing: its own words stay free for a later image.
