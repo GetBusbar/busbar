@@ -553,7 +553,11 @@ async fn validate_read(
     let base =
         crate::root::boot_app::store_bootstrap(&loaded.deploy).map_err(ValidateRefusal::Resolve)?;
     // Boot requires an admitted Store image before opening its bootstrap instances. Apply the
-    // same admission here so an unknown module is reported even if later policy checks fail.
+    // same admission here so an unknown module is reported even if later policy checks fail. The
+    // plugin preflight's store steps answer first, so the refusal names its precise cause (the
+    // `plugins.enabled` switch, the archive's trust verdict, a plugin of another kind).
+    busbar_kernel::preflight::store_preflight(base.store.as_ref(), &loaded.deploy.plugins)
+        .map_err(ValidateRefusal::Load)?;
     images
         .store_identity(&base)
         .map_err(ValidateRefusal::Load)?;
