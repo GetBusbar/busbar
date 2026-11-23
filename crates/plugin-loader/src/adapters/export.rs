@@ -104,6 +104,7 @@ pub fn decode_describe(
     let mut streams = None;
     let mut scopes = Vec::new();
     let mut scopes_path = false;
+    let mut one_instance = false;
     let mut recorder = None;
     for next in describe {
         let rec = next?;
@@ -131,6 +132,18 @@ pub fn decode_describe(
                 }
                 core::str::from_utf8(rec.body).map_err(|_| RecErr::Utf8)?;
                 scopes_path = true;
+            }
+            tag::D_ONE_INSTANCE => {
+                if one_instance {
+                    return Err(RecErr::Size);
+                }
+                if core::str::from_utf8(rec.body)
+                    .map_err(|_| RecErr::Utf8)?
+                    .is_empty()
+                {
+                    return Err(RecErr::Size);
+                }
+                one_instance = true;
             }
             tag::D_RECORDER => {
                 if recorder.is_some() {

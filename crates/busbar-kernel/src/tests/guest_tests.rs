@@ -418,3 +418,26 @@ fn field_predicate_codes_are_judged_before_a_guest_line_is_sealed() {
         assert_eq!(bad.1.field, "route.field.value");
     }
 }
+
+/// A plane's exact claim under the `/api/` root is the plane's own line, judged at the chain that
+/// line is bound under (BA-F-9: the native data listener admits a plane line by its own chain,
+/// before any router sees it). A path under `/api/` that no plane claims is no line at all: the
+/// listener's no-route answer, never a plane's.
+#[test]
+fn a_planes_exact_claim_under_the_api_root_is_its_own_line_at_its_own_bar() {
+    let own = AuthPoints::HEAD;
+    let list = GuestList::seal(vec![
+        authed("door", "/api/door-route-test/evaluate", own),
+        authed("other", "/door-route-test/call", own),
+    ])
+    .unwrap();
+    let Matched::Line(claimed) = list.matched("POST", "/api/door-route-test/evaluate", &[]) else {
+        panic!("the claimed path is the plane's line");
+    };
+    assert_eq!(claimed.claimant, Claimant::Plane("door".into()));
+    assert_eq!(claimed.auth, LineAuth::Chain(vec!["chain".into()], own));
+    assert_eq!(
+        list.matched("POST", "/api/door-route-test/unclaimed", &[]),
+        Matched::NoRoute
+    );
+}
