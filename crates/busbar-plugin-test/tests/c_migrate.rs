@@ -682,7 +682,7 @@ fn a_settled_change_holding_no_resolved_secret_still_writes_back() {
 
 busbar_plugin_abi::kind! {
     /// A secret-shaped kind for this case.
-    pub trait Source: kind = 2, abi = 3 {
+    pub trait Source: kind = 2, abi = 2 {
         views {}
         pods {}
         tags { VALUE = 0x0100; }
