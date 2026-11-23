@@ -36,22 +36,23 @@ impl HealthState {
             if let (Some(new_cap), true) = (lane.budget.remaining(), snap.budget >= 0) {
                 lane.budget.restore(snap.budget.min(new_cap));
             }
+            // The lane's lifetime counts live in its cells (summed by `BreakerUnit::lifetime`): the
+            // default cell takes back what the pool cells below do not carry themselves.
+            let pool_err: u64 = snap.cells.iter().map(|cs| cs.err).sum();
             lane.cell.restore(CellSnapshot {
                 state: snap.breaker_state,
                 cooldown_until: snap.cooldown_until,
                 streak: snap.streak,
-                err: 0,
-                ok: 0,
+                err: snap.err.saturating_sub(pool_err),
+                ok: snap.ok,
             });
+            self.unit
+                .restore_client_faults(lane_destination(idx), snap.client_fault);
             lane.dead.store(snap.dead, Ordering::Relaxed);
             lane.dead_reason
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .clone_from(&snap.dead_reason);
-            lane.ok.reset_to(snap.ok);
-            lane.err.store(snap.err, Ordering::Relaxed);
-            lane.client_fault
-                .store(snap.client_fault, Ordering::Relaxed);
             lane.latency_ewma_bits
                 .store(snap.latency_ewma_bits, Ordering::Relaxed);
             lane.trips.store(snap.trips, Ordering::Relaxed);
@@ -92,9 +93,6 @@ pub(crate) struct LaneState {
     pub(crate) cell: Arc<FsmCell>,
 
     pub(crate) dead: AtomicBool,
-    pub(crate) ok: StripedCounter,
-    pub(crate) err: AtomicU64,
-    pub(crate) client_fault: AtomicU64,
 
     pub(crate) latency_ewma_bits: AtomicU64,
 
@@ -141,9 +139,10 @@ impl HealthState {
                     state: 0,
                     cooldown_until: ld.cooldown_until,
                     streak: ld.streak,
-                    err: 0,
-                    ok: 0,
+                    err: ld.err,
+                    ok: ld.ok,
                 });
+                unit.restore_client_faults(dest, ld.client_fault);
                 Arc::new(LaneState {
                     member: ld.member,
                     route: ld.route,
@@ -155,10 +154,6 @@ impl HealthState {
                     cell,
                     dead: AtomicBool::new(ld.dead),
                     dead_reason: std::sync::Mutex::new(ld.dead_reason),
-                    ok: StripedCounter::new(ld.ok),
-                    err: AtomicU64::new(ld.err),
-                    client_fault: AtomicU64::new(ld.client_fault),
-
                     latency_ewma_bits: AtomicU64::new(0),
                     trips: AtomicU64::new(0),
                     last_trip_at: AtomicU64::new(0),
@@ -465,7 +460,6 @@ impl HealthState {
             )
             .tripped();
 
-        ls.err.fetch_add(1, Ordering::Relaxed);
         if tripped {
             self.count_trip(ls, now_time);
         }
@@ -480,10 +474,11 @@ impl HealthState {
     pub(crate) fn record_success_for(&self, pool: &str, lane: usize, now: u64) {
         let ls = self.get_lane(lane);
 
+        let cell = self.cell(pool, lane);
         if !ls.dead.load(Ordering::Relaxed) {
-            let _ = self.cell(pool, lane).record_success(now);
+            let _ = cell.record_success(now);
         }
-        ls.ok.add();
+        cell.count_ok();
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -526,12 +521,14 @@ impl HealthState {
 
     pub(crate) fn arm_half_open(&self, pool: &str, lane: usize, cooldown: u64) {
         let c = self.cell(pool, lane);
+        // The lane's lifetime counts live in its cells: arming the probe keeps them.
+        let held = c.snapshot();
         c.restore(CellSnapshot {
             state: 1,
             cooldown_until: cooldown,
             streak: 0,
-            err: 0,
-            ok: 0,
+            err: held.err,
+            ok: held.ok,
         });
         let _ = c.acquire(cooldown);
     }
