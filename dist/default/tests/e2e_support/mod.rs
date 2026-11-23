@@ -1029,6 +1029,31 @@ pub fn realtime_section(extra: &str) -> String {
     streams_section(&["test-model"], extra)
 }
 
+/// The secret a realtime provider scripted with [`realtime_mint_answer`] mints: the one the
+/// redeemed call presents on the provider leg, never handed to a caller.
+pub const PROVIDER_SECRET: &str = "ek_e2e_provider_secret";
+
+/// A realtime provider's answer to a GA client-secret mint (`POST /v1/realtime/client_secrets`),
+/// as the streaming plane reads one: its own secret as the top-level `value`, an expiry ten
+/// minutes from now, and the native session it made (an `id` and an `object`, no nested
+/// `client_secret`). The plane mints there for real once the caller's grant is judged, keeps the
+/// session and the expiry, and seals the secret in core's ticket.
+pub fn realtime_mint_answer() -> Value {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs());
+    json!({
+        "value": PROVIDER_SECRET,
+        "expires_at": now + 600,
+        "session": {
+            "id": "sess_e2e",
+            "object": "realtime.session",
+            "type": "realtime",
+            "model": "test-model"
+        }
+    })
+}
+
 /// The streaming plane's one Gemini Live provider `gm` at `base_url`, which only that plane
 /// reaches; the model `test-gemini` the Gemini door's sessions dial is the plane's own member,
 /// written in its section by [`gemini_section`].
