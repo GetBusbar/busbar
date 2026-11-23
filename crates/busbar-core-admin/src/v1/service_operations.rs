@@ -701,22 +701,6 @@ impl AdminService {
                 plugins.extend(catalog_rows_of_kind(catalog, kind));
             }
         }
-        if let Ok(admission) = admission(&self.app) {
-            let kind = match plugin_query(ptype)? {
-                PluginQuery::Catalog(kind) => Some(kind),
-                _ => None,
-            };
-            for stated in admission
-                .linked_configuration()
-                .into_iter()
-                .filter(|row| Some(row.kind.as_str()) == kind)
-            {
-                // Each instance is listed once, by identity, however it arrived.
-                if !plugins.iter().any(|row| row.name == stated.name) {
-                    plugins.push(linked_configuration_view(stated));
-                }
-            }
-        }
         for view in &mut plugins {
             if let Some(row) = self.app.plugin_registry.resolve(&view.name) {
                 let verdict = match row.trust {
@@ -1003,7 +987,7 @@ impl AdminService {
             verdict,
             &admitted.verification,
         );
-        if admitted.linked_serves {
+        if admitted.already_served {
             return Ok(crate::v1::contract::PluginInstallView {
                 file,
                 name: manifest.name.clone(),
@@ -2705,37 +2689,6 @@ pub(super) fn linked_plugin_view(
             ))
         }
     }
-    view
-}
-
-fn linked_configuration_view(stated: Stated) -> PluginView {
-    let kind = match stated.kind.as_str() {
-        "plane" => "plane",
-        "transport" => "transport",
-        _ => "unknown",
-    };
-    let (schema_url, schema_error) =
-        manifest_schema_url_and_error(&stated.name, stated.settings_schema.as_deref());
-    let configuration = crate::v1::plugin_configuration::configuration(
-        &stated.kind,
-        stated.configuration.as_ref(),
-        "linked_statement",
-        true,
-    );
-    let mut view = PluginView::basic(stated.name, kind, "compiled-in", None, None);
-    view.version = Some(stated.version);
-    view.interface_version = Some(stated.abi_version);
-    view.publisher = Some(stated.publisher);
-    view.trust = Some(crate::v1::contract::PluginTrustView::from_verification(
-        false,
-        "trusted",
-        &Default::default(),
-    ));
-    view.valid = Some(true);
-    view.has_schema = schema_url.is_some();
-    view.schema_url = schema_url.map(|url| format!("{url}?source=linked_statement"));
-    view.schema_error = schema_error;
-    view.configuration = Some(configuration);
     view
 }
 
