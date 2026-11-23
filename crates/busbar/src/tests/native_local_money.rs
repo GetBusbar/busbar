@@ -3,7 +3,7 @@
 
 //! MONEY, LEDGER M-3 (PROOF-082; the cut v1.5.5 `an_uncounted_local_unit_is_charged_nothing`),
 //! end to end on the shared native-listener fixture (`native_listener_fixture.rs`): a real
-//! socket, the application Store, its money book and the linked LLM plane on a loopback upstream.
+//! socket, the application Store, its money book and the linked plane on a loopback upstream.
 //!
 //! The native plane's own local answer is its listing (`GET /v1/models`, ROUTE_CATALOG): core
 //! builds the list of what the key may see, the plane renders it, and no upstream is reached. It
@@ -34,7 +34,7 @@ fn card() -> RateCard {
     }
 }
 
-/// A loopback upstream that answers every request with one OpenAI chat answer and counts every
+/// A loopback upstream that answers every request with one chat answer and counts every
 /// request it was sent, whatever its method (a listing proxied upstream would be a GET).
 fn upstream() -> (String, Arc<std::sync::atomic::AtomicUsize>) {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind the loopback upstream");

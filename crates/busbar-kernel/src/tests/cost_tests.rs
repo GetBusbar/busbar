@@ -957,7 +957,7 @@ fn the_intake_prices_every_money_fixture_rate_at_its_1_5_5_figure() {
 
 /// An omitted (or `null`) `cache_write_utok` means "no separate write tariff": cache writes price
 /// at the entry's `input_utok`, never 0 (CHANGELOG "An unpriced class never silently bills 0";
-/// OpenAI bills writes at or above the input rate). An explicit rate, `0` included (an admin-API or
+/// some providers bill writes at or above the input rate). An explicit rate, `0` included (an admin-API or
 /// version-2-overlay free class), is used as written. Built from config, as a card is.
 #[test]
 fn omitted_cache_write_rate_prices_at_input() {

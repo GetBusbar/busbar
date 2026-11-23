@@ -148,7 +148,7 @@ async fn an_adjust_of_a_units_counts_moves_the_served_usage_figure() {
         .put_key(&key)
         .await
         .expect("the actual Store persists the key");
-    // A priced llm unit is metered, served and corrected on the LLM plane's qualified lane.
+    // A priced unit is metered, served and corrected on the plane's qualified lane.
     // The one served unit is the only source of its metering row: it is recorded once, through the
     // served path, and its pending metering is flushed below before the figure is read. Seeding a
     // second metering row by hand as well counted the same 1,000 units twice as soon as the

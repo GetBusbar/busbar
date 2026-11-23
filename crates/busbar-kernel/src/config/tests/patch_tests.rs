@@ -136,7 +136,7 @@ fn an_unknown_field_is_refused() {
 
 #[test]
 fn hook_content_max_bytes_is_refused_as_an_unknown_limits_key() {
-    // Beside a key core's `limits:` still owns (`default_max_tokens` is the llm plane's since
+    // Beside a key core's `limits:` still owns (`default_max_tokens` is a plane's since
     // ROOT-TERM-CUT, KR-I7), so the refusal is the retired key's alone.
     let yaml = "{ request_body_max_bytes: 1048576, hook_content_max_bytes: 4096 }";
     let err = busbar_contract::yaml::from_str::<crate::config::LimitsCfg>(yaml)
@@ -160,7 +160,7 @@ fn hook_content_max_bytes_is_refused_by_the_admin_settings_patch() {
 }
 
 /// A 1.5.5 `limits:` block's core keys still parse. Its token keys (`default_max_tokens`,
-/// `reasoning_effort_budgets`) are the llm plane's: the upgrade moves them into `pools.limits`
+/// `reasoning_effort_budgets`) are a plane's: the upgrade moves them into `pools.limits`
 /// (busbar-migrate `arch_1_6_moves`), and core's own block names neither (ROOT-TERM-CUT, KR-I7).
 #[test]
 fn a_1_5_5_shaped_limits_block_still_parses() {
@@ -176,7 +176,7 @@ fn a_1_5_5_shaped_limits_block_still_parses() {
         let err = busbar_contract::yaml::from_str::<crate::config::LimitsCfg>(&format!(
             "{{ {key}: {written} }}"
         ))
-        .expect_err("a token key is the llm plane's, never core's")
+        .expect_err("a token key is a plane's, never core's")
         .to_string();
         assert!(err.contains(&format!("unknown field `{key}`")), "{err}");
     }

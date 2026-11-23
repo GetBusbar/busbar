@@ -533,14 +533,10 @@ fn stripped_signature_old_first_party_is_rejected_by_default() {
 fn third_party_allowlisted_publisher_is_trusted() {
     let acme = test_key(2);
     let artifact = b"third-party bytes";
-    let m = sign(
-        &acme,
-        manifest("acme-store-dynamo", "dynamo", "acme"),
-        artifact,
-    );
+    let m = sign(&acme, manifest("acme-store-zeta", "zeta", "acme"), artifact);
     let pol = policy(
         None,
-        &[("acme", &acme.verifying_key(), &["acme-store-dynamo"])],
+        &[("acme", &acme.verifying_key(), &["acme-store-zeta"])],
         false,
     );
     assert_eq!(
@@ -744,13 +740,13 @@ fn unknown_manifest_field_fails_parse() {
 fn configured_floor_rejects_downgrade_and_is_not_bypassable() {
     let acme = test_key(2);
     let artifact = b"older vulnerable build";
-    let mut old = manifest("acme-store-dynamo", "dynamo", "acme");
+    let mut old = manifest("acme-store-zeta", "zeta", "acme");
     old.version = "1.0.0".into();
     let old = sign(&acme, old, artifact);
 
     let mut pol = policy(
         None,
-        &[("acme", &acme.verifying_key(), &["acme-store-dynamo"])],
+        &[("acme", &acme.verifying_key(), &["acme-store-zeta"])],
         false,
     );
     assert!(matches!(
@@ -759,7 +755,7 @@ fn configured_floor_rejects_downgrade_and_is_not_bypassable() {
     ));
 
     pol.min_versions
-        .insert("acme-store-dynamo".to_string(), "2.0.0".to_string());
+        .insert("acme-store-zeta".to_string(), "2.0.0".to_string());
     let err = evaluate(artifact, &old, &pol).unwrap_err();
     assert!(err.reason.contains("anti-downgrade"), "got {err:?}");
 
@@ -768,11 +764,11 @@ fn configured_floor_rejects_downgrade_and_is_not_bypassable() {
     let mut loose = policy(None, &[], true);
     loose
         .min_versions
-        .insert("acme-store-dynamo".to_string(), "2.0.0".to_string());
+        .insert("acme-store-zeta".to_string(), "2.0.0".to_string());
     let err = evaluate(artifact, &stripped, &loose).unwrap_err();
     assert!(err.reason.contains("anti-downgrade"), "got {err:?}");
 
-    let mut cur = manifest("acme-store-dynamo", "dynamo", "acme");
+    let mut cur = manifest("acme-store-zeta", "zeta", "acme");
     cur.version = "2.0.0".into();
     let cur = sign(&acme, cur, artifact);
     assert!(matches!(
@@ -785,17 +781,17 @@ fn configured_floor_rejects_downgrade_and_is_not_bypassable() {
 fn garbage_min_version_floor_is_unsatisfiable_not_void() {
     let acme = test_key(2);
     let artifact = b"older vulnerable build";
-    let mut old = manifest("acme-store-dynamo", "dynamo", "acme");
+    let mut old = manifest("acme-store-zeta", "zeta", "acme");
     old.version = "1.0.0".into();
     let old = sign(&acme, old, artifact);
 
     let mut pol = policy(
         None,
-        &[("acme", &acme.verifying_key(), &["acme-store-dynamo"])],
+        &[("acme", &acme.verifying_key(), &["acme-store-zeta"])],
         false,
     );
     pol.min_versions
-        .insert("acme-store-dynamo".to_string(), "v2.0.0".to_string());
+        .insert("acme-store-zeta".to_string(), "v2.0.0".to_string());
 
     let err = evaluate(artifact, &old, &pol).unwrap_err();
     assert_eq!(err.kind, RejectKind::AntiDowngrade);
@@ -1522,7 +1518,7 @@ fn only_a_secret_source_may_declare_a_disk_need() {
 fn overflowing_min_version_components_refuse_a_real_signed_artifact() {
     let acme = test_key(2);
     let artifact = b"older vulnerable build";
-    let mut old = manifest("acme-store-dynamo", "dynamo", "acme");
+    let mut old = manifest("acme-store-zeta", "zeta", "acme");
     old.version = "1.0.0".into();
     let old = sign(&acme, old, artifact);
     for floor in [
@@ -1532,11 +1528,11 @@ fn overflowing_min_version_components_refuse_a_real_signed_artifact() {
     ] {
         let mut pol = policy(
             None,
-            &[("acme", &acme.verifying_key(), &["acme-store-dynamo"])],
+            &[("acme", &acme.verifying_key(), &["acme-store-zeta"])],
             false,
         );
         pol.min_versions
-            .insert("acme-store-dynamo".into(), floor.into());
+            .insert("acme-store-zeta".into(), floor.into());
         let err = evaluate(artifact, &old, &pol).unwrap_err();
         assert_eq!(err.kind, RejectKind::AntiDowngrade, "{floor}");
         assert!(err.reason.contains(floor), "{}", err.reason);

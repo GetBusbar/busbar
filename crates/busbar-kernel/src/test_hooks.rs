@@ -76,7 +76,7 @@ pub fn merged_boot_plane_decls(
     crate::off_path::plane_registry::merged_boot_plane_decls(installed, &[], builtins)
 }
 
-/// THE FALLBACK PLANE'S METRIC WORDS (D298): exactly the `D_METRIC_LABEL` words busbar-plane-llm
+/// THE FALLBACK PLANE'S METRIC WORDS (D298): exactly the `D_METRIC_LABEL` words the fallback plane
 /// states on core's series. Core spells none, so every test whose fallback plane names a member set,
 /// a member or the producer drive states them here, in one place, and its expected exposition stays
 /// the release's byte for byte.

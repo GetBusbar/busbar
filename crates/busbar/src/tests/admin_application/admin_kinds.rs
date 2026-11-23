@@ -347,7 +347,7 @@ async fn describe_is_closed() {
         "core/routing holds `providers`, where GET /providers moved: {}",
         routing.text
     );
-    // ROOT-TERM-CUT: models and pools are the llm plane's own block, never core configuration.
+    // ROOT-TERM-CUT: models and pools are a plane's own block, never core configuration.
     for section in ["models", "pools"] {
         assert!(
             routing.body["config"].get(section).is_none(),

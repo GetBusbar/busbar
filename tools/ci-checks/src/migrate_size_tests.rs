@@ -24,7 +24,7 @@ fn bloat(entries: &[(&str, u64)]) -> Vec<(String, u64)> {
 
 const DIST: &str = r#"
 [package.metadata.busbar.always-on]
-plane-llm-door = "busbar-plane-llm"
+plane-a-door = "busbar-plane-llm"
 
 [package.metadata.busbar.linked]
 store-memory = "busbar-store-memory"

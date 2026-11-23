@@ -11,7 +11,7 @@ fn a_program_upstream_does_not_print_or_serialise_its_environment_values() {
     let a = UpstreamAddress::Program {
         path: "/usr/bin/grid-server",
         args: &["--serve"],
-        env: &[("GITHUB_TOKEN", "ghp_live-SECRET")],
+        env: &[("EXAMPLE_TOKEN", "ghp_live-SECRET")],
         extras: &[],
     };
 
@@ -21,7 +21,7 @@ fn a_program_upstream_does_not_print_or_serialise_its_environment_values() {
         "a program upstream printed a credential out of its environment: {printed}"
     );
 
-    assert!(printed.contains("GITHUB_TOKEN"), "{printed}");
+    assert!(printed.contains("EXAMPLE_TOKEN"), "{printed}");
     assert!(printed.contains("15"), "{printed}");
     assert!(printed.contains("/usr/bin/grid-server"), "{printed}");
 
@@ -30,7 +30,7 @@ fn a_program_upstream_does_not_print_or_serialise_its_environment_values() {
         !json.contains("ghp_live-SECRET") && !json.contains("ghp_live"),
         "a program upstream serialised a credential out of its environment: {json}"
     );
-    assert!(json.contains("GITHUB_TOKEN"), "{json}");
+    assert!(json.contains("EXAMPLE_TOKEN"), "{json}");
 }
 
 /// The two arms that carry no environment still say everything they hold.
