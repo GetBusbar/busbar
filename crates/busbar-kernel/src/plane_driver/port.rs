@@ -398,9 +398,33 @@ pub struct PortDriver {
     pub(crate) hooks: Option<Arc<super::native_hook_bindings::Bindings>>,
     /// The spans its sessions open, built as it binds: `forward` and its routes' entry spans.
     pub(crate) spans: super::timing::Spans,
+    /// The declared data and upgrade routes the listener plan of this serving generation leaves
+    /// unmounted (no instance reads the credential header, an unbound signed route, no native path
+    /// admits it): written by the plan ([`PortDriver::set_unmounted`]), read by the admin listing,
+    /// which lists only what is mounted (PM D-ENGINE-OWNER-Q-2).
+    pub(crate) unmounted: std::sync::RwLock<std::collections::BTreeSet<u32>>,
 }
 
 impl PortDriver {
+    /// Record the routes this generation's listener plan leaves unmounted (every other declared
+    /// route is mounted). The plan writes the whole set each time it assembles the data listener.
+    pub fn set_unmounted(&self, routes: std::collections::BTreeSet<u32>) {
+        *self
+            .unmounted
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = routes;
+    }
+
+    /// Whether `route` is mounted on the data listener: not left unmounted by the listener plan.
+    #[must_use]
+    pub fn route_mounted(&self, route: u32) -> bool {
+        !self
+            .unmounted
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains(&route)
+    }
+
     pub(crate) fn has_hooks(&self, route: u32) -> bool {
         self.hooks
             .as_ref()

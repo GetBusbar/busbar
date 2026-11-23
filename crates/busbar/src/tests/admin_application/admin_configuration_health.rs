@@ -737,7 +737,7 @@ async fn info_readiness_equals_readyz_with_the_upstream_down() {
     );
     let mut document = json::json!({
         "providers": {},
-        "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
+        "auth": crate::distribution::rig::native_admin::operator_auth(operator, &signing_key),
         "store": { "module": module, "settings": settings },
         "plugins": plugin_document,
         "advanced": {  },
@@ -766,6 +766,7 @@ async fn info_readiness_equals_readyz_with_the_upstream_down() {
     document["providers"] = json::json!({"test-provider":{"api_key":{"file":upstream_key}}});
     document["pools"] = json::json!({"models": {"m0":{"provider":"test-provider","max_concurrent":4}}, "p":{"members":[{"model":"m0"}]}});
     document["pools"]["rate_card"] = priced_m0();
+    document["pools"]["insecure_transport"] = loopback_plaintext();
     let (app, prepared) = crate::distribution::rig::native_admin::prepare(
         crate::distribution::rig::native_admin::AdminServing::new(
             document,
