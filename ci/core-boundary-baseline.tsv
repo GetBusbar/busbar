@@ -1,22 +1,16 @@
 # core-boundary findings: <rule>\t<path>\t<count> (ci/scripts/boundary.sh); commit as ci/core-boundary-baseline.tsv
-S11:one-arrival	crates/busbar-artifact-verifier/src/sign.rs	1
 S11:one-arrival	crates/busbar-contract/src/abi_scan/mod.rs	1
 S11:one-arrival	crates/busbar-core-admin/src/v1/json/handlers.rs	5
 S11:one-arrival	crates/busbar-core-admin/src/v1/service_operations.rs	5
-S11:one-arrival	crates/busbar-kernel-audit/src/linked_record.rs	4
 S11:one-arrival	crates/busbar-kernel-audit/src/restart.rs	2
 S11:one-arrival	crates/busbar-kernel-audit/src/restart/backward.rs	2
 S11:one-arrival	crates/busbar-kernel/src/config/mod.rs	1
 S11:one-arrival	crates/busbar-kernel/src/config_validate/secret_refs.rs	5
-S11:one-arrival	crates/busbar-kernel/src/directory/ops.rs	6
 S11:one-arrival	crates/busbar-kernel/src/off_path/export.rs	1
 S11:one-arrival	crates/busbar-kernel/src/off_path/governance/principal_transition.rs	1
 S11:one-arrival	crates/busbar-kernel/src/persistence/plugin_floor.rs	1
 S11:one-arrival	crates/busbar-kernel/src/preflight.rs	2
-S11:one-arrival	crates/busbar-migrate/src/files.rs	1
 S11:one-arrival	crates/busbar-plugin-test/src/host_target/native_stream.rs	2
-S11:one-arrival	crates/busbar/src/root/durability/audit.rs	8
-S11:one-arrival	crates/busbar/src/root/durability/restart_seal.rs	3
 S11:one-arrival	crates/busbar/src/root/min3_boot.rs	2
 S11:one-arrival	crates/busbar/src/root/native_operator.rs	1
 S11:one-arrival	crates/plugin-loader/src/boot.rs	1

@@ -62,7 +62,7 @@ impl Cx<'_> {
         self.inst.cfg.link.as_ref().map(|l| &*l.index)
     }
     /// A subject's linked principal: its value under `link.index`.
-    fn linked(&self, tag: u8, rec: &Record) -> Option<Vec<u8>> {
+    fn bound_principal(&self, tag: u8, rec: &Record) -> Option<Vec<u8>> {
         if tag != T_SUBJECT {
             return None;
         }
@@ -527,8 +527,8 @@ async fn create(
         indexes: idx,
         document: document.to_vec(),
     };
-    let linked = cx.linked(t, &rec);
-    let held = state == dir::STATE_INACTIVE && linked.is_some();
+    let bound = cx.bound_principal(t, &rec);
+    let held = state == dir::STATE_INACTIVE && bound.is_some();
     let mut keys = vec![(DIR, record_key(t, &id)), (DIR, count_key(t))];
     keys.extend(rec.indexes.iter().map(|(n, v)| (DIR, index_key(t, n, v))));
     if state == dir::STATE_ACTIVE {
@@ -551,7 +551,7 @@ async fn create(
         return Ok(d);
     }
     let mut hold = None;
-    if let (true, Some(principal)) = (held, linked) {
+    if let (true, Some(principal)) = (held, bound) {
         if let Some(d) = held_full(cx) {
             return Ok(d);
         }
@@ -638,14 +638,14 @@ async fn apply_op(cx: &Cx<'_>, tx: &mut Tx<'_>, a: ApplyNeed<'_>) -> Result<Deci
             _ => return invalid,
         };
     }
-    let linked = cx.linked(t, &old);
-    if linked != cx.linked(t, &new) {
+    let bound = cx.bound_principal(t, &old);
+    if bound != cx.bound_principal(t, &new) {
         // The link value of a subject never changes (dev's contract).
         return invalid;
     }
     let was = u32::from(old.state) == dir::STATE_ACTIVE;
     let is = u32::from(new.state) == dir::STATE_ACTIVE;
-    let deactivates = t == T_SUBJECT && was && !is && linked.is_some();
+    let deactivates = t == T_SUBJECT && was && !is && bound.is_some();
     // Group membership: what to read.
     let existing = if replace {
         members_of(cx, a.id).await?
@@ -696,7 +696,7 @@ async fn apply_op(cx: &Cx<'_>, tx: &mut Tx<'_>, a: ApplyNeed<'_>) -> Result<Deci
     let mut hold = None;
     if t == T_SUBJECT && was != is {
         tx.add(active_key(), if is { 1 } else { -1 });
-        if let Some(principal) = linked {
+        if let Some(principal) = bound {
             if is {
                 tx.del(HELD, principal.clone());
                 hold = Some((principal, false));
@@ -826,7 +826,7 @@ async fn delete(
         return Ok(Decision::domain(dir::PRECONDITION));
     }
     let active = t == T_SUBJECT && u32::from(rec.state) == dir::STATE_ACTIVE;
-    let linked = cx.linked(t, &rec);
+    let bound = cx.bound_principal(t, &rec);
     let groups = if t == T_SUBJECT {
         groups_of(cx, id).await?
     } else {
@@ -835,7 +835,7 @@ async fn delete(
     let mut keys = vec![(DIR, count_key(t))];
     if active {
         keys.push((DIR, active_key()));
-        if linked.is_some() {
+        if bound.is_some() {
             keys.push((DIR, guard_key()));
         }
     }
@@ -845,11 +845,11 @@ async fn delete(
     }
     tx.read(keys).await?;
     // Deleting an ACTIVE linked subject moves its principal (a mass delete is caught too).
-    if let Some(d) = guard(cx, tx, u32::from(active && linked.is_some())) {
+    if let Some(d) = guard(cx, tx, u32::from(active && bound.is_some())) {
         return Ok(d);
     }
     let mut hold = None;
-    if let (false, true, Some(principal)) = (active, t == T_SUBJECT, linked) {
+    if let (false, true, Some(principal)) = (active, t == T_SUBJECT, bound) {
         // DELETE releases the hold (§16.188).
         tx.del(HELD, principal.clone());
         hold = Some((principal, false));

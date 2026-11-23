@@ -162,15 +162,15 @@ impl Durability {
         DurabilityLost,
     > {
         let linked_ms = busbar_kernel::store::now_ms();
-        let linked = self
+        let chained = self
             .record
             .link_notary_key(prepared, linked_ms, pass)
             .map_err(|_| DurabilityLost::observed(token, StepName::Audit))?;
-        let body = busbar_kernel_audit::notary_key::notary_key_body(linked.record())
+        let body = busbar_kernel_audit::notary_key::notary_key_body(chained.record())
             .map_err(|_| DurabilityLost::observed(token, StepName::Audit))?;
         // The certificate is a chain line: the original chain links and witnesses it like any
         // native line, so certifying this boot's live key keeps original receipts available.
-        let previous = linked
+        let previous = chained
             .record()
             .seq
             .checked_sub(1)
@@ -178,27 +178,31 @@ impl Durability {
         if !self
             .head
             .original
-            .check_link(previous, linked.record().prev_link)
+            .check_link(previous, chained.record().prev_link)
         {
             return Err(DurabilityLost::observed(token, StepName::Audit));
         }
         let entry = Entry::new(RecordClass::Transaction, body).at(linked_ms / 1_000, 0);
         let run = self
             .journal
-            .stage_audit_run(&[entry], linked.record().seq, linked.record().fingerprint.0)
+            .stage_audit_run(
+                &[entry],
+                chained.record().seq,
+                chained.record().fingerprint.0,
+            )
             .map_err(|_| DurabilityLost::observed(token, StepName::Audit))?;
         let head = Head {
-            seq: linked.record().seq,
+            seq: chained.record().seq,
             node_seq: run.records().first().map_or(0, |row| row.node_seq),
-            fp: linked.record().fingerprint.0,
+            fp: chained.record().fingerprint.0,
             wall_ms: linked_ms,
         };
         let witness = self.head.original.witness(head, &run, &self.journal);
         self.record
-            .advance_notary_key(&linked)
+            .advance_notary_key(&chained)
             .map_err(|_| DurabilityLost::observed(token, StepName::Audit))?;
         self.head.publish_original(head, witness.as_ref());
-        Ok((linked.into_record(), run))
+        Ok((chained.into_record(), run))
     }
 
     /// Caller holds the native entry lock and has reserved preparation bytes. A failed prepare
@@ -239,7 +243,7 @@ impl Durability {
         heads: busbar_kernel_audit::HeadHistory,
     ) -> Result<(), String> {
         use busbar_kernel_audit::linked_record::{
-            linked_record_from_journal_body, AuditLinkedRecord,
+            chain_record_from_journal_body, AuditChainRecord,
         };
         let mut sealed = Vec::new();
         let mut last_node_seq = 0;
@@ -247,7 +251,7 @@ impl Durability {
             if record.class != RecordClass::Transaction {
                 continue;
             }
-            match linked_record_from_journal_body(
+            match chain_record_from_journal_body(
                 &record.body,
                 &busbar_kernel::Registration::meter_class,
             ) {
@@ -280,8 +284,8 @@ impl Durability {
             sealed
                 .into_iter()
                 .filter_map(|row| match row {
-                    AuditLinkedRecord::Unit(record) => Some(*record),
-                    AuditLinkedRecord::NotaryKey(_) => None,
+                    AuditChainRecord::Unit(record) => Some(*record),
+                    AuditChainRecord::NotaryKey(_) => None,
                 })
                 .collect(),
         );
@@ -336,8 +340,8 @@ impl Durability {
         ) -> T,
     ) -> Result<T, DurabilityLost> {
         let linked_ms = busbar_kernel::store::now_ms();
-        let linked: Linked = self.record.link(prepared, linked_ms, pass);
-        self.stage_linked_custody(linked, linked_ms, token, install)
+        let chained: Linked = self.record.link(prepared, linked_ms, pass);
+        self.stage_linked_custody(chained, linked_ms, token, install)
             .map_err(|(lost, _)| lost)
     }
 
@@ -351,9 +355,9 @@ impl Durability {
         token: &Grant<DurableWrite>,
     ) -> Result<LineAt, Box<Prepared>> {
         let linked_ms = busbar_kernel::store::now_ms();
-        let linked: Linked = self.record.link(prepared, linked_ms, pass);
-        self.stage_linked_custody(linked, linked_ms, token, |line, _, _| line)
-            .map_err(|(_, linked)| Box::new(linked.unlink()))
+        let chained: Linked = self.record.link(prepared, linked_ms, pass);
+        self.stage_linked_custody(chained, linked_ms, token, |line, _, _| line)
+            .map_err(|(_, chained)| Box::new(chained.unlink()))
     }
 
     /// A line built for this node's chain (the boot incarnation copied in), not yet linked.
@@ -366,7 +370,7 @@ impl Durability {
     /// moved and the line comes back with the reason.
     fn stage_linked_custody<T>(
         &mut self,
-        linked: Linked,
+        chained: Linked,
         linked_ms: u64,
         token: &Grant<DurableWrite>,
         install: impl FnOnce(
@@ -376,43 +380,43 @@ impl Durability {
         ) -> T,
     ) -> Result<T, (DurabilityLost, Box<Linked>)> {
         // The refused line rides back boxed: the refusal is the rare path and the result stays small.
-        let refuse = |linked: Linked| {
+        let refuse = |chained: Linked| {
             (
                 DurabilityLost::observed(token, StepName::Audit),
-                Box::new(linked),
+                Box::new(chained),
             )
         };
-        let Some(previous) = linked.record().seq.checked_sub(1) else {
-            return Err(refuse(linked));
+        let Some(previous) = chained.record().seq.checked_sub(1) else {
+            return Err(refuse(chained));
         };
-        let previous_fp = if previous == 0 && linked.record().prev_hash.is_empty() {
+        let previous_fp = if previous == 0 && chained.record().prev_hash.is_empty() {
             Fingerprint::ZERO
         } else {
-            match Fingerprint::from_hex(&linked.record().prev_hash) {
+            match Fingerprint::from_hex(&chained.record().prev_hash) {
                 Some(fp) => fp,
-                None => return Err(refuse(linked)),
+                None => return Err(refuse(chained)),
             }
         };
         if !self.head.original.check_link(previous, previous_fp) {
-            return Err(refuse(linked));
+            return Err(refuse(chained));
         }
-        let Ok(entry) = audit_entry(linked.record()) else {
-            return Err(refuse(linked));
+        let Ok(entry) = audit_entry(chained.record()) else {
+            return Err(refuse(chained));
         };
         // The line's chain seq and fingerprint ride with its run, so an Ephemeral journal's cut
         // writes the audit tail into its base without reading a row (SEALING-FIX §3.9).
         let run = match self.journal.stage_audit_run(
             &[entry],
-            linked.record().seq,
-            linked.fingerprint().0,
+            chained.record().seq,
+            chained.fingerprint().0,
         ) {
             Ok(run) => run,
-            Err(_) => return Err(refuse(linked)),
+            Err(_) => return Err(refuse(chained)),
         };
         let line = LineAt {
-            chain_seq: linked.record().seq,
+            chain_seq: chained.record().seq,
             node_seq: run.records().first().map_or(0, |r| r.node_seq),
-            fp: linked.fingerprint(),
+            fp: chained.fingerprint(),
         };
         let head = Head {
             seq: line.chain_seq,
@@ -422,9 +426,9 @@ impl Durability {
         };
         let original = self.head.original.witness(head, &run, &self.journal);
         let installed = install(line, run, original.clone());
-        self.record.advance(&linked);
+        self.record.advance(&chained);
         self.head.publish_original(head, original.as_ref());
-        self.audit_ring.push(linked.into_record());
+        self.audit_ring.push(chained.into_record());
         Ok(installed)
     }
 
