@@ -1866,6 +1866,7 @@ impl EgressFarEnd<'_> {
             scope,
             caller_grant: None,
             min_valid_s: 0,
+            framed: false,
         };
         binding
             .credential(
@@ -1922,6 +1923,7 @@ impl EgressFarEnd<'_> {
             scope,
             caller_grant: None,
             min_valid_s: 0,
+            framed: false,
         };
         binding
             .grants

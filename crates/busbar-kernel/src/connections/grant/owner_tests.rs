@@ -73,6 +73,7 @@ fn request() -> UpstreamIn<'static> {
         scope: Some("scope-a"),
         caller_grant: None,
         min_valid_s: 30,
+        framed: false,
     }
 }
 fn unsupported<'a, T: Send + 'a>() -> BoxFut<'a, Result<T, PortError>> {
@@ -146,6 +147,7 @@ impl AuthPort for Rotating {
                 query: vec![],
                 cache_s: 60,
                 grant_update: self.update.then(|| SecureVec::from(b"G1".as_slice())),
+                chain_seed: None,
             })
         })
     }
