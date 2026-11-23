@@ -7,11 +7,8 @@
 //! (§A3 1t). `module:` values and settings bags are left as written: plugins own them (step 2).
 //!
 //! Not here, by the dead-pass rule: nothing converts a marker's input (1a refuses it) or a section a
-//! plane owns (its plane's own `migrate`). Two things are taken out of the 1.5.5
-//! server section (`SERVER_SECTION`), both core's own: its approved item digests, which 1.6.0 keeps in core's `trust:`
-//! ([`carry_item_approvals`]), and each registration's upstream credential (`token_exchange:`/`aud:`,
-//! the delegated-login block), which 1.6.0 keeps as core's `auth` (`crate::upstream_auth_1_5`); the rest of the section
-//! is left for the plane.
+//! plane owns (its plane's own `migrate`). 1.5.5 had no tool, agent, stream or decision section and no
+//! `transport:` or `trust:` section, so no pass converts one.
 
 use busbar_contract::yaml::{MappingExt, Pairs, Value, ValueExt};
 
@@ -35,10 +32,7 @@ pub(crate) fn run(
     // The carve-out check is first, after the overlay fold (`steps::v0`): its warning leads the
     // 1d lines and sees the document as the operator wrote it.
     retire_metadata_carve_outs(root, report);
-    crate::retired_carriers::drop_retired(root, resolved, report);
     migrate_plugin_trust(root, resolved, report)?;
-    carry_item_approvals(root, resolved, report);
-    crate::upstream_auth_1_5::carry(root, resolved, report)?;
     drop_overlay_selector(root, report);
     move_login_client_to_settings(root, report)?;
     // `advanced.response_headers.route_policy` (true or false) is carried as written (owner, UD-34):
@@ -112,163 +106,6 @@ fn migrate_plugin_trust(
     policy.insert_key("allow_untrusted", Value::from(unsigned));
     report.push(format!("plugins.trust.allow_unsigned/allow_third_party replaced with allow_untrusted: {unsigned}; invalid known-publisher signatures, revoked keys and integrity failures always refuse"));
     Ok(())
-}
-
-/// The 1.5.5 section of upstream server registrations, and the `trust:` section key their approvals are
-/// filed under in 1.6.0 (`trust.<section key>.<upstream>`, docs/configuration.md `### trust`).
-const SERVER_SECTION: &str = "tools";
-/// The members of a 1.5.5 `SERVER_SECTION` that are not a registration.
-pub(crate) const SERVER_SECTION_MEMBERS: [&str; 6] = [
-    "hooks",
-    "upstream_credentials",
-    "endpoint",
-    "routes",
-    "pools",
-    "usage_observations",
-];
-/// A 1.5.5 registration's approved items, and each item's approved digest within it.
-const ITEM_APPROVALS: &str = "tools_allow";
-const ITEM_DIGEST: &str = "schema_hash";
-/// A 1.5.5 registration's pin, and the out-of-band key its authenticity root is (absent: no root).
-const SERVER_PIN: &str = "pin";
-const SERVER_PIN_KEY: &str = "key";
-/// Core's approvals section, and the item digests of one upstream's approval.
-const TRUST: &str = "trust";
-const TRUST_ITEMS: &str = "items";
-
-/// 1.5.5 approved an item at `<SERVER_SECTION>.<server>.<ITEM_APPROVALS>.<item>.<ITEM_DIGEST>`; 1.6.0 keeps
-/// approval in core's trust, `trust.<SERVER_SECTION>.<server>.items.<item>`, the one place core's Approve reads,
-/// and the old slot is no approval. Each digest moves, as written; decided on the resolved value:
-///
-/// - a `sha256:` digest is filed there. An approval already held there is the operator's in core's
-///   home and is kept; the 1.5.5 digest is removed and reported, never written over it.
-/// - at a registration with no authenticity root (no `pin.key`, `unpinned`) 1.5.5 approved nothing:
-///   removed and reported, never filed.
-/// - a blank one approved nothing and is removed.
-/// - any other text matched no item 1.5.5 was offered, so it approved nothing: removed and reported.
-///   The item stays allowed and is refused until it is approved, as it was.
-///
-/// Nothing is refused and nothing is served that 1.5.5 did not serve. A current section (`format:`
-/// written) is the plane's and is left as written. The report names places, never a digest.
-fn carry_item_approvals(root: &mut Pairs, resolved: &Value, report: &mut Vec<String>) {
-    let Some(Value::Map(section)) = root.get_key(SERVER_SECTION) else {
-        return;
-    };
-    if section.contains_key("format") {
-        return;
-    }
-    let mut approvals: Vec<(String, String, Value)> = Vec::new();
-    for (server, def) in section {
-        let (Some(server), Value::Map(def)) = (server.as_str(), def) else {
-            continue;
-        };
-        if SERVER_SECTION_MEMBERS.contains(&server) {
-            continue;
-        }
-        let Some(Value::Map(allowed)) = def.get_key(ITEM_APPROVALS) else {
-            continue;
-        };
-        for (item, entry) in allowed {
-            let (Some(item), Value::Map(entry)) = (item.as_str(), entry) else {
-                continue;
-            };
-            if let Some(written) = entry.get_key(ITEM_DIGEST) {
-                approvals.push((server.to_owned(), item.to_owned(), written.clone()));
-            }
-        }
-    }
-    for (server, item, written) in approvals {
-        let old = format!("{SERVER_SECTION}.{server}.{ITEM_APPROVALS}.{item}.{ITEM_DIGEST}");
-        let new = format!("{TRUST}.{SERVER_SECTION}.{server}.{TRUST_ITEMS}.{item}");
-        let registration = resolved.at(SERVER_SECTION).at(server.as_str());
-        let digest = registration
-            .at(ITEM_APPROVALS)
-            .at(item.as_str())
-            .at(ITEM_DIGEST)
-            .as_str()
-            .map(str::trim)
-            .unwrap_or_default()
-            .to_ascii_lowercase();
-        // 1.5.5 approved nothing at a registration with no authenticity root (a pin with no key):
-        // its digests move nowhere, or 1.6.0 would serve what 1.5.5 refused.
-        let rooted = registration
-            .at(SERVER_PIN)
-            .at(SERVER_PIN_KEY)
-            .as_str()
-            .is_some_and(|key| !key.trim().is_empty());
-        // A blank digest approved nothing: it is removed, and nothing moves.
-        let approved = busbar_kernel::trust::plane_book::digest_of(&digest).is_some();
-        if approved && !rooted {
-            report.push(format!(
-                "{old} removed: `{SERVER_SECTION}.{server}` has no authenticity root \
-                 (`{SERVER_PIN}.{SERVER_PIN_KEY}`), so 1.5.5 approved nothing there; the item stays \
-                 allowed and is refused until the registration is pinned and the item approved at \
-                 `{new}`"
-            ));
-        } else if approved {
-            let Some(items) = trust_items(root, &server) else {
-                report.push(format!(
-                    "{old} kept: `{TRUST}.{SERVER_SECTION}.{server}` is written as something other \
-                     than a mapping, so the approval cannot be filed at `{new}`, the only place \
-                     1.6.0 approves the item"
-                ));
-                continue;
-            };
-            if items.contains_key(item.as_str()) {
-                report.push(format!(
-                    "{old} removed: `{new}` already holds the operator's approval in core's \
-                     trust, which 1.6.0 reads and keeps"
-                ));
-            } else {
-                items.push((Value::from(item.as_str()), written));
-                report.push(format!(
-                    "{old} moved to `{new}`: 1.6.0 keeps item approvals in core's trust"
-                ));
-            }
-        } else if !digest.is_empty() {
-            report.push(format!(
-                "{old} removed: it is not a `sha256:` digest, so it approved nothing; the item \
-                 stays allowed and is refused until it is approved at `{new}`"
-            ));
-        }
-        remove_item_digest(root, &server, &item);
-    }
-}
-
-/// `trust.<SERVER_SECTION>.<server>.items`, each level created when absent; `None` when one is written as
-/// something other than a mapping (the boot's strict parse names it).
-fn trust_items<'a>(root: &'a mut Pairs, server: &str) -> Option<&'a mut Pairs> {
-    if root.get_key(TRUST).is_none() {
-        crate::patch::schema_insert(root, TRUST, Value::Map(Pairs::new()));
-    }
-    let mut at: &mut Pairs = root;
-    for key in [TRUST, SERVER_SECTION, server, TRUST_ITEMS] {
-        let slot = at.entry_or_insert_with(key, || Value::Map(Pairs::new()));
-        if slot.is_null() {
-            *slot = Value::Map(Pairs::new());
-        }
-        let Value::Map(inner) = slot else {
-            return None;
-        };
-        at = inner;
-    }
-    Some(at)
-}
-
-/// Remove the 1.5.5 digest of `<item>` at `<server>`, keeping the item allowed.
-fn remove_item_digest(root: &mut Pairs, server: &str, item: &str) {
-    let Some(section) = mapping_mut(root, SERVER_SECTION) else {
-        return;
-    };
-    let Some(def) = mapping_mut(section, server) else {
-        return;
-    };
-    let Some(allowed) = mapping_mut(def, ITEM_APPROVALS) else {
-        return;
-    };
-    if let Some(entry) = mapping_mut(allowed, item) {
-        remove_kept(entry, ITEM_DIGEST);
-    }
 }
 
 /// Remove `key`, keeping the order of the rest (the patch writer never reorders an entry).

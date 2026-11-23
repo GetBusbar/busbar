@@ -93,11 +93,11 @@ fn a_1_4_and_a_1_5_0_config_are_unsupported() {
     }
 }
 
-/// Round 12 C-RETIRE: no 1.5.5 config held a transport instance. (A section that names only the retired
-/// carrier modules is decision 16's case and is accepted: `retired_carriers_tests`.)
+/// Round 12 C-RETIRE: no 1.5.5 config held a transport instance, so an unstamped one is refused whatever
+/// module it names (the retired carriers included: 1.5.5 had no transport plugins).
 #[test]
 fn an_unstamped_transport_section_is_refused() {
-    assert!(refuse(&tree("transport:\n  tcp: {module: tcp}\n")).is_ok());
+    assert!(refuse(&tree("transport:\n  tcp: {module: tcp}\n")).is_err());
     let refused = refuse(&tree("transport:\n  web: {module: http}\n")).unwrap_err();
     assert_eq!(refused.word(), "CONFIG");
     assert!(refused.to_string().contains("`transport:`"), "{refused}");
