@@ -538,7 +538,7 @@ fn invoice_micros(
     };
     let cost =
         busbar_kernel::cost::CostModel::resolve_parts(None, 0, &std::collections::BTreeMap::new());
-    invoice::derive_spend_micros_row_at_card(&view, at, card, &cost, &report.lane, &row)
+    invoice::derive_spend_micros_row_at_rate_card(&view, at, card, &cost, &report.lane, &row)
         .expect("the invoice's card prices every lane the fixture serves")
 }
 
@@ -753,7 +753,7 @@ async fn an_unpriced_class_on_a_present_card_keeps_its_counts_row_and_the_read_r
     let cost =
         busbar_kernel::cost::CostModel::resolve_parts(None, 0, &std::collections::BTreeMap::new());
     assert!(
-        invoice::derive_spend_micros_row_at_card(&view, at.ms(), card, &cost, "lane", &row)
+        invoice::derive_spend_micros_row_at_rate_card(&view, at.ms(), card, &cost, "lane", &row)
             .is_err(),
         "the read priced a class the present card is silent about"
     );
@@ -1197,8 +1197,8 @@ async fn a_planted_open_class_divergence_goes_red() {
 #[tokio::test]
 async fn binding_the_node_keeps_every_confirmed_card_in_the_native_store() {
     use crate::root::kernel::RootHistory;
-    use busbar_kernel::config::card::CardFields;
-    let card = |input| CardFields {
+    use busbar_kernel::config::card::RateCardFields;
+    let card = |input| RateCardFields {
         rate_card: Some(std::collections::BTreeMap::from([(
             "gpt".into(),
             busbar_kernel::config::RateEntryCfg {

@@ -269,12 +269,12 @@ impl MessageStreamSubject {
         {
             return Err(Failure::Admission);
         }
-        let linked = admit::admit_linked(self.plugin).map_err(|_| Failure::Admission)?;
+        let own_image = admit::admit_linked(self.plugin).map_err(|_| Failure::Admission)?;
         let image = admit::admit_bytes(&package.lib_bytes, &package.manifest, trust)
             .map_err(|_| Failure::Admission)?;
         if image.sha256() != Some(&expected)
-            || image.identity() != linked.identity()
-            || image.kind() != linked.kind()
+            || image.identity() != own_image.identity()
+            || image.kind() != own_image.kind()
         {
             return Err(Failure::Admission);
         }

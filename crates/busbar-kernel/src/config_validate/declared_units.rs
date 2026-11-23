@@ -68,7 +68,7 @@ pub fn install_declared_units(declared: DeclaredUnits) {
 /// usage is the accepted-usage rule's, never priced at 0). `lanes` are the configured lanes.
 pub(super) fn judge_declared_units(
     cfg: &RootCfg,
-    card: &BTreeMap<String, RateEntryCfg>,
+    rate_card: &BTreeMap<String, RateEntryCfg>,
     lanes: &[String],
     errors: &mut Vec<String>,
 ) {
@@ -93,7 +93,7 @@ pub(super) fn judge_declared_units(
         // section); the legacy plane also owns the unqualified lanes of a root (1.5.5) rate card.
         let owners = std::iter::once(plane.instance.as_str()).chain(plane.legacy.then_some(""));
         for own in owners {
-            judge_owner(plane, own, card, lanes, errors);
+            judge_owner(plane, own, rate_card, lanes, errors);
         }
     }
 }
@@ -103,21 +103,21 @@ pub(super) fn judge_declared_units(
 fn judge_owner(
     plane: &PlaneUnits,
     own: &str,
-    card: &BTreeMap<String, RateEntryCfg>,
+    rate_card: &BTreeMap<String, RateEntryCfg>,
     lanes: &[String],
     errors: &mut Vec<String>,
 ) {
     let present = if own.is_empty() {
-        flat_rate_card_present(card.keys().map(|key| split_plane_lane(key).0))
+        flat_rate_card_present(rate_card.keys().map(|key| split_plane_lane(key).0))
     } else {
-        card.keys().any(|key| split_plane_lane(key).0 == own)
+        rate_card.keys().any(|key| split_plane_lane(key).0 == own)
     };
     if !present {
         return;
     }
     let keys: BTreeSet<&str> = lanes
         .iter()
-        .chain(card.keys())
+        .chain(rate_card.keys())
         .map(String::as_str)
         .filter(|key| {
             let (plane, lane) = split_plane_lane(key);
@@ -126,7 +126,7 @@ fn judge_owner(
         .collect();
     for key in keys {
         let lane = split_plane_lane(key).1;
-        let entry = card.get(key);
+        let entry = rate_card.get(key);
         let missing: Vec<&str> = plane
             .open_classes()
             .filter(|class| !entry.is_some_and(|entry| entry.units.contains_key(*class)))

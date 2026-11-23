@@ -79,6 +79,39 @@ impl Signer {
                 }
         )
     }
+
+    /// Whether this build compiles the image in (the arrival answer `Images::linked` reads; the loader's own).
+    #[must_use]
+    pub fn compiled_in(&self) -> bool {
+        matches!(self, Signer::Linked)
+    }
+
+    /// Who vouched for the image, as an audit row names it: `linked` for an image this build compiles in,
+    /// else the verdict's publisher (`Trusted`) or its reason (`Allowed`).
+    #[must_use]
+    pub fn vouched_by(&self) -> String {
+        match self {
+            Signer::Linked => "linked".to_owned(),
+            Signer::Dropped { verdict, .. } => match verdict {
+                crate::sign::Verdict::Trusted { publisher, .. } => publisher.clone(),
+                crate::sign::Verdict::Allowed { reason, .. } => reason.clone(),
+            },
+        }
+    }
+
+    /// Where the image with this identity came from, as a refusal names it: `linked` for an image this build
+    /// compiles in, else its archive's file (`file_of` its identity), None when that is unknown.
+    #[must_use]
+    pub fn origin(
+        &self,
+        identity: &str,
+        file_of: &dyn Fn(&str) -> Option<String>,
+    ) -> Option<String> {
+        match self {
+            Signer::Linked => Some("linked".to_owned()),
+            Signer::Dropped { .. } => file_of(identity),
+        }
+    }
 }
 
 /// An admitted image: its verified stamp, the image that keeps it mapped, its header, and who vouched for it.

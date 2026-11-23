@@ -22,7 +22,7 @@ pub struct RoutingRequest<'a> {
     /// no reader yet.
     pub requested_model: Option<&'a str>,
     pub message_count: usize,
-    /// Number of tool definitions on the request. RESERVED for the hook seam (no reader yet).
+    /// Number of function definitions on the request. RESERVED for the hook seam (no reader yet).
     pub tool_count: usize,
     pub has_tools: bool,
     /// Sum of all text-block chars across system + messages. A v1 SIZE signal (NOT a token count).

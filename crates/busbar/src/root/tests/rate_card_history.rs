@@ -3,8 +3,8 @@
 use super::*;
 use busbar_kernel::config::RateEntryCfg;
 
-fn card(input: f64, fee: i64) -> CardFields {
-    CardFields {
+fn card(input: f64, fee: i64) -> RateCardFields {
+    RateCardFields {
         rate_card: Some(BTreeMap::from([(
             "m".to_string(),
             RateEntryCfg {
@@ -17,14 +17,14 @@ fn card(input: f64, fee: i64) -> CardFields {
             },
         )])),
         per_request_fee: fee,
-        ..CardFields::default()
+        ..RateCardFields::default()
     }
 }
 
 #[test]
 fn the_journals_cards_migrate_under_time_keys_and_collapse_duplicates() {
     use crate::root::kernel::{rate_card_from_raw, PriceTableApplied, PriceTableForm};
-    let applied = |card: &CardFields, from: u64, at: u64| {
+    let applied = |card: &RateCardFields, from: u64, at: u64| {
         let rates = card.rates();
         let built = rate_card_from_raw(&rates.raw());
         PriceTableApplied {
@@ -104,7 +104,7 @@ fn the_migration_prices_every_instant_as_devs_rebuild_did_with_a_refused_correct
             rate_card_from_raw, CorrectionBase, PriceTableApplied, PriceTableForm, RootHistory,
         };
         use crate::root::units_admin::{amendment_body, AmendmentRecord};
-        let applied = |card: &CardFields, from: u64, at: u64| {
+        let applied = |card: &RateCardFields, from: u64, at: u64| {
             let rates = card.rates();
             let built = rate_card_from_raw(&rates.raw());
             PriceTableApplied {
@@ -175,7 +175,10 @@ fn the_migration_prices_every_instant_as_devs_rebuild_did_with_a_refused_correct
                     .expect("valid legacy correction"),
             ),
         ];
-        let dev = RootHistory::restore(crate::root::kernel::journalled_cards(&records), Vec::new());
+        let dev = RootHistory::restore(
+            crate::root::kernel::journalled_rate_cards(&records),
+            Vec::new(),
+        );
         assert_eq!(
             dev.history.len(),
             3,

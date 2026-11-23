@@ -150,7 +150,7 @@ fn current_producer_output_verifies_with_wide_numbers_and_repeated_groups() {
         },
         correlation_hash: None,
         unit: busbar_kernel_audit::UnitFacts::default(),
-        linked_ms: 0,
+        chained_ms: 0,
         seq: 1,
         prev_hash: String::new(),
         recipe: Recipe::V8,
@@ -158,7 +158,7 @@ fn current_producer_output_verifies_with_wide_numbers_and_repeated_groups() {
         signature: None,
         key_id: None,
     };
-    record.linked_ms = 1_700_000_000_123;
+    record.chained_ms = 1_700_000_000_123;
     record.hash = AuditChain::digest_of(&record);
     let records = vec![record];
     let mut range: Value =
@@ -606,7 +606,7 @@ fn link_records(recipe: busbar_kernel_audit::Recipe) -> Vec<busbar_kernel_audit:
                 minted_via: None,
                 delegate: None,
             },
-            linked_ms: 1_700_000_000_000 + seq,
+            chained_ms: 1_700_000_000_000 + seq,
             seq,
             prev_hash: previous.clone(),
             recipe: recipe.clone(),

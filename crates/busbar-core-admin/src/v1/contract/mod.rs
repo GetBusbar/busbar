@@ -3,6 +3,28 @@
 
 use serde::Serialize;
 
+// The schema of an opaque JSON member (`HookView.status`, `EffectiveConfigView.planes`): any value,
+// inlined under the name `AnyValue`, the boolean schema `true`. The member is a
+// `busbar_contract::json::Value`, which has no schema of its own; this stands in for it, so the
+// document states exactly what it stated for an opaque member before.
+#[cfg(feature = "openapi-schema")]
+struct AnyJson;
+
+#[cfg(feature = "openapi-schema")]
+impl schemars::JsonSchema for AnyJson {
+    fn inline_schema() -> bool {
+        true
+    }
+
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "AnyValue".into()
+    }
+
+    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::Schema::from(true)
+    }
+}
+
 pub mod taxonomy;
 pub use super::plugin_configuration::{PluginConfiguration, PluginConfigurationSection};
 
@@ -667,7 +689,8 @@ pub struct HookView {
     pub attachments: Vec<HookAttachment>,
     /// `GET /hooks?include=status`: this hook's `GET /hooks/{name}/status` body. Absent unless asked.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub status: Option<serde_json::Value>,
+    #[cfg_attr(feature = "openapi-schema", schemars(with = "Option<AnyJson>"))]
+    pub status: Option<busbar_contract::json::Value>,
     /// `GET /hooks?include=health`: this hook's `GET /hooks/{name}/health` body. Absent unless asked.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub health: Option<HookHealthView>,
@@ -1192,7 +1215,11 @@ pub struct EffectiveConfigView {
     /// Each configured plane's own configuration, keyed by its instance id: exactly the `config`
     /// `GET /kinds/{kind}/instances/{id}` serves for that plane (its declared root section and the
     /// sections it owns, under the secret rule). Core does not read inside it.
-    pub planes: std::collections::BTreeMap<String, serde_json::Value>,
+    #[cfg_attr(
+        feature = "openapi-schema",
+        schemars(with = "std::collections::BTreeMap<String, AnyJson>")
+    )]
+    pub planes: std::collections::BTreeMap<String, busbar_contract::json::Value>,
     pub providers: Vec<ProviderView>,
     /// The effective connection library, one row per entry, by name: the deployed entries and the
     /// shipped-only catalog entries. Empty when the generation captured no configured view.

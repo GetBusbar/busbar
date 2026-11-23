@@ -94,7 +94,7 @@ fn line(era: signed::BillingEra) -> AuditRecord {
             billing: Some(billing),
             ..UnitFacts::at(20000)
         },
-        linked_ms: 20001,
+        chained_ms: 20001,
         seq: 1,
         prev_hash: String::new(),
         recipe: Recipe::V9,

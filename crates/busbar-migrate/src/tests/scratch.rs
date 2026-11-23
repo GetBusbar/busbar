@@ -115,6 +115,11 @@ pub(crate) fn facts() -> crate::Facts {
             names: |_| false,
             digest: |_| Err("no secret source resolves in this test".to_owned()),
         },
+        // The distribution's installed exporter roles, as the root hands them in.
+        exporter_roles: crate::ExporterRoles {
+            metrics: "prometheus".to_owned(),
+            traces: "otlp".to_owned(),
+        },
     }
 }
 

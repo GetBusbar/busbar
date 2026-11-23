@@ -1812,13 +1812,14 @@ pub fn resolve_export_in(
                 (false, None)
             }
         };
+        let installed_modules = || crate::export::plugin::installed_modules(out.read.get());
         if let Some(instance) = crate::export::plugin::configured_instance(
             name,
             def,
             projection,
             axis.map(|(_, problems, _)| problems),
             scrape,
-            || crate::export::plugin::linked_modules(out.read.get()),
+            installed_modules,
             errors,
         ) {
             if scrape {
@@ -1984,7 +1985,7 @@ fn resolve_advised(
         deploy
             .plane_rate_cards
             .values()
-            .flat_map(|card| card.keys()),
+            .flat_map(|rate_card| rate_card.keys()),
     ) {
         if name.chars().any(char::is_control) {
             errors

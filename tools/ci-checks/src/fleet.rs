@@ -30,6 +30,10 @@ pub(crate) struct Entry {
     pub alias: Option<String>,
     pub manifest_name: Option<String>,
     pub former_names: Vec<String>,
+    /// Third-party crates the plugin consumes through a GetBusbar fork (`port_crates:`).
+    pub port_crates: Vec<String>,
+    /// The `port_crates` whose fork lives on the GitLab (`gitlab_ports:`).
+    pub gitlab_ports: Vec<String>,
     /// The entry's kind (`store`, `plane`, ...).
     pub kind: Option<String>,
     /// The `module:` spellings it no longer answers to.
@@ -120,6 +124,10 @@ pub(crate) fn parse_registry(text: &str) -> Registry {
             entry.manifest_name = Some(unquote(strip_comment(rest)));
         } else if let Some(rest) = trimmed.strip_prefix("former_names:") {
             entry.former_names = inline_list(strip_comment(rest));
+        } else if let Some(rest) = trimmed.strip_prefix("port_crates:") {
+            entry.port_crates = inline_list(strip_comment(rest));
+        } else if let Some(rest) = trimmed.strip_prefix("gitlab_ports:") {
+            entry.gitlab_ports = inline_list(strip_comment(rest));
         } else if let Some(rest) = trimmed.strip_prefix("kind:") {
             entry.kind = Some(unquote(strip_comment(rest)));
         } else if let Some(rest) = trimmed.strip_prefix("retired:") {

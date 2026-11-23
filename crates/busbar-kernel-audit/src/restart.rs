@@ -119,7 +119,7 @@ pub enum WalkOutcome {
         to_node_seq: u64,
         /// The anchor stamp's `every`.
         every: u64,
-        /// Line T's `linked_ms`: the last durable activity before the crash.
+        /// Line T's `chained_ms`: the last durable activity before the crash.
         down_from_ms: u64,
     },
     /// The anchor is a page of another host: this process writes nothing for the node.
@@ -363,8 +363,8 @@ pub fn reference_walk_tail(items: &[TailItem], cx: &WalkContext<'_>) -> WalkOutc
     }
     let span = span_ms(stamp.every);
     let first = lines[first_after].0;
-    if tail.linked_ms.saturating_sub(first.linked_ms) > span
-        || first.linked_ms.saturating_add(span) < stamp.stamped_ms
+    if tail.chained_ms.saturating_sub(first.chained_ms) > span
+        || first.chained_ms.saturating_add(span) < stamp.stamped_ms
     {
         return unsealed(BreakReason::Span);
     }
@@ -378,7 +378,7 @@ pub fn reference_walk_tail(items: &[TailItem], cx: &WalkContext<'_>) -> WalkOutc
         fingerprint,
         to_node_seq: tail_node_seq,
         every: stamp.every,
-        down_from_ms: tail.linked_ms,
+        down_from_ms: tail.chained_ms,
     }
 }
 
