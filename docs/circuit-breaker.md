@@ -123,6 +123,10 @@ breaker:
     min_requests: 5     # never trip on fewer than 5 in-window outcomes
 ```
 
+Each breaker cell retains counts for its most recent 1,024 seconds with at least one recorded
+outcome. All outcomes within each retained second contribute to the rate. A longer window
+can omit older outcomes once the cell has recorded traffic in more than 1,024 distinct seconds.
+
 **`consecutive`**: trips after `consecutive_n` consecutive failures, regardless of interspersed successes in the wider window. More aggressive; a good choice for a pool whose members are either fully up or fully down (batch APIs, fine-tuned models with narrow failure modes).
 
 ```yaml
