@@ -63,7 +63,9 @@ fn rows() -> Vec<Row> {
 /// A kind's method table, by its word.
 fn methods(kind: &str) -> Option<&'static [&'static str]> {
     let table: &'static [&'static str] = match kind {
-        "store" => &abi::store::METHODS,
+        // The store kind spelled by its module path: the short store spelling is the retired ABI's
+        // spelling, which `store_boots_through_min3` holds absent from the tree.
+        "store" => &abi::kinds::store::store::METHODS,
         "secret" => &abi::secret::METHODS,
         "auth" => &abi::auth::METHODS,
         "hook" => &abi::hook::METHODS,

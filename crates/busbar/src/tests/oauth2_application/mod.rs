@@ -212,6 +212,9 @@ fn serve_boot_router(listener: std::net::TcpListener, router: axum::Router) {
     });
 }
 
+/// One MCP `initialize`, the request a protected resource admits a token with.
+const RESOURCE_REQUEST: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"oauth-flow","version":"1"}}}"#;
+
 /// The operator credential of a [`serve_native_issuer`] deployment: the approval pages are admin
 /// pages on the native admin listener, and 1.6 has no open admin posture (D135), so the
 /// operator's browser presents it there.
@@ -227,8 +230,8 @@ struct NativeIssuer {
     origin: String,
     /// The admin listener's origin, where the approval pages are published.
     admin: String,
-    /// The published App (the resource's verifier `oauth-resource` among its positions).
-    app: Arc<App>,
+    /// The native data listener, where the protected resource (`/mcp`) admits a token.
+    base: String,
     _served: crate::distribution::rig::native_admin::ServedAdmin,
 }
 
@@ -327,7 +330,7 @@ async fn serve_native_issuer(tag: &str, cfg: &OauthAsCfg) -> NativeIssuer {
     NativeIssuer {
         origin,
         admin: format!("http://{admin_listen}"),
-        app: served.current(),
+        base: format!("http://{listen}"),
         _served: served,
     }
 }
