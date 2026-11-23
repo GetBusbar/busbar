@@ -3,8 +3,6 @@
 
 use super::*;
 
-use busbar_kernel::store::{LaneHealthSnapshot, PoolCellHealthSnapshot};
-
 mod availability;
 mod breaker;
 pub(crate) use breaker::*;
@@ -18,51 +16,6 @@ pub(crate) use busbar_kernel_breaker::{BreakerUnit, DestinationId};
 
 pub(crate) fn lane_destination(lane: usize) -> DestinationId {
     DestinationId::new(lane as u64)
-}
-
-impl HealthState {
-    pub(crate) fn restore_health_impl(&self, restored: &[LaneHealthSnapshot]) {
-        for (idx, lane) in self.lanes.iter().enumerate() {
-            let Some(snap) = restored
-                .iter()
-                .find(|s| s.member == lane.member && s.route == lane.route)
-            else {
-                continue;
-            };
-
-            if let (Some(new_cap), true) = (lane.budget.remaining(), snap.budget >= 0) {
-                lane.budget.restore(snap.budget.min(new_cap));
-            }
-            lane.cell.restore(CellSnapshot {
-                state: snap.breaker_state,
-                cooldown_until: snap.cooldown_until,
-                streak: snap.streak,
-                err: 0,
-            });
-            lane.dead.store(snap.dead, Ordering::Relaxed);
-            lane.dead_reason
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone_from(&snap.dead_reason);
-            lane.ok.reset_to(snap.ok);
-            lane.err.store(snap.err, Ordering::Relaxed);
-            lane.client_fault
-                .store(snap.client_fault, Ordering::Relaxed);
-            lane.latency_ewma_bits
-                .store(snap.latency_ewma_bits, Ordering::Relaxed);
-            lane.trips.store(snap.trips, Ordering::Relaxed);
-            lane.last_trip_at
-                .store(snap.last_trip_at, Ordering::Relaxed);
-            for cs in &snap.cells {
-                self.pool_cell(&cs.pool, idx).restore(CellSnapshot {
-                    state: cs.breaker_state,
-                    cooldown_until: cs.cooldown_until,
-                    streak: cs.streak,
-                    err: cs.err,
-                });
-            }
-        }
-    }
 }
 
 pub(crate) type PoolCellMap = std::collections::HashMap<usize, Vec<(Box<str>, Arc<FsmCell>)>>;
@@ -164,20 +117,6 @@ impl HealthState {
             pool_cells: std::sync::RwLock::new(std::collections::HashMap::new()),
             unit,
         }
-    }
-
-    #[cold]
-    #[inline(never)]
-    pub(crate) fn new_with_limits_restored(
-        lanes: Vec<LaneData>,
-        hard_down_cooldown_secs: u64,
-        max_honored_retry_after_secs: u64,
-        restored: &[LaneHealthSnapshot],
-    ) -> Self {
-        let store =
-            Self::new_with_limits(lanes, hard_down_cooldown_secs, max_honored_retry_after_secs);
-        store.restore_health_impl(restored);
-        store
     }
 
     pub(crate) fn get_lane(&self, lane: usize) -> &Arc<LaneState> {

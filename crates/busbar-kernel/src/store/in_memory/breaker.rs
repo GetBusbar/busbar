@@ -31,15 +31,6 @@ impl StripedCounter {
     pub(crate) fn sum(&self) -> u64 {
         self.slots.iter().map(|s| s.0.load(Ordering::Relaxed)).sum()
     }
-
-    pub(crate) fn reset_to(&self, v: u64) {
-        for (i, s) in self.slots.iter().enumerate() {
-            s.0.store(
-                if i == self.slots.len() - 1 { v } else { 0 },
-                Ordering::Relaxed,
-            );
-        }
-    }
 }
 
 pub(crate) fn to_state(s: FsmState) -> BreakerState {

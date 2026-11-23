@@ -69,7 +69,9 @@ fn race1_a_fresh_trip_is_never_read_with_a_stale_cooldown() {
         &store,
         |s| s.recover_lane(0, HealthState::now_secs()),
         |s| {
-            let _ = s.record_hard_down_all_cells(0, "race1", HealthState::now_secs());
+            let _ = s
+                .unit
+                .hard_down_all(lane_destination(0), HealthState::now_secs());
         },
         move |s| matches!(s.lane_breaker_state(0, now), BreakerState::Open { until } if until <= now),
         false,
@@ -107,7 +109,9 @@ fn race3_a_refusal_carries_the_cooldown_that_refused_it() {
         &store,
         |s| s.force_open_in("p", 0, 0),
         |s| {
-            let _ = s.record_hard_down_all_cells(0, "race3", HealthState::now_secs());
+            let _ = s
+                .unit
+                .hard_down_all(lane_destination(0), HealthState::now_secs());
         },
         move |s| match s.try_admit_breaker("p", 0, now) {
             Ok(_) => false,
