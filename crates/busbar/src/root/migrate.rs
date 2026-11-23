@@ -1073,6 +1073,12 @@ fn normalize_in(
     })
     .map_err(text_of)?;
     check(applied.text())?;
+    // Nothing settled differs from the document read and no secret file is planned: there is
+    // nothing to write, so the directory lock (5L) is not taken and its file is not created. A
+    // boot that changes nothing adds nothing beside config.yaml.
+    if applied.text() == seen.as_str() && applied.secrets().is_empty() {
+        return Ok(());
+    }
     let wanted = SecureString::from(applied.text());
     // The secret files are written first, under the same lock and only when config.yaml is still
     // the document read: config.yaml never names a `.secret` file that was not written.
