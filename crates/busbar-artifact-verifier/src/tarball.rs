@@ -28,8 +28,18 @@ pub fn is_plugin_tarball(file: &str) -> bool {
 }
 
 pub fn package(manifest: &Manifest, lib_name: &str, lib_bytes: &[u8]) -> Result<Vec<u8>, String> {
+    if lib_name.is_empty()
+        || lib_name == MANIFEST_FILE
+        || lib_name.contains('/')
+        || lib_name.contains('\\')
+    {
+        return Err(format!("invalid library file name '{lib_name}'"));
+    }
+    check_member_size(lib_bytes.len() as u64, MAX_LIB_BYTES, "library")?;
     let manifest_json =
         json::to_vec_pretty(manifest).map_err(|e| format!("manifest serialize failed: {e}"))?;
+    check_member_size(manifest_json.len() as u64, MAX_MANIFEST_BYTES, "manifest")?;
+
     let gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
     let mut tar = tar::Builder::new(gz);
     let mut add = |name: &str, bytes: &[u8]| -> Result<(), String> {
@@ -41,13 +51,6 @@ pub fn package(manifest: &Manifest, lib_name: &str, lib_bytes: &[u8]) -> Result<
         tar.append_data(&mut header, name, bytes)
             .map_err(|e| format!("tar append '{name}' failed: {e}"))
     };
-    if lib_name.is_empty()
-        || lib_name == MANIFEST_FILE
-        || lib_name.contains('/')
-        || lib_name.contains('\\')
-    {
-        return Err(format!("invalid library file name '{lib_name}'"));
-    }
     add(MANIFEST_FILE, &manifest_json)?;
     add(lib_name, lib_bytes)?;
     let gz = tar
@@ -59,17 +62,22 @@ pub fn package(manifest: &Manifest, lib_name: &str, lib_bytes: &[u8]) -> Result<
 
 const MEMBER_RESERVE_CEILING: u64 = 64 * 1024;
 
+fn check_member_size(size: u64, cap: u64, what: &str) -> Result<(), String> {
+    if size > cap {
+        return Err(format!(
+            "{what} member is {size} bytes, exceeding the {cap}-byte cap"
+        ));
+    }
+    Ok(())
+}
+
 fn read_entry_bounded<R: std::io::Read>(
     entry: &mut tar::Entry<'_, R>,
     cap: u64,
     what: &str,
 ) -> Result<Vec<u8>, String> {
     let size = entry.size();
-    if size > cap {
-        return Err(format!(
-            "{what} member is {size} bytes, exceeding the {cap}-byte cap"
-        ));
-    }
+    check_member_size(size, cap, what)?;
 
     let mut buf = Vec::with_capacity(size.min(MEMBER_RESERVE_CEILING) as usize);
 
@@ -183,4 +191,48 @@ pub fn unpack(bytes: &[u8]) -> Result<UnpackedPlugin, String> {
         lib_name,
         lib_bytes,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        check_member_size, json, package, unpack, Manifest, MAX_LIB_BYTES, MAX_MANIFEST_BYTES,
+    };
+
+    #[test]
+    fn package_enforces_the_serialized_manifest_size_cap() {
+        let mut manifest = Manifest::default();
+        let base_size = json::to_vec_pretty(&manifest).unwrap().len() as u64;
+        let exact_description_len = (MAX_MANIFEST_BYTES - base_size) as usize;
+        manifest.description = "x".repeat(exact_description_len);
+        assert_eq!(
+            json::to_vec_pretty(&manifest).unwrap().len() as u64,
+            MAX_MANIFEST_BYTES
+        );
+        let archive = package(&manifest, "lib.so", b"library bytes").unwrap();
+        assert_eq!(
+            unpack(&archive).unwrap().manifest.description.len(),
+            exact_description_len
+        );
+
+        manifest.description = "x".repeat(MAX_MANIFEST_BYTES as usize + 1);
+        let oversized_manifest_size = base_size + manifest.description.len() as u64;
+        assert_eq!(
+            package(&manifest, "lib.so", b"library bytes").unwrap_err(),
+            format!("manifest member is {oversized_manifest_size} bytes, exceeding the {MAX_MANIFEST_BYTES}-byte cap")
+        );
+    }
+
+    #[test]
+    fn library_member_size_check_accepts_the_cap_and_refuses_one_byte_over() {
+        assert_eq!(
+            check_member_size(MAX_LIB_BYTES, MAX_LIB_BYTES, "library"),
+            Ok(())
+        );
+        let oversized = MAX_LIB_BYTES + 1;
+        assert_eq!(
+            check_member_size(oversized, MAX_LIB_BYTES, "library").unwrap_err(),
+            format!("library member is {oversized} bytes, exceeding the {MAX_LIB_BYTES}-byte cap")
+        );
+    }
 }
