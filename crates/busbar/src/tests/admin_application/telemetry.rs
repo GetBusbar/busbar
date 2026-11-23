@@ -73,6 +73,11 @@ async fn served_admin(
         "providers": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
+        // The plugin policy the deployment boots under, stated in the document itself: the file a
+        // reload rebuilds from must admit the same modules, or its plugins: block names the default
+        // directory, which admits nothing this process staged, and the reload is refused 400
+        // `invalid_config` ("the modules this configuration's plugins: block admits cannot be judged").
+        "plugins": crate::root::test_plugins::config_document(&plugins),
         "advanced": {  },
         "identity-providers": {},
     });
