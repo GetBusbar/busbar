@@ -307,8 +307,10 @@ pub(crate) fn fund_original_page(
     let mut guard = retained
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    // A node whose terminal storage is not bound holds no entry (`install_native` refuses before
+    // any effect): its book is empty, not refusing, so the notary's chain stays continuous.
     let Some(book) = guard.as_mut() else {
-        return PageFunding::Refused(cursor);
+        return PageFunding::Empty(cursor.map_or(0, |held| held.upper));
     };
     let mut position = cursor.unwrap_or_else(|| OriginalPageCursor {
         last: None,
@@ -355,8 +357,9 @@ pub(crate) fn deliver_original_page(
     let mut guard = retained
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    // No terminal book: no entry to deliver to, the page completes.
     let Some(book) = guard.as_mut() else {
-        return PageDelivery::Refused;
+        return PageDelivery::Complete;
     };
     // The producer supplies its original captured horizon, even on first delivery.
     let Some(mut position) = cursor else {
@@ -507,15 +510,17 @@ impl NativeNodeHandle {
     /// THE ELECTED END, SEALED NOW (MONEY-CKPT-SEAL): the step the Node's pulse would take on its
     /// next tick, taken by the unit's end itself. Its money transfers and its one audit line is
     /// staged under the entry lock, so the checkpoint the transfer makes terminal is never judged
-    /// before its line exists. `false` when the entry is not reachable (the Node is gone, the
+    /// before its line exists. `Ok(false)` when the entry is not reachable (the Node is gone, the
     /// entry is another's, or its terminal is not elected): the caller then transfers the money
-    /// alone, as before.
-    pub(crate) fn seal_ended(&self) -> bool {
+    /// alone, as before. `Err(TerminalStage)` when the entry was reached and its terminal stage
+    /// was refused (no line staged): the unit's finish fails, and the entry keeps its exact
+    /// custody for the Node pulse, which retries the same step.
+    pub(crate) fn seal_ended(&self) -> Result<bool, InputError> {
         let Some(node) = self.node.upgrade() else {
-            return false;
+            return Ok(false);
         };
         let Some(durability) = node.book.get().cloned() else {
-            return false;
+            return Ok(false);
         };
         let mut guard = node
             .lost
@@ -524,10 +529,13 @@ impl NativeNodeHandle {
         let Some(native) = native_mut(&mut guard, self.class, self.key, self.call)
             .filter(|native| native.terminal.is_some())
         else {
-            return false;
+            return Ok(false);
         };
-        node.stage_terminal(&durability, native, self.key);
-        true
+        if node.stage_terminal(&durability, native, self.key) {
+            Ok(true)
+        } else {
+            Err(InputError::TerminalStage)
+        }
     }
 
     /// Output that never registered: W04's opaque carrier receipt (`carrier_retired`) plus the
@@ -656,9 +664,20 @@ impl Node {
         let Some(durability) = self.book.get().cloned() else {
             return 0;
         };
+        // Stage every candidate's terminal and audit line first (synchronous, under the entry
+        // lock): the journal then holds the whole pulse as pending runs, and the first confirm
+        // commits them as ONE group instead of one commit per entry.
+        let mut staged = [None; NATIVE_PULSE_CANDIDATES];
+        for (slot, candidate) in staged.iter_mut().zip(candidates) {
+            if let Some((class, key, call)) = candidate {
+                if self.stage_native(&durability, class, key, call) {
+                    *slot = Some((class, key, call));
+                }
+            }
+        }
         let mut retired = 0;
-        for (class, key, call) in candidates.into_iter().flatten() {
-            if self.advance_native(&durability, class, key, call).await {
+        for (class, key, call) in staged.into_iter().flatten() {
+            if self.advance_native(class, key, call).await {
                 retired += 1;
             }
         }
@@ -756,16 +775,28 @@ impl Node {
         true
     }
 
-    /// Advance one original entry. Every failure leaves it installed with its exact custody;
-    /// it is rejoined by class, key and original call after each unlocked step.
-    async fn advance_native(
+    /// Money transfer, frozen inputs and journal stage of one original entry: synchronous, under
+    /// its entry lock. `true` once the entry's audit line is staged.
+    fn stage_native(
         &self,
         durability: &Arc<std::sync::Mutex<crate::root::durability::Durability>>,
         class: AdmissionClass,
         key: UnitKey,
         call: CallId,
     ) -> bool {
-        // Money transfer, frozen inputs and journal stage: synchronous, under the entry lock.
+        let mut guard = self
+            .lost
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(native) = native_mut(&mut guard, class, key, call) else {
+            return false;
+        };
+        self.stage_terminal(durability, native, key)
+    }
+
+    /// Advance one STAGED original entry. Every failure leaves it installed with its exact
+    /// custody; it is rejoined by class, key and original call after each unlocked step.
+    async fn advance_native(&self, class: AdmissionClass, key: UnitKey, call: CallId) -> bool {
         let unconfirmed = {
             let mut guard = self
                 .lost
@@ -774,9 +805,6 @@ impl Node {
             let Some(native) = native_mut(&mut guard, class, key, call) else {
                 return false;
             };
-            if !self.stage_terminal(durability, native, key) {
-                return false;
-            }
             if native.journal_confirmed {
                 None
             } else {
