@@ -93,7 +93,7 @@ pub(crate) fn run_in(
         return Ok(());
     };
     let migrated = (probe.env)(MIGRATED_ENV).is_some();
-    let Some(plan) = plan_text(
+    let Some(mut plan) = plan_text(
         config,
         &text,
         migrated,
@@ -105,6 +105,10 @@ pub(crate) fn run_in(
     else {
         return Ok(());
     };
+    // The converting boot judges the planned document before the write can resolve a 1.5.5 admin
+    // token reference, so it reads it in the settings shape the write gives it; the write itself
+    // resolves the reference and writes the digest.
+    plan.hold_judged_operator_tokens().map_err(text_of)?;
     for line in plan.report() {
         if warns(line) {
             tracing::warn!(target: "busbar::migrate", "{line}");
