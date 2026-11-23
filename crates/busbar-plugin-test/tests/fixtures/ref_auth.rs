@@ -55,6 +55,9 @@ fn read(config: &[u8]) -> Result<(Vec<u8>, String), Fail> {
                 "config must be {\"key\": text, \"subject\": text}",
             )
         })?;
+    if bag.remove("style").is_some_and(|s| s != FRAME_STYLE) {
+        return Err(Fail::refused_because(R_CONFIG, "unknown outbound style"));
+    }
     match (bag.remove("key"), bag.remove("subject")) {
         (Some(key), Some(subject)) if !key.is_empty() && !subject.is_empty() && bag.is_empty() => {
             Ok((key.into_bytes(), subject))
@@ -95,7 +98,7 @@ impl Open for RefAuth {
 
     fn describe(d: &mut Describe<'_>) {
         d.schema(
-            r#"{"type":"object","required":["key","subject"],"additionalProperties":false,"properties":{"key":{"type":"string","minLength":1},"subject":{"type":"string","minLength":1}}}"#,
+            r#"{"type":"object","required":["key","subject"],"additionalProperties":false,"properties":{"key":{"type":"string","minLength":1},"subject":{"type":"string","minLength":1},"style":{"enum":["hmac-chain"]}}}"#,
         );
         d.methods(auth::M_VERIFY | auth::M_OUTBOUND | auth::M_FRAME);
         d.facts(auth::FB_NEEDS_BODY);
@@ -201,4 +204,4 @@ impl Auth for RefAuth {
 /// Lowercase hex digits, for the seed header.
 const HEX: &[u8; 16] = b"0123456789abcdef";
 
-busbar_plugin_abi::plugin!(Auth, RefAuth, name: "reference-auth");
+busbar_plugin_abi::plugin!(Auth, RefAuth, former_names: "ref-auth", name: "reference-auth");
