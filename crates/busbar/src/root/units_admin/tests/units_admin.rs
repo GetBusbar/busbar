@@ -510,6 +510,7 @@ async fn answered_under(
     door: busbar_kernel::auth::AdminDoor,
     request: AdminRequest,
 ) -> AdminAnswer {
+    busbar_kernel::audit::auditlog::ensure_global_audit_stream_registered().await;
     let units = crate::root::kernel::ProductionUnits::admin_only(
         Arc::new(AnsweringDispatch),
         a_door_answering(door),
@@ -2027,16 +2028,6 @@ async fn each_view_serves_the_figures_the_ledger_holds() {
 async fn real_admin_dispatch() -> RealAdmin {
     crate::dist_root_install::install();
     busbar_core_admin::install();
-    let gov = Arc::new(
-        busbar_kernel::governance::GovState::new_with_core(
-            crate::root::real_store::core().await,
-            Some("admin-token".into()),
-            None,
-        )
-        .await
-        .expect("governance"),
-    );
-    crate::dist_root_install::install();
     // The linked operator credential is bound and opened by the app build from its settings: the
     // SHA-256 digest of the fixture admin token (governance holds no operator digest, MR-D).
     let operator = crate::root::test_plugins::bind_operator();
@@ -2081,15 +2072,24 @@ async fn real_admin_dispatch() -> RealAdmin {
         .expect("the real admin deployment resolves");
     let rules = std::sync::Arc::new(crate::root::door_steps::Rules::default())
         as std::sync::Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let (mut built, rotate, limits) = crate::root::real_store::build_app(
-        crate::root::test_plugins::plaintext_listeners(config),
-        crate::root::test_plugins::trusted_config(&directory),
+    let config = crate::root::test_plugins::plaintext_listeners(config);
+    let plugins = crate::root::test_plugins::trusted_config(&directory);
+    let (opened, serving) = crate::root::min3_boot::fixture::open(&config, &plugins, rules)
+        .await
+        .expect("the admin fixture opens its configured native images")
+        .admit_serving()
+        .await;
+    let (mut built, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
+        config.clone(),
+        plugins,
         None,
         Default::default(),
         Default::default(),
         (None, None),
         None,
-        &rules,
+        &opened.rules,
+        Some(opened.core),
+        false,
     )
     .await
     .expect("the product builds the actual admin application");
@@ -2118,8 +2118,12 @@ async fn real_admin_dispatch() -> RealAdmin {
     if let Some(rotate) = rotate {
         rotate.await;
     }
-    built.governance = Some(gov);
+    let auth = serving
+        .install_admin(&config, &mut built, &[])
+        .await
+        .expect("the operator listener installs its configured native admin chain");
     let app = std::sync::Arc::new(built);
+    busbar_kernel::audit::auditlog::register_test_audit_stream(&app).await;
     let handle = Arc::new(busbar_kernel::state::AppHandle::new(Arc::clone(&app)));
     RealAdmin {
         dispatch: RouterDispatch::new(
@@ -2128,6 +2132,7 @@ async fn real_admin_dispatch() -> RealAdmin {
             Arc::new(busbar_core_admin::keys::KeyReplayCache::new()),
         ),
         handle,
+        _auth: auth,
     }
 }
 
@@ -2138,6 +2143,7 @@ async fn real_admin_dispatch() -> RealAdmin {
 struct RealAdmin {
     dispatch: RouterDispatch,
     handle: Arc<busbar_kernel::state::AppHandle>,
+    _auth: crate::root::min3_boot::fixture::auth::AuthFixture,
 }
 
 /// One request the operator listener accepted: the bound unit the node answers, the physical
