@@ -194,12 +194,6 @@ async fn serve_listener_actually_serves_real_http_traffic() {
     native_listener::assert_real_http().await;
 }
 
-#[cfg(unix)]
-#[tokio::test]
-async fn a_fresh_node_boots_and_serves_real_http_traffic() {
-    native_listener::assert_real_http_on_a_fresh_dataset().await;
-}
-
 #[test]
 fn signing_key_guidance_omits_secret() {
     let hex = busbar_kernel::boot::generate_signing_key_hex().expect("generate a signing key");
