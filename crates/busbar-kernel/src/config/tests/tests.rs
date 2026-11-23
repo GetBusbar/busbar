@@ -216,7 +216,7 @@ fn test_removed_auth_keys_are_rejected_at_parse() {
         ("client_tokens: [\"sk-bb-legacy\"]", "client_tokens"),
         ("modules:\n  sso:\n    allowed_groups: [eng]", "modules"),
         ("upstream_credentials: passthrough", "upstream_credentials"),
-        ("methods:\n  oidc:\n    issuer: https://idp", "methods"),
+        ("methods:\n  example:\n    issuer: https://idp", "methods"),
     ] {
         let err = busbar_contract::yaml::from_str::<crate::config::AuthDeployCfg>(yaml)
             .expect_err("a removed auth key must be rejected at parse");
@@ -439,11 +439,11 @@ pools:
 #[test]
 fn test_provider_path_override_resolves() {
     let mut defs = HashMap::new();
-    let mut def = provider_def("acme", "https://api.z.ai/api/paas/v4");
+    let mut def = provider_def("acme", "https://api.example.com/api/paas/v4");
     def.path = Some("/chat/completions".to_string());
-    defs.insert("zai-payg".to_string(), def);
+    defs.insert("example-payg".to_string(), def);
 
-    let mut dep = provider_deploy("ZAI_KEY");
+    let mut dep = provider_deploy("EXAMPLE_KEY");
 
     dep.health = Some(HealthCfg {
         mode: HealthMode::Dead,
@@ -451,24 +451,27 @@ fn test_provider_path_override_resolves() {
         timeout_secs: None,
     });
     let mut deploy = base_deploy();
-    deploy.providers.insert("zai-payg".to_string(), dep);
+    deploy.providers.insert("example-payg".to_string(), dep);
 
     let cfg = resolve(&deploy, &defs).expect("resolve");
     assert_eq!(
-        cfg.providers["zai-payg"].path.as_deref(),
+        cfg.providers["example-payg"].path.as_deref(),
         Some("/chat/completions"),
         "catalog path override must resolve into ProviderCfg"
     );
 
     assert_eq!(
-        cfg.providers["zai-payg"].health.as_ref().map(|h| h.mode),
+        cfg.providers["example-payg"]
+            .health
+            .as_ref()
+            .map(|h| h.mode),
         Some(HealthMode::Dead),
         "config.yaml provider health must resolve into ProviderCfg"
     );
 
     assert_eq!(
-        cfg.providers["zai-payg"].api_key,
-        crate::config::secret::descriptor_reference("ZAI_KEY")
+        cfg.providers["example-payg"].api_key,
+        crate::config::secret::descriptor_reference("EXAMPLE_KEY")
     );
 }
 
@@ -613,7 +616,7 @@ fn with_no_plane_registered_pools_and_every_plane_section_refuse_cleanly() {
         );
         return;
     }
-    // ROOT-TERM-CUT (DESIGN-REFINE G2): `pools:` is the llm plane's root term, no core section, so
+    // ROOT-TERM-CUT (DESIGN-REFINE G2): `pools:` is a plane's root term, no core section, so
     // it reaches the plane that states it and, like every plane section, a section no admitted plane
     // answers to is refused by name (WP1-GAP-plane-sections r3 §2.2 rule 3).
     let pools = "providers: {}\npools:\n  fast:\n    members: [m]\n";
@@ -904,7 +907,7 @@ fn test_interpolate_env_allows_ordinary_values_with_punctuation() {
 fn test_env_injection_cannot_widen_auth_chain() {
     std::env::set_var(
         "BUSBAR_T_CHAIN_INJECT",
-        "ldaps://corp\"\n    - smuggled-module",
+        "https://api.example.com\"\n    - smuggled-module",
     );
     let yaml = "auth:\n  chain:\n    - ad:\n        settings:\n          server: \"${BUSBAR_T_CHAIN_INJECT}\"";
     let result = interpolate_env(yaml);
@@ -1093,7 +1096,7 @@ fn test_structural_injection_widens_client_tokens_array_end_to_end() {
 fn test_structural_injection_adds_sibling_settings_key_end_to_end() {
     let var = "BUSBAR_T_STRUCT_SETTINGS_KEY";
 
-    let payload = "ldaps://corp\", \"evil_key\": \"evil_val";
+    let payload = "https://api.example.com\", \"evil_key\": \"evil_val";
     std::env::set_var(var, payload);
 
     let template = format!(
@@ -1168,7 +1171,10 @@ fn test_plugins_trust_allow_unsigned_injection_already_fails_via_deny_unknown_fi
 #[test]
 fn test_structural_check_allows_real_world_special_char_values() {
     let cases: &[(&str, &str)] = &[
-        ("BUSBAR_T_FENCE_LDAP", "cn=busbar,ou=svc,dc=corp,dc=com"),
+        (
+            "BUSBAR_T_FENCE_DIRECTORY",
+            "cn=busbar,ou=svc,dc=corp,dc=com",
+        ),
         (
             "BUSBAR_T_FENCE_JSON",
             "{\"role\":\"svc\",\"scopes\":[\"a\",\"b\"]}",
@@ -1282,29 +1288,29 @@ fn test_structural_check_does_not_overflow_on_deeply_nested_config() {
 #[test]
 fn test_resolve_provider_from_def() {
     let mut defs = HashMap::new();
-    let mut def = provider_def(CATALOG_PROTOCOL, "https://api.z.ai/api/model-1");
+    let mut def = provider_def(CATALOG_PROTOCOL, "https://api.example.com/api/model-1");
     def.error_map
         .insert("1113".to_string(), "billing".to_string());
     def.error_map
         .insert("1302".to_string(), "rate_limit".to_string());
-    defs.insert("z.ai".to_string(), def);
+    defs.insert("example".to_string(), def);
 
     let mut deploy = base_deploy();
     deploy
         .providers
-        .insert("z.ai".to_string(), provider_deploy("ZAI_KEY"));
+        .insert("example".to_string(), provider_deploy("EXAMPLE_KEY"));
 
     let result = resolve(&deploy, &defs).expect("resolve should succeed");
 
     let provider_cfg = result
         .providers
-        .get("z.ai")
-        .expect("z.ai should be in resolved providers");
+        .get("example")
+        .expect("example should be in resolved providers");
     assert_eq!(provider_cfg.dialect(), CATALOG_PROTOCOL);
-    assert_eq!(provider_cfg.base_url, "https://api.z.ai/api/model-1");
+    assert_eq!(provider_cfg.base_url, "https://api.example.com/api/model-1");
     assert_eq!(
         provider_cfg.api_key,
-        crate::config::secret::descriptor_reference("ZAI_KEY")
+        crate::config::secret::descriptor_reference("EXAMPLE_KEY")
     );
     assert_eq!(error_class(provider_cfg, "1113"), Some("billing"));
     assert_eq!(error_class(provider_cfg, "1302"), Some("rate_limit"));
@@ -1834,7 +1840,7 @@ fn test_secret_ref_text_resolution_and_unknown_source_fail_closed() {
 #[test]
 fn test_inline_auth_chain_entry_is_rejected() {
     let err = busbar_contract::yaml::from_str::<crate::config::AuthDeployCfg>(
-        "chain:\n  - ad: { settings: { server: \"ldaps://corp\" } }\n",
+        "chain:\n  - ad: { settings: { server: \"https://api.example.com\" } }\n",
     )
     .expect_err("the retired inline chain entry must be rejected");
     assert!(
@@ -2182,8 +2188,8 @@ advanced:
             .and_then(|v| v.as_i64()),
         Some(250)
     );
-    // The llm plane's card and fee ride in its `pools:` block; core lifts both off it. A lane's
-    // 1.5.5 `*_utok` field is `units.<class>` (plane-llm D_LEGACY_CLASS); the tier 1.5.5 billed at
+    // The plane's card and fee ride in its `pools:` block; core lifts both off it. A lane's
+    // 1.5.5 `*_utok` field is `units.<class>` (the plane's D_LEGACY_CLASS); the tier 1.5.5 billed at
     // 0 when omitted is written at 0, as the upgrade writes it (busbar-migrate moves.rs lane_units).
     let rc = &deploy.plane_rate_cards[crate::tests::LLM];
     let widget = rc.get("widget").expect("widget rate entry");
@@ -2224,7 +2230,7 @@ advanced:
 
 #[test]
 fn test_resolve_builds_registry_from_named_defs() {
-    // ROOT-TERM-CUT: the pools and the all-pools `hooks:` ride in the llm plane's `pools:` block.
+    // ROOT-TERM-CUT: the pools and the all-pools `hooks:` ride in a plane's `pools:` block.
     let deploy = deploy_from_yaml_str(
         "hooks:\n  \
          pii-eng:\n    module: busbar-phi\n    kind: gate\n    groups: [engineering]\n    settings: { team: alpha }\n  \
@@ -2278,7 +2284,7 @@ fn test_resolve_builds_registry_from_named_defs() {
     assert_eq!(pool("a").gates, ["pii-eng"]);
     assert_eq!(pool("a").policy, PoolPolicy::Cheapest);
     assert_eq!(pool("b").gates, ["pii-all"]);
-    // The block's `hooks:` is the llm plane's section hooks, kept exactly as written; core's
+    // The block's `hooks:` is a plane's section hooks, kept exactly as written; core's
     // every-walk attach is the admin overlay's alone (ARCH-E07 ruling).
     assert_eq!(
         busbar_contract::yaml::ValueExt::get(&cfg.instance_sections()[crate::tests::LLM], "hooks")
@@ -2392,13 +2398,13 @@ providers: {}
 fn test_auth_method_browser_login_parses() {
     let yaml = "\
 test-idp-double:
-  module: oidc-plugin
+  module: example-auth
   browser_login: {}
   settings:
     issuer: https://idp.example/
     audience: busbar
     client_id: busbar-web
-    client_secret: { module: fixture-source, settings: { slot: BUSBAR_OIDC_SECRET } }
+    client_secret: { module: fixture-source, settings: { slot: BUSBAR_AUTH_SECRET } }
 ";
     let providers: crate::config::IdentityProviders =
         busbar_contract::yaml::from_str(yaml).expect("the provider definition must parse");
@@ -2414,7 +2420,7 @@ test-idp-double:
         .get("test-idp-double")
         .expect("test-idp-double method present");
     assert_eq!(
-        method.module, "oidc-plugin",
+        method.module, "example-auth",
         "the method carries the definition's MODULE, distinct from its NAME"
     );
     assert!(
@@ -2458,8 +2464,8 @@ test-idp-double:
 #[test]
 fn test_browser_login_deny_unknown_field() {
     let yaml = "\
-oidc:
-  module: oidc-plugin
+example-idp:
+  module: example-auth
   browser_login:
     max_failures: 3
     client_idd: oops
@@ -3047,8 +3053,8 @@ fn records_labels_refuse_every_client_credential_field() {
 }
 
 #[test]
-fn the_llm_planes_card_resolves_to_itself_under_its_plane() {
-    // ROOT-TERM-CUT: no flat root card remains; the 1.5.5 card is the llm plane's own
+fn a_planes_card_resolves_to_itself_under_its_plane() {
+    // ROOT-TERM-CUT: no flat root card remains; the 1.5.5 card is the plane's own
     // (`pools.rate_card`, lanes priced by `units.<class>`), composed under its plane like any other.
     for (text, lanes) in [
         ("providers: {}\npools:\n  rate_card: {}\n", 0),
@@ -3138,7 +3144,7 @@ struct ProvidersDoc {
 #[test]
 fn a_deployments_options_ride_the_resolved_table_under_their_wire_names() {
     let doc: ProvidersDoc = busbar_contract::yaml::from_str(
-        "providers:\n  p:\n    api_key: { module: fixture-source, settings: { slot: K } }\n    OpenAI-Organization: org-abc\n    \
+        "providers:\n  p:\n    api_key: { module: fixture-source, settings: { slot: K } }\n    Example-Organization: org-abc\n    \
          api-version: 2024-10-21\n    path: /v1/x\n    organization: o\n",
     )
     .expect("reads");
@@ -3148,11 +3154,11 @@ fn a_deployments_options_ride_the_resolved_table_under_their_wire_names() {
     names.sort();
     assert_eq!(
         names,
-        ["OpenAI-Organization", "api-version", "organization"]
+        ["Example-Organization", "api-version", "organization"]
     );
-    let merged = merge_provider_fallback(&provider_def("openai", "https://api.example.com"), dep);
+    let merged = merge_provider_fallback(&provider_def("alpha", "https://api.example.com"), dep);
     assert_eq!(
-        merged.table.get("OpenAI-Organization"),
+        merged.table.get("Example-Organization"),
         Some(&serde_json::json!("org-abc"))
     );
     assert_eq!(
@@ -3163,7 +3169,7 @@ fn a_deployments_options_ride_the_resolved_table_under_their_wire_names() {
     assert_eq!(
         crate::config::providers::judge_options("p", &merged),
         Err(
-            "providers.p: unknown field `OpenAI-Organization`: no loaded plane speaks this \
+            "providers.p: unknown field `Example-Organization`: no loaded plane speaks this \
              provider's dialect, so it takes no option"
                 .to_string()
         )
@@ -3174,7 +3180,7 @@ fn a_deployments_options_ride_the_resolved_table_under_their_wire_names() {
     )
     .expect("reads");
     let plain = merge_provider_fallback(
-        &provider_def("openai", "https://api.example.com"),
+        &provider_def("alpha", "https://api.example.com"),
         &plain.providers["p"],
     );
     assert_eq!(crate::config::providers::judge_options("p", &plain), Ok(()));
@@ -3183,8 +3189,8 @@ fn a_deployments_options_ride_the_resolved_table_under_their_wire_names() {
 #[test]
 fn a_catalog_entrys_stray_key_is_refused_at_resolve() {
     let defs = crate::config::providers::catalog_from_str(
-        "p:\n  protocol: openai\n  base_url: https://api.example.com\n  bogus_key: true\n\
-         q:\n  protocol: openai\n  base_url: https://api.example.com\n  stray: 1\n",
+        "p:\n  protocol: alpha\n  base_url: https://api.example.com\n  bogus_key: true\n\
+         q:\n  protocol: alpha\n  base_url: https://api.example.com\n  stray: 1\n",
         &crate::config::Grammar::empty(),
     )
     .expect("the catalog reads; its options are judged at resolve");
@@ -3411,7 +3417,7 @@ fn document_keys_are_the_schema_order_of_config_yaml() {
     for gone in ["models", "pools", "rate_card", "per_request_fee"] {
         assert!(
             !keys.contains(&gone),
-            "`{gone}` is the llm plane's, inside its `pools:` block: {keys:?}"
+            "`{gone}` is a plane's, inside its `pools:` block: {keys:?}"
         );
     }
     assert!(at("store") < at("advanced"));

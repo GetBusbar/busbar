@@ -1615,7 +1615,7 @@ fn judge_cost_model(cfg: &RootCfg, errors: &mut Vec<String>, advisories: &mut Ad
                 errors.push(
                     coded::config_secret_reference_invalid(format!(
                     "{what}: `none` declares that there is NO credential, which is only meaningful \
-                     for a provider `api_key` (a keyless local upstream such as ollama or vLLM); \
+                     for a provider `api_key` (a keyless local upstream); \
                      {what} requires a real secret reference, e.g. \
                      {what}: {}",
                     example_reference(sugars, "MY_SECRET_VAR")

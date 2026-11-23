@@ -14,17 +14,17 @@ use crate::{plan, write, Facts, Inputs, Written};
 
 const CATALOG: &str = "\
 # upstreams
-anthropic:
-  protocol: anthropic
-  base_url: https://api.anthropic.com
+example:
+  protocol: alpha
+  base_url: https://api.example.com
   notes: billed monthly   # 1.5.5 ignored this
 ";
 
 const CATALOG_1_6: &str = "\
 # upstreams
-anthropic:
-  protocol: anthropic
-  base_url: https://api.anthropic.com
+example:
+  protocol: alpha
+  base_url: https://api.example.com
 ";
 
 #[test]
@@ -92,7 +92,7 @@ fn a_catalog_key_1_5_5_ignored_is_dropped_into_a_new_catalog() {
     assert_eq!(
         report
             .iter()
-            .filter(|line| line.contains("anthropic.notes: removed (1.5.5 ignored this catalog key"))
+            .filter(|line| line.contains("example.notes: removed (1.5.5 ignored this catalog key"))
             .count(),
         1,
         "{report:?}"

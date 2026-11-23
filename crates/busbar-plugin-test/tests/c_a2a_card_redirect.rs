@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! C-A2A-CARD-REDIRECT (ABI-MIN3-INTERFACE §14): Card fetch redirects (§12.14; K8 + C1, WBS rule 10). The
-//! plane-a2a arm runs in its repo.
+//! plane arm runs in its repo.
 //!
 //! W1-K8B's arms are core's redirect rule (`busbar_kernel::auth::sight_redirect`): (a) a same-origin redirect is
 //! followed, (b) three are followed and a fourth is not (`too_many`), (c) a cross-origin one is not
@@ -101,7 +101,7 @@ fn a_cross_origin_redirect_is_not_followed_and_audited_with_core_text() {
 #[test]
 fn only_a_get_in_a_sight_session_follows() {
     let upstream = url("https://agent.example/");
-    let hop = url("https://agent.example/a2a");
+    let hop = url("https://agent.example/card");
     let delegation = Answered {
         sight: false,
         ..answered(&hop, 302, "/elsewhere", 0)

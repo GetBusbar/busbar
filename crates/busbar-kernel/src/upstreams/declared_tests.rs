@@ -438,7 +438,7 @@ fn registrations_lend_the_backend_protocol_and_keep_its_authored_source() {
 
     let shipped = json!({
         "remote": {"protocol": "ag-ui", "url": "https://agent.test"},
-        "peer": {"protocol": "a2a", "url": "https://agent.test"}
+        "peer": {"protocol": "beta", "url": "https://agent.test"}
     });
     let deployed = json!({"remote": {}, "peer": {}});
     let library = Library {
@@ -447,14 +447,14 @@ fn registrations_lend_the_backend_protocol_and_keep_its_authored_source() {
     };
     let plane = LibraryPlane {
         block: "agents",
-        dialects: &["ag-ui", "a2a"],
+        dialects: &["ag-ui", "beta"],
         schema: None,
     };
     let admitted = [plane];
     let referrer = Referrer {
         plane,
         admitted: &admitted,
-        registration_default: Some("a2a"),
+        registration_default: Some("beta"),
     };
     let config = json!({"agents": {
         "one": {"provider": "remote"},
@@ -481,8 +481,8 @@ fn registrations_lend_the_backend_protocol_and_keep_its_authored_source() {
     );
     for (name, word) in [
         ("one", "ag-ui"),
-        ("two", "a2a"),
-        ("legacy", "a2a"),
+        ("two", "beta"),
+        ("legacy", "beta"),
         ("explicit", "ag-ui"),
     ] {
         assert_eq!(split.visible_bag["agents"][name], json!({"protocol": word}));
