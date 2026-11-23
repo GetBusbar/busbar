@@ -847,3 +847,6 @@ mod core_scan_tests;
 
 #[cfg(test)]
 mod uncompiled_tests_tests;
+
+#[cfg(test)]
+mod perf_cap_tests_tests;

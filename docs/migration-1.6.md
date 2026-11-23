@@ -544,6 +544,18 @@ for uniqueness), where `<hex>` encodes the original field name's UTF-8 bytes.
 The old top-level `metrics:` configuration was already retired in 1.5.3; use an `export:`
 instance. If it remains in your files, complete the older-version upgrade before this procedure.
 
+### Log-line changes
+
+Every 1.5.5 boot and shutdown line is still said, in the same order, with lines 1.6 adds between
+them, except the following, which changed. Update log searches and alerts that match them:
+
+| 1.5.5 line | 1.6.0 line |
+|---|---|
+| `busbar starting version="<v>"` | `busbar starting version="<v>" crypto_backend="<backend>" crypto_module="<module>" data_workers=<n>`: the same line, with the crypto backend and module in use and the number of data workers (one per usable core). |
+| `pool exhaustion policy pool=<pool> on_exhausted=<policy>` | Not said. A pool's exhaustion policy is the setting written in its plane's section of `config.yaml`. |
+| `shutdown signal received; draining in-flight requests` | `shutdown signal received`, followed by one `shutdown drain: phase=<phase> remaining={...}` line per drain phase (`requests`, `settle`, `records`, `money`, `seal`, `journal`, `retire`). |
+| `budget shutdown flush completed flushed=<n>` and `metering shutdown flush completed flushed=<n>` | Not said. Spend and metering are flushed in the drain's `money` phase; its `shutdown drain: phase=money` line reports what remains (`budget_flights=`, `metering=`). |
+
 ## Retired TLS upgrade flag
 
 `UPGRADE_VERIFY_OFF` is refused in 1.6.0 for every egress class, including operator

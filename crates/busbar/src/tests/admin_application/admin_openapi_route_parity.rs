@@ -244,6 +244,16 @@ async fn test_admin_v1_openapi_paths_all_resolve() {
         };
         async move {
             let resp = req.send().await.unwrap();
+            // A live event stream (audit/stream) has no end: its verdict is the status and
+            // content type already received, so the body is not read to completion.
+            let is_stream = resp
+                .headers()
+                .get("content-type")
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|v| v.starts_with("text/event-stream"));
+            if is_stream {
+                return (resp.status().as_u16(), String::new());
+            }
             (resp.status().as_u16(), resp.text().await.unwrap())
         }
     };
