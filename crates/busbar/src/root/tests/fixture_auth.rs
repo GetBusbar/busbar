@@ -48,6 +48,14 @@ impl AuthFixture {
     }
 }
 
+/// Settle `app`'s issuer of core credentials as serving composition settles it
+/// (`min3_boot`, after the planes): over the audiences of the plane instances that serve HTTP
+/// routes. A fixture that opens no plane has none, so it settles with none. Until it is settled the
+/// issuer fails closed and no credential is admitted.
+pub(crate) async fn settle_issuer(app: &busbar_kernel::state::App) -> Result<(), String> {
+    busbar_kernel::issuer::seam::settle(app.issuer(), Vec::new()).await
+}
+
 impl ServingFixture {
     /// Open every auth instance `cfg` configures, through the images this fixture's bootstrap
     /// admitted, under the serving Needs over the same native CoreStore and secret prefix, and
@@ -64,6 +72,9 @@ impl ServingFixture {
     ) -> Result<AuthFixture, String> {
         crate::root::connector::install_io_reactor();
         self.owners.instances.check(cfg)?;
+        // Serving settles the generation's issuer once its planes have settled; this fixture
+        // opens none, so the chain it holds judges against a settled issuer as serving's does.
+        settle_issuer(app).await?;
         let built = &self.owners.built;
         let configured: Vec<Configured> = configured_after_store(cfg, &[], Vec::new())?
             .into_iter()

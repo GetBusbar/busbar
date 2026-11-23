@@ -92,7 +92,10 @@ pub(crate) async fn session(
                 return Err(refusal);
             }
         }
-        if busbar_kernel::auth::sender::refuse_bound_session(token, app.issuer.is_none()) {
+        if busbar_kernel::auth::sender::refuse_bound_session(
+            token,
+            !busbar_kernel::issuer::seam::serves(app.issuer()),
+        ) {
             return Err(format!(
                 "the credential in {env} is DPoP-bound (cnf.jkt), and a {carrier} session cannot \
                  carry a DPoP proof (RFC 9449), so it is refused. Set {env} to an unbound token."
