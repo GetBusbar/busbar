@@ -8,7 +8,7 @@
 //! peer's work. Holding it, a dead holder's leftover temporaries are removed.
 
 use std::fs::{self, File, OpenOptions, TryLockError};
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -73,6 +73,79 @@ impl Held {
         }
         sweep(config);
         Ok(Self { _file: file })
+    }
+
+    /// 5W's lock: config.yaml itself, never a new file beside it. A stamped boot (or a reload)
+    /// that writes its settled settings back changes only config.yaml's bytes and adds nothing to
+    /// the operator's directory, which may hold nothing a node did not author (no data dir, no
+    /// state file). The write-back replaces config.yaml by rename, so a holder that waited on the
+    /// file it opened checks that the path still names that file once locked, and locks again
+    /// when a peer renamed a new one over it: every write-back serialises on the file current
+    /// when it re-reads it. Same bound and retry as [`Held::take`].
+    pub(crate) fn take_config(config: &Path) -> Result<Self, Refusal> {
+        Self::take_config_within(config, BOUND)
+    }
+
+    pub(crate) fn take_config_within(config: &Path, bound: Duration) -> Result<Self, Refusal> {
+        let started = Instant::now();
+        loop {
+            // Read-write where the mode allows (an NFS flock is a POSIX lock, which needs it),
+            // else read-only; neither creates nor truncates.
+            let file = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(config)
+                .or_else(|error| match error.kind() {
+                    std::io::ErrorKind::PermissionDenied => File::open(config),
+                    _ => Err(error),
+                })
+                .map_err(|error| {
+                    Refusal::Config(format!(
+                        "cannot open {} to lock it: {error}; nothing was written",
+                        config.display()
+                    ))
+                })?;
+            match file.try_lock() {
+                Ok(()) => {}
+                Err(TryLockError::WouldBlock) if started.elapsed() < bound => {
+                    std::thread::sleep(RETRY);
+                    continue;
+                }
+                Err(TryLockError::WouldBlock) => {
+                    return Err(Refusal::Config(format!(
+                        "another busbar is writing {}; if none is, stop every busbar and boot \
+                         again; nothing was written",
+                        config.display()
+                    )));
+                }
+                Err(TryLockError::Error(error)) => {
+                    return Err(Refusal::Config(format!(
+                        "cannot lock {} ({error}); writing it back needs a filesystem with file \
+                         locks; nothing was written",
+                        config.display()
+                    )));
+                }
+            }
+            let held = file.metadata().map(|m| (m.dev(), m.ino()));
+            let named = fs::metadata(config).map(|m| (m.dev(), m.ino()));
+            match (held, named) {
+                (Ok(held), Ok(named)) if held == named => return Ok(Self { _file: file }),
+                (Ok(_), Ok(_)) if started.elapsed() < bound => {}
+                (Ok(_), Ok(_)) => {
+                    return Err(Refusal::Config(format!(
+                        "{} kept being replaced while this busbar waited to write it; nothing \
+                         was written",
+                        config.display()
+                    )));
+                }
+                (Err(error), _) | (_, Err(error)) => {
+                    return Err(Refusal::Config(format!(
+                        "cannot stat {} ({error}); nothing was written",
+                        config.display()
+                    )));
+                }
+            }
+        }
     }
 }
 
