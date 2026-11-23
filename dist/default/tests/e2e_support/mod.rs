@@ -309,6 +309,7 @@ pub fn post_json(port: u16, path: &str, token: &str, body: &[u8]) -> Reply {
 
 /// A deployment being written: the fixed part every node here shares, and what one test adds.
 pub struct Deployment {
+    upstream_timeout_secs: Option<u64>,
     dir: PathBuf,
     pub data: u16,
     pub admin: u16,
@@ -349,6 +350,7 @@ impl Deployment {
         ));
         std::fs::create_dir_all(&dir).expect("the deployment's directory");
         Deployment {
+            upstream_timeout_secs: None,
             dir,
             data: common::boot::free_port(),
             admin: common::boot::free_port(),
@@ -444,6 +446,11 @@ impl Deployment {
     pub fn identity(mut self, name: &str, definition: &str) -> Deployment {
         self.identities
             .push_str(&format!("  {name}: {definition}\n"));
+        self
+    }
+
+    pub fn upstream_timeout_secs(mut self, seconds: u64) -> Deployment {
+        self.upstream_timeout_secs = Some(seconds);
         self
     }
 
@@ -676,7 +683,7 @@ store: {{module: memory}}
 public_url: "{public_url}"
 limits:
   request_body_max_bytes: {BODY_CAP}
-{plugins}identity-providers:
+{timeout}{plugins}identity-providers:
   admin-tokens:
     module: admin-tokens
     settings: {{ sha256: "{ADMIN_TOKEN_SHA256}" }}
@@ -688,6 +695,10 @@ limits:
                 data = self.data,
                 admin = self.admin,
                 public_url = self.public_url(),
+                timeout = self
+                    .upstream_timeout_secs
+                    .map(|s| format!("  upstream_request_timeout_secs: {s}\n"))
+                    .unwrap_or_default(),
                 identities = self.identities,
                 signing = signing.display(),
                 sections = self.sections,
@@ -1251,7 +1262,7 @@ pub fn sigv4_headers(
 }
 
 /// SigV4's URI encoding: every byte but the unreserved set, and `/` in a path.
-fn aws_encode(text: &str, path: bool) -> String {
+pub(super) fn aws_encode(text: &str, path: bool) -> String {
     let mut out = String::with_capacity(text.len());
     for &b in text.as_bytes() {
         match b {
@@ -1266,7 +1277,7 @@ fn aws_encode(text: &str, path: bool) -> String {
 }
 
 /// `(YYYYMMDDTHHMMSSZ, YYYYMMDD)` of an epoch second (the civil-from-days algorithm).
-fn amz_time(epoch: u64) -> (String, String) {
+pub(super) fn amz_time(epoch: u64) -> (String, String) {
     let days = (epoch / 86_400) as i64;
     let sod = epoch % 86_400;
     let z = days + 719_468;
