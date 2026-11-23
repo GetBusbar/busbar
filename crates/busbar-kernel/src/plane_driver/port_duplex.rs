@@ -477,6 +477,26 @@ fn upstream_failed() -> Result<Reply, SessionError> {
     Ok(refusal)
 }
 
+/// A message session whose unit reached its spend ceiling ends here, refused `R_BUDGET`: first its plane
+/// (D_ENDING) is told why (`P_ENDING`, END_BUDGET_EXHAUSTED) and its last messages are written to the
+/// caller. A unit within budget goes on.
+///
+/// # Errors
+/// `CoreRefused(R_BUDGET)` once the unit was cut, or the plane's last answer broke the relay's rules.
+async fn budget_end<K: Calls + ?Sized, R: UpChunks>(
+    task: &mut Task<'_, K>,
+    relay: &mut Relay<'_, R>,
+    effects: &dyn Effects,
+) -> Result<(), SessionError> {
+    if !effects.budget_cut() {
+        return Ok(());
+    }
+    if let Some(last) = task.ending(busbar_plugin_abi::plane::END_BUDGET_EXHAUSTED, effects) {
+        relay.apply(task, last).await?;
+    }
+    super::port_session::within_budget(effects)
+}
+
 /// Relays one committed upgrade session to its end (see the module docs). `asked` is what the answers up to
 /// and including the commit asked of the message exchange; their client items (the 101 among them) were
 /// already handed out by the caller. `queued` are the messages the `upstream` answer wrote for the far end
@@ -524,9 +544,10 @@ pub(super) async fn relay<K: Calls + ?Sized, R: UpChunks>(
             relay.client_open = false;
         }
         relay.apply(task, first).await?;
-        // The unit reached its spend ceiling: a message session that has not ended ends here (BUDGET-CUT).
+        // The unit reached its spend ceiling: a message session that has not ended ends here (BUDGET-CUT),
+        // after the last message its plane writes for the reason (D_ENDING).
         if !relay.done() {
-            super::port_session::within_budget(effects)?;
+            budget_end(task, &mut relay, effects).await?;
         }
         while !relay.done() {
             let answer = match relay.wait().await {
@@ -578,7 +599,7 @@ pub(super) async fn relay<K: Calls + ?Sized, R: UpChunks>(
             };
             relay.apply(task, answer).await?;
             if !relay.done() {
-                super::port_session::within_budget(effects)?;
+                budget_end(task, &mut relay, effects).await?;
             }
         }
         Ok(())

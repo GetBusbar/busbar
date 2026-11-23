@@ -465,7 +465,14 @@ impl CarrierSession {
                 }
             }
             // The unit reached its spend ceiling: a held session that has not finished ends here.
-            if !ran.finished {
+            // After the last messages its plane writes for the reason (D_ENDING, P_ENDING).
+            if !ran.finished && effects.budget_cut() {
+                if let Some(last) =
+                    task.ending(busbar_plugin_abi::plane::END_BUDGET_EXHAUSTED, effects)
+                {
+                    Self::apply(task, last, ran, resolver, effects, books).await?;
+                    hand_out(effects, &mut ran.client).await;
+                }
                 super::port_session::within_budget(effects)?;
             }
         }
