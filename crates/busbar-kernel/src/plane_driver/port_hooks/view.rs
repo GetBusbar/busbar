@@ -2,8 +2,8 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 use busbar_plugin_abi::fail::fact::{
-    PJ_END_USER, PJ_MAX_TOKENS, PJ_MESSAGE_COUNT, PJ_MODEL, PJ_STREAM, PJ_SYSTEM_CHARS,
-    PJ_TEXT_COMPLETE, PJ_TOOL_COUNT, PJ_TOTAL_CHARS,
+    PJ_END_USER, PJ_MAX_TOKENS, PJ_MESSAGE_COUNT, PJ_STREAM, PJ_SYSTEM_CHARS, PJ_TEXT_COMPLETE,
+    PJ_TOTAL_CHARS,
 };
 use busbar_ports::{FactRef, FactVal};
 
@@ -16,14 +16,14 @@ pub(super) type Signals<'a> = smallvec::SmallVec<[(u32, FactRef<'a>); 32]>;
 pub(super) type Fields<'a> = smallvec::SmallVec<[(&'a str, FactRef<'a>); 12]>;
 
 /// The name a projected request fact is handed to a hook under (P_FIELD). The plane answers the
-/// generic projection keys (PJ_*); until it states its fields by name (PROJECT_FIELD), core names
-/// each key it copies, and copies no key it cannot name.
+/// generic projection keys (PJ_*); core names only the kind-level size, shape and grant keys and
+/// copies no other key: every field the serving plane's own nouns describe (its subject member,
+/// its counts of declared parts, anything derived from them) reaches a hook only by the name the
+/// plane states for it (PROJECT_FIELD, declared as D_PROJECT_KEY).
 fn field_name(key: u32) -> Option<&'static str> {
     Some(match key {
-        PJ_MODEL => "model",
         PJ_TOTAL_CHARS => "total_chars",
         PJ_MESSAGE_COUNT => "message_count",
-        PJ_TOOL_COUNT => "tool_count",
         PJ_SYSTEM_CHARS => "system_chars",
         PJ_STREAM => "stream",
         PJ_MAX_TOKENS => "max_tokens",
@@ -41,10 +41,10 @@ pub(super) fn lends_field(name: &str, identity: bool, content: bool) -> bool {
 }
 
 /// The request projection fields of one call, from exactly the facts [`signals`] lent it (so a field
-/// the call is not granted is never among them), plus the request's ingress protocol and
-/// `has_tools` (`1` when the request declares a tool), then the fields the plane stated by its own
-/// names that [`lends_field`] lends (`identity`: the call receives the caller; `content`: it
-/// receives the content). A name the plane stated replaces core's name for a generic key.
+/// the call is not granted is never among them), plus the request's ingress protocol, then the
+/// fields the plane stated by its own names that [`lends_field`] lends (`identity`: the call
+/// receives the caller; `content`: it receives the content). A name the plane stated replaces
+/// core's name for a generic key.
 pub(super) fn fields<'a>(
     lent: &[(u32, FactRef<'a>)],
     plane: &'a [(Box<str>, Box<str>)],
@@ -68,11 +68,6 @@ pub(super) fn fields<'a>(
         };
         if stated(name) {
             continue;
-        }
-        if let (PJ_TOOL_COUNT, FactRef::U(count)) = (key, value) {
-            if !stated("has_tools") {
-                out.push(("has_tools", FactRef::U(u64::from(count > 0))));
-            }
         }
         out.push((name, value));
     }
@@ -105,6 +100,7 @@ pub(super) fn signals<'a>(facts: &'a [(u32, FactVal)], call: &Call, content: boo
 mod tests {
     use super::*;
     use crate::config::{PolicyOnError, PromptAccess, UserAccess};
+    use busbar_plugin_abi::fail::fact::{PJ_MODEL, PJ_TOOL_COUNT};
     use busbar_plugin_abi::kinds::hook::hook as abi;
     use busbar_ports::hook::{HookCall, HookPort, HookView};
     use busbar_ports::CallCx;
@@ -200,26 +196,46 @@ mod tests {
     }
 
     /// docs/hooks.md:271: every hook is shown the request's shape by name; the end user only with
-    /// `user: ro`, and whether the content is whole only beside the content.
+    /// `user: ro`, and whether the content is whole only beside the content. The fields the
+    /// plane's own nouns describe reach the hook only by the names the plane states for them.
     #[test]
     fn an_ungranted_call_is_shown_the_request_shape_by_name_and_nothing_more() {
         let facts = projected();
         let call = call_with(PromptAccess::No, UserAccess::No);
         let lent = signals(&facts, &call, false);
+        let plane: Vec<(Box<str>, Box<str>)> = vec![
+            ("model".into(), "asked-model".into()),
+            ("has_tools".into(), "1".into()),
+            ("tool_count".into(), "1".into()),
+        ];
         assert_eq!(
-            named(&fields(&lent, &[], false, false, "alpha-chat")),
+            named(&fields(&lent, &plane, false, false, "alpha-chat")),
             [
                 ("ingress_protocol", "alpha-chat".to_owned()),
-                ("model", "asked-model".to_owned()),
                 ("total_chars", "21".to_owned()),
                 ("message_count", "2".to_owned()),
-                ("has_tools", "1".to_owned()),
-                ("tool_count", "1".to_owned()),
                 ("system_chars", "4".to_owned()),
                 ("stream", "0".to_owned()),
                 ("max_tokens", "64".to_owned()),
+                ("model", "asked-model".to_owned()),
+                ("has_tools", "1".to_owned()),
+                ("tool_count", "1".to_owned()),
             ]
         );
+    }
+
+    /// Core names no plane-noun key itself: a projected key the plane did not state by name is
+    /// not handed to a hook under any core-chosen name.
+    #[test]
+    fn a_plane_noun_key_the_plane_did_not_name_is_not_shown() {
+        let facts = projected();
+        let call = call_with(PromptAccess::No, UserAccess::No);
+        let lent = signals(&facts, &call, false);
+        let shown = named(&fields(&lent, &[], false, false, "alpha-chat"));
+        assert!(!shown
+            .iter()
+            .any(|(name, _)| *name == "model" || *name == "has_tools" || *name == "tool_count"));
+        assert_eq!(shown.len(), 6);
     }
 
     #[test]
@@ -230,7 +246,7 @@ mod tests {
         let shown = named(&fields(&lent, &[], true, true, "alpha-chat"));
         assert!(shown.contains(&("end_user", "end-user-9".to_owned())));
         assert!(shown.contains(&("request_text_complete", "1".to_owned())));
-        assert_eq!(shown.len(), 11);
+        assert_eq!(shown.len(), 8);
     }
 
     /// E01 phase 2 item 5 (ARCH-E13): the fields a plane states by its own names (PROJECT_FIELD)
