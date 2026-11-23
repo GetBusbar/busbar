@@ -260,6 +260,7 @@ impl DataRoutes {
                 busbar_kernel::host_units::UnitRecord {
                     principal: Some(key),
                     depth: 0,
+                    delegate: None,
                 },
             ),
         };

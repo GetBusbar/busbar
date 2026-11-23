@@ -455,6 +455,7 @@ impl NativeDataRoute {
                 crate::host_units::UnitRecord {
                     principal: Some(authorization.key.clone()),
                     depth: 0,
+                    delegate: authorization.delegate_shared(),
                 },
                 Some(gate),
             )
@@ -1590,6 +1591,14 @@ pub struct DataAuthorization {
     _issuing: Option<Serving>,
 }
 impl DataAuthorization {
+    /// The delegate claims when the principal was admitted on a delegated `bbd_` token: the
+    /// unit this authorization opens carries them, so its key is never re-read as the root's row.
+    fn delegate_shared(&self) -> Option<Arc<crate::governance::delegate_token::DelegateClaims>> {
+        self.prepared
+            .core_key()
+            .and_then(super::native_keys::CoreKey::delegate_claims)
+            .cloned()
+    }
     /// The record the plane stored with the ticket that admitted this request (empty when it
     /// stored none); `None` when a principal's credential did, not a ticket.
     pub fn ticket_record(&self) -> Option<&[u8]> {
@@ -1862,6 +1871,7 @@ impl NativeDataAllocation {
                 crate::host_units::UnitRecord {
                     principal: Some(authorization.key.clone()),
                     depth: 0,
+                    delegate: authorization.delegate_shared(),
                 },
                 gate.clone(),
             )

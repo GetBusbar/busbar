@@ -705,6 +705,7 @@ fn unit_write_needs_effects_before_a_record_transaction_runs_under_it() {
             ..Default::default()
         })),
         depth: 0,
+        delegate: None,
     };
     assert!(host.units().pre_admitted_for(72, &plane, record()));
     assert!(host
