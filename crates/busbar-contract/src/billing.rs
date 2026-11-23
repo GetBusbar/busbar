@@ -82,7 +82,7 @@ pub enum Billing {
     /// A COUNTED non-token unit the provider billed: a rerank's search units. The
     /// `class` is the plane's DATA — the meter-class string it declares and an operator prices under
     /// `rate_card.<model>.units` (#77(1)/(4)); this crate names no class. Ledgered verbatim as that
-    /// open class (#71); a present card silent about it refuses (#42), an absent card reads 0.
+    /// open class (#71); a present rate card silent about it refuses (#42), an absent rate card reads 0.
     Counted { class: String, count: u64 },
 }
 
@@ -132,10 +132,10 @@ impl From<Usage> for ExactUsage {
 ///
 /// NO FLOAT CROSSES THIS SEAM (#81, #77(8)). The configured decimal is converted ONCE, at the config
 /// intake (`RateEntryCfg::raw_tier_rates`, through the ledger's `representable_nano_rate`), and
-/// every hop after it — the rate-apply seam, the root's relay, the card — carries these integers
-/// unchanged. `None` is a configured rate the card CANNOT hold (item 22: a positive rate that is not
+/// every hop after it — the rate-apply seam, the root's relay, the rate card — carries these integers
+/// unchanged. `None` is a configured rate the rate card CANNOT hold (item 22: a positive rate that is not
 /// a whole number of nano-units, or past a `u64`; never rounded, OWNER rule 21), which boot
-/// validation refuses and the card records UNPRICED so a hit refuses (#42); it is never read as zero.
+/// validation refuses and the rate card records UNPRICED so a hit refuses (#42); it is never read as zero.
 ///
 /// THE REUSABLE PATTERN: each evictable numeric config section (S3 `limits`, S4 `models`-caps) gets
 /// its own neutral view of this shape — a small POD of the section's values in a canonical order —
@@ -167,9 +167,9 @@ impl Default for RawTierRates {
 }
 
 impl RawTierRates {
-    /// The four rates as the card takes every lane's rates: `(unit, nano-units per unit)` pairs,
+    /// The four rates as the rate card takes every lane's rates: `(unit, nano-units per unit)` pairs,
     /// the legacy tiers named by their unit and nothing more (D3). The one place the 1.5.5 tier
-    /// record becomes plain units; the card it builds knows no reserved unit.
+    /// record becomes plain units; the rate card it builds knows no reserved unit.
     #[must_use]
     pub fn units(self) -> [(&'static str, Option<u64>); 4] {
         [
