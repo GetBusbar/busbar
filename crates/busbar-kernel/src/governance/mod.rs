@@ -826,14 +826,15 @@ pub struct GovState {
     /// FEE-DEBT r1 original producer identity, cell incarnations and the bound Node callback.
     fee_debt: fee_debt::FeeDebtProducer,
 
-    /// Wake deleting keys once a native observer releases its final cell obligation.
-    fee_obligations_released: tokio::sync::Notify,
-
     /// The config names no `store:` (UD-09): [`Self::core`] is this process's table, so a verb that
     /// would keep a record past the process answers its refusal naming `store:`.
     storeless: bool,
 
     pub(crate) deleting_budget_buckets: std::sync::Mutex<std::collections::BTreeSet<String>>,
+
+    /// Woken each time a native fee observer releases an obligation on a budget cell, so a
+    /// deletion waits for the live requests it just cut instead of polling for them.
+    pub(crate) fee_released: tokio::sync::Notify,
 
     pub(crate) pending_metering: PendingMetering,
 

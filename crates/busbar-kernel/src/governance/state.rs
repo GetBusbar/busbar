@@ -218,9 +218,9 @@ impl GovState {
             budget_flushes: std::sync::Mutex::new(std::collections::BTreeMap::new()),
             budget_flush_runner: BudgetFlushRunner::default(),
             fee_debt: super::fee_debt::FeeDebtProducer::default(),
-            fee_obligations_released: tokio::sync::Notify::new(),
             storeless: false,
             deleting_budget_buckets: std::sync::Mutex::new(std::collections::BTreeSet::new()),
+            fee_released: tokio::sync::Notify::new(),
             pending_metering: PendingMetering::new(),
             unit_checkpoints,
             admissions,
@@ -1846,8 +1846,27 @@ impl GovState {
         }
         let obligations = cell.fee_obligations.saturating_sub(1);
         cell.mutate(|cell| cell.fee_obligations = obligations);
-        if obligations == 0 {
-            self.fee_obligations_released.notify_waiters();
+        drop(map);
+        self.fee_released.notify_waiters();
+    }
+
+    /// Wait until no native fee observer holds an obligation on `bucket`'s cell. A deletion
+    /// revokes the key first, so every live request on it is cut and retires its observer;
+    /// each release wakes this wait.
+    pub(crate) async fn await_fee_obligations_released(&self, bucket: &str) {
+        loop {
+            let released = self.fee_released.notified();
+            tokio::pin!(released);
+            released.as_mut().enable();
+            let held = self
+                .budget
+                .write(bucket)
+                .get(bucket)
+                .is_some_and(|cell| cell.fee_obligations != 0);
+            if !held {
+                return;
+            }
+            released.await;
         }
     }
 
