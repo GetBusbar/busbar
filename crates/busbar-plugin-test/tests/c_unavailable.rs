@@ -87,31 +87,6 @@ fn unsupported_algs_through_host_vt_on_the_stub_backend() {
     );
 }
 
-/// O5LOGON's primitives on a backend that refuses them (the CRYPTO-SEAM stub, as a FIPS module refuses PBKDF2
-/// outside SP 800-132): PBKDF2_HMAC_SHA512, AES_CBC_ENCRYPT and AES_CBC_DECRYPT, each a request host_vt's own
-/// checks admit, answer UNAVAILABLE with `out` EMPTY through host_vt and `Err(Unavailable)` through the safe layer
-/// (a REFUSED verdict through `?`), and no host fault counter moves.
-#[test]
-fn o5logon_algs_answer_unavailable_on_the_stub_backend() {
-    let got = stub_host_vt::probe("o5logon-algs", "", "1000");
-    let (rng, unavailable) = (crypto_status::RNG, crypto_status::UNAVAILABLE);
-    let want = format!(
-        "outside={rng}/0\n\
-         pbkdf2_sha512={unavailable}/0\n\
-         pbkdf2_sha512_safe=Err(Unavailable)\n\
-         aes_cbc_encrypt={unavailable}/0\n\
-         aes_cbc_encrypt_safe=Err(Unavailable)\n\
-         aes_cbc_decrypt={unavailable}/0\n\
-         aes_cbc_decrypt_safe=Err(Unavailable)\n\
-         self_test=0 host_panic=0\n\
-         entry=ran\n"
-    );
-    assert_eq!(
-        got, want,
-        "PBKDF2-HMAC-SHA512 and AES-CBC through host_vt over the stub backend"
-    );
-}
-
 /// busbar#262: the real `HOST` (host_vt) over the CRYPTO-SEAM stub backend, shared by C-RANDOM, C-UNAVAILABLE
 /// and C-CRYPTO-SELFTEST (a)-(c). host_vt only runs over the stub in a scratch build: the root `[patch]` on the
 /// backend's git URL cannot resolve offline, so (the tests/fips_gate.rs pattern) the scratch workspace builds

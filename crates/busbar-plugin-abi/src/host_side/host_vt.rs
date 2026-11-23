@@ -32,7 +32,7 @@ use busbar_ffi::host as ffi_host;
 use busbar_ffi::host::Arena;
 use busbar_ffi::{CryptoReq, CryptoRet, Ctx, DeploymentId, Host, HostFns, RawOut, Str};
 
-use crate::host::{alg, crypto_status as status, key_form, limit};
+use crate::host::{alg, crypto_status as status, key_form};
 use crate::host_side::entry;
 
 /// Round 20: host-side fault counters, `[SELF_TEST, HOST_PANIC, LOG_UNATTRIBUTED]` (indices 0, 1 and, round 24, 2:
@@ -46,8 +46,8 @@ const HOST_PANIC: usize = 1;
 const ARENA_CAP: usize = (1 << 20) + 64;
 /// The most bytes one `random` call answers.
 const RANDOM_MAX: usize = 65_536;
-/// PBKDF2's iteration bound, for every PRF (§5 `limit::PBKDF2_MAX_ITERATIONS`).
-const PBKDF2_ITERATIONS: core::ops::RangeInclusive<u32> = 1..=limit::PBKDF2_MAX_ITERATIONS;
+/// PBKDF2's iteration bound (§5 `alg::PBKDF2_HMAC_SHA256`).
+const PBKDF2_ITERATIONS: core::ops::RangeInclusive<u32> = 1..=10_000_000;
 
 /// Round 20 (I10): runs `body`, and answers `fallback` if it panics. A caught panic bumps
 /// `HOST_FAULTS[HOST_PANIC]` and nothing else: no log call, no allocation here (the payload is dropped).
@@ -273,7 +273,6 @@ fn crypto_body(r: &Req<'_>) -> CryptoOut {
         alg::SHA256 | alg::SHA384 | alg::SHA512 | alg::SHA1 | alg::MD5 => &[],
         alg::HMAC_SHA256 | alg::HMAC_SHA384 | alg::HMAC_SHA512 | alg::HMAC_SHA1 => &[RAW],
         alg::PBKDF2_HMAC_SHA256 | alg::AES_CTR => &[RAW],
-        alg::PBKDF2_HMAC_SHA512 | alg::AES_CBC_ENCRYPT | alg::AES_CBC_DECRYPT => &[RAW],
         alg::AEAD_SEAL | alg::AEAD_OPEN | alg::AEAD_SEAL_EXPLICIT => &[RAW],
         alg::VERIFY_RS256
         | alg::VERIFY_RS384
@@ -338,38 +337,8 @@ fn crypto_body(r: &Req<'_>) -> CryptoOut {
             Err(_) => CryptoOut::status(status::INVALID),
         },
         alg::RSA_OAEP_SHA1_ENCRYPT => copied(crypto::legacy::rsa_oaep_sha1_encrypt(r.key, r.data)),
-        alg::PBKDF2_HMAC_SHA512 => pbkdf2_sha512(r),
-        alg::AES_CBC_ENCRYPT => aes_cbc(r, crypto::aes_cbc::encrypt),
-        alg::AES_CBC_DECRYPT => aes_cbc(r, crypto::aes_cbc::decrypt),
         _ => CryptoOut::status(status::INVALID),
     }
-}
-
-/// PBKDF2_HMAC_SHA512: param = iterations (PBKDF2_ITERATIONS). Out = the first PRF block, 64 bytes, in scratch that
-/// `CryptoOut` zeroes on every path; the safe layer takes the prefix it asked for.
-fn pbkdf2_sha512(r: &Req<'_>) -> CryptoOut {
-    match u32::try_from(r.param) {
-        Ok(iterations) if PBKDF2_ITERATIONS.contains(&iterations) => written(64, |out| {
-            crypto::pbkdf2_hmac_sha512(r.key, r.data, iterations, out)
-        }),
-        _ => CryptoOut::status(status::INVALID),
-    }
-}
-
-/// One AES-CBC direction (the facade's `aes_cbc::encrypt` or `decrypt`).
-type CbcOp = fn(&[u8], &[u8; 16], &[u8], &mut [u8]) -> Result<(), Error>;
-
-/// AES_CBC_ENCRYPT / AES_CBC_DECRYPT (§5): a 32-byte key (AES-256 only), aux = the 16-byte IV, data a non-zero
-/// multiple of 16 bytes, all checked here whatever the linked backend would take. Out = same length as data, no
-/// padding, in scratch that `CryptoOut` zeroes on every path.
-fn aes_cbc(r: &Req<'_>, op: CbcOp) -> CryptoOut {
-    let Ok(iv) = <&[u8; 16]>::try_from(r.aux) else {
-        return CryptoOut::status(status::INVALID);
-    };
-    if r.key.len() != 32 || r.data.is_empty() || !r.data.len().is_multiple_of(16) {
-        return CryptoOut::status(status::INVALID);
-    }
-    written(r.data.len(), |out| op(r.key, iv, r.data, out))
 }
 
 fn rsa_verify(scheme: crypto::rsa::Scheme, r: &Req<'_>) -> CryptoOut {
@@ -1627,123 +1596,5 @@ mod tests {
             assert!(std::panic::catch_unwind(|| set_deployment([1; 16])).is_err());
         }
         assert_eq!(deployment_body(), DeploymentId(id), "keep-once");
-    }
-
-    /// SP 800-38A F.2.5 (CBC-AES256): key, IV, plaintext and ciphertext.
-    const CBC_KEY_256: &str = "603deb1015ca71be2b73aef0857d77811f352c073b6108d72d9810a30914dff4";
-    const CBC_IV: &str = "000102030405060708090a0b0c0d0e0f";
-    const CBC_PLAIN: &str = concat!(
-        "6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e51",
-        "30c81c46a35ce411e5fbc1191a0a52eff69f2445df4f9b17ad2b417be66c3710"
-    );
-    const CBC_CIPHER_256: &str = concat!(
-        "f58c4c04d6e5f1ba779eabfb5f7bfbd69cfc4e967edb808d679f777bc6702c7d",
-        "39f23369a9d9bacfa530e26304231461b2eb05e2c39be9fcda6c19078c6a9d1b"
-    );
-    /// PBKDF2-HMAC-SHA512 ("passwordPASSWORDpassword", "saltSALTsaltSALTsaltSALTsaltSALTsalt", 4096), 64 bytes.
-    const PBKDF2_SHA512_LONG: &str = concat!(
-        "8c0511f4c6e597c6ac6315d8f0362e225f3c501495ba23b868c005174dc4ee71",
-        "115b59f9e60cd9532fa33e0f75aefe30225c583a186cd82bd4daea9724a3d3b8"
-    );
-
-    /// Both PBKDF2 arms bound the iterations by `limit::PBKDF2_MAX_ITERATIONS` and take RAW keys only, and
-    /// PBKDF2_HMAC_SHA512 answers the 64-byte first block of the published long-input vector.
-    #[test]
-    fn crypto_body_pbkdf2_sha512_bounds_and_known_answer() {
-        let invalid = CryptoOut::status(status::INVALID);
-        let max = u64::from(limit::PBKDF2_MAX_ITERATIONS);
-        assert_eq!(PBKDF2_ITERATIONS, 1..=limit::PBKDF2_MAX_ITERATIONS);
-        for pbkdf2 in [alg::PBKDF2_HMAC_SHA256, alg::PBKDF2_HMAC_SHA512] {
-            for iterations in [0, max + 1, u64::from(u32::MAX) + 1] {
-                let mut r = req(pbkdf2, key_form::RAW, b"password", b"salt", b"");
-                r.param = iterations;
-                assert_eq!(
-                    crypto_body(&r),
-                    invalid,
-                    "alg {pbkdf2}, {iterations} iterations"
-                );
-            }
-            let mut r = req(pbkdf2, key_form::SPKI_DER, b"password", b"salt", b"");
-            r.param = 1;
-            assert_eq!(crypto_body(&r), invalid, "alg {pbkdf2}: RAW only");
-        }
-        let mut r = req(
-            alg::PBKDF2_HMAC_SHA512,
-            key_form::RAW,
-            b"passwordPASSWORDpassword",
-            b"saltSALTsaltSALTsaltSALTsaltSALTsalt",
-            b"",
-        );
-        r.param = 4096;
-        assert_eq!(bytes(crypto_body(&r)), unhex(PBKDF2_SHA512_LONG));
-        // O5LOGON's session-key shape (3 iterations) answers on the software backend.
-        let mut r = req(
-            alg::PBKDF2_HMAC_SHA512,
-            key_form::RAW,
-            &[0x41; 128],
-            &[0; 16],
-            b"",
-        );
-        r.param = 3;
-        assert_eq!(bytes(crypto_body(&r)).len(), 64);
-    }
-
-    /// AES_CBC_* take a 32-byte key, a 16-byte IV and data that is a non-empty multiple of 16, RAW keys only,
-    /// each checked before the backend; F.2.5 answers in both directions.
-    #[test]
-    fn crypto_body_aes_cbc_bounds_and_known_answer() {
-        let invalid = CryptoOut::status(status::INVALID);
-        let (key, iv) = (unhex(CBC_KEY_256), unhex(CBC_IV));
-        for cbc in [alg::AES_CBC_ENCRYPT, alg::AES_CBC_DECRYPT] {
-            for aux in [&iv[..15], &[0; 17][..], &[][..]] {
-                assert_eq!(
-                    crypto_body(&req(cbc, key_form::RAW, &key, &[0; 16], aux)),
-                    invalid,
-                    "alg {cbc}, aux {}",
-                    aux.len()
-                );
-            }
-            for data in [&[][..], &[0; 15][..], &[0; 17][..]] {
-                assert_eq!(
-                    crypto_body(&req(cbc, key_form::RAW, &key, data, &iv)),
-                    invalid,
-                    "alg {cbc}, data {}",
-                    data.len()
-                );
-            }
-            for len in [0, 16, 24, 31, 33] {
-                assert_eq!(
-                    crypto_body(&req(cbc, key_form::RAW, &vec![7; len], &[0; 16], &iv)),
-                    invalid,
-                    "alg {cbc}, key {len}"
-                );
-            }
-            assert_eq!(
-                crypto_body(&req(cbc, key_form::SPKI_DER, &key, &[0; 16], &iv)),
-                invalid,
-                "alg {cbc}: RAW only"
-            );
-        }
-        let (plain, cipher) = (unhex(CBC_PLAIN), unhex(CBC_CIPHER_256));
-        assert_eq!(
-            bytes(crypto_body(&req(
-                alg::AES_CBC_ENCRYPT,
-                key_form::RAW,
-                &key,
-                &plain,
-                &iv
-            ))),
-            cipher
-        );
-        assert_eq!(
-            bytes(crypto_body(&req(
-                alg::AES_CBC_DECRYPT,
-                key_form::RAW,
-                &key,
-                &cipher,
-                &iv
-            ))),
-            plain
-        );
     }
 }
