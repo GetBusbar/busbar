@@ -391,6 +391,21 @@ fn declared_facts(kind_row: &Value) -> BTreeSet<String> {
         .unwrap_or_default()
 }
 
+/// The declared label facts core fills from `source` (`served` or `named`): the property names of
+/// the `/kinds` row's `record_attributes` whose schema states that `source`.
+fn facts_of_source(kind_row: &Value, source: &str) -> BTreeSet<String> {
+    kind_row["record_attributes"]["properties"]
+        .as_object()
+        .map(|properties| {
+            properties
+                .iter()
+                .filter(|(_, schema)| schema["source"] == source)
+                .map(|(name, _)| name.clone())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// The root term the deployment above writes its llm plane under.
 fn llm_root_term() -> &'static str {
     "pools"
@@ -1035,8 +1050,9 @@ mod e2e_plane_facts_wire {
         );
     }
 
-    /// Case 1, the facts: each member row holds the plane's label facts, as the plane declares
-    /// them (its `/kinds` row's `record_attributes`), in a fact map core does not name.
+    /// Case 1, the facts: each member row holds the plane's label facts that are constant over
+    /// the row (those core fills from the serving member), as the plane declares them (its
+    /// `/kinds` row's `record_attributes`), in a fact map core does not name (D394).
     #[test]
     fn case1_member_rows_hold_the_planes_label_facts() {
         let east = Scripted::start(
@@ -1060,6 +1076,21 @@ mod e2e_plane_facts_wire {
             "the llm plane declares its label facts at describe (D_FACT_KEY, FK_LABEL), yet its \
              `/kinds` row states none in `record_attributes` (ARCH-E14): {kind_row}"
         );
+        // D394: a member row sums units, so it holds only the facts constant over it: those core
+        // fills from the member that served the unit (`source: served`). A fact filled from what
+        // the request named (`source: named`) is per unit and stays on `/records`.
+        let served = facts_of_source(&kind_row, "served");
+        let named = facts_of_source(&kind_row, "named");
+        assert_eq!(
+            served.union(&named).cloned().collect::<BTreeSet<_>>(),
+            facts,
+            "every declared fact states where core fills it from (`source`: served or named): \
+             {kind_row}"
+        );
+        assert!(
+            !served.is_empty(),
+            "the llm plane declares a fact core fills from the serving member: {kind_row}"
+        );
         for row in usage["by_member"].as_array().expect("member rows") {
             let attributes = row["attributes"].as_object().unwrap_or_else(|| {
                 panic!(
@@ -1069,14 +1100,25 @@ mod e2e_plane_facts_wire {
             });
             let held: BTreeSet<String> = attributes.keys().cloned().collect();
             assert_eq!(
-                held, facts,
-                "member row `{}` holds exactly the plane's declared label facts: {row}",
+                held, served,
+                "member row `{}` holds exactly the plane's declared served facts: {row}",
                 row["member"]
             );
-            assert!(
-                attributes.values().all(Value::is_string),
-                "a label fact is the plane's text, copied opaque: {row}"
-            );
+            for fact in &named {
+                assert!(
+                    !attributes.contains_key(fact),
+                    "member row `{}` holds per-unit fact `{fact}`, which no row sum has one \
+                     value of (D394): {row}",
+                    row["member"]
+                );
+            }
+            for fact in &served {
+                assert_eq!(
+                    attributes[fact], row["member"],
+                    "a served fact of a member row is the member that served it, copied opaque: \
+                     {row}"
+                );
+            }
         }
     }
 
