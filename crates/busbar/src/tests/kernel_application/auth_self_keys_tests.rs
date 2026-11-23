@@ -729,7 +729,8 @@ async fn proof_self_mint_disabled_refuses_self_serve() {
             &busbar_kernel::config::resolve(&deploy, &Default::default())
                 .expect("the product deployment resolves"),
             serving,
-            &["corp"],
+            // The fixture verifier holds no fetched key set, so no instance is warmed.
+            &[],
         )
         .await;
         let gov = app
@@ -974,7 +975,8 @@ async fn self_mint_mode_policy_gates_exchange_login_and_refresh_before_mutation(
                 &busbar_kernel::config::resolve(&deploy, &Default::default())
                     .expect("the product deployment resolves"),
                 serving,
-                &["corp"],
+                // The fixture verifier holds no fetched key set, so no instance is warmed.
+                &[],
             )
             .await;
             let gov = app
