@@ -34,6 +34,12 @@ struct Rig {
 }
 
 fn rig() -> Rig {
+    // The `tp` plane declares the same sum the fixture plane does, so its lanes count toward it as
+    // the bare lanes do (core derives no sum of its own).
+    crate::governance::units::install_unit_sums(vec![crate::test_hooks::fixture_unit_sum(
+        "tp", false,
+    )])
+    .expect("the tp plane's sum installs");
     let limit = |amount, pool: Option<&str>| LimitCfg {
         selected: None,
         of: None,

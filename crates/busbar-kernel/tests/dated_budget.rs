@@ -51,6 +51,7 @@ mod raw_provenance;
 async fn holder_opening(card: RateCard) -> (&'static Holder, tokio::sync::MutexGuard<'static, ()>) {
     static HOLDER: std::sync::OnceLock<&'static Holder> = std::sync::OnceLock::new();
     let serial = SERIAL.lock().await;
+    declare_fallback_sum();
     let holder = *HOLDER.get_or_init(|| {
         let opening = Arc::new(History::opening(history_card(0.0), 0));
         let holder: &'static Holder = Box::leak(Box::new(Holder(
@@ -66,6 +67,55 @@ async fn holder_opening(card: RateCard) -> (&'static Holder, tokio::sync::MutexG
     *holder.0.lock().unwrap() = Arc::new(History::opening(card, 0));
     holder.1.store(false, std::sync::atomic::Ordering::Relaxed);
     (holder, serial)
+}
+
+/// The sum these cases read back by name (`DerivedUsage::unit_count`): the plane that owns the bare
+/// lanes declares it over the classes these cases ledger, as a plane image states it
+/// (`D_UNIT_SUM`). Core derives no sum of its own. Installing it again changes nothing.
+fn declare_fallback_sum() {
+    use busbar_kernel::governance::units::{install_unit_sums, UnitSum};
+    install_unit_sums(vec![UnitSum {
+        name: "tokens".into(),
+        plane: "dated-budget-fallback".into(),
+        fallback: true,
+        classes: ["input", "output", "cache_read", "cache_write"]
+            .map(Box::<str>::from)
+            .into(),
+    }])
+    .expect("the fallback plane's sum installs");
+}
+
+/// Core derives no unit sum of its own: with no plane image's declaration installed, the name
+/// the 1.5.5 caps used is no unit, nothing counts toward it, and the unit list does not name it.
+/// Run in a fresh process, so no other case's declaration is installed.
+#[tokio::test]
+async fn core_derives_no_unit_sum_of_its_own() {
+    use busbar_kernel::governance::units::{counts_toward, each_unit_name, is_sum, unit_name};
+    const CHILD: &str = "BUSBAR_CORE_DERIVES_NO_UNIT_SUM_OF_ITS_OWN";
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
+            .args([
+                "--exact",
+                "core_derives_no_unit_sum_of_its_own",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .output()
+            .expect("run the case in a fresh process");
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+    assert_eq!(unit_name("tokens"), None);
+    assert!(!is_sum("tokens"));
+    assert!(!counts_toward("tokens", "m", "input"));
+    let mut listed = false;
+    each_unit_name(|name| listed |= name == "tokens");
+    assert!(!listed, "the unit list names no sum no plane declared");
 }
 
 fn history_card(input_utok: f64) -> RateCard {

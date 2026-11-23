@@ -160,3 +160,41 @@ pub static METRIC_WORDS_PLANE: crate::plane_driver::registry::PlaneDecl =
 pub fn bind_metric_words_plane() {
     crate::plane_driver::registry::publish_planes(&[&METRIC_WORDS_PLANE]);
 }
+
+/// The plane name of the fixture plane's sum ([`install_fixture_plane_units`]): no test plane
+/// declares it, so the sum is never confused with one a test installs for its own plane.
+pub const FIXTURE_PLANE: &str = "unit-fixture-plane";
+
+/// The sum a plane image of the fallback kind states, as a test needs it: `tokens` over the four
+/// classes the existing tests ledger, declared by `plane` (`fallback`: it also owns the
+/// unqualified lanes). A test whose lanes belong to another plane installs this for that plane.
+pub fn fixture_unit_sum(plane: &str, fallback: bool) -> crate::governance::units::UnitSum {
+    crate::governance::units::UnitSum {
+        name: "tokens".into(),
+        plane: plane.into(),
+        fallback,
+        classes: ["input", "output", "cache_read", "cache_write"]
+            .map(Box::<str>::from)
+            .into(),
+    }
+}
+
+/// Install the fixture plane's sum ([`fixture_unit_sum`] for [`FIXTURE_PLANE`], owning the
+/// unqualified lanes): what a test outside the kernel calls where it once relied on core deriving
+/// that sum itself. Production installs sums only from the admitted images' declarations. Calling
+/// it again changes nothing.
+pub fn install_fixture_plane_units() {
+    crate::governance::units::install_unit_sums(vec![fixture_unit_sum(FIXTURE_PLANE, true)])
+        .expect("the fixture plane's sum installs");
+}
+
+/// The kernel's own tests: the fixture plane's sum is installed before any sum is read
+/// (`governance::units::declared_sums`), so every kernel test sees it as the first declared sum.
+/// It publishes directly: the first read happens inside `install_unit_sums` too, under its lock.
+#[cfg(test)]
+pub(crate) fn fixture_plane_units_once() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        crate::governance::units::publish(vec![fixture_unit_sum(FIXTURE_PLANE, true)].leak());
+    });
+}

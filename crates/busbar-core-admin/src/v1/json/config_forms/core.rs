@@ -219,6 +219,9 @@ mod tests {
 
     #[test]
     fn compact_group_and_limit_forms_match_owning_parser() {
+        // The `tokens` limit key names the fixture plane's sum, which a plane image declares in
+        // production: the owning parser accepts it only once it is declared.
+        busbar_kernel::governance::units::install_fixture_plane_units();
         let groups = compiled("Group");
         for case in [
             json!({}),
