@@ -56,10 +56,13 @@ const ADOPTED_HEAD_MAX: usize = 64 * 1024;
 /// The response body is HTTP's (`http_body::Frame` has data and trailers, nothing else), so what
 /// a frame is of its message rides beside it: the sink states it as it hands the frame over and
 /// the response's piece producer (`listener_native_response.rs`) takes it as it reads the frame.
-#[derive(Default)]
-pub(crate) struct MessageKinds(Mutex<VecDeque<u32>>);
+pub(crate) struct MessageKinds(Mutex<VecDeque<u32>>, Arc<SessionLimit>);
 
 impl MessageKinds {
+    pub(crate) fn limit(&self) -> &Arc<SessionLimit> {
+        &self.1
+    }
+
     fn state(&self, flags: u32) {
         self.0
             .lock()
@@ -222,8 +225,13 @@ impl UpgradePipe {
         until: Option<tokio::time::Instant>,
     ) -> Arc<Self> {
         let (to_plane, from_caller) = mpsc::channel(CALLER_QUEUE);
+        let caller = ClientMessages::new(from_caller, until);
+        let kinds = Arc::new(MessageKinds(
+            Mutex::new(VecDeque::new()),
+            Arc::clone(caller.limit()),
+        ));
         Arc::new(Self {
-            caller: ClientMessages::new(from_caller, until),
+            caller,
             http,
             state: Mutex::new(PipeState {
                 switched: false,
@@ -231,7 +239,7 @@ impl UpgradePipe {
                 offer: Vec::new(),
                 to_plane: Some(to_plane),
             }),
-            kinds: Arc::new(MessageKinds::default()),
+            kinds,
             answered: Mutex::new(None),
             hand,
         })
@@ -313,6 +321,21 @@ impl UpgradePipe {
 impl ClientSink for UpgradePipe {
     fn poll_items(&self, cx: &mut Context<'_>, items: &mut Vec<ToClient>) -> Poll<bool> {
         let mut state = self.state();
+        if state.switched && !self.caller.limited() && self.caller.poll_supervisor_limit(cx) {
+            self.caller.cut();
+            // Let the relay run P_ENDING before declaring its output complete.
+            // An item offered before the cut but not accepted is no longer owed.
+            if matches!(state.offer.first(), Some(ToClient::Body(_))) {
+                let _ = self
+                    .kinds
+                    .0
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .pop_back();
+            }
+            state.offer.clear();
+            return Poll::Ready(false);
+        }
         // A committed session past its limit is cut: what was offered and not taken, and
         // everything after it, is refused (the relay reads that as the caller gone).
         if state.switched && !self.caller.limited() && self.caller.past_limit() {

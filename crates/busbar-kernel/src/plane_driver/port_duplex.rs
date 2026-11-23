@@ -120,7 +120,7 @@ pub const fn caller_close_code(upstream: u32) -> Option<u16> {
 /// After the hand-over the supervisor's clock says when the limit passed ([`Self::reach`]); the caller's
 /// side reads that as its cut at the limit, so the relay ends the session as at any limit (a D_ENDING plane
 /// is told why, `P_ENDING` END_DEADLINE, and its last messages are written). When the session's answer has
-/// nothing more to write ([`Self::over`]), the supervisor ends the connection as timed out (CR_TIMEOUT).
+/// nothing more to write ([`Self::over`]), the adopted driver drains its feed and ends the connection as timed out (CR_TIMEOUT).
 pub struct SessionLimit(Mutex<LimitHold>);
 
 /// What the two sides of a session know of its limit.
@@ -134,7 +134,7 @@ struct LimitHold {
     caller: Option<Waker>,
     /// The session cut at the supervisor's limit has nothing more to write.
     over: bool,
-    /// The supervisor waits for that.
+    /// The response producer waits for that.
     supervisor: Option<Waker>,
 }
 
@@ -193,7 +193,8 @@ impl SessionLimit {
     }
 
     /// The session cut at the supervisor's limit has nothing more to write: its plane's last messages,
-    /// if it had any, were handed to the caller's side, and the supervisor may close the connection.
+    /// if it had any, were handed to the caller's side. The response producer drains them into its feed;
+    /// the adopted driver closes the connection after draining that feed.
     pub fn over(&self) {
         let waiting = {
             let mut hold = self.hold();
@@ -276,10 +277,18 @@ impl ClientMessages {
     pub fn past_limit(&self) -> bool {
         let writing_last = self.end().last_words;
         !writing_last
-            && self
-                .limit
-                .at()
-                .is_some_and(|until| tokio::time::Instant::now() >= until)
+            && (self.limit.reached()
+                || self
+                    .limit
+                    .at()
+                    .is_some_and(|until| tokio::time::Instant::now() >= until))
+    }
+
+    /// Observe the adopted supervisor's cut while waiting to write a message. Its
+    /// wake must interrupt output backpressure as well as a wait for caller input.
+    /// The plane's deadline ending itself may still write its last messages.
+    pub fn poll_supervisor_limit(&self, cx: &Context<'_>) -> bool {
+        !self.end().last_words && self.limit.poll_reached(cx)
     }
 
     /// Whether the session was cut at its limit (and is not writing its plane's last messages).
