@@ -3,11 +3,13 @@
 
 //! THE PUBLISHED TRY (getbusbar.dev/getting-started/#try), run against the built binary on every
 //! engine pipeline, so a release cannot ship a quickstart that does not work. The steps are read
-//! from `fixtures/getting-started-try.json`, a byte-for-byte copy of the marketing site's one
+//! from `fixtures/getting-started-try.json`, a shared copy of the marketing site's one
 //! source (BusbarInc/marketing `website/src/data/quickstart.mjs` `tryPath`, written by
 //! `node ci/scripts/try-path.mjs json`); the marketing qa job `try-path` refuses a promotion whose
 //! Try differs from this copy, and runs the same steps verbatim in a shell against the release
-//! install. Change the page, re-sync this copy, land both.
+//! install. Only the install origin and release environment are bound from the publication; all
+//! commands and expected responses remain byte-for-byte identical. Change the page, re-sync this
+//! copy, land both.
 //!
 //! Every command is run as the page prints it: its shell words are read here (quotes, `\` line
 //! continuations, `$VAR`, `$(...)`, one `for` loop, pipes into `jq`) and `curl`, `jq` and
