@@ -52,8 +52,8 @@ impl GovState {
                 }),
         )?;
         let (plane, subject) = busbar_kernel_ledger::cost::split_plane_lane(&snapshot.lane);
-        let (model, provider) = if snapshot.measurement.is_some() {
-            // Keep the dedicated encoded measurement lane. It is not a model or
+        let (member, provider) = if snapshot.measurement.is_some() {
+            // Keep the dedicated encoded measurement lane. It is not a member or
             // plane lane and must not merge with either in the metering rows.
             (snapshot.lane.as_str(), "")
         } else {
@@ -94,7 +94,7 @@ impl GovState {
         let key: MeterIdentity = (
             snapshot.principal.clone(),
             metering_bucket(snapshot.arrived),
-            model.into(),
+            member.into(),
             provider.into(),
             snapshot.era_at,
             snapshot.group.clone(),
@@ -412,8 +412,8 @@ impl GovState {
                         .flat_map(|owner| owner.class_parents.iter().map(|edge| edge.parent)),
                 );
                 for class in classes {
-                    cell.models.iter().try_fold(Count::ZERO, |total, model| {
-                        total.checked_add(class_total(&model.model, &model.cur, class)?)
+                    cell.models.iter().try_fold(Count::ZERO, |total, row| {
+                        total.checked_add(class_total(&row.model, &row.cur, class)?)
                     })?;
                 }
                 if durable {
@@ -422,9 +422,9 @@ impl GovState {
                         .iter_mut()
                         .find(|m| m.model.as_ref() == lane && m.era == era)
                     {
-                        Some(model) => {
+                        Some(row) => {
                             for (unit, n) in units {
-                                for flushed in [&mut model.flushed, &mut model.flushed_era] {
+                                for flushed in [&mut row.flushed, &mut row.flushed_era] {
                                     match flushed.get_mut(unit) {
                                         Some(raw) => *raw = raw.checked_add(*n)?,
                                         None => {
@@ -437,7 +437,7 @@ impl GovState {
                             }
                         }
                         // A zero-only report creates no row, so there is no baseline to move.
-                        None => assert!(!has_units(units), "just accrued model"),
+                        None => assert!(!has_units(units), "just accrued lane"),
                     }
                 } else {
                     cell.dirty = true;
