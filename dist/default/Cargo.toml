@@ -57,8 +57,8 @@ serde = { workspace = true }
 # The deployment keyset (spec #82(a); BUSBAR-1.6.0.md THE DESIGN, §2, PB-13): `root::keyset` mints the one
 # ed25519 seed that signs the audit chain and the ledger's checkpoints from the OS CSPRNG.
 # THE LLM PLANE, through its memory-ABI door: the edge `plane-llm` carries through its door row
-# (`plane-llm-door`, see that feature). Every llm arrival is served through the plane driver.
-busbar-plane-llm = { workspace = true }
+# (`plane-models-door`, see that feature). Every llm arrival is served through the plane driver.
+busbar-plane-models = { workspace = true }
 # THE MCP PLANE, through its memory-ABI door: the edge `plane-mcp` carries through its door row
 # (`plane-tools-door`, see that feature).
 busbar-plane-tools = { workspace = true }
@@ -216,7 +216,7 @@ document = "openapi.json"
 
 [package.metadata.busbar.always-on]
 transport-webrtc = "busbar-transport-webrtc"
-plane-llm-door = "busbar-plane-llm"
+plane-models-door = "busbar-plane-models"
 store-memory = "busbar-store-memory"
 secret-env = "busbar-secret-env"
 secret-file = "busbar-secret-file"
@@ -271,7 +271,7 @@ transport-http = "busbar-transport-http"
 transport-webrtc = "busbar-transport-webrtc"
 # THE PLANES: MIN-3 images.
 plane-decisions = "busbar-plane-decisions"
-plane-llm-door = "busbar-plane-llm"
+plane-models-door = "busbar-plane-models"
 plane-tools-door = "busbar-plane-tools"
 plane-streaming = "busbar-plane-streaming"
 plane-a2a-door = "busbar-plane-a2a"
@@ -301,7 +301,7 @@ transport-http = "min3-images"
 transport-webrtc = "min3-images"
 plane-decisions = "min3-images"
 # MIN-3 planes register their PLUGIN header; open describes their dialects and routes.
-plane-llm-door = "min3-images"
+plane-models-door = "min3-images"
 plane-tools-door = "min3-images"
 plane-streaming = "min3-images"
 plane-a2a-door = "min3-images"
@@ -319,7 +319,7 @@ busbar-auth-header = "busbar_auth_header"
 busbar-auth-sigv4 = "busbar_auth_sigv4"
 busbar-auth-oauth = "busbar_auth_oauth"
 plane-decisions = "busbar_plane_decisions"
-plane-llm-door = "busbar_plane_llm"
+plane-models-door = "busbar_plane_models"
 plane-tools-door = "busbar_plane_tools"
 plane-a2a-door = "busbar_plane_a2a"
 plane-streaming = "busbar_plane_streaming"
@@ -329,7 +329,7 @@ plane-streaming = "busbar_plane_streaming"
 # that declares this section is linked" gates on the section rather than on a feature that spells one
 # plugin. Held to each door's own Statement by `root::linked`'s tests.
 [package.metadata.busbar.linked-section]
-plane-llm-door = "pools"
+plane-models-door = "pools"
 plane-tools-door = "tools"
 plane-a2a-door = "agents"
 plane-decisions = "decisions"
@@ -339,7 +339,7 @@ plane-streaming = "streams"
 # A `hooks` row's is the name the admin surface prints for it (`build.hook_plugins`, the hooks
 # catalogue): plugins.yaml's alias, the name 1.5.5 printed. The admin crate names no hook.
 [package.metadata.busbar.linked-name]
-plane-llm-door = "llm"
+plane-models-door = "llm"
 plane-tools-door = "mcp"
 plane-a2a-door = "a2a"
 plane-decisions = "decisions"
@@ -492,7 +492,7 @@ http = { workspace = true }
 # hook policy trait, so their test impls need the macro.
 async-trait = { workspace = true }
 # The planes, linked in every build's tests whatever plane features the build enables.
-busbar-plane-llm = { workspace = true }
+busbar-plane-models = { workspace = true }
 busbar-plane-tools = { workspace = true }
 busbar-plane-a2a = { workspace = true }
 # The bin's own unit tests (src/tests/tests.rs, the ~14 boot/CLI helpers) build App fixtures
@@ -649,7 +649,10 @@ busbar-store-postgres = { git = "https://git.getbusbar.dev/GetBusbar/busbar-stor
 # `pools`, its legacy classes (D_LEGACY_CLASS), adopted roots and its member and group paths (NEEDS 780).
 # d158580 (card/T33-S1) states the section it requires, `providers` (D_REQUIRES_SECTION).
 # 409b1da (card/R167) merges dev's XD-2 xdialect table and codec fixes into it (e2e_xdialect_llm reads the table).
-busbar-plane-llm = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-llm", rev = "2fa0fc7ff450eb2ddef36cda6e8ccdf3c9c5bcc7" }
+# 2fa0fc7 (forge tag engine-pin-2fa0fc7f: integration head f6afc88 + the E01 phase-2 plane commits) over 409b1da: its logic crate is busbar-plane-models (PLANE-RENAME-NOUNS;
+# the alias llm and identity busbar-plane-llm stay former_names; root term still `pools`). It carries the 1.5.5
+# reserved-name sentences, D_METRIC_LABEL pool/lane words and the boot narration (D295). The instance name stays `llm`.
+busbar-plane-models = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-llm", rev = "2fa0fc7ff450eb2ddef36cda6e8ccdf3c9c5bcc7" }
 # ── External plugin crates: ONE pin each (ONE HOME PER FACT); members use `workspace = true` ──
 busbar-auth-admin-tokens = { git = "https://git.getbusbar.dev/GetBusbar/busbar-auth-admin-tokens", rev = "ae496297e158b3b8314f1a76fe2de9abc7f8e7e1" }
 busbar-auth-admin-tokens-plugin = { git = "https://git.getbusbar.dev/GetBusbar/busbar-auth-admin-tokens", rev = "ae496297e158b3b8314f1a76fe2de9abc7f8e7e1" }

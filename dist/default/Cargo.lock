@@ -9,6 +9,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
+name = "agui-sdk"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b6ffad6bb6842005de954239d032ccf28db995aeadeb349bab4949e49a068d6d"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "ahash"
 version = "0.8.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -551,7 +561,7 @@ dependencies = [
  "busbar-migrate",
  "busbar-plane-a2a",
  "busbar-plane-decisions",
- "busbar-plane-llm",
+ "busbar-plane-models",
  "busbar-plane-streaming",
  "busbar-plane-tools",
  "busbar-plugin-abi",
@@ -789,10 +799,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "busbar-plane-llm"
+name = "busbar-plane-models"
 version = "1.6.0"
 source = "git+https://git.getbusbar.dev/GetBusbar/busbar-plane-llm?rev=2fa0fc7ff450eb2ddef36cda6e8ccdf3c9c5bcc7#2fa0fc7ff450eb2ddef36cda6e8ccdf3c9c5bcc7"
 dependencies = [
+ "agui-sdk",
  "base64 0.22.1",
  "busbar-contract",
  "busbar-plugin-abi",
