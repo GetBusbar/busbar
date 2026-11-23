@@ -90,3 +90,92 @@ pub fn install_unit_totals(totals: Vec<UnitTotal>) -> Result<(), TotalFault> {
     publish(list.leak());
     Ok(())
 }
+
+/// The most distinct total names a process keeps ([`intern_total_name`]): far above what any
+/// configuration writes, and a bound on what a hostile one can make the process keep.
+const MAX_INTERNED_NAMES: usize = 4096;
+
+/// The names [`intern_total_name`] has kept, each leaked once.
+static INTERNED: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
+
+/// The process-lifetime text of a total's name as a configuration wrote it, so a parsed limit
+/// carries the name as a plain `&'static str` whether or not a plane has declared it yet (the
+/// limit grammar is read before the planes a configuration admits are known; validation then
+/// refuses a name no admitted plane declares, `governance::units::limit_name`). The same text is
+/// kept once however often it is read. `None`: `name` is not a total's name grammar, or the
+/// process already keeps [`MAX_INTERNED_NAMES`] distinct names.
+#[must_use]
+pub fn intern_total_name(name: &str) -> Option<&'static str> {
+    if !total_name_ok(name) {
+        return None;
+    }
+    if let Some(declared) = crate::governance::units::limit_name(name) {
+        return Some(declared);
+    }
+    let mut kept = INTERNED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(have) = kept.iter().copied().find(|have| *have == name) {
+        return Some(have);
+    }
+    if kept.len() >= MAX_INTERNED_NAMES {
+        return None;
+    }
+    let leaked: &'static str = Box::leak(Box::<str>::from(name));
+    kept.push(leaked);
+    Some(leaked)
+}
+
+/// One earlier name of a class, as its plane declared it (`D_LEGACY_CLASS`): a stored column, a
+/// rate-card field or an API member of an earlier release, and the class it is now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LegacyName {
+    /// The earlier name.
+    pub word: Box<str>,
+    /// The declaring plane's class.
+    pub class: Box<str>,
+}
+
+/// The installed earlier names, replaced whole and leaked like the totals.
+static LEGACY: std::sync::RwLock<&'static [LegacyName]> = std::sync::RwLock::new(&[]);
+
+/// Install the earlier names the one legacy-declaring plane stated. Names already installed with
+/// the same class change nothing; a word installed for another class is refused (`Err` names the
+/// word), so a stored column never changes meaning under a running process.
+pub fn install_legacy_names(names: Vec<LegacyName>) -> Result<(), Box<str>> {
+    let mut lock = LEGACY
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut list: Vec<LegacyName> = lock.to_vec();
+    for name in names {
+        match list.iter().find(|have| have.word == name.word) {
+            Some(have) if have.class == name.class => {}
+            Some(_) => return Err(name.word),
+            None => list.push(name),
+        }
+    }
+    *lock = list.leak();
+    Ok(())
+}
+
+/// The class an earlier name is now, when a plane declared the name.
+#[must_use]
+pub fn legacy_class(word: &str) -> Option<&'static str> {
+    let list: &'static [LegacyName] = *LEGACY
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    list.iter()
+        .find(|name| *name.word == *word)
+        .map(|name| &*name.class)
+}
+
+/// The first of `words` that is an earlier name of `class`: how a reader that must still answer
+/// under an earlier release's member names (a stored column set, an API row) finds the member a
+/// class's count goes under, holding only the member names, never a class name.
+#[must_use]
+pub fn legacy_word_of<'w>(class: &str, words: &[&'w str]) -> Option<&'w str> {
+    words
+        .iter()
+        .copied()
+        .find(|word| legacy_class(word) == Some(class))
+}
