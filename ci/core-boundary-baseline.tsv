@@ -12,8 +12,6 @@ S11:one-arrival	crates/busbar-kernel/src/persistence/plugin_floor.rs	1
 S11:one-arrival	crates/busbar-kernel/src/preflight.rs	2
 S11:one-arrival	crates/busbar-plugin-test/src/host_target/native_stream.rs	2
 S11:one-arrival	crates/busbar/src/root/min3_boot.rs	2
-S11:one-arrival	crates/busbar/src/root/native_operator.rs	1
-S11:one-arrival	crates/plugin-loader/src/boot.rs	1
 S11:one-arrival	crates/plugin-loader/src/instance.rs	3
 S2:concept-words	crates/busbar-contract/src/abi/auth/mod.rs	1
 S2:concept-words	crates/busbar-contract/src/abi/export/mod.rs	34
