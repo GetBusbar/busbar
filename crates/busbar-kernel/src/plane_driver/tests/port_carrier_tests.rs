@@ -821,11 +821,17 @@ fn a_held_session_at_its_bound_on_a_plane_without_d_ending_is_sent_nothing() {
     assert_eq!(statuses(&ran.client), ["head 200", "end"]);
 }
 
+fn ending_bytes(reason: u32) -> Vec<u8> {
+    let mut bytes = vec![0; std::mem::size_of::<busbar_plugin_abi::plane::EndingRec>()];
+    bytes[..4].copy_from_slice(&reason.to_le_bytes());
+    bytes
+}
+
 /// A carrier gate and client sink: decisions and bytes actually handed out, separately recorded.
 #[derive(Default)]
 struct Gated {
     timeout: bool,
-    cut: bool,
+    cut_after_windows: Option<usize>,
     screened: Mutex<Vec<Option<Vec<u8>>>>,
     written: Mutex<Vec<ToClient>>,
 }
@@ -853,7 +859,8 @@ impl Effects for Gated {
     }
 
     fn budget_cut(&self) -> bool {
-        self.cut
+        self.cut_after_windows
+            .is_some_and(|count| self.screened.lock().unwrap().len() >= count)
     }
 
     fn screen_output<'s>(
@@ -958,11 +965,7 @@ fn a_carrier_policy_block_drops_the_delivery_releases_channels_and_screens_its_l
             FROM_CORE,
             0,
             busbar_plugin_abi::plane::P_ENDING,
-            [
-                busbar_plugin_abi::plane::END_POLICY_BLOCKED.to_le_bytes(),
-                [0; 4]
-            ]
-            .concat()
+            ending_bytes(busbar_plugin_abi::plane::END_POLICY_BLOCKED)
         )
     );
 }
@@ -1002,11 +1005,7 @@ fn a_carrier_gate_timeout_drops_even_the_last_items_and_ends_policy_blocked() {
     assert_eq!(log[2].2, busbar_plugin_abi::plane::P_ENDING);
     assert_eq!(
         log[2].3,
-        [
-            busbar_plugin_abi::plane::END_POLICY_BLOCKED.to_le_bytes(),
-            [0; 4]
-        ]
-        .concat()
+        ending_bytes(busbar_plugin_abi::plane::END_POLICY_BLOCKED)
     );
 }
 
@@ -1032,7 +1031,7 @@ fn a_carrier_deadline_screens_and_drops_rejected_last_items() {
             FROM_CORE,
             0,
             busbar_plugin_abi::plane::P_ENDING,
-            [busbar_plugin_abi::plane::END_DEADLINE.to_le_bytes(), [0; 4]].concat()
+            ending_bytes(busbar_plugin_abi::plane::END_DEADLINE)
         )]
     );
 }
@@ -1049,7 +1048,7 @@ fn a_carrier_budget_cut_screens_and_drops_rejected_last_items() {
     );
     plane.ending = true;
     let effects = Gated {
-        cut: true,
+        cut_after_windows: Some(1),
         ..Gated::default()
     };
     assert!(matches!(
@@ -1071,11 +1070,45 @@ fn a_carrier_budget_cut_screens_and_drops_rejected_last_items() {
             FROM_CORE,
             0,
             busbar_plugin_abi::plane::P_ENDING,
-            [
-                busbar_plugin_abi::plane::END_BUDGET_EXHAUSTED.to_le_bytes(),
-                [0; 4]
-            ]
-            .concat()
+            ending_bytes(busbar_plugin_abi::plane::END_BUDGET_EXHAUSTED)
         )
     );
+}
+
+#[test]
+fn an_already_exhausted_held_session_ends_before_its_next_delivery() {
+    let rig = rig(
+        FakeChannels {
+            preload: Mutex::new(vec![ChannelMsg::Message(b"later".to_vec().into())]),
+            ..FakeChannels::default()
+        },
+        &["member"],
+    );
+    let mut plane = plane(
+        vec![It::Channel],
+        vec![vec![], vec![It::Body(b"ending"), It::Output(b"ending")]],
+    );
+    plane.ending = true;
+    let effects = Gated {
+        cut_after_windows: Some(0),
+        ..Gated::default()
+    };
+    assert!(matches!(
+        gated_pump(&rig, &plane, &effects),
+        Err(SessionError::CoreRefused(
+            busbar_plugin_abi::fail::refused::R_BUDGET
+        ))
+    ));
+    let log = plane.log.lock().unwrap();
+    assert_eq!(log.len(), 2, "attach and ending only: {log:?}");
+    assert_eq!(
+        log[1],
+        (
+            FROM_CORE,
+            0,
+            busbar_plugin_abi::plane::P_ENDING,
+            ending_bytes(busbar_plugin_abi::plane::END_BUDGET_EXHAUSTED)
+        )
+    );
+    assert_eq!(statuses(&effects.written.lock().unwrap()), ["body ending"]);
 }
