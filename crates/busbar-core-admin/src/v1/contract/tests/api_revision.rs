@@ -86,6 +86,10 @@ const API_REVISION_DIGESTS: &[(u32, &str)] = &[
         19,
         "90fc9c556514cdff950decb7b451c5a07278e65a4271dcce33e3449e57506f66",
     ),
+    (
+        20,
+        "375aaf17540531bebadd708b13b3bb4bf32737d67a95bd24c8c0f848a40c6ff8",
+    ),
 ];
 
 const COMMITTED_OPENAPI: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/v1/json/openapi.json");
