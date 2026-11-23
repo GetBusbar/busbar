@@ -121,16 +121,16 @@ impl LaneRuntime for HealthState {
         std::sync::Arc::clone(&self.unit)
     }
 
-    fn usable_in(&self, pool: &str, lane: usize, now: u64) -> bool {
-        self.usable_for(pool, lane, now)
+    fn usable_in(&self, set: &str, lane: usize, now: u64) -> bool {
+        self.usable_for(set, lane, now)
     }
 
     fn is_ready_any_cell(&self, lane: usize, now: u64) -> bool {
         self.lane_usable_any_cell(lane, now)
     }
 
-    fn ready_in(&self, pool: &str, lane: usize, now: u64) -> bool {
-        self.ready_for(pool, lane, now)
+    fn ready_in(&self, set: &str, lane: usize, now: u64) -> bool {
+        self.ready_for(set, lane, now)
     }
 
     fn available_permits(&self, lane: usize) -> usize {
@@ -157,7 +157,7 @@ impl LaneRuntime for HealthState {
         }
     }
 
-    fn record_latency_in(&self, _pool: &str, lane: usize, latency_ms: f64) {
+    fn record_latency_in(&self, _set: &str, lane: usize, latency_ms: f64) {
         if !latency_ms.is_finite() || latency_ms <= 0.0 {
             return;
         }
@@ -184,14 +184,14 @@ impl LaneRuntime for HealthState {
         }
     }
 
-    fn acquire_for_dispatch_in(&self, pool: &str, lane: usize, now: u64) -> bool {
-        self.usable_for(pool, lane, now)
+    fn acquire_for_dispatch_in(&self, set: &str, lane: usize, now: u64) -> bool {
+        self.usable_for(set, lane, now)
     }
 
-    fn classify(&self, pool: &str, lane: usize, now: u64) -> Result<(), Unavailable> {
+    fn classify(&self, set: &str, lane: usize, now: u64) -> Result<(), Unavailable> {
         self.lane_gates(lane)?;
 
-        Self::verdict_gate(self.cell(pool, lane).verdict(now))?;
+        Self::verdict_gate(self.cell(set, lane).verdict(now))?;
 
         if self.available_permits(lane) == 0 {
             Err(Unavailable::AtCapacity {
@@ -202,9 +202,9 @@ impl LaneRuntime for HealthState {
         }
     }
 
-    fn try_admit(&self, pool: &str, lane: usize, now: u64) -> Result<Admit, Unavailable> {
+    fn try_admit(&self, set: &str, lane: usize, now: u64) -> Result<Admit, Unavailable> {
         self.lane_gates(lane)?;
-        let cell = self.cell(pool, lane);
+        let cell = self.cell(set, lane);
 
         Self::verdict_gate(cell.verdict(now))?;
 
@@ -230,46 +230,46 @@ impl LaneRuntime for HealthState {
 
     fn try_admit_breaker(
         &self,
-        pool: &str,
+        set: &str,
         lane: usize,
         now: u64,
     ) -> Result<Option<u64>, Unavailable> {
         self.lane_gates(lane)?;
-        Self::admission(self.cell(pool, lane).acquire(now))
+        Self::admission(self.cell(set, lane).acquire(now))
     }
 
-    fn release_probe_in(&self, pool: &str, lane: usize) {
-        let cell = self.cell(pool, lane);
+    fn release_probe_in(&self, set: &str, lane: usize) {
+        let cell = self.cell(set, lane);
         cell.release_probe_owned(cell.probe_epoch());
     }
 
-    fn probe_epoch_in(&self, pool: &str, lane: usize) -> u64 {
-        self.cell(pool, lane).probe_epoch()
+    fn probe_epoch_in(&self, set: &str, lane: usize) -> u64 {
+        self.cell(set, lane).probe_epoch()
     }
 
-    fn release_probe_owned_in(&self, pool: &str, lane: usize, owned_epoch: u64) {
-        self.cell(pool, lane).release_probe_owned(owned_epoch);
+    fn release_probe_owned_in(&self, set: &str, lane: usize, owned_epoch: u64) {
+        self.cell(set, lane).release_probe_owned(owned_epoch);
     }
 
-    fn breaker_state_snapshot_in(&self, pool: &str, lane: usize) -> BreakerState {
-        self.breaker_state_for(pool, lane)
+    fn breaker_state_snapshot_in(&self, set: &str, lane: usize) -> BreakerState {
+        self.breaker_state_for(set, lane)
     }
 
-    fn error_rate_in(&self, pool: &str, lane: usize, now: u64) -> Option<f64> {
+    fn error_rate_in(&self, set: &str, lane: usize, now: u64) -> Option<f64> {
         let (count, errors) = self
-            .cell(pool, lane)
+            .cell(set, lane)
             .outcomes_in_window(now, DEFAULT_ERROR_RATE_WINDOW_S);
         (count > 0).then(|| errors as f64 / count as f64)
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    fn breaker_state_in(&self, pool: &str, lane: usize) -> BreakerState {
-        self.breaker_state_for(pool, lane)
+    fn breaker_state_in(&self, set: &str, lane: usize) -> BreakerState {
+        self.breaker_state_for(set, lane)
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    fn force_open_in(&self, pool: &str, lane: usize, cooldown_until: u64) {
-        let cell = self.cell(pool, lane);
+    fn force_open_in(&self, set: &str, lane: usize, cooldown_until: u64) {
+        let cell = self.cell(set, lane);
         let snap = cell.snapshot();
         cell.restore(CellSnapshot {
             state: 1,
@@ -278,12 +278,12 @@ impl LaneRuntime for HealthState {
         });
     }
 
-    fn cooldown_remaining_in(&self, pool: &str, lane: usize, now: u64) -> u64 {
-        self.cooldown_remaining_for(pool, lane, now)
+    fn cooldown_remaining_in(&self, set: &str, lane: usize, now: u64) -> u64 {
+        self.cooldown_remaining_for(set, lane, now)
     }
 
-    fn record_success_in(&self, pool: &str, lane: usize, now: u64) {
-        self.record_success_for(pool, lane, now);
+    fn record_success_in(&self, set: &str, lane: usize, now: u64) {
+        self.record_success_for(set, lane, now);
     }
 
     fn record_probe_success_all_cells(&self, lane: usize, now: u64) {
@@ -306,35 +306,35 @@ impl LaneRuntime for HealthState {
 
     fn record_transient_in(
         &self,
-        pool: &str,
+        set: &str,
         lane: usize,
         _what: &str,
         cfg: &BreakerCfg,
         retry_after: Option<u64>,
     ) -> bool {
-        self.record_failure_for(pool, lane, Self::now_secs(), cfg, retry_after)
+        self.record_failure_for(set, lane, Self::now_secs(), cfg, retry_after)
     }
 
     fn record_transient_in_at(
         &self,
-        pool: &str,
+        set: &str,
         lane: usize,
         now: u64,
         cfg: &BreakerCfg,
         retry_after: Option<u64>,
     ) -> bool {
-        self.record_failure_for(pool, lane, now, cfg, retry_after)
+        self.record_failure_for(set, lane, now, cfg, retry_after)
     }
 
     fn record_rate_limit_in(
         &self,
-        pool: &str,
+        set: &str,
         lane: usize,
         now_time: u64,
         cfg: &BreakerCfg,
         retry_after: Option<u64>,
     ) -> bool {
-        self.record_failure_for(pool, lane, now_time, cfg, retry_after)
+        self.record_failure_for(set, lane, now_time, cfg, retry_after)
     }
 
     fn record_hard_down_all_cells(&self, lane: usize, reason: &str, now: u64) -> bool {
@@ -391,8 +391,8 @@ impl LaneRuntime for HealthState {
         record(&ls.cell, resolve_cfg(""));
 
         let cells = read_recover(&self.member_set_cells);
-        for (pool_name, cell) in cells.get(&lane).into_iter().flatten() {
-            record(cell, resolve_cfg(pool_name));
+        for (set_name, cell) in cells.get(&lane).into_iter().flatten() {
+            record(cell, resolve_cfg(set_name));
         }
     }
 
@@ -506,10 +506,10 @@ impl LaneRuntime for HealthState {
                             .map(|cells| {
                                 cells
                                     .iter()
-                                    .map(|(pool, cell)| {
+                                    .map(|(set, cell)| {
                                         let c = cell.snapshot();
                                         MemberSetCellHealthSnapshot {
-                                            pool: pool.to_string(),
+                                            pool: set.to_string(),
                                             breaker_state: c.state,
                                             cooldown_until: c.cooldown_until,
                                             streak: c.streak,

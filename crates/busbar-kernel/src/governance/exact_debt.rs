@@ -48,7 +48,7 @@ pub(crate) struct ExactUsageDelta {
     pub(crate) models: Vec<ExactModelDelta>,
 }
 impl ExactUsageDelta {
-    /// Take an acknowledged chunk off this debt, reading the chunk where it lies: its model and
+    /// Take an acknowledged chunk off this debt, reading the chunk where it lies: its lane and
     /// unit names are not copied into a second delta first.
     pub(crate) fn subtract(&mut self, chunk: &UsageDelta) {
         let micros = |count: i128, scale: u32| {
@@ -58,9 +58,9 @@ impl ExactUsageDelta {
         };
         // Every count is read at its scale before anything is taken off, as it was when the
         // chunk was converted whole: a chunk with an invalid scale changes nothing.
-        for model in &chunk.models {
-            for count in model.usage_units.values() {
-                let _ = micros(*count, model.scale);
+        for lane in &chunk.models {
+            for count in lane.usage_units.values() {
+                let _ = micros(*count, lane.scale);
             }
         }
         self.requests = self
@@ -71,9 +71,9 @@ impl ExactUsageDelta {
             .billable_requests
             .checked_sub(i128::from(chunk.billable_requests))
             .expect("acknowledged fee debt overflow");
-        for model in &chunk.models {
-            for (unit, count) in &model.usage_units {
-                self.subtract_unit(&model.model, unit, micros(*count, model.scale))
+        for lane in &chunk.models {
+            for (unit, count) in &lane.usage_units {
+                self.subtract_unit(&lane.model, unit, micros(*count, lane.scale))
                     .expect("acknowledged raw debt overflow");
             }
         }
@@ -84,21 +84,21 @@ impl ExactUsageDelta {
             && self.billable_requests == 0
             && crate::off_path::governance::runtime::exact_debt_models_zero(&self.models)
     }
-    pub(crate) fn unit(&mut self, model: &str, unit: &str, change: i128) {
+    pub(crate) fn unit(&mut self, lane: &str, unit: &str, change: i128) {
         if change == 0 {
             return;
         }
         let position =
-            crate::off_path::governance::runtime::exact_debt_model_index(&self.models, model);
+            crate::off_path::governance::runtime::exact_debt_model_index(&self.models, lane);
         let row = match position {
             Some(position) => &mut self.models[position],
             None => {
                 self.models.push(ExactModelDelta {
-                    model: model.into(),
+                    model: lane.into(),
                     scale: COUNT_SCALE,
                     usage_units: BTreeMap::new(),
                 });
-                self.models.last_mut().expect("just inserted raw model")
+                self.models.last_mut().expect("just inserted raw lane")
             }
         };
         let slot = row.usage_units.entry(unit.into()).or_default();
@@ -106,9 +106,9 @@ impl ExactUsageDelta {
             .checked_add(change)
             .expect("raw debt exceeds Count range");
     }
-    fn subtract_unit(&mut self, model: &str, unit: &str, count: i128) -> Option<()> {
+    fn subtract_unit(&mut self, lane: &str, unit: &str, count: i128) -> Option<()> {
         if let Some(position) =
-            crate::off_path::governance::runtime::exact_debt_model_index(&self.models, model)
+            crate::off_path::governance::runtime::exact_debt_model_index(&self.models, lane)
         {
             let slot = self.models[position]
                 .usage_units
@@ -116,7 +116,7 @@ impl ExactUsageDelta {
                 .or_default();
             *slot = slot.checked_sub(count)?;
         } else {
-            self.unit(model, unit, count.checked_neg()?);
+            self.unit(lane, unit, count.checked_neg()?);
         }
         Some(())
     }
@@ -129,12 +129,12 @@ impl ExactUsageDelta {
             .billable_requests
             .checked_add(other.billable_requests)
             .expect("fee debt overflow");
-        for model in &other.models {
-            for (unit, count) in &model.usage_units {
+        for lane in &other.models {
+            for (unit, count) in &lane.usage_units {
                 self.unit(
-                    &model.model,
+                    &lane.model,
                     unit,
-                    Count::from_stored(*count, model.scale)
+                    Count::from_stored(*count, lane.scale)
                         .expect("valid debt scale")
                         .micros(),
                 );
@@ -148,20 +148,20 @@ impl ExactUsageDelta {
             debt.billable_requests =
                 i128::from(cell.billable_requests) - i128::from(cell.flushed_billable_requests);
         }
-        for model in &cell.models {
-            if dated && model.era == RawRateEra::legacy(0) {
+        for lane in &cell.models {
+            if dated && lane.era == RawRateEra::legacy(0) {
                 continue;
             }
             let flushed = if dated {
-                &model.flushed_era
+                &lane.flushed_era
             } else {
-                &model.flushed
+                &lane.flushed
             };
-            // The undated row borrows the model name; the dated row names its era only once a
+            // The undated row borrows the lane name; the dated row names its era only once a
             // unit actually carries debt.
             let mut era_name: Option<String> = None;
-            for unit in crate::governance::sorted_union(model.cur.keys(), flushed.keys()) {
-                let change = model
+            for unit in crate::governance::sorted_union(lane.cur.keys(), flushed.keys()) {
+                let change = lane
                     .cur
                     .get(unit)
                     .copied()
@@ -174,10 +174,10 @@ impl ExactUsageDelta {
                 }
                 let name = if dated {
                     era_name
-                        .get_or_insert_with(|| era_model(model.era, &model.model))
+                        .get_or_insert_with(|| era_model(lane.era, &lane.model))
                         .as_str()
                 } else {
-                    &*model.model
+                    &*lane.model
                 };
                 debt.unit(name, unit, change);
             }
@@ -290,15 +290,15 @@ impl SegmentedUsage {
         let mut legacy = plain.clone();
         let mut result = Self::default();
         let mut names = std::collections::BTreeSet::new();
-        for model in &dated.models {
-            if !names.insert(&model.model) {
+        for lane in &dated.models {
+            if !names.insert(&lane.model) {
                 return Err(invalid());
             }
-            if let Some((era, name)) = model.model.split_once(ERA_MODEL_SEP) {
+            if let Some((era, name)) = lane.model.split_once(ERA_MODEL_SEP) {
                 if name.is_empty() || parse_era_tag(era)?.is_none() {
                     return Err(invalid());
                 }
-                for (unit, count) in &model.usage_units {
+                for (unit, count) in &lane.usage_units {
                     result.0.insert(
                         UsageSegment::Unit {
                             model: name.into(),
@@ -312,15 +312,15 @@ impl SegmentedUsage {
                         .ok_or_else(invalid)?;
                 }
             } else {
-                if parse_era_tag(&model.model)?.is_none() {
+                if parse_era_tag(&lane.model)?.is_none() {
                     return Err(invalid());
                 }
-                for (unit, count) in &model.usage_units {
+                for (unit, count) in &lane.usage_units {
                     if unit != ERA_FEE_UNIT {
                         return Err(invalid());
                     }
                     result.0.insert(
-                        UsageSegment::Fee(Some(model.model.clone())),
+                        UsageSegment::Fee(Some(lane.model.clone())),
                         *count / 1_000_000,
                     );
                     if *count % 1_000_000 != 0 {
@@ -338,14 +338,14 @@ impl SegmentedUsage {
             .0
             .insert(UsageSegment::Fee(None), legacy.billable_requests);
         names.clear();
-        for model in &legacy.models {
-            if !names.insert(&model.model) {
+        for lane in &legacy.models {
+            if !names.insert(&lane.model) {
                 return Err(invalid());
             }
-            for (unit, count) in &model.usage_units {
+            for (unit, count) in &lane.usage_units {
                 result.0.insert(
                     UsageSegment::Unit {
-                        model: model.model.clone(),
+                        model: lane.model.clone(),
                         unit: unit.clone(),
                         era: None,
                     },
@@ -772,9 +772,9 @@ impl GovState {
                     cell.flushed_requests = cell.requests;
                     cell.flushed_billable_requests = cell.billable_requests;
                     cell.flushed_fee_eras.clone_from(&cell.fee_eras);
-                    for model in &mut cell.models {
-                        model.flushed.clone_from(&model.cur);
-                        model.flushed_era.clone_from(&model.cur);
+                    for lane in &mut cell.models {
+                        lane.flushed.clone_from(&lane.cur);
+                        lane.flushed_era.clone_from(&lane.cur);
                     }
                 }
                 park_window(&mut cell.rolled, window, deferred_plain.clone());

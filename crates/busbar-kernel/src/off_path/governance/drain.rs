@@ -114,7 +114,7 @@ impl GovState {
                     out.unpersisted.push(item(
                         "metering",
                         format_args!(
-                            "group={}@{} key={} model={} requests={}",
+                            "group={}@{} key={} lane={} requests={}",
                             key.5, key.1, key.0, key.2, counts.requests
                         ),
                     ));
