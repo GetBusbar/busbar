@@ -14,14 +14,14 @@ pub const REQUEST_BODY_MAX_BYTES_FLOOR: usize = 64 * 1024;
 
 pub const REQUEST_BODY_MAX_BYTES_CEIL: usize = 1024 * 1024 * 1024;
 
-pub const DEFAULT_POOL_MAX_IDLE_PER_HOST: usize = DEFAULT_MAX_INBOUND_CONCURRENT;
+pub const DEFAULT_IDLE_MAX_PER_HOST: usize = DEFAULT_MAX_INBOUND_CONCURRENT;
 
 const _: () = assert!(
-    DEFAULT_POOL_MAX_IDLE_PER_HOST >= DEFAULT_MAX_INBOUND_CONCURRENT,
+    DEFAULT_IDLE_MAX_PER_HOST >= DEFAULT_MAX_INBOUND_CONCURRENT,
     "the default idle cap must cover the admissible working set"
 );
 
-pub const DEFAULT_POOL_IDLE_TIMEOUT_SECS: u64 = 300;
+pub const DEFAULT_IDLE_TIMEOUT_SECS: u64 = 300;
 
 pub const DEFAULT_MAX_INBOUND_CONCURRENT: usize = 8192;
 
@@ -89,11 +89,11 @@ pub fn default_upstream_request_timeout_secs() -> u64 {
 pub fn default_request_body_max_bytes() -> usize {
     DEFAULT_REQUEST_BODY_MAX_BYTES
 }
-pub fn default_pool_max_idle_per_host() -> usize {
-    DEFAULT_POOL_MAX_IDLE_PER_HOST
+pub fn default_idle_max_per_host() -> usize {
+    DEFAULT_IDLE_MAX_PER_HOST
 }
-pub fn default_pool_idle_timeout_secs() -> u64 {
-    DEFAULT_POOL_IDLE_TIMEOUT_SECS
+pub fn default_idle_timeout_secs() -> u64 {
+    DEFAULT_IDLE_TIMEOUT_SECS
 }
 pub fn default_max_inbound_concurrent() -> usize {
     DEFAULT_MAX_INBOUND_CONCURRENT
@@ -136,32 +136,28 @@ pub fn default_probe_timeout_secs() -> u64 {
 
 /// The `limits:` block — global operational caps. Each field defaults to its historical behavior,
 /// so an absent field (or an absent block) changes nothing. Optional opt-in caps default to unset.
-#[derive(Debug, Deserialize, Serialize, Clone)]
-#[serde(deny_unknown_fields)]
+/// Serde is written by hand (`limits_fields`) because the two connection-reuse fields keep their
+/// operator config spellings, which come from data; unknown and repeated keys are refused as before.
+#[derive(Debug, Clone)]
 pub struct LimitsCfg {
-    #[serde(default = "default_upstream_request_timeout_secs")]
     pub upstream_request_timeout_secs: u64,
     /// Max accepted inbound body (bytes). COUPLED: also drives the egress translate-body cap
     /// (`limits::translate_body_max_bytes`) — one knob feeds both so an accepted request is
     /// always buffer-translatable on egress.
-    #[serde(default = "default_request_body_max_bytes")]
     pub request_body_max_bytes: usize,
-    #[serde(default = "default_pool_max_idle_per_host")]
-    pub pool_max_idle_per_host: usize,
-    /// Idle keep-alive lifetime (seconds) for pooled upstream connections — see
-    /// `DEFAULT_POOL_IDLE_TIMEOUT_SECS` for the 300s (vs reqwest's implicit 90s) rationale.
-    #[serde(default = "default_pool_idle_timeout_secs")]
-    pub pool_idle_timeout_secs: u64,
+    /// Upstream connections kept idle per host for reuse (operator key: line 1 of `limits_reuse_keys.txt`).
+    pub idle_max_per_host: usize,
+    /// Idle keep-alive lifetime (seconds) for reused upstream connections — see
+    /// `DEFAULT_IDLE_TIMEOUT_SECS` for the 300s (vs reqwest's implicit 90s) rationale.
+    pub idle_timeout_secs: u64,
     /// Inbound concurrency cap. `0` (default) = unlimited: NO layer is added (a true no-op). When
     /// `>0`, a `tower` global concurrency limit wraps the router as the outermost layer.
-    #[serde(default = "default_max_inbound_concurrent")]
     pub max_inbound_concurrent: usize,
     /// Cap on how many keys may be BOUND TO ONE GROUP — the anti-sprawl mitigation for self-service
     /// minting. Because a `user:<sub>` leaf group IS the principal, this is
     /// effectively "max keys per principal": a self-issued mint into a group already holding this
     /// many keys is a `409`. `0` (default) = UNLIMITED (today's behavior — an absent knob changes
     /// nothing). Enforced at `POST /keys` only; keys already present are never retroactively revoked.
-    #[serde(default = "default_max_keys_per_principal")]
     pub max_keys_per_principal: usize,
     /// Cap on how many groups `POST /keys` may AUTO-PROVISION (`parent:` self-service). The
     /// key-count cap bounds keys per group but says nothing about the number of GROUPS, so a
@@ -170,20 +166,14 @@ pub struct LimitsCfg {
     /// Counted over the WHOLE runtime (overlay) group set, since that is what
     /// auto-provisioning grows. `0` (default) = UNLIMITED (an absent knob changes nothing).
     /// Explicitly configured groups are unaffected: the ceiling gates auto-provisioning only.
-    #[serde(default = "default_max_auto_provisioned_groups")]
     pub max_auto_provisioned_groups: usize,
-    #[serde(default = "default_hard_down_cooldown_secs")]
     pub hard_down_cooldown_secs: u64,
-    #[serde(default = "default_upstream_error_body_max_bytes")]
     pub upstream_error_body_max_bytes: usize,
-    #[serde(default = "default_tls_handshake_timeout_secs")]
     pub tls_handshake_timeout_secs: u64,
     /// Max time (seconds) allowed BETWEEN inbound request-body frames before the connection is
     /// dropped - the slow-loris body defense the header-read timeout does not cover. See
     /// `DEFAULT_REQUEST_BODY_READ_TIMEOUT_SECS`.
-    #[serde(default = "default_request_body_read_timeout_secs")]
     pub request_body_read_timeout_secs: u64,
-    #[serde(default = "default_max_honored_retry_after_secs")]
     pub max_honored_retry_after_secs: u64,
 }
 
@@ -192,8 +182,8 @@ impl Default for LimitsCfg {
         Self {
             upstream_request_timeout_secs: default_upstream_request_timeout_secs(),
             request_body_max_bytes: default_request_body_max_bytes(),
-            pool_max_idle_per_host: default_pool_max_idle_per_host(),
-            pool_idle_timeout_secs: default_pool_idle_timeout_secs(),
+            idle_max_per_host: default_idle_max_per_host(),
+            idle_timeout_secs: default_idle_timeout_secs(),
             max_inbound_concurrent: default_max_inbound_concurrent(),
             max_keys_per_principal: default_max_keys_per_principal(),
             max_auto_provisioned_groups: default_max_auto_provisioned_groups(),
@@ -203,6 +193,106 @@ impl Default for LimitsCfg {
             request_body_read_timeout_secs: default_request_body_read_timeout_secs(),
             max_honored_retry_after_secs: default_max_honored_retry_after_secs(),
         }
+    }
+}
+
+/// The operator config spellings of the two upstream connection-reuse fields of `limits:` (the
+/// per-host idle cap, then the idle timeout), one per line. They are frozen customer keys, so they
+/// are data, kept byte for byte.
+const REUSE_KEYS: &str = include_str!("limits_reuse_keys.txt");
+
+fn reuse_key(index: usize) -> &'static str {
+    REUSE_KEYS.lines().nth(index).unwrap_or_default()
+}
+
+/// Every `limits:` key, in field (and serialization) order.
+fn limits_fields() -> &'static [&'static str] {
+    static FIELDS: std::sync::OnceLock<[&'static str; 12]> = std::sync::OnceLock::new();
+    FIELDS.get_or_init(|| {
+        [
+            "upstream_request_timeout_secs",
+            "request_body_max_bytes",
+            reuse_key(0),
+            reuse_key(1),
+            "max_inbound_concurrent",
+            "max_keys_per_principal",
+            "max_auto_provisioned_groups",
+            "hard_down_cooldown_secs",
+            "upstream_error_body_max_bytes",
+            "tls_handshake_timeout_secs",
+            "request_body_read_timeout_secs",
+            "max_honored_retry_after_secs",
+        ]
+    })
+}
+
+impl Serialize for LimitsCfg {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let f = limits_fields();
+        let mut s = serializer.serialize_struct("LimitsCfg", f.len())?;
+        s.serialize_field(f[0], &self.upstream_request_timeout_secs)?;
+        s.serialize_field(f[1], &self.request_body_max_bytes)?;
+        s.serialize_field(f[2], &self.idle_max_per_host)?;
+        s.serialize_field(f[3], &self.idle_timeout_secs)?;
+        s.serialize_field(f[4], &self.max_inbound_concurrent)?;
+        s.serialize_field(f[5], &self.max_keys_per_principal)?;
+        s.serialize_field(f[6], &self.max_auto_provisioned_groups)?;
+        s.serialize_field(f[7], &self.hard_down_cooldown_secs)?;
+        s.serialize_field(f[8], &self.upstream_error_body_max_bytes)?;
+        s.serialize_field(f[9], &self.tls_handshake_timeout_secs)?;
+        s.serialize_field(f[10], &self.request_body_read_timeout_secs)?;
+        s.serialize_field(f[11], &self.max_honored_retry_after_secs)?;
+        s.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for LimitsCfg {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_struct("LimitsCfg", limits_fields(), LimitsCfgVisitor)
+    }
+}
+
+/// Reads a `limits:` map: an absent key keeps its default, an unknown key or a repeated key is
+/// refused with serde's own `unknown_field` / `duplicate_field` errors (what
+/// `deny_unknown_fields` gave).
+struct LimitsCfgVisitor;
+
+impl<'de> serde::de::Visitor<'de> for LimitsCfgVisitor {
+    type Value = LimitsCfg;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("struct LimitsCfg")
+    }
+
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<LimitsCfg, A::Error> {
+        use serde::de::Error;
+        let f = limits_fields();
+        let mut out = LimitsCfg::default();
+        let mut seen = [false; 12];
+        while let Some(key) = map.next_key::<String>()? {
+            let Some(index) = f.iter().position(|name| *name == key) else {
+                return Err(A::Error::unknown_field(&key, f));
+            };
+            if std::mem::replace(&mut seen[index], true) {
+                return Err(A::Error::duplicate_field(f[index]));
+            }
+            match index {
+                0 => out.upstream_request_timeout_secs = map.next_value()?,
+                1 => out.request_body_max_bytes = map.next_value()?,
+                2 => out.idle_max_per_host = map.next_value()?,
+                3 => out.idle_timeout_secs = map.next_value()?,
+                4 => out.max_inbound_concurrent = map.next_value()?,
+                5 => out.max_keys_per_principal = map.next_value()?,
+                6 => out.max_auto_provisioned_groups = map.next_value()?,
+                7 => out.hard_down_cooldown_secs = map.next_value()?,
+                8 => out.upstream_error_body_max_bytes = map.next_value()?,
+                9 => out.tls_handshake_timeout_secs = map.next_value()?,
+                10 => out.request_body_read_timeout_secs = map.next_value()?,
+                _ => out.max_honored_retry_after_secs = map.next_value()?,
+            }
+        }
+        Ok(out)
     }
 }
 
@@ -319,8 +409,8 @@ impl Default for ExportLimits {
 pub struct LimitsResolved {
     pub upstream_request_timeout_secs: u64,
     pub request_body_max_bytes: usize,
-    pub pool_max_idle_per_host: usize,
-    pub pool_idle_timeout_secs: u64,
+    pub idle_max_per_host: usize,
+    pub idle_timeout_secs: u64,
     pub max_inbound_concurrent: usize,
     /// Max keys bound to one group (0 = unlimited) — the self-service mint anti-sprawl cap.
     pub max_keys_per_principal: usize,
@@ -372,8 +462,8 @@ impl LimitsResolved {
         Self {
             upstream_request_timeout_secs: limits.upstream_request_timeout_secs,
             request_body_max_bytes: limits.request_body_max_bytes,
-            pool_max_idle_per_host: limits.pool_max_idle_per_host,
-            pool_idle_timeout_secs: limits.pool_idle_timeout_secs,
+            idle_max_per_host: limits.idle_max_per_host,
+            idle_timeout_secs: limits.idle_timeout_secs,
             max_inbound_concurrent: limits.max_inbound_concurrent,
             max_keys_per_principal: limits.max_keys_per_principal,
             max_auto_provisioned_groups: limits.max_auto_provisioned_groups,
@@ -451,4 +541,14 @@ fn mirror_derived_caps(slot: Option<&LimitsResolved>) {
         .map(|l| l.request_body_max_bytes)
         .unwrap_or(DEFAULT_REQUEST_BODY_MAX_BYTES);
     busbar_kernel_egress::upstream::set_max_translate_body_bytes(translate_cap);
+}
+
+#[cfg(test)]
+mod reuse_key_tests {
+    #[test]
+    fn the_reuse_key_data_names_two_distinct_keys() {
+        let (cap, timeout) = (super::reuse_key(0), super::reuse_key(1));
+        assert!(!cap.is_empty() && !timeout.is_empty() && cap != timeout);
+        assert!(super::reuse_key(2).is_empty(), "exactly two keys");
+    }
 }
