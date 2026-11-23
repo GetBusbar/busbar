@@ -392,3 +392,65 @@ fn revoked_token_hook_is_sourced_before_any_mint_route_is_mounted() {
         "a delegated-token mint route is mounted while the revoked-token set is still unsourced"
     );
 }
+
+/// A2 design s8 rotation runbook with a live delegate: (1) the next key is added as verify-only,
+/// (2) the swap puts it in `signing_key` with the old one verify-only, (3) the old one is removed.
+/// A delegate signed under the old key verifies in (1) and (2) and is refused in (3).
+#[tokio::test]
+async fn delegate_under_old_key_verifies_while_it_is_verify_only_and_not_after() {
+    const NEXT: [u8; 32] = [8; 32];
+    let (gov, root) = fixture().await;
+    let token = Delegate::of(&[("pool", &["a"])]).mint(&root);
+    let keys = |current: [u8; 32], verify_only: Vec<[u8; 32]>| super::SigningKeys {
+        signer: TokenSigner::from_secret_bytes(&current, DEFAULT_KID),
+        verify_only,
+    };
+
+    gov.set_signing_keys(Some(keys(SECRET, vec![NEXT])));
+    let proof = gov
+        .verify_token_authority(&token, START, None)
+        .expect("step 1: next key verify-only, the current key still signs the delegate");
+
+    gov.set_signing_keys(Some(keys(NEXT, vec![SECRET])));
+    assert!(
+        gov.verify_token_authority(&token, START, None).is_some(),
+        "step 2: the old key is verify-only, its delegate verifies"
+    );
+    assert!(
+        proof.current_key(&gov, START, None).is_ok(),
+        "step 2: a unit admitted before the swap keeps its standing"
+    );
+
+    gov.set_signing_keys(Some(keys(NEXT, Vec::new())));
+    assert!(
+        gov.verify_token_authority(&token, START, None).is_none(),
+        "step 3: the old key is gone, its delegate is refused"
+    );
+    assert_eq!(
+        proof.current_key(&gov, START, None).map(|_| ()),
+        Err(Refusal::UntrustedSigner)
+    );
+}
+
+/// The boot path builds the delegate keyset from the verify-only secrets too: a delegate signed
+/// under the previous key verifies on a node booted mid-rotation, with no reload.
+#[tokio::test]
+async fn delegate_under_verify_only_key_verifies_on_a_node_booted_mid_rotation() {
+    let core = crate::real_store::core().await;
+    let minting = GovState::new_with_core(Arc::clone(&core), None, Some(signer()))
+        .await
+        .expect("minting node");
+    let root = root_key(&minting).await;
+    let token = Delegate::of(&[("pool", &["a"])]).mint(&root);
+    let booted = GovState::new_with_signing_keys(
+        core,
+        Some(super::SigningKeys {
+            signer: TokenSigner::from_secret_bytes(&[8; 32], DEFAULT_KID),
+            verify_only: vec![SECRET],
+        }),
+    )
+    .await
+    .expect("node booted mid-rotation");
+    replace(&booted, root);
+    assert!(booted.verify_token_authority(&token, START, None).is_some());
+}
