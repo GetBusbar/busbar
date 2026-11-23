@@ -74,11 +74,16 @@ pub(crate) fn no_uncompiled_tests(root: &Path) -> Outcome {
     let mut seen: BTreeSet<PathBuf> = BTreeSet::new();
     let mut named: BTreeSet<String> = BTreeSet::new();
     let mut queue: Vec<Queued> = Vec::new();
-    for file in compiled_elsewhere.into_iter().chain(targets) {
+    for file in compiled_elsewhere {
         queue.push(Queued {
             beside: is_beside(&file),
             file,
         });
+    }
+    // A target root is a crate root wherever its path puts it (`tests/fixtures/x_image.rs` as an
+    // `[[example]]`): its `mod name;` children sit beside it.
+    for file in targets {
+        queue.push(Queued { file, beside: true });
     }
     let mut findings = Vec::new();
     loop {
