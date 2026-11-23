@@ -25,7 +25,6 @@ type SealRandomNonce<K> = fn(&K, &[u8], &mut [u8]) -> R<([u8; 12], [u8; 16])>;
 type RsaVerify = fn(b::rsa::Scheme, &[u8], &[u8], &[u8]) -> R<()>;
 type RsaVerifyComponents = fn(b::rsa::Scheme, &[u8], &[u8], &[u8], &[u8]) -> R<()>;
 type AesCtr = fn(&[u8], &[u8; 16], &[u8], &mut [u8]) -> R<()>;
-type AesCbc = fn(&[u8], &[u8; 16], &[u8], &mut [u8]) -> R<()>;
 
 const fn const_str_eq(a: &str, b: &str) -> bool {
     let (a, b) = (a.as_bytes(), b.as_bytes());
@@ -170,7 +169,6 @@ const _: () = {
     let _: fn() -> R<u64> = b::u64;
     let _: Hkdf = b::hkdf_sha256;
     let _: Pbkdf2 = b::pbkdf2_hmac_sha256;
-    let _: Pbkdf2 = b::pbkdf2_hmac_sha512;
     let _: fn(&[u8; 32]) -> R<b::Aes256Gcm> = b::Aes256Gcm::new;
     let _: Seal<b::Aes256Gcm> = b::Aes256Gcm::seal_in_place;
     let _: Open<b::Aes256Gcm> = b::Aes256Gcm::open_in_place;
@@ -181,8 +179,6 @@ const _: () = {
     let _: SealRandomNonce<b::Aes128Gcm> = b::Aes128Gcm::seal_random_nonce;
     let _: fn(&[u8; 16], &[u8; 16]) -> R<[u8; 16]> = b::aes_block_encrypt;
     let _: AesCtr = b::aes_ctr::apply;
-    let _: AesCbc = b::aes_cbc::encrypt;
-    let _: AesCbc = b::aes_cbc::decrypt;
     let _: fn() -> R<b::ed25519::SigningKey> = b::ed25519::SigningKey::generate;
     let _: fn(&[u8; 32]) -> R<b::ed25519::SigningKey> = b::ed25519::SigningKey::from_seed;
     let _: fn(&[u8]) -> R<b::ed25519::SigningKey> = b::ed25519::SigningKey::from_pkcs8;

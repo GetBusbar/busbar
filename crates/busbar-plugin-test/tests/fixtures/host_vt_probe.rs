@@ -8,8 +8,7 @@
 //! environment. Every call runs inside one entry of `entry::guard` (host_vt answers RNG for everything outside
 //! an entry); the probe prints one `key=value` line per answer and the arm compares the whole output.
 //!
-//! Modes: `random` (C-RANDOM), `self-test` (C-CRYPTO-SELFTEST (a)-(c)), `unavailable` (C-UNAVAILABLE),
-//! `o5logon-algs` (PBKDF2-HMAC-SHA512 and AES-256-CBC on a backend that refuses them).
+//! Modes: `random` (C-RANDOM), `self-test` (C-CRYPTO-SELFTEST (a)-(c)), `unavailable` (C-UNAVAILABLE).
 
 use std::sync::atomic::Ordering::Relaxed;
 
@@ -214,64 +213,6 @@ fn unavailable() {
     );
 }
 
-/// PBKDF2-HMAC-SHA512 and AES-256-CBC (O5LOGON's primitives), each a request host_vt's own checks admit, answer
-/// UNAVAILABLE with nothing lent through host_vt over the stub backend (which refuses them, as a module outside
-/// its approved parameters does), and `Err(Unavailable)` through the safe layer.
-fn o5logon_algs() {
-    let (tests, panics) = faults();
-    let raw = |alg: u32, param: u64, key: &[u8], data: &[u8], aux: &[u8]| -> String {
-        let Some(crypto) = HOST.fns().crypto else {
-            return "none".to_owned();
-        };
-        let req = CryptoReq {
-            alg,
-            key_form: key_form::RAW,
-            param,
-            key: Bytes::new(key),
-            data: Bytes::new(data),
-            aux: Bytes::new(aux),
-            aad: Bytes::EMPTY,
-        };
-        HOST.scoped(|ctx| {
-            let ret = crypto(ctx, &req);
-            format!("{}/{}", ret.status, ret.out.len())
-        })
-    };
-    println!(
-        "pbkdf2_sha512={}",
-        raw(alg::PBKDF2_HMAC_SHA512, 3, &[0x41; 128], &[0; 16], b"")
-    );
-    println!(
-        "pbkdf2_sha512_safe={:?}",
-        HOST.pbkdf2_sha512(&[0x41; 128], &[0; 16], 3, 32)
-            .map(|dk| dk.len())
-    );
-    println!(
-        "aes_cbc_encrypt={}",
-        raw(alg::AES_CBC_ENCRYPT, 0, &[7; 32], &[1; 16], &[0; 16])
-    );
-    let mut out = Vec::new();
-    println!(
-        "aes_cbc_encrypt_safe={:?}",
-        HOST.aes_cbc_encrypt_into(&[7; 32], &[0; 16], &[1; 16], &mut out)
-            .map(|()| out.len())
-    );
-    println!(
-        "aes_cbc_decrypt={}",
-        raw(alg::AES_CBC_DECRYPT, 0, &[7; 32], &[1; 16], &[0; 16])
-    );
-    println!(
-        "aes_cbc_decrypt_safe={:?}",
-        HOST.aes_cbc_decrypt(&[7; 32], &[0; 16], &[1; 16])
-            .map(|plain| plain.len())
-    );
-    println!(
-        "self_test={} host_panic={}",
-        faults().0 - tests,
-        faults().1 - panics
-    );
-}
-
 fn main() {
     let mode = std::env::args().nth(1).unwrap_or_default();
     // Outside an entry host_vt answers RNG whatever the backend says.
@@ -281,7 +222,6 @@ fn main() {
         "random" => random(),
         "self-test" => self_test(),
         "unavailable" => unavailable(),
-        "o5logon-algs" => o5logon_algs(),
         other => println!("mode={other}?"),
     });
     println!("entry={}", if ran.is_some() { "ran" } else { "refused" });
