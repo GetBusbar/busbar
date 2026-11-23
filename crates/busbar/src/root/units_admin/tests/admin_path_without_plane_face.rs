@@ -36,9 +36,15 @@ use super::*;
 use busbar_contract::json::JsonValueTrait as _;
 
 /// The operator token whose SHA-256 the fixture states as the operator's settings
-/// (`operator_identity_providers`): the kernel router below the mount judges the same credential
+/// (`the_operators_identity_providers`): the kernel router below the mount judges the same credential
 /// the mount's door admits.
 const THE_OPERATORS_CREDENTIAL: &str = crate::root::test_plugins::OPERATOR_TOKEN;
+
+/// The `identity-providers` block whose operator `sha256` is the digest of
+/// [`THE_OPERATORS_CREDENTIAL`] (`with_operator` states the fixture operator's own digest).
+fn the_operators_identity_providers() -> serde_json::Value {
+    crate::root::test_plugins::with_operator(serde_json::json!({}))["identity-providers"].clone()
+}
 
 struct ADirectoryThatMintedIt;
 
@@ -134,6 +140,7 @@ async fn mounted_over(
 }
 
 async fn a_node() -> ANodeWhoseChainThisCellReads {
+    crate::root::test_plugins::bind_operator();
     let surface = Arc::new(SurfaceLog::default());
 
     let router = mounted_over(
@@ -183,7 +190,7 @@ async fn the_real_surface_bare_and_mounted() -> (axum::Router, axum::Router) {
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         serde_json::json!({
             "providers": {},
-            "auth": crate::root::test_plugins::operator_auth(), "identity-providers": crate::root::test_plugins::operator_identity_providers(),
+            "auth": crate::root::test_plugins::operator_auth(), "identity-providers": the_operators_identity_providers(),
             "store": {"module": module, "settings": settings},
             "advanced": {},
         }),
@@ -381,7 +388,7 @@ async fn the_mounted_live_admin_door_keeps_no_verdict_apart_from_bad_credentials
         let deploy = busbar_kernel::config::deploy_from_deserializer(
             serde_json::json!({
                 "providers": {},
-                "auth": crate::root::test_plugins::operator_auth(), "identity-providers": crate::root::test_plugins::operator_identity_providers(),
+                "auth": crate::root::test_plugins::operator_auth(), "identity-providers": the_operators_identity_providers(),
                 "store": {"module": module, "settings": settings},
                 "advanced": {},
             }),
@@ -701,7 +708,7 @@ async fn every_root_only_mutating_verb_seals_one_durable_row_and_a_read_seals_no
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         serde_json::json!({
             "providers": {},
-            "auth": crate::root::test_plugins::operator_auth(), "identity-providers": crate::root::test_plugins::operator_identity_providers(),
+            "auth": crate::root::test_plugins::operator_auth(), "identity-providers": the_operators_identity_providers(),
             "store": {"module": module, "settings": settings},
             "advanced": {},
         }),
@@ -843,7 +850,7 @@ async fn a_booted_nodes_recovery_verbs_reach_its_configured_store_through_the_bo
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         serde_json::json!({
             "providers": {},
-            "auth": crate::root::test_plugins::operator_auth(), "identity-providers": crate::root::test_plugins::operator_identity_providers(),
+            "auth": crate::root::test_plugins::operator_auth(), "identity-providers": the_operators_identity_providers(),
             "store": {"module": module, "settings": settings},
             "advanced": {},
         }),
@@ -973,7 +980,7 @@ async fn an_unbound_verb_is_not_served_it_answers_the_unmounted_404_and_seals_no
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         serde_json::json!({
             "providers": {},
-            "auth": crate::root::test_plugins::operator_auth(), "identity-providers": crate::root::test_plugins::operator_identity_providers(),
+            "auth": crate::root::test_plugins::operator_auth(), "identity-providers": the_operators_identity_providers(),
             "store": {"module": module, "settings": settings},
             "advanced": {},
         }),
@@ -1208,7 +1215,7 @@ async fn a_q71_node_replaying(
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         serde_json::json!({
             "providers": {},
-            "auth": crate::root::test_plugins::operator_auth(), "identity-providers": crate::root::test_plugins::operator_identity_providers(),
+            "auth": crate::root::test_plugins::operator_auth(), "identity-providers": the_operators_identity_providers(),
             "store": {"module": module, "settings": settings},
             "advanced": {},
         }),
@@ -1328,6 +1335,7 @@ fn refusal(code: &str, reason: &str, message: &str, retryable: bool) -> serde_js
 
 #[tokio::test]
 async fn the_trust_verbs_decide_over_the_kernels_trust_book() {
+    crate::root::test_plugins::bind_operator();
     let _one = crate::root::PUBLISHING.lock().await;
     use busbar_contract::services::Caller;
     use busbar_kernel::host_services::InstanceFacts;
@@ -1493,6 +1501,7 @@ async fn the_trust_verbs_decide_over_the_kernels_trust_book() {
 
 #[tokio::test]
 async fn a_rejected_approval_is_audited() {
+    crate::root::test_plugins::bind_operator();
     let _one = crate::root::PUBLISHING.lock().await;
     use busbar_contract::services::Caller;
     use busbar_kernel::host_services::InstanceFacts;
@@ -1578,6 +1587,7 @@ async fn a_rejected_approval_is_audited() {
 
 #[tokio::test]
 async fn a_new_verb_past_the_nodes_mutation_budget_is_refused() {
+    crate::root::test_plugins::bind_operator();
     let (node, _) = a_q71_node(a_door_that_identifies_the_operator()).await;
     let op = Some(THE_OPERATORS_CREDENTIAL);
     let revoke = || {
@@ -1663,6 +1673,7 @@ fn the_q71_verbs() -> [(&'static str, &'static str, String); 3] {
 
 #[tokio::test]
 async fn the_four_q71_verbs_are_served_and_refuse_by_name() {
+    crate::root::test_plugins::bind_operator();
     let (node, kept) = a_q71_node(a_door_that_identifies_the_operator()).await;
     let op = Some(THE_OPERATORS_CREDENTIAL);
 
@@ -1797,6 +1808,7 @@ async fn the_four_q71_verbs_are_served_and_refuse_by_name() {
 
 #[tokio::test]
 async fn the_four_q71_verbs_refuse_an_unauthorized_caller_by_text() {
+    crate::root::test_plugins::bind_operator();
     const DOOR: &str = r#"{"error":{"code":"unauthorized","message":"missing or invalid admin credential (Bearer)"}}"#;
     let scope = |needed: &str| {
         format!(
@@ -1872,6 +1884,7 @@ async fn over_with_key(router: &axum::Router, path: &str, body: &str, key: &str)
 
 #[tokio::test]
 async fn the_q71_writes_replay_under_an_idempotency_key() {
+    crate::root::test_plugins::bind_operator();
     const MISMATCH: &str = r#"{"error":{"code":"conflict","message":"this Idempotency-Key was already used with a different request body"}}"#;
     let (node, kept) = a_q71_node(a_door_that_identifies_the_operator()).await;
 

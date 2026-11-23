@@ -62,7 +62,7 @@ async fn serve_with_effect(
     );
     let mut document = json::json!({
         "providers": {},
-        "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key },
+        "auth": { "chain": ["anonymous"], "admin_auth": [operator], "signing_key": { "file": signing_key },
                   "require_if_match": require_if_match },
         "store": { "module": module, "settings": settings },
         "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture data listener" },
