@@ -59,20 +59,22 @@ fn ctx(key: u64) -> UnitCtx {
 /// Group `g` with `limits` (one limit map each, through the config grammar), over a `rate_card` that
 /// prices both planes' classes at one micro each, so the money figures stay derivable.
 fn rates(limits: &[String]) -> Arc<CostModel> {
-    let groups = BTreeMap::from([(
-        "g".to_string(),
-        GroupCfg {
-            enabled: true,
-            limits: limits
-                .iter()
-                .map(|yaml| {
-                    busbar_contract::yaml::from_str::<LimitCfg>(yaml).expect("the limit parses")
-                })
-                .collect(),
-            ..Default::default()
-        },
-    )]);
-    let rate = || crate::config::RateEntryCfg {
+    let prices = BTreeMap::from([(lane(PLANE), rate()), (lane(OTHER_PLANE), rate())]);
+    Arc::new(CostModel::resolve_parts(Some(&prices), 0, &groups(limits)))
+}
+
+/// Group `g` with `limits` over a `rate_card` on which the fixture plane's lane names NO price: only
+/// another lane of the same plane is priced, so the plane's card is present and `lane(PLANE)` is
+/// unpriced (a refusal, never a silent zero). LOCKED RULE 4: an unpriced unit costs nothing and
+/// can still be limited and budgeted by count.
+fn unpriced_rates(limits: &[String]) -> Arc<CostModel> {
+    let prices = BTreeMap::from([(format!("{PLANE}{PLANE_LANE_SEP}line-2"), rate())]);
+    Arc::new(CostModel::resolve_parts(Some(&prices), 0, &groups(limits)))
+}
+
+/// One micro per `widgets` and per `gadgets`.
+fn rate() -> crate::config::RateEntryCfg {
+    crate::config::RateEntryCfg {
         units: BTreeMap::from([
             (
                 "widgets".into(),
@@ -84,9 +86,23 @@ fn rates(limits: &[String]) -> Arc<CostModel> {
             ),
         ]),
         ..Default::default()
-    };
-    let prices = BTreeMap::from([(lane(PLANE), rate()), (lane(OTHER_PLANE), rate())]);
-    Arc::new(CostModel::resolve_parts(Some(&prices), 0, &groups))
+    }
+}
+
+fn groups(limits: &[String]) -> BTreeMap<String, GroupCfg> {
+    BTreeMap::from([(
+        "g".to_string(),
+        GroupCfg {
+            enabled: true,
+            limits: limits
+                .iter()
+                .map(|yaml| {
+                    busbar_contract::yaml::from_str::<LimitCfg>(yaml).expect("the limit parses")
+                })
+                .collect(),
+            ..Default::default()
+        },
+    )])
 }
 
 fn key(id: &str) -> Arc<VirtualKey> {
@@ -126,6 +142,15 @@ struct Rig {
 
 impl Rig {
     async fn new(id: &str, limits: &[String]) -> Self {
+        Self::over(id, rates(limits)).await
+    }
+
+    /// A rig whose fixture plane's lane names no price ([`unpriced_rates`]).
+    async fn unpriced(id: &str, limits: &[String]) -> Self {
+        Self::over(id, unpriced_rates(limits)).await
+    }
+
+    async fn over(id: &str, cost: Arc<CostModel>) -> Self {
         install_fixture();
         let gov = Arc::new(
             GovState::new_with_core(crate::real_store::core().await, None, None)
@@ -138,7 +163,7 @@ impl Rig {
             gov,
             money,
             post,
-            cost: rates(limits),
+            cost,
             key: key(id),
         }
     }
@@ -327,4 +352,99 @@ async fn a_session_on_a_dry_finish_unit_budget_runs_on_and_its_overshoot_is_reco
         )],
         "the largest overshoot so far (110 used of the 60 left) is kept against the limit"
     );
+}
+
+// LOCKED RULE 4: an unpriced unit costs nothing and can still be limited and budgeted by count. A
+// lane with no price leaves a bucket's money spend underivable; that cuts a live session only
+// where the bucket holds a money cap (fail closed), never where it holds none.
+
+impl Rig {
+    /// The fixture lane names no price, and the usage settled on it leaves every bucket's money
+    /// spend underivable: the state the rule is about.
+    fn assert_unpriceable(&self) {
+        let one = BTreeMap::from([("widgets".to_string(), Count::from(1u64))]);
+        assert_eq!(
+            self.cost.price_counts_nanos(&lane(PLANE), &one),
+            None,
+            "the fixture plane's lane names no price"
+        );
+        let states = self.gov.budget_state(&self.cost, &self.key, NOW);
+        assert!(!states.is_empty(), "the key's chain has buckets");
+        assert!(
+            states
+                .iter()
+                .all(|state| state.spend_micros_at_current_rate == i64::MAX),
+            "the settled usage cannot be priced: {states:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_session_on_an_unpriced_lane_with_no_money_budget_is_not_cut_once_usage_settles() {
+    let r = Rig::unpriced("vk_r4_unpriced_none", &[]).await;
+    r.settled(40);
+    r.assert_unpriceable();
+    r.open_on(1, PLANE);
+    assert_eq!(r.money.session_opened(&ctx(1)), Ok(()));
+    for (widgets, gadgets) in [(30, 30), (1_000, 1_000)] {
+        assert_eq!(
+            r.money.checkpoint(&ctx(1), &reported(widgets, gadgets)),
+            Checkpoint::Continue,
+            "no money cap on the chain: an unpriced lane is never cut by money ({widgets}, {gadgets})"
+        );
+    }
+    let states = r.gov.budget_state(&r.cost, &r.key, NOW);
+    assert!(
+        states.iter().all(|state| state.remaining_micros.is_none()),
+        "a bucket with no money cap has no money remaining, priced or not: {states:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_session_on_an_unpriced_lane_with_only_a_unit_budget_runs_until_the_unit_budget_dries() {
+    let r = Rig::unpriced("vk_r4_unpriced_unit", &monthly_hard(100)).await;
+    r.settled(40);
+    r.assert_unpriceable();
+    r.open_on(1, PLANE);
+    assert_eq!(r.money.session_opened(&ctx(1)), Ok(()));
+    assert_eq!(
+        r.money.checkpoint(&ctx(1), &reported(30, 29)),
+        Checkpoint::Continue,
+        "59 of the 60 left of the unit: the session runs on, whatever money cannot price"
+    );
+    assert_eq!(
+        r.money.checkpoint(&ctx(1), &reported(30, 30)),
+        Checkpoint::Cut,
+        "the checkpoint whose usage of the unit reaches the 60 left cuts the session"
+    );
+    assert!(
+        r.post.0.lock().unwrap().is_empty(),
+        "a hard cut records no overshoot"
+    );
+}
+
+/// The other half of the rule's edge: where a bucket DOES hold a money cap, usage that cannot be
+/// priced leaves it no money remaining and a live session on it is cut (fail closed).
+#[tokio::test]
+async fn a_session_on_an_unpriced_lane_under_a_money_budget_is_cut_fail_closed() {
+    let r = Rig::unpriced(
+        "vk_r4_unpriced_money",
+        &["{ budget: 100000, per: month }".to_string()],
+    )
+    .await;
+    r.settled(40);
+    r.assert_unpriceable();
+    r.open_on(1, PLANE);
+    assert_eq!(r.money.session_opened(&ctx(1)), Ok(()));
+    assert_eq!(
+        r.money.checkpoint(&ctx(1), &reported(1, 0)),
+        Checkpoint::Cut,
+        "a money cap whose spend cannot be priced has nothing left"
+    );
+    let states = r.gov.budget_state(&r.cost, &r.key, NOW);
+    let capped = states
+        .iter()
+        .find(|state| state.bucket_id == "group:g@month")
+        .expect("the group's monthly budget is on the chain");
+    assert_eq!(capped.remaining_micros, Some(0), "{states:?}");
 }
