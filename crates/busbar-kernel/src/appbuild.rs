@@ -11,7 +11,7 @@ use crate::diagnostics::{
     STORE_SECRET_REF_UNRESOLVED,
 };
 use crate::plane_driver::provider_catalog::{ProviderCatalogs, ResolvedMember, RouteKind};
-use crate::preflight::resolve_signing_key;
+use crate::preflight::{resolve_signing_key, resolve_signing_keys};
 use crate::router::project_auth_scope_caps;
 use crate::state::App;
 use crate::store::{HealthState, LaneData};
@@ -2339,14 +2339,14 @@ async fn build_app_native(
             gs.install_transition_self_holds(transition_holds);
             let auth = cfg.auth.as_ref();
             let signer = match auth.and_then(|a| a.signing_key.as_ref()) {
-                Some(_) => Some(resolve_signing_key(auth, &secret_resolver)?),
+                Some(_) => Some(resolve_signing_keys(auth, &secret_resolver)?),
                 None => None,
             };
             if signer.is_some() {
                 rotate_gov_credentials = Some(Box::pin(async move {
                     if let Some(signer) = signer {
                         let sealed = signer.is_some();
-                        gs.set_signing_key(signer);
+                        gs.set_signing_keys(signer);
                         if sealed {
                             rewrap_at_rest(&gs).await;
                         }
@@ -2393,12 +2393,12 @@ async fn build_app_native(
         )
         .await?;
 
-        let signer = resolve_signing_key(cfg.auth.as_ref(), &secret_resolver)?;
+        let signer = resolve_signing_keys(cfg.auth.as_ref(), &secret_resolver)?;
         let sealed = signer.is_some();
 
         // The operator credential is the operator row's own instance (OPERATOR-FROM-ADMITTED-AUTH
         // §3.8): core holds no operator token digest.
-        match governance::GovState::new_with_core(core, None, signer).await {
+        match governance::GovState::new_with_signing_keys(core, signer).await {
             Ok(gs) => {
                 let gs = match rules.fee_debt_owner() {
                     Some(owner) => gs.with_fee_debt_owner(owner),
