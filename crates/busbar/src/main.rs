@@ -2308,6 +2308,11 @@ mod work_budget;
 #[path = "tests/native_local_money.rs"]
 mod native_local_money;
 
+/// D228 STATS-LANES-FROM-SEATS: `/stats` states a lane its upstream refused dead, with the reason, on the fixture.
+#[cfg(all(test, distribution_root, unix))]
+#[path = "tests/native_stats_lanes.rs"]
+mod native_stats_lanes;
+
 /// MONEY, UD-90: a migrated 1.5.5 LLM config is charged exactly as 1.5.5 charged it, on the fixture.
 #[cfg(all(test, distribution_root, unix, linked_section_pools))]
 #[path = "tests/migrate_money.rs"]

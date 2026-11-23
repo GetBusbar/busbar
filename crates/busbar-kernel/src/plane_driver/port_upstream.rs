@@ -378,6 +378,12 @@ pub trait Members: Send {
     /// The plane will not send to this member; it was never dialled.
     fn declined(&mut self, member: &Candidate);
     fn failed(&mut self, member: &Candidate, failure: &Failure);
+    /// [`Self::failed`] for an attempt whose plane stated why, in its own words (the ATTEMPT's `reason`): the
+    /// walk hands it to the breaker with the verdict, so a hard-down names its cause. Default: as `failed`.
+    fn failed_stating(&mut self, member: &Candidate, failure: &Failure, reason: &str) {
+        let _ = reason;
+        self.failed(member, failure);
+    }
     fn served(&mut self, member: &Candidate);
     /// Once `next` answered `None`: how long the walk says the client should wait before asking again (the
     /// exhaustion's Retry-After, IF §12.3), in whole seconds. `None` = it states none (the default).
@@ -1222,13 +1228,14 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
         {
             routed(effects, None);
             task.finish_attempt()?;
-            members.failed(
+            members.failed_stating(
                 &member,
                 &Failure {
                     verdict: a.verdict,
                     class: a.class,
                     retry_after_s: a.retry_after_s,
                 },
+                &a.reason,
             );
             // This member cannot serve the request and another may: the need it stated is the one the
             // later members must meet. A need beside any other failure raises nothing.
