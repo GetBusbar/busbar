@@ -159,7 +159,10 @@ impl AuthSet {
             let instance = self.get(name).ok_or_else(|| {
                 format!("auth.admin_auth: '{name}' has no opened native auth instance")
             })?;
-            if instance.opened.methods & busbar_plugin_abi::auth::M_VERIFY == 0 {
+            if instance.opened.methods
+                & (busbar_plugin_abi::auth::M_VERIFY | busbar_plugin_abi::auth::M_VERIFY_IO)
+                == 0
+            {
                 return Err(format!("auth.admin_auth: '{name}' cannot verify"));
             }
             // A4 design 3: an operator chain never keeps responders apart (`NativeChain::operator`), so one is
