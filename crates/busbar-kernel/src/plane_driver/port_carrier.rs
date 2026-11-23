@@ -417,6 +417,9 @@ impl CarrierSession {
         effects: &dyn Effects,
         books: &dyn Books,
     ) -> Result<(), SessionError> {
+        if task.held.is_empty() && ran.wake_at.is_none() && ran.detach.is_none() {
+            return Ok(());
+        }
         let started = super::timing::traced_now();
         let mut signals: Option<(Registered, mpsc::Receiver<Signalled>)> = None;
         let mut registered = false;
@@ -425,6 +428,20 @@ impl CarrierSession {
         loop {
             if ran.finished {
                 return Ok(());
+            }
+            // The report that crossed the ceiling can precede the first wait. An idle
+            // provider need never send another frame to wake this session.
+            if effects.budget_cut() {
+                task.held.clear();
+                if let Some(last) =
+                    task.ending(busbar_plugin_abi::plane::END_BUDGET_EXHAUSTED, effects)
+                {
+                    Self::apply(task, last, ran, resolver, effects, books).await?;
+                    Self::write_last(ran, effects).await;
+                }
+                return Err(SessionError::CoreRefused(
+                    busbar_plugin_abi::fail::refused::R_BUDGET,
+                ));
             }
             if let (false, Some(detach)) = (registered, ran.detach.clone()) {
                 registered = true;
@@ -514,17 +531,6 @@ impl CarrierSession {
                     let answer = task.piece(FROM_CORE, 0, P_CLIENT_GONE, &[], effects)?;
                     Self::apply(task, answer, ran, resolver, effects, books).await?;
                 }
-            }
-            // The unit reached its spend ceiling: a held session that has not finished ends here.
-            // After the last messages its plane writes for the reason (D_ENDING, P_ENDING).
-            if !ran.finished && effects.budget_cut() {
-                if let Some(last) =
-                    task.ending(busbar_plugin_abi::plane::END_BUDGET_EXHAUSTED, effects)
-                {
-                    Self::apply(task, last, ran, resolver, effects, books).await?;
-                    Self::write_last(ran, effects).await;
-                }
-                super::port_session::within_budget(effects)?;
             }
         }
     }
