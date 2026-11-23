@@ -1160,14 +1160,12 @@ fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason> {
         g::PAIR => upstream || flow,
         t::UP_BODY | t::UP_MSG | t::UP_END | t::UP_NEW | t::EX_MSG | t::UP_CUT => upstream || flow,
         g::CONVERSATION | t::PROJECT_FIELD | t::CONTENT => call == Call::Request,
-        // OUTPUT-GATE: once per answer, in the upstream reply's answers that carry client records or the END.
-        t::OUTPUT => {
-            call == Call::Piece(p::FROM_UPSTREAM) && !core::mem::replace(&mut s.output, true)
-        }
+        // OUTPUT-GATE: every client-delivery path can state what its gates must screen:
+        // local request answers, command replies, carrier deliveries and duplex pieces.
+        // The final cross-record checks still require client records or END.
+        t::OUTPUT => flow && !core::mem::replace(&mut s.output, true),
         // OUTPUT-GATE: as OUTPUT, once per answer: the answer hands out content its OUTPUT does not state.
-        t::OUTPUT_UNREAD => {
-            call == Call::Piece(p::FROM_UPSTREAM) && !core::mem::replace(&mut s.unread, true)
-        }
+        t::OUTPUT_UNREAD => flow && !core::mem::replace(&mut s.unread, true),
         t::ATTEMPT => call == Call::Upstream || call == Call::Piece(p::FROM_UPSTREAM),
         t::CHANNEL => flow || call == Call::Probe || call == Call::Channel,
         t::LOOKUP | t::ENTITLE | t::JUDGE | t::MINT | t::SIGN | t::CONNECT | t::TRUST => flow,
