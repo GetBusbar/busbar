@@ -29,6 +29,7 @@ fn fixture_dir(n: usize) -> PathBuf {
 }
 
 fn write_configs(dir: &Path, data_port: u16, admin_port: u16) {
+    let digest = busbar_contract::redacted::sha256_hex(ADMIN_TOKEN.as_bytes());
     std::fs::write(
         dir.join("providers.yaml"),
         include_str!("fixtures/mock_provider.yaml"),
@@ -44,7 +45,7 @@ admin_require_mtls: false
 identity-providers:
   admin-tokens:
     module: admin-tokens
-    token: {{ env: BUSBAR_ADMIN_TOKEN }}
+    settings: {{ sha256: "{digest}" }}
 auth:
   chain: [anonymous]
   admin_auth:

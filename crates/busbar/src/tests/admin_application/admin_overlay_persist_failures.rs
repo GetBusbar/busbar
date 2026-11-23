@@ -275,6 +275,14 @@ async fn test_admin_v1_config_settings_persist_failure_does_not_rotate_gov_crede
         ),
         "the actual destination-wide failure trips the configured m0 lane"
     );
+    let governance = served
+        .current()
+        .governance
+        .clone()
+        .expect("the serving governance authority");
+    let before_signing = governance
+        .sign_engine_identity(b"persist failure credential witness")
+        .expect("the original signing key is installed");
     outage.armed.store(true, Ordering::SeqCst);
     let (addr, handle, _kept) = served.into_parts();
     std::fs::write(&token_path, "admintok-v2").unwrap();
@@ -293,6 +301,23 @@ async fn test_admin_v1_config_settings_persist_failure_does_not_rotate_gov_crede
         400,
         "the Store refusal must fail the persist step: {:?}",
         put.text().await
+    );
+
+    assert_eq!(
+        governance.sign_engine_identity(b"persist failure credential witness"),
+        Some(before_signing),
+        "a failed persist must preserve the serving governance signing key"
+    );
+    let still_authorized = client
+        .get(format!("http://{addr}/api/v1/admin/config/settings"))
+        .header("authorization", "Bearer admintok-v1")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        still_authorized.status().as_u16(),
+        200,
+        "the original operator credential remains authorized after the rejected apply"
     );
 
     handle.abort();

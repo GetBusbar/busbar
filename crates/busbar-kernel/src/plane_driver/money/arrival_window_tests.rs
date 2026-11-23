@@ -79,6 +79,7 @@ async fn the_admission_check_reads_the_arrival_window_and_not_the_clock() {
                 scope: None,
                 on_exhaust: None,
                 downgrade_to: None,
+                on_exhaustion: None,
             }],
             ..Default::default()
         },

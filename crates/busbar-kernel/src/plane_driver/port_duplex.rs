@@ -56,7 +56,8 @@ use busbar_plugin_abi::records::Reply;
 use busbar_ports::codec::plane::encode_refusal;
 
 use super::port_session::{
-    hand_out, Answer, Calls, Effects, SessionError, Task, ToClient, Violation,
+    hand_out, screen_out, Answer, Calls, Effects, OutputWindow, SessionError, Task, ToClient,
+    Violation,
 };
 use super::port_upstream::{SendFailed, UpChunks};
 
@@ -347,6 +348,9 @@ struct Relay<'a, R> {
     partial: Option<(u32, Vec<u8>)>,
     /// What the relay itself owes the plane before it waits again.
     owed: VecDeque<Event>,
+    /// OUTPUT-GATE: what the plane stated of the messages it hands the caller, on a unit whose selection
+    /// holds an output gate ([`screen_out`]).
+    window: OutputWindow,
 }
 
 impl<R: UpChunks> Relay<'_, R> {
@@ -380,6 +384,14 @@ impl<R: UpChunks> Relay<'_, R> {
             return Err(SessionError::Violation(Violation::BadRecords));
         }
         self.effects.observed_usage(task.usage());
+        // OUTPUT-GATE (pm/OUTPUT-GATE-DESIGN.md sections 3, 4): on a unit whose selection holds an output gate a
+        // message for the caller goes out only once its gates allowed what the plane stated of it. Refused
+        // (or stated not at all): it never reaches the caller and the session ends with the refusal.
+        self.window.take(&mut answer);
+        if let Err(refused) = screen_out(self.effects, &mut self.window, &answer.client).await {
+            answer.client.clear();
+            return Err(refused);
+        }
         if !self.gone
             && !answer.client.is_empty()
             && !hand_out(self.effects, &mut answer.client).await
@@ -505,6 +517,7 @@ pub(super) async fn relay<K: Calls + ?Sized, R: UpChunks>(
         wake_at: None,
         partial: None,
         owed: VecDeque::new(),
+        window: OutputWindow::default(),
     };
     let outcome = async {
         // The commit's own asks, as an answer with no client items left to hand out.
