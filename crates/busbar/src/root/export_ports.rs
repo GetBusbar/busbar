@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-/// The exact prepared export pumps. Routing borrows their ExportCalls handles; shutdown
+/// The exact prepared export pumps. Routing borrows shared handles to them; shutdown
 /// retains these concrete owners to observe worker quiescence before Store retirement.
 pub(crate) struct Exports {
     pub(crate) doors:

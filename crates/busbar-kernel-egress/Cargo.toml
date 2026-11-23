@@ -23,6 +23,8 @@ busbar-kernel-breaker = { path = "../busbar-kernel-breaker" }
 # Core's one URL redactor (`abi::host::scrub::{mask_url, strip_userinfo}`, IF §12.16).
 busbar-plugin-abi = { path = "../busbar-plugin-abi", features = ["host"] }
 foldhash = { workspace = true }
+# The members' concurrency permits (`ports::MemberPermits`): one semaphore per limited member.
+tokio = { workspace = true, features = ["sync"] }
 
 [dev-dependencies]
 # The bench mints the route pass the walk asks for.
