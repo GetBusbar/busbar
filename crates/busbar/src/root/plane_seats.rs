@@ -183,6 +183,9 @@ pub(crate) struct SeatShared {
     /// seat holds no caller connections (no `public_url`, signing key or auth set): such a registration's
     /// route presents nothing and is never dialled.
     pub(crate) caller_grants: Option<Arc<dyn busbar_kernel::connections::CallerGrants>>,
+    /// The generation's one dispatch journal every seat's walk records its dials in, bound to the
+    /// generation's end post once that exists.
+    pub(crate) journal: Arc<SeatJournal>,
 }
 
 /// One instance's registration auth bindings, by destination ([`registration_rows`] sealed by
@@ -236,7 +239,7 @@ pub(crate) fn registration_rows(
             rows.push(SelectedRow {
                 key: SelectedRouteKey {
                     plane: instance.into(),
-                    pool: group.into(),
+                    member_set: group.into(),
                     member: lane.as_str().into(),
                 },
                 destination: member.destination,
@@ -374,17 +377,41 @@ fn shown(url: &str) -> &str {
     rest.rsplit_once('@').map_or(rest, |(_, host)| host)
 }
 
-/// The dispatch journal of a seat's walk. A port session's unit lives on its own `PlaneMoney`
-/// (PLANE-BILLING), and no open-unit evidence collector reads port units yet, so a dispatch has no durable record
-/// to wait for: it is admitted at once and nothing is written.
-struct SeatJournal;
+/// The dispatch journal of every seat's walk in one generation: that generation's end post, where
+/// its port units' records-to-be are open, so a dial names the lane the sealed record states as its
+/// destination. The seats are composed before the post exists; the generation binds it once
+/// ([`SeatJournal::bind`]) when its served planes are composed. A port session's money lives on its
+/// own `PlaneMoney` (PLANE-BILLING), so a dispatch never waits on a durable write: it is admitted at
+/// once, before the post is bound and for a unit no record is open for alike.
+#[derive(Default)]
+pub(crate) struct SeatJournal {
+    post: std::sync::OnceLock<Arc<super::plane_node::NodeEndPost>>,
+}
+
+impl SeatJournal {
+    /// The generation's end post, onto which every later dial of its seats' walks is recorded.
+    pub(crate) fn bind(&self, post: &Arc<super::plane_node::NodeEndPost>) {
+        if self.post.set(Arc::clone(post)).is_err() {
+            tracing::warn!(
+                "a generation's seat journal was bound to a second end post: the first is kept"
+            );
+        }
+    }
+}
 
 impl Journal for SeatJournal {
-    fn dispatched(&self, _record: &Dispatched) -> Result<(), DurabilityUnavailable> {
+    fn dispatched(&self, record: &Dispatched) -> Result<(), DurabilityUnavailable> {
+        if let Some(post) = self.post.get() {
+            post.dialled(record);
+        }
         Ok(())
     }
 
-    fn abandoned(&self, _record: &Dispatched) {}
+    fn abandoned(&self, record: &Dispatched) {
+        if let Some(post) = self.post.get() {
+            post.dial_abandoned(record);
+        }
+    }
 }
 
 /// What a probe exchange does with a line-carrier emit: nothing (a probe has no carrier).
@@ -1396,6 +1423,7 @@ fn breaker_routes(
 /// recording into the instance's `retained` breaker.
 /// `stated_ceiling_secs`: the session ceiling the seat's plane states (D_SESSION_CEILING_S, `0` = none),
 /// the same value the listener bounds the seat's upgraded sessions by.
+/// `journal`: the generation's dial journal ([`SeatJournal`]), shared by every seat it composes.
 fn egress_of(
     instance: &str,
     owner: InstanceId,
@@ -1405,6 +1433,7 @@ fn egress_of(
     sections: &BTreeMap<String, ConfiguredSectionGroup>,
     retained: &super::adapters::RetainedBreaker,
     stated_ceiling_secs: u64,
+    journal: &Arc<SeatJournal>,
 ) -> Result<busbar_kernel::plane_driver::Egress, String> {
     for member in &seat.members {
         (table.declare)(owner, member.need, &upstream_need(&member.url), None, None)
@@ -1489,20 +1518,17 @@ fn egress_of(
         caller: owner,
         conns: super::connector::egress_conns(&table.conns),
         breaker: busbar_kernel::plane_driver::fixed_breaker(Arc::new(breaker)),
-        capacity: Arc::new(super::egress_ports::MemberPermits {
-            limits: catalog
-                .into_iter()
-                .flat_map(|catalog| {
-                    catalog
-                        .sealed
-                        .capacity
-                        .iter()
-                        .map(|(destination, slots)| (*destination, Arc::clone(slots)))
-                })
-                .collect(),
-        }),
+        capacity: Arc::new(busbar_kernel_egress::ports::MemberPermits::new(
+            catalog.into_iter().flat_map(|catalog| {
+                catalog
+                    .sealed
+                    .capacity
+                    .iter()
+                    .map(|(destination, slots)| (*destination, Arc::clone(slots)))
+            }),
+        )),
         clock: busbar_contract::clock::HostClock::system(super::egress_ports::tokio_sleep),
-        journal: Arc::new(SeatJournal),
+        journal: Arc::clone(journal) as Arc<dyn Journal>,
         telemetry: Arc::new(super::egress_ports::WalkTelemetry::new(names)),
         pools: seat.pools.clone(),
         routes: seat.routes.clone(),
@@ -1754,7 +1780,7 @@ pub(crate) fn compose(
             Some(Arc::clone(&registration)),
         )
         .and_then(|routes| routes.with_registrations(Arc::clone(upstreams)))
-        .and_then(|routes| routes.with_section_pools(sections.as_ref().clone()))
+        .and_then(|routes| routes.with_section_member_sets(sections.as_ref().clone()))
         .map_err(|_| format!("plane {instance}: inconsistent request routing inventory"))?,
     );
     // Held HTTP channels receive only the registration domain, before catalog destinations join egress.
@@ -1812,6 +1838,7 @@ pub(crate) fn compose(
                 configured_sections,
                 retained,
                 busbar_kernel::plane_driver::port::session_ceiling_secs(port.as_ref()),
+                &shared.journal,
             )?;
             let walk = PortEgress::new(
                 Arc::new(egress),
