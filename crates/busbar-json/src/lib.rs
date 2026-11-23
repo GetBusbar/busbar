@@ -210,9 +210,7 @@ pub fn parse_str<'de, T: Deserialize<'de>>(text: &'de str) -> Result<T, Error> {
 /// # Errors
 /// As [`parse`].
 pub fn parse_value(bytes: &[u8]) -> Result<Value, Error> {
-    let mut value: Value = parse(bytes)?;
-    keep_last(&mut value);
-    Ok(value)
+    parse_value_bounded(bytes, MAX_JSON_DEPTH)
 }
 
 /// Drop every object member that a later member of the same name overrides.
@@ -514,10 +512,19 @@ pub fn past_string_body(bytes: &[u8], body: usize) -> Option<usize> {
 /// Read the same exact-number, last-key-wins tree with an additional caller depth bound.
 /// The facade's global depth ceiling remains in force.
 pub fn parse_value_bounded(bytes: &[u8], max_depth: usize) -> Result<Value, Error> {
-    if exceeds_max_depth(bytes, max_depth) {
+    let limit = max_depth.min(MAX_JSON_DEPTH);
+    if exceeds_max_depth(bytes, limit) {
+        // When both limits are exceeded, report the caller's limit as before.
+        let reported_limit = if max_depth > limit && exceeds_max_depth(bytes, max_depth) {
+            max_depth
+        } else {
+            limit
+        };
         return Err(Error::refused(format_args!(
-            "JSON nesting exceeds {max_depth}"
+            "JSON nesting exceeds {reported_limit}"
         )));
     }
-    parse_value(bytes)
+    let mut value = sonic_rs::from_slice(bytes)?;
+    keep_last(&mut value);
+    Ok(value)
 }
