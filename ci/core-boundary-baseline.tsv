@@ -155,7 +155,7 @@ S2:concept-words	crates/busbar-kernel/src/config/groups.rs	40
 S2:concept-words	crates/busbar-kernel/src/config/hooks.rs	1
 S2:concept-words	crates/busbar-kernel/src/config/library_view.rs	3
 S2:concept-words	crates/busbar-kernel/src/config/limits.rs	18
-S2:concept-words	crates/busbar-kernel/src/config/mod.rs	73
+S2:concept-words	crates/busbar-kernel/src/config/mod.rs	58
 S2:concept-words	crates/busbar-kernel/src/config/named_map.rs	3
 S2:concept-words	crates/busbar-kernel/src/config/overlay.rs	2
 S2:concept-words	crates/busbar-kernel/src/config/patch.rs	2

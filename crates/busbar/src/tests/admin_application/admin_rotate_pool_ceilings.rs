@@ -3,8 +3,6 @@
 
 use busbar_contract::json::{self, JsonValueTrait as _};
 
-use crate::test_common as common;
-
 const AUDIENCE: &str = "api://admin-rotate-pool-ceiling";
 
 #[tokio::test]
@@ -21,12 +19,12 @@ async fn proof_role_pool_ceiling_refuses_an_over_ceiling_rotate() {
         settings.is_object(),
         "the actual Store settings are an object"
     );
-    let oidc_path = common::plugins::token_verifier_cdylib_path()
-        .expect("the freshly built actual OIDC product is required");
-    let oidc_module = crate::root::test_plugins::native_image(&oidc_path).name;
-    common::credentials::install_auth_plugin(&directory, &oidc_module, true);
-    let delegated_token =
-        common::credentials::token_for("delegated-admin", &["app-admin"], AUDIENCE);
+    let verifier_module = crate::distribution::fixture_verifier::install(&directory);
+    let delegated_token = crate::distribution::fixture_verifier::token_for(
+        "delegated-admin",
+        &["app-admin"],
+        AUDIENCE,
+    );
     let signing_key = directory.join("signing-key");
     let operator_token = directory.join("operator-token");
     std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the test signing input");
@@ -46,8 +44,8 @@ async fn proof_role_pool_ceiling_refuses_an_over_ceiling_rotate() {
         "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) },
     });
     document["identity-providers"]["test-scope-module"] = json::json!({
-        "module": oidc_module,
-        "settings": common::credentials::settings(AUDIENCE),
+        "module": verifier_module,
+        "settings": crate::distribution::fixture_verifier::settings(AUDIENCE),
         "max_admin_scope": "full",
     });
     document["auth"]["admin_auth"] = json::json!(["test-scope-module", operator]);
@@ -145,12 +143,12 @@ async fn proof_role_pool_ceiling_rotates_an_in_ceiling_key() {
         settings.is_object(),
         "the actual Store settings are an object"
     );
-    let oidc_path = common::plugins::token_verifier_cdylib_path()
-        .expect("the freshly built actual OIDC product is required");
-    let oidc_module = crate::root::test_plugins::native_image(&oidc_path).name;
-    common::credentials::install_auth_plugin(&directory, &oidc_module, true);
-    let delegated_token =
-        common::credentials::token_for("delegated-admin", &["app-admin"], AUDIENCE);
+    let verifier_module = crate::distribution::fixture_verifier::install(&directory);
+    let delegated_token = crate::distribution::fixture_verifier::token_for(
+        "delegated-admin",
+        &["app-admin"],
+        AUDIENCE,
+    );
     let signing_key = directory.join("signing-key");
     let operator_token = directory.join("operator-token");
     std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the test signing input");
@@ -170,8 +168,8 @@ async fn proof_role_pool_ceiling_rotates_an_in_ceiling_key() {
         "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) },
     });
     document["identity-providers"]["test-scope-module"] = json::json!({
-        "module": oidc_module,
-        "settings": common::credentials::settings(AUDIENCE),
+        "module": verifier_module,
+        "settings": crate::distribution::fixture_verifier::settings(AUDIENCE),
         "max_admin_scope": "full",
     });
     document["auth"]["admin_auth"] = json::json!(["test-scope-module", operator]);
@@ -258,12 +256,12 @@ async fn a_past_ceiling_rotate_releases_its_idempotency_claim() {
         settings.is_object(),
         "the actual Store settings are an object"
     );
-    let oidc_path = common::plugins::token_verifier_cdylib_path()
-        .expect("the freshly built actual OIDC product is required");
-    let oidc_module = crate::root::test_plugins::native_image(&oidc_path).name;
-    common::credentials::install_auth_plugin(&directory, &oidc_module, true);
-    let delegated_token =
-        common::credentials::token_for("delegated-admin", &["app-admin"], AUDIENCE);
+    let verifier_module = crate::distribution::fixture_verifier::install(&directory);
+    let delegated_token = crate::distribution::fixture_verifier::token_for(
+        "delegated-admin",
+        &["app-admin"],
+        AUDIENCE,
+    );
     let signing_key = directory.join("signing-key");
     let operator_token = directory.join("operator-token");
     std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the test signing input");
@@ -283,8 +281,8 @@ async fn a_past_ceiling_rotate_releases_its_idempotency_claim() {
         "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) },
     });
     document["identity-providers"]["test-scope-module"] = json::json!({
-        "module": oidc_module,
-        "settings": common::credentials::settings(AUDIENCE),
+        "module": verifier_module,
+        "settings": crate::distribution::fixture_verifier::settings(AUDIENCE),
         "max_admin_scope": "full",
     });
     document["auth"]["admin_auth"] = json::json!(["test-scope-module", operator]);

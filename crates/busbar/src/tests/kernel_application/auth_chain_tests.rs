@@ -1,33 +1,47 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! THE DATA AUTH CHAIN AS THE PRODUCT ASSEMBLES IT. The signed OIDC image (the MIN-3 cdylib
-//! `BUSBAR_TEST_AUTH_OIDC_CDYLIB` names) is dropped into the fixture's plugins directory, admitted
-//! by the fixture's bootstrap, and every configured `identity-providers` instance is opened as
-//! serving opens it (`ServingFixture::auth`). A chain is the one a listener slot binds:
-//! `AuthSet::data_chain` over the configured names, the built-in members `keys` and `anonymous`
-//! beside the opened instances. A request is a charged request snapshot, verified by
-//! `NativeChain::prepare_snapshot` as the data admission verifies it.
+//! THE DATA AUTH CHAIN AS THE PRODUCT ASSEMBLES IT. The neutral fixture verifier image
+//! (`crate::distribution::fixture_verifier`, the cdylib `BUSBAR_TEST_FIXTURE_VERIFIER_CDYLIB` names)
+//! is dropped into the fixture's plugins directory, admitted by the fixture's bootstrap, and every
+//! configured `identity-providers` instance is opened as serving opens it
+//! (`ServingFixture::auth`). A chain is the one a listener slot binds: `AuthSet::data_chain` over
+//! the configured names, the built-in members `keys` and `anonymous` beside the opened instances. A
+//! request is a charged request snapshot, verified by `NativeChain::prepare_snapshot` as the data
+//! admission verifies it.
+//!
+//! One case, [`a_slow_auth_door_does_not_park_the_reactor`], proves the reactor keeps serving while
+//! a verifier's network Need (a key-set refresh over TLS) is held. The fixture has no network, so
+//! that case alone still stages the token-verifying image `BUSBAR_TEST_AUTH_OIDC_CDYLIB` names.
 
+use crate::distribution::fixture_verifier;
 use crate::test_common as common;
 
 use busbar_kernel::auth::native_chain::{NativeChain, NativePreparedAnswer};
 use busbar_kernel::auth::AuthMiddleware;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const AUDIENCE: &str = "api://auth-ordinary-chain";
 
-/// The issuer-qualified principal the pinned OIDC verifier names `sub` by.
+/// The issuer-qualified principal the fixture verifier names `sub` by.
 fn principal(sub: &str) -> String {
-    format!("oidc-v2:aHR0cHM6Ly9pc3N1ZXIuZTJlLmludmFsaWQ:{sub}")
+    fixture_verifier::principal_id(sub)
 }
 
-/// The module word the engine admits the OIDC image under: the image's own name.
-fn oidc_module() -> String {
+/// The module word the engine admits the fixture verifier image under: the image's own name.
+fn verifier_module() -> String {
+    crate::root::test_plugins::native_image(&fixture_verifier::cdylib_path()).name
+}
+
+/// Stage the network-backed token-verifying image (the slow-door case only) and answer its module.
+fn stage_network_verifier(directory: &Path) -> String {
     let artifact = common::plugins::token_verifier_cdylib_path()
-        .expect("the freshly built actual OIDC product is required");
-    crate::root::test_plugins::native_image(&artifact).name
+        .expect("the token-verifying image with a network Need is required");
+    let module = crate::root::test_plugins::native_image(&artifact).name;
+    common::credentials::install_auth_plugin(directory, &module, true);
+    module
 }
 
 /// One deployment's identity providers, opened as serving opens them, and the generation its
@@ -47,28 +61,26 @@ impl Opened {
     }
 }
 
-/// Stage the signed OIDC image in a new scratch plugins directory, configure one OIDC provider per
-/// `(name, settings)` and open them through the fixture's admitted images, each holding its
-/// issuer's key set.
+/// Stage the fixture verifier image in a new scratch plugins directory, configure one provider over
+/// it per `(name, settings)` and open them through the fixture's admitted images.
 async fn open(
     tag: &str,
     providers: Vec<(&str, serde_json::Map<String, serde_json::Value>)>,
 ) -> Opened {
-    open_with(tag, providers, true).await
+    open_staged(tag, providers, fixture_verifier::install).await
 }
 
-/// [`open`]; `warm: false` leaves each instance holding whatever its own open fetched.
-async fn open_with(
+/// [`open`] over the image `stage` stages (it answers the module word), each instance holding
+/// whatever its own open fetched.
+async fn open_staged(
     tag: &str,
     providers: Vec<(&str, serde_json::Map<String, serde_json::Value>)>,
-    warm: bool,
+    stage: fn(&Path) -> String,
 ) -> Opened {
-    use busbar_kernel::auth::native_chain::BuiltIn;
     crate::dist_root_install::install();
     crate::root::connector::install_io_reactor();
-    let module = oidc_module();
     let directory = common::plugins::scratch(tag);
-    common::credentials::install_auth_plugin(&directory, &module, true);
+    let module = stage(&directory);
     let mut identity_providers = serde_json::Map::new();
     let mut chain = Vec::new();
     for (name, settings) in providers {
@@ -82,8 +94,8 @@ async fn open_with(
         // No provider: the deployment is the named open relay (an empty chain is refused).
         chain.push(busbar_kernel::auth::native_chain::ANONYMOUS.to_owned());
     }
-    // The battery's identity provider is a loopback JWKS: the one allowance 1.6.0 has for a
-    // private identity provider is the private-address refusal off (docs/configuration.md
+    // The slow-door case's identity provider is a loopback issuer: the one allowance 1.6.0 has for
+    // a private identity provider is the private-address refusal off (docs/configuration.md
     // `outbound.block_private_addresses`).
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         serde_json::json!({
@@ -104,33 +116,17 @@ async fn open_with(
         as Arc<dyn busbar_kernel::appbuild::RootRules>;
     let (_admitted, serving) = crate::root::min3_boot::fixture::open(&cfg, &plugins, rules)
         .await
-        .expect("the actual root admits the signed OIDC product")
+        .expect("the actual root admits the signed verifier image")
         .admit_serving()
         .await;
     let app = crate::root::min3_auth::tests::physical_app().await;
     let auth = serving
         .auth(&cfg, &app)
         .await
-        .expect("every configured OIDC provider opens as serving opens it");
+        .expect("every configured provider opens as serving opens it");
     let epoch = app
         .config_generation
         .load(std::sync::atomic::Ordering::Acquire);
-    if warm {
-        // Precondition: each instance holds its issuer's key set, refreshed as core refreshes it
-        // (the instance's open fetches it best-effort; a failure there is only logged).
-        for name in chain.iter().filter(|name| !BuiltIn::is(name.as_str())) {
-            auth.set
-                .get(name)
-                .expect("every configured provider is an opened instance")
-                .opened
-                .port
-                .refresh(cx())
-                .await
-                .unwrap_or_else(|error| {
-                    panic!("identity-providers.{name} fetches its key set: {error:?}")
-                });
-        }
-    }
     Opened {
         auth,
         epoch,
@@ -209,16 +205,16 @@ fn bearer(token: &str) -> String {
 
 #[tokio::test]
 async fn test_chain_identifies_with_module_and_principal() {
-    let module = oidc_module();
+    let module = verifier_module();
     let opened = open(
         "auth-ordinary-chain-test_chain_identifies_with_module_and_principal",
-        vec![(module.as_str(), common::credentials::settings(AUDIENCE))],
+        vec![(module.as_str(), fixture_verifier::settings(AUDIENCE))],
     )
     .await;
     let chain = opened
         .chain(&[module.as_str()])
         .expect("the real auth chain assembles");
-    let token = common::credentials::token_for("dev", &["dev"], AUDIENCE);
+    let token = fixture_verifier::token_for("dev", &["dev"], AUDIENCE);
     match prepare(&chain, Some(&bearer(&token))).await {
         NativePreparedAnswer::Identity(identified) => {
             assert_eq!(identified.provider(), module);
@@ -241,13 +237,11 @@ async fn test_chain_identifies_with_module_and_principal() {
 
 #[tokio::test]
 async fn test_nonempty_chain_fails_closed_on_all_pass() {
-    let module = oidc_module();
-    // No credential presented here is a token of this issuer: the refusals hold whatever key set
-    // the instance holds, so the case does not take the key-set precondition.
-    let opened = open_with(
+    let module = verifier_module();
+    // No credential presented here is a token of this issuer.
+    let opened = open(
         "auth-ordinary-chain-test_nonempty_chain_fails_closed_on_all_pass",
-        vec![(module.as_str(), common::credentials::settings(AUDIENCE))],
-        false,
+        vec![(module.as_str(), fixture_verifier::settings(AUDIENCE))],
     )
     .await;
     let chain = opened
@@ -268,7 +262,7 @@ async fn test_nonempty_chain_fails_closed_on_all_pass() {
     let answer = prepare(&chain, Some("not-a-grp")).await;
     assert!(
         denied(&answer),
-        "the old unrecognized admin credential is refused by the real OIDC product, got {}",
+        "the old unrecognized admin credential is refused by the configured verifier, got {}",
         shown(&answer)
     );
     for presented in [Some("Bearer tok3"), None, Some("")] {
@@ -316,10 +310,10 @@ async fn test_empty_chain_is_open_front_door() {
 
 #[tokio::test]
 async fn test_keys_in_chain_sets_flag_not_module() {
-    let module = oidc_module();
+    let module = verifier_module();
     let opened = open(
         "auth-ordinary-chain-test_keys_in_chain_sets_flag_not_module",
-        vec![(module.as_str(), common::credentials::settings(AUDIENCE))],
+        vec![(module.as_str(), fixture_verifier::settings(AUDIENCE))],
     )
     .await;
     let keys = opened
@@ -352,7 +346,7 @@ async fn test_keys_in_chain_sets_flag_not_module() {
     assert!(
         both.carriers()
             .any(|carrier| carrier.eq_ignore_ascii_case("authorization")),
-        "the OIDC instance is the chain's one opened member"
+        "the verifier instance is the chain's one opened member"
     );
     assert!(both.matches_names(&[module.as_str().into(), "keys".into()]));
     assert!(both.matches_names(&["keys".into(), module.as_str().into()]));
@@ -366,11 +360,11 @@ async fn test_keys_in_chain_sets_flag_not_module() {
         .expect("the real auth chain assembles");
     assert!(reversed.matches_names(&["keys".into(), module.as_str().into()]));
     assert_eq!(reversed.admits_keys(), both.admits_keys());
-    let token = common::credentials::token_for("dev", &["dev"], AUDIENCE);
+    let token = fixture_verifier::token_for("dev", &["dev"], AUDIENCE);
     let answer = prepare(&both, Some(&bearer(&token))).await;
     assert!(
         matches!(&answer, NativePreparedAnswer::Identity(identified) if identified.provider() == module),
-        "the OIDC member verifies its token beside keys, got {}",
+        "the verifier member verifies its token beside keys, got {}",
         shown(&answer)
     );
     let answer = prepare(&both, Some("Bearer wrong")).await;
@@ -379,19 +373,19 @@ async fn test_keys_in_chain_sets_flag_not_module() {
 
 #[tokio::test]
 async fn test_auth_middleware_debug_redacts_tokens() {
-    let module = oidc_module();
+    let module = verifier_module();
     let opened = open(
         "auth-ordinary-chain-test_auth_middleware_debug_redacts_tokens",
-        vec![(module.as_str(), common::credentials::settings(AUDIENCE))],
+        vec![(module.as_str(), fixture_verifier::settings(AUDIENCE))],
     )
     .await;
     let chain = opened
         .chain(&["keys", module.as_str()])
         .expect("the real auth chain assembles");
-    let token = common::credentials::token_for("dev", &["dev"], AUDIENCE);
+    let token = fixture_verifier::token_for("dev", &["dev"], AUDIENCE);
     let NativePreparedAnswer::Identity(identified) = prepare(&chain, Some(&bearer(&token))).await
     else {
-        panic!("the OIDC member verifies its token");
+        panic!("the verifier member verifies its token");
     };
     let dbg = format!("{identified:?}");
     assert!(
@@ -439,12 +433,11 @@ async fn test_auth_middleware_debug_redacts_tokens() {
 
 #[tokio::test]
 async fn a_keys_only_chain_is_not_an_open_front_door() {
-    let module = oidc_module();
-    // No token is verified here: the case does not take the key-set precondition.
-    let opened = open_with(
+    let module = verifier_module();
+    // No token is verified here.
+    let opened = open(
         "auth-ordinary-chain-a_keys_only_chain_is_not_an_open_front_door",
-        vec![(module.as_str(), common::credentials::settings(AUDIENCE))],
-        false,
+        vec![(module.as_str(), fixture_verifier::settings(AUDIENCE))],
     )
     .await;
     let keys = opened
@@ -491,13 +484,13 @@ async fn a_keys_only_chain_is_not_an_open_front_door() {
 async fn a_verified_oidc_role_is_bound_under_the_provider_name() {
     let opened = open(
         "auth-ordinary-chain-a_verified_oidc_role_is_bound_under_the_provider_name",
-        vec![("idp", common::credentials::settings(AUDIENCE))],
+        vec![("idp", fixture_verifier::settings(AUDIENCE))],
     )
     .await;
     let chain = opened
         .chain(&["idp"])
         .expect("the actual named provider assembles");
-    let token = common::credentials::token_for("alice", &["platform"], AUDIENCE);
+    let token = fixture_verifier::token_for("alice", &["platform"], AUDIENCE);
     match prepare(&chain, Some(&bearer(&token))).await {
         NativePreparedAnswer::Identity(identified) => {
             assert_eq!(identified.provider(), "idp");
@@ -666,10 +659,10 @@ fn a_slow_auth_door_does_not_park_the_reactor() {
                 (held, client_bytes, issuer_bytes)
             })
         };
-        let opened = boot.block_on(open_with(
+        let opened = boot.block_on(open_staged(
             "auth-real-pending-jwks",
             vec![("slow-idp", settings)],
-            false,
+            stage_network_verifier,
         ));
         warmed.store(true, Ordering::Release);
         let chain = opened
@@ -730,7 +723,7 @@ fn a_slow_auth_door_does_not_park_the_reactor() {
         );
         assert!(
             matches!(&verdict, NativePreparedAnswer::Identity(identified)
-            if identified.provider() == "slow-idp" && identified.identity().subject() == principal("alice")),
+            if identified.provider() == "slow-idp" && identified.identity().subject() == common::credentials::principal_id("alice")),
             "only the genuine signed token/real JWKS response qualifies the completion, got {}",
             shown(&verdict)
         );

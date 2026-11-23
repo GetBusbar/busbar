@@ -4,8 +4,6 @@
 use busbar_contract::json;
 use busbar_contract::json::JsonValueTrait as _;
 
-use crate::test_common as common;
-
 const AUDIENCE: &str = "api://admin-namedmap-readonly";
 
 #[tokio::test]
@@ -22,18 +20,16 @@ async fn test_admin_v1_named_map_rejects_an_under_scoped_caller() {
         settings.is_object(),
         "the actual Store settings are an object"
     );
-    // The OIDC identity provider and the deployment's `prometheus` export are separately installed
-    // plugins, staged beside the Store as the fixture publisher.
-    let [oidc_module, _prometheus_module] =
-        <[String; 2]>::try_from(crate::root::test_plugins::stage(
-            &directory,
-            &[
-                crate::root::test_plugins::OIDC_IMAGE,
-                crate::root::test_plugins::PROMETHEUS_IMAGE,
-            ],
-        ))
-        .expect("two staged images");
-    let viewer_token = common::credentials::token_for("viewers", &["viewers"], AUDIENCE);
+    // The fixture identity provider and the deployment's export (the reference export image) are
+    // separately installed plugins, staged beside the Store as the fixture publisher.
+    let verifier_module = crate::distribution::fixture_verifier::install(&directory);
+    let export_module = crate::root::test_plugins::stage_dropped_in(
+        &directory,
+        "export",
+        "BUSBAR_TEST_REF_EXPORT_CDYLIB",
+    );
+    let viewer_token =
+        crate::distribution::fixture_verifier::token_for("viewers", &["viewers"], AUDIENCE);
     let signing_key = directory.join("signing-key");
     let operator_token = directory.join("operator-token");
     std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the test signing input");
@@ -43,8 +39,6 @@ async fn test_admin_v1_named_map_rejects_an_under_scoped_caller() {
     );
     let mut document = json::json!({
         "providers": {},
-        // The identity provider's key set is a loopback JWKS (docs/configuration.md
-        // `outbound.block_private_addresses`).
         "outbound": { "block_private_addresses": false },
         "auth": { "chain": ["anonymous"], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture data listener" },
@@ -58,8 +52,8 @@ async fn test_admin_v1_named_map_rejects_an_under_scoped_caller() {
         "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) },
     });
     document["identity-providers"]["test-scope-module"] = json::json!({
-        "module": oidc_module,
-        "settings": common::credentials::settings(AUDIENCE),
+        "module": verifier_module,
+        "settings": crate::distribution::fixture_verifier::settings(AUDIENCE),
         "max_admin_scope": "read-only",
     });
     document["auth"]["admin_auth"] = json::json!(["test-scope-module", operator]);
@@ -67,7 +61,7 @@ async fn test_admin_v1_named_map_rejects_an_under_scoped_caller() {
         "test-scope-module": { "viewers": { "admin_scope": "read-only" } },
     });
     document["export"] = json::json!({
-        "base-metrics": {"module":"prometheus","settings":{"buffer_seconds":60}},
+        "base-metrics": {"module": export_module, "settings": {"label": "base"}},
     });
     // Document writes read the same operator files and source binding as a real deployment.
     let config_path = directory.join("config.yaml");
@@ -90,7 +84,7 @@ async fn test_admin_v1_named_map_rejects_an_under_scoped_caller() {
         ),
     );
     assert_eq!(
-        app.export_defs["base-metrics"].module, "prometheus",
+        app.export_defs["base-metrics"].module, export_module,
         "the actual deployment owns its existing export definition"
     );
     let served = prepared.serve(app).await;
@@ -137,7 +131,7 @@ async fn test_admin_v1_named_map_rejects_an_under_scoped_caller() {
         let edited_settings = if section == "identity-providers" {
             json::json!({"carriers": ["x-api-key"]})
         } else {
-            json::json!({"buffer_seconds": 120})
+            json::json!({"label": "edited"})
         };
         replacement["settings"] = edited_settings;
         let path = format!("/{section}/scope-spare");
