@@ -314,3 +314,5 @@ BUSBAR-5053	readiness-no-usable-lanes	1.6.0
 BUSBAR-7112	readiness-plane-not-open	1.6.0
 BUSBAR-9027	readiness-stopping	1.6.0
 BUSBAR-9028	readiness-unbound	1.6.0
+BUSBAR-3412	dialect-word-shared-by-two-planes	1.6.0
+BUSBAR-7113	plane-nest-cross-claim	1.6.0

@@ -25,14 +25,14 @@ Fix the binding the message names; the message prints the exact YAML to add wher
 ```text
 auth:
   role_bindings:
-    oidc:
+    <auth instance>:
       engineers: { group: eng }   # no group `eng`
 ```
 
 Busbar reports:
 
 ```text
-BUSBAR-3114: role_bindings.oidc.engineers names group 'eng', which does not exist. See https://getbusbar.com/docs/1.6/errors/BUSBAR-3114
+BUSBAR-3114: role_bindings.<auth instance>.engineers names group 'eng', which does not exist. See https://getbusbar.com/docs/1.6/errors/BUSBAR-3114
 Paste this under groups and set its limits:
 
   eng:
