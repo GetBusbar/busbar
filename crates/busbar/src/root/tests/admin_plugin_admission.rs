@@ -880,7 +880,7 @@ fn the_root_admission_classes_an_upload_and_writes_nothing() {
         .admit_upload(&dir, "u.tar.gz", &unsigned, &unsigned_ok_posture())
         .expect("an unsigned upload is admitted under allow_untrusted");
     assert_eq!(admitted.judged, Judged::Allowed);
-    assert!(!admitted.linked_serves);
+    assert!(!admitted.already_served);
     let key = SigningKey::from_bytes(&[13u8; 32]);
     let signed = signed_tarball(
         &key,
