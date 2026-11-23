@@ -1119,3 +1119,233 @@ fn r0_row_ledger_a_model_twice_in_one_read_key_is_refused() {
     let refusal = refused(&store, "usage_windows");
     assert_eq!(refusal.word(), "UNKNOWN", "{refusal}");
 }
+
+// ---- core's key moves (formats/1.5.5/key-moves.tsv, `record` rows) ----
+
+const USAGE_1_5_5: &[&str] = &[
+    "window_start",
+    "bucket_id",
+    "model",
+    "requests",
+    "billable_requests",
+    "tokens_input",
+    "tokens_output",
+    "tokens_cache_read",
+    "tokens_cache_write",
+];
+const USAGE_1_6: &[&str] = &[
+    "window_start",
+    "bucket_id",
+    "lane",
+    "requests",
+    "billable_requests",
+    "tokens_input",
+    "tokens_output",
+    "tokens_cache_read",
+    "tokens_cache_write",
+];
+const METERING_1_5_5: &[&str] = &[
+    "bucket",
+    "key_id",
+    "provider",
+    "model",
+    "key_group_at_use",
+    "pricing_version",
+    "requests",
+    "billable_requests",
+    "tokens_input",
+    "tokens_output",
+    "tokens_cache_read",
+    "tokens_cache_write",
+];
+const METERING_1_6: &[&str] = &[
+    "bucket",
+    "key_id",
+    "provider",
+    "lane",
+    "key_group_at_use",
+    "pricing_version",
+    "requests",
+    "billable_requests",
+    "tokens_input",
+    "tokens_output",
+    "tokens_cache_read",
+    "tokens_cache_write",
+];
+
+/// One ledger, its lane column spelled `lane` (the 1.6.0 name) or as the 1.5.5 heads spell it.
+fn spelled(
+    usage: &'static [&'static str],
+    usage_pk: &'static [&'static str],
+    metering: &'static [&'static str],
+    metering_pk: &'static [&'static str],
+) -> Vec<Table> {
+    vec![
+        Table {
+            id: "usage_windows",
+            role: USAGE,
+            names: usage,
+            pk: usage_pk,
+            rows: vec![
+                vec![
+                    int(W1),
+                    text("vk_a"),
+                    text(""),
+                    int(12),
+                    int(11),
+                    int(0),
+                    int(0),
+                    int(0),
+                    int(0),
+                ],
+                vec![
+                    int(W1),
+                    text("vk_a"),
+                    text("claude"),
+                    int(0),
+                    int(0),
+                    int(1200),
+                    int(340),
+                    int(5000),
+                    int(250),
+                ],
+                vec![
+                    int(W2),
+                    text("vk_a"),
+                    text("gpt-4o"),
+                    int(0),
+                    int(0),
+                    int(-5),
+                    int(90),
+                    int(0),
+                    int(12),
+                ],
+            ],
+        },
+        Table {
+            id: "usage_metering",
+            role: METERING,
+            names: metering,
+            pk: metering_pk,
+            rows: vec![vec![
+                text("19675"),
+                text("vk_a"),
+                text("anthropic"),
+                text("claude"),
+                text("g1"),
+                text("v3"),
+                int(7),
+                int(7),
+                int(1200),
+                int(340),
+                int(5000),
+                int(250),
+            ]],
+        },
+    ]
+}
+
+/// KEY MOVES, money: a 1.5.5 head spells the lane column with its 1.5.5 name; core reads it as
+/// `lane` (the data file's `record` rows) and writes exactly the records the same ledger spelled
+/// `lane` gives: every native record, every count and the report identical, each lane the string
+/// 1.5.5 stored.
+#[test]
+fn r0_row_ledger_the_1_5_5_lane_column_spelling_converts_with_every_value_identical() {
+    let old = import(&spelled(
+        USAGE_1_5_5,
+        &["window_start", "bucket_id", "model"],
+        METERING_1_5_5,
+        &["bucket", "key_id", "provider", "model"],
+    ));
+    let new = import(&spelled(
+        USAGE_1_6,
+        &["window_start", "bucket_id", "lane"],
+        METERING_1_6,
+        &["bucket", "key_id", "provider", "lane"],
+    ));
+    let old_report = migrate(&old).expect("the 1.5.5 spelling converts");
+    let new_report = migrate(&new).expect("the 1.6.0 spelling converts");
+    assert_eq!(old_report, new_report);
+    assert_eq!(old_report.legacy_rows, 4);
+    let written = old.written.borrow().clone();
+    assert_eq!(written, *new.written.borrow());
+    let metering: Vec<&records::Metering> = written
+        .iter()
+        .filter_map(|native| match native {
+            Native::Metering(row) => Some(row),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(metering.len(), 1, "{written:?}");
+    assert_eq!(metering[0].lane, "claude");
+    assert_eq!(metering[0].units.requests, 7);
+    assert!(
+        metering[0]
+            .classes
+            .iter()
+            .any(|(class, count)| class == "input" && *count == 1_200_000_000),
+        "{metering:?}"
+    );
+    let mut lanes: Vec<&str> = written
+        .iter()
+        .filter_map(|native| match native {
+            Native::Usage(cell) => Some(cell),
+            _ => None,
+        })
+        .flat_map(|cell| cell.lanes.iter().map(|(lane, _)| lane.as_str()))
+        .collect();
+    lanes.sort_unstable();
+    assert_eq!(lanes, ["claude", "gpt-4o"], "{written:?}");
+    // Everything consumed: IMPORT is empty, as after any completed records step.
+    assert!(
+        old.rows.borrow().is_empty(),
+        "{:?}",
+        old.rows.borrow().keys()
+    );
+}
+
+/// A head naming both spellings of the lane column is a half-renamed table: refused BOUNDS naming
+/// it, before any write, IMPORT untouched.
+#[test]
+fn r0_row_ledger_a_head_naming_both_lane_spellings_is_refused() {
+    const BOTH: &[&str] = &[
+        "window_start",
+        "bucket_id",
+        "model",
+        "lane",
+        "requests",
+        "billable_requests",
+        "tokens_input",
+        "tokens_output",
+        "tokens_cache_read",
+        "tokens_cache_write",
+    ];
+    let store = import(&[Table {
+        id: "usage_windows",
+        role: USAGE,
+        names: BOTH,
+        pk: &["window_start", "bucket_id", "model"],
+        rows: vec![vec![
+            int(W1),
+            text("vk_a"),
+            text("claude"),
+            text("claude"),
+            int(1),
+            int(1),
+            int(0),
+            int(0),
+            int(0),
+            int(0),
+        ]],
+    }]);
+    let before = store.rows.borrow().clone();
+    let refusal = migrate(&store).expect_err("a half-renamed head is refused");
+    assert_eq!(refusal.word(), "BOUNDS", "{refusal}");
+    let text = refusal.to_string();
+    assert!(
+        text.contains("usage_windows") && text.contains("half-renamed"),
+        "{text}"
+    );
+    assert!(store.written.borrow().is_empty());
+    assert_eq!(*store.rows.borrow(), before);
+}
