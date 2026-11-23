@@ -75,9 +75,13 @@ pub fn install() {
 /// each admitted plane image that states a provider schema contributes its `D_DIALECT` words
 /// (`root::min3_provider_plan::descriptors`, the same list every configuration read binds). Each word
 /// once, in image order. The kernel's old-interface row list is not consulted: no plane registers there.
-fn plane_dialects() -> &'static [std::collections::BTreeSet<String>] {
-    static PLANES: std::sync::OnceLock<Vec<std::collections::BTreeSet<String>>> =
-        std::sync::OnceLock::new();
+/// The provider planes the distribution links, as boot describes them: each plane image's instance, its
+/// `D_DIALECT` words and its `D_PROVIDER_SCHEMA` text.
+pub fn provider_planes() -> &'static [busbar_kernel::plane_driver::provider_catalog::ProviderPlane]
+{
+    static PLANES: std::sync::OnceLock<
+        Vec<busbar_kernel::plane_driver::provider_catalog::ProviderPlane>,
+    > = std::sync::OnceLock::new();
     PLANES.get_or_init(|| {
         install();
         let process = crate::root::boot::images::process().expect("the process plugin resources");
@@ -91,15 +95,20 @@ fn plane_dialects() -> &'static [std::collections::BTreeSet<String>] {
         )
         .map_err(|refusal| refusal.0)
         .expect("the linked images prepare as the start stage prepares them");
-        let planes = crate::root::min3_provider_plan::descriptors(&files)
-            .expect("the linked plane images describe their provider planes");
-        planes.into_iter().map(|plane| plane.dialects).collect()
+        crate::root::min3_provider_plan::descriptors(&files)
+            .expect("the linked plane images describe their provider planes")
     })
 }
 
+fn plane_dialects() -> impl Iterator<Item = &'static std::collections::BTreeSet<String>> {
+    provider_planes().iter().map(|plane| &plane.dialects)
+}
+
+/// The provider dialects the distribution's plane images declare, read as boot reads them (`provider_planes`).
+/// Each word once, in image order. The kernel's old-interface row list is not consulted: no plane registers there.
 pub fn provider_dialects() -> Vec<&'static str> {
     let mut out: Vec<&'static str> = Vec::new();
-    for dialect in plane_dialects().iter().flatten() {
+    for dialect in plane_dialects().flatten() {
         if !out.contains(&dialect.as_str()) {
             out.push(dialect);
         }
@@ -113,7 +122,6 @@ pub fn provider_dialects() -> Vec<&'static str> {
 /// the all-plane list, whose first word belongs to whichever plane image is linked first.
 pub fn llm_dialects() -> Vec<&'static str> {
     plane_dialects()
-        .iter()
         .find(|words| words.iter().any(|w| w.as_str() == "anthropic"))
         .map(|words| words.iter().map(String::as_str).collect())
         .expect("the distribution links the llm plane image")
