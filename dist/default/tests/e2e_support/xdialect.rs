@@ -2942,7 +2942,7 @@ impl<'t> Matrix<'t> {
             .unwrap_or_else(|| panic!("XDIALECT {plane}: the table has no cells"));
         let current = door_entries(&plan.config, &plan.entry, first)
             .unwrap_or_else(|why| panic!("XDIALECT {plane}: {why}"));
-        let (node, public_url) = Self::boot_node(plane, &plan, &far_ends, &current);
+        let (node, public_url) = Self::boot_node(plane, table, &plan, &far_ends, &current);
         Matrix {
             plane: plane.to_owned(),
             table,
@@ -2973,7 +2973,7 @@ impl<'t> Matrix<'t> {
         }
         let (node, public_url) = match self.parked.remove(&wanted) {
             Some(parked) => parked,
-            None => Self::boot_node(&self.plane, &self.plan, &self.far_ends, &wanted),
+            None => Self::boot_node(&self.plane, self.table, &self.plan, &self.far_ends, &wanted),
         };
         let left = std::mem::replace(&mut self.node, node);
         let left_url = std::mem::replace(&mut self.public_url, public_url);
@@ -2987,6 +2987,7 @@ impl<'t> Matrix<'t> {
     /// entry written) as the cell needs it; the node and its `public_url`.
     fn boot_node(
         plane: &str,
+        table: &Table,
         plan: &Deploy,
         far_ends: &BTreeMap<String, FarEnd>,
         config: &str,

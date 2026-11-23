@@ -429,10 +429,16 @@ fn a_budgeted_stdio_session_serves_within_budget_and_refuses_over_it() {
          elicitation/create request(s) crossed the pipes"
     );
     let refusal = refusal.expect("the over-budget call must be refused");
+    // RULED (integrator PM): a requests-per-window limit is a rate limit; the refusal is the
+    // JSON-RPC error a blocked request gets, in the product's rate-limit words.
+    assert!(
+        refusal.get("error").is_some(),
+        "the over-limit call is answered with an error: {refusal}"
+    );
     let message = serde_json::to_string(&refusal).unwrap();
     assert!(
-        message.contains("budget"),
-        "the refusal names the budget: {refusal}"
+        message.to_ascii_lowercase().contains("rate limit"),
+        "the refusal names the rate limit: {refusal}"
     );
 
     drop(child.stdin.take());

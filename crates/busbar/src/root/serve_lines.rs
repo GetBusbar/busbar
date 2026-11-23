@@ -186,6 +186,7 @@ where
     let opened_here = Arc::clone(&opened);
     let open_driver = Arc::clone(&driver);
     let answer_seat = seat.clone();
+    let limits_app = Arc::clone(&app);
     let code = run_io(
         PORT_LINE_CARRIER,
         reader,
@@ -206,7 +207,37 @@ where
                 let seat = answer_seat.clone();
                 let caller = Arc::clone(&caller);
                 let line_caller = line_caller.clone();
+                let app = Arc::clone(&limits_app);
                 async move {
+                    // Every line is one request of its caller: it counts against the caller's group
+                    // limits as a data request does, and a blocked line is refused, served nothing.
+                    let _grant = match admit_line_limits(&app, &line_caller, seat.lane.as_str()) {
+                        Ok(grant) => grant,
+                        Err(refusal) => {
+                            match seat
+                                .refuse_line(
+                                    carrier,
+                                    request_id,
+                                    line.into_session_input(),
+                                    &line_caller,
+                                    refusal,
+                                )
+                                .await
+                            {
+                                Ok(body) if !body.is_empty() => {
+                                    let _ = caller.write(body).await;
+                                }
+                                Ok(_) => {}
+                                Err(refused) => {
+                                    tracing::warn!(
+                                        ?refused,
+                                        "a refused line got no answer from its plane"
+                                    )
+                                }
+                            }
+                            return;
+                        }
+                    };
                     // The answer line goes out at its END; a held session (a subscription's watcher) goes on here
                     // until it ends, or until the input is over once its line is answered.
                     let answered_at = tokio::sync::Notify::new();
@@ -521,3 +552,27 @@ fn trim(line: &[u8]) -> &[u8] {
 #[cfg(test)]
 #[path = "tests/serve_lines.rs"]
 mod tests;
+
+/// One line's governed admission (a line is one request of its caller, as a data request is): the
+/// line caller's admitted key charged against its group's limits (request and token windows,
+/// concurrency, budget) on the seat's own lane, as a unit of the seat is admitted
+/// (`PortBilling::open`). `Ok(None)`: no key (an anonymous or role-less caller, judged by its
+/// route's admission) or no governance (no limits configured). The grant is held while the line is
+/// served, so a concurrency slot is freed when it ends; a blocked line is the refusal the native
+/// listener answers a blocked data request with, rendered by the plane's line route.
+fn admit_line_limits(
+    app: &busbar_kernel::state::AppHandle,
+    from: &busbar_kernel::plane_driver::port::LineCaller,
+    lane: &str,
+) -> Result<Option<busbar_kernel::governance::AdmitGrant>, busbar_kernel::refusal::ClientRefusal> {
+    let Some(key) = from.admitted.as_deref() else {
+        return Ok(None);
+    };
+    let current = app.load();
+    let Some(gov) = current.governance.as_ref() else {
+        return Ok(None);
+    };
+    gov.try_admit(&current.cost, key, lane, busbar_kernel::store::now())
+        .map(Some)
+        .map_err(|blocked| crate::root::port_mount::blocked_client(&blocked).0)
+}

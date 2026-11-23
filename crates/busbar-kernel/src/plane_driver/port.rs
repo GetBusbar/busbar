@@ -1195,6 +1195,40 @@ impl PortSeat {
         .await
     }
 
+    /// Refuses one line of `carrier` with `refusal` before any session runs (its caller's group limit
+    /// blocked it): the line route renders the refusal in the plane's own wire, exactly as an
+    /// admission refusal of [`Self::answer_line`]; the plane serves nothing.
+    ///
+    /// # Errors
+    /// [`LineRefused::NoLineRoute`]: this seat serves no line route.
+    pub async fn refuse_line(
+        &self,
+        carrier: NonZeroU64,
+        request_id: u64,
+        line: crate::plane_driver::SessionInput,
+        from: &LineCaller,
+        refusal: ClientRefusal,
+    ) -> Result<Vec<u8>, LineRefused> {
+        let route = self
+            .driver
+            .routes
+            .line
+            .clone()
+            .ok_or(LineRefused::NoLineRoute)?;
+        let seated = self.seated();
+        line_session(
+            &seated,
+            &route,
+            Err(refusal),
+            from,
+            carrier.get(),
+            request_id,
+            &line.bytes,
+            |_: Vec<u8>| async {},
+        )
+        .await
+    }
+
     /// Delivers one durable-work poll (IF §12.24 step 3): `recovery_request` on the ROUTE_RECOVERY route the work's
     /// target lies on, as the restored principal `subject`, driven like any session with a client side that discards.
     /// Core infers nothing from the answer: the plane settles the work itself, or the row is polled again.
