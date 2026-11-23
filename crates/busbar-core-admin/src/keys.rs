@@ -924,25 +924,6 @@ async fn complete_key_mutation(
 ) -> Response {
     let context = busbar_kernel::auth::effect::current();
     let audit_request = busbar_kernel::audit::auditlog::current_request();
-    // The spawned task does not inherit the admin request's task-locals: carry its request id and
-    // correlation across, so the refusal envelope, its `X-Request-Id` and the audit row all name
-    // the one request id the admin unit minted (a refused key write answered its own fallback id).
-    let request_id = busbar_kernel::admin::gate::request_id_in_scope();
-    let correlation = busbar_kernel::admin::gate::correlation_in_scope();
-    let mutation = async move {
-        let correlated = async move {
-            match correlation {
-                Some(correlation) => {
-                    busbar_kernel::admin::gate::with_correlation(correlation, mutation).await
-                }
-                None => mutation.await,
-            }
-        };
-        match request_id {
-            Some(id) => busbar_kernel::admin::gate::with_request_id(id, correlated).await,
-            None => correlated.await,
-        }
-    };
     match tokio::spawn(busbar_kernel::audit::auditlog::scope_request(
         audit_request,
         busbar_kernel::auth::effect::scope(context, mutation),
