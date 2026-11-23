@@ -1,0 +1,47 @@
+# CORE'S KEY MOVES, 1.5.5 -> 1.6.0 (the BREAKING-RELEASE rule): every key core itself owned under a
+# 1.5.5 spelling and names correctly in 1.6.0, renamed ONCE by the migrator at upgrade. This file is
+# the only place the 1.5.5 spellings of core-owned keys live: no Rust source, no serde rename or
+# alias, no runtime fallback. Embedded by crates/busbar-migrate/src/key_moves.rs (include_str!) and
+# parsed strictly: a malformed row fails the crate's tests and refuses the upgrade at runtime; a row
+# is never skipped. Names a PLANE owned in 1.5.5 are not listed here: they come from the plane's own
+# declaration (D_ADOPTS_ROOT, D_LEGACY_CLASS, handed in as `Moves`).
+#
+# ROW: five fields separated by one TAB each, no empty field, no other whitespace:
+#   surface  scope  old  new  note
+# - surface `config`: a key of config.yaml. scope = the dotted path of the PARENT mapping from the
+#   document root (`limits`, `a.*.b`; `*` is every key of a mapping at that level; `.` alone is the
+#   root). The key `old` under each such parent is renamed `new` in place: its value, its comments
+#   and its position are kept (the patch writer replaces the key's span only). A parent that already
+#   holds `new` refuses CONFIG naming both paths: the upgrade never overwrites, merges or renames
+#   what an operator wrote. Runs in step 1.5.5 -> 1 after the planes' moves.
+# - surface `record`: a stored column name of a 1.5.5 record. scope = the record kind as the store's
+#   1.5.5 table head states its role: `key`, `usage` or `metering`. Each head of that role naming
+#   `old` reads it as `new` before core reads the row (records step, R0 legacy rows); a head naming
+#   both refuses BOUNDS (a half-renamed table). The 1.5.5 fixed layout (R0 tags 1-7) is positional
+#   and carries no names, so no row applies to it.
+# - old, new: one key, no `.`, different; one (surface, scope, old) per file; within one surface and
+#   scope no `new` is listed twice and no `new` is another row's `old` (no chain: order is immaterial).
+# - note: free text for the upgrade notes' rename table (old name -> new name, why).
+#
+# GENERATOR HOOK: the source list other agents append to is
+#   /Users/matthew/Developer/tmp/done/pm/fanout/ZERO-KEY-MOVES.tsv
+# (written by the names implementer; one row per rename, TAB-separated):
+#   surface  record-or-section  old  new [note]
+# The crate joiner copies each of its rows here, field for field:
+#   surface            -> surface  (`config` or `record`, verbatim)
+#   record-or-section  -> scope    (config: the parent section's dotted path, `.` for a root key;
+#                                   record: `key`, `usage` or `metering`)
+#   old, new           -> old, new (verbatim)
+#   note (or empty)    -> note     (an empty note is written `renamed in 1.6.0`)
+# then commits the rename of the reading Rust field in the same change, so the reader and this file
+# agree. Only rows whose old name existed in 1.5.5 config or stored data belong here (1.6.0 never
+# shipped: a name new in 1.6.0 is renamed in place with no row).
+
+# Core's own connection settings (limits), ruled by the PM: a connection idle set is no plane concept.
+config	limits	pool_max_idle_per_host	idle_conns_per_host	idle connections kept per upstream host
+config	limits	pool_idle_timeout_secs	idle_conn_timeout_secs	seconds an idle upstream connection is kept
+
+# Core's own ledger columns: the value was always the lane a request was billed to (1.5.5 sqlite,
+# mysql and postgres heads, verified in corpus/1.5.5/ledger_every_column and tests/r0_row_ledger.rs).
+record	usage	model	lane	the lane a usage row counts
+record	metering	model	lane	the lane a metering row counts
