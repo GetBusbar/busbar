@@ -1459,7 +1459,7 @@ impl ProtoShape {
             }
             _ => {
                 let n = match self.types.get(ty) {
-                    Some(ProtoType::Enum(names)) if value.is_string() => i128::from(
+                    Some(ProtoType::Enum(names)) if value.as_str().is_some() => i128::from(
                         *names
                             .get(value.as_str().ok_or("expected enum")?)
                             .ok_or("unknown enum")?,
@@ -1495,7 +1495,7 @@ impl ProtoShape {
                 continue;
             }
             if let Some(key_ty) = &field.map_key {
-                for (key, entry) in value.as_object_mut().ok_or("expected map")?.iter_mut() {
+                for (key, entry) in value.as_object().ok_or("expected map")?.iter() {
                     let key = if key_ty == "bool" {
                         Value::from(key == "true")
                     } else {
@@ -1509,11 +1509,7 @@ impl ProtoShape {
                     out.extend_from_slice(&wire);
                 }
             } else if field.repeated {
-                for entry in value
-                    .as_array_mut()
-                    .ok_or("expected repeated values")?
-                    .iter_mut()
-                {
+                for entry in value.as_array().ok_or("expected repeated values")?.iter() {
                     self.encode_field(field.number, &field.ty, entry, out)?;
                 }
             } else {
@@ -1711,7 +1707,11 @@ impl ProtoShape {
             let value = match old.remove(name) {
                 None => value.take(),
                 Some(mut prior) if field.repeated => {
-                    for entry in value.as_array().ok_or("expected repeated values")?.iter() {
+                    for entry in value
+                        .as_array_mut()
+                        .ok_or("expected repeated values")?
+                        .iter_mut()
+                    {
                         prior
                             .as_array_mut()
                             .ok_or("expected repeated values")?
@@ -1720,7 +1720,7 @@ impl ProtoShape {
                     prior
                 }
                 Some(mut prior) if field.map_key.is_some() => {
-                    for (key, entry) in value.as_object().ok_or("expected map")?.iter() {
+                    for (key, entry) in value.as_object_mut().ok_or("expected map")?.iter_mut() {
                         prior
                             .as_object_mut()
                             .ok_or("expected map")?
