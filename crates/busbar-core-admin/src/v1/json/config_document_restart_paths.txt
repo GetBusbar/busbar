@@ -1,0 +1,30 @@
+# The document paths that take effect only on restart (boot-bound settings), one JSON pointer per line.
+# Read by config_document.rs `restart_paths`; lines starting with `#` and blank lines are skipped.
+/records
+/listen
+/tls
+/admin_listen
+/admin_tls
+/admin_require_mtls
+/store
+/secrets
+/plugins
+/limits/upstream_request_timeout_secs
+/limits/pool_max_idle_per_host
+/limits/pool_idle_timeout_secs
+/limits/max_inbound_concurrent
+/telemetry/response_headers
+/shutdown/deregister_delay
+/outbound
+/client_address
+# The old homes of the keys above: an edit there is carried to the new home when the
+# document is read, so it needs the same restart.
+/advanced/response_headers
+/advanced/shutdown/deregister_delay
+/advanced/upstream_http1_only
+/advanced/upstream_h2_prior_knowledge
+/advanced/trusted_proxies
+/advanced/forwarded_header
+/advanced/block_private_addresses
+/advanced/proxy_resolution
+/advanced/tls
