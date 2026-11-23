@@ -8,6 +8,15 @@
 use std::path::PathBuf;
 use std::process::Command;
 
+/// The test target's scratch directory, created when missing: cargo makes `CARGO_TARGET_TMPDIR` at build time,
+/// but a test run from an extracted nextest archive (a CI shard) starts without it.
+pub fn scratch() -> PathBuf {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    std::fs::create_dir_all(&dir)
+        .unwrap_or_else(|e| panic!("the scratch directory {}: {e}", dir.display()));
+    dir
+}
+
 /// Runs `$CC` (default `cc`) as `-std=c11 -Wall -Werror` with `busbar-plugin-abi/include` on the include path
 /// over `sources`, each either a file name in this directory or an absolute path, and writes `out` under the
 /// test target's scratch directory: an object with `link` false, else an executable. A compiler warning or
@@ -15,7 +24,7 @@ use std::process::Command;
 pub fn cc(out: &str, sources: &[&str], link: bool) -> PathBuf {
     let abi = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../busbar-plugin-abi"));
     let here = abi.join("tests/c_header");
-    let out = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(out);
+    let out = scratch().join(out);
     let compiler = std::env::var_os("CC").unwrap_or_else(|| "cc".into());
     let mut cmd = Command::new(&compiler);
     cmd.args(["-std=c11", "-Wall", "-Werror", "-I"])

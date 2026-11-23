@@ -3444,7 +3444,7 @@ mod tests {
     fn proto_wire_timestamp_normalizes_offsets_and_checks_bounds() {
         let shape = proto(
             "time.proto",
-            br#"message Wire { google.protobuf.Timestamp time = 1; }"#,
+            br#"syntax = "proto3"; message Wire { google.protobuf.Timestamp time = 1; }"#,
             "Wire",
         )
         .expect("shape");
