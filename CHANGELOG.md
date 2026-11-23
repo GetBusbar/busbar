@@ -70,19 +70,24 @@ All notable changes to Busbar are documented here. The format is based on
   resource selection covers it, and it loses the walk if it is narrowed after admission. A key with
   no restriction is unchanged. An empty resource selection never admits any key.
 
-- **Credential sign-in attempt limiter (security).** Hosted LDAP/AD-style sign-in had no attempt
-  limit, so anyone could lock any directory account or guess passwords at line rate. Now:
+- **Credential sign-in attempt limiter (security).** The admin API throttles repeated failures
+  from the same source, answering 429 `rate_limited` (BUSBAR-8108) with Retry-After after 50
+  refused credentials within five minutes. When an ingress or load balancer fronts Busbar,
+  set `client_address.trusted_proxies` and select the forwarded header with `client_address.header`
+  so the limiter can identify each client. [Client address](docs/configuration.md#client_address)
+
+  Native plugins cannot serve hosted credential sign-in in this build.
+  The credential-form implementation adds these protections:
   - Hosted credential sign-in refuses the 4th failed attempt for one account within 15 minutes with 429 "Too many sign-in attempts" and Retry-After, without contacting the directory.
   - Hosted credential sign-in limits each client source (20 failures per 15 minutes per IPv4 address or IPv6 /64, with /48 and /32 aggregates, 30 submissions per minute) and answers 429 with Retry-After.
-  - The admin API answers 429 rate_limited (BUSBAR-8108) with the real Retry-After to a source that presented 50 refused admin credentials within 5 minutes.
   - Credential sign-in writes audit records auth.login_throttled, auth.login_failed and auth.login_succeeded (first per account and window, within a per-node budget, with a suppressed-count summary).
   - Hosted credential sign-in answers 503 "Couldn't reach your provider" without contacting the directory when the core store or the signing key is unavailable, when the login plugin could not be started, or while a method's outage breaker is open.
+  - A provider timeout, 5xx or 429 reaches the sign-in caller as 503 with the provider's Retry-After (clamped to 1–3600 s, default 5 s).
   - The hosted login cookie is __Host-busbar_login with Path=/, MACed with its issue time, and single-use: a forged, expired or replayed cookie is answered 400 "Sign-in session expired".
   - Hosted credential sign-in forwards only the fields the login plugin declared, each once, and refuses a form that repeats a declared field with 400 "Sign-in didn't finish".
-  Configure with `auth.login_limits`, `identity-providers.<name>.browser_login.max_failures` /
-  `failure_window`, and `advanced.trusted_proxies` / `advanced.forwarded_header` (set these when an
-  ingress or load balancer fronts busbar). New codes BUSBAR-4033..4042, BUSBAR-4045 and BUSBAR-3133. A login
-  plugin may report `reject_hint: account_locked` on a declined credential.
+  New codes BUSBAR-4033..4042, BUSBAR-4045 and BUSBAR-3133. A login plugin may report
+  `reject_hint: account_locked` on a declined credential.
+  [Login attempt limits](docs/configuration.md#login-attempt-limits)
 
 - A2A `message/send` no longer answers `502 plane_panic` under concurrency: task quota changes
   queue in memory instead of racing on the shared quota row, a release lost to a store race is
@@ -146,10 +151,11 @@ All notable changes to Busbar are documented here. The format is based on
 - An identified principal that earns no governance key (no roles, or unbound roles) is refused with `401`; 1.5.5 admitted it ungoverned and booked its spend to `anonymous`. Bind its roles in `role_bindings`.
 - A request whose key row has a passed `expires_at` is refused with `401`, and the refusal is audited.
 - When an auth plugin's `max_inflight` is full, or an inbound auth plugin's `verify` gives no verdict (for example an OIDC key set that is unavailable), a request is answered `503` with `Retry-After: 1` instead of `401`. A rejected credential is still `401`.
-- A sign-in whose identity provider answers 5xx or 429, or times out, answers `503` with the provider's `Retry-After` (clamped 1 to 3600 s, 5 when absent).
+- Native auth plugins with `browser_login` set are refused at boot or reload, including plugins
+  that declare `M_LOGIN`. Inbound verification and `POST /auth/token` use `auth.chain`.
+  [Token exchange](docs/token-exchange.md)
 - A hook with `on_error: reject` whose transform fails answers `503`; 1.5.5 passed the request through.
 - `allow_unsigned` no longer admits a plugin signed by a retired busbar release key (`retired_key`); name the key under `plugins.trust.publishers` to opt in.
-- `GET /auth/token?method=<m>&refresh=1` rotates the key only on a same-origin navigation from Busbar's own page; otherwise it re-shows the current key.
 - `POST /api/v1/admin/keys` with `issue_aws_credential: true` and no at-rest key answers `409 conflict` and writes nothing. The secret access key is now stored sealed (AES-256-GCM); keys minted by 1.5.5 are re-sealed once a key is configured.
 - `POST /api/v1/admin/ledger/amend-rate-history` needs only a `full` admin grant. `auth.operator_pub` is gone; drop it, and stop signing corrections.
 - `POST /api/v1/admin/keys/{id}/rotate` answers `400 invalid_request` for an id over 64 characters, not `404`.
@@ -242,11 +248,11 @@ signed by the owner (spec: `docs/design/BUSBAR-1.6.0.md`).
   1.6.0 Changed: a Bedrock ConverseStream cut mid-flight ends on an exception frame whose `:exception-type` is the spec's union member name `internalServerException`.
   1.5.5 wrote the message text into Anthropic's error type and `InternalServerException` on the
   Bedrock frame (owner, 2026-10-26).
-- **A key refresh link rotates only from busbar's own page.** `GET /auth/token?method=<m>&refresh=1`
-  rotates the caller's key only when the browser reports a same-origin navigation (the key page's
-  "Refresh key" link). From any other site, a typed URL or a non-browser client it re-shows the
-  current key instead. 1.5.5 rotated from any origin, so another site could revoke a signed-in
-  user's key.
+- **Hosted key-refresh implementation requires same-origin navigation.** The refresh handler
+  allows rotation only on a same-origin navigation from Busbar's own page. In 1.5.5, a
+  cross-origin navigation could trigger rotation and invalidate the signed-in user's prior
+  key. After upgrade, native plugins have no hosted refresh flow. Use the admin API to rotate
+  a key. [Key operations](docs/admin-api.md#keys)
 - **An identified principal with no grant is refused.** A caller that an auth module identifies
   (for example an IdP-verified user) but that earns no governance key, because it has no roles or its
   roles are unbound, now gets `401` (`NoGrant`). 1.5.5 admitted such a caller ungoverned: no pool
@@ -297,9 +303,13 @@ signed by the owner (spec: `docs/design/BUSBAR-1.6.0.md`).
 
 ### Security
 
-- **Admin key actions stick; revoked is permanent.** 1.6.0 Breaking: an administrator's action on a self-serve key now sticks across the user's next sign-in or Refresh. A disabled key is no longer re-enabled by a login; a revoked key is permanent, and no login, Refresh or admin `PATCH {enabled:true}` brings it back; an admin rotation is not undone by a Refresh; an admin regroup is kept; and a second identity provider asserting the same subject is not handed the first provider's key. Each refusal answers 403 with `BUSBAR-4043` naming the reason (the hosted login shows a "Your key is on hold" page) and is recorded in the admin audit log; an admin `PATCH {enabled:true}` on a revoked key answers 409 with `BUSBAR-4044`. `DELETE` is still the reset: the next sign-in mints a new key and every old token stays dead. A 1.5.5 node that already
-  re-enabled a disabled self-serve key at a login cannot be detected after the upgrade: review
-  the self-serve keys you had disabled.
+- **Admin key actions stick and revoked is permanent.** 1.6.0 Breaking. Token exchange honors
+  administrative changes to self-serve keys, including disabling, revoking, rotating and
+  regrouping. It also refuses an exchange through a different identity provider for a subject
+  with an existing key. The exchange reports holds with 403 `BUSBAR-4043` and records them in
+  the admin audit log. An admin `PATCH {enabled:true}` on a revoked key answers 409
+  `BUSBAR-4044`. Deleting the key allows the next exchange to mint a new one. Review self-serve
+  keys you disabled on 1.5.5, where a sign-in could have re-enabled them before the upgrade.
 - **Store-only plugin downgrade state and immutable bootstrap archives.** 1.6.0 Breaking: a dropped
   Store, secret plugin, transport or plane grammar probe needed before Store recovery must match the complete archive's
   SHA-256 in the operator's base `plugins.fetch` entry before native loading. Linked bootstrap

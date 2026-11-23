@@ -752,29 +752,33 @@ definition only when they carry config.
 Static token allowlists do not exist: every caller carries either a minted signed key or an IdP
 credential a chain provider verifies.
 
-Giving a provider definition a `browser_login:` block also lets developers **self-serve** their own
-budgeted key by signing in. Busbar exposes a `GET`/`POST /auth/token` exchange automatically. (A client id/secret
-belongs to ONE IdP registration, so it lives on that provider.) See
-[Token exchange (self-serve keys)](token-exchange.md). A sign-in never undoes an administrator's
-action on a self-serve key: a disabled key stays disabled, a revoked key is permanent, and an admin
-regroup or rotation stands ([Admin actions and self-service](token-exchange.md#admin-actions-and-self-service)).
+Developers can present an IdP bearer token to `POST /auth/token` to self-serve a budgeted key.
+The exchange uses the verifier in `auth.chain`. Omit `browser_login` from native auth provider
+definitions. This build refuses to start or reload a native provider with that block, even when its
+plugin declares `M_LOGIN`. See [Token exchange (self-serve keys)](token-exchange.md).
+
+The examples with `keys` require a Store, a signing key, and an admin mint credential.
+Set `ADMIN_TOKEN_SHA256` to the SHA-256 digest of the admin token in 64 lowercase hex digits.
+The default distribution includes the `admin-tokens` plugin. Install its signed tarball if your
+build omits it. [Getting started](getting-started.md#install-and-run)
 
 ```yaml
+plugins: { enabled: true }                       # install the signed auth plugin in plugins.dir
 identity-providers:
   admin-tokens: { module: admin-tokens, settings: { sha256: "${ADMIN_TOKEN_SHA256}" } }
-  ad:
-    module: ad                                            # a `kind: auth` plugin
-    settings: { server: "ldaps://corp", base_dn: "dc=corp" }
+  sso:
+    module: oidc                                          # a `kind: auth` plugin with inbound verification
+    settings: { issuer: "https://login.example.com/<tenant>/v2.0", audience: "<audience>" }
     # max_admin_scope:                                    # PER-PROVIDER admin ceiling:
     #                                                     # `read-only` | `full` ONLY.
     #                                                     # OMITTED = read-only (most restrictive)
 
 auth:
   signing_key: { file: /run/secrets/busbar-signing.key }  # REQUIRED with `keys`; busbar --generate-signing-key
-  chain: [keys, ad]                                       # bare PROVIDER NAMES
-  admin_auth: [admin-tokens, ad]
+  chain: [keys, sso]                                      # bare PROVIDER NAMES
+  admin_auth: [admin-tokens, sso]
   role_bindings:
-    ad:
+    sso:
       growth-eng: { allowed_pools: [fast], group: growth }
       platform:   { group: acme, admin_scope: full }      # allowed_pools omitted = NO pools (write ["*"] for all)
 ```
@@ -799,7 +803,7 @@ auth:
 | `settings` | map | no | `{}` | The module's own opaque config, pushed verbatim (SecretRef-typed values resolve first). |
 | `max_admin_scope` | string | no | `read-only` | This provider's ADMIN ceiling, regardless of what `role_bindings` grants. The accepted tokens are exactly `read-only` \| `full`; any other value (including `none`) is an unknown scope token and fails `--validate`/boot. OMIT the key to get the MOST RESTRICTIVE default (`read-only`). There is no lower ceiling to write. The built-in `admin-tokens` operator credential is exempt (full by definition). `full` from an external IdP is always an explicit opt-in. To give a provider NO admin authority at all, leave this omitted and grant no `admin_scope` under its `role_bindings`. |
 | `token` | n/a | no | n/a | The 1.5 operator credential. Refused in 1.6.0: the operator credential is the `admin-tokens` provider's `settings: { sha256: ... }` (the first-boot upgrade converts it). |
-| `browser_login` | map | no | none | `{ max_failures?, failure_window? }`: this provider's per-account sign-in limit (`max_failures` 1..=100, `failure_window` 1m..=24h), overriding `auth.login_limits.per_account` (see [Login attempt limits](#login-attempt-limits)). It holds no credential (the login client's `client_id`/`client_secret` are the plugin's own `settings:`, a `client_secret` there being a secret reference; `client_id`/`client_secret` under `browser_login` are refused, and the 1.5.5 upgrade moves them into `settings`). PRESENCE puts a button on the hosted login page; a provider without it is headless-only (still usable via `POST /auth/token`). |
+| `browser_login` | map | no | none | Omit for native auth plugins. A configured block, including `{}`, requests hosted login and is refused at boot and reload. The schema retains `max_failures` (1..=100) and `failure_window` (1m..=24h) for the hosted credential flow. The 1.5.5 upgrade moves legacy `client_id` and `client_secret` into the provider's `settings`. |
 
 **Where did `auth.upstream_credentials` go?** To `pools.upstream_credentials`: whose credential reaches the provider is a ROUTING property, not an inbound-auth one. See [`pools`](#pools).
 
@@ -905,15 +909,17 @@ the same trust and loader path as store and secret plugins (see
 [plugins.md](plugins.md#auth-plugins-kind-auth)). Install it like any other plugin: set
 `plugins.enabled: true`, drop the signed tarball in the plugins directory, define the provider under
 `identity-providers:`, then name that provider in `auth.chain:` / `auth.admin_auth:`. Its `settings:`
-map is passed to the plugin verbatim as its config.
+map is passed to the plugin as its config. Choose a plugin that declares inbound verification
+(`M_VERIFY`) and omit `browser_login`.
 
 Role policy is nested under the **provider NAME you chose** in `identity-providers:`, the definition
 key, not the plugin's own runtime `name()`. That is what lets the same plugin back two providers with
 independent bindings and independent `max_admin_scope` ceilings.
 
-A verified caller presents its IdP-issued token as `Authorization: Bearer <token>`; the auth plugin
-validates it and asserts the token's claims as roles, which Busbar maps through `role_bindings.<provider>`
-to pools, limits, and (optionally) an admin scope capped by that provider's `max_admin_scope`.
+With a bearer-token verifier, the caller presents an IdP-issued token as
+`Authorization: Bearer <token>`. The plugin validates it and asserts roles, which Busbar maps
+through `role_bindings.<provider>` to pools, limits, and an optional admin scope capped by that
+provider's `max_admin_scope`.
 
 Each auth plugin defines its own `settings:` (issuer, audience, claim mapping, and so on) and ships its
 own setup guide. Provider-specific setup, such as an SSO provider's portal walkthrough or a claim-to-role
@@ -924,23 +930,23 @@ contract: the `module:` and `settings:` of the definition, the `role_bindings.<p
 silent no-match, not an error.
 
 ```yaml
-public_url: "https://busbar.example.com"
 plugins: { enabled: true }                      # the auth plugin's tarball is in plugins.dir
 identity-providers:
-  admin-tokens: { module: admin-tokens, settings: { sha256: "${ADMIN_TOKEN_SHA256}" } }   # mints the keys
+  admin-tokens: { module: admin-tokens, settings: { sha256: "${ADMIN_TOKEN_SHA256}" } }
   sso:                                          # the provider NAME
-    module: <auth-plugin>                       # the `kind: auth` plugin
+    module: oidc                                # the `kind: auth` plugin
     settings:                                   # the plugin's own settings
-      client_secret: { env: SSO_CLIENT_SECRET }   # the IdP app's secret, a reference
-    browser_login: {}                           # presence = a hosted-login button
+      issuer: "https://login.example.com/<tenant>/v2.0"
+      audience: "<audience>"
     # max_admin_scope omitted ⇒ read-only, the most restrictive ceiling; with no
     # `admin_scope` in the role_bindings below, SSO grants no admin authority at all.
 auth:
   signing_key: { file: /run/secrets/busbar-signing.key }
   chain: [keys, sso]                            # bare provider NAMES
+  admin_auth: [admin-tokens]
   role_bindings:
     sso:                                        # keyed by PROVIDER NAME
-      "<role-the-plugin-asserts>": { group: engineering }
+      "<role-the-plugin-asserts>": { allowed_pools: [fast], group: engineering }
 groups:
   engineering:
     limits:
@@ -2093,10 +2099,12 @@ Busbar validates the merged config before accepting any traffic. Fatal errors ab
 
 ### Login attempt limits
 
-Hosted credential sign-in (`POST /auth/token` from the login form: any `Credential` login plugin) is
-limited before the plugin is called, so busbar never forwards more guesses to the directory than it
-allows. The limiter is always on; its defaults are below. `auth.login_limits` tunes them:
-`per_account`, `per_source` and `admin` take `max_failures` and `window` (a duration, 1m..=24h),
+The admin API limits refused admin credentials by source. Tune it with
+`auth.login_limits.admin.max_failures` and `auth.login_limits.admin.window` (1m..=24h).
+
+The other `auth.login_limits` settings describe the hosted credential form, which this build
+does not serve for native auth plugins. They do not apply to bearer-token exchange.
+`per_account` and `per_source` take `max_failures` and `window` (1m..=24h),
 `per_source` also `max_submissions_per_minute`, and `global` takes `max_failures_per_minute`;
 `per_source.enabled: false` and `global.enabled: false` turn those two off (logged at every boot).
 A provider's `browser_login.max_failures` / `failure_window` override `per_account` for that

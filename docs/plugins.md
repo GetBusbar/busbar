@@ -287,12 +287,15 @@ See [configuration.md](configuration.md#identity-provider-plugins) for how an au
 
 ### Login-capable auth plugins
 
-An auth plugin may declare the auth kind's login capability (`M_LOGIN`; the `login` method, called
-with step `LOGIN_BEGIN`, `LOGIN_COMPLETE` or `LOGIN_CREDENTIAL`). Such a plugin can mint a self-serve key via `/auth/token`, through the
-[token-exchange](token-exchange.md) browser or credential flow, depending on what it declares. A
-verify-only auth plugin still loads for chain use, but hosted login needs a plugin that declares
-the login capability. Which flows and identities a plugin offers is described in the plugin's own
-documentation.
+The auth ABI includes `M_LOGIN` and the `login` steps `LOGIN_BEGIN`, `LOGIN_COMPLETE` and
+`LOGIN_CREDENTIAL`. This build serves neither browser sign-in nor credential forms for native
+auth plugins. A native provider with `browser_login` is refused at startup and reload, even
+if its plugin declares `M_LOGIN`.
+
+For inbound identity verification, configure a plugin that declares `M_VERIFY` and omit
+`browser_login`. A bearer-token verifier in `auth.chain` can also verify a token for
+`POST /auth/token`. Busbar applies its own mint policy and issues the key.
+[Token exchange](token-exchange.md)
 
 ## What a plugin reports back
 
