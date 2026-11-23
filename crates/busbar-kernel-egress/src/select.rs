@@ -10,8 +10,8 @@ use foldhash::{HashMap, HashSet};
 
 use busbar_contract::caps::{Pass, Route};
 
-use crate::pool::Member;
 use crate::ports::{Admit, Breaker, DestinationId, MemberPermits, Permit, Unavailable};
+use crate::Member;
 
 #[cfg(any(test, feature = "test-support"))]
 mod test_support;
@@ -127,7 +127,7 @@ impl RequestCtx {
 ///
 /// This is the smooth weighted round robin every deployment gets when it names no ordering of its
 /// own. It is stateful by nature — the smoothness IS the memory — so it belongs to the unit and
-/// not to a request. Each member set carries its own ([`crate::pool::Pool::floor`]), because the same
+/// not to a request. Each member set carries its own floor, because the same
 /// destination in two member sets is two independent rotations: a turn locks only its own set's
 /// credits and looks no set name up.
 #[derive(Debug, Default)]
@@ -272,7 +272,7 @@ pub struct PickInput<'a, 't> {
     /// The member set's weighted floor.
     pub floor: &'a WeightedFloor,
     /// Which member-set cell this pick is against.
-    pub pool: &'a str,
+    pub member_set: &'a str,
     /// The member set's membership, with its blocklist already applied.
     pub members: &'a [Member],
     /// The session-affinity hash, where the request carries one.
@@ -314,11 +314,12 @@ pub fn pick_among<'a>(input: &PickInput<'a, '_>, ctx: &mut RequestCtx) -> Option
             if member.weight == 0 || ctx.is_excluded(member.destination) {
                 continue;
             }
-            if let Some(why) =
-                input
-                    .breaker
-                    .unavailable(input.pool, member.destination, input.now, input.token)
-            {
+            if let Some(why) = input.breaker.unavailable(
+                input.member_set,
+                member.destination,
+                input.now,
+                input.token,
+            ) {
                 passed_over.push((member.destination, why));
             }
         }
@@ -347,10 +348,16 @@ fn try_admit<'a>(
 ) -> Result<Admitted<'a>, Unavailable> {
     let admit: Admit = input
         .breaker
-        .try_admit(input.pool, destination, input.now)?;
-    let probe = admit
-        .probe_epoch
-        .map(|epoch| ProbeGuard::new(input.breaker, input.pool, destination, epoch, input.now));
+        .try_admit(input.member_set, destination, input.now)?;
+    let probe = admit.probe_epoch.map(|epoch| {
+        ProbeGuard::new(
+            input.breaker,
+            input.member_set,
+            destination,
+            epoch,
+            input.now,
+        )
+    });
     match input.capacity.try_acquire(destination) {
         Some(permit) => Ok(Admitted { permit, probe }),
         None => {
@@ -438,9 +445,12 @@ impl<'a, 'b, 't, 's> Order<'a, 'b, 't, 's> {
                 .filter(|(_, destination, weight)| {
                     *weight != 0
                         && input.breaker.admissible(*destination)
-                        && input
-                            .breaker
-                            .ready(input.pool, *destination, input.now, input.token)
+                        && input.breaker.ready(
+                            input.member_set,
+                            *destination,
+                            input.now,
+                            input.token,
+                        )
                 })
                 .map(|(position, destination, weight)| {
                     (*destination, *weight, input.members[*position].tier)
