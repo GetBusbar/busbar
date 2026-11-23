@@ -503,12 +503,12 @@ pub const HOST_METRICS: &[MetricDecl] = &[
     carried(
         WEBHOOK_LOGS_DROPPED_TOTAL,
         &[],
-        "Request-log webhook deliveries shed because the bounded delivery pool was saturated",
+        "Request-log webhook deliveries shed because the bounded in-flight delivery cap was saturated",
     ),
     carried(
         FILE_LOGS_DROPPED_TOTAL,
         &[],
-        "Request-log file appends shed because the sink's bounded in-flight append pool was saturated",
+        "Request-log file appends shed because the sink's bounded in-flight append cap was saturated",
     ),
     // Plugins and hooks.
     carried(
