@@ -285,11 +285,12 @@ pub(crate) fn prepare(
         // materialization of an existing provider, not a new plane/operator configuration bag: the entry's
         // destination and its TLS identity (`tls:`, core's upstream grammar, ARCH-PLAN D2), one reader for both.
         #[derive(Serialize)]
-        struct Connection<'a> {
+        struct Connection<'a, Tls> {
             url: &'a str,
             allow_private: bool,
+            // The provider's `tls:` block, whichever tree the provider catalog holds it in.
             #[serde(skip_serializing_if = "Option::is_none")]
-            tls: Option<&'a serde_json::Value>,
+            tls: Option<&'a Tls>,
         }
         let entry = json::to_value(&Connection {
             url: &provider.base_url,
