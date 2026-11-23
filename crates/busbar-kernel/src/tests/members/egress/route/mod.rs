@@ -338,7 +338,10 @@ impl Node {
         let token = Pass::<Route>::mint(&crate::seal::acquire());
         let far: EgressFarEnd<'_> = egress.unit(self.unit_route(pool));
         self.run(async {
-            let Pick::Member { name, member_set, .. } = far.member(&token, 1).await else {
+            let Pick::Member {
+                name, member_set, ..
+            } = far.member(&token, 1).await
+            else {
                 panic!("a member to send to");
             };
             assert!(far.send(&token, request(&name, &member_set, 1)).await);
@@ -358,7 +361,10 @@ impl Node {
         let token = Pass::<Route>::mint(&crate::seal::acquire());
         let far: EgressFarEnd<'_> = egress.unit(self.unit_route(pool));
         let first = self.run(async {
-            let Pick::Member { name, member_set, .. } = far.member(&token, 1).await else {
+            let Pick::Member {
+                name, member_set, ..
+            } = far.member(&token, 1).await
+            else {
                 panic!("a member to send to");
             };
             assert!(far.send(&token, request(&name, &member_set, 1)).await);
