@@ -3061,7 +3061,7 @@ async fn failed_attachment_through_supervisor(
         Some(handover::HandTo {
             carrier: crate::root::min3_boot::transports::ServedTransport {
                 instance: "refusing-attachment".into(),
-                port: crate::root::min3_boot::transports::tests::framer(&[handover::WEBSOCKET]),
+                port: crate::root::min3_boot::transports::tests::framer(&["websocket"]),
             },
             request: snapshot,
             withheld: Arc::default(),

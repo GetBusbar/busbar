@@ -348,6 +348,7 @@ fn describe_documents_the_provider_schema_as_an_optional_object() {
         .any(|member| member == "provider_schema"));
 }
 
+#[cfg(feature = "openapi-schema")]
 #[test]
 fn provider_deployment_schema_publishes_operator_consent_grammar() {
     let mut schema = super::super::config_forms::schema_document();
