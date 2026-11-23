@@ -71,7 +71,7 @@ use busbar_kernel_egress::{
         MemberPermits, Outcome, Permit, StatedLabels, UpstreamStatus,
     },
     walk::budget_secs,
-    Member, Pool, Shape, Shaped, Shed, Step, Taken, Walk, WalkPorts,
+    Member, MemberSet, Shape, Shaped, Shed, Step, Taken, Walk, WalkPorts,
 };
 
 use super::hooks::{CandidateFacts, Constraint};
@@ -301,7 +301,7 @@ pub struct Egress {
 
     /// The member sets, keyed by their names as shared text (made once, when the generation is built):
     /// a unit's route, its walk and its attempts share the key and copy no member set name.
-    pub member_sets: foldhash::HashMap<Text, Pool>,
+    pub member_sets: foldhash::HashMap<Text, MemberSet>,
 
     pub routes: foldhash::HashMap<DestinationId, MemberRoute>,
 
@@ -502,7 +502,7 @@ impl Egress {
             breaker,
             capacity: self.capacity.as_ref(),
             clock: &self.clock,
-            pools: &self.member_sets,
+            sets: &self.member_sets,
         }
     }
 
@@ -1591,7 +1591,7 @@ impl EgressFarEnd<'_> {
 
     fn admit_taken(&self, taken: Taken, call: CallId) -> Pick {
         let Taken {
-            pool: member_set,
+            set: member_set,
             member,
             permit,
             probe,
@@ -1620,7 +1620,7 @@ impl EgressFarEnd<'_> {
         let record = Dispatched {
             leg: self.route.leg,
             attempt,
-            pool: member_set.clone(),
+            member_set: member_set.clone(),
             destination: member.destination,
             // The member's name is its lane key (`plane<SEP>member`, as the seat built the
             // member set): the dial names the lane it went to, shared, never copied.
@@ -1738,7 +1738,7 @@ impl EgressFarEnd<'_> {
         };
         walking.publish();
         // The waiter counts in the node's depth for as long as it waits, and out on every exit.
-        let queued = self.egress.telemetry.parked(parked.pool());
+        let queued = self.egress.telemetry.parked(parked.set());
         let waited = parked.wait(&ports).await;
         drop(queued);
         let woke = waited.at();

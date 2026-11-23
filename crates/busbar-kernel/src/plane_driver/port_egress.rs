@@ -1591,7 +1591,7 @@ impl ProbeTarget {
 pub struct SeatMemberSet {
     /// The member set the instance's sessions walk.
     pub pool: String,
-    pub pools: foldhash::HashMap<Text, busbar_kernel_egress::Pool>,
+    pub pools: foldhash::HashMap<Text, busbar_kernel_egress::MemberSet>,
     pub routes: foldhash::HashMap<DestinationId, super::far_end::MemberRoute>,
     pub members: Vec<SeatMember>,
 }

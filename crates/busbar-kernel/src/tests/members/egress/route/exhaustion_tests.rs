@@ -6,7 +6,7 @@ use super::{member, Node, Routed};
 use busbar_contract::caps::Pass;
 use busbar_contract::DestinationId;
 use busbar_kernel_egress::exhaustion::AT_CAPACITY_RETRY_AFTER_SECS;
-use busbar_kernel_egress::pool::OnExhausted;
+use busbar_kernel_egress::member_set::OnExhausted;
 use busbar_kernel_egress::wire::{DETAIL_OVERLOADED, KIND_OVERLOADED, STATUS_SERVICE_UNAVAILABLE};
 
 fn exhausted_pool(n: usize, cooldowns: &[u64]) -> Node {
@@ -141,7 +141,7 @@ fn a_spill_reaches_the_other_pools_healthy_member() {
     let node = spill_node();
     let taken = node.walker("primary").take();
     assert_eq!(taken.member.destination, DestinationId::new(1));
-    assert_eq!(taken.pool, "overflow");
+    assert_eq!(taken.set, "overflow");
     assert!(taken.degraded, "a spill's dispatch is a degraded one");
     drop(taken);
 
@@ -1383,10 +1383,10 @@ impl busbar_kernel_egress::walk::Shape for Restrict {
     fn shape(
         &self,
         _pool: &str,
-        members: &[busbar_kernel_egress::pool::Member],
+        members: &[busbar_kernel_egress::member_set::Member],
         _primary: bool,
         _order: &mut Vec<DestinationId>,
-        kept: &mut Vec<busbar_kernel_egress::pool::Member>,
+        kept: &mut Vec<busbar_kernel_egress::member_set::Member>,
     ) -> Option<busbar_kernel_egress::Shaped> {
         kept.extend(
             members
