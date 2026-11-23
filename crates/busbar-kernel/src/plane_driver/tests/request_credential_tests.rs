@@ -157,7 +157,8 @@ async fn concurrent_equal_key_requests_never_borrow_another_verification_occurre
         &caller,
         crate::host_units::UnitRecord {
             principal: Some(a.key().clone()),
-            depth: 0
+            depth: 0,
+            delegate: None,
         }
     ));
     let unsigned = InvocationContext::new(

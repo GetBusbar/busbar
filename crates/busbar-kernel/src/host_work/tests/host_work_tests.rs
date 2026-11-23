@@ -162,6 +162,7 @@ fn rig_with_core(store: Arc<CoreStore>, bounds: WorkBounds) -> Rig {
             UnitRecord {
                 principal: Some(key(who)),
                 depth: 0,
+                delegate: None,
             },
         );
     }
@@ -470,6 +471,7 @@ fn a_sweep_settles_a_handle_whose_units_have_ended() {
         UnitRecord {
             principal: Some(key("alice")),
             depth: 0,
+            delegate: None,
         },
     );
     assert_eq!(
@@ -528,6 +530,7 @@ fn the_owners_find_scopes_the_settle_of_a_handle_read_from_the_store() {
         UnitRecord {
             principal: Some(key("alice")),
             depth: 0,
+            delegate: None,
         },
     );
     assert_eq!(find(&r, "inst", 4, &reference).value, handle);
@@ -655,6 +658,7 @@ fn unit_write_needs_effects_before_any_work_is_opened_under_it() {
         UnitRecord {
             principal: Some(key("alice")),
             depth: 0,
+            delegate: None,
         },
     ));
     let (handle, reference) = open(&r, 1, b"alice's");
@@ -676,6 +680,7 @@ fn unit_write_needs_effects_before_any_work_is_opened_under_it() {
         UnitRecord {
             principal: Some(key("alice")),
             depth: 0,
+            delegate: None,
         },
     );
     let s = run(|l| r.s.work_open(&plane, Some(40), "job", b"r", l));
@@ -724,6 +729,7 @@ fn recovery_principal(r: &Rig) -> Arc<VirtualKey> {
         UnitRecord {
             principal: Some(key.clone()),
             depth: 0,
+            delegate: None,
         },
     );
     key
@@ -844,6 +850,7 @@ fn recovery_capability_is_absent_for_external_identity_without_verified_expiry()
         UnitRecord {
             principal: Some(key.clone()),
             depth: 0,
+            delegate: None,
         },
     );
     assert!(
@@ -856,6 +863,7 @@ fn recovery_capability_is_absent_for_external_identity_without_verified_expiry()
         UnitRecord {
             principal: Some(key),
             depth: 0,
+            delegate: None,
         },
     );
     assert!(r.s.supports_unit_recovery(&caller("inst"), 1));

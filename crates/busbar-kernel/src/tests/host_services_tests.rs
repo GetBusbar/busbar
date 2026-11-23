@@ -1822,6 +1822,7 @@ fn entitled(r: &Rig, unit: u64, principal: Option<Arc<VirtualKey>>, target: &str
         UnitRecord {
             principal,
             depth: 0,
+            delegate: None,
         },
     );
     r.s.entitled(&caller("inst"), Some(unit), target)
@@ -2505,6 +2506,7 @@ async fn a_ticket_is_minted_for_the_units_principal_under_the_declared_prefix() 
         UnitRecord {
             principal: Some(Arc::clone(&principal)),
             depth: 0,
+            delegate: None,
         },
     );
 
@@ -2540,6 +2542,7 @@ async fn a_ticket_is_minted_for_the_units_principal_under_the_declared_prefix() 
         UnitRecord {
             principal: None,
             depth: 0,
+            delegate: None,
         },
     );
     let anonymous = ticket_result(&r.s, caller("minter"), Some(8), 600, b"{}").await;
@@ -2564,6 +2567,7 @@ fn a_take_hands_back_what_admitted_the_unit_once() {
             UnitRecord {
                 principal: None,
                 depth: 0,
+                delegate: None,
             },
         );
     };
@@ -2725,6 +2729,7 @@ async fn ticket_press_receives_the_exact_host_unit_caller_and_principal() {
         UnitRecord {
             principal: Some(Arc::clone(&principal)),
             depth: 0,
+            delegate: None,
         },
     );
     r.s = r.s.with_tickets(Arc::new(BoundPress { principal }));
@@ -2890,6 +2895,7 @@ async fn a_refused_mint_carries_the_presss_code_retry_and_reason() {
                     ..VirtualKey::default()
                 })),
                 depth: 0,
+                delegate: None,
             },
         );
         r.s = r.s.with_tickets(Arc::new(Saturated(refusal)));
