@@ -535,7 +535,7 @@ fn u(s: &Stamp) { assert!(s.identity == "env"); }
     assert!(hits(source).is_empty(), "{:?}", hits(source));
 }
 
-// ---- C-TRANSPORT test 11, C-EXPORT-STREAMS, C-NO-LICENCE ----------------------------------------------------
+// ---- C-TRANSPORT test 11, C-EXPORT-STREAM, C-NO-LICENCE ----------------------------------------------------
 
 fn one(path: &str, source: &str) -> Vec<(String, String)> {
     vec![(path.to_string(), source.to_string())]
@@ -632,7 +632,7 @@ fn export_stream_is_defined_exactly_once() {
 /// The real tree: core defines the enum once.
 #[test]
 fn the_real_tree_defines_export_stream_once() {
-    let found = super::core_src::export_streams(&repo_root()).expect("the tree reads");
+    let found = super::core_src::export_stream(&repo_root()).expect("the tree reads");
     assert!(found.is_empty(), "{}", found.join("\n"));
 }
 

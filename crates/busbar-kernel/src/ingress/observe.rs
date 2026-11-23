@@ -31,7 +31,7 @@ fn observed(app: &crate::state::App, plane: &str, wire: &str, resp: &Response, s
         app,
         plane,
         wire,
-        crate::telemetry::POOL_LABEL_UNRESOLVED,
+        crate::telemetry::MEMBER_SET_LABEL_UNRESOLVED,
         crate::telemetry::outcome_of(resp.status().as_u16()),
         std::time::Duration::from_nanos(lasted).as_secs_f64(),
     );
