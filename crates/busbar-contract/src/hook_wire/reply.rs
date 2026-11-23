@@ -14,9 +14,8 @@ use serde::Deserialize;
 /// and differ by `labels` — the per-dimension breakdown (per-strategy, per-model) a flat map cannot
 /// carry and a real plugin dashboard needs first.
 ///
-/// Anti-exfiltration holds structurally: `name`/label KEYS are charset-enforced, every string
-/// (label values, `help`, `label`, `unit`) is sanitized + length-bounded, and every number must be
-/// finite — a `prompt: ro` hook cannot smuggle content into a scrape.
+/// Producers must keep request content and secrets out of names, labels and display text.
+/// The host checks names, bounds and sanitizes label values, and requires finite numbers.
 #[derive(Debug, Clone, Deserialize)]
 pub struct HookMetric {
     /// The series name: `^[a-z][a-z0-9_]{0,63}$` (counters SHOULD end `_total`).
@@ -25,9 +24,8 @@ pub struct HookMetric {
     /// `histogram` (a distribution reported via `quantiles`).
     #[serde(rename = "type")]
     pub kind: String,
-    /// The scalar value. Required for counter/gauge; for a histogram it is the observation COUNT
-    /// (the distribution rides `quantiles`). Defaults to 0 when absent so a pure-histogram entry
-    /// need not send it.
+    /// Producers supply the scalar for counters and gauges. For histograms it is the observation
+    /// count. The reader accepts an absent value as zero for compatibility with hook reports.
     #[serde(default)]
     pub value: f64,
     /// PROMETHEUS-STYLE DIMENSIONS (the per-strategy / per-model breakdown a dashboard drills into).
