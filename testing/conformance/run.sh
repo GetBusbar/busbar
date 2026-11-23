@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
 #
-# RENDERED by the fleet tool's `plugin heal` from its template/conformance/run.sh;
-# a hand edit is overwritten by the next sync.
+# Canonical conformance runner. Fleet tooling copies this file from the selected core pin.
 #
 # THE CONFORMANCE CHECK: every official suite this repo owns, run against the assembled
 # host selected by trusted admission. `.busbar-ref` identifies its SDK, which must match
@@ -65,22 +64,28 @@ class VerdictInputError(ValueError):
     pass
 
 def read_verdict(path):
-    with open(path, "rb") as stream:
+    if not stat.S_ISREG(os.stat(path).st_mode):
+        raise VerdictInputError("verdict.json is not a regular file")
+    # The path can change between stat and open. Open without waiting for a
+    # stream peer and check the actual descriptor before reading any bytes.
+    def open_nowait(name, flags):
+        return os.open(name, flags | os.O_NONBLOCK | os.O_NOCTTY)
+    with open(path, "rb", opener=open_nowait) as stream:
         before = os.fstat(stream.fileno())
-        regular = stat.S_ISREG(before.st_mode)
-        if regular and before.st_size > MAX_VERDICT_BYTES:
+        if not stat.S_ISREG(before.st_mode):
+            raise VerdictInputError("verdict.json is not a regular file")
+        if before.st_size > MAX_VERDICT_BYTES:
             raise VerdictInputError(f"verdict.json exceeds the {MAX_VERDICT_BYTES}-byte limit")
         payload = stream.read(MAX_VERDICT_BYTES + 1)
         if len(payload) > MAX_VERDICT_BYTES:
             raise VerdictInputError(f"verdict.json exceeds the {MAX_VERDICT_BYTES}-byte limit")
-        if regular:
-            after = os.fstat(stream.fileno())
-            if len(payload) < before.st_size:
-                raise VerdictInputError("verdict.json returned a short read")
-            if (len(payload) != before.st_size or after.st_size != before.st_size
-                    or after.st_mtime_ns != before.st_mtime_ns
-                    or after.st_ctime_ns != before.st_ctime_ns):
-                raise VerdictInputError("verdict.json changed while being read")
+        after = os.fstat(stream.fileno())
+        if len(payload) < before.st_size:
+            raise VerdictInputError("verdict.json returned a short read")
+        if (len(payload) != before.st_size or after.st_size != before.st_size
+                or after.st_mtime_ns != before.st_mtime_ns
+                or after.st_ctime_ns != before.st_ctime_ns):
+            raise VerdictInputError("verdict.json changed while being read")
     return json.loads(payload)
 
 def refuse(why):
@@ -310,11 +315,15 @@ selftest() (
   expect 1 "an older subject cannot be stamped current" '{"suite":"s1","status":"pass","armed":true,"commit":"2222222222222222222222222222222222222222"}' 0
   expect 1 "another core cannot be stamped current" '{"suite":"s1","status":"pass","armed":true,"core_pin":"2222222222222222222222222222222222222222"}' 0
   expect 1 "another repo cannot be stamped current" '{"suite":"s1","status":"pass","armed":true,"repo":"other/repo"}' 0
-  judge <(printf '%s' '{"suite":"s1","status":"pass","armed":true}') s1 0 "$t/out.json" >/dev/null
+  if judge "$t" s1 0 "$t/out.json" >/dev/null || ! python3 -I -c 'import json,sys; v=json.load(open(sys.argv[1])); assert v["status"]=="fail" and "not a regular file" in v["reason"]' "$t/out.json"; then
+    echo "selftest FAILED: nonregular verdict"; ok=1
+  fi
+  printf '%s' '{"suite":"s1","status":"pass","armed":true}' > "$t/pass.json"
+  judge "$t/pass.json" s1 0 "$t/out.json" >/dev/null || { echo "selftest FAILED: stamp input"; ok=1; }
   python3 -I -c 'import json,sys; v=json.load(open(sys.argv[1])); assert v["repo"]=="selftest/repo" and v["core_pin"].startswith("0000") and v["evidence"].endswith("&head=1111111111111111111111111111111111111111"), v' "$t/out.json" \
     && echo "  ok: the stamp names the repo, the commit, the core pin and the move" || { echo "selftest FAILED: the stamp"; ok=1; }
   export CI_SERVER_HOST=ci.example.invalid CI_JOB_ID=2371 CI_PIPELINE_ID=1420 CI_JOB_URL=https://ci.example.invalid/selftest/repo/-/jobs/2371
-  judge <(printf '%s' '{"suite":"s1","status":"pass","armed":true}') s1 0 "$t/out.json" >/dev/null
+  judge "$t/pass.json" s1 0 "$t/out.json" >/dev/null || { echo "selftest FAILED: native stamp input"; ok=1; }
   python3 -I -c 'import json,sys; v=json.load(open(sys.argv[1])); assert v["run_id"]=="gitlab:selftest/repo@1111111111111111111111111111111111111111:pipeline:1420:job:2371" and v["evidence"]=="https://ci.example.invalid/selftest/repo/-/jobs/2371", v' "$t/out.json" \
     && echo "  ok: native evidence names the actual GitLab job" || { echo "selftest FAILED: native stamp"; ok=1; }
   unset CI_PIPELINE_ID
