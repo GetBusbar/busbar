@@ -40,14 +40,13 @@
     {
       "repo": "busbar-auth-sigv4",
       "url": "https://github.com/GetBusbar/busbar-auth-sigv4",
-      "commit": "4c9d70e89885762cdedb98a6cf79d592862bb707",
-      "sdk": "6712a83e9e233b1f0d55435b9a25eb7a3aabb53d",
+      "commit": "e5f634068f0cd1bfdfd3a2709fa720bce00453eb",
       "package": "busbar-auth-sigv4-plugin",
       "kind": "auth",
       "alias": "sigv4",
       "image": "libbusbar_auth_sigv4_plugin.so",
       "declares": "auth-sigv4/declares.json",
-      "lock_sha256": "4e28af8fde50a2cf0f258964aa2f10f9503927eb50c062d10d1da854043c08e7"
+      "lock_sha256": "2a92607c56261732f364de666d0353f4e8d007964cf076bd8b3400662d250233"
     },
     {
       "repo": "busbar-auth-webhook-signature",
