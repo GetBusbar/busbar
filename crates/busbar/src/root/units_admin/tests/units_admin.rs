@@ -1181,9 +1181,9 @@ async fn an_application_whose_native_audit_owner_confirms_rows(
     )
     .await
     .expect("the product builds the actual admin application");
-    if !crate::root::kernel::ROOT_CARD.keeps_store() {
+    if !crate::root::kernel::ROOT_RATE_CARD.keeps_store() {
         limits.stage_boot();
-        crate::root::kernel::ROOT_CARD
+        crate::root::kernel::ROOT_RATE_CARD
             .keep_in_store(
                 built
                     .governance
@@ -1194,7 +1194,7 @@ async fn an_application_whose_native_audit_owner_confirms_rows(
                 busbar_kernel::door::op_id().counter(),
             )
             .expect("the canonical rate history binds");
-        crate::root::kernel::ROOT_CARD
+        crate::root::kernel::ROOT_RATE_CARD
             .boot_in_store(None)
             .await
             .expect("the actual configured Store boots its initial rate history");
@@ -1825,9 +1825,9 @@ async fn answer_over_counts(
     )
     .await
     .expect("the product builds the actual admin application");
-    if !crate::root::kernel::ROOT_CARD.keeps_store() {
+    if !crate::root::kernel::ROOT_RATE_CARD.keeps_store() {
         limits.stage_boot();
-        crate::root::kernel::ROOT_CARD
+        crate::root::kernel::ROOT_RATE_CARD
             .keep_in_store(
                 built
                     .governance
@@ -1838,7 +1838,7 @@ async fn answer_over_counts(
                 busbar_kernel::door::op_id().counter(),
             )
             .expect("the canonical rate history binds");
-        crate::root::kernel::ROOT_CARD
+        crate::root::kernel::ROOT_RATE_CARD
             .boot_in_store(None)
             .await
             .expect("the actual configured Store boots its initial rate history");
@@ -1939,9 +1939,12 @@ async fn the_ledger_paths_answer_counts_times_card_and_survive_a_restart() {
             )
             .await
             .map(|bucket| (bucket.spend, bucket.billable_requests));
+        // `spend` prices with the process's dated history whenever one is booted, not the card
+        // passed: a history booted from the deployment's `pools` card holds no flat `m` lane.
+        let dated = busbar_kernel::rate_apply::dated_history().is_some();
         panic!(
             "the key's row is served: {totals}; keys listed: {listed:?}; the key's total \
-             (spend, billable requests): {bucket:?}"
+             (spend, billable requests): {bucket:?}; a dated rate history is booted: {dated}"
         );
     };
     assert_eq!(row["priced_micros"], "2500", "1,000 tokens x 2.5: {totals}");
@@ -2084,9 +2087,19 @@ async fn real_admin_dispatch() -> RealAdmin {
     // built (`build_app`) has no opened operator position, and its door answers 401.
     let served = native_admin::serve(native_admin::AdminServing::new(document, plugins)).await;
     let handle = Arc::clone(served.handle());
+    // The inner router is the admin router `main` builds over the very handle the native admin
+    // door judges through (its document states no limits: the configured defaults). A router
+    // from `build_router` wraps the App in a handle of its own, whose admin chain holds no native
+    // authority for this request's execution, and answers 401.
+    let inner = busbar_kernel::router::build_admin_router_on_with_dispatch_layer(
+        &handle,
+        busbar_kernel::config::DEFAULT_REQUEST_BODY_MAX_BYTES,
+        busbar_kernel::config::DEFAULT_RESPONSE_HEADERS_SERVER_TIMING,
+        crate::root::units_admin::live::admin_dispatch_layer,
+    );
     RealAdmin {
         dispatch: RouterDispatch::new(
-            busbar_kernel::build_router(served.current()),
+            inner,
             &tokio::runtime::Handle::current(),
             Arc::clone(served.replays()),
         ),
@@ -4842,15 +4855,21 @@ fn original_v1_v2_v3_and_keyed_v4_amendments_retain_their_exact_byte_formats() {
             }
         );
         match record.sealed_over {
-            Some(crate::root::kernel::CorrectionBase::Key { key, card_digest }) => {
+            Some(crate::root::kernel::CorrectionBase::Key {
+                key,
+                rate_card_digest,
+            }) => {
                 assert_eq!(version, 4);
                 assert_eq!(key.as_bytes(), &[0x4a; 20]);
-                assert_eq!(card_digest, [7; 32]);
+                assert_eq!(rate_card_digest, [7; 32]);
             }
-            Some(crate::root::kernel::CorrectionBase::LegacyOrdinal { seq, card_digest }) => {
+            Some(crate::root::kernel::CorrectionBase::LegacyOrdinal {
+                seq,
+                rate_card_digest,
+            }) => {
                 assert_eq!(version, 3);
                 assert_eq!(seq.get(), 17);
-                assert_eq!(card_digest, [7; 32]);
+                assert_eq!(rate_card_digest, [7; 32]);
             }
             None => assert!(version <= 2),
         }
