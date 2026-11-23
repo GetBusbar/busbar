@@ -209,7 +209,13 @@ pub(crate) struct MintRate {
 
 impl MintRate {
     /// Charge one mint to `root` at `now`, or refuse it.
-    fn charge(&self, root: &str, now: u64, max: u32, window: u64) -> Result<(), MintRefusal> {
+    pub(super) fn charge(
+        &self,
+        root: &str,
+        now: u64,
+        max: u32,
+        window: u64,
+    ) -> Result<(), MintRefusal> {
         let ended = |start: u64| now >= start.saturating_add(window);
         let mut windows = self.windows.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some((start, count)) = windows.get_mut(root) {
