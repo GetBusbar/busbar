@@ -15,13 +15,23 @@
 //! returns that answer; the caller owns the wake mechanism (a `tokio::sync::Notify`, whose stored
 //! permit covers a wake issued before the reader awaits).
 //!
-//! Under `--features loom-model` in tests the atomics are loom's, and `tests/head_cell_loom.rs`
-//! exhaustively checks every interleaving of both the torn-read freedom and the handshake (§9 test 17).
+//! Under the crate's loom feature (Cargo.toml) in tests the atomics are loom's, and
+//! `tests/head_cell_loom.rs` exhaustively checks every interleaving of both the torn-read
+//! freedom and the handshake (§9 test 17).
 
-#[cfg(all(test, feature = "loom-model"))]
-use loom::sync::atomic::{fence, AtomicBool, AtomicU64, Ordering};
-#[cfg(not(all(test, feature = "loom-model")))]
+#[cfg(not(test))]
 use std::sync::atomic::{fence, AtomicBool, AtomicU64, Ordering};
+#[cfg(test)]
+use test_atomics::{fence, AtomicBool, AtomicU64, Ordering};
+
+/// Test builds: loom's atomics under the loom feature, std's otherwise.
+#[cfg(test)]
+mod test_atomics {
+    #[cfg(feature = "loom-model")]
+    pub(super) use loom::sync::atomic::{fence, AtomicBool, AtomicU64, Ordering};
+    #[cfg(not(feature = "loom-model"))]
+    pub(super) use std::sync::atomic::{fence, AtomicBool, AtomicU64, Ordering};
+}
 
 /// ONE HEAD: the newest line a node has staged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
