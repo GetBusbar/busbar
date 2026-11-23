@@ -9,11 +9,11 @@ use std::sync::Arc;
 pub type SectionJudge = Arc<dyn Fn(&[u8]) -> Result<(), String> + Send + Sync>;
 
 /// WHAT A DOOR FACES THE WORLD WITH for one generation, as its `open` published it: the paths it
-/// answers on (each with the dialect word a refusal on it wears), the audience it binds, with its
+/// answers on (each with the protocol word a refusal on it wears), the audience it binds, with its
 /// protected-resource metadata document (`None` = it binds none), and the names it lists.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DoorFacing {
-    /// Each claimed target, as stated (a pattern keeps its `{name}` segments), and its dialect word.
+    /// Each claimed target, as stated (a pattern keeps its `{name}` segments), and its protocol word.
     pub claims: Vec<(String, &'static str)>,
     /// The audience it binds and its resource metadata document.
     pub admission: Option<(String, String)>,
@@ -23,14 +23,16 @@ pub struct DoorFacing {
 
 /// A door's facing for a section, its other owned sections (one JSON object keyed by section name,
 pub type FacingProbe = Arc<
-    dyn Fn(&[u8], &[u8], Option<&str>, &[DialectFacts]) -> Result<DoorFacing, String> + Send + Sync,
+    dyn Fn(&[u8], &[u8], Option<&str>, &[ProtocolFacts]) -> Result<DoorFacing, String>
+        + Send
+        + Sync,
 >;
 
-/// ONE PROVIDER'S DIALECT FACTS as a door plane is handed them at open (THE DESIGN section 4;
+/// ONE PROVIDER'S PROTOCOL FACTS as a door plane is handed them at open (THE DESIGN section 4;
 /// `PlaneOpenIn::providers`), owned: its name, its resolved `protocol` and its `error_map` as one
 /// JSON object (`None` = it states none).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DialectFacts {
+pub struct ProtocolFacts {
     /// The provider's `providers:` key.
     pub name: String,
     /// Its resolved `protocol`.
@@ -39,20 +41,27 @@ pub struct DialectFacts {
     pub error_map: Option<Vec<u8>>,
 }
 
-/// THE ONE BUILDER OF A DOOR PLANE'S OPEN-TIME PROVIDER LIST, for its served instance and its probe
-pub fn dialect_facts(
+/// The key an entry of a plane section's member map names its provider under (the uniform
+/// member schema). Kept beside its one reader here; the section module's constant for the same
+/// word is the joiner's to point this at once it carries a kind-level name.
+const ENTRY_PROVIDER_KEY: &str = "provider";
+
+/// THE ONE BUILDER OF A DOOR PLANE'S OPEN-TIME PROVIDER LIST, for its served instance and its probe:
+/// every provider an entry of any member map in the section names (an entry is a mapping carrying
+/// [`ENTRY_PROVIDER_KEY`]), once each, in section order, resolved through `lookup`.
+pub fn protocol_facts(
     section: &crate::yaml::Value,
     lookup: impl Fn(&str) -> Option<(String, std::collections::BTreeMap<String, String>)>,
-) -> Vec<DialectFacts> {
-    use crate::section::{MODEL_PROVIDER_KEY, RESERVED_MODELS_KEY};
+) -> Vec<ProtocolFacts> {
     use crate::yaml::{MappingExt as _, ValueExt as _};
-    let mut out: Vec<DialectFacts> = Vec::new();
+    let mut out: Vec<ProtocolFacts> = Vec::new();
     let referenced = section
-        .get(RESERVED_MODELS_KEY)
-        .and_then(crate::yaml::ValueExt::as_mapping)
+        .as_mapping()
         .into_iter()
         .flat_map(|m| m.values())
-        .filter_map(|entry| entry.get(MODEL_PROVIDER_KEY)?.as_str());
+        .filter_map(crate::yaml::ValueExt::as_mapping)
+        .flat_map(|m| m.values())
+        .filter_map(|entry| entry.get(ENTRY_PROVIDER_KEY)?.as_str());
     for name in referenced {
         if out.iter().any(|f| f.name == name) {
             continue;
@@ -60,7 +69,7 @@ pub fn dialect_facts(
         let Some((protocol, error_map)) = lookup(name) else {
             continue;
         };
-        out.push(DialectFacts {
+        out.push(ProtocolFacts {
             name: name.to_string(),
             protocol,
             error_map: (!error_map.is_empty())
@@ -104,7 +113,7 @@ pub struct PlaneRegistration {
     /// The sections the Statement CONSUMES (`SECTION_CONSUMED`): sections another owner declares
     /// that the plane reads (a kind's root, such as the connections its members are reached over).
     /// A plane that consumes the transport kind's root restricts the members its section names
-    /// there to the dialects it states.
+    /// there to the protocols it states.
     pub consumes: Vec<&'static str>,
     /// The sections the Statement marks REQUIRED (`SECTION_REQUIRED`), in Statement order: a
     /// document must carry each while the plane is linked (CONFIG-REQ, Law 7), and the kernel's
@@ -121,7 +130,7 @@ pub struct PlaneRegistration {
     /// Their OpenAPI path fragment, each path relative to the admin mount (JSON); `None` = none.
     pub admin_openapi: Option<&'static [u8]>,
     /// Declared response media types requiring streamed delivery.
-    pub streaming_content_types: Vec<&'static str>,
+    pub stream_content_types: Vec<&'static str>,
     /// The tail's label (`PlaneTail::label`).
     pub label: &'static str,
     /// The tail's subject noun.
@@ -132,12 +141,11 @@ pub struct PlaneRegistration {
     pub audit_kind: &'static str,
     /// The tail's signing domain and key-id prefix; `None` = it signs nothing.
     pub signing: Option<(&'static str, &'static str)>,
-    /// The tail's dialects, in order (the plane's wire formats).
-    pub dialects: Vec<&'static str>,
-    /// Each dialect's `DIALECT_*` flags (its `dialect_auth` line's), parallel to
-    /// [`Self::dialects`]: whether a provider's
-    /// `protocol` may name it.
-    pub dialect_flags: Vec<u32>,
+    /// The tail's protocols, in order (the plane's wire formats).
+    pub protocols: Vec<&'static str>,
+    /// Each protocol's flags (its protocol-auth line's), parallel to [`Self::protocols`]:
+    /// whether a provider's `protocol` may name it.
+    pub protocol_flags: Vec<u32>,
     /// The tail's scope kinds.
     pub scope_kinds: Vec<&'static str>,
     /// The tail's billable classes, each with its unit family.
