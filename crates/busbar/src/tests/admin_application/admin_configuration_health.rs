@@ -87,7 +87,7 @@ async fn test_admin_v1_config_apply_body_swaps_and_carries_health() {
     );
     let mut document = json::json!({
         "providers": {},
-        "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
+        "auth": { "chain": ["anonymous"], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "plugins": plugin_document,
         "advanced": {  },
@@ -96,6 +96,11 @@ async fn test_admin_v1_config_apply_body_swaps_and_carries_health() {
     document["identity-providers"][operator] = json::json!({
         "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) },
     });
+    // `POST /config/apply` applies a FULL configuration: the operator credential is bound at process
+    // start, so every body restates the boot's `auth` and `identity-providers` (a body without them
+    // would remove it, which is refused whole: BUSBAR-8107).
+    let auth = document["auth"].clone();
+    let identity_providers = document["identity-providers"].clone();
     let dir = directory.clone();
     let upstream_key = directory.join("provider-key");
     std::fs::write(&upstream_key, "unused-upstream-credential")
@@ -167,6 +172,8 @@ async fn test_admin_v1_config_apply_body_swaps_and_carries_health() {
             "listen": "127.0.0.1:0",
             "store": {"module": module, "settings": settings},
             "plugins": plugin_document,
+            "auth": auth,
+            "identity-providers": identity_providers,
             "providers": {"test-provider": {"api_key": {"file": upstream_key}}},
             "pools": {
                 "models": {
@@ -508,7 +515,12 @@ async fn config_digest_is_stable_across_same_config_reload_and_moves_on_a_sectio
     let providers_path = directory.join("providers.json");
     std::fs::write(
         &providers_path,
-        busbar_contract::json::to_vec_pretty(&definitions).unwrap(),
+        // Keep the authored catalog identical at boot and reload. Serializing ProviderDef
+        // adds an explicit empty error_map, which resolution preserves as a plane option.
+        json::to_vec_pretty(&json::json!({
+            "test-provider": {"protocol": protocol, "base_url": "http://127.0.0.1:1/"}
+        }))
+        .unwrap(),
     )
     .unwrap();
     let mut disk = document.clone();
@@ -578,11 +590,13 @@ async fn config_digest_is_stable_across_same_config_reload_and_moves_on_a_sectio
     }
 
     let booted = digest(&client, addr).await;
+    let booted_config = read(&client, addr, "/config").await;
     reload(&client, addr).await;
+    let reloaded_config = read(&client, addr, "/config").await;
     assert_eq!(
         digest(&client, addr).await,
         booted,
-        "a reload of the same configuration keeps the digest"
+        "a reload of the same configuration keeps the digest: booted {booted_config}, reloaded {reloaded_config}"
     );
 
     std::fs::write(&upstream_key, SECRET_B).expect("rotate the provider input");
@@ -666,8 +680,7 @@ async fn info_readiness_equals_readyz_with_the_upstream_down() {
     )
     .await;
     let served = prepared.serve(app).await;
-    let current = served.current();
-    let (addr, handle, _book) = served.into_parts();
+    let (addr, handle, kept) = served.into_parts();
     let client = reqwest::Client::new();
 
     // `/readyz`'s status and `/info`'s readiness, read back to back on one generation.
@@ -711,9 +724,7 @@ async fn info_readiness_equals_readyz_with_the_upstream_down() {
 
     let (_, before) = judged(&client, addr).await;
     let down_at = busbar_kernel::store::now();
-    current
-        .store
-        .record_hard_down_all_cells(0, "readiness witness: upstream down", down_at);
+    kept.hard_down_every_lane(down_at);
     let (readyz, after) = judged(&client, addr).await;
     assert_eq!(readyz, 503, "/readyz refuses with the only upstream down");
     let lanes_down = after["reasons"]

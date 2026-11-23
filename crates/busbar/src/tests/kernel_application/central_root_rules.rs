@@ -431,15 +431,15 @@ async fn a_configuration_the_root_rules_refuse_is_refused_by_the_build() {
     )
     .await
     .expect("a configuration they pass builds as before");
-    // The fixture wraps the caller's rules in a reader that carries the secret view: the App
-    // holds exactly that reader, and the reader applies exactly the rules it was built under.
-    let held: Arc<dyn RootRules> = reader.clone();
+    // The fixture hands the App a reader that wraps the caller's rules with the secret view:
+    // the App holds exactly that reader, and the reader applies exactly the caller's rules.
+    let given: Arc<dyn RootRules> = reader.clone();
     assert!(
-        std::sync::Arc::ptr_eq(&app.root_rules, &held),
-        "the built App keeps the reader it was built under"
+        std::sync::Arc::ptr_eq(&app.root_rules, &given),
+        "the built App keeps the rules it was built under"
     );
     assert!(
         std::sync::Arc::ptr_eq(reader.policy(), &rules),
-        "the built App keeps the rules it was built under"
+        "the reader applies exactly the rules it was given"
     );
 }

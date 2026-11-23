@@ -1934,6 +1934,7 @@ pub(crate) static PROBE: PlaneDecl = PlaneDecl {
         served_op_classes: &[],
         record_attributes: &[],
         caller_credential_refusal: None,
+        metric_labels: &[],
     },
     wire_format_names: |_| &["p09542probe"],
     provider_dialects: |_| &[],
