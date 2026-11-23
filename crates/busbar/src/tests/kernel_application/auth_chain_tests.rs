@@ -527,6 +527,35 @@ fn a_slow_auth_door_does_not_park_the_reactor() {
     use std::net::{Shutdown, TcpListener, TcpStream};
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+    /// Copy `from` into `to` until `from` ends, counting the bytes. A side that closes abortively
+    /// once its exchange is done (a TLS client dropping its socket with the issuer's last record
+    /// unread resets it) ends the copy as an orderly end would; any other error is a failure.
+    fn relay(from: &mut impl Read, to: &mut impl Write, what: &str) -> u64 {
+        let closed = |error: &std::io::Error| {
+            matches!(
+                error.kind(),
+                std::io::ErrorKind::ConnectionReset
+                    | std::io::ErrorKind::ConnectionAborted
+                    | std::io::ErrorKind::BrokenPipe
+            )
+        };
+        let mut buf = [0u8; 8192];
+        let mut count = 0u64;
+        loop {
+            let read = match from.read(&mut buf) {
+                Ok(0) => return count,
+                Ok(read) => read,
+                Err(error) if closed(&error) => return count,
+                Err(error) => panic!("{what}: {error:?}"),
+            };
+            match to.write_all(&buf[..read]) {
+                Ok(()) => count += read as u64,
+                Err(error) if closed(&error) => return count,
+                Err(error) => panic!("{what}: {error:?}"),
+            }
+        }
+    }
+
     let mut settings = common::credentials::settings(AUDIENCE);
     let target = settings["jwks_url"]
         .as_str()
@@ -616,18 +645,20 @@ fn a_slow_auth_door_does_not_park_the_reactor() {
                 let mut upstream_write = upstream.try_clone().unwrap();
                 let (client_bytes, issuer_bytes) = std::thread::scope(|copies| {
                     let forward = copies.spawn(move || {
-                        let count = std::io::copy(
+                        let count = relay(
                             &mut (&mut downstream_read).take(64 * 1024),
                             &mut upstream_write,
-                        )
-                        .expect("forward actual client TLS bytes");
+                            "forward actual client TLS bytes",
+                        );
                         let _ = upstream_write.shutdown(Shutdown::Write);
                         assert!(count < 64 * 1024, "client wire overflow is a failure");
                         count + 1
                     });
-                    let count =
-                        std::io::copy(&mut (&mut upstream).take(64 * 1024 + 1), &mut downstream)
-                            .expect("forward actual issuer TLS bytes");
+                    let count = relay(
+                        &mut (&mut upstream).take(64 * 1024 + 1),
+                        &mut downstream,
+                        "forward actual issuer TLS bytes",
+                    );
                     let _ = downstream.shutdown(Shutdown::Both);
                     assert!(count <= 64 * 1024, "issuer wire overflow is a failure");
                     (forward.join().expect("the owned forwarder joins"), count)

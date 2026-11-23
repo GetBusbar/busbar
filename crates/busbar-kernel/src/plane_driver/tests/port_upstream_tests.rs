@@ -2395,7 +2395,10 @@ fn gated_unit_follow_exchange_after_end_screens_its_reply() {
     assert_eq!(
         gate.screened(),
         [Some(b"safe".to_vec()), None],
-        "the first END must not bypass screening of the follow reply"
+        "the first END must not bypass screening of the follow reply (pieces fed: {:?}, client got: {:?}, out: {:?})",
+        plane.piece_log.lock().unwrap().iter().map(|(from, exchange, flags, _)| (*from, *exchange, *flags)).collect::<Vec<_>>(),
+        tap.got.lock().unwrap(),
+        &out,
     );
     assert_eq!(
         *tap.got.lock().unwrap(),
