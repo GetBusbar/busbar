@@ -603,7 +603,10 @@ impl ProtoEnvelope {
         let id = object
             .get("id")
             .ok_or_else(|| "JSON-RPC: missing id".to_owned())?;
-        if !(id.is_string() || id.is_null() || (id.is_number() && proto_integer(id).is_some())) {
+        if !(id.as_str().is_some()
+            || id.is_null()
+            || (id.is_number() && proto_integer(id).is_some()))
+        {
             return Err("JSON-RPC: id must be a string, integer or null".to_owned());
         }
         let (member, allowed): (&str, &[&str]) = match self {
@@ -1391,7 +1394,7 @@ impl ProtoShape {
             }
         }
         let valid = match ty {
-            "string" => value.is_string(),
+            "string" => value.as_str().is_some(),
             "bool" => value.as_bool().is_some(),
             "bytes" => value.as_str().is_some_and(|text| {
                 let bare = text.trim_end_matches('=');
