@@ -96,7 +96,7 @@ impl LibraryView {
             .into_iter()
             .map(|(name, provider)| {
                 let entry = LibraryEntry {
-                    protocol: provider.dialect().to_owned(),
+                    protocol: provider.protocol().to_owned(),
                     deployed: true,
                     credential: Credential::of(
                         provider.auth.as_ref().map(super::ProviderAuth::as_str),

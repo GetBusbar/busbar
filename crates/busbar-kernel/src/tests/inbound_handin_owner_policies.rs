@@ -28,7 +28,6 @@ fn guests() -> GuestList {
             rung: 0,
         },
         claimant: Claimant::Plane("actual-owner-policy".into()),
-        dialect: 0,
         auth,
         upgrade: None,
         offered: AuthPoints::HEAD,

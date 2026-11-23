@@ -35,7 +35,7 @@ fn configured_resource(resource: Option<&str>) -> (RootCfg, CatalogPlan) {
     let planes = [ProviderPlane {
         instance: "chat".into(),
         image: "actual-image".into(),
-        dialects: ["wire".to_owned()].into(),
+        protocols: ["wire".to_owned()].into(),
         schema: r#"{"type":"object","properties":{},"additionalProperties":false}"#.into(),
         member_paths: vec!["/models/*".to_owned()],
         group_paths: Vec::new(),

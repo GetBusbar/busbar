@@ -182,7 +182,6 @@ async fn door_metadata_follows_guest_precedence_instead_of_plane_mount_order() {
                             }
                             .into(),
                         ),
-                        dialect: 0,
                         auth: LineAuth::None,
                         upgrade: None,
                         offered: busbar_contract::route::AuthPoints::HEAD,
@@ -235,7 +234,6 @@ async fn door_metadata_follows_guest_precedence_instead_of_plane_mount_order() {
             rung,
         },
         claimant: Claimant::Plane(owner.into()),
-        dialect: 0,
         auth: LineAuth::None,
         upgrade: None,
         offered: busbar_contract::route::AuthPoints::HEAD,

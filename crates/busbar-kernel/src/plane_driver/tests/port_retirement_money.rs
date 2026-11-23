@@ -618,7 +618,7 @@ async fn session(
             resolver: &resolver,
             members: Some(walk),
             send: Some(far),
-            dialect: "alpha",
+            protocol: "alpha",
             refusals: &refusals,
             effects,
             books,

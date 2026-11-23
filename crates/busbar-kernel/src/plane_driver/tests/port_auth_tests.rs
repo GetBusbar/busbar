@@ -1654,7 +1654,7 @@ mod carriers {
                     resolver: &resolver,
                     members: None,
                     send: None,
-                    dialect: "",
+                    protocol: "",
                     refusals: &refusals,
                     effects: &Quiet,
                     books,
@@ -1685,7 +1685,7 @@ mod carriers {
         let planes = [crate::plane_driver::provider_catalog::ProviderPlane {
             instance: "chat".into(),
             image: "image-chat".into(),
-            dialects: ["wire-a".to_owned()].into(),
+            protocols: ["wire-a".to_owned()].into(),
             schema: SCHEMA.into(),
             member_paths: vec!["/models/*".into()],
             group_paths: vec!["/*".into()],
