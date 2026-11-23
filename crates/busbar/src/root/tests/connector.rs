@@ -341,13 +341,13 @@ fn a_provider_host_grants_no_authority_to_generic_destination_judging() {
     );
 }
 
-/// With no idle pool stated (`limits.pool_max_idle_per_host: 0`), the root hands the process connector a
+/// With no idle pool stated (`limits.idle_conns_per_host: 0`), the root hands the process connector a
 /// posture that keeps no connection: the connector keys no idle line under it (`native_conns.rs`, the pool
 /// key exists only while `max_idle_per_host > 0`), so every exchange dials its own connection. A stated
 /// pool is carried exactly as stated.
 #[test]
 fn without_a_pool_each_request_dials() {
-    let unpooled = deployment(&[], "limits:\n  pool_max_idle_per_host: 0\n");
+    let unpooled = deployment(&[], "limits:\n  idle_conns_per_host: 0\n");
     let settings = crate::root::policy::client_settings(&unpooled.limits);
     assert_eq!(settings.idle_conns_per_host, 0);
     let posture = idle_posture(&settings);
@@ -368,7 +368,7 @@ fn without_a_pool_each_request_dials() {
     )
     .expect("the process connector builds keeping no idle connection");
 
-    let pooled = deployment(&[], "limits:\n  pool_max_idle_per_host: 3\n");
+    let pooled = deployment(&[], "limits:\n  idle_conns_per_host: 3\n");
     assert_eq!(
         idle_posture(&crate::root::policy::client_settings(&pooled.limits)).max_idle_per_host,
         3,

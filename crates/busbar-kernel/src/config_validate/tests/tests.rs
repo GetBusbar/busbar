@@ -1444,7 +1444,7 @@ fn test_validate_refuses_every_duration_past_the_runtime_horizon() {
 
     let errs = validate(&cfg).expect_err("every over-horizon duration must fail validation");
     for name in [
-        "limits.pool_idle_timeout_secs (9223372036854775808) exceeds",
+        "limits.idle_conn_timeout_secs (9223372036854775808) exceeds",
         "limits.upstream_request_timeout_secs",
         "limits.hard_down_cooldown_secs",
         "limits.tls_handshake_timeout_secs",

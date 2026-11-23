@@ -40,8 +40,7 @@ fn invalid(message: &'static str) -> RecordStoreError {
 pub struct PartitionedUsageV1 {
     pub version: u8,
     /// Stored under the record's unchanged wire key.
-    #[serde(rename = "request_set")]
-    pub request_member_set: Text,
+    pub request_set: Text,
     pub routing_generation: u64,
     pub attempt_limit: u32,
     pub declared_classes: BTreeSet<Text>,
@@ -91,8 +90,7 @@ pub struct AttemptPartition {
     pub kind: TargetKind,
     pub instance: Text,
     /// Stored under the record's unchanged wire key.
-    #[serde(rename = "selected_set")]
-    pub selected_member_set: Text,
+    pub selected_set: Text,
     pub resource: Option<Text>,
     pub usage: UsagePartition,
     pub transport: Transport,
@@ -161,7 +159,7 @@ pub struct PartitionIdentity {
     pub lane: Text,
     pub provider: Option<Text>,
     pub instance: Text,
-    pub selected_member_set: Option<Text>,
+    pub selected_set: Option<Text>,
     pub resource: Option<Text>,
 }
 
@@ -207,7 +205,7 @@ pub struct ProjectedCommon {
     pub arrived: u64,
     pub era: RawRateEra,
     pub targets: Vec<UnitTarget>,
-    pub request_member_set: Text,
+    pub request_set: Text,
     pub routing_generation: u64,
 }
 
@@ -396,7 +394,7 @@ impl ValidatedSelectedCheckpoint<'_> {
                 arrived: snapshot.arrived,
                 era: snapshot.era(),
                 targets: snapshot.targets.clone(),
-                request_member_set: usage.request_member_set.clone(),
+                request_set: usage.request_set.clone(),
                 routing_generation: usage.routing_generation,
             },
             partitions: Vec::with_capacity(
@@ -422,7 +420,7 @@ impl ValidatedSelectedCheckpoint<'_> {
                     lane: attempt.usage.lane.clone(),
                     provider: attempt.usage.provider.clone(),
                     instance: attempt.instance.clone(),
-                    selected_member_set: Some(attempt.selected_member_set.clone()),
+                    selected_set: Some(attempt.selected_set.clone()),
                     resource: attempt.resource.clone(),
                 },
                 transport: Some(attempt.transport),
@@ -443,7 +441,7 @@ impl ValidatedSelectedCheckpoint<'_> {
                     lane: session.lane.clone(),
                     provider: session.provider.clone(),
                     instance: usage.session_origin.instance.clone(),
-                    selected_member_set: None,
+                    selected_set: None,
                     resource: None,
                 },
                 transport: None,
@@ -566,7 +564,7 @@ impl PartitionedUsageV1 {
             || self.declared_classes.len() > MAX_CLASSES
             || !self.attempt_classes.is_subset(&self.declared_classes)
             || !self.physical_classes.is_subset(&self.attempt_classes)
-            || !identity(&self.request_member_set)
+            || !identity(&self.request_set)
             || !identity(&self.session_origin.instance)
             || !in_instance(&self.session_origin.lane, &self.session_origin.instance)
             || !self.session_origin.lane.ends_with('\u{1f}')
@@ -632,7 +630,7 @@ impl PartitionedUsageV1 {
                 || attempt.preparation > self.attempt_limit
                 || !identity(&attempt.instance)
                 || !in_instance(&attempt.usage.lane, &attempt.instance)
-                || !in_instance(&attempt.selected_member_set, &attempt.instance)
+                || !in_instance(&attempt.selected_set, &attempt.instance)
                 || !optional_identity(attempt.resource.as_deref())
                 || (snapshot.ended && attempt.finality == Finality::Live)
                 || (attempt.transport == Transport::Committed) != attempt.dispatch.is_some()
@@ -729,7 +727,7 @@ pub fn validate_successor(
         || before.era_at != after.era_at
         || before.era_entry != after.era_entry
         || before.targets != after.targets
-        || old.request_member_set != new.request_member_set
+        || old.request_set != new.request_set
         || old.routing_generation != new.routing_generation
         || old.attempt_limit != new.attempt_limit
         || old.declared_classes != new.declared_classes
@@ -773,7 +771,7 @@ pub fn validate_successor(
         if old.preparation != new.preparation
             || old.kind != new.kind
             || old.instance != new.instance
-            || old.selected_member_set != new.selected_member_set
+            || old.selected_set != new.selected_set
             || old.resource != new.resource
             || !classes_follow(&old.usage, &new.usage)
             || (old.transport != Transport::Prepared && old.transport != new.transport)
