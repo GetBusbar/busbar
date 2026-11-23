@@ -22,6 +22,9 @@ use crate::plane_driver::usage::UsageInvalid;
 #[path = "selected_policy_runtime_tests.rs"]
 mod current_policy;
 
+#[path = "port_translation_tests.rs"]
+mod translation;
+
 /// One scripted sink item.
 #[derive(Clone)]
 enum It {

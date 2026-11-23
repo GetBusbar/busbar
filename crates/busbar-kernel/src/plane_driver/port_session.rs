@@ -80,7 +80,8 @@ impl<T> Owned<T> {
 
 use busbar_plugin_abi::plane::{
     UsageRec, ATT_DECLINE, ATT_OK, ATT_RELAY, ATT_RETRY, AUDIT_APPLIED, AUDIT_DEGRADED,
-    AUDIT_REJECTED, FROM_CORE, FROM_UPSTREAM, JUDGE_REFUSE_PRIVATE, JUDGE_RESOLVE, W_NEEDS,
+    AUDIT_REJECTED, FROM_CORE, FROM_UPSTREAM, F_TRANSLATION_FROM, F_TRANSLATION_TO,
+    JUDGE_REFUSE_PRIVATE, JUDGE_RESOLVE, W_NEEDS,
 };
 use busbar_ports::plane::{PlaneIn, PlaneOut, PlanePort, PlaneSession, TargetIn};
 use busbar_ports::{FactRef, FactVal, PortError};
@@ -118,6 +119,12 @@ pub trait Calls {
 
     /// The fact keys the plane declares (D_FACT_KEY): (key, FK_* flags, name), in describe order.
     fn fact_keys(&self) -> &[(u32, u32, Box<str>)] {
+        &[]
+    }
+
+    /// The dialects the plane declares (D_DIALECT), in describe order: the only words a translation fact may
+    /// name (F_TRANSLATION_FROM, F_TRANSLATION_TO).
+    fn dialects(&self) -> &[Box<str>] {
         &[]
     }
 
@@ -207,6 +214,10 @@ impl<'p> Calls for dyn PlanePort + 'p {
 
     fn fact_keys(&self) -> &[(u32, u32, Box<str>)] {
         PlanePort::fact_keys(self)
+    }
+
+    fn dialects(&self) -> &[Box<str>] {
+        PlanePort::dialects(self)
     }
 
     fn request(
@@ -749,6 +760,8 @@ pub struct Once {
     targeted: bool,
     responded: bool,
     ended: bool,
+    /// The session's translation was counted (`busbar_translations_total`, once per session, STREAMS-P3 s2.9).
+    translated: bool,
 }
 
 impl Once {
@@ -2040,6 +2053,39 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
         self.checked(answer)
     }
 
+    /// STREAMS-P3 s2.9: the F_TRANSLATION_FROM/F_TRANSLATION_TO pair any answer of the session may state. It counts
+    /// once per session on `busbar_translations_total`, labelled with the plane's own D_DIALECT words (never the
+    /// answer's text), and only when the two differ. One without the other, or a word the plane did not declare, is
+    /// the plane's breach.
+    fn translation(&mut self, answer: &Answer) -> Result<(), SessionError> {
+        let stated = |key: u32| {
+            answer
+                .facts
+                .iter()
+                .find(|(held, _)| *held == key)
+                .map(|(_, value)| value)
+        };
+        let (from, to) = match (stated(F_TRANSLATION_FROM), stated(F_TRANSLATION_TO)) {
+            (None, None) => return Ok(()),
+            (Some(from), Some(to)) => (from, to),
+            _ => return Err(SessionError::Violation(Violation::BadRecords)),
+        };
+        let calls = self.calls;
+        let dialects = calls.dialects();
+        let declared = |value: &FactVal| match value {
+            FactVal::Text(word) => dialects.iter().find(|held| **held == *word),
+            FactVal::U(_) => None,
+        };
+        let (Some(from), Some(to)) = (declared(from), declared(to)) else {
+            return Err(SessionError::Violation(Violation::BadRecords));
+        };
+        if from != to && !self.once.translated {
+            self.once.translated = true;
+            crate::telemetry::translation(from, to);
+        }
+        Ok(())
+    }
+
     /// A violation drops the session, which cancels it; the plane is told nothing.
     fn checked(&mut self, answer: Answer) -> Result<Answer, SessionError> {
         let mut answer = answer.seal();
@@ -2125,6 +2171,8 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             self.session = None;
             return Err(SessionError::Violation(v));
         }
+        self.translation(&answer)
+            .inspect_err(|_| self.session = None)?;
         let validate = |class: &str| {
             self.declaration
                 .declaration()
