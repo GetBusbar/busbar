@@ -205,9 +205,10 @@ impl CostModel {
         per_request_fee: i64,
         groups_cfg: &std::collections::BTreeMap<String, crate::config::GroupCfg>,
     ) -> Self {
-        let card = busbar_kernel_ledger::cost::RateCard::from_config(
-            rate_card.map(|card| {
-                card.iter()
+        let sheet = busbar_kernel_ledger::cost::RateCard::from_config(
+            rate_card.map(|lanes| {
+                lanes
+                    .iter()
                     .map(|(lane, r)| (lane.as_str(), r.raw_tier_rates().units()))
             }),
             per_request_fee,
@@ -224,7 +225,7 @@ impl CostModel {
         Self {
             capped_bucket_ids: Self::capped_bucket_ids(&groups),
             generation: crate::trust::validate::next_generation(),
-            card,
+            card: sheet,
             routing_prices: std::sync::Arc::new(
                 rate_card
                     .into_iter()
