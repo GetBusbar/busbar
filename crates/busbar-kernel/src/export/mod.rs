@@ -36,7 +36,7 @@ pub(crate) struct RequestLogFacts<'a> {
     /// The protocol the request arrived on, where core read one; `None`: unknown, omitted.
     pub(crate) ingress_protocol: Option<&'a str>,
     /// The member group the unit walked; `None`: it walked none, omitted.
-    pub(crate) pool: Option<&'a str>,
+    pub(crate) member_set: Option<&'a str>,
     pub(crate) outcome: &'a str,
     pub(crate) latency_ms: u64,
     /// The unit's label facts (`plane_driver::port_serve::Labels`), each the member `attr.<name>`.
@@ -75,7 +75,7 @@ pub(crate) fn build_request_log(
     if let Some(ingress) = f.ingress_protocol {
         rec.set(ExportField::IngressProtocol, ingress);
     }
-    if let Some(member_set) = f.pool {
+    if let Some(member_set) = f.member_set {
         rec.set(ExportField::Pool, member_set);
     }
     rec.set(ExportField::Ts, f.ts)
@@ -101,7 +101,7 @@ pub struct NativeRequestLog<'a> {
     /// The unit's node-qualified id, the answer's `X-Request-Id`.
     pub correlation_id: Option<&'a str>,
     /// The member group the unit walked, where it walked one.
-    pub pool: Option<&'a str>,
+    pub member_set: Option<&'a str>,
     /// The status the caller was answered with.
     pub status: u16,
     /// Arrival to the answer's last frame, in milliseconds.
@@ -132,7 +132,7 @@ pub fn deliver_native_request_log(app: &crate::state::App, log: &NativeRequestLo
             correlation_id: log.correlation_id,
             ts: busbar_kernel::store::now(),
             ingress_protocol: None,
-            pool: log.pool,
+            member_set: log.member_set,
             outcome: crate::telemetry::outcome_of(log.status),
             latency_ms: log.latency_ms,
             labels: log.labels,
