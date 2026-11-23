@@ -2,9 +2,8 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! B-WINDOW: what one outcome costs the breaker cell's sliding window: one `record_success` (a push
-//! into the window) plus one `outcomes_in_window` (the trip rule's read), with 16, 256 and 1,024
-//! outcomes held. Outcomes are spread over the seconds so a 60-second window covers about a quarter
-//! of the held ones.
+//! into the newest bucket) plus one `outcomes_in_window` (the trip rule's read), with 16, 256 and
+//! 1,024 occupied seconds held. The read queries a 60-second window.
 //!
 //! It prints, for each of `B_WINDOW_RUNS` runs (default 5), the median and p99 of
 //! `B_WINDOW_SAMPLES` samples (default 500) in ns per push-and-read, timed in batches of
@@ -34,22 +33,16 @@ fn percentile(sorted: &[f64], p: f64) -> f64 {
 fn main() {
     let runs: usize = env_or("B_WINDOW_RUNS", 5);
     let samples: usize = env_or("B_WINDOW_SAMPLES", 500);
-    let batch: usize = env_or("B_WINDOW_BATCH", 64);
+    let batch = env_or("B_WINDOW_BATCH", 64_usize).max(1);
     for held in [16_u64, 256, 1_024] {
-        // The cell's window is bounded at 1,024 outcomes, so a steady push-and-read would always run
-        // full. Each sample therefore starts from a fresh cell holding `held` outcomes (made untimed)
-        // and times `batch` push-and-read pairs, which leave it holding between `held` and
-        // `held + batch` (at most 1,024).
-        let batch = batch.min(1_024 - held as usize).max(1);
+        // Preload `held` occupied seconds. Timed pushes share the newest second.
         let fresh = || {
             let cell = BreakerCell::new();
-            // `held` outcomes, four to a second.
-            let mut now = 1_000_000_u64;
-            for at in 0..held {
-                now += u64::from(at % 4 == 0);
-                let _ = cell.record_success(now);
+            let first = 1_000_000_u64;
+            for second in first..first + held {
+                let _ = cell.record_success(second);
             }
-            (cell, now)
+            (cell, first + held - 1)
         };
         for run in 1..=runs {
             let mut times = Vec::with_capacity(samples);
