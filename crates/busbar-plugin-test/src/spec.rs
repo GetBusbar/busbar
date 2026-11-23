@@ -2345,6 +2345,66 @@ impl Shapes {
         Err(why.join(" | "))
     }
 
+    /// The pinned plain protobuf message for a wire operation.
+    fn wire_shape(
+        &self,
+        dialect: &str,
+        op: &str,
+        kind: MessageKind,
+    ) -> Result<&ProtoShape, String> {
+        let key = (dialect.to_owned(), op.to_owned(), kind);
+        let mut candidates =
+            self.by
+                .get(&key)
+                .into_iter()
+                .flatten()
+                .filter_map(|shape| match shape {
+                    Shape::Proto(proto) if proto.envelope.is_none() => Some(proto),
+                    _ => None,
+                });
+        let shape = candidates.next().ok_or_else(|| {
+            format!(
+                "shapes.tsv defines no plain protobuf {} shape for {dialect} {op}",
+                kind.word()
+            )
+        })?;
+        if candidates.next().is_some() {
+            return Err(format!(
+                "ambiguous protobuf {} shape for {dialect} {op}",
+                kind.word()
+            ));
+        }
+        Ok(shape)
+    }
+
+    /// Encode ProtoJSON using the message's pinned protobuf document.
+    ///
+    /// # Errors
+    /// Missing or ambiguous wire shape, or invalid ProtoJSON.
+    pub fn encode_proto(
+        &self,
+        dialect: &str,
+        op: &str,
+        kind: MessageKind,
+        message: &Value,
+    ) -> Result<Vec<u8>, String> {
+        self.wire_shape(dialect, op, kind)?.encode(message)
+    }
+
+    /// Decode protobuf bytes using the message's pinned document, checking its shape.
+    ///
+    /// # Errors
+    /// Missing or ambiguous wire shape, malformed wire data, or an invalid message.
+    pub fn decode_proto(
+        &self,
+        dialect: &str,
+        op: &str,
+        kind: MessageKind,
+        bytes: &[u8],
+    ) -> Result<Value, String> {
+        self.wire_shape(dialect, op, kind)?.decode(bytes)
+    }
+
     /// How many documents were verified.
     #[must_use]
     pub fn documents(&self) -> usize {
