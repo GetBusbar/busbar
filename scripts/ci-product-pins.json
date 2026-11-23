@@ -73,13 +73,13 @@
     {
       "repo": "busbar-export-prometheus",
       "url": "https://github.com/GetBusbar/busbar-export-prometheus",
-      "commit": "868ae65fd1df78d13ab7c54940fb69500c5df36b",
+      "commit": "ab8401e2ffee80649e7749c2295a09d22ee472d9",
       "package": "busbar-export-prometheus-plugin",
       "kind": "export",
       "alias": "prometheus",
       "image": "libbusbar_export_prometheus_plugin.so",
       "declares": "export-prometheus/declares.json",
-      "lock_sha256": "44e11f961d5c04022302270efb36c93f0f48c2c56f31424e8ee2f01541a22d56"
+      "lock_sha256": "915033d02627c0fc3658a5df29d88e8c10aa2135c6b14f01b32516260b621fd2"
     },
     {
       "repo": "busbar-hook-ranking",
