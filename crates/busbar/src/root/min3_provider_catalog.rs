@@ -21,7 +21,7 @@ use busbar_kernel::auth_bindings::native::SelectedRouteKey;
 use busbar_kernel::auth_bindings::ProviderBindings;
 use busbar_kernel::config::{min3::UpstreamCfg, RootCfg};
 use busbar_kernel::plane_driver::port_egress::{
-    MemberTarget, SeatMember, SeatPool, TargetDefinition, Targets,
+    MemberTarget, SeatMember, SeatMemberSet, TargetDefinition, Targets,
 };
 use busbar_kernel::plane_driver::port_upstream::TargetIdentity;
 use busbar_kernel::plane_driver::provider_catalog::{CatalogPlan, ProviderAuthSelection};
@@ -136,7 +136,7 @@ impl StagedCatalog {
             };
             // An upgraded request to the member dials its provider's base URL in the upgraded scheme
             // (an upgraded session dials the member's provider), on the need allocated for it.
-            route.ride_websocket(row.allocation.upgrade_need);
+            route.ride_messages(row.allocation.upgrade_need);
             routes.insert(row.allocation.destination, route);
             members.push(SeatMember {
                 destination: row.allocation.destination,
@@ -181,7 +181,7 @@ pub(crate) fn prepare(
     config: &RootCfg,
     plan: &CatalogPlan,
     allocations: &Allocations,
-    registered: &SeatPool,
+    registered: &SeatMemberSet,
     registered_definitions: &ConfiguredUpstreams,
     bindings: &ProviderBindings,
     styles: &BTreeMap<Box<str>, AdmittedStyle>,
@@ -334,14 +334,14 @@ pub(crate) fn prepare(
             ))
             .cloned();
         // The trust this route dials under: the entry's own `tls:`, read by the one reader registrations use.
-        let anchors = SeatPool::anchors(&at, &plan.instance, &definition, &custody)?;
+        let anchors = SeatMemberSet::anchors(&at, &plan.instance, &definition, &custody)?;
         let definition = Arc::new(definition);
         let member_target = MemberTarget {
             definition: Some(TargetDefinition::new(Arc::clone(&definition))),
             resource: definition.resource.clone(),
-            identity: TargetIdentity::Model {
-                dialect: target.dialect.as_str().into(),
-                model: target.wire_model.as_str().into(),
+            identity: TargetIdentity::Catalog {
+                wire_format: target.dialect.as_str().into(),
+                wire_name: target.wire_name.as_str().into(),
             },
             registered_upstream: Some(definition.name.clone()),
             provider: target.projection.as_ref().into(),
@@ -356,7 +356,7 @@ pub(crate) fn prepare(
                 );
             }
             let slots = member_capacity
-                .entry(target.model.clone())
+                .entry(target.member.clone())
                 .or_insert_with(|| Arc::new(Semaphore::new(limit)));
             capacity.insert(allocation.destination, Arc::clone(slots));
         }

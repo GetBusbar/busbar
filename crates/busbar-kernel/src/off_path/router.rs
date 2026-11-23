@@ -30,7 +30,7 @@ pub(crate) fn base_data_router_scoped(
                 crate::auth::HEALTHZ_PATH,
                 RouteMethod::Get,
                 RouteAuth::None,
-                endpoints::healthz,
+                endpoints::healthz_route,
             )
             .route(
                 crate::auth::LIVEZ_PATH,
@@ -224,7 +224,7 @@ pub(crate) fn admin_routes(
             crate::auth::HEALTHZ_PATH,
             RouteMethod::Get,
             RouteAuth::None,
-            endpoints::healthz,
+            endpoints::healthz_route,
         )
         .route(
             crate::auth::LIVEZ_PATH,

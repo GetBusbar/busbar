@@ -133,7 +133,7 @@ async fn rig_with(budget_cents: Option<u64>, fee: i64, rule: FeeRefund) -> Rig {
     let unit = UnitMoney {
         key: key.clone(),
         cost: cost.clone(),
-        pool: String::new(),
+        member_set: String::new(),
         lane: "m".into(),
         classes: Arc::from(vec![
             "input".to_string(),
@@ -1314,7 +1314,7 @@ async fn a_session_whose_open_failed_is_refunded_its_per_session_fee() {
             UnitMoney {
                 key: key(),
                 cost: cost.clone(),
-                pool: pool.clone(),
+                member_set: pool.clone(),
                 lane: "m".into(),
                 classes: Arc::from(vec![
                     "input".to_string(),

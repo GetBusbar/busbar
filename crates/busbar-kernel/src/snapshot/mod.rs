@@ -100,7 +100,7 @@ pub async fn refresh_scrape_gauges(app: &App) -> Result<(), &'static str> {
     // The breaker serving records into, folded once per scrape by pool cell: a lane a seat walks
     // is read there, a lane no seat walks from the lane store.
     let served = crate::served_lanes::ServedLanes::by_cell(app, now);
-    for (pool_name, member_idxs) in view.pools() {
+    for (pool_name, member_idxs) in view.member_sets() {
         metrics::gauge!(
             MEMBER_SET_QUEUED,
             crate::telemetry::stated_labels([(words.member_set, pool_name)])
@@ -129,7 +129,7 @@ pub async fn refresh_scrape_gauges(app: &App) -> Result<(), &'static str> {
         }
     }
 
-    for (model, lane_idx) in view.model_indices() {
+    for (model, lane_idx) in view.member_indices() {
         let snap = snap_cache
             .entry(lane_idx)
             .or_insert_with(|| app.store.snapshot(lane_idx, now));

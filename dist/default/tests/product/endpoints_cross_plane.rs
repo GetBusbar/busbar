@@ -349,7 +349,7 @@ pools:
 
     let lane_index = app
         .engine_tables_view()
-        .model_index("bounded")
+        .member_index("bounded")
         .expect("configured model");
     let sem = app
         .store
@@ -554,7 +554,7 @@ pools:
 
     let lane_index = app
         .engine_tables_view()
-        .model_index("wedged")
+        .member_index("wedged")
         .expect("configured model");
     let sem = app
         .store
