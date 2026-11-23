@@ -129,6 +129,19 @@ impl AdminNode {
             .into_answer()
     }
 
+    /// A native request as the operator listener hands it over: its bound unit and the physical
+    /// owner the node completes once the credential earns its native execution.
+    #[cfg(test)]
+    pub(crate) async fn answer_physical(
+        &self,
+        request: AdminRequest,
+        physical: busbar_kernel::inbound::native::CompletingPhysicalRequest,
+    ) -> AdminAnswer {
+        self.answer_with_admission(request, None, Some(physical))
+            .await
+            .into_answer()
+    }
+
     async fn answer_with_admission(
         &self,
         request: AdminRequest,
@@ -367,7 +380,7 @@ impl AdminNode {
     ) -> Option<AuditRecord> {
         use busbar_kernel_audit::{AuditInputs, Controls, OutcomeFacts, Subject, Usage, What};
         let mono = mono?;
-        let card = crate::root::kernel::ROOT_CARD.pin();
+        let rate_card = crate::root::kernel::ROOT_RATE_CARD.pin();
         let arrived_ms = arrived_at.saturating_mul(1_000);
         let subject =
             principal.map_or(Subject::Arrival, |p| Subject::PrincipalId(p.text().clone()));
@@ -400,14 +413,17 @@ impl AdminNode {
                 lines: Vec::new(),
                 tier_bp: 10_000,
                 fee_count: 0,
-                rate_card_version: crate::root::plane_node::card_in_force(
-                    card.as_ref(),
+                rate_card_version: crate::root::plane_node::rate_card_in_force(
+                    rate_card.as_ref(),
                     arrived_ms,
                 ),
                 bucket_chain_ref: String::new(),
             },
             controls: Controls {
-                policy_epoch: crate::root::plane_node::policy_in_force(card.as_ref(), arrived_ms),
+                policy_epoch: crate::root::plane_node::policy_in_force(
+                    rate_card.as_ref(),
+                    arrived_ms,
+                ),
                 ..Controls::default()
             },
             correlation_label: None,
@@ -1364,8 +1380,9 @@ pub(crate) fn mount_node(
 ) -> Result<axum::Router, busbar_kernel::persistence::scoped::Error> {
     let _ = (retired_operator_key, retired_breaker);
     let replay_store = live_replay_store(Arc::clone(&core))?;
-    // `GET /audit/stream` and `GET /records/stream` read this node's own chains; the router that
-    // judges their caller reaches them through this extension.
+    // `GET /audit/stream` and `GET /records/stream` (mounted inside the admin router's
+    // authentication by `live::admin_dispatch_layer`) read this node's own chains through this
+    // extension.
     let admin_router = admin_router.layer(axum::Extension(super::live::node_live(
         Arc::new(NodeAudit::new(Arc::clone(&book.durability))),
         live_planes(Arc::clone(app)),
@@ -1394,8 +1411,8 @@ pub(crate) fn mount_node(
                 })
             }));
             let live = Arc::clone(app);
-            units.admin.pools = Arc::new(move |pool: &str| {
-                busbar_kernel::governance::group_provision::pool_known(&live.load(), pool)
+            units.admin.groups = Arc::new(move |group: &str| {
+                busbar_kernel::governance::group_provision::member_set_known(&live.load(), group)
             });
 
             units.admin.ledger = Arc::new(super::CountsLedger::new(Arc::clone(app)));

@@ -71,6 +71,9 @@ async fn test_admin_v1_openapi_paths_all_resolve() {
     }
     busbar_kernel::snapshot::init_for_test(std::time::Duration::from_secs(3600));
     crate::dist_root_install::install();
+    // main's register_root installs the admin mount and verb table; without them the kernel
+    // router mounts no /api/v1/admin route and the census reads no served document.
+    busbar_core_admin::install();
     let store_library = crate::root::test_plugins::application_store_library();
     let module = crate::root::test_plugins::native_image(&store_library).name;
     let manifest =
@@ -109,7 +112,8 @@ async fn test_admin_v1_openapi_paths_all_resolve() {
     let planes: serde_json::Map<String, serde_json::Value> = busbar_contract::yaml::from_str(
         &include_str!("../../../../../dist/default/tests/fixtures/law7_plane_sections.yaml")
             .replace("{data_port}", "0")
-            .replace("{admin_port}", "0"),
+            .replace("{admin_port}", "0")
+            .replace("{agent_port}", "0"),
     )
     .expect("the shared plane sections fixture parses");
     let mut fixtures: std::collections::BTreeMap<&'static str, serde_json::Value> = planes

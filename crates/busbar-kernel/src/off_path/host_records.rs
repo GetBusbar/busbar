@@ -4,7 +4,7 @@
 //! [`crate::host_records`]' write-behind flusher and [`crate::host_records_async::AsyncHistory`]'s
 //! admission-time constructors.
 //!
-//! The flusher drains the write-behind queue in batches of up to [`BATCH_CAP`] on the offload pool
+//! The flusher drains the write-behind queue in batches of up to [`BATCH_CAP`] on the offload member set
 //! (started by a queued write or by `flush_tick`), after each writer's request has already returned:
 //! it never runs on a request, and each writer hears its answer through its `Owed`. A history's
 //! collection declarations are bound once, when its owner is admitted or first opened.

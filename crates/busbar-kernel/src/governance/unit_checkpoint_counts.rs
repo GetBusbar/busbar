@@ -311,7 +311,7 @@ impl GovState {
         durable: bool,
         before_commit: impl FnOnce() -> Result<G, CountError>,
     ) -> Result<(), CountError> {
-        // A count-free unit (e.g. a pool 503 before any member bound its lane) adds no row and no
+        // A count-free unit (e.g. a member set 503 before any member bound its lane) adds no row and no
         // count, matching `record_counts_served_in_era`, so the served and checkpoint bills agree
         // (UPG-H2). It still touches a cell it already charged in this window: its terminal
         // checkpoint is custody of that cell (UPG-A04c).
@@ -362,7 +362,7 @@ impl GovState {
             if cell.window_start < window {
                 cell.roll(window);
             }
-            // An exhausted pool unit reports the empty lane with no counts; accrue_raw adds no
+            // An exhausted member set unit reports the empty lane with no counts; accrue_raw adds no
             // row for it (#42, LINT-RULES R35).
             fn finish(
                 cell: &mut BudgetCell,

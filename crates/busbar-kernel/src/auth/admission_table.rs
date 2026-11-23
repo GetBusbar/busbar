@@ -441,7 +441,7 @@ impl Facts {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum BodyBy {
     Core,
-    /// The plane renders core's record in its dialect; core's shape when it cannot.
+    /// The plane renders core's record in its wire format; core's shape when it cannot.
     Plane,
 }
 
@@ -500,8 +500,8 @@ pub struct Row {
     pub status: u16,
     pub code: u32,
     pub by: BodyBy,
-    /// A dialect may choose the status (row 17 only); `status` is core's own shape.
-    pub dialect_status: bool,
+    /// A wire format may choose the status (row 17 only); `status` is core's own shape.
+    pub wire_status: bool,
     /// The `Retry-After` seconds, where the row has a figure to state.
     pub retry_after_s: Option<u32>,
     /// The row sends `WWW-Authenticate`.
@@ -547,7 +547,7 @@ impl Refusal {
             status: 0,
             code: 0,
             by: BodyBy::Core,
-            dialect_status: false,
+            wire_status: false,
             retry_after_s: None,
             challenge: false,
             allow: None,
@@ -679,7 +679,7 @@ impl Refusal {
                 status: 402,
                 code: R_BUDGET,
                 by: plane,
-                dialect_status: true,
+                wire_status: true,
                 retry_after_s,
                 ..base
             },
@@ -860,7 +860,7 @@ pub fn decide(target: Target<'_>, facts: &Facts) -> Decision {
     }
     // From here the caller is verified wherever the record asked for it.
     let known = verified;
-    // Approve before the request's shape (ONE-PATH step 3, DESIGN-REFINE GS-1, ARCH-DECISIONS 7):
+    // Approve before the request's shape (ONE-PATH step 3, DESIGN-REFINE GS-1, architecture rule 7):
     // wherever core judges the grant before the plane is called, a grant judged denied is the
     // answer before the upgrade request or the body is judged. An upgrade has no body to wait
     // for, so its grant is asked before its upgrade request.
@@ -882,6 +882,12 @@ pub fn decide(target: Target<'_>, facts: &Facts) -> Decision {
     }
     // Step 4.
     if plan.body == BodyAt::AfterVerify {
+        // A body refused for its shape (over the cap, trailers) waits for the grant's kind: a key
+        // that does not hold it is told so, not what is wrong with a request it may not make.
+        let shape_refused = matches!(facts.body, Some(BodyRead::OverCap | BodyRead::Trailers));
+        if shape_refused && plan.scope == JudgedAt::BeforeServe && facts.scope.is_none() {
+            return Decision::Run(Step::Scope);
+        }
         if let Some(decision) = body_step(facts, known) {
             return decision;
         }
@@ -1084,7 +1090,7 @@ impl Refusal {
     /// The row of the table a governance block is answered by: the one place a limit, a frozen
     /// or unknown group, a drain and a full settlement backlog get their status and code. The
     /// words stay the governance book's (they name the group and the window); the status is
-    /// this row's, except where the row lets a dialect choose (a spent budget).
+    /// this row's, except where the row lets a wire format choose (a spent budget).
     pub fn of_blocked(blocked: &crate::governance::LimitBlocked) -> Refusal {
         use crate::governance::LimitBlocked;
         let seconds = |retry_after: &Option<u64>| {
