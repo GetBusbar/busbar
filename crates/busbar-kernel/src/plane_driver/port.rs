@@ -707,9 +707,13 @@ impl PortDriver {
             deadline,
             ..
         } = input;
-        // Who the request is served as: a DATA request's verified identity, else the credentials' verified subject.
+        // Native admission owns the identity used by both intents and audit records. Credentials
+        // supply a subject only when no verified admission already carries one.
         let principal = match (&admission, creds.principal) {
             (ServingAdmission::Data(data), _) => Some(Subject::Identity(data.identity().clone())),
+            (ServingAdmission::Credentials(Ok(admitted)), _) if admitted.identity.is_some() => {
+                admitted.identity.clone().map(Subject::Identity)
+            }
             (_, Principal::Verified(subject)) => Some(subject),
             _ => None,
         };
