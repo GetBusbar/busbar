@@ -534,6 +534,11 @@ pub(super) fn plane_fault(seat: &PortSeat) -> PlaneFault {
 }
 
 struct Sink {
+    ending: Option<
+        tokio::sync::watch::Receiver<
+            Option<busbar_kernel::plane_driver::port_session::SessionEnding>,
+        >,
+    >,
     source: StorageSource,
     state: Mutex<SinkState>,
     ended: Arc<std::sync::atomic::AtomicBool>,
@@ -647,6 +652,16 @@ impl Sink {
 }
 
 impl ClientSink for Sink {
+    fn ending(
+        &self,
+    ) -> Option<
+        tokio::sync::watch::Receiver<
+            Option<busbar_kernel::plane_driver::port_session::SessionEnding>,
+        >,
+    > {
+        self.ending.clone()
+    }
+
     fn poll_items(&self, cx: &mut Context<'_>, items: &mut Vec<ToClient>) -> Poll<bool> {
         let mut state = self
             .state
@@ -808,6 +823,7 @@ impl ClientPipe {
         let (body_tx, body) = mpsc::channel(1);
         let ended = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let sink = Arc::new(Sink {
+            ending: None,
             source,
             state: Mutex::new(SinkState {
                 head: Some(head_tx),
@@ -1004,7 +1020,6 @@ pub(super) async fn prepare_for(
                             &callback_slot,
                             classes,
                             FeeRefund::PlaneFeeUnits(fee_units),
-                            busbar_kernel::config::groups::ExhaustionMode::FinishUnit,
                         )
                         .map_err(|error| match error {
                             NativeAdmissionError::Blocked(blocked) => {
@@ -1054,6 +1069,7 @@ pub(super) async fn prepare_for(
         // delivery (`DataSettlement::finish`) without ending the request's other waiters.
         let cut = binding.cancellation().child_token();
         let sink = Arc::new(Sink {
+            ending: Some(binding.ending()),
             source: lease.storage().clone(),
             state: Mutex::new(SinkState {
                 head: Some(head_tx),
@@ -1292,6 +1308,7 @@ mod tests {
         let (body_tx, body_rx) = mpsc::channel(1);
         let ended = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let sink = Sink {
+            ending: None,
             source: source(),
             state: Mutex::new(SinkState {
                 head: Some(head_tx),

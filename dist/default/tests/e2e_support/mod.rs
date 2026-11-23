@@ -725,6 +725,30 @@ impl Node {
         std::fs::read_to_string(&self.log).unwrap_or_default()
     }
 
+    /// Send the process SIGTERM, as a supervisor's graceful stop does (the `kill` utility).
+    pub fn terminate(&self) {
+        let sent = Command::new("kill")
+            .args(["-TERM", &self.child.id().to_string()])
+            .status()
+            .expect("run kill");
+        assert!(sent.success(), "SIGTERM was delivered: {sent:?}");
+    }
+
+    /// The process's exit status once it has exited, waited for up to `within`; `None` when it
+    /// is still running then.
+    pub fn exited_within(&mut self, within: Duration) -> Option<std::process::ExitStatus> {
+        let deadline = Instant::now() + within;
+        loop {
+            if let Some(status) = self.child.try_wait().expect("try_wait") {
+                return Some(status);
+            }
+            if Instant::now() >= deadline {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
     /// The `config.yaml` this node booted from: a test rewrites it before a `/config/reload`.
     pub fn config_path(&self) -> PathBuf {
         self.dir.join("config.yaml")

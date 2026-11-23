@@ -27,7 +27,7 @@ use busbar_ports::plane::{PlaneIn, PlaneOut, TargetIn};
 use busbar_ports::{FactRef, PortError};
 
 use super::{end_of, Admit, PortBilling};
-use crate::config::groups::{ExhaustionMode, GroupCfg, LimitCfg, LimitMetric, LimitWindow};
+use crate::config::groups::{GroupCfg, LimitCfg, LimitMetric, LimitWindow};
 use crate::cost::CostModel;
 use crate::door::UnitKeyMint;
 use crate::governance::{GovState, WINDOW_TOTAL};
@@ -185,6 +185,7 @@ fn card(lanes: &[(&str, f64)], budget_cents: Option<u64>) -> Arc<CostModel> {
                 scope: None,
                 on_exhaust: None,
                 downgrade_to: None,
+                on_exhaustion: None,
             }]
         })
         .unwrap_or_default();
@@ -253,7 +254,6 @@ fn open(r: &Rig) -> (PortMoney, UnitCtx) {
             classes: classes(),
             key: key(),
             cost: Arc::clone(&r.cost),
-            mode: ExhaustionMode::FinishUnit,
             arrived: NOW,
         })
         .expect("admitted");
@@ -797,7 +797,6 @@ async fn retirement_the_first_checkpoint_prices_its_answer_lane_on_the_admitted_
                     lane: ROUTE_ENTRY.to_string(),
                     classes: classes(),
                     arrived: NOW,
-                    mode: ExhaustionMode::CutStream,
                     fee: FeeRefund::CallerStatus,
                     charge: Default::default(),
                 },

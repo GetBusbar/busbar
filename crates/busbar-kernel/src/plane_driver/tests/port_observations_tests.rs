@@ -57,6 +57,7 @@ fn cost(rate: u64) -> Arc<CostModel> {
                 scope: None,
                 on_exhaust: None,
                 downgrade_to: None,
+                on_exhaustion: None,
             }],
             ..Default::default()
         },
@@ -114,7 +115,6 @@ async fn fixture() -> Fixture {
             lane: "serving".into(),
             classes: Arc::from(vec!["work_units".into(), "other_units".into()]),
             arrived: 100,
-            mode: crate::config::groups::ExhaustionMode::FinishUnit,
             fee: FeeRefund::CallerStatus,
             charge: grant.charge().clone(),
         },

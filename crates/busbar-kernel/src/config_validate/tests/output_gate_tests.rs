@@ -36,7 +36,7 @@ fn a_fail_closed_output_gate_validates() {
     for def in [
         "{ module: m, kind: gate, phase: [output], prompt: ro, timeout_ms: 250 }",
         "{ module: m, kind: gate, phase: [output], prompt: ro, timeout_ms: 250, on_error: reject }",
-        "{ module: m, phase: [output], user: ro, timeout_ms: 250 }",
+        "{ module: m, phase: [output], prompt: ro, user: ro, timeout_ms: 250 }",
     ] {
         assert_eq!(output_gate_refusals(def), Vec::<String>::new(), "{def}");
     }
@@ -76,6 +76,10 @@ fn an_output_gate_that_could_fail_open_or_rewrite_is_refused_at_load() {
         (
             "{ module: m, kind: gate, phase: [request, output], timeout_ms: 250 }",
             "only phase",
+        ),
+        (
+            "{ module: m, kind: gate, phase: [output], user: ro, timeout_ms: 250 }",
+            "prompt: ro",
         ),
     ] {
         let refusals = output_gate_refusals(def);
