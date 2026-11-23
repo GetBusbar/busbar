@@ -29,14 +29,14 @@ impl RequestRoutes {
         &self,
         request: &AdmittedRequest,
         current_key: &VirtualKey,
-        selected_member_set: &str,
+        selected_set: &str,
         member: &str,
     ) -> bool {
         if !request.is_live()
             || request.context().instance() != self.instance
             || !request
                 .member_grants()
-                .get(selected_member_set)
+                .get(selected_set)
                 .is_some_and(|members| members.iter().any(|m| *m == member))
         {
             return false;
@@ -57,7 +57,7 @@ impl RequestRoutes {
         // The same one lookup admission resolved the name through.
         let registered = |member: &str| {
             self.registration.as_ref().is_some_and(|registration| {
-                selected_member_set == registration.pool
+                selected_set == registration.pool
                     && registration.members.iter().any(|m| &*m.upstream == member)
             })
         };
@@ -75,13 +75,12 @@ impl RequestRoutes {
                     .section_member_sets
                     .get(name)
                     .and_then(|set| set.fallback.as_deref());
-                return (name.as_str() == selected_member_set
-                    || fallback == Some(selected_member_set))
+                return (name.as_str() == selected_set || fallback == Some(selected_set))
                     && self.section_walk_admits(current_key, selection, name)
                     && self.section_member_admits(
                         current_key,
                         selection,
-                        selected_member_set,
+                        selected_set,
                         member_name,
                     );
             }
@@ -102,7 +101,7 @@ impl RequestRoutes {
             if !allowed(catalog_name(&set.kind)) {
                 return false;
             }
-            if at == selected_member_set {
+            if at == selected_set {
                 return set.config.members.iter().any(|m| m.name() == member_name);
             }
             let Some(OnExhaustedCfg::FallbackMemberSet(next)) = &set.config.on_exhausted else {

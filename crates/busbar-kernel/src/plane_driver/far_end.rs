@@ -2094,14 +2094,14 @@ impl EgressFarEnd<'_> {
                 )
             })
         };
-        let Some((destination, selected_member_set, qualified_member, record)) = live else {
+        let Some((destination, selected_set, qualified_member, record)) = live else {
             self.lock().unsent = Some(RefusalCode::UnsentNoAttempt);
             return false;
         };
         // The member's own name within its lane: read off the shared qualified name, not copied.
         let member = busbar_kernel_ledger::cost::split_plane_lane(&qualified_member).1;
         if selected.as_ref().is_some_and(|handoff| {
-            !handoff.accepts(&selected_member_set, &qualified_member, self.route.unit)
+            !handoff.accepts(&selected_set, &qualified_member, self.route.unit)
                 || request.attempt_no != record.attempt
         }) {
             self.settle_attempt(&record);
@@ -2238,7 +2238,7 @@ impl EgressFarEnd<'_> {
         };
         if bound
             && matches!(route.auth.as_ref(), Some(AuthBinding::Native(bindings))
-    if matches!(bindings.select(&selected_member_set, &qualified_member, destination),
+    if matches!(bindings.select(&selected_set, &qualified_member, destination),
         Ok(crate::auth_bindings::native::SelectedCredential::Required(binding)) if binding.framed()))
         {
             tracing::warn!(provider = %route.provider, "a frame member cannot use a delegated credential");
@@ -2335,8 +2335,7 @@ impl EgressFarEnd<'_> {
                 self.settle_attempt(&record);
                 return false;
             }
-            let result = match bindings.select(&selected_member_set, &qualified_member, destination)
-            {
+            let result = match bindings.select(&selected_set, &qualified_member, destination) {
                 Ok(crate::auth_bindings::native::SelectedCredential::None) => Ok(None),
                 Ok(crate::auth_bindings::native::SelectedCredential::Required(binding)) => {
                     if binding.framed() && ((!rides_messages && !request.open_body) || waived) {
