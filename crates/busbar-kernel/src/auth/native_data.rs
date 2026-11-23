@@ -171,8 +171,8 @@ const NO_RESOURCE_FOR_ITS_MOUNT: &str =
     "the plane states its mount and no public URL is configured to \
      name the resource it is, so a route that reads a credential would be served unbound";
 const OTHER_PATH_OPERATOR: &str = "an admin route is served by the admin door";
-const NO_CONFIGURED_MODEL: &str =
-    "no configured model routes to this plane, so the route has nothing to reach";
+const NO_CONFIGURED_MEMBER: &str =
+    "no configured member routes to this plane, so the route has nothing to reach";
 
 /// Whether `seat`'s plane states its mount (D_MOUNT) and the seat is bound to no audience: no
 /// public URL named the resource and the operator wrote none. No route of it that reads a caller's
@@ -191,7 +191,7 @@ impl NativeDataRoute {
 
     /// Whether this route's plane selects resources for each request (it declares resource kinds,
     /// and binding retained their inventory). A route that selects none is admitted through the
-    /// plane's own `request`: the key's grant of the member set or model it names is judged in the
+    /// plane's own `request`: the key's grant of the member set or member it names is judged in the
     /// request walk, and money is admitted there.
     pub fn selects(&self) -> bool {
         self.owners.inventory.is_some()
@@ -341,14 +341,14 @@ impl NativeDataRoute {
             return Err(NO_RESOURCE_FOR_ITS_MOUNT);
         }
         // A plane that states wire formats (wire protocols) walks the members its block declares: its
-        // walk route is served only while its one walk holds a member (docs/decisions.md: "No
-        // `decisions:` models means no active decision route"). With none, the walk has nothing
+        // walk route is served only while its one walk holds a member (a plane whose block configures no
+        // member has no active walk route). With none, the walk has nothing
         // to reach; the route is not mounted and a request to it is answered as one to no route.
         if admission_of(record) == Admission::Walk
             && !seat.driver.port().dialects().is_empty()
             && !seat.request_routes.walks_any_member()
         {
-            return Err(NO_CONFIGURED_MODEL);
+            return Err(NO_CONFIGURED_MEMBER);
         }
         Ok(())
     }
@@ -364,7 +364,7 @@ impl NativeDataRoute {
     /// under the verified request itself ([`Self::hook_invocation`]): the same hooks, in the same
     /// order, shown the same facts, a refusing hook answering at its own status; there is no
     /// money to ask after them. A catalog runs no session and reaches no upstream: no hook is
-    /// bound to a listing (v1.5.5 listed models with hooks configured), and it is served as it
+    /// bound to a listing (v1.5.5 listed members with hooks configured), and it is served as it
     /// is without one.
     ///
     /// A route that admits a caller who presents nothing (public, or optional) stays unmounted
@@ -591,7 +591,7 @@ impl NativeDataRoute {
         &self.record
     }
 
-    /// Approve's kind half (ARCH-DECISIONS 7, deny by default): whether `key` holds a grant of a
+    /// Approve's kind half (architecture rule 7, deny by default): whether `key` holds a grant of a
     /// kind this route names ([`super::native_keys::holds_record_scope`]), or, on a listing other
     /// planes declare too, of one of their walk kinds (each of them lists that kind's members on
     /// this one line). One rule for every route, listings included: a key that holds none is
@@ -964,7 +964,7 @@ pub(crate) fn governed_key(
     Ok(resolved)
 }
 
-/// The audience check of a plane bound to one (MCP's `canonical_uri`, RFC 8707), on the head and
+/// The audience check of a plane bound to one (a plane's `canonical_uri`, RFC 8707), on the head and
 /// before any verifier runs, exactly as the request path it replaces judged it (`auth/mod.rs`,
 /// the `audience::Binding` match): a bearer must be bound to this plane. A JWT whose `aud` names
 /// the plane goes on to the chain, which still verifies it. A JWT minted for another resource or
@@ -1353,7 +1353,7 @@ impl PendingData {
                     }
                     let resolved = governed_key(app, &self.prepared, &self.route.owners.chain, now)
                         .inspect_err(|reason| refused = *reason)?;
-                    // Approve before the plane (ONE-PATH step 3, ARCH-DECISIONS 7): on every
+                    // Approve before the plane (ONE-PATH step 3, architecture rule 7): on every
                     // route whose record names a kind, a listing included, a key holding no grant
                     // of any of those kinds is refused here (403), before the plane is asked (or
                     // renders an empty list), whoever minted its credential and whatever audience
@@ -1364,7 +1364,7 @@ impl PendingData {
                         return Err(DataRefused::Scope);
                     }
                     // With a selection the key's scope is judged against it here; with none, the
-                    // request walk judges the key's grant of the member set or model the plane names
+                    // request walk judges the key's grant of the member set or member the plane names
                     // (`RequestRoutes::scope_admits`), before any money.
                     if self
                         .selected
