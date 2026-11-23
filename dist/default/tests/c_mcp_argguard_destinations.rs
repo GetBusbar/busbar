@@ -565,6 +565,10 @@ async fn judge_per_extracted_destination() {
     }
 
     // The guard still serves the key afterwards: the refusals were the guard's, call by call.
-    assert_served(&node, "the control again", &call(&node, &key, both_public).await);
+    assert_served(
+        &node,
+        "the control again",
+        &call(&node, &key, both_public).await,
+    );
     assert_eq!(upstream.calls().len(), 2);
 }

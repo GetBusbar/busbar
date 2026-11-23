@@ -948,11 +948,7 @@ impl AuthRig {
 
     /// Open `config` as a new instance and mint once: whether the mint answered a credential, or the open's
     /// refusal when the instance does not open.
-    fn try_mint(
-        &self,
-        style: &str,
-        config: &busbar_contract::json::Value,
-    ) -> Result<bool, String> {
+    fn try_mint(&self, style: &str, config: &busbar_contract::json::Value) -> Result<bool, String> {
         let bytes = busbar_contract::json::to_vec(config).expect("json");
         let name = format!("{style}-{}", self.opened.fetch_add(1, Ordering::SeqCst));
         let spec = self.spec(&name, &bytes);
