@@ -552,6 +552,11 @@ async fn validate_read(
     // the judgement below opens its own over the resolved configuration.
     let base =
         crate::root::boot_app::store_bootstrap(&loaded.deploy).map_err(ValidateRefusal::Resolve)?;
+    // Boot requires an admitted Store image before opening its bootstrap instances. Apply the
+    // same admission here so an unknown module is reported even if later policy checks fail.
+    images
+        .store_identity(&base)
+        .map_err(ValidateRefusal::Load)?;
     let base_guard = crate::root::connector::dest_judge(&base).guard().clone();
     let resolving = crate::root::min3_boot::ValidateOpened::open(
         &process,

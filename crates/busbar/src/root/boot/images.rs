@@ -395,13 +395,39 @@ impl FileImages {
         .map_err(str::to_owned)
     }
 
+    /// Resolve the Store against this read's admitted images before bootstrap or offline validation.
+    /// No Store is opened by this check.
+    pub(crate) fn store_identity(
+        &self,
+        cfg: &busbar_kernel::config::RootCfg,
+    ) -> Result<Option<&str>, String> {
+        let Some(store) = cfg.store.as_ref() else {
+            return Ok(None);
+        };
+        self.images
+            .identities()
+            .find(|identity| self.images.names(identity).contains(&store.module.as_str()))
+            .map(Some)
+            .ok_or_else(|| {
+                let why = format!(
+                    "store.module has no admitted bootstrap image for module `{}`",
+                    store.module
+                );
+                // The start scan's own line for the archive it refused, when one answers.
+                match super::not_admitted_line("store", store.module.trim()) {
+                    Some(line) => format!("{why}:\n  - {line}"),
+                    None => why,
+                }
+            })
+    }
+
     pub(crate) fn protect(
         &self,
         cfg: &busbar_kernel::config::RootCfg,
     ) -> Result<BootImages, String> {
         use busbar_plugin_abi::types::KindCode;
         // UD-09: a config that names no store protects no store image (none is admitted for it).
-        let Some(store) = cfg.store.as_ref() else {
+        let Some(identity) = self.store_identity(cfg)? else {
             let proofs = self
                 .proofs
                 .iter()
@@ -410,17 +436,6 @@ impl FileImages {
                 .collect();
             return Ok(BootImages { proofs });
         };
-        let identity = self
-            .images
-            .identities()
-            .find(|identity| self.images.names(identity).contains(&store.module.as_str()))
-            .ok_or_else(|| {
-                // The start scan's own line for the archive it refused, when one answers.
-                super::not_admitted_line("store", store.module.trim()).map_or_else(
-                    || "store.module has no admitted bootstrap image".to_owned(),
-                    |line| format!("store.module has no admitted bootstrap image:\n  - {line}"),
-                )
-            })?;
         let proofs = self
             .proofs
             .iter()
