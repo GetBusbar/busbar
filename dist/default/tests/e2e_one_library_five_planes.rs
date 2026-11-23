@@ -10,8 +10,10 @@
 //! refused when a registration does (4), and the same five connections written inline validate too (5).
 //! The served cases boot the node with every entry pointing at its own local TLS mock (its private CA trusted
 //! through `outbound.tls.destinations`), each mock recording the credential every request carried: a governed
-//! request reaches its own plane's mock with its own entry's credential and no other's (1), and so does the
-//! same request when the five connections are written inline (5).
+//! chat request, MCP `tools/call` and A2A `message/send` each reach their own plane's mock with their own
+//! entry's credential and no other's (1), and so do the same requests when the five connections are written
+//! inline (5). The MCP mock serves one tool the operator approved by digest; the A2A mock serves a card signed
+//! by the root the operator pinned, and the operator approves the fingerprint `connect` reports.
 
 #![cfg(unix)]
 #![cfg(all(
@@ -23,8 +25,11 @@
 ))]
 
 mod common;
+#[path = "e2e_support/signed_card.rs"]
+mod signed_card;
 
 use std::collections::BTreeMap;
+use std::io::{Read as _, Write as _};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -44,6 +49,55 @@ const ENTRIES: [(&str, &str, &str); 5] = [
     ("lib-decisions", "jev", "KEY_DECISIONS"),
     ("lib-streaming", "openai_realtime", "KEY_STREAMING"),
 ];
+
+/// The one tool the MCP entry's mock serves, as the `learn` server lists it, and the session revision a
+/// caller opens.
+const TOOL: &str = "ping";
+const TOOL_DESCRIPTION: &str = "Returns the label it was given.";
+const REVISION: &str = "2025-06-18";
+
+/// The seed of the operator's out-of-band root the A2A entry's agent card is signed by.
+const AGENT_ROOT_SEED: u8 = 15;
+
+/// The tool's input schema, as the MCP mock lists it.
+fn ping_schema() -> serde_json::Value {
+    serde_json::json!({
+        "type": "object",
+        "properties": { "label": { "type": "string" } },
+        "additionalProperties": false,
+    })
+}
+
+/// The canonical text of `value`: object members in key order, no whitespace.
+fn canonical(value: &serde_json::Value) -> String {
+    match value {
+        serde_json::Value::Object(map) => {
+            let mut members: Vec<_> = map.iter().collect();
+            members.sort_by(|a, b| a.0.cmp(b.0));
+            let body: Vec<String> = members
+                .into_iter()
+                .map(|(k, v)| format!("{}:{}", serde_json::Value::from(k.as_str()), canonical(v)))
+                .collect();
+            format!("{{{}}}", body.join(","))
+        }
+        serde_json::Value::Array(items) => {
+            let body: Vec<String> = items.iter().map(canonical).collect();
+            format!("[{}]", body.join(","))
+        }
+        other => other.to_string(),
+    }
+}
+
+/// The approval digest of [`TOOL`] (`trust.tools.<server>.items.<tool>`), the form qa_mcp_integrity's
+/// cross-language fixture pins.
+fn tool_digest() -> String {
+    let mut h = busbar_contract::crypto::Sha256::new();
+    for part in [TOOL, TOOL_DESCRIPTION, &canonical(&ping_schema())] {
+        h.update(&(part.len() as u64).to_be_bytes());
+        h.update(part.as_bytes());
+    }
+    format!("sha256:{}", hex::encode(h.finish()))
+}
 
 /// How one case differs from the plain document.
 #[derive(Default)]
@@ -208,11 +262,17 @@ auth:
       - {{ model: llm-model }}
 tools:
   format: 2
+  canonical_uri: "http://127.0.0.1:{data}/mcp"
   servers:
     learn:
 {mcp}      core_upstream: true
+      allow_private: true
       pin:
         mechanism: unpinned
+      verify_ttl: "0s"
+      tools_allow:
+        {TOOL}:
+          description: "{TOOL_DESCRIPTION}"
 agents:
   format: 2
   agents:
@@ -234,9 +294,19 @@ streams:
 {streaming}  session:
     model: stream-model
   context_window_tokens: 16384
+trust:
+  tools:
+    learn:
+      items:
+        {TOOL}: "{digest}"
+  agents:
+    helper:
+      root: {{ mechanism: jws_issuer_key, key: "{root}" }}
 {outbound}"#,
             signing = signing.display(),
             outbound = upstreams.outbound,
+            digest = tool_digest(),
+            root = signed_card::root_of(&signed_card::key(AGENT_ROOT_SEED)),
         ),
     )
     .expect("write config.yaml");
@@ -420,22 +490,90 @@ fn chat_completion() -> serde_json::Value {
     })
 }
 
+/// What the MCP entry's mock answers: `initialize`, `tools/list` naming [`TOOL`], and `tools/call`.
+fn mcp_methods() -> BTreeMap<String, upstream::Answer> {
+    BTreeMap::from([
+        (
+            "initialize".to_owned(),
+            upstream::Answer::Result(serde_json::json!({
+                "protocolVersion": REVISION,
+                "capabilities": { "tools": {} },
+                "serverInfo": { "name": "lib-mcp", "version": "1" },
+            })),
+        ),
+        (
+            "tools/list".to_owned(),
+            upstream::Answer::Result(serde_json::json!({ "tools": [{
+                "name": TOOL, "description": TOOL_DESCRIPTION, "inputSchema": ping_schema(),
+            }] })),
+        ),
+        (
+            "tools/call".to_owned(),
+            upstream::Answer::Result(serde_json::json!({
+                "content": [{ "type": "text", "text": "served by lib-mcp" }],
+                "isError": false,
+            })),
+        ),
+    ])
+}
+
+/// What the A2A entry's mock answers to a message, under the method name of either protocol version.
+fn a2a_methods() -> BTreeMap<String, upstream::Answer> {
+    let reply = upstream::Answer::Result(serde_json::json!({ "message": {
+        "messageId": "agent-reply-1",
+        "role": "ROLE_AGENT",
+        "parts": [{ "text": "served by lib-a2a" }],
+    }}));
+    BTreeMap::from([
+        ("message/send".to_owned(), reply.clone()),
+        ("SendMessage".to_owned(), reply),
+    ])
+}
+
+/// The A2A entry's agent card (A2A v1.0 AgentCard), signed by the operator's root.
+fn agent_card() -> String {
+    signed_card::sign_card(
+        busbar_contract::json::json!({
+            "name": "one-library agent",
+            "description": "answers the one-library deployment",
+            "version": "1",
+            "protocolVersion": "1.0",
+            "capabilities": {},
+            "defaultInputModes": ["text/plain"],
+            "defaultOutputModes": ["text/plain"],
+            "skills": [],
+            "supportedInterfaces": [
+                { "url": "http://agent.invalid/a2a", "protocolBinding": "JSONRPC", "protocolVersion": "1.0" }
+            ],
+        }),
+        &signed_card::key(AGENT_ROOT_SEED),
+    )
+    .to_string()
+}
+
 /// One local TLS mock per entry, in [`ENTRIES`] order, each with its own private CA. The llm entry's mock
-/// answers every call with [`chat_completion`]; every mock records the credential each request carried.
+/// answers every call with [`chat_completion`], the MCP entry's serves [`mcp_methods`], the A2A entry's serves
+/// its signed card at the well-known path and [`a2a_methods`]; every mock records the credential each request
+/// carried.
 fn mocks() -> [upstream::Responder; 5] {
     std::array::from_fn(|at| {
-        let methods = if ENTRIES[at].1 == "openai" {
-            BTreeMap::from([(
+        let methods = match ENTRIES[at].1 {
+            "openai" => BTreeMap::from([(
                 String::new(),
                 upstream::Answer::Http {
                     status: 200,
                     body: chat_completion(),
                 },
-            )])
-        } else {
-            BTreeMap::new()
+            )]),
+            "mcp" => mcp_methods(),
+            "a2a" => a2a_methods(),
+            _ => BTreeMap::new(),
         };
-        upstream::Responder::start_tls(methods)
+        let mock = upstream::Responder::start_tls(methods);
+        if ENTRIES[at].1 == "a2a" {
+            mock.page("/.well-known/agent-card.json", agent_card());
+        }
+        mock
     })
 }
 
@@ -493,16 +631,25 @@ impl Node {
     }
 
     /// A data key the operator mints, granted every kind of every plane, so a request proves the plane's
-    /// connection and never a missing grant.
-    fn mint(&self) -> String {
+    /// connection and never a missing grant; bound to `audience` (a plane's mount, RFC 8707) when one is named.
+    fn mint(&self, audience: Option<&str>) -> String {
+        let mut spec = serde_json::json!({
+            "name": "one-library",
+            "allowed_pools": ["*"],
+            "allowed_tools": ["*"],
+            "allowed_agents": ["*"],
+            "allowed_decisions": ["*"],
+            "allowed_streams": ["*"],
+        });
+        if let Some(audience) = audience {
+            spec["audience"] = serde_json::Value::from(audience);
+        }
         let (status, minted) = common::chat_spend::http(
             self.deployment.admin,
             "POST",
             "/api/v1/admin/keys",
             Some(ADMIN_TOKEN),
-            Some(
-                r#"{"name":"one-library","allowed_pools":["*"],"allowed_tools":["*"],"allowed_agents":["*"],"allowed_decisions":["*"],"allowed_streams":["*"]}"#,
-            ),
+            Some(&spec.to_string()),
         );
         assert!(
             (200..300).contains(&status),
@@ -516,13 +663,174 @@ impl Node {
             .map(str::to_owned)
             .unwrap_or_else(|| panic!("the admin API minted no key token: {minted}"))
     }
+
+    /// One operator call on the admin listener: its status and body.
+    fn operator(&self, path: &str, body: Option<&str>) -> (u16, String) {
+        common::chat_spend::http(self.deployment.admin, "POST", path, Some(ADMIN_TOKEN), body)
+    }
+
+    /// The operator connects the `learn` server (its tool approved by digest in `trust.tools`), and connects
+    /// the `helper` agent and approves the fingerprint of the signed card `connect` reports.
+    fn approve_the_mcp_server_and_the_agent(&self) {
+        let (status, said) = self.operator("/api/v1/admin/tools/learn/connect", None);
+        assert!(
+            (200..300).contains(&status) && said.contains("approved"),
+            "the operator connects `learn` ({status}): {said}; log:\n{}",
+            self.log()
+        );
+        let (status, said) = self.operator("/api/v1/admin/agents/helper/connect", None);
+        assert_eq!(
+            status,
+            200,
+            "the operator connects `helper`: {said}; log:\n{}",
+            self.log()
+        );
+        let fingerprint = serde_json::from_str::<serde_json::Value>(&said)
+            .ok()
+            .and_then(|report| report["fingerprint"].as_str().map(str::to_owned))
+            .unwrap_or_else(|| panic!("connect reports the card's fingerprint: {said}"));
+        let (status, said) = self.operator(
+            "/api/v1/admin/agents/helper/approve",
+            Some(&serde_json::json!({ "fingerprint": fingerprint }).to_string()),
+        );
+        assert_eq!(
+            status,
+            200,
+            "the operator approves `helper`'s card: {said}; log:\n{}",
+            self.log()
+        );
+    }
 }
 
-/// Every credential each mock saw is its own entry's, never another entry's; the mock of `served` saw at
-/// least one request, carrying its own entry's credential.
+/// One POST of `body` to the data listener with the caller's `key` and `headers`: the status, the head (names
+/// as sent) and the body.
+fn exchange(
+    port: u16,
+    path: &str,
+    key: &str,
+    headers: &[(&str, &str)],
+    body: &str,
+) -> (u16, String, String) {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect to the data listener");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(30)))
+        .expect("a read timeout");
+    let extra: String = headers
+        .iter()
+        .map(|(name, value)| format!("{name}: {value}\r\n"))
+        .collect();
+    write!(
+        stream,
+        "POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {key}\r\n\
+         Content-Type: application/json\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+    .expect("send the request");
+    let mut raw = Vec::new();
+    let _ = stream.read_to_end(&mut raw);
+    let text = String::from_utf8_lossy(&raw).into_owned();
+    let (head, rest) = text.split_once("\r\n\r\n").unwrap_or((text.as_str(), ""));
+    let status = head
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .and_then(|code| code.parse().ok())
+        .unwrap_or(0);
+    (status, head.to_owned(), rest.to_owned())
+}
+
+/// The value of the header `name` in `head`.
+fn header<'a>(head: &'a str, name: &str) -> Option<&'a str> {
+    head.lines().find_map(|line| {
+        let (key, value) = line.split_once(':')?;
+        key.trim()
+            .eq_ignore_ascii_case(name)
+            .then_some(value.trim())
+    })
+}
+
+/// One governed MCP `tools/call` through the node: a session opened at `/mcp`, the `learn` server's tool
+/// called in it, answered by the MCP entry's mock.
+fn one_governed_tool_call(node: &Node, key: &str) {
+    const ACCEPT: (&str, &str) = ("Accept", "application/json, text/event-stream");
+    let (status, head, answer) = exchange(
+        node.deployment.data,
+        "/mcp",
+        key,
+        &[ACCEPT],
+        &serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": REVISION, "capabilities": {},
+            "clientInfo": { "name": "one-library", "version": "1" },
+        } })
+        .to_string(),
+    );
+    assert_eq!(
+        status,
+        200,
+        "the MCP session opens: {answer}; log:\n{}",
+        node.log()
+    );
+    let session = header(&head, "mcp-session-id")
+        .unwrap_or_else(|| panic!("the node issues a session id: {head}"))
+        .to_owned();
+    let (status, _, answer) = exchange(
+        node.deployment.data,
+        "/mcp",
+        key,
+        &[
+            ACCEPT,
+            ("Mcp-Session-Id", session.as_str()),
+            ("MCP-Protocol-Version", REVISION),
+        ],
+        &serde_json::json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
+            "name": format!("learn_{TOOL}"), "arguments": { "label": "one-library" },
+        } })
+        .to_string(),
+    );
+    assert_eq!(
+        status,
+        200,
+        "the tools/call is answered: {answer}; log:\n{}",
+        node.log()
+    );
+    assert!(
+        answer.contains("served by lib-mcp"),
+        "the answer is the MCP entry's mock's: {answer}; log:\n{}",
+        node.log()
+    );
+}
+
+/// One governed A2A `message/send` to the `helper` agent through the node, answered by the A2A entry's mock.
+fn one_governed_message(node: &Node, key: &str) {
+    let (status, _, answer) = exchange(
+        node.deployment.data,
+        "/a2a/agents/helper",
+        key,
+        &[],
+        &serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "message/send", "params": {
+            "message": { "role": "user", "parts": [{ "kind": "text", "text": "ping" }],
+                         "messageId": "m1" },
+        } })
+        .to_string(),
+    );
+    assert_eq!(
+        status,
+        200,
+        "the message/send is answered: {answer}; log:\n{}",
+        node.log()
+    );
+    assert!(
+        answer.contains("served by lib-a2a"),
+        "the answer is the A2A entry's mock's: {answer}; log:\n{}",
+        node.log()
+    );
+}
+
+/// Every credential each mock saw is its own entry's, never another entry's; the mock of each `served` entry
+/// saw at least one request, carrying its own entry's credential.
 fn each_mock_saw_only_its_own_credential(
     mocks: &[upstream::Responder; 5],
-    served: &str,
+    served: &[&str],
     node: &Node,
 ) {
     for (at, (entry, _, variable)) in ENTRIES.iter().enumerate() {
@@ -536,7 +844,7 @@ fn each_mock_saw_only_its_own_credential(
                 node.log()
             );
         }
-        if *entry == served {
+        if served.contains(entry) {
             assert!(
                 !seen.is_empty(),
                 "the governed request never reached the `{entry}` mock; log:\n{}",
@@ -567,32 +875,36 @@ fn one_governed_chat(node: &Node, key: &str) {
     );
 }
 
-#[test]
-fn a_library_of_five_entries_boots_and_the_llm_request_reaches_its_own_mock_with_its_own_credential(
-) {
+/// Boot `variant` against the five mocks; the operator approves the MCP server and the agent; one governed
+/// chat request, `tools/call` and `message/send` each reach their own entry's mock with that entry's
+/// credential, and no mock sees another entry's.
+fn every_governed_request_reaches_its_own_mock(tag: &str, variant: &Variant) {
     let mocks = mocks();
-    let node = Node::boot(written(
-        "served",
-        &Variant::default(),
-        &Upstreams::of(&mocks),
-    ));
-    let key = node.mint();
+    let node = Node::boot(written(tag, variant, &Upstreams::of(&mocks)));
+    node.approve_the_mcp_server_and_the_agent();
+    let data = node.deployment.data;
+    let key = node.mint(None);
+    let mcp_key = node.mint(Some(&format!("http://127.0.0.1:{data}/mcp")));
+    let a2a_key = node.mint(Some(&format!("http://127.0.0.1:{data}/a2a")));
     one_governed_chat(&node, &key);
-    each_mock_saw_only_its_own_credential(&mocks, "lib-llm", &node);
+    one_governed_tool_call(&node, &mcp_key);
+    one_governed_message(&node, &a2a_key);
+    each_mock_saw_only_its_own_credential(&mocks, &["lib-llm", "lib-mcp", "lib-a2a"], &node);
 }
 
 #[test]
-fn the_same_five_connections_written_inline_serve_the_llm_request_from_its_own_mock() {
-    let mocks = mocks();
-    let node = Node::boot(written(
+fn a_library_of_five_entries_boots_and_each_governed_request_reaches_its_own_mock_with_its_own_credential(
+) {
+    every_governed_request_reaches_its_own_mock("served", &Variant::default());
+}
+
+#[test]
+fn the_same_five_connections_written_inline_serve_each_request_from_its_own_mock() {
+    every_governed_request_reaches_its_own_mock(
         "served-inline",
         &Variant {
             inline: true,
             ..Variant::default()
         },
-        &Upstreams::of(&mocks),
-    ));
-    let key = node.mint();
-    one_governed_chat(&node, &key);
-    each_mock_saw_only_its_own_credential(&mocks, "lib-llm", &node);
+    );
 }
