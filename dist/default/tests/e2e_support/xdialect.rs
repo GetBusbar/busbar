@@ -48,6 +48,11 @@
 //! cut); `ws` has `session` (steps `{"send": event}` and `{"await": rule}`), `grpc` has `messages`
 //! (ProtoJSON objects or base64 wire messages, checked against the pinned protobuf shape).
 //! `{upstream}` and `{caller}` in any string are the cell's dialects.
+//! A caller spelling may list `before: [{case, capture: {name: pointer}}]`: ordered whole
+//! cases on this cell's dialect pair and key, each subject to the same six checks. Capture pointers
+//! enter the decoded answer envelope (`/body/...`); captured strings fill `{name}` in later
+//! prerequisites and this request. Prerequisite cases must not themselves declare `before`.
+//! Each operation's sealed records are checked separately, preserving exact per-operation billing.
 //!
 //! ## A case's upstream spelling (`upstream.<dialect>`)
 //!
@@ -2601,6 +2606,53 @@ enum Run {
 /// A key's AWS credential: its access key id and secret access key.
 type SigV4Key = (String, String);
 
+/// One key shared by a cell's prerequisite operations and measured request.
+struct RunKey<'k> {
+    key: &'k Key,
+    signer: Option<&'k SigV4Key>,
+    run: Run,
+    sealed: BTreeSet<String>,
+    answer: Option<Value>,
+}
+
+/// Substitute captured identifiers without interpreting any protocol's fields.
+fn bind(value: &Value, bindings: &BTreeMap<String, String>) -> Value {
+    if let Some(text) = value.as_str() {
+        let mut text = text.to_owned();
+        for (name, replacement) in bindings {
+            text = text.replace(&format!("{{{name}}}"), replacement);
+        }
+        return Value::from(text.as_str());
+    }
+    if let Some(items) = value.as_array() {
+        return Value::from(
+            items
+                .iter()
+                .map(|item| bind(item, bindings))
+                .collect::<Vec<_>>(),
+        );
+    }
+    if let Some(object) = value.as_object() {
+        let mut result = Map::new();
+        for (key, member) in object.iter() {
+            result.insert(key, bind(member, bindings));
+        }
+        return Value::from(result);
+    }
+    value.clone()
+}
+
+/// Bind only the caller's declared fact values: the upstream keeps its own identifiers.
+fn bind_case(case: &Case, caller: &str, bindings: &BTreeMap<String, String>) -> Case {
+    let mut case = case.clone();
+    for fact in &mut case.facts {
+        if let Some(value) = fact.value.get_mut(caller) {
+            *value = bind(value, bindings);
+        }
+    }
+    case
+}
+
 /// A plane's booted node, its far ends and what the runs so far have taught the later ones.
 struct Matrix<'t> {
     plane: String,
@@ -2762,10 +2814,19 @@ impl<'t> Matrix<'t> {
 
     /// The key's sealed records once there is one (or [`WAIT`] has passed): never a panic, so a
     /// unit that never settles is a cell's fault and the run goes on.
-    fn records(&self, key: &Key) -> Vec<Value> {
+    fn records(&self, key: &Key, sealed: &BTreeSet<String>) -> Vec<Value> {
         let deadline = Instant::now() + WAIT;
         loop {
-            let records = self.node.records_of(key);
+            let records: Vec<Value> = self
+                .node
+                .records_of(key)
+                .into_iter()
+                .filter(|record| {
+                    record["unit"]
+                        .as_str()
+                        .is_none_or(|unit| !sealed.contains(unit))
+                })
+                .collect();
             if !records.is_empty() || Instant::now() >= deadline {
                 return records;
             }
@@ -2926,6 +2987,144 @@ impl<'t> Matrix<'t> {
         upstream: &Value,
         run: Run,
     ) -> Vec<Fault> {
+        let table: &'t Table = self.table;
+        let caller_transport = match transport(caller, false) {
+            Ok(transport) => transport,
+            Err(why) => return vec![Fault::case(1, why)],
+        };
+        let (key, signer) = match self.mint(cell, caller_transport == Transport::SigV4) {
+            Ok(minted) => minted,
+            Err(why) => return vec![Fault::product(4, why)],
+        };
+        let mut context = RunKey {
+            key: &key,
+            signer: signer.as_ref(),
+            run: Run::Whole,
+            sealed: BTreeSet::new(),
+            answer: None,
+        };
+        let mut bindings = BTreeMap::new();
+        if run != Run::Refused && !caller["before"].is_null() {
+            let Some(prerequisites) = caller["before"].as_array() else {
+                return vec![Fault::case(1, "before is a list of prerequisite cases")];
+            };
+            for prerequisite in prerequisites.iter() {
+                let Some(id) = prerequisite["case"].as_str() else {
+                    return vec![Fault::case(1, "a prerequisite names its case")];
+                };
+                let Some(required) = table.cases.get(id) else {
+                    return vec![Fault::case(1, format!("unknown prerequisite case {id}"))];
+                };
+                let (Some(caller_spelling), Some(upstream_spelling)) = (
+                    required.caller.get(&cell.caller),
+                    required.upstream.get(&cell.upstream),
+                ) else {
+                    return vec![Fault::case(
+                        1,
+                        format!("prerequisite {id} misses this dialect pair"),
+                    )];
+                };
+                if !caller_spelling["before"].is_null() {
+                    return vec![Fault::case(1, "prerequisites cannot nest")];
+                }
+                if !caller_spelling["whole"].is_object() || !upstream_spelling["whole"].is_object()
+                {
+                    return vec![Fault::case(
+                        1,
+                        format!("prerequisite {id} must define a whole exchange"),
+                    )];
+                }
+                let mut setup_cell = cell.clone();
+                setup_cell.case = id.to_owned();
+                setup_cell.op.clone_from(&required.op);
+                setup_cell.mode = Mode::Whole;
+                setup_cell.expect = Expect::Served;
+                let setup_caller = bind(&expand(caller_spelling, &setup_cell), &bindings);
+                let setup_upstream = expand(upstream_spelling, &setup_cell);
+                let faults = if bindings.is_empty() {
+                    self.exchange(
+                        &setup_cell,
+                        required,
+                        &setup_caller,
+                        &setup_upstream,
+                        &mut context,
+                    )
+                } else {
+                    let setup_case = bind_case(required, &cell.caller, &bindings);
+                    self.exchange(
+                        &setup_cell,
+                        &setup_case,
+                        &setup_caller,
+                        &setup_upstream,
+                        &mut context,
+                    )
+                };
+                if !faults.is_empty() {
+                    return faults
+                        .into_iter()
+                        .map(|mut fault| {
+                            fault.why = format!("prerequisite {id}: {}", fault.why);
+                            fault
+                        })
+                        .collect();
+                }
+                let Some(captures) = prerequisite["capture"].as_object() else {
+                    return vec![Fault::case(1, "a prerequisite lists its capture pointers")];
+                };
+                for (name, pointer) in captures.iter() {
+                    if name.is_empty()
+                        || name.contains(['{', '}'])
+                        || matches!(name, "caller" | "upstream")
+                        || bindings.contains_key(name)
+                    {
+                        return vec![Fault::case(
+                            1,
+                            format!("invalid or repeated capture name {name}"),
+                        )];
+                    }
+                    let captured = pointer
+                        .as_str()
+                        .filter(|p| p.starts_with('/'))
+                        .and_then(|p| {
+                            context
+                                .answer
+                                .as_ref()
+                                .and_then(|answer| json::pointer(answer, p))
+                        })
+                        .and_then(|v| v.as_str())
+                        .filter(|v| !v.is_empty());
+                    let Some(captured) = captured else {
+                        return vec![Fault::product(
+                            4,
+                            format!("prerequisite {id} has no string at capture {name}"),
+                        )];
+                    };
+                    bindings.insert(name.to_owned(), captured.to_owned());
+                }
+            }
+        }
+        context.run = run;
+        if bindings.is_empty() {
+            self.exchange(cell, case, caller, upstream, &mut context)
+        } else {
+            let caller = bind(caller, &bindings);
+            let case = bind_case(case, &cell.caller, &bindings);
+            self.exchange(cell, &case, &caller, upstream, &mut context)
+        }
+    }
+
+    fn exchange(
+        &mut self,
+        cell: &Cell,
+        case: &Case,
+        caller: &Value,
+        upstream: &Value,
+        context: &mut RunKey<'_>,
+    ) -> Vec<Fault> {
+        context.answer = None;
+        let run = context.run;
+        let key = context.key;
+        let signer = context.signer;
         let table: &'t Table = self.table;
         let shapes = &table.shapes;
         let mode = cell.mode.word();
@@ -3148,17 +3347,7 @@ impl<'t> Matrix<'t> {
 
         // Call, as a key of this run's own.
         let before = self.counts();
-        let (key, signer) = match self.mint(cell, caller_transport == Transport::SigV4) {
-            Ok(minted) => minted,
-            Err(why) => return [faults, vec![Fault::product(4, why)]].concat(),
-        };
-        let answered = self.call(
-            caller_transport,
-            &out,
-            &key,
-            signer.as_ref(),
-            &caller["sigv4"],
-        );
+        let answered = self.call(caller_transport, &out, key, signer, &caller["sigv4"]);
         let mut credentials = vec![key.token.clone()];
         if let Some((akid, secret)) = &signer {
             credentials.push(akid.clone());
@@ -3176,7 +3365,14 @@ impl<'t> Matrix<'t> {
                 elsewhere.push(format!("{dialect} ({} request(s))", got.len()));
             }
         }
-        let records = self.records(&key);
+        let records = self.records(key, &context.sealed);
+        for record in &records {
+            if let Some(unit) = record["unit"].as_str() {
+                context.sealed.insert(unit.to_owned());
+            } else {
+                faults.push(Fault::product(6, "a sealed record has no unit identifier"));
+            }
+        }
         let unit = records
             .first()
             .and_then(|r| r["unit"].as_str())
@@ -3473,6 +3669,7 @@ impl<'t> Matrix<'t> {
                 ));
             }
         }
+        context.answer = answer_env;
         faults
     }
 }
