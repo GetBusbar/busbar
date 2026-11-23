@@ -62,7 +62,7 @@ pub trait DoorSeats: Sync {
     ) -> SeatVerdict<Admit>;
 }
 
-async fn by_seats<'a, U: DoorSeats + ?Sized>(
+async fn by_seats<'a, U: DoorSeats + UnitEnds + ?Sized>(
     units: &'a U,
     ctx: &'a UnitCtx,
     door: Door<'a>,
@@ -136,7 +136,7 @@ async fn by_seats<'a, U: DoorSeats + ?Sized>(
                             .map(|_| destinations)
                     });
 
-                screened_by(approved, &door, ctx, seal)
+                screened_by(approved, units, &door, ctx, seal)
                     .await
                     .and_then(|destinations| {
                         let groups = GroupLeaseSlip::new();
@@ -163,20 +163,20 @@ async fn by_seats<'a, U: DoorSeats + ?Sized>(
     door_answer(to_door).await
 }
 
-async fn screened_by<'d>(
+async fn screened_by<'d, U: UnitEnds + ?Sized>(
     approved: Result<Vec<VerifiedDestination>, Refusal>,
+    units: &'d U,
     door: &Door<'d>,
     ctx: &'d UnitCtx,
     seal: &KernelSeal,
 ) -> Result<Vec<VerifiedDestination>, Refusal> {
     match approved {
-        Ok(destinations) => match door.screen(ctx) {
-            Some(screen) => screen
-                .await
-                .map(|()| destinations)
-                .map_err(|refusal| screened(seal, ctx.call, refusal)),
-            None => Ok(destinations),
-        },
+        Ok(destinations) if door.screened => units
+            .screen(ctx)
+            .await
+            .map(|()| destinations)
+            .map_err(|refusal| screened(seal, ctx.call, refusal)),
+        Ok(destinations) => Ok(destinations),
         Err(refusal) => Err(refusal),
     }
 }

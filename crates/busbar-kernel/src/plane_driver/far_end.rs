@@ -1882,7 +1882,7 @@ impl EgressFarEnd<'_> {
     }
 
     /// A caller-mode member's credential for this attempt: the walk's verified subject's own grant,
-    /// presented through the upstream's auth instance ([`crate::connections::CallerGrants`]). The
+    /// presented through the upstream's auth instance ([`crate::connections::SeatGrants::present`]). The
     /// request's lines and the transport's defaults are lent as a native binding's are.
     async fn caller_credential(
         &self,

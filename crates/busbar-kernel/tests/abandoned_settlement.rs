@@ -83,7 +83,7 @@ fn one_unit(went_away: bool) -> Figures {
         };
         let unit = ctx(1);
         {
-            let mut running = std::pin::pin!(run_unit_async(&kernel, &units, &unit, run, &route));
+            let mut running = std::pin::pin!(run_unit_async(&kernel, &route, &unit, run));
             let mut cx = Context::from_waker(Waker::noop());
             assert!(running.as_mut().poll(&mut cx).is_pending());
         }
