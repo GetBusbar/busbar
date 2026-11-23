@@ -723,6 +723,64 @@ fn records_name_the_client_a_core_issued_token_was_minted_for() {
     );
 }
 
+/// RED (A2 v2 section 9): `/records` names the delegated token a unit was admitted on, from the
+/// record's own sealed bytes: `delegate` is `{id, chain, exp, audience, ceiling, scope_digest}`
+/// when the record seals the delegate tail, and null on every record that does not. The body
+/// carries the tail as docs/audit-chain-digest-v7.md frames it: an empty records tail, the text
+/// `delegate`, the token id, the ancestor count and ids, `exp`, the audience and the ceiling
+/// (each behind its present flag) and the 32-byte scope digest.
+#[test]
+fn records_name_the_delegated_token_a_unit_was_admitted_on() {
+    fn text(out: &mut Vec<u8>, value: &str) {
+        out.extend_from_slice(&u32::try_from(value.len()).unwrap().to_be_bytes());
+        out.extend_from_slice(value.as_bytes());
+    }
+    let record = Memory::sealed([1_700_000_000_250]).0.lock().unwrap().1[0].clone();
+    let plain = busbar_contract::json::to_string(&project(&record, &no_plane).0).unwrap();
+    let plain = json::parse_value(plain.as_bytes()).unwrap();
+    assert!(
+        plain
+            .get("delegate")
+            .is_some_and(|delegate| delegate.is_null()),
+        "a record sealed without the tail serves delegate null: {plain}"
+    );
+
+    let mut body = busbar_kernel_audit::journal_body(&record).unwrap();
+    body.extend_from_slice(&0u64.to_be_bytes());
+    body.extend_from_slice(&0u64.to_be_bytes());
+    text(&mut body, "delegate");
+    text(&mut body, "dt_child");
+    body.extend_from_slice(&1u64.to_be_bytes());
+    text(&mut body, "dt_parent");
+    body.extend_from_slice(&1_700_000_900u64.to_be_bytes());
+    body.extend_from_slice(&1u64.to_be_bytes());
+    text(&mut body, "urn:test:mcp");
+    body.extend_from_slice(&1u64.to_be_bytes());
+    body.extend_from_slice(&5_000_000u64.to_be_bytes());
+    body.extend_from_slice(&32u32.to_be_bytes());
+    body.extend_from_slice(&[0x5c; 32]);
+    let delegated = busbar_kernel_audit::from_journal_body(&body, &|_: &str| None)
+        .expect("a body carrying the delegate tail decodes")
+        .expect("it is an audit record");
+    let served = busbar_contract::json::to_string(&project(&delegated, &no_plane).0).unwrap();
+    let served = json::parse_value(served.as_bytes()).unwrap();
+    let delegate = &served["delegate"];
+    assert_eq!(delegate["id"].as_str(), Some("dt_child"), "{served}");
+    assert_eq!(delegate["chain"][0].as_str(), Some("dt_parent"), "{served}");
+    assert_eq!(delegate["exp"].as_u64(), Some(1_700_000_900), "{served}");
+    assert_eq!(delegate["audience"].as_str(), Some("urn:test:mcp"));
+    assert_eq!(delegate["ceiling"].as_u64(), Some(5_000_000), "{served}");
+    assert_eq!(
+        delegate["scope_digest"].as_str(),
+        Some("5c".repeat(32).as_str()),
+        "{served}"
+    );
+    assert_eq!(
+        served["key"], plain["key"],
+        "the subject stays the root key the token was minted under"
+    );
+}
+
 // ------------------------------------------------------------------------------------------------
 // GET /records/stream (owner rule 41): the same records, live, resumed from `Last-Event-ID`.
 // ------------------------------------------------------------------------------------------------

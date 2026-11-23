@@ -94,7 +94,7 @@ fn envelope(value: &Value) -> Result<&str> {
 /// THE PAGE'S FIELD TABLE, in position order: each field, its kind, and the optional tail it
 /// belongs to. The rows are those of the page's three-column table (`Position`, `Field`, `Kind`)
 /// and of its four-column tables (`Present` = `records tail`, `delivery tail` or
-/// `minted-via tail`), numbered as one sequence. Each tail's rows are framed only when the record carries the first of them; a record
+/// `minted-via tail`, `delegate tail`), numbered as one sequence. Each tail's rows are framed only when the record carries the first of them; a record
 /// without them skips them all, whatever it carries of another tail.
 fn tailed_layout(page: &str) -> Result<Vec<(&str, Kind, Option<&'static str>)>> {
     let mut fields = Vec::new();
@@ -122,6 +122,7 @@ fn tailed_layout(page: &str) -> Result<Vec<(&str, Kind, Option<&'static str>)>> 
             Some(&"records tail") => Some("records tail"),
             Some(&"delivery tail") => Some("delivery tail"),
             Some(&"minted-via tail") => Some("minted-via tail"),
+            Some(&"delegate tail") => Some("delegate tail"),
             Some(_) => return Err("the embedded optional digest field table is invalid"),
         };
         if position != fields.len() + 1 {

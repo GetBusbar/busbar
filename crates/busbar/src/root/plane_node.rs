@@ -697,6 +697,7 @@ impl Node {
                 records: ran.records.clone(),
                 delivery: None,
                 minted_via: ran.minted_via.clone(),
+                delegate: ran.delegate.clone(),
             },
         })
     }
@@ -858,6 +859,13 @@ impl NodeEndPost {
     pub(crate) fn minted_via(&self, key: UnitKey, minted: busbar_kernel_audit::MintedVia) {
         if let Some(open) = self.lock(key).get_mut(&key) {
             open.sealing.ran.minted_via = Some(minted);
+        }
+    }
+
+    /// The delegated token the unit was admitted on, onto its record-to-be (A2 v2 section 9).
+    pub(crate) fn delegate(&self, key: UnitKey, delegate: busbar_kernel_audit::DelegateFacts) {
+        if let Some(open) = self.lock(key).get_mut(&key) {
+            open.sealing.ran.delegate = Some(delegate);
         }
     }
 
@@ -1024,6 +1032,33 @@ struct SelectedIdentityFacts<'a> {
     labels: LabelFacts<'a>,
     #[serde(skip_serializing_if = "Option::is_none")]
     minted_via: Option<(&'a str, &'a str)>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    delegate: Option<DelegateIdentityFacts<'a>>,
+}
+
+/// The delegated token a checkpoint captures, borrowed from the open unit: the fields of
+/// [`crate::root::durability::CapturedDelegate`], in its order and its shapes.
+#[derive(serde::Serialize)]
+struct DelegateIdentityFacts<'a> {
+    id: &'a str,
+    chain: &'a [String],
+    exp: u64,
+    audience: Option<&'a str>,
+    ceiling: Option<u64>,
+    scope_digest: &'a [u8; 32],
+}
+
+impl<'a> DelegateIdentityFacts<'a> {
+    fn of(delegate: &'a busbar_kernel_audit::DelegateFacts) -> Self {
+        Self {
+            id: &delegate.id,
+            chain: &delegate.chain,
+            exp: delegate.exp,
+            audience: delegate.audience.as_deref(),
+            ceiling: delegate.ceiling,
+            scope_digest: &delegate.scope_digest,
+        }
+    }
 }
 
 /// A unit's kept request labels, spelled as the record's `(name, value)` pairs.
@@ -1086,6 +1121,12 @@ impl busbar_kernel::plane_driver::EndPost for NodeEndPost {
                     .minted_via
                     .as_ref()
                     .map(|minted| (minted.issuer.as_str(), minted.client.as_str())),
+                delegate: open
+                    .sealing
+                    .ran
+                    .delegate
+                    .as_ref()
+                    .map(DelegateIdentityFacts::of),
             }),
             incarnation: book.incarnation,
             principal: open.principal.as_str(),
@@ -1172,6 +1213,9 @@ struct Ran {
     /// Who minted the credential the unit was admitted on, when core's issuer did (core
     /// issuer design, S14): sealed as the record's minted-via tail. `None` for every other credential.
     minted_via: Option<busbar_kernel_audit::MintedVia>,
+    /// The delegated token the unit was admitted on (A2 v2 section 9): sealed as the record's
+    /// delegate tail. `None` for every other credential.
+    delegate: Option<busbar_kernel_audit::DelegateFacts>,
 }
 
 /// The three readings the drive takes of a unit before it seals: all `0` when not measured.
@@ -1463,7 +1507,8 @@ fn a_local_billing_lane_keeps_only_a_unique_verified_route_destination() {
 
 /// The selected identity a checkpoint captures is borrowed from the open unit; what it writes
 /// is byte for byte what the owned record ([`crate::root::durability::SelectedAuditIdentity`])
-/// writes and reads back, with a user and without, with labels and without.
+/// writes and reads back, with a user and without, with labels and without, with a delegated
+/// token and without (A2 v2 section 9).
 #[cfg(test)]
 #[test]
 fn the_captured_selected_identity_is_the_bytes_its_record_reads_back() {
@@ -1472,30 +1517,64 @@ fn the_captured_selected_identity_is_the_bytes_its_record_reads_back() {
         (Arc::from("x-env"), "prod \"quoted\"".to_owned()),
     ];
     let none: &[(Arc<str>, String)] = &[];
+    let token = busbar_kernel_audit::DelegateFacts {
+        id: "dt_child".to_owned(),
+        chain: vec!["dt_parent".to_owned()],
+        exp: 1_700_000_900,
+        audience: Some("urn:test:mcp".to_owned()),
+        ceiling: Some(5_000_000),
+        scope_digest: [0x5c; 32],
+    };
     for labels in [&kept[..], none] {
         for user in [None, Some("user-1")] {
-            let borrowed = SelectedIdentityFacts {
-                node: 7,
-                boot_nonce: [0xab; 16],
-                user,
-                labels: LabelFacts(labels),
-                minted_via: None,
-            };
-            let owned = crate::root::durability::SelectedAuditIdentity {
-                node: 7,
-                boot_nonce: [0xab; 16],
-                user: user.map(str::to_owned),
-                labels: labels
-                    .iter()
-                    .map(|(name, value)| (name.to_string(), value.clone()))
-                    .collect(),
-                minted_via: None,
-            };
-            let written = busbar_contract::json::to_vec(&borrowed).expect("it serializes");
-            assert_eq!(
-                Some(&written),
-                busbar_contract::json::to_vec(&owned).ok().as_ref()
-            );
+            for delegate in [None, Some(&token)] {
+                let borrowed = SelectedIdentityFacts {
+                    node: 7,
+                    boot_nonce: [0xab; 16],
+                    user,
+                    labels: LabelFacts(labels),
+                    minted_via: None,
+                    delegate: delegate.map(DelegateIdentityFacts::of),
+                };
+                let owned = crate::root::durability::SelectedAuditIdentity {
+                    node: 7,
+                    boot_nonce: [0xab; 16],
+                    user: user.map(str::to_owned),
+                    labels: labels
+                        .iter()
+                        .map(|(name, value)| (name.to_string(), value.clone()))
+                        .collect(),
+                    minted_via: None,
+                    delegate: delegate.map(|delegate| crate::root::durability::CapturedDelegate {
+                        id: delegate.id.clone(),
+                        chain: delegate.chain.clone(),
+                        exp: delegate.exp,
+                        audience: delegate.audience.clone(),
+                        ceiling: delegate.ceiling,
+                        scope_digest: delegate.scope_digest,
+                    }),
+                };
+                let written = busbar_contract::json::to_vec(&borrowed).expect("it serializes");
+                assert_eq!(
+                    Some(&written),
+                    busbar_contract::json::to_vec(&owned).ok().as_ref()
+                );
+                let back: crate::root::durability::SelectedAuditIdentity =
+                    busbar_contract::json::parse(&written).expect("it reads back");
+                assert_eq!(
+                    back.delegate.map(|captured| (
+                        captured.id,
+                        captured.chain,
+                        captured.scope_digest
+                    )),
+                    delegate.map(|token| (
+                        token.id.clone(),
+                        token.chain.clone(),
+                        token.scope_digest
+                    )),
+                    "the captured delegate reads back"
+                );
+            }
         }
     }
 }
@@ -1670,6 +1749,7 @@ impl Sealing {
                 // This seal runs on the port path, which holds no answer verdict of its own.
                 delivery: None,
                 minted_via: ran.minted_via,
+                delegate: ran.delegate,
             },
         };
         let unit = seal.key.get();
