@@ -265,7 +265,7 @@ pub struct RequestSnapshot {
 pub struct RequestIdentity {
     pub plane: String,
     pub phase: String,
-    pub pool: String,
+    pub member_set: String,
     pub ingress_protocol: String,
     pub count: u64,
     /// Existing exhausted/error outcomes; excludes client_error.
