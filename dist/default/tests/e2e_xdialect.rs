@@ -5,7 +5,8 @@
 //! card XD-1). OUR OWN TEST, never called conformance.
 //!
 //! One test per linked plane runs that plane's table (`<plane>-plugin/tests/vendor_spec/xdialect/`
-//! at the revision the engine is pinned to) through `e2e_support::xdialect`; each is gated on the
+//! at the revision the engine is pinned to; A2A uses the engine-owned corpus whose source revision
+//! is recorded in `fixtures/xdialect/a2a/SOURCE.md`) through `e2e_support::xdialect`; each is gated on the
 //! linked plane as `inbound_table.rs` is. A plane whose pinned checkout has no table fails with
 //! `no translation table at the pinned revision`: the red-first record, turned green by its plane
 //! card (XD-2 llm, XD-3 decisions, XD-4 streaming, XD-5 a2a, XD-6 mcp).
