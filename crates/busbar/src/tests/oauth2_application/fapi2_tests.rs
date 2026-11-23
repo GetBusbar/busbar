@@ -428,7 +428,7 @@ async fn serve(fapi2: bool) -> Subject {
             "chain": ["keys", "oauth-resource"],
             "admin_auth": [operator],
             "signing_key": { "file": signing_key },
-            "role_bindings": { "oauth_as": { "read": { "allowed_tools": ["*"] } }, "oauth-resource": { "read": {} } },
+            "role_bindings": { "issuer": { "read": { "allowed_tools": ["*"] } }, "oauth-resource": { "read": {} } },
         },
         "identity-providers": {
             "oauth-resource": {

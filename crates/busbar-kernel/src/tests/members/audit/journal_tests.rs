@@ -655,7 +655,7 @@ fn the_minted_via_tail_is_sealed_journalled_and_digested() {
             body.extend_from_slice(&0u64.to_be_bytes());
         }
         text(&mut body, "minted_via");
-        text(&mut body, "oauth_as");
+        text(&mut body, "issuer");
         text(&mut body, client);
         body
     };
@@ -732,7 +732,7 @@ fn the_minted_via_tail_is_sealed_journalled_and_digested() {
         json::parse_value(busbar_kernel_audit::expose::range_body(&published, 1, 2).as_bytes())
             .unwrap();
     for record in [&body["records"][0], &body["records"][1]] {
-        assert_eq!(record["minted_via_issuer"], "oauth_as", "{record}");
+        assert_eq!(record["minted_via_issuer"], "issuer", "{record}");
         assert_eq!(record["minted_via_client"], "client-1", "{record}");
     }
     assert!(body["records"][0].get("delivery_state").is_none());
@@ -935,7 +935,7 @@ fn the_delegate_tail_is_sealed_journalled_digested_and_bound_to_the_mint_row() {
     let both = seal(
         Some(facts.clone()),
         Some(MintedVia {
-            issuer: "oauth_as".into(),
+            issuer: "issuer".into(),
             client: "client-1".into(),
         }),
     );
