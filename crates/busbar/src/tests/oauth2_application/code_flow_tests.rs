@@ -1,11 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-use super::{
-    application_with_resource_auth_at,
-    browser::{
-        answer_consent, encode_component, location, path_of, percent_decode, query_param, send, Jar,
-    },
+use super::browser::{
+    answer_consent, encode_component, location, path_of, percent_decode, query_param, send, Jar,
 };
 use base64::Engine as _;
 use busbar_contract::json::{self, JsonValueTrait as _};
@@ -18,30 +15,24 @@ const CHALLENGE: &str = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
 const SCOPE: &str = "read";
 /// The operator credential the deployment's admin chain admits (1.6 has no open admin posture): the
 /// operator's browser presents it to the consent page on the admin listener.
-const OPERATOR: &str = crate::root::test_plugins::OPERATOR_TOKEN;
+const OPERATOR: &str = super::NATIVE_OPERATOR;
 
-async fn serve() -> (String, Arc<busbar_kernel::state::App>) {
+async fn serve() -> (String, Arc<busbar_kernel::state::App>, super::NativeIssuer) {
     serve_with_scopes(&[SCOPE]).await
 }
 
-async fn serve_with_scopes(scopes: &[&str]) -> (String, Arc<busbar_kernel::state::App>) {
-    busbar_kernel::snapshot::init_for_test(std::time::Duration::from_secs(3600));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bind");
-    let (admin_listener, admin_listen) = super::bind_admin().await;
-    let origin = format!("https://{}", listener.local_addr().unwrap());
+/// The issuer and its protected resource, booted as the binary boots them: the consent page is
+/// an admin page the native admin listener judges with the operator credential (D135). Returns
+/// the issuer's origin, its published App, and the deployment, held for as long as the test runs.
+async fn serve_with_scopes(
+    scopes: &[&str],
+) -> (String, Arc<busbar_kernel::state::App>, super::NativeIssuer) {
     let config = OauthAsCfg {
         default_grant: scopes.iter().map(|scope| (*scope).into()).collect(),
         ..Default::default()
     };
-    let deployment = super::AsDeployment {
-        public_url: &origin,
-        block: &config,
-    };
-    let app = application_with_resource_auth_at(Some(deployment), true, &admin_listen).await;
-    super::serve_split(Arc::clone(&app), listener, admin_listener, true);
-    (origin, app)
+    let issuer = super::serve_native_issuer("oauth-code-flow", &config).await;
+    (issuer.origin.clone(), Arc::clone(&issuer.app), issuer)
 }
 
 async fn register_client(origin: &str) -> String {
@@ -92,7 +83,7 @@ pub(super) async fn verified_claims(app: &busbar_kernel::state::App, access: &st
 
 #[tokio::test]
 async fn the_authorization_code_flow_mints_and_exchanges_a_code() {
-    let (origin, app) = serve().await;
+    let (origin, app, _issuer) = serve().await;
     let client_id = register_client(&origin).await;
     let client = super::client();
 
@@ -269,7 +260,7 @@ async fn mint_access_token(origin: &str, client_id: &str) -> String {
 
 #[tokio::test]
 async fn dynamic_client_registration_admits_a_client_end_to_end() {
-    let (origin, app) = serve().await;
+    let (origin, app, _issuer) = serve().await;
 
     let resp = super::client()
         .post(format!("{origin}/register"))
@@ -366,7 +357,7 @@ async fn shown_and_granted(
 
 #[tokio::test]
 async fn a_request_naming_no_scope_is_shown_the_default_it_is_granted() {
-    let (origin, app) = serve_with_scopes(&["read", "write"]).await;
+    let (origin, app, _issuer) = serve_with_scopes(&["read", "write"]).await;
     let defaulted = register_client_with_scope(&origin, "read write").await;
     let (shown, granted) = shown_and_granted(&origin, &app, &defaulted, "").await;
     assert_eq!(granted, "read write", "the registered default is granted");
@@ -378,7 +369,7 @@ async fn a_request_naming_no_scope_is_shown_the_default_it_is_granted() {
 
 #[tokio::test]
 async fn the_consent_screen_names_a_requested_scope_and_an_empty_grant() {
-    let (origin, app) = serve().await;
+    let (origin, app, _issuer) = serve().await;
     let client_id = register_client(&origin).await;
     let (shown, granted) = shown_and_granted(&origin, &app, &client_id, "&scope=read").await;
     assert_eq!((shown.as_str(), granted.as_str()), (SCOPE, SCOPE));
@@ -425,7 +416,7 @@ async fn public_client_code(origin: &str, client_id: &str) -> String {
 async fn the_default_profile_binds_public_codes_to_client_redirect_and_pkce() {
     use busbar_contract::json::JsonValueTrait as _;
 
-    let (origin, _) = serve().await;
+    let (origin, _, _issuer) = serve().await;
     let owner = register_client(&origin).await;
     let other = register_client(&origin).await;
     for (case, verifier, redirect, client_id, expected) in [
@@ -486,7 +477,7 @@ async fn the_default_profile_binds_public_codes_to_client_redirect_and_pkce() {
 async fn default_profile_code_reuse_revokes_the_previously_admitted_token() {
     use busbar_contract::json::JsonValueTrait as _;
 
-    let (origin, _) = serve().await;
+    let (origin, _, _issuer) = serve().await;
     let client_id = register_client(&origin).await;
     let code = public_client_code(&origin, &client_id).await;
     let form = [

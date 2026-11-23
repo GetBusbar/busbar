@@ -89,7 +89,12 @@ impl NativeExport {
         let operator = crate::root::test_plugins::bind_operator();
         let mut document = serde_json::json!({
             "providers": {},
-            "auth": {"chain": [], "admin_auth": [operator]},
+            // An empty chain is refused (2723c6e305): the open relay is named, `anonymous`, with its grant.
+            "auth": {
+                "chain": ["anonymous"],
+                "role_bindings": {"anonymous": {"*": {"allowed_pools": ["*"]}}},
+                "admin_auth": [operator]
+            },
             "identity-providers": {operator: {"module": operator, "settings": {"sha256": busbar_contract::redacted::sha256_hex(b"native-export-operator")}}},
             "store": {"module": store_module, "settings": crate::root::test_plugins::application_store_settings(&directory)},
             "advanced": {"block_private_addresses": false},

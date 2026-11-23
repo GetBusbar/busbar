@@ -154,6 +154,11 @@ const REFUSED: &[(&str, &str, &str, Option<&str>)] = &[
 
 const PREFIX: &str = "/api/v1/admin";
 
+/// Writes with no handler refusal on a root with a configured Store: `chain_break` takes no input and
+/// applies there (204, as `a_booted_nodes_recovery_verbs_reach_its_configured_store_through_the_book`
+/// states). Its case is sent and audited the same way, as applied.
+const APPLIED_ON_A_STORE: &[&str] = &["chain_break"];
+
 /// A served root with the operator token `admintok` (full scope) and nothing else configured.
 /// `from_files`: the root was started from `config.json` and `providers.json` on disk, as a
 /// deployment that accepts group and hook changes is (an ephemeral root has no disk base to build
@@ -291,6 +296,12 @@ fn assert_one_row(
         .list_filtered(0, busbar_kernel::audit_ring::MAX_AUDIT_ENTRIES, None, None)
         .into_iter()
         .filter(|row| row.request_id.as_deref() == Some(request_id))
+        // The system row a configuration rebuild writes for the deployment's accepted plaintext
+        // posture inherits the request's id (product behaviour): it is the system's, not the
+        // write's own row.
+        .filter(|row| {
+            !(row.principal == "system" && row.action == "config.insecure_transport_accepted")
+        })
         .collect();
     let Some(action) = action else {
         assert!(
@@ -354,10 +365,17 @@ async fn refused_chunk(index: usize) {
             !matches!(status, 401 | 403 | 429),
             "{verb} must reach its handler (the operator holds full scope): answered {status}"
         );
-        assert!(
-            (400..500).contains(&status),
-            "{verb}'s refused case is refused by its handler: answered {status}"
-        );
+        if APPLIED_ON_A_STORE.contains(&verb.as_str()) {
+            assert!(
+                (200..300).contains(&status),
+                "{verb} applies on a root with a configured store: answered {status}"
+            );
+        } else {
+            assert!(
+                (400..500).contains(&status),
+                "{verb}'s refused case is refused by its handler: answered {status}"
+            );
+        }
         assert_one_row(verb, action.as_deref(), status, &request_id, &key);
     }
     handle.abort();

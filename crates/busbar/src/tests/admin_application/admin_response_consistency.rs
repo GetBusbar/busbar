@@ -124,6 +124,20 @@ async fn admin_responses_are_private_and_snapshot_consistent() {
     let (address, server, _served) = served.into_parts();
     let client = reqwest::Client::new();
     let root = format!("http://{address}/api/v1/admin");
+    // A config resource is tagged `"<deployment_id>.<config_generation>"` (ADMIN-API-1.6 section
+    // 6). The swaps below publish copies that share the serving generation; a committed write
+    // publishes the next one.
+    let etag_at = |generation: u64| {
+        format!(
+            "\"{}.{generation}\"",
+            busbar_kernel::persistence::boot_identity::live()
+                .expect("the served root published its deployment identity")
+                .deployment_id()
+        )
+    };
+    let generation_of = |handle: &Arc<busbar_kernel::state::AppHandle>| {
+        handle.load().config_generation.load(Ordering::Acquire)
+    };
 
     async fn checked(response: reqwest::Response, status: u16) -> json::Value {
         assert_eq!(response.status().as_u16(), status);
@@ -226,6 +240,7 @@ async fn admin_responses_are_private_and_snapshot_consistent() {
     // The task-local observer runs after capture but before projection. The real listener sends
     // the old generation even though another publication has already replaced the live handle.
     let before = handle.load().config_version;
+    let generation_before = generation_of(&handle);
     swap_on_capture.store(true, Ordering::SeqCst);
     let response = client
         .get(format!("{root}/config"))
@@ -233,7 +248,7 @@ async fn admin_responses_are_private_and_snapshot_consistent() {
         .send()
         .await
         .unwrap();
-    assert_eq!(response.headers()["etag"], format!("\"{before}\""));
+    assert_eq!(response.headers()["etag"], etag_at(generation_before));
     let config = checked(response, 200).await;
     assert_eq!(config["version"], before);
     assert_eq!(handle.load().config_version, before + 1);
@@ -242,6 +257,7 @@ async fn admin_responses_are_private_and_snapshot_consistent() {
     // A second generation changes the committed group's value before its mutation echo renders.
     // The echo must remain a successful receipt of the installed value and installed ETag.
     let before = handle.load().config_version;
+    let generation_before = generation_of(&handle);
     swap_on_capture.store(true, Ordering::SeqCst);
     let response = client
         .post(format!("{root}/groups"))
@@ -250,7 +266,7 @@ async fn admin_responses_are_private_and_snapshot_consistent() {
         .send()
         .await
         .unwrap();
-    assert_eq!(response.headers()["etag"], format!("\"{}\"", before + 1));
+    assert_eq!(response.headers()["etag"], etag_at(generation_before + 1));
     let installed = checked(response, 201).await;
     assert_eq!(installed["name"], "snapshot-group");
     assert_eq!(installed["enabled"], true);
@@ -268,6 +284,7 @@ async fn admin_responses_are_private_and_snapshot_consistent() {
             .unwrap()
             .enabled = true;
         let before = current.config_version;
+        let generation_before = generation_of(&handle);
         handle.swap(Arc::new(current)).await;
         swap_on_capture.store(true, Ordering::SeqCst);
         let response = client
@@ -276,7 +293,7 @@ async fn admin_responses_are_private_and_snapshot_consistent() {
             .send()
             .await
             .unwrap();
-        assert_eq!(response.headers()["etag"], format!("\"{before}\""));
+        assert_eq!(response.headers()["etag"], etag_at(generation_before));
         let body = checked(response, 200).await;
         let group = if path == "/groups" {
             body["items"]
@@ -305,6 +322,7 @@ async fn admin_responses_are_private_and_snapshot_consistent() {
         .await
         .unwrap();
         let before = current.config_version;
+        let generation_before = generation_of(&handle);
         let path = if item {
             format!("{}/pending-entry", section.path_root())
         } else {
@@ -318,7 +336,7 @@ async fn admin_responses_are_private_and_snapshot_consistent() {
             .send()
             .await
             .unwrap();
-        assert_eq!(response.headers()["etag"], format!("\"{before}\""));
+        assert_eq!(response.headers()["etag"], etag_at(generation_before));
         let body = checked(response, 200).await;
         let entry = if item {
             &body

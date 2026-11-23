@@ -119,6 +119,11 @@ struct AdminSurface {
     /// straight to the kernel's router (the audit page, an undeclared path) arrives native, as
     /// the listener delivers every request, and the kernel's installed admin chain judges it.
     door_double: bool,
+    /// Where a door double reads the audit page: the kernel's own router over the same App, reached
+    /// native with the live admin door (`the_real_surface_bare_and_mounted`'s reference read). The
+    /// page the kernel serves is the same bytes through the root (proven there); a door double
+    /// holds no native execution the kernel could join a mounted read to.
+    reader: Option<Box<AdminSurface>>,
 }
 
 impl AdminSurface {
@@ -130,6 +135,7 @@ impl AdminSurface {
             bare: false,
             _book: None,
             door_double: false,
+            reader: None,
         }
     }
 
@@ -777,6 +783,7 @@ async fn a_real_verb_still_answers_end_to_end_over_the_admin_listener() {
 }
 
 async fn audit_rows_for(router: &AdminSurface, resource: &str) -> (u16, Vec<u8>) {
+    let router = router.reader.as_deref().unwrap_or(router);
     let (status, body, _headers) = over(
         router,
         "GET",
@@ -1619,6 +1626,9 @@ async fn a_q71_node_replaying(
         busbar_kernel::build_split_routers_with_limits(app, 1 << 20, 0, false);
     let kept = Arc::new(std::sync::Mutex::new(Vec::new()));
     let sink = Arc::clone(&kept);
+    let mut reader =
+        AdminSurface::recording(bare.clone()).served(Arc::clone(&handle), Arc::clone(&auth));
+    reader.bare = true;
     let mut mounted = mounted_over(bare, 1 << 20, door, move |units| {
         units.admin.planes =
             Arc::new(|key: &str| (key == A_SERVED_PLANE.key).then_some(A_SERVED_PLANE));
@@ -1635,6 +1645,7 @@ async fn a_q71_node_replaying(
     .await
     .served(handle, auth);
     mounted.door_double = true;
+    mounted.reader = Some(Box::new(reader));
     (mounted, kept)
 }
 
