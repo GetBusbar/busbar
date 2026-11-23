@@ -107,13 +107,13 @@ pub const TICKET_DOOR: &str = "ticket";
 
 /// The largest record a plane may store with a ticket (IF §12.11 `MAX_TICKET_RECORD`), less the
 /// room the issuer binding takes in the same row.
-const PLANE_RECORD_MAX: usize = 65_536 - BINDING_ROOM;
+pub(crate) const PLANE_RECORD_MAX: usize = 65_536 - BINDING_ROOM;
 
 /// The room kept for the issuer binding in a ticket's row.
-const BINDING_ROOM: usize = 16_384;
+pub(crate) const BINDING_ROOM: usize = 16_384;
 
 /// The mark of a row that carries an issuer binding, and its layout version.
-const BINDING_MARK: &[u8; 4] = b"bbi1";
+pub(crate) const BINDING_MARK: &[u8; 4] = b"bbi1";
 
 /// Whether this module is the verifier of `by`: the table selects it for exactly one way of
 /// verifying. Written with no catch-all arm, so a new way of verifying must say here whether a
@@ -183,12 +183,7 @@ impl Unredeemed {
             // The full node's sweep, out of line: it runs only when the node's book is full.
             self.prune_all(now_s);
             if self.total >= self.caps.per_node {
-                let earliest = self
-                    .by_key
-                    .values()
-                    .filter_map(|held| held.keys().next().copied())
-                    .min()
-                    .unwrap_or(now_s);
+                let earliest = self.earliest_expiry(now_s);
                 return Err(MintRefusal::NodeSaturated {
                     retry_after_secs: retry_after(earliest, now_s),
                 });
@@ -399,40 +394,13 @@ impl Drop for Serving {
 }
 
 /// What a ticket's row says of its issue, beside the plane's own record.
-struct Binding<'a> {
+pub(crate) struct Binding<'a> {
     /// The issuer's governed key, as it was judged when the ticket was minted.
-    key: VirtualKey,
+    pub(crate) key: VirtualKey,
     /// The audience the ticket was minted for: the door it opens. Lent by the mint, or by the row
     /// it was read from.
-    door: &'a str,
-    expires_at: u64,
-}
-
-impl Binding<'_> {
-    /// The row: the mark, the expiry, the door, the key record, then the plane's record. The key
-    /// record is written into the row in place; its length word is filled in after it.
-    fn seal(&self, plane_record: &[u8]) -> Option<Vec<u8>> {
-        let door = self.door.as_bytes();
-        if plane_record.len() > PLANE_RECORD_MAX {
-            return None;
-        }
-        let mut row = Vec::with_capacity(BINDING_ROOM + plane_record.len());
-        row.extend_from_slice(BINDING_MARK);
-        row.extend_from_slice(&self.expires_at.to_be_bytes());
-        row.extend_from_slice(&u16::try_from(door.len()).ok()?.to_be_bytes());
-        row.extend_from_slice(door);
-        let len_at = row.len();
-        row.extend_from_slice(&[0; 4]);
-        busbar_contract::json::to_writer(&mut row, &self.key).ok()?;
-        let key_len = row.len() - len_at - 4;
-        if key_len + door.len() + BINDING_MARK.len() + 8 + 2 + 4 > BINDING_ROOM {
-            return None;
-        }
-        row.get_mut(len_at..len_at + 4)?
-            .copy_from_slice(&u32::try_from(key_len).ok()?.to_be_bytes());
-        row.extend_from_slice(plane_record);
-        Some(row)
-    }
+    pub(crate) door: &'a str,
+    pub(crate) expires_at: u64,
 }
 
 impl<'r> Binding<'r> {

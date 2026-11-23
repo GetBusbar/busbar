@@ -610,11 +610,7 @@ impl NativeDataRoute {
     /// anything, so its shape is never judged first.
     pub(crate) fn holds_scope(&self, key: &VirtualKey) -> bool {
         (super::native_keys::holds_record_scope(&self.record, key)
-            || self
-                .owners
-                .listing_kinds
-                .iter()
-                .any(|kind| crate::plane_grants::grant::holds_kind(key, kind)))
+            || crate::plane_grants::grant::holds_any_kind(key, &self.owners.listing_kinds))
             && (self.admission != Admission::Walk
                 || self.record.scope.is_none()
                 || self.owners.routes.names_a_held_item(key))

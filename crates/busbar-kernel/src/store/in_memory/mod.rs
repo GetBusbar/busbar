@@ -5,9 +5,6 @@ use super::*;
 
 use busbar_kernel::store::{LaneHealthSnapshot, MemberSetCellHealthSnapshot};
 
-#[cfg(any(test, feature = "test-support"))]
-use crate::diagnostics::{diag_warn, LANE_HARD_DOWN};
-
 mod availability;
 mod breaker;
 pub(crate) use breaker::*;
@@ -479,27 +476,6 @@ impl HealthState {
             let _ = cell.record_success(now);
         }
         cell.count_ok();
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn record_hard_down_for(&self, pool: &str, lane: usize, reason: &str) {
-        let ls = self.get_lane(lane);
-
-        *lock_recover(&ls.dead_reason) = reason.to_string();
-        diag_warn!(
-            LANE_HARD_DOWN,
-            member = %ls.member,
-            reason,
-            cooldown_secs = self.unit.hard_down_cooldown_secs(),
-            "lane hard-down; sticky cooldown (recovers via half-open probe)"
-        );
-        let now_secs = Self::now_secs();
-        if self
-            .cell(pool, lane)
-            .hard_down(now_secs, self.unit.hard_down_cooldown_secs())
-        {
-            self.count_trip(ls, now_secs);
-        }
     }
 }
 

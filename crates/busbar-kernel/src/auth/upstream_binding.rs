@@ -73,12 +73,7 @@ pub fn authority(url: &url::Url) -> Option<std::borrow::Cow<'_, str>> {
     let Some(port) = url.port() else {
         return Some(std::borrow::Cow::Borrowed(host));
     };
-    // The host, then `:` and at most five port digits, written into the one buffer returned.
-    let mut out = String::with_capacity(host.len() + 6);
-    out.push_str(host);
-    {
-        use std::fmt::Write as _;
-        let _ = write!(out, ":{port}");
-    }
-    Some(std::borrow::Cow::Owned(out))
+    Some(std::borrow::Cow::Owned(
+        crate::cold::auth::chain::authority_with_port(host, port),
+    ))
 }

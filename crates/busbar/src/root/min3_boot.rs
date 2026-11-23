@@ -1931,7 +1931,7 @@ impl Steps<'_> {
             Arc::new(busbar_kernel::connections::SeatGrants::new(
                 Arc::clone(connections),
                 who.clone(),
-            )) as Arc<dyn busbar_kernel::connections::CallerGrants>
+            ))
         });
         // K9: the seat's egress walk and carrier over the boot's upstream table, under the instance's core-held
         // `insecure_transport.accept`. Neither holds a runtime handle: a session awaits them on its own task.

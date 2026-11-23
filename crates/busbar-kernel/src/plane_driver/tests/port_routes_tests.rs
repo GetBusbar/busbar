@@ -411,6 +411,56 @@ fn a_route_on_a_reserved_issuer_path_refuses_the_plane_naming_route_and_path() {
     );
 }
 
+/// A2-HTTP (A2 design section 5): `/auth/delegate` and every path under it are core's delegated-
+/// credential surface. A plane's data or upgrade route on the collection or under it is refused by
+/// the planner itself, whatever its method and on every boot, naming the route and the path; a
+/// parameter beside the `delegate` literal, or a path that only shares a prefix of its segment,
+/// is not a claim on it.
+#[test]
+fn a_route_on_the_delegate_surface_refuses_the_plane_naming_route_and_path() {
+    let mut post = route(1, 0, AUTH_PRINCIPAL, "/auth/delegate");
+    post.methods = busbar_contract::abi::transport::route::METHOD_POST;
+    let get = route(2, 0, AUTH_PRINCIPAL, "/auth/delegate");
+    let mut delete = route(3, 0, AUTH_PRINCIPAL, "/auth/delegate/{id}");
+    delete.methods = busbar_contract::abi::transport::route::METHOD_DELETE;
+    let under = route(4, 0, AUTH_PRINCIPAL, "/auth/delegate/{*rest}");
+    let upgrade = route(5, ROUTE_UPGRADE, AUTH_PRINCIPAL, "/auth/delegate");
+    for (claim, id, path) in [
+        (post, 1, "/auth/delegate"),
+        (get, 2, "/auth/delegate"),
+        (delete, 3, "/auth/delegate/{id}"),
+        (under, 4, "/auth/delegate/{*rest}"),
+        (upgrade, 5, "/auth/delegate"),
+    ] {
+        let error = match plan(&[claim], None, &none) {
+            Ok(_) => panic!("route {id} on {path} is planned beside core's delegate surface"),
+            Err(error) => error,
+        };
+        assert_eq!(
+            error,
+            RouteRefused::DelegateReserved {
+                route: id,
+                pattern: path.into()
+            }
+        );
+        let text = error.to_string();
+        assert!(
+            text.contains(&format!("route {id}")) && text.contains(path),
+            "the refusal names the route and the path: {text}"
+        );
+    }
+    plan(
+        &[
+            route(1, 0, AUTH_PRINCIPAL, "/auth/{name}"),
+            route(2, 0, AUTH_PRINCIPAL, "/auth/delegates"),
+            route(3, 0, AUTH_PRINCIPAL, "/v1/auth/delegate"),
+        ],
+        None,
+        &none,
+    )
+    .expect("a parameter beside the literal, or another path, is no claim on the delegate surface");
+}
+
 /// The router (matchit 0.8) normalises parameter names: two parameters at one position conflict
 /// only when the patterns are otherwise one route. plane-llm's named and ad hoc paths
 /// (`/{pool}/v1/messages`, `/{provider}/{model}/v1/messages`) mount side by side, as matchit's own

@@ -1,19 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! ONE FEE-LANE RESOLUTION (#44, #47): the settlement lookup (`price_at_card`) and the one
+//! ONE FEE-LANE RESOLUTION (#44, #47): the settlement lookup (`price_at_rate_card`) and the one
 
 use crate::cost::{
-    compose_plane_cards, plane_fee_lane, price_at_card, price_fail_closed, EntryKey, LaneClass,
-    PlaneFees, Posting, Quantity, RateCard, Tally, NANOS_PER_CENT, PER_REQUEST, PER_SESSION,
-    STANDARD_TIER_BP,
+    compose_plane_rate_cards, plane_fee_lane, price_at_rate_card, price_fail_closed, EntryKey,
+    LaneClass, PlaneFees, Posting, Quantity, RateCard, Tally, NANOS_PER_CENT, PER_REQUEST,
+    PER_SESSION, STANDARD_TIER_BP,
 };
 
 /// The lane plane `p` serves traffic on.
 const LANE: &str = "lane-p";
 
-/// A composed card: a flat card (fee 5), plane `p` with a PRESENT card (one lane, `calls` priced)
-fn card() -> RateCard {
+/// A composed rate card: a flat rate card (fee 5), plane `p` with a PRESENT rate card (one lane, `calls` priced)
+fn rate_card() -> RateCard {
     use std::collections::BTreeMap;
     let flat = BTreeMap::from([(
         "lane-flat".to_string(),
@@ -23,7 +23,7 @@ fn card() -> RateCard {
         "p".to_string(),
         BTreeMap::from([(LANE.to_string(), super::zero4())]),
     )]);
-    let map = compose_plane_cards(Some(&flat), &planes).expect("a composed map");
+    let map = compose_plane_rate_cards(Some(&flat), &planes).expect("a composed map");
     RateCard::from_config(
         Some(map.iter().map(|(lane, t)| (lane.as_str(), t.clone()))),
         5,
@@ -66,8 +66,8 @@ fn posting(lane: String, quantities: &[(&'static str, u64)], fee_count: u64) -> 
 }
 
 /// What the accumulator alone makes of the same posting, in whole nano-units.
-fn tallied(card: &RateCard, p: &Posting) -> Result<u128, crate::cost::MoneyError> {
-    let mut tally = Tally::at_card(card);
+fn tallied(rate_card: &RateCard, p: &Posting) -> Result<u128, crate::cost::MoneyError> {
+    let mut tally = Tally::at_rate_card(rate_card);
     tally.row(
         &p.lane,
         p.arrived_ms,
@@ -78,10 +78,10 @@ fn tallied(card: &RateCard, p: &Posting) -> Result<u128, crate::cost::MoneyError
     crate::cost::nanos_of_exact(tally.exact()?)
 }
 
-/// A present plane card: four request units and one session on `p`'s fee lane are 4 × 3 + 1 × 40
+/// A present plane rate card: four request units and one session on `p`'s fee lane are 4 × 3 + 1 × 40
 #[test]
 fn a_fee_lane_on_a_present_plane_card_prices_the_same_on_settlement_and_on_every_read() {
-    let card = card();
+    let rate_card = rate_card();
     let p = posting(
         plane_fee_lane("p"),
         &[(PER_REQUEST, 4), (PER_SESSION, 1)],
@@ -89,11 +89,16 @@ fn a_fee_lane_on_a_present_plane_card_prices_the_same_on_settlement_and_on_every
     );
     let expected = (4 * 3 + 40) * NANOS_PER_CENT;
 
-    assert_eq!(tallied(&card, &p), Ok(expected), "the accumulator's figure");
-    let priced = price_at_card(EntryKey::new(0, [0; 8], 0), &card, &p).expect("the lookup answers");
+    assert_eq!(
+        tallied(&rate_card, &p),
+        Ok(expected),
+        "the accumulator's figure"
+    );
+    let priced = price_at_rate_card(EntryKey::new(0, [0; 8], 0), &rate_card, &p)
+        .expect("the lookup answers");
     assert!(
         !priced.lane_unpriced,
-        "a plane's fee lane is not a lane its card forgot"
+        "a plane's fee lane is not a lane its rate card forgot"
     );
     assert_eq!(
         priced.priced_nanos, expected,
@@ -109,7 +114,7 @@ fn a_fee_lane_on_a_present_plane_card_prices_the_same_on_settlement_and_on_every
     assert_eq!(unit(PER_REQUEST), Some((3 * NANOS_PER_CENT, false)));
     assert_eq!(unit(PER_SESSION), Some((40 * NANOS_PER_CENT, false)));
 
-    let history = crate::cost::History::opening(card, 0);
+    let history = crate::cost::History::opening(rate_card, 0);
     assert_eq!(
         price_fail_closed(&history.current(), &p).map(|p| p.priced_nanos),
         Ok(expected),
@@ -117,14 +122,15 @@ fn a_fee_lane_on_a_present_plane_card_prices_the_same_on_settlement_and_on_every
     );
 }
 
-/// An absent plane card: plane `s` bills its fee units at its own fee, and the lookup's line says
+/// An absent plane rate card: plane `s` bills its fee units at its own fee, and the lookup's line says
 #[test]
 fn a_fee_lane_on_an_absent_plane_card_shows_the_fee_it_bills() {
-    let card = card();
+    let rate_card = rate_card();
     let p = posting(plane_fee_lane("s"), &[(PER_REQUEST, 5)], 0);
     let expected = 5 * 2 * NANOS_PER_CENT;
-    assert_eq!(tallied(&card, &p), Ok(expected));
-    let priced = price_at_card(EntryKey::new(0, [0; 8], 0), &card, &p).expect("the lookup answers");
+    assert_eq!(tallied(&rate_card, &p), Ok(expected));
+    let priced = price_at_rate_card(EntryKey::new(0, [0; 8], 0), &rate_card, &p)
+        .expect("the lookup answers");
     assert_eq!(priced.priced_nanos, expected);
     let line = priced
         .lines
@@ -136,17 +142,17 @@ fn a_fee_lane_on_an_absent_plane_card_shows_the_fee_it_bills() {
     assert!(!line.unpriced);
 }
 
-/// A class that is not a fee class on a present card's fee lane stays a refusal on both paths, and
+/// A class that is not a fee class on a present rate card's fee lane stays a refusal on both paths, and
 #[test]
 fn a_stray_class_on_a_fee_lane_still_refuses_and_an_ordinary_lane_is_untouched() {
-    let card = card();
+    let rate_card = rate_card();
     let stray = posting(plane_fee_lane("p"), &[("calls", 1)], 0);
     assert!(matches!(
-        tallied(&card, &stray),
+        tallied(&rate_card, &stray),
         Err(crate::cost::MoneyError::ClassUnpriced { .. })
     ));
-    let priced =
-        price_at_card(EntryKey::new(0, [0; 8], 0), &card, &stray).expect("the read posture");
+    let priced = price_at_rate_card(EntryKey::new(0, [0; 8], 0), &rate_card, &stray)
+        .expect("the read posture");
     assert!(priced
         .lines
         .iter()
@@ -158,8 +164,9 @@ fn a_stray_class_on_a_fee_lane_still_refuses_and_an_ordinary_lane_is_untouched()
         2,
     );
     let expected = 2 * 7_000 + 2 * 3 * NANOS_PER_CENT;
-    assert_eq!(tallied(&card, &served), Ok(expected));
-    let priced = price_at_card(EntryKey::new(0, [0; 8], 0), &card, &served).expect("priced");
+    assert_eq!(tallied(&rate_card, &served), Ok(expected));
+    let priced =
+        price_at_rate_card(EntryKey::new(0, [0; 8], 0), &rate_card, &served).expect("priced");
     assert_eq!(priced.priced_nanos, expected);
     assert!(!priced.lane_unpriced);
 }
@@ -195,12 +202,12 @@ fn plane_keys() -> Vec<String> {
     ]
 }
 
-/// `RateCard::plane_fee_card` answers the very card `plane_lane` answers for the spelled fee lane:
-/// the same card by address, for every key, so a fee read through it is the fee read before.
+/// `RateCard::plane_fee_rate_card` answers the very rate card `plane_lane` answers for the spelled fee lane:
+/// the same rate card by address, for every key, so a fee read through it is the fee read before.
 #[test]
 fn the_fee_card_by_plane_key_is_the_card_of_the_spelled_fee_lane() {
-    let mut card = card();
-    card.measurements.insert(
+    let mut rate_card = rate_card();
+    rate_card.measurements.insert(
         "kind".to_string(),
         RateCard::from_config(
             None::<std::iter::Empty<(&str, Vec<(&str, Option<u64>)>)>>,
@@ -209,21 +216,21 @@ fn the_fee_card_by_plane_key_is_the_card_of_the_spelled_fee_lane() {
     );
     for plane in plane_keys() {
         let spelled = plane_fee_lane(&plane);
-        let by_lane = card.plane_lane(&spelled).0;
-        let by_key = card.plane_fee_card(&plane);
+        let by_lane = rate_card.plane_lane(&spelled).0;
+        let by_key = rate_card.plane_fee_rate_card(&plane);
         assert!(
             std::ptr::eq(by_lane, by_key),
-            "plane key {plane:?}: the card by key is not the card of its fee lane"
+            "plane key {plane:?}: the rate card by key is not the rate card of its fee lane"
         );
         assert_eq!(by_key.fee(), by_lane.fee(), "plane key {plane:?}");
     }
-    // The readings differ card to card, so the address check above is not vacuous.
-    assert_eq!(card.plane_fee_card("").fee(), 5);
-    assert_eq!(card.plane_fee_card("p").fee(), 3);
-    assert_eq!(card.plane_fee_card("s").fee(), 2);
-    assert_eq!(card.plane_fee_card("absent").fee(), 0);
+    // The readings differ rate card to rate card, so the address check above is not vacuous.
+    assert_eq!(rate_card.plane_fee_rate_card("").fee(), 5);
+    assert_eq!(rate_card.plane_fee_rate_card("p").fee(), 3);
+    assert_eq!(rate_card.plane_fee_rate_card("s").fee(), 2);
+    assert_eq!(rate_card.plane_fee_rate_card("absent").fee(), 0);
     let measured = format!("{}4:kind", crate::cost::MEASUREMENT_LANE_PREFIX);
-    assert_eq!(card.plane_fee_card(&measured).fee(), 9);
+    assert_eq!(rate_card.plane_fee_rate_card(&measured).fee(), 9);
 }
 
 /// `fee_lane_of` is the spelled fee lane of a qualified lane's plane, borrowed from the lane, and

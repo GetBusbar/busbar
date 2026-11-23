@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! **`money = f(ledger_slice, card_history)`** — the ONE function, and the only one.
+//! **`money = f(ledger_slice, rate_card_history)`** — the ONE function, and the only one.
 //!
 //! The governing design states it in one line: *"money is a read-time view —
-//! `price(ledger_slice, card_history) -> Money`, ONE function, called by the admin reads AND the
+//! `price(ledger_slice, rate_card_history) -> Money`, ONE function, called by the admin reads AND the
 //! budget gate."* Everything in this module exists so that sentence is literally true of the code
 //! rather than approximately true of five crates.
 //!
@@ -27,14 +27,14 @@
 //!
 //! # The law, in the order it is applied
 //!
-//! 1. **Each entry resolves its OWN card** — [`HistoryView::card_at`] at the entry's own
-//!    `arrived_ms` (#79). Not the newest card ever authored, not a version stamped into the row.
-//!    "Eras" are not a concept here: a window spanning a card edit is simply this loop doing its
+//! 1. **Each entry resolves its OWN rate card** — [`HistoryView::rate_card_at`] at the entry's own
+//!    `arrived_ms` (#79). Not the newest rate card ever authored, not a version stamped into the row.
+//!    "Eras" are not a concept here: a window spanning a rate card edit is simply this loop doing its
 //!    job, which is also the only answer that holds for the all-time window, which has no boundary
-//!    to apply a card change at.
-//! 2. **No card at all is billing OFF** — every line prices at nothing and the entry contributes
+//!    to apply a rate card change at.
+//! 2. **No rate card at all is billing OFF** — every line prices at nothing and the entry contributes
 //!    zero (#42). This is the one and only circumstance in which a silent zero is the right answer.
-//! 3. **A card present but silent is a REFUSAL** (#42). An unnamed lane, an unnamed class: each
+//! 3. **A rate card present but silent is a REFUSAL** (#42). An unnamed lane, an unnamed class: each
 //!    refuses rather than inventing a zero. The flat fee is a single field, without a
 //!    per-denomination map that could silently default an omitted fee to zero.
 //! 4. **Multiply and add, exactly** — a count at scale 6 times a rate in nano-units per whole unit
@@ -73,7 +73,7 @@ use crate::cost::posting::{checked_apply_tier, STANDARD_TIER_BP};
 use crate::cost::rate::ClassPrice;
 use crate::cost::{NANOS_PER_CENT, NANOS_PER_MICRO};
 
-/// Joins a plane key to its lane: `"<plane>\u{1f}<lane>"` is a lane priced by THAT plane's own card
+/// Joins a plane key to its lane: `"<plane>\u{1f}<lane>"` is a lane priced by THAT plane's own rate card
 pub const PLANE_LANE_SEP: char = '\u{1f}';
 
 /// The scale every [`Money`] figure is held at: six decimal places, i.e. micro-units (#81).
@@ -163,7 +163,7 @@ impl std::fmt::Display for Money {
 /// the part every reserved-four derivation in this tree silently drops.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LedgerEntry {
-    /// The lane the traffic was served on — the card's key for a destination, in whatever spelling
+    /// The lane the traffic was served on — the rate card's key for a destination, in whatever spelling
     /// the plane that served it names its destinations.
     pub lane: String,
     /// The counts, keyed by the meter class the plane declared. Exact, at scale 6.
@@ -210,28 +210,28 @@ impl LedgerEntry {
 pub enum MoneyError {
     /// No entry of the snapshot covers this instant. A hole in the record prices at nothing only if
     /// somebody decides it does, and nobody here does.
-    NoCardInForce {
+    NoRateCardInForce {
         /// The instant that fell in the hole.
         at: u64,
     },
-    /// A present card names no entry for the lane. Fail-closed: a lane the operator forgot bills at
+    /// A present rate card names no entry for the lane. Fail-closed: a lane the operator forgot bills at
     /// a refusal, never for free.
     LaneUnpriced {
         /// The entry that was in force.
-        card_seq: Option<EntryKey>,
-        /// The lane the card is silent about.
+        rate_card_seq: Option<EntryKey>,
+        /// The lane the rate card is silent about.
         lane: String,
     },
-    /// A present card names the lane but not this class. The direct statement of #42: *a hit class
+    /// A present rate card names the lane but not this class. The direct statement of #42: *a hit class
     /// not priced ⇒ REFUSE, never a silent 0*. This is the arm every reserved-four derivation in
     /// the tree is missing, and it is why an open meter class — any count a plane declares beyond
     /// the reserved four — bills as nothing on those paths.
     ClassUnpriced {
         /// The entry that was in force.
-        card_seq: Option<EntryKey>,
+        rate_card_seq: Option<EntryKey>,
         /// The lane the class was reported on.
         lane: String,
-        /// The class the card is silent about.
+        /// The class the rate card is silent about.
         class: String,
     },
     /// A product or a sum left the range. Reported rather than saturated: a saturated total is a
@@ -242,22 +242,25 @@ pub enum MoneyError {
 impl std::fmt::Display for MoneyError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            MoneyError::NoCardInForce { at } => {
+            MoneyError::NoRateCardInForce { at } => {
                 write!(f, "no rate-card entry covers the instant {at}")
             }
-            MoneyError::LaneUnpriced { card_seq, lane } => write!(
+            MoneyError::LaneUnpriced {
+                rate_card_seq,
+                lane,
+            } => write!(
                 f,
                 "rate-card entry {} names no price for lane `{lane}`",
-                EntryName(*card_seq)
+                EntryName(*rate_card_seq)
             ),
             MoneyError::ClassUnpriced {
-                card_seq,
+                rate_card_seq,
                 lane,
                 class,
             } => write!(
                 f,
                 "rate-card entry {} names no price for class `{class}` on lane `{lane}`",
-                EntryName(*card_seq)
+                EntryName(*rate_card_seq)
             ),
             MoneyError::Overflow => {
                 f.write_str("the money arithmetic left the representable range")
@@ -280,7 +283,7 @@ impl std::fmt::Display for EntryName {
     }
 }
 
-/// **THE ONE FUNCTION.** `money = f(ledger_slice, card_history)`.
+/// **THE ONE FUNCTION.** `money = f(ledger_slice, rate_card_history)`.
 pub fn price(ledger: &[LedgerEntry], history: &History) -> Result<Money, MoneyError> {
     price_in_view(ledger, &history.current())
 }
@@ -347,20 +350,20 @@ impl Money {
     }
 }
 
-/// Where a [`Tally`] resolves the card a row prices against.
+/// Where a [`Tally`] resolves the rate card a row prices against.
 #[derive(Clone, Copy)]
 enum Source<'a> {
-    /// A dated history snapshot: each row resolves `card_at(row.arrived_ms)` (#79).
+    /// A dated history snapshot: each row resolves `rate_card_at(row.arrived_ms)` (#79).
     View(HistoryView<'a>),
-    /// One card pinned by the caller, answering for every instant.
-    Card(Option<EntryKey>, &'a crate::cost::rate::RateCard),
+    /// One rate card pinned by the caller, answering for every instant.
+    RateCard(Option<EntryKey>, &'a crate::cost::rate::RateCard),
 }
 
 /// **THE ONE FUNCTION, AS AN ACCUMULATOR.** `money = f(ledger counts, dated ratecard)`.
 ///
 /// Every spend figure in this tree is this fold. [`price`], [`price_in_view`] and [`price_exact`]
 /// drive it over a slice of [`LedgerEntry`]; the metering projection
-/// ([`crate::cost::MeteredRow`]), the settlement lookup ([`crate::cost::price_at_card`]),
+/// ([`crate::cost::MeteredRow`]), the settlement lookup ([`crate::cost::price_at_rate_card`]),
 /// the kernel's enforcement reads and the budget door drive it over the rows THEY hold — borrowed,
 /// with no conversion allocation — because a row is a lane, some counts keyed by class, a fee
 /// count, a tier and an instant in every book, and asking the caller to rebuild a `LedgerEntry`
@@ -370,10 +373,10 @@ enum Source<'a> {
 ///
 /// # The law, per row, in order
 ///
-/// 1. Resolve the row's card — its own instant in a view (#79), or the one pinned card.
-/// 2. **Card ABSENT** (billing off, #42): every class prices at nothing; the flat fee still posts.
+/// 1. Resolve the row's rate card — its own instant in a view (#79), or the one pinned rate card.
+/// 2. **Rate card ABSENT** (billing off, #42): every class prices at nothing; the flat fee still posts.
 ///    The ONLY silent zero.
-/// 3. **Card PRESENT, lane not named**: [`MoneyError::LaneUnpriced`]. **Class not priced** (a hit —
+/// 3. **Rate card PRESENT, lane not named**: [`MoneyError::LaneUnpriced`]. **Class not priced** (a hit —
 ///    a zero count is still a hit): [`MoneyError::ClassUnpriced`]. Never a silent 0 (#42).
 /// 4. Per unit, MULTIPLY: count (scale 6) × integer nano-unit rate → scale 15, exact (#44: a
 ///    per-unit rate is a multiply, never a division, never rounded).
@@ -426,7 +429,7 @@ impl TierSums {
 }
 
 impl<'a> Tally<'a> {
-    /// A tally resolving each row's card from a dated history snapshot at the row's own instant.
+    /// A tally resolving each row's rate card from a dated history snapshot at the row's own instant.
     pub fn in_view(view: HistoryView<'a>) -> Tally<'a> {
         Tally {
             source: Source::View(view),
@@ -434,33 +437,36 @@ impl<'a> Tally<'a> {
         }
     }
 
-    /// A tally pricing every row against ONE card — the reads that hold a current card rather than
-    pub fn at_card(card: &'a crate::cost::rate::RateCard) -> Tally<'a> {
+    /// A tally pricing every row against ONE rate card — the reads that hold a current rate card rather than
+    pub fn at_rate_card(rate_card: &'a crate::cost::rate::RateCard) -> Tally<'a> {
         Tally {
-            source: Source::Card(None, card),
+            source: Source::RateCard(None, rate_card),
             pre_tier: TierSums::default(),
         }
     }
 
-    /// [`Self::at_card`] naming which history entry the pinned card is, for refusals that report it.
-    pub fn at_card_seq(card_seq: EntryKey, card: &'a crate::cost::rate::RateCard) -> Tally<'a> {
+    /// [`Self::at_rate_card`] naming which history entry the pinned rate card is, for refusals that report it.
+    pub fn at_rate_card_seq(
+        rate_card_seq: EntryKey,
+        rate_card: &'a crate::cost::rate::RateCard,
+    ) -> Tally<'a> {
         Tally {
-            source: Source::Card(Some(card_seq), card),
+            source: Source::RateCard(Some(rate_card_seq), rate_card),
             pre_tier: TierSums::default(),
         }
     }
 
-    /// Resolve the card for an instant.
+    /// Resolve the rate card for an instant.
     fn resolve(
         &self,
         at: u64,
     ) -> Result<(Option<EntryKey>, &crate::cost::rate::RateCard), MoneyError> {
         match &self.source {
-            Source::Card(seq, card) => Ok((*seq, *card)),
+            Source::RateCard(seq, rate_card) => Ok((*seq, *rate_card)),
             Source::View(view) => view
-                .card_at(at)
-                .map(|(key, card)| (Some(key), card))
-                .ok_or(MoneyError::NoCardInForce { at }),
+                .rate_card_at(at)
+                .map(|(key, rate_card)| (Some(key), rate_card))
+                .ok_or(MoneyError::NoRateCardInForce { at }),
         }
     }
 
@@ -473,13 +479,13 @@ impl<'a> Tally<'a> {
         counts: impl IntoIterator<Item = (&'c str, Count)>,
         fee_count: Count,
     ) -> Result<(), MoneyError> {
-        let (card_seq, node_card) = self.resolve(arrived_ms)?;
+        let (rate_card_seq, node_rate_card) = self.resolve(arrived_ms)?;
 
-        let pricing = node_card.lane_pricing(lane);
-        let card = pricing.card;
+        let pricing = node_rate_card.lane_pricing(lane);
+        let rate_card = pricing.rate_card;
 
         if !pricing.lane_named() {
-            return Err(crate::cold::tally_lane_unpriced(card_seq, &lane));
+            return Err(crate::cold::tally_lane_unpriced(rate_card_seq, &lane));
         }
         let mut amount: i128 = 0;
         for (class, count) in counts {
@@ -488,7 +494,11 @@ impl<'a> Tally<'a> {
                 ClassPrice::Nanos(nanos) => i128::from(nanos),
 
                 ClassPrice::Unpriced => {
-                    return Err(crate::cold::tally_class_unpriced(card_seq, &lane, &class));
+                    return Err(crate::cold::tally_class_unpriced(
+                        rate_card_seq,
+                        &lane,
+                        &class,
+                    ));
                 }
             };
             let line = count
@@ -498,7 +508,7 @@ impl<'a> Tally<'a> {
             amount = amount.checked_add(line).ok_or(MoneyError::Overflow)?;
         }
 
-        let fee = fee_term(card, fee_count)?;
+        let fee = fee_term(rate_card, fee_count)?;
         let amount = amount.checked_add(fee).ok_or(MoneyError::Overflow)?;
         self.add(tier_bp, amount)
     }
@@ -510,8 +520,8 @@ impl<'a> Tally<'a> {
         tier_bp: u32,
         fee_count: Count,
     ) -> Result<(), MoneyError> {
-        let (_card_seq, card) = self.resolve(arrived_ms)?;
-        let fee = fee_term(card, fee_count)?;
+        let (_rate_card_seq, rate_card) = self.resolve(arrived_ms)?;
+        let fee = fee_term(rate_card, fee_count)?;
         self.add(tier_bp, fee)
     }
 
@@ -523,8 +533,8 @@ impl<'a> Tally<'a> {
         tier_bp: u32,
         fee_count: Count,
     ) -> Result<(), MoneyError> {
-        let (_card_seq, card) = self.resolve(arrived_ms)?;
-        let fee = fee_term(card.lane_pricing(lane).card, fee_count)?;
+        let (_rate_card_seq, rate_card) = self.resolve(arrived_ms)?;
+        let fee = fee_term(rate_card.lane_pricing(lane).rate_card, fee_count)?;
         self.add(tier_bp, fee)
     }
 
@@ -564,10 +574,10 @@ impl<'a> Tally<'a> {
 }
 
 /// The flat fee as a term of the accumulator: minor units lifted to nano-units, times the fee
-fn fee_term(card: &crate::cost::rate::RateCard, fee_count: Count) -> Result<i128, MoneyError> {
+fn fee_term(rate_card: &crate::cost::rate::RateCard, fee_count: Count) -> Result<i128, MoneyError> {
     fee_count
         .micros()
-        .checked_mul(minor_nanos(card.fee())?)
+        .checked_mul(minor_nanos(rate_card.fee())?)
         .ok_or(MoneyError::Overflow)
 }
 

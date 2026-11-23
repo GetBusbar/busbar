@@ -195,18 +195,23 @@ pub trait UnitEnds: Sync {
     fn at_parent_exit(&self, _ctx: &UnitCtx, _accrual: &HoldAccrual) -> Result<(), Refusal> {
         Ok(())
     }
-}
 
-pub trait RouteAwait {
+    /// The route step as the unit awaits it: [`Self::route`], answered at once, unless the units
+    /// route asynchronously (a leg the caller may abandon before it answers).
     fn route_leg<'a>(
         &'a self,
         token: &'a Pass<Route>,
         ctx: &'a UnitCtx,
         destinations: &'a [VerifiedDestination],
-    ) -> RouteLeg<'a>;
+    ) -> RouteLeg<'a> {
+        Box::pin(std::future::ready(self.route(token, ctx, destinations)))
+    }
 
-    fn abandoned(&self, ctx: &UnitCtx, ended: Ended);
+    /// The unit was settled while its route leg was still pending (the caller went away).
+    fn abandoned(&self, _ctx: &UnitCtx, _ended: Ended) {}
 
+    /// The route's pre-admission screen, asked after Approve and before Admit. Lets every unit
+    /// through unless the units screen.
     fn screen<'a>(&'a self, ctx: &'a UnitCtx) -> Screen<'a> {
         let _ = ctx;
         Box::pin(std::future::ready(Ok(())))
@@ -216,22 +221,6 @@ pub trait RouteAwait {
 pub type Screen<'a> = std::pin::Pin<Box<dyn Future<Output = Result<(), Refusal>> + Send + 'a>>;
 
 pub type RouteLeg<'a> = std::pin::Pin<Box<dyn Future<Output = SeatVerdict<Route>> + Send + 'a>>;
-
-struct Blocking<'u, U: ?Sized>(&'u U);
-
-impl<U: Units + ?Sized> RouteAwait for Blocking<'_, U> {
-    fn route_leg<'a>(
-        &'a self,
-        token: &'a Pass<Route>,
-        ctx: &'a UnitCtx,
-        destinations: &'a [VerifiedDestination],
-    ) -> RouteLeg<'a> {
-        let answer = self.0.route(token, ctx, destinations);
-        Box::pin(std::future::ready(answer))
-    }
-
-    fn abandoned(&self, _ctx: &UnitCtx, _ended: Ended) {}
-}
 
 pub struct Run<'r> {
     pub cell: &'r HoldCell,
@@ -306,16 +295,14 @@ pub fn run_unit<U: Units + ?Sized>(
     ctx: &UnitCtx,
     run: Run<'_>,
 ) -> Ended {
-    let blocking = Blocking(units);
-    futures::executor::block_on(run_unit_async(kernel, units, ctx, run, &blocking))
+    futures::executor::block_on(run_unit_async(kernel, units, ctx, run))
 }
 
-pub async fn run_unit_async<U: Units + ?Sized, R: RouteAwait + Sync>(
+pub async fn run_unit_async<U: Units + ?Sized>(
     kernel: &Kernel,
     units: &U,
     ctx: &UnitCtx,
     run: Run<'_>,
-    route: &R,
 ) -> Ended {
     let seal = &kernel.seal;
     let bound_ctx = bound(kernel, ctx);
@@ -324,7 +311,7 @@ pub async fn run_unit_async<U: Units + ?Sized, R: RouteAwait + Sync>(
     run.canary.draft_accepted();
 
     let pending = HoldCount(Some(run.canary));
-    let opened = open_to_door(seal, units, ctx, &run, Some(route)).await;
+    let opened = open_to_door(seal, units, ctx, &run, true).await;
     pending.disarm();
     if !matches!(opened, Ok((Admission::Accrual(_), _))) {
         run.canary.hold_opened();
@@ -378,11 +365,10 @@ pub async fn run_unit_async<U: Units + ?Sized, R: RouteAwait + Sync>(
                     let mut abandoned = Abandoned {
                         kernel,
                         units,
-                        route,
                         ctx,
                         ending: Some((run, settling)),
                     };
-                    let outcome = under_hold(kernel, units, route, taps, ctx, &destinations).await;
+                    let outcome = under_hold(kernel, units, taps, ctx, &destinations).await;
                     abandoned.reached(outcome)
                 }
             }
@@ -392,19 +378,14 @@ pub async fn run_unit_async<U: Units + ?Sized, R: RouteAwait + Sync>(
 
 pub struct Door<'d> {
     pub(crate) seal: &'d KernelSeal,
-    pub(crate) screens: Option<&'d (dyn RouteAwait + Sync)>,
-}
-
-impl<'d> Door<'d> {
-    pub(crate) fn screen(&self, ctx: &'d UnitCtx) -> Option<Screen<'d>> {
-        self.screens.map(|route| route.screen(ctx))
-    }
+    /// Whether the door asks the units' route screen ([`UnitEnds::screen`]) before Admit.
+    pub(crate) screened: bool,
 }
 
 impl std::fmt::Debug for Door<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Door")
-            .field("screens", &self.screens.is_some())
+            .field("screened", &self.screened)
             .finish_non_exhaustive()
     }
 }
@@ -425,9 +406,9 @@ async fn open_to_door<U: Units + ?Sized>(
     units: &U,
     ctx: &UnitCtx,
     run: &Run<'_>,
-    screens: Option<&(dyn RouteAwait + Sync)>,
+    screened: bool,
 ) -> Result<(Admission, Vec<VerifiedDestination>), Refusal> {
-    let governed = units.govern(ctx, Door { seal, screens }).await;
+    let governed = units.govern(ctx, Door { seal, screened }).await;
     governed.map(|governed| {
         if let Some(groups) = &governed.lease {
             draw_lease(ctx, run, groups);
@@ -531,18 +512,18 @@ pub async fn open_unit<U: Units + ?Sized>(
     ctx: &UnitCtx,
     run: Run<'_>,
 ) -> SessionOpen {
-    open_unit_with_screen(kernel, units, ctx, run, None).await
+    open_unit_with_screen(kernel, units, ctx, run, false).await
 }
 
-/// Open through the actual route's pre-admission screen, before any Own hold is admitted.
-pub async fn open_unit_screened<U: Units + ?Sized, R: RouteAwait + Sync>(
+/// Open through the units' pre-admission route screen ([`UnitEnds::screen`]), before any Own hold
+/// is admitted.
+pub async fn open_unit_screened<U: Units + ?Sized>(
     kernel: &Kernel,
     units: &U,
     ctx: &UnitCtx,
     run: Run<'_>,
-    route: &R,
 ) -> SessionOpen {
-    open_unit_with_screen(kernel, units, ctx, run, Some(route)).await
+    open_unit_with_screen(kernel, units, ctx, run, true).await
 }
 
 async fn open_unit_with_screen<U: Units + ?Sized>(
@@ -550,12 +531,12 @@ async fn open_unit_with_screen<U: Units + ?Sized>(
     units: &U,
     ctx: &UnitCtx,
     run: Run<'_>,
-    screens: Option<&(dyn RouteAwait + Sync)>,
+    screened: bool,
 ) -> SessionOpen {
     let seal = &kernel.seal;
     let bound_ctx = bound(kernel, ctx);
     let ctx = &bound_ctx;
-    match open_to_door(seal, units, ctx, &run, screens).await {
+    match open_to_door(seal, units, ctx, &run, screened).await {
         Err(refusal) => {
             let outcome =
                 Outcome::Refused(refusal.step().unwrap_or(StepName::Admit), refusal.reason());
@@ -636,17 +617,16 @@ enum Settling {
     Converted,
 }
 
-struct Abandoned<'k, 'r, U: Units + ?Sized, R: RouteAwait> {
+struct Abandoned<'k, 'r, U: Units + ?Sized> {
     kernel: &'k Kernel,
     units: &'k U,
 
-    route: &'k R,
     ctx: &'k UnitCtx,
 
     ending: Option<(Run<'r>, Settling)>,
 }
 
-impl<U: Units + ?Sized, R: RouteAwait> Abandoned<'_, '_, U, R> {
+impl<U: Units + ?Sized> Abandoned<'_, '_, U> {
     fn reached(&mut self, outcome: Outcome) -> Ended {
         match self.ending.take() {
             Some((run, settling)) => {
@@ -658,7 +638,7 @@ impl<U: Units + ?Sized, R: RouteAwait> Abandoned<'_, '_, U, R> {
     }
 }
 
-impl<U: Units + ?Sized, R: RouteAwait> Drop for Abandoned<'_, '_, U, R> {
+impl<U: Units + ?Sized> Drop for Abandoned<'_, '_, U> {
     fn drop(&mut self) {
         if let Some((run, settling)) = self.ending.take() {
             let ended = terminal(
@@ -671,7 +651,7 @@ impl<U: Units + ?Sized, R: RouteAwait> Drop for Abandoned<'_, '_, U, R> {
                 }),
                 settling,
             );
-            self.route.abandoned(self.ctx, ended);
+            self.units.abandoned(self.ctx, ended);
         }
     }
 }
@@ -760,10 +740,9 @@ fn terminal<U: Units + ?Sized>(
     }
 }
 
-async fn under_hold<U: Units + ?Sized, R: RouteAwait>(
+async fn under_hold<U: Units + ?Sized>(
     kernel: &Kernel,
     units: &U,
-    route: &R,
     taps: Option<&dyn UnitTaps>,
     ctx: &UnitCtx,
     destinations: &[VerifiedDestination],
@@ -777,7 +756,7 @@ async fn under_hold<U: Units + ?Sized, R: RouteAwait>(
         if let Some(taps) = taps {
             taps.routed(ctx, destinations);
         }
-        let leg = route.route_leg(&token, ctx, destinations).await;
+        let leg = units.route_leg(&token, ctx, destinations).await;
         match leg.into_result(seal) {
             Err(refusal) => {
                 Outcome::Failed(refusal.step().unwrap_or(StepName::Route), refusal.reason())

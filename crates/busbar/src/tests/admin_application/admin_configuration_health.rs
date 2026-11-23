@@ -61,6 +61,85 @@ async fn pool_members(
         .collect()
 }
 
+/// A loopback upstream that refuses every request's credential (401, the OpenAI error body).
+fn refusing_upstream() -> String {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind the loopback upstream");
+    let url = format!(
+        "http://127.0.0.1:{}/",
+        listener.local_addr().expect("its address").port()
+    );
+    std::thread::spawn(move || {
+        for mut conn in listener.incoming().flatten() {
+            std::thread::spawn(move || {
+                if crate::test_common::upstream::read_request(&mut conn).is_none() {
+                    return;
+                }
+                crate::test_common::upstream::respond(
+                    &mut conn,
+                    401,
+                    &r#"{"error":{"message":"Incorrect API key provided","type":"invalid_request_error","code":"invalid_api_key"}}"#,
+                );
+            });
+        }
+    });
+    url
+}
+
+/// The llm plane's card for the one lane `m0` the deployment serves: a served call is priced.
+fn priced_m0() -> Value {
+    let rate = busbar_kernel::config::RateEntryCfg {
+        input_utok: 1.0,
+        output_utok: 1.0,
+        cache_write_utok: Some(1.0),
+        ..Default::default()
+    };
+    json::to_value(&std::collections::BTreeMap::from([(
+        "m0".to_string(),
+        rate,
+    )]))
+    .expect("serialize the m0 card")
+}
+
+/// One served chat call on `pool` through the deployment's data listener, as a key granted `pool`
+/// minted over its admin surface, whose upstream refuses the credential: the breaker serving
+/// records into puts the lane hard-down (D228 LANE-HEALTH-FROM-SERVING), as `native_stats_lanes`.
+async fn refused_on_serving(
+    client: &reqwest::Client,
+    served: &crate::distribution::rig::native_admin::ServedAdmin,
+    pool: &str,
+) {
+    let created = client
+        .post(format!("http://{}/api/v1/admin/keys", served.addr))
+        .bearer_auth("admintok")
+        .json(&json::json!({"name": "refused-on-serving", "allowed_pools": [pool]}))
+        .send()
+        .await
+        .expect("the admin surface answers the mint");
+    assert_eq!(created.status().as_u16(), 201, "the admin mint answers 201");
+    let created = json::parse_value(&created.bytes().await.expect("the mint body reads"))
+        .expect("the mint answer is a JSON document");
+    let bearer = created["token"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the mint returns its token once: {created}"));
+    let chat = client
+        .post(format!("http://{}/v1/chat/completions", served.data_addr))
+        .bearer_auth(bearer)
+        .json(&json::json!({
+            "model": pool,
+            "messages": [{"role": "user", "content": "ping"}],
+        }))
+        .send()
+        .await
+        .expect("the data listener answers the chat call");
+    let status = chat.status().as_u16();
+    let body = chat.text().await.expect("the chat answer reads");
+    assert_ne!(
+        status, 200,
+        "the refused credential is not a success: {body}"
+    );
+    crate::native_listener_fixture::retired(served.node()).await;
+}
+
 #[tokio::test]
 async fn test_admin_v1_config_apply_body_swaps_and_carries_health() {
     const CHILD: &str = "BUSBAR_ADMIN_BOOT_6DF4B04AB8AF";
@@ -109,17 +188,19 @@ async fn test_admin_v1_config_apply_body_swaps_and_carries_health() {
         .into_iter()
         .find(|protocol| *protocol == "openai")
         .expect("the actual linked OpenAI provider dialect");
+    let refused = refusing_upstream();
     let definitions = std::collections::HashMap::from([(
         "test-provider".to_string(),
         busbar_contract::json::from_value::<busbar_kernel::config::ProviderDef>(
             &busbar_contract::json::json!({
-                "protocol": protocol, "base_url": "http://127.0.0.1:1/",
+                "protocol": protocol, "base_url": refused,
             }),
         )
         .expect("actual provider definition"),
     )]);
     document["providers"] = json::json!({"test-provider":{"api_key":{"file":upstream_key}}});
     document["pools"] = json::json!({"models": {"m0":{"provider":"test-provider","max_concurrent":4}}, "p":{"members":[{"model":"m0"}]}});
+    document["pools"]["rate_card"] = priced_m0();
     let config_path = dir.join("config.json");
     let providers_path = dir.join("providers.json");
     std::fs::write(
@@ -148,17 +229,11 @@ async fn test_admin_v1_config_apply_body_swaps_and_carries_health() {
         "a fresh boot has no unapplied settings"
     );
 
-    assert!(
-        app.store.record_hard_down_all_cells(
-            0,
-            "tripped before configuration change",
-            busbar_kernel::store::now()
-        ),
-        "the actual destination-wide failure trips the configured m0 lane"
-    );
     let served = prepared.serve(app).await;
-    let (addr, handle, _book) = served.into_parts();
     let client = reqwest::Client::new();
+    // m0 is hard-down on the breaker serving records into before the configuration changes.
+    refused_on_serving(&client, &served, "p").await;
+    let (addr, handle, _book) = served.into_parts();
     let admin = |req: reqwest::RequestBuilder| {
         req.header("authorization", "Bearer admintok")
             .header("content-type", "application/json")
@@ -166,7 +241,7 @@ async fn test_admin_v1_config_apply_body_swaps_and_carries_health() {
 
     let mut body = json::json!({
         "providers": {
-            "test-provider": {"protocol": protocol, "base_url": "http://127.0.0.1:1/"}
+            "test-provider": {"protocol": protocol, "base_url": refused}
         },
         "config": {
             "listen": "127.0.0.1:0",
@@ -176,6 +251,7 @@ async fn test_admin_v1_config_apply_body_swaps_and_carries_health() {
             "identity-providers": identity_providers,
             "providers": {"test-provider": {"api_key": {"file": upstream_key}}},
             "pools": {
+                "rate_card": priced_m0(),
                 "models": {
                     "m0": {"provider": "test-provider", "max_concurrent": 4},
                     "m-applied": {"provider": "test-provider", "max_concurrent": 4}
@@ -286,17 +362,19 @@ async fn test_admin_v1_config_reload_swaps_disk_truth_and_carries_health() {
         .into_iter()
         .find(|protocol| *protocol == "openai")
         .expect("the actual linked OpenAI provider dialect");
+    let refused = refusing_upstream();
     let definitions = std::collections::HashMap::from([(
         "test-provider".to_string(),
         busbar_contract::json::from_value::<busbar_kernel::config::ProviderDef>(
             &busbar_contract::json::json!({
-                "protocol": protocol, "base_url": "http://127.0.0.1:1/",
+                "protocol": protocol, "base_url": refused,
             }),
         )
         .expect("actual provider definition"),
     )]);
     document["providers"] = json::json!({"test-provider":{"api_key":{"file":upstream_key}}});
     document["pools"] = json::json!({"models": {"m0":{"provider":"test-provider","max_concurrent":4}}, "p":{"members":[{"model":"m0"}]}});
+    document["pools"]["rate_card"] = priced_m0();
     let config_path = dir.join("config.json");
     let providers_path = dir.join("providers.json");
     std::fs::write(
@@ -311,6 +389,7 @@ async fn test_admin_v1_config_reload_swaps_disk_truth_and_carries_health() {
     let mut models = document["pools"]["models"].clone();
     models["m-new"] = json::json!({"provider":"test-provider","max_concurrent":4});
     disk["pools"] = json::json!({"models": models, "reload-pool":{"members":[{"model":"m0"},{"model":"m-new"}]}});
+    disk["pools"]["rate_card"] = priced_m0();
     std::fs::write(&config_path, json::to_vec_pretty(&disk).unwrap()).unwrap();
     let (mut app, prepared) = crate::distribution::rig::native_admin::prepare(
         crate::distribution::rig::native_admin::AdminServing::new(
@@ -334,17 +413,11 @@ async fn test_admin_v1_config_reload_swaps_disk_truth_and_carries_health() {
         "a fresh boot has no unapplied settings"
     );
 
-    assert!(
-        app.store.record_hard_down_all_cells(
-            0,
-            "tripped before configuration change",
-            busbar_kernel::store::now()
-        ),
-        "the actual destination-wide failure trips the configured m0 lane"
-    );
     let served = prepared.serve(app).await;
-    let (addr, handle, _book) = served.into_parts();
     let client = reqwest::Client::new();
+    // m0 is hard-down on the breaker serving records into before the configuration changes.
+    refused_on_serving(&client, &served, "p").await;
+    let (addr, handle, _book) = served.into_parts();
     let admin = |req: reqwest::RequestBuilder| req.header("authorization", "Bearer admintok");
 
     let resp = admin(client.post(format!("http://{addr}/api/v1/admin/config/reload")))
@@ -660,17 +733,19 @@ async fn info_readiness_equals_readyz_with_the_upstream_down() {
         .into_iter()
         .find(|protocol| *protocol == "openai")
         .expect("the actual linked OpenAI provider dialect");
+    let refused = refusing_upstream();
     let definitions = std::collections::HashMap::from([(
         "test-provider".to_string(),
         busbar_contract::json::from_value::<busbar_kernel::config::ProviderDef>(
             &busbar_contract::json::json!({
-                "protocol": protocol, "base_url": "http://127.0.0.1:1/",
+                "protocol": protocol, "base_url": refused,
             }),
         )
         .expect("actual provider definition"),
     )]);
     document["providers"] = json::json!({"test-provider":{"api_key":{"file":upstream_key}}});
     document["pools"] = json::json!({"models": {"m0":{"provider":"test-provider","max_concurrent":4}}, "p":{"members":[{"model":"m0"}]}});
+    document["pools"]["rate_card"] = priced_m0();
     let (app, prepared) = crate::distribution::rig::native_admin::prepare(
         crate::distribution::rig::native_admin::AdminServing::new(
             document,
@@ -680,7 +755,7 @@ async fn info_readiness_equals_readyz_with_the_upstream_down() {
     )
     .await;
     let served = prepared.serve(app).await;
-    let (addr, handle, kept) = served.into_parts();
+    let addr = served.addr;
     let client = reqwest::Client::new();
 
     // `/readyz`'s status and `/info`'s readiness, read back to back on one generation.
@@ -723,8 +798,10 @@ async fn info_readiness_equals_readyz_with_the_upstream_down() {
     }
 
     let (_, before) = judged(&client, addr).await;
-    let down_at = busbar_kernel::store::now();
-    kept.hard_down_every_lane(down_at);
+    // The only upstream goes down on the breaker serving records into, within these two readings.
+    let refused_from = busbar_kernel::store::now();
+    refused_on_serving(&client, &served, "p").await;
+    let refused_by = busbar_kernel::store::now();
     let (readyz, after) = judged(&client, addr).await;
     assert_eq!(readyz, 503, "/readyz refuses with the only upstream down");
     let lanes_down = after["reasons"]
@@ -734,10 +811,11 @@ async fn info_readiness_equals_readyz_with_the_upstream_down() {
         .find(|reason| reason["code"].as_str() == Some("BUSBAR-5053"))
         .cloned()
         .unwrap_or_else(|| panic!("/info names no usable lanes (BUSBAR-5053): {after}"));
-    assert_eq!(
-        lanes_down["since_ms"].as_u64(),
-        Some(down_at * 1000),
-        "no usable lanes holds since the lane went down: {after}"
+    let since = lanes_down["since_ms"].as_u64();
+    assert!(
+        since.is_some_and(|since| (refused_from * 1000..=refused_by * 1000).contains(&since)),
+        "no usable lanes holds since the lane went down (between {refused_from}s and \
+         {refused_by}s): {after}"
     );
     for reason in before["reasons"].as_array().expect("reasons").iter() {
         assert!(
@@ -746,6 +824,7 @@ async fn info_readiness_equals_readyz_with_the_upstream_down() {
         );
     }
 
+    let (_, handle, _book) = served.into_parts();
     handle.abort();
     println!("{WITNESS}");
 }

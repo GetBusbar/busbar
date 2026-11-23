@@ -63,8 +63,13 @@ impl TrustedProxies {
     // `read` (configuration time) is in `crate::off_path::auth::login`.
 
     fn trusts(&self, ip: IpAddr) -> bool {
-        self.nets.iter().any(|n| n.covers(ip))
+        any_covers(&self.nets, ip)
     }
+}
+
+/// Whether any of `nets` covers `ip`.
+fn any_covers(nets: &[IpNet], ip: IpAddr) -> bool {
+    nets.iter().any(|n| n.covers(ip))
 }
 
 /// Who sent a request.

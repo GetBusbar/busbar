@@ -189,22 +189,91 @@ impl NativeListener {
         stream: tokio::net::TcpStream,
         security: Option<&Security<TcpCarrier>>,
     ) -> Result<OpenedConnection, InputError> {
+        let Some(security) = security else {
+            return self.plain(stream, Instant::now());
+        };
         let peer = Address::capture(stream.peer_addr().map_err(InputError::Io)?)?;
         let local = Address::capture(stream.local_addr().map_err(InputError::Io)?)?;
-        let secured = match security {
-            None => Secured::plain(self.raw(stream)),
-            // A TLS peer speaks first (its ClientHello): nothing of the handshake (the connection's
-            // storage account, the rustls session and its buffers) is made until its first byte
-            // arrives, inside the same handshake bound a silent peer was always held to.
-            Some(security) => tokio::time::timeout(self.limits.handshake_timeout, async {
-                stream.readable().await?;
-                security.wrap(self.raw(stream)).await
-            })
+        // A TLS peer speaks first (its ClientHello): nothing of the handshake (the connection's
+        // storage account, the rustls session and its buffers) is made until its first byte
+        // arrives, inside the same handshake bound a silent peer was always held to.
+        let mut secured = tokio::time::timeout(self.limits.handshake_timeout, async {
+            stream.readable().await?;
+            security.wrap(self.raw(stream)).await
+        })
+        .await
+        .map_err(|_| InputError::Io(std::io::ErrorKind::TimedOut.into()))?
+        .map_err(InputError::Io)?;
+        // The first head is still due from handshake completion. Until the next readable
+        // record, retain only the funded TLS stream, not a transport, ingress or supervisor.
+        // rustls may already hold plaintext from the handshake's final socket read.
+        let opened = Instant::now();
+        let due = opened
+            .checked_add(self.limits.request_timeout)
+            .ok_or(InputError::Capacity)?;
+        tokio::time::timeout_at(tokio::time::Instant::from_std(due), secured.io.readable())
             .await
-            .map_err(|_| InputError::Io(std::io::ErrorKind::TimedOut.into()))?
-            .map_err(InputError::Io)?,
-        };
-        self.open(secured, peer.as_str(), local.as_str())
+            .map_err(|_| {
+                InputError::Delivery(busbar_contract::response_delivery::ResponseStop::Deadline)
+            })?
+            .map_err(InputError::Io)?;
+        self.open(secured, peer.as_str(), local.as_str(), opened)
+    }
+
+    /// A plain peer's first byte, awaited before anything of its connection is made: until it
+    /// arrives the connection holds its socket and this wait, not its storage account, transport
+    /// session, ingress or supervisor (as a TLS peer holds nothing of its handshake before its
+    /// ClientHello). `opened` is the connection's one opening reading, taken at accept: a peer that
+    /// sends nothing is closed when its first head falls due (`opened` plus the request bound), as
+    /// the supervisor would close it. `Ok(false)`: the listener stopped first, and the connection
+    /// ends as a drained one does, having sent and been sent nothing.
+    pub(crate) async fn first_byte(
+        &self,
+        stream: &tokio::net::TcpStream,
+        opened: Instant,
+        stopped: &mut tokio::sync::watch::Receiver<bool>,
+    ) -> Result<bool, InputError> {
+        let due = opened
+            .checked_add(self.limits.request_timeout)
+            .ok_or(InputError::Capacity)?;
+        let mut due = std::pin::pin!(tokio::time::sleep_until(tokio::time::Instant::from_std(
+            due
+        )));
+        loop {
+            if *stopped.borrow() {
+                return Ok(false);
+            }
+            tokio::select! {
+                ready = stream.readable() => return ready.map(|()| true).map_err(InputError::Io),
+                () = due.as_mut() => {
+                    return Err(InputError::Delivery(
+                        busbar_contract::response_delivery::ResponseStop::Deadline,
+                    ));
+                },
+                changed = stopped.changed() => {
+                    if changed.is_err() {
+                        return Ok(false);
+                    }
+                },
+            }
+        }
+    }
+
+    /// The plain connection, opened at `opened` (its accept): the socket under its storage account,
+    /// observed unbuffered.
+    pub(crate) fn plain(
+        &self,
+        stream: tokio::net::TcpStream,
+        opened: Instant,
+    ) -> Result<OpenedConnection, InputError> {
+        let peer = Address::capture(stream.peer_addr().map_err(InputError::Io)?)?;
+        let local = Address::capture(stream.local_addr().map_err(InputError::Io)?)?;
+        self.open(
+            Secured::plain(self.raw(stream)),
+            peer.as_str(),
+            local.as_str(),
+            opened,
+        )
     }
 
     /// The accepted socket under the connection's own storage account, observed unbuffered.
@@ -223,6 +292,7 @@ impl NativeListener {
         mut io: SecuredIo<Secured<TcpCarrier>>,
         peer: &str,
         local: &str,
+        opened: Instant,
     ) -> Result<OpenedConnection, InputError> {
         let alpn = io.tls_handshake.as_ref().and_then(|info| info.alpn());
         let alpn = alpn
@@ -262,9 +332,9 @@ impl NativeListener {
         );
         // Empty: its arrays and its wake cell are made with the first response (allocation ruling).
         let delivery = DeliveryLedger::default();
-        // The connection's one opening reading: the transport's clock starts at it, and the first
-        // head is due by it plus the request bound (a connection that sends nothing is closed then).
-        let opened = Instant::now();
+        // `opened`, the connection's one opening reading: the transport's clock starts at it, and
+        // the first head is due by it plus the request bound (a connection that sends nothing is
+        // closed then).
         let first_head_due = opened
             .checked_add(self.limits.request_timeout)
             .ok_or(InputError::Capacity)?;

@@ -984,10 +984,21 @@ debug = "line-tables-only"
 # profiles for this workspace, so that one never reached here). Every package but this one is
 # outside this workspace, so the core crates beside it are optimised in tests too: the end-to-end
 # tests run the real binary, and their speed cases (e2e_keepalive_latency) time a build optimised
-# as the release is, not one at opt-level 0. Debug assertions and overflow checks stay on; this
-# package keeps opt-level 0. `test` only: `cargo build` (build-check's binary) keeps `dev` as it is.
+# as the release is, not one at opt-level 0. Debug assertions and overflow checks stay on. `test`
+# only: `cargo build` (build-check's binary) keeps `dev` as it is.
 [profile.test.package."*"]
 opt-level = 3
+
+# This package is the composition root (crates/busbar/src, compiled here as `busbar-default`; there
+# is no package named `busbar` in this workspace). The end-to-end tests run its `busbar` binary, so
+# it is optimised in tests as the release is: an idle connection's state is the root's long-lived
+# connection futures, whose size at opt-level 0 is not the shipped size (e2e_idle_connection_memory
+# measures resident bytes per connection against v1.5.5's release figure; D348). Debug assertions
+# and overflow checks stay on.
+[profile.test.package.busbar-default]
+opt-level = 3
+debug-assertions = true
+overflow-checks = true
 
 [profile.release]
 # Tuned for the shipped "deploy-and-done" binary: max optimization and smallest size,
