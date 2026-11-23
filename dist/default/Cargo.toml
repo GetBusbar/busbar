@@ -702,11 +702,11 @@ busbar-transport-webrtc = { git = "https://github.com/GetBusbar/busbar-transport
 # a parented upserted plane record is keyed on its own id, so get/delete by (kind, id) reach it.
 # Explicit usage cleanup preserves billing; unsigned expiry cells retain permanent node claims.
 busbar-store-memory = { git = "https://github.com/GetBusbar/busbar-store-memory", rev = "150e4f6a99004244e5fc977a0f8e367a6ae13ddf" }
-# Published MIN-3 MCP implementation, linked through its PLUGIN header. 2c26c0c is on the plane's integration branch,
-# containing 4aa7094 (with 787d702), D_ROUTE_EMPTY_WALK, drift re-verify-on-call and the progress relay: its logic crate is busbar-plane-tools (PLANE-RENAME-NOUNS; the old alias mcp and
+# Published MIN-3 MCP implementation, linked through its PLUGIN header. 6e52b0f is on the plane's integration branch,
+# containing 4aa7094 (with 787d702), D_ROUTE_EMPTY_WALK and drift re-verify-on-call: its logic crate is busbar-plane-tools (PLANE-RENAME-NOUNS; the old alias mcp and
 # identity busbar-plane-mcp stay former_names). It names busbar-contract and busbar-plugin-abi at core ea50447
 # by the github URL, which the [patch] below resolves to this tree's crates. The instance name stays `mcp`.
-busbar-plane-tools = { git = "https://github.com/GetBusbar/busbar-plane-mcp", rev = "2bf8ebb27d55fc9cf2de52a765f49f87ebeb42d2" }
+busbar-plane-tools = { git = "https://github.com/GetBusbar/busbar-plane-mcp", rev = "968fcc2e530a819160a88456045821b38f8bbc44" }
 # Published MIN-3 decisions implementation, linked through its PLUGIN header. 096aaef states its members
 # at D_UPSTREAM_PATH /models/* (ROOT-TERM-CUT G4, CM-1): `decisions.models` routes through the provider catalog.
 # 580aefa (integration head) refuses an unknown section member by name and renders the unverified 401 in the
