@@ -90,6 +90,17 @@ impl CoreKey {
         self.authority.expires_at()
     }
 
+    /// Whether the token is a delegated `bbd_` token: its key is an effective key over the
+    /// root's row, and no further authority (a ticket) is derived from it.
+    pub(crate) fn delegated(&self) -> bool {
+        self.authority.delegate_claims().is_some()
+    }
+
+    /// The delegate's claims, when the token is a delegated `bbd_` token.
+    pub(crate) fn delegate(&self) -> Option<&crate::governance::delegate_token::DelegateClaims> {
+        self.authority.delegate()
+    }
+
     /// The key as it stands now, re-judged with no verifier call: the token unexpired, its
     /// audience still the route's, its signer still this engine's, the key not revoked, not held,
     /// not expired, not rotated and not deleted. Disabled is a verified caller whose key the
@@ -173,6 +184,7 @@ impl<'h> Presented<'h> {
     }
 
     /// Whether any carrier line holds a core-signed token.
+    #[cfg(test)]
     pub(crate) fn core_presented(&self) -> bool {
         self.core_lines != 0
     }
