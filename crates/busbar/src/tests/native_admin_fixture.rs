@@ -135,7 +135,7 @@ impl AdminServing {
         self
     }
 
-    /// Bind no money book at preparation: the test binds the rate-card history (`ROOT_CARD`)
+    /// Bind no money book at preparation: the test binds the rate-card history (`ROOT_RATE_CARD`)
     /// itself, and [`Prepared::serve`] then binds the book over that kept history
     /// (`boot::book_over_kept_prices`) and confirms the limits.
     #[must_use]
@@ -272,6 +272,16 @@ fn exact_numbers(value: &mut busbar_contract::json::Value) {
     }
 }
 
+/// `document` as the deployment boots it ([`AdminServing::new`]): the JSON value with every
+/// old-library number token read as its exact number. A test writing the `config.yaml` its
+/// deployment reads writes this, so the file states the numbers the boot read, not token maps.
+pub(crate) fn exact_document(document: impl serde::Serialize) -> busbar_contract::json::Value {
+    let mut document = busbar_contract::json::to_value(&document)
+        .expect("the deployment document is a JSON value");
+    exact_numbers(&mut document);
+    document
+}
+
 /// The served deployment: its admin listener's address, its data listener's address, the admin
 /// serving task, and (through [`Kept`]) the published App, the money book and every owner kept
 /// for as long as it serves.
@@ -351,6 +361,17 @@ impl Kept {
         self.publish_document(|_| {}, edit).await
     }
 
+    /// [`Self::publish_variant`] whose commit awaits `persist` before it publishes: a test holds
+    /// the configuration transaction open there and releases it when its assertion is made.
+    pub(crate) async fn publish_variant_persisting(
+        &self,
+        edit: impl FnOnce(&mut busbar_kernel::state::App) + Send + 'static,
+        persist: impl std::future::Future<Output = Result<(), String>> + Send + 'static,
+    ) -> Arc<busbar_kernel::state::App> {
+        self.publish_document_persisting(|_| {}, edit, persist)
+            .await
+    }
+
     /// [`Self::publish_variant`] over the served document with `amend` applied to it first (a price
     /// a test moves between generations): the next generation reads the amended document through
     /// the same admitted read and native candidate factory.
@@ -358,6 +379,17 @@ impl Kept {
         &self,
         amend: impl FnOnce(&mut busbar_contract::json::Value),
         edit: impl FnOnce(&mut busbar_kernel::state::App) + Send + 'static,
+    ) -> Arc<busbar_kernel::state::App> {
+        self.publish_document_persisting(amend, edit, async { Ok(()) })
+            .await
+    }
+
+    /// [`Self::publish_document`] whose commit awaits `persist` before it publishes.
+    async fn publish_document_persisting(
+        &self,
+        amend: impl FnOnce(&mut busbar_contract::json::Value),
+        edit: impl FnOnce(&mut busbar_kernel::state::App) + Send + 'static,
+        persist: impl std::future::Future<Output = Result<(), String>> + Send + 'static,
     ) -> Arc<busbar_kernel::state::App> {
         use busbar_kernel::config::transaction::{Outcome, TxnError};
         let mut document = self.resolution.document.clone();
@@ -389,7 +421,7 @@ impl Kept {
                     let value = Arc::clone(&next);
                     Ok(Outcome::commit_rates_async_then(
                         next,
-                        async { Ok(()) },
+                        persist,
                         limits,
                         "served admin fixture variant".to_owned(),
                         // A document with a signing key yields the governance credential rotation

@@ -168,7 +168,7 @@ impl FileImages {
     }
 
     /// Publish these images' hook facts (WP3 hook step): the one source config validation reads hook names,
-    /// linkage and ranking words from. Called by the stage that prepares the images it serves or validates, never
+    /// linkage and ordering words from. Called by the stage that prepares the images it serves or validates, never
     /// by a per-read phase one (which mutates nothing).
     pub(crate) fn publish_hooks(&self) {
         crate::root::off_path::hooks::publish_images(
@@ -237,12 +237,14 @@ impl FileImages {
     /// kinds and `D_CHECKED_KIND` kinds, its usage classes and whether it declares
     /// `D_LEGACY_CLASS`) becomes its row in `plane_decls()`, linked and dropped in alike. Called by
     /// the start stage beside [`Self::publish_scope_kinds`]. `Err`: two images declare the 1.5.5
-    /// count columns.
+    /// count columns, or an image declares a dialect word (`D_DIALECT`) that an image admitted
+    /// before it declares (`DialectWords`: a provider's `protocol` names exactly one plane).
     pub(crate) fn publish_planes(&self) -> Result<(), String> {
         use busbar_kernel::plane_driver::registry::{
-            described_plane, install_described_planes, DescribedPlane,
+            described_plane, install_described_planes, DescribedPlane, DialectWords,
         };
         let mut decls = Vec::new();
+        let mut words = DialectWords::default();
         for (identity, alias) in &self.aliases {
             let Some(describe) = self
                 .images
@@ -289,7 +291,8 @@ impl FileImages {
                         Some((&**name, source))
                     })
                     .collect();
-            decls.push(described_plane(&DescribedPlane {
+            let dialects: Vec<&str> = describe.dialects.iter().map(|word| &**word).collect();
+            let plane = DescribedPlane {
                 instance,
                 section,
                 kinds: &kinds,
@@ -297,7 +300,10 @@ impl FileImages {
                 legacy: !describe.legacy_classes.is_empty(),
                 required_sections: &required,
                 record_attributes: &record_attributes,
-            }));
+                dialects: &dialects,
+            };
+            words.admit(&plane)?;
+            decls.push(described_plane(&plane));
         }
         install_described_planes(decls)
     }
@@ -757,7 +763,7 @@ fn with_http_instances(
         })
         .collect();
     // Where each instance's registrations sit in its block (its describe's D_UPSTREAM_PATH, for a
-    // plane that states no dialect): the read takes core's words off them there.
+    // plane that states no caller wording): the read takes core's words off them there.
     let registrations: Vec<(String, Vec<String>)> = sections
         .names()
         .filter_map(|name| {

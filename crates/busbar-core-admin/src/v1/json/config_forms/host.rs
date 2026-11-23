@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Host-owned loader input and the installed OAuth owner's separately declared grammar.
+//! Host-owned loader input and the installed authorization-server owner's declared grammar.
 use serde_json::{json, Map, Value};
 
 pub(super) fn definitions(defs: &mut Map<String, Value>) {
@@ -29,7 +29,7 @@ pub(super) fn definitions(defs: &mut Map<String, Value>) {
         annotate_integer_tokens(schema);
     }
     defs.insert("Plugins".into(), loader);
-    let oauth = match busbar_kernel::issuer::seam::input_schema() {
+    let issuer = match busbar_kernel::issuer::seam::input_schema() {
         Some(schema) => serde_json::from_slice(
             &busbar_contract::json::to_vec(&schema).expect("the owner's schema is JSON"),
         )
@@ -38,7 +38,7 @@ pub(super) fn definitions(defs: &mut Map<String, Value>) {
             json!({"not":{},"x-busbar-supported":false,"description":"This build has no installed OAuth authorization-server input owner. Do not invent OAuth fields or send a configured block."})
         }
     };
-    defs.insert("OAuthAS".into(), oauth);
+    defs.insert("OAuthAS".into(), issuer);
 }
 
 fn annotate_integer_tokens(value: &mut Value) {
