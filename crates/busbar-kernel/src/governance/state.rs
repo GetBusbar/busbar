@@ -185,7 +185,7 @@ impl GovState {
 
     fn from_identity_cache(
         core: Arc<crate::persistence::facade::CoreStore>,
-        signer: Option<crate::governance::signing::TokenSigner>,
+        keys: Option<SigningKeys>,
         caches: Arc<RwLock<GovCaches>>,
         refresh_order: Arc<CacheOrder>,
         denylist: Arc<revocation::RevocationSync>,
@@ -193,7 +193,8 @@ impl GovState {
         let mut boot_caller_ref = busbar_contract::secure::SecureArray::<32>::zeroed();
         busbar_contract::crypto::fill(&mut boot_caller_ref[..])
             .expect("OS randomness for the per-boot caller-reference key");
-        let at_rest = signer.as_ref().map(|s| {
+        let signer = keys.as_ref().map(|k| &k.signer);
+        let at_rest = signer.map(|s| {
             Arc::new(super::at_rest::AtRestKeys::from_signing_secret(
                 &s.secret_bytes(),
             ))
@@ -225,13 +226,13 @@ impl GovState {
             unit_checkpoints,
             admissions,
             money_view: money_view::MoneyView::default(),
-            caller_refs: Arc::new(RwLock::new(Some(Arc::new(match signer.as_ref() {
+            caller_refs: Arc::new(RwLock::new(Some(Arc::new(match signer {
                 Some(s) => crate::auth::CallerRefKey::derive(&s.secret_bytes()),
                 None => crate::auth::CallerRefKey::derive(&boot_caller_ref[..]),
             })))),
             deployment_caller_ref: RwLock::new(None),
             boot_caller_ref,
-            signing: RwLock::new(signer.map(|s| Arc::new(SigningMaterial::new(s)))),
+            signing: RwLock::new(keys.map(|k| Arc::new(SigningMaterial::new(k)))),
             at_rest: RwLock::new(at_rest),
             denylist,
             refresh_order,
@@ -811,14 +812,22 @@ impl GovState {
         self.caches.write().unwrap_or_else(|p| p.into_inner())
     }
 
+    /// Installs `signer` with no signing-key rotation in progress (no verify-only delegate keys).
     pub fn set_signing_key(&self, signer: Option<crate::governance::signing::TokenSigner>) {
+        self.set_signing_keys(signer.map(SigningKeys::from));
+    }
+
+    /// Installs the resolved `auth.signing_key` and its `auth.signing_keys_verify_only` secrets, at
+    /// boot and on every reload: the delegate keyset is rebuilt from both, so a delegate signed under a
+    /// verify-only key verifies exactly while that key is listed.
+    pub fn set_signing_keys(&self, keys: Option<SigningKeys>) {
         // The at-rest key is derived from the signing secret, so the two move together.
-        let at_rest = signer.as_ref().map(|s| {
+        let at_rest = keys.as_ref().map(|k| {
             Arc::new(super::at_rest::AtRestKeys::from_signing_secret(
-                &s.secret_bytes(),
+                &k.signer.secret_bytes(),
             ))
         });
-        let next = signer.map(|s| Arc::new(SigningMaterial::new(s)));
+        let next = keys.map(|k| Arc::new(SigningMaterial::new(k)));
         *self.signing.write().unwrap_or_else(|e| e.into_inner()) = next;
         *self.at_rest.write().unwrap_or_else(|e| e.into_inner()) = at_rest;
         self.refresh_caller_refs();
