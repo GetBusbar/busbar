@@ -1020,7 +1020,7 @@ crate::kind! {
             /// low-balance notice (`piece(FROM_CORE, 0, P_LOW_BALANCE, LowBalanceRec)`) on its live sessions.
             /// Absent: core sends neither and ends a held unit exactly as before (no last message from the
             /// plane). A describe written without it still loads.
-            D_ENDING = 0x01BA;
+            D_ENDING = 0x01B9;
             /// 1.6 growth, describe: RFC 6901 pointer (same grammar and rules as D_UPSTREAM_PATH) to this plane's
             /// member groups. Core applies its group settings (breaker, on_exhausted, affinity, gates, tier) there
             /// and names no group key of its own. At most four.
