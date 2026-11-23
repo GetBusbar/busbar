@@ -210,7 +210,7 @@ pub(crate) fn prepare(
     tls_cfg: Option<&TlsCfg>,
     resolver: &SecretResolver,
     transport_capable: bool,
-) -> Result<Arc<Tls>, FailClosed> {
+) -> Result<Tls, FailClosed> {
     prepare_for_alpn(label, tls_cfg, resolver, transport_capable, &ALPN_OFFER)
 }
 
@@ -220,8 +220,8 @@ pub(crate) fn prepare_for_alpn(
     resolver: &SecretResolver,
     transport_capable: bool,
     alpn: &[&[u8]],
-) -> Result<Arc<Tls>, FailClosed> {
-    // TLS is the default: no config is a refusal, never a plaintext wrap (THREAT_MODEL T13).
+) -> Result<Tls, FailClosed> {
+    // TLS is the default: no config is a refusal, never a plaintext wrap (threat analysis, T13).
     let Some(tls) = tls_cfg else {
         return Err(FailClosed::NoTls {
             label: label.to_string(),
@@ -238,7 +238,7 @@ pub(crate) fn prepare_for_alpn(
             reason,
         }
     })?;
-    Ok(Arc::new(Tls::new(config)))
+    Ok(Tls::new(config))
 }
 
 // ---------------------------------------------------------------------------------------------
