@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 use super::*;
-use crate::config::card::RateCardFields;
+use crate::config::rate_card::RateCardFields;
 use busbar_kernel_ledger::cost::{ClassPrice, LaneClass, RateCard};
 
 fn cards(text: &str) -> PluginRateCards {

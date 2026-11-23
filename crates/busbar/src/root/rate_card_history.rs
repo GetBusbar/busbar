@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 //! Root wiring and historical node-journal input conversion. Price persistence,
 //! pending ownership, publication and recovery live in kernel governance.
-use busbar_kernel::config::card::RateCardFields;
+use busbar_kernel::config::rate_card::RateCardFields;
 pub use busbar_kernel::governance::persistence::prices::runtime::PriceTableStore;
 #[cfg(test)]
 use busbar_kernel::governance::persistence::prices::{EntryAuthor, StoredEntry};
@@ -127,7 +127,7 @@ pub fn migrated(chains: &[Chain], writer: u64) -> Result<Vec<StoredEntry>, Strin
                 base: None,
                 writer,
                 set_fields: Vec::new(),
-                card: fields,
+                rate_card: fields,
                 correction: None,
             });
         }
@@ -143,7 +143,11 @@ pub fn migrated(chains: &[Chain], writer: u64) -> Result<Vec<StoredEntry>, Strin
             }
             opened = true;
         }
-        seen.insert((digest_hex(&e.card), e.effective_from, e.effective_until))
+        seen.insert((
+            digest_hex(&e.rate_card),
+            e.effective_from,
+            e.effective_until,
+        ))
     });
     Ok(out)
 }

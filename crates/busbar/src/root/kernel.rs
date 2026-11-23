@@ -6,7 +6,7 @@ pub use super::auth_bindings;
 use std::sync::{Arc, LazyLock, Mutex};
 
 use busbar_contract::caps::{Admittance, Grant, Hold, PrincipalId};
-use busbar_kernel::config::card::RateCardFields;
+use busbar_kernel::config::rate_card::RateCardFields;
 use busbar_kernel::inflight::ArrivalDoor;
 
 #[must_use]
@@ -497,7 +497,7 @@ impl RootHistory {
                 .effective_until
                 .ok_or_else(|| AmendRefused::Store("an amend must name its end".to_string()))?;
             let original = store_base.ok_or(AmendRefused::NoSolePriceTable)?;
-            let base_rate_card = original.card;
+            let base_rate_card = original.rate_card;
             let cells: Vec<(String, String, u64)> = correction
                 .cells
                 .iter()

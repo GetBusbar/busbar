@@ -49,7 +49,7 @@ fn the_dated_read_through_the_facade_prices_the_opening_card_as_the_current_read
         requests: 3,
         ..UsageBreakdown::default()
     };
-    let history = Arc::new(cost::History::opening(model.card().clone(), 0));
+    let history = Arc::new(cost::History::opening(model.rate_card().clone(), 0));
     let view: cost::HistoryView<'_> = history.current();
     let (_, card) = view
         .rate_card_at(0)

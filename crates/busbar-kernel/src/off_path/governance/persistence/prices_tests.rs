@@ -271,7 +271,7 @@ fn entry(time: u64, base: Option<EntryKey>) -> StoredEntry {
         base,
         writer: 42,
         set_fields: vec!["per_request_fee".into()],
-        card: RateCardFields {
+        rate_card: RateCardFields {
             per_request_fee: time as i64,
             ..RateCardFields::default()
         },
@@ -838,7 +838,7 @@ async fn runtime_unknown_void_readback_does_not_publish_or_rewrite_its_original(
     let base = book.own().unwrap().0;
     let time = crate::store::now_ms() + 60_000;
     let mut future = entry(time, Some(base));
-    future.card.per_request_fee = 7;
+    future.rate_card.per_request_fee = 7;
     let key = future.key;
     applied(
         &store.prices(),
@@ -894,7 +894,11 @@ async fn runtime_serving_boot_refuses_historical_import_without_writing() {
     let book = runtime::PriceTableStore::new(store, 42, runtime_rates).unwrap();
     let historical = entry(1, None);
     assert!(book
-        .boot(&historical.card, "serving boot", vec![historical.clone()])
+        .boot(
+            &historical.rate_card,
+            "serving boot",
+            vec![historical.clone()]
+        )
         .await
         .is_err());
     assert!(backend.state.lock().unwrap().sent.is_empty());
@@ -941,7 +945,7 @@ fn counts(backend: &Backend) -> (usize, usize) {
 
 async fn foreign_future_entry(store: &CoreStore, time: u64, base: EntryKey) -> EntryKey {
     let mut future = entry(time, Some(base));
-    future.card.per_request_fee = i64::try_from(time % 1000).unwrap() + 3;
+    future.rate_card.per_request_fee = i64::try_from(time % 1000).unwrap() + 3;
     let key = future.key;
     applied(
         &store.prices(),

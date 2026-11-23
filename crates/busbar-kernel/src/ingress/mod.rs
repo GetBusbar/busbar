@@ -370,7 +370,7 @@ fn export_request_log(
             correlation_id: None,
             ts: busbar_kernel::store::now(),
             ingress_protocol: Some(ingress_protocol),
-            pool: Some(member_set),
+            member_set: Some(member_set),
             outcome,
             latency_ms,
             labels: &[],

@@ -41,7 +41,7 @@ impl RateCommit for PendingRate {
 impl RateApply for Recorder {
     fn prepare<'a>(
         &'a self,
-        _: &'a busbar_kernel::config::card::RateCardFields,
+        _: &'a busbar_kernel::config::rate_card::RateCardFields,
         rates: &'a RawRates<'_>,
         _: &'a str,
     ) -> busbar_kernel::rate_apply::RateFuture<'a, Result<Box<dyn PreparedRates>, String>> {

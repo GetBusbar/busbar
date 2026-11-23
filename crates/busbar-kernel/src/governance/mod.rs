@@ -419,7 +419,7 @@ impl BudgetCell {
         let fees = (self.fee_eras.split(self.billable_requests)).filter(|_| include_fee);
         let rows = self.models.iter().map(|m| (&*m.model, m.era, &m.cur));
         let start_ms = self.window_start.saturating_mul(1_000);
-        price_dated_counts_raw(rows, fees, start_ms, cost.card(), dated)
+        price_dated_counts_raw(rows, fees, start_ms, cost.rate_card(), dated)
     }
 
     /// The periodic shard sweep's lane prune, on one cell (the sweep itself is off-path).
