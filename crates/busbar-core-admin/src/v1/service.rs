@@ -74,12 +74,12 @@ use super::named_def_views::{export_def_view, identity_provider_view, unparseabl
 
 pub fn derive_spend_micros_row(
     cost: &busbar_kernel::cost::CostBasis,
-    model: &str,
+    lane: &str,
     b: &UsageBreakdown,
 ) -> Result<i64, busbar_kernel::cost::MoneyError> {
     metered_row(
         cost,
-        model,
+        lane,
         b,
         &std::collections::BTreeMap::<String, Count>::new(),
     )
@@ -88,21 +88,21 @@ pub fn derive_spend_micros_row(
 
 pub fn derive_spend_micros_row_classes<C: Copy + Into<Count>>(
     cost: &busbar_kernel::cost::CostBasis,
-    model: &str,
+    lane: &str,
     b: &UsageBreakdown,
     classes: &std::collections::BTreeMap<String, C>,
 ) -> Result<i64, busbar_kernel::cost::MoneyError> {
-    metered_row(cost, model, b, classes).spend_micros_at_rate_card(cost.card())
+    metered_row(cost, lane, b, classes).spend_micros_at_rate_card(cost.card())
 }
 
 fn metered_row<'a, C: Copy + Into<Count>>(
     cost: &'a busbar_kernel::cost::CostBasis,
-    model: &'a str,
+    lane: &'a str,
     b: &UsageBreakdown,
     classes: &std::collections::BTreeMap<String, C>,
 ) -> busbar_kernel::cost::MeteredRow<'a> {
     busbar_kernel::cost::MeteredRow::exact(
-        cost.resolve_lane_alias(model),
+        cost.resolve_lane_alias(lane),
         row_counts(b)
             .map(|(class, quantity)| (class.to_string(), quantity))
             .collect(),
@@ -114,8 +114,8 @@ fn metered_row<'a, C: Copy + Into<Count>>(
     )
 }
 
-pub fn row_lane<'a>(model: &'a str, provider: &str) -> std::borrow::Cow<'a, str> {
-    busbar_kernel::governance::metering_lane(model, provider)
+pub fn row_lane<'a>(member: &'a str, provider: &str) -> std::borrow::Cow<'a, str> {
+    busbar_kernel::governance::metering_lane(member, provider)
 }
 
 pub fn fold_adjustments(
@@ -309,12 +309,12 @@ pub fn derive_spend_micros_row_at_rate_card(
     arrived_ms: u64,
     _rate_card: &busbar_kernel::cost::RateCard,
     cost: &busbar_kernel::cost::CostBasis,
-    model: &str,
+    lane: &str,
     b: &UsageBreakdown,
 ) -> Result<i64, busbar_kernel::cost::MoneyError> {
     metered_row(
         cost,
-        model,
+        lane,
         b,
         &std::collections::BTreeMap::<String, Count>::new(),
     )
@@ -326,11 +326,11 @@ pub fn derive_spend_micros_row_classes_at_rate_card<C: Copy + Into<Count>>(
     arrived_ms: u64,
     _rate_card: &busbar_kernel::cost::RateCard,
     cost: &busbar_kernel::cost::CostBasis,
-    model: &str,
+    lane: &str,
     b: &UsageBreakdown,
     classes: &std::collections::BTreeMap<String, C>,
 ) -> Result<i64, busbar_kernel::cost::MoneyError> {
-    metered_row(cost, model, b, classes).spend_micros_in_view(arrived_ms, view)
+    metered_row(cost, lane, b, classes).spend_micros_in_view(arrived_ms, view)
 }
 
 #[cfg(any(test, feature = "test-support"))]
