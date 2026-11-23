@@ -547,8 +547,7 @@ impl Resolution {
             )
             .expect("the serving generation's rules admit the document's plugins again"),
         );
-        let mut deploy = busbar_kernel::config::deploy_from_deserializer(document, read.grammar())
-            .expect("the served admin deployment parses under its admitted read");
+        let mut deploy = read_boot_document(document, read.grammar());
         read.attach(&mut deploy)
             .expect("the read attaches to the document parsed under it");
         let resolved = busbar_kernel::config::resolve_with_provider_planes(
@@ -577,6 +576,19 @@ impl Resolution {
             resolved.catalogs,
         )
     }
+}
+
+/// The fixture boots a configuration file. Read its JSON-authored document as YAML, as a later
+/// disk reload does, so opaque settings contain the same scalars on both reads. Exact-number
+/// transport maps from a JSON deserializer are not authored plugin settings.
+fn read_boot_document(
+    document: &busbar_contract::json::Value,
+    grammar: &busbar_kernel::config::Grammar,
+) -> busbar_kernel::config::DeployCfg {
+    let document =
+        busbar_contract::json::to_yaml(document).expect("the boot document has exact YAML scalars");
+    busbar_kernel::config::deploy_from_yaml_value(document, grammar)
+        .expect("the served admin deployment parses under its admitted read")
 }
 
 /// The process's start stage over the staged `plugins` (the linked AND dropped-in images' words,
@@ -712,8 +724,7 @@ pub(crate) async fn prepare(serving: AdminServing) -> (busbar_kernel::state::App
             .prepared_read(&busbar_kernel::config::grammar::PhaseOneIn::of(&plugins))
             .expect("the admitted images' prepared read"),
     );
-    let mut deploy = busbar_kernel::config::deploy_from_deserializer(&document, read.grammar())
-        .expect("the served admin deployment parses");
+    let mut deploy = read_boot_document(&document, read.grammar());
     read.attach(&mut deploy)
         .expect("the read attaches to the document parsed under it");
     let defs = match providers {
