@@ -735,7 +735,7 @@ pub(crate) fn retry_header(response: &mut PlaneResponse, retry_after: Option<u64
     }
 }
 
-/// Allocate only the unit identity. The retained task's checked pool receipt owns the later
+/// Allocate only the unit identity. The retained task's checked member-set receipt owns the later
 /// monetary admission; allocation itself charges nothing and acquires no governor hold.
 fn allocate_unit(
     seat: &PortSeat,
