@@ -1239,6 +1239,15 @@ async fn a_booted_nodes_recovery_verbs_reach_its_configured_store_through_the_bo
     .expect("the product builds the actual admin application");
     limits.stage_boot();
 
+    // The boot book publishes the boot generation (`boot_identity::advance_generation`), so the
+    // admin chain is installed after it, at the generation it serves, as `main` orders them.
+    let book = crate::root::boot::book(&built, "test-store")
+        .await
+        .expect("the boot book opens");
+    assert!(
+        book.verb_store.is_some(),
+        "a node with a configured store carries it on its book"
+    );
     let auth = Arc::new(
         serving
             .install_admin(&config, &mut built, &[])
@@ -1246,13 +1255,6 @@ async fn a_booted_nodes_recovery_verbs_reach_its_configured_store_through_the_bo
             .expect("the configured native admin chain installs"),
     );
     let booted = std::sync::Arc::new(built);
-    let book = crate::root::boot::book(&booted, "test-store")
-        .await
-        .expect("the boot book opens");
-    assert!(
-        book.verb_store.is_some(),
-        "a node with a configured store carries it on its book"
-    );
 
     limits
         .keep()
