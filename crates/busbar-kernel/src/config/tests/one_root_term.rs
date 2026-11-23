@@ -299,10 +299,7 @@ fn a_planes_own_members_feed_its_catalog_alone() {
         .select("m1")
         .expect("the plane's own member routes on it");
     let target = plan.target(direct, "dec\u{1f}m1").expect("its target");
-    assert_eq!(
-        (&*target.wire_model, &*target.dialect),
-        ("wire-1", "wire-a")
-    );
+    assert_eq!((&*target.wire_name, &*target.dialect), ("wire-1", "wire-a"));
     assert_eq!(target.max_requests, 3, "core's member key is the member's");
     let both = plan
         .select("both")
@@ -356,7 +353,7 @@ fn a_word_tier_is_a_label_and_never_a_refusal() {
     );
     let groups = declared_groups(&block, &[], &[])
         .unwrap_or_else(|why| panic!("a word tier is a label, so the group reads: {why}"));
-    assert_eq!(groups["g"].pool.members, ["a", "b", "c"]);
+    assert_eq!(groups["g"].member_set.members, ["a", "b", "c"]);
     assert_eq!(
         groups["g"].tiers,
         [0, 1, 2],

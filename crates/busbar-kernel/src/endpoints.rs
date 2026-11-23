@@ -34,7 +34,7 @@ pub async fn stats(
 
     let view = app.engine_tables_view();
     let pools: std::collections::BTreeMap<&str, Vec<&str>> = view
-        .pools()
+        .member_sets()
         .into_iter()
         .filter(|(n, _)| visible_pool(n))
         .map(|(n, members)| {
@@ -57,7 +57,7 @@ pub async fn stats(
         if !restricted || reaches_every_pool {
             return true;
         }
-        view.pools()
+        view.member_sets()
             .iter()
             .filter(|(n, _)| visible_pool(n))
             .any(|(_, members)| members.contains(&i))
@@ -178,7 +178,7 @@ pub fn catalog_names(
         .collect();
     }
     let view = app.engine_tables_view();
-    let pools = view.pools();
+    let pools = view.member_sets();
 
     // A name is listed exactly when admission would approve the key's call of it (Approve, ONE
     // PATH step 3: `plane_grants::grant::approves`, deny by default, `["*"]` = every item), so
@@ -201,7 +201,7 @@ pub fn catalog_names(
     // A model is listed only when the grant reaches it by its own name: a member set grant does not
     // make the members it routes callable by name.
     let mut models: Vec<&str> = view
-        .model_indices()
+        .member_indices()
         .into_iter()
         .map(|(m, _)| m)
         .filter(|m| visible(m))
@@ -259,6 +259,12 @@ impl ProbeState {
             std::sync::atomic::Ordering::AcqRel,
             std::sync::atomic::Ordering::Acquire,
         );
+    }
+
+    /// Whether a shutdown began: readiness closed and the process is draining (`/healthz` says so).
+    #[must_use]
+    pub fn stopping(&self) -> bool {
+        self.stopping_ms.load(std::sync::atomic::Ordering::Acquire) != 0
     }
 
     /// Every reason this process is not ready on `app`, from the inputs `/readyz` judges.
@@ -348,6 +354,25 @@ pub async fn readyz(
     } else {
         (StatusCode::SERVICE_UNAVAILABLE, "not ready").into_response()
     }
+}
+
+/// `/healthz` as every listener serves it: a process that began its shutdown answers `503 draining`
+/// (from the first operator signal, through `shutdown.deregister_delay` and the drain), so a balancer
+/// that health-checks `/healthz` routes around it as one checking `/readyz` does; otherwise [`healthz`].
+pub async fn healthz_route(
+    axum::extract::State(handle): axum::extract::State<std::sync::Arc<crate::state::AppHandle>>,
+    current: crate::state::CurrentApp,
+    probes: Option<axum::Extension<std::sync::Arc<ProbeState>>>,
+) -> Response {
+    let probes = probes.map(|axum::Extension(probes)| probes);
+    if probes
+        .as_ref()
+        .or_else(|| handle.probes())
+        .is_some_and(|probes| probes.stopping())
+    {
+        return (StatusCode::SERVICE_UNAVAILABLE, "draining").into_response();
+    }
+    healthz(current).await
 }
 
 /// `/healthz` (docs/operations.md "Listeners and health checks"): judged from the live seats this

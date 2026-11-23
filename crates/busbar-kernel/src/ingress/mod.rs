@@ -221,7 +221,8 @@ pub fn destination_guard(
         && app.cost.pricing_enabled()
         && {
             let v = app.engine_tables_view();
-            !v.pools().iter().any(|(n, _)| *n == member_set) && v.model_index(member_set).is_none()
+            !v.member_sets().iter().any(|(n, _)| *n == member_set)
+                && v.member_index(member_set).is_none()
         }
         && app.cost.model_unpriced(member_set)
     {
@@ -241,7 +242,7 @@ pub fn destination_guard(
 
 pub fn member_set_label<'a>(app: &Arc<App>, name: &'a str) -> &'a str {
     let v = app.engine_tables_view();
-    if v.pools().iter().any(|(n, _)| *n == name) || v.model_index(name).is_some() {
+    if v.member_sets().iter().any(|(n, _)| *n == name) || v.member_index(name).is_some() {
         name
     } else {
         crate::telemetry::MEMBER_SET_LABEL_UNRESOLVED
