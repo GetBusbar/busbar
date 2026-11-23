@@ -563,24 +563,25 @@ fn test_auth_policy_ceiling_allowed_pools_three_state() {
 }
 
 #[test]
-fn test_otlp_folds_into_an_export_instance() {
+fn test_a_dropped_in_export_folds_into_an_export_instance() {
     crate::dist_root_install::install();
-    // otlp is a dropped-in export image, not a linked one: it resolves only under the read that
+    // the reference export is a dropped-in export image, not a linked one: it resolves only under the read that
     // holds the admitted images, as the boot's `resolve_export_in` is given it.
-    let directory = crate::root::test_plugins::scratch("otlp-folds-into-an-export-instance");
+    let directory =
+        crate::root::test_plugins::scratch("dropped-in-export-folds-into-an-export-instance");
     let module = crate::root::test_plugins::stage_dropped_in(
         &directory,
         "export",
-        "BUSBAR_TEST_EXPORT_OTLP_CDYLIB",
+        "BUSBAR_TEST_REF_EXPORT_CDYLIB",
     );
     let plugins = crate::root::test_plugins::trusted_config(&directory);
     let process = crate::root::boot::images::process().expect("the process plugin resources");
     let images = crate::root::boot::images::fixture(&process, &plugins)
-        .expect("the dropped-in otlp image is admitted and described");
+        .expect("the dropped-in export image is admitted and described");
     let defs: busbar_kernel::config::ExportDefs = yaml::from_str(&format!(
         "traces:\n  module: {module}\n  settings: {{ url: \"http://localhost:4318/v1/traces\" }}\n"
     ))
-    .expect("an otlp export instance parses");
+    .expect("a dropped-in export instance parses");
     let mut errors = Vec::new();
     let export = busbar_kernel::config::resolve_export_in(
         &defs,
@@ -588,7 +589,7 @@ fn test_otlp_folds_into_an_export_instance() {
         busbar_kernel::config::ExportRead(Some(std::sync::Arc::new(images))),
     );
     assert!(errors.is_empty(), "{errors:?}");
-    let otlp: Vec<_> = export
+    let folded: Vec<_> = export
         .plugins
         .iter()
         .map(|p| {
@@ -603,7 +604,7 @@ fn test_otlp_folds_into_an_export_instance() {
         })
         .collect();
     assert_eq!(
-        otlp,
+        folded,
         vec![(
             "traces",
             module.as_str(),

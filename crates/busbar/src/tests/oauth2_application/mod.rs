@@ -21,7 +21,6 @@ mod device_tests;
 mod fapi2_tests;
 mod hosted_provider_tests;
 mod hosted_routes_tests;
-mod issuer;
 mod mount_tests;
 mod registration_tests;
 

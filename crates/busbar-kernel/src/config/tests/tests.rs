@@ -2494,7 +2494,7 @@ fetch:
         busbar_contract::yaml::from_str(yaml).expect("three fetch shapes must parse");
     assert_eq!(cfg.fetch.len(), 3);
     assert!(
-        matches!(&cfg.fetch[0], PluginFetch::Github(g) if g.github == "org/repo@v1.2.3" && g.sha256.as_deref() == Some("abc123"))
+        matches!(&cfg.fetch[0], PluginFetch::Release(g) if g.spec() == Ok("org/repo@v1.2.3") && g.sha256.as_deref() == Some("abc123"))
     );
     assert!(
         matches!(&cfg.fetch[1], PluginFetch::Url(u) if u.url == "https://host/plugin.tar.gz" && u.sha256.is_none())
@@ -2505,6 +2505,38 @@ fetch:
     assert!(
         busbar_contract::yaml::from_str::<PluginsCfg>(bad).is_err(),
         "typo'd fetch key must be rejected"
+    );
+}
+
+/// The neutral key and its 1.5.5 spelling load to the same release ref; both, or neither, is refused.
+#[test]
+fn test_fetch_release_key_and_its_older_spelling_resolve_alike() {
+    use crate::config::{PluginFetch, PluginsCfg};
+    let neutral = "enabled: true\nfetch:\n  - release: acme/widget@v2.0.1\n    sha256: deadbeef\n";
+    let older = "enabled: true\nfetch:\n  - github: acme/widget@v2.0.1\n    sha256: deadbeef\n";
+    let resolve = |yaml: &str| {
+        let cfg: PluginsCfg = busbar_contract::yaml::from_str(yaml).expect("parses");
+        let target = cfg.fetch_targets().expect("resolves").remove(0);
+        (target.url, target.filename, target.sha256)
+    };
+    assert_eq!(resolve(neutral), resolve(older));
+    assert_eq!(
+        resolve(neutral).0,
+        "https://getbusbar.com/download/widget/v2.0.1/widget.tar.gz"
+    );
+    let both =
+        "enabled: true\nfetch:\n  - release: acme/widget@v2.0.1\n    github: acme/widget@v2.0.1\n";
+    let cfg: PluginsCfg = busbar_contract::yaml::from_str(both).expect("parses");
+    assert!(matches!(&cfg.fetch[0], PluginFetch::Release(_)));
+    assert!(
+        cfg.fetch_targets().is_err(),
+        "both spellings at once are refused"
+    );
+    let neither = "enabled: true\nfetch:\n  - sha256: deadbeef\n";
+    let cfg: PluginsCfg = busbar_contract::yaml::from_str(neither).expect("parses");
+    assert!(
+        cfg.fetch_targets().is_err(),
+        "an entry with no source is refused"
     );
 }
 

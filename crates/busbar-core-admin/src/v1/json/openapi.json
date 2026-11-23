@@ -50160,26 +50160,6 @@
             "module lifecycle settings after host secret resolution"
           ]
         },
-        "GithubFetch": {
-          "additionalProperties": false,
-          "description": "The `{ github, sha256? }` fetch shape. `deny_unknown_fields` on each variant struct is what gives\nthe untagged enum real typo rejection: an entry with a stray key matches NO variant and errors,\nrather than being silently reinterpreted.",
-          "properties": {
-            "github": {
-              "type": "string"
-            },
-            "sha256": {
-              "default": null,
-              "type": [
-                "string",
-                "null"
-              ]
-            }
-          },
-          "required": [
-            "github"
-          ],
-          "type": "object"
-        },
         "Group": {
           "additionalProperties": false,
           "description": "Complete authored GroupCfg. Null/absent parent and child_default mean absent on full replacement. An empty child_default object is a present empty template and stops ancestor-template lookup. PATCH has separate presence/clear semantics.",
@@ -51153,8 +51133,8 @@
         "PluginFetch": {
           "anyOf": [
             {
-              "$ref": "#/$defs/GithubFetch",
-              "description": "`- { github: \"org/repo@v1.2.3\", sha256?: \"…\" }` (downloads `https://getbusbar.com/download/repo/v1.2.3/repo.tar.gz`)"
+              "$ref": "#/$defs/ReleaseFetch",
+              "description": "`- { release: \"org/repo@v1.2.3\", sha256?: \"…\" }` (downloads `https://getbusbar.com/download/repo/v1.2.3/repo.tar.gz`)"
             },
             {
               "$ref": "#/$defs/UrlFetch",
@@ -51165,7 +51145,7 @@
               "description": "`- { env: \"BUSBAR_PLUGIN_URL\" }` (the VAR holds a url, or `url@sha256`)"
             }
           ],
-          "description": "One `plugins.fetch:` entry — an UNTAGGED enum discriminated by which key is present. `github` is a\n`org/repo@tag` release ref (asset resolved by the loader); `url` is a direct tarball URL; `env`\nnames an environment variable holding a URL (or `url@sha256`). `sha256` (github/url) is the\nlowercase-hex integrity pin: it is BOTH the download-skip cache key (a file in `dir` already\nhashing to it ⇒ no network) and the verify-before-write gate. Per-variant `deny_unknown_fields`\nso a typo'd key can't be silently reinterpreted as a different variant."
+          "description": "One `plugins.fetch:` entry — an UNTAGGED enum discriminated by which key is present. `release` is a\n`org/repo@tag` release ref (asset resolved by the loader); `url` is a direct tarball URL; `env`\nnames an environment variable holding a URL (or `url@sha256`). `sha256` (release/url) is the\nlowercase-hex integrity pin: it is BOTH the download-skip cache key (a file in `dir` already\nhashing to it ⇒ no network) and the verify-before-write gate. Per-variant `deny_unknown_fields`\nso a typo'd key can't be silently reinterpreted as a different variant."
         },
         "PluginPublisher": {
           "additionalProperties": false,
@@ -51227,7 +51207,7 @@
             },
             "fetch": {
               "default": [],
-              "description": "Declarative plugin FETCH list (`plugins.fetch:`): tarballs busbar downloads into `dir` at\nboot (fatal-on-miss) and on `POST /plugins/reload` (warn-on-miss) BEFORE preflight. Each entry\nis a github release ref, a direct url, or an env var holding one — optionally sha256-pinned\n(integrity + download-skip cache key). NOT consulted by `--validate` (zero-network contract).\nSignature verification remains the trust gate; sha256 is integrity/cache only. Default empty.",
+              "description": "Declarative plugin FETCH list (`plugins.fetch:`): tarballs busbar downloads into `dir` at\nboot (fatal-on-miss) and on `POST /plugins/reload` (warn-on-miss) BEFORE preflight. Each entry\nis a release ref, a direct url, or an env var holding one — optionally sha256-pinned\n(integrity + download-skip cache key). NOT consulted by `--validate` (zero-network contract).\nSignature verification remains the trust gate; sha256 is integrity/cache only. Default empty.",
               "items": {
                 "$ref": "#/$defs/PluginFetch"
               },
@@ -52365,6 +52345,34 @@
             }
           },
           "required": [],
+          "type": "object"
+        },
+        "ReleaseFetch": {
+          "additionalProperties": false,
+          "description": "The `{ release, sha256? }` fetch shape: a release ref `org/repo@tag` of a plugin pack. The key's 1.5.5\nspelling is still read as a documented alias (a second optional key, so 1.5.5 and 1.6 configs load\nunchanged); exactly one of the two must be written. `deny_unknown_fields` on each variant struct is\nwhat gives the untagged enum real typo rejection: an entry with a stray key matches NO variant and\nerrors, rather than being silently reinterpreted.",
+          "properties": {
+            "github": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "release": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "sha256": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
           "type": "object"
         },
         "RoleBinding": {

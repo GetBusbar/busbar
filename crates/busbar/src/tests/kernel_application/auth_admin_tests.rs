@@ -1,30 +1,39 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! THE ADMIN AUTH GATE AS THE PRODUCT SERVES IT. The signed OIDC image (the MIN-3 cdylib
-//! `BUSBAR_TEST_AUTH_OIDC_CDYLIB` names) is dropped into the deployment's plugins directory beside
-//! the actual Store, the whole deployment boots in the production order and is served on its
-//! native listeners (`rig::native_admin::serve`), and every admin request is a real HTTP request
-//! to the `admin_listen` native listener, judged by the native admin authority over the opened
-//! OIDC instance (`min3_admin_auth::install`).
+//! THE ADMIN AUTH GATE AS THE PRODUCT SERVES IT. The neutral fixture verifier image
+//! (`crate::distribution::fixture_verifier`, the cdylib `BUSBAR_TEST_FIXTURE_VERIFIER_CDYLIB`
+//! names) is dropped into the deployment's plugins directory beside the actual Store, the whole
+//! deployment boots in the production order and is served on its native listeners
+//! (`rig::native_admin::serve`), and every admin request is a real HTTP request to the
+//! `admin_listen` native listener, judged by the native admin authority over the opened verifier
+//! instance (`min3_admin_auth::install`).
+//!
+//! One case, [`a_slow_admin_door_does_not_stall_healthz`], proves `/healthz` answers while a
+//! verifier's network Need (a key-set refresh over TLS) is held. The fixture has no network, so
+//! that case alone still stages the token-verifying image `BUSBAR_TEST_AUTH_OIDC_CDYLIB` names.
 
+use crate::distribution::fixture_verifier;
 use crate::distribution::rig::native_admin;
 use crate::root::test_plugins as plugins;
 use crate::test_common as common;
 use busbar_contract::json::JsonValueTrait as _;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-/// The module word the engine admits the OIDC image under: the image's own name.
-fn oidc_module() -> String {
+/// Stage the network-backed token-verifying image (the slow-door case only) and answer its module.
+fn stage_network_verifier(directory: &Path) -> String {
     let artifact = common::plugins::token_verifier_cdylib_path()
-        .expect("the freshly built actual OIDC product is required");
-    crate::root::test_plugins::native_image(&artifact).name
+        .expect("the token-verifying image with a network Need is required");
+    let module = crate::root::test_plugins::native_image(&artifact).name;
+    common::credentials::install_auth_plugin(directory, &module, true);
+    module
 }
 
-/// Stage the actual Store and the signed OIDC image in scratch `tag`, configure the one admin
-/// identity provider `provider` (the OIDC image, capped at `max_admin_scope`, with `settings`)
-/// under `role_bindings`, and serve the deployment on its native listeners.
+/// Stage the actual Store and the fixture verifier image in scratch `tag`, configure the one admin
+/// identity provider `provider` (the verifier, capped at `max_admin_scope`, with `settings`) under
+/// `role_bindings`, and serve the deployment on its native listeners.
 async fn serve(
     tag: &str,
     provider: &str,
@@ -32,18 +41,37 @@ async fn serve(
     settings: serde_json::Map<String, serde_json::Value>,
     role_bindings: serde_json::Value,
 ) -> native_admin::ServedAdmin {
+    serve_staged(
+        tag,
+        provider,
+        max_admin_scope,
+        settings,
+        role_bindings,
+        fixture_verifier::install,
+    )
+    .await
+}
+
+/// [`serve`] over the verifier image `stage` stages (it answers the module word).
+async fn serve_staged(
+    tag: &str,
+    provider: &str,
+    max_admin_scope: &str,
+    settings: serde_json::Map<String, serde_json::Value>,
+    role_bindings: serde_json::Value,
+    stage: fn(&Path) -> String,
+) -> native_admin::ServedAdmin {
     let (module, directory, store_settings) = crate::distribution::rig::actual_store(tag);
     assert!(
         store_settings.is_object(),
         "the actual store settings are an object"
     );
-    let oidc_module = oidc_module();
-    common::credentials::install_auth_plugin(&directory, &oidc_module, true);
+    let verifier_module = stage(&directory);
     let signing = directory.join("signing-key");
     std::fs::write(&signing, hex::encode([9u8; 32]))
         .expect("write the actual configured signing key");
-    // The battery's identity provider is a loopback JWKS: the one allowance 1.6.0 has for a
-    // private identity provider is the private-address refusal off (docs/configuration.md
+    // The slow-door case's identity provider is a loopback issuer: the one allowance 1.6.0 has
+    // for a private identity provider is the private-address refusal off (docs/configuration.md
     // `outbound.block_private_addresses`). The data chain is the named open relay, granted
     // nothing (`role_bindings.anonymous` absent: it reaches no kind); an empty chain is
     // refused, and these cases judge the admin gate only. Every case serves on a multi-thread
@@ -52,7 +80,7 @@ async fn serve(
         "providers": {},
         "outbound": { "block_private_addresses": false },
         "identity-providers": {
-            (provider): { "module": oidc_module, "max_admin_scope": max_admin_scope, "settings": settings }
+            (provider): { "module": verifier_module, "max_admin_scope": max_admin_scope, "settings": settings }
         },
         "auth": {
             "chain": ["anonymous"], "admin_auth": [provider], "signing_key": { "file": signing },
@@ -122,11 +150,11 @@ async fn admin_plugin_full_binding_allows_mutation() {
         "auth-admin-full",
         "test-scope-module",
         "full",
-        common::credentials::settings("api://auth-self-groups"),
+        fixture_verifier::settings("api://auth-self-groups"),
         serde_json::json!({ "test-scope-module": { "minters": { "admin_scope": "full" } } }),
     )
     .await;
-    let token = common::credentials::token_for("alice", &["minters"], "api://auth-self-groups");
+    let token = fixture_verifier::token_for("alice", &["minters"], "api://auth-self-groups");
     assert!(
         busbar_core_admin::verb::row_of(busbar_core_admin::verb::KernelVerb::PostHooks)
             .is_some_and(|row| row.bound),
@@ -158,11 +186,11 @@ async fn admin_max_admin_scope_caps_binding() {
         "auth-admin-capped",
         "test-scope-module",
         "read-only",
-        common::credentials::settings("api://auth-self-groups"),
+        fixture_verifier::settings("api://auth-self-groups"),
         serde_json::json!({ "test-scope-module": { "ops": { "admin_scope": "full" } } }),
     )
     .await;
-    let token = common::credentials::token_for("alice", &["ops"], "api://auth-self-groups");
+    let token = fixture_verifier::token_for("alice", &["ops"], "api://auth-self-groups");
     assert!(
         busbar_core_admin::verb::row_of(busbar_core_admin::verb::KernelVerb::PostHooks)
             .is_some_and(|row| row.bound),
@@ -194,11 +222,11 @@ async fn admin_plugin_readonly_binding_get_ok_post_403() {
         "auth-admin-readonly",
         "test-scope-module",
         "read-only",
-        common::credentials::settings("api://auth-self-groups"),
+        fixture_verifier::settings("api://auth-self-groups"),
         serde_json::json!({ "test-scope-module": { "viewers": { "admin_scope": "read-only" } } }),
     )
     .await;
-    let token = common::credentials::token_for("alice", &["viewers"], "api://auth-self-groups");
+    let token = fixture_verifier::token_for("alice", &["viewers"], "api://auth-self-groups");
     let (get, _) = call(
         served.addr,
         "GET",
@@ -211,7 +239,7 @@ async fn admin_plugin_readonly_binding_get_ok_post_403() {
         get, 403,
         "read-only binding satisfies the actual ReadOnly scope"
     );
-    assert_ne!(get, 401, "the real OIDC credential authenticates");
+    assert_ne!(get, 401, "the verified credential authenticates");
     assert_eq!(get, 200, "the actual key-list handler answers");
     let (post, body) = call(
         served.addr,
@@ -239,11 +267,11 @@ async fn roleless_external_admin_principal_denied() {
         "auth-admin-roleless",
         "ext-admin",
         "full",
-        common::credentials::settings("api://auth-self-groups"),
+        fixture_verifier::settings("api://auth-self-groups"),
         serde_json::json!({}),
     )
     .await;
-    let token = common::credentials::token_for("admin", &[], "api://auth-self-groups");
+    let token = fixture_verifier::token_for("admin", &[], "api://auth-self-groups");
     let (status, _) = call(
         served.addr,
         "GET",
@@ -270,7 +298,7 @@ async fn forbidden_admin_requests_audit_once_per_window() {
         "auth-admin-audit-window",
         "test-scope-module",
         "full",
-        common::credentials::settings("api://auth-self-groups"),
+        fixture_verifier::settings("api://auth-self-groups"),
         serde_json::json!({}),
     )
     .await;
@@ -281,9 +309,8 @@ async fn forbidden_admin_requests_audit_once_per_window() {
             .unwrap()
             .as_nanos()
     );
-    let principal_id = common::credentials::principal_id(&unique);
-    let token =
-        common::credentials::token_for(&unique, &[unique.as_str()], "api://auth-self-groups");
+    let principal_id = fixture_verifier::principal_id(&unique);
+    let token = fixture_verifier::token_for(&unique, &[unique.as_str()], "api://auth-self-groups");
     for _ in 0..50 {
         let (status, _) = call(
             served.addr,
@@ -323,11 +350,11 @@ async fn the_admin_gate_admits_only_the_listed_verbs() {
         "auth-admin-named",
         "test-scope-module",
         "full",
-        common::credentials::settings("api://auth-self-groups"),
+        fixture_verifier::settings("api://auth-self-groups"),
         serde_json::json!({ "test-scope-module": { "ops": { "verbs": ["post_config_apply"] } } }),
     )
     .await;
-    let token = common::credentials::token_for("ops", &["ops"], "api://auth-self-groups");
+    let token = fixture_verifier::token_for("ops", &["ops"], "api://auth-self-groups");
     assert!(
         [
             busbar_core_admin::verb::KernelVerb::PostConfigApply,
@@ -686,12 +713,13 @@ fn a_slow_admin_door_does_not_stall_healthz() {
             .enable_all()
             .build()
             .expect("the one-worker runtime");
-        let served = runtime.block_on(serve(
+        let served = runtime.block_on(serve_staged(
             "auth-admin-pending",
             "test-scope-module",
             "full",
             oidc_settings,
             serde_json::json!({ "test-scope-module": { "minters": { "admin_scope": "full" } } }),
+            stage_network_verifier,
         ));
         let addr = served.addr;
         armed.store(true, std::sync::atomic::Ordering::Release);
@@ -769,11 +797,11 @@ async fn external_admin_verifier_receives_bearer_and_admin_header_candidates() {
         "auth-admin-candidates",
         "test-scope-module",
         "full",
-        common::credentials::settings("api://auth-self-groups"),
+        fixture_verifier::settings("api://auth-self-groups"),
         serde_json::json!({ "test-scope-module": { "minters": { "admin_scope": "full" } } }),
     )
     .await;
-    let token = common::credentials::token_for("alice", &["minters"], "api://auth-self-groups");
+    let token = fixture_verifier::token_for("alice", &["minters"], "api://auth-self-groups");
     for (header, valid) in [("authorization", 200), ("x-admin-token", 401)] {
         for (candidate, expected) in [(token.as_str(), valid), ("not-a-jwt", 401)] {
             let value = if header == "authorization" {
@@ -817,11 +845,11 @@ async fn every_request_is_verified_by_the_door_and_the_kernel_caches_no_verdict(
         "auth-admin-verdict-cache",
         "test-scope-module",
         "full",
-        common::credentials::settings("api://auth-self-groups"),
+        fixture_verifier::settings("api://auth-self-groups"),
         serde_json::json!({ "test-scope-module": { "minters": { "admin_scope": "full" } } }),
     )
     .await;
-    let token = common::credentials::token_for("alice", &["minters"], "api://auth-self-groups");
+    let token = fixture_verifier::token_for("alice", &["minters"], "api://auth-self-groups");
     let presented = format!("Bearer {token}");
     for _ in 0..2 {
         let (status, _) = call(
@@ -832,7 +860,7 @@ async fn every_request_is_verified_by_the_door_and_the_kernel_caches_no_verdict(
             None,
         )
         .await;
-        assert_eq!(status, 200, "the real signed credential is admitted");
+        assert_eq!(status, 200, "the verified credential is admitted");
     }
     let app = served.current();
     let generation = crate::root::min3_candidate::generation(&app)
@@ -840,7 +868,7 @@ async fn every_request_is_verified_by_the_door_and_the_kernel_caches_no_verdict(
     let auth = &generation.native.auth;
     let opened = &auth
         .get("test-scope-module")
-        .expect("the configured actual OIDC instance is opened")
+        .expect("the configured verifier instance is opened")
         .opened;
     let key = |value: &str| VerdictKey {
         auth_instance: opened.who.instance,

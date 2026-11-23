@@ -22,16 +22,16 @@ async fn describe(fixture: &super::config_document_patch::EphemeralAdmin) -> Val
 fn edit(action: &Value, value: u64) -> String {
     json!({"instance_edit": {
         "kind":"store", "id":"store", "target_revision":action["target_revision"],
-        "edit":{"set":{"busy_timeout_ms":value},"remove":[]}
+        "edit":{"set":{"lock_wait_ms":value},"remove":[]}
     }})
     .to_string()
 }
 
 #[tokio::test]
-async fn instance_settings_survives_a_cold_sqlite_reopen() {
+async fn instance_settings_survives_a_cold_store_reopen() {
     const CHILD: &str = "BUSBAR_INSTANCE_SETTINGS_RESTART_CHILD";
     const DIRECTORY: &str = "BUSBAR_INSTANCE_SETTINGS_RESTART_DIRECTORY";
-    const WITNESS: &str = "actual SQLite instance setting cold reopen completed";
+    const WITNESS: &str = "durable Store instance setting cold reopen completed";
     let Ok(phase) = std::env::var(CHILD) else {
         struct Directory(std::path::PathBuf);
         impl Drop for Directory {
@@ -75,17 +75,17 @@ async fn instance_settings_survives_a_cold_sqlite_reopen() {
                         .unwrap();
                     assert!(
                         status.success(),
-                        "cold SQLite {phase} failed: {status}: {output}"
+                        "cold Store {phase} failed: {status}: {output}"
                     );
                     assert!(
                         output.contains(WITNESS),
-                        "cold SQLite {phase} did not finish"
+                        "cold Store {phase} did not finish"
                     );
                     break;
                 }
                 assert!(
                     std::time::Instant::now() < until,
-                    "cold SQLite {phase} timed out"
+                    "cold Store {phase} timed out"
                 );
                 std::thread::park_timeout(std::time::Duration::from_millis(5));
             }
@@ -188,7 +188,7 @@ async fn instance_settings_survives_a_cold_sqlite_reopen() {
         let plugins = crate::root::test_plugins::trusted_config(&directory);
         let opened = crate::root::min3_boot::fixture::open(&config, &plugins, rules.clone())
             .await
-            .expect("a new process opens the same actual SQLite database");
+            .expect("a new process opens the same durable Store file");
         let (admitted, _serving) = opened.admit_serving().await;
         let core = admitted.core;
         assert_ne!(
@@ -222,14 +222,14 @@ async fn instance_settings_survives_a_cold_sqlite_reopen() {
         let settings = serde_json::to_value(settings).unwrap();
         let booted = config.store.as_ref().unwrap().settings.authoring(&seal);
         let booted = serde_json::to_value(booted).unwrap();
-        assert_ne!(settings["busy_timeout_ms"], 4321);
+        assert_ne!(settings["lock_wait_ms"], 4321);
         assert_eq!(
-            settings["busy_timeout_ms"], booted["busy_timeout_ms"],
-            "a cold reopen keeps the busy_timeout_ms the operator file booted with"
+            settings["lock_wait_ms"], booted["lock_wait_ms"],
+            "a cold reopen keeps the lock_wait_ms the operator file booted with"
         );
         assert_eq!(
-            settings["db_path"],
-            directory.join("application.sqlite").to_str().unwrap()
+            settings["path"],
+            directory.join("application.store").to_str().unwrap()
         );
         assert_eq!(std::fs::read_to_string(config_path).unwrap(), base);
     }
@@ -362,7 +362,7 @@ async fn instance_settings_uses_one_config_transaction_and_retains_exact_replay(
             && first_text.contains("patched configuration failed runtime validation"),
         "the refusal is the runtime-validation refusal: {first_text}"
     );
-    assert!(!first_text.contains("application.sqlite"));
+    assert!(!first_text.contains("application.store"));
     assert!(std::sync::Arc::ptr_eq(&before, &fixture.handle.load()));
     assert_eq!(
         fixture.overlay.read_bytes_async().await.unwrap(),
@@ -510,7 +510,7 @@ async fn instance_settings_refuses_target_confusion_and_source_drift_without_sto
         assert!(std::sync::Arc::ptr_eq(&before, &fixture.handle.load()));
     }
     let mut changed = fixture.document.clone();
-    changed["store"]["settings"]["busy_timeout_ms"] = json!(9876);
+    changed["store"]["settings"]["lock_wait_ms"] = json!(9876);
     std::fs::write(&fixture.config_path, serde_json::to_vec(&changed).unwrap()).unwrap();
     let response = client
         .put(&endpoint)

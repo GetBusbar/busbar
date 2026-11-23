@@ -1,14 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-use crate::test_common as common;
 use busbar_kernel::config::{IdentityProviderCfg, IdentityProviders};
 
 #[test]
 fn a_real_plugin_module_is_still_refused_with_plugins_off() {
     crate::dist_root_install::install();
-    let path = common::plugins::token_verifier_cdylib_path()
-        .expect("the actual freshly built OIDC product is required");
+    let path = crate::root::test_plugins::ref_auth_cdylib_path()
+        .expect("the reference auth fixture image is required (BUSBAR_TEST_REF_AUTH_CDYLIB)");
     let module = crate::root::test_plugins::native_image(&path).name;
     let mut providers = IdentityProviders::default();
     providers.insert(

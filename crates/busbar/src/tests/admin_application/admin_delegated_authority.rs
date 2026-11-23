@@ -3,8 +3,6 @@
 
 use busbar_contract::json::{self, JsonValueTrait as _};
 
-use crate::test_common as common;
-
 const AUDIENCE: &str = "api://admin-delegated-authority";
 
 /// The principal the served admin chain says `token` is (`GET /whoami`, which any identified admin
@@ -53,11 +51,9 @@ async fn test_admin_v1_idempotency_key_is_principal_scoped() {
         settings.is_object(),
         "the actual Store settings are an object"
     );
-    let oidc_path = common::plugins::token_verifier_cdylib_path()
-        .expect("the freshly built actual OIDC product is required");
-    let oidc_module = crate::root::test_plugins::native_image(&oidc_path).name;
-    common::credentials::install_auth_plugin(&directory, &oidc_module, true);
-    let delegated_token = common::credentials::token_for("admins", &["admins"], AUDIENCE);
+    let verifier_module = crate::distribution::fixture_verifier::install(&directory);
+    let delegated_token =
+        crate::distribution::fixture_verifier::token_for("admins", &["admins"], AUDIENCE);
     let signing_key = directory.join("signing-key");
     let operator_token = directory.join("operator-token");
     std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the test signing input");
@@ -69,8 +65,6 @@ async fn test_admin_v1_idempotency_key_is_principal_scoped() {
         "providers": {},
         "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture data listener" },
         "admin_listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture listener" },
-        // The identity providers' key set is a loopback JWKS (docs/configuration.md
-        // `outbound.block_private_addresses`).
         "outbound": { "block_private_addresses": false },
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
@@ -81,8 +75,8 @@ async fn test_admin_v1_idempotency_key_is_principal_scoped() {
         "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) },
     });
     document["identity-providers"]["test-scope-module"] = json::json!({
-        "module": oidc_module,
-        "settings": common::credentials::settings(AUDIENCE),
+        "module": verifier_module,
+        "settings": crate::distribution::fixture_verifier::settings(AUDIENCE),
         "max_admin_scope": "full",
     });
     document["auth"]["admin_auth"] = json::json!(["test-scope-module", operator]);
@@ -143,11 +137,9 @@ async fn test_admin_v1_put_auth_dry_run_guard() {
         settings.is_object(),
         "the actual Store settings are an object"
     );
-    let oidc_path = common::plugins::token_verifier_cdylib_path()
-        .expect("the freshly built actual OIDC product is required");
-    let oidc_module = crate::root::test_plugins::native_image(&oidc_path).name;
-    common::credentials::install_auth_plugin(&directory, &oidc_module, true);
-    let delegated_token = common::credentials::token_for("admins", &["admins"], AUDIENCE);
+    let verifier_module = crate::distribution::fixture_verifier::install(&directory);
+    let delegated_token =
+        crate::distribution::fixture_verifier::token_for("admins", &["admins"], AUDIENCE);
     let signing_key = directory.join("signing-key");
     let operator_token = directory.join("operator-token");
     std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the test signing input");
@@ -159,8 +151,6 @@ async fn test_admin_v1_put_auth_dry_run_guard() {
         "providers": {},
         "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture data listener" },
         "admin_listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture listener" },
-        // The identity providers' key set is a loopback JWKS (docs/configuration.md
-        // `outbound.block_private_addresses`).
         "outbound": { "block_private_addresses": false },
         // Match the admin-only boot's explicit data posture on disk too: no credential and no
         // data grant. A later admin-auth rebuild reads this file, before fixture normalization.
@@ -173,8 +163,8 @@ async fn test_admin_v1_put_auth_dry_run_guard() {
         "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) },
     });
     document["identity-providers"]["test-scope-module"] = json::json!({
-        "module": oidc_module,
-        "settings": common::credentials::settings(AUDIENCE),
+        "module": verifier_module,
+        "settings": crate::distribution::fixture_verifier::settings(AUDIENCE),
         "max_admin_scope": "full",
     });
     document["auth"]["admin_auth"] = json::json!(["test-scope-module", operator]);
@@ -334,8 +324,6 @@ async fn test_admin_v1_put_auth_accepts_a_renamed_operator_provider() {
         "providers": {},
         "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture data listener" },
         "admin_listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture listener" },
-        // The identity providers' key set is a loopback JWKS (docs/configuration.md
-        // `outbound.block_private_addresses`).
         "outbound": { "block_private_addresses": false },
         "auth": crate::distribution::rig::native_admin::operator_auth(operator, &signing_key),
         "store": { "module": module, "settings": settings },
@@ -416,13 +404,11 @@ async fn test_admin_v1_equal_subjects_from_distinct_issuers_cannot_replay_secret
         settings.is_object(),
         "the actual Store settings are an object"
     );
-    let oidc_path = common::plugins::token_verifier_cdylib_path()
-        .expect("the freshly built actual OIDC product is required");
-    let oidc_module = crate::root::test_plugins::native_image(&oidc_path).name;
-    common::credentials::install_auth_plugin(&directory, &oidc_module, true);
-    let token_a = common::credentials::token_for("same-subject", &["admins"], AUDIENCE);
+    let verifier_module = crate::distribution::fixture_verifier::install(&directory);
+    let token_a =
+        crate::distribution::fixture_verifier::token_for("same-subject", &["admins"], AUDIENCE);
     let issuer_b = "https://issuer-b.e2e.invalid";
-    let token_b = common::credentials::token_with_claims(
+    let token_b = crate::distribution::fixture_verifier::token_with_claims(
         "same-subject",
         &["admins"],
         AUDIENCE,
@@ -439,8 +425,6 @@ async fn test_admin_v1_equal_subjects_from_distinct_issuers_cannot_replay_secret
         "providers": {},
         "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture data listener" },
         "admin_listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture listener" },
-        // The identity providers' key set is a loopback JWKS (docs/configuration.md
-        // `outbound.block_private_addresses`).
         "outbound": { "block_private_addresses": false },
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
@@ -451,14 +435,14 @@ async fn test_admin_v1_equal_subjects_from_distinct_issuers_cannot_replay_secret
         "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) },
     });
     document["identity-providers"]["test-scope-module"] = json::json!({
-        "module": oidc_module,
-        "settings": common::credentials::settings(AUDIENCE),
+        "module": verifier_module,
+        "settings": crate::distribution::fixture_verifier::settings(AUDIENCE),
         "max_admin_scope": "full",
     });
-    let mut settings_b = common::credentials::settings(AUDIENCE);
+    let mut settings_b = crate::distribution::fixture_verifier::settings(AUDIENCE);
     settings_b.insert("issuer".into(), serde_json::json!(issuer_b));
     document["identity-providers"]["second-issuer"] = json::json!({
-        "module": oidc_module, "settings": settings_b, "max_admin_scope": "full",
+        "module": verifier_module, "settings": settings_b, "max_admin_scope": "full",
     });
     document["auth"]["admin_auth"] = json::json!(["test-scope-module", "second-issuer", operator]);
     document["auth"]["role_bindings"] = json::json!({
@@ -473,7 +457,7 @@ async fn test_admin_v1_equal_subjects_from_distinct_issuers_cannot_replay_secret
     )
     .await;
     let served = prepared.serve(app).await;
-    // These are separately configured instances of the actual loaded OIDC module, each judged by
+    // These are separately configured instances of the fixture verifier module, each judged by
     // the served generation's native admin authority over a charged request, as the admin
     // listener judges it.
     let identify = |token: String| {
@@ -556,13 +540,11 @@ async fn test_admin_v1_distinct_issuer_connectors_obey_verbs_and_revoke_independ
         settings.is_object(),
         "the actual Store settings are an object"
     );
-    let oidc_path = common::plugins::token_verifier_cdylib_path()
-        .expect("the freshly built actual OIDC product is required");
-    let oidc_module = crate::root::test_plugins::native_image(&oidc_path).name;
-    common::credentials::install_auth_plugin(&directory, &oidc_module, true);
-    let token_a = common::credentials::token_for("same-subject", &["admins"], AUDIENCE);
+    let verifier_module = crate::distribution::fixture_verifier::install(&directory);
+    let token_a =
+        crate::distribution::fixture_verifier::token_for("same-subject", &["admins"], AUDIENCE);
     let issuer_b = "https://issuer-b.e2e.invalid";
-    let token_b = common::credentials::token_with_claims(
+    let token_b = crate::distribution::fixture_verifier::token_with_claims(
         "same-subject",
         &["admins"],
         AUDIENCE,
@@ -579,8 +561,6 @@ async fn test_admin_v1_distinct_issuer_connectors_obey_verbs_and_revoke_independ
         "providers": {},
         "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture data listener" },
         "admin_listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture listener" },
-        // The identity providers' key set is a loopback JWKS (docs/configuration.md
-        // `outbound.block_private_addresses`).
         "outbound": { "block_private_addresses": false },
         "auth": { "chain": ["test-scope-module"], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
@@ -591,14 +571,14 @@ async fn test_admin_v1_distinct_issuer_connectors_obey_verbs_and_revoke_independ
         "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) },
     });
     document["identity-providers"]["test-scope-module"] = json::json!({
-        "module": oidc_module,
-        "settings": common::credentials::settings(AUDIENCE),
+        "module": verifier_module,
+        "settings": crate::distribution::fixture_verifier::settings(AUDIENCE),
         "max_admin_scope": "full",
     });
-    let mut settings_b = common::credentials::settings(AUDIENCE);
+    let mut settings_b = crate::distribution::fixture_verifier::settings(AUDIENCE);
     settings_b.insert("issuer".into(), serde_json::json!(issuer_b));
     document["identity-providers"]["second-issuer"] = json::json!({
-        "module": oidc_module, "settings": settings_b, "max_admin_scope": "full",
+        "module": verifier_module, "settings": settings_b, "max_admin_scope": "full",
     });
     document["auth"]["admin_auth"] = json::json!(["test-scope-module", "second-issuer", operator]);
     document["auth"]["role_bindings"] = json::json!({
@@ -623,7 +603,7 @@ async fn test_admin_v1_distinct_issuer_connectors_obey_verbs_and_revoke_independ
     )
     .await;
     let served = prepared.serve(app).await;
-    // These are separately configured instances of the actual loaded OIDC module, each judged by
+    // These are separately configured instances of the fixture verifier module, each judged by
     // the served generation's native admin authority over a charged request, as the admin
     // listener judges it.
     let identify = |token: String| {
@@ -719,7 +699,7 @@ async fn test_admin_v1_distinct_issuer_connectors_obey_verbs_and_revoke_independ
     // Provider A stays in the data chain so its role binding remains valid.
     // This revokes admin access only; the test issues no data request.
     // The setup operator is used only for the actual configuration revocation.
-    // A and B above and below always present separately issued OIDC JWTs.
+    // A and B above and below always present separately issued fixture credentials.
     let revoked = client
         .put(format!("http://{addr}/api/v1/admin/admin-auth"))
         .header("authorization", "Bearer admintok")
