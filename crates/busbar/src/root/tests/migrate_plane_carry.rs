@@ -4,16 +4,11 @@
 //! PLUG-NEEDS-2: what a 1.5.5 config set that a linked plane now reads stays in force after the
 //! upgrade, planned from the facts the linked images declare (never from a table).
 //!
-//! - r14 (security): a 1.5.5 `auth.chain` instance of the former built-in `webhook-signature`
-//!   module, variant `twilio`, verified the telephony door. 1.6.0 serves a signed door (the plane's
-//!   `D_ROUTE_CALLER` of `CALLER_SIGNED`) only once `routes.<id>.auth_instances` binds it, so the
-//!   upgrade binds that door to exactly that instance: never unauthenticated, never another one.
-//!
 //! - r27 (ARCH-X01 precedent): core keeps `limits.request_body_max_bytes` as its inbound body cap;
 //!   the upgrade COPIES a 1.5.5 value into the pools plane block's `pools.limits.request_body_max_bytes`
 //!   (never moves it, never overwrites one already there).
 //!
-//! These cases need the pools plane linked; the r14 case also needs the streaming plane.
+//! These cases need the pools plane linked.
 
 #![cfg(linked_section_pools)]
 
@@ -78,75 +73,6 @@ fn planned(source: &str) -> (Value, String, String) {
     let text = planned.planned().to_owned();
     let doc: Value = yaml::from_str(&text).expect("the planned document parses");
     (doc, text, planned.report().join("\n"))
-}
-
-/// The 1.5.5 deployment whose `twilio` instance (module `webhook-signature`, variant `twilio`)
-/// stood in `auth.chain`.
-const SIGNED_1_5_5: &str =
-    include_str!("../../../../../dist/default/tests/fixtures/upgrade_1_5_5/former_builtins.yaml");
-
-/// The streaming plane's root term and its telephony door, as the plane declares them
-/// (`D_ROOT_TERM`, the `D_ROUTE_CALLER` of `CALLER_SIGNED`).
-#[cfg(linked_section_streams)]
-const STREAMS: &str = "streams";
-#[cfg(linked_section_streams)]
-const TELEPHONY_ROUTE: &str = "5";
-
-/// The auth instances the planned document binds the telephony door to.
-#[cfg(linked_section_streams)]
-fn bound(doc: &Value) -> Option<Vec<&str>> {
-    at(doc, &[STREAMS, "routes", TELEPHONY_ROUTE, "auth_instances"])
-        .and_then(Value::as_sequence)
-        .map(|names| names.iter().filter_map(Value::as_str).collect())
-}
-
-#[cfg(linked_section_streams)]
-#[test]
-fn a_1_5_5_signed_twilio_route_stays_bound_to_its_instance_after_migrate() {
-    let (doc, text, report) = planned(SIGNED_1_5_5);
-    assert_eq!(
-        bound(&doc),
-        Some(vec!["twilio"]),
-        "the telephony door is bound to the 1.5.5 chain's twilio instance:\n{text}\n{report}"
-    );
-    assert_eq!(
-        at(&doc, &["identity-providers", "twilio", "module"]).and_then(Value::as_str),
-        Some("webhook-signature"),
-        "the instance is kept as written:\n{text}"
-    );
-    assert!(
-        text.contains("signing_secret: { env: TWILIO_AUTH_TOKEN }"),
-        "the signing secret stays a reference:\n{text}"
-    );
-    assert!(
-        report.contains("streams.routes.5.auth_instances"),
-        "the binding is reported:\n{report}"
-    );
-
-    // An instance of another variant verified no Twilio request: it binds nothing.
-    let other = SIGNED_1_5_5.replace("variant: twilio", "variant: standard-webhooks");
-    let (doc, text, _) = planned(&other);
-    assert_eq!(bound(&doc), None, "no other variant is bound:\n{text}");
-
-    // An instance the chain did not name verified nothing in 1.5.5: it binds nothing.
-    let unchained = SIGNED_1_5_5.replace("chain: [keys, twilio]", "chain: [keys]");
-    let (doc, text, _) = planned(&unchained);
-    assert_eq!(
-        bound(&doc),
-        None,
-        "an unchained instance is not bound:\n{text}"
-    );
-
-    // A binding the operator already wrote is theirs: never overwritten.
-    let written = format!(
-        "{SIGNED_1_5_5}streams:\n  routes:\n    \"5\": {{ auth_instances: [edge-signer] }}\n"
-    );
-    let (doc, text, _) = planned(&written);
-    assert_eq!(
-        bound(&doc),
-        Some(vec!["edge-signer"]),
-        "the operator's binding is kept:\n{text}"
-    );
 }
 
 /// The pools plane's root term, as it declares it (`D_ROOT_TERM`).

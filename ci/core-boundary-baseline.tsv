@@ -307,8 +307,6 @@ S2:concept-words	crates/busbar-migrate/src/records/convert.rs	2
 S2:concept-words	crates/busbar-migrate/src/records/legacy_rows.rs	11
 S2:concept-words	crates/busbar-migrate/src/records/self_keys.rs	5
 S2:concept-words	crates/busbar-migrate/src/renamed_groups.rs	2
-S2:concept-words	crates/busbar-migrate/src/signed_routes.rs	2
-S2:concept-words	crates/busbar-migrate/src/upstream_auth_1_5.rs	2
 S2:concept-words	crates/busbar-plugin-abi/src/fail.rs	4
 S2:concept-words	crates/busbar-plugin-abi/src/host_side/caller.rs	1
 S2:concept-words	crates/busbar-plugin-abi/src/host_side/needs.rs	1
