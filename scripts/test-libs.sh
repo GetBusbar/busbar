@@ -127,6 +127,10 @@ test_libs() { # test_libs [name...]: the named libraries, or every row of the ta
   if [ "$want" = "  " ] || [ "${want#* open-body-fixtures }" != "$want" ]; then
     test_open_body_fixtures || { echo "test-libs: open-body-fixtures NOT provisioned"; failed=1; }
   fi
+  # The neutral durable fixture stores are built from this tree: with every row, or when named.
+  if [ "$want" = "  " ] || [ "${want#* fixture-stores }" != "$want" ]; then
+    test_fixture_stores || { echo "test-libs: fixture-stores (BUSBAR_TEST_FIXTURE_STORE_CDYLIB, BUSBAR_TEST_FIXTURE_STORE_SECOND_CDYLIB) NOT provisioned"; failed=1; }
+  fi
   # The issuer-squat and delegate-squat planes are built from this tree: with every row, or when named.
   if [ "$want" = "  " ] || [ "${want#* issuer-squat-plane }" != "$want" ]; then
     test_issuer_squat_plane || { echo "test-libs: issuer-squat-plane (BUSBAR_TEST_PLANE_ISSUER_SQUAT_CDYLIB, BUSBAR_TEST_PLANE_DELEGATE_SQUAT_CDYLIB) NOT provisioned"; failed=1; }
@@ -151,12 +155,32 @@ test_open_body_fixtures() {
   root=${CI_PROJECT_DIR:-$(git rev-parse --show-toplevel)} || return 1
   out=${TEST_LIBS_OUT:-$root/target/test-libs}/recording-plane
   cargo build --locked --manifest-path "$root/Cargo.toml" -p busbar-plugin-test \
-    --example open_body_plane --example ref_auth_image --example fixture_verifier_image --example ref_export_image --target-dir "$out" || return 1
+    --example open_body_plane --example ref_auth_image --example fixture_verifier_image --example ref_export_image --example ref_export_pull_image --example ref_export_dest_image --example ref_auth_io_image --target-dir "$out" || return 1
   export BUSBAR_TEST_OPEN_BODY_PLANE_CDYLIB=$out/debug/examples/libopen_body_plane.so
   export BUSBAR_TEST_REF_AUTH_CDYLIB=$out/debug/examples/libref_auth_image.so
   export BUSBAR_TEST_FIXTURE_VERIFIER_CDYLIB=$out/debug/examples/libfixture_verifier_image.so
   export BUSBAR_TEST_REF_EXPORT_CDYLIB=$out/debug/examples/libref_export_image.so
-  test -f "$BUSBAR_TEST_OPEN_BODY_PLANE_CDYLIB" && test -f "$BUSBAR_TEST_REF_AUTH_CDYLIB" && test -f "$BUSBAR_TEST_FIXTURE_VERIFIER_CDYLIB" && test -f "$BUSBAR_TEST_REF_EXPORT_CDYLIB"
+  export BUSBAR_TEST_REF_EXPORT_PULL_CDYLIB=$out/debug/examples/libref_export_pull_image.so
+  export BUSBAR_TEST_REF_EXPORT_DEST_CDYLIB=$out/debug/examples/libref_export_dest_image.so
+  export BUSBAR_TEST_REF_AUTH_IO_CDYLIB=$out/debug/examples/libref_auth_io_image.so
+  test -f "$BUSBAR_TEST_OPEN_BODY_PLANE_CDYLIB" && test -f "$BUSBAR_TEST_REF_AUTH_CDYLIB" && test -f "$BUSBAR_TEST_FIXTURE_VERIFIER_CDYLIB" && test -f "$BUSBAR_TEST_REF_EXPORT_CDYLIB" && test -f "$BUSBAR_TEST_REF_EXPORT_PULL_CDYLIB" && test -f "$BUSBAR_TEST_REF_EXPORT_DEST_CDYLIB" && test -f "$BUSBAR_TEST_REF_AUTH_IO_CDYLIB"
+}
+
+# The SDK test kit's neutral durable fixture store (crates/busbar-plugin-test/tests/fixtures/fixture_store.rs) under its
+# two identities: the Store the engine's durability, admin and boot tests configure (a file-backed dataset that survives
+# a reopen and a process restart), and a second, distinct store plugin for the upload and rollback tests. Built from this
+# tree in the debug profile, in the recording plane's target directory (one SDK test kit build). Never a row of
+# dist/default and never a release artifact. Writes BUSBAR_TEST_FIXTURE_STORE_CDYLIB and
+# BUSBAR_TEST_FIXTURE_STORE_SECOND_CDYLIB.
+test_fixture_stores() {
+  local root out
+  root=${CI_PROJECT_DIR:-$(git rev-parse --show-toplevel)} || return 1
+  out=${TEST_LIBS_OUT:-$root/target/test-libs}/recording-plane
+  cargo build --locked --manifest-path "$root/Cargo.toml" -p busbar-plugin-test \
+    --example fixture_store_image --example fixture_store_second_image --target-dir "$out" || return 1
+  export BUSBAR_TEST_FIXTURE_STORE_CDYLIB=$out/debug/examples/libfixture_store_image.so
+  export BUSBAR_TEST_FIXTURE_STORE_SECOND_CDYLIB=$out/debug/examples/libfixture_store_second_image.so
+  test -f "$BUSBAR_TEST_FIXTURE_STORE_CDYLIB" && test -f "$BUSBAR_TEST_FIXTURE_STORE_SECOND_CDYLIB"
 }
 
 # The SDK test kit's replacement hook image (crates/busbar-plugin-test/tests/fixtures/replacement_hook.rs; P095-25):
