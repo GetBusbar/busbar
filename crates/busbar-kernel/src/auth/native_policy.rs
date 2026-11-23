@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The existing data and operator authorization decisions at the native auth boundary.
+//! The existing data and operator authorization verdicts at the native auth boundary.
 //! Policy is complete before verification, and is checked before a replay claim is consumed.
 
 use std::sync::atomic::{AtomicU64, Ordering};

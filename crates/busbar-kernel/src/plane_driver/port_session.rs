@@ -642,7 +642,7 @@ pub trait ClientSink: Send + Sync {
     /// The caller's messages after an upgrade (§12.27): `Some` only on the client side of an upgrade
     /// request's hand-over. With it, a session whose plane commits with RESPOND(101) is relayed as a message
     /// session ([`super::port_duplex`]); without it (every other request) no session carries a message.
-    fn messages(&self) -> Option<&dyn super::port_duplex::ClientMessages> {
+    fn messages(&self) -> Option<&super::port_duplex::ClientMessages> {
         None
     }
 
@@ -1326,6 +1326,12 @@ impl Answer {
                     dest: self.lent.put(dest.as_bytes()),
                 });
             }
+            // The loader holds it to `request` and `piece` answers and a 1..=128-byte name; a DATA unit's answer
+            // may not state it (it is no read a DATA unit is allowed, below).
+            PlaneOut::PoolHealth { check, pool } => self.intents.push(Intent::PoolHealth {
+                check,
+                pool: self.lent.put(pool.as_bytes()),
+            }),
             PlaneOut::Lookup { flags, limit, key } => self.intents.push(Intent::Lookup {
                 flags,
                 limit,
@@ -2028,15 +2034,13 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
                     .any(|item| matches!(item, ToClient::Msg { .. }))
             {
                 Some("the answer writes a message to the caller")
-            // A further exchange (UP_NEW, id other than 0) is driven for a DATA unit: it is sent on the
-            // attempt's own member once the reply before it ended, re-admitted there under the unit's
-            // admitted request (`port_upstream::follow`, `FarEnd::followup`). Messages stay a message
-            // session's alone, on exchange 0 alone.
             } else if answer
                 .exchanges
                 .iter()
                 .any(|exchange| !exchange.msgs.is_empty() && (!messages || exchange.id != 0))
             {
+                // An exchange beyond exchange 0 (UP_NEW) is driven by the attempt walk: it is sent once the
+                // reply in hand has ended (`port_upstream::run_attempts`).
                 Some("the answer writes messages to an exchange")
             // The reads (LOOKUP, ENTITLE, JUDGE, and the destination's verification: TRUST,
             // TRUST_VERIFY), the handle that scopes an anonymous caller (HANDLE), and record writes
