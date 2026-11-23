@@ -10,7 +10,7 @@
 //! documented ones (a rename here fails this case in core, and the auth plugin's copy of it in its own CI). A
 //! plane's stated protocol binding (D_PROTOCOL_AUTH) names its style itself: core keeps no table for it.
 
-use busbar_contract::config::dialect_styles::{
+use busbar_contract::config::outbound_styles::{
     upstream_style, UpstreamForm, API_KEY, BEARER, CONNECTION, CORE_UPSTREAM_STYLES, TOKEN_EXCHANGE,
 };
 

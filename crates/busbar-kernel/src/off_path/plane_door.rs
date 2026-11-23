@@ -44,7 +44,7 @@ pub fn fold(reg: PlaneRegistration) -> Result<&'static PlaneDecl, String> {
     let hooks = door_hooks(named, !reg.owns.is_empty(), !reg.admin_routes.is_empty());
     let provider_formats: &'static [&'static str] = (reg.dialects.iter())
         .zip(&reg.dialect_flags)
-        .filter(|(_, f)| *f & busbar_contract::plane::codes::DIALECT_PROVIDER != 0)
+        .filter(|(_, f)| *f & busbar_contract::plane::codes::PROVIDER_PROTOCOL != 0)
         .map(|(d, _)| *d)
         .collect::<Vec<_>>()
         .leak();
