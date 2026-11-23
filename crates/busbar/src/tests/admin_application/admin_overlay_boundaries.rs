@@ -276,12 +276,18 @@ async fn test_admin_v1_overlay_reset_stale_if_match_conflicts() {
     let client = reqwest::Client::new();
     let admin = |r: reqwest::RequestBuilder| r.header("authorization", "Bearer admintok");
 
-    admin(client.post(format!("http://{addr}/api/v1/admin/groups")))
+    let created = admin(client.post(format!("http://{addr}/api/v1/admin/groups")))
         .header("content-type", "application/json")
         .body(json::json!({"name": "user:bob", "config": {"parent": "team"}}).to_string())
         .send()
         .await
         .unwrap();
+    assert_eq!(
+        created.status().as_u16(),
+        201,
+        "setup write must succeed: {:?}",
+        created.text().await
+    );
 
     let stale = admin(client.delete(format!("http://{addr}/api/v1/admin/overlay/groups")))
         .header("If-Match", "\"0\"")
@@ -784,12 +790,18 @@ async fn test_admin_v1_config_settings_reset_reverts_to_base() {
 
     let admin = |r: reqwest::RequestBuilder| r.header("authorization", "Bearer admintok");
 
-    admin(client.put(format!("http://{addr}/api/v1/admin/config/settings")))
+    let updated = admin(client.put(format!("http://{addr}/api/v1/admin/config/settings")))
         .header("content-type", "application/json")
         .body(json::json!({ "routing": { "default_policy_timeout_ms": 42 } }).to_string())
         .send()
         .await
         .unwrap();
+    assert_eq!(
+        updated.status().as_u16(),
+        200,
+        "setup write must succeed: {:?}",
+        updated.text().await
+    );
     assert!(
         busbar_kernel::config::overlay::read_async(&overlay)
             .await
