@@ -390,9 +390,13 @@ async fn saw(rx: &mut mpsc::UnboundedReceiver<Saw>) -> Saw {
         .expect("the far end reports the stream")
 }
 
+/// What the far end reads of an open body written as the opening, then `LATER`, then the empty ending write: each
+/// write is one DATA frame, in order, and the ending write (UP_END) is an empty DATA frame carrying END_STREAM (the
+/// last non-empty write cannot carry it: when it left, the body had not ended).
 fn later() -> Vec<Vec<u8>> {
     let mut all = vec![OPENING.to_vec()];
     all.extend(LATER.iter().map(|m| m.to_vec()));
+    all.push(Vec::new());
     all
 }
 
