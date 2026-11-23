@@ -584,6 +584,50 @@ fn facts() -> Result<busbar_migrate::Facts, String> {
     Ok(facts)
 }
 
+/// What the startup upgrade reads of the admitted plane images: each one's declared billable
+/// classes ([`plane_units`]) and the boundary moves they declare ([`moves_of`], the legacy names
+/// (`D_LEGACY_CLASS`) among them).
+pub(crate) type Declared = (
+    Vec<busbar_kernel::config_validate::PlaneUnits>,
+    busbar_migrate::Moves,
+);
+
+/// [`Declared`] of `files`.
+///
+/// # Errors
+/// [`moves_of`]'s refusal.
+pub(crate) fn declared_of(
+    files: &crate::root::boot::images::FileImages,
+) -> Result<Declared, String> {
+    Ok((plane_units(files), moves_of(files)?))
+}
+
+/// The declarations of the images the start stage admitted and published (every linked image and
+/// each image the configured `plugins:` block admits; `boot::images::publish_start`, beside
+/// `publish_planes`), recorded by [`remember_admitted`].
+#[cfg(not(test))]
+static ADMITTED: std::sync::Mutex<Option<Result<Declared, String>>> = std::sync::Mutex::new(None);
+
+// A test binary runs its cases on threads of one process: there the record is the recording
+// thread's own, so one case's admitted images never reach another case.
+#[cfg(test)]
+thread_local! {
+    static ADMITTED: std::cell::RefCell<Option<Result<Declared, String>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Record the start stage's admitted declarations, replacing any recorded before.
+pub(crate) fn remember_admitted(declared: Result<Declared, String>) {
+    #[cfg(not(test))]
+    {
+        *ADMITTED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(declared);
+    }
+    #[cfg(test)]
+    ADMITTED.with(|recorded| *recorded.borrow_mut() = Some(declared));
+}
+
 /// One row of the distribution's installed exporter table (`[package.metadata.busbar.installed-exporters]`,
 /// generated into `INSTALLED_EXPORTERS` by `src/linked_gen.rs`): an exporter 1.5.5 linked in that this
 /// distribution ships as a separately installed plugin. The root names no plugin: packaging states it.
@@ -1030,6 +1074,10 @@ pub(crate) fn config_text() -> Option<String> {
 #[cfg(test)]
 #[path = "tests/migrate_plane_carry.rs"]
 mod migrate_plane_carry;
+
+#[cfg(test)]
+#[path = "tests/migrate_admitted.rs"]
+mod migrate_admitted;
 
 /// Read before canonical instances open, so normalization never overwrites a later operator edit.
 pub(crate) fn normalization_source() -> Result<Option<(PathBuf, SecureString)>, String> {
