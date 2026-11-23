@@ -123,9 +123,9 @@ pub enum AccountingRole {
 /// The request-counter relationship declared by the source owner.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RequestAggregation {
-    /// A single dedicated counter cell; other model cells contain zero counters.
+    /// A single dedicated counter cell; other lane cells contain zero counters.
     Dedicated,
-    /// Every model cell contributes to the request totals.
+    /// Every lane cell contributes to the request totals.
     Sum,
 }
 
