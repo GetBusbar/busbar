@@ -12,7 +12,7 @@ use std::sync::Arc;
 use busbar_contract::records::VirtualKey;
 
 use super::*;
-use crate::config::groups::{ExhaustionMode, GroupCfg, LimitCfg, LimitMetric, LimitWindow};
+use crate::config::groups::{GroupCfg, LimitCfg, LimitMetric, LimitWindow};
 use crate::cost::CostModel;
 use crate::governance::{GovState, LimitBlocked, SECS_PER_DAY};
 use crate::plane_driver::money::{EndPost, FeeRefund, PlaneMoney};
@@ -79,6 +79,7 @@ async fn the_admission_check_reads_the_arrival_window_and_not_the_clock() {
                 scope: None,
                 on_exhaust: None,
                 downgrade_to: None,
+                on_exhaustion: None,
             }],
             ..Default::default()
         },
@@ -99,12 +100,7 @@ async fn the_admission_check_reads_the_arrival_window_and_not_the_clock() {
     // A native unit that ARRIVED that day is admitted now, a later day by the clock: it is judged
     // against the window it arrived in, where the spend lives, and refused on its budget.
     let (late, _late_context, _late_lease) = arriving(1, &cost, PAST_DAY);
-    let refused = money.admit_existing(
-        late,
-        Arc::from([]),
-        FeeRefund::CallerStatus,
-        ExhaustionMode::FinishUnit,
-    );
+    let refused = money.admit_existing(late, Arc::from([]), FeeRefund::CallerStatus);
     assert!(
         matches!(
             refused,
@@ -121,12 +117,7 @@ async fn the_admission_check_reads_the_arrival_window_and_not_the_clock() {
     // A native unit arriving now, in today's empty window, is admitted.
     let (now, _now_context, _now_lease) = arriving(2, &cost, today);
     let _admitted = money
-        .admit_existing(
-            now,
-            Arc::from([]),
-            FeeRefund::CallerStatus,
-            ExhaustionMode::FinishUnit,
-        )
+        .admit_existing(now, Arc::from([]), FeeRefund::CallerStatus)
         .expect("today's window is empty, so a unit arriving now is admitted");
     assert_eq!(money.open_units(), 1, "the admitted unit opened its money");
 }

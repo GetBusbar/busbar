@@ -61,7 +61,6 @@ async fn current_route_preserves_original_domain_and_authorized_fallback_reach()
             receipt.begin().unwrap(),
             Arc::from([]),
             super::super::money::FeeRefund::CallerStatus,
-            crate::config::groups::ExhaustionMode::FinishUnit,
         )
         .unwrap();
     let current =
