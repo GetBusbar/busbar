@@ -252,22 +252,22 @@ diagnostics! {
         "A `plugins.first_party_floors` floor is not a valid MAJOR.MINOR.PATCH version. It cannot be satisfied, and because a first-party floor REPLACES the binary-version floor, the named plugin is refused UNCONDITIONALLY until this is fixed — a stricter failure than an invalid `min_versions` floor.",
         "Fix or remove the named `plugins.first_party_floors` entry so the floor is a bare MAJOR.MINOR.PATCH version. Until then that first-party plugin is refused on every boot.";
 
-    /// A pool mixes upstream protocols; cross-protocol failover translates via the IR and may lose features.
+    /// A member set mixes upstream protocols; cross-protocol failover translates via the IR and may lose features.
     CONFIG_MEMBER_SET_HETEROGENEOUS = 3010, Config, Actionable, "config-pool-heterogeneous", "1.6.0", false,
-        "Heterogeneous pool (cross-protocol failover may not preserve all features)",
-        "A pool's members span more than one upstream protocol, so cross-protocol failover within the pool translates requests and replies via busbar's internal representation (IR) and may not preserve every provider-specific feature. Advisory: the pool is valid and serves, but mixed protocols carry a fidelity caveat.",
-        "None required if intentional. If a feature is being lost across failover, split the pool so each pool is single-protocol, keeping cross-protocol members in a fallback tier rather than the same failover pool.";
+        "Heterogeneous member set (cross-protocol failover may not preserve all features)",
+        "A member set's members span more than one upstream protocol, so cross-protocol failover within the set translates requests and replies via busbar's internal representation (IR) and may not preserve every provider-specific feature. Advisory: the set is valid and serves, but mixed protocols carry a fidelity caveat.",
+        "None required if intentional. If a feature is being lost across failover, split the set so each member set is single-protocol, keeping cross-protocol members in a fallback tier rather than the same failover set.";
 
-    /// A rate_card entry prices a model at all-zero across every tier: it meters as FREE and uncapped.
+    /// A rate_card entry prices a lane at all-zero across every tier: it meters as FREE and uncapped.
     CONFIG_RATE_CARD_ALL_ZERO = 3020, Config, Actionable, "config-rate-card-all-zero", "1.6.0", false,
-        "rate_card entry prices a model at ALL ZERO (metered as free, uncapped)",
-        "A model has a `rate_card` entry present but every tier (input, output, cache_read, cache_write) is zero, so its token usage prices to $0: budget-group `budget:` limits never accrue token cost against it and it is effectively uncapped on spend. This is LEGAL (a deliberately free model is a valid choice, e.g. a self-hosted lane), so it is a WARNING, not a boot error — but an accidental all-zero entry (a paste of the completeness stub left unfilled) silently under-bills every request to that model.",
-        "If the model is intentionally free, ignore this. Otherwise fill in the model's `rate_card` rates (micro-units per token) so its usage prices and counts against any `budget:` limit.";
+        "rate_card entry prices a lane at ALL ZERO (metered as free, uncapped)",
+        "A lane has a `rate_card` entry present but every tier (input, output, cache_read, cache_write) is zero, so its token usage prices to $0: budget-group `budget:` limits never accrue token cost against it and it is effectively uncapped on spend. This is LEGAL (a deliberately free lane is a valid choice, e.g. a self-hosted upstream), so it is a WARNING, not a boot error — but an accidental all-zero entry (a paste of the completeness stub left unfilled) silently under-bills every request to that lane.",
+        "If the lane is intentionally free, ignore this. Otherwise fill in the lane's `rate_card` rates (micro-units per token) so its usage prices and counts against any `budget:` limit.";
 
     /// A configured lane lacks rates for declared billable classes; startup continues with a warning.
     CONFIG_RATE_CARD_MISSING = 3026, Config, Actionable, "config-rate-card-missing", "1.6.0", false,
         "Declared billable classes have no configured rate",
-        "A plugin declares billable classes for a configured lane, but that lane lacks one or more rates. Startup continues and raw counts remain available. With a present card, missing classes remain unpriced; a rate on another lane does not price them. With no card for the plane, usage-based pricing is disabled. An explicit zero rate is a configured free class, not a missing rate. Class-parent relationships are reporting and cap projections, not inherited prices.",
+        "A plugin declares billable classes for a configured lane, but that lane lacks one or more rates. Startup continues and raw counts remain available. With a present rate card, missing classes remain unpriced; a rate on another lane does not price them. With no rate card for the plane, usage-based pricing is disabled. An explicit zero rate is a configured free class, not a missing rate. Class-parent relationships are reporting and cap projections, not inherited prices.",
         "Configure the named lane and classes in the plane's rate_card. Use an explicit zero only for deliberately free usage. Invalid rates, unknown class names and other structural mistakes still prevent startup.";
 
     /// RETIRED: the global destination allowlist was removed; metadata is always refused.
@@ -294,10 +294,10 @@ diagnostics! {
         "The migration removed `security.allow_metadata_hosts`, `security.allow_all_metadata` or a provider's `allow_metadata_hosts`, naming each removed entry. 1.6.0 refuses cloud metadata for every outbound connection and no configuration admits it; a destination the carve-out reached is now refused.",
         "If a removed entry reached an instance credential endpoint, move that workload to workload-identity federation (IRSA, AKS workload identity, GKE workload identity federation) through a projected token file.";
 
-    /// Two admitted planes declare one dialect word; the deployment is refused at admission.
+    /// Two admitted planes declare one protocol word; the deployment is refused at admission.
     CONFIG_DIALECT_WORD_SHARED = 3412, Config, Fatal, "dialect-word-shared-by-two-planes", "1.6.0", false,
         "A protocol word is declared by two loaded planes",
-        "Two admitted planes declare the same upstream dialect word (the protocol a `providers:` entry speaks), so the entry could not be given to one of them. The message names the word and both planes. It is refused at startup, on `--validate` and on a configuration reload, even when no entry or registration uses the word.",
+        "Two admitted planes declare the same upstream protocol word (the protocol a `providers:` entry speaks), so the entry could not be given to one of them. The message names the word and both planes. It is refused at startup, on `--validate` and on a configuration reload, even when no entry or registration uses the word.",
         "Load only one of the two planes, or install a plane image that does not declare the word, then restart.";
 
     /// A plugin declares a retired ABI value or need shape; the plugin or need is refused.
@@ -346,7 +346,7 @@ diagnostics! {
     CONFIG_OPEN_ADMIN_MINT = 3012, Config, Actionable, "config-open-admin-mint", "1.6.0", false,
         "auth.chain names `keys` with an empty admin_auth (refused: no admin credential can mint a key)",
         "The auth chain names the built-in `keys` verifier while `auth.admin_auth` is explicitly empty. 1.6.0 has no open admin posture, so the config is refused: an empty admin chain identifies no one, and no admin credential could mint a key.",
-        "Delete the auth.admin_auth line to use the default chain [<operator>, keys], where <operator> is the name of your identity-providers entry for the first-party operator credential plugin (module: admin-tokens). Give that entry `settings: {sha256: \"<digest>\"}`, where <digest> is the SHA-256 of your admin token as 64 lower-case hex characters. To mint a token and its digest: `token=$(openssl rand -base64 32); printf %s \"$token\" | openssl dgst -sha256 -r | cut -d' ' -f1`. Keep the token as a secret and send it as `Authorization: Bearer` followed by the token. Or list the admin providers you use in auth.admin_auth.";
+        "Delete the auth.admin_auth line to use the default chain [<operator>, keys], where <operator> is the name of your identity-providers entry for the first-party plugin that states the operator credential (its `module:` is the name that plugin's own documentation gives). Give that entry `settings: {sha256: \"<digest>\"}`, where <digest> is the SHA-256 of your operator bearer secret as 64 lower-case hex characters. To mint a token and its digest: `token=$(openssl rand -base64 32); printf %s \"$token\" | openssl dgst -sha256 -r | cut -d' ' -f1`. Keep the token as a secret and send it as `Authorization: Bearer` followed by the token. Or list the admin providers you use in auth.admin_auth.";
 
     /// An auth plugin states the operator credential but is not first-party; nothing references it.
     CONFIG_OPERATOR_INERT = 3030, Config, Actionable, "config-operator-inert", "1.6.0", false,
@@ -444,22 +444,22 @@ diagnostics! {
         "RETIRED. Nothing emits this code: a static egress credential is presented by the header auth plugin, which reports a credential with bytes invalid in a header value under its own `BUSBAR-<plugin>-NNNN` code (the plugin raised this core number before 1.6.0).",
         "Nothing emits this code. Look up the plugin code in the log line on the plugin's own diagnostics page.";
 
-    /// RETIRED in 1.6.0: nothing emits it. The OAuth auth plugin reports this under its own plugin code.
+    /// RETIRED in 1.6.0: nothing emits it. The credential-minting auth plugin reports this under its own plugin code.
     EGRESS_CREDENTIAL_INVALID_BYTES = 4014, Auth, Actionable, "egress-credential-invalid-bytes", "1.6.0", true,
         "Minted egress credential contains invalid header bytes (auth header omitted) — RETIRED",
-        "RETIRED. Nothing emits this code: a minted egress credential comes from the OAuth auth plugin, which reports a minted token with bytes invalid in a header value under its own `BUSBAR-<plugin>-NNNN` code.",
+        "RETIRED. Nothing emits this code: a minted egress credential comes from the credential-minting auth plugin, which reports a minted token with bytes invalid in a header value under its own `BUSBAR-<plugin>-NNNN` code.",
         "Nothing emits this code. Look up the plugin code in the log line on the plugin's own diagnostics page.";
 
-    /// RETIRED in 1.6.0: nothing emits it. The OAuth auth plugin reports this under its own plugin code.
+    /// RETIRED in 1.6.0: nothing emits it. The credential-minting auth plugin reports this under its own plugin code.
     EGRESS_CREDENTIAL_EMPTY = 4015, Auth, Actionable, "egress-credential-empty", "1.6.0", true,
         "Credential source returned a 200 with an empty credential — RETIRED",
-        "RETIRED. Nothing emits this code: a minted egress credential comes from the OAuth auth plugin, which reports a token endpoint answering 200 with an empty `access_token` under its own `BUSBAR-<plugin>-NNNN` code.",
+        "RETIRED. Nothing emits this code: a minted egress credential comes from the credential-minting auth plugin, which reports a token endpoint answering 200 with an empty `access_token` under its own `BUSBAR-<plugin>-NNNN` code.",
         "Nothing emits this code. Look up the plugin code in the log line on the plugin's own diagnostics page.";
 
-    /// RETIRED in 1.6.0: nothing emits it. The OAuth auth plugin reports this under its own plugin code.
+    /// RETIRED in 1.6.0: nothing emits it. The credential-minting auth plugin reports this under its own plugin code.
     EGRESS_CREDENTIAL_MINT_FAILED = 4016, Auth, Actionable, "egress-credential-mint-failed", "1.6.0", true,
         "Credential mint (refresh) failed; retrying — RETIRED",
-        "RETIRED. Nothing emits this code: a minted egress credential comes from the OAuth auth plugin, which reports a failed mint under its own `BUSBAR-<plugin>-NNNN` code.",
+        "RETIRED. Nothing emits this code: a minted egress credential comes from the credential-minting auth plugin, which reports a failed mint under its own `BUSBAR-<plugin>-NNNN` code.",
         "Nothing emits this code. Look up the plugin code in the log line on the plugin's own diagnostics page.";
 
     /// RETIRED before 1.6.0 shipped: nothing emits it. The number is kept so a log line from a pre-release build still resolves to an entry that says what happened.
@@ -498,11 +498,11 @@ diagnostics! {
         "RETIRED. Nothing emits this code: the trust book demotes a drifted counterparty and clears it without logging a code.",
         "Nothing emits this code.";
 
-    /// oauth_as expired-record sweep failed; retried on the next tick. Warn-once (latched, transition-only).
+    /// The core token issuer's expired-record sweep failed; retried on the next tick. Warn-once (latched, transition-only).
     OAUTH_AS_SWEEP_FAILED = 4023, Auth, BenignRecurring, "oauth-as-sweep-failed", "1.6.0", false,
-        "oauth_as expired-record sweep failed (retrying next tick)",
-        "The oauth_as authorization-server sweep of expired records failed for a tick — typically a transient store hiccup — so busbar retries on the next tick. Expired records simply linger until a sweep succeeds. Warned once on entry to the failing state; recurrence logs at debug so a persistent store problem cannot spam.",
-        "None if it clears on the next tick. Sustained failures indicate an oauth_as store problem worth investigating; expired records accumulate until a sweep succeeds.";
+        "Token issuer expired-record sweep failed (retrying next tick)",
+        "The core token issuer's sweep of expired records failed for a tick — typically a transient store hiccup — so busbar retries on the next tick. Expired records simply linger until a sweep succeeds. Warned once on entry to the failing state; recurrence logs at debug so a persistent store problem cannot spam.",
+        "None if it clears on the next tick. Sustained failures indicate a token issuer store problem worth investigating; expired records accumulate until a sweep succeeds.";
 
     /// HMAC-SHA256 init failed during request signing — RETIRED: request signing left the host, and no plugin raises this code. The number is kept so a log line from a pre-release build still resolves.
     REQUEST_SIGNING_HMAC_INIT_FAILED = 4024, Auth, Actionable, "request-signing-hmac-init-failed", "1.6.0", true,
@@ -510,22 +510,22 @@ diagnostics! {
         "RETIRED. Initializing HMAC-SHA256 for per-request egress signing failed, which was documented as unreachable (HMAC-SHA256 accepts a key of any length). Request signing is no longer the host's, and nothing raises this code.",
         "Nothing emits this code.";
 
-    /// oauth_as has no configured signing_key, so an EPHEMERAL ES256 key was generated at boot. Lives in `appbuild.rs`, but the subject is auth & identity (token signing), so it is a 4000 code.
+    /// The core token issuer has no configured signing_key, so an EPHEMERAL ES256 key was generated at boot. Lives in `appbuild.rs`, but the subject is auth & identity (token signing), so it is a 4000 code.
     OAUTH_AS_EPHEMERAL_SIGNING_KEY = 4025, Auth, Actionable, "oauth-as-ephemeral-signing-key", "1.6.0", false,
-        "oauth_as generated an ephemeral ES256 signing key (tokens die on restart)",
-        "The oauth_as authorization server has no `signing_key` configured, so busbar generated an EPHEMERAL ES256 key at boot. Every token this deployment issues is signed with that in-memory key and stops verifying the moment the process restarts, because a new key is generated on the next boot. Acceptable only for a trial or local development.",
-        "Set `oauth_as.signing_key` to a durable key reference before relying on issued tokens across restarts. Until then, every restart invalidates all outstanding oauth_as tokens.";
+        "The token issuer generated an ephemeral ES256 signing key (tokens die on restart)",
+        "The core token issuer has no `signing_key` configured, so busbar generated an EPHEMERAL ES256 key at boot. Every token this deployment issues is signed with that in-memory key and stops verifying the moment the process restarts, because a new key is generated on the next boot. Acceptable only for a trial or local development.",
+        "Set the issuer section's `signing_key` to a durable key reference before relying on issued tokens across restarts. Until then, every restart invalidates all outstanding tokens the issuer signed.";
 
-    /// A routing hook (a gate or the pool's routing policy) errored; its fallbacks and then `on_error` decide. Warn-once (latched).
+    /// A routing hook (a gate or the member set's routing policy) errored; its fallbacks and then `on_error` decide. Warn-once (latched).
     ROUTING_POLICY_FAILED_ON_ERROR_FALLBACK = 5005, Proxy, Actionable, "routing-policy-failed-on-error-fallback", "1.6.0", false,
         "Routing policy failed; on_error fallback applied",
-        "A routing hook (a decision gate or the pool's routing policy) returned an ERROR while deciding a request, so busbar went on to its configured fallback hooks and then its `on_error` fallback. A hook binary that is down, crashing, or returning garbage degrades every request in the pool to the fallback. Warned once per fault window (until the hook answers again); continued failures log at debug.",
-        "Fix the routing-policy hook — check that its process is running, reachable, and returning a valid decision. The pool serves via `on_error` until it recovers.";
+        "A routing hook (a decision gate or the member set's routing policy) returned an ERROR while deciding a request, so busbar went on to its configured fallback hooks and then its `on_error` fallback. A hook binary that is down, crashing, or returning garbage degrades every request in the set to the fallback. Warned once per fault window (until the hook answers again); continued failures log at debug.",
+        "Fix the routing-policy hook — check that its process is running, reachable, and returning a valid decision. The member set serves via `on_error` until it recovers.";
 
-    /// A routing hook (a gate or the pool's routing policy) exceeded its deadline; its fallbacks and then `on_error` decide. Warn-once.
+    /// A routing hook (a gate or the member set's routing policy) exceeded its deadline; its fallbacks and then `on_error` decide. Warn-once.
     ROUTING_POLICY_DEADLINE_EXCEEDED = 5006, Proxy, Actionable, "routing-policy-deadline-exceeded", "1.6.0", false,
         "Routing policy deadline exceeded; on_error fallback applied",
-        "A routing hook (a decision gate or the pool's routing policy) did not answer within its configured timeout, so busbar went on to its configured fallback hooks and then its `on_error` fallback. A slow hook adds latency to every request in the pool. Warned once per fault window (until the hook answers again); continued timeouts log at debug.",
+        "A routing hook (a decision gate or the member set's routing policy) did not answer within its configured timeout, so busbar went on to its configured fallback hooks and then its `on_error` fallback. A slow hook adds latency to every request in the set. Warned once per fault window (until the hook answers again); continued timeouts log at debug.",
         "Investigate why the routing-policy hook is slow (overload, blocking I/O, an undersized deadline). Tune the hook or raise its configured timeout if the latency is legitimate.";
 
     /// An `on_error` fallback hook answered for a failed gate — a recovery signal.
@@ -555,14 +555,14 @@ diagnostics! {
     /// A decision gate's restrict left no eligible lane; on_empty weighted escape.
     DECISION_GATE_RESTRICT_WEIGHTED_ESCAPE = 5020, Proxy, BenignRecurring, "decision-gate-restrict-weighted-escape", "1.6.0", false,
         "Decision gate restrict left no eligible lane; on_empty: weighted escape",
-        "A decision gate's restrict left no eligible lane, and its `on_empty` policy is `weighted`, so busbar skips that restriction and falls back to weighted selection across the full pool. Normal advisory-restrict behavior.",
+        "A decision gate's restrict left no eligible lane, and its `on_empty` policy is `weighted`, so busbar skips that restriction and falls back to weighted selection across the full member set. Normal advisory-restrict behavior.",
         "None — self-heals per request. If the restriction should be enforced strictly, set its `on_empty` to reject.";
 
     /// A decision gate's restrict left no eligible lane; on_empty reject (fail-closed).
     DECISION_GATE_RESTRICT_REJECT = 5021, Proxy, BenignRecurring, "decision-gate-restrict-reject", "1.6.0", false,
         "Decision gate restrict left no eligible lane (on_empty: reject)",
         "A decision gate's restrict left no eligible lane and its `on_empty` policy is reject (fail-closed), so busbar rejects the request rather than route to an ineligible lane. This is the correct compliance behavior.",
-        "None — self-heals per request; the counters carry the volume. If rejections are unexpected, review the pool membership tags against the restrict's required tags.";
+        "None — self-heals per request; the counters carry the volume. If rejections are unexpected, review the member set's membership tags against the restrict's required tags.";
 
     /// A routing-policy hook rejected the request. Normal policy enforcement.
     ROUTING_POLICY_REJECTED = 5022, Proxy, BenignRecurring, "routing-policy-rejected", "1.6.0", false,
@@ -573,19 +573,19 @@ diagnostics! {
     /// A routing policy's restrict left no eligible lane; on_empty weighted escape.
     ROUTING_POLICY_RESTRICT_WEIGHTED_ESCAPE = 5023, Proxy, BenignRecurring, "routing-policy-restrict-weighted-escape", "1.6.0", false,
         "Routing policy restrict left no eligible lane; on_empty: weighted escape",
-        "A routing policy's restrict left no eligible lane and its `on_empty` is `weighted`, so busbar escapes to full-pool weighted selection. Normal advisory-restrict behavior.",
+        "A routing policy's restrict left no eligible lane and its `on_empty` is `weighted`, so busbar escapes to full-set weighted selection. Normal advisory-restrict behavior.",
         "None — self-heals per request. Set `on_empty` to reject if the restriction must be enforced strictly.";
 
     /// A routing policy's restrict left no eligible lane; on_empty reject (fail-closed).
     ROUTING_POLICY_RESTRICT_REJECT = 5024, Proxy, BenignRecurring, "routing-policy-restrict-reject", "1.6.0", false,
         "Routing policy restrict left no eligible lane (on_empty: reject)",
         "A routing policy's restrict left no eligible lane and its `on_empty` is reject (fail-closed), so busbar rejects the request rather than route to an ineligible upstream. Correct compliance behavior.",
-        "None — self-heals per request. If unexpected, review pool membership tags against the restrict's required tags.";
+        "None — self-heals per request. If unexpected, review the member set's membership tags against the restrict's required tags.";
 
-    /// RETIRED: the boot lane store's single-cell hard-down emitted it; a serving hard-down trips every pool cell of the member and reports BUSBAR-5039. The number is kept so an old log line still resolves.
+    /// RETIRED: the boot lane store's single-cell hard-down emitted it; a serving hard-down trips every member-set cell of the member and reports BUSBAR-5039. The number is kept so an old log line still resolves.
     LANE_HARD_DOWN = 5026, Proxy, BenignRecurring, "lane-hard-down", "1.6.0", true,
         "Lane hard-down (breaker trip) — RETIRED",
-        "RETIRED. Nothing emits this code: it came from the boot lane store's single-cell hard-down, which no serving path records into. A definitive auth/billing failure on the native egress walk trips the member hard-down in every pool and reports BUSBAR-5039.",
+        "RETIRED. Nothing emits this code: it came from the boot lane store's single-cell hard-down, which no serving path records into. A definitive auth/billing failure on the native egress walk trips the member hard-down in every member set and reports BUSBAR-5039.",
         "Nothing emits this code. See BUSBAR-5039.";
 
     USAGE_TAP_DECODE_FAILED in busbar_contract::diagnostic;
@@ -703,7 +703,7 @@ diagnostics! {
     /// Metering write-behind accumulator hit its cap; a new cell was coalesced into an overflow sentinel.
     METERING_PENDING_OVERFLOW_COALESCED = 8019, Governance, Actionable, "metering-pending-overflow-coalesced", "1.6.0", false,
         "Metering accumulator at cap: a cell was coalesced into an overflow sentinel",
-        "The write-behind metering accumulator (pending_metering) reached its cap while a NEW (key_id, bucket, model, provider) cell arrived — a sustained governance-store outage with diverse keys/models, where every flush re-queues the failed cells while new ones keep arriving. Rather than grow without bound OR silently drop billable usage, busbar COALESCES the arriving cell's counts into a per-bucket overflow sentinel: the day's token and request TOTALS are preserved, only their per-key/model/provider ATTRIBUTION is collapsed. Each coalesce also increments busbar_metering_pending_coalesced_total. The metering flush pass emits the warning, at most once per minute, naming how many cells were coalesced since the previous line and the bucket of the latest; the counter carries the running total. If the metering flush is not running, no line is logged and only the counter moves.",
+        "The write-behind metering accumulator (pending_metering) reached its cap while a NEW (key_id, bucket, lane, provider) cell arrived — a sustained governance-store outage with diverse keys/lanes, where every flush re-queues the failed cells while new ones keep arriving. Rather than grow without bound OR silently drop billable usage, busbar COALESCES the arriving cell's counts into a per-bucket overflow sentinel: the day's token and request TOTALS are preserved, only their per-key/lane/provider ATTRIBUTION is collapsed. Each coalesce also increments busbar_metering_pending_coalesced_total. The metering flush pass emits the warning, at most once per minute, naming how many cells were coalesced since the previous line and the bucket of the latest; the counter carries the running total. If the metering flush is not running, no line is logged and only the counter moves.",
         "Restore the governance store — the accumulator overflows only under a sustained write outage. Usage is not lost (totals are retained under the overflow sentinel key), but once the store recovers the retained deltas flush and normal per-key attribution resumes. A steadily climbing coalesced counter means the outage has outlasted the cap.";
 
     /// RETIRED in 1.6.0: nothing emits it. delete_key publishes its own commit; no follow-up reconcile runs.
@@ -740,7 +740,7 @@ diagnostics! {
     PROVIDER_API_KEY_UNRESOLVABLE = 8020, Governance, Fatal, "provider-api-key-unresolvable", "1.6.0", false,
         "Provider api_key did not resolve (boot refuses)",
         "A provider's `api_key` secret reference could not be resolved — an unset environment variable, a missing file, a value or file that is empty or whitespace-only, an unknown module, or a secret plugin that failed — so busbar refuses to start. It does not fall back to an empty credential: that lane could never authenticate, would report healthy, would be skipped by the health prober (no key, no probe), and would answer every request routed to it with a 401 from the upstream. The diagnostic names the provider and the secret module (`secret module '<module>'`), never the value.",
-        "Fix the reference so it resolves (set the variable, mount the file, install and trust the secret plugin), or — if this upstream genuinely takes NO credential, such as a local model server — declare that explicitly with `api_key: none`, which starts the lane with no credential and sends no auth header. `--validate` reports the same refusal before you deploy.";
+        "Fix the reference so it resolves (set the variable, mount the file, install and trust the secret plugin), or — if this upstream genuinely takes NO credential, such as a local inference server — declare that explicitly with `api_key: none`, which starts the lane with no credential and sends no auth header. `--validate` reports the same refusal before you deploy.";
 
     /// RETIRED in 1.6.0: nothing emits it. Usage under an undeclared class is dropped at the plane boundary as BUSBAR-7110.
     METER_CLASS_UNDECLARED = 8022, Governance, Actionable, "meter-class-undeclared", "1.6.0", true,
@@ -870,7 +870,7 @@ diagnostics! {
 
     AUDIT_SEALED_AFTER_RESTART = 2054, Audit, BenignRecurring, "audit-sealed-after-restart", "1.6.0", false,
         "An unstamped audit tail was sealed after a restart",
-        "A busbar process stopped before its audit notary stamped its last lines. On restart, the node itself (same holder) or the next process on the same host walked the links from the last valid stamp to the tail, found them intact and no longer than any crash leaves, and signed one after_restart page over exactly those lines with the deployment key. The verify tool reports such pages under restart_sealed, apart from live pages, with the sealer node and the down interval.",
+        "A busbar process stopped before its audit notary stamped its last lines. On restart, the node itself (same holder) or the next process on the same host walked the links from the last valid stamp to the tail, found them intact and no longer than any crash leaves, and signed one after_restart page over exactly those lines with the deployment key. The verifier reports such pages under restart_sealed, apart from live pages, with the sealer node and the down interval.",
         "None: this is the designed outcome of a crash. Look for the crash itself (exit code, kill, host restart) if it was not expected.";
 
     AUDIT_CHAIN_BROKEN_AT_BOOT = 2055, Audit, Actionable, "audit-chain-broken-at-boot", "1.6.0", false,
@@ -905,7 +905,7 @@ diagnostics! {
 
     TERMINAL_AUDIT_STAGE_FAILED = 2051, Audit, Actionable, "terminal-audit-stage-failed", "1.6.0", false,
         "A request terminal audit original could not be staged",
-        "The journal refused the terminal audit original before native confirmation. The request fails instead of reporting success without its audit evidence; an already streaming response terminates with an error. The journal and audit chain positions do not advance for the refused original. The counter busbar_audit_stage_failures_total counts these failures.",
+        "The journal refused the terminal audit original before native confirmation. The request fails instead of reporting success without its audit evidence; a response already being sent terminates with an error. The journal and audit chain positions do not advance for the refused original. The counter busbar_audit_stage_failures_total counts these failures.",
         "Check store availability and journal custody pressure. A closed journal can also indicate shutdown. Do not assume an upstream operation was undone when its terminal audit failed.";
 
     EXPORT_LOSS_OBSERVED = 2052, Audit, Actionable, "export-loss-observed", "1.6.0", false,
@@ -985,7 +985,7 @@ diagnostics! {
 
     PLANE_DEMOTIONS_UNREAD = 7096, Plane, Actionable, "plane-demotions-unread", "1.6.0", false,
         "Durable plane demotion records could not be read at boot",
-        "The durable plane demotion records or the operator's trust decisions could NOT be read when a plane instance was admitted, so the instance was refused rather than re-open an upstream this deployment demoted or stand over a revoke it cannot see. Usually a durable store-read outage.",
+        "The durable plane demotion records or the operator's trust verdicts could NOT be read when a plane instance was admitted, so the instance was refused rather than re-open an upstream this deployment demoted or stand over a revoke it cannot see. Usually a durable store-read outage.",
         "Restore the durable governance store's read path and restart so persisted demotions are re-applied before a listener binds.";
 
     /// A plane instance declares a record kind the kernel keeps its own records under; the instance is refused at its admit.
@@ -1070,18 +1070,18 @@ diagnostics! {
     ADMIN_AUTH_CHAIN_EMPTY = 4026, Auth, Actionable, "admin-auth-chain-empty", "1.6.0", false,
         "admin_auth chain is EMPTY (it identifies no one; 1.6.0 has no open admin posture)",
         "An EMPTY admin_auth chain was seen. 1.6.0 has no anonymous admin posture: an empty chain identifies no one, so it admits no admin request and earns no scope. Boot and `busbar --validate` refuse `auth.admin_auth: []`, and the live `PUT /api/v1/admin/admin-auth` refuses an empty chain.",
-        "Delete the auth.admin_auth line to use the default chain [<operator>, keys], where <operator> is the name of your identity-providers entry for the first-party operator credential plugin (module: admin-tokens). Give that entry `settings: {sha256: \"<digest>\"}`, where <digest> is the SHA-256 of your admin token as 64 lower-case hex characters. To mint a token and its digest: `token=$(openssl rand -base64 32); printf %s \"$token\" | openssl dgst -sha256 -r | cut -d' ' -f1`. Keep the token as a secret and send it as `Authorization: Bearer` followed by the token. Or list the admin providers you use in auth.admin_auth.";
+        "Delete the auth.admin_auth line to use the default chain [<operator>, keys], where <operator> is the name of your identity-providers entry for the first-party plugin that states the operator credential (its `module:` is the name that plugin's own documentation gives). Give that entry `settings: {sha256: \"<digest>\"}`, where <digest> is the SHA-256 of your operator bearer secret as 64 lower-case hex characters. To mint a token and its digest: `token=$(openssl rand -base64 32); printf %s \"$token\" | openssl dgst -sha256 -r | cut -d' ' -f1`. Keep the token as a secret and send it as `Authorization: Bearer` followed by the token. Or list the admin providers you use in auth.admin_auth.";
 
     ADMIN_CREATEKEY_MALFORMED_BODY = 4027, Auth, BenignRecurring, "admin-createkey-malformed-body", "1.6.0", false,
         "create_key request body failed to parse (client 400)",
         "A create_key request body did not parse as valid JSON, so busbar returns a generic 400. The body carries secrets (an AWS secret_access_key, the bearer being minted), so only its byte length is logged, never the raw error or an input fragment. This is a CLIENT-side bad request, not an operator problem, so it is emitted at debug.",
         "None — self-heals; the client must send well-formed JSON. Persistent volume from one caller indicates a broken client worth fixing, but it is not a busbar fault.";
 
-    /// RETIRED in 1.6.0: nothing emits it. create_key does not check `allowed_pools` names against the configured pools.
+    /// RETIRED in 1.6.0: nothing emits it. create_key does not check `allowed_<root term>` names against the configured member sets.
     CREATEKEY_UNKNOWN_POOL = 4028, Auth, BenignRecurring, "createkey-unknown-pool", "1.6.0", true,
-        "create_key allowed_pools names an unconfigured pool (key still created) — RETIRED",
-        "RETIRED. Nothing emits this code: create_key stores each `allowed_pools` name as given and does not look it up among the configured pools, so a name that matches no pool is not reported. It grants nothing until a pool of that name exists.",
-        "Nothing emits this code. Check the key's `allowed_pools` against the pools a plane serves when a key is refused a pool it should reach.";
+        "create_key allowed_<root term> names an unconfigured member set (key still created) — RETIRED",
+        "RETIRED. Nothing emits this code: create_key stores each `allowed_<root term>` name as given and does not look it up among the configured member sets, so a name that matches no set is not reported. It grants nothing until a member set of that name exists.",
+        "Nothing emits this code. Check the key's `allowed_<root term>` grant against the member sets a plane serves when a key is refused a set it should reach.";
 
     ADMIN_UPDATEKEY_MALFORMED_BODY = 4029, Auth, BenignRecurring, "admin-updatekey-malformed-body", "1.6.0", false,
         "update_key request body failed to parse (client 400)",
@@ -1098,22 +1098,22 @@ diagnostics! {
         "A PATCH /api/v1/admin/keys/{id} asked for `enabled: true` on a revoked key. Revoked is terminal: no admin request, sign-in or refresh ever re-enables a revoked key. The request is answered 409 `conflict` with this code, nothing is written, and the admin audit log records `key.patch` as `rejected`. This is a client-side request, so it is emitted at debug.",
         "Leave the key revoked. To give a self-serve user a working key again, DELETE the revoked key: their next sign-in issues a new key with a new id. For an admin-minted key, mint a new one.";
 
-    /// A pool member's breaker made a fresh Closed→Open trip on the native egress walk (any plane's upstream target).
+    /// A member's breaker made a fresh Closed→Open trip on the native egress walk (any plane's upstream target).
     PLANE_BREAKER_TRIPPED = 5038, Proxy, Actionable, "plane-breaker-tripped", "1.6.0", false,
         "Plane breaker tripped (upstream target failing; dispatches fast-fail)",
-        "A plane target's circuit breaker (a pool member: an upstream target a plane routes to) transitioned Closed→Open because the upstream target is failing, so further dispatches to it in that pool fast-fail or fail over until the half-open probe recovers it. The line names the pool and the target, so the operator learns WHICH server is down. Emitted once per logical trip, not per failure.",
+        "A plane target's circuit breaker (a member: an upstream target a plane routes to) transitioned Closed→Open because the upstream target is failing, so further dispatches to it in that member set fast-fail or fail over until the half-open probe recovers it. The line names the member set and the target, so the operator learns WHICH server is down. Emitted once per logical trip, not per failure.",
         "Investigate the named plane target's health (the upstream it fronts). Traffic to it fast-fails until the breaker's half-open probe finds it healthy again.";
 
-    /// A pool member answered a definitive auth/billing failure and its breaker went hard-down.
+    /// A member answered a definitive auth/billing failure and its breaker went hard-down.
     PLANE_BREAKER_HARD_DOWN = 5039, Proxy, Actionable, "plane-breaker-hard-down", "1.6.0", false,
         "Plane breaker tripped hard-down (definitive auth/billing failure; sticky cooldown)",
-        "A plane target (a pool member: an upstream target a plane routes to) answered a DEFINITIVE failure (auth/billing) on busbar's own credential, so busbar trips its breaker hard-down in every pool: dispatches fast-fail for a sticky cooldown rather than keep retrying a target that will keep rejecting. Emitted once per logical hard-down (the target was Closed), naming the pool and target; a caller's own rejected credential never trips it.",
+        "A plane target (a member: an upstream target a plane routes to) answered a DEFINITIVE failure (auth/billing) on busbar's own credential, so busbar trips its breaker hard-down in every member set: dispatches fast-fail for a sticky cooldown rather than keep retrying a target that will keep rejecting. Emitted once per logical hard-down (the target was Closed), naming the member set and target; a caller's own rejected credential never trips it.",
         "Fix the named target's credentials or billing/quota with its provider — a hard-down is a definitive rejection, not a transient blip. It recovers via the half-open probe once the underlying auth/billing fault is resolved.";
 
     LANE_HARD_DOWN_ALL_CELLS = 5040, Proxy, Actionable, "lane-hard-down-all-cells", "1.6.0", false,
         "Lane hard-down across all cells (sticky cooldown; recovers via half-open probe)",
-        "A lane was recorded hard-down across ALL its per-pool cells at once (the all-cells variant of BUSBAR-5026) — every pool's view of the lane is tripped Open with a sticky cooldown. The lane is RECOVERABLE via the half-open probe (it is not marked dead), so it re-admits once a probe succeeds.",
-        "Investigate the named upstream/model lane's health — a hard-down across all cells means a definitive lane-wide fault. Traffic fails over automatically; the lane recovers via the half-open probe once the upstream is healthy.";
+        "A lane was recorded hard-down across ALL its per-member-set cells at once (the all-cells variant of BUSBAR-5026) — every member set's view of the lane is tripped Open with a sticky cooldown. The lane is RECOVERABLE via the half-open probe (it is not marked dead), so it re-admits once a probe succeeds.",
+        "Investigate the named upstream lane's health — a hard-down across all cells means a definitive lane-wide fault. Traffic fails over automatically; the lane recovers via the half-open probe once the upstream is healthy.";
 
     /// RETIRED before 1.6.0 shipped: the kernel's own breaker state machine that raised this code is deleted and the kernel runs on the one breaker, which logs nothing. The number is kept so a log line from a pre-release build still resolves to an entry that says what happened.
     BREAKER_UNEXPECTED_STATE_CLASSIFY = 5041, Proxy, Actionable, "breaker-unexpected-state-classify", "1.6.0", true,
@@ -1213,10 +1213,10 @@ diagnostics! {
         "A unit the provider answered settled without billing its final stated usage; `reason` names the ReasonCode that ended it (deadline, drain/reload, unpriced, over-budget, far cut, body cap, plane fault, destination unreachable, client gone before fold). The unit's ledger line bills the last usage report busbar accepted, and its terminal checkpoint record carries the same `unread` reason. Emitted once per affected unit, with an audit row under the same slug.",
         "Reconcile the line against the provider's usage report: the provider may have charged more than the line bills.";
 
-    /// A pool's ordering policy made no choice while no member has a known routing cost; the walk is SWRR. Warn-once per policy@pool.
+    /// A member set's ordering policy made no choice while no member has a known routing cost; the walk is SWRR. Warn-once per policy@set.
     ROUTING_POLICY_ABSTAINED_UNPRICED = 5050, Proxy, Actionable, "routing-policy-abstained-unpriced", "1.6.0", false,
         "Routing policy made no choice and no member has a known routing cost",
-        "The pool's ordering policy made no choice and no member has a known routing cost; the pool uses weighted round-robin. Gates never report this. Warned once per policy and pool until the policy ranks that pool again.",
+        "The member set's ordering policy made no choice and no member has a known routing cost; the set uses weighted round-robin. Gates never report this. Warned once per policy and member set until the policy orders that set again.",
         "If the policy ranks by cost, price every member's lane in rate_card; a named hook also needs `signals: [candidate_route_cost]`.";
 
     /// `--validate`'s plugin pre-flight (the exact pipeline boot runs) failed. Plugin-trust subject.
@@ -1348,11 +1348,6 @@ diagnostics! {
         "RETIRED. Nothing emits this code: the retired migration command is gone in 1.6.0; the first boot of a 1.5.5 config migrates it in place and keeps a `config.yaml.1.5.5` backup beside it. The number is kept so an old log line still resolves to this page.",
         "Nothing emits this code. Start busbar on the 1.5.5 config.yaml; the boot migrates it. See docs/migration-1.6.md.";
 
-    /// RETIRED in 1.6.0: nothing emits it. The 1.6 migration does not carry `refresh_ttl` over to `verify_ttl`.
-    MIGRATE_REFRESH_TTL_MEANING_CHANGED = 3405, Config, Actionable, "migrate-refresh-ttl-meaning-changed", "1.6.0", true,
-        "Migration carried refresh_ttl over to verify_ttl, whose meaning differs — RETIRED",
-        "RETIRED. Nothing emits this code: the 1.6 migration in core does not rewrite a plane registration's `refresh_ttl` into `verify_ttl`. Those settings belong to the plane that owns the registration, which reports its own settings under its own `BUSBAR-<plugin>-NNNN` codes.",
-        "Nothing emits this code. Set the owning plane's settings as its own documentation describes.";
 
     /// RETIRED in 1.6.0: nothing emits it. A retired delegated admin scope is refused by the config parse, never widened.
     MIGRATE_ADMIN_SCOPE_WIDENED = 3406, Config, Actionable, "migrate-admin-scope-widened", "1.6.0", true,
@@ -1368,11 +1363,11 @@ diagnostics! {
 
     MIGRATE_UNGOVERNED_BINDING_ADDED = 3408, Config, Actionable, "migrate-ungoverned-binding-added", "1.6.0", false,
         "Migration added a binding that keeps 1.5.5's ungoverned access",
-        "1.5.5 admitted a principal its identity provider recognised even when no role binding granted it anything; 1.6.0 refuses such a principal (403 `insufficient_scope`). To keep a migrated deployment serving the same callers, the migration wrote a binding for them, `\"*\": { allowed_pools: [\"*\"] }`: every pool, no group, no budget.",
-        "Tighten the named binding (allowed_pools, a group with limits) or remove it to refuse those principals."
-        => migrate_ungoverned_binding_added(provider, role, who) "auth.role_bindings.{provider}.\"{role}\" was written by the migration to keep 1.5.5's access: {who} is admitted on every pool with no budget, as 1.5.5 admitted them. Tighten it (allowed_pools, a group with limits) or remove it to refuse them",
+        "1.5.5 admitted a principal its identity provider recognised even when no role binding granted it anything; 1.6.0 refuses such a principal (403 `insufficient_scope`). To keep a migrated deployment serving the same callers, the migration wrote a binding for them, `\"*\": { allowed_<root term>: [\"*\"] }`: every member set, no group, no budget.",
+        "Tighten the named binding (allowed_<root term>, a group with limits) or remove it to refuse those principals."
+        => migrate_ungoverned_binding_added(provider, role, who, set, grant) "auth.role_bindings.{provider}.\"{role}\" was written by the migration to keep 1.5.5's access: {who} is admitted on every {set} with no budget, as 1.5.5 admitted them. Tighten it ({grant}, a group with limits) or remove it to refuse them",
         example "auth:\n  auth_chain: [<auth instance>]",
-        detail "auth.role_bindings.<auth instance>.\"*\" was written by the migration to keep 1.5.5's access: every principal it identifies is admitted on every pool with no budget, as 1.5.5 admitted them. Tighten it (allowed_pools, a group with limits) or remove it to refuse them";
+        detail "auth.role_bindings.<auth instance>.\"*\" was written by the migration to keep 1.5.5's access: every principal it identifies is admitted on every member set with no budget, as 1.5.5 admitted them. Tighten it (allowed_<root term>, a group with limits) or remove it to refuse them";
 
     /// RETIRED before 1.6.0 shipped: nothing captures a worker count any more, so nothing emits it.
     MIGRATE_WORKER_THREADS_IGNORED = 3409, Config, Actionable, "migrate-worker-threads-ignored", "1.6.0", true,
@@ -1380,88 +1375,83 @@ diagnostics! {
         "RETIRED. Nothing emits this code: the migration captures nothing from BUSBAR_WORKER_THREADS. It carries `advanced.worker_threads` unchanged, except a 0, which it removes and reports. A launcher that still sets the variable gets one BUSBAR-3029 line at start.",
         "Remove BUSBAR_WORKER_THREADS from the launcher when convenient.";
 
-    /// RETIRED: core no longer judges a model's values (ARCH-E08); the plane that owns the block refuses it. The number is kept so a log line that names it still resolves.
-    CONFIG_MODEL_INVALID = 3102, Config, Fatal, "config-model-invalid", "1.6.0", true,
-        "A model definition is invalid — RETIRED",
-        "RETIRED. Core no longer emits this code: it does not judge a model's values. The plane that owns the block refuses it (an unknown provider, a `default_max_tokens`, `max_concurrent` or `max_requests` of 0, an `attempt_timeout_ms` of 0 or above the 30-year ceiling, an empty `upstream_model`, or a `context_max` two pools declare differently) and names the model and the field in its own message.",
-        "Fix the model field the owning plane's message names, then run `busbar --validate`.";
 
     CONFIG_NAME_RESERVED_ROUTE = 3103, Config, Fatal, "config-name-reserved-route", "1.6.0", false,
-        "A model, pool or provider is named after a reserved route prefix",
-        "Models, pools and providers are reachable at `/<name>/...`. The names `admin` and the native-API root are routed to the operator admin surface before any model, pool or provider route, so an entry with one of those names could never be reached by a client and would bypass its own governance.",
-        "Rename the model, pool or provider the message names, and update every reference to it."
+        "A member, member set or provider is named after a reserved route prefix",
+        "Members, member sets and providers are reachable at `/<name>/...`. The names `admin` and the native-API root are routed to the operator admin surface before any member, member set or provider route, so an entry with one of those names could never be reached by a client and would bypass its own governance.",
+        "Rename the member, member set or provider the message names, and update every reference to it."
         => config_name_reserved_route(detail) "{detail}",
-        example "pools:\n  admin:\n    members: [gpt-4o]",
-        detail "pool name 'admin' is reserved: 'admin' is a built-in management prefix (the auth middleware routes /admin and /admin/* to the operator admin surface), so a pool reachable via that path is unreachable to clients and bypasses per-pool governance; rename it";
+        example "<root term>:\n  admin:\n    members: [<member>]",
+        detail "<set noun> name 'admin' is reserved: 'admin' is a built-in management prefix (the auth middleware routes /admin and /admin/* to the operator admin surface), so a <set noun> reachable via that path is unreachable to clients and bypasses per-<set noun> governance; rename it";
 
     CONFIG_NAME_CONFLICT = 3104, Config, Fatal, "config-name-conflict", "1.6.0", false,
-        "A pool shares its name with a provider or a model",
-        "Pools, providers and models share one route namespace (`/<name>/...`), so a pool may not take the name of a provider or a model: one of the two would be unreachable.",
-        "Rename the pool (or the provider or model) so every name is distinct, and update the references to it."
+        "A member set shares its name with a provider or a member",
+        "Member sets, providers and members share one route namespace (`/<name>/...`), so a member set may not take the name of a provider or a member: one of the two would be unreachable.",
+        "Rename the member set (or the provider or member) so every name is distinct, and update the references to it."
         => config_name_conflict(detail) "{detail}",
-        example "models:\n  fast: { provider: example-provider }\npools:\n  fast: { members: [fast] }",
-        detail "pool name 'fast' conflicts with model name 'fast'; pools and models must have distinct names";
+        example "<root term>:\n  <members key>:\n    fast: { provider: example-provider }\n  fast: { members: [fast] }",
+        detail "<set noun> name 'fast' conflicts with <member noun> name 'fast'; <set nouns> and <member nouns> must have distinct names";
 
     CONFIG_MEMBER_SET_MEMBERS_INVALID = 3105, Config, Fatal, "config-pool-members-invalid", "1.6.0", false,
-        "A pool's member list is invalid",
-        "A pool has no members, a member's `weight` is 0, a member's `attempt_timeout_ms` is 0 or above the 30-year ceiling, or a member names a model that is not defined (or whose provider is not). A pool with no routable member answers every request with a misleading 503.",
-        "Fix the member the message names under `pools.<pool>.members:`: name a model defined under `models:`, use a weight of at least 1 and a positive timeout, or remove the pool."
-        => config_pool_members_invalid(detail) "{detail}",
-        example "pools:\n  default:\n    members: [gpt-4o, claude-sonet]   # typo",
-        detail "pool 'default' references unknown model 'claude-sonet'";
+        "A member set's member list is invalid",
+        "A member set has no members, a member's `weight` is 0, a member's `attempt_timeout_ms` is 0 or above the 30-year ceiling, or a member names a registration that is not defined (or whose provider is not). A member set with no routable member answers every request with a misleading 503.",
+        "Fix the member the message names under `<root term>.<set>.members:`: name a member registered at the plane's declared member path, use a weight of at least 1 and a positive timeout, or remove the set."
+        => config_member_set_members_text(detail) "{detail}",
+        example "<root term>:\n  default:\n    members: [first, secnod]   # typo",
+        detail "<set noun> 'default' references unknown <member noun> 'secnod'";
 
     CONFIG_MEMBER_SET_FAILOVER_INVALID = 3106, Config, Fatal, "config-pool-failover-invalid", "1.6.0", false,
-        "A pool's failover block is invalid",
-        "`failover.timeout_secs` is 0 (every request would 503 before its first attempt) or above 24 hours, or `failover.exclusions` names something that is not a member of the pool (so it benches nothing).",
-        "Set `failover.timeout_secs` between 1 and 86400 and list only the pool's own members under `failover.exclusions`."
-        => config_pool_failover_invalid(detail) "{detail}",
-        example "pools:\n  default:\n    members: [gpt-4o]\n    failover: { timeout_secs: 0 }",
-        detail "pool 'default' failover.timeout_secs must be >= 1; a 0 budget rejects the primary attempt before it runs (every request 503s)";
+        "A member set's failover block is invalid",
+        "`failover.timeout_secs` is 0 (every request would 503 before its first attempt) or above 24 hours, or `failover.exclusions` names something that is not a member of the set (so it benches nothing).",
+        "Set `failover.timeout_secs` between 1 and 86400 and list only the set's own members under `failover.exclusions`."
+        => config_member_set_failover_text(detail) "{detail}",
+        example "<root term>:\n  default:\n    members: [first]\n    failover: { timeout_secs: 0 }",
+        detail "<set noun> 'default' failover.timeout_secs must be >= 1; a 0 budget rejects the primary attempt before it runs (every request 503s)";
 
     CONFIG_MEMBER_SET_ON_EXHAUSTED_INVALID = 3107, Config, Fatal, "config-pool-on-exhausted-invalid", "1.6.0", false,
-        "A pool's on_exhausted block is invalid",
-        "`on_exhausted` names a fallback pool that does not exist or the pool itself, or its `queue.max_ms` is 0 or longer than the pool's whole failover budget. Such a setting never engages: the pool 503s exactly as if it had no fallback.",
-        "Point `on_exhausted.fallback_pool` at a different, defined pool, and keep `queue.max_ms` above 0 and at or below the failover budget (or raise `failover.timeout_secs`)."
-        => config_pool_on_exhausted_invalid(detail) "{detail}",
-        example "pools:\n  primary:\n    members: [gpt-4o]\n    on_exhausted: { fallback_pool: backup }   # no such pool",
-        detail "pool 'primary' on_exhausted references unknown fallback pool 'backup'";
+        "A member set's on_exhausted block is invalid",
+        "`on_exhausted` names a fallback member set that does not exist or the set itself, or its `queue.max_ms` is 0 or longer than the set's whole failover budget. Such a setting never engages: the set 503s exactly as if it had no fallback.",
+        "Point the `on_exhausted` fallback at a different, defined member set, and keep `queue.max_ms` above 0 and at or below the failover budget (or raise `failover.timeout_secs`)."
+        => config_member_set_on_exhausted_text(detail) "{detail}",
+        example "<root term>:\n  primary:\n    members: [first]\n    on_exhausted: { fallback_<set noun>: backup }   # no such set",
+        detail "<set noun> 'primary' on_exhausted references unknown fallback <set noun> 'backup'";
 
     CONFIG_MEMBER_SET_AFFINITY_INVALID = 3108, Config, Fatal, "config-pool-affinity-invalid", "1.6.0", false,
-        "A pool's affinity header name is invalid",
+        "A member set's affinity header name is invalid",
         "`affinity.header_name` must be a valid, non-empty, ASCII HTTP field-name of at most 64 characters; anything else would silently disable session affinity.",
         "Set `affinity.header_name` to a plain header name such as `x-session-id`, or remove the affinity block."
-        => config_pool_affinity_invalid(detail) "{detail}",
-        example "pools:\n  chat:\n    members: [gpt-4o]\n    affinity: { mode: header, header_name: \"\" }",
-        detail "pool 'chat' affinity.header_name must not be empty (an empty HTTP header field-name silently disables session affinity)";
+        => config_member_set_affinity_text(detail) "{detail}",
+        example "<root term>:\n  default:\n    members: [first]\n    affinity: { mode: header, header_name: \"\" }",
+        detail "<set noun> 'default' affinity.header_name must not be empty (an empty HTTP header field-name silently disables session affinity)";
 
     CONFIG_MEMBER_SET_FALLBACK_CYCLE = 3109, Config, Fatal, "config-pool-fallback-cycle", "1.6.0", false,
-        "Pools' on_exhausted fallbacks form a cycle",
-        "Following `on_exhausted.fallback_pool` from pool to pool leads back to a pool already visited. The runtime loop guard would cut the ring on re-entry, so every pool in it 503s instead of degrading.",
-        "Break the cycle the message prints: point one pool at a pool outside the ring, or remove its `on_exhausted`."
-        => config_pool_fallback_cycle(detail) "{detail}",
-        example "pools:\n  a: { members: [m1], on_exhausted: { fallback_pool: b } }\n  b: { members: [m2], on_exhausted: { fallback_pool: a } }",
-        detail "fallback_pool cycle detected: a -> b -> a; on_exhausted fallback chains must not loop — the runtime loop guard terminates a cycle on re-entry, so every pool in the ring 503s instead of degrading. Break the cycle (point one pool at a non-looping pool or remove its on_exhausted)";
+        "Member sets' on_exhausted fallbacks form a cycle",
+        "Following the `on_exhausted` fallback from member set to member set leads back to a set already visited. The runtime loop guard would cut the ring on re-entry, so every set in it 503s instead of degrading.",
+        "Break the cycle the message prints: point one member set at a set outside the ring, or remove its `on_exhausted`."
+        => config_member_set_fallback_cycle_text(detail) "{detail}",
+        example "<root term>:\n  a: { members: [m1], on_exhausted: { fallback_<set noun>: b } }\n  b: { members: [m2], on_exhausted: { fallback_<set noun>: a } }",
+        detail "fallback_<set noun> cycle detected: a -> b -> a; on_exhausted fallback chains must not loop — the runtime loop guard terminates a cycle on re-entry, so every <set noun> in the ring 503s instead of degrading. Break the cycle (point one <set noun> at a non-looping <set noun> or remove its on_exhausted)";
 
     CONFIG_MEMBER_SET_BREAKER_INVALID = 3110, Config, Fatal, "config-pool-breaker-invalid", "1.6.0", false,
-        "A pool's circuit-breaker settings are invalid",
+        "A member set's circuit-breaker settings are invalid",
         "A `breaker:` value is out of range: a cooldown of 0 (which re-admits a tripped backend at once), `max_cooldown_secs` below `base_cooldown_secs`, a trip `min_requests`, `window_secs` or `consecutive_n` of 0, or an error-rate `threshold` outside (0.0, 1.0].",
-        "Fix the field the message names under `pools.<pool>.breaker:`; docs/circuit-breaker.md gives every default."
-        => config_pool_breaker_invalid(detail) "{detail}",
-        example "pools:\n  default:\n    members: [gpt-4o]\n    breaker: { base_cooldown_secs: 0 }",
-        detail "pool 'default' breaker base_cooldown_secs must be >= 1 (got 0); a zero cooldown re-admits a tripped backend immediately, defeating the breaker's back-off";
+        "Fix the field the message names under `<root term>.<set>.breaker:`; docs/circuit-breaker.md gives every default."
+        => config_member_set_breaker_text(detail) "{detail}",
+        example "<root term>:\n  default:\n    members: [first]\n    breaker: { base_cooldown_secs: 0 }",
+        detail "<set noun> 'default' breaker base_cooldown_secs must be >= 1 (got 0); a zero cooldown re-admits a tripped backend immediately, defeating the breaker's back-off";
 
     CONFIG_MEMBER_SET_HOOKS_INVALID = 3111, Config, Fatal, "config-pool-hooks-invalid", "1.6.0", false,
-        "A pool's hook list is invalid",
-        "A pool's `hooks:` list names a hook that is not defined under top-level `hooks:`, names a tap (only a gate can influence routing), or names a built-in ranking strategy this binary was built without.",
+        "A member set's hook list is invalid",
+        "A member set's `hooks:` list names a hook that is not defined under top-level `hooks:`, names a tap (only a gate can influence routing), or names a built-in ordering strategy this binary was built without.",
         "Define the hook under top-level `hooks:`, use a gate, or name a strategy this build carries (`busbar --help` lists the build's features)."
-        => config_pool_hooks_invalid(detail) "{detail}",
-        example "pools:\n  default:\n    members: [gpt-4o]\n    hooks: [pii-scrub]   # not defined under hooks:",
-        detail "pool 'default' references unknown hook 'pii-scrub'; define it under top-level `hooks:`";
+        => config_member_set_hooks_text(detail) "{detail}",
+        example "<root term>:\n  default:\n    members: [first]\n    hooks: [pii-scrub]   # not defined under hooks:",
+        detail "<set noun> 'default' references unknown hook 'pii-scrub'; define it under top-level `hooks:`";
 
     CONFIG_HOOK_INVALID = 3112, Config, Fatal, "config-hook-invalid", "1.6.0", false,
         "A hook definition is invalid",
-        "An entry under top-level `hooks:` (or `global_hooks:`) cannot work as written: it names no plugin, a tap asks to rewrite or to be the default ordering, it takes a reserved name, more than one hook is the default, its timeout is out of range, or its `on_error` chain names an unknown fallback, a tap, an absent ranking strategy or loops.",
-        "Fix the hook the message names: set `module:` to a `kind: hook` plugin, use `kind: gate` where it must decide, rename it off reserved words, and end every `on_error` chain on nothing, weighted, reject, first or a ranking strategy."
+        "An entry under top-level `hooks:` (or `global_hooks:`) cannot work as written: it names no plugin, a tap asks to rewrite or to be the default ordering, it takes a reserved name, more than one hook is the default, its timeout is out of range, or its `on_error` chain names an unknown fallback, a tap, an absent ordering strategy or loops.",
+        "Fix the hook the message names: set `module:` to a `kind: hook` plugin, use `kind: gate` where it must decide, rename it off reserved words, and end every `on_error` chain on nothing, weighted, reject, first or an ordering strategy."
         => config_hook_invalid(detail) "{detail}",
         example "hooks:\n  audit-tap:\n    module: audit\n    kind: tap\n    prompt: rw",
         detail "hook 'audit-tap' is a tap with `prompt: rw`, but only a gate can rewrite (a tap never replies). Use `kind: gate`, or lower to `prompt: ro`";
@@ -1506,11 +1496,11 @@ diagnostics! {
 
     CONFIG_RATE_CARD_INVALID = 3118, Config, Fatal, "config-rate-card-invalid", "1.6.0", false,
         "A rate card or fee is invalid",
-        "A rate card or fee cannot be priced as written: a rate that is negative, not finite or implausibly large, a unit or class the plane does not declare or count, a reserved class priced by name, a card entry for a model that is not defined, or a negative per-request fee.",
-        "Fix the named entry: price only the units and classes the plane declares, keep rates finite and non-negative, and name only defined models."
+        "A rate card or fee cannot be priced as written: a rate that is negative, not finite or implausibly large, a unit or class the plane does not declare or count, a reserved class priced by name, a rate card entry for a lane that is not defined, or a negative per-request fee.",
+        "Fix the named entry: price only the units and classes the plane declares, keep rates finite and non-negative, and name only defined lanes."
         => config_rate_card_invalid(detail) "{detail}",
-        example "rate_card:\n  gpt-5: { input_utok: 1.25 }   # no model gpt-5",
-        detail "rate_card names model 'gpt-5', which is not defined under models:";
+        example "rate_card:\n  undefined-lane: { input_utok: 1.25 }   # no such member",
+        detail "rate_card names <member noun> 'undefined-lane', which is not defined under <members key>:";
 
     CONFIG_GROUP_INVALID = 3119, Config, Fatal, "config-group-invalid", "1.6.0", false,
         "A group's limits are invalid",
@@ -1522,7 +1512,7 @@ diagnostics! {
 
     CONFIG_STORE_INVALID = 3120, Config, Fatal, "config-store-invalid", "1.6.0", false,
         "A feature needs a store the config does not name, or the store block names no module",
-        "Busbar keeps keys minted by the admin API, group budgets and spend, priced usage, the core OAuth issuer's records and the admin configuration overlay in the store named by top-level `store:`. Config is literal: a config with no `store:` block has no store and boots without one, but each feature that keeps such records is refused by name when no store is named, and a `store:` block that is written must name its `module:`.",
+        "Busbar keeps keys minted by the admin API, group budgets and spend, priced usage, the core token issuer's records and the admin configuration overlay in the store named by top-level `store:`. Config is literal: a config with no `store:` block has no store and boots without one, but each feature that keeps such records is refused by name when no store is named, and a `store:` block that is written must name its `module:`.",
         "Add `store: { module: <store plugin> }` (naming a store module and its `settings:`; see that plugin's own documentation), or remove the feature the refusal names. For what 1.5.5 did with no block (state kept in RAM, lost on restart), name the compiled-in `memory` store: the one-time upgrade of a 1.5.5 config.yaml with no block writes exactly that."
         => config_store_invalid(detail) "{detail}",
         example "store:\n  module: \"\"",
@@ -1577,28 +1567,28 @@ diagnostics! {
         detail "provider 'example-provider' has unknown protocol 'alpah': must be one of: alpha, beta";
 
     CONFIG_PLANE_MEMBER_SET_INVALID = 3127, Config, Fatal, "config-plane-pool-invalid", "1.6.0", false,
-        "A plane section's failover pool is invalid",
-        "A failover pool inside a plane section (`tools.pools`, `agents.pools`, ...) cannot fail over as written: it has fewer than two members or more than the breaker's lane table holds, it shares its name with a registration, it names a member twice, a member belongs to another plane or is not defined, a member sits in two pools, or a `repeatable:` entry is empty.",
-        "Fix the pool the message names: list two or more distinct members defined in the same plane section, give the pool its own name, and keep each registration in at most one pool."
-        => config_plane_pool_invalid(detail) "{detail}",
-        example "tools:\n  pools:\n    search: { members: [brave] }",
-        detail "tools.search: a failover pool needs at least TWO members (it has 1). A pool with one member has nowhere to fail over to, so it changes nothing; remove it or add the second registration";
+        "A plane section's failover member set is invalid",
+        "A failover member set inside a plane section (at the set path the plane declares) cannot fail over as written: it has fewer than two members or more than the breaker's lane table holds, it shares its name with a registration, it names a member twice, a member belongs to another plane or is not defined, a member sits in two member sets, or a `repeatable:` entry is empty.",
+        "Fix the member set the message names: list two or more distinct members defined in the same plane section, give the set its own name, and keep each registration in at most one member set."
+        => config_plane_member_set_invalid(detail) "{detail}",
+        example "<root term>:\n  <set path>:\n    search: { members: [only-one] }",
+        detail "<root term>.search: a failover <set noun> needs at least TWO members (it has 1). A <set noun> with one member has nowhere to fail over to, so it changes nothing; remove it or add the second registration";
 
     CONFIG_PROVIDER_REFERENCE_UNKNOWN = 3128, Config, Fatal, "config-provider-reference-unknown", "1.6.0", false,
         "A reference names a provider that is not defined or speaks the wrong protocol",
         "config.yaml (or a plane section) names a provider that providers.yaml and `providers:` do not define, or one whose protocol the referencing plane does not speak.",
         "Define the provider, fix the spelling, or point the reference at a provider of the right protocol; the message lists the valid choices."
         => config_provider_reference_unknown(detail) "{detail}",
-        example "models:\n  fast: { provider: example-eu }   # not in providers.yaml",
+        example "<root term>:\n  <members key>:\n    fast: { provider: example-eu }   # not in providers.yaml",
         detail "provider 'example-eu' referenced in config.yaml not found in providers.yaml";
 
     CONFIG_SECTION_INVALID = 3129, Config, Fatal, "config-section-invalid", "1.6.0", false,
         "A configuration section is not valid for this build",
-        "A top-level section does not parse into its shape, its registry fails its own checks, or it configures a plane (such as `oauth_as:`) whose implementation this binary does not link. The message names the section and the reason.",
+        "A top-level section does not parse into its shape, its registry fails its own checks, or it configures a plane whose implementation this binary does not link. The message names the section and the reason.",
         "Fix the section as the message describes, or remove a section this build does not carry."
         => config_section_invalid(detail) "{detail}",
-        example "oauth_as:\n  issuer: https://busbar.example.com",
-        detail "oauth_as: configured, but the authorization-server plane (busbar-core-oauth2) is not linked into this binary";
+        example "<section>:\n  issuer: https://busbar.example.com",
+        detail "<section>: configured, but the plane that owns it is not linked into this binary";
 
     CONFIG_ADMIN_LISTENER_EXPOSED = 3130, Config, Fatal, "config-admin-listener-exposed", "1.6.0", false,
         "The admin listener is network-exposed without mTLS",
@@ -1622,7 +1612,7 @@ diagnostics! {
         "Use an `https://` URL for a public host, fix the URL the message names, or point the URL at its real host: no setting admits a cloud-metadata host (BUSBAR-3136)."
         => config_destination_refused(detail) "{detail}",
         example "providers:\n  remote: { base_url: http://api.example.com }",
-        detail "provider 'remote' base_url must use a secure connection for a public host; plaintext is permitted only for a private/loopback local-model upstream";
+        detail "provider 'remote' base_url must use a secure connection for a public host; plaintext is permitted only for a private/loopback local upstream";
 
     /// The admin API error envelope's `diag` for `error.code = not_found`.
     ADMIN_NOT_FOUND = 8101, Governance, Actionable, "admin-not-found", "1.6.0", false,
@@ -1634,7 +1624,7 @@ diagnostics! {
     ADMIN_UNAUTHORIZED = 8102, Governance, Actionable, "admin-unauthorized", "1.6.0", false,
         "The admin request carries no valid admin credential",
         "The request reached `/api/v1/admin` without a credential the `admin_auth:` chain accepts: no `Authorization: Bearer` header, an unknown or expired token, or a key that is not an admin credential (`invalid_api_key`).",
-        "Send the operator admin token (or a credential your admin auth plugin accepts) in `Authorization: Bearer <token>`. docs/admin-api.md covers the auth chain.";
+        "Send the operator admin credential (or a credential your admin auth plugin accepts) in `Authorization: Bearer <token>`. docs/admin-api.md covers the auth chain.";
 
     /// The admin API error envelope's `diag` for `error.code = method_not_allowed`.
     ADMIN_METHOD_NOT_ALLOWED = 8103, Governance, Actionable, "admin-method-not-allowed", "1.6.0", false,
@@ -1780,10 +1770,10 @@ diagnostics! {
         "Only a verified stored key (`bbk_`) or a delegated token (`bbd_`) may delegate. A synthesized principal, a ticket, a nested or hook child unit, an admin key and a credential verified under another governance are refused.",
         "Mint with a stored data-plane key.";
 
-    /// `POST /auth/delegate` refused: the credential was presented sender-constrained (DPoP) (403).
+    /// `POST /auth/delegate` refused: the credential was presented sender-constrained (proof-of-possession) (403).
     DELEGATE_SENDER_CONSTRAINED = 4049, Auth, BenignRecurring, "delegate-sender-constrained", "1.6.0", false,
         "Delegated mint refused: a sender-constrained presentation",
-        "A sender-constrained (DPoP) presentation never yields a plain bearer delegate, the same rule `/auth/token` applies.",
+        "A sender-constrained (proof-of-possession) presentation never yields a plain bearer delegate, the same rule `/auth/token` applies.",
         "Present the key as a plain bearer credential.";
 
     /// `POST /auth/delegate` refused: the key's linked subject is held (403).
@@ -2031,8 +2021,8 @@ diagnostics! {
     /// The host's own outbound framer could not render the request before any answer.
     EGRESS_LOCAL_FRAMER_FAILED = 5052, Proxy, Actionable, "egress-local-framer-failed", "1.6.0", false,
         "The local egress framer failed",
-        "The engine's local outbound framer could not render the request before any answer. The log identifies the pool, member and framing fault. The request is refused as an internal error without charging member health.",
-        "Inspect the framing fault and the named pool and member in the log. Report a reproducible local framing failure with the engine version and request shape, excluding credentials and secret content.";
+        "The engine's local outbound framer could not render the request before any answer. The log identifies the member set, member and framing fault. The request is refused as an internal error without charging member health.",
+        "Inspect the framing fault and the named member set and member in the log. Report a reproducible local framing failure with the engine version and request shape, excluding credentials and secret content.";
 
     /// An `outbound.tls` trust anchor expired at runtime and was withdrawn.
     EGRESS_TLS_ANCHOR_EXPIRED_WITHDRAWN = 5048, Proxy, Actionable, "egress-tls-anchor-expired-withdrawn", "1.6.0", false,
@@ -2141,7 +2131,7 @@ diagnostics! {
     EXPIRED_WRITER_ROW_INVALID = 9022, Boot, Actionable, "expired-writer-row-invalid", "1.6.0", false,
         "A writer lease or host assignment row does not decode (never closed)",
         "The start-up pass that closes writers whose lease expired at least one lease TTL ago found a writer lease or host assignment row it cannot decode. It never closes or deletes such a row; it reports it once per start with the row's key.",
-        "Inspect the named key in the store's node schema. A row written by another tool or a damaged store needs operator repair; busbar leaves it in place.";
+        "Inspect the named key in the store's node schema. A row written by another program or a damaged store needs operator repair; busbar leaves it in place.";
 
     /// The expired-writer pass could not close a writer, or delete a closed writer's lease row.
     EXPIRED_WRITER_CLOSE_FAILED = 9023, Boot, Actionable, "expired-writer-close-failed", "1.6.0", false,
