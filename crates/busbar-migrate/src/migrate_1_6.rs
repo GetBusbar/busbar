@@ -522,7 +522,12 @@ fn write_absent_auth(root: &mut Pairs, resolved: &Value, report: &mut Vec<String
     auth.insert_key("chain", Value::Array(vec![Value::from("anonymous")]));
     // At the position the 1.6.0 schema declares (patch writer, MIGRATE-ON-BOOT §A7), as every other
     // top-level key a pass adds: appended last, it moved the block the store step adds after it.
-    crate::patch::schema_insert(root, "auth", Value::Map(auth));
+    // A null `auth:` the operator wrote is filled where it stands; inserting beside it would leave
+    // the document with two `auth` keys.
+    match root.get_key_mut("auth") {
+        Some(slot) => *slot = Value::Map(auth),
+        None => crate::patch::schema_insert(root, "auth", Value::Map(auth)),
+    }
     report.push(format!(
         "{CODE}: no `auth:` block: 1.5.5 ran this config as an open relay, so the upgrade wrote \
          `auth: {{ chain: [anonymous] }}` and a `role_bindings.anonymous` binding granting every \
