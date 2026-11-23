@@ -628,3 +628,10 @@ pub(crate) fn plaintext_listeners(
 pub fn operator_sha256_of(path: impl AsRef<std::path::Path>) -> String {
     sha256(&std::fs::read(path).expect("the fixture's operator token file reads"))
 }
+
+/// The neutral reference `kind: auth` fixture image (`ref_auth_image`, the `ref_auth` row of `scripts/test-libs.sh`),
+/// named by `BUSBAR_TEST_REF_AUTH_CDYLIB`. Core tests that need "some real plugin module" use this, never a vendor product.
+#[cfg(test)]
+pub fn ref_auth_cdylib_path() -> Option<PathBuf> {
+    std::env::var_os("BUSBAR_TEST_REF_AUTH_CDYLIB").map(PathBuf::from)
+}

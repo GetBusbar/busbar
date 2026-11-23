@@ -5,8 +5,6 @@ use busbar_contract::json::JsonContainerTrait as _;
 use busbar_contract::json::{self, JsonValueTrait as _};
 use std::sync::Arc;
 
-use crate::test_common as common;
-
 const AUDIENCE: &str = "api://admin-settings-audit";
 
 #[tokio::test]
@@ -26,11 +24,8 @@ async fn test_admin_v1_config_settings_round_trip_survives_reload() {
         settings.is_object(),
         "the actual Store settings are an object"
     );
-    let oidc_path = common::plugins::token_verifier_cdylib_path()
-        .expect("the actual built OIDC product is required");
-    let oidc_module = crate::root::test_plugins::native_image(&oidc_path).name;
-    common::credentials::install_auth_plugin(&directory, &oidc_module, true);
-    let audit_token = common::credentials::token_for(
+    let verifier_module = crate::distribution::fixture_verifier::install(&directory);
+    let audit_token = crate::distribution::fixture_verifier::token_for(
         "audit-settings-roundtrip",
         &["audit-settings-roundtrip"],
         AUDIENCE,
@@ -44,8 +39,6 @@ async fn test_admin_v1_config_settings_round_trip_survives_reload() {
     );
     let mut document = json::json!({
         "providers": {},
-        // The identity provider's key set is a loopback JWKS (docs/configuration.md
-        // `outbound.block_private_addresses`).
         "outbound": { "block_private_addresses": false },
         "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture data listener" },
         "auth": { "chain": ["anonymous"], "admin_auth": [operator], "signing_key": { "file": signing_key } },
@@ -60,7 +53,7 @@ async fn test_admin_v1_config_settings_round_trip_survives_reload() {
         "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) },
     });
     document["identity-providers"]["test-scope-module"] = json::json!({
-        "module": oidc_module, "settings": common::credentials::settings(AUDIENCE), "max_admin_scope": "full",
+        "module": verifier_module, "settings": crate::distribution::fixture_verifier::settings(AUDIENCE), "max_admin_scope": "full",
     });
     document["auth"]["admin_auth"] = json::json!(["test-scope-module", operator]);
     document["auth"]["role_bindings"] = json::json!({
@@ -71,8 +64,8 @@ async fn test_admin_v1_config_settings_round_trip_survives_reload() {
     std::fs::write(&upstream_key, "unused-upstream-credential").expect("write provider input");
     let protocol = crate::dist_root_install::llm_dialects()
         .into_iter()
-        .find(|protocol| *protocol == "openai")
-        .expect("the actual linked OpenAI dialect is required");
+        .next()
+        .expect("the actual distribution declares a provider dialect");
     let definitions = std::collections::HashMap::from([(
         "test-provider".to_string(),
         json::from_value::<busbar_kernel::config::ProviderDef>(&json::json!({
@@ -239,7 +232,10 @@ async fn test_admin_v1_config_settings_round_trip_survives_reload() {
             .iter()
             .any(|e| e["resource"] == "config:settings"
                 && e["outcome"] == "applied"
-                && e["principal"] == common::credentials::principal_id("audit-settings-roundtrip")),
+                && e["principal"]
+                    == crate::distribution::fixture_verifier::principal_id(
+                        "audit-settings-roundtrip"
+                    )),
         "the applied PUT is audited"
     );
 
@@ -287,8 +283,8 @@ async fn test_admin_v1_config_settings_process_level_flagged_reload_to_apply() {
     std::fs::write(&upstream_key, "unused-upstream-credential").expect("write provider input");
     let protocol = crate::dist_root_install::llm_dialects()
         .into_iter()
-        .find(|protocol| *protocol == "openai")
-        .expect("the actual linked OpenAI dialect is required");
+        .next()
+        .expect("the actual distribution declares a provider dialect");
     let definitions = std::collections::HashMap::from([(
         "test-provider".to_string(),
         json::from_value::<busbar_kernel::config::ProviderDef>(&json::json!({
@@ -446,8 +442,8 @@ async fn test_admin_v1_config_settings_partial_update_preserves_prior() {
     std::fs::write(&upstream_key, "unused-upstream-credential").expect("write provider input");
     let protocol = crate::dist_root_install::llm_dialects()
         .into_iter()
-        .find(|protocol| *protocol == "openai")
-        .expect("the actual linked OpenAI dialect is required");
+        .next()
+        .expect("the actual distribution declares a provider dialect");
     let definitions = std::collections::HashMap::from([(
         "test-provider".to_string(),
         json::from_value::<busbar_kernel::config::ProviderDef>(&json::json!({
@@ -562,8 +558,8 @@ async fn test_admin_v1_config_settings_put_refuses_retired_persist_without_store
     std::fs::write(&upstream_key, "unused-upstream-credential").expect("write provider input");
     let protocol = crate::dist_root_install::llm_dialects()
         .into_iter()
-        .find(|protocol| *protocol == "openai")
-        .expect("the actual linked OpenAI dialect is required");
+        .next()
+        .expect("the actual distribution declares a provider dialect");
     let definitions = std::collections::HashMap::from([(
         "test-provider".to_string(),
         json::from_value::<busbar_kernel::config::ProviderDef>(&json::json!({
@@ -693,8 +689,8 @@ async fn test_admin_v1_config_settings_read_redacts_every_settings_bag() {
     std::fs::write(&upstream_key, "unused-upstream-credential").expect("write provider input");
     let protocol = crate::dist_root_install::llm_dialects()
         .into_iter()
-        .find(|protocol| *protocol == "openai")
-        .expect("the actual linked OpenAI dialect is required");
+        .next()
+        .expect("the actual distribution declares a provider dialect");
     let definitions = std::collections::HashMap::from([(
         "test-provider".to_string(),
         json::from_value::<busbar_kernel::config::ProviderDef>(&json::json!({
@@ -885,8 +881,8 @@ async fn test_admin_v1_config_settings_restart_only_refused_on_ephemeral_store()
     println!("{WITNESS}");
 }
 
-/// ADMIN-OIDC-DROP (P095-26 ruling 2): a native admin request whose verifier gives no verdict
-/// (the OIDC image cannot reach its key set) is refused at Authenticate with an internal reason.
+/// ADMIN-VERIFIER-DROP (P095-26 ruling 2): a native admin request whose verifier gives no verdict
+/// (the verifier image is in outage and has no key source) is refused at Authenticate with an internal reason.
 /// That refusal is recorded and answered (503 `authentication_unavailable`), never a connection
 /// closed with nothing written (the client used to see hyper `IncompleteMessage`).
 #[tokio::test]
@@ -901,22 +897,11 @@ async fn native_admin_refusal_with_no_verdict_is_answered_not_dropped() {
     let (module, directory, settings) = crate::distribution::rig::actual_store(
         "native_admin_refusal_with_no_verdict_is_answered_not_dropped-actual-store",
     );
-    let oidc_path = common::plugins::token_verifier_cdylib_path()
-        .expect("the actual built OIDC product is required");
-    let oidc_module = crate::root::test_plugins::native_image(&oidc_path).name;
-    common::credentials::install_auth_plugin(&directory, &oidc_module, true);
-    let token = common::credentials::token_for("no-verdict", &["no-verdict"], AUDIENCE);
-    // A key-set endpoint nothing listens on: the image opens (its key fetch at open is best
-    // effort) and has no key set to judge any token with.
-    let closed = std::net::TcpListener::bind("127.0.0.1:0")
-        .expect("bind a port")
-        .local_addr()
-        .expect("its address");
-    let mut oidc = common::credentials::settings(AUDIENCE);
-    oidc.insert(
-        "jwks_url".to_owned(),
-        serde_json::Value::String(format!("https://{closed}/keys")),
-    );
+    let verifier_module = crate::distribution::fixture_verifier::install(&directory);
+    let token =
+        crate::distribution::fixture_verifier::token_for("no-verdict", &["no-verdict"], AUDIENCE);
+    // A verifier in outage: the image opens and has no verdict to give any token of its issuer.
+    let verifier = crate::distribution::fixture_verifier::settings_in_outage(AUDIENCE);
     let signing_key = directory.join("signing-key");
     let operator_token = directory.join("operator-token");
     std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the test signing input");
@@ -938,7 +923,7 @@ async fn native_admin_refusal_with_no_verdict_is_answered_not_dropped() {
         "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) },
     });
     document["identity-providers"]["test-scope-module"] = json::json!({
-        "module": oidc_module, "settings": oidc, "max_admin_scope": "full",
+        "module": verifier_module, "settings": verifier, "max_admin_scope": "full",
     });
     document["auth"]["admin_auth"] = json::json!(["test-scope-module", operator]);
     document["auth"]["role_bindings"] = json::json!({
@@ -946,10 +931,10 @@ async fn native_admin_refusal_with_no_verdict_is_answered_not_dropped() {
     });
     let upstream_key = directory.join("provider-key");
     std::fs::write(&upstream_key, "unused-upstream-credential").expect("write provider input");
-    let protocol = crate::dist_root_install::provider_dialects()
+    let protocol = crate::dist_root_install::llm_dialects()
         .into_iter()
-        .find(|protocol| *protocol == "openai")
-        .expect("the actual linked OpenAI dialect is required");
+        .next()
+        .expect("the actual distribution declares a provider dialect");
     let definitions = std::collections::HashMap::from([(
         "test-provider".to_string(),
         json::from_value::<busbar_kernel::config::ProviderDef>(&json::json!({
