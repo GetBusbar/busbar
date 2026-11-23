@@ -11,11 +11,11 @@ use busbar_contract::conn::NeedId;
 use busbar_kernel_egress::ports::DestinationId;
 
 use crate::plane_driver::port_egress::{
-    MemberTarget, ProbeTarget, SeatMember, SeatPool, TargetDefinition, Targets,
+    MemberTarget, ProbeTarget, SeatMember, SeatMemberSet, TargetDefinition, Targets,
 };
 use crate::plane_driver::{MemberRoute, ResponseKeep};
 
-impl SeatPool {
+impl SeatMemberSet {
     /// The member set `instance` walks over `upstreams`, each upstream's `tls.client_identity` resolved through the
     /// process's secret custody (by reference, under the core secret deadline, exactly as every core secret
     /// resolves). A reference is resolved as written (the generation's grammar already read it when the
@@ -134,7 +134,7 @@ impl SeatPool {
         let mut next = u32::try_from(members.len()).map_err(|_| "too many upstreams".to_owned())?;
         for member in &members {
             if let Some(route) = routes.get_mut(&member.destination) {
-                if route.ride_websocket(NeedId(next)) {
+                if route.ride_messages(NeedId(next)) {
                     next = next
                         .checked_add(1)
                         .ok_or_else(|| "too many upstream needs".to_owned())?;
@@ -170,7 +170,7 @@ impl SeatPool {
             .iter()
             .map(|member| ProbeTarget {
                 destination: member.destination,
-                pool: self.pool.clone(),
+                member_set: self.pool.clone(),
                 qualified_member: format!(
                     "{}{}{}",
                     self.pool,
@@ -247,7 +247,7 @@ impl crate::plane_driver::port_egress::PortEgress {
     /// reach: one that does not relay a caller's own credential. An operator egress has no caller,
     /// and busbar never substitutes its own credential for one.
     pub(crate) fn operator_reachable(&self, named: &str) -> bool {
-        self.egress.pools.get(self.pool.as_str()).is_some_and(|set| {
+        self.egress.member_sets.get(self.pool.as_str()).is_some_and(|set| {
             set.members.iter().any(|member| {
                 crate::plane_driver::port_egress::operator_name(member.name.as_bytes()) == named.as_bytes()
                     && !member.passthrough
@@ -273,7 +273,7 @@ impl crate::plane_driver::port_egress::PortEgress {
     ) -> crate::plane_driver::EgressFarEnd<'_> {
         let reachable = !named.is_empty() && self.operator_reachable(named);
         let mut route = crate::plane_driver::port_egress::route_of(
-            self.egress.pool_name(&self.pool),
+            self.egress.member_set_name(&self.pool),
             busbar_contract::UnitKey::new(0),
             self.accept,
             wants,

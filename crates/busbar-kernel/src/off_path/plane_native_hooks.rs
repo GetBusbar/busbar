@@ -21,7 +21,7 @@ use crate::cost::CostModel;
 use crate::governance::GovState;
 use crate::hooks::RequestedSignals;
 use crate::plane_driver::native_hook_bindings::{
-    Attached, Bindings, Bound, Calls, Chosen, Frozen, Inputs, OpenedHook, PoolTable, SeatPlane,
+    Attached, Bindings, Bound, Calls, Chosen, Frozen, Inputs, MemberSetTable, OpenedHook, SeatPlane,
     SeatScope, Selections, WalkBinding, WalkPlan, WalkTables,
 };
 use crate::plane_driver::port_hooks::{Call, RouteCounters, Taps};
@@ -297,10 +297,10 @@ impl WalkPlan {
         let default = default_hook(hooks)?;
         let global = Attached::build(&calls, &self.global, output)?;
         let section = Attached::build(&calls, &self.section, output)?;
-        let mut walks: BTreeMap<String, BTreeMap<String, PoolTable>> = BTreeMap::new();
+        let mut walks: BTreeMap<String, BTreeMap<String, MemberSetTable>> = BTreeMap::new();
         for walk in &self.walks {
             let (set, container) = walk.scope();
-            let table = PoolTable::build(
+            let table = MemberSetTable::build(
                 &calls,
                 walk.label(),
                 walk.member_set(),
@@ -318,9 +318,9 @@ impl WalkPlan {
         }
         // What every request asks of the frozen tables, decided once here.
         let sets = || walks.values().flat_map(BTreeMap::values);
-        let active = global.active() || section.active() || sets().any(PoolTable::active);
+        let active = global.active() || section.active() || sets().any(MemberSetTable::active);
         let enforcing =
-            global.enforcing() || section.enforcing() || sets().any(PoolTable::enforcing);
+            global.enforcing() || section.enforcing() || sets().any(MemberSetTable::enforcing);
         let screening = !global.outputs.is_empty()
             || !section.outputs.is_empty()
             || sets().any(|set| !set.attached.outputs.is_empty());
@@ -749,7 +749,7 @@ impl Attached {
     }
 }
 
-impl PoolTable {
+impl MemberSetTable {
     /// `outer`: the global and section attachments, which decide this walk beside its own.
     fn build(
         calls: &Calls<'_>,
