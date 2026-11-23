@@ -260,16 +260,35 @@ impl Count {
     }
 
     /// `self * rate`, where the rate is itself an exact decimal at the same scale.
+    ///
+    /// Returns [`CountError::Inexact`] if the product needs more than [`COUNT_SCALE`]
+    /// decimal places, or [`CountError::Overflow`] if the exact scaled mantissa is out of range.
     pub const fn checked_mul(self, rate: Count) -> Result<Count, CountError> {
-        match self.0.checked_mul(rate.0) {
-            None => Err(CountError::Overflow),
-            Some(wide) => {
-                if wide % SCALE_FACTOR != 0 {
-                    Err(CountError::Inexact)
-                } else {
-                    Ok(Count(wide / SCALE_FACTOR))
-                }
+        if let Some(wide) = self.0.checked_mul(rate.0) {
+            if wide % SCALE_FACTOR != 0 {
+                return Err(CountError::Inexact);
             }
+            return Ok(Count(wide / SCALE_FACTOR));
+        }
+
+        // Cancel the common factors of the scale and the left mantissa. The bounded
+        // remainder lets Euclid's algorithm use an absolute value even at i128::MIN.
+        let mut common_factor = SCALE_FACTOR;
+        let mut remainder = (self.0 % SCALE_FACTOR).abs();
+        while remainder != 0 {
+            let next = common_factor % remainder;
+            common_factor = remainder;
+            remainder = next;
+        }
+
+        // The remaining divisor must divide the right mantissa for the product to be exact.
+        let rate_divisor = SCALE_FACTOR / common_factor;
+        if rate.0 % rate_divisor != 0 {
+            return Err(CountError::Inexact);
+        }
+        match (self.0 / common_factor).checked_mul(rate.0 / rate_divisor) {
+            Some(m) => Ok(Count(m)),
+            None => Err(CountError::Overflow),
         }
     }
 
@@ -363,7 +382,7 @@ pub enum CountError {
     TooFine,
     /// The magnitude is past what the scale can hold.
     OutOfRange,
-    /// An addition or a multiplication would leave the range.
+    /// An exact arithmetic result would leave the range.
     Overflow,
     /// A product needs more than [`COUNT_SCALE`] places to be stated exactly.
     Inexact,
