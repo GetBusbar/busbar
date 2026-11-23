@@ -57,7 +57,7 @@ const MCP_PROTOCOL: &str = "2026-07-28";
 const DECISIONS_REQUEST: &str = "{\"model\":\"jev-1\",\"state\":{\"amount\":7}}";
 const DECISIONS_ANSWER: &str =
     "{\"request_id\":\"req_e2e\",\"usage\":{\"units\":1},\"answers\":{\"decision\":\"approve\"}}";
-const REALTIME_BODY: &str = "{\"session\":{\"type\":\"realtime\",\"model\":\"test-model\"}}";
+const REALTIME_BODY: &str = "{\"session\":{\"type\":\"realtime\",\"model\":\"voice-model\"}}";
 
 // ---------------------------------------------------------------------------------------------
 // The stubs.
@@ -376,10 +376,12 @@ fn work_dir(tag: &str) -> PathBuf {
 fn write_config(dir: &Path, far: u16, catch: Option<u16>, (data, admin): (u16, u16)) -> PathBuf {
     let mut catalog = format!(
         "rt:\n  protocol: openai\n  base_url: \"http://127.0.0.1:{far}\"\n  error_map: {{}}\n\
+         voice:\n  protocol: openai_realtime\n  base_url: \"http://127.0.0.1:{far}\"\n\
          typesafe:\n  protocol: jev\n  base_url: \"http://127.0.0.1:{far}\"\n"
     );
     let mut keyed = String::from(
-        "  rt:\n    api_key: none\n  typesafe:\n    api_key: { env: MOCK_KEY }\n    auth: bearer\n",
+        "  rt:\n    api_key: none\n  voice:\n    api_key: none\n  \
+         typesafe:\n    api_key: { env: MOCK_KEY }\n    auth: bearer\n",
     );
     let mut models = String::from("    test-model:\n      provider: rt\n");
     let mut red_pool = String::new();
@@ -445,8 +447,11 @@ agents:
       allow_private: true
       pin: unpinned
 streams:
+  models:
+    voice-model:
+      provider: voice
   session:
-    model: test-model
+    model: voice-model
   context_window_tokens: 16384
   insecure_transport: {{ accept: plaintext, reason: "loopback stub" }}
 decisions:
