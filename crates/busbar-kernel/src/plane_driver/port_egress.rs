@@ -1306,7 +1306,17 @@ impl<'s, 'w, F: FarEnd + Send> UpSend for WalkSend<'s, 'w, F> {
         let queued = std::mem::take(&mut exchange.msgs);
         let request = s.request(exchange).ok_or(SendFailed)?;
         s.open_attempt(far);
-        let mut opened = open_on(far, s.token, request, Some(&s.attempt)).await?;
+        let mut opened = open_on(far, s.token, request, Some(&s.attempt))
+            .await
+            .map_err(|error| {
+                tracing::warn!(
+                    failure = far.failure(s.token),
+                    unsent = ?far.unsent(s.token),
+                    credential_refused = far.credential_refused(s.token),
+                    "the first exchange's response did not open"
+                );
+                error
+            })?;
         opened.rest.queued = queued;
         Ok(opened)
     }
@@ -1336,13 +1346,29 @@ impl<'s, 'w, F: FarEnd + Send> UpSend for WalkSend<'s, 'w, F> {
         far.judged_stating(s.token, FAULT_NONE, None);
         // The far end continues on the member whose response completed, or refuses: it re-checks the
         // member, its breaker and the admission, and derives the credential again (`FarEnd::followup`).
-        let request = s.request(exchange).ok_or(SendFailed)?;
+        let id = exchange.id;
+        let request = s.request(exchange).ok_or_else(|| {
+            tracing::warn!(
+                exchange = id,
+                "a further exchange has no sendable HTTP request"
+            );
+            SendFailed
+        })?;
         s.open_attempt(far);
         if !far.followup(s.token, request).await {
             failed_over(far, s.token, Some(&s.attempt));
             return Err(SendFailed);
         }
-        read_open(far, s.token, Some(&s.attempt)).await
+        let opened = read_open(far, s.token, Some(&s.attempt)).await;
+        if opened.is_err() {
+            tracing::warn!(
+                exchange = id,
+                failure = far.failure(s.token),
+                unsent = ?far.unsent(s.token),
+                "a further exchange was sent but its response did not open"
+            );
+        }
+        opened
     }
 }
 
