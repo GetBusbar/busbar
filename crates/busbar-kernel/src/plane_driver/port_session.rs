@@ -454,6 +454,9 @@ pub struct UpExchange {
     pub msgs: Vec<(u32, Vec<u8>)>,
     pub end: bool,
     pub cut: bool,
+    /// UP_OPEN: the request body is opened and ended only by UP_END (exchange 0 of a message session, on a
+    /// carrier without messages; `PortSession::checked` refuses it anywhere else).
+    pub open: bool,
 }
 
 /// One EX_MSG: a message on exchange `exchange`, on `stream`.
@@ -1249,6 +1252,17 @@ impl Answer {
                 upstream_placed(origin)?;
                 let at = self.open_exchange();
                 self.exchanges[at].cut = true;
+            }
+            // UP_OPEN: only the `upstream` answer, on exchange 0, once.
+            PlaneOut::UpOpen => {
+                if origin != Origin::Upstream {
+                    return Err(Violation::BadRecords);
+                }
+                let at = self.open_exchange();
+                let exchange = &mut self.exchanges[at];
+                if exchange.id != 0 || core::mem::replace(&mut exchange.open, true) {
+                    return Err(Violation::BadRecords);
+                }
             }
             PlaneOut::ExMsg {
                 exchange,
@@ -2349,6 +2363,15 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
         if let Some(v) = answer.violation {
             self.session = None;
             return Err(SessionError::Violation(v));
+        }
+        // An open request body (UP_OPEN) rides only a message session's exchange 0 whose far-end carrier has no
+        // messages: the caller's messages become the body's bytes. Anywhere else it is a broken answer.
+        if answer.exchanges.iter().any(|exchange| {
+            exchange.open
+                && (!messages || exchange.carrier == busbar_plugin_abi::plane::CARRIER_WEBSOCKET)
+        }) {
+            self.session = None;
+            return Err(SessionError::Violation(Violation::BadRecords));
         }
         self.translation(&answer)
             .inspect_err(|_| self.session = None)?;
