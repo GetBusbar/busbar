@@ -193,6 +193,10 @@ async fn actual_store_queued_effect_rechecks_revoked_provider_and_preserves_comm
     // semantic boundary, even when its subject happens to spell the builtin operator id.
     let mut delegated = (*original).clone();
     let issuer = Arc::new(RoleProvider);
+    // This chain is the in-process (legacy) admin chain built here, not the deployment's native
+    // authority: a published generation carries `native_admin`, which judges every position it
+    // names on a native invocation, so it is cleared as min3_auth's legacy fixture clears it.
+    delegated.native_admin = None;
     delegated.admin_chain = vec!["scoped-provider".into()];
     delegated.admin_modules = Arc::new(busbar_kernel::auth::AdminAuthChain {
         operator: busbar_kernel::auth::Operator::new(operator),
@@ -538,6 +542,8 @@ async fn independent_store_effects(
             gate: std::sync::Mutex::new(None),
         });
         let mut app = (**original).clone();
+        // The in-process chain below replaces the deployment's native admin authority.
+        app.native_admin = None;
         app.admin_chain = vec![issuer.name().into()];
         app.admin_modules = Arc::new(busbar_kernel::auth::AdminAuthChain {
             operator: busbar_kernel::auth::Operator::new(operator),

@@ -279,10 +279,16 @@ async fn serve_native_issuer(tag: &str, cfg: &OauthAsCfg) -> NativeIssuer {
         // The protected resource the issuer issues for: the MCP plane instance at the issuer's
         // origin, its routes bound to it (CC-53), as `fapi2_tests::serve` states it.
         "tools": {
-            "fapi-resource": {
-                "url": origin,
-                "allow_private": true,
-                "pin": { "mechanism": "unpinned" },
+            // An unapproved registration (no tools allowed) at `/servers/*`, where core reads the
+            // plane's registrations, so the principal route `/mcp` is mounted.
+            "format": 2,
+            "servers": {
+                "fapi-resource": {
+                    "url": origin,
+                    "core_upstream": true,
+                    "allow_private": true,
+                    "pin": { "mechanism": "unpinned" },
+                },
             },
             "canonical_uri": origin,
             "routes": {

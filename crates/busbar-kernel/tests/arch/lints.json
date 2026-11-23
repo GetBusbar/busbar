@@ -107,7 +107,5 @@
     }
   },
   "admitted": {
-    "crates/busbar-kernel/src/appbuild.rs BootNarrator": "Owner ruling D-ENGINE-OWNER-Q (23 Nov, PM): a dependency-inversion seam, the shape of D5008: the D295 boot narration is a kernel trait whose one impl (root PlaneNarration over the serving plane registry) sits above busbar-kernel, which cannot name it.",
-    "crates/busbar-kernel/src/plane_driver/route.rs FarEnd": "Owner ruling D-ENGINE-OWNER-Q (23 Nov, PM): a real seam for 1.6.0: egress boundary; test rigs substitute it. Making port_egress concrete over EgressFarEnd is a pt2 card."
   }
 }
