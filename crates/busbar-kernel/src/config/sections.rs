@@ -889,10 +889,11 @@ impl RateEntryCfg {
 /// number (a non-number is refused downstream as written).
 pub fn zero_cache_write_models(root: &busbar_contract::yaml::Pairs) -> Vec<String> {
     use busbar_contract::yaml::{MappingExt as _, Value, ValueExt as _};
-    let Some(card) = root.get_key("rate_card").and_then(Value::as_mapping) else {
+    let Some(rate_card) = root.get_key("rate_card").and_then(Value::as_mapping) else {
         return Vec::new();
     };
-    card.iter()
+    rate_card
+        .iter()
         .filter(|(_, entry)| {
             entry
                 .get("cache_write_utok")
