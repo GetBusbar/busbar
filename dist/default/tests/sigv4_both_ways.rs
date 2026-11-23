@@ -22,9 +22,10 @@
 //!    response (no oracle between "bad signature" and "no such key");
 //! 4. the key's own signed token carried as `Authorization: Bearer` on the same route is still
 //!    admitted (the plugin passes a non-SigV4 credential, the `keys` bearer path admits it);
-//! 5. a body over the size cap under a MALFORMED SigV4 authorization line is refused AT THE CAP
-//!    (413), before any verdict, and nothing reaches the upstream: the body the kernel holds for the
-//!    `HeadBody` verify is bounded by the cap.
+//! 5. a body over the size cap is refused and nothing reaches the upstream: under a MALFORMED SigV4
+//!    line, and under a correct signature too, the answer is the opaque auth refusal (fail closed:
+//!    the body the kernel holds for the `HeadBody` verify is bounded by the cap, so an over-cap
+//!    caller is never verified).
 //!
 //! And a second node whose `auth.chain` does NOT name `keys` (`chain: [anonymous]`, the 1.6 open
 //! relay; an empty chain is refused at load), admin on its token:
@@ -248,10 +249,14 @@ fn sigv4_is_verified_inbound_and_signed_outbound() {
 
     let signed_over = sign_client_request(&vk_akid, &vk_secret, &host, &path, &over);
     let refused = send(data_port, &host, &path, &signed_over, &over);
+    // RULED (integrator PM, fail closed): the over-cap body is not held, so the `HeadBody` verifier
+    // cannot check its payload hash and the caller is never verified; a signed over-cap request gets
+    // the same opaque auth refusal as an unverified one, never the size row (D200's 413 needs a
+    // verified caller).
     assert_eq!(
-        (refused.status, refused.header("x-amzn-errortype"), refused.body.as_slice()),
-        (413, Some("ValidationException"), br#"{"__type":"ValidationException","message":"request body exceeds the maximum allowed size"}"#.as_slice()),
-        "a correctly signed body over the cap gets the exact size refusal: {}\nlog:\n{}",
+        (refused.status, refused.masked()),
+        (403, bad_sig.masked()),
+        "a correctly signed body over the cap is refused closed, as an unverified caller: {}\nlog:\n{}",
         refused.text,
         node.log()
     );

@@ -319,15 +319,25 @@ fn boot_lines_match_1_5_5_shape() {
         "<TS>  INFO metering shutdown flush completed flushed=0".to_string(),
     ];
 
-    let mut expected = expected;
-    sort_consecutive_runs(&mut expected, |l| {
-        l.contains("INFO busbar listening listen=")
-    });
-
-    assert_eq!(
-        lines, expected,
-        "boot INFO+ line set/order drifted from the 1.5.5 shape (raw log follows):\n{log_text}"
-    );
+    // RULED (integrator PM): the 1.5.5 shape is kept when every 1.5.5 line is present, unchanged, in
+    // the same relative order; a line 1.6 adds between them is permitted. The two `busbar listening`
+    // lines are one step, in either order (the binds come up concurrently).
+    let mut steps: Vec<Vec<String>> = Vec::new();
+    for line in expected {
+        let listening = line.contains("INFO busbar listening listen=");
+        match steps.last_mut() {
+            Some(step) if listening && step[0].contains("INFO busbar listening listen=") => {
+                step.push(line);
+            }
+            _ => steps.push(vec![line]),
+        }
+    }
+    if let Err(why) = in_1_5_5_order(&lines, &steps) {
+        panic!(
+            "boot INFO+ lines lost the 1.5.5 shape: {why}\nINFO+ lines:\n{}\n(raw log follows):\n{log_text}",
+            lines.join("\n")
+        );
+    }
 
     assert!(
         !dir.join("busbar-overlay.json").exists(),
@@ -589,6 +599,28 @@ fn heterogeneous_pool_warning_is_printed_once_before_a_tls_refusal() {
         "the advisory comes before the TLS refusal; log:\n{log_text}"
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Whether every step's lines are in `lines`, unchanged, each step after the one before it (the lines of
+/// one step in any order); lines between them are permitted. `Err` names the first step that is not.
+fn in_1_5_5_order(lines: &[String], steps: &[Vec<String>]) -> Result<(), String> {
+    let mut from = 0;
+    for step in steps {
+        let mut last = from;
+        for want in step {
+            match lines[from..].iter().position(|line| line == want) {
+                Some(at) => last = last.max(from + at + 1),
+                None if lines.contains(want) => {
+                    return Err(format!(
+                        "`{want}` is said, but before a 1.5.5 line it follows"
+                    ));
+                }
+                None => return Err(format!("`{want}` is not said (or not said unchanged)")),
+            }
+        }
+        from = last;
+    }
+    Ok(())
 }
 
 fn sort_consecutive_runs(lines: &mut Vec<String>, pred: impl Fn(&str) -> bool) {

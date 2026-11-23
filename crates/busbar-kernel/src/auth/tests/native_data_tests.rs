@@ -2136,8 +2136,7 @@ impl crate::plane_driver::port_session::Calls for WritingCalls {
 /// A DATA request's record writes are the verified caller's by the kernel's rule: a STORE or DELETE
 /// outside the caller's scope (no `LK_CALLER`, or the instance-wide chain), and a COMMIT of a record
 /// that is not the caller's (no `REC_CALLER`), end the session before anything is admitted; the
-/// caller-scoped forms, an append to the caller's own chain (`LK_CALLER | LK_CHAIN`, the A2A plane's
-/// task event chain) among them, are taken (and held by the pending screen until admission).
+/// caller-scoped forms are taken (and held by the pending screen until admission).
 #[tokio::test]
 async fn native_data_record_writes_must_be_caller_scoped() {
     use busbar_plugin_abi::plane::{LK_CALLER, LK_CHAIN};
@@ -2145,7 +2144,7 @@ async fn native_data_record_writes_must_be_caller_scoped() {
     for (write, taken) in [
         (Write::Store(0), false),
         (Write::Store(LK_CHAIN), false),
-        (Write::Store(LK_CALLER | LK_CHAIN), true),
+        (Write::Store(LK_CALLER | LK_CHAIN), false),
         (Write::Delete(0), false),
         (Write::Commit(0), false),
         (Write::Store(LK_CALLER), true),
