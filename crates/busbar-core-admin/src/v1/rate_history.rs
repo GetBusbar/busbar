@@ -38,8 +38,8 @@ pub struct RateHistoryPage {
     pub generation: Option<String>,
 }
 
-/// One entry of the history: a whole card, and the instants it prices. A card prices an instant
-/// from its start, inclusive, to its end, exclusive.
+/// One entry of the history: a whole rate card, and the instants it prices. A rate card prices
+/// an instant from its start, inclusive, to its end, exclusive.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[cfg_attr(feature = "openapi-schema", derive(schemars::JsonSchema))]
 pub struct RateHistoryEntry {
@@ -68,14 +68,14 @@ pub struct RateHistoryEntry {
     /// The start the writer stored with the entry, in milliseconds since the epoch, before any
     /// activation moved it. Equal to `effective_from_ms` unless an activation moved it.
     pub authored_from_ms: u64,
-    /// The instants at which this entry IS the card in force, under the history's rule (of the
+    /// The instants at which this entry IS the rate card in force, under the history's rule (of the
     /// live entries whose window covers an instant, the one with the highest key). Each span is
     /// start inclusive, end exclusive; the spans of all entries never overlap. Empty: the entry
     /// is voided or out-ranked wherever its window lies.
     pub in_force: Vec<RateHistorySpan>,
     /// The entry is VOID: it prices no instant. A voided entry's id stays known.
     pub voided: bool,
-    /// How the entry was written: `configuration` (a configuration resolved a card) or
+    /// How the entry was written: `configuration` (a configuration resolved a rate card) or
     /// `correction` (the amend verb, `POST /ledger/amend-rate-history`).
     #[cfg_attr(
         feature = "openapi-schema",
@@ -83,7 +83,8 @@ pub struct RateHistoryEntry {
     )]
     pub written_as: &'static str,
     /// The stored author: `opening` (the first entry, from instant zero), `change` (a change of
-    /// the configured card), `amend` (a correction) or `migrated` (copied from a node's journal).
+    /// the configured rate card), `amend` (a correction) or `migrated` (copied from a node's
+    /// journal).
     #[cfg_attr(
         feature = "openapi-schema",
         schemars(extend("enum" = ["opening", "change", "amend", "migrated"]))
@@ -104,7 +105,7 @@ pub struct RateHistoryEntry {
     /// The key of the entry this one extended, when it extended one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub base_key: Option<String>,
-    /// The card fields that changed from the entry it extended, as stored.
+    /// The rate card fields that changed from the entry it extended, as stored.
     pub set_fields: Vec<String>,
     /// A correction's window and reason. Present exactly when `written_as` is `correction`.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -115,7 +116,7 @@ pub struct RateHistoryEntry {
     /// The entry's stored correction envelope, as lowercase hexadecimal, when it has one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub envelope: Option<String>,
-    /// The card.
+    /// The rate card.
     pub card: RateHistoryRateCard,
 }
 
@@ -126,7 +127,7 @@ pub struct RateHistorySpan {
     /// The first instant, inclusive, in milliseconds since the epoch.
     pub from_ms: u64,
     /// The first instant after it, exclusive, in milliseconds since the epoch. Absent: open,
-    /// the card in force now and from now on until another entry is written.
+    /// the rate card in force now and from now on until another entry is written.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub until_ms: Option<u64>,
 }
@@ -156,17 +157,17 @@ pub struct RateHistoryMigration {
     pub opening: bool,
 }
 
-/// A whole card, as the entry stores it. Every money figure is an exact decimal string.
+/// A whole rate card, as the entry stores it. Every money figure is an exact decimal string.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[cfg_attr(feature = "openapi-schema", derive(schemars::JsonSchema))]
 #[serde(rename = "RateHistoryCard")]
 pub struct RateHistoryRateCard {
-    /// The flat per-request fee, in minor units (hundredths of the cost unit the card is priced
-    /// in), as decimal text.
+    /// The flat per-request fee, in minor units (hundredths of the cost unit the rate card is
+    /// priced in), as decimal text.
     pub per_request_fee_minor: String,
-    /// Every rate card the entry holds: the flat card (`plane` null, the pools plane's) when one
-    /// is configured, then each other plane's own card. A plane with no card here is not priced
-    /// by this entry; a card here that names no lane refuses to price that lane.
+    /// Every rate card the entry holds: the flat rate card (`plane` null) when one is configured,
+    /// then each other plane's own rate card. A plane with no rate card here is not priced by
+    /// this entry; a rate card here that names no lane refuses to price that lane.
     pub cards: Vec<RateHistoryPlaneRateCard>,
     /// Each other plane's own fees.
     pub plane_fees: Vec<RateHistoryPlaneFees>,
@@ -174,14 +175,14 @@ pub struct RateHistoryRateCard {
     pub measurements: Vec<RateHistoryMeasurement>,
 }
 
-/// One plane's card.
+/// One plane's rate card.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[cfg_attr(feature = "openapi-schema", derive(schemars::JsonSchema))]
 #[serde(rename = "RateHistoryPlaneCard")]
 pub struct RateHistoryPlaneRateCard {
-    /// The plane registry key; null for the flat card.
+    /// The plane registry key; null for the flat rate card.
     pub plane: Option<String>,
-    /// The lanes the card prices, in lane order.
+    /// The lanes the rate card prices, in lane order.
     pub lanes: Vec<RateHistoryLane>,
 }
 
@@ -189,10 +190,10 @@ pub struct RateHistoryPlaneRateCard {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[cfg_attr(feature = "openapi-schema", derive(schemars::JsonSchema))]
 pub struct RateHistoryLane {
-    /// The lane (model) as the plane's card names it.
+    /// The lane as the plane's rate card names it.
     pub lane: String,
-    /// The lane as the whole card keys it: the lane for the flat card, `<plane>` U+001F `<lane>`
-    /// for another plane's (the spelling the amend verb takes).
+    /// The lane as the whole rate card keys it: the lane for the flat rate card, `<plane>` U+001F
+    /// `<lane>` for another plane's (the spelling the amend verb takes).
     #[serde(rename = "card_lane")]
     pub rate_card_lane: String,
     /// Every class the lane prices. A lane with no `cache_write` row prices cache writes at its
@@ -209,9 +210,9 @@ pub struct RateHistoryRate {
     /// The rate as stored, in micro-units of the cost unit per unit of the class, as exact
     /// decimal text: it reads back to the stored figure exactly.
     pub micro_per_unit: String,
-    /// The rate the card prices with, in nano-units of the cost unit per unit of the class, as
-    /// decimal text. Null: the stored figure is finer than one nano-unit, so the card cannot hold
-    /// it and refuses to price the class.
+    /// The rate the rate card prices with, in nano-units of the cost unit per unit of the class, as
+    /// decimal text. Null: the stored figure is finer than one nano-unit, so the rate card cannot
+    /// hold it and refuses to price the class.
     pub nanos_per_unit: Option<String>,
 }
 
@@ -235,7 +236,7 @@ pub struct RateHistoryMeasurement {
     pub kind: String,
     /// The configured namespace.
     pub namespace: String,
-    /// The measurement lane as the whole card keys it.
+    /// The measurement lane as the whole rate card keys it.
     #[serde(rename = "card_lane")]
     pub rate_card_lane: String,
     /// Every class the namespace prices.
