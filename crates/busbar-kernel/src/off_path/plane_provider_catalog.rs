@@ -586,7 +586,7 @@ pub(crate) fn resolve_advised(
                     "providers.{name} speaks protocol `{protocol}`, which no admitted plane declares; it is \
                      inert until a plane speaking it is installed"
                 );
-                advisories.raise(move || tracing::warn!("{line}"));
+                advisories.warn_line(line);
             }
             continue;
         }
