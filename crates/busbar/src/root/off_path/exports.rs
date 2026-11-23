@@ -29,17 +29,8 @@ impl Exports {
 
     pub(crate) fn calls(
         &self,
-    ) -> std::collections::BTreeMap<String, Arc<dyn busbar_contract::export_calls::ExportCalls>>
-    {
-        self.doors
-            .iter()
-            .map(|(name, door)| {
-                (
-                    name.clone(),
-                    Arc::clone(door) as Arc<dyn busbar_contract::export_calls::ExportCalls>,
-                )
-            })
-            .collect()
+    ) -> std::collections::BTreeMap<String, Arc<busbar_kernel::export::pump::PortDoor>> {
+        self.doors.clone()
     }
 
     pub(crate) fn start(&self) -> Result<(), String> {
@@ -162,8 +153,16 @@ impl ExportAxis for RootExports {
         native(module, read).is_some_and(|(images, identity)| images.first_party(&identity))
     }
 
-    fn one_instance(&self, _module: &str) -> bool {
-        false
+    /// The refusal words the admitted export image states at D_ONE_INSTANCE, read as `probe` reads its images.
+    fn one_instance(
+        &self,
+        module: &str,
+        read: Option<&(dyn std::any::Any + Send + Sync)>,
+    ) -> Option<String> {
+        export_image(module, read)?
+            .paths(busbar_plugin_abi::kinds::export::export::tag::D_ONE_INSTANCE)
+            .next()
+            .map(str::to_owned)
     }
 
     fn linked_modules(&self, read: Option<&(dyn std::any::Any + Send + Sync)>) -> Vec<String> {

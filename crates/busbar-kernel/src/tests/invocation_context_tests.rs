@@ -105,17 +105,20 @@ fn pending_nested_dispatch_keeps_its_original_generation_until_reply() {
     core.units()
         .admitted_for(7, &owner, crate::host_units::UnitRecord::default());
     let context = InvocationContext::new(generation.clone(), owner.clone(), 7).unwrap();
-    context
-        .nest(
-            &owner,
-            NestAsk {
-                verb: "POST".into(),
-                target: "/child".into(),
-                body: vec![],
-            },
-            Box::new(|_| {}),
-        )
-        .unwrap();
+    let refused: Arc<Mutex<Option<NestReply>>> = Arc::default();
+    let slot = Arc::clone(&refused);
+    context.nest_child(
+        context.plane_nest(NestAsk {
+            verb: "POST".into(),
+            target: "/child".into(),
+            body: vec![],
+        }),
+        Box::new(move |reply| *slot.lock().unwrap() = Some(reply)),
+    );
+    assert!(
+        refused.lock().unwrap().is_none(),
+        "the owner's live unit may nest: the child is pending at the root"
+    );
     drop(context);
     drop(generation);
     let replacement = Arc::new(ServingGeneration::new(core, Arc::new(HeldRoute::default())));
