@@ -1027,7 +1027,9 @@ impl GovState {
         .await
     }
 
-    pub(super) async fn settle_budget_flush_for_delete_async(
+    /// A deleted bucket's in-flight flush flights driven to their outcomes and its raw usage
+    /// custody confirmed: what must stand before its owner's tombstone.
+    pub(super) async fn settle_budget_flights_for_delete_async(
         &self,
         bucket: &str,
     ) -> RecordStoreResult<()> {
@@ -1036,15 +1038,26 @@ impl GovState {
             &self.budget_flushes,
             bucket,
         )
-        .await?;
-        // FEE-DEBT r1: a live native fee observer still owns this original cell; deletion
-        // reports it unresolved instead of discarding the frontier it depends on.
-        if self
-            .budget
+        .await
+    }
+
+    /// Whether a native fee observer still owns this bucket's original cell (FEE-DEBT r1).
+    pub(super) fn budget_fee_obligated(&self, bucket: &str) -> bool {
+        self.budget
             .write(bucket)
             .get(bucket)
             .is_some_and(|cell| cell.fee_obligations != 0)
-        {
+    }
+
+    /// The bucket itself deleted: its flights settled and no live observer left on its cell.
+    pub(super) async fn settle_budget_flush_for_delete_async(
+        &self,
+        bucket: &str,
+    ) -> RecordStoreResult<()> {
+        self.settle_budget_flights_for_delete_async(bucket).await?;
+        // FEE-DEBT r1: a live native fee observer still owns this original cell; deletion
+        // reports it unresolved instead of discarding the frontier it depends on.
+        if self.budget_fee_obligated(bucket) {
             return Err(RecordStoreError(
                 "deletion requires resolved native fee obligations".into(),
             ));
