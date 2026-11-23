@@ -1370,9 +1370,13 @@ impl<'s, 'w, F: FarEnd + Send> UpSend for WalkSend<'s, 'w, F> {
             .admitted()
             .and_then(|unit| unit.selected.as_ref())
             .ok_or_else(SelectedSendError::internal)?;
+        // An attempt whose estimates do not fit a budget of a unit is a quota refusal, unsent.
         let prepared = money
             .prepare(selection, prepared)
-            .map_err(|_| SelectedSendError::backend())?;
+            .map_err(|error| match error {
+                super::NativeAttemptError::Blocked(_) => SelectedSendError(SelectedFailure::Quota),
+                _ => SelectedSendError::backend(),
+            })?;
         let mut handoff = SelectedHandoff::new(pending, prepared)?;
         let s = self.0;
         let far = s.far.get().ok_or_else(SelectedSendError::internal)?;
