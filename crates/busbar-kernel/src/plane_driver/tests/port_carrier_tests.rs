@@ -192,6 +192,7 @@ enum It {
     ExMsg(u32, u32, &'static [u8]),
     WakeAt(u64),
     Detach(u64),
+    Output(&'static [u8]),
 }
 
 fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
@@ -216,6 +217,10 @@ fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
                 bytes,
             },
             It::WakeAt(ns) => PlaneOut::WakeAt(*ns),
+            It::Output(bytes) => PlaneOut::Output {
+                content_type: "test.output",
+                bytes,
+            },
             It::Detach(ttl_s) => PlaneOut::Detach {
                 ttl_s: *ttl_s,
                 flags: 0,
@@ -751,4 +756,259 @@ fn a_held_session_at_its_bound_on_a_plane_without_d_ending_is_sent_nothing() {
     assert!(!ran.finished);
     assert!(plane.log.lock().unwrap().is_empty());
     assert_eq!(statuses(&ran.client), ["head 200", "end"]);
+}
+
+/// A carrier gate and client sink: decisions and bytes actually handed out, separately recorded.
+#[derive(Default)]
+struct Gated {
+    timeout: bool,
+    cut: bool,
+    screened: Mutex<Vec<Option<Vec<u8>>>>,
+    written: Mutex<Vec<ToClient>>,
+}
+
+impl crate::plane_driver::port_session::ClientSink for Gated {
+    fn poll_items(
+        &self,
+        _: &mut std::task::Context<'_>,
+        items: &mut Vec<ToClient>,
+    ) -> std::task::Poll<bool> {
+        self.written.lock().unwrap().append(items);
+        std::task::Poll::Ready(true)
+    }
+}
+
+impl Effects for Gated {
+    fn emit(&self, _: u64, _: &[u8]) {}
+
+    fn client(&self) -> Option<&dyn crate::plane_driver::port_session::ClientSink> {
+        Some(self)
+    }
+
+    fn screens_output(&self) -> bool {
+        true
+    }
+
+    fn budget_cut(&self) -> bool {
+        self.cut
+    }
+
+    fn screen_output<'s>(
+        &'s self,
+        output: Option<(Arc<str>, busbar_contract::secure::SecureVec)>,
+    ) -> BoxFut<'s, Result<(), SessionError>> {
+        let document = output.map(|(_, bytes)| bytes.as_slice().to_vec());
+        let reject = self.timeout
+            || document
+                .as_deref()
+                .is_none_or(|bytes| bytes.windows(3).any(|word| word == b"bad"));
+        self.screened.lock().unwrap().push(document);
+        Box::pin(std::future::ready(if reject {
+            Err(SessionError::CoreRefused(
+                busbar_plugin_abi::fail::refused::R_POLICY,
+            ))
+        } else {
+            Ok(())
+        }))
+    }
+}
+
+/// Drive the pump with its task still available: a policy block must release the held channels
+/// before returning, rather than relying on the eventual drop of the whole task.
+fn gated_pump(rig: &Rig, plane: &Plane, effects: &Gated) -> Result<(), SessionError> {
+    use crate::plane_driver::port_session::Task;
+    let session = rig.carrier.session_with_budget(Some(rig.budget.unit()));
+    session.map.point("member");
+    let store = Store;
+    let resolver = Resolver::new(&store, Some([1; 32])).with_channels(&session.host);
+    finish(async {
+        let (mut task, first) = Task::begin(plane, &req(), b"{}", effects).unwrap();
+        let mut ran = Ran::default();
+        super::CarrierSession::apply(&mut task, first, &mut ran, &resolver, effects, &NoBooks)
+            .await
+            .unwrap();
+        let result = session
+            .pump(&mut task, &mut ran, &resolver, effects, &NoBooks)
+            .await;
+        assert_eq!(
+            task.held.len(),
+            0,
+            "the live task releases all media and channels"
+        );
+        assert!(
+            task.ending(busbar_plugin_abi::plane::END_POLICY_BLOCKED, effects)
+                .is_none(),
+            "the end reason is delivered at most once"
+        );
+        result
+    })
+}
+
+#[test]
+fn a_carrier_policy_block_drops_the_delivery_releases_channels_and_screens_its_last_items() {
+    let rig = rig(
+        FakeChannels {
+            preload: Mutex::new(vec![
+                ChannelMsg::Message(b"first".to_vec().into()),
+                ChannelMsg::Message(b"later".to_vec().into()),
+            ]),
+            ..FakeChannels::default()
+        },
+        &["member"],
+    );
+    let mut plane = plane(
+        vec![It::Channel],
+        vec![
+            vec![],
+            vec![It::Body(b"bad tool call"), It::Output(b"bad tool call")],
+            vec![It::Body(b"session ended"), It::Output(b"session ended")],
+        ],
+    );
+    plane.ending = true;
+    let effects = Gated::default();
+    assert!(matches!(
+        gated_pump(&rig, &plane, &effects),
+        Err(SessionError::CoreRefused(
+            busbar_plugin_abi::fail::refused::R_POLICY
+        ))
+    ));
+    assert_eq!(
+        statuses(&effects.written.lock().unwrap()),
+        ["body session ended"]
+    );
+    assert_eq!(
+        *effects.screened.lock().unwrap(),
+        [
+            Some(b"bad tool call".to_vec()),
+            Some(b"session ended".to_vec())
+        ]
+    );
+    let log = plane.log.lock().unwrap();
+    assert_eq!(
+        log.len(),
+        3,
+        "attach, first delivery, ending; no later delivery"
+    );
+    assert_eq!(
+        log[2],
+        (
+            FROM_CORE,
+            0,
+            busbar_plugin_abi::plane::P_ENDING,
+            [
+                busbar_plugin_abi::plane::END_POLICY_BLOCKED.to_le_bytes(),
+                [0; 4]
+            ]
+            .concat()
+        )
+    );
+}
+
+#[test]
+fn a_carrier_gate_timeout_drops_even_the_last_items_and_ends_policy_blocked() {
+    let rig = rig(
+        FakeChannels {
+            preload: Mutex::new(vec![ChannelMsg::Message(b"first".to_vec().into())]),
+            ..FakeChannels::default()
+        },
+        &["member"],
+    );
+    let mut plane = plane(
+        vec![It::Channel],
+        vec![
+            vec![],
+            vec![It::Body(b"safe"), It::Output(b"safe")],
+            vec![It::Body(b"session ended"), It::Output(b"session ended")],
+        ],
+    );
+    plane.ending = true;
+    let effects = Gated {
+        timeout: true,
+        ..Gated::default()
+    };
+    assert!(matches!(
+        gated_pump(&rig, &plane, &effects),
+        Err(SessionError::CoreRefused(
+            busbar_plugin_abi::fail::refused::R_POLICY
+        ))
+    ));
+    assert_eq!(effects.written.lock().unwrap().len(), 0);
+    assert_eq!(effects.screened.lock().unwrap().len(), 2);
+    let log = plane.log.lock().unwrap();
+    assert_eq!(log.len(), 3);
+    assert_eq!(log[2].2, busbar_plugin_abi::plane::P_ENDING);
+    assert_eq!(
+        log[2].3,
+        [
+            busbar_plugin_abi::plane::END_POLICY_BLOCKED.to_le_bytes(),
+            [0; 4]
+        ]
+        .concat()
+    );
+}
+
+#[test]
+fn a_carrier_deadline_screens_and_drops_rejected_last_items() {
+    let rig = rig(FakeChannels::default(), &[]);
+    let mut plane = plane(
+        vec![It::Detach(0)],
+        vec![vec![It::Body(b"bad ending"), It::Output(b"bad ending")]],
+    );
+    plane.ending = true;
+    let effects = Gated::default();
+    gated_pump(&rig, &plane, &effects).unwrap();
+    assert_eq!(effects.written.lock().unwrap().len(), 0);
+    assert_eq!(
+        *effects.screened.lock().unwrap(),
+        [Some(b"bad ending".to_vec())]
+    );
+    let log = plane.log.lock().unwrap();
+    assert_eq!(
+        *log,
+        [(
+            FROM_CORE,
+            0,
+            busbar_plugin_abi::plane::P_ENDING,
+            [busbar_plugin_abi::plane::END_DEADLINE.to_le_bytes(), [0; 4]].concat()
+        )]
+    );
+}
+
+#[test]
+fn a_carrier_budget_cut_screens_and_drops_rejected_last_items() {
+    let rig = rig(FakeChannels::default(), &[]);
+    let mut plane = plane(
+        vec![It::WakeAt(0)],
+        vec![
+            vec![It::Body(b"safe"), It::Output(b"safe")],
+            vec![It::Body(b"bad ending"), It::Output(b"bad ending")],
+        ],
+    );
+    plane.ending = true;
+    let effects = Gated {
+        cut: true,
+        ..Gated::default()
+    };
+    assert!(matches!(
+        gated_pump(&rig, &plane, &effects),
+        Err(SessionError::CoreRefused(
+            busbar_plugin_abi::fail::refused::R_BUDGET
+        ))
+    ));
+    assert_eq!(statuses(&effects.written.lock().unwrap()), ["body safe"]);
+    assert_eq!(
+        *effects.screened.lock().unwrap(),
+        [Some(b"safe".to_vec()), Some(b"safebad ending".to_vec())]
+    );
+    let log = plane.log.lock().unwrap();
+    assert_eq!(log.len(), 2);
+    assert_eq!(
+        log[1],
+        (
+            FROM_CORE,
+            0,
+            busbar_plugin_abi::plane::P_ENDING,
+            [busbar_plugin_abi::plane::END_BUDGET_EXHAUSTED.to_le_bytes(), [0; 4]].concat()
+        )
+    );
 }
