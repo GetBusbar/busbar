@@ -414,9 +414,7 @@ impl LaneRuntime for HealthState {
         let ls = self.get_lane(lane);
 
         if ls.max >= Semaphore::MAX_PERMITS {
-            return Some(Permit::Unbounded(
-                busbar_kernel::store::UnboundedPermit::enter(&ls.unbounded_live),
-            ));
+            return Some(Permit::Unbounded);
         }
         ls.sem.clone().try_acquire_owned().ok().map(Permit::Bounded)
     }
@@ -440,12 +438,7 @@ impl LaneRuntime for HealthState {
             route: ls.route.clone(),
             max_concurrent: ls.max,
 
-            // An unbounded lane takes no semaphore slot: its live calls are counted on their own.
-            inflight: if ls.max >= Semaphore::MAX_PERMITS {
-                i64::try_from(ls.unbounded_live.load(Ordering::Acquire)).unwrap_or(i64::MAX)
-            } else {
-                ls.max.saturating_sub(ls.sem.available_permits()) as i64
-            },
+            inflight: ls.max.saturating_sub(ls.sem.available_permits()) as i64,
             free_slots: ls.sem.available_permits(),
 
             available: if ls.max >= Semaphore::MAX_PERMITS {
