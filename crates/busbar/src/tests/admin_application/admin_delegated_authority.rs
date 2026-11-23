@@ -162,7 +162,9 @@ async fn test_admin_v1_put_auth_dry_run_guard() {
         // The identity providers' key set is a loopback JWKS (docs/configuration.md
         // `outbound.block_private_addresses`).
         "outbound": { "block_private_addresses": false },
-        "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
+        // Match the admin-only boot's explicit data posture on disk too: no credential and no
+        // data grant. A later admin-auth rebuild reads this file, before fixture normalization.
+        "auth": { "chain": ["anonymous"], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
         "identity-providers": {},
@@ -179,12 +181,21 @@ async fn test_admin_v1_put_auth_dry_run_guard() {
     document["auth"]["role_bindings"] = json::json!({
         "test-scope-module": { "admins": { "admin_scope": "full" } },
     });
-    document["plugins"] = crate::root::test_plugins::trusted_config_document(&directory);
+    // An `admin_auth` change builds its generation on config.yaml (an ephemeral process has no
+    // disk base and refuses it), so the deployment is started from its files, as in production.
+    document["plugins"] = crate::root::test_plugins::config_document(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
+    let config_path = directory.join("config.json");
+    let providers_path = directory.join("providers.json");
+    std::fs::write(&config_path, json::to_vec_pretty(&document).unwrap()).unwrap();
+    std::fs::write(&providers_path, b"{}").unwrap();
     let (app, prepared) = crate::distribution::rig::native_admin::prepare(
         crate::distribution::rig::native_admin::AdminServing::new(
             document,
             crate::root::test_plugins::trusted_config(&directory),
-        ),
+        )
+        .config_paths(Some(config_path), Some(providers_path)),
     )
     .await;
     let served = prepared.serve(app).await;
@@ -246,12 +257,15 @@ async fn test_admin_v1_put_auth_dry_run_guard() {
     )
     .await
     .unwrap();
+    let status = r.status().as_u16();
+    let bytes = r.bytes().await.unwrap();
     assert_eq!(
-        r.status().as_u16(),
+        status,
         200,
-        "the surviving caller's change applies"
+        "the surviving caller's change applies: {}",
+        String::from_utf8_lossy(&bytes)
     );
-    let body = json::parse_value(&r.bytes().await.unwrap()).unwrap();
+    let body = json::parse_value(&bytes).unwrap();
     assert_eq!(body["applied"], true);
 
     let r = client
@@ -591,11 +605,21 @@ async fn test_admin_v1_distinct_issuer_connectors_obey_verbs_and_revoke_independ
         "test-scope-module": { "admins": { "verbs": ["get_info"] } },
         "second-issuer": { "admins": { "verbs": ["get_info"] } },
     });
+    // An `admin_auth` change builds its generation on config.yaml (an ephemeral process has no
+    // disk base and refuses it), so the deployment is started from its files, as in production.
+    document["plugins"] = crate::root::test_plugins::config_document(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
+    let config_path = directory.join("config.json");
+    let providers_path = directory.join("providers.json");
+    std::fs::write(&config_path, json::to_vec_pretty(&document).unwrap()).unwrap();
+    std::fs::write(&providers_path, b"{}").unwrap();
     let (app, prepared) = crate::distribution::rig::native_admin::prepare(
         crate::distribution::rig::native_admin::AdminServing::new(
             document,
             crate::root::test_plugins::trusted_config(&directory),
-        ),
+        )
+        .config_paths(Some(config_path), Some(providers_path)),
     )
     .await;
     let served = prepared.serve(app).await;
@@ -703,13 +727,16 @@ async fn test_admin_v1_distinct_issuer_connectors_obey_verbs_and_revoke_independ
         .send()
         .await
         .unwrap();
+    let revoked_status = revoked.status().as_u16();
+    let revoked_bytes = revoked.bytes().await.unwrap();
     assert_eq!(
-        revoked.status().as_u16(),
+        revoked_status,
         200,
-        "operator removes only connector A's issuer from the actual admin chain"
+        "operator removes only connector A's issuer from the actual admin chain: {}",
+        String::from_utf8_lossy(&revoked_bytes)
     );
-    cells.push(json::json!({"check":"operator-revokes-only-A-issuer","method":"PUT","path":"/api/v1/admin/admin-auth","status":revoked.status().as_u16()}));
-    let body = json::parse_value(&revoked.bytes().await.unwrap()).unwrap();
+    cells.push(json::json!({"check":"operator-revokes-only-A-issuer","method":"PUT","path":"/api/v1/admin/admin-auth","status":revoked_status}));
+    let body = json::parse_value(&revoked_bytes).unwrap();
     assert_eq!(body["applied"], true);
     for attempt in 0..2 {
         let a = client
