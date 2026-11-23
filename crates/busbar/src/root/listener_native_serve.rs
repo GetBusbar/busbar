@@ -824,10 +824,21 @@ fn session_ended<S>(outcome: &session::Outcome<S>) -> &'static str {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use busbar_contract::response_delivery::ResponseStop;
     use busbar_kernel::inbound::native::ArrivalRefusal;
+
+    /// Run the unchanged production supervisor over a prepared transport and its original owners.
+    pub(in crate::root::listener_native) async fn run(
+        opened: OpenedConnection,
+        native: Arc<NativeListener>,
+        node: Arc<Node>,
+    ) -> Result<(), InputError> {
+        let (_stop, stopped) = watch::channel(false);
+        let core = node.core_audit();
+        supervise(opened, native, node, core, stopped, Arc::default()).await
+    }
 
     /// A connection core ends because a deadline passed says so (CR_TIMEOUT, transport-ws 1013);
     /// every other failure keeps CR_NORMAL.
