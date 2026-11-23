@@ -94,14 +94,14 @@ impl Root {
             boot.limits.upstream_request_timeout_secs
         );
         changed!(
-            "/limits/pool_max_idle_per_host",
-            self.limits.pool_max_idle_per_host,
-            boot.limits.pool_max_idle_per_host
+            "/limits/idle_conns_per_host",
+            self.limits.idle_conns_per_host,
+            boot.limits.idle_conns_per_host
         );
         changed!(
-            "/limits/pool_idle_timeout_secs",
-            self.limits.pool_idle_timeout_secs,
-            boot.limits.pool_idle_timeout_secs
+            "/limits/idle_conn_timeout_secs",
+            self.limits.idle_conn_timeout_secs,
+            boot.limits.idle_conn_timeout_secs
         );
         changed!(
             "/limits/max_inbound_concurrent",
