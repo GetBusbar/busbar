@@ -1691,13 +1691,13 @@ fn item<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
             }
         }
         t::POOL_HEALTH => {
-            // The pool name: 1..=128 bytes of UTF-8 (the bound of the IF's other key texts). Core checks the pool is
-            // one of this instance's when it answers.
-            let (pr, pool) = rec.pod_tail::<p::PoolRec>()?;
-            check(pr._r == 0 && (1..=128).contains(&pool.len()))?;
+            // The member-set name: 1..=128 bytes of UTF-8 (the bound of the IF's other key texts). Core checks the
+            // member set is one of this instance's when it answers.
+            let (pr, set) = rec.pod_tail::<p::PoolRec>()?;
+            check(pr._r == 0 && (1..=128).contains(&set.len()))?;
             PlaneOut::PoolHealth {
                 check: pr.check,
-                pool: utf8(pool)?,
+                pool: utf8(set)?,
             }
         }
 
