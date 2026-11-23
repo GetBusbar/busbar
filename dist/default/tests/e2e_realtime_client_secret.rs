@@ -232,3 +232,37 @@ fn a_spent_client_secret_is_refused() {
         "a spent secret is told something a forged one is not"
     );
 }
+
+/// D-ANON-MINT-NO-DIAL on the mint's DATA route: a caller refused at the mint never makes the
+/// provider mint anything: one with no credential (refused at admission), and a key not granted
+/// the session's model (refused by the mint's ENTITLE, before its FORWARD). The issue itself comes
+/// only after the provider answered, so what keeps a refused caller from a dial is the refusal
+/// before the FORWARD; core's issue gate is the backstop after it.
+#[test]
+fn a_refused_mint_never_dials_the_provider() {
+    let provider = Scripted::start(200, &realtime_mint_answer());
+    let node = boot("secret-no-dial", &provider);
+
+    let anonymous = send(
+        node.data,
+        "POST",
+        MINT,
+        &[("Content-Type", "application/json")],
+        BODY,
+    );
+    assert!(
+        anonymous.is_the_unverified_answer(),
+        "a mint with no credential: answered {} {}",
+        anonymous.status,
+        anonymous.text()
+    );
+    let key = key_for(&node, "no-dial", "other-model");
+    let refused = post_json(node.data, MINT, &key, BODY);
+    assert_eq!(refused.status, 403, "the mint: {}", refused.text());
+
+    assert_eq!(
+        provider.posts(MINT),
+        0,
+        "a refused mint dialled the provider"
+    );
+}

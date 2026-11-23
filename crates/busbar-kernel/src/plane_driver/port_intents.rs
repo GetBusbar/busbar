@@ -553,6 +553,8 @@ pub trait IntentHost: Send + Sync {
     fn mint<'a>(&'a self, _m: TicketMint<'a>) -> BoxFut<'a, Result<(Box<str>, u64), u32>> {
         Box::pin(std::future::ready(Err(R_UNSUPPORTED)))
     }
+    /// RED-FIRST STAND-IN: integration records an issue as a tracing line only.
+    fn issue_recorded(&self, _issue: &IssueRecord<'_>) {}
     /// SIGN `payload` with the host key as a JWS, or the generic REFUSED code. The default is `R_UNSUPPORTED`.
     fn sign<'a>(
         &'a self,
@@ -690,6 +692,23 @@ fn signal_admitted(
         host.signal(key, Some(subject));
     }
 }
+
+/// One I_ISSUE_FOR_RESOURCE outcome as it is recorded: never the credential text.
+#[derive(Debug, Clone, Copy)]
+pub struct IssueRecord<'a> {
+    /// The resource (`<kind>:<value>`) the credential was asked for.
+    pub resource: &'a str,
+    /// The verified subject it was asked for (empty when there is none).
+    pub principal: &'a str,
+    /// `issued`, `denied` (core's own judgement) or `not_trusted` (a DATA unit's issue outside its rule).
+    pub outcome: &'static str,
+    /// Why, as a closed word.
+    pub reason: &'static str,
+}
+
+/// RED-FIRST STAND-IN: integration writes no audit row and no metric for an issue.
+#[cfg(test)]
+pub fn record_issue(_audit: &dyn super::AuditSink, _issue: &IssueRecord<'_>) {}
 
 /// Resolves intents against the same admitted request throughout the session.
 pub struct Resolver<'h> {
@@ -875,6 +894,12 @@ impl<'h> Resolver<'h> {
     #[must_use]
     pub fn with_delegated(mut self, delegated: bool) -> Self {
         self.delegated = delegated;
+        self
+    }
+
+    /// RED-FIRST STAND-IN: integration issues for any request whose subject has a seat.
+    #[must_use]
+    pub fn with_own_seat(self, _seated: bool) -> Self {
         self
     }
 
