@@ -1199,6 +1199,78 @@ async fn read_out(far: &EgressFarEnd<'_>, t: &Pass<Route>) {
 }
 
 #[tokio::test]
+async fn port_walk_readmits_each_exchange_after_the_look_completes() {
+    use crate::plane_driver::port_egress::{EgressWalk, MemberTarget};
+    use crate::plane_driver::port_session::UpExchange;
+    use crate::plane_driver::port_upstream::{Chunk, Members, UpChunks, UpSend, Wants};
+    use crate::plane_driver::request_admission::RequestMemberSetReceipt;
+    use crate::plane_driver::verify_step::SeatVerify;
+
+    let r = rig(
+        &[("a.test", Script::Answer(200, None, vec![b"ok"]))],
+        OnExhausted::Status503,
+        None,
+    );
+    let t = token();
+    let make = |_: &Wants, _: Option<&RequestMemberSetReceipt>| r.egress.unit(route());
+    let targets = |_: &str, _: &str| Some(MemberTarget::bare());
+    let verify = SeatVerify::new(None, POOL);
+    let walk = EgressWalk::new(&make, &t, &targets, &verify);
+    let member = walk.members().next(&Wants::default()).await.unwrap();
+    let mut sender = walk.sender();
+    // Exchange zero is the verification look. Each later exchange is opened by UP_NEW on the
+    // same target, after the previous reply's END, without another member pick in between.
+    for (id, path, body) in [
+        (0, "/look", b"look".as_slice()),
+        (1, "/call", b"call".as_slice()),
+        (2, "/close", b"close".as_slice()),
+    ] {
+        let mut reply = sender
+            .open(
+                &member,
+                UpExchange {
+                    id,
+                    method: Some("POST".into()),
+                    path: Some(path.into()),
+                    body: body.to_vec(),
+                    end: true,
+                    ..UpExchange::default()
+                },
+            )
+            .await
+            .expect("every exchange must read its own head, rather than the ended look's state");
+        assert_eq!(reply.status, 200);
+        assert_eq!(
+            reply.rest.next().await.unwrap(),
+            Some(Chunk::Body(b"ok".to_vec()))
+        );
+        assert_eq!(reply.rest.next().await.unwrap(), None);
+    }
+    let opened = r.table.opened.lock().unwrap();
+    assert_eq!(opened.len(), 3);
+    for (opened, (path, body)) in opened.iter().zip([
+        ("https://a.test/v1/look", b"look".as_slice()),
+        ("https://a.test/v1/call", b"call".as_slice()),
+        ("https://a.test/v1/close", b"close".as_slice()),
+    ]) {
+        assert_eq!(opened.0, path);
+        assert_eq!(opened.2, body);
+    }
+    assert_eq!(r.auth.calls.load(Ordering::SeqCst), 3);
+    assert_eq!(r.book.spent.load(Ordering::SeqCst), 3);
+    assert_eq!(
+        r.journal
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|record| record.attempt)
+            .collect::<Vec<_>>(),
+        vec![1, 2, 3]
+    );
+}
+
+#[tokio::test]
 async fn followup_readmits_and_records_each_exchange_without_replaying_the_request() {
     let r = rig(
         &[("a.test", Script::Answer(200, None, vec![b"ok"]))],
