@@ -473,13 +473,13 @@ plugins:
     kind: plane
     alias: streaming
     vocabulary: [streaming, streams, realtime, voice, sdp, ice, twilio]
-    crate: busbar-plane-streaming-plugin
+    crate: busbar-plane-streams-plugin
     version_line: "1.0"
     service: none
     release_gate: optional
     gate: suite
     description: "First-party signed kind:plane plugin cdylib: the streaming plane, packaged as a droppable busbar plugin. Drop the signed tarball into plugins/."
-    declares: "plane-streaming/declares.json"
+    declares: "plane-streams/declares.json"
     # Moved out of busbar into its own repo (row 106); busbar LINKS it at a pinned rev and compiles the
     # root cells it states under its `links` name. Its tests read busbar's tree at the pin (the
     # voice-conformance battery's captured response.done). Its first release is cut with the core
