@@ -6,9 +6,9 @@
 #   . scripts/test-libs.sh && test_libs            # every library below
 #   . scripts/test-libs.sh && test_libs sqlite     # only the named ones
 #
-# Each library is the product's own plugin crate at its pinned commit, built in the debug profile
-# with `--features dropped-in`. Check its lock and source SDK against the pin. A row that omits
-# its SDK uses the cohort SDK. A mismatch fails the job's set-up.
+# Each library is the product's own plugin crate at its pinned commit, lock checked against the pin
+# and SDK checked against the cohort, built `--features dropped-in` in the debug profile. A miss is
+# a failure of the job's set-up (return 1), never a skipped test.
 #
 # The contract an image is built against is THIS tree's, never the plugin's own SDK pin: every busbar
 # crate the plugin's lock reaches is patched to this tree's crate of the same name (both source URLs a
@@ -51,17 +51,12 @@ test_lib() { # test_lib <name> <variable> <repository>
   local name=$1 variable=$2 repo=$3 root pins pin revision lock sdk package image source out built contract patches
   root=${CI_PROJECT_DIR:-$(git rev-parse --show-toplevel)} || return 1
   pins=$root/scripts/ci-product-pins.json
-  pin=$(jq -ce --arg repo "$repo" '
-    .sdk as $default
-    | [.products[] | select(.repo == $repo)]
-    | select(length == 1) | .[0]
-    | .sdk //= $default
-  ' "$pins") || { echo "test-libs: $repo is not exactly one row of the product vector"; return 1; }
+  pin=$(jq -ce --arg repo "$repo" '[.products[] | select(.repo == $repo)] | select(length == 1) | .[0]' "$pins") || { echo "test-libs: $repo is not exactly one row of the product vector"; return 1; }
   revision=$(jq -er '.commit | select(test("^[0-9a-f]{40}$"))' <<<"$pin") || return 1
   lock=$(jq -er '.lock_sha256 | select(test("^[0-9a-f]{64}$"))' <<<"$pin") || return 1
   package=$(jq -er '.package' <<<"$pin") || return 1
   image=$(jq -er '.image' <<<"$pin") || return 1
-  sdk=$(jq -er '.sdk | select(test("^[0-9a-f]{40}$"))' <<<"$pin") || return 1
+  sdk=$(jq -er '.sdk | select(test("^[0-9a-f]{40}$"))' "$pins") || return 1
   source=${TEST_LIBS_SRC:-$root/target/test-libs/src}/$repo
   out=${TEST_LIBS_OUT:-$root/target/test-libs}/$name
   if [ "$(git -C "$source" rev-parse -q --verify HEAD 2>/dev/null)" != "$revision" ]; then
