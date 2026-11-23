@@ -444,6 +444,9 @@ pub(crate) struct Validated {
     pub loaded: busbar_kernel::LoadedConfig,
     /// `config_validate::check`'s registry.
     pub registry: std::sync::Arc<dyn busbar_contract::plugin_rows::PluginRows>,
+    /// The warning lines the resolution raised that `--validate` prints itself: it runs before any
+    /// log subscriber exists, so their log lines reach no one.
+    pub said: Vec<String>,
 }
 
 /// Which step of `--validate`'s judgement refused, with the refusal it carried.
@@ -582,7 +585,7 @@ async fn validate_read(
         config::overlay::apply_root_to_deploy(&mut loaded.deploy, doc)
             .map_err(ValidateRefusal::Load)?;
     }
-    let resolved = config::resolve(&loaded.deploy, &loaded.defs);
+    let (resolved, said) = config::resolve_saying(&loaded.deploy, &loaded.defs);
     drop(resolving);
     let mut cfg = resolved.map_err(ValidateRefusal::Resolve)?;
 
@@ -650,6 +653,7 @@ async fn validate_read(
         cfg,
         loaded,
         registry,
+        said,
     }))
 }
 
@@ -699,6 +703,7 @@ pub(crate) async fn validate_config_command() -> i32 {
         cfg,
         loaded,
         registry,
+        said,
     } = match validate_judged(&config_path, providers_override.as_deref(), ignore_overlay).await {
         Ok(v) => v,
         Err(refusal) => {
@@ -737,8 +742,12 @@ pub(crate) async fn validate_config_command() -> i32 {
             return EXIT_FAILURE;
         }
     };
-    // Validation runs before any log subscriber exists, so the unpriced-class advisory boot logs
-    // would be lost; a valid config still reports it.
+    // Validation runs before any log subscriber exists, so the warnings boot logs would be lost; a
+    // valid config still reports them: the resolution's own (an inert library entry's), then the
+    // unpriced-class advisory.
+    for line in &said {
+        eprintln!("[warn] {line}");
+    }
     for advisory in config_validate::rate_card_advisories(&cfg) {
         eprintln!(
             "[warn] {}: {advisory}",
