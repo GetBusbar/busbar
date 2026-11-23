@@ -293,7 +293,7 @@ pub fn scope_kind_index(kind: &str) -> Option<u32> {
 /// Every admitted plane's member-set facts ([`crate::config::member_sets::MemberSetDecl`]), one per
 /// plane instance, in plane order: what the one member-set reader is handed.
 #[must_use]
-pub fn member_set_decls() -> Vec<crate::config::member_sets::MemberSetDecl> {
+pub fn member_set_decls() -> Vec<crate::config::member_sets::MemberSetDecl<'static>> {
     plane_decls()
         .iter()
         .map(|decl| crate::config::member_sets::MemberSetDecl::of(&decl.declaration))

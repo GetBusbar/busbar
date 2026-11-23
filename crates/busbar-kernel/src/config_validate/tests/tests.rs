@@ -587,7 +587,7 @@ fn test_allow_override_matches_obfuscated_spellings() {
 fn test_removed_member_keys_rejected_at_parse() {
     let legacy_cost =
         "members:\n  - model: m\n    cost_per_mtok: { input_utok: 1.0, output_utok: 2.0 }\n";
-    let err = busbar_contract::yaml::from_str::<config::PoolCfg>(legacy_cost)
+    let err = crate::tests::read_pool(legacy_cost)
         .expect_err("the removed cost_per_mtok member key must fail to parse");
     assert!(
         err.to_string().contains("unknown field"),
@@ -595,16 +595,15 @@ fn test_removed_member_keys_rejected_at_parse() {
     );
 
     let legacy_target = "members:\n  - target: m\n";
-    let err = busbar_contract::yaml::from_str::<config::PoolCfg>(legacy_target)
+    let err = crate::tests::read_pool(legacy_target)
         .expect_err("the retired target: member key must fail to parse");
     assert!(
         err.to_string().contains("unknown field"),
         "expected an unknown-field error for target; got: {err}"
     );
 
-    let ok =
-        busbar_contract::yaml::from_str::<config::PoolCfg>("members:\n  - model: m\n").unwrap();
-    assert_eq!(ok.members[0].model, "m");
+    let ok = crate::tests::read_pool("members:\n  - model: m\n").unwrap();
+    assert_eq!(ok.members[0].name, "m");
 }
 
 #[test]

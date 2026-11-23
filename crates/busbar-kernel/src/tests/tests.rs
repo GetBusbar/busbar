@@ -790,7 +790,69 @@ pub(crate) fn pools_plane(
         schema: r#"{"type":"object","additionalProperties":false}"#.into(),
         member_paths: vec!["/models/*".to_owned()],
         group_paths: vec!["/*".to_owned()],
+        words: busbar_contract::member_set::MemberSetWords {
+            set: "pool",
+            sets: "pools",
+            member: "model",
+            members: "models",
+        },
+        want_keys: vec!["context_max".into()],
+        settings_schema: Some(LLM_SETTINGS_SCHEMA.into()),
     }
+}
+
+/// The llm plane's member-set facts as plane-llm states them: members at `/models/*`, member sets
+/// at `/*`, its nouns and its want key.
+pub(crate) const LLM_SETS: crate::config::member_sets::MemberSetDecl<'static> =
+    crate::config::member_sets::MemberSetDecl {
+        instance: LLM,
+        root_term: POOLS,
+        member_paths: &["/models/*"],
+        set_paths: &["/*"],
+        scope_kinds: &["pool"],
+        words: busbar_contract::member_set::MemberSetWords {
+            set: "pool",
+            sets: "pools",
+            member: "model",
+            members: "models",
+        },
+        want_keys: &["context_max"],
+    };
+
+/// One member set written as `yaml`, read by the one reader in the llm plane's words (its schema
+/// owns `reasoning` on a set member). An entry that writes no `members` reads as an empty set.
+pub(crate) fn read_pool(yaml: &str) -> Result<crate::config::member_sets::MemberSetCfg, String> {
+    use busbar_contract::yaml::{Value, ValueExt as _};
+    let mut entry: Value = busbar_contract::yaml::from_str(yaml).map_err(|why| why.to_string())?;
+    if entry.is_null() {
+        entry = Value::Map(Vec::new());
+    }
+    if let Some(pairs) = entry.as_mapping_mut() {
+        if !pairs.iter().any(|(key, _)| key.as_str() == Some("members")) {
+            pairs.push((Value::from("members"), Value::Null));
+        }
+    }
+    let block = Value::Map(vec![(Value::from("p"), entry)]);
+    crate::config::member_sets::read_sets(&block, &LLM_SETS, &|key: &str| key == "reasoning")
+        .map_err(|why| why.join("\n"))
+        .and_then(|mut sets| sets.remove("p").ok_or_else(|| "no member set".to_owned()))
+}
+
+/// One member of a member set written as `yaml`, read by the one reader in the llm plane's words.
+pub(crate) fn read_pool_member(
+    yaml: &str,
+) -> Result<crate::config::member_sets::MemberRef, String> {
+    use busbar_contract::yaml::Value;
+    let member: Value = busbar_contract::yaml::from_str(yaml).map_err(|why| why.to_string())?;
+    let set = Value::Map(vec![(Value::from("members"), Value::Array(vec![member]))]);
+    let block = Value::Map(vec![(Value::from("p"), set)]);
+    crate::config::member_sets::read_sets(&block, &LLM_SETS, &|key: &str| key == "reasoning")
+        .map_err(|why| why.join("\n"))
+        .and_then(|mut sets| {
+            sets.remove("p")
+                .and_then(|set| set.members.into_iter().next())
+                .ok_or_else(|| "no member".to_owned())
+        })
 }
 
 /// The llm plane's block as `deploy` carries it (its section, core's words lifted off).
@@ -814,3 +876,8 @@ pub(crate) fn pools_model(
         .unwrap_or_else(|| panic!("`pools.models.{name}` is written"));
     busbar_contract::yaml::from_value(entry).expect("core's member grammar reads it")
 }
+
+/// The llm plane's settings schema, as much of it as says which member keys are the plane's own: a
+/// model owns `upstream_model` (its far-end name), `default_max_tokens`, `reasoning` and
+/// `prompt_caching`; a pool member owns `reasoning`.
+const LLM_SETTINGS_SCHEMA: &str = r##"{"$defs":{"set":{"properties":{"members":{"items":{"properties":{"reasoning":{}}}}}}},"properties":{"models":{"additionalProperties":{"properties":{"upstream_model":{"x-busbar-role":"upstream-name"},"default_max_tokens":{},"reasoning":{},"prompt_caching":{}}}},"pools":{"additionalProperties":{"$ref":"#/$defs/set"}}},"additionalProperties":{"$ref":"#/$defs/set"}}"##;

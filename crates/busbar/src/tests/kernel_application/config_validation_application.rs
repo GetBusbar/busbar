@@ -543,25 +543,32 @@ impl Doc {
         })
     }
 
-    /// The groups the llm plane's block holds, as core's walk reads them (its `D_GROUP_PATH` and
-    /// `D_UPSTREAM_PATH` pointers, `/*` and `/models/*`), each with core's group grammar.
-    pub(crate) fn groups(&self) -> std::collections::BTreeMap<String, config::PoolCfg> {
+    /// The member sets the llm plane's block holds, as the one reader reads them (its `D_GROUP_PATH`
+    /// and `D_UPSTREAM_PATH` pointers, `/*` and `/models/*`, in its words).
+    pub(crate) fn groups(
+        &self,
+    ) -> std::collections::BTreeMap<String, busbar_kernel::config::member_sets::MemberSetCfg> {
         let block: busbar_contract::yaml::Value =
             busbar_contract::yaml::to_value(serde_json::Value::Object(self.block.clone()))
                 .expect("the block is YAML");
-        busbar_kernel::plane_driver::request_admission::group_entries(
-            &block,
-            &LLM_GROUP_PATHS,
-            &LLM_MEMBER_PATHS,
-        )
-        .expect("the llm plane's pointers locate its groups")
-        .into_iter()
-        .map(|(name, at, entry)| {
-            let pool = busbar_contract::yaml::from_value::<config::PoolCfg>(entry.clone())
-                .unwrap_or_else(|why| panic!("{at}: {why}"));
-            (name, pool)
+        let decl = busbar_kernel::config::member_sets::MemberSetDecl {
+            instance: "llm",
+            root_term: "pools",
+            member_paths: &LLM_MEMBER_PATHS,
+            set_paths: &LLM_GROUP_PATHS,
+            scope_kinds: &["pool"],
+            words: busbar_contract::member_set::MemberSetWords {
+                set: "pool",
+                sets: "pools",
+                member: "model",
+                members: "models",
+            },
+            want_keys: &["context_max"],
+        };
+        busbar_kernel::config::member_sets::read_sets(&block, &decl, &|key: &str| {
+            key == "reasoning"
         })
-        .collect()
+        .unwrap_or_else(|why| panic!("{why:?}"))
     }
 }
 
