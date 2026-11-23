@@ -55,6 +55,22 @@ pub(crate) fn mount<T: AdminTransport>(router: CoreRouter, transport: &T) -> Cor
             &SURFACE_METHODS,
             RouteAuth::Admin,
         )
+        // The claim declares the line; this answers it. A path under the API root that the
+        // surface does not serve reaches no nested router, and the framework's bare 404 (no body)
+        // is not the admin envelope.
+        .map_router(|router| {
+            let not_found = || async {
+                busbar_kernel::admin::gate::err_json(
+                    &busbar_kernel::admin::gate::ApiError::NotFound,
+                )
+            };
+            router
+                .route(crate::v1::contract::API_ROOT, axum::routing::any(not_found))
+                .route(
+                    &format!("{}/{{*rest}}", crate::v1::contract::API_ROOT),
+                    axum::routing::any(not_found),
+                )
+        })
 }
 
 /// Whether a head bound to one of this surface's catch-all lines (the surface's own
