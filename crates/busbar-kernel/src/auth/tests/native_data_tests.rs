@@ -1298,17 +1298,23 @@ fn assert_generic_effects_refused(f: &Fixture, context: &InvocationContext) {
     use busbar_contract::abi::mechanism::call::Outcome;
     use busbar_contract::services::codes::{OUTBOUND_BIND, OUTBOUND_PUBLISH, OUTBOUND_REVOKE};
     use busbar_contract::services::{OutboundAuthorization, Ran};
-    assert!(context
-        .nest(
-            &f.route.caller,
-            busbar_contract::services::NestAsk {
-                verb: "POST".into(),
-                target: "/other".into(),
-                body: vec![]
-            },
-            Box::new(|_| panic!("DATA cannot nest"))
-        )
-        .is_err());
+    let nested: Arc<Mutex<Option<crate::host_services::NestReply>>> = Arc::default();
+    let slot = Arc::clone(&nested);
+    context.nest_child(
+        context.plane_nest(busbar_contract::services::NestAsk {
+            verb: "POST".into(),
+            target: "/other".into(),
+            body: vec![],
+        }),
+        Box::new(move |reply| *slot.lock().unwrap() = Some(reply)),
+    );
+    assert_eq!(
+        nested.lock().unwrap().take(),
+        Some(crate::host_services::NestReply::Unserved(
+            crate::host_services::NEST_NO_UNIT
+        )),
+        "DATA cannot nest"
+    );
     assert!(context
         .offload_hook(Box::new(|| panic!("DATA cannot run hooks")))
         .is_err());
