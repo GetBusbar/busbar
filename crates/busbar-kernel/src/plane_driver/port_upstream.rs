@@ -393,6 +393,11 @@ pub trait UpChunks: Send {
         std::future::ready(())
     }
 
+    /// Cut without UP_END: no authenticated terminator or clean body end.
+    fn cut(&mut self) -> impl Future<Output = ()> + Send {
+        std::future::ready(())
+    }
+
     /// The code the far end closed its side of a message session with, as its transport stated it
     /// (`PollConns::close_code`), once a read answered `Err`. `None` = it stated none (a dropped
     /// connection, a deadline, a write that was not taken), or the carrier has no messages (the default).

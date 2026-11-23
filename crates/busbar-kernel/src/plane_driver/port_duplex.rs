@@ -276,8 +276,10 @@ pub const fn piece_flags(message: u32) -> u32 {
 pub(super) struct Asked {
     /// UP_MSG items for the far end, in answer order.
     pub(super) to_upstream: Vec<(u32, Vec<u8>)>,
-    /// UP_END or UP_CUT: the far end's side is closed after `to_upstream`.
+    /// UP_END: an orderly end after `to_upstream`.
     pub(super) up_end: bool,
+    /// UP_CUT: a reset, which takes precedence over UP_END.
+    pub(super) up_cut: bool,
     /// FINISH.
     pub(super) finish: bool,
     /// The last WAKE_AT.
@@ -308,7 +310,8 @@ impl Asked {
                 self.breach = true;
             }
             self.to_upstream.append(&mut exchange.msgs);
-            self.up_end |= exchange.end || exchange.cut;
+            self.up_end |= exchange.end;
+            self.up_cut |= exchange.cut;
         }
         self.finish |= answer.finish;
         if answer.wake_at.is_some() {
@@ -355,11 +358,15 @@ impl<R: UpChunks> Relay<'_, R> {
     }
 
     /// The far end's side is closed by the engine (its close frame goes out); nothing is read after it.
-    async fn close_up(&mut self) {
+    async fn close_up(&mut self, orderly: bool) {
         if self.up_open {
             self.up_open = false;
             self.partial = None;
-            self.rest.close().await;
+            if orderly {
+                self.rest.close().await;
+            } else {
+                self.rest.cut().await;
+            }
         }
     }
 
@@ -380,6 +387,7 @@ impl<R: UpChunks> Relay<'_, R> {
             return Err(SessionError::Violation(Violation::BadRecords));
         }
         self.effects.observed_usage(task.usage());
+        super::port_session::within_budget(self.effects)?;
         if !self.gone
             && !answer.client.is_empty()
             && !hand_out(self.effects, &mut answer.client).await
@@ -388,6 +396,7 @@ impl<R: UpChunks> Relay<'_, R> {
             // let go.
             if self.client_open {
                 self.client_open = false;
+                self.close_up(false).await;
                 self.owed.push_back(Event::Client(ClientEvent::Gone));
             }
         }
@@ -411,14 +420,13 @@ impl<R: UpChunks> Relay<'_, R> {
             }
             let kind = (kind & (MSG_TEXT | MSG_BINARY)) | MSG_FIN;
             if !self.rest.write_message(kind, whole).await {
-                self.up_open = false;
-                self.partial = None;
+                self.close_up(false).await;
                 self.owed.push_back(Event::Up(Err(SendFailed)));
                 break;
             }
         }
-        if asked.up_end {
-            self.close_up().await;
+        if asked.up_end || asked.up_cut {
+            self.close_up(asked.up_end && !asked.up_cut).await;
         }
         if asked.wake_at.is_some() {
             self.wake_at = asked.wake_at;
@@ -513,6 +521,7 @@ pub(super) async fn relay<K: Calls + ?Sized, R: UpChunks>(
             open.msgs = queued;
             open.msgs.extend(asked.to_upstream);
             open.end = asked.up_end;
+            open.cut = asked.up_cut;
         }
         first.finish = asked.finish;
         first.wake_at = asked.wake_at;
@@ -540,6 +549,7 @@ pub(super) async fn relay<K: Calls + ?Sized, R: UpChunks>(
                 Event::Client(ClientEvent::Gone) => {
                     relay.client_open = false;
                     relay.gone = true;
+                    relay.close_up(false).await;
                     task.piece(FROM_CORE, 0, P_CLIENT_GONE, &[], effects)?
                 }
                 Event::Up(Ok(Some(message))) => task.piece(
@@ -584,8 +594,8 @@ pub(super) async fn relay<K: Calls + ?Sized, R: UpChunks>(
         Ok(())
     }
     .await;
-    // Every exit lets the far end go: its close frame when it is still open, nothing when it already ended.
-    relay.close_up().await;
+    // Only UP_END above is orderly. Every remaining exit cuts without a terminator.
+    relay.close_up(false).await;
     effects.observed_usage(task.usage());
     outcome.map(|()| Relayed { gone: relay.gone })
 }

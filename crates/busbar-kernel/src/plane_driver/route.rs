@@ -153,6 +153,8 @@ pub struct OutboundRequest {
     /// The exchange opened its body (UP_OPEN): the head states no body length, the body is sent without
     /// its end, and only an orderly close ends it ([`busbar_contract::conn::OpenDesc::open_body`]).
     pub open_body: bool,
+    /// Opening UP_MSG items, kept as plain payloads until this attempt frames them.
+    pub opening_messages: Vec<(u32, Vec<u8>)>,
 }
 
 /// THE ROUTE THE KERNEL RESOLVED FOR A UNIT, as its in-session hooks are scoped: the member set label its
@@ -316,6 +318,12 @@ pub trait FarEnd: Sync {
     /// far end is written the close and no frame after it. `false` = nothing was open to close, or the close
     /// could not be written (the connection is gone either way). A far end with no messages (the default)
     /// closes nothing.
+    /// Cut a held far end without an orderly terminator.
+    fn cut<'a>(&'a self, token: &'a Pass<Route>) -> impl Future<Output = bool> + Send + 'a {
+        let _ = token;
+        async { false }
+    }
+
     fn close<'a>(&'a self, token: &'a Pass<Route>) -> impl Future<Output = bool> + Send + 'a {
         let _ = token;
         async { false }

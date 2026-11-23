@@ -256,13 +256,6 @@ pub(crate) fn prepare(
             let style = styles
                 .get(name)
                 .ok_or("required provider style is not admitted")?;
-            // 1.6 growth (A1): until core frames held streams (A1-CORE-FRAME) a STYLE_FRAME style binds nowhere: fail closed.
-            if style.flags & STYLE_FRAME != 0 {
-                return Err(format!(
-                    "`providers.{}` binds the frame style `{name}` (STYLE_FRAME); this engine does not frame held streams yet",
-                    target.provider
-                ));
-            }
             (
                 Selection::Required(attempt),
                 Some(UpstreamAuth {
@@ -272,6 +265,7 @@ pub(crate) fn prepare(
                     caller: style.flags & STYLE_CALLER != 0,
                     scoped: style.flags & STYLE_SCOPE != 0,
                     per_request: style.flags & STYLE_PER_REQUEST != 0,
+                    framed: style.flags & STYLE_FRAME != 0,
                 }),
             )
         } else {
