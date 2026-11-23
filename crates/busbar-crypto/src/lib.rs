@@ -488,6 +488,24 @@ pub fn pbkdf2_hmac_sha256(
     b::pbkdf2_hmac_sha256(password, salt, iterations, out).map_err(map)
 }
 
+/// PBKDF2-HMAC-SHA512 (RFC 8018) into `out`, 1..=64 bytes: one PRF block (a longer output
+/// multiplies the cost, so it is refused as `Invalid` here, before the backend). A backend may refuse
+/// parameters (SP 800-132). Protocol use: Oracle O5LOGON.
+pub fn pbkdf2_hmac_sha512(
+    password: &[u8],
+    salt: &[u8],
+    iterations: u32,
+    out: &mut [u8],
+) -> Result<(), Error> {
+    crate::power_on::gate();
+    if !(1..=64).contains(&out.len()) {
+        return Err(Error::Invalid(
+            "PBKDF2-HMAC-SHA512 output is not 1..=64 bytes (one PRF block)",
+        ));
+    }
+    b::pbkdf2_hmac_sha512(password, salt, iterations, out).map_err(map)
+}
+
 // ---- AEAD and the AES block ---------------------------------------------------------------------
 
 macro_rules! gcm {
@@ -563,6 +581,28 @@ pub mod aes_ctr {
     pub fn apply(key: &[u8], iv: &[u8; 16], input: &[u8], out: &mut [u8]) -> Result<(), Error> {
         crate::power_on::gate();
         b::aes_ctr::apply(key, iv, input, out).map_err(map)
+    }
+}
+
+/// AES-256-CBC (NIST SP 800-38A §6.2) with no padding, under a 32-byte key and the caller's IV.
+/// Unauthenticated and malleable: protocol interop only (Oracle O5LOGON). The caller supplies the IV
+/// its protocol mandates and authenticates what it decrypts by the protocol's own proof.
+pub mod aes_cbc {
+    use super::{map, Error};
+    use busbar_crypto_backend as b;
+
+    /// `input`, a non-zero multiple of 16 bytes, encrypted under the 32-byte `key` from `iv` into
+    /// `out`, which must be exactly as long as `input`: `Err(Invalid)` otherwise.
+    pub fn encrypt(key: &[u8], iv: &[u8; 16], input: &[u8], out: &mut [u8]) -> Result<(), Error> {
+        crate::power_on::gate();
+        b::aes_cbc::encrypt(key, iv, input, out).map_err(map)
+    }
+
+    /// `input` decrypted under `key` from `iv` into `out`, under the same rules as [`encrypt`]. No
+    /// padding is checked or removed.
+    pub fn decrypt(key: &[u8], iv: &[u8; 16], input: &[u8], out: &mut [u8]) -> Result<(), Error> {
+        crate::power_on::gate();
+        b::aes_cbc::decrypt(key, iv, input, out).map_err(map)
     }
 }
 

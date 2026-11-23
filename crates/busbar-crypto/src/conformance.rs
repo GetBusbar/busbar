@@ -18,17 +18,18 @@ use core::sync::atomic::{AtomicU32, Ordering};
 /// matches it against the engine tag's pin.
 pub const CONTRACT_PIN: &str = "backend 4 0x3bda28e20dad9c0b";
 
-/// The optional refusal sites (DES crypto-seam r3 §5.2), numbered 1 to 8: algorithms a FIPS
-/// boundary may exclude, where a refusal is accepted instead of the known answer.
+/// The optional refusal sites (DES crypto-seam r3 §5.2), numbered 1 to 9: algorithms or parameters
+/// a FIPS boundary may exclude, where a refusal is accepted instead of the known answer.
 /// 1 HMAC-SHA256 short key (MAC), 2 the same at key construction, 3 PBKDF2 c = 1 / 4-byte salt,
-/// 4 AES-GCM caller nonce, 5 SHA-1, 6 MD5, 7 RSA-OAEP-SHA1, 8 HMAC-SHA384 short key.
-const SITES: usize = 8;
+/// 4 AES-GCM caller nonce, 5 SHA-1, 6 MD5, 7 RSA-OAEP-SHA1, 8 HMAC-SHA384 short key,
+/// 9 PBKDF2-HMAC-SHA512 outside SP 800-132 (c < 1000, or a short password or salt).
+const SITES: usize = 9;
 
 /// Refusals per site, process-global: a harness that runs each check as its own test reads the
 /// same counts as one that runs [`all`].
 static REFUSALS: [AtomicU32; SITES] = [const { AtomicU32::new(0) }; SITES];
 
-/// The optional sites (1..=8, ascending) at which the linked backend refused at least once in this
+/// The optional sites (1..=9, ascending) at which the linked backend refused at least once in this
 /// process. Read it after [`all`]: the record's refusal set, compared with the expected list.
 pub fn refusals() -> Vec<u8> {
     (1..=SITES)
@@ -51,7 +52,7 @@ fn a<const N: usize>(s: &str) -> [u8; N] {
     h(s).try_into().unwrap()
 }
 
-/// Whether `r`, at optional site `site` (1..=8), is a refusal by the linked backend naming `alg`;
+/// Whether `r`, at optional site `site` (1..=9), is a refusal by the linked backend naming `alg`;
 /// a refusal is counted in [`refusals`].
 fn refused<T: core::fmt::Debug>(site: usize, r: &Result<T, Error>, alg: &str) -> bool {
     match r {
@@ -316,6 +317,7 @@ pub fn kdf() {
         dk,
         a::<32>("a69b179e3add3c1e0aaf227a0eb3aa2aa8645ab86fecf6ca00c17512697c719e")
     );
+    pbkdf2_sha512_known_answers();
 }
 
 /// The random number generator.
@@ -809,6 +811,118 @@ pub fn host_algs() {
         ed25519::SigningKey::from_pkcs8(include_bytes!("../fixtures/ec.pk8.der")),
         Err(Error::Invalid(_))
     ));
+    aes_cbc_sp800_38a_known_answers();
+    aes_cbc_refusals();
+}
+
+/// PBKDF2-HMAC-SHA512 (RFC 8018), the published `"password"`/`"salt"` vectors (the RFC 6070 inputs
+/// with SHA-512 as the PRF) and the long-input one, each recomputed with OpenSSL. c = 1, 2 and 4096
+/// with a 4-byte salt lie outside SP 800-132, so they answer or are refused at optional site 9; the
+/// long-input vector and the 1,000-iteration one lie inside it, so every backend answers them bit for
+/// bit, and a shorter output is the prefix of the first block.
+pub fn pbkdf2_sha512_known_answers() {
+    for (c, want) in [
+        (1, "867f70cf1ade02cff3752599a3a53dc4af34c7a669815ae5d513554e1c8cf252c02d470a285a0501bad999bfe943c08f050235d7d68b1da55e63f73b60a57fce"),
+        (2, "e1d9c16aa681708a45f5c7c4e215ceb66e011a2e9f0040713f18aefdb866d53cf76cab2868a39b9f7840edce4fef5a82be67335c77a6068e04112754f27ccf4e"),
+        (4096, "d197b1b33db0143e018b12f3d1d1479e6cdebdcc97c5c0f87f6902e072f457b5143f30602641b3d55cd335988cb36b84376060ecd532e039b742a239434af2d5"),
+    ] {
+        let mut dk = [0_u8; 64];
+        let r = pbkdf2_hmac_sha512(b"password", b"salt", c, &mut dk);
+        if !refused(9, &r, "PBKDF2") {
+            r.unwrap();
+            assert_eq!(dk, a::<64>(want), "c = {c}");
+        }
+    }
+    let mut dk = [0_u8; 64];
+    pbkdf2_hmac_sha512(
+        b"passwordPASSWORDpassword",
+        b"saltSALTsaltSALTsaltSALTsaltSALTsalt",
+        4096,
+        &mut dk,
+    )
+    .unwrap();
+    assert_eq!(
+        dk,
+        a::<64>("8c0511f4c6e597c6ac6315d8f0362e225f3c501495ba23b868c005174dc4ee71115b59f9e60cd9532fa33e0f75aefe30225c583a186cd82bd4daea9724a3d3b8")
+    );
+    let salt = h("000102030405060708090a0b0c0d0e0f");
+    pbkdf2_hmac_sha512(b"correct horse battery staple", &salt, 1000, &mut dk).unwrap();
+    assert_eq!(
+        dk,
+        a::<64>("03a026148b62ec22a561da0f895f637f577d965a77ee8dbb5a6b3c671f1fc0c24608e8a027302d84e5b73e0f971793e7362627b10b08cf537936dca7ac49bbf3")
+    );
+    let mut short = [0_u8; 32];
+    pbkdf2_hmac_sha512(b"correct horse battery staple", &salt, 1000, &mut short).unwrap();
+    assert_eq!(
+        short[..],
+        dk[..32],
+        "a 32-byte output is the block's prefix"
+    );
+    // No output, or more than one PRF block, is the facade's own refusal (no backend is asked).
+    for len in [0, 65] {
+        let mut out = vec![0_u8; len];
+        assert!(
+            matches!(
+                pbkdf2_hmac_sha512(b"password", b"salt", 4096, &mut out),
+                Err(Error::Invalid(_))
+            ),
+            "{len} output bytes"
+        );
+    }
+}
+
+/// The SP 800-38A F.2.5 vector (CBC-AES256): key, IV, plaintext and ciphertext.
+const CBC_KEY: &str = "603deb1015ca71be2b73aef0857d77811f352c073b6108d72d9810a30914dff4";
+const CBC_IV: &str = "000102030405060708090a0b0c0d0e0f";
+const CBC_PLAIN: &str = "6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e5130c81c46a35ce411e5fbc1191a0a52eff69f2445df4f9b17ad2b417be66c3710";
+const CBC_CIPHER: &str = "f58c4c04d6e5f1ba779eabfb5f7bfbd69cfc4e967edb808d679f777bc6702c7d39f23369a9d9bacfa530e26304231461b2eb05e2c39be9fcda6c19078c6a9d1b";
+
+/// AES-256-CBC with no padding, NIST SP 800-38A F.2.5 (encrypt) and F.2.6 (decrypt): both directions,
+/// the prefix property, and the last block alone under IV = C3, which gives P4 with nothing unpadded.
+pub fn aes_cbc_sp800_38a_known_answers() {
+    let (key, iv) = (h(CBC_KEY), a::<16>(CBC_IV));
+    let (plain, cipher) = (h(CBC_PLAIN), h(CBC_CIPHER));
+    let mut out = vec![0_u8; plain.len()];
+    aes_cbc::encrypt(&key, &iv, &plain, &mut out).unwrap();
+    assert_eq!(out, cipher, "F.2.5 encrypt");
+    let mut back = vec![0_u8; cipher.len()];
+    aes_cbc::decrypt(&key, &iv, &cipher, &mut back).unwrap();
+    assert_eq!(back, plain, "F.2.6 decrypt");
+    let mut prefix = [0_u8; 32];
+    aes_cbc::encrypt(&key, &iv, &plain[..32], &mut prefix).unwrap();
+    assert_eq!(prefix[..], cipher[..32], "CBC is prefix-preserving");
+    let c3: [u8; 16] = cipher[32..48].try_into().unwrap();
+    let mut p4 = [0_u8; 16];
+    aes_cbc::decrypt(&key, &c3, &cipher[48..], &mut p4).unwrap();
+    assert_eq!(p4[..], plain[48..], "the last block under IV = C3 is P4");
+}
+
+/// AES-CBC refuses an empty input, a misaligned one, a key that is not 32 bytes (AES-128 and
+/// AES-192 included) and an output of another length, each as `Invalid`, in both directions.
+pub fn aes_cbc_refusals() {
+    type Cbc = fn(&[u8], &[u8; 16], &[u8], &mut [u8]) -> Result<(), Error>;
+    let iv = [0_u8; 16];
+    let key = [7_u8; 32];
+    let ops: [(&str, Cbc); 2] = [("encrypt", aes_cbc::encrypt), ("decrypt", aes_cbc::decrypt)];
+    for (name, op) in ops {
+        let invalid = |r: Result<(), Error>, what: &str| {
+            assert!(matches!(r, Err(Error::Invalid(_))), "{name} {what}: {r:?}");
+        };
+        invalid(op(&key, &iv, &[], &mut []), "empty");
+        invalid(op(&key, &iv, &[1; 15], &mut [0; 15]), "15 bytes");
+        invalid(op(&key, &iv, &[1; 17], &mut [0; 17]), "17 bytes");
+        for len in [0, 16, 24, 31, 33] {
+            invalid(op(&vec![7; len], &iv, &[1; 16], &mut [0; 16]), "key length");
+        }
+        invalid(
+            op(&key, &iv, &[1; 16], &mut [0; 32]),
+            "out longer than input",
+        );
+        invalid(
+            op(&key, &iv, &[1; 32], &mut [0; 16]),
+            "out shorter than input",
+        );
+    }
 }
 
 /// A full TLS 1.3 handshake through `tls::*` (the only way to get a config).
