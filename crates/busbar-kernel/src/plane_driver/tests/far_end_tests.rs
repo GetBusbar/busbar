@@ -9,8 +9,9 @@ use std::task::{Context, Poll};
 use busbar_contract::abi::transport::{FAULT_CALLER, FAULT_HEALTHY};
 use busbar_contract::auth_calls::{AuthField, Fielding, Fields, FieldsRequest, OutboundAuth};
 use busbar_contract::caps::{Pass, Route};
+use busbar_contract::conn::codes::{CAUSE_FRAMER, CAUSE_PROXY};
 use busbar_contract::conn::{
-    ConnError, ConnId, HeadDefaults, InstanceId, NeedId, OpenDesc, Piece, PieceKind,
+    ConnCause, ConnError, ConnId, HeadDefaults, InstanceId, NeedId, OpenDesc, Piece, PieceKind,
 };
 use busbar_contract::ids::StreamId;
 use busbar_contract::transport::codes::{FAULT_HARD, FAULT_NONE, FAULT_TRANSIENT};
@@ -46,10 +47,8 @@ enum Script {
     Refused,
     /// The open answers this error, after the dial was asked for.
     OpenFails(ConnError),
-    /// The open succeeds, then the host's framer FAILS the connection before any answer: the
-    /// read answers `ConnError::Fault` and the table names `CAUSE_FRAMER` with this text, raised
-    /// `outbound` (the host's own emit failed) or not (the framer rejected the far end's bytes).
-    FramerFault(&'static str, bool),
+    /// The open succeeds; the first read returns `ConnError::Fault` with this cause.
+    ReadFault(ConnCause),
     /// The open succeeds; the first read answers this error, before any answer.
     ReadFails(ConnError),
 }
@@ -90,7 +89,7 @@ struct Table {
     /// The connections whose stream FAILS once their scripted pieces are read.
     failing: Mutex<Vec<u64>>,
     /// Why each failed connection failed, as `PollConns::failure_cause` names it.
-    causes: Mutex<HashMap<u64, busbar_contract::conn::ConnCause>>,
+    causes: Mutex<HashMap<u64, ConnCause>>,
     /// The connections whose first read answers an error ([`Script::ReadFails`]).
     read_fails: Mutex<HashMap<u64, ConnError>>,
     /// The head lines the framer states for every target (`PollConns::head_defaults`).
@@ -203,16 +202,9 @@ impl Table {
                 (VecDeque::new(), VecDeque::new())
             }
             Script::Silent => (VecDeque::new(), VecDeque::new()),
-            Script::FramerFault(text, outbound) => {
+            Script::ReadFault(cause) => {
                 self.failing.lock().unwrap().push(id);
-                self.causes.lock().unwrap().insert(
-                    id,
-                    busbar_contract::conn::ConnCause {
-                        stage: busbar_contract::conn::codes::CAUSE_FRAMER,
-                        text: text.into(),
-                        outbound,
-                    },
-                );
+                self.causes.lock().unwrap().insert(id, cause);
                 (VecDeque::new(), VecDeque::new())
             }
             Script::Trailed(status, chunks, trailers) => {
@@ -314,11 +306,7 @@ impl Table {
         Ok(())
     }
 
-    fn failure_cause(
-        &self,
-        _: InstanceId,
-        conn: ConnId,
-    ) -> Option<busbar_contract::conn::ConnCause> {
+    fn failure_cause(&self, _: InstanceId, conn: ConnId) -> Option<ConnCause> {
         self.causes.lock().unwrap().get(&conn.0).cloned()
     }
 
@@ -803,6 +791,15 @@ impl ProbeEgress {
     /// as the rig's table does (401/403 hard, 408/429/5xx transient, any other 4xx the caller's).
     pub(crate) fn answering(status: u32) -> Self {
         Self::of(Script::Answer(status, None, vec![b"probe answer"]))
+    }
+
+    /// The same walk with a proxy fault before the member's answer.
+    pub(crate) fn proxy_fault() -> Self {
+        Self::of(Script::ReadFault(ConnCause {
+            stage: CAUSE_PROXY,
+            text: "proxy unavailable".into(),
+            outbound: false,
+        }))
     }
 
     /// Two members of pool `p`, each answering 200 (`port_egress_tests` operator egress): `m0` at
@@ -4923,7 +4920,11 @@ async fn an_outbound_framer_fault_before_the_answer_is_refused_as_internal_and_n
     let r = rig(
         &[(
             "a.test",
-            Script::FramerFault("stream 1 already carries a request", true),
+            Script::ReadFault(ConnCause {
+                stage: CAUSE_FRAMER,
+                text: "stream 1 already carries a request".into(),
+                outbound: true,
+            }),
         )],
         OnExhausted::Status503,
         None,
@@ -4962,7 +4963,14 @@ async fn an_outbound_framer_fault_before_the_answer_is_refused_as_internal_and_n
 async fn a_far_end_framer_fault_before_the_answer_still_fails_over_and_charges_the_member() {
     let r = rig(
         &[
-            ("a.test", Script::FramerFault("a malformed reply", false)),
+            (
+                "a.test",
+                Script::ReadFault(ConnCause {
+                    stage: CAUSE_FRAMER,
+                    text: "a malformed reply".into(),
+                    outbound: false,
+                }),
+            ),
             ("b.test", Script::Answer(200, None, vec![b"ok"])),
         ],
         OnExhausted::Status503,
