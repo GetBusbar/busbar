@@ -86,7 +86,11 @@ fn an_apply_raising_the_cap_does_not_refill_a_spent_budget() {
         "an apply refilled a spent max_requests: {}",
         after.text()
     );
-    assert_eq!(upstream.posts("chat/completions"), 1, "the cap was exceeded");
+    assert_eq!(
+        upstream.posts("chat/completions"),
+        1,
+        "the cap was exceeded"
+    );
 }
 
 #[test]

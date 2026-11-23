@@ -12,7 +12,7 @@ mod common;
 mod e2e_support;
 
 use busbar_contract::json::json;
-use e2e_support::{Deployment, Node, Reply, Scripted, bearer, chat_answer, post_json, send};
+use e2e_support::{bearer, chat_answer, post_json, send, Deployment, Node, Reply, Scripted};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
