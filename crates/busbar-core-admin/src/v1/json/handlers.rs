@@ -89,7 +89,11 @@ pub(crate) async fn list_hooks(
         let as_of = busbar_kernel::store::now();
         for row in &mut page.items {
             if let Some(hook) = current.hook_registry.get(&row.name).filter(|_| status) {
-                row.status = Some(hook_status_body(&row.name, hook, version, &families, as_of));
+                let body = hook_status_body(&row.name, hook, version, &families, as_of);
+                row.status = match status_member(&body) {
+                    Ok(tree) => Some(tree),
+                    Err(e) => return err_json(&e),
+                };
             }
             if health {
                 row.health = match service.hook_health(&row.name).await {
@@ -99,7 +103,14 @@ pub(crate) async fn list_hooks(
             }
         }
     }
-    with_config_etag(respond(StatusCode::OK, listed), version)
+    with_config_etag(respond_exact(StatusCode::OK, listed), version)
+}
+
+/// A `GET /hooks/{name}/status` body as the `status` member of a `GET /hooks?include=status` row:
+/// the same text, read back with every number kept as its lexeme, so the row writes it byte for byte.
+fn status_member(body: &serde_json::Value) -> Result<busbar_contract::json::Value, AdminError> {
+    let text = serde_json::to_vec(body).map_err(|_| AdminError::Internal)?;
+    busbar_contract::json::parse_value(&text).map_err(|_| AdminError::Internal)
 }
 
 pub(crate) async fn get_hook(
@@ -845,7 +856,7 @@ pub(crate) async fn get_config(State(handle): State<Arc<AppHandle>>) -> Response
     let current = response_snapshot(handle.load()).await;
     let version = current.config_version;
     with_config_etag(
-        respond(
+        respond_exact(
             StatusCode::OK,
             AdminService::new(current).get_config().await,
         ),

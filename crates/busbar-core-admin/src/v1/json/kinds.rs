@@ -279,7 +279,7 @@ fn plane_config(sections: &Map, decl: &PlaneDecl) -> Value {
 /// core (RULES D.1: a plane's block is handed over whole; core has no section of a plane's own).
 pub(crate) fn plane_configs(
     app: &App,
-) -> Result<std::collections::BTreeMap<String, serde_json::Value>, AdminError> {
+) -> Result<std::collections::BTreeMap<String, Value>, AdminError> {
     let sections = super::config_tree::under_rule(app, |rule| {
         super::config_tree::projected_sections(app, rule)
     });
@@ -290,10 +290,51 @@ pub(crate) fn plane_configs(
         .map(|decl| {
             let bytes = busbar_contract::json::to_vec(&plane_config(&sections, decl))
                 .map_err(|_| AdminError::Internal)?;
-            let config = serde_json::from_slice(&bytes).map_err(|_| AdminError::Internal)?;
+            // Read back as `GET /config` has always read it: the last of duplicate keys kept, each
+            // number as its lexeme, then spelled as that read spells it.
+            let mut config =
+                busbar_contract::json::parse_value(&bytes).map_err(|_| AdminError::Internal)?;
+            config_numbers(&mut config)?;
             Ok((decl.key.to_owned(), config))
         })
         .collect()
+}
+
+/// Spell every number of a plane's `config` in `GET /config` as that read has always spelled it:
+/// an integer `-0` as `0`, and an exponent with a lower-case `e` and an explicit sign (`1E5` is
+/// `1e+5`). Every other lexeme is kept byte for byte.
+fn config_numbers(value: &mut Value) -> Result<(), AdminError> {
+    use busbar_contract::json::JsonValueMutTrait;
+    if let Some(items) = value.as_array_mut() {
+        return items.iter_mut().try_for_each(config_numbers);
+    }
+    if let Some(members) = value.as_object_mut() {
+        return members
+            .iter_mut()
+            .try_for_each(|(_, member)| config_numbers(member));
+    }
+    let Some(spelled) = busbar_contract::json::number_text(value).and_then(|t| config_number(&t))
+    else {
+        return Ok(());
+    };
+    *value =
+        busbar_contract::json::parse_value(spelled.as_bytes()).map_err(|_| AdminError::Internal)?;
+    Ok(())
+}
+
+/// The `GET /config` spelling of one number lexeme, `None` when it is the lexeme itself.
+fn config_number(lexeme: &str) -> Option<String> {
+    if lexeme == "-0" {
+        return Some("0".to_owned());
+    }
+    let at = lexeme.find(['e', 'E'])?;
+    let (mantissa, exponent) = (&lexeme[..at], &lexeme[at + 1..]);
+    let signed = exponent.starts_with(['+', '-']);
+    if signed && lexeme.as_bytes()[at] == b'e' {
+        return None;
+    }
+    let sign = if signed { "" } else { "+" };
+    Some(format!("{mantissa}e{sign}{exponent}"))
 }
 
 fn sha(bytes: &[u8]) -> String {
