@@ -10,7 +10,7 @@ use busbar_contract::route::{RouteAuth, RouteMethod};
 /// 500 and nothing else: the listener keeps serving, the administrative surface's panic boundary
 /// answers the same way, each panic is logged once, and a wrong method on a served path is the
 /// listener's own 405 naming what the path accepts.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_panicking_handler_fails_only_its_own_request() {
     async fn boom() -> &'static str {
         panic!("deliberate handler panic (request-panic boundary test)")
