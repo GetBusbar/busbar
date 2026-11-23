@@ -35,7 +35,8 @@ pub(super) struct Head {
 /// The roles a head may state: the R0 tags whose records 1.5.5 held as tables.
 const ROLES: [u8; 3] = [table::KEY, table::USAGE, table::METERING];
 
-/// The columns core reads itself, by role, by their 1.5.5 reference names. Every other column of a
+/// The columns core reads itself, by role, by their reference names (a 1.5.5 name core renamed in
+/// 1.6.0 is read under its new name: [`rename_columns`]). Every other column of a
 /// usage or metering table is a plane's count, named only by the plane's `D_LEGACY_CLASS` map, or
 /// that table's one lane column. A key table's scope grant column is the stored-record scope
 /// convention's (`allowed_<kind>s`, [`scope_kinds`]), its kind read from the column's name.
@@ -124,6 +125,7 @@ pub(super) fn head(key: &[u8], value: &[u8]) -> Result<(String, Head), Refusal> 
         }
         names.push((*name).to_owned());
     }
+    rename_columns(id, role, &mut names)?;
     Ok((
         id.to_owned(),
         Head {
@@ -132,6 +134,38 @@ pub(super) fn head(key: &[u8], value: &[u8]) -> Result<(String, Head), Refusal> 
             names,
         },
     ))
+}
+
+/// The record kind a head's role states, as core's key-move data names it
+/// (`crate::key_moves::RECORD_SCOPES`, in role order: key, usage, metering).
+fn record_kind(role: u8) -> &'static str {
+    let [key, usage, metering] = crate::key_moves::RECORD_SCOPES;
+    match role {
+        table::KEY => key,
+        table::USAGE => usage,
+        _ => metering,
+    }
+}
+
+/// A head's column names, read under core's 1.6.0 spellings: each `record` row of
+/// formats/1.5.5/key-moves.tsv for the head's kind renames its 1.5.5 column before any row of the
+/// table is read. Pure and repeated on every read, so a resumed boot reads the heads exactly as the
+/// first did and no half-renamed head is ever stored.
+///
+/// # Errors
+/// BOUNDS naming the table when its head names both spellings of one column; UNSUPPORTED when the
+/// embedded data is malformed (the crate's tests fail first).
+fn rename_columns(id: &str, role: u8, names: &mut [String]) -> Result<(), Refusal> {
+    let rows = crate::key_moves::shipped().map_err(|text| {
+        Refusal::Unsupported(format!(
+            "this busbar's own key-move data is malformed ({text}); nothing imported"
+        ))
+    })?;
+    crate::key_moves::rename_columns(record_kind(role), names, rows).map_err(|text| {
+        Refusal::Bounds(format!(
+            "the head of legacy table `{id}` {text}; nothing imported"
+        ))
+    })
 }
 
 /// A count above what 1.6.0 stores, naming the table id and the column.

@@ -37,6 +37,7 @@ pub use change::{Action, Change, Owner};
 pub mod counted;
 mod files;
 mod former_builtins;
+pub mod key_moves;
 mod legacy_credentials;
 pub use legacy_credentials::{Mark, MIGRATED};
 mod legacy_markers;
