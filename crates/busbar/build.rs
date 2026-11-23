@@ -133,6 +133,25 @@ fn main() {
         .into_iter()
         .map(|(key, _)| key)
         .collect();
+    // RELBIN (FINDING RELEASE-SHIPS-CORE-ONLY): what this build IS, for `--version` to say. A distribution
+    // (dist/default) declares the plugins it links always-on; core alone (crates/busbar) declares none and
+    // prints itself as the core host. The release smoke on every platform and `busbar-release build` refuse
+    // a binary whose line is not the default distribution with its default planes, so a core-only binary can
+    // never again pass as the product.
+    let mut linked_plugins: Vec<String> =
+        metadata_map(&manifest, "package.metadata.busbar.always-on")
+            .into_iter()
+            .map(|(key, krate)| format!("{key}={krate}"))
+            .collect();
+    linked_plugins.sort();
+    println!(
+        "cargo:rustc-env=BUSBAR_DISTRIBUTION={}",
+        env::var("CARGO_PKG_NAME").expect("CARGO_PKG_NAME")
+    );
+    println!(
+        "cargo:rustc-env=BUSBAR_LINKED_PLUGINS={}",
+        linked_plugins.join(" ")
+    );
     let enabled = |feature: &str| {
         let var = format!("CARGO_FEATURE_{}", feature.to_uppercase().replace('-', "_"));
         always_on.iter().any(|k| k == feature) || env::var_os(var).is_some()

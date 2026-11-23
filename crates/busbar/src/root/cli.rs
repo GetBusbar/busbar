@@ -4,7 +4,7 @@
 use busbar_kernel::{config, config_validate, diagnostics};
 use busbar_kernel::{DEFAULT_CONFIG_PATH, ENV_CONFIG};
 
-use crate::build_info_line;
+use crate::{build_info_line, distribution_line};
 
 const EXIT_SUCCESS: i32 = 0;
 const EXIT_FAILURE: i32 = 1;
@@ -296,6 +296,7 @@ pub(crate) fn early_cli_flags_of(argv: &Argv) -> Option<i32> {
                 busbar_contract::crypto::module_version()
             );
             println!("build: {}", build_info_line());
+            println!("{}", distribution_line());
             Some(EXIT_SUCCESS)
         }
         Some(OPTION_BUILD_INFO) => {
