@@ -484,6 +484,10 @@ pub trait PlanePort: Send + Sync + 'static {
     }
 
     fn dialects(&self) -> &[Box<str>];
+    /// The opened image's JSON schema for its keys in a provider entry (D_PROVIDER_SCHEMA).
+    fn provider_schema(&self) -> Option<&str> {
+        None
+    }
     fn usage_classes(&self) -> &[UsageClass];
     /// Frozen D_ATTEMPT_CLASS subset. An opted-in image cannot use the legacy empty default.
     fn attempt_classes(&self) -> &[Box<str>] {

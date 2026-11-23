@@ -291,7 +291,7 @@ fn provider_protocols_each_word_once_door_words_after_the_image() {
 }
 
 #[test]
-fn provider_protocols_core_alone_serves_no_list() {
+fn core_instances_omit_plane_provider_members() {
     let core = Instance {
         category: "core",
         kind: "core".to_owned(),
@@ -300,12 +300,88 @@ fn provider_protocols_core_alone_serves_no_list() {
         config: Value::from(Map::new()),
         plane: None,
     };
-    assert!(
-        provider_protocols(&[], &core).is_none(),
-        "an instance that is not a plane carries no provider_protocols member"
-    );
+    let mut members = Map::new();
+    add_provider_members(&mut members, &[], &core);
+    assert!(members.get(&"provider_protocols").is_none());
+    assert!(members.get(&"provider_schema").is_none());
     assert!(
         plane_protocols("models", std::iter::empty(), &[]).is_empty(),
         "with no plane loaded no word is served"
     );
+}
+
+#[test]
+fn provider_schema_serves_only_the_selected_instances_declaration() {
+    let schema =
+        r#"{"type":"object","properties":{"mode":{"enum":["auto","manual"]}},"required":["mode"]}"#;
+    let seats = [
+        ("first", Some("{}")),
+        ("silent", None),
+        ("second", Some(schema)),
+    ];
+    assert_eq!(
+        plane_provider_schema("second", seats.into_iter()),
+        Some(
+            json!({"type":"object","properties":{"mode":{"enum":["auto","manual"]}},"required":["mode"]})
+        )
+    );
+    assert_eq!(
+        plane_provider_schema("first", seats.into_iter()),
+        Some(json!({}))
+    );
+    assert!(plane_provider_schema("silent", seats.into_iter()).is_none());
+    assert!(plane_provider_schema("unseated", seats.into_iter()).is_none());
+}
+
+#[cfg(feature = "openapi-schema")]
+#[test]
+fn describe_documents_the_provider_schema_as_an_optional_object() {
+    let schema = <doc::Describe as schemars::JsonSchema>::json_schema(
+        &mut schemars::SchemaGenerator::default(),
+    );
+    let schema = schema.as_value();
+    assert_eq!(schema["properties"]["provider_schema"]["type"], "object");
+    assert!(!schema["required"]
+        .as_array()
+        .expect("required describe members")
+        .iter()
+        .any(|member| member == "provider_schema"));
+}
+
+#[test]
+fn provider_deployment_schema_publishes_operator_consent_grammar() {
+    let mut schema = super::super::config_forms::schema_document();
+    schema["$ref"] = serde_json::json!("#/$defs/ProviderDeployment");
+    let properties = &schema["$defs"]["ProviderDeployment"]["properties"];
+    assert_eq!(properties["allow_private"]["type"], "boolean");
+    assert_eq!(
+        properties["insecure_transport"]["anyOf"][0]["$ref"],
+        "#/$defs/InsecureTransport"
+    );
+    let validator = super::super::config_forms::validator(&schema);
+    for case in [
+        serde_json::json!({"api_key":"none","allow_private":true}),
+        serde_json::json!({"api_key":"none","allow_private":false}),
+        serde_json::json!({"api_key":"none","insecure_transport":null}),
+        serde_json::json!({"api_key":"none","insecure_transport":{"accept":"plaintext","reason":"local service"}}),
+        serde_json::json!({"api_key":"none","insecure_transport":{"accept":["plaintext","unverified_tls"],"reason":"test lab"}}),
+    ] {
+        assert!(validator.is_valid(&case), "valid operator consent: {case}");
+    }
+    for case in [
+        serde_json::json!({"api_key":"none","allow_private":"yes"}),
+        serde_json::json!({"api_key":"none","allow_private":null}),
+        serde_json::json!({"api_key":"none","insecure_transport":true}),
+        serde_json::json!({"api_key":"none","insecure_transport":{"accept":"anything"}}),
+        serde_json::json!({"api_key":"none","insecure_transport":{"reason":"missing acceptance"}}),
+        serde_json::json!({"api_key":"none","insecure_transport":{"accept":"plaintext","reason":42}}),
+    ] {
+        assert!(
+            !validator.is_valid(&case),
+            "invalid operator consent: {case}"
+        );
+    }
+    let catalog = &schema["$defs"]["ProviderCatalogEntry"]["properties"];
+    assert!(catalog.get("allow_private").is_none());
+    assert!(catalog.get("insecure_transport").is_none());
 }
