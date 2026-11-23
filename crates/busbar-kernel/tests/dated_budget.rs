@@ -646,7 +646,7 @@ async fn a_correction_lands_in_its_units_own_window_and_card_entry() {
             .derived_bucket_usage_async(&card_b, &team.bucket_id, team.window, true, at)
             .await
             .expect("priced");
-        (read.tokens, read.spend_cents)
+        (read.unit_count("tokens"), read.spend_cents)
     };
     assert_eq!(
         window(yesterday).await,
@@ -664,7 +664,7 @@ async fn a_correction_lands_in_its_units_own_window_and_card_entry() {
         .expect("priced")
         .expect("the key exists");
     assert_eq!(
-        (key_read.tokens, key_read.spend_cents),
+        (key_read.unit_count("tokens"), key_read.spend_cents),
         (busbar_contract::Count::from(300_000u64), 500),
         "200,000 at A and 100,000 at B (600 = the correction taken off B's segment)"
     );
@@ -720,7 +720,11 @@ async fn a_correction_whose_window_no_longer_holds_its_segment_is_refused_and_mo
             .derived_bucket_usage_async(&card, &team.bucket_id, team.window, true, today)
             .await
             .expect("priced");
-        (key_read.tokens, team_read.tokens, team_read.spend_cents)
+        (
+            key_read.unit_count("tokens"),
+            team_read.unit_count("tokens"),
+            team_read.spend_cents,
+        )
     };
     assert_eq!(
         reads(&gov).await,

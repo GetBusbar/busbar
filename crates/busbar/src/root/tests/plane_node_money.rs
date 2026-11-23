@@ -142,7 +142,7 @@ fn concurrent_unit_ends_land_their_money_while_the_book_is_held() {
         EPOCH,
     ))
     .expect("usage reads")
-    .tokens;
+    .unit_count("tokens");
     assert_eq!(
         landed,
         UNITS * 100,

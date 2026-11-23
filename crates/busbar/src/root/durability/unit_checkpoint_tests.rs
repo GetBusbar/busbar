@@ -648,7 +648,7 @@ async fn actual_store_terminal_replay_after_apply_before_ack_does_not_double_cha
         gov.derived_bucket_usage_async(&cost, &report.principal, "total", true, report.arrived)
             .await
             .unwrap()
-            .tokens,
+            .unit_count("tokens"),
         Count::parse("0.25").unwrap(),
         "late recovery refreshes the exact hot budget counts"
     );
