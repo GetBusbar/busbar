@@ -494,9 +494,6 @@ fn supervise(
         let mut request_due = None;
         let mut session_clock = std::pin::pin!(None::<Sleep>);
         let mut session_due = None;
-        // A connection that has not sent a complete request head is bounded by the request bound,
-        // read once at its start; the first head lifts it (that request has its own deadline).
-        let head_due = std::time::Instant::now().checked_add(native.limits.request_timeout);
         loop {
             if driver_done {
                 for slot in &mut ingress.slots {
@@ -542,11 +539,8 @@ fn supervise(
                     .slots
                     .iter()
                     .filter_map(super::InputSlot::next_deadline)
-                    .chain(head_due.filter(|_| heads == 0 && adopted.is_none()))
+                    .chain((heads == 0 && adopted.is_none()).then_some(first_head_due))
                     .min()
-                    // No head read yet: the connection is held to its first head's due time, so one
-                    // that sends nothing (or never completes a head) is closed at the request bound.
-                    .or_else(|| (heads == 0).then_some(first_head_due))
                     .map(tokio::time::Instant::from_std),
             );
             aim(
