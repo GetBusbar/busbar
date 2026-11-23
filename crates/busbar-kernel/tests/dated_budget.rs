@@ -389,10 +389,12 @@ async fn a_durable_row_prices_as_the_cell_hydrated_from_it_after_a_card_edit() {
 fn fee_cost(fee_cents: i64) -> CostModel {
     let card = BTreeMap::from([(
         "m".to_string(),
-        busbar_kernel::config::RateEntryCfg {
-            input_utok: 1.0,
-            ..Default::default()
-        },
+        busbar_kernel::config::RateEntryCfg::of([
+            (busbar_contract::records::UNIT_INPUT, 1000),
+            (busbar_contract::records::UNIT_OUTPUT, 0),
+            (busbar_contract::records::UNIT_CACHE_READ, 0),
+            (busbar_contract::records::UNIT_CACHE_WRITE, 1000),
+        ]),
     )]);
     let groups = BTreeMap::from([(
         "team".to_string(),

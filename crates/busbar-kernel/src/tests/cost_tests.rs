@@ -155,13 +155,12 @@ fn present_rate_card_derives_integer_spend() {
 fn nano_scale_keeps_sub_micro_precision() {
     let c = BTreeMap::from([(
         "m".to_string(),
-        RateEntryCfg {
-            input_utok: 3.125,
-            output_utok: 0.0,
-            cache_read_utok: 0.0,
-            cache_write_utok: Some(0.0),
-            ..Default::default()
-        },
+        RateEntryCfg::of([
+            (busbar_contract::records::UNIT_INPUT, 3125),
+            (busbar_contract::records::UNIT_OUTPUT, 0),
+            (busbar_contract::records::UNIT_CACHE_READ, 0),
+            (busbar_contract::records::UNIT_CACHE_WRITE, 0),
+        ]),
     )]);
     let cm = resolve_card_fee(Some(&c), 0);
     let t = toks(8, 0);
@@ -435,13 +434,12 @@ fn chain_with_missing_group_fails_closed_naming_it() {
 fn four_tier_card_prices_each_tier_against_its_own_rate() {
     let c = BTreeMap::from([(
         "quad".to_string(),
-        RateEntryCfg {
-            input_utok: 1.0,
-            output_utok: 2.0,
-            cache_read_utok: 0.5,
-            cache_write_utok: Some(4.0),
-            ..Default::default()
-        },
+        RateEntryCfg::of([
+            (busbar_contract::records::UNIT_INPUT, 1000),
+            (busbar_contract::records::UNIT_OUTPUT, 2000),
+            (busbar_contract::records::UNIT_CACHE_READ, 500),
+            (busbar_contract::records::UNIT_CACHE_WRITE, 4000),
+        ]),
     )]);
     let cm = resolve_card_fee(Some(&c), 0);
     let t = toks4(10_000_000, 1_000_000, 2_000_000, 500_000);
@@ -500,13 +498,12 @@ fn sub_cent_contributions_across_models_sum_before_flooring() {
 fn explicit_zero_rate_model_is_known_and_derives_zero() {
     let c = BTreeMap::from([(
         "freebie".to_string(),
-        RateEntryCfg {
-            input_utok: 0.0,
-            output_utok: 0.0,
-            cache_read_utok: 0.0,
-            cache_write_utok: Some(0.0),
-            ..Default::default()
-        },
+        RateEntryCfg::of([
+            (busbar_contract::records::UNIT_INPUT, 0),
+            (busbar_contract::records::UNIT_OUTPUT, 0),
+            (busbar_contract::records::UNIT_CACHE_READ, 0),
+            (busbar_contract::records::UNIT_CACHE_WRITE, 0),
+        ]),
     )]);
     let cm = resolve_card_fee(Some(&c), 0);
     assert!(cm.pricing_enabled());
@@ -610,13 +607,12 @@ fn derived_spend_lands_exactly_on_an_integer_budget_cap() {
 
 #[test]
 fn rate_nanos_from_cfg_refuses_a_rate_finer_than_one_nano_unit() {
-    let sub_nano = RateEntryCfg {
-        input_utok: 0.0015,
-        output_utok: 0.0014,
-        cache_read_utok: 0.002,
-        cache_write_utok: Some(0.0),
-        ..Default::default()
-    };
+    let sub_nano = RateEntryCfg::of([
+        (busbar_contract::records::UNIT_INPUT, 2),
+        (busbar_contract::records::UNIT_OUTPUT, 1),
+        (busbar_contract::records::UNIT_CACHE_READ, 2),
+        (busbar_contract::records::UNIT_CACHE_WRITE, 0),
+    ]);
     let raw = sub_nano.raw_tier_rates();
     assert_eq!(
         raw.input, None,
@@ -1111,33 +1107,30 @@ fn routing_prices_from_the_price_view_equal_the_old_reading() {
         card(&[("m", 2.5, 10.0)])
             .remove("m")
             .expect("the fixture lane"),
-        RateEntryCfg {
-            input_utok: 3.0,
-            output_utok: 15.0,
-            cache_read_utok: 0.3,
-            cache_write_utok: None,
-            ..Default::default()
-        },
-        RateEntryCfg {
-            input_utok: 3.0,
-            output_utok: 15.0,
-            cache_read_utok: 0.3,
-            cache_write_utok: Some(3.75),
-            ..Default::default()
-        },
-        RateEntryCfg {
-            input_utok: 2.5,
-            output_utok: 10.0,
-            cache_write_utok: Some(3.125),
-            ..Default::default()
-        },
-        RateEntryCfg {
-            input_utok: 0.0015,
-            output_utok: 0.0014,
-            cache_read_utok: 0.002,
-            cache_write_utok: Some(0.0),
-            ..Default::default()
-        },
+        RateEntryCfg::of([
+            (busbar_contract::records::UNIT_INPUT, 3000),
+            (busbar_contract::records::UNIT_OUTPUT, 15000),
+            (busbar_contract::records::UNIT_CACHE_READ, 300),
+            (busbar_contract::records::UNIT_CACHE_WRITE, 3000),
+        ]),
+        RateEntryCfg::of([
+            (busbar_contract::records::UNIT_INPUT, 3000),
+            (busbar_contract::records::UNIT_OUTPUT, 15000),
+            (busbar_contract::records::UNIT_CACHE_READ, 300),
+            (busbar_contract::records::UNIT_CACHE_WRITE, 3750),
+        ]),
+        RateEntryCfg::of([
+            (busbar_contract::records::UNIT_INPUT, 2500),
+            (busbar_contract::records::UNIT_OUTPUT, 10000),
+            (busbar_contract::records::UNIT_CACHE_READ, 0),
+            (busbar_contract::records::UNIT_CACHE_WRITE, 3125),
+        ]),
+        RateEntryCfg::of([
+            (busbar_contract::records::UNIT_INPUT, 2),
+            (busbar_contract::records::UNIT_OUTPUT, 1),
+            (busbar_contract::records::UNIT_CACHE_READ, 2),
+            (busbar_contract::records::UNIT_CACHE_WRITE, 0),
+        ]),
         RateEntryCfg::default(),
         units_lane,
     ];

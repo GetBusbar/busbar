@@ -192,8 +192,7 @@ pub struct RateHistoryLane {
     /// The lane as the whole card keys it: the lane for the flat card, `<plane>` U+001F `<lane>`
     /// for another plane's (the spelling the amend verb takes).
     pub card_lane: String,
-    /// Every class the lane prices. A lane with no `cache_write` row prices cache writes at its
-    /// `input` rate.
+    /// Every class the lane prices, under its name. A class the lane does not list is unpriced.
     pub rates: Vec<RateHistoryRate>,
 }
 
@@ -426,38 +425,17 @@ fn rate_card(fields: &CardFields) -> RateHistoryCard {
     }
 }
 
-/// A lane's rates: the four token classes as the configuration stores them (`cache_write` only
-/// when configured) and every open class, each with the figure the rate card prices it at.
+/// A lane's rates: every unit the entry prices, under its name, with the figure the rate card prices
+/// it at.
 fn lane_rates(lane: &str, rate_card_lane: String, rates: &RateEntryCfg) -> RateHistoryLane {
-    let priced = rates.raw_tier_rates();
-    let tiers = [
-        ("input", Some(rates.input_utok), priced.input),
-        ("output", Some(rates.output_utok), priced.output),
-        ("cache_read", Some(rates.cache_read_utok), priced.cache_read),
-        ("cache_write", rates.cache_write_utok, priced.cache_write),
-    ];
-    let mut out: Vec<RateHistoryRate> = tiers
-        .into_iter()
-        .filter_map(|(class, stored, nanos)| {
-            stored.map(|micro| RateHistoryRate {
-                class: class.to_string(),
-                // Rust spells a double as its shortest decimal that reads back to the same bits,
-                // and never with an exponent: exact text for the stored figure.
-                micro_per_unit: micro.to_string(),
-                nanos_per_unit: nanos.map(|nanos| nanos.to_string()),
-            })
-        })
-        .collect();
-    out.extend(
-        rates
-            .units
-            .iter()
-            .map(|(class, rate)| exact_rate(class, rate.nanos_per_unit())),
-    );
     RateHistoryLane {
         lane: lane.to_string(),
         card_lane: rate_card_lane,
-        rates: out,
+        rates: rates
+            .units
+            .iter()
+            .map(|(class, rate)| exact_rate(class, rate.nanos_per_unit()))
+            .collect(),
     }
 }
 
