@@ -2128,6 +2128,57 @@ fn a_stable_catalog_scans_once() {
     assert_eq!(unproven, None);
 }
 
+/// GATE-R44: an archive written just before a catalog read is fingerprinted by content (it is in
+/// the racy window); a scan that outlasts the window must not see that same, unchanged archive as
+/// a directory change (keyed by stat on the after-read). The read scans once, settles on its
+/// before-fingerprint (so it is cached), and never answers 409. A real rewrite during the read
+/// still changes the fingerprint.
+#[test]
+fn a_fresh_archive_aging_past_the_racy_window_mid_scan_is_one_directory_state() {
+    let dir = tmp_plugins_dir("fingerprint-racy-aging");
+    let archive = dir.join("plugin.tar.gz");
+    std::fs::write(&archive, b"archive").unwrap();
+    let is_tarball = |name: &str| name.ends_with(".tar.gz");
+    // The read judges the racy window at one clock reading, as the catalog read does.
+    let reference = busbar_kernel::store::now();
+    let fingerprint = || plugins_dir_fingerprint_at(&dir, &is_tarball, 1024, reference);
+    let before = fingerprint().unwrap();
+    let mut scans = 0;
+    let (_, settled) = consistent_scan(
+        before,
+        fingerprint,
+        || {
+            scans += 1;
+            // The scan outlasts the window in which the just-written archive is hashed by content.
+            std::thread::sleep(FINGERPRINT_RACY_WINDOW + std::time::Duration::from_millis(500));
+        },
+    )
+    .expect("an unchanged plugins dir never answers 409");
+    assert_eq!(
+        scans, 1,
+        "an archive ageing past the racy window is not a directory change"
+    );
+    assert_eq!(
+        settled,
+        Some(before),
+        "the read settles on its before-fingerprint"
+    );
+    let modified = std::fs::metadata(&archive).unwrap().modified().unwrap();
+    std::fs::write(&archive, b"rewrite").unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&archive)
+        .unwrap()
+        .set_times(std::fs::FileTimes::new().set_modified(modified))
+        .unwrap();
+    assert_ne!(
+        fingerprint().unwrap(),
+        before,
+        "a same-size, same-mtime rewrite during the read is still a change"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// DES-NATIVE-HOOKS-PARITY r3 B.2(2), B.4(3-4): a hook write's refused candidate answers the edited
 /// hook's own refused open as `hook_no_ack` with the hook's words, another instance's refused open
 /// as `config_candidate_refused` naming that instance (never the edited hook), and any other
