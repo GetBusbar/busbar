@@ -15,7 +15,7 @@ crate::kind! {
         /// session dials: `begin` answers RENDEZVOUS (the local offer) and the far end's answer arrives later
         /// as EV_RENDEZVOUS. leftover = bytes adopted from an UPGRADE. local_fingerprint (ROLE_DATAGRAM only,
         /// else empty) = the fingerprint of the host DTLS certificate core's connector will present on every
-        /// path of this session, in SDP `a=fingerprint` value form (`sha-256 AB:CD:…`); the transport writes it
+        /// path of this session, in session-description fingerprint value form (`sha-256 AB:CD:…`); the transport writes it
         /// into its offer or answer and refuses `begin` (R_CONFIG) when it is empty. Core owns the certificate.
         /// Round 13: head (ROLE_SERVER with CONN_UPGRADED, or round 27 ROLE_DATAGRAM with CONN_DIAL; else
         /// empty) = nested records. CONN_UPGRADED: the upgrade request's H_METHOD, H_PATH, H_AUTHORITY, PAIR*,
@@ -86,7 +86,7 @@ crate::kind! {
         pub struct StreamFlow {
             pub stream: u64,
         }
-        /// **The one output model (transport 1.0).** Everything a session writes to its connection is an
+        /// **The one output form (transport 1.0).** Everything a session writes to its connection is an
         /// ordered sequence of parts, in any answer, in wire order: WIRE_PART (these bytes), WIRE_SEALED (the
         /// engine's bytes for a sealed value, here) and WIRE_END (nothing more will name this stream). Both
         /// roles: on an accepted connection the stream is a response; on a dialled one a request, whose head is
@@ -171,7 +171,7 @@ crate::kind! {
         }
         /// Answer SECURE: ask core to run DTLS on `path` (role = DTLS_CLIENT/DTLS_SERVER) and to accept only a
         /// far end whose certificate digest under `alg` (FP_*) equals the tail (digest_len bytes: the
-        /// far end's SDP `a=fingerprint`, which the transport parsed from the rendezvous description). Core's
+        /// far end's session-description fingerprint, which the transport parsed from the rendezvous description). Core's
         /// connector compares after the handshake and before keying: a mismatch never yields EV_KEYING, ends the
         /// path with EV_PATH(PATH_REJECTED) and is audited `dtls_fingerprint_mismatch`. digest_len 0 = FAULT.
         pub struct SecureRec {
@@ -180,8 +180,8 @@ crate::kind! {
             pub alg: u32,
             pub digest_len: u32,
         }
-        /// Answer ICE_TERMS (round 6): the session's ICE credentials, which core's connector uses to demux
-        /// and authenticate connectivity checks itself. Tail = exactly four nested TEXT records, in order:
+        /// Answer ICE_TERMS (round 6): the session's path-probe credentials, which core's connector uses to demux
+        /// and authenticate probe checks itself. Tail = exactly four nested TEXT records, in order:
         /// local ufrag, local pwd, remote ufrag, remote pwd (remote ones empty until the far end's description
         /// is known; a later ICE_TERMS replaces the earlier one). flags = ICE_CONTROLLING?. The local ufrag is
         /// the demux key on a shared media port: core refuses (PATH_REJECTED on every check) a ufrag already
@@ -192,7 +192,7 @@ crate::kind! {
         }
         /// Answer PATH_BIND / PATH_REBIND: ask core to make `path` the one path sealed (DG_SECURED) and sent
         /// to for this session (PATH_BIND: from = 0; PATH_REBIND: move the binding from `from` to `path`,
-        /// e.g. after an ICE restart or a consent change). Core answers with EV_PATH(PATH_BOUND) on `path`,
+        /// e.g. after a probe restart or a consent change). Core answers with EV_PATH(PATH_BOUND) on `path`,
         /// or EV_PATH(PATH_REJECTED) when the path is not verified or not admitted by egress.
         pub struct PathReqRec {
             pub path: u32,
@@ -228,7 +228,7 @@ crate::kind! {
             SECURE = 0x010E;
             RENDEZVOUS = 0x010F;
             /// datagram answers, round 6: ICE_TERMS (IceTermsRec + 4 × TEXT); ICE_CANDIDATE (text: one remote
-            /// candidate line, RFC 8839 `candidate:` attribute value, parsed by the transport from the far end's
+            /// candidate line, RFC 8839 attribute value, parsed by the transport from the far end's
             /// description; core judges each against egress before any byte goes to it); PATH_BIND / PATH_REBIND
             /// (PathReqRec).
             ICE_TERMS = 0x0110;
@@ -438,11 +438,11 @@ crate::kind! {
             DTLS_SERVER: u32 = 2;
         /// EV_PATH flag: core's DTLS on this path failed the SECURE fingerprint check; the path is closed.
             PATH_REJECTED: u32 = 16;
-        /// SecureRec.alg: the SDP hash names core accepts (RFC 8122). sha-1 is refused (R_INVALID).
+        /// SecureRec.alg: the session-description hash names core accepts (RFC 8122). sha-1 is refused (R_INVALID).
             FP_SHA256: u32 = 1;
             FP_SHA384: u32 = 2;
             FP_SHA512: u32 = 3;
-        /// IceTermsRec.flags: this side is the ICE controlling agent.
+        /// IceTermsRec.flags: this side is the probing controller.
             ICE_CONTROLLING: u32 = 1;
         /// EV_PATH flag (round 6): the remote candidate behind this path was refused by egress; no byte
         /// was or will be sent to it (audited `ice_candidate_denied`).
@@ -477,8 +477,8 @@ crate::kind! {
         /// `states_length = 1`); without H_BODY_LEN it frames the body its own way (chunked, DATA frames).
         /// Round 23, the one other exception, **protocol handshake lines**: a framer whose wire opens a stream
         /// with a handshake adds exactly that handshake's lines, and only these names: `upgrade`, `connection`,
-        /// `sec-websocket-key`, `sec-websocket-version` (a message-upgrade transport's ROLE_CLIENT, RFC 6455 §4.1: `upgrade:
-        /// websocket`, `connection: Upgrade`, `sec-websocket-version: 13`, and a fresh `sec-websocket-key` per
+        /// the handshake's key and version lines (a message-upgrade transport's ROLE_CLIENT, RFC 6455 §4.1: `upgrade:
+        /// <the upgrade token>`, `connection: Upgrade`, the version line, and a fresh key line per
         /// handshake, 16 bytes from its `MaskSource`, base64; today's `into_client_request`, transport.rs:1248-1253,
         /// :956-961), and it checks the peer's handshake accept line (`Host::digest(Sha1)`; a mismatch is FAILED
         /// F_PROTOCOL). Core never sends these names in a ROLE_CLIENT E_HEAD: it drops them from the plane's head
