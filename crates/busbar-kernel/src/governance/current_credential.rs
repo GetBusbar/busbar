@@ -96,11 +96,36 @@ impl VerifiedKeyAuthority {
         &self.original
     }
 
+    /// The presented delegate's claims, when the credential is a delegated token.
+    pub(crate) fn delegate(&self) -> Option<&DelegateClaims> {
+        match &self.proof {
+            Proof::Key(_) => None,
+            Proof::Delegate(delegate) => Some(&delegate.claims),
+        }
+    }
+
+    /// The root generation the verified token was signed for.
+    pub(crate) fn generation(&self) -> Option<&str> {
+        match &self.proof {
+            Proof::Key(token) => token.claims().generation.as_deref(),
+            Proof::Delegate(delegate) => delegate.claims.g.as_deref(),
+        }
+    }
+
     /// The verified token's expiry (`exp`, Unix seconds).
     pub(crate) fn expires_at(&self) -> u64 {
         match &self.proof {
             Proof::Key(token) => token.claims().exp,
             Proof::Delegate(delegate) => delegate.claims.exp,
+        }
+    }
+
+    /// The verified token's audience claim, `None` for a plain data-plane token. The delegate
+    /// service reads it to check audience transitions; a unit without this authority has none.
+    pub(crate) fn audience(&self) -> Option<&str> {
+        match &self.proof {
+            Proof::Key(token) => token.claims().aud.as_deref(),
+            Proof::Delegate(delegate) => delegate.claims.a.as_deref(),
         }
     }
 
