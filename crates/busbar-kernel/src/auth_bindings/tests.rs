@@ -548,15 +548,14 @@ fn a_styled_login_binding_takes_the_providers_acceptance_only_with_a_token_url()
     );
 }
 
-/// A1-FRAME-ABI: until A1-CORE-FRAME lands core does not frame held streams, so a binding of a STYLE_FRAME style
-/// is refused at boot (fail closed) with one diagnostic naming the upstream. A1-CORE-FRAME replaces this test.
+/// Frame styles cannot present caller credentials (A1 design 4.5).
 #[test]
-fn a_frame_style_binding_is_refused_at_boot_until_core_frames_held_streams() {
+fn a_frame_style_binding_refuses_passthrough_at_boot() {
     let cfg = connection_form();
     let views = [UpstreamView {
         name: "gh",
         auth: Some(&cfg),
-        upstream_credentials: None,
+        upstream_credentials: Some(UpstreamCreds::Passthrough),
         stdio: false,
     }];
     let framed = |_: &str, _: &str| {
@@ -568,4 +567,45 @@ fn a_frame_style_binding_is_refused_at_boot_until_core_frames_held_streams() {
     assert_eq!(refused.len(), 1);
     assert!(refused[0].contains("`upstreams.gh.auth`"), "{refused:?}");
     assert!(refused[0].contains("STYLE_FRAME"), "{refused:?}");
+}
+
+#[test]
+fn frame_auth_own_member_binding_is_admitted() {
+    let cfg = connection_form();
+    let views = [UpstreamView {
+        name: "held",
+        auth: Some(&cfg),
+        upstream_credentials: Some(UpstreamCreds::Own),
+        stdio: false,
+    }];
+    let framed = |_: &str, _: &str| {
+        busbar_plugin_abi::auth::STYLE_FRAME | busbar_plugin_abi::auth::STYLE_PER_REQUEST
+    };
+    let bindings =
+        bind_upstreams(&views, &styles(), &[], &framed).expect("frame styles bind held members");
+    assert_eq!(bindings.len(), 1);
+    let auth = bindings[0].auth.as_ref().unwrap();
+    assert!(auth.per_request);
+    assert!(!auth.caller);
+}
+
+#[test]
+fn frame_auth_caller_member_binding_is_refused() {
+    let cfg = connection_form();
+    let views = [UpstreamView {
+        name: "held",
+        auth: Some(&cfg),
+        upstream_credentials: Some(UpstreamCreds::Connection),
+        stdio: false,
+    }];
+    let framed = |_: &str, _: &str| {
+        busbar_plugin_abi::auth::STYLE_FRAME
+            | busbar_plugin_abi::auth::STYLE_PER_REQUEST
+            | STYLE_CALLER
+    };
+    let refused = bind_upstreams(&views, &styles(), &[], &framed)
+        .err()
+        .expect("caller frame styles are refused");
+    assert_eq!(refused.len(), 1);
+    assert!(refused[0].contains("STYLE_FRAME"));
 }

@@ -394,6 +394,7 @@ fn the_binding_names_the_operator_instance_or_the_implicit_one() {
             caller: false,
             scoped: false,
             per_request: false,
+            framed: false,
         }
     );
 
