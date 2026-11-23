@@ -104,8 +104,8 @@ impl<T: Source> Registered<T> {
     /// Wait for native readiness, registering the caller's waker.
     pub fn poll_ready(&self, dir: Direction, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         match (&self.registration.0, dir) {
-            (Backend::Stream(s), Direction::Read) => s.poll_read_ready(cx),
-            (Backend::Stream(s), Direction::Write) => s.poll_write_ready(cx),
+            (Backend::Stream(inner), Direction::Read) => inner.poll_read_ready(cx),
+            (Backend::Stream(inner), Direction::Write) => inner.poll_write_ready(cx),
             (Backend::Datagram(s), Direction::Read) => s.poll_recv_ready(cx),
             (Backend::Datagram(s), Direction::Write) => s.poll_send_ready(cx),
             (Backend::Listener(_), _) => Poll::Ready(Err(io::Error::new(
@@ -141,7 +141,7 @@ impl<T: Source> Registered<T> {
         loop {
             std::task::ready!(self.poll_ready(dir, cx))?;
             let result = match &self.registration.0 {
-                Backend::Stream(s) => s.try_io(interest, || op(&self.socket())),
+                Backend::Stream(inner) => inner.try_io(interest, || op(&self.socket())),
                 Backend::Datagram(s) => s.try_io(interest, || op(&self.socket())),
                 Backend::Listener(_) => unreachable!("poll_ready refuses listener I/O"),
             };

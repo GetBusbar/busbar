@@ -142,9 +142,9 @@ fn a_forward_on_a_seat_composed_from_its_upstreams_reaches_the_upstream() {
     let breaker = Arc::new(TestBreaker::new());
     let egress = Egress {
         caller: InstanceId(1 << 40),
-        conns: conns.clone(),
+        conns: conns.egress_conns(),
         breaker: crate::plane_driver::fixed_breaker(breaker.clone()),
-        capacity: Arc::new(TestCapacity::new()),
+        capacity: Arc::new(busbar_kernel_egress::ports::MemberPermits::default()),
         clock: TestClock::at(rt.handle().clone(), 1_000).host,
         journal: Arc::new(TestJournal::new()),
         telemetry: Arc::new(TestTelemetry::new()),
@@ -226,9 +226,9 @@ fn a_bound_walk_reaches_only_its_member_and_no_plane_want_widens_it() {
     let pool = SeatPool::of("tools", &three()).expect("the seat composes");
     let egress = Egress {
         caller: InstanceId(1 << 40),
-        conns: Arc::new(TestConns::new()),
+        conns: Arc::new(TestConns::new()).egress_conns(),
         breaker: crate::plane_driver::fixed_breaker(Arc::new(TestBreaker::new())),
-        capacity: Arc::new(TestCapacity::new()),
+        capacity: Arc::new(busbar_kernel_egress::ports::MemberPermits::default()),
         clock: TestClock::at(rt.handle().clone(), 1_000).host,
         journal: Arc::new(TestJournal::new()),
         telemetry: Arc::new(TestTelemetry::new()),
