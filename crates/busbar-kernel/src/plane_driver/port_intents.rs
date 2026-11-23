@@ -553,8 +553,11 @@ pub trait IntentHost: Send + Sync {
     fn mint<'a>(&'a self, _m: TicketMint<'a>) -> BoxFut<'a, Result<(Box<str>, u64), u32>> {
         Box::pin(std::future::ready(Err(R_UNSUPPORTED)))
     }
-    /// RED-FIRST STAND-IN: integration records an issue as a tracing line only.
-    fn issue_recorded(&self, _issue: &IssueRecord<'_>) {}
+    /// Record one I_ISSUE_FOR_RESOURCE outcome, issued or refused: its audit row and its count
+    /// ([`record_issue`]). The default writes the row to the kernel's own audit chain.
+    fn issue_recorded(&self, issue: &IssueRecord<'_>) {
+        record_issue(&super::CoreAudit, issue);
+    }
     /// SIGN `payload` with the host key as a JWS, or the generic REFUSED code. The default is `R_UNSUPPORTED`.
     fn sign<'a>(
         &'a self,
@@ -706,9 +709,34 @@ pub struct IssueRecord<'a> {
     pub reason: &'static str,
 }
 
-/// RED-FIRST STAND-IN: integration writes no audit row and no metric for an issue.
-#[cfg(test)]
-pub fn record_issue(_audit: &dyn super::AuditSink, _issue: &IssueRecord<'_>) {}
+/// The audit action of an I_ISSUE_FOR_RESOURCE outcome ([`record_issue`]).
+pub const ISSUE_AUDIT_ACTION: &str = "credential.issue";
+/// [`IssueRecord::outcome`]: core issued the credential.
+pub const ISSUE_ISSUED: &str = "issued";
+/// [`IssueRecord::outcome`]: core refused it on its own judgement (no verified caller holding its own
+/// seat, the resource not granted, the ticket store refused).
+pub const ISSUE_DENIED: &str = "denied";
+/// [`IssueRecord::outcome`]: a DATA unit's issue outside its narrow rule
+/// (`port_session::Once::data_issue`), answered with core's not-trusted refusal.
+pub const ISSUE_NOT_TRUSTED: &str = "not_trusted";
+
+/// Writes `issue`'s audit row to `audit` (action [`ISSUE_AUDIT_ACTION`], the resource, the outcome,
+/// the subject) and counts it on `busbar_credential_issues_total` by outcome and reason: the
+/// credential issued and every refusal, on every path. Never the credential text.
+pub fn record_issue(audit: &dyn super::AuditSink, issue: &IssueRecord<'_>) {
+    audit.record(
+        ISSUE_AUDIT_ACTION,
+        issue.resource,
+        issue.outcome,
+        issue.principal,
+    );
+    metrics::counter!(
+        crate::snapshot::CREDENTIAL_ISSUES_TOTAL,
+        "outcome" => issue.outcome,
+        "reason" => issue.reason
+    )
+    .increment(1);
+}
 
 /// Resolves intents against the same admitted request throughout the session.
 pub struct Resolver<'h> {
@@ -723,6 +751,9 @@ pub struct Resolver<'h> {
     /// The principal was admitted on a delegated `bbd_` token: its subject names the root key, whose
     /// stored row a recovery binding is captured from and restored as, so it opens no WORK.
     delegated: bool,
+    /// The request holds its own seat at its plane instance's ticket desk ([`Self::with_own_seat`]):
+    /// without it no credential is issued for it, whoever else of its subject is served.
+    own_seat: bool,
     route: u32,
     pending: Option<&'h super::port_admission::Pending>,
     deadline: Option<Instant>,
@@ -775,6 +806,7 @@ impl<'h> Resolver<'h> {
             principal: None,
             admitted: None,
             delegated: false,
+            own_seat: false,
             route: 0,
             pending: None,
             deadline: None,
@@ -897,9 +929,15 @@ impl<'h> Resolver<'h> {
         self
     }
 
-    /// RED-FIRST STAND-IN: integration issues for any request whose subject has a seat.
+    /// Whether the request holds its own seat at its plane instance's ticket desk
+    /// (`DataAuthorization::issues_as_itself`, `NativeDataPending::issues_as_itself`): its identity is one
+    /// its route's chain verified, not anonymous, not admitted on a ticket, not delegated. An
+    /// I_ISSUE_FOR_RESOURCE is issued only for a request that does: the desk's seat is keyed by
+    /// subject, so a request a ticket admitted would otherwise be issued one whenever another request
+    /// of its subject is served (a ticket would mint the next one). Default: it does not.
     #[must_use]
-    pub fn with_own_seat(self, _seated: bool) -> Self {
+    pub fn with_own_seat(mut self, seated: bool) -> Self {
+        self.own_seat = seated;
         self
     }
 
@@ -1496,12 +1534,14 @@ impl<'h> Resolver<'h> {
 
     /// The I_ISSUED of every I_ISSUE_FOR_RESOURCE of the answer, in intent order; `None` when it has none.
     ///
-    /// Core issues only to a verified caller that is not the anonymous principal and that holds the grant of the
+    /// Core issues only to a verified caller that is not the anonymous principal, that holds its own seat at its
+    /// instance's ticket desk ([`Self::with_own_seat`]: never a request a ticket admitted) and that holds the grant of the
     /// very resource the credential is good for: the ENTITLE judgement, asked here by core whatever the plane
     /// asked before, so a plane can never obtain a credential for a resource its caller is not granted. Anything
     /// else is `R_DENIED` and the ticket store is never asked (deny by default). The credential is sealed to the
     /// caller as its subject and the resource as its scope, for the ticket door; it is handed to the plane in
-    /// I_ISSUED and nowhere else: the audit line names the route, the resource and the outcome, never the text.
+    /// I_ISSUED and nowhere else: every outcome is recorded ([`IntentHost::issue_recorded`]: the resource, the
+    /// subject, the outcome and why), never the text.
     async fn issues(&self, intents: &[Intent], lent: &Lent) -> Option<Reply> {
         let mut reply: Option<Reply> = None;
         for intent in intents {
@@ -1516,17 +1556,23 @@ impl<'h> Resolver<'h> {
                 continue;
             };
             let resource = lent.text(*resource);
-            let granted = match self.principal {
+            // The request's own seat is asked before the grant: the seat book is keyed by subject,
+            // so a request holding none (a ticket admitted it) is never issued for on another
+            // request's seat of its subject.
+            let judged = match self.principal {
+                None => Err("no_principal"),
+                Some(_) if self.anonymous => Err("anonymous"),
+                Some(_) if !self.own_seat => Err("no_own_seat"),
                 Some(p)
-                    if !self.anonymous
-                        && self
-                            .host
-                            .entitle_admitted(p.identity, self.admitted, resource) =>
+                    if self
+                        .host
+                        .entitle_admitted(p.identity, self.admitted, resource) =>
                 {
-                    Some(p)
+                    Ok(p)
                 }
-                _ => None,
+                Some(_) => Err("not_granted"),
             };
+            let granted = judged.ok();
             let issued = match granted {
                 None => Err(R_DENIED),
                 Some(p) => {
@@ -1560,6 +1606,20 @@ impl<'h> Resolver<'h> {
                     "a credential was not issued"
                 ),
             }
+            self.host.issue_recorded(&IssueRecord {
+                resource,
+                principal: self.principal.map_or("", |p| p.subject),
+                outcome: if issued.is_ok() {
+                    ISSUE_ISSUED
+                } else {
+                    ISSUE_DENIED
+                },
+                reason: match (&issued, judged) {
+                    (Ok(_), _) => ISSUE_ISSUED,
+                    (Err(_), Ok(_)) => "store_refused",
+                    (Err(_), Err(reason)) => reason,
+                },
+            });
             let reply = reply.get_or_insert_with(Reply::new);
             let put = match &issued {
                 Ok((credential, expires_at_s)) => {

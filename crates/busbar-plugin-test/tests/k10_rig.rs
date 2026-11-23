@@ -414,7 +414,10 @@ pub fn resolve(rt: &tokio::runtime::Runtime, host: &KernelIntents<StoreRecords>)
         },
     ];
     let identity = b"identity-records".as_slice();
-    let resolver = Resolver::new(host, None).with_principal(SUBJECT, identity);
+    // A request its route's chain verified, holding its own seat at the instance's ticket desk.
+    let resolver = Resolver::new(host, None)
+        .with_principal(SUBJECT, identity)
+        .with_own_seat(true);
     rt.block_on(resolver.resolve(
         &answer,
         &lent,

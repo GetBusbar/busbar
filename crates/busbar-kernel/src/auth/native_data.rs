@@ -1507,24 +1507,15 @@ impl PendingData {
         })?;
         // Issuance is an authenticated act: from here until this authorization is dropped (the
         // end of the request's serve) a ticket its plane mints for this subject is bound to this
-        // key. Only a principal its route's chain verified is entered. A request a ticket
-        // admitted is not (a ticket never mints the next one), nor is the anonymous principal
-        // (every caller of an open relay shares it: a ticket for it would name nobody). A
-        // principal admitted on a delegated token is entered as one, so that no mint for its
-        // subject (the root's key id) is made while it is served: the ticket would redeem as the
-        // root's row.
+        // key. Who is entered, and how, is [`issuing_seat`]'s rule.
         let issuing = self
             .route
             .ticket
             .as_ref()
-            .filter(|_| self.prepared.ticket_key().is_none() && !self.prepared.is_anonymous())
-            .map(|desk| {
+            .zip(issuing_seat(&self.route, &self.prepared))
+            .map(|(desk, delegated)| {
                 let subject = self.prepared.identity().subject();
-                if self
-                    .prepared
-                    .core_key()
-                    .is_some_and(super::native_keys::CoreKey::delegated)
-                {
+                if delegated {
                     desk.serving_delegate(subject, &key)
                 } else {
                     desk.serving(subject, &key)
@@ -1542,6 +1533,25 @@ impl PendingData {
             deadline: self.deadline,
         })
     }
+}
+
+/// How a request `prepared` on `route` is entered in its plane instance's ticket desk for the life
+/// of its serve: `Some(false)` as a principal a ticket may be minted for, `Some(true)` as one
+/// admitted on a delegated token (entered so that no mint for its subject, the root's key id, is
+/// made while it is served: the ticket would redeem as the root's row), `None` not at all. Only a
+/// principal its route's chain verified is entered: never a request a ticket admitted (a ticket
+/// never mints the next one), nor the anonymous principal (every caller of an open relay shares
+/// it: a ticket for it would name nobody), nor any where core's ticket store is shut. The one rule
+/// for the seat ([`PendingData::complete`]) and for a request's right to issue as itself
+/// ([`DataAuthorization::issues_as_itself`], [`NativeDataPending::issues_as_itself`]).
+fn issuing_seat(route: &NativeDataRoute, prepared: &PreparedNativeIdentity) -> Option<bool> {
+    (route.ticket.is_some() && prepared.ticket_key().is_none() && !prepared.is_anonymous()).then(
+        || {
+            prepared
+                .core_key()
+                .is_some_and(super::native_keys::CoreKey::delegated)
+        },
+    )
 }
 
 pub enum DataPreparationFailed {
@@ -1645,13 +1655,6 @@ pub struct DataAuthorization {
     /// ticket minted for it ([`PendingData::complete`]).
     _issuing: Option<Serving>,
 }
-/// RED-FIRST STAND-IN: integration lets every authorization ask for an issue.
-#[cfg(test)]
-impl DataAuthorization {
-    pub(crate) fn issues_as_itself(&self) -> bool {
-        true
-    }
-}
 impl DataAuthorization {
     /// The delegate claims when the principal was admitted on a delegated `bbd_` token: the
     /// unit this authorization opens carries them, so its key is never re-read as the root's row.
@@ -1665,6 +1668,13 @@ impl DataAuthorization {
     /// stored none); `None` when a principal's credential did, not a ticket.
     pub fn ticket_record(&self) -> Option<&[u8]> {
         self.prepared.ticket_record()
+    }
+
+    /// Whether this request holds its own seat at its plane instance's ticket desk as a principal a
+    /// ticket may be minted for ([`issuing_seat`]): the only request a credential is issued for. A
+    /// request a ticket admitted holds none, whoever else of its subject is served.
+    pub(crate) fn issues_as_itself(&self) -> bool {
+        issuing_seat(&self.route, &self.prepared) == Some(false)
     }
 
     /// The resource (`<kind>:<value>`) the credential core issued that admitted this request was
@@ -2297,13 +2307,6 @@ pub struct NativeDataPending {
     /// The governed key admission admitted the principal as ([`governed_key`]): what ENTITLE judges it by.
     key: Arc<VirtualKey>,
 }
-/// RED-FIRST STAND-IN: integration lets every DATA unit ask for an issue.
-#[cfg(test)]
-impl NativeDataPending {
-    pub(crate) fn issues_as_itself(&self) -> bool {
-        true
-    }
-}
 impl NativeDataPending {
     pub(crate) fn take_refusal(
         &self,
@@ -2431,6 +2434,12 @@ impl NativeDataPending {
         self.prepared
             .core_key()
             .is_some_and(super::native_keys::CoreKey::delegated)
+    }
+    /// Whether this unit holds its own seat at its plane instance's ticket desk as a principal a
+    /// ticket may be minted for ([`issuing_seat`], held by its authorization in custody): the only
+    /// DATA unit a credential is issued from (`port_session::Once::data_issue`).
+    pub(crate) fn issues_as_itself(&self) -> bool {
+        issuing_seat(&self.route, &self.prepared) == Some(false)
     }
     /// Only the original physical request's verified bearer can delegate. Ticket, anonymous,
     /// issuer and plugin identities carry no such proof. Nested and hook units own no physical admission.
