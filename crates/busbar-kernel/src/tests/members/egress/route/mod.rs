@@ -98,7 +98,9 @@ impl Routed {
 
 impl Node {
     pub fn with_lanes(lanes: &[&'static str]) -> Self {
-        let rt = tokio::runtime::Builder::new_current_thread()
+        // The walk's `pool` label is the fallback plane's member-set word (D287): state it.
+        crate::test_hooks::bind_metric_words_plane();
+        let rt =tokio::runtime::Builder::new_current_thread()
             .enable_time()
             .start_paused(true)
             .build()
