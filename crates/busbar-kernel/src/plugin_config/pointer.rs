@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! Declared config positions (D_SECRET_PATH, D_TRUST_PATH, D_DEST_PATH, D_REF_PATH): RFC 6901 JSON Pointers in
-//! which a `*` token stands for any array index (IF §8 `secret_path`). Expanded against one config into the
+//! which a `*` token stands for any object key or array index. Expanded against one config into the
 //! concrete pointers present in it; an absent position binds nothing.
 
 use serde_json::Value;
@@ -80,6 +80,14 @@ fn walk(node: &Value, tokens: &[String], at: &mut String, out: &mut Vec<String>)
                 at.truncate(mark);
             }
         }
+        Value::Object(map) if head == "*" => {
+            for (key, child) in map {
+                at.push('/');
+                escape_into(at, key);
+                walk(child, rest, at, out);
+                at.truncate(mark);
+            }
+        }
         Value::Object(map) => {
             if let Some(child) = map.get(head.as_str()) {
                 at.push('/');
@@ -99,15 +107,12 @@ fn itoa(i: usize) -> String {
     s
 }
 
-/// Whether the concrete pointer `at` is named by `pattern` (`*` matching any array index token).
+/// Whether the concrete pointer `at` is named by `pattern` (`*` matching any object key or array index).
 pub(super) fn matches(pattern: &str, at: &str) -> bool {
     let (Some(p), Some(a)) = (tokens(pattern), tokens(at)) else {
         return false;
     };
-    p.len() == a.len()
-        && p.iter().zip(a.iter()).all(|(p, a)| {
-            p == a || (p == "*" && !a.is_empty() && a.bytes().all(|b| b.is_ascii_digit()))
-        })
+    p.len() == a.len() && p.iter().zip(a.iter()).all(|(p, a)| p == "*" || p == a)
 }
 
 /// Whether `at` is `prefix` or lies beneath it.
