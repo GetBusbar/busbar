@@ -35,6 +35,8 @@ fn exact_owned_request_result_outlives_workspace_without_losing_output_credit() 
 }
 
 fn key() -> Key {
+    // The member set label is the bound fallback plane's word (D298).
+    crate::test_hooks::bind_metric_words_plane();
     Key::from_parts(
         crate::telemetry::REQUEST_PHASE_DURATION,
         vec![
@@ -252,6 +254,7 @@ fn missing_nonce_capacity_and_invalid_samples_have_bounded_drop_reasons() {
 
 #[test]
 fn bounded_projection_selects_stable_labels_and_reports_all_omissions() {
+    crate::test_hooks::bind_metric_words_plane();
     let source = make_source();
     for i in (0..40).rev() {
         let key = Key::from_parts(
@@ -288,8 +291,8 @@ fn bounded_projection_selects_stable_labels_and_reports_all_omissions() {
     // Adopted r2 rejects malformed metadata before retaining a row: one loss, not omission.
     assert_eq!(snapshot.omitted_identities, 8);
     assert_eq!(snapshot.dropped[5], 1);
-    assert_eq!(snapshot.identities[0].pool, "pool-00");
-    assert_eq!(snapshot.identities[31].pool, "pool-31");
+    assert_eq!(snapshot.identities[0].member_set, "pool-00");
+    assert_eq!(snapshot.identities[31].member_set, "pool-31");
     for identity in &snapshot.identities {
         assert_eq!(identity.count, identity.bins.iter().sum::<u64>());
         assert_eq!(identity.sum_us, identity.count * 1000);
