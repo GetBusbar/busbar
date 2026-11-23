@@ -31660,7 +31660,7 @@
                 }
               }
             },
-            "description": "`invalid_request`: malformed body / unknown field, an id or name exceeds its length cap, invalid mint-time `labels`: a reserved or non-Prometheus label name, or too many/too long, bad `expires_in` / `expires_at`, `parent` was given without `group`, invalid tree: dangling/cyclic parent or depth, malformed `Idempotency-Key` header (1..128 of `A-Z a-z 0-9 . _ : -`); nothing was done",
+            "description": "`invalid_request`: malformed body / unknown field, an id or name exceeds its length cap, invalid mint-time `labels`: a reserved or invalid metric label name, or too many/too long, bad `expires_in` / `expires_at`, `parent` was given without `group`, invalid tree: dangling/cyclic parent or depth, malformed `Idempotency-Key` header (1..128 of `A-Z a-z 0-9 . _ : -`); nothing was done",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",

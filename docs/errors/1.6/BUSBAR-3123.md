@@ -24,15 +24,15 @@ Fix the field the message names under `providers.<name>:`; docs/providers.md doc
 
 ```text
 providers:
-  openai:
-    base_url: https://api.openai.com
-    path: v1/chat/completions
+  example-provider:
+    base_url: https://api.example.com
+    path: v1/resource
 ```
 
 Busbar reports:
 
 ```text
-BUSBAR-3123: provider 'openai' path 'v1/chat/completions' must begin with '/': a path override is appended to base_url verbatim, so a path that does not start with '/' fuses into the host (e.g. base_url + 'v1/chat/completions') and can redirect signed traffic to an attacker-controlled host. See https://getbusbar.com/docs/1.6/errors/BUSBAR-3123
+BUSBAR-3123: provider 'example-provider' path 'v1/resource' must begin with '/': a path override is appended to base_url verbatim, so a path that does not start with '/' fuses into the host (e.g. base_url + 'v1/resource') and can redirect signed traffic to an attacker-controlled host. See https://getbusbar.com/docs/1.6/errors/BUSBAR-3123
 ```
 
 ---
