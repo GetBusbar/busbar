@@ -233,10 +233,10 @@ fn sigv4_is_verified_inbound_and_signed_outbound() {
     let over = vec![b'x'; BODY_CAP + 1];
     let at_cap = send(data_port, &host, &path, &bogus, &over);
     assert_eq!(
-        (at_cap.status, at_cap.header("x-amzn-errortype"), at_cap.body.as_slice()),
-        (413, Some("ValidationException"), br#"{"__type":"ValidationException","message":"request body exceeds the maximum allowed size"}"#.as_slice()),
-        "a body over the cap under a malformed SigV4 line is refused before a verifier: \
-         {}\nlog:\n{}",
+        (at_cap.status, at_cap.masked()),
+        (403, bad_sig.masked()),
+        "an unverified caller with an over-cap body gets the opaque auth refusal (the size \
+         refusal needs a verified caller): {}\nlog:\n{}",
         at_cap.text,
         node.log()
     );
@@ -249,10 +249,9 @@ fn sigv4_is_verified_inbound_and_signed_outbound() {
     let signed_over = sign_client_request(&vk_akid, &vk_secret, &host, &path, &over);
     let refused = send(data_port, &host, &path, &signed_over, &over);
     assert_eq!(
-        (refused.status, refused.masked()),
-        (413, at_cap.masked()),
-        "a correctly signed body over the cap keeps the same exact size refusal: \
-         {}\nlog:\n{}",
+        (refused.status, refused.header("x-amzn-errortype"), refused.body.as_slice()),
+        (413, Some("ValidationException"), br#"{"__type":"ValidationException","message":"request body exceeds the maximum allowed size"}"#.as_slice()),
+        "a correctly signed body over the cap gets the exact size refusal: {}\nlog:\n{}",
         refused.text,
         node.log()
     );
@@ -694,7 +693,7 @@ impl Node {
     fn mint_aws_key(&self, admin_port: u16) -> json::Value {
         let r = self.mint(
             admin_port,
-            br#"{"name":"sigv4-both-ways","issue":["sigv4"]}"#,
+            br#"{"name":"sigv4-both-ways","allowed_pools":["*"],"issue":["sigv4"]}"#,
         );
         if r.status != 201 {
             self.fail(&format!(

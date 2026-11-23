@@ -10,18 +10,15 @@ use busbar_contract::abi::transport::{FAULT_CALLER, FAULT_HEALTHY};
 use busbar_contract::auth_calls::{AuthField, Fielding, Fields, FieldsRequest, OutboundAuth};
 use busbar_contract::caps::{Pass, Route};
 use busbar_contract::conn::{
-    ConnError, ConnId, Conns, HeadDefaults, InstanceId, NeedId, OpenDesc, Piece, PieceKind,
-    PollConns, Ticket,
+    ConnError, ConnId, HeadDefaults, InstanceId, NeedId, OpenDesc, Piece, PieceKind,
 };
 use busbar_contract::ids::StreamId;
 use busbar_contract::transport::codes::{FAULT_HARD, FAULT_NONE, FAULT_TRANSIENT};
 use busbar_contract::transport::wire::{WireFault, WireStatusClass};
-use busbar_contract::transport::ConnFacts;
 use busbar_kernel_egress::{
     ports::{
-        Admit, BoxFut, Breaker, Capacity, Classified, DestinationId, Dispatched, Disposition,
-        DurabilityUnavailable, Journal, Outcome, Permit, PermitHandle, Telemetry, Unavailable,
-        UpstreamStatus,
+        Admit, Breaker, Classified, DestinationId, Dispatched, Disposition, DurabilityUnavailable,
+        Journal, MemberPermits, Outcome, Telemetry, Unavailable, UpstreamStatus,
     },
     Failover, Member, OnExhausted, Pool,
 };
@@ -130,7 +127,7 @@ fn piece(kind: PieceKind, len: usize, status: Option<(u32, Option<u64>)>) -> Pie
     }
 }
 
-impl Conns for Table {
+impl Table {
     fn open_with_security(
         &self,
         caller: InstanceId,
@@ -291,15 +288,6 @@ impl Conns for Table {
         self.texts.lock().unwrap().push(text);
         Ok(b.len())
     }
-    fn read(&self, _: InstanceId, _: ConnId, _: Ticket, _: &mut [u8]) -> Result<Piece, ConnError> {
-        Err(ConnError::Pending)
-    }
-    fn wait(&self, _: InstanceId, _: &[ConnId], _: Ticket) -> Result<usize, ConnError> {
-        Err(ConnError::Pending)
-    }
-    fn facts(&self, _: InstanceId, _: ConnId) -> Result<ConnFacts, ConnError> {
-        Ok(ConnFacts::default())
-    }
     fn close(&self, _: InstanceId, _: ConnId) -> Result<(), ConnError> {
         self.closed.fetch_add(1, Ordering::SeqCst);
         let callback = self.on_close.lock().unwrap().clone();
@@ -308,9 +296,7 @@ impl Conns for Table {
         }
         Ok(())
     }
-}
 
-impl PollConns for Table {
     fn failure_cause(
         &self,
         _: InstanceId,
@@ -338,7 +324,7 @@ impl PollConns for Table {
             ));
         }
         Ok(HeadDefaults {
-            lines,
+            lines: lines.into(),
             states_length: self.states_length.load(std::sync::atomic::Ordering::SeqCst),
         })
     }
@@ -380,6 +366,63 @@ impl PollConns for Table {
             .unwrap_or_default();
         buf[..b.len()].copy_from_slice(&b);
         Poll::Ready(Ok(p))
+    }
+
+    /// The walk's connection calls over this table, as the root builds them over the connector.
+    /// The table states no message kind and no close code, and carries no locate answer; an owned
+    /// head is lent to the open as its fields, as a table that keeps none lends it.
+    fn egress_conns(self: &Arc<Self>) -> Arc<crate::plane_driver::EgressConns> {
+        let (locate, open, write, read) = (
+            Arc::clone(self),
+            Arc::clone(self),
+            Arc::clone(self),
+            Arc::clone(self),
+        );
+        let (cause, close) = (Arc::clone(self), Arc::clone(self));
+        Arc::new(crate::plane_driver::EgressConns {
+            locate_head: Box::new(
+                move |owner: InstanceId, need: NeedId, target: &str, timeout_ms: u64| {
+                    locate
+                        .head_defaults(owner, need, target, timeout_ms)
+                        .map(|defaults| (defaults, None))
+                },
+            ),
+            open_owned: Box::new(
+                move |caller: InstanceId,
+                      need: NeedId,
+                      desc: &OpenDesc<'_>,
+                      head: busbar_contract::conn::OwnedHead,
+                      require_secure: bool,
+                      _: Option<&Arc<busbar_contract::conn::LocatedTarget>>| {
+                    let fields = head.view();
+                    open.open_with_security(
+                        caller,
+                        need,
+                        &OpenDesc {
+                            fields: &fields,
+                            ..desc.clone()
+                        },
+                        require_secure,
+                    )
+                },
+            ),
+            write: Box::new(
+                move |caller: InstanceId, conn: ConnId, bytes: &[u8], end: bool, text: bool| {
+                    write.write(caller, conn, bytes, end, text)
+                },
+            ),
+            poll_read: Box::new(
+                move |caller: InstanceId, conn: ConnId, cx: &mut Context<'_>, buf: &mut [u8]| {
+                    read.poll_read(caller, conn, cx, buf)
+                },
+            ),
+            failure_cause: Box::new(move |caller: InstanceId, conn: ConnId| {
+                cause.failure_cause(caller, conn)
+            }),
+            message_text: Box::new(|_: InstanceId, _: ConnId| None),
+            close_code: Box::new(|_: InstanceId, _: ConnId| None),
+            close: Box::new(move |caller: InstanceId, conn: ConnId| close.close(caller, conn)),
+        })
     }
 }
 
@@ -492,27 +535,6 @@ impl Breaker for Book {
 #[path = "retirement_tests.rs"]
 mod retirement_tests;
 
-#[derive(Debug)]
-struct Slot(DestinationId);
-impl PermitHandle for Slot {
-    fn destination(&self) -> DestinationId {
-        self.0
-    }
-}
-
-struct Free;
-impl Capacity for Free {
-    fn try_acquire(&self, d: DestinationId) -> Option<Permit> {
-        Some(Permit::new(Box::new(Slot(d))))
-    }
-    fn acquire_any<'a>(
-        &'a self,
-        _: &'a [DestinationId],
-    ) -> BoxFut<'a, Option<(DestinationId, Permit)>> {
-        Box::pin(async { None })
-    }
-}
-
 /// The runtime's timer, as the host clock sleeps on it.
 pub(super) fn tokio_sleep(at: std::time::Instant) -> busbar_contract::clock::Sleep {
     Box::pin(tokio::time::sleep_until(tokio::time::Instant::from_std(at)))
@@ -584,7 +606,7 @@ impl Fielding for Done {
     }
 }
 impl OutboundAuth for Bearer {
-    fn fields_now(&self, _: u64, r: &FieldsRequest) -> Option<Fields> {
+    fn fields_now(&self, _: u64, r: &FieldsRequest<'_>) -> Option<Fields> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         if self.stall.load(Ordering::SeqCst) {
             return None;
@@ -597,13 +619,17 @@ impl OutboundAuth for Bearer {
                 .as_ref()
                 .map(|c| c.expose(&crate::seal::lend()).clone()),
         );
-        self.facts
+        self.facts.lock().unwrap().push((
+            r.method.to_vec(),
+            r.authority.to_owned(),
+            r.path.to_vec(),
+        ));
+        self.points
             .lock()
             .unwrap()
-            .push((r.method.clone(), r.authority.clone(), r.path.clone()));
-        self.points.lock().unwrap().push((r.point, r.body.clone()));
-        self.extensions.lock().unwrap().push(r.extensions.clone());
-        self.heads.lock().unwrap().push(r.headers.clone());
+            .push((r.point, r.body.map(<[u8]>::to_vec)));
+        self.extensions.lock().unwrap().push(r.extensions.to_vec());
+        self.heads.lock().unwrap().push(r.head().cloned().collect());
         Some(Fields::Ready(vec![AuthField {
             name: b"authorization".to_vec(),
             value: b"Bearer sk-test".to_vec().into(),
@@ -612,15 +638,22 @@ impl OutboundAuth for Bearer {
             require_secure: self.require_secure.load(Ordering::SeqCst),
         }]))
     }
-    fn fields(&self, h: u64, r: FieldsRequest, _: u64) -> Box<dyn Fielding> {
+    fn fields(&self, h: u64, r: &FieldsRequest<'_>, _: u64) -> Box<dyn Fielding> {
         if self.stall.load(Ordering::SeqCst) {
             return Box::new(Never);
         }
-        Box::new(Done(self.fields_now(h, &r).unwrap_or(Fields::Failed)))
+        Box::new(Done(self.fields_now(h, r).unwrap_or(Fields::Failed)))
     }
 }
 
 const POOL: &str = "p";
+
+/// The candidates `far` shows the hooks, in pool order; `None` when it has none to show.
+fn shown(far: &impl FarEnd, t: &Pass<Route>) -> Option<Vec<crate::plane_driver::CandidateFacts>> {
+    let mut list = Vec::new();
+    let shows = far.candidates(t, &mut |facts, _| list.push(facts));
+    shows.then_some(list)
+}
 
 struct Rig {
     table: Arc<Table>,
@@ -701,9 +734,9 @@ fn rig(
     pool.on_exhausted = on_exhausted;
     let egress = Egress {
         caller: InstanceId(9),
-        conns: table.clone(),
+        conns: table.egress_conns(),
         breaker: crate::plane_driver::fixed_breaker(book.clone()),
-        capacity: Arc::new(Free),
+        capacity: Arc::new(MemberPermits::default()),
         clock: busbar_contract::clock::HostClock::system(tokio_sleep),
         journal: Arc::clone(&journal) as Arc<dyn Journal>,
         telemetry: Arc::new(Quiet),
@@ -1280,10 +1313,10 @@ async fn host_member_binding_confines_candidates_dispatch_and_followup() {
         allowed_member: Some("m1".into()),
         ..route()
     });
-    let candidates = far.candidates(&t).unwrap();
-    assert_eq!(candidates.members.len(), 1);
+    let candidates = shown(&far, &t).unwrap();
+    assert_eq!(candidates.len(), 1);
     assert_eq!(
-        candidates.members[0].idx, 1,
+        candidates[0].idx, 1,
         "hook indices retain original pool positions"
     );
     assert!(matches!(far.member(&t, 1).await, Pick::Member { name, .. } if name == "m1"));
@@ -1320,9 +1353,9 @@ async fn member_grants_confine_candidates_and_dispatch_per_pool() {
         ])),
         ..route()
     });
-    let candidates = far.candidates(&t).unwrap();
-    assert_eq!(candidates.members.len(), 1);
-    assert_eq!(candidates.members[0].idx, 1);
+    let candidates = shown(&far, &t).unwrap();
+    assert_eq!(candidates.len(), 1);
+    assert_eq!(candidates[0].idx, 1);
     assert!(matches!(far.member(&t, 1).await, Pick::Member { name, .. } if name == "m1"));
     assert!(far.send(&t, request()).await);
     drain(&far, &t).await;
@@ -1353,9 +1386,9 @@ async fn native_member_grants_match_qualified_identity_and_deny_absent_pools() {
         )]))),
         ..route()
     });
-    let candidates = far.candidates(&t).unwrap();
-    assert_eq!(candidates.members.len(), 1);
-    assert_eq!(candidates.members[0].idx, 1);
+    let candidates = shown(&far, &t).unwrap();
+    assert_eq!(candidates.len(), 1);
+    assert_eq!(candidates[0].idx, 1);
     assert!(
         matches!(far.member(&t, 1).await, Pick::Member { name, .. } if name == "plane\u{1f}m1")
     );
@@ -1370,7 +1403,7 @@ async fn native_member_grants_match_qualified_identity_and_deny_absent_pools() {
         )]))),
         ..route()
     });
-    assert!(denied.candidates(&t).unwrap().members.is_empty());
+    assert!(shown(&denied, &t).unwrap().is_empty());
     assert!(matches!(denied.member(&t, 1).await, Pick::Exhausted { .. }));
 }
 
@@ -1730,15 +1763,11 @@ async fn a_need_walks_only_the_members_whose_capacity_meets_it() {
 
     let far = r.egress.unit(route());
     far.need(&t, &[need("window", 1000)]);
-    assert_eq!(
-        far.candidates(&t).unwrap().members.len(),
-        2,
-        "at the need is enough"
-    );
+    assert_eq!(shown(&far, &t).unwrap().len(), 2, "at the need is enough");
     far.need(&t, &[need("window", 2000)]);
-    let candidates = far.candidates(&t).unwrap();
-    assert_eq!(candidates.members.len(), 1);
-    assert_eq!(candidates.members[0].idx, 1);
+    let candidates = shown(&far, &t).unwrap();
+    assert_eq!(candidates.len(), 1);
+    assert_eq!(candidates[0].idx, 1);
     assert!(matches!(far.member(&t, 1).await, Pick::Member { name, .. } if name == "m1"));
 
     let far = r.egress.unit(route());
@@ -1747,7 +1776,7 @@ async fn a_need_walks_only_the_members_whose_capacity_meets_it() {
 
     let far = r.egress.unit(route());
     far.need(&t, &[need("window", 8000)]);
-    assert!(far.candidates(&t).unwrap().members.is_empty());
+    assert!(shown(&far, &t).unwrap().is_empty());
     assert!(!matches!(far.member(&t, 1).await, Pick::Member { .. }));
     assert!(
         r.table.opened.lock().unwrap().is_empty(),
@@ -2914,24 +2943,24 @@ async fn the_hooks_constraint_orders_and_restricts_the_pick() {
     let described = Arc::new(foldhash::HashMap::from_iter([(
         "m2".to_string(),
         MemberFacts {
-            tags: vec!["baa".to_string()],
-            tier: Some("gold".to_string()),
+            tags: Arc::from(["baa".to_string()]),
+            tier: Some(Text::fixed("gold")),
             ..MemberFacts::default()
         },
     )]));
     let far = r.egress.unit(route()).described(described);
-    let candidates = far
-        .candidates(&t)
-        .expect("the walk names its pool's members");
-    assert_eq!(candidates.pool, POOL);
+    let candidates = shown(&far, &t).expect("the walk names its pool's members");
+    assert_eq!(
+        far.scope(&t).map(|scope| scope.pool),
+        Some(Text::fixed(POOL))
+    );
     let names: Vec<(usize, &str, &str)> = candidates
-        .members
         .iter()
         .map(|c| (c.idx, c.model.as_str(), c.provider.as_str()))
         .collect();
     assert_eq!(names, [(0, "m0", "p0"), (1, "m1", "p1"), (2, "m2", "p2")]);
-    assert_eq!(candidates.members[2].tags, ["baa"]);
-    assert_eq!(candidates.members[2].tier.as_deref(), Some("gold"));
+    assert_eq!(&candidates[2].tags[..], ["baa"]);
+    assert_eq!(candidates[2].tier.as_deref(), Some("gold"));
 
     far.constrain(
         &t,
@@ -3607,7 +3636,7 @@ struct ByHandle {
 }
 
 impl OutboundAuth for ByHandle {
-    fn fields_now(&self, handle: u64, _: &FieldsRequest) -> Option<Fields> {
+    fn fields_now(&self, handle: u64, _: &FieldsRequest<'_>) -> Option<Fields> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         Some(Fields::Ready(vec![AuthField {
             name: b"authorization".to_vec(),
@@ -3617,8 +3646,8 @@ impl OutboundAuth for ByHandle {
             require_secure: false,
         }]))
     }
-    fn fields(&self, h: u64, r: FieldsRequest, _: u64) -> Box<dyn Fielding> {
-        Box::new(Done(self.fields_now(h, &r).unwrap_or(Fields::Failed)))
+    fn fields(&self, h: u64, r: &FieldsRequest<'_>, _: u64) -> Box<dyn Fielding> {
+        Box::new(Done(self.fields_now(h, r).unwrap_or(Fields::Failed)))
     }
 }
 
@@ -5456,7 +5485,7 @@ async fn native_retry_mints_for_the_actual_second_destination() {
                 NativeBindingSpec {
                     key: SelectedRouteKey {
                         plane: "plane".into(),
-                        pool: "p".into(),
+                        member_set: "p".into(),
                         member: name.clone().into(),
                     },
                     destination,
