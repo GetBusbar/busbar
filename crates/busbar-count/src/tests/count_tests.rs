@@ -389,6 +389,21 @@ fn multiplying_a_count_by_a_rate_is_exact_or_a_refusal() {
 }
 
 #[test]
+fn multiplication_checks_the_scaled_product_when_the_raw_product_overflows() {
+    for (count, rate, expected) in [
+        (MAX, Count::ONE, Ok(MAX)),
+        (MIN, Count::ONE, Ok(MIN)),
+        (MIN, ok("-1"), Err(CountError::Overflow)),
+        (MIN, ok("0.015625"), Ok(Count::from_micros(i128::MIN / 64))),
+        (MAX, ok("0.5"), Err(CountError::Inexact)),
+        (MAX, ok("1.5"), Err(CountError::Inexact)),
+    ] {
+        assert_eq!(count.checked_mul(rate), expected, "{count} * {rate}");
+        assert_eq!(rate.checked_mul(count), expected, "{rate} * {count}");
+    }
+}
+
+#[test]
 fn whole_multiples_and_whole_constructors_are_checked() {
     assert_eq!(Count::from_integer(27), Ok(ok("27")));
     assert_eq!(Count::from_integer(0), Ok(Count::ZERO));
