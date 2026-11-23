@@ -33,6 +33,8 @@ pub mod selected_policy;
 pub(crate) mod selected_resource;
 pub mod unit_checkpoint;
 mod unit_checkpoint_counts;
+pub mod unit_window;
+pub mod units;
 pub use crate::off_path::governance::unit_checkpoint_store;
 
 use crate::diagnostics::{
