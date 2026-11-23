@@ -7,7 +7,7 @@
 //! `routes.<id>.auth`; [`classify`] picks the one class one request runs under (a ticket beside a principal is
 //! decided per request); [`admit`] runs that class and answers what `PlaneIn` carries ([`Admitted`]: `auth`,
 //! `identity`, `ticket_record`) or the [`ClientRefusal`] the request gets. A refusal is rendered by the plane in
-//! its own dialect (`render(RENDER_REFUSAL)`, [`refuse`]); [`plain_refusal`] is core's own text when the plane
+//! its own wire format (`render(RENDER_REFUSAL)`, [`refuse`]); [`plain_refusal`] is core's own text when the plane
 //! cannot render it.
 //!
 //! The verified principal is an input: the data auth chain (`auth/chain_run.rs`) runs before this and hands its

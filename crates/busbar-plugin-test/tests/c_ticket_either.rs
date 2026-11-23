@@ -139,7 +139,7 @@ fn ticket_either_arms() {
     use busbar_contract::records::VirtualKey;
     use busbar_kernel::auth::admission_table::{decide, Decision, Target, Verified};
     use busbar_kernel::auth::native_ticket::{
-        IssuerBound, Issuers, NativeTicketVerifier, Redeem, TicketJudged, TicketRefused,
+        IssuerBound, Issuers, NativeTicketVerifier, TicketDoor, TicketJudged, TicketRefused,
         TICKET_DOOR,
     };
     use busbar_kernel::auth::route_record::{
@@ -183,7 +183,7 @@ fn ticket_either_arms() {
     };
     let (door_a, door_b) = (replica(), replica());
     let verifier = |door: &Arc<Door>| {
-        NativeTicketVerifier::new(Arc::clone(door) as Arc<dyn Redeem>, who(), TICKET_DOOR)
+        NativeTicketVerifier::new(Arc::clone(door) as Arc<TicketDoor>, who(), TICKET_DOOR)
     };
     let (replica_a, replica_b) = (verifier(&door_a), verifier(&door_b));
     let mint = |ttl_s: u64| -> String {

@@ -925,7 +925,7 @@ pub(crate) fn group_provision_build(
     cfg: crate::config::GroupCfg,
 ) -> Result<crate::state::App, crate::config::transaction::TxnError> {
     use crate::config::transaction::TxnError;
-    use crate::governance::group_provision::{pool_known, MAX_GROUP_NAME_LEN};
+    use crate::governance::group_provision::{member_set_known, MAX_GROUP_NAME_LEN};
     if name.trim().is_empty() {
         return Err(TxnError::Validation("group name must not be empty".into()));
     }
@@ -939,7 +939,7 @@ pub(crate) fn group_provision_build(
     let mut groups = current.groups_registry.clone();
     groups.insert(name.to_string(), cfg);
     let mut errors = Vec::new();
-    crate::config::groups::validate_groups(&groups, &|p| pool_known(current, p), &mut errors);
+    crate::config::groups::validate_groups(&groups, &|p| member_set_known(current, p), &mut errors);
     if !errors.is_empty() {
         return Err(TxnError::Validation(format!(
             "invalid group `{name}`: {}",
@@ -1123,7 +1123,7 @@ impl crate::governance::money_view::Inputs {
                     .map(|m| (m.model.clone(), m.era, m.cur.clone()))
                     .collect(),
             },
-            card: cost.generation(),
+            cost_generation: cost.generation(),
             history,
         }
     }

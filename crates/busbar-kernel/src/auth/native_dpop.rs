@@ -185,7 +185,12 @@ pub(crate) fn received_at(public: &str, path: &str) -> Option<String> {
     if !path.starts_with('/') || path.contains(['?', '#']) {
         return None;
     }
-    Some([scheme, "://", authority, path].concat())
+    let mut url = String::with_capacity(scheme.len() + 3 + authority.len() + path.len());
+    url.push_str(scheme);
+    url.push_str("://");
+    url.push_str(authority);
+    url.push_str(path);
+    Some(url)
 }
 
 /// What the issuer's verdict on a DPoP presentation means to admission: only a live grant whose

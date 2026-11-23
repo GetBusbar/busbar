@@ -5,7 +5,7 @@
 //! No ExportPort double: the webhook makes actual HTTP requests; metrics routes come from the image.
 use super::*;
 use crate::root::export_observer::{ExportGeneration, ExportObservers};
-use busbar_contract::export_calls::{Delivered, ExportCalls, ExportDropReason, ExportLossKind};
+use busbar_contract::export_calls::{Delivered, ExportDropReason, ExportLossKind};
 use busbar_contract::export_stream::ExportStream;
 use busbar_kernel::export::pump::{PortDoor, StopReport};
 use std::path::{Path, PathBuf};
