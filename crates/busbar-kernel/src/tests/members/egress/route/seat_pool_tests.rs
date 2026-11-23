@@ -364,7 +364,7 @@ fn a_registration_member_rides_every_member_target_need() {
             "{}: an http(s) registration rides one more need, its WebSocket spelling",
             member.upstream
         );
-        let (ride, keep) = &route.rides[0];
+        let (ride, keep) = route.rides.first_key_value().expect("the one ride");
         assert!(
             needs.insert(*ride),
             "{}: no two needs of a seat are the same, own or ridden",
