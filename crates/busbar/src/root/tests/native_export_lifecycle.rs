@@ -1039,7 +1039,7 @@ async fn installed_export_routes_and_restart_pending_follow_add_remove_and_rever
         200,
         "the installed native image actually renders its declared route"
     );
-    let handle = busbar_kernel::state::AppHandle::new(boot.clone());
+    let handle = Arc::new(busbar_kernel::state::AppHandle::new(boot.clone()));
     let replacement = "replacement-metrics";
     let mut changed = fixture.document.clone();
     let definition = changed["export"]
