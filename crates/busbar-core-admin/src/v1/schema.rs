@@ -43,6 +43,9 @@ pub struct KeyView {
     /// The identity-provider instance that minted a self-serve key.
     pub minted_via: Option<String>,
     pub idp_subject: Option<String>,
+    /// The audience (one protected resource) every token of this key is bound to; omitted on a key minted without one. Set at mint, never changed by `PATCH`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub aud: Option<String>,
     pub binding_mode: Option<String>,
     /// The admin grant (ADMIN-API r5 section 2.1): `{scope, verbs, verbs_all}`; `null` on a data-plane key.
     pub admin: Option<KeyAdminView>,
@@ -143,6 +146,9 @@ pub struct CreatedKeyView {
     /// The identity-provider instance that minted a self-serve key.
     pub minted_via: Option<String>,
     pub idp_subject: Option<String>,
+    /// The audience (one protected resource) every token of this key is bound to; omitted on a key minted without one. Set at mint, never changed by `PATCH`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub aud: Option<String>,
     pub binding_mode: Option<String>,
     /// The admin grant (ADMIN-API r5 section 2.1): `{scope, verbs, verbs_all}`; `null` on a data-plane key.
     pub admin: Option<KeyAdminView>,
@@ -195,6 +201,9 @@ pub struct RotatedKeyView {
     /// The identity-provider instance that minted a self-serve key.
     pub minted_via: Option<String>,
     pub idp_subject: Option<String>,
+    /// The audience (one protected resource) every token of this key is bound to; omitted on a key minted without one. Set at mint, never changed by `PATCH`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub aud: Option<String>,
     pub binding_mode: Option<String>,
     /// The admin grant (ADMIN-API r5 section 2.1): `{scope, verbs, verbs_all}`; `null` on a data-plane key.
     pub admin: Option<KeyAdminView>,
