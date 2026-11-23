@@ -821,6 +821,14 @@ async fn retirement_the_first_checkpoint_prices_its_answer_lane_on_the_admitted_
         let admitted = admit(7, card_of(expensive));
         // The card changes after the unit was admitted: the next unit is admitted under it.
         let later = admit(8, card_of(!expensive));
+        // SESSION-BUDGET-CUT: a dry budget cuts a live session or stream unit; a request unit finishes.
+        // These are the streamed units of row 21, so each is a session.
+        for ctx in [&admitted, &later] {
+            assert_eq!(
+                crate::plane_driver::MoneySeam::session_opened(&*money, ctx),
+                Ok(())
+            );
+        }
         for ctx in [&admitted, &later] {
             books.served(ctx, ANSWER, "p");
             assert_eq!(
@@ -845,6 +853,9 @@ async fn retirement_the_first_checkpoint_prices_its_answer_lane_on_the_admitted_
             cut(!expensive),
             "the later card prices only the unit admitted under it (expensive: {expensive})"
         );
+        for ctx in [&admitted, &later] {
+            crate::plane_driver::MoneySeam::session_ended(&*money, ctx);
+        }
         money.settle_end(admitted.key, if expensive { 429 } else { 200 });
         money.settle_end(later.key, if expensive { 200 } else { 429 });
         assert_eq!(money.open_units(), 0);

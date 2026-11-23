@@ -39,7 +39,7 @@ use busbar_kernel::plane_driver::port_intents::{
 };
 use busbar_kernel::plane_driver::port_observations::ObsCustody;
 use busbar_kernel::plane_driver::port_serve::TicketGate;
-use busbar_kernel::plane_driver::port_services::{PoolHealthRead, Services};
+use busbar_kernel::plane_driver::port_services::Services;
 use busbar_kernel::plane_driver::port_work::{Binder as WorkBinder, StoreWork};
 use busbar_kernel::plane_grants::{
     SealedTickets, TicketAdmitted, TicketDenied, TicketMint, Tickets,
@@ -224,7 +224,7 @@ fn plane_services(
     judge: Option<Arc<dyn DestJudge>>,
     trust: Option<Arc<CoreTrustBook>>,
     connections: Option<Arc<StoreConnections<Records>>>,
-    pools: Option<Arc<dyn PoolHealthRead>>,
+    pools: Option<Arc<busbar_kernel::plane_driver::LivePools>>,
 ) -> Services {
     Services {
         judge: Some(judge.map_or_else(PlaneJudge::unavailable, PlaneJudge::new)),
@@ -2000,7 +2000,7 @@ impl Steps<'_> {
             .services
             .as_ref()
             .and_then(|s| s.installed_dest_judge());
-        let pools: Arc<dyn PoolHealthRead> = services.plane_pools();
+        let pools = services.plane_pools();
         let intents = KernelIntents::new(
             Arc::new(self.shared.records.clone()),
             self.shared.push.clone(),

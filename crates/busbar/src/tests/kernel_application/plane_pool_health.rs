@@ -10,7 +10,6 @@ use busbar_kernel as kernel;
 use busbar_plugin_abi::fail::refused::{R_NOT_FOUND, R_UNSUPPORTED};
 use kernel::host_services::KernelServices;
 use kernel::plane_driver::port_intents::PoolHealth;
-use kernel::plane_driver::port_services::PoolHealthRead;
 use kernel::state::AppHandle;
 
 use super::misc_ingress_terminal::deployment;

@@ -103,7 +103,7 @@ pub fn live_standing(handle: Arc<crate::state::AppHandle>) -> crate::host_servic
     })
 }
 
-/// POOL_HEALTH's reader over the SERVING generation ([`super::port_services::PoolHealthRead`]). Plane seats are
+/// POOL_HEALTH's reader over the SERVING generation ([`LivePools::pool_health`]). Plane seats are
 /// built before the first App is published and outlive the generations an in-place edit derives, so the reader
 /// is bound late, once, to the process's [`AppHandle`](crate::state::AppHandle) and asks it for the current App on
 /// every read: never a generation it was built beside. It holds the handle weakly (the handle's App holds the
@@ -118,10 +118,11 @@ impl LivePools {
     pub fn bind(&self, handle: &Arc<crate::state::AppHandle>) {
         let _ = self.handle.set(Arc::downgrade(handle));
     }
-}
 
-impl super::port_services::PoolHealthRead for LivePools {
-    fn pool_health(&self, pool: &str) -> Result<super::port_intents::PoolHealth, u32> {
+    /// POOL_HEALTH (IF §8.6 round 16): one pool's health as the serving generation's lane store holds it now,
+    /// read at one clock reading. Errors are generic REFUSED codes: `R_NOT_FOUND` when the serving generation
+    /// configures no such pool, `R_UNSUPPORTED` when no generation is serving yet.
+    pub fn pool_health(&self, pool: &str) -> Result<super::port_intents::PoolHealth, u32> {
         let handle = self
             .handle
             .get()
