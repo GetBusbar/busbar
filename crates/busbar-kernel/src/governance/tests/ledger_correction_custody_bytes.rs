@@ -10,7 +10,7 @@
 //! in the flushed split, because the stored order of what comes out is ascending by era whatever
 //! order the requests arrived in.
 //!
-//! 1.6.0 renamed the custody keys `models` and `model` to `lanes` and `lane` (custody version 2);
+//! 1.6.0 renamed the custody keys `models` and `model` to `lanes` and `lane` (custody born in 1.6.0, version 1 kept);
 //! the custody texts below carry the new keys and nothing else changed. The two basis rows of
 //! `CAPTURED_TARGET` are usage ledger rows, not custody records.
 
