@@ -62,11 +62,26 @@ pub(crate) fn of_images(
             identity: identity.to_owned(),
             ref_schema: schema.to_owned(),
         };
-        for name in images.names(identity) {
-            if sources.insert(name.to_owned(), source.clone()).is_some() {
-                return Err(format!(
-                    "{name}: secret image name is claimed more than once"
-                ));
+        // D_SUGAR aliases are module names too: parsing already accepts them, and the
+        // native axis must check their schema and linkage against the same admitted image.
+        let aliases = images
+            .sugars()
+            .iter()
+            .filter(|sugar| sugar.alias && sugar.identity.as_ref() == identity)
+            .map(|sugar| sugar.word.as_ref());
+        for name in images.names(identity).into_iter().chain(aliases) {
+            match sources.entry(name.to_owned()) {
+                std::collections::btree_map::Entry::Vacant(entry) => {
+                    entry.insert(source.clone());
+                }
+                std::collections::btree_map::Entry::Occupied(entry)
+                    if entry.get().identity != identity =>
+                {
+                    return Err(format!(
+                        "{name}: secret image name is claimed more than once"
+                    ));
+                }
+                std::collections::btree_map::Entry::Occupied(_) => {}
             }
         }
     }
