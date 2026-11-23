@@ -1,5 +1,5 @@
 {
-  "install": "curl -fsSL https://getbusbar.com/install.sh | sh",
+  "install": "curl -fsSL {{downloadOrigin}}/install.sh | {{releaseEnvironment}}sh",
   "part1": {
     "config": "# config.yaml (dev/minimal, open data plane, local trial only)\nconfig_version: 1                    # the 1.6.0 config stamp: an unstamped file is upgraded as a 1.5.5 config\nstore: { module: memory }\nlisten: \"127.0.0.1:8080\"             # loopback: plaintext is allowed for a local trial (one startup warning)\nauth:\n  chain: [anonymous]                 # open: callers present no credential (a missing chain is refused)\n  role_bindings:\n    anonymous:\n      \"*\": { allowed_pools: [\"*\"] }  # deny by default: even the open caller reaches only what is granted\nproviders:\n  anthropic:\n    api_key: { env: ANTHROPIC_KEY }   # the NAME of the env var to read the key from, NOT the key itself\n\npools:                                # the LLM plane's section; its models live inside it\n  models:\n    claude-sonnet-4-5:\n      provider: anthropic",
     "steps": [
