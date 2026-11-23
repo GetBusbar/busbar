@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
 //! What `/stats` reads of the served path's breakers (D5008).
 //!
 //! The breakers a walk records into are the root's, one per plane instance, retained across applies;
