@@ -5,9 +5,6 @@ use super::*;
 
 use busbar_kernel::store::{LaneHealthSnapshot, MemberSetCellHealthSnapshot};
 
-#[cfg(any(test, feature = "test-support"))]
-use crate::diagnostics::{diag_warn, LANE_HARD_DOWN};
-
 mod availability;
 mod breaker;
 pub(crate) use breaker::*;
@@ -23,53 +20,6 @@ pub(crate) fn lane_destination(lane: usize) -> DestinationId {
     DestinationId::new(lane as u64)
 }
 
-impl HealthState {
-    pub(crate) fn restore_health_impl(&self, restored: &[LaneHealthSnapshot]) {
-        for (idx, lane) in self.lanes.iter().enumerate() {
-            let Some(snap) = restored
-                .iter()
-                .find(|s| s.member == lane.member && s.route == lane.route)
-            else {
-                continue;
-            };
-
-            if let (Some(new_cap), true) = (lane.budget.remaining(), snap.budget >= 0) {
-                lane.budget.restore(snap.budget.min(new_cap));
-            }
-            // The lane's lifetime counts live in its cells (summed by `BreakerUnit::lifetime`): the
-            // default cell takes back what the pool cells below do not carry themselves.
-            let pool_err: u64 = snap.cells.iter().map(|cs| cs.err).sum();
-            lane.cell.restore(CellSnapshot {
-                state: snap.breaker_state,
-                cooldown_until: snap.cooldown_until,
-                streak: snap.streak,
-                err: snap.err.saturating_sub(pool_err),
-                ok: snap.ok,
-            });
-            self.unit
-                .restore_client_faults(lane_destination(idx), snap.client_fault);
-            lane.dead.store(snap.dead, Ordering::Relaxed);
-            lane.dead_reason
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone_from(&snap.dead_reason);
-            lane.latency_ewma_bits
-                .store(snap.latency_ewma_bits, Ordering::Relaxed);
-            lane.trips.store(snap.trips, Ordering::Relaxed);
-            lane.last_trip_at
-                .store(snap.last_trip_at, Ordering::Relaxed);
-            for cs in &snap.cells {
-                self.member_set_cell(&cs.pool, idx).restore(CellSnapshot {
-                    state: cs.breaker_state,
-                    cooldown_until: cs.cooldown_until,
-                    streak: cs.streak,
-                    err: cs.err,
-                    ok: 0,
-                });
-            }
-        }
-    }
-}
 
 pub(crate) type MemberSetCellMap = std::collections::HashMap<usize, Vec<(Box<str>, Arc<FsmCell>)>>;
 
@@ -165,20 +115,6 @@ impl HealthState {
             member_set_cells: std::sync::RwLock::new(std::collections::HashMap::new()),
             unit,
         }
-    }
-
-    #[cold]
-    #[inline(never)]
-    pub(crate) fn new_with_limits_restored(
-        lanes: Vec<LaneData>,
-        hard_down_cooldown_secs: u64,
-        max_honored_retry_after_secs: u64,
-        restored: &[LaneHealthSnapshot],
-    ) -> Self {
-        let store =
-            Self::new_with_limits(lanes, hard_down_cooldown_secs, max_honored_retry_after_secs);
-        store.restore_health_impl(restored);
-        store
     }
 
     pub(crate) fn get_lane(&self, lane: usize) -> &Arc<LaneState> {
@@ -479,27 +415,6 @@ impl HealthState {
             let _ = cell.record_success(now);
         }
         cell.count_ok();
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn record_hard_down_for(&self, pool: &str, lane: usize, reason: &str) {
-        let ls = self.get_lane(lane);
-
-        *lock_recover(&ls.dead_reason) = reason.to_string();
-        diag_warn!(
-            LANE_HARD_DOWN,
-            member = %ls.member,
-            reason,
-            cooldown_secs = self.unit.hard_down_cooldown_secs(),
-            "lane hard-down; sticky cooldown (recovers via half-open probe)"
-        );
-        let now_secs = Self::now_secs();
-        if self
-            .cell(pool, lane)
-            .hard_down(now_secs, self.unit.hard_down_cooldown_secs())
-        {
-            self.count_trip(ls, now_secs);
-        }
     }
 }
 

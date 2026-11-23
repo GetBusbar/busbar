@@ -62,77 +62,6 @@ fn make_lane_data(id: usize, max_permits: usize) -> LaneData {
 }
 
 #[test]
-fn test_health_state_follows_identity_across_rebuild() {
-    set_now_for_test(1000);
-
-    let a = HealthState::new(vec![make_lane_data(0, 10), make_lane_data(1, 10)]);
-    let cfg = BreakerCfg::default();
-
-    for _ in 0..5 {
-        a.record_transient_in("p", 1, "5xx", &cfg, None);
-    }
-    assert!(!a.ready_in("p", 1, 1000), "model-1 tripped in pool p");
-    a.record_latency_in("p", 1, 123.0);
-    let snaps = a.export_health();
-    assert_eq!(snaps.len(), 2);
-    let s1 = snaps.iter().find(|s| s.member == "model-1").unwrap();
-    assert!(
-        !s1.cells.is_empty(),
-        "the tripped pool cell must be exported"
-    );
-
-    let b = HealthState::new_with_limits_restored(
-        vec![make_lane_data(9, 10), make_lane_data(1, 10)],
-        crate::config::DEFAULT_HARD_DOWN_COOLDOWN_SECS,
-        crate::config::DEFAULT_MAX_HONORED_RETRY_AFTER_SECS,
-        &snaps,
-    );
-
-    assert!(
-        !b.ready_in("p", 1, 1000),
-        "the tripped breaker must follow model-1's identity into the new store"
-    );
-
-    assert_eq!(
-        b.lane_latency_ms(1),
-        a.lane_latency_ms(1),
-        "latency EWMA carries by identity"
-    );
-
-    assert!(b.ready_in("p", 0, 1000), "a new lane starts fresh");
-    assert_eq!(b.lane_latency_ms(0), None, "no inherited latency");
-
-    let b_snaps = b.export_health();
-    assert!(b_snaps.iter().all(|s| s.member != "model-0"));
-
-    set_now_for_test(1000 + 24 * 3600);
-    assert!(
-        b.usable_in("p", 1, 1000 + 24 * 3600),
-        "a restored cooldown still expires on schedule (usable_in performs the \
-             Open->HalfOpen probe transition)"
-    );
-}
-
-#[test]
-fn test_hard_down_follows_identity_across_rebuild() {
-    set_now_for_test(5000);
-    let a = HealthState::new(vec![make_lane_data(3, 4)]);
-    a.record_hard_down(0, "auth rejected (HTTP 401)");
-    assert!(!a.usable(0, 5000), "hard-down blocks the default cell");
-    let snaps = a.export_health();
-    let b = HealthState::new_with_limits_restored(
-        vec![make_lane_data(3, 4)],
-        crate::config::DEFAULT_HARD_DOWN_COOLDOWN_SECS,
-        crate::config::DEFAULT_MAX_HONORED_RETRY_AFTER_SECS,
-        &snaps,
-    );
-    assert!(!b.usable(0, 5000), "hard-down must survive the rebuild");
-    let restored = &b.export_health()[0];
-
-    assert_eq!(restored.dead_reason, "auth rejected (HTTP 401)");
-}
-
-#[test]
 fn restored_halfopen_state_normalizes_to_open() {
     for (from, to) in [(2, 1), (1, 1), (0, 0)] {
         let c = FsmCell::new();
@@ -144,88 +73,13 @@ fn restored_halfopen_state_normalizes_to_open() {
     }
 
     set_now_for_test(9000);
-    let a = HealthState::new(vec![make_lane_data(3, 4)]);
-    let mut snaps = a.export_health();
-    snaps[0].breaker_state = 2;
-    let b = HealthState::new_with_limits_restored(
-        vec![make_lane_data(3, 4)],
-        crate::config::DEFAULT_HARD_DOWN_COOLDOWN_SECS,
-        crate::config::DEFAULT_MAX_HONORED_RETRY_AFTER_SECS,
-        &snaps,
-    );
+    let store = HealthState::new(vec![make_lane_data(3, 4)]);
+    poke(&store, 0, |c| c.cooldown_until = 8000);
+    set_state(&store, 0, 2);
     assert_eq!(
-        b.get_lane(0).cell.snapshot().state,
+        store.pool_cell("p", 0).snapshot().state,
         1,
-        "a restored HalfOpen must become Open, or the lane wedges and never self-recovers"
-    );
-}
-
-#[test]
-fn restore_does_not_clobber_new_limit_with_unlimited_sentinel() {
-    set_now_for_test(9000);
-
-    let unlimited = HealthState::new(vec![make_lane_data(3, 4)]);
-    let snaps = unlimited.export_health();
-    assert_eq!(
-        snaps[0].budget, -1,
-        "an unlimited lane exports the -1 sentinel"
-    );
-
-    let limited_ld = LaneData {
-        limited: true,
-        budget: 100,
-        ..make_lane_data(3, 4)
-    };
-    let restored = HealthState::new_with_limits_restored(
-        vec![limited_ld],
-        crate::config::DEFAULT_HARD_DOWN_COOLDOWN_SECS,
-        crate::config::DEFAULT_MAX_HONORED_RETRY_AFTER_SECS,
-        &snaps,
-    );
-    assert_eq!(
-            restored.get_lane(0).budget.remaining().unwrap_or(-1),
-            100,
-            "the fresh cap must survive; the unlimited -1 sentinel must NOT clobber it (lane would wedge)"
-        );
-    assert!(
-        restored.usable(0, 9000),
-        "the newly-limited lane must remain admissible, not permanently benched"
-    );
-
-    let mut spent = snaps.clone();
-    spent[0].budget = 40;
-    let carried = HealthState::new_with_limits_restored(
-        vec![LaneData {
-            limited: true,
-            budget: 100,
-            ..make_lane_data(3, 4)
-        }],
-        crate::config::DEFAULT_HARD_DOWN_COOLDOWN_SECS,
-        crate::config::DEFAULT_MAX_HONORED_RETRY_AFTER_SECS,
-        &spent,
-    );
-    assert_eq!(
-        carried.get_lane(0).budget.remaining().unwrap_or(-1),
-        40,
-        "limited→limited must carry the remaining budget, not reset to the full cap"
-    );
-
-    let mut over = snaps.clone();
-    over[0].budget = 400;
-    let clamped = HealthState::new_with_limits_restored(
-        vec![LaneData {
-            limited: true,
-            budget: 300, // operator LOWERED max_requests
-            ..make_lane_data(3, 4)
-        }],
-        crate::config::DEFAULT_HARD_DOWN_COOLDOWN_SECS,
-        crate::config::DEFAULT_MAX_HONORED_RETRY_AFTER_SECS,
-        &over,
-    );
-    assert_eq!(
-        clamped.get_lane(0).budget.remaining().unwrap_or(-1),
-        300,
-        "a carried remaining above the NEW cap must clamp to the cap, not over-serve"
+        "a pool cell seeded from a HalfOpen default cell must start Open, or the lane wedges and never self-recovers"
     );
 }
 
@@ -718,7 +572,9 @@ fn test_hard_down_long_cooldown_and_recovery() {
     let store = Arc::new(HealthState::new(vec![make_lane_data(0, 10)]));
     set_now_for_test(1000);
 
-    store.record_hard_down(0, "billing / insufficient balance");
+    let _ = store
+        .unit
+        .hard_down_all(lane_destination(0), HealthState::now_secs());
 
     let ls = store.get_lane(0);
     let until = ls.cell.cooldown_until();
@@ -1251,11 +1107,9 @@ fn test_concurrent_success_racing_hard_down_never_drops_sticky_cooldown() {
         let barrier_b = Arc::clone(&barrier);
         let b = std::thread::spawn(move || {
             barrier_b.wait();
-            store_b.record_hard_down_all_cells(
-                0,
-                "billing / insufficient balance",
-                HealthState::now_secs(),
-            );
+            let _ = store_b
+                .unit
+                .hard_down_all(lane_destination(0), HealthState::now_secs());
         });
 
         a.join().expect("A must not panic");
@@ -1692,7 +1546,9 @@ fn test_record_hard_down_all_cells_trips_default_and_every_pool() {
     assert!(store.usable_in("A", 0, 9000), "pool A starts usable");
     assert!(store.usable_in("B", 0, 9000), "pool B starts usable");
 
-    store.record_hard_down_all_cells(0, "billing / insufficient balance", HealthState::now_secs());
+    let _ = store
+        .unit
+        .hard_down_all(lane_destination(0), HealthState::now_secs());
 
     assert!(
         !store.usable(0, 9000),
@@ -1710,32 +1566,6 @@ fn test_record_hard_down_all_cells_trips_default_and_every_pool() {
     assert!(
         !store.get_lane(0).dead.load(Ordering::Relaxed),
         "hard-down must NOT set dead — it recovers via the half-open probe"
-    );
-}
-
-#[test]
-fn hard_down_all_cells_records_a_logical_trip() {
-    let store = Arc::new(HealthState::new(vec![make_lane_data(0, 10)]));
-    set_now_for_test(9000);
-
-    assert_eq!(store.snapshot(0, 9000).trips, 0, "no trip yet");
-    store.record_hard_down_all_cells(0, "billing / insufficient balance", HealthState::now_secs());
-    let snap = store.snapshot(0, 9000);
-    assert_eq!(
-        snap.trips, 1,
-        "a hard-down classification is a genuine Closed->Open trip and must count once"
-    );
-    assert_eq!(
-        snap.last_trip_at, 9000,
-        "last_trip_at must stamp the hard-down's timestamp"
-    );
-
-    set_now_for_test(9100);
-    store.record_hard_down_all_cells(0, "billing / insufficient balance", HealthState::now_secs());
-    assert_eq!(
-        store.snapshot(0, 9100).trips,
-        1,
-        "a re-classification of an already-Open lane must not double-count the trip"
     );
 }
 
@@ -2275,7 +2105,9 @@ fn test_hard_down_while_probing_does_not_wedge_lane() {
         "probe is in flight (HalfOpen)"
     );
 
-    store.record_hard_down(0, "billing / insufficient balance");
+    let _ = store
+        .unit
+        .hard_down_all(lane_destination(0), HealthState::now_secs());
     assert!(
         matches!(store.breaker_state(0), BreakerState::Open { .. }),
         "hard-down opens the breaker with a sticky cooldown"
@@ -2283,7 +2115,7 @@ fn test_hard_down_while_probing_does_not_wedge_lane() {
 
     assert!(
         !store.get_lane(0).cell.probe_in_flight(),
-        "record_hard_down MUST release the probe (else the lane is locked out forever)"
+        "a hard-down MUST release the probe (else the lane is locked out forever)"
     );
 
     let until = store.get_lane(0).cell.cooldown_until();
