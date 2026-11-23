@@ -559,7 +559,7 @@ dependencies = [
  "busbar-kernel-ledger",
  "busbar-kernel-wal",
  "busbar-migrate",
- "busbar-plane-a2a",
+ "busbar-plane-agents",
  "busbar-plane-decisions",
  "busbar-plane-models",
  "busbar-plane-streaming",
@@ -772,10 +772,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "busbar-plane-a2a"
+name = "busbar-plane-agents"
 version = "1.6.0"
 source = "git+https://github.com/GetBusbar/busbar-plane-a2a?rev=4abca7aedbe3552555b39370ef77875d3b1e363e#4abca7aedbe3552555b39370ef77875d3b1e363e"
 dependencies = [
+ "agui-sdk",
+ "busbar-contract",
  "busbar-plugin-abi",
  "pbjson",
  "pbjson-build",
@@ -783,6 +785,7 @@ dependencies = [
  "prost-build",
  "protoc-bin-vendored",
  "serde",
+ "serde_json",
  "sonic-rs",
 ]
 
