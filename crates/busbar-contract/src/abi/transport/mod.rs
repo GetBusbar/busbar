@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! THE TRANSPORT KIND'S ABI (`BUSBAR-1.6.0.md` THE DESIGN, the connections and plugin ABI sections): its version, its
-//! table, the `in`/`out` of every op, its Statement tail and its cancel vocabulary.
+//! table, its defined `in`/`out` payloads, its Statement tail and its cancel vocabulary.
 //!
 //! TRANSPORT IS ONE KIND, BIDIRECTIONAL. A transport plays one of two ROLES, stated in its tail
 //! ([`TransportTail::role`]):
@@ -20,11 +20,11 @@
 //! of its stack.
 //!
 //! Direction is a usage mode, never a kind: the same carrier accepts and dials, the same framer
-//! runs on either side (`SIDE_ACCEPT` / [`SIDE_DIAL`]). A plugin of ANY kind declares what it needs
+//! runs on either side ([`BeginIn::side`]). A plugin of ANY kind declares what it needs
 //! as `(transport, auth)` per direction ([`crate::abi::host::conn::connector::Need`]); the kernel's
 //! connector builds every connection as carrier → \[connection security\] → framer. Connection
-//! security is core-only and never crosses this table: a framer is told only what the handshake
-//! established, as facts ([`ConnFacts`]).
+//! security is core-only. A framer receives the handshake facts and may receive the host's public
+//! certificate ([`ConnFacts`]).
 //!
 //! THE TABLE. Every slot is a mechanism [`Op`] and every slot is non-NULL (a NULL slot refuses the
 //! load). A transport fills the slots of the role it does not play with a stub that answers
@@ -106,8 +106,8 @@
 //! bytes, a framer's wire bytes, frame bytes and pieces. The short-buffer rule is stated once,
 //! on [`OutHead`](crate::abi::mechanism::call::OutHead); this kind's cases:
 //!
-//! * `arrival` and `locate` have the short path (`locate`'s authority and name are one
-//!   multi-dimension answer).
+//! * `arrival` and `locate` have the short path. For `locate`, one short answer covers the
+//!   authority, offered name, ALPN offer and default fields together.
 //! * `listen` and `accept` have NO short path: the host passes `addr_cap`/`peer_cap >=`
 //!   [`MAX_ADDR`] and an over-cap `*_written` is FAULT.
 //! * `read` and `write` have no short path, and PARTIAL I/O IS NOT A SHORT BUFFER: a FAILED read or
@@ -121,7 +121,8 @@
 //! and spawns through the host's I/O table (`abi::host::io`, `io.*`): it never holds a descriptor,
 //! and the host opens only what it admitted for the dial that asked. Its frames: a carrier carried
 //! as ITSELF (a need over its own claim, no framer above it) delimits them with
-//! [`READ_END_OF_FRAME`] and `WRITE_END_OF_FRAME`; under a framer, its bytes are a stream.
+//! [`READ_END_OF_FRAME`] on reads and [`WriteIn::flags`] on writes. Under a framer, its bytes
+//! are a stream.
 //!
 //! WHAT THE HOT-LANE `TransportDecl` BECOMES (a mechanical re-heading):
 //!
@@ -262,7 +263,7 @@ pub struct Ops {
     pub listen: Option<Op>,
     /// [`slot::ACCEPT`]: in [`AcceptIn`], out [`AcceptOut`].
     pub accept: Option<Op>,
-    /// [`slot::DIAL`]: in `DialIn`, out `ConnOut`.
+    /// Legacy [`slot::DIAL`] position retained in the table layout. Its payload types were removed.
     pub dial: Option<Op>,
     /// [`slot::READ`]: in [`ReadIn`], out [`IoOut`] (`len` 0 = the end).
     pub read: Option<Op>,
@@ -270,7 +271,7 @@ pub struct Ops {
     pub write: Option<Op>,
     /// [`slot::FLUSH`]: in [`ConnIn`], out [`OutHead`].
     pub flush: Option<Op>,
-    /// [`slot::SHUT`]: in `ShutIn`, out [`OutHead`].
+    /// Legacy [`slot::SHUT`] position retained in the table layout. Its input type was removed.
     pub shut: Option<Op>,
     /// [`slot::ARRIVAL`]: in [`ArrivalIn`], out [`ArrivalOut`]; FAILED for an unknown connection.
     pub arrival: Option<Op>,
@@ -712,8 +713,9 @@ pub struct Destination {
     pub env_len: usize,
 }
 
-/// What connection security established, as facts: never key or certificate material. Each string
-/// absent when not established; the three certificate facts are present together.
+/// Connection security facts and, when presented, the host's public certificate in DER
+/// ([`Self::local_certificate`]). This struct carries no private key material. Unavailable facts
+/// are absent, and the three peer certificate facts are present together.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct ConnFacts {
@@ -850,7 +852,7 @@ pub struct FramerSink {
 /// the exact decoded fields admitted after auth stripping; a DIALLED response drops hop-by-hop
 /// fields, `te` among them. Each slot's bytes are in [`FramerSink::frame`].
 ///
-/// * An ACCEPTED stream (`SIDE_ACCEPT`) fills `method`, `target` and, where the caller named one,
+/// * An ACCEPTED stream fills `method`, `target` and, where the caller named one,
 ///   `authority`: the kernel fills the plane's `ArriveIn::method` and target from these slots, never
 ///   by reading bytes.
 /// * A DIALLED stream ([`SIDE_DIAL`]) fills `reason` only: the far end's reason phrase exactly as
@@ -987,7 +989,7 @@ pub struct WriteIn {
     pub bytes: *const u8,
     /// How many.
     pub len: usize,
-    /// `WRITE_*` bits: `WRITE_END_OF_FRAME`.
+    /// Flag `0x1` marks bytes that complete a frame of the carrier's own wire.
     pub flags: u32,
     /// Alignment padding.
     pub _reserved: u32,
@@ -1157,23 +1159,18 @@ pub struct FramerOut {
 pub struct BeginIn {
     /// The head.
     pub head: InHead,
-    /// `SIDE_ACCEPT` | [`SIDE_DIAL`] | `SIDE_ACCEPT_STREAM`.
+    /// `0` for an accepting connection, [`SIDE_DIAL`] for a dialled connection, and `2` for
+    /// one accepted stream whose connection and head the host frames.
     pub side: u32,
-    /// THE CONNECTION'S SCHEME, as a code
-    /// (`SCHEME_*`), set by the HOST on every side:
-    /// on [`SIDE_DIAL`] from the route's upstream (whether the dial runs the connector's
-    /// connection security), on `SIDE_ACCEPT` and `SIDE_ACCEPT_STREAM` from the listener
-    /// (whether the connector terminated connection security on it). The framer copies it into
-    /// every request view it builds for its auth call
-    /// ([`HeadView::scheme`](crate::abi::host::service::HeadView::scheme)); the host does not fill
-    /// that view's scheme itself. [`SCHEME_UNDECLARED`](crate::abi::host::service::SCHEME_UNDECLARED)
-    /// (`0`, a zeroed `in`) or an unknown code is REFUSED at `begin`
-    /// (`check::check_begin_scheme`): a zero never grants, and is never read as plain. Carved
-    /// from what was alignment padding; every other offset is unchanged.
+    /// The connection's scheme. The host sets `1` for plain or `2` for secured, from the
+    /// upstream on a dial or from the listener on an accepting side. The zero value is
+    /// [`SCHEME_UNDECLARED`](crate::abi::host::service::SCHEME_UNDECLARED).
+    /// Framers copied this code into the request view for auth calls. The former `begin`
+    /// validator rejected `0` and unknown codes. Carved from what was alignment padding.
     pub scheme: u8,
     /// Alignment padding.
     pub _reserved: [u8; 3],
-    /// The target (`SIDE_ACCEPT_STREAM`: the stream's path and query).
+    /// The target. For an accepted stream ([`Self::side`] is `2`), its path and query.
     pub target: AbiStr,
     /// What connection security established.
     pub facts: *const ConnFacts,
@@ -1188,17 +1185,16 @@ pub struct BeginIn {
     /// [`auth`](Self::auth) at [`points`](Self::points)
     /// ([`op::AUTH_CALL`](crate::abi::host::service::op::AUTH_CALL)), then appends what the auth
     /// answers, replacing any line of the same name, and adds nothing after. A tail addition.
-    /// `SIDE_ACCEPT_STREAM`: the stream's head fields, as the caller sent them.
+    /// For an accepted stream ([`Self::side`] is `2`), its head fields as the caller sent them.
     pub fields: *const Field,
     /// How many.
     pub fields_len: usize,
     /// The datagram lane ([`datagram`]): NULL for a stream framer. A tail addition (pre-tag v1).
     pub lane: *const DatagramLane,
-    /// `SIDE_ACCEPT` | `SIDE_ACCEPT_STREAM`: the listener's guest list, in match order, lent
-    /// for the framing's life (`check::check_lines`); NULL on [`SIDE_DIAL`]. A tail addition
-    /// (pre-tag v1).
+    /// On an accepting side, the listener's guest list in match order, lent for the framing's
+    /// life. NULL on [`SIDE_DIAL`]. A tail addition (pre-tag v1).
     pub lines: *const route::LineEntry,
-    /// How many, at most [`check::MAX_LINES`].
+    /// Number of guest-list entries. The legacy limit was 1,024.
     pub lines_len: usize,
     /// [`SIDE_DIAL`]: the auth points the BINDING's auth needs (`POINT_*`, the line table's
     /// vocabulary), `0` for a binding with no auth; `0` on an accepting side
@@ -1255,7 +1251,8 @@ pub struct EmitIn {
     pub len: usize,
     /// `1` = they complete the frame.
     pub end_of_frame: u32,
-    /// `EMIT_*` bits: `EMIT_TEXT` or `EMIT_TRAILERS`, never both.
+    /// Flag `0x1` marks a text message. Flag `0x2` marks the accepted answer's final field block.
+    /// The two bits are mutually exclusive.
     pub flags: u32,
     /// The sink.
     pub sink: FramerSink,
@@ -1293,7 +1290,7 @@ pub struct EmitIn {
     /// whose head states its body's length writes that line itself, before its auth call. A
     /// streamed body states no length (`body_len_known` `0`, `body_len` `0`), and the framer
     /// states none, as 1.5.5 did. `0` on every other emit, on its re-calls and resumes alike, and
-    /// on an accepting side (`check::check_emit_body_len`). A tail addition (pre-tag v1).
+    /// on an accepting side. A tail addition (pre-tag v1).
     pub body_len: u64,
     /// `1` = [`body_len`](Self::body_len) is the opening body's length; `0` = no length is stated
     /// (a streamed body, or an emit that carries no request head). No other value.
@@ -1365,7 +1362,7 @@ pub struct RefuseIn {
 
 /// `finish`'s `in` (the framer's `close`).
 ///
-/// THE FINAL STATUS: on a framing begun on `SIDE_ACCEPT_STREAM`, the
+/// THE FINAL STATUS: on a framing begun for one accepted stream ([`BeginIn::side`] is `2`), the
 /// close is the stream's last answer, and the four `final_*` fields state how it ended, as the unit
 /// stated it: `final_status` in the numbering of the claim the stream arrived on (a number the
 /// claim's status rows cover; `0` where the unit stated none and the claim's numbering has one for
@@ -1422,7 +1419,7 @@ pub struct FramingIn {
 pub struct AdoptIn {
     /// The head.
     pub head: InHead,
-    /// `SIDE_ACCEPT` | [`SIDE_DIAL`].
+    /// `0` for an accepting connection or [`SIDE_DIAL`] for a dialled connection.
     pub side: u32,
     /// Alignment padding.
     pub _reserved: u32,
