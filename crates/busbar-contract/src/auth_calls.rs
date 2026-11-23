@@ -243,7 +243,7 @@ pub trait Verifying: Future<Output = VerifyAnswer> + Send + Unpin {
 /// One `complete_login` as the kernel hands it: the callback's `state` and the login's `nonce` (the
 /// core-minted values its login cookie carried, which the plugin binds the IdP's answer to), and the
 /// callback's code / PKCE verifier or the submitted credential form.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Clone, Default, PartialEq)]
 pub struct LoginCallback {
     /// The callback's `state` (already checked against the login cookie by the kernel).
     pub state: String,
@@ -252,6 +252,16 @@ pub struct LoginCallback {
     /// The code, redirect URI and PKCE verifier (redirect flow) or the submitted fields (credential
     /// flow). `token_response` is never set: the plugin makes its own token exchange.
     pub login: CompleteLogin,
+}
+
+impl std::fmt::Debug for LoginCallback {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LoginCallback")
+            .field("state", &"<redacted>")
+            .field("nonce", &self.nonce.as_ref().map(|_| "<redacted>"))
+            .field("login", &self.login)
+            .finish()
+    }
 }
 
 /// What a plugin may say about WHY it declined a credential (`complete_login`'s reply extension
