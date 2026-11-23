@@ -1923,6 +1923,7 @@ async fn serve_session(
             ServingAdmission::Data(data) => Some(Arc::clone(data)),
             ServingAdmission::Credentials(_) => None,
         },
+        admitted_key,
         admission: pending_admission,
         hooks,
         lines,

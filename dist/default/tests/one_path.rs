@@ -318,7 +318,7 @@ fn busbar(config: &Path, args: &[&str]) -> Command {
     command
 }
 
-/// Boots `shape` (no `public_url`), and has the operator approve every MCP registration it writes.
+/// Boots `shape` (no `public_url`), and has the operator approve its checked registrations.
 /// `Err` carries the node's log when it does not serve.
 fn boot(tag: &str, base: &Scripted, shape: &Shape<'_>) -> Result<Node, String> {
     let dir = fixture_dir(tag);
@@ -363,6 +363,37 @@ fn boot(tag: &str, base: &Scripted, shape: &Shape<'_>) -> Result<Node, String> {
         // the Verify case's to judge, through the data path. `UNAPPROVED` is left as the operator
         // found it: configured, never approved.
         let _ = node.operator("POST", &format!("/api/v1/admin/tools/{}/connect", d.name));
+    }
+    for d in shape.agents.iter().filter(|d| d.name != UNAPPROVED) {
+        let connected = node.operator("POST", &format!("/api/v1/admin/agents/{}/connect", d.name));
+        // As with tools, an invalid destination in the Verify case cannot be sighted or approved.
+        if connected.status == 200 {
+            let report: Value = busbar_contract::json::parse_value(connected.text().as_bytes())
+                .map_err(|why| format!("agent {} connect report: {why}", d.name))?;
+            let fingerprint = report["fingerprint"].as_str().ok_or_else(|| {
+                format!("agent {} connect reports no fingerprint: {report}", d.name)
+            })?;
+            let credential = bearer(ADMIN_TOKEN);
+            let approved = send(
+                node.admin,
+                "POST",
+                &format!("/api/v1/admin/agents/{}/approve", d.name),
+                &[
+                    ("Authorization", credential.as_str()),
+                    ("Content-Type", "application/json"),
+                ],
+                json!({ "fingerprint": fingerprint }).to_string().as_bytes(),
+            );
+            if approved.status != 200 {
+                return Err(format!(
+                    "agent {} approval failed: {} {}\n{}",
+                    d.name,
+                    approved.status,
+                    approved.text(),
+                    node.log()
+                ));
+            }
+        }
     }
     Ok(node)
 }
@@ -418,8 +449,8 @@ fn request(node: &Node, plane: &str, target: &str) -> Reply {
             node.data,
             &format!("/a2a/agents/{target}"),
             &[],
-            &json!({ "jsonrpc": "2.0", "id": 1, "method": "message/send", "params": {
-                "message": { "role": "user", "parts": [{ "kind": "text", "text": "hi" }],
+            &json!({ "jsonrpc": "2.0", "id": 1, "method": "SendMessage", "params": {
+                "message": { "role": "ROLE_USER", "parts": [{ "text": "hi" }],
                              "messageId": "m1" },
             } })
             .to_string(),
@@ -602,18 +633,37 @@ fn answer(
             None => request_line,
         });
     let id = req.get("id").cloned().unwrap_or_default();
-    let answer = match req.get("method").and_then(Value::as_str) {
-        Some("tools/list") => json!({ "jsonrpc": "2.0", "id": id, "result": { "tools": [{
+    let answer = if line.starts_with("GET ") && line.contains("/.well-known/agent-card.json") {
+        let address = conn.sock.local_addr().expect("the agent's address");
+        json!({
+            "name": "one path agent",
+            "description": "answers the governed action",
+            "version": "1",
+            "protocolVersion": "1.0",
+            "capabilities": {},
+            "defaultInputModes": ["text/plain"],
+            "defaultOutputModes": ["text/plain"],
+            "skills": [],
+            "supportedInterfaces": [{
+                "url": format!("https://{address}/a2a"),
+                "protocolBinding": "JSONRPC",
+                "protocolVersion": "1.0",
+            }],
+        })
+    } else {
+        match req.get("method").and_then(Value::as_str) {
+            Some("tools/list") => json!({ "jsonrpc": "2.0", "id": id, "result": { "tools": [{
             "name": TOOL, "description": TOOL_DESCRIPTION, "inputSchema": ping_schema(),
         }] } }),
-        Some("tools/call") => json!({ "jsonrpc": "2.0", "id": id, "result": {
+            Some("tools/call") => json!({ "jsonrpc": "2.0", "id": id, "result": {
             "content": [{ "type": "text", "text": "ping" }], "isError": false,
         } }),
-        Some(_) => json!({ "jsonrpc": "2.0", "id": id, "result": {
-            "kind": "message", "role": "agent", "messageId": "r1",
-            "parts": [{ "kind": "text", "text": "ok" }],
-        } }),
-        None => chat_answer(1, 1),
+            Some(_) => json!({ "jsonrpc": "2.0", "id": id, "result": { "message": {
+            "role": "ROLE_AGENT", "messageId": "r1",
+            "parts": [{ "text": "ok" }],
+        } } }),
+            None => chat_answer(1, 1),
+        }
     };
     let raw = answer.to_string();
     let _ = write!(
@@ -697,6 +747,7 @@ fn target(plane: &str) -> &'static str {
     match plane {
         "a2a" => "conformance-agent",
         "mcp" => "probe",
+        "streaming" => "voice-model",
         _ => "e2e",
     }
 }
@@ -859,7 +910,7 @@ fn verify_every_plane() {
             let calls: Vec<String> = unapproved
                 .seen()
                 .into_iter()
-                .filter(|seen| seen.ends_with("tools/call") || seen.ends_with("message/send"))
+                .filter(|seen| seen.ends_with("tools/call") || seen.ends_with("SendMessage"))
                 .collect();
             if succeeded(&refused) || !calls.is_empty() {
                 failures.push(format!(
