@@ -1910,3 +1910,116 @@ async fn a_streamed_answer_is_screened_one_window_at_a_time() {
         .unwrap());
     assert!(bare.seen.lock().unwrap().is_empty());
 }
+
+/// OUTPUT-GATE (pm/OUTPUT-GATE-DESIGN.md section 3, streamed text): a window refused after an earlier window was
+/// released cannot become a fresh response (the client holds its head already). The refusal goes to the plane as
+/// one REFUSAL on `piece(FROM_UPSTREAM, P_ERROR)`, the plane's in-dialect error event ends the stream, the refused
+/// window never reaches the client and the far end is read no further. What was released stays released, and
+/// the member stays served.
+#[test]
+fn a_window_refused_after_an_earlier_one_was_released_ends_the_stream_with_the_planes_error_event()
+{
+    use busbar_plugin_abi::fail::refused::R_POLICY;
+    const TEXT: &str = "the request was refused by policy";
+    struct Screened {
+        tap: Arc<Tap>,
+        screens: Mutex<u32>,
+    }
+    impl Effects for Screened {
+        fn emit(&self, _: u64, _: &[u8]) {}
+        fn client(&self) -> Option<&dyn ClientSink> {
+            Some(&*self.tap)
+        }
+        fn screens_output(&self) -> bool {
+            true
+        }
+        fn output_window(&self) -> u64 {
+            1
+        }
+        fn screen_output<'s>(
+            &'s self,
+            _: Option<(Arc<str>, busbar_contract::secure::SecureVec)>,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<(), SessionError>> + Send + 's>,
+        > {
+            let mut screens = self.screens.lock().unwrap();
+            *screens += 1;
+            // The first window is allowed and released; the second is refused.
+            let verdict = if *screens == 1 {
+                Ok(())
+            } else {
+                Err(SessionError::HookRefused(crate::refusal::ClientRefusal {
+                    status: 403,
+                    code: R_POLICY,
+                    text: std::borrow::Cow::Borrowed(TEXT),
+                }))
+            };
+            Box::pin(std::future::ready(verdict))
+        }
+    }
+    let plane = forwarding();
+    queue(&plane, vec![head("one")]);
+    pieces(
+        &plane,
+        vec![
+            vec![
+                It::Respond(200),
+                It::Header("content-type", b"text/event-stream"),
+            ],
+            vec![It::Body(b"data: safe\n\n")],
+            vec![It::Body(b"data: secret\n\n")],
+            vec![It::Body(b"event: error\n\n"), It::End],
+        ],
+    );
+    let mut members = walk(&["a"]);
+    let (mut far, tap, seen) = streamer(vec![(
+        200,
+        vec![
+            Ok(Chunk::Body(b"1".to_vec())),
+            Ok(Chunk::Body(b"2".to_vec())),
+            Ok(Chunk::Body(b"3".to_vec())),
+        ],
+    )]);
+    let effects = Screened {
+        tap: Arc::clone(&tap),
+        screens: Mutex::new(0),
+    };
+    let mut task = begin(&plane);
+    let out = run_attempts(
+        &mut task,
+        &Wants::default(),
+        "chat",
+        "m",
+        &mut members,
+        &mut far,
+        &effects,
+    )
+    .expect("the stream ends in dialect: no fresh refusal once the head went out");
+    assert_eq!(flags_fed(&plane), vec![P_HEAD, P_BODY, P_BODY, P_ERROR]);
+    let mut refusal = busbar_plugin_abi::records::Reply::new();
+    busbar_ports::codec::plane::encode_refusal(&mut refusal, 403, R_POLICY, TEXT).unwrap();
+    assert_eq!(
+        plane.piece_log.lock().unwrap()[3].3,
+        refusal.as_bytes(),
+        "the gate's refusal, as one REFUSAL record for the plane to render in-stream"
+    );
+    let got = tap.got.lock().unwrap().clone();
+    assert!(matches!(got[0], ToClient::Head { status: 200, .. }));
+    assert_eq!(
+        &got[1..],
+        &[
+            ToClient::Body(b"data: safe\n\n".to_vec()),
+            ToClient::Body(b"event: error\n\n".to_vec()),
+            ToClient::End
+        ],
+        "the released window stays, the refused one never goes out, the error event ends the stream"
+    );
+    assert_eq!(
+        seen.lock().unwrap().len(),
+        2,
+        "the far end is read no further"
+    );
+    assert!(matches!(out, Attempted::Served { attempts: 1, .. }));
+    assert_eq!(members.served, vec!["a"]);
+    assert_eq!(*effects.screens.lock().unwrap(), 2);
+}
