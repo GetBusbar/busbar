@@ -96,7 +96,8 @@ impl VerifiedKeyAuthority {
         &self.original
     }
 
-    /// The presented delegate's claims, when the credential is a delegated token.
+    /// The presented delegate's claims, when the credential is a delegated `bbd_` token; `None`
+    /// for a stored key's `bbk_` token.
     pub(crate) fn delegate(&self) -> Option<&DelegateClaims> {
         match &self.proof {
             Proof::Key(_) => None,

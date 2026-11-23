@@ -2310,6 +2310,8 @@ mod key_expires_at_tests;
 
 pub mod delegate_mint;
 
+pub mod delegate_revoke;
+
 pub mod delegate_token;
 
 pub mod signing;
