@@ -15,7 +15,7 @@ pub(crate) fn client(
 ) -> ClientRefusal {
     use busbar_plugin_abi::fail::failed::{F_INTERNAL, F_TIMEOUT, F_UNAVAILABLE};
     use busbar_plugin_abi::fail::refused::{
-        R_AUTH_REQUIRED, R_BAD_CREDENTIAL, R_BUDGET, R_INVALID, R_NOT_TRUSTED, R_NO_ROUTE,
+        R_AUTH_REQUIRED, R_BAD_CREDENTIAL, R_BUDGET, R_INVALID, R_NO_ROUTE, R_NOT_TRUSTED,
         R_POLICY, R_RATE_LIMITED, R_REPLAYED,
     };
     let code = match reason {
