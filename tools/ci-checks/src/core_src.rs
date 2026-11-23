@@ -200,9 +200,23 @@ pub(crate) fn licence_word(text: &str) -> bool {
     lower.contains("entitlement") || LICENCE_CONCEPT.iter().any(|word| lower.contains(word))
 }
 
-/// The tree-wide scan's named exemptions, by file (path prefix) and why.
-const LICENCE_EXEMPT_FILES: [(&str, &str); 3] = [
-    ("tools/ci-checks/", "this guard: it carries the pattern"),
+/// This guard's own crate directory and the top-level directory holding it, repo-relative, derived
+/// from where Cargo builds this crate (the same anchor `repo_root` uses).
+fn guard_dirs() -> (String, String) {
+    let own = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let name = |path: Option<&Path>| {
+        path.and_then(Path::file_name)
+            .map(|part| part.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    };
+    let top = name(own.parent());
+    let guard = format!("{top}/{}/", name(Some(own)));
+    (top, guard)
+}
+
+/// The tree-wide scan's named exemptions besides this guard's own crate directory (it carries the
+/// pattern), by file (path prefix) and why.
+const LICENCE_EXEMPT_FILES: [(&str, &str); 2] = [
     (
         "crates/busbar-plugin-test/tests/c_no_licence.rs",
         "this guard's own conformance case",
@@ -411,12 +425,13 @@ fn every_rust_file(dir: &Path, out: &mut Vec<std::path::PathBuf>) -> Result<(), 
     Ok(())
 }
 
-/// The tree-wide half (LICENCE-DESIGN §4, G0): every Rust file of the engine (`crates`, `dist`, `ci`,
-/// `tools`), tests included, for the licence concept, less the named exemptions and the files the
-/// narrow scope (`scoped`) already read.
+/// The tree-wide half (LICENCE-DESIGN §4, G0): every Rust file of the engine (`crates`, `dist`, `ci`
+/// and the checkers' own top-level directory), tests included, for the licence concept, less the
+/// named exemptions and the files the narrow scope (`scoped`) already read.
 pub(crate) fn licence_tree(root: &Path, scoped: &[std::path::PathBuf]) -> Outcome {
+    let (own_top, guard) = guard_dirs();
     let mut files = Vec::new();
-    for top in ["crates", "dist", "ci", "tools"] {
+    for top in ["crates", "dist", "ci", own_top.as_str()] {
         let dir = root.join(top);
         if dir.is_dir() {
             every_rust_file(&dir, &mut files)?;
@@ -425,9 +440,10 @@ pub(crate) fn licence_tree(root: &Path, scoped: &[std::path::PathBuf]) -> Outcom
     let mut findings = Vec::new();
     for file in files {
         let path = rel(root, &file);
-        let exempt = LICENCE_EXEMPT_FILES
-            .iter()
-            .any(|(prefix, _)| path.starts_with(prefix));
+        let exempt = path.starts_with(guard.as_str())
+            || LICENCE_EXEMPT_FILES
+                .iter()
+                .any(|(prefix, _)| path.starts_with(prefix));
         if exempt || scoped.contains(&file) {
             continue;
         }
