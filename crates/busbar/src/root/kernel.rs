@@ -496,6 +496,8 @@ impl RootHistory {
         seal(&draft.rate_card, base).map_err(AmendRefused::Seal)?;
 
         if let Some(store) = store {
+            use busbar_kernel::governance::persistence::prices::runtime::AmendError;
+
             let until = correction
                 .effective_until
                 .ok_or_else(|| AmendRefused::Store("an amend must name its end".to_string()))?;
@@ -526,7 +528,7 @@ impl RootHistory {
                 _ => [0; 32],
             };
             let key = store
-                .amend_from(
+                .amend_from_checked(
                     (correction.effective_from, until),
                     Some(original.key),
                     rate_card,
@@ -534,7 +536,10 @@ impl RootHistory {
                     actor,
                 )
                 .await
-                .map_err(AmendRefused::Store)?;
+                .map_err(|error| match error {
+                    AmendError::StaleBase => AmendRefused::StaleBase,
+                    AmendError::Store(why) => AmendRefused::Store(why),
+                })?;
             let history = store.history().ok_or(AmendRefused::NoHistory)?;
             return history
                 .entry(&key)
@@ -1338,6 +1343,8 @@ pub enum AmendRefused<E> {
     /// No single rate card prices the whole window, or a named cell has no present rate card to
     /// land on.
     NoSolePriceTable,
+    /// The supplied base no longer prices the entire window in the durable history.
+    StaleBase,
     /// The fee it names is no fee the rate card over its window holds (ROOT-TERM-CUT): a flat fee
     /// on a rate card whose request fees are its planes' (name the `plane`), or a plane the rate
     /// card holds nothing for.
